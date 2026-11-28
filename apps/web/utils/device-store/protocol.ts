@@ -25,6 +25,8 @@ export const StoreErrorSchema = z.enum([
   'storage-full',
   /** The copy's file could not be read. */
   'unreadable',
+  /** The browser would not delete a previous copy. */
+  'removal-failed',
   /** The feed request failed or the server answered with an error. */
   'unreachable',
   'failed',

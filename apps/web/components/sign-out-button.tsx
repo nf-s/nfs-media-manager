@@ -20,9 +20,12 @@ export default function SignOutButton() {
     },
     onSuccess: async () => {
       forgetWorkspace()
-      await clearSessionData(queryClient, (path) => {
+      await clearSessionData(queryClient, (path, copyCleared) => {
         try {
-          window.sessionStorage.setItem('sign-out-confirmed', 'yes')
+          window.sessionStorage.setItem(
+            'sign-out-confirmed',
+            copyCleared ? 'yes' : 'copy-removal-failed',
+          )
         } catch {
           // Document navigation also works when storage is unavailable.
         }

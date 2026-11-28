@@ -1,4 +1,5 @@
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
+import { bodyLimit } from 'hono/body-limit'
 import { createMiddleware } from 'hono/factory'
 import { CreatedApiKeySchema } from '@repo/schemas/api-key'
 import {
@@ -81,7 +82,19 @@ device.openapi(
     method: 'post',
     path: '/pairings/exchange',
     security: [],
-    middleware: [exchangeRateLimit],
+    middleware: [
+      exchangeRateLimit,
+      bodyLimit({
+        maxSize: 1024,
+        onError: (c) =>
+          generateJsonResponse(
+            c,
+            null,
+            413,
+            'Pairing request exceeds the size limit',
+          ),
+      }),
+    ],
     request: {
       body: {
         required: true,
@@ -102,6 +115,7 @@ device.openapi(
       },
       401: jsonErrorResponse('Pairing code is invalid, used or expired'),
       403: jsonErrorResponse('Forbidden'),
+      413: jsonErrorResponse('Pairing request exceeds the size limit'),
       422: validationErrorResponse,
       429: jsonErrorResponse('Too many pairing attempts'),
     },

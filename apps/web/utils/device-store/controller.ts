@@ -75,6 +75,8 @@ export type DeviceControllerOptions = {
   /** Refreshes mounted library reads after a sync changed rows. */
   refreshLibraryQueries: () => void
   isVisible: () => boolean
+  /** Clears the browser's copy and tells its other tabs when the session ends. */
+  onUnauthorized?: () => Promise<unknown>
   now?: () => number
   /** When the page started; reads wait at most `START_WAIT_MS` from it. */
   startedAt?: number
@@ -85,7 +87,7 @@ export interface DeviceController extends DeviceSeam {
   /** True once stopped, by the setting, sign-out or a 401. */
   isStopped(): boolean
   /** Stops syncing and deletes the copy (DEVICE-42, DEVICE-45). */
-  stop(status?: DeviceStoreStatus): Promise<void>
+  stop(status?: DeviceStoreStatus): Promise<boolean>
   requestSync(reason: SyncReason): Promise<boolean>
   /** Refresh: sync first; if that fails, reads go to the API until a sync succeeds. */
   syncBeforeRefresh(): Promise<void>
@@ -152,6 +154,7 @@ export function createDeviceController(
   const startedAt = options.startedAt ?? now()
   let host: DeviceStoreHost | undefined
   let stopped = false
+  let stopping: Promise<boolean> | undefined
   let opened = false
   let ready = false
   let filling = false
@@ -263,7 +266,7 @@ export function createDeviceController(
         return false
       case 'unauthorized':
         openGate()
-        await stop({ state: 'signed-out' })
+        await unauthorized()
         return false
       case 'failed':
         failures += 1
@@ -367,8 +370,12 @@ export function createDeviceController(
     }
   }
 
-  async function stop(final: DeviceStoreStatus = { state: 'off' }) {
-    if (stopped) return
+  function unauthorized() {
+    return options.onUnauthorized?.() ?? stop({ state: 'signed-out' })
+  }
+
+  function stop(final: DeviceStoreStatus = { state: 'off' }) {
+    if (stopping) return stopping
     stopped = true
     clearTimeout(retryTimer)
     clearInterval(interval)
@@ -379,9 +386,19 @@ export function createDeviceController(
     host = undefined
     opened = false
     ready = false
-    // A copy left by a failed delete serves again only after the feed accepts the session.
-    await current?.destroy().catch(() => undefined)
-    publish(final)
+    stopping = Promise.resolve()
+      .then(() => current?.destroy())
+      .then(
+        () => {
+          publish(final)
+          return true
+        },
+        () => {
+          publish({ state: 'error', error: 'removal-failed' })
+          return false
+        },
+      )
+    return stopping
   }
 
   return {
@@ -415,7 +432,7 @@ export function createDeviceController(
       }
     },
     unauthorized() {
-      void stop({ state: 'signed-out' })
+      void unauthorized()
     },
     start,
     isStopped: () => stopped,
@@ -436,13 +453,24 @@ export function createDeviceController(
         failures = 0
         incompatible = false
         void requestSync('retry')
-      } else if (status.state === 'error' && host) {
+      } else if (status.state === 'error') {
         const current = host
-        void current.destroy().then(() => {
-          if (stopped) return
-          host = undefined
+        if (!current) {
           void start()
-        })
+          return
+        }
+        void current.destroy().then(
+          () => {
+            if (stopped) return
+            host = undefined
+            void start()
+          },
+          () => {
+            if (stopped) return
+            host = undefined
+            publish({ state: 'error', error: 'removal-failed' })
+          },
+        )
       }
     },
   }

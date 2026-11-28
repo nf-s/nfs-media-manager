@@ -1,6 +1,14 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
 import {
+  hasDeviceCopyLock,
+  hasDeviceCopyStorage,
+  hasKnownDeviceCopy,
+  isSignOutRemoval,
+  removeDeviceCopyWhenIdle,
+  requestDeviceCopyRemoval,
+} from './cleanup'
+import {
   createDeviceController,
   type DeviceController,
   type DeviceStoreHost,
@@ -63,6 +71,8 @@ type Running = {
 
 let running: Running | undefined
 let signedInPages = 0
+let signedOut = false
+let clearingSignOut: Promise<boolean> | undefined
 const sessionListeners = new Set<() => void>()
 /** Names this tab's writes on the channel. */
 const tabId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
@@ -85,9 +95,13 @@ function begin({
   if (running && !running.controller.isStopped()) return
   const controller = createDeviceController({
     loadHost: () => loadHost(apiBaseUrl),
-    publish: publishDeviceStoreStatus,
+    publish(status) {
+      if (!running || running.controller === controller)
+        publishDeviceStoreStatus(status)
+    },
     refreshLibraryQueries: () => refreshLibraryQueries(client),
     isVisible: () => document.visibilityState === 'visible',
+    onUnauthorized: clearDeviceStore,
   })
   const onVisible = () => {
     if (document.visibilityState === 'visible')
@@ -96,7 +110,11 @@ function begin({
   const onOnline = () => void controller.requestSync('online')
   document.addEventListener('visibilitychange', onVisible)
   window.addEventListener('online', onOnline)
-  const channel =
+  const onStorage = (event: StorageEvent) => {
+    if (isSignOutRemoval(event)) stopForRemoteSignOut()
+  }
+  window.addEventListener('storage', onStorage)
+  let channel =
     typeof BroadcastChannel === 'function'
       ? new BroadcastChannel(channelName)
       : undefined
@@ -117,7 +135,7 @@ function begin({
     if (!parsed.success) return
     const message = parsed.data
     if (message === signedOutMessage) {
-      void end({ state: 'signed-out' })
+      stopForRemoteSignOut()
       return
     }
     if (message.type === 'write-settled') {
@@ -151,9 +169,12 @@ function begin({
     detach() {
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('online', onOnline)
+      window.removeEventListener('storage', onStorage)
       for (const { timer } of otherWrites.values()) clearTimeout(timer)
       otherWrites.clear()
-      channel?.close()
+      const currentChannel = channel
+      channel = undefined
+      currentChannel?.close()
     },
   }
   installDeviceSeam(seam)
@@ -162,13 +183,16 @@ function begin({
 
 async function end(status?: DeviceStoreStatus) {
   const current = running
-  if (!current) return
+  if (!current) return true
   running = undefined
   installDeviceSeam(undefined)
   current.detach()
-  await current.controller.stop(status)
-  // A controller that a 401 had already stopped publishes nothing more.
-  publishDeviceStoreStatus(status ?? { state: 'off' })
+  return current.controller.stop(status)
+}
+
+function stopForRemoteSignOut() {
+  signedOut = true
+  void end({ state: 'signed-out' })
 }
 
 /**
@@ -178,6 +202,7 @@ async function end(status?: DeviceStoreStatus) {
  * sign-out and a 401 stop.
  */
 export function enterSignedInPage(): () => void {
+  signedOut = false
   signedInPages += 1
   for (const listener of [...sessionListeners]) listener()
   let left = false
@@ -196,8 +221,9 @@ export function enterSignedInPage(): () => void {
 export function startDeviceStore(options: DeviceStoreOptions): () => void {
   if (typeof window === 'undefined') return () => undefined
   const apply = () => {
-    if (deviceStoreSetting() !== 'on') void end()
-    else if (signedInPages > 0) begin(options)
+    if (deviceStoreSetting() !== 'on') {
+      if (running) void clearCopy('off')
+    } else if (signedInPages > 0 && !signedOut) begin(options)
   }
   apply()
   sessionListeners.add(apply)
@@ -212,17 +238,66 @@ export function startDeviceStore(options: DeviceStoreOptions): () => void {
  * Sign-out (DEVICE-45): deletes the copy held by this tab and tells the tab
  * holding it to delete it, before the page navigates.
  */
-export async function clearDeviceStore(): Promise<void> {
-  if (typeof window === 'undefined' || deviceStoreSetting() !== 'on') return
-  if (typeof BroadcastChannel === 'function') {
-    const channel = new BroadcastChannel(channelName)
-    channel.postMessage(signedOutMessage)
-    channel.close()
+export function clearDeviceStore(): Promise<boolean> {
+  if (typeof window === 'undefined') return Promise.resolve(true)
+  if (clearingSignOut) return clearingSignOut
+  signedOut = true
+  clearingSignOut = clearCopy('signed-out')
+    .catch(() => false)
+    .finally(() => {
+      clearingSignOut = undefined
+    })
+  return clearingSignOut
+}
+
+async function clearCopy(state: 'off' | 'signed-out'): Promise<boolean> {
+  const hasStorage = hasDeviceCopyStorage()
+  const knownCopy = hasKnownDeviceCopy()
+  const optedIn = deviceStoreSetting() === 'on'
+  const canDelete = hasStorage && hasDeviceCopyLock()
+  if (canDelete || knownCopy) requestDeviceCopyRemoval(state)
+  if (state === 'signed-out' && (running || optedIn || knownCopy))
+    announceSignOut()
+
+  const stopping = end({ state })
+  const abort = new AbortController()
+  const cleanup = hasStorage
+    ? removeDeviceCopyWhenIdle(abort.signal).catch(
+        () => !canDelete && !knownCopy && !optedIn,
+      )
+    : stopping.then((stopped) => stopped && !knownCopy)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const deleted = await Promise.race([
+      Promise.all([stopping, cleanup]).then(([, result]) => result),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), SIGN_OUT_WAIT_MS)
+      }),
+    ])
+    if (!deleted && !canDelete && !knownCopy) requestDeviceCopyRemoval(state)
+    if (!running)
+      publishDeviceStoreStatus(
+        deleted ? { state } : { state: 'error', error: 'removal-failed' },
+      )
+    return deleted
+  } finally {
+    clearTimeout(timer)
+    abort.abort()
   }
-  await Promise.race([
-    end({ state: 'signed-out' }),
-    new Promise<void>((resolve) => setTimeout(resolve, SIGN_OUT_WAIT_MS)),
-  ])
+}
+
+function announceSignOut() {
+  if (typeof BroadcastChannel !== 'function') return
+  try {
+    const channel = new BroadcastChannel(channelName)
+    try {
+      channel.postMessage(signedOutMessage)
+    } finally {
+      channel.close()
+    }
+  } catch {
+    // Other tabs also see the removal request through localStorage.
+  }
 }
 
 /** Refresh: brings the copy up to date before mounted reads refetch; nothing while the store is off. */

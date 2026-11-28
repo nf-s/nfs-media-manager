@@ -28,7 +28,13 @@ import {
   FeedUnreachableError,
   storeErrorOf,
 } from './device-store/errors'
-import { StoreErrorSchema, WorkerMessageSchema } from './device-store/protocol'
+import { createWorkerHost } from './device-store/host'
+import {
+  STORE_DIRECTORY,
+  STORE_LOCK,
+  StoreErrorSchema,
+  WorkerMessageSchema,
+} from './device-store/protocol'
 import { deviceSeam, installDeviceSeam } from './device-store/seam'
 import { clearSessionData } from './logout'
 import { setDeviceStoreSetting } from './device-store/setting'
@@ -139,6 +145,7 @@ function browserGlobals(t: TestContext) {
     localStorage: {
       getItem: (key: string) => saved.get(key) ?? null,
       setItem: (key: string, value: string) => saved.set(key, value),
+      removeItem: (key: string) => saved.delete(key),
     },
     addEventListener: target.addEventListener.bind(target),
     removeEventListener: target.removeEventListener.bind(target),
@@ -573,6 +580,218 @@ test('sign-out deletes the copy before navigating and leaves the API in charge',
   stopFollowing()
 })
 
+function mockCopyStorage(t: TestContext, owner = Promise.resolve()) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  let notifyRemoval: () => void = () => undefined
+  const removed = new Promise<void>((resolve) => {
+    notifyRemoval = resolve
+  })
+  const storage: { copyExists: boolean; removeError?: DOMException } = {
+    copyExists: true,
+  }
+  let queued = owner
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      locks: {
+        async request(
+          name: string,
+          options: LockOptions,
+          task: (lock: Lock) => Promise<unknown>,
+        ) {
+          assert.equal(name, STORE_LOCK)
+          const prior = queued
+          let release: () => void = () => undefined
+          queued = new Promise<void>((resolve) => {
+            release = resolve
+          })
+          await prior
+          try {
+            options.signal?.throwIfAborted()
+            return await task({ name, mode: 'exclusive' })
+          } finally {
+            release()
+          }
+        },
+      },
+      storage: {
+        async getDirectory() {
+          return {
+            async getDirectoryHandle(name: string) {
+              assert.equal(name, STORE_DIRECTORY)
+              if (!storage.copyExists)
+                throw new DOMException('', 'NotFoundError')
+              return { name }
+            },
+            async removeEntry(name: string, options: FileSystemRemoveOptions) {
+              assert.equal(name, STORE_DIRECTORY)
+              assert.equal(options.recursive, true)
+              if (storage.removeError) throw storage.removeError
+              if (!storage.copyExists)
+                throw new DOMException('', 'NotFoundError')
+              storage.copyExists = false
+              notifyRemoval()
+            },
+          }
+        },
+      },
+    },
+  })
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'navigator', original)
+  })
+  return Object.assign(storage, { removed })
+}
+
+test('sign-out deletes a saved copy even when this page has no controller', async (t) => {
+  browserGlobals(t)
+  const storage = mockCopyStorage(t)
+  for (const setting of ['on', 'off'] satisfies Array<'on' | 'off'>) {
+    setDeviceStoreSetting(setting)
+    storage.copyExists = true
+    assert.equal(deviceSeam(), undefined)
+    await clearSessionData(new QueryClient(), (path, copyCleared) => {
+      assert.equal(storage.copyExists, false)
+      assert.equal(copyCleared, true)
+      assert.equal(path, '/login')
+    })
+  }
+  assert.equal(await clearDeviceStore(), true)
+})
+
+test(
+  'an API 401 clears an existing copy before a controller has started',
+  { timeout: 1_000 },
+  async (t) => {
+    browserGlobals(t)
+    const storage = mockCopyStorage(t)
+    mockApi(t, 401)
+    setDeviceStoreSetting('on')
+    assert.equal(deviceSeam(), undefined)
+    await assert.rejects(fetchApiData('', '/api/v1/jobs', z.unknown()), {
+      statusCode: 401,
+    })
+    await storage.removed
+    assert.equal(storage.copyExists, false)
+  },
+)
+
+test('sign-out waits for the actual copy owner to release the lock', async (t) => {
+  browserGlobals(t)
+  setDeviceStoreSetting('on')
+  let release: () => void = () => undefined
+  const owner = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const storage = mockCopyStorage(t, owner)
+  let navigated = false
+  const logout = clearSessionData(new QueryClient(), () => {
+    navigated = true
+  })
+  await settle()
+  try {
+    assert.equal(storage.copyExists, true)
+    assert.equal(navigated, false)
+  } finally {
+    release()
+    await logout
+  }
+  assert.equal(storage.copyExists, false)
+  assert.equal(navigated, true)
+})
+
+test('sign-out finishes after three seconds if the other tab still owns the copy', async (t) => {
+  browserGlobals(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  setDeviceStoreSetting('on')
+  let release: () => void = () => undefined
+  const owner = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const storage = mockCopyStorage(t, owner)
+  const receipts: boolean[] = []
+  const logout = clearSessionData(new QueryClient(), (path, copyCleared) => {
+    assert.equal(path, '/login')
+    receipts.push(copyCleared)
+  })
+  await settle()
+  assert.deepEqual(receipts, [])
+  t.mock.timers.tick(3_000)
+  await logout
+  assert.deepEqual(receipts, [false])
+  release()
+  await settle()
+  assert.equal(storage.copyExists, true)
+})
+
+test('sign-out reports a failed removal and the next host deletes the old copy before opening', async (t) => {
+  browserGlobals(t)
+  const storage = mockCopyStorage(t)
+  storage.removeError = new DOMException('', 'SecurityError')
+  setDeviceStoreSetting('on')
+  await clearSessionData(new QueryClient(), (path, copyCleared) => {
+    assert.equal(path, '/login')
+    assert.equal(copyCleared, false)
+  })
+  assert.deepEqual(deviceStoreStatus(), {
+    state: 'error',
+    error: 'removal-failed',
+  })
+  assert.equal(storage.copyExists, true)
+
+  const observedCopies: boolean[] = []
+  class UnavailableWorker {
+    constructor() {
+      observedCopies.push(storage.copyExists)
+      throw new Error('Workers are unavailable in this test')
+    }
+  }
+  Object.defineProperty(globalThis, 'Worker', {
+    configurable: true,
+    value: UnavailableWorker,
+  })
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, 'Worker')
+  })
+  const eventHandlers = {
+    otherTab() {},
+    verified() {},
+    progress() {},
+  }
+  assert.deepEqual(await createWorkerHost('').open(eventHandlers), {
+    kind: 'failed',
+    error: 'removal-failed',
+  })
+  assert.deepEqual(observedCopies, [])
+
+  storage.removeError = undefined
+  assert.deepEqual(await createWorkerHost('').open(eventHandlers), {
+    kind: 'unavailable',
+  })
+  assert.deepEqual(observedCopies, [false])
+})
+
+test('sign-out distinguishes an absent copy from one it cannot remove without Web Locks', async (t) => {
+  browserGlobals(t)
+  const storage = mockCopyStorage(t)
+  Reflect.deleteProperty(navigator, 'locks')
+  setDeviceStoreSetting('off')
+  storage.copyExists = false
+  assert.equal(await clearDeviceStore(), true)
+  storage.copyExists = true
+  assert.equal(await clearDeviceStore(), false)
+  assert.equal(storage.copyExists, true)
+
+  Reflect.deleteProperty(navigator, 'storage')
+  assert.equal(await clearDeviceStore(), false)
+})
+
+test('sign-out succeeds without OPFS when there is no known copy or pending removal', async (t) => {
+  browserGlobals(t)
+  setDeviceStoreSetting('on')
+  assert.equal(await clearDeviceStore(), true)
+})
+
 test('reads that are not library reads go to the API at page start without waiting for the copy', async (t) => {
   const calls = mockApi(t)
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
@@ -647,6 +866,21 @@ async function startSignedIn(t: TestContext, host: FakeHost) {
   )
   await settle()
 }
+
+test('an unauthorized library write preserves its 401 when the store stops', async (t) => {
+  mockApi(t, 401)
+  const host = fakeHost()
+  await startSignedIn(t, host)
+  await assert.rejects(
+    fetchApiData('', '/api/v1/films/example', z.unknown(), {
+      method: 'PATCH',
+      body: '{}',
+    }),
+    { statusCode: 401 },
+  )
+  await settle()
+  assert.equal(host.destroyed, 1)
+})
 
 test('a write in another tab holds reads on the API in the tab holding the copy until a sync after it has settled', async (t) => {
   const calls = mockApi(t)
@@ -807,7 +1041,9 @@ test('rows the client schema rejects end the fill not ready, with no refill unti
     refreshLibraryQueries: () => undefined,
     isVisible: () => true,
   })
-  t.after(() => next.stop())
+  t.after(async () => {
+    await next.stop()
+  })
   await next.start()
   await settle()
   assert.equal(host.syncs, 2)

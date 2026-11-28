@@ -230,6 +230,13 @@ describe('device pairing', () => {
     ).toBe(401)
   })
 
+  it('rejects oversized exchanges before consuming the pairing code', async () => {
+    const { code } = await pair()
+    const oversized = await exchange({ code, deviceName: 'a'.repeat(2048) })
+    expect(oversized.status).toBe(413)
+    expect((await exchange({ code, deviceName: 'Phone' })).status).toBe(201)
+  })
+
   it('rejects expired, wrong and malformed codes', async () => {
     const keysBefore = await databaseClient.$count(schema.apikey)
     const expired = await pair()

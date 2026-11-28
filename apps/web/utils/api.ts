@@ -63,7 +63,15 @@ export async function fetchApiData<TSchema extends z.ZodTypeAny>(
   try {
     return await requestApiData(apiBaseUrl, path, dataSchema, errorData, init, {
       onAnswer,
-      unauthorized: device ? () => device.unauthorized() : undefined,
+      unauthorized() {
+        const current = deviceSeam() ?? device
+        if (current) current.unauthorized()
+        else if (typeof window !== 'undefined') {
+          void import('./device-store/bootstrap')
+            .then(({ clearDeviceStore }) => clearDeviceStore())
+            .catch(() => undefined)
+        }
+      },
     })
   } finally {
     settle?.()

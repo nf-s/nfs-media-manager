@@ -30,6 +30,7 @@ export const storeErrorText: Record<StoreError, string> = {
   'storage-full': 'Storage in this browser is full.',
   unreadable:
     'The copy could not be read. Retry deletes it and fills it again.',
+  'removal-failed': 'The browser could not delete the library copy.',
   unreachable: 'The server could not be reached.',
   failed: 'The copy could not be updated.',
 }
@@ -39,6 +40,12 @@ export function deviceStoreStatusText(
   setting: Setting,
   status: DeviceStoreStatus,
 ): string {
+  if (
+    setting === 'off' &&
+    status.state === 'error' &&
+    status.error === 'removal-failed'
+  )
+    return storeErrorText[status.error]
   if (setting === 'off')
     return 'When on, Browse pages read a copy of the library saved in this browser.'
   switch (status.state) {
@@ -60,7 +67,7 @@ export function deviceStoreStatusText(
     case 'error':
       return `${storeErrorText[status.error]} Browse pages read from the server.`
     case 'signed-out':
-      return 'The copy was deleted at sign-out.'
+      return 'Signed out.'
   }
 }
 

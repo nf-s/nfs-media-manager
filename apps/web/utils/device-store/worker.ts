@@ -209,6 +209,8 @@ async function destroy(id: number) {
   source = undefined
   try {
     await current?.destroy()
+  } catch {
+    // The host terminates this Worker and checks removal of the entire OPFS directory.
   } finally {
     post({ type: 'destroyed', id })
   }

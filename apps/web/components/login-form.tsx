@@ -24,9 +24,14 @@ export default function LoginForm() {
   )
   useEffect(() => {
     try {
-      if (window.sessionStorage.getItem('sign-out-confirmed') !== 'yes') return
+      const receipt = window.sessionStorage.getItem('sign-out-confirmed')
+      if (receipt === null) return
       window.sessionStorage.removeItem('sign-out-confirmed')
-      toast.success('Signed out')
+      if (receipt === 'copy-removal-failed')
+        toast.error(
+          'Signed out. The browser could not confirm deletion of the library copy.',
+        )
+      else if (receipt === 'yes') toast.success('Signed out')
     } catch {
       // Storage is optional for the sign-out receipt.
     }

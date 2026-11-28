@@ -1,4 +1,11 @@
 import { resolveLibraryRead } from '@repo/library-source/resolve'
+import {
+  hasDeviceCopyLock,
+  hasDeviceCopyStorage,
+  noteDeviceCopyOpened,
+  removeDeviceCopy,
+  removePendingDeviceCopy,
+} from './cleanup'
 import type {
   DeviceStoreHost,
   HostEvents,
@@ -7,7 +14,6 @@ import type {
   HostSyncOutcome,
 } from './controller'
 import {
-  STORE_DIRECTORY,
   STORE_LOCK,
   WorkerMessageSchema,
   type HostMessage,
@@ -21,36 +27,16 @@ import {
  * tab waits for the lock and reads from the API meanwhile (DEVICE-41).
  */
 
-const DESTROY_TIMEOUT_MS = 3_000
-/** The pool's files close a moment after its Worker stops. */
-const REMOVE_RETRY_MS = [100, 250, 500, 1_000]
-
-function wait(ms: number) {
-  return new Promise<void>((resolve) => setTimeout(resolve, ms))
-}
+/** Leave time to remove the pool within the sign-out wait if the Worker does not answer. */
+const DESTROY_TIMEOUT_MS = 1_000
 
 function supportsDeviceStore() {
   return (
     typeof Worker === 'function' &&
     typeof WebAssembly === 'object' &&
-    typeof navigator.locks?.request === 'function' &&
-    typeof navigator.storage?.getDirectory === 'function'
+    hasDeviceCopyLock() &&
+    hasDeviceCopyStorage()
   )
-}
-
-/** Deletes the pool's directory, the copy and the pool's spare files with it. */
-async function removeStoreDirectory() {
-  const root = await navigator.storage.getDirectory()
-  for (const delay of [0, ...REMOVE_RETRY_MS]) {
-    if (delay > 0) await wait(delay)
-    try {
-      await root.removeEntry(STORE_DIRECTORY, { recursive: true })
-      return
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'NotFoundError')
-        return
-    }
-  }
 }
 
 function take<Value>(map: Map<number, Value>, id: number): Value | undefined {
@@ -66,6 +52,8 @@ export function createWorkerHost(apiBaseUrl: string): DeviceStoreHost {
   const destroys = new Map<number, () => void>()
   let worker: Worker | undefined
   let release: (() => void) | undefined
+  let preparing: Promise<void> | undefined
+  let destroying: Promise<void> | undefined
   let opening: ((result: HostOpenResult) => void) | undefined
   let events: HostEvents | undefined
   let nextId = 0
@@ -91,6 +79,7 @@ export function createWorkerHost(apiBaseUrl: string): DeviceStoreHost {
     const message = parsed.data
     switch (message.type) {
       case 'opened':
+        noteDeviceCopyOpened()
         opening?.({
           kind: 'opened',
           ready: message.ready,
@@ -142,7 +131,7 @@ export function createWorkerHost(apiBaseUrl: string): DeviceStoreHost {
           STORE_LOCK,
           ifAvailable ? { ifAvailable: true } : { signal: waiting.signal },
           (lock) => {
-            if (!lock) {
+            if (!lock || waiting.signal.aborted) {
               resolve(false)
               return undefined
             }
@@ -161,6 +150,35 @@ export function createWorkerHost(apiBaseUrl: string): DeviceStoreHost {
     release = undefined
   }
 
+  async function destroy() {
+    waiting.abort()
+    const current = worker
+    worker = undefined
+    try {
+      if (preparing) await preparing.catch(() => undefined)
+      if (current) {
+        const id = nextId++
+        let timeout: ReturnType<typeof setTimeout> | undefined
+        try {
+          await new Promise<void>((resolve) => {
+            timeout = setTimeout(resolve, DESTROY_TIMEOUT_MS)
+            destroys.set(id, resolve)
+            post(current, { type: 'destroy', id })
+          })
+        } catch {
+          // Terminating still closes the access handles for directory removal.
+        } finally {
+          clearTimeout(timeout)
+          current.terminate()
+          failPending('failed')
+        }
+      }
+      if (release) await removeDeviceCopy()
+    } finally {
+      freeLock()
+    }
+  }
+
   return {
     async open(handlers) {
       events = handlers
@@ -173,10 +191,18 @@ export function createWorkerHost(apiBaseUrl: string): DeviceStoreHost {
       } catch {
         return { kind: 'stopped' }
       }
-      if (waiting.signal.aborted) {
+      if (waiting.signal.aborted) return { kind: 'stopped' }
+      preparing = removePendingDeviceCopy()
+      try {
+        await preparing
+      } catch {
+        if (waiting.signal.aborted) return { kind: 'stopped' }
         freeLock()
-        return { kind: 'stopped' }
+        return { kind: 'failed', error: 'removal-failed' }
+      } finally {
+        preparing = undefined
       }
+      if (waiting.signal.aborted) return { kind: 'stopped' }
       let started: Worker
       try {
         started = new Worker(new URL('./worker.ts', import.meta.url), {
@@ -220,24 +246,8 @@ export function createWorkerHost(apiBaseUrl: string): DeviceStoreHost {
         post(current, { type: 'sync', id })
       })
     },
-    async destroy() {
-      waiting.abort()
-      const current = worker
-      worker = undefined
-      if (current) {
-        const id = nextId++
-        await Promise.race([
-          new Promise<void>((resolve) => {
-            destroys.set(id, resolve)
-            post(current, { type: 'destroy', id })
-          }),
-          wait(DESTROY_TIMEOUT_MS),
-        ])
-        current.terminate()
-        failPending('failed')
-        await removeStoreDirectory().catch(() => undefined)
-      }
-      freeLock()
+    destroy() {
+      return (destroying ??= destroy())
     },
   }
 }
