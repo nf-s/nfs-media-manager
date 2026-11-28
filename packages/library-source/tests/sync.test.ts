@@ -126,14 +126,33 @@ describe.each(drivers)('sync on $name', ({ open }) => {
       syncedAt: 1000,
     })
     expect(progress.filter((update) => update.entity === 'track')).toEqual([
-      { phase: 'snapshot', entity: 'track', rowsApplied: 4, done: false },
-      { phase: 'snapshot', entity: 'track', rowsApplied: 6, done: false },
-      { phase: 'snapshot', entity: 'track', rowsApplied: 7, done: false },
+      {
+        phase: 'snapshot',
+        entity: 'track',
+        rowsApplied: 4,
+        fill: { rowsSaved: 4, rowsTotal: 12 },
+        done: false,
+      },
+      {
+        phase: 'snapshot',
+        entity: 'track',
+        rowsApplied: 6,
+        fill: { rowsSaved: 6, rowsTotal: 12 },
+        done: false,
+      },
+      {
+        phase: 'snapshot',
+        entity: 'track',
+        rowsApplied: 7,
+        fill: { rowsSaved: 7, rowsTotal: 12 },
+        done: false,
+      },
     ])
     expect(progress.at(-1)).toEqual({
       phase: 'changes',
       entity: null,
       rowsApplied: 12,
+      fill: null,
       done: true,
     })
   })
@@ -317,6 +336,29 @@ describe.each(drivers)('sync on $name', ({ open }) => {
     )
   })
 
+  it('finishes a fill interrupted after its last snapshot page', async () => {
+    seedFeed(feed, 5)
+    const offline = (path: string) =>
+      path.includes('/changes')
+        ? Promise.reject(new Error('Simulated lost connection'))
+        : feed.transport(path)
+    await expect(syncStore(driver, offline, { pageSize: 2 })).rejects.toThrow(
+      'Simulated lost connection',
+    )
+    const stopped = await readStoreStatus(driver)
+    expect(stopped.phase).toBe('filling')
+    expect(await count(driver, 'track')).toBe(5)
+
+    feed.requests.length = 0
+    const result = await syncStore(driver, feed.transport, { pageSize: 2 })
+    expect(result).toMatchObject({ status: 'synced', refilled: false })
+    expect(feed.requests.some((path) => path.includes('/snapshot'))).toBe(false)
+    expect((await readStoreStatus(driver)).ready).toBe(true)
+    expect(await storedTracks(driver)).toEqual(
+      expectedTracks(['track-1', 'track-2', 'track-3', 'track-4', 'track-5']),
+    )
+  })
+
   it('leaves the store alone while the feed is not ready', async () => {
     feed.ready = false
     expect(await syncStore(driver, feed.transport)).toEqual({
@@ -333,7 +375,7 @@ describe.each(drivers)('sync on $name', ({ open }) => {
     ])
     expect(second).toBe(first)
     expect(
-      feed.requests.filter((path) => path.endsWith('/state')),
+      feed.requests.filter((path) => path.includes('/state')),
     ).toHaveLength(1)
   })
 

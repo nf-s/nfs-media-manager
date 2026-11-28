@@ -40,6 +40,7 @@ export {
 export {
   clearStore,
   openStore,
+  readSavedFillRows,
   readStoreStatus,
   type StoreStatus,
 } from './store'
@@ -48,6 +49,7 @@ export {
   FeedError,
   syncStore,
   type FeedTransport,
+  type FillProgress,
   type SyncOptions,
   type SyncProgress,
   type SyncResult,

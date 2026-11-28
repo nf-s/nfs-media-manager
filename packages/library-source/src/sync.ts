@@ -13,6 +13,8 @@ import { applyRows } from './apply'
 import type { SqliteDriver, SqliteExecutor } from './driver'
 import { createTextFold, isFoldRow, parseTextFold, readFoldRow } from './fold'
 import {
+  countAllStoredRows,
+  countStoredRows,
   prepareStore,
   readSyncState,
   rebuildSchema,
@@ -35,7 +37,19 @@ export type SyncProgress = {
   entity: DeviceEntity | null
   /** Rows applied by this call so far. */
   rowsApplied: number
+  /** Set while the call fills the store, until the fill has caught up with the change feed. */
+  fill: FillProgress | null
   done: boolean
+}
+
+export type FillProgress = {
+  /**
+   * Feed rows the store holds, counted from its tables: rows saved before
+   * an interruption are included, and it never falls during a fill.
+   */
+  rowsSaved: number
+  /** The feed's live rows when this call read its state; null when the server does not say. */
+  rowsTotal: number | null
 }
 
 export type SyncOptions = {
@@ -82,8 +96,10 @@ const running = new WeakMap<SqliteDriver, Promise<SyncResult>>()
  * reader sees the previous complete state or the next. A `reset`, another
  * epoch, another row version or a changed `fold` row clears the store and
  * fills it again. A failure leaves the last committed page in place and
- * rejects; the next call resumes from there. A clear while the call runs
- * ends it with `cleared` before its next write.
+ * rejects; the next call, on this connection or a later one, resumes from
+ * there: the snapshot at the entity and sequence stored with that page,
+ * or the change feed when every snapshot page is in. A clear while the
+ * call runs ends it with `cleared` before its next write.
  *
  * Calls for the same driver while one is running share its result, except
  * that a call sharing a run that ends with `cleared` starts a new one.
@@ -162,9 +178,11 @@ async function runSync(
   let generation = await prepareStore(driver)
 
   for (let attempt = 0; attempt <= MAX_RESTARTS; attempt += 1) {
-    const feed = DeviceFeedStateSchema.parse(
-      await transport(`${FEED_PATH}/state`),
-    )
+    const stored = await readSyncState(driver)
+    if (stored.generation !== generation) throw new StoreCleared()
+    // The total is asked for only by a call that fills: an ordinary sync
+    // sends the plain state read.
+    let feed = await readFeedState(transport, stored.phase !== 'ready')
     if (!feed.ready) return { status: 'feed-not-ready' }
     if (feed.rowVersion !== DEVICE_ROW_VERSION) {
       await rebuild(driver, generation)
@@ -176,17 +194,49 @@ async function runSync(
     let state = await readSyncState(driver)
     if (state.generation !== generation) throw new StoreCleared()
     if (needsRefill(state, feed)) {
+      if (feed.rows === undefined) {
+        const counted = await readFeedState(transport, true)
+        if (counted.ready && counted.rowVersion === DEVICE_ROW_VERSION)
+          feed = counted
+      }
       state = await startFill(driver, generation, feed)
       generation = state.generation
       refilled = true
     }
 
+    // Rows saved come from the store's tables, so a call that resumes a
+    // fill starts from what earlier calls saved.
+    const counts =
+      state.phase === 'filling' ? await countAllStoredRows(driver) : null
+    const fillProgress = (): FillProgress | null =>
+      counts === null
+        ? null
+        : { rowsSaved: sumRows(counts), rowsTotal: feed.rows ?? null }
     if (state.phase === 'filling') {
+      report({
+        phase: state.fill_entity === null ? 'changes' : 'snapshot',
+        entity: state.fill_entity,
+        rowsApplied,
+        fill: fillProgress(),
+        done: false,
+      })
+    }
+
+    // A fill whose every snapshot page is in has no entity left: it only
+    // has the change feed to catch up with.
+    if (state.phase === 'filling' && state.fill_entity !== null) {
       const filled = await pageSnapshots(driver, transport, state, {
         pageSize,
-        report: (entity, applied) => {
+        report: (entity, applied, saved) => {
           rowsApplied += applied
-          report({ phase: 'snapshot', entity, rowsApplied, done: false })
+          counts?.set(entity, saved)
+          report({
+            phase: 'snapshot',
+            entity,
+            rowsApplied,
+            fill: fillProgress(),
+            done: false,
+          })
         },
       })
       if (filled === 'reset') {
@@ -201,14 +251,26 @@ async function runSync(
       now,
       report: (applied) => {
         rowsApplied += applied
-        report({ phase: 'changes', entity: null, rowsApplied, done: false })
+        report({
+          phase: 'changes',
+          entity: null,
+          rowsApplied,
+          fill: fillProgress(),
+          done: false,
+        })
       },
     })
     if (caughtUp === 'reset' || caughtUp === 'fold-changed') {
       generation = await rebuild(driver, generation)
       continue
     }
-    report({ phase: 'changes', entity: null, rowsApplied, done: true })
+    report({
+      phase: 'changes',
+      entity: null,
+      rowsApplied,
+      fill: null,
+      done: true,
+    })
     return {
       status: 'synced',
       refilled,
@@ -217,6 +279,22 @@ async function runSync(
     }
   }
   throw new FeedError('The feed kept asking for a reset.')
+}
+
+/** The feed's state; `withRows` also asks for its count of live rows, the size of a fill. */
+async function readFeedState(
+  transport: FeedTransport,
+  withRows: boolean,
+): Promise<DeviceFeedState> {
+  return DeviceFeedStateSchema.parse(
+    await transport(`${FEED_PATH}/state${withRows ? '?rows=true' : ''}`),
+  )
+}
+
+function sumRows(counts: ReadonlyMap<DeviceEntity, number>): number {
+  let rows = 0
+  for (const count of counts.values()) rows += count
+  return rows
 }
 
 function needsRefill(state: SyncStateRow, feed: DeviceFeedState): boolean {
@@ -261,7 +339,8 @@ async function pageSnapshots(
   start: SyncStateRow,
   options: {
     pageSize: number
-    report: (entity: DeviceEntity, applied: number) => void
+    /** `saved` is the entity's rows in the store once the page is committed. */
+    report: (entity: DeviceEntity, applied: number, saved: number) => void
   },
 ): Promise<SyncStateRow | 'reset'> {
   const epoch = start.epoch
@@ -296,12 +375,13 @@ async function pageSnapshots(
       fill_entity: finished ? (next ?? null) : entity,
       fill_after: finished ? 0 : page.seq,
     }
-    await write(driver, state.generation, async (tx) => {
+    const saved = await write(driver, state.generation, async (tx) => {
       await applyRows(tx, page.rows)
       await writeSyncState(tx, nextState)
+      return countStoredRows(tx, entity)
     })
     state = nextState
-    options.report(entity, page.rows.length)
+    options.report(entity, page.rows.length, saved)
     if (finished) {
       index += 1
       after = 0

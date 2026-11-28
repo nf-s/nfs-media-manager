@@ -19,6 +19,8 @@ export class FakeFeed {
   rowVersion = DEVICE_ROW_VERSION
   minSeq = 0
   seq = 0
+  /** False for a server older than the state route's `rows` parameter. */
+  countsRows = true
   readonly requests: string[] = []
   /** Runs before each request is answered, to change rows between pages. */
   beforeRequest: ((path: string) => void) | null = null
@@ -60,6 +62,9 @@ export class FakeFeed {
           seq: this.seq,
           minSeq: this.minSeq,
           rowVersion: this.rowVersion,
+          ...(this.countsRows && params.rows === 'true'
+            ? { rows: ordered.filter((row) => !row.deleted).length }
+            : {}),
         })
       case '/api/v1/device/snapshot': {
         const query = DeviceSnapshotQuerySchema.parse(params)

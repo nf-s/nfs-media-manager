@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { DeviceEntitySchema } from '@repo/schemas/device'
+import { DeviceEntitySchema, type DeviceEntity } from '@repo/schemas/device'
 import type { SqliteDriver, SqliteExecutor } from './driver'
 import { STORE_SCHEMA, STORE_SCHEMA_VERSION } from './schema'
 
@@ -112,6 +112,74 @@ export async function readStoreStatus(
     filledAt: state.filled_at,
     syncedAt: state.synced_at,
   }
+}
+
+const RowCountSchema = z.object({ rows: z.number().int().nonnegative() })
+
+/** The statement that counts the feed rows of one entity the store holds. */
+function rowCountQuery(entity: DeviceEntity): {
+  sql: string
+  params: readonly string[]
+} {
+  switch (entity) {
+    case 'track':
+    case 'album':
+    case 'film':
+    case 'artist':
+    case 'playlist':
+    case 'library_playlist':
+    case 'playlist_job':
+    case 'tag':
+    case 'tag_key':
+    case 'meta':
+      return { sql: `SELECT count(*) AS rows FROM ${entity}`, params: [] }
+    case 'scrobble_name':
+    case 'album_plays':
+    case 'artist_plays':
+      return {
+        sql: 'SELECT count(*) AS rows FROM play_set WHERE entity = ?',
+        params: [entity],
+      }
+  }
+}
+
+/** How many feed rows of `entity` the store holds: one per row a snapshot or change page saved. */
+export async function countStoredRows(
+  executor: SqliteExecutor,
+  entity: DeviceEntity,
+): Promise<number> {
+  const query = rowCountQuery(entity)
+  const [row] = await executor.all(query.sql, query.params)
+  return RowCountSchema.parse(row).rows
+}
+
+/**
+ * The feed rows the store holds, by entity: what a fill has saved, read
+ * from the tables themselves so it is right after any interruption.
+ */
+export async function countAllStoredRows(
+  executor: SqliteExecutor,
+): Promise<Map<DeviceEntity, number>> {
+  const counts = new Map<DeviceEntity, number>()
+  for (const entity of DeviceEntitySchema.options) {
+    counts.set(entity, await countStoredRows(executor, entity))
+  }
+  return counts
+}
+
+/**
+ * The rows an unfinished fill has saved, for a host to show when it opens
+ * the store, before a sync reports; null when no fill is under way.
+ */
+export async function readSavedFillRows(
+  executor: SqliteExecutor,
+): Promise<number | null> {
+  const state = await readSyncState(executor)
+  if (state.phase !== 'filling') return null
+  let rows = 0
+  for (const count of (await countAllStoredRows(executor)).values())
+    rows += count
+  return rows
 }
 
 const SYNC_STATE_SELECT = `SELECT generation, phase, epoch, row_version,
