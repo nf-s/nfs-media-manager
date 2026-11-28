@@ -973,8 +973,19 @@ export const DeviceFeedStateSchema = z.object({
   minSeq: DeviceSeqSchema,
   /** DEVICE_ROW_VERSION of the server. */
   rowVersion: z.number().int().positive(),
+  /**
+   * Live rows of every entity, the size of a fill. Only when asked for with
+   * `rows=true`; a server older than the parameter leaves it out.
+   */
+  rows: z.number().int().nonnegative().optional(),
 })
 export type DeviceFeedState = z.infer<typeof DeviceFeedStateSchema>
+
+/** `GET /api/v1/device/state`: `rows=true` adds the count of live rows, for a fill's progress. */
+export const DeviceStateQuerySchema = z.object({
+  rows: z.enum(['true', 'false']).optional(),
+})
+export type DeviceStateQuery = z.infer<typeof DeviceStateQuerySchema>
 
 export const DEVICE_PAGE_DEFAULT_ROWS = 500
 export const DEVICE_PAGE_MAX_ROWS = 2000
