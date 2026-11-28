@@ -106,6 +106,10 @@ describe('stored Track Browse invalidation', () => {
     "delete from media_item where id = 'film'",
     "update library_track set album_name = album_name where media_item_id = 'track'",
     "insert into library_track (media_item_id) values ('track') on conflict do nothing",
+    "insert into album (media_item_id) values ('release') on conflict do nothing",
+    `insert into album (media_item_id) values ('release')
+      on conflict (media_item_id) do update set track_count = excluded.track_count
+      where album.track_count = 0 and excluded.track_count > 0`,
     "insert into playlist_item (playlist_id, media_item_id, position) values ('list', 'track', 2) on conflict (playlist_id, media_item_id) do update set position = excluded.position",
     "delete from playlist_item where playlist_id = 'missing'",
     "insert into lastfm_track_link values ('fixture-listener', 'artist', 'title', 'track', 'exact') on conflict do nothing",
@@ -132,6 +136,20 @@ describe('stored Track Browse invalidation', () => {
   ])('preserves the cache for %s', async (statement) => {
     await pool.query(statement)
     await expectMarkers(0)
+  })
+
+  it('marks Track facets when an album upsert inserts alongside a conflict', async () => {
+    await pool.query(`
+      insert into media_item (id, slug, media_type, title)
+      values ('new-release', 'new-release', 'album', 'New release')
+    `)
+    await clearMarkers()
+    await pool.query(`
+      insert into album (media_item_id) values ('release'), ('new-release')
+      on conflict (media_item_id) do update set track_count = excluded.track_count
+      where album.track_count = 0 and excluded.track_count > 0
+    `)
+    await expectMarkers(1, 0)
   })
 
   it('preserves both caches when a film provider reapplies an existing actor', async () => {

@@ -228,6 +228,7 @@ it('plans a merge into the track with its own identity', async () => {
 
 it('merges at once, then undoes and makes the change again', async () => {
   const before = await trackRow(spotifyTrack)
+  await pool.query('delete from track_facet_dirty')
   logQuery.mockClear()
   const merged = await mergeTracks({
     trackIds: [misspelt.id, spotifyTrack],
@@ -243,6 +244,10 @@ it('merges at once, then undoes and makes the change again', async () => {
         query.includes('as listed_album_ids'),
     ),
   ).toBe(false)
+  const { rows: facetMarkers } = await pool.query(
+    'select count(*)::int as count from track_facet_dirty',
+  )
+  expect(facetMarkers).toEqual([{ count: 1 }])
   expect(merged).toMatchObject({
     kind: 'track',
     action: 'merge',
