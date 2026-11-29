@@ -171,6 +171,55 @@ it('bounds a device changes page and a snapshot page', async () => {
   })
 })
 
+const PlanNodeSchema: z.ZodType<PlanNode> = z.lazy(() =>
+  z.object({
+    'Node Type': z.string(),
+    'Relation Name': z.string().optional(),
+    'Index Name': z.string().optional(),
+    'Heap Fetches': z.number().optional(),
+    Plans: z.array(PlanNodeSchema).default([]),
+  }),
+)
+type PlanNode = {
+  'Node Type': string
+  'Relation Name'?: string
+  'Index Name'?: string
+  'Heap Fetches'?: number
+  Plans: PlanNode[]
+}
+
+it('bounds the device state with its count of live rows', async () => {
+  const { readDeviceFeedState } = await import('@/services/device-feed')
+  await checkBudget('device state', 10, 1, async () => {
+    expect(await readDeviceFeedState()).not.toHaveProperty('rows')
+  })
+  const scans: PlanNode[] = []
+  const visit = (node: PlanNode) => {
+    if (node['Relation Name'] === 'device_row') scans.push(node)
+    node.Plans.forEach(visit)
+  }
+  // The fixture's twenty thousand live rows are counted from the partial
+  // index of live rows, without reading the table: about 106 blocks.
+  await checkBudget(
+    'device state with rows',
+    120,
+    1,
+    async () => {
+      expect(await readDeviceFeedState(true)).toMatchObject({ rows: 20_000 })
+    },
+    undefined,
+    (plan) => visit(PlanNodeSchema.parse(plan)),
+  )
+  expect(
+    scans.find(
+      (scan) => scan['Index Name'] === 'device_row_live_entity_seq_idx',
+    ),
+  ).toMatchObject({ 'Node Type': 'Index Only Scan', 'Heap Fetches': 0 })
+  expect(scans.every((scan) => scan['Node Type'] === 'Index Only Scan')).toBe(
+    true,
+  )
+})
+
 it('bounds the device state after many marks were rendered, before a vacuum', async () => {
   const { readDeviceFeedState } = await import('@/services/device-feed')
   await pool.query(`insert into device_dirty (entity, id)

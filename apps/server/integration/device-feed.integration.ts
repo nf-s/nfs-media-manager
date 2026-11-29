@@ -150,8 +150,8 @@ async function request(path: string, headers: Record<string, string> = {}) {
 
 const bearer = (key: string) => ({ authorization: `Bearer ${key}` })
 
-async function feedState(headers = bearer(deviceKey)) {
-  const response = await request('/api/v1/device/state', headers)
+async function feedState(headers = bearer(deviceKey), query = '') {
+  const response = await request(`/api/v1/device/state${query}`, headers)
   expect(response.status).toBe(200)
   return z.object({ data: DeviceFeedStateSchema }).parse(await response.json())
     .data
@@ -410,6 +410,40 @@ describe('device feed', () => {
     const back = await storedSeq('album_plays', 'album-1')
     expect(back?.deleted).toBe(false)
     expect(back?.seq).toBeGreaterThan(tombstone?.seq ?? Infinity)
+  })
+
+  it('counts the live rows of every entity only when asked', async () => {
+    const stub = stubRenderer()
+    stub.set('album_plays', 'album-1', plays(1))
+    stub.set('album_plays', 'album-2', plays(2))
+    stub.set('scrobble_name', 'name-1', plays(1))
+    await sweepAll(stub.renderer)
+    const plain = await feedState()
+    expect(plain).not.toHaveProperty('rows')
+    expect(await feedState(bearer(deviceKey), '?rows=false')).toEqual(plain)
+    expect(await feedState(bearer(deviceKey), '?rows=true')).toEqual({
+      ...plain,
+      rows: 3,
+    })
+
+    // A tombstone is not counted.
+    stub.remove('album_plays', 'album-1')
+    await mark('album_plays', 'album-1')
+    await renderDirtyDeviceRows(stub.renderer, {
+      wait: true,
+      deadline: later(),
+    })
+    const removed = await feedState(bearer(deviceKey), '?rows=true')
+    expect(removed.seq).toBeGreaterThan(plain.seq)
+    expect(removed.rows).toBe(2)
+
+    stub.set('album_plays', 'album-3', plays(3))
+    await mark('album_plays', 'album-3')
+    await renderDirtyDeviceRows(stub.renderer, {
+      wait: true,
+      deadline: later(),
+    })
+    expect((await feedState(bearer(deviceKey), '?rows=true')).rows).toBe(3)
   })
 
   it('tombstones rows the sweep no longer lists', async () => {
@@ -1493,6 +1527,7 @@ describe('device feed access', () => {
       '/api/v1/device/changes?epoch=fixture-epoch',
       '/api/v1/device/changes?epoch=fixture-epoch&since=0&limit=5000',
       '/api/v1/device/snapshot?epoch=fixture-epoch&entity=subscription',
+      '/api/v1/device/state?rows=yes',
     ])
       expect((await request(path, bearer(deviceKey))).status).toBe(422)
   })

@@ -179,16 +179,37 @@ const isReady = (
 ) =>
   state.ready && isCurrent(state) && state.built_entities >= sweepOrder.length
 
-export async function readDeviceFeedState(): Promise<DeviceFeedState> {
-  const state = await readStoredState()
-  return {
-    ready: isReady(state),
-    epoch: state.epoch,
-    seq: state.seq,
-    minSeq: state.min_seq,
-    rowVersion: DEVICE_ROW_VERSION,
-  }
+const CountedStateSchema = StoredStateSchema.extend({
+  live_rows: z.coerce.number().int().nonnegative(),
+})
+
+/** The state, and the count of live rows in the same statement. */
+async function readCountedState() {
+  const result = await db.execute(sql`select ${stateColumns},
+      (select count(*) from device_row where not deleted) as live_rows
+    from device_feed_state s where s.singleton`)
+  return CountedStateSchema.parse(result.rows[0])
 }
+
+/**
+ * The feed's state (DEVICE-06). With `rows`, also the live rows of every
+ * entity, read with the state so the count and `seq` agree.
+ */
+export async function readDeviceFeedState(
+  rows = false,
+): Promise<DeviceFeedState> {
+  if (!rows) return toFeedState(await readStoredState())
+  const state = await readCountedState()
+  return { ...toFeedState(state), rows: state.live_rows }
+}
+
+const toFeedState = (state: StoredState): DeviceFeedState => ({
+  ready: isReady(state),
+  epoch: state.epoch,
+  seq: state.seq,
+  minSeq: state.min_seq,
+  rowVersion: DEVICE_ROW_VERSION,
+})
 
 /**
  * Runs `work` in a transaction that holds the feed's write lock (DEVICE-01),

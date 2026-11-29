@@ -8,6 +8,7 @@ import {
   DeviceRowSchema,
   DeviceSnapshotQuerySchema,
   DeviceSnapshotResponseSchema,
+  DeviceStateQuerySchema,
   devicePayloadSchemas,
 } from '../src/device'
 
@@ -603,6 +604,23 @@ describe('device feed', () => {
         rowVersion: DEVICE_ROW_VERSION,
       }).seq,
     ).toBe(9)
+    expect(
+      DeviceFeedStateSchema.parse({
+        ready: true,
+        epoch: 'epoch-1',
+        seq: 9,
+        minSeq: 2,
+        rowVersion: DEVICE_ROW_VERSION,
+        rows: 4,
+      }).rows,
+    ).toBe(4)
+    expect(DeviceStateQuerySchema.parse({})).toEqual({})
+    expect(DeviceStateQuerySchema.parse({ rows: 'true' })).toEqual({
+      rows: 'true',
+    })
+    expect(DeviceStateQuerySchema.safeParse({ rows: 'yes' }).success).toBe(
+      false,
+    )
     expect(
       DeviceSnapshotQuerySchema.parse({ epoch: 'epoch-1', entity: 'track' }),
     ).toEqual({ epoch: 'epoch-1', entity: 'track', after: 0, limit: 500 })

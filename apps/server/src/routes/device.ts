@@ -8,6 +8,7 @@ import {
   DeviceFeedStateSchema,
   DeviceSnapshotQuerySchema,
   DeviceSnapshotResponseSchema,
+  DeviceStateQuerySchema,
 } from '@repo/schemas/device'
 import {
   CreatedDevicePairingSchema,
@@ -133,10 +134,11 @@ device.openapi(
     method: 'get',
     path: '/state',
     middleware: [authMiddleware()],
+    request: { query: DeviceStateQuerySchema },
     responses: {
       200: {
         description:
-          'The device feed: whether it is built, its epoch, the highest sequence and the oldest one tombstones are held from',
+          'The device feed: whether it is built, its epoch, the highest sequence and the oldest one tombstones are held from, and with rows=true its count of live rows',
         content: {
           'application/json': {
             schema: createResponseSchema(DeviceFeedStateSchema),
@@ -144,9 +146,15 @@ device.openapi(
         },
       },
       401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
     },
   }),
-  async (c) => generateJsonResponse(c, await readDeviceFeedState(), 200),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await readDeviceFeedState(c.req.valid('query').rows === 'true'),
+      200,
+    ),
 )
 
 device.openapi(
