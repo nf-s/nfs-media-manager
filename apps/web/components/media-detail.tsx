@@ -578,11 +578,12 @@ export default function MediaDetail({
   )
   const fields = useQuery({
     queryKey: [collection, 'fields'],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         `/api/v1/${collection}/fields`,
         z.array(BrowseFieldSchema),
+        { signal },
       ),
   })
   async function onSaved() {
