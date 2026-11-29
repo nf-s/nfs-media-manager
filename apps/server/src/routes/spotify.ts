@@ -8,7 +8,14 @@ import {
   SpotifyDisconnectResultSchema,
   SpotifyPlaybackTokenSchema,
   SpotifySavedAlbumsInputSchema,
+  SpotifySavedAlbumJobStateSchema,
+  SpotifySavedAlbumListingSchema,
+  SpotifySavedAlbumListQuerySchema,
+  SpotifySavedAlbumSelectionSchema,
+  SpotifySavedAlbumSyncSchema,
+  SpotifySavedAlbumStatusSchema,
 } from '@repo/schemas/spotify'
+import { ImportRunSchema } from '@repo/schemas/imports'
 import { AlbumImportPreviewSchema } from '@repo/schemas/album-imports'
 import { EnrichmentResultSchema } from '@repo/schemas/job'
 import {
@@ -24,6 +31,7 @@ import {
   SpotifyTrackSearchStatusSchema,
 } from '@repo/schemas/spotify-track-search'
 import {
+  PlaylistSyncSettingsSchema,
   SpotifyPlaylistImportInputSchema,
   SpotifyPlaylistImportsSchema,
   SpotifyPlaylistListSchema,
@@ -54,6 +62,13 @@ import {
   type SpotifyReturnTo,
 } from '@/services/spotify-oauth'
 import { previewSpotifyAlbums } from '@/services/spotify-imports'
+import { importSpotifySavedAlbumSelection } from '@/services/album-imports'
+import {
+  readSpotifySavedAlbumStatus,
+  queueSpotifySavedAlbumJob,
+} from '@/services/spotify-saved-album-job'
+import { pageSpotifySavedAlbums } from '@/services/spotify-saved-album-store'
+import { setSpotifySavedAlbumSchedule } from '@/services/spotify-saved-album-schedule'
 import {
   getSpotifyPlaylistImports,
   queueSpotifyPlaylistImports,
@@ -583,6 +598,172 @@ app.openapi(
         c.req.valid('param').trackId,
         requireOwnerUser(c).id,
       ),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/saved-albums',
+    middleware: [authMiddleware()],
+    request: { query: SpotifySavedAlbumListQuerySchema },
+    responses: {
+      200: {
+        description:
+          'Stored saved albums, current library membership and latest discovery job',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SpotifySavedAlbumListingSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+    },
+  }),
+  async (c) => {
+    const owner = requireOwnerUser(c).id
+    const [page, status] = await Promise.all([
+      pageSpotifySavedAlbums(owner, c.req.valid('query')),
+      readSpotifySavedAlbumStatus(owner),
+    ])
+    return generateJsonResponse(c, { ...page, ...status }, 200)
+  },
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/saved-albums/scan',
+    middleware: [authMiddleware(), sameOrigin],
+    request: {
+      body: {
+        required: true,
+        content: {
+          'application/json': { schema: SpotifySavedAlbumsInputSchema },
+        },
+      },
+    },
+    responses: {
+      202: {
+        description: 'Queue a saved-album discovery job',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SpotifySavedAlbumJobStateSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+      429: jsonErrorResponse('Spotify is cooling down or halted'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      {
+        job: await queueSpotifySavedAlbumJob(
+          requireOwnerUser(c).id,
+          c.req.valid('json'),
+        ),
+      },
+      202,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/saved-albums/import',
+    middleware: [authMiddleware(), sameOrigin],
+    request: {
+      body: {
+        required: true,
+        content: {
+          'application/json': { schema: SpotifySavedAlbumSelectionSchema },
+        },
+      },
+    },
+    responses: {
+      202: {
+        description: 'Add the selected saved editions to the album library',
+        content: {
+          'application/json': { schema: createResponseSchema(ImportRunSchema) },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      409: jsonErrorResponse('Import already running'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await importSpotifySavedAlbumSelection(
+        c.req.valid('json'),
+        requireOwnerUser(c).id,
+      ),
+      202,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'put',
+    path: '/saved-albums/schedule',
+    middleware: [authMiddleware(), sameOrigin],
+    request: {
+      body: {
+        required: true,
+        content: { 'application/json': { schema: PlaylistSyncSettingsSchema } },
+      },
+    },
+    responses: {
+      200: {
+        description:
+          'Update the automatic import schedule for newly saved albums',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SpotifySavedAlbumSyncSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await setSpotifySavedAlbumSchedule(
+        requireOwnerUser(c).id,
+        c.req.valid('json').schedule,
+      ),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/saved-albums/status',
+    middleware: [authMiddleware()],
+    responses: {
+      200: {
+        description: 'Latest saved-album job progress and schedule',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SpotifySavedAlbumStatusSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await readSpotifySavedAlbumStatus(requireOwnerUser(c).id),
       200,
     ),
 )

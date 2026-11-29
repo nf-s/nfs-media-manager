@@ -238,7 +238,7 @@ export const QueuedImportTaskSchema = z
     version: z.literal(1),
     mediaType: z.enum(['film', 'album']),
     previewId: z.string().min(1),
-    rows: z.array(z.number().int().nonnegative()).min(1).max(9999),
+    rows: z.array(z.number().int().nonnegative()).min(1).max(10000),
     providers: z.array(z.string().min(1)),
     confirmBroadRun: z.boolean(),
   })

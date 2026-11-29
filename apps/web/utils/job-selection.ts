@@ -42,6 +42,7 @@ import { playlistJobProgress } from './playlist-sync'
 import { ARTIST_ENRICHMENT_TASK } from '@repo/schemas/artist-profiles'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
 import { SPOTIFY_ARTIST_ALBUMS_TASK } from '@repo/schemas/spotify-artist-albums'
+import { SPOTIFY_SAVED_ALBUM_TASK } from '@repo/schemas/spotify'
 
 export function isArtistEnrichmentJob(job: Pick<Job, 'options'>): boolean {
   return getJobTask(job.options) === ARTIST_ENRICHMENT_TASK
@@ -105,6 +106,10 @@ export function isPlaylistImportJob(job: Pick<Job, 'options'>): boolean {
 
 export function isPlaylistListingJob(job: Pick<Job, 'options'>): boolean {
   return getJobTask(job.options) === SPOTIFY_PLAYLIST_LISTING_TASK
+}
+
+function isSavedAlbumListingJob(job: Pick<Job, 'options'>): boolean {
+  return getJobTask(job.options) === SPOTIFY_SAVED_ALBUM_TASK
 }
 
 export function isPlaylistAdditionJob(job: Pick<Job, 'options'>): boolean {
@@ -250,6 +255,7 @@ export function jobTaskTitle(
       : 'Spotify playlist import'
   }
   if (isPlaylistListingJob(job)) return 'Spotify playlist list'
+  if (isSavedAlbumListingJob(job)) return 'Spotify saved album list'
   if (isAlbumCollectionScanJob(job)) return 'Album collection scan'
   if (isPlaylistAdditionJob(job)) {
     const track = getJobTask(job.options) === SPOTIFY_PLAYLIST_ADD_TRACK_TASK
@@ -309,6 +315,7 @@ export function canRetryJob(job: Job): boolean {
       isArtistJob(job) ||
       isPlaylistImportJob(job) ||
       isPlaylistListingJob(job) ||
+      isSavedAlbumListingJob(job) ||
       isAlbumCollectionScanJob(job) ||
       isPlaylistAdditionJob(job))
   )

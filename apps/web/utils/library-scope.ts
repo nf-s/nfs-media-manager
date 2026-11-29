@@ -4,6 +4,7 @@ import {
   type CatalogScopeQuery,
 } from '@repo/schemas/catalog'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
+import { SPOTIFY_SAVED_ALBUM_TASK } from '@repo/schemas/spotify'
 
 export const libraryScopeLabels = {
   library: 'In library',
@@ -42,6 +43,7 @@ export const discoverySourceLabels = new Map([
   ['provider-result', 'Provider results'],
   ['import', 'Import'],
   ['album-import-preview', 'Album import preview'],
+  [SPOTIFY_SAVED_ALBUM_TASK, 'Spotify saved albums'],
   ['film-import-preview', 'Film import preview'],
   ['film-match-chosen', 'Chosen film match'],
   ['channel-uploads', 'Channel upload sync'],

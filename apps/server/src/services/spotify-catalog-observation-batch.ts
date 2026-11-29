@@ -42,7 +42,7 @@ type ResolvedObservation = Observation & {
   isrc?: string | null
   writeReference?: boolean
 }
-type BatchSource = 'search' | 'playlist-import'
+type BatchSource = 'search' | 'playlist-import' | 'saved-albums'
 
 export async function observeSpotifyCatalogEntriesIndividually(
   tx: Transaction,
@@ -57,7 +57,7 @@ export async function observeSpotifyCatalogEntriesIndividually(
       : undefined
     const trackId = await observeCatalogMedia(
       tx,
-      { ...recording.media, albumId },
+      { ...recording.media, albumId: albumId ?? recording.media.albumId },
       recording.origin,
       pendingSpotifyCredits,
     )
@@ -220,7 +220,7 @@ async function resolveObservations(
     const id =
       (track && track.id) || extra?.id || newCatalogMediaId(media, origin)
     // A first occurrence can change the reference or playback identity used by a later one.
-    if (source === 'search' && seenTracks.has(id)) return
+    if (source !== 'playlist-import' && seenTracks.has(id)) return
     seenTracks.add(id)
     const storedTrack = track || extra?.stored
     const outside = !storedTrack?.inLibrary
@@ -237,8 +237,13 @@ async function resolveObservations(
       id,
       outside,
       isrc,
-      media: { ...media, albumId: release?.id, credits: billing },
-      reconciliationCredits: source === 'search' ? billing : media.credits,
+      media: {
+        ...media,
+        albumId: release?.id ?? media.albumId,
+        credits: billing,
+      },
+      reconciliationCredits:
+        source === 'playlist-import' ? media.credits : billing,
       writeReference: !track,
     })
   }

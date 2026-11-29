@@ -7,7 +7,7 @@ Start with [getting started](getting-started.md) for installation or [applicatio
 - [API keys and agent access](api-access.md): key management, temporary access and authenticated API documentation.
 - [Getting started](getting-started.md): installation, account setup, environment variables, provider API keys and troubleshooting.
 - [Importing a library](importing.md): CSV, NFO, Spotify and legacy JSON workflows.
-- [Spotify account setup](spotify-album-imports.md): callbacks, saved-album previews and read-only access.
+- [Spotify account setup](spotify-album-imports.md) covers callbacks, saved album scans, automatic imports and read-only access.
 - [Tracks and Spotify playlists](tracks-and-playlists.md): importing playlists, Liked Songs and stored Last.fm tracks, source filters, album links, playback matching, merging tracks and albums, possible duplicates and undoing a change.
 - [Match diagnostics](match-diagnostics.md) for comparing provider identities and correcting matches in each library.
 - [Album and film collections](film-collections.md) covers the collection sidebar, ordered memberships and source links.

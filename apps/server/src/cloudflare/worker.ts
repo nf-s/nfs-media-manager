@@ -34,6 +34,7 @@ import { queueDueYoutubeSync } from '@/services/youtube-sync-jobs'
 import { queueDueSpotifyPodcastSync } from '@/services/spotify-podcast-sync-jobs'
 import { queueDueMixStationSync } from '@/services/mix-station-sync-jobs'
 import { queueDueSpotifyPlaylistSyncs } from '@/services/spotify-playlist-sync'
+import { queueDueSpotifySavedAlbumSyncs } from '@/services/spotify-saved-album-job'
 import { withCloudQueue } from '@/lib/runtime'
 import {
   AI_TEXT_MODEL,
@@ -341,6 +342,7 @@ export default {
         await queueDueSpotifyPodcastSync()
         await queueDueMixStationSync()
         await queueDueSpotifyPlaylistSyncs()
+        await queueDueSpotifySavedAlbumSyncs(event.scheduledTime)
         for (const plugin of await listLoadedScrapePlugins()) {
           await bindings.PROVIDER_COORDINATORS.getByName(
             plugin.manifest.id,

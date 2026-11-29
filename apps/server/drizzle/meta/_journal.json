@@ -596,6 +596,13 @@
       "when": 1795922800771,
       "tag": "0084_mcp_oauth",
       "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1795928812747,
+      "tag": "0085_spotify_saved_albums",
+      "breakpoints": true
     }
   ]
 }

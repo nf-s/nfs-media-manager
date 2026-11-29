@@ -192,7 +192,19 @@ async function settings() {
 export async function spotifyOperation<T>(
   execute: (request: SpotifyRequest) => Promise<T>,
   jobId?: string,
+  assertActive?: () => Promise<void>,
 ): Promise<T> {
+  let controlFailure: { error: unknown } | undefined
+  const checkActive = assertActive
+    ? async () => {
+        try {
+          await assertActive()
+        } catch (error) {
+          controlFailure = { error }
+          throw error
+        }
+      }
+    : undefined
   try {
     const recorder =
       jobId === undefined
@@ -208,7 +220,7 @@ export async function spotifyOperation<T>(
             providerResponseSecretValues(await configuredSecrets()),
           )
     const result = await execute(
-      createProviderRequest(spotifyPlugin, undefined, {
+      createProviderRequest(spotifyPlugin, checkActive, {
         beginResponseCapture: recorder?.('task'),
       }),
     )
@@ -217,6 +229,7 @@ export async function spotifyOperation<T>(
     return result
   } catch (error) {
     if (
+      (controlFailure && error === controlFailure.error) ||
       error instanceof ServerError ||
       error instanceof ProviderResponseStorageError
     )

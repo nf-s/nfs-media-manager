@@ -161,6 +161,25 @@ function render(
     scope: null,
     redirectUri: null,
   })
+  const savedAlbums = {
+    job: null,
+    items: [],
+    page: 1,
+    size: 50,
+    totalCount: 0,
+    pageCount: 0,
+    sync: {
+      schedule: 'off',
+      enabledAt: null,
+      checkedAt: null,
+      nextScheduledAt: null,
+    },
+  }
+  client.setQueryData(['spotify', 'saved-albums', 'status'], savedAlbums)
+  client.setQueryData(
+    ['spotify', 'saved-albums', 'rows', '', 'all', 'dateAdded', 'desc', 1],
+    savedAlbums,
+  )
   client.setQueryData(['album-fields'], albumBrowseFields)
   client.setQueryData(['albums', 'facets', ''], [])
   const params = new URLSearchParams({
@@ -507,15 +526,18 @@ test('album imports expose Spotify and album CSV, not film NFO or film CSV', () 
   assert.match(html, /href="\/imports\/spotify\?mediaType=album"/)
   assert.match(html, /href="\/imports\/albums\?mediaType=album"/)
   assert.match(html, /Reconnect Spotify/)
-  assert.match(html, /Preview saved albums/)
+  assert.match(html, /Scan saved albums/)
   assert.match(html, /value="20"/)
-  assert.match(html, /Albums to preview/)
-  assert.match(html, /Read all saved albums to find newest additions/)
+  assert.match(html, /Albums to scan/)
+  assert.match(html, /Scan all saved albums/)
   assert.doesNotMatch(html, /type="checkbox" required=""/)
-  assert.doesNotMatch(html, /disabled=""[^>]*>Preview saved albums/)
-  assert.match(html, /Reads only the requested batch, sorted by date added/)
-  assert.match(html, /No albums are imported and no jobs are queued/)
-  assert.doesNotMatch(html, /Start offset|type="checkbox"[^>]*checked=""/)
+  assert.doesNotMatch(html, /disabled=""[^>]*>Scan saved albums/)
+  assert.match(html, /Scanned albums are saved outside your library/)
+  assert.match(html, /No scanned albums/)
+  assert.match(html, /Automatically add new albums/)
+  const scanForm = html.match(/<form[^>]*>.*?<\/form>/)?.[0]
+  assert.ok(scanForm)
+  assert.doesNotMatch(scanForm, /Start offset|type="checkbox"[^>]*checked=""/)
   assert.doesNotMatch(html, /Find new NFO|Film ratings CSV|Import [1-9]/)
 })
 

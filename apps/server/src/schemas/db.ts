@@ -938,6 +938,38 @@ export const spotifyPlaylistListing = pgTable('spotify_playlist_listing', {
   ...timestampColumns,
 })
 
+// Each account keeps the releases it has discovered, including their saved dates.
+export const spotifySavedAlbum = pgTable(
+  'spotify_saved_album',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    spotifyId: text('spotify_id').notNull(),
+    // Original catalog address. Merged albums resolve through catalog_media_alias.
+    mediaItemId: text('media_item_id').notNull(),
+    dateAdded: timestamp('date_added', { withTimezone: true }).notNull(),
+    artists: text('artists').array().notNull(),
+    payload: jsonb('payload').$type<JsonValue>().notNull(),
+    autoImportedSavedAt: timestamp('auto_imported_saved_at', {
+      withTimezone: true,
+    }),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.spotifyId] })],
+)
+
+export const spotifySavedAlbumSchedule = pgTable(
+  'spotify_saved_album_schedule',
+  {
+    userId: text('user_id')
+      .primaryKey()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    schedule: text('schedule').notNull(),
+    enabledAt: timestamp('enabled_at', { withTimezone: true }).notNull(),
+    checkedAt: timestamp('checked_at', { withTimezone: true }),
+  },
+)
+
 export const libraryImport = pgTable('library_import', {
   id: text('id').primaryKey(),
   status: jobStatusEnum('status').notNull(),
@@ -1226,6 +1258,9 @@ export const scrapeJob = pgTable(
       table.id.desc(),
     ),
     index('scrape_job_batch_idx').on(sql`(${table.options}->>'batchId')`),
+    index('scrape_job_saved_album_owner_idx')
+      .on(table.requestedByUserId, table.createdAt.desc(), table.id.desc())
+      .where(sql`${table.options}->>'task' = 'spotify-saved-album-scan'`),
     index('scrape_job_spotify_track_search_idx')
       .on(
         sql`(${table.options}->>'trackId')`,

@@ -1,4 +1,53 @@
 import { z } from 'zod'
+import {
+  DirectionSchema,
+  PaginatedDataSchema,
+  PaginationQuerySchema,
+} from './common'
+import { PlaylistSyncScheduleSchema, SpotifyPlaylistJobSchema } from './tracks'
+
+export const SPOTIFY_SAVED_ALBUM_TASK = 'spotify-saved-album-scan'
+const SavedAlbumIdSchema = z.string().regex(/^[A-Za-z0-9]{22}$/)
+
+export const SpotifySavedAlbumJobStateSchema = z.object({
+  job: SpotifyPlaylistJobSchema.nullable(),
+})
+export const SpotifySavedAlbumSyncSchema = z.object({
+  schedule: PlaylistSyncScheduleSchema,
+  enabledAt: z.string().datetime().nullable(),
+  checkedAt: z.string().datetime().nullable(),
+  nextScheduledAt: z.string().datetime().nullable(),
+})
+export const SpotifySavedAlbumStatusSchema =
+  SpotifySavedAlbumJobStateSchema.extend({
+    sync: SpotifySavedAlbumSyncSchema,
+  })
+export const SpotifySavedAlbumListQuerySchema = PaginationQuerySchema.extend({
+  size: PaginationQuerySchema.shape.size.default(50),
+  q: z.string().trim().max(500).default(''),
+  membership: z.enum(['all', 'outside', 'library']).default('all'),
+  sort: z
+    .enum(['dateAdded', 'title', 'artists', 'inLibrary'])
+    .default('dateAdded'),
+  direction: DirectionSchema.default('desc'),
+})
+export const SpotifySavedAlbumListingSchema = PaginatedDataSchema(
+  z.object({
+    spotifyId: SavedAlbumIdSchema,
+    mediaItemId: z.string().min(1),
+    title: z.string(),
+    artists: z.array(z.string()),
+    dateAdded: z.string().datetime(),
+    inLibrary: z.boolean(),
+  }),
+).extend(SpotifySavedAlbumStatusSchema.shape)
+export const SpotifySavedAlbumSelectionSchema = z
+  .object({
+    spotifyIds: z.array(SavedAlbumIdSchema).min(1).max(10000),
+    providers: z.array(z.string().min(1)).max(20).default([]),
+    confirmBroadRun: z.boolean().default(false),
+  })
+  .strict()
 
 export const SpotifyAccountStatusSchema = z.object({
   configured: z.boolean(),

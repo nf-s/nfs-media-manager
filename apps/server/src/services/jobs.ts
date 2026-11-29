@@ -44,6 +44,7 @@ import {
 } from '@repo/schemas/tracks'
 import { SPOTIFY_PLAYLIST_ADD_TRACK_TASK } from '@repo/schemas/track-playlist-additions'
 import { SPOTIFY_ARTIST_ALBUMS_TASK } from '@repo/schemas/spotify-artist-albums'
+import { SPOTIFY_SAVED_ALBUM_TASK } from '@repo/schemas/spotify'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
 import {
   prepareAlbumCollectionScan,
@@ -185,6 +186,11 @@ import {
   prepareSpotifyPlaylistListing,
   runSpotifyPlaylistListing,
 } from '@/services/spotify-playlist-listing'
+import {
+  assertSpotifySavedAlbumScheduleDue,
+  prepareSpotifySavedAlbumJob,
+  runSpotifySavedAlbumJob,
+} from '@/services/spotify-saved-album-job'
 import {
   prepareSpotifyArtistAlbums,
   runSpotifyArtistAlbums,
@@ -1421,6 +1427,8 @@ export type TaskJobResult = LastfmSyncJobResult & {
   nextOptions?: Record<string, JsonValue>
   /** A completed check with no upstream calls must preserve provider failure tracking. */
   noProviderRequests?: boolean
+  /** Reason shown when the task stops itself. */
+  stoppedMessage?: string
   persist?(tx: JobTransaction): Promise<void>
 }
 
@@ -1583,6 +1591,14 @@ const taskJobs = new Map<string, TaskJobDefinition>([
       provider: 'spotify',
       prepare: prepareSpotifyPlaylistListing,
       run: runSpotifyPlaylistListing,
+    },
+  ],
+  [
+    SPOTIFY_SAVED_ALBUM_TASK,
+    {
+      provider: 'spotify',
+      prepare: prepareSpotifySavedAlbumJob,
+      run: runSpotifySavedAlbumJob,
     },
   ],
   [
@@ -1786,6 +1802,7 @@ export async function createTaskJob(
     skipExistingRetry?: boolean
     confirmRunning?: boolean
     scheduled?: boolean
+    scheduledAt?: number
     taskOptions?: Record<string, JsonValue>
     skipActive?: boolean
   } = {},
@@ -1796,6 +1813,22 @@ export async function createTaskJob(
   const input = { ...scheduling.taskOptions }
   delete input.activity
   delete input.providerReplaySteps
+  if (task === SPOTIFY_SAVED_ALBUM_TASK && scheduling.retryOf) {
+    // A failed scan may reflect a changed library. The new scan begins with a
+    // fresh total and album order while its already saved pages stay available.
+    delete input.checkpoint
+    delete input.progress
+  }
+  if (
+    task === SPOTIFY_SAVED_ALBUM_TASK &&
+    input.autoImportSince !== undefined &&
+    !scheduling.scheduled &&
+    !scheduling.retryOf
+  )
+    throw new ServerError({
+      statusCode: 422,
+      message: 'Automatic Spotify scans are queued by the schedule.',
+    })
   const provider = taskProvider(definition, input)
   if (!provider)
     throw new ServerError({ statusCode: 422, message: 'Invalid task provider' })
@@ -1956,6 +1989,16 @@ export async function createTaskJob(
           statusCode: 409,
           message: 'Search is already queued or running.',
         })
+      if (
+        original &&
+        task === SPOTIFY_SAVED_ALBUM_TASK &&
+        (prepared.autoImportSince ?? null) !==
+          (active.options.autoImportSince ?? null)
+      )
+        throw new ServerError({
+          statusCode: 409,
+          message: 'Another Spotify saved album scan is already active.',
+        })
       if (scheduling.retryOf && typeof prepared.groupKey === 'string') {
         await tx
           .update(scrapeJob)
@@ -1981,6 +2024,18 @@ export async function createTaskJob(
           message: 'The artist snapshot is no longer current.',
         })
     }
+    if (
+      task === SPOTIFY_SAVED_ALBUM_TASK &&
+      scheduling.scheduled &&
+      userId &&
+      typeof prepared.autoImportSince === 'string'
+    )
+      await assertSpotifySavedAlbumScheduleDue(
+        tx,
+        userId,
+        prepared.autoImportSince,
+        scheduling.scheduledAt ?? Date.now(),
+      )
     const id = await insertTaskJob(
       tx,
       provider,
@@ -2202,7 +2257,7 @@ async function processTaskJob(
 
   if (result.outcome === 'stopped') {
     // A user cancellation has already closed the job; this covers a dispatcher stop.
-    await finish('cancelled', 'warn', stoppedMessage)
+    await finish('cancelled', 'warn', result.stoppedMessage ?? stoppedMessage)
     return
   }
   const fail = async (
@@ -2586,6 +2641,11 @@ export async function createJob(
       statusCode: 422,
       message: 'Queue this scan from its collection.',
     })
+  if (parsedInput.options.task === SPOTIFY_SAVED_ALBUM_TASK)
+    throw new ServerError({
+      statusCode: 422,
+      message: 'Queue this scan from Spotify Saved Albums.',
+    })
   const options = { ...parsedInput.options }
   delete options.activity
   if (
@@ -2931,6 +2991,7 @@ export async function jobSortField(query: JobListQuery) {
     when ${MIX_STATION_SYNC_TASKS.nts} then 'NTS mix sync'
     when ${MIX_STATION_SYNC_TASKS.lotradio} then 'The Lot Radio mix sync'
     when ${SPOTIFY_PLAYLIST_LISTING_TASK} then 'Spotify playlist list'
+    when ${SPOTIFY_SAVED_ALBUM_TASK} then 'Spotify saved album list'
     when ${SPOTIFY_PLAYLIST_IMPORT_TASK} then
       case when ${table.options}->>'source' = 'spotify-liked' then 'Spotify Liked Songs import'
       else concat('Spotify playlist import', case when nullif(btrim(${table.options}->>'name'), '') is not null then concat(' · ', ${table.options}->>'name') else '' end) end
@@ -3527,6 +3588,9 @@ export async function retryJob(
   const original = await getJobRecord(jobId)
   if (!original)
     throw new ServerError({ statusCode: 404, message: 'Job not found' })
+  const task = getJobTask(original.options)
+  if (task === SPOTIFY_SAVED_ALBUM_TASK && original.options.userId !== userId)
+    throw new ServerError({ statusCode: 404, message: 'Job not found' })
   if (typeof original.options.retryJobId === 'string') {
     const previous = await getJobRecord(original.options.retryJobId)
     if (previous) {
@@ -3538,7 +3602,6 @@ export async function retryJob(
       return previous
     }
   }
-  const task = getJobTask(original.options)
   const retryOptions = batchId
     ? { ...original.options, batchId }
     : original.options

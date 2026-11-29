@@ -129,7 +129,7 @@ http://127.0.0.1:4000/api/v1/spotify/callback
 
 Save the same URL as Spotify's **OAuth redirect URI**, or set `SPOTIFY_CLIENT_REDIRECT_URI`. Keep the app and auth addresses on `localhost`; the callback uses `127.0.0.1` because Spotify rejects `localhost` callbacks. If your API port is different, change the callback port too. See [Spotify's redirect URI rules](https://developer.spotify.com/documentation/web-api/concepts/redirect_uri).
 
-Open **Imports → Spotify**, connect your account and approve read-only saved-album access. Preview a small batch first. A full-library read requires explicit confirmation. The [Spotify guide](spotify-album-imports.md) explains the exact authorization flow and preview limits.
+Open **Imports → Spotify saved albums**, connect your account and approve read-only saved-album access. Scan a small batch, then check the albums to add. Turn on a schedule to import future Spotify saves automatically. The [Spotify guide](spotify-album-imports.md) covers authorization, scans and scheduling.
 
 ### Subscriptions
 

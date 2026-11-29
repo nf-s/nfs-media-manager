@@ -24,9 +24,14 @@ export function mediaProvidersOptions(apiBaseUrl: string) {
   })
 }
 
-export function useMediaProviders(mediaType: MediaScope = 'film') {
+export function useMediaProviders(
+  mediaType: MediaScope = 'film',
+  { autoSelect = true }: { autoSelect?: boolean } = {},
+) {
   const { apiBaseUrl } = useConfig()
-  const [selection, setSelected] = useState<string[] | null>(null)
+  const [selection, setSelected] = useState<string[] | null>(
+    autoSelect ? null : [],
+  )
   const query = useQuery(mediaProvidersOptions(apiBaseUrl))
   const providers =
     query.data?.filter(
@@ -50,6 +55,7 @@ export function useMediaProviders(mediaType: MediaScope = 'film') {
     setSelected,
     isPending: query.isPending,
     isError: query.isError,
+    refetch: query.refetch,
   }
 }
 

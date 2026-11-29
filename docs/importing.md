@@ -42,9 +42,11 @@ Album imports leave existing albums unchanged. Only newly created albums can que
 
 ## Spotify saved albums
 
-Configure and connect Spotify as described in [getting started](getting-started.md#spotify-saved-albums). The connection shows **Connected** or **Needs sign-in**; **Disconnect** asks first. Preview a small batch first. A bounded preview is a page of saved albums, not necessarily the newest across the account. Reading the whole library requires explicit confirmation and finds the newest by saved date before presenting a selection.
+In **Imports → Spotify saved albums**, connect Spotify and choose **Scan saved albums**. The default scan reads 20 albums in a background job. Choose **Scan all saved albums** to read the whole account. You can leave the page while it runs.
 
-Previewing Spotify makes read-only API requests. It does not import until you confirm selected rows. No playlist writes or playback controls are used.
+Each completed page saves its albums outside the library. Return to this screen to search the results, check one or more albums and choose **Add to Library**. The album title opens its catalog details. You can make another selection later without scanning again.
+
+To add future saves automatically, choose an interval under **Automatically add new albums**. Each scheduled check reads the account and adds releases saved on Spotify after the schedule was enabled. Earlier discoveries remain available for manual selection. Automatic imports use the stored Spotify metadata. Choose **Off** to stop automatic imports.
 
 ## Spotify playlists
 

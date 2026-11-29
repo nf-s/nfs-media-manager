@@ -6,12 +6,16 @@ import {
 import type { db } from '@/lib/db'
 import type { SpotifySavedPageSchema } from '@/lib/spotify-api'
 import { parseOptionalDate } from '@/lib/media-utils'
-import { sql } from 'drizzle-orm'
 import { spotifyReleaseObservation } from '@/lib/music-provider-discoveries'
 import { observeMusicDiscovery } from './music-provider-observations'
 import type { CatalogOrigin } from './catalog-discoveries'
 import type { z } from 'zod'
 import { observeSpotifyArtistAlbumPage } from './spotify-artist-album-discoveries'
+import { lockLibraryTrackWrites } from './album-library-tracks'
+import {
+  observeSpotifyCatalogEntries,
+  type SpotifyCatalogEntry,
+} from './spotify-catalog-observation-batch'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
@@ -59,66 +63,123 @@ export async function observeAlbumImportCandidate(
   )
 }
 
-/** The scan order is provider evidence. The account's saved times stay in its preview. */
+/** The legacy API still produces an expiring preview. */
 export function observeSpotifySavedAlbumPage(
   database: typeof db,
   page: z.infer<typeof SpotifySavedPageSchema>,
   previewId: string,
 ) {
-  return database.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
-    const releases = page.items.map(({ album }, index) => ({
-      externalId: album.id,
-      release: spotifyReleaseObservation(
-        album,
-        page.offset + index + 1,
-        'preview_album',
+  return database.transaction((tx) =>
+    observeSavedAlbumReleases(tx, page, {
+      operation: 'album-import-preview',
+      importId: previewId,
+      occurrencePrefix: previewId,
+    }),
+  )
+}
+
+/** Share the album, recording and credit evidence without exposing account-specific saved dates. */
+export async function observeSavedAlbumReleases(
+  tx: Transaction,
+  page: z.infer<typeof SpotifySavedPageSchema>,
+  source: {
+    operation: string
+    occurrencePrefix: string
+    importId?: string
+    jobId?: string
+    responseId?: string
+    page?: number
+  },
+) {
+  await lockLibraryTrackWrites(tx)
+  const releases = page.items.map(({ album }, index) => ({
+    externalId: album.id,
+    release: spotifyReleaseObservation(
+      album,
+      page.offset + index + 1,
+      source.jobId ? 'saved_album' : 'preview_album',
+    ),
+  }))
+  const pageNumber = source.page ?? Math.floor(page.offset / 50) + 1
+  const ids = await observeSpotifyArtistAlbumPage(
+    tx,
+    releases.map(({ externalId, release }) => ({
+      externalId,
+      title: release.title,
+      spotifyUrl: `https://open.spotify.com/album/${externalId}`,
+      artworkUrl: release.artworkUrl,
+      releaseDate: parseOptionalDate(release.date) ?? undefined,
+      trackCount: release.trackCount,
+      upc: release.upc,
+      details: release.details,
+      credits: (release.credits ?? []).flatMap(({ name, externalId }) =>
+        externalId ? [{ name, externalId }] : [],
       ),
-    }))
-    const pageNumber = Math.floor(page.offset / 50) + 1
-    const ids = await observeSpotifyArtistAlbumPage(
-      tx,
-      releases.map(({ externalId, release }) => ({
-        externalId,
-        title: release.title,
-        spotifyUrl: `https://open.spotify.com/album/${externalId}`,
-        artworkUrl: release.artworkUrl,
-        releaseDate: parseOptionalDate(release.date) ?? undefined,
-        trackCount: release.trackCount,
-        upc: release.upc,
-        details: release.details,
-        credits: (release.credits ?? []).flatMap(({ name, externalId }) =>
-          externalId ? [{ name, externalId }] : [],
-        ),
-        primary: false,
-        relationshipRole: release.relationship,
-        position: release.ordinal,
-      })),
-      {
-        operation: 'album-import-preview',
-        occurrencePrefix: previewId,
-        importId: previewId,
-        page: pageNumber,
-      },
-    )
-    for (const { externalId, release } of releases) {
-      const id = ids.get(externalId)
-      if (!id) continue
-      for (const child of release.children ?? [])
-        await observeMusicDiscovery(
-          tx,
-          child,
-          {
+      primary: false,
+      relationshipRole: release.relationship,
+      position: release.ordinal,
+    })),
+    {
+      ...source,
+      page: pageNumber,
+    },
+  )
+  const entries: SpotifyCatalogEntry[] = []
+  for (const { externalId, release } of releases) {
+    const id = ids.get(externalId)
+    if (!id) continue
+    for (const track of release.children ?? []) {
+      entries.push({
+        recording: {
+          media: {
+            kind: 'track',
+            title: track.title,
             provider: 'spotify',
-            operation: 'album-import-preview',
-            occurrenceKey: previewId,
-            importId: previewId,
-            page: pageNumber,
-            position: release.ordinal,
+            referenceType: 'track',
+            externalId: track.externalId,
+            provisionalKey: JSON.stringify([
+              id,
+              track.details?.disc ?? null,
+              track.ordinal,
+              track.title,
+            ]),
+            durationSec: track.durationSec,
+            credits: track.credits,
+            albumId: id,
+            albumName: release.title,
+            playable: false,
           },
-          { kind: 'album', id, title: release.title },
-        )
+          origin: {
+            provider: 'spotify',
+            operation: source.operation,
+            occurrenceKey: JSON.stringify([
+              source.occurrencePrefix,
+              release.ordinal,
+              track.provider,
+              track.referenceType,
+              track.externalId,
+              track.details?.disc,
+            ]),
+            subjectKind: 'album',
+            subjectId: id,
+            relationshipRole: track.relationship,
+            jobId: source.jobId,
+            responseId: source.responseId,
+            importId: source.importId,
+            page: pageNumber,
+            position: track.ordinal,
+            details: track.details,
+          },
+        },
+      })
     }
-    return ids
-  })
+  }
+  // A saved-album page can contain thousands of embedded recordings.
+  for (let start = 0; start < entries.length; start += 500)
+    await observeSpotifyCatalogEntries(
+      tx,
+      entries.slice(start, start + 500),
+      'saved-albums',
+    )
+  return ids
 }

@@ -2,6 +2,7 @@ import { nanoid } from 'nanoid'
 import { and, eq, gt, inArray, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { FileImportFormatSchema } from '@repo/schemas/imports'
+import { SpotifySavedAlbumSelectionSchema } from '@repo/schemas/spotify'
 import { JsonValueSchema } from '@repo/media-plugin-sdk'
 import {
   AlbumCsvPreviewInputSchema,
@@ -39,6 +40,10 @@ import {
 } from '@/schemas/db'
 import { applyProviderResultInTransaction } from './provider-state'
 import { observeAlbumImportCandidate } from './album-import-observations'
+import {
+  listStoredSpotifySavedAlbums,
+  promoteStoredSpotifySavedAlbum,
+} from './spotify-saved-album-store'
 import { lockLibraryTrackWrites } from './album-library-tracks'
 import { promoteCatalogMediaInTransaction } from './catalog-discoveries'
 import {
@@ -56,10 +61,19 @@ const StoredCandidateSchema = AlbumImportCandidateSchema.extend({
   action: z.enum(['new', 'unchanged']),
   catalogMediaItemId: z.string().optional(),
 })
+const SelectedSavedAlbumSchema = z.object({
+  spotifyId: z.string().min(1),
+  title: z.string(),
+  action: z.enum(['new', 'unchanged']),
+})
+const ImportRecordSchema = z.union([
+  SelectedSavedAlbumSchema,
+  StoredCandidateSchema,
+])
 const StoredPreviewSchema = z
   .object({
     mediaType: z.literal('album'),
-    records: z.array(StoredCandidateSchema),
+    records: z.array(ImportRecordSchema),
   })
   .strict()
 
@@ -481,6 +495,64 @@ export async function commitAlbumImportRecord(
   return transaction ? commit(transaction) : db.transaction(commit)
 }
 
+/** Keep only stable edition IDs in the import queue. The discovery payload stays available for later selections. */
+export async function importSpotifySavedAlbumSelection(
+  input: z.infer<typeof SpotifySavedAlbumSelectionSchema>,
+  userId: string,
+) {
+  const options = SpotifySavedAlbumSelectionSchema.parse(input)
+  const ids = [...new Set(options.spotifyIds)]
+  const items = await listStoredSpotifySavedAlbums(userId, ids)
+  if (items.length !== ids.length)
+    throw new ServerError({
+      statusCode: 422,
+      message:
+        'One or more selected albums are unavailable. Reload the saved albums.',
+    })
+  const records = items.map(({ spotifyId, title, inLibrary }) =>
+    SelectedSavedAlbumSchema.parse({
+      spotifyId,
+      title,
+      action: inLibrary ? 'unchanged' : 'new',
+    }),
+  )
+  const id = nanoid()
+  await db.insert(filmImportPreview).values({
+    id,
+    kind: 'spotify-saved',
+    requestedByUserId: userId,
+    source: 'Spotify saved albums',
+    records: { mediaType: 'album', records },
+    expiresAt: new Date(Date.now() + 3600000),
+  })
+  return confirmAlbumImport(
+    {
+      previewId: id,
+      rows: records.map((_, index) => index),
+      providers: options.providers,
+      confirmBroadRun: options.confirmBroadRun,
+    },
+    userId,
+  )
+}
+
+function importStoredAlbumRecord(
+  record: z.infer<typeof ImportRecordSchema>,
+  tx: ImportTransaction | undefined,
+  ownerId?: string,
+) {
+  if (!('spotifyId' in record))
+    return commitAlbumImportRecord(record, tx, { ownerId })
+  if (!ownerId)
+    throw new ServerError({
+      statusCode: 401,
+      message: 'Sign in to import saved albums.',
+    })
+  const promote = (transaction: ImportTransaction) =>
+    promoteStoredSpotifySavedAlbum(transaction, ownerId, record.spotifyId)
+  return tx ? promote(tx) : db.transaction(promote)
+}
+
 export async function confirmAlbumImport(
   input: z.infer<typeof ConfirmAlbumImportSchema>,
   userId: string,
@@ -553,16 +625,18 @@ export async function confirmAlbumImport(
         for (const [index, record] of records.entries()) {
           if (!record) continue
           try {
-            const outcome = await commitAlbumImportRecord(record, undefined, {
-              ownerId: userId,
-            })
+            const outcome = await importStoredAlbumRecord(
+              record,
+              undefined,
+              userId,
+            )
             if (outcome.created) newIds.push(outcome.id)
             else unchanged++
           } catch {
             failed++
             if (warnings.length < 20)
               warnings.push(
-                `${record.result.normalized.mediaPatch?.title ?? 'Album'}: import failed; preview again and check identifiers`,
+                `${'spotifyId' in record ? record.title : (record.result.normalized.mediaPatch?.title ?? 'Album')}: import failed; check the album identifiers before retrying`,
               )
           }
           await progress({
@@ -620,7 +694,7 @@ export async function commitQueuedAlbumImportRow(
   const stored = z
     .object({ mediaType: z.literal('album'), records: z.array(z.unknown()) })
     .parse(storedRecords)
-  const record = StoredCandidateSchema.parse(stored.records[row])
-  const outcome = await commitAlbumImportRecord(record, tx, { ownerId })
+  const record = ImportRecordSchema.parse(stored.records[row])
+  const outcome = await importStoredAlbumRecord(record, tx, ownerId)
   return { id: outcome.id, action: outcome.created ? 'new' : 'unchanged' }
 }

@@ -18,6 +18,7 @@ import { queueDueYoutubeSync } from '@/services/youtube-sync-jobs'
 import { queueDueSpotifyPodcastSync } from '@/services/spotify-podcast-sync-jobs'
 import { queueDueMixStationSync } from '@/services/mix-station-sync-jobs'
 import { queueDueSpotifyPlaylistSyncs } from '@/services/spotify-playlist-sync'
+import { queueDueSpotifySavedAlbumSyncs } from '@/services/spotify-saved-album-job'
 import { refreshTrackDuplicatesForMaintenance } from '@/services/track-duplicates'
 
 const workerLock = 614105
@@ -212,6 +213,7 @@ export async function startJobWorker({
       await queueDueSpotifyPodcastSync()
       await queueDueMixStationSync()
       await queueDueSpotifyPlaylistSyncs()
+      await queueDueSpotifySavedAlbumSyncs()
       if (!maintenance) {
         maintenance = Promise.all([
           refreshTrackFacetVocabularyForMaintenance()
