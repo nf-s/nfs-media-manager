@@ -1,0 +1,1254 @@
+import { and, asc, eq, inArray, or, sql } from 'drizzle-orm'
+import { z } from 'zod'
+import type {
+  AlbumCollectionGroup,
+  AlbumCollectionProviderPage,
+  AlbumReleaseHint,
+  JsonValue,
+  MediaProviderPlugin,
+  MediaPluginMediaIdentity,
+  PluginNormalizedResult,
+} from '@repo/media-plugin-sdk'
+import {
+  createAlbumMatchRejectionPredicate,
+  effectiveReferenceOverrides,
+  type RejectedAlbumIdentity,
+} from '@/lib/album-match-identities'
+import { albumNameKey } from '@/lib/album-import-candidates'
+import { albumEvidenceTrackNames } from '@/lib/album-release-track-evidence'
+import type { db } from '@/lib/db'
+import { artistKeys, baseTitleKey, plainKey } from '@/lib/lastfm-album-matching'
+import { createStableId, parseOptionalDate } from '@/lib/media-utils'
+import { expandSourceTemplate } from '@/lib/source-navigation'
+import { spotifyAlbumId } from '@/lib/spotify-api'
+import {
+  album,
+  artist,
+  catalogMediaAlias,
+  catalogObservation,
+  mediaCredit,
+  mediaItem,
+  mediaItemTag,
+  playlist,
+  playlistItem,
+  providerReference,
+  providerReferenceOverride,
+  scrapeJob,
+} from '@/schemas/db'
+import { readAlbumMatchRejectionsForItems } from './album-match-rejections'
+import {
+  matchesAlbumReleaseReference,
+  readAlbumReleaseHint,
+} from './album-release-hints'
+import { writeArtistCredits } from './artist-names'
+import {
+  catalogReferenceValues,
+  newCatalogMediaId,
+  observeCatalogOccurrences,
+  resolveCatalogReferences,
+  writeOutsideCatalogMedia,
+  type CatalogMedia,
+  type CatalogOccurrence,
+} from './catalog-discoveries'
+import {
+  lockTagWrites,
+  providerTagOccurrence,
+  resolveProviderTagNames,
+  upsertTagOccurrences,
+} from './tag-state'
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+type PublishInput = {
+  collectionId: string
+  provider: string
+  externalId: string
+  jobId: string
+  pages: { page: AlbumCollectionProviderPage; responseId: string }[]
+  plugin: MediaProviderPlugin
+}
+type GroupEntry = {
+  group: AlbumCollectionGroup
+  page: number
+  position: number
+  responseId: string
+}
+
+const operation = 'album-collection-scan'
+const releaseSource = z.enum(['spotify', 'musicbrainz', 'discogs'])
+const batchSize = 500
+const countsSchema = z.object({
+  groups: z.number().int().nonnegative(),
+  torrents: z.number().int().nonnegative(),
+  matchedLibrary: z.number().int().nonnegative(),
+  newShadow: z.number().int().nonnegative(),
+  reusedShadow: z.number().int().nonnegative(),
+  needsReview: z.number().int().nonnegative(),
+})
+
+type Reference = Pick<
+  typeof providerReference.$inferSelect,
+  'provider' | 'referenceType' | 'externalId'
+>
+type StoredReference = Reference &
+  Pick<typeof providerReference.$inferSelect, 'metadata' | 'isPrimary'>
+type Candidate = {
+  id: string
+  inLibrary: boolean
+  editionOfId: string | null
+  spotifyUrl: string | null
+  display: MediaPluginMediaIdentity
+  references: StoredReference[]
+  overrides: Reference[]
+  rejected: RejectedAlbumIdentity[]
+  spotifyId: string | null
+  hidden: boolean
+}
+type Decision = {
+  candidate?: Candidate
+  reason: string
+  review: boolean
+  useReference: boolean
+  exact: boolean
+  checked: { id: string; reason: string }[]
+}
+
+function matchKey(title: string, names: readonly string[]) {
+  return JSON.stringify([
+    albumNameKey(title),
+    [...new Set(names.map(albumNameKey))].sort(),
+  ])
+}
+
+function searchKeys(title: string, names: readonly string[]) {
+  const titleKey = baseTitleKey(title)
+  return [...new Set(names.flatMap(artistKeys))].map((artist) =>
+    JSON.stringify([titleKey, artist]),
+  )
+}
+
+function accepted(reference: StoredReference) {
+  return (
+    String(reference.metadata?.verified) !== 'false' &&
+    String(reference.metadata?.rejected) !== 'true'
+  )
+}
+
+function spotifyIdentity(candidate: Candidate) {
+  const rejected = createAlbumMatchRejectionPredicate(
+    'spotify',
+    candidate.rejected,
+  )
+  const overrides = candidate.overrides.filter(
+    (ref) =>
+      ref.provider === 'spotify' &&
+      ['spotify', 'album'].includes(ref.referenceType),
+  )
+  const refs = candidate.references.filter(
+    (ref) =>
+      ref.referenceType === 'spotify' ||
+      (ref.provider === 'spotify' &&
+        ['album', 'spotify_album'].includes(ref.referenceType)),
+  )
+  const blocked = new Set(
+    refs
+      .filter((ref) => !accepted(ref))
+      .map((ref) => spotifyAlbumId(ref.externalId)),
+  )
+  const values = overrides.length
+    ? overrides.map((ref) => ref.externalId)
+    : [
+        candidate.spotifyUrl ?? '',
+        ...refs.filter(accepted).map((ref) => ref.externalId),
+      ]
+  const ids = new Set(
+    values.flatMap((value) => {
+      const id = spotifyAlbumId(value)
+      return id &&
+        !blocked.has(id) &&
+        !rejected({ referenceType: 'album', externalId: id })
+        ? [id]
+        : []
+    }),
+  )
+  return ids.size === 1 ? ([...ids][0] ?? null) : null
+}
+
+function hintReference(
+  candidate: Candidate,
+  source: AlbumReleaseHint['source'],
+) {
+  const rejected = createAlbumMatchRejectionPredicate(
+    source,
+    candidate.rejected,
+  )
+  if (source === 'spotify') return candidate.spotifyId
+  const overrides = candidate.overrides.filter((ref) =>
+    matchesAlbumReleaseReference(source, ref),
+  )
+  const references = candidate.references.filter(
+    (ref) =>
+      matchesAlbumReleaseReference(source, ref) &&
+      accepted(ref) &&
+      !rejected(ref),
+  )
+  const primary = references.filter((ref) => ref.isPrimary)
+  const active = overrides.length
+    ? overrides
+    : primary.length
+      ? primary
+      : references
+  if (
+    source === 'discogs' &&
+    active.some((ref) => ref.referenceType !== 'master')
+  )
+    return
+  const ids = new Set(
+    active.filter((ref) => !rejected(ref)).map((ref) => ref.externalId),
+  )
+  if (ids.size === 1) return [...ids][0]
+}
+
+const hintRows = z.array(
+  z.object({
+    id: z.string(),
+    source: releaseSource,
+    external_id: z.string(),
+    provider: z.string(),
+    payload: z.unknown(),
+    tracks: z.array(z.string()),
+  }),
+)
+
+async function loadReleaseHints(
+  tx: Transaction,
+  candidates: Map<string, Candidate>,
+) {
+  const input = [...candidates.values()].flatMap((candidate) =>
+    releaseSource.options.flatMap((source) => {
+      const externalId = hintReference(candidate, source)
+      return externalId
+        ? [{ id: candidate.id, source, external_id: externalId }]
+        : []
+    }),
+  )
+  if (!input.length) return
+  const rows = hintRows.parse(
+    (
+      await tx.execute(sql`
+    select r.id, r.source, r.external_id, evidence.provider, evidence.payload,
+      array(select title from track where album_media_item_id = r.id order by position limit 501) as tracks
+    from jsonb_to_recordset(${JSON.stringify(input)}::jsonb) as r(id text, source text, external_id text)
+    join lateral (
+      select id, created_at, provider, payload from provider_snapshot s
+      where s.media_item_id = r.id and s.provider in (r.source, 'legacy-record')
+        and case r.source
+          when 'discogs' then r.external_id in (s.payload #>> '{discogs,master,id}', s.payload #>> '{master,id}')
+          when 'musicbrainz' then r.external_id in (s.payload->>'id', s.payload #>> '{releaseGroup,id}', s.payload #>> '{mb,releaseGroup,id}')
+          else r.external_id in (s.payload->>'id', s.payload #>> '{data,id}', s.payload #>> '{spotify,id}')
+        end
+      order by created_at desc, id desc limit 8
+    ) evidence on true
+    order by r.id, r.source, evidence.created_at desc, evidence.id desc
+  `)
+    ).rows,
+  )
+  for (const row of rows) {
+    const target = candidates.get(row.id)?.display
+    if (
+      !target ||
+      target.releaseHints?.some((hint) => hint.source === row.source)
+    )
+      continue
+    const hint = readAlbumReleaseHint(
+      row.source,
+      row.external_id,
+      row.provider,
+      row.payload,
+      albumEvidenceTrackNames(row.tracks),
+      true,
+    )
+    if (hint) target.releaseHints = [...(target.releaseHints ?? []), hint]
+  }
+}
+
+async function readCandidates(
+  tx: Transaction,
+  provider: string,
+  type: string,
+  groups: AlbumCollectionGroup[],
+  exactIds: string[],
+) {
+  const candidates = new Map<string, Candidate>()
+  if (!groups.length) return candidates
+  const titles = [...new Set(groups.map((group) => albumNameKey(group.title)))]
+  const baseTitles = new Set(groups.map(({ title }) => baseTitleKey(title)))
+  const selectable = sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`
+  const names = [
+    ...new Set(
+      groups.flatMap(({ artists }) =>
+        artists.flatMap((name) => [plainKey(name), ...artistKeys(name)]),
+      ),
+    ),
+  ]
+  // SQL scopes the candidate read to the credited artists. The shared JS title
+  // key handles edition text and diacritics before any album rows are locked.
+  const nameKey = (
+    name: typeof artist.name | typeof mediaCredit.creditedAs,
+  ) => sql`
+    regexp_replace(trim(regexp_replace(replace(regexp_replace(
+      lower(regexp_replace(normalize(${name}, NFKD), ${'[\u0300-\u036f]+'}, '', 'g')),
+      ${"['’‘´\u0060]"}, '', 'g'), '&', ' and '), '[^[:alnum:]]+', ' ', 'g')), '^the ', '')`
+  const plausible = names.length
+    ? await tx
+        .selectDistinct({ id: mediaItem.id, title: mediaItem.title })
+        .from(artist)
+        .innerJoin(mediaCredit, eq(mediaCredit.artistId, artist.id))
+        .innerJoin(mediaItem, eq(mediaItem.id, mediaCredit.mediaItemId))
+        .where(
+          and(
+            eq(mediaItem.mediaType, 'album'),
+            eq(mediaCredit.role, 'artist'),
+            selectable,
+            or(
+              inArray(nameKey(artist.name), names),
+              inArray(nameKey(mediaCredit.creditedAs), names),
+            ),
+          ),
+        )
+    : []
+  const plausibleIds = plausible
+    .filter(({ title }) => baseTitles.has(baseTitleKey(title)))
+    .map(({ id }) => id)
+  const explicit = tx
+    .select({ id: providerReferenceOverride.mediaItemId })
+    .from(providerReferenceOverride)
+    .where(
+      and(
+        eq(providerReferenceOverride.provider, provider),
+        eq(providerReferenceOverride.referenceType, type),
+        inArray(
+          providerReferenceOverride.externalId,
+          groups.map(({ externalId }) => externalId),
+        ),
+      ),
+    )
+  const rows = await tx
+    .select({
+      id: mediaItem.id,
+      title: mediaItem.title,
+      inLibrary: mediaItem.inLibrary,
+      releaseDate: mediaItem.releaseDate,
+      spotifyUrl: album.spotifyUrl,
+      editionOfId: album.editionOfId,
+      visible: sql<boolean>`${selectable}`,
+    })
+    .from(mediaItem)
+    .innerJoin(album, eq(album.mediaItemId, mediaItem.id))
+    .leftJoin(catalogMediaAlias, eq(catalogMediaAlias.aliasId, mediaItem.id))
+    .where(
+      and(
+        eq(mediaItem.mediaType, 'album'),
+        sql`${catalogMediaAlias.aliasId} is null`,
+        or(
+          inArray(mediaItem.id, [...new Set([...exactIds, ...plausibleIds])]),
+          inArray(mediaItem.id, explicit),
+          and(
+            selectable,
+            inArray(
+              sql`lower(trim(regexp_replace(${mediaItem.title}, '[[:space:]]+', ' ', 'g')))`,
+              titles,
+            ),
+          ),
+        ),
+      ),
+    )
+    .orderBy(asc(mediaItem.id))
+    .for('update', { of: mediaItem })
+  const ids = rows.map(({ id }) => id)
+  if (!ids.length) return candidates
+  const credits = await tx
+    .select({
+      id: mediaCredit.mediaItemId,
+      name: sql<string>`coalesce(${mediaCredit.creditedAs}, ${artist.name})`,
+    })
+    .from(mediaCredit)
+    .innerJoin(artist, eq(artist.id, mediaCredit.artistId))
+    .where(
+      and(
+        inArray(mediaCredit.mediaItemId, ids),
+        eq(mediaCredit.role, 'artist'),
+      ),
+    )
+    .orderBy(asc(mediaCredit.billingOrder), asc(artist.name))
+  const providers = [provider, ...releaseSource.options]
+  const references = await tx
+    .select()
+    .from(providerReference)
+    .where(
+      and(
+        inArray(providerReference.mediaItemId, ids),
+        or(
+          inArray(providerReference.provider, providers),
+          eq(providerReference.referenceType, 'spotify'),
+        ),
+      ),
+    )
+  const overrides = await tx
+    .select()
+    .from(providerReferenceOverride)
+    .where(
+      and(
+        inArray(providerReferenceOverride.mediaItemId, ids),
+        inArray(providerReferenceOverride.provider, providers),
+      ),
+    )
+    .orderBy(
+      asc(providerReferenceOverride.createdAt),
+      asc(providerReferenceOverride.id),
+    )
+  const rejections = await readAlbumMatchRejectionsForItems(tx, ids)
+  for (const row of rows)
+    candidates.set(row.id, {
+      id: row.id,
+      inLibrary: row.inLibrary,
+      editionOfId: row.editionOfId,
+      spotifyUrl: row.spotifyUrl,
+      hidden: !row.visible,
+      display: {
+        title: row.title,
+        artists: [],
+        releaseDate: row.releaseDate?.toISOString(),
+      },
+      references: [],
+      overrides: [],
+      rejected: rejections.get(row.id) ?? [],
+      spotifyId: null,
+    })
+  for (const credit of credits)
+    candidates.get(credit.id)?.display.artists.push(credit.name)
+  for (const ref of references)
+    candidates.get(ref.mediaItemId)?.references.push(ref)
+  const histories = new Map<string, typeof overrides>()
+  for (const ref of overrides) {
+    const key = JSON.stringify([ref.mediaItemId, ref.provider])
+    const history = histories.get(key) ?? []
+    if (!histories.has(key)) histories.set(key, history)
+    history.push(ref)
+  }
+  for (const history of histories.values()) {
+    const first = history[0]
+    if (first)
+      candidates
+        .get(first.mediaItemId)
+        ?.overrides.push(...effectiveReferenceOverrides(history).active)
+  }
+  for (const candidate of candidates.values())
+    candidate.spotifyId = spotifyIdentity(candidate)
+  return candidates
+}
+
+function verify(
+  plugin: MediaProviderPlugin,
+  group: AlbumCollectionGroup,
+  candidate: Candidate,
+  exact: boolean,
+) {
+  if (plugin.verifyAlbumCollectionMatch)
+    return plugin.verifyAlbumCollectionMatch(group, candidate.display)
+  if (
+    !group.artists.length ||
+    matchKey(group.title, group.artists) !==
+      matchKey(candidate.display.title, candidate.display.artists)
+  )
+    return { matched: false, reason: 'Title or credited artists differ.' }
+  const year = candidate.display.releaseDate?.slice(0, 4)
+  if (year && group.year && Number(year) !== group.year)
+    return { matched: false, reason: 'Release years differ.' }
+  if (
+    !exact &&
+    (!group.year || !year || candidate.editionOfId || group.releaseType)
+  )
+    return {
+      matched: false,
+      reason: 'There is insufficient evidence to identify the release edition.',
+    }
+  return {
+    matched: true,
+    reason: exact
+      ? 'Stored group ID, title and credited artists agree.'
+      : 'Title, credited artists and year agree uniquely.',
+  }
+}
+
+function decide(
+  plugin: MediaProviderPlugin,
+  provider: string,
+  type: string,
+  group: AlbumCollectionGroup,
+  ids: readonly string[],
+  blocked: boolean,
+  named: readonly Candidate[],
+  candidates: Map<string, Candidate>,
+): Decision {
+  const checked: Decision['checked'] = []
+  const review = (reason: string, useReference: boolean): Decision => ({
+    reason,
+    review: true,
+    useReference,
+    exact: false,
+    checked,
+  })
+  const exact = ids.length > 0
+  const possible = exact ? ids.flatMap((id) => candidates.get(id) ?? []) : named
+  const matched = possible.filter((candidate) => {
+    if (candidate.hidden) return false
+    const matchRef = (ref: Reference) =>
+      ref.provider === provider && ref.referenceType === type
+    const stored = candidate.references.filter(matchRef)
+    const selected = candidate.overrides.filter(matchRef)
+    const rejected = createAlbumMatchRejectionPredicate(
+      provider,
+      candidate.rejected,
+    )({ referenceType: type, externalId: group.externalId })
+    if (
+      rejected ||
+      stored.some(
+        (ref) => ref.externalId === group.externalId && !accepted(ref),
+      )
+    ) {
+      checked.push({
+        id: candidate.id,
+        reason: 'The group reference was rejected or is unverified.',
+      })
+      return false
+    }
+    if (
+      [...stored.filter(accepted), ...selected].some(
+        (ref) => ref.externalId !== group.externalId,
+      )
+    ) {
+      checked.push({
+        id: candidate.id,
+        reason: 'The album is assigned to a different group.',
+      })
+      return false
+    }
+    if (!exact && candidate.editionOfId) {
+      checked.push({
+        id: candidate.id,
+        reason: 'A saved edition requires a matching provider identity.',
+      })
+      return false
+    }
+    const result = verify(plugin, group, candidate, exact)
+    checked.push({ id: candidate.id, reason: result.reason })
+    const knownDiscovery =
+      exact &&
+      !candidate.inLibrary &&
+      stored.some((ref) => ref.metadata?.collectionScanProvisional === true) &&
+      matchKey(group.title, group.artists) ===
+        matchKey(candidate.display.title, candidate.display.artists) &&
+      (!group.year ||
+        !candidate.display.releaseDate ||
+        Number(candidate.display.releaseDate.slice(0, 4)) === group.year)
+    return result.matched || knownDiscovery
+  })
+  if (blocked)
+    return review(
+      'The existing group reference was rejected or is unverified.',
+      false,
+    )
+  if (ids.length > 1)
+    return review('The group ID is assigned to more than one album.', false)
+  if (matched.length > 1)
+    return review(
+      'More than one saved album matches the available release evidence.',
+      true,
+    )
+  const [candidate] = matched
+  if (!candidate)
+    return review(
+      checked[0]?.reason ?? 'No matching album was found in the saved catalog.',
+      !exact,
+    )
+  const provisional =
+    !candidate.inLibrary &&
+    candidate.references.some(
+      (ref) =>
+        ref.provider === provider &&
+        ref.referenceType === type &&
+        ref.externalId === group.externalId &&
+        ref.metadata?.collectionScanProvisional === true,
+    )
+  return {
+    candidate,
+    reason: provisional
+      ? 'Reused the outside-library discovery. A matching saved release is still unconfirmed.'
+      : (checked.find((check) => check.id === candidate.id)?.reason ??
+        'The release matches.'),
+    review: provisional,
+    useReference: true,
+    exact,
+    checked,
+  }
+}
+
+function sourceUrl(input: PublishInput, id: string, name: string) {
+  return (
+    expandSourceTemplate(
+      input.plugin.manifest.sourceNavigation?.collectionUrlTemplate,
+      { id, name },
+    ) ?? null
+  )
+}
+
+function nativeCollectionId(provider: string, externalId: string) {
+  return createStableId(
+    'catalog-collection',
+    JSON.stringify([provider, externalId]),
+  )
+}
+
+async function claimCollection(tx: Transaction, input: PublishInput) {
+  const [row] = await tx
+    .select()
+    .from(playlist)
+    .where(
+      and(eq(playlist.id, input.collectionId), eq(playlist.kind, 'collection')),
+    )
+    .for('update')
+  if (
+    !row ||
+    (row.catalogProvider !== null &&
+      (row.catalogProvider !== input.provider ||
+        row.catalogExternalId !== input.externalId))
+  )
+    throw new Error(
+      'The selected collection no longer has the verified source identity.',
+    )
+  if (row.catalogProvider === null) {
+    const [native] = await tx
+      .select({ id: playlist.id, saved: playlist.addedToLibrary })
+      .from(playlist)
+      .where(
+        and(
+          eq(playlist.kind, 'collection'),
+          eq(playlist.catalogProvider, input.provider),
+          eq(playlist.catalogExternalId, input.externalId),
+        ),
+      )
+      .for('update')
+    if (native) {
+      const [published] = await tx
+        .select({ id: catalogObservation.id })
+        .from(catalogObservation)
+        .where(
+          and(
+            eq(catalogObservation.targetKind, 'collection'),
+            eq(catalogObservation.targetId, native.id),
+            eq(catalogObservation.relationshipRole, 'published-scan'),
+          ),
+        )
+        .limit(1)
+      if (
+        native.saved ||
+        published ||
+        native.id !== nativeCollectionId(input.provider, input.externalId)
+      )
+        throw new Error(
+          'The verified source belongs to a separately saved or scanned collection.',
+        )
+      // A cross-listing can appear before a verified legacy collection is scanned.
+      await tx.execute(sql`
+        insert into playlist_item (playlist_id, media_item_id, position, admits_to_library, added_at)
+        select ${row.id}, media_item_id, position, admits_to_library, added_at
+        from playlist_item where playlist_id = ${native.id}
+        on conflict do nothing
+      `)
+      await tx
+        .update(catalogObservation)
+        .set({ targetId: row.id })
+        .where(
+          and(
+            eq(catalogObservation.targetKind, 'collection'),
+            eq(catalogObservation.targetId, native.id),
+          ),
+        )
+      await tx.delete(playlist).where(eq(playlist.id, native.id))
+    }
+    await tx
+      .update(playlist)
+      .set({
+        catalogProvider: input.provider,
+        catalogExternalId: input.externalId,
+        // Name-based collections with visible library members were already shown as saved.
+        addedToLibrary: sql`${playlist.addedToLibrary} or exists (
+      select 1 from playlist_item m join media_item a on a.id = m.media_item_id
+      where m.playlist_id = ${row.id} and a.media_type = 'album' and a.in_library
+        and a.metadata->>'legacyHidden' is distinct from 'true')`,
+      })
+      .where(eq(playlist.id, row.id))
+  }
+}
+
+async function replayCounts(tx: Transaction, input: PublishInput) {
+  const publication = and(
+    eq(catalogObservation.targetKind, 'collection'),
+    eq(catalogObservation.targetId, input.collectionId),
+    eq(catalogObservation.operation, operation),
+    eq(catalogObservation.provider, input.provider),
+    eq(catalogObservation.relationshipRole, 'published-scan'),
+  )
+  const [prior] = await tx
+    .select({ details: catalogObservation.details })
+    .from(catalogObservation)
+    .where(and(publication, eq(catalogObservation.jobId, input.jobId)))
+    .limit(1)
+  if (prior) return countsSchema.parse(prior.details?.counts)
+  const [later] = await tx
+    .select({ id: catalogObservation.id })
+    .from(catalogObservation)
+    .innerJoin(scrapeJob, eq(scrapeJob.id, catalogObservation.jobId))
+    .where(
+      and(
+        publication,
+        sql`(${scrapeJob.createdAt}, ${scrapeJob.id}) > (
+      select j.created_at, j.id from scrape_job j where j.id = ${input.jobId})`,
+      ),
+    )
+    .limit(1)
+  if (later)
+    throw new Error(
+      'A newer scan for this collection has already been published.',
+    )
+}
+
+function groupEvidence(group: AlbumCollectionGroup): Record<string, JsonValue> {
+  return {
+    title: group.title,
+    artists: group.artists,
+    year: group.year ?? null,
+    releaseType: group.releaseType ?? null,
+    label: group.label ?? null,
+    catalogueNumber: group.catalogueNumber ?? null,
+    tags: group.tags ?? null,
+    torrents: group.torrents.map((torrent) => ({
+      externalId: torrent.externalId,
+      media: torrent.media ?? null,
+      format: torrent.format ?? null,
+      encoding: torrent.encoding ?? null,
+      edition: torrent.edition ?? null,
+      year: torrent.year ?? null,
+      label: torrent.label ?? null,
+      catalogueNumber: torrent.catalogueNumber ?? null,
+    })),
+    collections:
+      group.collections?.map((item) => ({
+        externalId: item.externalId,
+        name: item.name,
+        position: item.position ?? null,
+      })) ?? null,
+  }
+}
+
+async function writeScanTags(
+  tx: Transaction,
+  provider: string,
+  items: { id: string; group: AlbumCollectionGroup }[],
+) {
+  const entries = items.flatMap(({ id, group }) =>
+    (group.tags ?? []).map((name) => {
+      const item: PluginNormalizedResult['tags'][number] = {
+        name,
+        kind: 'general',
+        source: operation,
+        sourceId: group.externalId,
+      }
+      return { id, item }
+    }),
+  )
+  for (let start = 0; start < entries.length; start += batchSize) {
+    const batch = entries.slice(start, start + batchSize)
+    const { tagIds } = await resolveProviderTagNames(
+      tx,
+      'album',
+      batch.map(({ item }) => item),
+    )
+    const memberships = batch.flatMap(({ id, item }, position) => {
+      const tagId = tagIds[position]
+      return tagId ? [{ id, item, tagId }] : []
+    })
+    if (!memberships.length) continue
+    await tx
+      .insert(mediaItemTag)
+      .values(memberships.map(({ id, tagId }) => ({ mediaItemId: id, tagId })))
+      .onConflictDoNothing()
+    await upsertTagOccurrences(
+      tx,
+      memberships.map(({ id, item, tagId }) =>
+        providerTagOccurrence(id, tagId, provider, item),
+      ),
+    )
+  }
+}
+
+async function refreshMemberships(
+  tx: Transaction,
+  input: PublishInput,
+  entries: (GroupEntry & { id: string })[],
+  observations: CatalogOccurrence[],
+) {
+  const { collectionId, provider, externalId, jobId } = input
+  const crossLists = new Map<string, string>()
+  for (const { group } of entries)
+    for (const cross of group.collections ?? []) {
+      if (cross.externalId !== externalId && !crossLists.has(cross.externalId))
+        crossLists.set(cross.externalId, cross.name)
+    }
+  const crossIds = new Map<string, string>()
+  if (crossLists.size) {
+    const values = [...crossLists].map(
+      ([sourceId, name]): typeof playlist.$inferInsert => ({
+        id: nativeCollectionId(provider, sourceId),
+        name,
+        kind: 'collection',
+        catalogProvider: provider,
+        catalogExternalId: sourceId,
+      }),
+    )
+    for (let offset = 0; offset < values.length; offset += batchSize)
+      await tx
+        .insert(playlist)
+        .values(values.slice(offset, offset + batchSize))
+        .onConflictDoNothing()
+    const rows = await tx
+      .select({ id: playlist.id, sourceId: playlist.catalogExternalId })
+      .from(playlist)
+      .where(
+        and(
+          eq(playlist.kind, 'collection'),
+          eq(playlist.catalogProvider, provider),
+          inArray(playlist.catalogExternalId, [...crossLists.keys()]),
+        ),
+      )
+    for (const row of rows) if (row.sourceId) crossIds.set(row.sourceId, row.id)
+  }
+  const selected = entries.map(({ id, position }) => ({
+    playlistId: collectionId,
+    mediaItemId: id,
+    position,
+    admitsToLibrary: false,
+  }))
+  const crossRows = new Map<string, typeof playlistItem.$inferInsert>()
+  for (const entry of entries)
+    for (const cross of entry.group.collections ?? []) {
+      const target = crossIds.get(cross.externalId)
+      if (!target) continue
+      const key = JSON.stringify([target, entry.id])
+      if (crossRows.has(key)) continue
+      crossRows.set(key, {
+        playlistId: target,
+        mediaItemId: entry.id,
+        position: cross.position,
+        admitsToLibrary: false,
+      })
+      observations.push({
+        target: { kind: 'collection', id: target },
+        origin: {
+          provider,
+          operation,
+          jobId,
+          subjectKind: 'collection',
+          subjectId: collectionId,
+          relationshipRole: 'cross-listed-album',
+          occurrenceKey: entry.group.externalId,
+          page: entry.page,
+          position: cross.position,
+          responseId: entry.responseId,
+          details: {
+            albumId: entry.id,
+            externalId: cross.externalId,
+            name: cross.name,
+            url: sourceUrl(input, cross.externalId, cross.name),
+          },
+        },
+      })
+    }
+  for (let offset = 0; offset < selected.length; offset += batchSize)
+    await tx
+      .insert(playlistItem)
+      .values(selected.slice(offset, offset + batchSize))
+      .onConflictDoUpdate({
+        target: [playlistItem.playlistId, playlistItem.mediaItemId],
+        set: { position: sql`excluded.position` },
+        setWhere: sql`${playlistItem.position} is distinct from excluded.position`,
+      })
+  const crossMembers = [...crossRows.values()]
+  for (let offset = 0; offset < crossMembers.length; offset += batchSize)
+    await tx
+      .insert(playlistItem)
+      .values(crossMembers.slice(offset, offset + batchSize))
+      .onConflictDoUpdate({
+        target: [playlistItem.playlistId, playlistItem.mediaItemId],
+        set: { position: sql`excluded.position` },
+        setWhere: sql`not ${playlistItem.admitsToLibrary} and ${playlistItem.position} = 0 and excluded.position > 0`,
+      })
+  await tx.delete(playlistItem).where(
+    and(
+      eq(playlistItem.playlistId, collectionId),
+      eq(playlistItem.admitsToLibrary, false),
+      sql`
+    not exists (select 1 from jsonb_array_elements_text(${JSON.stringify(entries.map(({ id }) => id))}::jsonb) as active(id)
+      where active.id = ${playlistItem.mediaItemId})
+    and exists (select 1 from catalog_observation o where o.subject_kind = 'collection'
+      and o.subject_id = ${collectionId} and o.provider = ${provider} and o.operation = ${operation}
+      and o.relationship_role = 'collection-member' and o.media_item_id = ${playlistItem.mediaItemId})
+    and not exists (select 1 from catalog_observation o where o.target_kind = 'collection'
+      and o.target_id = ${collectionId} and o.relationship_role = 'cross-listed-album'
+      and coalesce((select media_item_id from catalog_media_alias where alias_id = o.details->>'albumId'), o.details->>'albumId') = ${playlistItem.mediaItemId})
+  `,
+    ),
+  )
+}
+
+function albumRepresentation(
+  provider: string,
+  type: string,
+  group: AlbumCollectionGroup,
+): CatalogMedia {
+  return {
+    kind: 'album',
+    provider,
+    referenceType: type,
+    externalId: group.externalId,
+    title: group.title,
+    artworkUrl: group.artworkUrl,
+    releaseDate: group.year
+      ? parseOptionalDate(String(group.year).padStart(4, '0'))
+      : null,
+  }
+}
+
+async function planAlbums(
+  tx: Transaction,
+  input: PublishInput,
+  type: string,
+  releases: GroupEntry[],
+) {
+  const { provider, collectionId, jobId, plugin } = input
+  const media = releases.map(({ group }) =>
+    albumRepresentation(provider, type, group),
+  )
+  const native = await resolveCatalogReferences(tx, media)
+  const exact = [
+    ...new Set(
+      [...native.values()].flatMap((match) => [
+        ...match.references,
+        ...match.blocked,
+      ]),
+    ),
+  ]
+  const candidates = await readCandidates(
+    tx,
+    provider,
+    type,
+    releases.map(({ group }) => group),
+    exact,
+  )
+  if (plugin.verifyAlbumCollectionMatch) await loadReleaseHints(tx, candidates)
+  const named = new Map<string, Candidate[]>()
+  const explicit = new Map<string, string[]>()
+  for (const candidate of candidates.values()) {
+    for (const key of searchKeys(
+      candidate.display.title,
+      candidate.display.artists,
+    )) {
+      const names = named.get(key) ?? []
+      if (!named.has(key)) named.set(key, names)
+      names.push(candidate)
+    }
+    for (const ref of candidate.overrides)
+      if (ref.provider === provider && ref.referenceType === type) {
+        const ids = explicit.get(ref.externalId) ?? []
+        if (!explicit.has(ref.externalId)) explicit.set(ref.externalId, ids)
+        ids.push(candidate.id)
+      }
+  }
+  const plans = releases.map((entry) => {
+    const { group } = entry
+    const saved = native.get(group.externalId)
+    const ids = [
+      ...new Set([
+        ...(saved?.references ?? []),
+        ...(explicit.get(group.externalId) ?? []),
+      ]),
+    ]
+    const decision = decide(
+      plugin,
+      provider,
+      type,
+      group,
+      ids,
+      !ids.length && Boolean(saved?.blocked.size),
+      [
+        ...new Set(
+          searchKeys(group.title, group.artists).flatMap(
+            (key) => named.get(key) ?? [],
+          ),
+        ),
+      ],
+      candidates,
+    )
+    return { ...entry, decision }
+  })
+  const competing = new Map<string, number>()
+  for (const { decision } of plans)
+    if (decision.candidate && !decision.exact) {
+      const id = decision.candidate.id
+      competing.set(id, (competing.get(id) ?? 0) + 1)
+    }
+  const exactTargets = new Set(
+    plans.flatMap(({ decision }) =>
+      decision.exact && decision.candidate ? [decision.candidate.id] : [],
+    ),
+  )
+  for (const row of plans) {
+    const { decision } = row
+    if (
+      decision.candidate &&
+      !decision.exact &&
+      (exactTargets.has(decision.candidate.id) ||
+        (competing.get(decision.candidate.id) ?? 0) > 1)
+    )
+      row.decision = {
+        review: true,
+        useReference: true,
+        exact: false,
+        reason: 'Multiple groups would claim the same saved album.',
+        checked: decision.checked,
+      }
+  }
+  return plans.map((entry) => {
+    const { decision, group } = entry
+    const origin = {
+      provider,
+      operation,
+      subjectKind: 'collection',
+      subjectId: collectionId,
+      relationshipRole: 'collection-member',
+      occurrenceKey: group.externalId,
+      jobId,
+      responseId: entry.responseId,
+      page: entry.page,
+      position: entry.position,
+    }
+    const representation = albumRepresentation(provider, type, group)
+    const media = decision.useReference
+      ? {
+          ...representation,
+          referenceMetadata: { collectionScanProvisional: !decision.candidate },
+        }
+      : {
+          ...representation,
+          externalId: null,
+          provisionalKey: JSON.stringify([operation, group.externalId]),
+        }
+    return {
+      ...entry,
+      media,
+      origin,
+      id: decision.candidate?.id ?? newCatalogMediaId(media, origin),
+    }
+  })
+}
+
+const existingAlbumRows = z.array(
+  z.object({
+    id: z.string(),
+    inLibrary: z.boolean(),
+    aliasId: z.string().nullable(),
+  }),
+)
+
+async function readExistingAlbums(tx: Transaction, ids: string[]) {
+  if (!ids.length) return []
+  return existingAlbumRows.parse(
+    (
+      await tx.execute(sql`
+    select r.id, coalesce(m.in_library, false) as "inLibrary", a.alias_id as "aliasId"
+    from jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb) as r(id)
+    left join media_item m on m.id = r.id
+    left join catalog_media_alias a on a.alias_id = r.id
+    where m.id is not null or a.alias_id is not null
+  `)
+    ).rows,
+  )
+}
+
+/** Publish a complete scan in the same transaction as its task result. */
+export async function publishAlbumCollectionScan(
+  tx: Transaction,
+  input: PublishInput,
+) {
+  const { provider, collectionId, externalId, jobId, plugin } = input
+  const pages = [...input.pages].sort(
+    (left, right) => left.page.page - right.page.page,
+  )
+  const first = pages[0]?.page
+  if (
+    !first ||
+    provider !== plugin.manifest.id ||
+    pages.some(
+      ({ page }) =>
+        page.externalId !== externalId ||
+        page.referenceType !== first.referenceType,
+    )
+  )
+    throw new Error(
+      'The scan pages no longer match the selected collection identity.',
+    )
+  const groups = pages.flatMap(({ page, responseId }) =>
+    page.groups.map((group) => ({ group, responseId, page: page.page })),
+  )
+  if (
+    new Set(groups.map(({ group }) => group.externalId)).size !== groups.length
+  )
+    throw new Error('A release group was repeated in the completed scan.')
+  const releases = groups.map((entry, index) => ({
+    ...entry,
+    position: index + 1,
+  }))
+
+  if (releases.some(({ group }) => group.tags?.length)) await lockTagWrites(tx)
+  await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+  const prior = await replayCounts(tx, input)
+  if (prior) return prior
+  await claimCollection(tx, input)
+
+  const applicable = await planAlbums(tx, input, first.referenceType, releases)
+  const existing = await readExistingAlbums(
+    tx,
+    applicable.map(({ id }) => id),
+  )
+  const known = new Map(existing.map((row) => [row.id, row]))
+  const separate = applicable.filter(
+    (row) =>
+      !row.decision.candidate &&
+      (known.get(row.id)?.inLibrary || known.get(row.id)?.aliasId),
+  )
+  for (const row of separate) {
+    // A once-provisional address may now refer to a library album or a merge alias.
+    row.media = {
+      ...row.media,
+      externalId: null,
+      provisionalKey: JSON.stringify([
+        operation,
+        row.group.externalId,
+        'review',
+      ]),
+    }
+    row.id = newCatalogMediaId(row.media, row.origin)
+  }
+  if (separate.length)
+    for (const row of await readExistingAlbums(
+      tx,
+      separate.map(({ id }) => id),
+    )) {
+      if (row.inLibrary || row.aliasId)
+        throw new Error(
+          'An unverified group review identity is already in use.',
+        )
+      known.set(row.id, row)
+    }
+  const newShadows = applicable.filter(({ id }) => !known.has(id))
+  for (let start = 0; start < newShadows.length; start += batchSize)
+    await writeOutsideCatalogMedia(
+      tx,
+      newShadows.slice(start, start + batchSize),
+    )
+  await writeArtistCredits(
+    tx,
+    newShadows.flatMap(({ id, group }) =>
+      group.artists.map((name, billingOrder) => ({
+        mediaItemId: id,
+        name,
+        role: 'artist',
+        billingOrder,
+      })),
+    ),
+  )
+  await writeScanTags(tx, provider, newShadows)
+  const references = applicable.flatMap(
+    ({ id, media }) => catalogReferenceValues(id, media) ?? [],
+  )
+  for (let start = 0; start < references.length; start += batchSize)
+    await tx
+      .insert(providerReference)
+      .values(references.slice(start, start + batchSize))
+      .onConflictDoNothing()
+
+  const counts = {
+    groups: applicable.length,
+    torrents: new Set(
+      applicable.flatMap(({ group }) =>
+        group.torrents.map(({ externalId }) => externalId),
+      ),
+    ).size,
+    matchedLibrary: 0,
+    newShadow: 0,
+    reusedShadow: 0,
+    needsReview: 0,
+  }
+  const source = {
+    externalId,
+    name: first.name,
+    url: sourceUrl(input, externalId, first.name),
+  }
+  const observations: CatalogOccurrence[] = applicable.map(
+    ({ id, origin, group, decision }) => {
+      const outcome = known.get(id)?.inLibrary
+        ? 'matchedLibrary'
+        : known.has(id)
+          ? 'reusedShadow'
+          : 'newShadow'
+      counts[outcome]++
+      if (decision.review) counts.needsReview++
+      return {
+        target: { kind: 'album', id },
+        origin: {
+          ...origin,
+          details: {
+            decision: outcome,
+            reason: decision.reason,
+            needsReview: decision.review,
+            spotifyAlbumId: decision.candidate?.spotifyId ?? null,
+            candidates: decision.checked.slice(0, 20),
+            candidateCount: decision.checked.length,
+            source: {
+              ...source,
+              groupId: group.externalId,
+              referenceType: first.referenceType,
+            },
+            ...groupEvidence(group),
+          },
+        },
+      }
+    },
+  )
+  await refreshMemberships(tx, input, applicable, observations)
+  observations.push({
+    target: { kind: 'collection', id: collectionId },
+    origin: {
+      provider,
+      operation,
+      jobId,
+      subjectKind: 'collection',
+      subjectId: collectionId,
+      relationshipRole: 'published-scan',
+      occurrenceKey: externalId,
+      details: { counts, ...source },
+    },
+  })
+  await observeCatalogOccurrences(tx, observations)
+  return counts
+}

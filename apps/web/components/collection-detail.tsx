@@ -5,11 +5,13 @@ import { ReadButton } from '@/components/read-button'
 import Link from 'next/link'
 import { DetailLink } from './detail-link'
 import { useDeferredValue } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Library } from 'lucide-react'
 import {
   AlbumCollectionDetailSchema,
   AlbumCollectionQuerySchema,
+  AlbumCollectionScanJobSchema,
+  AlbumCollectionScanProvidersSchema,
   type AlbumCollectionDetail,
   type AlbumCollectionSort,
 } from '@repo/schemas/album-collections'
@@ -89,6 +91,8 @@ import {
   useTableColumns,
 } from './secondary-table'
 import ServiceIconLinks from './service-icon-links'
+import { ActionMenu } from './action-menu'
+import { errorMessage } from './lastfm-sync'
 
 type CollectionDetail = AlbumCollectionDetail | FilmCollectionDetail
 type CollectionSort = AlbumCollectionSort | FilmCollectionSort
@@ -153,14 +157,15 @@ function albumDuration(durationSec: number | null) {
   return formatTrackLength(durationSec === null ? null : durationSec * 1000)
 }
 
-export function CollectionEntries({
-  id,
-  mediaType,
-}: {
-  id: string
-  mediaType: MediaScope
-}) {
+type CollectionEntriesProps = { id: string; mediaType: MediaScope }
+
+export function CollectionEntries(props: CollectionEntriesProps) {
+  return <CollectionContent key={`${props.mediaType}:${props.id}`} {...props} />
+}
+
+function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
   const { apiBaseUrl } = useConfig()
+  const client = useQueryClient()
   const detail = useDetailView()
   const libraryScope = readLibraryScope(detail.params)
   const scopeFilterCount = libraryScopeFilterCount(libraryScope)
@@ -248,7 +253,7 @@ export function CollectionEntries({
     queryKey: [...queryKey, sortBy, direction, q, watchedStates, catalogParams],
     rowHeight: 36,
     presentation: { view: presentation, mediaType, density },
-    fitDetail: presentation === 'table',
+    fitDetail: true,
     enabled: !showSources,
     loadPage: async (page, size, signal) => {
       const result = await fetchApiData(
@@ -261,6 +266,28 @@ export function CollectionEntries({
     },
   })
   const summary = query.firstPage?.summary ?? sources.data
+  const scanPath = `${path}/scan`
+  const scanProviders = useQuery({
+    queryKey: [...queryKey, 'scan-providers'],
+    enabled: album && summary !== undefined,
+    queryFn: ({ signal }) =>
+      fetchApiData(apiBaseUrl, scanPath, AlbumCollectionScanProvidersSchema, {
+        signal,
+      }),
+    retry: false,
+  })
+  const scan = useMutation({
+    mutationFn: (provider: string) =>
+      fetchApiData(apiBaseUrl, scanPath, AlbumCollectionScanJobSchema, {
+        method: 'POST',
+        body: JSON.stringify({ provider }),
+      }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['jobs'] })
+      void client.invalidateQueries({ queryKey: ['job-activity'] })
+    },
+  })
+  const providers = scanProviders.data?.providers ?? []
   const sourceLinks = sources.data?.sourceLinks ?? []
   const sourceLabels = new Map<string, number>()
   for (const { providerLabel } of sourceLinks)
@@ -547,6 +574,7 @@ export function CollectionEntries({
         </SecondaryTableScroll>
       ) : (
         <NestedMediaCards
+          className="dtl-browse-entries"
           window={query}
           view={presentation}
           mediaType={mediaType}
@@ -631,6 +659,31 @@ export function CollectionEntries({
                 kind="collection"
                 inLibrary={summary.inLibrary ?? true}
               />
+              {providers.length > 0 && (
+                <ActionMenu
+                  label="Scan collection"
+                  items={providers.map(({ id, label }) => ({
+                    label,
+                    onSelect: () => scan.mutate(id),
+                  }))}
+                  trigger={(props) => (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={scan.isPending}
+                      feedback={
+                        scan.isPending
+                          ? { phase: 'pending', label: 'Queueing scan…' }
+                          : undefined
+                      }
+                      {...props}
+                    >
+                      Scan collection
+                    </Button>
+                  )}
+                />
+              )}
               <DetailActionsSpacer />
               <DetailMore
                 crumb={{ title: summary.name }}
@@ -645,6 +698,34 @@ export function CollectionEntries({
           )
         }
       />
+      {scan.isError && (
+        <Notice tone="danger">
+          {errorMessage(scan.error, 'Could not queue collection scan.')}
+        </Notice>
+      )}
+      {scan.data && (
+        <Notice
+          action={
+            <DetailLink kind="job" id={scan.data.jobId}>
+              Open job
+            </DetailLink>
+          }
+        >
+          Collection scan queued.
+        </Notice>
+      )}
+      {scanProviders.isError && (
+        <Notice
+          tone="danger"
+          action={
+            <ReadButton size="xs" read={() => scanProviders.refetch()}>
+              Retry
+            </ReadButton>
+          }
+        >
+          Could not load collection scan providers.
+        </Notice>
+      )}
       <DetailTabs
         label="Collection details"
         value={tab}

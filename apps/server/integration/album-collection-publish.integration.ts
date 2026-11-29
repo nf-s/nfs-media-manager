@@ -1,0 +1,539 @@
+import { randomUUID } from 'node:crypto'
+import pg from 'pg'
+import { and, asc, eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import {
+  MediaPluginManifestSchema,
+  PluginNormalizedResultSchema,
+  type AlbumCollectionGroup,
+  type MediaProviderPlugin,
+} from '@repo/media-plugin-sdk'
+import { env } from '@/env'
+import { baseTitleKey } from '@/lib/lastfm-album-matching'
+import * as schema from '@/schemas/db'
+
+const database = `album_collection_publish_${randomUUID().replaceAll('-', '')}`
+const connection = {
+  host: env.DATABASE_HOST,
+  port: env.DATABASE_PORT,
+  user: env.DATABASE_USER,
+  password: env.DATABASE_PASSWORD,
+}
+const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
+const pool = new pg.Pool({ ...connection, database })
+const databaseClient = drizzle(pool, { schema })
+vi.mock('@/lib/db', () => ({
+  get db() {
+    return databaseClient
+  },
+}))
+
+import { publishAlbumCollectionScan } from '@/services/album-collection-publish'
+import { applyProviderResult } from '@/services/provider-state'
+
+const provider = 'fixture-source'
+const artist = 'Fixture Quartet'
+const artistId = 'fixture-artist'
+const collectionId = 'fixture-legacy-collection'
+const spotifyId = '0123456789ABCDEFGHIJKL'
+const verify = vi.fn<
+  NonNullable<MediaProviderPlugin['verifyAlbumCollectionMatch']>
+>((group, candidate) => {
+  const displayMatches =
+    group.artists.join() === candidate.artists.join() &&
+    group.year === Number(candidate.releaseDate?.slice(0, 4))
+  const titleMatches =
+    group.title === candidate.title ||
+    (baseTitleKey(group.title) === baseTitleKey(candidate.title) &&
+      candidate.releaseHints?.some(
+        (hint) =>
+          hint.source === 'spotify' &&
+          hint.title === group.title &&
+          hint.year === group.year,
+      ))
+  return displayMatches && titleMatches
+    ? { matched: true, reason: 'Stored release evidence agrees.' }
+    : { matched: false, reason: 'Stored release evidence disagrees.' }
+})
+const plugin: MediaProviderPlugin = {
+  manifest: MediaPluginManifestSchema.parse({
+    id: provider,
+    displayName: 'Fixture source',
+    description: '',
+    mediaTypes: ['album'],
+    secrets: [],
+    rateLimit: { maxConcurrent: 1, minTimeMs: 1000 },
+    sourceNavigation: {
+      collectionUrlTemplate: 'https://example.test/collections/{id}',
+    },
+  }),
+  verifyAlbumCollectionMatch: verify,
+}
+
+beforeAll(async () => {
+  await admin.connect()
+  await admin.query(`create database "${database}"`)
+  await migrate(databaseClient, { migrationsFolder: './drizzle' })
+})
+
+afterAll(async () => {
+  await pool.end()
+  await admin.query(`drop database if exists "${database}"`)
+  await admin.end()
+})
+
+async function seedAlbum(id: string, title: string, inLibrary: boolean) {
+  await databaseClient.insert(schema.mediaItem).values({
+    id,
+    title,
+    slug: id,
+    mediaType: 'album',
+    inLibrary,
+    releaseDate: new Date('2010-01-01'),
+  })
+  await databaseClient.insert(schema.album).values({ mediaItemId: id })
+  await databaseClient
+    .insert(schema.mediaCredit)
+    .values({ mediaItemId: id, artistId, role: 'artist' })
+}
+
+function group(
+  externalId: string,
+  title: string,
+  extras?: Partial<AlbumCollectionGroup>,
+): AlbumCollectionGroup {
+  return {
+    externalId,
+    title,
+    artists: [artist],
+    year: 2010,
+    torrents: [
+      {
+        externalId: `${externalId}-edition`,
+        media: 'Vinyl',
+        edition: 'Fixture edition',
+        year: 2010,
+      },
+    ],
+    ...extras,
+  }
+}
+
+async function scan(
+  jobId: string,
+  groups: AlbumCollectionGroup[][],
+  id = collectionId,
+  externalId = 'fixture-list',
+) {
+  await databaseClient
+    .insert(schema.scrapeJob)
+    .values({ id: jobId, provider, scope: {}, options: {} })
+  const pages = groups.map((items, index) => ({
+    responseId: `${jobId}-receipt-${index + 1}`,
+    page: {
+      externalId,
+      referenceType: 'group',
+      totalGroups: groups.flat().length,
+      name: 'Fixture collection',
+      page: index + 1,
+      pages: groups.length,
+      groups: items,
+    },
+  }))
+  await databaseClient.insert(schema.providerResponse).values(
+    pages.map(({ responseId, page }) => ({
+      id: responseId,
+      jobId,
+      provider,
+      attempt: 1,
+      ordinal: page.page,
+      phase: 'task',
+      method: 'GET',
+      bodyState: 'captured',
+      retainedBytes: 0,
+      body: { state: 'captured', text: '{}' },
+    })),
+  )
+  return () =>
+    databaseClient.transaction((tx) =>
+      publishAlbumCollectionScan(tx, {
+        collectionId: id,
+        provider,
+        externalId,
+        jobId,
+        pages,
+        plugin,
+      }),
+    )
+}
+
+const albumAudit = (jobId: string) =>
+  databaseClient
+    .select()
+    .from(schema.catalogObservation)
+    .where(
+      and(
+        eq(schema.catalogObservation.jobId, jobId),
+        eq(schema.catalogObservation.relationshipRole, 'collection-member'),
+      ),
+    )
+    .orderBy(asc(schema.catalogObservation.position))
+
+const members = (id: string) =>
+  databaseClient
+    .select()
+    .from(schema.playlistItem)
+    .where(eq(schema.playlistItem.playlistId, id))
+    .orderBy(asc(schema.playlistItem.position))
+
+describe('publish album collection scan', () => {
+  it('reuses a cross-listed collection when an ordinary scrape verifies its provider ID', async () => {
+    const albumId = 'ordinary-scrape-album'
+    await databaseClient
+      .insert(schema.artist)
+      .values({ id: artistId, name: artist })
+      .onConflictDoNothing()
+    await seedAlbum(albumId, 'Ordinary scrape fixture', true)
+    await databaseClient.insert(schema.playlist).values([
+      {
+        id: 'known-native',
+        name: 'Shared name',
+        kind: 'collection',
+        catalogProvider: provider,
+        catalogExternalId: '15',
+      },
+      {
+        id: 'different-provider-native',
+        name: 'Shared name',
+        kind: 'collection',
+        catalogProvider: 'different-provider',
+        catalogExternalId: '15',
+      },
+      {
+        id: 'ambiguous-native',
+        name: 'Ambiguous name',
+        kind: 'collection',
+        catalogProvider: provider,
+        catalogExternalId: '16',
+      },
+    ])
+    await databaseClient.insert(schema.playlistItem).values({
+      playlistId: 'known-native',
+      mediaItemId: albumId,
+      position: 7,
+      admitsToLibrary: false,
+    })
+    await applyProviderResult({
+      mediaItemId: albumId,
+      mediaType: 'album',
+      provider,
+      source: 'scrape-job',
+      payload: {},
+      normalized: PluginNormalizedResultSchema.parse({
+        mediaPatch: {
+          metadata: {
+            [`plugin.${provider}.details`]: {
+              collections: [
+                { id: 15, name: 'Shared name' },
+                { id: '16', name: 'Ambiguous name' },
+                { id: '17', name: 'Ambiguous name' },
+              ],
+            },
+          },
+        },
+        playlists: [
+          { name: 'Shared name', kind: 'collection', position: 3 },
+          { name: 'Ambiguous name', kind: 'collection' },
+          { name: 'Name-only collection', kind: 'collection' },
+        ],
+      }),
+    })
+    expect(
+      await databaseClient.$count(
+        schema.playlist,
+        eq(schema.playlist.name, 'Shared name'),
+      ),
+    ).toBe(2)
+    expect(await members('known-native')).toMatchObject([
+      { mediaItemId: albumId, position: 7, admitsToLibrary: true },
+    ])
+    expect(await members('different-provider-native')).toHaveLength(0)
+    expect(
+      await databaseClient.$count(
+        schema.playlist,
+        eq(schema.playlist.name, 'Ambiguous name'),
+      ),
+    ).toBe(1)
+    expect(await members('ambiguous-native')).toHaveLength(0)
+    const [fallback] = await databaseClient
+      .select()
+      .from(schema.playlist)
+      .where(eq(schema.playlist.name, 'Name-only collection'))
+    if (!fallback) throw new Error('Name-only collection was not retained')
+    expect(fallback.catalogExternalId).toBeNull()
+    expect(await members(fallback.id)).toMatchObject([
+      { mediaItemId: albumId, admitsToLibrary: true },
+    ])
+    expect(
+      await databaseClient.$count(
+        schema.providerCurrentState,
+        eq(schema.providerCurrentState.mediaItemId, albumId),
+      ),
+    ).toBe(1)
+  })
+
+  it('verifies candidate editions and preserves independent membership and provenance on replay and refresh', async () => {
+    const original = {
+      library: await databaseClient.$count(
+        schema.mediaItem,
+        eq(schema.mediaItem.inLibrary, true),
+      ),
+      freshness: await databaseClient.$count(schema.providerCurrentState),
+      snapshots: await databaseClient.$count(schema.providerSnapshot),
+    }
+    await databaseClient.insert(schema.playlist).values({
+      id: collectionId,
+      name: 'Original collection name',
+      kind: 'collection',
+    })
+    await databaseClient
+      .insert(schema.artist)
+      .values({ id: artistId, name: artist })
+      .onConflictDoNothing()
+    await seedAlbum('library-exact', 'Known Record', true)
+    await seedAlbum('library-edition', 'Déluxe Record (Deluxe Edition)', true)
+    await seedAlbum('library-mismatch', 'Different Record', true)
+    await seedAlbum('library-unverified', 'Unverified Record', true)
+    await databaseClient.insert(schema.playlistItem).values({
+      playlistId: collectionId,
+      mediaItemId: 'library-exact',
+      position: 20,
+      admitsToLibrary: true,
+    })
+    await databaseClient.insert(schema.providerReference).values([
+      {
+        id: 'ref-exact',
+        mediaItemId: 'library-exact',
+        provider,
+        referenceType: 'group',
+        externalId: 'g1',
+      },
+      {
+        id: 'ref-mismatch',
+        mediaItemId: 'library-mismatch',
+        provider,
+        referenceType: 'group',
+        externalId: 'g3',
+      },
+      {
+        id: 'ref-unverified',
+        mediaItemId: 'library-unverified',
+        provider,
+        referenceType: 'group',
+        externalId: 'g5',
+        metadata: { verified: false },
+      },
+      {
+        id: 'ref-spotify',
+        mediaItemId: 'library-edition',
+        provider: 'spotify',
+        referenceType: 'album',
+        externalId: spotifyId,
+      },
+    ])
+    await databaseClient.insert(schema.providerSnapshot).values({
+      id: 'snapshot-spotify',
+      mediaItemId: 'library-edition',
+      provider: 'spotify',
+      checksum: 'fixture',
+      source: 'fixture',
+      payload: {
+        id: spotifyId,
+        name: 'Deluxe Record',
+        release_date: '2010',
+        album_type: 'album',
+        artists: [{ name: artist }],
+      },
+    })
+    const cross = group('g4', 'New Record', {
+      tags: ['Fixture tag'],
+      collections: [{ externalId: 'other-list', name: 'Cross-list fixture' }],
+    })
+    const publish = await scan('scan-one', [
+      [group('g1', 'Known Record'), group('g2', 'Deluxe Record')],
+      [
+        group('g3', 'Conflicting Record'),
+        cross,
+        group('g5', 'Unverified Record'),
+      ],
+    ])
+    const expected = {
+      groups: 5,
+      torrents: 5,
+      matchedLibrary: 2,
+      newShadow: 3,
+      reusedShadow: 0,
+      needsReview: 3,
+    }
+    expect(await publish()).toEqual(expected)
+    expect(await publish()).toEqual(expected)
+    const audit = await albumAudit('scan-one')
+    expect(
+      audit.map(({ page, position, responseId }) => [
+        page,
+        position,
+        responseId,
+      ]),
+    ).toEqual([
+      [1, 1, 'scan-one-receipt-1'],
+      [1, 2, 'scan-one-receipt-1'],
+      [2, 3, 'scan-one-receipt-2'],
+      [2, 4, 'scan-one-receipt-2'],
+      [2, 5, 'scan-one-receipt-2'],
+    ])
+    expect(audit[1]).toMatchObject({
+      mediaItemId: 'library-edition',
+      details: { decision: 'matchedLibrary', spotifyAlbumId: spotifyId },
+    })
+    expect(audit[2]).toMatchObject({
+      details: {
+        needsReview: true,
+        reason: 'Stored release evidence disagrees.',
+      },
+    })
+    expect(audit[4]?.mediaItemId).not.toBe('library-unverified')
+    expect(verify).toHaveBeenCalledWith(
+      expect.objectContaining({ externalId: 'g3' }),
+      expect.objectContaining({ title: 'Different Record' }),
+    )
+    const checked = audit[3]?.mediaItemId
+    expect(checked).toBeTruthy()
+    const [untouched] = await databaseClient
+      .select()
+      .from(schema.playlist)
+      .where(eq(schema.playlist.id, collectionId))
+    expect(untouched).toMatchObject({
+      catalogProvider: provider,
+      catalogExternalId: 'fixture-list',
+      name: 'Original collection name',
+      addedToLibrary: true,
+    })
+    expect(await databaseClient.$count(schema.providerCurrentState)).toBe(
+      original.freshness,
+    )
+    expect(await databaseClient.$count(schema.providerSnapshot)).toBe(
+      original.snapshots + 1,
+    )
+    expect(
+      await databaseClient.$count(
+        schema.mediaItem,
+        eq(schema.mediaItem.inLibrary, true),
+      ),
+    ).toBe(original.library + 4)
+    expect(await databaseClient.$count(schema.tagOccurrence)).toBe(1)
+    const [other] = await databaseClient
+      .select()
+      .from(schema.playlist)
+      .where(eq(schema.playlist.catalogExternalId, 'other-list'))
+    expect(other?.id).toBeTruthy()
+    if (!other) throw new Error('Cross-listed collection was not created')
+    expect(await members(other.id)).toMatchObject([
+      { mediaItemId: checked, position: 0, admitsToLibrary: false },
+    ])
+    expect(await (await scan('scan-two', [[cross]]))()).toEqual({
+      groups: 1,
+      torrents: 1,
+      matchedLibrary: 0,
+      newShadow: 0,
+      reusedShadow: 1,
+      needsReview: 1,
+    })
+    expect(
+      (await members(collectionId)).map(({ mediaItemId, admitsToLibrary }) => [
+        mediaItemId,
+        admitsToLibrary,
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        ['library-exact', true],
+        [checked, false],
+      ]),
+    )
+    expect(await publish()).toEqual(expected)
+    expect(await members(collectionId)).toHaveLength(2)
+
+    await databaseClient.insert(schema.playlist).values({
+      id: 'legacy-cross-list',
+      name: 'Cross-list fixture',
+      kind: 'collection',
+    })
+    expect(
+      await (
+        await scan(
+          'scan-cross-list',
+          [[cross]],
+          'legacy-cross-list',
+          'other-list',
+        )
+      )(),
+    ).toMatchObject({ reusedShadow: 1 })
+    expect(
+      await databaseClient.$count(
+        schema.playlist,
+        eq(schema.playlist.catalogExternalId, 'other-list'),
+      ),
+    ).toBe(1)
+    expect(await members('legacy-cross-list')).toMatchObject([
+      { mediaItemId: checked, position: 1 },
+    ])
+  })
+
+  it('publishes a large collection and reuses the same group in a concurrent collection', async () => {
+    await databaseClient.insert(schema.playlist).values([
+      { id: 'large-list', name: 'Large list', kind: 'collection' },
+      { id: 'large-overlap', name: 'Overlap', kind: 'collection' },
+    ])
+    const groups = Array.from({ length: 1077 }, (_, index) =>
+      group(`bulk-${index}`, `Fixture release ${index}`, {
+        artists: [],
+        torrents: Array.from(
+          { length: index < 307 ? 10 : 9 },
+          (_, edition) => ({ externalId: `bulk-${index}-${edition}` }),
+        ),
+      }),
+    )
+    const pages = Array.from({ length: 22 }, (_, index) =>
+      groups.slice(index * 50, (index + 1) * 50),
+    )
+    const publishLarge = await scan(
+      'scan-large',
+      pages,
+      'large-list',
+      'large-list',
+    )
+    const publishOverlap = await scan(
+      'scan-overlap',
+      [[group('bulk-0', 'Fixture release 0', { artists: [] })]],
+      'large-overlap',
+      'large-overlap',
+    )
+    const [large, overlap] = await Promise.all([
+      publishLarge(),
+      publishOverlap(),
+    ])
+    expect(large).toMatchObject({
+      groups: 1077,
+      torrents: 10000,
+      matchedLibrary: 0,
+      needsReview: 1077,
+    })
+    expect(large.newShadow + overlap.newShadow).toBe(1077)
+    expect(large.reusedShadow + overlap.reusedShadow).toBe(1)
+    const [first] = await albumAudit('scan-large')
+    const [other] = await albumAudit('scan-overlap')
+    expect(first?.mediaItemId).toBe(other?.mediaItemId)
+    expect(await members('large-list')).toHaveLength(1077)
+  })
+})

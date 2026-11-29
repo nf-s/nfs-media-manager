@@ -8,6 +8,7 @@ import {
 } from '@tanstack/react-query'
 import { LibraryAction } from '@repo/ui/components/ds/library-action'
 import type { CatalogNativeKind } from '@repo/schemas/catalog'
+import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
 import { MixIdSchema, MixShowIdSchema } from '@repo/schemas/subscriptions'
 import { Section, KeyValues } from '@repo/ui/components/ds/facts'
 import { Notice } from '@repo/ui/components/ds/feedback'
@@ -130,7 +131,18 @@ export function CatalogLibraryAction({
   )
 }
 
-function discoverySubject(kind: string | null, id: string | null) {
+const discoveryRelationshipLabels = new Map([
+  ['appears_on', 'Appears on'],
+  ['collection-member', 'Collection member'],
+  ['published-scan', 'Published scan'],
+  ['cross-listed-album', 'Cross-listed album'],
+])
+
+function discoverySubject(
+  kind: string | null,
+  id: string | null,
+  operation: string,
+) {
   if (!id) return undefined
   if (kind === 'subscription-source')
     kind = MixShowIdSchema.safeParse(id).success ? 'show' : 'channel'
@@ -151,8 +163,12 @@ function discoverySubject(kind: string | null, id: string | null) {
   )
     return undefined
   const label = kind === 'artist' ? 'Open artist' : `Open ${kind}`
+  const mediaType =
+    kind === 'collection' && operation === ALBUM_COLLECTION_SCAN_TASK
+      ? 'album'
+      : undefined
   return (
-    <DetailLink kind={kind} id={id}>
+    <DetailLink kind={kind} id={id} mediaType={mediaType}>
       {label}
     </DetailLink>
   )
@@ -204,14 +220,18 @@ export function CatalogDiscoveries({
               items={[
                 {
                   label: 'Found from',
-                  value: discoverySubject(item.subjectKind, item.subjectId),
+                  value: discoverySubject(
+                    item.subjectKind,
+                    item.subjectId,
+                    item.operation,
+                  ),
                 },
                 {
                   label: 'Relationship',
-                  value:
-                    item.relationshipRole === 'appears_on'
-                      ? 'Appears on'
-                      : item.relationshipRole,
+                  value: item.relationshipRole
+                    ? (discoveryRelationshipLabels.get(item.relationshipRole) ??
+                      item.relationshipRole)
+                    : null,
                 },
                 ...item.details,
                 { label: 'Page', value: item.page },

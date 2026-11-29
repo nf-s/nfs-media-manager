@@ -582,6 +582,13 @@
       "when": 1795903393082,
       "tag": "0082_track_facet_album_insert",
       "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1795918607760,
+      "tag": "0083_album_collection_scan_pages",
+      "breakpoints": true
     }
   ]
 }

@@ -324,6 +324,59 @@ export interface MediaPluginMediaIdentity {
   releaseHints?: readonly AlbumReleaseHint[]
 }
 
+const collectionId = z.string().trim().min(1).max(200)
+const collectionText = z.string().trim().min(1).max(1000)
+const collectionYear = z.number().int().min(1).max(9999)
+
+export const AlbumCollectionGroupSchema = z.object({
+  externalId: collectionId,
+  title: collectionText,
+  artists: z.array(collectionText),
+  year: collectionYear.optional(),
+  releaseType: collectionText.optional(),
+  tags: z.array(collectionText).optional(),
+  collections: z
+    .array(
+      z.object({
+        externalId: collectionId,
+        name: collectionText,
+        position: z.number().int().positive().optional(),
+      }),
+    )
+    .optional(),
+  torrents: z.array(
+    z.object({
+      externalId: collectionId,
+      media: collectionText.optional(),
+      format: collectionText.optional(),
+      encoding: collectionText.optional(),
+      edition: collectionText.optional(),
+      year: collectionYear.optional(),
+      label: collectionText.optional(),
+      catalogueNumber: collectionText.optional(),
+    }),
+  ),
+  artworkUrl: z.url().optional(),
+  label: collectionText.optional(),
+  catalogueNumber: collectionText.optional(),
+})
+export type AlbumCollectionGroup = z.infer<typeof AlbumCollectionGroupSchema>
+
+export const AlbumCollectionProviderPageSchema = z.object({
+  externalId: collectionId,
+  referenceType: collectionId,
+  name: collectionText,
+  page: z.number().int().positive(),
+  pages: z.number().int().nonnegative(),
+  groupIds: z.array(collectionId).optional(),
+  totalGroups: z.number().int().nonnegative(),
+  totalTorrents: z.number().int().nonnegative().optional(),
+  groups: z.array(AlbumCollectionGroupSchema),
+})
+export type AlbumCollectionProviderPage = z.infer<
+  typeof AlbumCollectionProviderPageSchema
+>
+
 export interface MediaPluginScrapeContext {
   mediaItemId: string
   mediaType: PluginMediaType
@@ -469,6 +522,15 @@ export interface MediaProviderPlugin {
   ) => NonNullable<ArtistProfile['tagReleaseSupport']> | null
   testConnection?: (context: MediaPluginTestContext) => Promise<void>
   scrapeMediaItem?: (context: MediaPluginScrapeContext) => Promise<PluginResult>
+  /** Read one numbered page of an explicitly selected album collection. */
+  fetchAlbumCollectionPage?: (
+    context: MediaPluginTestContext & { externalId: string; page: number },
+  ) => Promise<AlbumCollectionProviderPage>
+  /** Verify a local album candidate against the supplied group without a request. */
+  verifyAlbumCollectionMatch?: (
+    group: AlbumCollectionGroup,
+    media: MediaPluginMediaIdentity,
+  ) => { matched: boolean; reason: string }
   /** Enrich one explicitly queued artist through the same request gate as media. */
   scrapeArtist?: (
     context: MediaPluginArtistContext,
@@ -748,6 +810,8 @@ export function isMediaProviderPlugin(
   for (const key of [
     'testConnection',
     'scrapeMediaItem',
+    'fetchAlbumCollectionPage',
+    'verifyAlbumCollectionMatch',
     'scrapeArtist',
     'searchMatchCandidates',
     'importLegacyRecord',

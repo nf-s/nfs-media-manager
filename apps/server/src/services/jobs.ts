@@ -44,6 +44,11 @@ import {
 } from '@repo/schemas/tracks'
 import { SPOTIFY_PLAYLIST_ADD_TRACK_TASK } from '@repo/schemas/track-playlist-additions'
 import { SPOTIFY_ARTIST_ALBUMS_TASK } from '@repo/schemas/spotify-artist-albums'
+import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
+import {
+  prepareAlbumCollectionScan,
+  runAlbumCollectionScan,
+} from './album-collection-scan'
 import { SPOTIFY_TRACK_ALBUM_LOOKUP_TASK } from '@repo/schemas/spotify-album-reference'
 import {
   SPOTIFY_TRACK_SEARCH_TASK,
@@ -1397,6 +1402,15 @@ const taskDispatchPriority = new Map<string, number>([
 
 const taskJobs = new Map<string, TaskJobDefinition>([
   [
+    ALBUM_COLLECTION_SCAN_TASK,
+    {
+      provider: (options) =>
+        typeof options.provider === 'string' ? options.provider : null,
+      prepare: prepareAlbumCollectionScan,
+      run: runAlbumCollectionScan,
+    },
+  ],
+  [
     ARTIST_ENRICHMENT_TASK,
     {
       provider: (options) => {
@@ -2265,6 +2279,11 @@ export async function createJob(
   } = {},
 ): Promise<Job> {
   const parsedInput = CreateJobSchema.parse(input)
+  if (parsedInput.options.task === ALBUM_COLLECTION_SCAN_TASK)
+    throw new ServerError({
+      statusCode: 422,
+      message: 'Queue this scan from its collection.',
+    })
   const options = { ...parsedInput.options }
   delete options.activity
   if (
@@ -2635,6 +2654,7 @@ export async function jobSortField(query: JobListQuery) {
       : []
   const title = sql`case ${table.options}->>'task'
     when ${ARTIST_ENRICHMENT_TASK} then concat('Artist enrichment · ', ${table.options}->>'artistName')
+    when ${ALBUM_COLLECTION_SCAN_TASK} then 'Album collection scan'
     when ${SPOTIFY_ARTIST_ALBUMS_TASK} then concat_ws(' · ', 'Spotify artist albums', ${table.options}->>'artistName')
     when ${LASTFM_SCROBBLE_SYNC_TASK} then 'Scrobble sync'
     when ${YOUTUBE_SYNC_TASK} then 'YouTube subscription sync'

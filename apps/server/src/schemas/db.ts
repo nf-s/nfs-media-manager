@@ -18,7 +18,10 @@ import {
   uniqueIndex,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core'
-import type { JsonValue } from '@repo/media-plugin-sdk'
+import type {
+  AlbumCollectionProviderPage,
+  JsonValue,
+} from '@repo/media-plugin-sdk'
 import type { ProviderResponseBody } from '@repo/schemas/provider-response'
 import type {
   ArtistProfile,
@@ -1342,6 +1345,22 @@ export const scrapeJobLog = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [index('scrape_job_log_job_idx').on(table.jobId)],
+)
+
+// A scan publishes only after the final page passes its identity and size checks.
+export const albumCollectionScanPage = pgTable(
+  'album_collection_scan_page',
+  {
+    scanId: text('scan_id')
+      .notNull()
+      .references(() => scrapeJob.id, { onDelete: 'cascade' }),
+    page: integer('page').notNull(),
+    responseId: text('response_id')
+      .notNull()
+      .references(() => providerResponse.id, { onDelete: 'cascade' }),
+    payload: jsonb('payload').$type<AlbumCollectionProviderPage>().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.scanId, table.page] })],
 )
 
 export const providerResponse = pgTable(

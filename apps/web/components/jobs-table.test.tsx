@@ -14,6 +14,7 @@ import {
   type JobEntry,
 } from '@repo/schemas/job'
 import { ARTIST_ENRICHMENT_TASK } from '@repo/schemas/artist-profiles'
+import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
 import { MIX_STATION_SYNC_TASKS } from '@repo/schemas/subscriptions'
 import {
   ProviderSummarySchema,
@@ -179,6 +180,19 @@ test('job monitor is the one table: pinned job column, sortable headers, selecti
   assert.deepEqual(detailEntries(href.pathname, href.searchParams), [
     { kind: 'job', id: job.id },
   ])
+})
+
+test('a failed album collection scan shows its task title and Retry', () => {
+  const scan = JobSchema.parse({
+    ...job,
+    scope: { mediaType: 'album' },
+    options: { task: ALBUM_COLLECTION_SCAN_TASK, collectionId: 'fixture' },
+  })
+  const html = render('mediaType=album', undefined, [
+    { kind: 'job', job: scan },
+  ])
+  assert.match(html, />Album collection scan<\//)
+  assert.match(html, />Retry<\/button>/)
 })
 
 test('the library is a filter on one Jobs page, opened by old scoped links', () => {

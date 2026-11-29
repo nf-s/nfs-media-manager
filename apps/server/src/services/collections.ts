@@ -29,6 +29,8 @@ import {
 } from '@repo/schemas/film-collections'
 import type { SourceNavigationLink } from '@repo/schemas/tags'
 import { albumAddedDateExpression } from './album-added-dates'
+import { expandSourceTemplate, sourceLink } from '@/lib/source-navigation'
+import { listLoadedScrapePlugins } from '@/plugins/registry'
 import { catalogScopeCondition } from './catalog-scope'
 import {
   getCollectionSourceLinksForItems,
@@ -45,6 +47,8 @@ const collectionColumns = {
   id: playlist.id,
   name: playlist.name,
   createdAt: playlist.createdAt,
+  catalogProvider: playlist.catalogProvider,
+  catalogExternalId: playlist.catalogExternalId,
 }
 
 const memberColumns = {
@@ -111,11 +115,35 @@ const COLLECTION_LINK_BATCH = 100
 
 async function collectionLinks(
   mediaType: CollectionMediaType,
-  collections: readonly { id: string; name: string }[],
+  collections: readonly Pick<
+    typeof playlist.$inferSelect,
+    'id' | 'name' | 'catalogProvider' | 'catalogExternalId'
+  >[],
   scope: CatalogScopeQuery,
 ) {
   const links = new Map<string, SourceNavigationLink[]>()
   if (!collections.length) return links
+  const native = collections.filter(
+    (row) => row.catalogProvider && row.catalogExternalId,
+  )
+  if (native.length) {
+    const plugins = await listLoadedScrapePlugins()
+    for (const row of native) {
+      const manifest = plugins.find(
+        (plugin) => plugin.manifest.id === row.catalogProvider,
+      )?.manifest
+      if (!manifest || !row.catalogExternalId) continue
+      const url = expandSourceTemplate(
+        manifest.sourceNavigation?.collectionUrlTemplate,
+        {
+          id: row.catalogExternalId,
+          name: row.name,
+        },
+      )
+      const link = sourceLink(manifest.id, manifest.displayName, row.name, url)
+      if (link) links.set(row.id, [link])
+    }
+  }
   const names = new Map(
     collections.map((collection) => [
       collection.id,

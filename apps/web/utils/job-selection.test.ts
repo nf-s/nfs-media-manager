@@ -2,6 +2,7 @@ import { SPOTIFY_PLAYLIST_ADD_TRACK_TASK } from '@repo/schemas/track-playlist-ad
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Job } from '@repo/schemas/job'
+import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
 import {
   LASTFM_SCROBBLE_SYNC_TASK,
   LASTFM_SPOTIFY_SEARCH_TASK,
@@ -93,6 +94,25 @@ test('artist enrichment jobs show their target and can be retried without media 
   assert.equal(
     jobTaskTitle({ options: { task: ARTIST_ENRICHMENT_TASK } }),
     'Artist enrichment',
+  )
+})
+
+test('album collection scans have a title and can retry without media items', () => {
+  const job: Job = {
+    ...failedJob,
+    items: [],
+    options: { task: ALBUM_COLLECTION_SCAN_TASK, collectionId: 'fixture' },
+  }
+  assert.equal(jobTaskTitle(job), 'Album collection scan')
+  assert.equal(canRetryJob(job), true)
+  assert.equal(canRetryJob({ ...job, status: 'cancelled' }), true)
+  assert.equal(canRetryJob({ ...job, status: 'succeeded' }), false)
+  assert.equal(
+    canRetryJob({
+      ...job,
+      options: { ...job.options, retryJobId: 'fixture-retry' },
+    }),
+    false,
   )
 })
 

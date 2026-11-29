@@ -5,6 +5,9 @@ import {
   AlbumCollectionBrowseQuerySchema,
   AlbumCollectionDetailSchema,
   AlbumCollectionQuerySchema,
+  AlbumCollectionScanProvidersSchema,
+  AlbumCollectionScanJobSchema,
+  AlbumCollectionScanInputSchema,
 } from '@repo/schemas/album-collections'
 import { BrowseCountSchema } from '@repo/schemas/browse'
 import {
@@ -22,7 +25,11 @@ import {
   type AppEnv,
 } from '@/lib/openapi'
 import { generateJsonResponse } from '@/lib/response'
-import { authMiddleware } from '@/middlewares/auth'
+import { authMiddleware, mutationOriginMiddleware } from '@/middlewares/auth'
+import {
+  albumCollectionScanProviders,
+  queueAlbumCollectionScan,
+} from '@/services/album-collection-scan'
 import {
   countAlbumCollections,
   countFilmCollections,
@@ -151,6 +158,62 @@ export const filmCollections: OpenAPIHono<AppEnv> = createOpenAPIApp()
   )
 
 export const albumCollections: OpenAPIHono<AppEnv> = createOpenAPIApp()
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/{id}/scan',
+      middleware: [authMiddleware()],
+      request: { params: z.object({ id: z.string().min(1).max(200) }) },
+      responses: {
+        ...readResponses(
+          'Providers with a verified collection identity',
+          AlbumCollectionScanProvidersSchema,
+        ),
+        404: jsonErrorResponse('Collection not found'),
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await albumCollectionScanProviders(c.req.valid('param').id),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/{id}/scan',
+      middleware: [authMiddleware(), mutationOriginMiddleware()],
+      request: {
+        params: z.object({ id: z.string().min(1).max(200) }),
+        body: {
+          required: true,
+          content: {
+            'application/json': { schema: AlbumCollectionScanInputSchema },
+          },
+        },
+      },
+      responses: {
+        ...readResponses(
+          'Queued collection scan',
+          AlbumCollectionScanJobSchema,
+        ),
+        404: jsonErrorResponse('Collection not found'),
+        409: jsonErrorResponse('Provider is unavailable'),
+        429: jsonErrorResponse('Provider is cooling down'),
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await queueAlbumCollectionScan(
+          c.req.valid('param').id,
+          c.req.valid('json').provider,
+          c.get('user')?.id ?? null,
+        ),
+        200,
+      ),
+  )
   .openapi(albums.browsePage, async (c) =>
     generateJsonResponse(
       c,

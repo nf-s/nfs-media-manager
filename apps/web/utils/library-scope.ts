@@ -3,6 +3,7 @@ import {
   isTrackDiscoverySource,
   type CatalogScopeQuery,
 } from '@repo/schemas/catalog'
+import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
 
 export const libraryScopeLabels = {
   library: 'In library',
@@ -22,6 +23,7 @@ export const discoverySourceLabels = new Map([
   ['playback-queue', 'Playback queue'],
   ['playback-recovery', 'Recently played'],
   ['album-preview', 'Album preview'],
+  [ALBUM_COLLECTION_SCAN_TASK, 'Album collection scan'],
   ['match-search', 'Find match'],
   ['tidal-track-match', 'TIDAL track matching'],
   ['sonovault-track-match', 'Sonovault track matching'],

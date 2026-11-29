@@ -1,4 +1,15 @@
 import { z } from 'zod'
+
+export const ALBUM_COLLECTION_SCAN_TASK = 'album-collection-scan'
+export const AlbumCollectionScanProvidersSchema = z.object({
+  providers: z.array(z.object({ id: z.string(), label: z.string() })),
+})
+export const AlbumCollectionScanJobSchema = z.object({
+  jobId: z.string().min(1),
+})
+export const AlbumCollectionScanInputSchema = z.object({
+  provider: z.string().trim().min(1).max(100),
+})
 import { BrowsePageSliceSchema } from './browse'
 import { PaginatedDataSchema } from './common'
 import {

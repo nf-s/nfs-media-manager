@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, notInArray, or, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
+import { z } from 'zod'
 import { observeCatalogOccurrence } from './catalog-discoveries'
 import {
   JsonValueSchema,
@@ -327,12 +328,101 @@ export function normalizeCreditsForInsert(
   )
 }
 
+const returnedCollectionIds = z.object({
+  collections: z.array(z.unknown()),
+})
+const returnedCollectionId = z.object({
+  name: z.string().trim().min(1),
+  id: z
+    .union([
+      z.string().trim().min(1).max(200),
+      z.number().int().positive().safe(),
+    ])
+    .transform(String),
+})
+
+function albumCollectionEvidence(input: ApplyProviderResultInput) {
+  if (
+    input.mediaType !== 'album' ||
+    !input.normalized.playlists.some(({ kind }) => kind === 'collection')
+  )
+    return []
+  const key = `plugin.${input.provider}.details`
+  return [
+    input.normalized.mediaPatch?.metadata?.[key],
+    input.normalized.albumPatch?.metadata?.[key],
+  ]
+    .flatMap(
+      (value) => returnedCollectionIds.safeParse(value).data?.collections ?? [],
+    )
+    .flatMap((value) => returnedCollectionId.safeParse(value).data ?? [])
+}
+
 async function upsertPlaylistMemberships(
   database: ProviderDatabase,
-  mediaItemId: string,
-  memberships: PluginNormalizedResult['playlists'],
+  input: ApplyProviderResultInput,
+  evidence: ReturnType<typeof albumCollectionEvidence>,
 ): Promise<void> {
-  for (const membership of memberships) {
+  const { mediaItemId, provider, normalized } = input
+  const names = [...new Set(evidence.map(({ name }) => name.toLowerCase()))]
+  const ids = [...new Set(evidence.map(({ id }) => id))]
+  const native = evidence.length
+    ? await database
+        .select({
+          id: playlist.id,
+          name: playlist.name,
+          externalId: playlist.catalogExternalId,
+        })
+        .from(playlist)
+        .where(
+          and(
+            eq(playlist.kind, 'collection'),
+            eq(playlist.catalogProvider, provider),
+            or(
+              inArray(playlist.catalogExternalId, ids),
+              inArray(sql`lower(trim(${playlist.name}))`, names),
+            ),
+          ),
+        )
+    : []
+  for (const membership of normalized.playlists) {
+    if (membership.kind === 'collection') {
+      const key = membership.name.trim().toLowerCase()
+      const claimed = new Set(
+        evidence
+          .filter(({ name }) => name.toLowerCase() === key)
+          .map(({ id }) => id),
+      )
+      if (claimed.size > 1) continue
+      const [externalId] = claimed
+      if (externalId !== undefined) {
+        if (
+          evidence.some(
+            ({ id, name }) => id === externalId && name.toLowerCase() !== key,
+          )
+        )
+          continue
+        const collection = native.find((row) => row.externalId === externalId)
+        if (collection) {
+          await database
+            .insert(playlistItem)
+            .values({
+              playlistId: collection.id,
+              mediaItemId,
+              position: membership.position,
+            })
+            .onConflictDoUpdate({
+              target: [playlistItem.playlistId, playlistItem.mediaItemId],
+              set: { admitsToLibrary: true },
+              setWhere: eq(playlistItem.admitsToLibrary, false),
+            })
+          continue
+        }
+        // A different native ID with the same name cannot prove this membership.
+        if (native.some((row) => row.name.trim().toLowerCase() === key))
+          continue
+      }
+    }
     const playlistId = createStableId(
       membership.kind === 'collection' ? 'collection' : 'playlist',
       `${membership.kind}:${membership.name.toLowerCase()}`,
@@ -568,9 +658,14 @@ export async function applyProviderResultInTransaction(
   }
   const filmReferences =
     input.mediaType === 'film' && input.normalized.references.length > 0
+  const collectionEvidence = albumCollectionEvidence(input)
   if (filmReferences) await lockFilmReferenceWrites(database)
   if (input.normalized.tags.length > 0) await lockTagWrites(database)
-  if (input.mediaType === 'album' && input.normalized.tracks.length > 0)
+  // The collection publisher uses this same lock before acquiring album rows.
+  if (
+    input.mediaType === 'album' &&
+    (input.normalized.tracks.length > 0 || collectionEvidence.length > 0)
+  )
     await lockLibraryTrackWrites(database)
   await database.execute(
     sql`select id from media_item where id = ${input.mediaItemId} for update`,
@@ -686,11 +781,7 @@ export async function applyProviderResultInTransaction(
     latestSnapshotId = snapshotId
   }
   if (projection === 'playlists' || typeof projection === 'object') {
-    await upsertPlaylistMemberships(
-      database,
-      input.mediaItemId,
-      input.normalized.playlists,
-    )
+    await upsertPlaylistMemberships(database, input, collectionEvidence)
     if (typeof projection === 'object')
       await replaceAlbumTracks(database, input.mediaItemId, projection.tracks, {
         provider: input.provider,
@@ -957,11 +1048,7 @@ export async function applyProviderResultInTransaction(
   }
 
   if (input.normalized.playlists.length > 0) {
-    await upsertPlaylistMemberships(
-      database,
-      input.mediaItemId,
-      input.normalized.playlists,
-    )
+    await upsertPlaylistMemberships(database, input, collectionEvidence)
   }
 
   if (input.mediaType === 'film' && latestSnapshotId)
