@@ -733,8 +733,11 @@ export async function clearProviderAccessHalt(provider: string) {
     .where(eq(providerRequestState.provider, provider))
 }
 
-export async function getProviderSafety(provider: string) {
-  const [state] = await db
+export async function getProviderSafety(
+  provider: string,
+  database: Pick<typeof db, 'select'> = db,
+) {
+  const [state] = await database
     .select()
     .from(providerRequestState)
     .where(eq(providerRequestState.provider, provider))

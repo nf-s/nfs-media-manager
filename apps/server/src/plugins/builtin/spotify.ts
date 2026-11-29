@@ -14,6 +14,7 @@ import {
   spotifyToken,
   type SpotifyRequest,
 } from '@/lib/spotify-api'
+import { isAcceptedAlbumReference } from '@/lib/album-match-identities'
 
 const nameKey = (value: string) =>
   value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
@@ -149,26 +150,39 @@ export const spotifyPlugin: MediaProviderPlugin = {
     const exact = SpotifyIdSchema.optional().parse(
       context.options?.spotifyAlbumReference,
     )
-    const spotifyRef = context.existingReferences.find(
-      (ref) =>
-        (ref.referenceType === 'spotify' ||
-          (ref.referenceType === 'album' &&
-            ref.metadata?.['sourceProvider'] === 'spotify')) &&
-        !context.isRejectedMatch?.(ref) &&
-        (!exact || spotifyAlbumId(ref.externalId) === exact),
-    )
+    // This action searches for a missing link. Ambiguous or unverified stored
+    // release IDs must never turn it into an exact read of an arbitrary release.
+    const lookup = context.options?.collectionSpotifyLookup === true
+    const spotifyRef = lookup
+      ? undefined
+      : context.existingReferences.find(
+          (ref) =>
+            (ref.referenceType === 'spotify' ||
+              (ref.referenceType === 'album' &&
+                ref.metadata?.['sourceProvider'] === 'spotify')) &&
+            !context.isRejectedMatch?.(ref) &&
+            (!exact || spotifyAlbumId(ref.externalId) === exact),
+        )
     if (exact && !spotifyRef)
       throw new ProviderItemNotFoundError(
         'The Spotify album reference is no longer available.',
       )
     let id = spotifyRef ? spotifyAlbumId(spotifyRef.externalId) : null
     if (spotifyRef && !id) throw new Error('Invalid Spotify album identifier')
+    const upcReferences = lookup
+      ? context.existingReferences.filter(
+          (ref) =>
+            ref.referenceType === 'upc' &&
+            isAcceptedAlbumReference(ref) &&
+            UpcSchema.safeParse(ref.externalId).success,
+        )
+      : context.existingReferences
     const upc = (
-      context.existingReferences.find(
+      upcReferences.find(
         (ref) =>
           ref.referenceType === 'upc' &&
           ref.metadata?.['sourceProvider'] === 'spotify',
-      ) ?? context.existingReferences.find((ref) => ref.referenceType === 'upc')
+      ) ?? upcReferences.find((ref) => ref.referenceType === 'upc')
     )?.externalId
     if (upc) UpcSchema.parse(upc)
     const media = context.media

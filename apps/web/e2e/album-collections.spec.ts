@@ -1,9 +1,27 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import {
+  QueueAlbumCollectionSpotifyJobsSchema,
+  type QueueAlbumCollectionSpotifyJobs,
+} from '@repo/schemas/album-collections'
 
 const fixtureId = 'synthetic-album-collection'
 const jobId = 'synthetic-collection-scan'
 const count = 600
 const date = '2025-01-01T00:00:00.000Z'
+const sources = [
+  {
+    provider: 'fixture',
+    providerLabel: 'Fixture Provider',
+    name: 'Fixture Collection',
+    url: 'https://fixture.invalid/collection',
+  },
+  {
+    provider: 'unverified',
+    providerLabel: 'Other Source',
+    name: 'Other Collection',
+    url: 'https://fixture.invalid/other-collection',
+  },
+]
 const collection = (index: number) => ({
   id: index === 0 ? fixtureId : `collection-${index}`,
   name: `Collection ${String(index + 1).padStart(3, '0')}`,
@@ -37,6 +55,22 @@ function response<T>(data: T) {
 async function collectionFixture(page: Page) {
   const requestedPages = new Set<number>()
   const submissions: unknown[] = []
+  const lookups: QueueAlbumCollectionSpotifyJobs[] = []
+  const unexpectedProviderRequests: string[] = []
+  await page.route(
+    /^https:\/\/(?:[^/]+\.)?(?:spotify\.com|fixture\.invalid)\//,
+    (route) => {
+      unexpectedProviderRequests.push(new URL(route.request().url()).hostname)
+      return route.abort()
+    },
+  )
+  await page.route('**/api/v1/{jobs,spotify}/**', (route) => {
+    const request = route.request()
+    if (request.method() === 'GET' || request.method() === 'OPTIONS')
+      return route.fallback()
+    unexpectedProviderRequests.push(new URL(request.url()).pathname)
+    return route.abort()
+  })
   await page.route(
     '**/api/v1/{album-collections,collections}/**',
     async (route) => {
@@ -62,6 +96,24 @@ async function collectionFixture(page: Page) {
           : route.fulfill({ json: response({ jobId }) })
       }
 
+      if (last === 'spotify-jobs' && route.request().method() === 'POST') {
+        expect(url.pathname).toBe(
+          `/api/v1/album-collections/${fixtureId}/spotify-jobs`,
+        )
+        const lookup = QueueAlbumCollectionSpotifyJobsSchema.parse(
+          route.request().postDataJSON(),
+        )
+        lookups.push(lookup)
+        return route.fulfill({
+          json: response({
+            batchId: lookup.batchId,
+            queued: lookup.expectedCount,
+            skipped: 0,
+            warnings: [],
+          }),
+        })
+      }
+
       const pageNumber = Number(url.searchParams.get('page') ?? 1)
       const size = Number(url.searchParams.get('size') ?? 100)
       const start = (pageNumber - 1) * size
@@ -80,26 +132,37 @@ async function collectionFixture(page: Page) {
         })
 
       if (last !== fixtureId) return route.fallback()
-      if (url.searchParams.get('includeSources') === 'false')
-        requestedPages.add(pageNumber)
+      const includeSources = url.searchParams.get('includeSources') === 'true'
+      if (!includeSources) requestedPages.add(pageNumber)
+      const query = url.searchParams.get('q')?.toLowerCase()
+      const missing = url.searchParams.get('spotifyLink') === 'missing'
+      const scope = url.searchParams.get('libraryScope')
+      // Album 001 has a confirmed link. Album 002 has a rejected link, so
+      // it remains eligible along with albums without a saved link.
+      const matches = Array.from({ length: count }, (_, index) => index).filter(
+        (index) =>
+          (films || !missing || index !== 0) &&
+          (scope !== 'outside' || index % 2 === 1) &&
+          (!query ||
+            (films ? film : album)(index).title.toLowerCase().includes(query)),
+      )
       return route.fulfill({
         json: response({
           ...collection(0),
           ...(films ? { filmCount: count } : {}),
+          ...(includeSources && !films ? { sourceLinks: sources } : {}),
           items: {
-            items: Array.from({ length }, (_, offset) =>
-              (films ? film : album)(start + offset),
-            ),
+            items: matches.slice(start, start + size).map(films ? film : album),
             page: pageNumber,
             size,
-            pageCount: Math.ceil(count / size),
-            totalCount: count,
+            pageCount: Math.ceil(matches.length / size),
+            totalCount: matches.length,
           },
         }),
       })
     },
   )
-  return { requestedPages, submissions }
+  return { requestedPages, submissions, lookups, unexpectedProviderRequests }
 }
 
 async function jumpToEnd(region: Locator) {
@@ -123,7 +186,9 @@ test('the collection directory and drawer scroll within their own viewports', as
   await expect(
     directory.getByRole('link', { name: 'Collection 600' }),
   ).toBeVisible()
-  await directory.press('Home')
+  await directory.evaluate((element) =>
+    element.scrollTo({ top: 0, behavior: 'instant' }),
+  )
   await first.click()
 
   const members = page.getByRole('region', {
@@ -163,11 +228,19 @@ for (const view of ['grid', 'list', 'table']) {
     if (view === 'table') {
       const header = members.getByRole('columnheader').first()
       await expect(header).toBeInViewport()
-      const headerBox = await header.boundingBox()
-      const membersBox = await members.boundingBox()
-      expect(Math.abs((headerBox?.y ?? 0) - (membersBox?.y ?? 0))).toBeLessThan(
-        2,
-      )
+      await expect
+        .poll(() =>
+          members.evaluate((element) => {
+            const firstHeader = element.querySelector('th')
+            return firstHeader
+              ? Math.abs(
+                  firstHeader.getBoundingClientRect().top -
+                    element.getBoundingClientRect().top,
+                )
+              : Infinity
+          }),
+        )
+        .toBeLessThan(2)
       const width = await members.evaluate((element) => ({
         viewport: element.clientWidth,
         scroll: element.scrollWidth,
@@ -196,32 +269,164 @@ test('film collection Grid uses the same member viewport', async ({ page }) => {
   await expect(members.getByRole('link', { name: 'Film 600' })).toBeVisible()
   expect(requestedPages.has(3)).toBe(false)
   await expect(
-    page.getByRole('button', { name: 'Scan collection', exact: true }),
+    page.getByRole('button', { name: /^(?:Scan|Scrape) collection/ }),
   ).toHaveCount(0)
 })
 
-test('collection scan shows a queue error and links to the queued job on retry', async ({
+test('only the verified collection source can be scraped and a queue failure can be retried', async ({
   page,
 }) => {
-  const { submissions } = await collectionFixture(page)
+  const { submissions, lookups, unexpectedProviderRequests } =
+    await collectionFixture(page)
   await page.goto(`/collections/${fixtureId}?mediaType=album`)
+  await expect(page.getByRole('link', { name: 'Album 001' })).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: /^(?:Scan|Scrape) collection/ }),
+  ).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Sources' }).click()
   const scan = page.getByRole('button', {
-    name: 'Scan collection',
+    name: 'Scrape collection with Fixture Provider',
     exact: true,
   })
+  await expect(scan).toBeVisible()
+  await expect(page.getByText('Other Source', { exact: true })).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: /^Scrape collection/ }),
+  ).toHaveCount(1)
+  expect(submissions).toEqual([])
+  expect(lookups).toEqual([])
+  expect(unexpectedProviderRequests).toEqual([])
+
   await scan.click()
-  await page.getByRole('menuitem', { name: 'Fixture Provider' }).click()
   await expect(
     page.getByRole('alert').getByText('Fixture queue unavailable.'),
   ).toBeVisible()
   await scan.click()
-  await page.getByRole('menuitem', { name: 'Fixture Provider' }).click()
   await expect(page.getByText('Collection scan queued.')).toBeVisible()
   const open = page.getByRole('link', { name: 'Open job', exact: true })
   await expect(open).toHaveAttribute('data-workspace-href', `/jobs/${jobId}`)
   await expect(open).toHaveAttribute('href', new RegExp(`inspect=.*${jobId}`))
+  await open.click()
+  await expect(page).toHaveURL(new RegExp(`inspect=.*${jobId}`))
   expect(submissions).toEqual([
     { provider: 'fixture' },
     { provider: 'fixture' },
   ])
+  expect(lookups).toEqual([])
+  expect(unexpectedProviderRequests).toEqual([])
+})
+
+test('the missing Spotify link filter permits a single album lookup and reports its batch', async ({
+  page,
+}) => {
+  const { submissions, lookups, unexpectedProviderRequests } =
+    await collectionFixture(page)
+  await page.goto(`/collections/${fixtureId}?mediaType=album&view=grid`)
+  const members = page.getByRole('region', {
+    name: 'Collection albums',
+    exact: true,
+  })
+  await expect(members.getByRole('link', { name: 'Album 001' })).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: 'Select all matching' }),
+  ).toHaveCount(0)
+  await page.getByRole('button', { name: /^Filters(?:,|$)/ }).click()
+  const filters = page.getByRole('dialog', { name: 'Filters and view' })
+  await filters.getByText('Spotify link', { exact: true }).click()
+  await filters
+    .getByRole('checkbox', { name: 'No confirmed Spotify link' })
+    .check()
+  await filters.getByRole('button', { name: 'Close filters' }).click()
+  await expect(page).toHaveURL(/spotifyLink=missing/)
+  await expect(members.getByRole('link', { name: 'Album 001' })).toHaveCount(0)
+  const rejected = members.getByRole('checkbox', { name: 'Select Album 002' })
+  await rejected.check()
+  await expect(page.getByText(/^1 selected of 599\b/)).toBeVisible()
+  expect(submissions).toEqual([])
+  expect(lookups).toEqual([])
+  expect(unexpectedProviderRequests).toEqual([])
+
+  await page.getByRole('button', { name: 'Look up on Spotify' }).click()
+  const receipt = page.getByRole('link', { name: 'View lookup jobs' })
+  await expect(receipt).toBeVisible()
+  await expect(
+    page.getByText('Spotify album lookups: 1 queued · 0 skipped.'),
+  ).toBeVisible()
+  expect(lookups).toEqual([
+    {
+      query: {},
+      selection: { kind: 'explicit', ids: [album(1).id] },
+      expectedCount: 1,
+      confirmBroadRun: false,
+      batchId: expect.any(String),
+    },
+  ])
+  await expect(receipt).toHaveAttribute(
+    'href',
+    new RegExp(`batchId=${lookups[0]?.batchId}`),
+  )
+  expect(submissions).toEqual([])
+  expect(unexpectedProviderRequests).toEqual([])
+})
+
+test('scoped select-all keeps unloaded albums and exclusions and waits for confirmation', async ({
+  page,
+}) => {
+  const { requestedPages, submissions, lookups, unexpectedProviderRequests } =
+    await collectionFixture(page)
+  await page.goto(
+    `/collections/${fixtureId}?mediaType=album&view=list&libraryScope=outside&spotifyLink=missing`,
+  )
+  const members = page.getByRole('region', {
+    name: 'Collection albums',
+    exact: true,
+  })
+  const rejected = members.getByRole('checkbox', { name: 'Select Album 002' })
+  await expect(rejected).toBeVisible()
+  await page.getByRole('button', { name: 'Select all matching' }).click()
+  await expect(rejected).toBeChecked()
+  await expect(page.getByText(/^300 selected of 300\b/)).toBeVisible()
+  await rejected.uncheck()
+  await expect(page.getByText(/^299 selected of 300\b/)).toBeVisible()
+  expect(requestedPages.has(3)).toBe(false)
+
+  await page.getByRole('button', { name: 'Table view', exact: true }).click()
+  await expect(
+    members.getByRole('table', { name: 'Collection albums' }),
+  ).toBeVisible()
+  await expect(rejected).not.toBeChecked()
+  await jumpToEnd(members)
+  await expect(
+    members.getByRole('checkbox', { name: 'Select Album 600' }),
+  ).toBeChecked()
+  expect(
+    await members.evaluate((element) => element.scrollTop),
+  ).toBeGreaterThan(0)
+  await expect(page.getByText(/^299 selected of 300\b/)).toBeVisible()
+  expect(submissions).toEqual([])
+  expect(lookups).toEqual([])
+  expect(unexpectedProviderRequests).toEqual([])
+
+  await page.getByRole('button', { name: 'Look up on Spotify' }).click()
+  const dialog = page.getByRole('dialog', {
+    name: 'Look up 299 albums on Spotify?',
+  })
+  const confirm = dialog.getByRole('button', { name: 'Queue lookups' })
+  await expect(confirm).toBeVisible()
+  expect(lookups).toEqual([])
+  await confirm.click()
+  await expect(
+    page.getByRole('link', { name: 'View lookup jobs' }),
+  ).toBeVisible()
+  expect(lookups).toEqual([
+    {
+      query: { libraryScope: 'outside' },
+      selection: { kind: 'matching', excludedIds: [album(1).id] },
+      expectedCount: 299,
+      confirmBroadRun: true,
+      batchId: expect.any(String),
+    },
+  ])
+  expect(submissions).toEqual([])
+  expect(unexpectedProviderRequests).toEqual([])
 })

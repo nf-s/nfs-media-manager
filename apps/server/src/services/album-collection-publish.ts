@@ -10,8 +10,10 @@ import type {
   PluginNormalizedResult,
 } from '@repo/media-plugin-sdk'
 import {
+  confirmedSpotifyAlbumId,
   createAlbumMatchRejectionPredicate,
   effectiveReferenceOverrides,
+  isAcceptedAlbumReference,
   type RejectedAlbumIdentity,
 } from '@/lib/album-match-identities'
 import { albumNameKey } from '@/lib/album-import-candidates'
@@ -20,7 +22,6 @@ import type { db } from '@/lib/db'
 import { artistKeys, baseTitleKey, plainKey } from '@/lib/lastfm-album-matching'
 import { createStableId, parseOptionalDate } from '@/lib/media-utils'
 import { expandSourceTemplate } from '@/lib/source-navigation'
-import { spotifyAlbumId } from '@/lib/spotify-api'
 import {
   album,
   artist,
@@ -126,53 +127,6 @@ function searchKeys(title: string, names: readonly string[]) {
   )
 }
 
-function accepted(reference: StoredReference) {
-  return (
-    String(reference.metadata?.verified) !== 'false' &&
-    String(reference.metadata?.rejected) !== 'true'
-  )
-}
-
-function spotifyIdentity(candidate: Candidate) {
-  const rejected = createAlbumMatchRejectionPredicate(
-    'spotify',
-    candidate.rejected,
-  )
-  const overrides = candidate.overrides.filter(
-    (ref) =>
-      ref.provider === 'spotify' &&
-      ['spotify', 'album'].includes(ref.referenceType),
-  )
-  const refs = candidate.references.filter(
-    (ref) =>
-      ref.referenceType === 'spotify' ||
-      (ref.provider === 'spotify' &&
-        ['album', 'spotify_album'].includes(ref.referenceType)),
-  )
-  const blocked = new Set(
-    refs
-      .filter((ref) => !accepted(ref))
-      .map((ref) => spotifyAlbumId(ref.externalId)),
-  )
-  const values = overrides.length
-    ? overrides.map((ref) => ref.externalId)
-    : [
-        candidate.spotifyUrl ?? '',
-        ...refs.filter(accepted).map((ref) => ref.externalId),
-      ]
-  const ids = new Set(
-    values.flatMap((value) => {
-      const id = spotifyAlbumId(value)
-      return id &&
-        !blocked.has(id) &&
-        !rejected({ referenceType: 'album', externalId: id })
-        ? [id]
-        : []
-    }),
-  )
-  return ids.size === 1 ? ([...ids][0] ?? null) : null
-}
-
 function hintReference(
   candidate: Candidate,
   source: AlbumReleaseHint['source'],
@@ -188,7 +142,7 @@ function hintReference(
   const references = candidate.references.filter(
     (ref) =>
       matchesAlbumReleaseReference(source, ref) &&
-      accepted(ref) &&
+      isAcceptedAlbumReference(ref) &&
       !rejected(ref),
   )
   const primary = references.filter((ref) => ref.isPrimary)
@@ -443,7 +397,7 @@ async function readCandidates(
         ?.overrides.push(...effectiveReferenceOverrides(history).active)
   }
   for (const candidate of candidates.values())
-    candidate.spotifyId = spotifyIdentity(candidate)
+    candidate.spotifyId = confirmedSpotifyAlbumId(candidate)
   return candidates
 }
 
@@ -513,7 +467,8 @@ function decide(
     if (
       rejected ||
       stored.some(
-        (ref) => ref.externalId === group.externalId && !accepted(ref),
+        (ref) =>
+          ref.externalId === group.externalId && !isAcceptedAlbumReference(ref),
       )
     ) {
       checked.push({
@@ -523,7 +478,7 @@ function decide(
       return false
     }
     if (
-      [...stored.filter(accepted), ...selected].some(
+      [...stored.filter(isAcceptedAlbumReference), ...selected].some(
         (ref) => ref.externalId !== group.externalId,
       )
     ) {

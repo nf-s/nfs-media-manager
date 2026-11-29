@@ -4,7 +4,7 @@ import { ResultFeedbackScope } from './result-feedback'
 import { ReadButton } from '@/components/read-button'
 import Link from 'next/link'
 import { DetailLink } from './detail-link'
-import { useDeferredValue } from 'react'
+import { useDeferredValue, useLayoutEffect, useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Library } from 'lucide-react'
 import {
@@ -95,7 +95,17 @@ import {
   useTableColumns,
 } from './secondary-table'
 import ServiceIconLinks from './service-icon-links'
-import { ActionMenu } from './action-menu'
+import { BrowseFilterPill } from './browse-controls'
+import {
+  RowSelectAll,
+  RowSelectRow,
+  SelectAllMatching,
+  rowSelectionWidth,
+  useRowSelection,
+} from './merge-bar'
+import { CollectionSpotifyLookup } from './collection-spotify-lookup'
+import { DetailListFrame } from './detail-list-frame'
+import { fitDetailList } from '@/utils/detail-list-space'
 import { errorMessage } from './lastfm-sync'
 
 type CollectionDetail = AlbumCollectionDetail | FilmCollectionDetail
@@ -105,6 +115,7 @@ type CollectionView = {
   sortBy: CollectionSort
   direction: 'asc' | 'desc'
   watchedStates?: FilmCollectionQuery['watchedStates']
+  spotifyLink?: 'missing'
 }
 
 type CollectionColumn = {
@@ -195,10 +206,21 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
   const search = view.q ?? ''
   const q = useDeferredValue(search.trim())
   const watchedStates = view.watchedStates ?? []
+  const missingSpotify = album && view.spotifyLink === 'missing'
+  const filterParams = {
+    ...catalogParams,
+    ...(q ? { q } : {}),
+    ...(missingSpotify ? { spotifyLink: 'missing' } : {}),
+  }
   const { tab, setTab } = useDetailTab(collectionTabs, {
     aliases: { albums: 'overview', films: 'overview' },
   })
   const showSources = tab === 'sources'
+  const listFrame = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (missingSpotify && !showSources && listFrame.current)
+      return fitDetailList(listFrame.current)
+  }, [missingSpotify, showSources])
   const [savedPresentation, setPresentation] = useNestedMediaView(
     `collection-${members}`,
     defaultBrowseView(mediaType),
@@ -214,6 +236,10 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
   function changeView(patch: Partial<CollectionView>) {
     const next = { ...view, ...patch }
     const params = new URLSearchParams(detail.params)
+    if (album) {
+      if (next.spotifyLink) params.set('spotifyLink', next.spotifyLink)
+      else params.delete('spotifyLink')
+    }
     for (const [key, value] of Object.entries({
       q: next.q ?? '',
       sortBy: next.sortBy,
@@ -236,6 +262,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
   const table = useTableColumns(`${mediaType}-collection-items`, columns)
   const shownColumns = dataColumns.filter((column) => table.visible(column.key))
   const layout = table.layout([
+    ...(missingSpotify ? [rowSelectionWidth] : []),
     ...(table.visible('artwork') ? [ARTWORK_WIDTH] : []),
     ...shownColumns.map((column) => column.key),
   ])
@@ -255,27 +282,44 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
     retry: false,
   })
   const query = useVirtualTable({
-    queryKey: [...queryKey, sortBy, direction, q, watchedStates, catalogParams],
+    queryKey: [
+      ...queryKey,
+      sortBy,
+      direction,
+      q,
+      watchedStates,
+      catalogParams,
+      ...(missingSpotify ? ['missing'] : []),
+    ],
     rowHeight: 36,
     presentation: { view: presentation, mediaType, density },
-    fitDetail: true,
+    fitDetail: !missingSpotify,
     enabled: !showSources,
     network: detailNetwork,
     loadPage: async (page, size, signal) => {
       const result = await fetchApiData(
         apiBaseUrl,
-        `${path}?${new URLSearchParams({ ...catalogParams, page: String(page), size: String(size), sortBy, direction, includeSources: 'false', ...(q ? { q } : {}), ...(watchedStates.length ? { watchedStates: JSON.stringify(watchedStates) } : {}) })}`,
+        `${path}?${new URLSearchParams({ ...filterParams, page: String(page), size: String(size), sortBy, direction, includeSources: 'false', ...(watchedStates.length ? { watchedStates: JSON.stringify(watchedStates) } : {}) })}`,
         schema,
         { signal: detailRequestSignal(signal) },
       )
       return { ...result.items, summary: result }
     },
   })
+  const loadedIds = query.slots.flatMap(({ item }) => (item ? [item.id] : []))
+  const selectionIdentity = JSON.stringify([id, filterParams, search])
+  const selection = useRowSelection(loadedIds, {
+    identity: selectionIdentity,
+    result:
+      missingSpotify && q === search.trim()
+        ? { ids: loadedIds, total: query.hasTotal ? query.total : undefined }
+        : undefined,
+  })
   const summary = query.firstPage?.summary ?? sources.data
   const scanPath = `${path}/scan`
   const scanProviders = useQuery({
     queryKey: [...queryKey, 'scan-providers'],
-    enabled: album && summary !== undefined,
+    enabled: album && showSources && summary !== undefined,
     queryFn: ({ signal }) =>
       fetchApiData(apiBaseUrl, scanPath, AlbumCollectionScanProvidersSchema, {
         signal,
@@ -336,7 +380,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
   }
   const empty =
     query.hasTotal && query.total === 0
-      ? q || watchedStates.length || scopeFilterCount
+      ? q || missingSpotify || watchedStates.length || scopeFilterCount
         ? `No matching ${members}.`
         : `No ${members} in this collection.`
       : undefined
@@ -348,6 +392,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
         q,
         watchedStates,
         catalogParams,
+        missingSpotify,
       ])}
       result={query}
     >
@@ -360,11 +405,21 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
       <BrowseToolbar
         libraryScope={{ value: libraryScope, onChange: changeLibraryScope }}
         activeFilters={
-          scopeFilterCount ? (
-            <LibraryScopePills
-              value={libraryScope}
-              onChange={changeLibraryScope}
-            />
+          scopeFilterCount || missingSpotify ? (
+            <>
+              <LibraryScopePills
+                value={libraryScope}
+                onChange={changeLibraryScope}
+              />
+              {missingSpotify && (
+                <BrowseFilterPill
+                  removeLabel="Remove Spotify link filter"
+                  onRemove={() => changeView({ spotifyLink: undefined })}
+                >
+                  No confirmed Spotify link
+                </BrowseFilterPill>
+              )}
+            </>
           ) : undefined
         }
         search={
@@ -400,27 +455,41 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
             detail.replace(params)
           },
         }}
-        filterCount={watchedStates.length}
+        filterCount={watchedStates.length + Number(missingSpotify)}
         filters={
-          !album || presentation === 'table' ? (
-            <>
-              {presentation === 'table' && (
-                <BrowseColumnsSection>{table.options}</BrowseColumnsSection>
-              )}
-              {!album && <BrowseColumnFilterSection {...watchedFilter} />}
-            </>
-          ) : undefined
+          <>
+            {presentation === 'table' && (
+              <BrowseColumnsSection>{table.options}</BrowseColumnsSection>
+            )}
+            {album ? (
+              <BrowseColumnFilterSection<'missing'>
+                label="Spotify link"
+                options={[
+                  { value: 'missing', label: 'No confirmed Spotify link' },
+                ]}
+                value={missingSpotify ? ['missing'] : []}
+                onChange={(values) => changeView({ spotifyLink: values[0] })}
+              />
+            ) : (
+              <BrowseColumnFilterSection {...watchedFilter} />
+            )}
+          </>
         }
         count={
           query.firstPage
             ? formatItemCount(
                 query.total,
                 countNoun,
-                q || watchedStates.length
+                q || missingSpotify || watchedStates.length
                   ? collectionCount(query.firstPage.summary)
                   : undefined,
               )
             : undefined
+        }
+        countAction={
+          missingSpotify && (
+            <SelectAllMatching selection={selection} noun={countNoun} />
+          )
         }
         end={
           summary && (
@@ -435,7 +504,11 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
                   view: presentation,
                 })}
               >
-                {album ? 'Show in Albums' : 'Show in Films'}
+                {missingSpotify
+                  ? 'Show collection in Albums'
+                  : album
+                    ? 'Show in Albums'
+                    : 'Show in Films'}
               </Link>
             </Button>
           )
@@ -454,177 +527,217 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
           Could not load collection {members}.
         </Notice>
       )}
-      {presentation === 'table' ? (
-        <SecondaryTableScroll
-          ref={query.scroller}
-          onScroll={query.onScroll}
-          className="dtl-entries"
-          role="region"
-          aria-label={`Collection ${members}`}
-          data-inspector-scroll=""
-          aria-busy={query.isFetching}
-        >
-          <table
-            className="ds-table"
+      <DetailListFrame framed={missingSpotify} frame={listFrame}>
+        {presentation === 'table' ? (
+          <SecondaryTableScroll
+            ref={query.scroller}
+            onScroll={query.onScroll}
+            className={missingSpotify ? 'dtl-browse-entries' : 'dtl-entries'}
+            role="region"
             aria-label={`Collection ${members}`}
-            aria-rowcount={query.hasTotal ? query.total + 1 : undefined}
-            {...layout.table}
+            data-inspector-scroll=""
+            aria-busy={query.isFetching}
           >
-            {layout.colgroup}
-            <TableHeader>
-              <TableRow>
-                {table.visible('artwork') && (
-                  <TableHead>
-                    <span className="sr-only">Artwork</span>
-                  </TableHead>
+            <table
+              className="ds-table"
+              aria-label={`Collection ${members}`}
+              aria-rowcount={query.hasTotal ? query.total + 1 : undefined}
+              {...layout.table}
+            >
+              {layout.colgroup}
+              <TableHeader>
+                <TableRow>
+                  {missingSpotify && (
+                    <TableHead>
+                      <RowSelectAll
+                        selection={selection}
+                        label="Select loaded albums"
+                      />
+                    </TableHead>
+                  )}
+                  {table.visible('artwork') && (
+                    <TableHead>
+                      <span className="sr-only">Artwork</span>
+                    </TableHead>
+                  )}
+                  {shownColumns.map((column) => (
+                    <SecondaryTableHead
+                      key={column.key}
+                      sortKey={column.key}
+                      label={column.label}
+                      sortBy={sortBy}
+                      direction={direction}
+                      onSort={onSort}
+                      filter={
+                        column.key === 'watched' ? (
+                          <SecondaryColumnFilter {...watchedFilter} />
+                        ) : undefined
+                      }
+                      align={column.align}
+                      resizer={table.resizer(column.key)}
+                    />
+                  ))}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {empty && (
+                  <TableState colSpan={table.count + Number(missingSpotify)}>
+                    {empty}
+                  </TableState>
                 )}
-                {shownColumns.map((column) => (
-                  <SecondaryTableHead
-                    key={column.key}
-                    sortKey={column.key}
-                    label={column.label}
-                    sortBy={sortBy}
-                    direction={direction}
-                    onSort={onSort}
-                    filter={
-                      column.key === 'watched' ? (
-                        <SecondaryColumnFilter {...watchedFilter} />
-                      ) : undefined
-                    }
-                    align={column.align}
-                    resizer={table.resizer(column.key)}
-                  />
-                ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {empty && <TableState colSpan={table.count}>{empty}</TableState>}
-              <SecondaryVirtualRows
-                window={query}
-                colSpan={table.count}
-                renderRow={(row, index) => (
-                  <TableRow
-                    key={row.id}
-                    aria-rowindex={index + 2}
-                    style={{ height: query.rowHeight }}
-                  >
-                    {table.visible('artwork') && (
-                      <TableCell>
-                        <Thumb ratio={ratio}>
-                          {row.artworkUrl && (
-                            <img
-                              className="ds-artimg"
-                              src={row.artworkUrl}
-                              alt=""
-                              loading="lazy"
-                            />
-                          )}
-                        </Thumb>
-                      </TableCell>
-                    )}
-                    {table.visible('position') && (
-                      <TableCell align="end" className="ds-muted">
-                        {formatCount(row.position)}
-                      </TableCell>
-                    )}
-                    {table.visible('title') && (
-                      <TableCell>
-                        <SecondaryCell text={row.title}>
-                          <DetailLink
-                            className="ds-cell-title"
-                            kind={mediaType}
+                <SecondaryVirtualRows
+                  window={query}
+                  colSpan={table.count + Number(missingSpotify)}
+                  renderRow={(row, index) => (
+                    <TableRow
+                      key={row.id}
+                      aria-rowindex={index + 2}
+                      style={{ height: query.rowHeight }}
+                    >
+                      {missingSpotify && (
+                        <TableCell>
+                          <RowSelectRow
+                            selection={selection}
                             id={row.id}
-                          >
-                            {row.title}
-                          </DetailLink>
-                        </SecondaryCell>
-                      </TableCell>
-                    )}
-                    {'artists' in row && table.visible('artists') && (
-                      <TableCell>
-                        <SecondaryCell text={row.artists.join(', ')}>
-                          {row.artists.join(', ') || EMPTY_VALUE}
-                        </SecondaryCell>
-                      </TableCell>
-                    )}
-                    {table.visible('releaseDate') && (
-                      <TableCell className="whitespace-nowrap">
-                        <DateValue value={row.releaseDate} />
-                      </TableCell>
-                    )}
-                    {'durationSec' in row && table.visible('durationSec') && (
-                      <TableCell align="end">
-                        {albumDuration(row.durationSec)}
-                      </TableCell>
-                    )}
-                    {'runtimeMinutes' in row &&
-                      table.visible('runtimeMinutes') && (
-                        <TableCell align="end">
-                          {formatRuntime(row.runtimeMinutes)}
+                            title={row.title}
+                          />
                         </TableCell>
                       )}
-                    {'watched' in row && table.visible('watched') && (
-                      <TableCell>{row.watched ? 'Yes' : 'No'}</TableCell>
-                    )}
-                    {table.visible('source') && (
-                      <TableCell>
-                        <SecondaryCell text={row.source ?? undefined}>
-                          {row.source ?? EMPTY_VALUE}
-                        </SecondaryCell>
-                      </TableCell>
-                    )}
-                    {table.visible('dateAdded') && (
-                      <TableCell className="whitespace-nowrap">
-                        <DateValue value={row.dateAdded} />
-                      </TableCell>
-                    )}
-                  </TableRow>
-                )}
+                      {table.visible('artwork') && (
+                        <TableCell>
+                          <Thumb ratio={ratio}>
+                            {row.artworkUrl && (
+                              <img
+                                className="ds-artimg"
+                                src={row.artworkUrl}
+                                alt=""
+                                loading="lazy"
+                              />
+                            )}
+                          </Thumb>
+                        </TableCell>
+                      )}
+                      {table.visible('position') && (
+                        <TableCell align="end" className="ds-muted">
+                          {formatCount(row.position)}
+                        </TableCell>
+                      )}
+                      {table.visible('title') && (
+                        <TableCell>
+                          <SecondaryCell text={row.title}>
+                            <DetailLink
+                              className="ds-cell-title"
+                              kind={mediaType}
+                              id={row.id}
+                            >
+                              {row.title}
+                            </DetailLink>
+                          </SecondaryCell>
+                        </TableCell>
+                      )}
+                      {'artists' in row && table.visible('artists') && (
+                        <TableCell>
+                          <SecondaryCell text={row.artists.join(', ')}>
+                            {row.artists.join(', ') || EMPTY_VALUE}
+                          </SecondaryCell>
+                        </TableCell>
+                      )}
+                      {table.visible('releaseDate') && (
+                        <TableCell className="whitespace-nowrap">
+                          <DateValue value={row.releaseDate} />
+                        </TableCell>
+                      )}
+                      {'durationSec' in row && table.visible('durationSec') && (
+                        <TableCell align="end">
+                          {albumDuration(row.durationSec)}
+                        </TableCell>
+                      )}
+                      {'runtimeMinutes' in row &&
+                        table.visible('runtimeMinutes') && (
+                          <TableCell align="end">
+                            {formatRuntime(row.runtimeMinutes)}
+                          </TableCell>
+                        )}
+                      {'watched' in row && table.visible('watched') && (
+                        <TableCell>{row.watched ? 'Yes' : 'No'}</TableCell>
+                      )}
+                      {table.visible('source') && (
+                        <TableCell>
+                          <SecondaryCell text={row.source ?? undefined}>
+                            {row.source ?? EMPTY_VALUE}
+                          </SecondaryCell>
+                        </TableCell>
+                      )}
+                      {table.visible('dateAdded') && (
+                        <TableCell className="whitespace-nowrap">
+                          <DateValue value={row.dateAdded} />
+                        </TableCell>
+                      )}
+                    </TableRow>
+                  )}
+                />
+              </TableBody>
+            </table>
+          </SecondaryTableScroll>
+        ) : (
+          <NestedMediaCards
+            className="dtl-browse-entries"
+            window={query}
+            view={presentation}
+            mediaType={mediaType}
+            label={`Collection ${members}`}
+            empty={empty}
+            busy={query.isFetching}
+            renderItem={(row) => (
+              <NestedMediaCard
+                view={presentation}
+                kind={mediaType}
+                id={row.id}
+                title={row.title}
+                artworkUrl={row.artworkUrl}
+                titleAction={
+                  missingSpotify && (
+                    <RowSelectRow
+                      selection={selection}
+                      id={row.id}
+                      title={row.title}
+                    />
+                  )
+                }
+                subtitle={[
+                  'artists' in row ? row.artists.join(', ') : undefined,
+                  `Position ${formatCount(row.position)}`,
+                  row.releaseDate?.slice(0, 4),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+                metadata={
+                  'artists' in row
+                    ? row.durationSec === null
+                      ? undefined
+                      : albumDuration(row.durationSec)
+                    : [
+                        row.runtimeMinutes === null
+                          ? undefined
+                          : formatRuntime(row.runtimeMinutes),
+                        row.watched ? 'Watched' : 'Unwatched',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                }
               />
-            </TableBody>
-          </table>
-        </SecondaryTableScroll>
-      ) : (
-        <NestedMediaCards
-          className="dtl-browse-entries"
-          window={query}
-          view={presentation}
-          mediaType={mediaType}
-          label={`Collection ${members}`}
-          empty={empty}
-          busy={query.isFetching}
-          renderItem={(row) => (
-            <NestedMediaCard
-              view={presentation}
-              kind={mediaType}
-              id={row.id}
-              title={row.title}
-              artworkUrl={row.artworkUrl}
-              subtitle={[
-                'artists' in row ? row.artists.join(', ') : undefined,
-                `Position ${formatCount(row.position)}`,
-                row.releaseDate?.slice(0, 4),
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-              metadata={
-                'artists' in row
-                  ? row.durationSec === null
-                    ? undefined
-                    : albumDuration(row.durationSec)
-                  : [
-                      row.runtimeMinutes === null
-                        ? undefined
-                        : formatRuntime(row.runtimeMinutes),
-                      row.watched ? 'Watched' : 'Unwatched',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')
-              }
-            />
-          )}
-        />
-      )}
+            )}
+          />
+        )}
+        {missingSpotify && (
+          <CollectionSpotifyLookup
+            key={selectionIdentity}
+            path={path}
+            query={{ ...catalogParams, ...(q ? { q } : {}) }}
+            selection={selection}
+          />
+        )}
+      </DetailListFrame>
     </ResultFeedbackScope>
   )
   const art = (
@@ -677,31 +790,6 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
                 kind="collection"
                 inLibrary={summary.inLibrary ?? true}
               />
-              {providers.length > 0 && (
-                <ActionMenu
-                  label="Scan collection"
-                  items={providers.map(({ id, label }) => ({
-                    label,
-                    onSelect: () => scan.mutate(id),
-                  }))}
-                  trigger={(props) => (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={scan.isPending}
-                      feedback={
-                        scan.isPending
-                          ? { phase: 'pending', label: 'Queueing scan…' }
-                          : undefined
-                      }
-                      {...props}
-                    >
-                      Scan collection
-                    </Button>
-                  )}
-                />
-              )}
               <DetailActionsSpacer />
               <DetailMore
                 crumb={{ title: summary.name }}
@@ -716,34 +804,6 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
           )
         }
       />
-      {scan.isError && (
-        <Notice tone="danger">
-          {errorMessage(scan.error, 'Could not queue collection scan.')}
-        </Notice>
-      )}
-      {scan.data && (
-        <Notice
-          action={
-            <DetailLink kind="job" id={scan.data.jobId}>
-              Open job
-            </DetailLink>
-          }
-        >
-          Collection scan queued.
-        </Notice>
-      )}
-      {scanProviders.isError && (
-        <Notice
-          tone="danger"
-          action={
-            <ReadButton size="xs" read={() => scanProviders.refetch()}>
-              Retry
-            </ReadButton>
-          }
-        >
-          Could not load collection scan providers.
-        </Notice>
-      )}
       <DetailTabs
         label="Collection details"
         value={tab}
@@ -771,6 +831,50 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
           </Section>
         </TabsContent>
         <TabsContent value="sources">
+          {providers.map(({ id, label }) => (
+            <Button
+              key={id}
+              type="button"
+              size="sm"
+              disabled={scan.isPending}
+              onClick={() => scan.mutate(id)}
+              feedback={
+                scan.isPending && scan.variables === id
+                  ? { phase: 'pending', label: 'Queueing scan…' }
+                  : undefined
+              }
+            >
+              Scrape collection with {label}
+            </Button>
+          ))}
+          {scan.isError && (
+            <Notice tone="danger">
+              {errorMessage(scan.error, 'Could not queue collection scan.')}
+            </Notice>
+          )}
+          {scan.data && (
+            <Notice
+              action={
+                <DetailLink kind="job" id={scan.data.jobId}>
+                  Open job
+                </DetailLink>
+              }
+            >
+              Collection scan queued.
+            </Notice>
+          )}
+          {scanProviders.isError && (
+            <Notice
+              tone="danger"
+              action={
+                <ReadButton size="xs" read={() => scanProviders.refetch()}>
+                  Retry
+                </ReadButton>
+              }
+            >
+              Could not load collection scan providers.
+            </Notice>
+          )}
           {summary && <CatalogDiscoveries id={summary.id} kind="collection" />}
           <ProviderSources
             rows={destinations.map((link) => ({

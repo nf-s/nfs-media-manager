@@ -8,8 +8,10 @@ import {
   AlbumCollectionScanProvidersSchema,
   AlbumCollectionScanJobSchema,
   AlbumCollectionScanInputSchema,
+  QueueAlbumCollectionSpotifyJobsSchema,
 } from '@repo/schemas/album-collections'
 import { BrowseCountSchema } from '@repo/schemas/browse'
+import { EnrichmentResultSchema } from '@repo/schemas/job'
 import {
   FilmCollectionBrowsePageSchema,
   FilmCollectionBrowseQuerySchema,
@@ -37,6 +39,7 @@ import {
   getFilmCollection,
   listAlbumCollectionBrowsePage,
   listFilmCollectionBrowsePage,
+  queueAlbumCollectionSpotifyJobs,
 } from '@/services/collections'
 
 function readResponses<T extends z.ZodTypeAny>(description: string, schema: T) {
@@ -158,6 +161,43 @@ export const filmCollections: OpenAPIHono<AppEnv> = createOpenAPIApp()
   )
 
 export const albumCollections: OpenAPIHono<AppEnv> = createOpenAPIApp()
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/{id}/spotify-jobs',
+      middleware: [authMiddleware(), mutationOriginMiddleware()],
+      request: {
+        params: z.object({ id: z.string().min(1).max(200) }),
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: QueueAlbumCollectionSpotifyJobsSchema,
+            },
+          },
+        },
+      },
+      responses: {
+        ...readResponses(
+          'Queued lookups for selected collection albums without a confirmed Spotify link',
+          EnrichmentResultSchema,
+        ),
+        404: jsonErrorResponse('Collection not found'),
+        409: jsonErrorResponse('Collection selection changed'),
+        429: jsonErrorResponse('Spotify is cooling down'),
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await queueAlbumCollectionSpotifyJobs(
+          c.req.valid('param').id,
+          c.req.valid('json'),
+          c.get('user')?.id ?? null,
+        ),
+        200,
+      ),
+  )
   .openapi(
     createRoute({
       method: 'get',

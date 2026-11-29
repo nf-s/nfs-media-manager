@@ -9,8 +9,11 @@ const mocks = vi.hoisted(() => ({
   albumPage: vi.fn(),
   albumCount: vi.fn(),
   albumDetail: vi.fn(),
+  spotifyJobs: vi.fn(),
 }))
-vi.mock('@/env', () => ({ env: { NODE_ENV: 'test' } }))
+vi.mock('@/env', () => ({
+  env: { NODE_ENV: 'test', TRUSTED_ORIGINS: ['http://localhost:3000'] },
+}))
 vi.mock('@/lib/db', () => ({ db: {} }))
 vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: mocks.session } } }))
 vi.mock('@/services/collections', () => ({
@@ -20,6 +23,7 @@ vi.mock('@/services/collections', () => ({
   listAlbumCollectionBrowsePage: mocks.albumPage,
   countAlbumCollections: mocks.albumCount,
   getAlbumCollection: mocks.albumDetail,
+  queueAlbumCollectionSpotifyJobs: mocks.spotifyJobs,
 }))
 import { ServerError } from '@/lib/error'
 import { albumCollections, filmCollections } from '../collections'
@@ -210,6 +214,7 @@ describe('album collections API', () => {
       'browse-page?sortBy=filmCount',
       'browse-count?size=101',
       `${id}?sortBy=watched`,
+      `${id}?spotifyLink=unknown`,
     ])
       expect((await app.request(`/album-collections/${path}`)).status).toBe(422)
     for (const service of [
@@ -222,7 +227,7 @@ describe('album collections API', () => {
     const detail = { id, albumCount: 0 }
     mocks.albumDetail.mockResolvedValue(detail)
     const response = await app.request(
-      `/album-collections/${id}?sortBy=artists&direction=desc&size=10&page=2&includeSources=false`,
+      `/album-collections/${id}?sortBy=artists&direction=desc&size=10&page=2&includeSources=false&spotifyLink=missing`,
     )
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ data: detail })
@@ -232,7 +237,49 @@ describe('album collections API', () => {
       size: 10,
       page: 2,
       includeSources: 'false',
+      spotifyLink: 'missing',
     })
     expect(mocks.detail).not.toHaveBeenCalled()
+    expect(mocks.spotifyJobs).not.toHaveBeenCalled()
+  })
+
+  it('accepts a validated selection only on a trusted authenticated POST', async () => {
+    const path = '/album-collections/fixture/spotify-jobs'
+    const input = {
+      query: { libraryScope: 'outside', q: '  Example ' },
+      selection: { kind: 'matching', excludedIds: ['excluded'] },
+      expectedCount: 2,
+      batchId: '2982795f-ca6d-40a7-8ead-25bc602c826b',
+    }
+    const submit = (body: object, origin = 'http://localhost:3000') =>
+      app.request(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin },
+        body: JSON.stringify(body),
+      })
+    expect((await submit(input, 'https://outside.example.test')).status).toBe(
+      403,
+    )
+    expect((await submit({ ...input, expectedCount: 0 })).status).toBe(422)
+    expect(mocks.spotifyJobs).not.toHaveBeenCalled()
+    const receipt = {
+      batchId: input.batchId,
+      queued: 2,
+      skipped: 0,
+      warnings: [],
+    }
+    mocks.spotifyJobs.mockResolvedValue(receipt)
+    const response = await submit(input)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ data: receipt })
+    expect(mocks.spotifyJobs).toHaveBeenCalledExactlyOnceWith(
+      'fixture',
+      {
+        ...input,
+        query: { ...input.query, q: 'Example' },
+        confirmBroadRun: false,
+      },
+      'user-1',
+    )
   })
 })

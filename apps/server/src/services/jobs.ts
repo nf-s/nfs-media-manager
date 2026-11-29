@@ -93,8 +93,12 @@ import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { db } from '@/lib/db'
 import {
+  confirmedSpotifyAlbumId,
   createAlbumMatchRejectionPredicate,
   effectiveReferenceOverrides,
+  isAcceptedAlbumReference,
+  isRejectedSpotifyAlbumId,
+  isSpotifyAlbumReference,
 } from '@/lib/album-match-identities'
 import { ServerError } from '@/lib/error'
 import {
@@ -103,7 +107,11 @@ import {
   jobLogSecrets,
   redactJobText,
 } from '@/lib/job-errors'
-import { resolveProviderSecrets } from '@/lib/provider-secrets'
+import {
+  isProviderSecretConfigured,
+  resolveProviderSecrets,
+} from '@/lib/provider-secrets'
+import { spotifyAlbumId } from '@/lib/spotify-api'
 import {
   createJobDiagnostics,
   providerResponseEvidence,
@@ -908,10 +916,60 @@ async function runClaimedJob(
         mediaRecord.mediaType === 'album'
           ? await readAlbumMatchRejections(db, mediaItemId)
           : []
-      const isRejectedMatch = createAlbumMatchRejectionPredicate(
+      const storedRejection = createAlbumMatchRejectionPredicate(
         plugin.manifest.id,
         rejections,
       )
+      const collectionSpotifyLookup =
+        plugin.manifest.id === 'spotify' &&
+        mediaRecord.mediaType === 'album' &&
+        nextJob.options.collectionSpotifyLookup === true
+      const unverifiedSpotifyIds = new Set(
+        collectionSpotifyLookup
+          ? storedReferences
+              .filter(
+                (reference) =>
+                  isSpotifyAlbumReference(reference) &&
+                  !isAcceptedAlbumReference(reference),
+              )
+              .map(({ externalId }) => spotifyAlbumId(externalId))
+          : [],
+      )
+      const isRejectedMatch: typeof storedRejection = (reference) => {
+        if (storedRejection(reference)) return true
+        if (
+          !collectionSpotifyLookup ||
+          !['album', 'spotify', 'spotify_album', 'url'].includes(
+            reference.referenceType,
+          )
+        )
+          return false
+        const id = spotifyAlbumId(reference.externalId)
+        return (
+          id !== null &&
+          (unverifiedSpotifyIds.has(id) ||
+            isRejectedSpotifyAlbumId(storedRejection, id))
+        )
+      }
+      if (collectionSpotifyLookup) {
+        const record = await db.query.album.findFirst({
+          columns: { spotifyUrl: true },
+          where: (table, operators) =>
+            operators.eq(table.mediaItemId, mediaItemId),
+        })
+        if (
+          record &&
+          confirmedSpotifyAlbumId({
+            spotifyUrl: record.spotifyUrl,
+            references: storedReferences,
+            overrides: storedOverrides,
+            rejected: rejections,
+          })
+        )
+          throw new ProviderItemNotFoundError(
+            'The album already has a confirmed Spotify link.',
+          )
+      }
       const { active, latestCount, keepStoredReference } =
         effectiveReferenceOverrides(storedOverrides, isRejectedMatch)
       const blockedFilmReference = (
@@ -1123,7 +1181,9 @@ async function runClaimedJob(
               }),
             ...availableHints,
           ],
-          ...(rejections.length ? { isRejectedMatch } : {}),
+          ...(rejections.length || collectionSpotifyLookup
+            ? { isRejectedMatch }
+            : {}),
           secrets,
           request,
           ...(artistProfiles === undefined ? {} : { artistProfiles }),
@@ -2268,6 +2328,248 @@ async function processTaskJob(
   if (continued) await wakeJobProvider(nextJob.provider)
 }
 
+async function requireMediaJobProviderSafety(
+  plugin: MediaProviderPlugin,
+  deferUntilReady: boolean,
+  database: Pick<typeof db, 'select'> = db,
+) {
+  const safety = await getProviderSafety(plugin.manifest.id, database)
+  if (
+    safety.halted ||
+    (safety.cooldownUntil &&
+      (plugin.manifest.runsInRequest ||
+        !deferUntilReady ||
+        safety.consecutiveFailures >= MAX_CONSECUTIVE_PROVIDER_FAILURES))
+  )
+    throw providerSafetyRefusal(plugin, safety)
+}
+
+function activeMediaJobs(
+  tx: JobTransaction,
+  provider: string,
+  mediaItemIds: string[],
+) {
+  return tx
+    .select({
+      jobId: scrapeJob.id,
+      status: scrapeJob.status,
+      mediaItemId: scrapeJobItem.mediaItemId,
+    })
+    .from(scrapeJobItem)
+    .innerJoin(scrapeJob, eq(scrapeJob.id, scrapeJobItem.jobId))
+    .where(
+      and(
+        eq(scrapeJobItem.provider, provider),
+        sql`${scrapeJobItem.mediaItemId} = any(${sql.param(mediaItemIds)}::text[])`,
+        inArray(scrapeJobItem.status, ['queued', 'running']),
+        inArray(scrapeJob.status, ['queued', 'running']),
+      ),
+    )
+}
+
+type NewMediaJob = {
+  id: string
+  provider: string
+  scope: {
+    mediaItemIds: string[]
+    mediaType: 'album' | 'film' | null
+    limit: number
+  }
+  options: Job['options']
+  requestedByUserId: string | null
+  confirmBroadRun: boolean
+}
+
+async function insertMediaJobs(
+  tx: JobTransaction,
+  jobs: NewMediaJob[],
+  inRequest: boolean,
+) {
+  const status = inRequest ? 'running' : 'queued'
+  for (let index = 0; index < jobs.length; index += 500) {
+    const group = jobs.slice(index, index + 500)
+    await tx.insert(scrapeJob).values(
+      group.map((job): typeof scrapeJob.$inferInsert => ({
+        ...job,
+        status,
+        startedAt: inRequest ? new Date() : null,
+      })),
+    )
+    await tx.insert(scrapeJobItem).values(
+      group.flatMap(({ id, provider, scope }) =>
+        scope.mediaItemIds.map(
+          (mediaItemId): typeof scrapeJobItem.$inferInsert => ({
+            id: nanoid(),
+            jobId: id,
+            mediaItemId,
+            provider,
+            status: 'queued',
+            attemptCount: 0,
+            payload: {},
+          }),
+        ),
+      ),
+    )
+    await tx.insert(scrapeJobLog).values(
+      group.map(({ id, provider, scope }) => ({
+        id: nanoid(),
+        jobId: id,
+        level: 'info',
+        message: inRequest
+          ? `Running ${scope.mediaItemIds.length} item(s) for ${provider} in the request`
+          : `Queued ${scope.mediaItemIds.length} item(s) for ${provider}`,
+        metadata: {},
+      })),
+    )
+  }
+}
+
+export async function queueSpotifyAlbumLookupJobs(
+  input: {
+    collectionId: string
+    batchId: string
+    expectedCount: number
+    requestKey: string
+  },
+  userId: string | null,
+  resolveSelection: (tx: JobTransaction) => Promise<string[]>,
+) {
+  const provider = 'spotify'
+  const { collectionId, batchId, expectedCount, requestKey } = input
+  const plugin = await getScrapePlugin(provider)
+  if (
+    !plugin?.scrapeMediaItem ||
+    !plugin.manifest.mediaTypes.includes('album') ||
+    plugin.manifest.runsInRequest
+  )
+    throw new ServerError({
+      statusCode: 422,
+      message: 'Spotify album lookup is unavailable',
+    })
+
+  const receipt = await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(614104)`)
+    const [previous] = await tx
+      .select({
+        count: sql<number>`count(*)::int`,
+        matches: sql<boolean>`bool_and(
+          ${scrapeJob.provider} = ${provider}
+          and ${scrapeJob.requestedByUserId} is not distinct from ${userId}
+          and ${scrapeJob.options}->>'collectionId' is not distinct from ${collectionId}
+          and ${scrapeJob.options}->>'collectionSpotifyRequestKey' is not distinct from ${requestKey}
+        )`,
+      })
+      .from(scrapeJob)
+      .where(
+        and(
+          sql`${scrapeJob.options}->>'batchId' = ${batchId}`,
+          sql`${scrapeJob.options}->>'retryOf' is null`,
+        ),
+      )
+    if (previous?.count) {
+      if (!previous.matches)
+        throw new ServerError({
+          statusCode: 409,
+          message: 'This batch belongs to another selection.',
+        })
+      return { queued: previous.count, warnings: [] }
+    }
+
+    const ids = await resolveSelection(tx)
+    const secrets = await tx.query.providerSecret.findMany({
+      where: (table, operators) => operators.eq(table.provider, provider),
+    })
+    if (
+      plugin.manifest.secrets.some(
+        (field) =>
+          field.required &&
+          !isProviderSecretConfigured(
+            provider,
+            field.key,
+            secrets,
+            plugin.manifest.secrets,
+          ),
+      )
+    )
+      return {
+        queued: 0,
+        warnings: [
+          'Spotify credentials are missing. Configure them in Providers.',
+        ],
+      }
+    await requireMediaJobProviderSafety(plugin, true, tx)
+    const albums = await tx.query.mediaItem.findMany({
+      columns: { id: true, title: true },
+      where: (table, { and, eq }) =>
+        and(
+          eq(table.mediaType, 'album'),
+          sql`${table.id} = any(${sql.param(ids)}::text[])`,
+        ),
+      with: {
+        providerReferences: {
+          columns: {
+            provider: true,
+            referenceType: true,
+            externalId: true,
+            metadata: true,
+          },
+          where: (table, { eq }) => eq(table.referenceType, 'upc'),
+        },
+        credits: {
+          columns: {},
+          where: (table, { eq }) => eq(table.role, 'artist'),
+          with: { artist: { columns: { name: true } } },
+        },
+      },
+    })
+    const active = new Set(
+      (await activeMediaJobs(tx, provider, ids)).map(
+        ({ mediaItemId }) => mediaItemId,
+      ),
+    )
+    const jobs = albums.flatMap<NewMediaJob>((item) => {
+      if (
+        active.has(item.id) ||
+        !canIdentifyMedia(plugin.manifest, {
+          ...item,
+          mediaType: 'album',
+          artists: item.credits.map(({ artist }) => artist.name),
+          providerReferences: item.providerReferences.filter(
+            isAcceptedAlbumReference,
+          ),
+        })
+      )
+        return []
+      return [
+        {
+          id: nanoid(),
+          provider,
+          scope: { mediaType: 'album', mediaItemIds: [item.id], limit: 1 },
+          options: {
+            batchId,
+            collectionId,
+            collectionSpotifyLookup: true,
+            collectionSpotifyRequestKey: requestKey,
+          },
+          requestedByUserId: userId,
+          confirmBroadRun: false,
+        },
+      ]
+    })
+    await insertMediaJobs(tx, jobs, false)
+    return { queued: jobs.length, warnings: [] }
+  })
+  if (receipt.queued) await wakeJobProvider(provider)
+  const skipped = expectedCount - receipt.queued
+  const warnings =
+    skipped && !receipt.warnings.length
+      ? [
+          'Albums with active Spotify work or missing lookup details were skipped.',
+        ]
+      : receipt.warnings
+  return { batchId, queued: receipt.queued, skipped, warnings }
+}
+
 export async function createJob(
   input: CreateJobInput,
   userId: string | null,
@@ -2325,15 +2627,10 @@ export async function createJob(
     })
   }
   const inRequest = plugin.manifest.runsInRequest === true
-  const safety = await getProviderSafety(plugin.manifest.id)
-  if (
-    safety.halted ||
-    (safety.cooldownUntil &&
-      (inRequest ||
-        !scheduling.deferUntilReady ||
-        safety.consecutiveFailures >= MAX_CONSECUTIVE_PROVIDER_FAILURES))
+  await requireMediaJobProviderSafety(
+    plugin,
+    scheduling.deferUntilReady === true,
   )
-    throw providerSafetyRefusal(plugin, safety)
 
   const jobId = nanoid()
   const selectedItems = (
@@ -2459,22 +2756,11 @@ export async function createJob(
         'Unfinished items queued for retry.',
       )
     }
-    const active = await tx
-      .select({
-        jobId: scrapeJob.id,
-        status: scrapeJob.status,
-      })
-      .from(scrapeJobItem)
-      .innerJoin(scrapeJob, eq(scrapeJob.id, scrapeJobItem.jobId))
-      .where(
-        and(
-          eq(scrapeJobItem.provider, parsedInput.provider),
-          inArray(scrapeJobItem.mediaItemId, mediaItemIds),
-          inArray(scrapeJobItem.status, ['queued', 'running']),
-          inArray(scrapeJob.status, ['queued', 'running']),
-        ),
-      )
-      .limit(1)
+    const active = await activeMediaJobs(
+      tx,
+      parsedInput.provider,
+      mediaItemIds,
+    ).limit(1)
     // A job queued before the provider ran in the request runs now instead.
     const [queued] = active
     if (inRequest && !scheduling.retryOf && queued?.status === 'queued')
@@ -2485,40 +2771,22 @@ export async function createJob(
         message:
           'This provider already has queued or running work for this selection',
       })
-    await tx.insert(scrapeJob).values({
-      id: jobId,
-      provider: parsedInput.provider,
-      // A job run in the request is never queued, so no dispatcher can take it.
-      status: inRequest ? 'running' : 'queued',
-      startedAt: inRequest ? new Date() : null,
-      scope: {
-        ...parsedInput.scope,
-        mediaItemIds,
-      },
-      options,
-      confirmBroadRun: parsedInput.confirmBroadRun,
-      requestedByUserId: userId,
-    })
-
-    for (const mediaItemId of mediaItemIds) {
-      await tx.insert(scrapeJobItem).values({
-        id: nanoid(),
-        jobId,
-        mediaItemId,
-        provider: parsedInput.provider,
-        status: 'queued',
-        attemptCount: 0,
-        payload: {},
-      })
-    }
-    await logJob(
-      jobId,
-      'info',
-      inRequest
-        ? `Running ${mediaItemIds.length} item(s) for ${parsedInput.provider} in the request`
-        : `Queued ${mediaItemIds.length} item(s) for ${parsedInput.provider}`,
-      {},
+    await insertMediaJobs(
       tx,
+      [
+        {
+          id: jobId,
+          provider: parsedInput.provider,
+          scope: {
+            ...parsedInput.scope,
+            mediaItemIds,
+          },
+          options,
+          confirmBroadRun: parsedInput.confirmBroadRun,
+          requestedByUserId: userId,
+        },
+      ],
+      inRequest,
     )
     return jobId
   })

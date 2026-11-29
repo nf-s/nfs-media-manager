@@ -86,7 +86,7 @@ export async function readAlbumMatchRejectionsForItems(
     .from(mediaOverride)
     .where(
       and(
-        inArray(mediaOverride.mediaItemId, mediaItemIds),
+        sql`${mediaOverride.mediaItemId} = any(${sql.param(mediaItemIds)}::text[])`,
         eq(mediaOverride.field, albumMatchRejectionField),
       ),
     )

@@ -12,12 +12,15 @@ import {
   type SQL,
   type SQLWrapper,
 } from 'drizzle-orm'
+import { createHash } from 'node:crypto'
 import type { SelectedFields } from 'drizzle-orm/pg-core'
 import {
   AlbumCollectionBrowsePageSchema,
   AlbumCollectionDetailSchema,
   type AlbumCollectionBrowseQuery,
   type AlbumCollectionQuery,
+  type AlbumCollectionSpotifyJobQuery,
+  type QueueAlbumCollectionSpotifyJobs,
 } from '@repo/schemas/album-collections'
 import type { CollectionQuery } from '@repo/schemas/collections'
 import type { CatalogScopeQuery } from '@repo/schemas/catalog'
@@ -39,9 +42,27 @@ import {
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { toIsoString } from '@/lib/media-utils'
-import { album, film, mediaItem, playlist, playlistItem } from '@/schemas/db'
+import {
+  album,
+  film,
+  mediaItem,
+  playlist,
+  playlistItem,
+  providerReference,
+  providerReferenceOverride,
+} from '@/schemas/db'
+import {
+  confirmedSpotifyAlbumId,
+  spotifyAlbumReferenceTypes,
+} from '@/lib/album-match-identities'
+import { readAlbumMatchRejectionsForItems } from './album-match-rejections'
+import { requireEnrichmentConfirmation } from './film-enrichment'
+import { queueSpotifyAlbumLookupJobs } from './jobs'
 
 type CollectionMediaType = 'album' | 'film'
+type CollectionDatabase =
+  | typeof db
+  | Parameters<Parameters<typeof db.transaction>[0]>[0]
 
 const collectionColumns = {
   id: playlist.id,
@@ -73,14 +94,39 @@ function containsPattern(value: string) {
 function collectionMembers<T extends SelectedFields>(
   mediaType: CollectionMediaType,
   columns: T,
+  database: CollectionDatabase = db,
 ) {
   const detail = mediaType === 'album' ? album : film
-  return db
+  return database
     .select({ ...columns, id: mediaItem.id })
     .from(playlistItem)
     .$dynamic()
     .innerJoin(mediaItem, eq(mediaItem.id, playlistItem.mediaItemId))
     .innerJoin(detail, eq(detail.mediaItemId, mediaItem.id))
+}
+
+function collectionMembership(
+  mediaType: CollectionMediaType,
+  id: string,
+  query: CatalogScopeQuery,
+) {
+  return and(eq(playlistItem.playlistId, id), visibleMember(mediaType, query))
+}
+
+function collectionExists(
+  mediaType: CollectionMediaType,
+  id: string,
+  database: CollectionDatabase = db,
+) {
+  return and(
+    eq(playlist.id, id),
+    eq(playlist.kind, 'collection'),
+    exists(
+      collectionMembers(mediaType, {}, database).where(
+        collectionMembership(mediaType, id, { libraryScope: 'all' }),
+      ),
+    ),
+  )
 }
 
 function collectionMemberCount(
@@ -348,16 +394,7 @@ async function getCollectionPage<T extends SelectedFields>(
   sort: SQLWrapper,
   filter?: SQLWrapper,
 ) {
-  const membership = and(
-    eq(playlistItem.playlistId, id),
-    visibleMember(mediaType, query),
-  )
-  const knownMembers = collectionMembers(mediaType, {}).where(
-    and(
-      eq(playlistItem.playlistId, id),
-      visibleMember(mediaType, { libraryScope: 'all' }),
-    ),
-  )
+  const membership = collectionMembership(mediaType, id, query)
   const memberCountQuery = collectionMemberCount(mediaType, membership)
   const [summary] = await db
     .select({
@@ -366,13 +403,7 @@ async function getCollectionPage<T extends SelectedFields>(
       memberCount: sql<number>`(${memberCountQuery})`.mapWith(Number),
     })
     .from(playlist)
-    .where(
-      and(
-        eq(playlist.id, id),
-        eq(playlist.kind, 'collection'),
-        exists(knownMembers),
-      ),
-    )
+    .where(collectionExists(mediaType, id))
   if (!summary)
     throw new ServerError({ statusCode: 404, message: 'Collection not found' })
 
@@ -465,8 +496,6 @@ export async function getAlbumCollection(
   id: string,
   query: AlbumCollectionQuery,
 ) {
-  const artistCredits = sql`from media_credit c join artist a on a.id = c.artist_id
-    where c.media_item_id = ${mediaItem.id} and c.role = 'artist'`
   const artists = sql<
     string[]
   >`coalesce((select array_agg(a.name order by c.billing_order, a.name) ${artistCredits}), '{}')`
@@ -480,13 +509,10 @@ export async function getAlbumCollection(
     durationSec: album.durationSec,
     dateAdded,
   }
-  const pattern = query.q ? containsPattern(query.q) : undefined
-  const filter = pattern
-    ? or(
-        ilike(mediaItem.title, pattern),
-        sql`exists (select 1 ${artistCredits} and a.name ilike ${pattern})`,
-      )
-    : undefined
+  const filter =
+    query.spotifyLink === 'missing'
+      ? sql`${mediaItem.id} = any(${sql.param(await missingSpotifyCollectionAlbumIds(db, id, query))}::text[])`
+      : albumCollectionSearch(query)
   const collection = await getCollectionPage(
     'album',
     id,
@@ -507,4 +533,171 @@ export async function getAlbumCollection(
       })),
     },
   })
+}
+
+const artistCredits = sql`from media_credit c join artist a on a.id = c.artist_id
+    where c.media_item_id = ${mediaItem.id} and c.role = 'artist'`
+
+function albumCollectionSearch(query: AlbumCollectionSpotifyJobQuery) {
+  if (!query.q) return
+  const pattern = containsPattern(query.q)
+  return or(
+    ilike(mediaItem.title, pattern),
+    sql`exists (select 1 ${artistCredits} and a.name ilike ${pattern})`,
+  )
+}
+
+function byMediaId<T extends { id: string }>(references: T[]) {
+  const groups = new Map<string, T[]>()
+  for (const reference of references) {
+    const group = groups.get(reference.id)
+    if (group) group.push(reference)
+    else groups.set(reference.id, [reference])
+  }
+  return groups
+}
+
+async function missingSpotifyCollectionAlbumIds(
+  database: CollectionDatabase,
+  id: string,
+  query: AlbumCollectionSpotifyJobQuery,
+  selection?: QueueAlbumCollectionSpotifyJobs['selection'],
+) {
+  const candidates = await collectionMembers(
+    'album',
+    { spotifyUrl: album.spotifyUrl },
+    database,
+  )
+    .where(
+      and(
+        collectionMembership('album', id, query),
+        albumCollectionSearch(query),
+        selection?.kind === 'explicit'
+          ? sql`${mediaItem.id} = any(${sql.param(selection.ids)}::text[])`
+          : selection?.excludedIds.length
+            ? sql`${mediaItem.id} <> all(${sql.param(selection.excludedIds)}::text[])`
+            : undefined,
+      ),
+    )
+    .orderBy(asc(playlistItem.position), asc(mediaItem.id))
+  if (!candidates.length) return []
+  const ids = sql.param(candidates.map(({ id }) => id))
+  const references = await database
+    .select({
+      id: providerReference.mediaItemId,
+      provider: providerReference.provider,
+      referenceType: providerReference.referenceType,
+      externalId: providerReference.externalId,
+      metadata: sql<Record<string, unknown>>`jsonb_build_object(
+          'verified', ${providerReference.metadata}->'verified',
+          'rejected', ${providerReference.metadata}->'rejected'
+        )`,
+    })
+    .from(providerReference)
+    .where(
+      and(
+        sql`${providerReference.mediaItemId} = any(${ids}::text[])`,
+        or(
+          eq(providerReference.referenceType, 'spotify'),
+          and(
+            eq(providerReference.provider, 'spotify'),
+            inArray(
+              providerReference.referenceType,
+              spotifyAlbumReferenceTypes,
+            ),
+          ),
+        ),
+      ),
+    )
+  const overrides = await database
+    .select({
+      id: providerReferenceOverride.mediaItemId,
+      provider: providerReferenceOverride.provider,
+      referenceType: providerReferenceOverride.referenceType,
+      externalId: providerReferenceOverride.externalId,
+    })
+    .from(providerReferenceOverride)
+    .where(
+      and(
+        sql`${providerReferenceOverride.mediaItemId} = any(${ids}::text[])`,
+        eq(providerReferenceOverride.provider, 'spotify'),
+        inArray(
+          providerReferenceOverride.referenceType,
+          spotifyAlbumReferenceTypes,
+        ),
+      ),
+    )
+    .orderBy(
+      asc(providerReferenceOverride.createdAt),
+      asc(providerReferenceOverride.id),
+    )
+  const rejections = await readAlbumMatchRejectionsForItems(
+    database,
+    candidates.map(({ id }) => id),
+  )
+  const referencesById = byMediaId(references)
+  const overridesById = byMediaId(overrides)
+  return candidates.flatMap(({ id, spotifyUrl }) =>
+    confirmedSpotifyAlbumId({
+      spotifyUrl,
+      references: referencesById.get(id) ?? [],
+      overrides: overridesById.get(id) ?? [],
+      rejected: rejections.get(id) ?? [],
+    })
+      ? []
+      : [id],
+  )
+}
+
+export async function queueAlbumCollectionSpotifyJobs(
+  id: string,
+  input: QueueAlbumCollectionSpotifyJobs,
+  userId: string | null,
+) {
+  const { query, selection, expectedCount, confirmBroadRun, batchId } = input
+  requireEnrichmentConfirmation(expectedCount, confirmBroadRun)
+  const selected = new Set(
+    selection.kind === 'explicit' ? selection.ids : selection.excludedIds,
+  )
+  const requestKey = createHash('sha256')
+    .update(
+      JSON.stringify([
+        query,
+        selection.kind,
+        [...selected].sort(),
+        expectedCount,
+      ]),
+    )
+    .digest('hex')
+  return queueSpotifyAlbumLookupJobs(
+    { collectionId: id, batchId, expectedCount, requestKey },
+    userId,
+    async (tx) => {
+      const [collection] = await tx
+        .select({ id: playlist.id })
+        .from(playlist)
+        .where(collectionExists('album', id, tx))
+      if (!collection)
+        throw new ServerError({
+          statusCode: 404,
+          message: 'Collection not found',
+        })
+      const ids = await missingSpotifyCollectionAlbumIds(
+        tx,
+        id,
+        query,
+        selection,
+      )
+      if (
+        ids.length !== expectedCount ||
+        (selection.kind === 'explicit' && ids.length !== selected.size)
+      )
+        throw new ServerError({
+          statusCode: 409,
+          message:
+            'The collection selection changed. Refresh and select the albums again.',
+        })
+      return ids
+    },
+  )
 }

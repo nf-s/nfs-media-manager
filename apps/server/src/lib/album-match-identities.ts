@@ -9,6 +9,7 @@ import { spotifyAlbumId } from '@/lib/spotify-api'
 type AlbumMatchIdentity = Pick<PluginReference, 'referenceType' | 'externalId'>
 
 export const discogsAlbumReferenceTypes = ['master', 'release']
+export const spotifyAlbumReferenceTypes = ['spotify', 'album', 'spotify_album']
 
 type OwnedReference = { provider: string; referenceType: string }
 
@@ -134,7 +135,10 @@ function albumMatchUrl(value: string): string | null {
 
 function referenceKey(provider: string, identity: AlbumMatchIdentity) {
   const { referenceType, externalId } = identity
-  if (provider === 'spotify' && ['spotify', 'album'].includes(referenceType)) {
+  if (
+    provider === 'spotify' &&
+    spotifyAlbumReferenceTypes.includes(referenceType)
+  ) {
     const id = spotifyAlbumId(externalId)
     if (id) return `album:${id}`
   }
@@ -177,4 +181,81 @@ export function createAlbumMatchRejectionPredicate(
     const url = urls.size ? albumMatchUrl(identity.externalId) : null
     return url !== null && urls.has(url)
   }
+}
+
+export function isSpotifyAlbumReference(reference: OwnedReference) {
+  return (
+    reference.referenceType === 'spotify' ||
+    (reference.provider === 'spotify' &&
+      spotifyAlbumReferenceTypes.includes(reference.referenceType))
+  )
+}
+
+type AlbumReference = AlbumMatchIdentity & OwnedReference
+type StoredAlbumReference = AlbumReference & {
+  metadata?: Record<string, unknown> | null
+}
+
+export function isAcceptedAlbumReference(
+  reference: Pick<StoredAlbumReference, 'metadata'>,
+) {
+  return (
+    String(reference.metadata?.verified) !== 'false' &&
+    String(reference.metadata?.rejected) !== 'true'
+  )
+}
+
+export function isRejectedSpotifyAlbumId(
+  isRejected: (reference: AlbumMatchIdentity) => boolean,
+  id: string,
+) {
+  return (
+    isRejected({ referenceType: 'album', externalId: id }) ||
+    isRejected({
+      referenceType: 'url',
+      externalId: `https://open.spotify.com/album/${id}`,
+    })
+  )
+}
+
+export function confirmedSpotifyAlbumId(input: {
+  spotifyUrl: string | null
+  references: readonly StoredAlbumReference[]
+  overrides: readonly AlbumReference[]
+  rejected: readonly RejectedAlbumIdentity[]
+}) {
+  const isRejected = createAlbumMatchRejectionPredicate(
+    'spotify',
+    input.rejected,
+  )
+  const { active } = effectiveReferenceOverrides(
+    input.overrides.filter(
+      (ref) =>
+        ref.provider === 'spotify' &&
+        spotifyAlbumReferenceTypes.includes(ref.referenceType),
+    ),
+  )
+  const references = input.references.filter(isSpotifyAlbumReference)
+  const blocked = new Set(
+    references
+      .filter((ref) => !isAcceptedAlbumReference(ref))
+      .map((ref) => spotifyAlbumId(ref.externalId)),
+  )
+  const values = active.length
+    ? active.map((ref) => ref.externalId)
+    : [
+        input.spotifyUrl ?? '',
+        ...references
+          .filter(isAcceptedAlbumReference)
+          .map((ref) => ref.externalId),
+      ]
+  const ids = new Set(
+    values.flatMap((value) => {
+      const id = spotifyAlbumId(value)
+      return id && !blocked.has(id) && !isRejectedSpotifyAlbumId(isRejected, id)
+        ? [id]
+        : []
+    }),
+  )
+  return ids.size === 1 ? ([...ids][0] ?? null) : null
 }

@@ -1,4 +1,11 @@
 import { z } from 'zod'
+import { BrowsePageSliceSchema } from './browse'
+import { PaginatedDataSchema } from './common'
+import {
+  CollectionItemSchema,
+  CollectionQuerySchema,
+  CollectionSummarySchema,
+} from './collections'
 
 export const ALBUM_COLLECTION_SCAN_TASK = 'album-collection-scan'
 export const AlbumCollectionScanProvidersSchema = z.object({
@@ -10,13 +17,6 @@ export const AlbumCollectionScanJobSchema = z.object({
 export const AlbumCollectionScanInputSchema = z.object({
   provider: z.string().trim().min(1).max(100),
 })
-import { BrowsePageSliceSchema } from './browse'
-import { PaginatedDataSchema } from './common'
-import {
-  CollectionItemSchema,
-  CollectionQuerySchema,
-  CollectionSummarySchema,
-} from './collections'
 
 export const AlbumCollectionSummarySchema = CollectionSummarySchema.extend({
   albumCount: z.number().int().nonnegative(),
@@ -61,6 +61,7 @@ export type AlbumCollectionSort = z.infer<typeof AlbumCollectionSortSchema>
 
 export const AlbumCollectionQuerySchema = CollectionQuerySchema.extend({
   sortBy: AlbumCollectionSortSchema.default('position'),
+  spotifyLink: z.literal('missing').optional(),
 })
 export type AlbumCollectionQuery = z.infer<typeof AlbumCollectionQuerySchema>
 
@@ -74,3 +75,35 @@ export const AlbumCollectionDetailSchema = AlbumCollectionSummarySchema.extend({
   items: PaginatedDataSchema(AlbumCollectionItemSchema),
 })
 export type AlbumCollectionDetail = z.infer<typeof AlbumCollectionDetailSchema>
+
+export const AlbumCollectionSpotifyJobQuerySchema = CollectionQuerySchema.omit({
+  page: true,
+  size: true,
+  direction: true,
+  includeSources: true,
+})
+export type AlbumCollectionSpotifyJobQuery = z.infer<
+  typeof AlbumCollectionSpotifyJobQuerySchema
+>
+
+const collectionAlbumIds = z.array(z.string().min(1).max(200))
+
+export const QueueAlbumCollectionSpotifyJobsSchema = z.object({
+  query: AlbumCollectionSpotifyJobQuerySchema,
+  selection: z.discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('explicit'),
+      ids: collectionAlbumIds.min(1).max(30000),
+    }),
+    z.object({
+      kind: z.literal('matching'),
+      excludedIds: collectionAlbumIds.max(30000),
+    }),
+  ]),
+  expectedCount: z.number().int().min(1).max(30000),
+  confirmBroadRun: z.boolean().default(false),
+  batchId: z.string().uuid(),
+})
+export type QueueAlbumCollectionSpotifyJobs = z.infer<
+  typeof QueueAlbumCollectionSpotifyJobsSchema
+>
