@@ -253,6 +253,61 @@ export async function getArtist(
   })
 }
 
+/** The person `id` was added to the library explicitly. */
+export function personExplicitlyAdded(id: SQL) {
+  return sql`exists (select 1 from catalog_native_addition addition
+    where addition.target_kind = 'person' and addition.target_id = ${id})`
+}
+
+/** People at the In library scope: added, or credited on a library film. */
+export function personMember(id: SQL) {
+  return sql`(${personExplicitlyAdded(id)} or exists (
+    select 1 from media_credit c join media_item i on i.id = c.media_item_id
+    where c.artist_id = ${id} and c.role in ('director', 'actor')
+    and i.media_type = 'film' and i.in_library
+    and i.metadata->>'legacyHidden' is distinct from 'true'))`
+}
+
+/**
+ * People at the All known scope, as one test on `id`: the rows
+ * `personDirectory` keeps for an unmerged artist when it reads every known
+ * film, a visible film credited to them as director or actor, a film
+ * observation naming them, or an explicit addition.
+ */
+export function knownPerson(id: SQL) {
+  return sql`(${personExplicitlyAdded(id)} or exists (
+    select 1 from media_credit c join media_item i on i.id = c.media_item_id
+    where c.artist_id = ${id} and c.role in ('director', 'actor')
+    and i.media_type = 'film' and i.metadata->>'legacyHidden' is distinct from 'true')
+  or exists (
+    select 1 from catalog_observation o join media_item i on i.id = o.subject_id
+    where o.target_kind = 'person' and o.subject_kind = 'film' and o.target_id = ${id}
+    and i.media_type = 'film' and i.metadata->>'legacyHidden' is distinct from 'true'))`
+}
+
+/**
+ * The film credits `personDirectory` counts for the person `id` in a scope,
+ * as `film_id` and `role`: director and actor credits on visible films, on
+ * library films at the In library scope, and film observations naming them
+ * at the All known scope.
+ */
+export function personFilmCredits(id: SQL, scope: CatalogScopeQuery) {
+  const known = !memberScope(scope)
+  return sql`select film.id as film_id, credit.role from (
+      select c.media_item_id as film_id, c.role from media_credit c
+      where c.artist_id = ${id} and c.role in ('director', 'actor')
+      ${
+        known
+          ? sql`union select o.subject_id, o.relationship_role from catalog_observation o
+      where o.target_kind = 'person' and o.subject_kind = 'film' and o.target_id = ${id}`
+          : sql``
+      }
+    ) credit
+    join media_item film on film.id = credit.film_id and film.media_type = 'film'
+      and film.metadata->>'legacyHidden' is distinct from 'true'
+      ${known ? sql`` : sql`and film.in_library`}`
+}
+
 function personDirectory(
   q?: string,
   role?: PersonRole,
@@ -292,13 +347,8 @@ function personDirectory(
   const credits = (known ? normalized.union(observations) : normalized).as(
     'person_credit',
   )
-  const explicitlyAdded = sql`exists (select 1 from catalog_native_addition addition
-    where addition.target_kind = 'person' and addition.target_id = ${artist.id})`
-  const member = sql`(${explicitlyAdded} or exists (
-    select 1 from media_credit c join media_item i on i.id = c.media_item_id
-    where c.artist_id = ${artist.id} and c.role in ('director', 'actor')
-    and i.media_type = 'film' and i.in_library
-    and i.metadata->>'legacyHidden' is distinct from 'true'))`
+  const explicitlyAdded = personExplicitlyAdded(sql`${artist.id}`)
+  const member = personMember(sql`${artist.id}`)
   const countRole = (role: PersonRole) =>
     sql<number>`count(distinct ${mediaItem.id}) filter (where ${credits.role} = ${role})::int`
   return db

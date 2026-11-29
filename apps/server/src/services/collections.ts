@@ -142,6 +142,21 @@ function collectionMemberCount(
     .where(where)
 }
 
+/** The visible members of the current `playlist` row in a scope: the count a collection row displays. */
+export function collectionItemCount(
+  mediaType: CollectionMediaType,
+  scope: CatalogScopeQuery,
+) {
+  const members = collectionMemberCount(
+    mediaType,
+    and(
+      eq(playlistItem.playlistId, playlist.id),
+      visibleMember(mediaType, scope),
+    ),
+  )
+  return sql<number>`(${members})`.mapWith(Number)
+}
+
 function visibleMember(
   mediaType: CollectionMediaType,
   scope: CatalogScopeQuery,
@@ -268,16 +283,16 @@ async function collectionLinks(
   return links
 }
 
-function collectionMemberStatus(mediaType: CollectionMediaType) {
+export function collectionMemberStatus(mediaType: CollectionMediaType) {
   const qualifying = collectionMembers(mediaType, {}).where(
     and(eq(playlistItem.playlistId, playlist.id), visibleMember(mediaType, {})),
   )
   return sql<boolean>`(${playlist.addedToLibrary} or (${playlist.catalogProvider} is null and exists (${qualifying})))`
 }
 
-function matchingCollections(
+export function matchingCollections(
   mediaType: CollectionMediaType,
-  query: CollectionQuery,
+  query: Pick<CollectionQuery, 'q'> & CatalogScopeQuery,
 ) {
   const matchingMember = collectionMembers(mediaType, {}).where(
     and(
@@ -318,14 +333,7 @@ async function listCollectionBrowsePage(
   mediaType: CollectionMediaType,
   query: FilmCollectionBrowseQuery | AlbumCollectionBrowseQuery,
 ) {
-  const memberCountQuery = collectionMemberCount(
-    mediaType,
-    and(
-      eq(playlistItem.playlistId, playlist.id),
-      visibleMember(mediaType, query),
-    ),
-  )
-  const memberCount = sql<number>`(${memberCountQuery})`.mapWith(Number)
+  const memberCount = collectionItemCount(mediaType, query)
   const name = sql`lower(${playlist.name})`
   const sortColumns = {
     name,

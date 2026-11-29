@@ -18,6 +18,7 @@ const guide = {
   ],
   browsing: [
     'Start with GET /api/v1/tracks/browse-page, GET /api/v1/albums/browse-page or the corresponding Browse route for the library. Specify a small size, stable sort and direction, and the filters at the server. Browse pages expose a continuation indicator. Use browse-count only when you need the exact count.',
+    'To find a record by name without knowing its kind, use GET /api/v1/search with q. It returns the best matches of every kind with a count per kind; pass kind with limit and offset for more of one kind.',
     'Use each library’s fields or facets endpoints to obtain valid filter fields and values. Pass the same filters to Browse pages and counts. Library membership is the default scope. Where supported, use libraryScope=outside for discoveries or libraryScope=all for both.',
     'Use the row’s internal identifiers for detail, sources or history. Retrieve detail for the relevant records when list rows already have the other fields you need.',
   ],

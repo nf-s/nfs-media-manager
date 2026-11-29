@@ -19,6 +19,7 @@ import { db } from '@/lib/db'
 import { createStableId } from '@/lib/media-utils'
 import * as schema from '@/schemas/db'
 import { assertPreviewDatabase } from './preview-database'
+import { wipePreviewTables } from './wipe'
 
 assertPreviewDatabase(env)
 
@@ -1026,46 +1027,6 @@ function mdblistResult(film: FilmSeed) {
 
 // ------------------------------------------------------------------ helpers
 
-const TableRowsSchema = z.array(z.object({ tablename: z.string() }))
-const AUTH_TABLES = new Set([
-  'user',
-  'session',
-  'account',
-  'verification',
-  'apikey',
-  'two_factor',
-  'organization',
-  'member',
-  'invitation',
-])
-
-async function wipe() {
-  const tables = TableRowsSchema.parse(
-    (
-      await db.execute(
-        sql`select tablename from pg_tables where schemaname = 'public'`,
-      )
-    ).rows,
-  )
-    .map((row) => row.tablename)
-    .filter(
-      (name) =>
-        !AUTH_TABLES.has(name) &&
-        !name.startsWith('__') &&
-        !name.startsWith('drizzle'),
-    )
-  await db.execute(
-    sql.raw(
-      `truncate table ${tables.map((name) => `"${name.replaceAll('"', '""')}"`).join(', ')}`,
-    ),
-  )
-  // The device feed's state row, as migration 0079 inserts it: the first
-  // maintenance run starts the feed and builds it from the seeded library.
-  await db.execute(sql`insert into device_feed_state (epoch, row_version)
-    values (gen_random_uuid()::text, 0)`)
-  return tables.length
-}
-
 async function credit(mediaItemId: string, names: string[], role = 'artist') {
   for (const [billingOrder, name] of names.entries()) {
     const artistId = createStableId('artist', name.toLowerCase())
@@ -1098,7 +1059,7 @@ async function main() {
   const { storeSpotifyCodeLookup } =
     await import('@/services/spotify-similar-lookup')
 
-  const wiped = await wipe()
+  const wiped = await wipePreviewTables(db)
   console.log(`cleared ${wiped} tables`)
 
   // Obviously fake credentials, so providers show as configured.

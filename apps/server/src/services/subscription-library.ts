@@ -164,8 +164,8 @@ const countCache = createDatabaseReadCache<number>({
   maxValueBytes: 64,
 })
 const dialect = new PgDialect()
-const subscriptionItemMembership = sql`(s.subscribed or i.added_to_library)`
-const subscriptionSourceMembership = sql`(s.subscribed or s.added_to_library)`
+export const subscriptionItemMembership = sql`(s.subscribed or i.added_to_library)`
+export const subscriptionSourceMembership = sql`(s.subscribed or s.added_to_library)`
 
 const ItemRowsSchema = z.array(
   z.object({

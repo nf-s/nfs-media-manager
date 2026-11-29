@@ -482,6 +482,78 @@ export const deviceFeedState = pgTable(
   (table) => [check('device_feed_state_singleton', sql`${table.singleton}`)],
 )
 
+/**
+ * One searchable resource of the start page's search (docs/requirements/search.md):
+ * folded keys for matching and ranking only. What a result displays is read
+ * from the source tables. `source` names the table that renders the row and
+ * the unit of a mark in `resource_search_dirty`.
+ */
+export const resourceSearch = pgTable(
+  'resource_search',
+  {
+    kind: text('kind').notNull(),
+    id: text('id').notNull(),
+    grp: text('grp').notNull(),
+    source: text('source').notNull(),
+    title: text('title').notNull(),
+    titleKey: text('title_key').notNull(),
+    // The folded title without spaces, and its first four bytes as a number.
+    titleSquash: text('title_squash').default('').notNull(),
+    titleOrder: bigint('title_order', { mode: 'number' }).default(0).notNull(),
+    creatorKey: text('creator_key').default('').notNull(),
+    altNames: text('alt_names')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    altKeys: text('alt_keys')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    // Every key with a leading space, so `like '% tok%'` tests a word start.
+    searchText: text('search_text').notNull(),
+    inLibrary: boolean('in_library').notNull(),
+    plays: integer('plays').default(0).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.kind, table.id] }),
+    index('resource_search_text_idx').using(
+      'gin',
+      table.searchText.op('gin_trgm_ops'),
+    ),
+    // The default scope reads library rows only.
+    index('resource_search_library_text_idx')
+      .using('gin', table.searchText.op('gin_trgm_ops'))
+      .where(sql`${table.inLibrary}`),
+    index('resource_search_source_id_idx').on(table.source, table.id),
+  ],
+)
+
+/**
+ * Source rows of `resource_search` to render again. Marks are appended
+ * without a uniqueness check; the render removes the marks it read.
+ */
+export const resourceSearchDirty = pgTable('resource_search_dirty', {
+  key: bigserial('key', { mode: 'number' }).primaryKey(),
+  source: text('source').notNull(),
+  id: text('id').notNull(),
+})
+
+export const resourceSearchState = pgTable(
+  'resource_search_state',
+  {
+    id: boolean('id').default(true).primaryKey(),
+    // Null until the first complete sweep.
+    builtAt: timestamp('built_at', { withTimezone: true }),
+    sweepSource: text('sweep_source'),
+    sweepAfter: text('sweep_after'),
+    sweptAt: timestamp('swept_at', { withTimezone: true }),
+  },
+  (table) => [check('resource_search_state_singleton', sql`${table.id}`)],
+)
+
 export const artist = pgTable(
   'artist',
   {

@@ -12,6 +12,8 @@ Albums, tracks and films have one detail address from first discovery. An exact 
 
 The default Browse scope is **In library**. **Outside library** lists discoveries and **All known** includes both. With **All known**, selecting an origin keeps members and narrows outside rows. **Apply source filters to library items** narrows members as well. The scope and origin settings travel with the URL.
 
+The resource search (`GET /api/v1/search`, [SEARCH-10 to 17](requirements/search.md#resource-search)) finds items of every kind by name in one statement over `resource_search`, which holds folded keys, library membership and play counts only; what a result shows is read live from the source rows. The index follows the device feed's pattern: triggers append marks to `resource_search_dirty`, `apps/server/src/services/resource-search-index.ts` renders them and sweeps for misses, and `resource_search_state.built_at` stays null until the first complete sweep. A search renders pending marks within a short budget before it answers.
+
 Opening a known Spotify album with missing details can request that exact album. On an artist's Albums tab, the explicit listing action checks the artist identity and saves Spotify release pages with their offsets. A retry can continue after the last saved page. See [development](development.md#replaying-catalog-discoveries) for offline recovery.
 
 This is an owner-only film and album library. PostgreSQL is the source of truth; JSON, CSV and NFO files are import inputs, not runtime databases. The rebuild follows the CSDR layout: Next.js App Router for the web app, Hono and Better Auth for the API, Drizzle for persistence, and shared schemas and a plugin SDK. Private sources belong in local packages, not tracked code, fixtures or docs.

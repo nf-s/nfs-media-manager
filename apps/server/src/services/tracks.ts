@@ -184,6 +184,18 @@ function observedTrackRelease() {
   )`
 }
 
+/** The credited names of one role on a media item, `{id, name}` in billing order. */
+export function creditedArtists(mediaItemId: SQL, role: 'artist' | 'director') {
+  return sql`coalesce((select jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name) order by c.billing_order, a.name)
+    from media_credit c join artist a on a.id = c.artist_id
+    where c.media_item_id = ${mediaItemId} and c.role = ${role}), '[]'::jsonb)`
+}
+
+/** A track's own artwork, else its linked album's. */
+export function trackArtwork(track: SQL, album: SQL) {
+  return sql`coalesce(${track}.artwork_url, ${album}.artwork_url)`
+}
+
 async function loadTrackItems(
   pageIds: SQL,
   prefix = sql``,
@@ -202,11 +214,9 @@ async function loadTrackItems(
     (
       await db.execute(sql`
         ${prefix}
-        select mi.id, mi.in_library, mi.title, coalesce(mi.artwork_url, am.artwork_url) as artwork_url,
+        select mi.id, mi.in_library, mi.title, ${trackArtwork(sql`mi`, sql`am`)} as artwork_url,
           ${isoTimestamp(sql`coalesce(mi.release_date, am.release_date)`)} as release_date,
-          coalesce((select jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name) order by c.billing_order, a.name)
-            from media_credit c join artist a on a.id = c.artist_id
-            where c.media_item_id = mi.id and c.role = 'artist'), '[]'::jsonb) as artist_credits,
+          ${creditedArtists(sql`mi.id`, 'artist')} as artist_credits,
           coalesce(page_tags.tags, '[]'::jsonb) as artist_tags,
           coalesce(lt.album_name, am.title) as album_name, am.id as album_id,
           am.title as album_title, am.in_library as album_in_library, lt.album_link_strategy,

@@ -83,12 +83,16 @@ export function createTrackPerformanceFixture() {
     // A database read cache entry ends when any transaction commits in the
     // server, so autovacuum must find no work here while a file runs: an
     // analyze it commits between a read and its cached repeat fails the
-    // repeat's statement budget. Library writes add device marks, which the
-    // device feed files vacuum themselves, and the migrations leave the
-    // catalogs to be analyzed, which the end of this set-up does.
-    await pool.query(
-      'alter table device_dirty set (autovacuum_enabled = false)',
-    )
+    // repeat's statement budget. Library writes add device and search marks,
+    // which the files measuring them vacuum themselves, as they do the search
+    // index they render, and the migrations leave the catalogs to be
+    // analyzed, which the end of this set-up does.
+    for (const table of [
+      'device_dirty',
+      'resource_search_dirty',
+      'resource_search',
+    ])
+      await pool.query(`alter table ${table} set (autovacuum_enabled = false)`)
     // One thousand recordings have a second release. Ten selective titles are
     // placed at the end of the library and each has a distinct artist credit.
     await pool.query(`

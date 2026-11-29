@@ -33,9 +33,13 @@ const LETTERS: Record<string, string> = {
   þ: 'th',
 }
 
-/** Case, accents, apostrophes, punctuation and `&` do not distinguish names. */
-export function plainKey(value: string) {
-  const plain = value
+/**
+ * Letters and digits only, in words separated by one space: case, accents,
+ * apostrophes, punctuation and `&` are folded away. Empty for a value made
+ * only of symbols.
+ */
+export function plainWords(value: string) {
+  return value
     .normalize('NFKD')
     .replace(/\p{M}+/gu, '')
     .toLowerCase()
@@ -44,8 +48,12 @@ export function plainKey(value: string) {
     .replace(/&/g, ' and ')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
+}
+
+/** Case, accents, apostrophes, punctuation and `&` do not distinguish names. */
+export function plainKey(value: string) {
   // Titles made only of symbols keep their raw form.
-  return plain || albumNameKey(value)
+  return plainWords(value) || albumNameKey(value)
 }
 
 const EDITION_WORDS =

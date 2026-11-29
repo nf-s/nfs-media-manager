@@ -68,6 +68,13 @@ export const artistMusicCounts = sql`select credit.artist_id,
       count(*) filter (where item.media_type = 'track')::int as track_count
       from ${musicCredits}
       where ${visibleMusic} group by credit.artist_id`
+/** Library albums and tracks per artist, for `credit.artist_id = artists`: the counts a row displays. */
+export function artistLibraryMusicCounts(artists: SQL) {
+  return sql`select credit.artist_id, count(*) filter (where item.media_type = 'album')::int as albums,
+        count(*) filter (where item.media_type = 'track')::int as tracks
+      from ${musicCredits}
+      where credit.artist_id = ${artists} and ${visibleMusic} and item.in_library group by credit.artist_id`
+}
 // A merged artist is a name another artist keeps, not an artist of its own.
 const observedArtist = artistFamilyObserved(id)
 const addedArtist = artistFamilyAdded(id)
@@ -375,12 +382,7 @@ export async function loadArtists(
   if (!ids.length) return []
   const requested = sql`any(${sql.param(ids)}::text[])`
   const [result, profiles, listening] = await Promise.all([
-    db.execute(sql`with counts as (
-      select credit.artist_id, count(*) filter (where item.media_type = 'album')::int as albums,
-        count(*) filter (where item.media_type = 'track')::int as tracks
-      from ${musicCredits}
-      where credit.artist_id = ${requested} and ${visibleMusic} and item.in_library group by credit.artist_id
-    ), playlists as (
+    db.execute(sql`with counts as (${artistLibraryMusicCounts(requested)}), playlists as (
       select memberships.artist_id, count(distinct playlist.id)::int as count,
         array_agg(distinct playlist.name order by playlist.name) as names
       from (${artistPlaylistCredits(requested)}) memberships

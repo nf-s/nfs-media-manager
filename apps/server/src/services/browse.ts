@@ -129,7 +129,15 @@ function libraryPlaylistMatch(mediaType: MediaType, value: string, id: SQL) {
 /** The current track row is not a Last.fm row that another listed row repeats. */
 const nonredundantTrack = sql`not exists (
   ${redundantLastfmTrackIds(sql`${mediaItem.id}`)})`
-const nonredundantTrackRow = sql`(${mediaItem.sourceLabel} is distinct from 'lastfm' or ${nonredundantTrack})`
+export const nonredundantTrackRow = sql`(${mediaItem.sourceLabel} is distinct from 'lastfm' or ${nonredundantTrack})`
+
+/** The current media item is not archived; Browse lists the archived only when asked. */
+export const unarchivedMedia = sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`
+
+/** The current media item is not an edition: Browse lists an edition under the first album of its record. */
+export const notAlbumEdition = sql`not exists (select 1 from ${album} edition
+      where edition.media_item_id = ${mediaItem.id}
+        and edition.edition_of_id is not null)`
 
 /**
  * PL-02: Browse of the library at the In library scope can list `id`: the
@@ -1515,9 +1523,7 @@ async function browseQueries(
   }
   conditions.push(...(options.conditions ?? []))
   if (!('includeArchived' in query) || query.includeArchived !== 'true')
-    conditions.push(
-      sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
-    )
+    conditions.push(unarchivedMedia)
   // An edition is listed under the first album of its record unless asked
   // for, as rows or by an Edition filter.
   if (
@@ -1525,9 +1531,7 @@ async function browseQueries(
     (!('editions' in query) || query.editions !== 'true') &&
     !query.filters.some((filter) => filter.field === 'edition')
   )
-    conditions.push(sql`not exists (select 1 from ${album} edition
-      where edition.media_item_id = ${mediaItem.id}
-        and edition.edition_of_id is not null)`)
+    conditions.push(notAlbumEdition)
   const filters = [...query.filters]
   const tagLevels = 'tagLevels' in query ? query.tagLevels : undefined
   if ('tag' in query && query.tag)

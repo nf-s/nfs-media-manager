@@ -126,6 +126,7 @@ type RequestEvent =
         | 'database.recording-order-maintenance'
         | 'database.duplicate-maintenance'
         | 'database.device-feed-maintenance'
+        | 'database.resource-search-maintenance'
       source?: 'scheduled' | 'browse'
       outcome: 'published' | 'skipped' | 'failed'
       durationMs: number
