@@ -17,10 +17,12 @@ import { AlbumListItemSchema, FilmListItemSchema } from '@repo/schemas/media'
 import { fetchApiData, type ApiAnswerSource } from '@/utils/api'
 import {
   browsePageSize,
+  browseRequestSignal,
   browseWindow,
   virtualPageOptions,
 } from '@/utils/virtual-browse'
 import { clientQueryDefaults } from '@/utils/query-cache'
+import { detailNetwork } from '@/utils/detail-request'
 import { isBrowseCounting } from '@/utils/browse-items'
 import {
   useBrowsePerformance,
@@ -57,6 +59,14 @@ function browseCountParams(params: URLSearchParams) {
   return countParams
 }
 
+/**
+ * BROWSE-08: a Browse rows or count request follows a detail request's network
+ * rules. While the browser reports itself offline the request is sent, so it
+ * fails or reaches its time limit where it would otherwise wait unsent, and a
+ * failed one is requested again when the browser comes back online.
+ */
+export const browseNetwork = detailNetwork
+
 /** The Browse count request for a page's parameters. */
 export function browseCountOptions({
   apiBaseUrl,
@@ -75,11 +85,34 @@ export function browseCountOptions({
         apiBaseUrl,
         `/api/v1/${endpoint}/browse-count?${countParams}`,
         BrowseCountSchema,
-        { signal, priority: 'low' },
+        { signal: browseRequestSignal(signal), priority: 'low' },
       ),
     ...clientQueryDefaults,
     retry: false,
+    ...browseNetwork,
   })
+}
+
+/**
+ * One Browse page's request, under the Browse time limit. `query` is the
+ * page's parameters with `page` and `size`.
+ */
+export function requestBrowsePage<Schema extends z.ZodTypeAny>(
+  apiBaseUrl: string,
+  endpoint: string,
+  query: URLSearchParams,
+  schema: Schema,
+  {
+    signal,
+    onAnswer,
+  }: { signal: AbortSignal; onAnswer?: (source: ApiAnswerSource) => void },
+) {
+  return fetchApiData(
+    apiBaseUrl,
+    `/api/v1/${endpoint}/browse-page?${query}`,
+    schema,
+    { signal: browseRequestSignal(signal), onAnswer },
+  )
 }
 
 const RequestErrorSchema = z.object({ message: z.string().min(1) })
@@ -157,9 +190,10 @@ function useBrowsePages<Item extends z.ZodTypeAny>(
     query.set('size', String(size))
     const requestedAt = performanceScreen ? performance.now() : undefined
     let source: ApiAnswerSource | undefined
-    const result = await fetchApiData(
+    const result = await requestBrowsePage(
       apiBaseUrl,
-      `/api/v1/${endpoint}/browse-page?${query}`,
+      endpoint,
+      query,
       PageSchema,
       {
         signal,
@@ -192,6 +226,7 @@ function useBrowsePages<Item extends z.ZodTypeAny>(
     extraRowHeights,
     totalCount: client.getQueryData(countOptions.queryKey)?.totalCount,
     prioritizeVisible: true,
+    network: browseNetwork,
   })
   const count = useQuery({
     ...countOptions,

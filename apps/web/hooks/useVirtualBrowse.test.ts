@@ -7,7 +7,8 @@ import {
   QueryClientProvider,
   skipToken,
 } from '@tanstack/react-query'
-import { useInLibraryBrowseCount } from './useVirtualBrowse'
+import { useInLibraryBrowseCount, useVirtualBrowse } from './useVirtualBrowse'
+import { useCountedVirtualTable } from './useVirtualTable'
 
 type InLibraryCount = ReturnType<typeof useInLibraryBrowseCount>
 
@@ -100,4 +101,78 @@ test('a failed count gives its request’s message', () => {
     outside: false,
     error: 'Count timed out',
   })
+})
+
+function queriesAfterRender(use: () => void) {
+  const client = new QueryClient()
+  function Probe() {
+    use()
+    return null
+  }
+  renderToStaticMarkup(
+    createElement(QueryClientProvider, { client }, createElement(Probe)),
+  )
+  return client
+    .getQueryCache()
+    .getAll()
+    .map(({ queryKey, options }) => ({
+      kind: queryKey[1],
+      networkMode: options.networkMode,
+    }))
+}
+
+const neverLoads = () => new Promise<never>(() => undefined)
+
+test('Browse rows and their count are requested under the Browse network rules', () => {
+  const queries = queriesAfterRender(() =>
+    useVirtualBrowse({
+      apiBaseUrl: 'http://localhost:4001',
+      collection: 'tracks',
+      identity: 'view',
+      params: new URLSearchParams(),
+      enabled: true,
+      columns: 1,
+      rowHeight: 40,
+      scrollTop: 0,
+      viewportHeight: 400,
+      headerHeight: 0,
+    }),
+  )
+  assert.deepEqual(queries, [
+    { kind: 'browse', networkMode: 'always' },
+    { kind: 'browse-count', networkMode: 'always' },
+  ])
+})
+
+test('a counted table’s rows and count are requested under the Browse network rules', () => {
+  const queries = queriesAfterRender(() =>
+    useCountedVirtualTable({
+      queryKey: ['playlists', 'browse'],
+      countKey: ['playlists', 'browse-count'],
+      loadCount: neverLoads,
+      loadPage: neverLoads,
+      rowHeight: 40,
+    }),
+  )
+  assert.deepEqual(queries, [
+    { kind: 'browse-count', networkMode: 'always' },
+    { kind: 'browse', networkMode: 'always' },
+  ])
+})
+
+test('a polled counted table’s rows keep the default network mode, so its polls pause offline', () => {
+  const queries = queriesAfterRender(() =>
+    useCountedVirtualTable({
+      queryKey: ['artists', 'browse'],
+      countKey: ['artists', 'browse-count'],
+      loadCount: neverLoads,
+      loadPage: neverLoads,
+      rowHeight: 40,
+      refetchInterval: 3000,
+    }),
+  )
+  assert.deepEqual(queries, [
+    { kind: 'browse-count', networkMode: 'always' },
+    { kind: 'browse', networkMode: undefined },
+  ])
 })

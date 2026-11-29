@@ -15,11 +15,16 @@ import {
   type GridDensity,
 } from '@/utils/media-grid'
 import { subscriptionGridGeometry } from '@/utils/subscriptions'
-import { browsePageSize, browseWindow } from '@/utils/virtual-browse'
+import {
+  browsePageSize,
+  browseRequestSignal,
+  browseWindow,
+} from '@/utils/virtual-browse'
 import { clientQueryDefaults } from '@/utils/query-cache'
 import { fitDetailList } from '@/utils/detail-list-space'
 import { useNestedGridDensity } from './useGridDensity'
 import {
+  browseNetwork,
   useVirtualPages,
   type VirtualPageData,
   type VirtualPageOptions,
@@ -213,7 +218,34 @@ export function useVirtualTable<Page extends VirtualPageData>({
   }
 }
 
-/** Keep page rows available while the independently cached matching count loads. */
+/**
+ * A counted table's count and page loaders under the Browse time limit. A
+ * first page that is the whole result carries its total.
+ */
+export function countedTableLoaders<
+  Page extends VirtualPageData & { hasMore: boolean },
+>(
+  loadCount: (signal: AbortSignal) => Promise<{ totalCount: number }>,
+  loadPage: (page: number, size: number, signal: AbortSignal) => Promise<Page>,
+) {
+  return {
+    count: (signal: AbortSignal) => loadCount(browseRequestSignal(signal)),
+    page: async (page: number, size: number, signal: AbortSignal) => {
+      const result = await loadPage(page, size, browseRequestSignal(signal))
+      return {
+        ...result,
+        totalCount:
+          page === 1 && !result.hasMore ? result.items.length : undefined,
+      }
+    },
+  }
+}
+
+/**
+ * Keep page rows available while the independently cached matching count
+ * loads. The rows and count requests carry the Browse time limit and network
+ * rules (BROWSE-08).
+ */
 export function useCountedVirtualTable<
   Page extends VirtualPageData & { hasMore: boolean },
 >({
@@ -225,24 +257,22 @@ export function useCountedVirtualTable<
   countKey: readonly unknown[]
   loadCount: (signal: AbortSignal) => Promise<{ totalCount: number }>
 }) {
+  const loaders = countedTableLoaders(loadCount, loadPage)
   const count = useQuery({
     queryKey: countKey,
-    queryFn: ({ signal }) => loadCount(signal),
+    queryFn: ({ signal }) => loaders.count(signal),
     enabled: options.enabled,
     ...clientQueryDefaults,
     retry: false,
+    ...browseNetwork,
   })
   const window = useVirtualTable({
+    // A polled table's pages keep TanStack Query's default mode, so its
+    // polls pause while the browser reports itself offline.
+    network: options.refetchInterval === undefined ? browseNetwork : undefined,
     ...options,
     totalCount: count.data?.totalCount,
-    loadPage: async (page, size, signal) => {
-      const result = await loadPage(page, size, signal)
-      return {
-        ...result,
-        totalCount:
-          page === 1 && !result.hasMore ? result.items.length : undefined,
-      }
-    },
+    loadPage: loaders.page,
   })
   const conflict =
     window.conflictingPage === undefined

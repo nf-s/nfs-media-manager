@@ -4,15 +4,25 @@ import { test, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   environmentManager,
+  onlineManager,
   QueryClient,
   QueryObserver,
 } from '@tanstack/react-query'
 import { jobActivityOptions } from '../components/job-activity'
 import { mediaProvidersOptions } from '../components/film-provider-selection'
-import { browseCountOptions } from '../hooks/useVirtualBrowse'
+import {
+  browseCountOptions,
+  requestBrowsePage,
+} from '../hooks/useVirtualBrowse'
+import { countedTableLoaders } from '../hooks/useVirtualTable'
 import { fetchApiData } from './api'
+import { isDetailTimeout } from './detail-request'
 import { clientQueryDefaults } from './query-cache'
-import { browsePageOptions } from './virtual-browse'
+import {
+  BROWSE_REQUEST_TIMEOUT_MS,
+  browsePageOptions,
+  browseRequestSignal,
+} from './virtual-browse'
 import { z } from 'zod'
 
 const API = 'http://api.test'
@@ -193,6 +203,150 @@ test('closing a polled status aborts its request, and polling continues without 
   t.mock.timers.tick(4000)
   await flush()
   assert.equal(calls.length, 4)
+})
+
+test('the Browse signal aborts with a TimeoutError at the time limit, or with the query signal and its reason', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const open = new AbortController()
+  const limited = browseRequestSignal(open.signal)
+  t.mock.timers.tick(BROWSE_REQUEST_TIMEOUT_MS - 1)
+  assert.equal(limited.aborted, false)
+  t.mock.timers.tick(1)
+  assert.equal(limited.aborted, true)
+  assert.ok(isDetailTimeout(limited.reason))
+  assert.equal(open.signal.aborted, false)
+
+  const closed = new AbortController()
+  const followed = browseRequestSignal(closed.signal)
+  const reason = new DOMException('Closed', 'AbortError')
+  closed.abort(reason)
+  assert.equal(followed.reason, reason)
+})
+
+test('a Browse count that is never answered fails at the time limit; Retry count sends a new request', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { calls } = scriptedFetch(t)
+  const client = newClient(t)
+  const observer = new QueryObserver(
+    client,
+    browseCountOptions({
+      apiBaseUrl: API,
+      collection: 'tracks',
+      params: new URLSearchParams(),
+    }),
+  )
+  t.after(observer.subscribe(() => undefined))
+  await flush()
+  assert.equal(calls.length, 1)
+
+  t.mock.timers.tick(BROWSE_REQUEST_TIMEOUT_MS - 1)
+  await flush()
+  assert.equal(observer.getCurrentResult().isPending, true)
+
+  t.mock.timers.tick(1)
+  await flush()
+  const failed = observer.getCurrentResult()
+  assert.equal(failed.isError, true)
+  assert.equal(failed.isFetching, false)
+  assert.ok(isDetailTimeout(failed.error))
+  assert.equal(calls[0]?.signal?.aborted, true)
+  assert.equal(calls.length, 1)
+
+  void observer.refetch({ cancelRefetch: false })
+  await flush()
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1]?.signal?.aborted, false)
+})
+
+test('a Browse page that is never answered fails at the time limit; Retry sends a new request', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { calls } = scriptedFetch(t)
+  const client = newClient(t)
+  const observer = new QueryObserver(
+    client,
+    browsePageOptions('tracks', 'identity', 1, (page, signal) =>
+      requestBrowsePage(
+        API,
+        'tracks',
+        new URLSearchParams({ page: String(page) }),
+        z.unknown(),
+        { signal },
+      ),
+    ),
+  )
+  t.after(observer.subscribe(() => undefined))
+  await flush()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]?.url, `${API}/api/v1/tracks/browse-page?page=1`)
+
+  t.mock.timers.tick(BROWSE_REQUEST_TIMEOUT_MS)
+  await flush()
+  const failed = observer.getCurrentResult()
+  assert.equal(failed.isError, true)
+  assert.ok(isDetailTimeout(failed.error))
+  assert.equal(calls.length, 1)
+
+  void observer.refetch()
+  await flush()
+  assert.equal(calls.length, 2)
+})
+
+test('a counted table hands its count and page loaders a signal that aborts at the time limit', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const signals: AbortSignal[] = []
+  const stall = (signal: AbortSignal) => {
+    signals.push(signal)
+    return new Promise<never>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), {
+        once: true,
+      })
+    })
+  }
+  const loaders = countedTableLoaders(stall, (_page, _size, signal) =>
+    stall(signal),
+  )
+  const open = new AbortController()
+  const count = loaders.count(open.signal)
+  const page = loaders.page(1, 100, open.signal)
+  t.mock.timers.tick(BROWSE_REQUEST_TIMEOUT_MS)
+  await assert.rejects(count, isDetailTimeout)
+  await assert.rejects(page, isDetailTimeout)
+  assert.equal(signals.length, 2)
+  assert.equal(open.signal.aborted, false)
+
+  const whole = countedTableLoaders(stall, async () => ({
+    items: ['a', 'b'],
+    hasMore: false,
+  }))
+  assert.equal((await whole.page(1, 100, open.signal)).totalCount, 2)
+})
+
+test('a Browse count requested while the browser reports itself offline is sent, fails at the time limit and is requested again on reconnect', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => onlineManager.setOnline(true))
+  onlineManager.setOnline(false)
+  const { calls } = scriptedFetch(t)
+  const client = newClient(t)
+  const observer = new QueryObserver(
+    client,
+    browseCountOptions({
+      apiBaseUrl: API,
+      collection: 'tracks',
+      params: new URLSearchParams(),
+    }),
+  )
+  t.after(observer.subscribe(() => undefined))
+  await flush()
+  assert.equal(calls.length, 1)
+  assert.equal(observer.getCurrentResult().fetchStatus, 'fetching')
+
+  t.mock.timers.tick(BROWSE_REQUEST_TIMEOUT_MS)
+  await flush()
+  assert.equal(observer.getCurrentResult().isError, true)
+
+  onlineManager.setOnline(true)
+  await flush()
+  assert.equal(calls.length, 2)
 })
 
 // The guard below reads the source and checks that every query function takes

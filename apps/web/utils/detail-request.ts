@@ -11,21 +11,22 @@ export const DETAIL_REQUEST_TIMEOUT_MS = 20_000
 /** TanStack Query's default number of retries. */
 const DEFAULT_RETRIES = 3
 
-function timeoutError() {
-  return new DOMException('The detail request timed out.', 'TimeoutError')
-}
-
 /**
  * A signal that aborts when `signal` aborts, with its reason, or after
- * `timeoutMs` with a `TimeoutError`. The time limit uses `setTimeout`
- * rather than `AbortSignal.timeout`, so it follows the page's timers.
+ * `timeoutMs` with a `TimeoutError` carrying `message`. The time limit uses
+ * `setTimeout` rather than `AbortSignal.timeout`, so it follows the page's
+ * timers.
  */
-export function detailRequestSignal(
-  signal?: AbortSignal,
-  timeoutMs = DETAIL_REQUEST_TIMEOUT_MS,
+export function timedRequestSignal(
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+  message: string,
 ): AbortSignal {
   const timer = new AbortController()
-  const handle = setTimeout(() => timer.abort(timeoutError()), timeoutMs)
+  const handle = setTimeout(
+    () => timer.abort(new DOMException(message, 'TimeoutError')),
+    timeoutMs,
+  )
   if (!signal) return timer.signal
   if (signal.aborted) {
     clearTimeout(handle)
@@ -43,7 +44,15 @@ export function detailRequestSignal(
   return both.signal
 }
 
-/** Whether a request ended because `detailRequestSignal`'s time limit passed. */
+/** The query's signal joined with a detail's time limit. */
+export function detailRequestSignal(
+  signal?: AbortSignal,
+  timeoutMs = DETAIL_REQUEST_TIMEOUT_MS,
+): AbortSignal {
+  return timedRequestSignal(signal, timeoutMs, 'The detail request timed out.')
+}
+
+/** Whether a request ended because a `timedRequestSignal` time limit passed. */
 export function isDetailTimeout(error: unknown): boolean {
   return (
     (error instanceof DOMException || error instanceof Error) &&

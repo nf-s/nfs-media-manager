@@ -1,6 +1,23 @@
+import { timedRequestSignal } from './detail-request'
 import { clientQueryDefaults } from './query-cache'
 
 export const browsePageSize = 100
+
+/**
+ * BROWSE-08: a Browse rows or count request ends. It answers, fails, or is
+ * aborted after this long, so the load error with Retry, or Retry count,
+ * shows where skeletons would otherwise stay for ever.
+ */
+export const BROWSE_REQUEST_TIMEOUT_MS = 20_000
+
+/** The query's signal joined with the Browse time limit, for a rows or count request. */
+export function browseRequestSignal(signal?: AbortSignal): AbortSignal {
+  return timedRequestSignal(
+    signal,
+    BROWSE_REQUEST_TIMEOUT_MS,
+    'The request timed out.',
+  )
+}
 
 export function browseWindow({
   total,
