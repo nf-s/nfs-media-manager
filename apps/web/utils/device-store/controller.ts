@@ -75,6 +75,8 @@ export interface DeviceStoreHost {
   read(path: string): Promise<HostReadAnswer>
   /** Never rejects. */
   sync(): Promise<HostSyncOutcome>
+  /** Stops waiting for the lock, or stops the Worker and frees the lock, keeping the copy. */
+  close(): Promise<void>
   /** Stops waiting for the lock, or deletes the copy, stops the Worker and frees the lock. */
   destroy(): Promise<void>
 }
@@ -481,7 +483,10 @@ export function createDeviceController(
           void start()
           return
         }
-        void current.destroy().then(
+        // Only a copy that cannot be read is deleted; any other copy opens again as on a reload.
+        const release =
+          status.error === 'unreadable' ? current.destroy() : current.close()
+        void release.then(
           () => {
             if (stopped) return
             host = undefined

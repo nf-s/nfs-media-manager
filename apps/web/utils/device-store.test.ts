@@ -34,6 +34,7 @@ import {
   STORE_LOCK,
   StoreErrorSchema,
   WorkerMessageSchema,
+  type StoreError,
 } from './device-store/protocol'
 import { deviceSeam, installDeviceSeam } from './device-store/seam'
 import { clearSessionData } from './logout'
@@ -65,6 +66,7 @@ async function settle() {
 type FakeHost = DeviceStoreHost & {
   reads: string[]
   syncs: number
+  closed: number
   destroyed: number
   events?: HostEvents
   nextSync: () => Promise<HostSyncOutcome>
@@ -74,6 +76,7 @@ function fakeHost(overrides: Partial<DeviceStoreHost> = {}): FakeHost {
   const host: FakeHost = {
     reads: [],
     syncs: 0,
+    closed: 0,
     destroyed: 0,
     nextSync: async () => synced,
     async open(events) {
@@ -89,6 +92,9 @@ function fakeHost(overrides: Partial<DeviceStoreHost> = {}): FakeHost {
       host.syncs += 1
       host.events?.verified()
       return host.nextSync()
+    },
+    async close() {
+      host.closed += 1
     },
     async destroy() {
       host.destroyed += 1
@@ -1172,6 +1178,97 @@ test('a fill interrupted before any progress keeps its opened figure through a f
     error: 'unreachable',
     fill: { rows: 40_000, total: null },
   })
+})
+
+/** A copy that fails to open with `error`, then opens part-filled with 40,000 rows saved. */
+function failingHost(error: StoreError) {
+  let opens = 0
+  const host = fakeHost({
+    async open(events) {
+      host.events = events
+      opens += 1
+      return opens === 1
+        ? { kind: 'failed', error }
+        : { kind: 'opened', ready: false, syncedAt: null, fillRows: 40_000 }
+    },
+  })
+  // The fill's sync stays under way, so the opened figure is what the line shows.
+  host.nextSync = () => new Promise<HostSyncOutcome>(() => undefined)
+  return host
+}
+
+const keptOnRetry: StoreError[] = ['storage-unavailable', 'not-loaded']
+for (const error of keptOnRetry) {
+  test(`Retry after the copy fails to open with ${error} keeps the copy and opens it again`, async (t) => {
+    mockApi(t)
+    const host = failingHost(error)
+    const { controller, statuses } = await startController(t, host)
+    assert.deepEqual(statuses.at(-1), { state: 'error', error })
+    controller.retry()
+    await settle()
+    assert.equal(host.closed, 1)
+    assert.equal(host.destroyed, 0)
+    assert.deepEqual(statuses.at(-1), {
+      state: 'filling',
+      rows: 40_000,
+      total: null,
+    })
+  })
+}
+
+test('Retry after the copy cannot be read deletes it and fills it again', async (t) => {
+  mockApi(t)
+  const host = failingHost('unreadable')
+  const { controller, statuses } = await startController(t, host)
+  assert.deepEqual(statuses.at(-1), { state: 'error', error: 'unreadable' })
+  controller.retry()
+  await settle()
+  assert.equal(host.destroyed, 1)
+  assert.equal(host.closed, 0)
+  assert.equal(statuses.at(-1)?.state, 'filling')
+})
+
+test('turning the setting off after the copy fails to open deletes it', async (t) => {
+  browserGlobals(t)
+  t.after(enterSignedInPage())
+  const host = failingHost('storage-unavailable')
+  setDeviceStoreSetting('on')
+  const stopFollowing = startDeviceStore({
+    apiBaseUrl: '',
+    client: new QueryClient(),
+    loadHost: async () => host,
+  })
+  await settle()
+  assert.deepEqual(deviceStoreStatus(), {
+    state: 'error',
+    error: 'storage-unavailable',
+  })
+  setDeviceStoreSetting('off')
+  await settle()
+  assert.equal(host.destroyed, 1)
+  assert.equal(host.closed, 0)
+  assert.deepEqual(deviceStoreStatus(), { state: 'off' })
+  stopFollowing()
+})
+
+test('sign-out after the copy fails to open deletes it', async (t) => {
+  browserGlobals(t)
+  t.after(enterSignedInPage())
+  const host = failingHost('storage-unavailable')
+  setDeviceStoreSetting('on')
+  const stopFollowing = startDeviceStore({
+    apiBaseUrl: '',
+    client: new QueryClient(),
+    loadHost: async () => host,
+  })
+  await settle()
+  assert.equal(deviceStoreStatus().state, 'error')
+  await clearSessionData(new QueryClient(), () => undefined)
+  assert.equal(host.destroyed, 1)
+  assert.equal(host.closed, 0)
+  assert.deepEqual(deviceStoreStatus(), { state: 'signed-out' })
+  setDeviceStoreSetting('off')
+  stopFollowing()
 })
 
 test('the state line states the fill as rows saved of the total', () => {

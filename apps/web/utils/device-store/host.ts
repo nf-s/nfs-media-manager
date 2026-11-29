@@ -53,6 +53,7 @@ export function createWorkerHost(apiBaseUrl: string): DeviceStoreHost {
   let worker: Worker | undefined
   let release: (() => void) | undefined
   let preparing: Promise<void> | undefined
+  let closing: Promise<void> | undefined
   let destroying: Promise<void> | undefined
   let opening: ((result: HostOpenResult) => void) | undefined
   let events: HostEvents | undefined
@@ -151,12 +152,32 @@ export function createWorkerHost(apiBaseUrl: string): DeviceStoreHost {
     release = undefined
   }
 
-  async function destroy() {
+  /** Stops waiting for the lock and takes the Worker once a removal before opening has finished. */
+  async function detachWorker() {
     waiting.abort()
     const current = worker
     worker = undefined
+    if (preparing) await preparing.catch(() => undefined)
+    return current
+  }
+
+  function stopWorker(current: Worker) {
+    current.terminate()
+    failPending('failed')
+  }
+
+  async function close() {
     try {
-      if (preparing) await preparing.catch(() => undefined)
+      const current = await detachWorker()
+      if (current) stopWorker(current)
+    } finally {
+      freeLock()
+    }
+  }
+
+  async function destroy() {
+    try {
+      const current = await detachWorker()
       if (current) {
         const id = nextId++
         let timeout: ReturnType<typeof setTimeout> | undefined
@@ -170,8 +191,7 @@ export function createWorkerHost(apiBaseUrl: string): DeviceStoreHost {
           // Terminating still closes the access handles for directory removal.
         } finally {
           clearTimeout(timeout)
-          current.terminate()
-          failPending('failed')
+          stopWorker(current)
         }
       }
       if (release) await removeDeviceCopy()
@@ -246,6 +266,9 @@ export function createWorkerHost(apiBaseUrl: string): DeviceStoreHost {
         syncs.set(id, resolve)
         post(current, { type: 'sync', id })
       })
+    },
+    close() {
+      return (closing ??= close())
     },
     destroy() {
       return (destroying ??= destroy())
