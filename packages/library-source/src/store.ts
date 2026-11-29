@@ -123,7 +123,9 @@ async function upgradeStore(
  * The sync state of a store that must still page the snapshots of `added`:
  * a fill standing at the first of them. A filled store becomes a fill that
  * keeps its cursor, so the changes since are read once the snapshots are
- * in; a fill that has not reached them yet is left to reach them.
+ * in; a fill that has not reached them yet is left to reach them. A fill
+ * already standing on one of them starts that entity again: the earlier
+ * version may have paged it without a table to save its rows in.
  */
 function withEntitiesToFill(
   state: SyncStateRow,
@@ -135,7 +137,7 @@ function withEntitiesToFill(
   if (
     state.phase === 'filling' &&
     state.fill_entity !== null &&
-    FILL_ORDER.indexOf(state.fill_entity) <= FILL_ORDER.indexOf(first)
+    FILL_ORDER.indexOf(state.fill_entity) < FILL_ORDER.indexOf(first)
   )
     return state
   return { ...state, phase: 'filling', fill_entity: first, fill_after: 0 }

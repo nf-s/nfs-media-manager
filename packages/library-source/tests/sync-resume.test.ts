@@ -301,6 +301,64 @@ describe.each(stores)('a fill interrupted and resumed on $name', ({ open }) => {
     expect(progress.every((update) => update.fill === null)).toBe(true)
   })
 
+  it('reports no rows saved once the store is rebuilt empty', async () => {
+    const feed = new FakeFeed()
+    seedFeed(feed)
+    const store = await openEmpty('emptied')
+    const progress: SyncProgress[] = []
+    const onProgress = (update: SyncProgress) => progress.push(update)
+    await expect(
+      syncStore(store.driver, interrupted(feed, 6), {
+        pageSize: PAGE_SIZE,
+        onProgress,
+      }),
+    ).rejects.toThrow('Simulated interruption')
+    expect(progress.at(-1)?.fill?.rowsSaved).toBe(8)
+
+    // Another row version empties the store and fails the call.
+    feed.rowVersion += 1
+    progress.length = 0
+    await expect(
+      syncStore(store.driver, feed.transport, {
+        pageSize: PAGE_SIZE,
+        onProgress,
+      }),
+    ).rejects.toThrow('row version')
+    expect(await readSavedFillRows(store.driver)).toBeNull()
+    expect(progress.at(-1)?.fill).toEqual({ rowsSaved: 0, rowsTotal: null })
+  })
+
+  it('reports no rows saved when a reset empties the store and the next request is lost', async () => {
+    const feed = new FakeFeed()
+    seedFeed(feed)
+    const store = await openEmpty('reset')
+    const progress: SyncProgress[] = []
+    let snapshots = 0
+    let rebuilt = false
+    const transport: FeedTransport = (path) => {
+      if (path.includes('/snapshot')) snapshots += 1
+      // The feed is rebuilt during the fill: the next page answers reset.
+      if (snapshots === 4 && !rebuilt) {
+        rebuilt = true
+        feed.rebuild('epoch-2')
+      }
+      return rebuilt && path.includes('/state')
+        ? Promise.reject(new Error('Simulated interruption'))
+        : feed.transport(path)
+    }
+    await expect(
+      syncStore(store.driver, transport, {
+        pageSize: PAGE_SIZE,
+        onProgress: (update) => progress.push(update),
+      }),
+    ).rejects.toThrow('Simulated interruption')
+    expect(
+      Math.max(...progress.map((update) => update.fill?.rowsSaved ?? 0)),
+    ).toBeGreaterThan(0)
+    expect(progress.at(-1)?.fill).toEqual({ rowsSaved: 0, rowsTotal: null })
+    expect((await readStoreStatus(store.driver)).phase).toBe('empty')
+  })
+
   it('reports the rows saved without a total when the server does not count them', async () => {
     const feed = new FakeFeed()
     feed.countsRows = false

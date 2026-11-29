@@ -45,7 +45,9 @@ export type SyncProgress = {
 export type FillProgress = {
   /**
    * Feed rows the store holds, counted from its tables: rows saved before
-   * an interruption are included, and it never falls during a fill.
+   * an interruption are included. It never falls while snapshots are
+   * paged; the change pages that end a fill can remove rows, which the next
+   * call's count shows. Zero after the store was rebuilt empty.
    */
   rowsSaved: number
   /** The feed's live rows when this call read its state; null when the server does not say. */
@@ -167,6 +169,15 @@ async function runSync(
   let rowsApplied = 0
   let refilled = false
   let generation = await prepareStore(driver)
+  /** The store was rebuilt empty: none of the rows reported before are saved any more. */
+  const reportEmptied = () =>
+    report({
+      phase: 'snapshot',
+      entity: null,
+      rowsApplied,
+      fill: { rowsSaved: 0, rowsTotal: null },
+      done: false,
+    })
 
   for (let attempt = 0; attempt <= MAX_RESTARTS; attempt += 1) {
     const stored = await readSyncState(driver)
@@ -177,6 +188,7 @@ async function runSync(
     if (!feed.ready) return { status: 'feed-not-ready' }
     if (feed.rowVersion !== DEVICE_ROW_VERSION) {
       await rebuild(driver, generation)
+      reportEmptied()
       throw new FeedError(
         `The feed sends row version ${feed.rowVersion}; this store reads ${DEVICE_ROW_VERSION}.`,
       )
@@ -232,6 +244,7 @@ async function runSync(
       })
       if (filled === 'reset') {
         generation = await rebuild(driver, generation)
+        reportEmptied()
         continue
       }
       state = filled
@@ -253,6 +266,7 @@ async function runSync(
     })
     if (caughtUp === 'reset' || caughtUp === 'fold-changed') {
       generation = await rebuild(driver, generation)
+      reportEmptied()
       continue
     }
     report({

@@ -261,6 +261,38 @@ describe.each(drivers)('a store of an earlier version on $name', ({ open }) => {
     expect(await dumpStore(driver)).toEqual(await dumpStore(fresh))
   })
 
+  it('pages an added entity from its start when the earlier fill stood on it', async () => {
+    const feed = new FakeFeed()
+    seedFeed(feed)
+    const driver = await openEmpty()
+    // An earlier build paged library playlists without saving them; its
+    // fill stopped between two of their pages.
+    let pages = 0
+    const interrupted: FeedTransport = (path) => {
+      if (path.includes('entity=library_playlist')) pages += 1
+      return pages === 2
+        ? Promise.reject(new Error('Simulated interruption'))
+        : withoutLibraryPlaylists(feed)(path)
+    }
+    await expect(
+      syncStore(driver, interrupted, { pageSize: PAGE_SIZE, now: NOW }),
+    ).rejects.toThrow('Simulated interruption')
+    const stopped = await readStoreStatus(driver)
+    expect(stopped.fill?.entity).toBe('library_playlist')
+    expect(stopped.fill?.after).toBeGreaterThan(0)
+    await asVersion2(driver)
+
+    await openStore(driver)
+    expect(await readStoreStatus(driver)).toMatchObject({
+      phase: 'filling',
+      fill: { entity: 'library_playlist', after: 0 },
+    })
+    await syncStore(driver, feed.transport, { pageSize: PAGE_SIZE, now: NOW })
+    expect(await count(driver, 'library_playlist')).toBe(3)
+    const fresh = await filledNow(feed)
+    expect(await dumpStore(driver)).toEqual(await dumpStore(fresh))
+  })
+
   it('drops a store of a version no upgrade leads from', async () => {
     const feed = new FakeFeed()
     seedFeed(feed)
