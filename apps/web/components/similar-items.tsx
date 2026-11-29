@@ -63,6 +63,7 @@ import { useNestedGridDensity } from '@/hooks/useGridDensity'
 import { fetchApiData } from '@/utils/api'
 import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
 import { invalidateManualMediaAddition } from '@/utils/manual-media-add'
+import { clientCacheStaleTime } from '@/utils/query-cache'
 import {
   libraryTrackPlayable,
   type PlayableItem,
@@ -101,11 +102,10 @@ import { TrackBrowseAlbum } from './track-browse-cells'
 
 const similarPath = (kind: TidalSimilarKind, id: string) =>
   `/api/v1/tidal/similar/${kind === 'album' ? 'albums' : 'tracks'}/${encodeURIComponent(id)}`
-const similarKey = (kind: TidalSimilarKind, id: string) => [
-  'tidal-similar',
-  kind,
-  id,
-]
+const similarKey = (kind: TidalSimilarKind, id: string) =>
+  kind === 'track'
+    ? ['tracks', 'tidal-similar', id]
+    : ['tidal-similar', kind, id]
 const plural = { album: 'albums', track: 'tracks' }
 const libraryMatchLabels = {
   'tidal-id': 'TIDAL ID',
@@ -141,6 +141,11 @@ export function useTidalSimilar(
       fetchApiData(apiBaseUrl, similarPath(kind, id), TidalSimilarSchema, {
         signal,
       }),
+    // A lookup elsewhere may have supplied the ISRC or a TIDAL track ID.
+    staleTime: (query) =>
+      kind === 'track' && query.state.data?.matched === false
+        ? 0
+        : clientCacheStaleTime,
     refetchInterval: (query) =>
       refreshing || anyActive(query.state.data) ? LASTFM_SYNC_POLL_MS : false,
   })

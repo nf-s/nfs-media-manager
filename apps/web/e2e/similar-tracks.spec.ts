@@ -1,4 +1,10 @@
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type Route,
+} from '@playwright/test'
 import { z } from 'zod'
 import { PlaybackDiagnosticsResultSchema } from '@repo/schemas/playback-diagnostics'
 import { TidalSimilarSchema } from '@repo/schemas/tidal'
@@ -498,6 +504,121 @@ test('track appearances link back to the album and the originating Similar list'
   await expect(
     panel.getByRole('link', { name: 'Tidal Basin Edit', exact: true }),
   ).toBeVisible()
+})
+
+test('Similar picks up a newly available ISRC and TIDAL match when reopened', async ({
+  page,
+}) => {
+  const similar = page.getByRole('tab', { name: 'Similar', exact: true })
+  const sources = page.getByRole('tab', { name: 'Sources', exact: true })
+  const panel = page.getByRole('tabpanel', { name: 'Similar', exact: true })
+  const matchPath = '/api/v1/tidal/tracks/match'
+  const trackId = similarSeedPath.split('/').at(-1)
+  let hasIsrc = false
+  let matched = false
+  let reads = 0
+  const reply = (route: Route, data: unknown) =>
+    route.fulfill({ json: { statusCode: 200, message: 'OK', data } })
+  const review = () => ({
+    trackId,
+    match: matched
+      ? {
+          tidalTrackId: '930002',
+          url: 'https://tidal.com/browse/track/930002',
+          source: 'tidal-track-match',
+          matchReason: 'single',
+          alignment: null,
+          version: null,
+          durationSec: null,
+          popularity: null,
+        }
+      : null,
+    job: null,
+    candidates: [],
+  })
+  await page.route(`**/api/v1${similarSeedPath}`, async (route) => {
+    const response = await route.fetch()
+    const payload = await response.json()
+    const track = TrackDetailSchema.parse(payload.data)
+    await reply(route, { ...track, isrc: hasIsrc ? 'QZFX22600003' : null })
+  })
+  await page.route('**/api/v1/scrape/jobs/activity', (route) =>
+    reply(route, {
+      completed: Number(hasIsrc),
+      completedImports: 0,
+      failed: 0,
+      queued: 0,
+      running: 0,
+      imports: 0,
+    }),
+  )
+  await page.route('**/api/v1/sonovault/tracks/lookup', (route) => {
+    hasIsrc = true
+    return reply(route, {
+      batchId: 'fixture-lookup',
+      queued: 1,
+      skipped: 0,
+      warnings: [],
+    })
+  })
+  await page.route(`**${matchPath}/${trackId}`, (route) =>
+    reply(route, review()),
+  )
+  await page.route(`**${matchPath}`, (route) => {
+    matched = true
+    return reply(route, {
+      batchId: 'fixture-match',
+      items: [review()],
+      skipped: 0,
+      notRun: 0,
+      warnings: [],
+    })
+  })
+  await page.route('**/api/v1/tidal/similar/tracks/*', async (route) => {
+    if (route.request().method() === 'POST') {
+      reads += 1
+      expect(matched).toBe(true)
+      await route.fulfill({ response: await route.fetch({ method: 'GET' }) })
+      return
+    }
+    await reply(
+      route,
+      TidalSimilarSchema.parse({
+        kind: 'track',
+        itemId: trackId,
+        matched,
+        unmatched: hasIsrc ? null : { reason: 'no-isrc' },
+        matchJob: null,
+        job: null,
+        lookupJob: null,
+        readAt: null,
+        source: null,
+        items: [],
+      }),
+    )
+  })
+
+  await openTrackSimilar(page)
+  await expect(panel.getByText('No ISRC', { exact: true })).toBeVisible()
+  await sources.click()
+  await page.getByRole('button', { name: 'Look up on Sonovault' }).click()
+  await expect.poll(() => hasIsrc).toBe(true)
+  await similar.click()
+  await expect(
+    panel.getByRole('button', { name: 'Match on TIDAL' }),
+  ).toBeVisible()
+  expect(reads).toBe(0)
+
+  await sources.click()
+  await page
+    .getByRole('button', { name: 'Match on TIDAL', exact: true })
+    .click()
+  await expect.poll(() => matched).toBe(true)
+  await similar.click()
+  await expect(
+    panel.getByText('Northbound Echo', { exact: true }),
+  ).toBeVisible()
+  expect(reads).toBe(1)
 })
 
 test('Match on TIDAL shows one status through request, job and result', async ({

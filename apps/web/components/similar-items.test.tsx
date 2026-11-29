@@ -478,7 +478,7 @@ test('an unmatched track says why, and what can be done', () => {
 test("the review opens from the track's loaded detail", () => {
   const client = new QueryClient()
   client.setQueryData(
-    ['tidal-similar', 'track', 'example-track'],
+    ['tracks', 'tidal-similar', 'example-track'],
     similar({
       kind: 'track',
       itemId: 'example-track',
@@ -614,7 +614,7 @@ test('cached provider-only tracks appear in the table without inventing catalog 
   const item = suggestion('100010', 'none', 'Unlinked recording')
   const client = new QueryClient()
   client.setQueryData(
-    ['tidal-similar', 'track', 'example-track'],
+    ['tracks', 'tidal-similar', 'example-track'],
     similar({
       kind: 'track',
       itemId: 'example-track',
