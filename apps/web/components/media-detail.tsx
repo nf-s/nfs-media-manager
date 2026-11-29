@@ -2,8 +2,9 @@
 
 import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
-import { Fragment, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { useDetailPerformance } from '@/hooks/useDetailPerformance'
+import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Disc3, Film } from 'lucide-react'
 import { z } from 'zod'
@@ -55,6 +56,16 @@ import {
 } from '@repo/ui/lib/format'
 import { useConfig } from './providers'
 import { fetchApiData } from '@/utils/api'
+import { detailRequestSignal, detailRetry } from '@/utils/detail-request'
+import type { PlaceholderKind } from '@/utils/detail-placeholder'
+import {
+  albumPlaceholder,
+  type AlbumPlaceholder,
+} from '@/utils/detail-placeholders/album'
+import {
+  filmPlaceholder,
+  type FilmPlaceholder,
+} from '@/utils/detail-placeholders/film'
 import { invalidateMediaItem } from '@/utils/query-cache'
 import {
   detailPageHref,
@@ -91,7 +102,11 @@ import ServiceIconLinks, { serviceLinks } from './service-icon-links'
 import { AlbumHeaderPlay } from './detail-play'
 import { DetailMore } from './detail-more'
 import { ItemPlaylistsSection, useItemAddToPlaylist } from './item-playlists'
-import { useDetailInspector, useDetailView } from './detail-inspector-context'
+import {
+  useDetailInspector,
+  useDetailView,
+  useInspectorPage,
+} from './detail-inspector-context'
 import { WatchedToggle } from './watched-button'
 import { SimilarItems } from './similar-items'
 import {
@@ -105,6 +120,12 @@ import {
 
 const DetailSchema = z.union([AlbumDetailSchema, FilmDetailSchema])
 type OnFilter = (filter: BrowseFilter, keepOpen?: boolean) => void
+/** The list row shown before the API's record arrives; a record is one too. */
+type MediaRow = AlbumPlaceholder | FilmPlaceholder
+const placeholderKinds: Record<'album' | 'film', PlaceholderKind<MediaRow>> = {
+  album: albumPlaceholder,
+  film: filmPlaceholder,
+}
 
 type AlbumTab = 'overview' | 'similar' | 'listening' | 'sources' | 'edit'
 type FilmTab = 'overview' | 'sources' | 'edit'
@@ -235,9 +256,12 @@ function FilterPills({
 function DetailsSection({
   mediaItemId,
   facts,
+  allFields = true,
 }: {
   mediaItemId: string
   facts: readonly { label: string; value: ReactNode }[]
+  /** False before the API's record arrives: a list row has no field sources. */
+  allFields?: boolean
 }) {
   const view = useDetailView()
   const [open, setOpen] = useState(view.params.get('fieldsExpanded') === 'true')
@@ -247,19 +271,24 @@ function DetailsSection({
     <Section
       title="Details"
       aside={
-        <Button
-          {...workspaceTabLinkProps(view.workspaceHref(expanded), 'All fields')}
-          variant="link"
-          size="xs"
-          aria-expanded={open}
-          onClick={() => setOpen((value) => !value)}
-        >
-          {open ? 'Hide fields' : 'All fields'}
-        </Button>
+        allFields && (
+          <Button
+            {...workspaceTabLinkProps(
+              view.workspaceHref(expanded),
+              'All fields',
+            )}
+            variant="link"
+            size="xs"
+            aria-expanded={open}
+            onClick={() => setOpen((value) => !value)}
+          >
+            {open ? 'Hide fields' : 'All fields'}
+          </Button>
+        )
       }
     >
       <Facts items={facts.slice(0, 6)} />
-      {open && (
+      {allFields && open && (
         <FieldProvenance
           mediaItemId={mediaItemId}
           focusedField={view.params.get('provenanceField')}
@@ -549,9 +578,17 @@ export default function MediaDetail({
   const [saved, setSaved] = useState(false)
   const detail = useQuery({
     queryKey: [mediaType, id],
-    queryFn: () =>
-      fetchApiData(apiBaseUrl, `/api/v1/${collection}/${id}`, DetailSchema),
+    queryFn: ({ signal }) =>
+      fetchApiData(apiBaseUrl, `/api/v1/${collection}/${id}`, DetailSchema, {
+        signal: detailRequestSignal(signal),
+      }),
+    retry: detailRetry,
   })
+  const placeholder = useDetailPlaceholder(
+    placeholderKinds[mediaType],
+    id,
+    detail.data === undefined,
+  )
   const fields = useQuery({
     queryKey: [collection, 'fields'],
     queryFn: () =>
@@ -656,7 +693,14 @@ export default function MediaDetail({
     title: detail.data?.title ?? '',
   })
   const subject = mediaType === 'album' ? 'album' : 'film'
-  if (!detail.data)
+  const record = detail.data
+  const setCrumb = useInspectorPage()?.setCrumb
+  const placeholderTitle = record ? undefined : placeholder?.title
+  useEffect(() => {
+    if (setCrumb && placeholderTitle) setCrumb({ title: placeholderTitle })
+  }, [setCrumb, placeholderTitle])
+  const item: MediaRow | undefined = record ?? placeholder
+  if (!item)
     return (
       <CreatorDetailState
         pending={detail.isPending}
@@ -664,7 +708,16 @@ export default function MediaDetail({
         subject={subject}
       />
     )
-  const item = detail.data
+  // Before the API's record arrives only the row's fields are shown; nothing that writes or plays.
+  const album = record?.mediaType === 'album' ? record : undefined
+  const loadingRest = !record && !detail.isError && (
+    <CreatorDetailState
+      partial
+      pending
+      retry={() => detail.refetch()}
+      subject={subject}
+    />
+  )
   const values: BrowseValues = {
     ...getBrowseValues(item),
     ...(browseMetric ? { [browseMetric.field.key]: browseMetric.value } : {}),
@@ -691,8 +744,8 @@ export default function MediaDetail({
     (credit) => credit.role === (mediaType === 'album' ? 'artist' : 'director'),
   )
   const needsId =
-    item.mediaType === 'film' &&
-    filmIdentificationStatus(item.providerReferences) === 'Needs ID'
+    record?.mediaType === 'film' &&
+    filmIdentificationStatus(record.providerReferences) === 'Needs ID'
   const textValues = (key: string) => {
     const value = values[key]
     return Array.isArray(value)
@@ -758,16 +811,16 @@ export default function MediaDetail({
         item.mediaType === 'film' && country
           ? metadataValue('country', country)
           : null,
-        item.mediaType === 'album' && item.editionOf ? (
+        album?.editionOf ? (
           <>
             Edition of{' '}
-            <DetailLink kind="album" id={item.editionOf.id}>
-              {item.editionOf.title}
+            <DetailLink kind="album" id={album.editionOf.id}>
+              {album.editionOf.title}
             </DetailLink>
           </>
         ) : null,
-        item.mediaType === 'album' && item.editions?.length
-          ? formatItemCount(item.editions.length, {
+        album?.editions?.length
+          ? formatItemCount(album.editions.length, {
               one: 'edition',
               other: 'editions',
             })
@@ -782,12 +835,12 @@ export default function MediaDetail({
         ) : null,
       ]}
       play={
-        item.mediaType === 'album' && (
+        album && (
           <AlbumHeaderPlay
-            album={item}
+            album={album}
             source={() =>
               createAlbumPlaybackSource(
-                item,
+                album,
                 `${window.location.pathname}${window.location.search}`,
               )
             }
@@ -800,38 +853,40 @@ export default function MediaDetail({
         )
       }
       actions={
-        <>
-          <CatalogLibraryAction
-            key={item.id}
-            id={item.id}
-            kind={item.mediaType}
-            title={item.title}
-            inLibrary={item.inLibrary ?? true}
-          />
-          {item.mediaType === 'film' && <WatchedButton item={item} />}
-          {needsId && (
-            <Button
-              {...workspaceTabLinkProps(tabHref('sources'), 'Identify film')}
-              size="md"
-              onClick={() => setTab('sources')}
-            >
-              Identify film
-            </Button>
-          )}
-          {playlistActions && addToPlaylist.action}
-          <DetailActionsSpacer />
-          <DetailMore
-            crumb={{ title: item.title }}
-            items={[
-              ...(playlistActions ? [addToPlaylist.menuItem] : []),
-              {
-                label: 'Edit',
-                workspaceHref: tabHref('edit'),
-                onSelect: () => setTab('edit'),
-              },
-            ]}
-          />
-        </>
+        record && (
+          <>
+            <CatalogLibraryAction
+              key={record.id}
+              id={record.id}
+              kind={record.mediaType}
+              title={record.title}
+              inLibrary={record.inLibrary ?? true}
+            />
+            {record.mediaType === 'film' && <WatchedButton item={record} />}
+            {needsId && (
+              <Button
+                {...workspaceTabLinkProps(tabHref('sources'), 'Identify film')}
+                size="md"
+                onClick={() => setTab('sources')}
+              >
+                Identify film
+              </Button>
+            )}
+            {playlistActions && addToPlaylist.action}
+            <DetailActionsSpacer />
+            <DetailMore
+              crumb={{ title: record.title }}
+              items={[
+                ...(playlistActions ? [addToPlaylist.menuItem] : []),
+                {
+                  label: 'Edit',
+                  workspaceHref: tabHref('edit'),
+                  onSelect: () => setTab('edit'),
+                },
+              ]}
+            />
+          </>
+        )
       }
     />
   )
@@ -866,7 +921,7 @@ export default function MediaDetail({
           onFilter={filter}
           filterHref={filterHref}
           selected={selectedFilters}
-          sourcesFor={item}
+          sourcesFor={record}
         />
       </Section>
     ))
@@ -979,19 +1034,23 @@ export default function MediaDetail({
               <p className="dtl-text">{item.summary}</p>
             </Section>
           )}
-          <Section
-            title="Tracks"
-            note={[
-              formatCount(item.tracks.length),
-              item.durationSec === null
-                ? null
-                : formatTrackLength(item.durationSec * 1000),
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          >
-            <AlbumTracksTable album={item} />
-          </Section>
+          {album ? (
+            <Section
+              title="Tracks"
+              note={[
+                formatCount(album.tracks.length),
+                album.durationSec === null
+                  ? null
+                  : formatTrackLength(album.durationSec * 1000),
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            >
+              <AlbumTracksTable album={album} />
+            </Section>
+          ) : (
+            loadingRest
+          )}
         </div>
         <div className="dtl-side">
           {tagSection([
@@ -1002,17 +1061,17 @@ export default function MediaDetail({
             },
             { label: 'Artist tags', field: 'artistTag', values: artistTags },
           ])}
-          {!item.tags.length && (
+          {album && !album.tags.length && (
             <DetailLink
               kind="album"
-              id={item.id}
+              id={album.id}
               tab="sources"
               view={{ sourceField: 'albumTag' }}
             >
               Find album tags
             </DetailLink>
           )}
-          <AlbumPlaylists key={item.id} albumId={item.id} />
+          {album && <AlbumPlaylists key={album.id} albumId={album.id} />}
           {item.playlists.some(({ kind }) => kind === 'collection') && (
             <Section title="Collections">
               <CollectionLinks
@@ -1024,7 +1083,11 @@ export default function MediaDetail({
               />
             </Section>
           )}
-          <DetailsSection mediaItemId={item.id} facts={facts} />
+          <DetailsSection
+            mediaItemId={item.id}
+            facts={facts}
+            allFields={record !== undefined}
+          />
         </div>
       </div>
     )
@@ -1138,14 +1201,20 @@ export default function MediaDetail({
               max: 6,
             },
           ])}
-          {playlistActions && (
-            <ItemPlaylistsSection
-              key={item.id}
-              library="films"
-              itemId={item.id}
-            />
-          )}
-          <DetailsSection mediaItemId={item.id} facts={facts} />
+          {record
+            ? playlistActions && (
+                <ItemPlaylistsSection
+                  key={record.id}
+                  library="films"
+                  itemId={record.id}
+                />
+              )
+            : loadingRest}
+          <DetailsSection
+            mediaItemId={item.id}
+            facts={facts}
+            allFields={record !== undefined}
+          />
           {collections.length > 0 && (
             <Section title="Collections">
               <CollectionLinks
@@ -1162,6 +1231,43 @@ export default function MediaDetail({
     )
   }
 
+  const filterBar = selectedFilters.length > 0 && (
+    <div className="dtl-filters">
+      <Button asChild size="xs">
+        <Link href={browseDestination(selectedFilters)}>
+          <FilterIndicator />
+          Browse with{' '}
+          {formatItemCount(selectedFilters.length, {
+            one: 'filter',
+            other: 'filters',
+          })}
+        </Link>
+      </Button>
+      <BrowseFilterChips
+        filters={selectedFilters}
+        fields={fields.data ?? []}
+        filterHref={(filter) => browseDestination([filter])}
+        onChange={changeFilters}
+      />
+    </div>
+  )
+
+  if (!record)
+    return (
+      <article className="dtl-detail">
+        {detail.isError && (
+          <CreatorDetailState
+            partial
+            retry={() => detail.refetch()}
+            subject={subject}
+          />
+        )}
+        {header}
+        {filterBar}
+        {overview}
+      </article>
+    )
+
   return (
     <article className="dtl-detail">
       {detail.isRefetchError && (
@@ -1172,33 +1278,14 @@ export default function MediaDetail({
         />
       )}
       {header}
-      {selectedFilters.length > 0 && (
-        <div className="dtl-filters">
-          <Button asChild size="xs">
-            <Link href={browseDestination(selectedFilters)}>
-              <FilterIndicator />
-              Browse with{' '}
-              {formatItemCount(selectedFilters.length, {
-                one: 'filter',
-                other: 'filters',
-              })}
-            </Link>
-          </Button>
-          <BrowseFilterChips
-            filters={selectedFilters}
-            fields={fields.data ?? []}
-            filterHref={(filter) => browseDestination([filter])}
-            onChange={changeFilters}
-          />
-        </div>
-      )}
+      {filterBar}
       <DetailTabs
-        label={item.mediaType === 'album' ? 'Album details' : 'Film details'}
+        label={record.mediaType === 'album' ? 'Album details' : 'Film details'}
         value={tab}
         onChange={setTab}
         tabs={[
           { value: 'overview', label: 'Overview' },
-          ...(item.mediaType === 'album'
+          ...(record.mediaType === 'album'
             ? [
                 { value: 'similar', label: 'Similar' },
                 { value: 'listening', label: 'Listening' },
@@ -1209,36 +1296,39 @@ export default function MediaDetail({
         ]}
       >
         <TabsContent value="overview">{overview}</TabsContent>
-        {item.mediaType === 'album' && (
+        {record.mediaType === 'album' && (
           <TabsContent value="similar">
-            <SimilarItems key={item.id} kind="album" id={item.id} />
+            <SimilarItems key={record.id} kind="album" id={record.id} />
           </TabsContent>
         )}
-        {item.mediaType === 'album' && (
+        {record.mediaType === 'album' && (
           <TabsContent value="listening">
-            <AlbumListening key={item.id} albumId={item.id} />
+            <AlbumListening key={record.id} albumId={record.id} />
           </TabsContent>
         )}
         <TabsContent value="sources">
-          <CatalogDiscoveries id={item.id} />
-          {item.mediaType === 'album' && (
-            <AlbumEditions key={`editions-${item.id}`} album={item} />
+          <CatalogDiscoveries id={record.id} />
+          {record.mediaType === 'album' && (
+            <AlbumEditions key={`editions-${record.id}`} album={record} />
           )}
           <MediaSources
-            key={item.id}
-            item={item}
+            key={record.id}
+            item={record}
             onSaved={async () => {
               await invalidateMediaItem(queryClient, mediaType, id)
             }}
           />
-          {item.mediaType === 'album' && (
-            <AlbumSonovaultSource key={`sonovault-${item.id}`} item={item} />
+          {record.mediaType === 'album' && (
+            <AlbumSonovaultSource
+              key={`sonovault-${record.id}`}
+              item={record}
+            />
           )}
-          {item.mediaType === 'album' && (
+          {record.mediaType === 'album' && (
             <LibraryRecordChanges
-              key={`changes-${item.id}`}
+              key={`changes-${record.id}`}
               kind="album"
-              recordId={item.id}
+              recordId={record.id}
               onResolved={(albumId) => {
                 if (inspector) inspector.replace({ kind: 'album', id: albumId })
                 else
@@ -1251,12 +1341,12 @@ export default function MediaDetail({
         </TabsContent>
         <TabsContent value="edit" onInputCapture={() => setSaved(false)}>
           <EditMedia
-            key={item.updatedAt}
-            item={item}
+            key={record.updatedAt}
+            item={record}
             onSaved={onSaved}
             saved={saved}
           />
-          <MediaEditHistory id={item.id} />
+          <MediaEditHistory id={record.id} />
         </TabsContent>
       </DetailTabs>
     </article>
