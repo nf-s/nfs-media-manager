@@ -1,18 +1,30 @@
 import '@repo/ui/globals.css'
 import type { Metadata, Viewport } from 'next'
-import { IBM_Plex_Mono, IBM_Plex_Sans } from 'next/font/google'
+import localFont from 'next/font/local'
 import Providers from '@/components/providers'
 import { env, getApiBaseUrl } from '@/env'
 
-const plexSans = IBM_Plex_Sans({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700'],
+const plexSans = localFont({
+  src: './fonts/IBMPlexSansVar-Roman.woff2',
+  weight: '400 700',
   variable: '--font-plex-sans',
 })
 
-const plexMono = IBM_Plex_Mono({
-  subsets: ['latin'],
-  weight: ['400', '500', '600'],
+const plexMono = localFont({
+  src: [
+    {
+      path: './fonts/IBMPlexMono-Regular.woff2',
+      weight: '400',
+    },
+    {
+      path: './fonts/IBMPlexMono-Medium.woff2',
+      weight: '500',
+    },
+    {
+      path: './fonts/IBMPlexMono-SemiBold.woff2',
+      weight: '600',
+    },
+  ],
   variable: '--font-plex-mono',
 })
 
