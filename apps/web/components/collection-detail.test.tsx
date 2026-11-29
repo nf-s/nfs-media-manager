@@ -175,6 +175,7 @@ test('a sources request that never answers ends after the time limit', async (t)
   assert.equal(query.state.error?.name, 'TimeoutError')
   assert.equal(fetches.mock.callCount(), 1)
   assert.equal(query.options.networkMode, 'always')
+  assert.equal(Reflect.get(query.options, 'refetchOnReconnect'), true)
 })
 
 test('a member page that never answers ends after the time limit, with the row or in the error state', async (t) => {
@@ -204,6 +205,7 @@ test('a member page that never answers ends after the time limit, with the row o
     await flush()
     assert.equal(query.state.error?.name, 'TimeoutError')
     assert.equal(query.options.networkMode, 'always')
+    assert.equal(Reflect.get(query.options, 'refetchOnReconnect'), true)
     const html = renderView(client)
     if (cached) {
       assert.match(html, /<h2 class="ds-detail-title">Listed collection<\/h2>/)

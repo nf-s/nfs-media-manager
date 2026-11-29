@@ -6,6 +6,7 @@ import {
 } from '@repo/library-source/items'
 import { libraryReadPath } from '@repo/library-source/paths'
 import { deviceSeam, type DeviceAnswer } from './device-store/seam'
+import { deviceStoreStatus } from './device-store/status'
 import {
   libraryWriteState,
   requestedGeneration,
@@ -73,21 +74,24 @@ function sameId(raw: unknown, id: string) {
   return property(raw, 'id') === id
 }
 
+/** A cached row and the `dataUpdatedAt` of the query whose data holds it. */
+export type CachedRow<Row> = { row: Row; dataUpdatedAt: number }
+
 /**
- * The row for `id` in the query cache, parsed with `kind.schema`, or
- * `undefined`. Rows are read defensively: a row that does not parse is
- * skipped, never thrown. While a write is pending no row is used. A query is
- * skipped when it is invalidated or has no data, and unless its data came
- * from a fetch that started at the current write generation (after the last
- * write settled, in this tab or another); data with no recorded fetch is
- * used only while no write has settled since the page loaded. The most
- * recently updated query wins.
+ * The row for `id` in the query cache, parsed with `kind.schema`, with the
+ * time its query's data was updated, or `undefined`. Rows are read
+ * defensively: a row that does not parse is skipped, never thrown. While a
+ * write is pending no row is used. A query is skipped when it is invalidated
+ * or has no data, and unless its data came from a fetch that started at the
+ * current write generation (after the last write settled, in this tab or
+ * another); data with no recorded fetch is used only while no write has
+ * settled since the page loaded. The most recently updated query wins.
  */
-export function findCachedRow<Row extends { id: string }>(
+export function findCachedEntry<Row extends { id: string }>(
   client: QueryClient,
   kind: PlaceholderKind<Row>,
   id: string,
-): Row | undefined {
+): CachedRow<Row> | undefined {
   trackListFetches(client)
   const writes = libraryWriteState()
   if (writes.pending > 0) return undefined
@@ -114,10 +118,20 @@ export function findCachedRow<Row extends { id: string }>(
     for (const raw of rows(state.data)) {
       if (!matches(raw, id) || (kind.usable && !kind.usable(raw))) continue
       const parsed = kind.schema.safeParse(raw)
-      if (parsed.success) return parsed.data
+      if (parsed.success)
+        return { row: parsed.data, dataUpdatedAt: state.dataUpdatedAt }
     }
   }
   return undefined
+}
+
+/** The row for `id` in the query cache, as `findCachedEntry` finds it, or `undefined`. */
+export function findCachedRow<Row extends { id: string }>(
+  client: QueryClient,
+  kind: PlaceholderKind<Row>,
+  id: string,
+): Row | undefined {
+  return findCachedEntry(client, kind, id)?.row
 }
 
 /**
@@ -148,4 +162,41 @@ export async function readDeviceRow<Row extends { id: string }>(
   if (!item.success || item.data.entity !== entity) return null
   const row = kind.schema.safeParse(item.data.item)
   return row.success ? row.data : null
+}
+
+/** The copy's row and the time its last sync completed before the read, `null` when unknown. */
+export type DeviceRow<Row> = { row: Row; syncedAt: number | null }
+
+/**
+ * `readDeviceRow` with the time the copy's last sync completed, read from
+ * the device store's status as the read starts: `null` unless the status is
+ * `ready` with a sync time. A sync that completes during the read is not
+ * counted, so the time is never later than the copy the row came from.
+ */
+export async function readDeviceEntry<Row extends { id: string }>(
+  kind: PlaceholderKind<Row>,
+  id: string,
+  signal?: AbortSignal,
+): Promise<DeviceRow<Row> | null> {
+  const status = deviceStoreStatus()
+  const syncedAt = status.state === 'ready' ? status.syncedAt : null
+  const row = await readDeviceRow(kind, id, signal)
+  return row ? { row, syncedAt } : null
+}
+
+/**
+ * The placeholder from both sources: the newer wins. The copy's row replaces
+ * the cached row only when the copy's last sync completed after the cached
+ * row's query data was updated; when the sync time is unknown the cached row
+ * stays. Either row alone is used as it is.
+ */
+export function newerPlaceholder<Row>(
+  cached: CachedRow<Row> | undefined,
+  device: DeviceRow<Row> | null | undefined,
+): Row | undefined {
+  if (!device) return cached?.row
+  if (!cached) return device.row
+  return device.syncedAt !== null && device.syncedAt > cached.dataUpdatedAt
+    ? device.row
+    : cached.row
 }

@@ -32,7 +32,7 @@ export function CreatorScopeChip({
     ...personDetailOptions(apiBaseUrl, creatorId),
     enabled: film,
   })
-  // The artist detail observes this key too: the same limit, retry and network mode.
+  // The artist detail observes this key too: the same limit, retry and network rules.
   const artist = useQuery({
     queryKey: ['artist', creatorId],
     queryFn: ({ signal }) =>

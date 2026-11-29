@@ -6,6 +6,7 @@ import {
   onlineManager,
   QueryClient,
   QueryClientProvider,
+  QueryObserver,
 } from '@tanstack/react-query'
 import { SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
@@ -22,7 +23,12 @@ import { ConfigContext } from './providers'
 import { PlaybackViewContext } from './playback-provider'
 import { idlePlaybackState } from '@/utils/playback-engine'
 import { installDeviceSeam } from '@/utils/device-store/seam'
+import {
+  publishDeviceStoreStatus,
+  type DeviceStoreStatus,
+} from '@/utils/device-store/status'
 import { DETAIL_REQUEST_TIMEOUT_MS } from '@/utils/detail-request'
+import { trackDetailOptions } from '@/utils/detail-queries'
 import { beginLibraryWrite, libraryWriteState } from '@/utils/library-writes'
 
 // The detail page imports a CSS module, which Node cannot load; class names are not under test.
@@ -981,6 +987,50 @@ test('offline, the request fails, is retried and ends in the failure state', asy
   assert.doesNotMatch(html, /aria-label="Loading/)
 })
 
+test('a request that failed offline is made again when the browser comes back online, and the record shows', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  onlineManager.setOnline(false)
+  t.after(() => onlineManager.setOnline(true))
+  const client = new QueryClient({
+    defaultOptions: { queries: { retryOnMount: false } },
+  })
+  client.mount()
+  t.after(() => client.unmount())
+  seedRow(client)
+  let online = false
+  const fetches = t.mock.method(globalThis, 'fetch', async () => {
+    if (!online) throw new TypeError('Failed to fetch')
+    return Response.json({ statusCode: 200, message: 'OK', data: scrobbled })
+  })
+  // The mounted view observes the detail's key with the detail's options.
+  const view = new QueryObserver(
+    client,
+    trackDetailOptions('http://localhost:4001', scrobbled.id),
+  )
+  const stop = view.subscribe(() => undefined)
+  t.after(stop)
+  for (let step = 0; step < 8; step += 1) {
+    await flush()
+    t.mock.timers.tick(1000)
+  }
+  await flush()
+  assert.equal(view.getCurrentResult().status, 'error')
+  assert.equal(fetches.mock.callCount(), 4)
+  assert.match(
+    renderView(client, scrobbled.id),
+    /Could not load the rest of this track\./,
+  )
+
+  online = true
+  onlineManager.setOnline(true)
+  await flush()
+  assert.equal(fetches.mock.callCount(), 5)
+  assert.equal(view.getCurrentResult().status, 'success')
+  const loaded = renderView(client, scrobbled.id)
+  assert.match(loaded, /<h2 class="ds-detail-title">Synthetic track /)
+  assert.doesNotMatch(loaded, /Could not load|Listed title/)
+})
+
 test('without a local row the loading and error states are unchanged', async () => {
   const pending = renderView(new QueryClient(), scrobbled.id)
   assert.match(pending, /role="status" aria-label="Loading track"/)
@@ -1026,7 +1076,12 @@ test("with the copy installed and no cached row, the copy's row is shown", async
   assert.equal(network.mock.callCount(), 0)
 })
 
-test("with a cached row, the copy is asked too and its row replaces the cached one's", async (t) => {
+/** Renders with a cached row listed at `listedAt` and the copy's row read under `status`, after the copy's one read. */
+async function renderBothRows(
+  t: { after: (fn: () => void) => void },
+  listedAt: number,
+  status: DeviceStoreStatus,
+) {
   installDeviceSeam({
     read: async () => ({
       data: { entity: 'track', item: { ...listRow, title: 'Copied title' } },
@@ -1035,8 +1090,10 @@ test("with a cached row, the copy is asked too and its row replaces the cached o
     unauthorized: () => undefined,
   })
   t.after(() => installDeviceSeam(undefined))
+  publishDeviceStoreStatus(status)
+  t.after(() => publishDeviceStoreStatus({ state: 'off' }))
   const client = new QueryClient()
-  seedRow(client)
+  seedRow(client, listedAt)
   assert.match(
     renderView(client, scrobbled.id),
     /<h2 class="ds-detail-title">Listed title<\/h2>/,
@@ -1046,9 +1103,39 @@ test("with a cached row, the copy is asked too and its row replaces the cached o
     .findAll({ queryKey: ['detail-placeholder'] })
   assert.equal(reads.length, 1)
   await Promise.all(reads.map((query) => query.fetch()))
-  const html = renderView(client, scrobbled.id)
+  return renderView(client, scrobbled.id)
+}
+
+test("with a cached row, the copy is asked too and its row replaces the cached one's when the copy synced after that list was fetched", async (t) => {
+  const listedAt = Math.max(Date.now(), libraryWriteState().settledAt) + 1
+  const html = await renderBothRows(t, listedAt, {
+    state: 'ready',
+    syncedAt: listedAt + 10,
+  })
   assert.match(html, /<h2 class="ds-detail-title">Copied title<\/h2>/)
   assert.doesNotMatch(html, /Listed title/)
+})
+
+test("a list fetched after the copy's last sync keeps the cached row", async (t) => {
+  const listedAt = Math.max(Date.now(), libraryWriteState().settledAt) + 1
+  const html = await renderBothRows(t, listedAt, {
+    state: 'ready',
+    syncedAt: listedAt - 10,
+  })
+  assert.match(html, /<h2 class="ds-detail-title">Listed title<\/h2>/)
+  assert.doesNotMatch(html, /Copied title/)
+})
+
+test("when the copy's last sync time is unknown the cached row stays", async (t) => {
+  const listedAt = Math.max(Date.now(), libraryWriteState().settledAt) + 1
+  for (const status of [
+    { state: 'ready', syncedAt: null },
+    { state: 'other-tab' },
+  ] satisfies DeviceStoreStatus[]) {
+    const html = await renderBothRows(t, listedAt, status)
+    assert.match(html, /<h2 class="ds-detail-title">Listed title<\/h2>/)
+    assert.doesNotMatch(html, /Copied title/)
+  }
 })
 
 test('a copy that does not answer leaves the cached row', async (t) => {

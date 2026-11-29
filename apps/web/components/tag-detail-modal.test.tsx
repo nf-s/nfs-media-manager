@@ -358,6 +358,7 @@ test('a page that never answers ends after the time limit, with the row or in th
       await new Promise((resolve) => setImmediate(resolve))
     assert.equal(query.state.error?.name, 'TimeoutError')
     assert.equal(query.options.networkMode, 'always')
+    assert.equal(Reflect.get(query.options, 'refetchOnReconnect'), true)
     const html = renderView(client)
     if (cached) {
       assert.match(html, /<h2 class="ds-detail-title">Listed Tag<\/h2>/)

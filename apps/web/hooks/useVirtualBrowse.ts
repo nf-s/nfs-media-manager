@@ -277,8 +277,8 @@ export type VirtualPageOptions<Page extends VirtualPageData> = {
   viewportEnabled?: boolean
   totalCount?: number
   refetchInterval?: number | ((page: Page | undefined) => number | false)
-  /** The pages' network mode; TanStack Query's default when absent. A detail's pages pass `detailQuery.networkMode`. */
-  networkMode?: NetworkMode
+  /** The pages' network mode and refetch on reconnect; TanStack Query's defaults when absent. A detail's pages pass `detailNetwork`. */
+  network?: { networkMode: NetworkMode; refetchOnReconnect: boolean }
 }
 
 /** Keep the first-page count available and observe the current window. */
@@ -291,7 +291,7 @@ export function useVirtualPages<Page extends VirtualPageData>({
   prioritizeVisible = false,
   viewportEnabled = true,
   refetchInterval,
-  networkMode,
+  network,
   extraRowHeights,
   totalCount,
   columns,
@@ -316,7 +316,7 @@ export function useVirtualPages<Page extends VirtualPageData>({
           ? (query: { state: { data?: Page } }) =>
               refetchInterval(query.state.data)
           : refetchInterval,
-      ...(networkMode ? { networkMode } : {}),
+      ...network,
     }
   }
   const firstData = client.getQueryData<Page>([...queryKey, 1])

@@ -57,12 +57,27 @@ export function detailRetry(failureCount: number, error: unknown): boolean {
 }
 
 /**
- * A detail query's retry rule and network mode. In the default mode TanStack
- * Query holds a request while the browser reports itself offline, before the
- * time limit starts; `always` sends it, so it fails, is retried by
- * `detailRetry` (after 1, 2 and 4 seconds) and ends in the failure state.
+ * A detail request's network rules, for a query that sets its own retry. In
+ * the default mode TanStack Query holds a request while the browser reports
+ * itself offline, before the time limit starts; `always` sends it, so it
+ * fails and ends in the failure state. `always` also turns TanStack Query's
+ * refetch on reconnect off by default, so it is set again: when the browser
+ * reports itself online, a mounted query that is stale is requested again.
+ * A query without data (a failed one) is always stale; a record is stale
+ * only once its `staleTime` has passed or it has been invalidated, so a
+ * fresh record is not requested again.
+ */
+export const detailNetwork = {
+  networkMode: 'always',
+  refetchOnReconnect: true,
+} satisfies { networkMode: NetworkMode; refetchOnReconnect: boolean }
+
+/**
+ * A detail query's retry rule and network rules: an offline request fails, is
+ * retried by `detailRetry` (after 1, 2 and 4 seconds), ends in the failure
+ * state and is requested again when the browser comes back online.
  */
 export const detailQuery = {
   retry: detailRetry,
-  networkMode: 'always',
-} satisfies { retry: typeof detailRetry; networkMode: NetworkMode }
+  ...detailNetwork,
+}

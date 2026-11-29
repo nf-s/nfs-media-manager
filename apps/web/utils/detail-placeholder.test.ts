@@ -3,9 +3,16 @@ import { test } from 'node:test'
 import { QueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
 import { fetchApiData } from './api'
-import { findCachedRow, readDeviceRow } from './detail-placeholder'
+import {
+  findCachedEntry,
+  findCachedRow,
+  newerPlaceholder,
+  readDeviceEntry,
+  readDeviceRow,
+} from './detail-placeholder'
 import { trackPlaceholder } from './detail-placeholders/track'
 import { installDeviceSeam, type DeviceAnswer } from './device-store/seam'
+import { publishDeviceStoreStatus } from './device-store/status'
 import { beginLibraryWrite, libraryWriteState } from './library-writes'
 
 function trackRow(overrides: Record<string, unknown> = {}) {
@@ -289,4 +296,61 @@ test('an aborted copy read rejects with the signal reason', async (t) => {
     readDeviceRow(trackPlaceholder, 'track-1', controller.signal),
     (error: unknown) => error === reason,
   )
+})
+
+test("a cached row comes with its query's data time", async () => {
+  const client = new QueryClient()
+  findCachedRow(client, trackPlaceholder, 'track-1')
+  await client.fetchQuery({
+    queryKey: ['tracks', 'browse', 'timed', 1],
+    queryFn: async () => page([trackRow()]),
+  })
+  const query = client
+    .getQueryCache()
+    .find({ queryKey: ['tracks', 'browse', 'timed', 1] })
+  assert.ok(query)
+  const entry = findCachedEntry(client, trackPlaceholder, 'track-1')
+  assert.equal(entry?.row.title, 'Synthetic track')
+  assert.equal(entry?.dataUpdatedAt, query.state.dataUpdatedAt)
+})
+
+test("the copy's row comes with its last sync time as the read started, or null when unknown", async (t) => {
+  t.after(() => installDeviceSeam(undefined))
+  t.after(() => publishDeviceStoreStatus({ state: 'off' }))
+  seam(async () => {
+    // A sync completing during the read is not counted.
+    publishDeviceStoreStatus({ state: 'ready', syncedAt: 2_000 })
+    return { data: { entity: 'track', item: trackRow() } }
+  })
+  publishDeviceStoreStatus({ state: 'ready', syncedAt: 1_000 })
+  assert.equal(
+    (await readDeviceEntry(trackPlaceholder, 'track-1'))?.syncedAt,
+    1_000,
+  )
+  publishDeviceStoreStatus({ state: 'other-tab' })
+  const unknown = await readDeviceEntry(trackPlaceholder, 'track-1')
+  assert.equal(unknown?.row.title, 'Synthetic track')
+  assert.equal(unknown?.syncedAt, null)
+  seam(async () => undefined)
+  assert.equal(await readDeviceEntry(trackPlaceholder, 'track-1'), null)
+})
+
+test('the newer source gives the placeholder', () => {
+  const cached = { row: { id: 'cached' }, dataUpdatedAt: 1_000 }
+  const synced = (syncedAt: number | null) => ({
+    row: { id: 'copy' },
+    syncedAt,
+  })
+  // The copy synced after the list was fetched.
+  assert.equal(newerPlaceholder(cached, synced(1_001))?.id, 'copy')
+  // The list was fetched after the copy's last sync, or at the same time.
+  assert.equal(newerPlaceholder(cached, synced(999))?.id, 'cached')
+  assert.equal(newerPlaceholder(cached, synced(1_000))?.id, 'cached')
+  // The copy's sync time is unknown.
+  assert.equal(newerPlaceholder(cached, synced(null))?.id, 'cached')
+  // One source only.
+  assert.equal(newerPlaceholder(undefined, synced(null))?.id, 'copy')
+  assert.equal(newerPlaceholder(cached, null)?.id, 'cached')
+  assert.equal(newerPlaceholder(cached, undefined)?.id, 'cached')
+  assert.equal(newerPlaceholder(undefined, null), undefined)
 })
