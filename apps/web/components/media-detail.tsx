@@ -2,16 +2,15 @@
 
 import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
-import { Fragment, useEffect, useState, type ReactNode } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import { useDetailPerformance } from '@/hooks/useDetailPerformance'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
+import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Disc3, Film } from 'lucide-react'
 import { z } from 'zod'
 import { musicDisplayTags } from '@repo/schemas/music-tags'
 import {
-  AlbumDetailSchema,
-  FilmDetailSchema,
   AlbumPatchSchema,
   FilmPatchSchema,
   parseAlbumBrowseFiltersParam,
@@ -56,7 +55,7 @@ import {
 } from '@repo/ui/lib/format'
 import { useConfig } from './providers'
 import { fetchApiData } from '@/utils/api'
-import { detailRequestSignal, detailRetry } from '@/utils/detail-request'
+import { MediaDetailSchema, mediaDetailOptions } from '@/utils/detail-queries'
 import type { PlaceholderKind } from '@/utils/detail-placeholder'
 import {
   albumPlaceholder,
@@ -102,11 +101,7 @@ import ServiceIconLinks, { serviceLinks } from './service-icon-links'
 import { AlbumHeaderPlay } from './detail-play'
 import { DetailMore } from './detail-more'
 import { ItemPlaylistsSection, useItemAddToPlaylist } from './item-playlists'
-import {
-  useDetailInspector,
-  useDetailView,
-  useInspectorPage,
-} from './detail-inspector-context'
+import { useDetailInspector, useDetailView } from './detail-inspector-context'
 import { WatchedToggle } from './watched-button'
 import { SimilarItems } from './similar-items'
 import {
@@ -118,7 +113,6 @@ import {
   useDetailTab,
 } from './detail-frame'
 
-const DetailSchema = z.union([AlbumDetailSchema, FilmDetailSchema])
 type OnFilter = (filter: BrowseFilter, keepOpen?: boolean) => void
 /** The list row shown before the API's record arrives; a record is one too. */
 type MediaRow = AlbumPlaceholder | FilmPlaceholder
@@ -368,7 +362,7 @@ function EditMedia({
       fetchApiData(
         apiBaseUrl,
         `/api/v1/${collection}/${item.id}`,
-        DetailSchema,
+        MediaDetailSchema,
         {
           method: 'PATCH',
           body: JSON.stringify(
@@ -516,7 +510,7 @@ function WatchedButton({ item }: { item: FilmDetail }) {
   const client = useQueryClient()
   const mutation = useMutation({
     mutationFn: (watched: boolean) =>
-      fetchApiData(apiBaseUrl, `/api/v1/films/${item.id}`, DetailSchema, {
+      fetchApiData(apiBaseUrl, `/api/v1/films/${item.id}`, MediaDetailSchema, {
         method: 'PATCH',
         body: JSON.stringify(FilmPatchSchema.parse({ watched })),
       }),
@@ -576,14 +570,7 @@ export default function MediaDetail({
   const view = useDetailView()
   const inspector = useDetailInspector()
   const [saved, setSaved] = useState(false)
-  const detail = useQuery({
-    queryKey: [mediaType, id],
-    queryFn: ({ signal }) =>
-      fetchApiData(apiBaseUrl, `/api/v1/${collection}/${id}`, DetailSchema, {
-        signal: detailRequestSignal(signal),
-      }),
-    retry: detailRetry,
-  })
+  const detail = useQuery(mediaDetailOptions(apiBaseUrl, mediaType, id))
   const placeholder = useDetailPlaceholder(
     placeholderKinds[mediaType],
     id,
@@ -694,11 +681,7 @@ export default function MediaDetail({
   })
   const subject = mediaType === 'album' ? 'album' : 'film'
   const record = detail.data
-  const setCrumb = useInspectorPage()?.setCrumb
-  const placeholderTitle = record ? undefined : placeholder?.title
-  useEffect(() => {
-    if (setCrumb && placeholderTitle) setCrumb({ title: placeholderTitle })
-  }, [setCrumb, placeholderTitle])
+  usePlaceholderCrumb({ title: record ? '' : (placeholder?.title ?? '') })
   const item: MediaRow | undefined = record ?? placeholder
   if (!item)
     return (

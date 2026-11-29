@@ -3,10 +3,7 @@
 import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { UserRound } from 'lucide-react'
-import {
-  PersonDetailSchema,
-  type PersonDetail as Person,
-} from '@repo/schemas/creators'
+import type { PersonDetail as Person } from '@repo/schemas/creators'
 import {
   DetailActionsSpacer,
   DetailHeader,
@@ -16,9 +13,8 @@ import { TabsContent } from '@repo/ui/components/ui/tabs'
 import { formatCount } from '@repo/ui/lib/format'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
-import { fetchApiData } from '@/utils/api'
 import { personFilmsHref, personRoleLabels } from '@/utils/creator-browse'
-import { detailRequestSignal, detailRetry } from '@/utils/detail-request'
+import { personDetailOptions } from '@/utils/detail-queries'
 import {
   personPlaceholder,
   type PersonPlaceholder,
@@ -40,15 +36,7 @@ export function PersonDetail({ id }: { id: string }) {
   const { tab, setTab } = useDetailTab(personTabs, {
     aliases: { films: 'overview' },
   })
-  const path = `/api/v1/people/${encodeURIComponent(id)}`
-  const query = useQuery({
-    queryKey: ['person', id],
-    queryFn: ({ signal }) =>
-      fetchApiData(apiBaseUrl, path, PersonDetailSchema, {
-        signal: detailRequestSignal(signal),
-      }),
-    retry: detailRetry,
-  })
+  const query = useQuery(personDetailOptions(apiBaseUrl, id))
   const placeholder = useDetailPlaceholder(
     personPlaceholder,
     id,

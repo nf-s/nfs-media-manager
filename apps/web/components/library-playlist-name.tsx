@@ -4,8 +4,8 @@ import { useQueries } from '@tanstack/react-query'
 import { useConfig } from './providers'
 import { clientQueryDefaults } from '@/utils/query-cache'
 import {
-  fetchLibraryPlaylist,
-  libraryPlaylistKey,
+  libraryPlaylistReadRetry,
+  libraryPlaylistOptions,
   playlistNotFound,
 } from '@/utils/library-playlists'
 
@@ -19,12 +19,9 @@ export function useLibraryPlaylistNames(ids: readonly string[]) {
   const unique = [...new Set(ids)]
   const results = useQueries({
     queries: unique.map((id) => ({
-      queryKey: libraryPlaylistKey(id),
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        fetchLibraryPlaylist(apiBaseUrl, id, signal),
+      ...libraryPlaylistOptions(apiBaseUrl, id),
       ...clientQueryDefaults,
-      retry: (count: number, error: unknown) =>
-        !playlistNotFound(error) && count < 2,
+      retry: libraryPlaylistReadRetry,
       // A removed playlist stays removed until a change refreshes it.
       retryOnMount: false,
     })),

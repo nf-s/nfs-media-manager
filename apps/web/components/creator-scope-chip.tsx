@@ -2,13 +2,9 @@
 
 import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import {
-  ArtistDetailSchema,
-  PersonDetailSchema,
-  type ArtistDetail,
-  type PersonDetail,
-} from '@repo/schemas/creators'
+import { ArtistDetailSchema } from '@repo/schemas/creators'
 import { fetchApiData } from '@/utils/api'
+import { personDetailOptions } from '@/utils/detail-queries'
 import { detailPageHref } from '@/utils/detail-inspector'
 import {
   personRoleLabels,
@@ -31,23 +27,23 @@ export function CreatorScopeChip({
 }) {
   const { apiBaseUrl } = useConfig()
   const { creatorId, creatorRole } = scope
-  const query = useQuery<ArtistDetail | PersonDetail>({
-    queryKey: [film ? 'person' : 'artist', creatorId],
-    queryFn: ({ signal }) => {
-      const id = encodeURIComponent(creatorId)
-      return film
-        ? fetchApiData(apiBaseUrl, `/api/v1/people/${id}`, PersonDetailSchema, {
-            signal,
-          })
-        : fetchApiData(
-            apiBaseUrl,
-            `/api/v1/artists/${id}`,
-            ArtistDetailSchema,
-            { signal },
-          )
-    },
+  const person = useQuery({
+    ...personDetailOptions(apiBaseUrl, creatorId),
+    enabled: film,
   })
-  const currentId = query.data?.id
+  const artist = useQuery({
+    queryKey: ['artist', creatorId],
+    queryFn: ({ signal }) =>
+      fetchApiData(
+        apiBaseUrl,
+        `/api/v1/artists/${encodeURIComponent(creatorId)}`,
+        ArtistDetailSchema,
+        { signal },
+      ),
+    enabled: !film,
+  })
+  const creator = film ? person.data : artist.data
+  const currentId = creator?.id
   useEffect(() => {
     if (currentId !== undefined && currentId !== creatorId) onMoved(currentId)
   }, [creatorId, currentId, onMoved])
@@ -64,12 +60,12 @@ export function CreatorScopeChip({
           kind: film ? 'person' : 'artist',
           id: creatorId,
         }),
-        label: query.data?.name ?? label,
+        label: creator?.name ?? label,
       }}
       removeLabel={`Remove ${label.toLowerCase()} filter`}
       onRemove={onRemove}
     >
-      {query.data ? `${label}: ${query.data.name}` : label}
+      {creator ? `${label}: ${creator.name}` : label}
     </BrowseFilterPill>
   )
 }

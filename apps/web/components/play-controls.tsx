@@ -2,14 +2,13 @@
 
 import type { ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { AlbumDetailSchema } from '@repo/schemas/media'
 import { PlayHeaderButtons, PlayPair } from '@repo/ui/components/ds/play'
 import { mutationFeedback } from '@repo/ui/components/ui/button'
 import {
   playbackItemFeedbackKey,
   usePlaybackPair,
 } from './playback-button-feedback'
-import { fetchApiData } from '@/utils/api'
+import { mediaDetailOptions } from '@/utils/detail-queries'
 import { useConfig } from './providers'
 import {
   usePlaybackControls,
@@ -149,18 +148,13 @@ export function AlbumReferencePlayButton({
   const playing = current && view.snapshot !== null && !view.snapshot.paused
   const pair = usePlaybackPair(`album:${id}`)
   const playback = useMutation<PlayableItem | null, Error, 'play' | 'queue'>({
-    mutationFn: async () =>
-      albumPlayable(
-        await client.fetchQuery({
-          queryKey: ['album', id],
-          queryFn: () =>
-            fetchApiData(
-              apiBaseUrl,
-              `/api/v1/albums/${encodeURIComponent(id)}`,
-              AlbumDetailSchema,
-            ),
-        }),
-      ),
+    mutationFn: async () => {
+      const album = await client.fetchQuery({
+        ...mediaDetailOptions(apiBaseUrl, 'album', id),
+        retry: false,
+      })
+      return album.mediaType === 'album' ? albumPlayable(album) : null
+    },
     onSuccess: (item, action) => {
       if (!item) return
       if (action === 'queue') pair.enqueue(item, () => controls.enqueue(item))

@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ListMusic, Pencil, Trash2 } from 'lucide-react'
 import type {
@@ -33,15 +33,14 @@ import {
   formatDateTime,
 } from '@repo/ui/lib/format'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
+import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { detailPageHref, type DetailTarget } from '@/utils/detail-inspector'
 import {
   libraryPlaylistPlaceholder,
   type LibraryPlaylistPlaceholder,
 } from '@/utils/detail-placeholders/library-playlist'
-import { detailRequestSignal, detailRetry } from '@/utils/detail-request'
 import {
-  fetchLibraryPlaylist,
   fetchLibraryPlaylistEntries,
   filterItemsLabel,
   libraryCreatorLabels,
@@ -49,8 +48,8 @@ import {
   libraryPlaylistEntriesKey,
   libraryPlaylistFacts,
   libraryPlaylistFilterHref,
-  libraryPlaylistKey,
   libraryPlaylistNouns,
+  libraryPlaylistOptions,
   playableLibrary,
   repeatsNoticeText,
   type PlayableLibrary,
@@ -62,10 +61,7 @@ import {
 } from '@/utils/subscriptions'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailArt } from './detail-frame'
-import {
-  useDetailInspector,
-  useInspectorPage,
-} from './detail-inspector-context'
+import { useDetailInspector } from './detail-inspector-context'
 import { DetailLink } from './detail-link'
 import { DetailMore } from './detail-more'
 import { ItemMore } from './item-more'
@@ -180,12 +176,7 @@ export function LibraryPlaylistDetail({
   onDeleted?: () => void
 }) {
   const { apiBaseUrl } = useConfig()
-  const query = useQuery({
-    queryKey: libraryPlaylistKey(id),
-    queryFn: ({ signal }) =>
-      fetchLibraryPlaylist(apiBaseUrl, id, detailRequestSignal(signal)),
-    retry: detailRetry,
-  })
+  const query = useQuery(libraryPlaylistOptions(apiBaseUrl, id))
   const placeholder = useDetailPlaceholder(
     libraryPlaylistPlaceholder,
     id,
@@ -230,10 +221,7 @@ function LibraryPlaylistPlaceholderView({
   failed: boolean
   retry: () => Promise<unknown>
 }) {
-  const setCrumb = useInspectorPage()?.setCrumb
-  useEffect(() => {
-    if (setCrumb) setCrumb({ title: playlist.name })
-  }, [setCrumb, playlist.name])
+  usePlaceholderCrumb({ title: playlist.name })
   return (
     <article className="dtl-detail">
       {failed && (

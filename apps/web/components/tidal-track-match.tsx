@@ -48,6 +48,7 @@ import {
   formatItemCount,
 } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
+import { mediaDetailOptions } from '@/utils/detail-queries'
 import { providerLogoUrl } from '@/utils/provider-logos'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
@@ -511,17 +512,12 @@ export function libraryAlbumUpcs(album: z.infer<typeof AlbumDetailSchema>) {
 export function useLibraryAlbumUpcs(albumId: string | null | undefined) {
   const { apiBaseUrl } = useConfig()
   const album = useQuery({
-    queryKey: ['album', albumId],
+    ...mediaDetailOptions(apiBaseUrl, 'album', albumId ?? ''),
     enabled: Boolean(albumId),
-    queryFn: ({ signal }) =>
-      fetchApiData(
-        apiBaseUrl,
-        `/api/v1/albums/${encodeURIComponent(albumId ?? '')}`,
-        AlbumDetailSchema,
-        { signal },
-      ),
   })
-  return album.data ? libraryAlbumUpcs(album.data) : new Set<string>()
+  return album.data?.mediaType === 'album'
+    ? libraryAlbumUpcs(album.data)
+    : new Set<string>()
 }
 
 function candidateTitle(candidate: TidalTrackCandidate) {

@@ -51,6 +51,7 @@ import {
   formatItemCount,
 } from '@repo/ui/lib/format'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
+import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { fetchApiData } from '@/utils/api'
 import { detailRequestSignal, detailRetry } from '@/utils/detail-request'
@@ -105,11 +106,7 @@ import { youtubeScheduleLabels } from '@/utils/youtube'
 import { errorMessage } from './lastfm-sync'
 import { usePlayback, usePlaybackControls } from './playback-provider'
 import { queueButtonRequest, usePlaybackPair } from './playback-button-feedback'
-import {
-  useDetailInspector,
-  useDetailView,
-  useInspectorPage,
-} from './detail-inspector-context'
+import { useDetailInspector, useDetailView } from './detail-inspector-context'
 import { DetailLink } from './detail-link'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailArt, DetailTabs } from './detail-frame'
@@ -1100,10 +1097,7 @@ function PlaylistPlaceholderView({
   failed: boolean
   retry: () => Promise<unknown>
 }) {
-  const setCrumb = useInspectorPage()?.setCrumb
-  useEffect(() => {
-    if (setCrumb) setCrumb({ title: playlist.name })
-  }, [setCrumb, playlist.name])
+  usePlaceholderCrumb({ title: playlist.name })
   return (
     <article className="dtl-detail">
       {failed && (

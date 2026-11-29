@@ -24,14 +24,14 @@ import { clientQueryDefaults } from '@/utils/query-cache'
 import {
   createLibraryPlaylist,
   deleteLibraryPlaylist,
-  fetchLibraryPlaylist,
   fetchAllLibraryPlaylists,
   invalidateLibraryPlaylists,
   libraryBrowsePaths,
   libraryPlaylistKey,
+  libraryPlaylistReadRetry,
+  libraryPlaylistOptions,
   libraryPlaylistsKey,
   libraryPlaylistSuggestions,
-  playlistNotFound,
   SMART_PLAYLIST_PARAM,
   updateLibraryPlaylistView,
 } from '@/utils/library-playlists'
@@ -146,11 +146,10 @@ export function useSmartPlaylistBrowse({
   const enabled = browseHasSmartPlaylists(library) && !host.embedded
   const id = host.params.get(SMART_PLAYLIST_PARAM)
   const openRead = useQuery({
-    queryKey: libraryPlaylistKey(id ?? ''),
-    queryFn: ({ signal }) => fetchLibraryPlaylist(apiBaseUrl, id ?? '', signal),
+    ...libraryPlaylistOptions(apiBaseUrl, id ?? ''),
     enabled: enabled && Boolean(id),
     ...clientQueryDefaults,
-    retry: (count, error) => !playlistNotFound(error) && count < 2,
+    retry: libraryPlaylistReadRetry,
     retryOnMount: false,
   })
   const current =

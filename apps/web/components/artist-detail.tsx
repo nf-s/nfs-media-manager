@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useContext, useEffect, useState, type ReactNode } from 'react'
 import { useDetailPerformance } from '@/hooks/useDetailPerformance'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
+import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { z } from 'zod'
 import { Disc3, UserRound } from 'lucide-react'
@@ -67,7 +68,6 @@ import { CreatorDetailState } from './creator-detail-state'
 import {
   InspectorEntryContext,
   useDetailInspector,
-  useInspectorPage,
 } from './detail-inspector-context'
 import { DetailMore } from './detail-more'
 import {
@@ -645,10 +645,7 @@ function ArtistPlaceholderView({
   failed: boolean
   retry: () => Promise<unknown>
 }) {
-  const setCrumb = useInspectorPage()?.setCrumb
-  useEffect(() => {
-    if (setCrumb) setCrumb({ title: artist.name })
-  }, [setCrumb, artist.name])
+  usePlaceholderCrumb({ title: artist.name })
   return (
     <article className="dtl-detail">
       {failed && <CreatorDetailState partial retry={retry} subject="artist" />}

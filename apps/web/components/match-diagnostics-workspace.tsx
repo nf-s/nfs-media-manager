@@ -18,7 +18,6 @@ import type {
 import {
   getTrackBrowseValues,
   isImportedSpotifyMatch,
-  TrackDetailSchema,
   type TrackListItem,
 } from '@repo/schemas/tracks'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
@@ -45,7 +44,7 @@ import {
 } from '@repo/ui/lib/format'
 import { tableHeaderHeight, useVirtualTable } from '@/hooks/useVirtualTable'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
-import { fetchApiData } from '@/utils/api'
+import { trackDetailOptions } from '@/utils/detail-queries'
 import { unconfirmedWrite } from '@/utils/write-feedback'
 import { defaultColumnWidth } from '@/utils/column-widths'
 import {
@@ -532,29 +531,15 @@ function MatchTrackMerge({
   const { apiBaseUrl } = useConfig()
   const { sourceId, targetId, correction } = selection
   const source = useQuery({
-    queryKey: ['track', sourceId],
+    ...trackDetailOptions(apiBaseUrl, sourceId),
     staleTime: 0,
     refetchOnWindowFocus: false,
-    queryFn: ({ signal }) =>
-      fetchApiData(
-        apiBaseUrl,
-        `/api/v1/tracks/${encodeURIComponent(sourceId)}`,
-        TrackDetailSchema,
-        { signal },
-      ),
   })
   const target = useQuery({
-    queryKey: ['track', targetId],
+    ...trackDetailOptions(apiBaseUrl, targetId ?? ''),
     enabled: targetId !== undefined,
     staleTime: 0,
     refetchOnWindowFocus: false,
-    queryFn: ({ signal }) =>
-      fetchApiData(
-        apiBaseUrl,
-        `/api/v1/tracks/${encodeURIComponent(targetId ?? '')}`,
-        TrackDetailSchema,
-        { signal },
-      ),
   })
   const unavailable =
     source.isError ||

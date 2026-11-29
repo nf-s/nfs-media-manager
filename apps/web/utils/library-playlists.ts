@@ -1,4 +1,4 @@
-import type { QueryClient } from '@tanstack/react-query'
+import { queryOptions, type QueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
 import {
   albumBrowseFields,
@@ -46,6 +46,7 @@ import {
 } from '@repo/schemas/library-playlists'
 import { formatCount, formatDate, formatItemCount } from '@repo/ui/lib/format'
 import { fetchApiData } from './api'
+import { detailRequestSignal, detailRetry } from './detail-request'
 import type {
   FilterSuggestion,
   SmartPlaylistSuggestion,
@@ -562,6 +563,25 @@ export function fetchLibraryPlaylist(
   return fetchApiData(apiBaseUrl, path(id), LibraryPlaylistDetailSchema, {
     signal,
   })
+}
+
+/**
+ * The playlist read that its detail, its page and the playlist names share:
+ * whichever mounts first starts it, so each spreads these options and it
+ * ends within `detailRequestSignal`'s time limit.
+ */
+export function libraryPlaylistOptions(apiBaseUrl: string, id: string) {
+  return queryOptions({
+    queryKey: libraryPlaylistKey(id),
+    queryFn: ({ signal }) =>
+      fetchLibraryPlaylist(apiBaseUrl, id, detailRequestSignal(signal)),
+    retry: detailRetry,
+  })
+}
+
+/** Retries a playlist read twice, except after the time limit or a not found answer. */
+export function libraryPlaylistReadRetry(count: number, error: unknown) {
+  return !playlistNotFound(error) && count < 2 && detailRetry(count, error)
 }
 
 /** PL-12: a page of entries in position order. */

@@ -19,7 +19,7 @@ import {
   type TidalSimilarKind,
   type TidalSimilarSource,
 } from '@repo/schemas/tidal'
-import { TrackDetailSchema, type TrackDetail } from '@repo/schemas/tracks'
+import type { TrackDetail } from '@repo/schemas/tracks'
 import { Section } from '@repo/ui/components/ds/facts'
 import { Card, CardGrid, CardTitle } from '@repo/ui/components/ds/card'
 import { Notice, State } from '@repo/ui/components/ds/feedback'
@@ -61,6 +61,7 @@ import {
 import { gridCardMin, type BrowseView } from '@/utils/media-grid'
 import { useNestedGridDensity } from '@/hooks/useGridDensity'
 import { fetchApiData } from '@/utils/api'
+import { trackDetailOptions } from '@/utils/detail-queries'
 import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
 import { invalidateManualMediaAddition } from '@/utils/manual-media-add'
 import { clientCacheStaleTime } from '@/utils/query-cache'
@@ -1098,16 +1099,7 @@ export function SimilarBody({
 /** The track as the TIDAL review shows it, from its cached detail. */
 function useReviewTrack(id: string, enabled: boolean) {
   const { apiBaseUrl } = useConfig()
-  const detail = useQuery({
-    queryKey: ['track', id],
-    enabled,
-    queryFn: () =>
-      fetchApiData(
-        apiBaseUrl,
-        `/api/v1/tracks/${encodeURIComponent(id)}`,
-        TrackDetailSchema,
-      ),
-  })
+  const detail = useQuery({ ...trackDetailOptions(apiBaseUrl, id), enabled })
   return detail.data ? reviewTrack(detail.data) : null
 }
 

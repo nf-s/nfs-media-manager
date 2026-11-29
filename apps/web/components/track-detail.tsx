@@ -1,9 +1,10 @@
 'use client'
 
 import { useSearchParams } from 'next/navigation'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useDetailPerformance } from '@/hooks/useDetailPerformance'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
+import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { useQuery } from '@tanstack/react-query'
 import { musicDisplayTags } from '@repo/schemas/music-tags'
 import {
@@ -14,7 +15,6 @@ import {
   type BrowseFilter,
 } from '@repo/schemas/browse'
 import {
-  TrackDetailSchema,
   trackSourceLabels,
   trackSpotifyMatchLabels,
   type TrackDetail,
@@ -35,8 +35,7 @@ import {
   formatTrackLength,
 } from '@repo/ui/lib/format'
 import { useConfig } from './providers'
-import { fetchApiData } from '@/utils/api'
-import { detailRequestSignal, detailRetry } from '@/utils/detail-request'
+import { trackDetailOptions } from '@/utils/detail-queries'
 import {
   trackPlaceholder,
   type TrackPlaceholder,
@@ -56,7 +55,6 @@ import {
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import type { BrowseFilterHref } from '@/utils/browse-items'
 import { CreatorDetailState } from './creator-detail-state'
-import { useInspectorPage } from './detail-inspector-context'
 import { DetailLink } from './detail-link'
 
 import { DetailTabs, FilterPill, useDetailTab } from './detail-frame'
@@ -629,17 +627,7 @@ export default function TrackDetailView({
   onMerged?: (targetId: string, tab?: 'sources') => void
 }) {
   const { apiBaseUrl } = useConfig()
-  const detail = useQuery({
-    queryKey: ['track', id],
-    queryFn: ({ signal }) =>
-      fetchApiData(
-        apiBaseUrl,
-        `/api/v1/tracks/${encodeURIComponent(id)}`,
-        TrackDetailSchema,
-        { signal: detailRequestSignal(signal) },
-      ),
-    retry: detailRetry,
-  })
+  const detail = useQuery(trackDetailOptions(apiBaseUrl, id))
   const placeholder = useDetailPlaceholder(
     trackPlaceholder,
     id,
@@ -694,10 +682,7 @@ function TrackPlaceholderView({
   onFilter?: OnFilter
   filterHref: BrowseFilterHref
 }) {
-  const setCrumb = useInspectorPage()?.setCrumb
-  useEffect(() => {
-    if (setCrumb) setCrumb({ title: track.title })
-  }, [setCrumb, track.title])
+  usePlaceholderCrumb({ title: track.title })
   const reference = trackAlbumReference(track)
   const albumName = trackAlbumName(track, reference)
   const album =

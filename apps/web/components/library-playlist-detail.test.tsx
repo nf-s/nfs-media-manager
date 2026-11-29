@@ -2,17 +2,24 @@ import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  hashKey,
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from '@tanstack/react-query'
 import {
   PathnameContext,
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import {
   LibraryPlaylistDetailSchema,
   LibraryPlaylistEntriesPageSchema,
   type LibraryPlaylistLibrary,
 } from '@repo/schemas/library-playlists'
 import { LibraryPlaylistDetail } from './library-playlist-detail'
+import LibraryPlaylistPageClient from './pages/library-playlist-page-client'
 import { ConfigContext } from './providers'
 import {
   libraryPlaylistEntriesKey,
@@ -486,6 +493,81 @@ test('a request that never answers ends in the failure state after the time limi
   assert.equal(query.state.error?.name, 'TimeoutError')
   assert.equal(fetches.mock.callCount(), 1)
   const html = renderView(client, record.id)
+  assert.match(html, /Listed shift/)
+  assert.match(html, /Could not load the rest of this playlist\./)
+  assert.doesNotMatch(html, /aria-label="Loading/)
+})
+
+test('a request the page starts ends in the failure state after the time limit', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const observers = t.mock.method(QueryObserver.prototype, 'setOptions')
+  const client = new QueryClient({
+    defaultOptions: { queries: { retryOnMount: false } },
+  })
+  seedRow(client)
+  const fetches = t.mock.method(
+    globalThis,
+    'fetch',
+    (_url: string, init: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init.signal
+        signal?.addEventListener('abort', () => reject(signal.reason))
+      }),
+  )
+  const noNavigation = () => undefined
+  const router = {
+    back: noNavigation,
+    forward: noNavigation,
+    refresh: noNavigation,
+    hmrRefresh: noNavigation,
+    push: noNavigation,
+    replace: noNavigation,
+    prefetch: noNavigation,
+  }
+  const renderPage = () =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <ConfigContext.Provider
+          value={{
+            appUrl: 'http://localhost:3001',
+            apiBaseUrl: 'http://localhost:4001',
+          }}
+        >
+          <AppRouterContext.Provider value={router}>
+            <PathnameContext.Provider value={`/playlists/${record.id}`}>
+              <SearchParamsContext.Provider value={new URLSearchParams()}>
+                <LibraryPlaylistPageClient playlistId={record.id} />
+              </SearchParamsContext.Provider>
+            </PathnameContext.Provider>
+          </AppRouterContext.Provider>
+        </ConfigContext.Provider>
+      </QueryClientProvider>,
+    )
+  assert.match(renderPage(), /Listed shift/)
+  // The page's observer is created first. After a commit its options are the
+  // query's (effects run child first), so a refetch runs its function.
+  const key = hashKey(libraryPlaylistKey(record.id))
+  const page = observers.mock.calls
+    .map((call) => call.this)
+    .find(
+      (observer) =>
+        observer instanceof QueryObserver &&
+        hashKey(observer.options.queryKey) === key,
+    )
+  assert.ok(page instanceof QueryObserver)
+  const query = client
+    .getQueryCache()
+    .find({ queryKey: libraryPlaylistKey(record.id), exact: true })
+  assert.ok(query)
+  const request = page.refetch()
+  await flush()
+  t.mock.timers.tick(DETAIL_REQUEST_TIMEOUT_MS)
+  await flush()
+  await request
+  assert.equal(query.state.status, 'error')
+  assert.equal(query.state.error?.name, 'TimeoutError')
+  assert.equal(fetches.mock.callCount(), 1)
+  const html = renderPage()
   assert.match(html, /Listed shift/)
   assert.match(html, /Could not load the rest of this playlist\./)
   assert.doesNotMatch(html, /aria-label="Loading/)

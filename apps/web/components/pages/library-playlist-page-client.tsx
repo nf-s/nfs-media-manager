@@ -8,8 +8,7 @@ import { DetailPage } from '../detail-frame'
 import { useLibraryView } from '../media-scope'
 import { useConfig } from '../providers'
 import {
-  fetchLibraryPlaylist,
-  libraryPlaylistKey,
+  libraryPlaylistOptions,
   playlistLibraryForView,
   playlistLibraryViews,
 } from '@/utils/library-playlists'
@@ -24,11 +23,7 @@ export default function LibraryPlaylistPageClient({
   const { apiBaseUrl } = useConfig()
   const router = useRouter()
   const view = useLibraryView()
-  const playlist = useQuery({
-    queryKey: libraryPlaylistKey(playlistId),
-    queryFn: ({ signal }) =>
-      fetchLibraryPlaylist(apiBaseUrl, playlistId, signal),
-  })
+  const playlist = useQuery(libraryPlaylistOptions(apiBaseUrl, playlistId))
   const library = playlist.data?.library
   // The page belongs to the playlist's library, which the URL names.
   useEffect(() => {
