@@ -2,6 +2,7 @@
 
 import { Button } from '@repo/ui/components/ui/button'
 import { Section } from '@repo/ui/components/ds/facts'
+import { Progress } from '@repo/ui/components/ds/meter'
 import { Segmented } from '@repo/ui/components/ds/segmented'
 import { formatCount, formatDateTime } from '@repo/ui/lib/format'
 import { retryDeviceStore } from '@/utils/device-store/bootstrap'
@@ -14,6 +15,7 @@ import {
 import {
   useDeviceStoreStatus,
   type DeviceStoreStatus,
+  type FillFigures,
 } from '@/utils/device-store/status'
 
 const options: { value: Setting; label: string }[] = [
@@ -33,6 +35,24 @@ export const storeErrorText: Record<StoreError, string> = {
   'removal-failed': 'The browser could not delete the library copy.',
   unreachable: 'The server could not be reached.',
   failed: 'The copy could not be updated.',
+}
+
+/** Rows saved, of the total when known; saved never exceeds the total shown. */
+function fillCount({ rows, total }: FillFigures): string {
+  return total === null
+    ? formatCount(rows)
+    : `${formatCount(rows)} of ${formatCount(Math.max(total, rows))}`
+}
+
+/** The fill's figures the line states, when the copy is filling or a fill failed. */
+function shownFill(
+  setting: Setting,
+  status: DeviceStoreStatus,
+): FillFigures | undefined {
+  if (setting === 'off') return undefined
+  if (status.state === 'filling') return status
+  if (status.state === 'error') return status.fill
+  return undefined
 }
 
 /** The state line under the setting (DEVICE-42). */
@@ -59,16 +79,48 @@ export function deviceStoreStatusText(
     case 'waiting-for-feed':
       return 'The server is still preparing the copy. Browse pages read from the server until it is ready.'
     case 'filling':
-      return `Filling: ${formatCount(status.rows)} rows saved. Browse pages read from the server until it is full.`
+      return `Filling: ${fillCount(status)} rows saved. Browse pages read from the server until it is full.`
     case 'ready':
       return status.failed === undefined
         ? `Ready. Last synced ${formatDateTime(status.syncedAt)}.`
         : `Ready. Last synced ${formatDateTime(status.syncedAt)}. The last sync failed. ${storeErrorText[status.failed]}`
     case 'error':
-      return `${storeErrorText[status.error]} Browse pages read from the server.`
+      return status.fill === undefined
+        ? `${storeErrorText[status.error]} Browse pages read from the server.`
+        : `${storeErrorText[status.error]} ${fillCount(status.fill)} rows are saved. Browse pages read from the server.`
     case 'signed-out':
       return 'Signed out.'
   }
+}
+
+/** The state line, the fill's progress when its total is known, and Retry after a failure. */
+export function DeviceStoreState({
+  setting,
+  status,
+}: {
+  setting: Setting
+  status: DeviceStoreStatus
+}) {
+  const fill = shownFill(setting, status)
+  return (
+    <>
+      <p className="ds-help" role="status">
+        {deviceStoreStatusText(setting, status)}
+      </p>
+      {fill !== undefined && fill.total !== null && (
+        <Progress
+          done={fill.rows}
+          total={Math.max(fill.total, fill.rows)}
+          compact
+        />
+      )}
+      {setting === 'on' && status.state === 'error' && (
+        <Button size="md" onClick={retryDeviceStore}>
+          Retry
+        </Button>
+      )}
+    </>
+  )
 }
 
 /** Whether Browse pages read the copy of the library saved in this browser. */
@@ -83,14 +135,7 @@ export function DeviceStoreSetting() {
         options={options}
         onChange={setDeviceStoreSetting}
       />
-      <p className="ds-help" role="status">
-        {deviceStoreStatusText(setting, status)}
-      </p>
-      {setting === 'on' && status.state === 'error' && (
-        <Button size="md" onClick={retryDeviceStore}>
-          Retry
-        </Button>
-      )}
+      <DeviceStoreState setting={setting} status={status} />
     </Section>
   )
 }

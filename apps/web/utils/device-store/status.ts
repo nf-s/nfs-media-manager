@@ -1,6 +1,9 @@
 import { useSyncExternalStore } from 'react'
 import type { StoreError } from './protocol'
 
+/** Rows a fill has saved, of the feed's live rows when the server says. */
+export type FillFigures = { rows: number; total: number | null }
+
 /** What the setting shows about the copy in this tab (DEVICE-42). */
 export type DeviceStoreStatus =
   | { state: 'off' }
@@ -12,9 +15,11 @@ export type DeviceStoreStatus =
   | { state: 'other-tab' }
   /** The server has not finished building its feed. */
   | { state: 'waiting-for-feed' }
-  | { state: 'filling'; rows: number }
+  /** `total` is the feed's live rows; null when the server has not said. */
+  | { state: 'filling'; rows: number; total: number | null }
   | { state: 'ready'; syncedAt: number | null; failed?: StoreError }
-  | { state: 'error'; error: StoreError }
+  /** `fill` keeps the last figures of a fill the failure interrupted. */
+  | { state: 'error'; error: StoreError; fill?: FillFigures }
   /** The session ended and the copy was deleted. */
   | { state: 'signed-out' }
 

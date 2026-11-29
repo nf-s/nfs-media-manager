@@ -1,7 +1,7 @@
 import { mayBeLibraryRead } from '@repo/library-source/paths'
 import type { StoreError } from './protocol'
 import type { DeviceAnswer, DeviceSeam } from './seam'
-import type { DeviceStoreStatus } from './status'
+import type { DeviceStoreStatus, FillFigures } from './status'
 
 /** How often a visible tab syncs (DEVICE-43). */
 export const SYNC_INTERVAL_MS = 60_000
@@ -27,7 +27,13 @@ export type SyncReason =
   | 'retry'
 
 export type HostOpenResult =
-  | { kind: 'opened'; ready: boolean; syncedAt: number | null }
+  | {
+      kind: 'opened'
+      ready: boolean
+      syncedAt: number | null
+      /** The rows an unfinished fill has saved; null when no fill is under way. */
+      fillRows: number | null
+    }
   | { kind: 'unavailable' }
   | { kind: 'failed'; error: StoreError }
   | { kind: 'stopped' }
@@ -53,7 +59,11 @@ export type HostEvents = {
   otherTab(): void
   /** The feed answered: this session may read the library. */
   verified(): void
-  progress(progress: { phase: 'snapshot' | 'changes'; rows: number }): void
+  /** `fill` is set while the sync fills the copy; `total` is null when the server does not say. */
+  progress(progress: {
+    phase: 'snapshot' | 'changes'
+    fill: { saved: number; total: number | null } | null
+  }): void
 }
 
 /** The Worker side as the controller sees it; tests give a fake. */
@@ -161,6 +171,8 @@ export function createDeviceController(
   let verified = false
   let syncedAt: number | null = null
   let lastFailure: StoreError | undefined
+  /** The last figures of a fill seen since opening, kept through a failed sync. */
+  let fillFigures: FillFigures | undefined
   /** The feed's rows do not match this page's schemas: no sync until Retry or a reload. */
   let incompatible = false
   let pendingWrites = 0
@@ -232,6 +244,7 @@ export function createDeviceController(
       case 'synced': {
         ready = true
         filling = false
+        fillFigures = undefined
         verified = true
         failures = 0
         lastFailure = undefined
@@ -278,7 +291,12 @@ export function createDeviceController(
           ready = false
         }
         if (ready) publishReady()
-        else publish({ state: 'error', error: outcome.error })
+        else
+          publish(
+            fillFigures === undefined
+              ? { state: 'error', error: outcome.error }
+              : { state: 'error', error: outcome.error, fill: fillFigures },
+          )
         openGate()
         if (!incompatible) scheduleRetry(failureDelay())
         return false
@@ -318,13 +336,12 @@ export function createDeviceController(
       verified = true
       openGate()
     },
-    progress({ phase, rows }) {
-      if (stopped) return
-      if (phase === 'snapshot') {
-        filling = true
-        ready = false
-      }
-      if (filling) publish({ state: 'filling', rows })
+    progress({ fill }) {
+      if (stopped || fill === null) return
+      filling = true
+      ready = false
+      fillFigures = { rows: fill.saved, total: fill.total }
+      publish({ state: 'filling', ...fillFigures })
     },
   }
 
@@ -347,9 +364,13 @@ export function createDeviceController(
         opened = true
         ready = result.ready
         syncedAt = result.syncedAt
+        fillFigures =
+          ready || result.fillRows === null
+            ? undefined
+            : { rows: result.fillRows, total: null }
         if (ready) publishReady()
         else {
-          publish({ state: 'filling', rows: 0 })
+          publish({ state: 'filling', rows: result.fillRows ?? 0, total: null })
           openGate()
         }
         interval = setInterval(() => {
@@ -386,6 +407,7 @@ export function createDeviceController(
     host = undefined
     opened = false
     ready = false
+    fillFigures = undefined
     stopping = Promise.resolve()
       .then(() => current?.destroy())
       .then(

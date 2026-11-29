@@ -64,6 +64,8 @@ export const WorkerMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('opened'),
     ready: z.boolean(),
     syncedAt: z.number().nullable(),
+    /** The rows an unfinished fill has saved; null when no fill is under way. */
+    fillRows: z.number().int().nonnegative().nullable(),
   }),
   z.object({
     type: z.literal('open-failed'),
@@ -85,7 +87,16 @@ export const WorkerMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('progress'),
     phase: z.enum(['snapshot', 'changes']),
-    rows: z.number().int().nonnegative(),
+    /**
+     * Set while the sync fills the copy: the rows the copy holds and the
+     * feed's live rows (null when the server does not say).
+     */
+    fill: z
+      .object({
+        saved: z.number().int().nonnegative(),
+        total: z.number().int().nonnegative().nullable(),
+      })
+      .nullable(),
   }),
   z.object({
     type: z.literal('synced'),

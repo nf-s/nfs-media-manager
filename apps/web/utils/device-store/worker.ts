@@ -3,6 +3,7 @@ import { DeviceChangesResponseSchema } from '@repo/schemas/device'
 import {
   createDeviceLibrarySource,
   openStore,
+  readSavedFillRows,
   readSource,
   readStoreStatus,
   resolveLibraryRead,
@@ -106,10 +107,16 @@ async function open(baseUrl: string) {
   try {
     await openStore(opened.driver)
     const status = await readStoreStatus(opened.driver)
+    const fillRows = await readSavedFillRows(opened.driver)
     source = createDeviceLibrarySource(opened.driver, {
       now: () => new Date(),
     })
-    post({ type: 'opened', ready: status.ready, syncedAt: status.syncedAt })
+    post({
+      type: 'opened',
+      ready: status.ready,
+      syncedAt: status.syncedAt,
+      fillRows,
+    })
   } catch (error) {
     fail(error, 'unreadable')
   }
@@ -181,7 +188,13 @@ async function runSync(): Promise<SyncOutcome> {
         post({
           type: 'progress',
           phase: progress.phase,
-          rows: progress.rowsApplied,
+          fill:
+            progress.fill === null
+              ? null
+              : {
+                  saved: progress.fill.rowsSaved,
+                  total: progress.fill.rowsTotal,
+                },
         }),
     })
     if (result.status === 'feed-not-ready') return { outcome: 'feed-not-ready' }

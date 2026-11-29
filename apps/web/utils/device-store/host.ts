@@ -84,6 +84,7 @@ export function createWorkerHost(apiBaseUrl: string): DeviceStoreHost {
           kind: 'opened',
           ready: message.ready,
           syncedAt: message.syncedAt,
+          fillRows: message.fillRows,
         })
         opening = undefined
         return
@@ -112,7 +113,7 @@ export function createWorkerHost(apiBaseUrl: string): DeviceStoreHost {
         events?.verified()
         return
       case 'progress':
-        events?.progress({ phase: message.phase, rows: message.rows })
+        events?.progress({ phase: message.phase, fill: message.fill })
         return
       case 'synced':
         take(syncs, message.id)?.(message.result)

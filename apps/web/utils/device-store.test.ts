@@ -78,7 +78,7 @@ function fakeHost(overrides: Partial<DeviceStoreHost> = {}): FakeHost {
     nextSync: async () => synced,
     async open(events) {
       host.events = events
-      return { kind: 'opened', ready: true, syncedAt: 1 }
+      return { kind: 'opened', ready: true, syncedAt: 1, fillRows: null }
     },
     isLibraryRead: (path) => path.startsWith('/api/v1/tracks/'),
     async read(path) {
@@ -511,7 +511,7 @@ test('an unfilled copy and a feed that is not built leave reads on the API', asy
   const host = fakeHost({
     async open(events) {
       host.events = events
-      return { kind: 'opened', ready: false, syncedAt: null }
+      return { kind: 'opened', ready: false, syncedAt: null, fillRows: null }
     },
   })
   host.nextSync = async () => ({ outcome: 'feed-not-ready' })
@@ -1012,17 +1012,21 @@ test('rows the client schema rejects end the fill not ready, with no refill unti
   const host = fakeHost({
     async open(events) {
       host.events = events
-      return { kind: 'opened', ready: false, syncedAt: null }
+      return { kind: 'opened', ready: false, syncedAt: null, fillRows: null }
     },
   })
   host.nextSync = async () => {
-    host.events?.progress({ phase: 'snapshot', rows: 500 })
+    host.events?.progress({
+      phase: 'snapshot',
+      fill: { saved: 500, total: 2_000 },
+    })
     return { outcome: 'failed', error: 'version-mismatch' }
   }
   const { controller, statuses } = await startController(t, host)
   assert.deepEqual(statuses.at(-1), {
     state: 'error',
     error: 'version-mismatch',
+    fill: { rows: 500, total: 2_000 },
   })
   assert.equal(host.syncs, 1)
   await fetchApiData('', countPath, CountSchema)
@@ -1062,6 +1066,152 @@ test('a ready copy whose change rows the client rejects stops serving', async (t
   await fetchApiData('', countPath, CountSchema)
   assert.deepEqual(host.reads, [])
   assert.equal(calls.length, 1)
+})
+
+/** A copy whose fill was interrupted after saving `fillRows` rows. */
+function fillingHost(fillRows: number | null) {
+  const host = fakeHost({
+    async open(events) {
+      host.events = events
+      return { kind: 'opened', ready: false, syncedAt: null, fillRows }
+    },
+  })
+  return host
+}
+
+test('an interrupted fill shows its saved rows on opening, before any sync reports', async (t) => {
+  mockApi(t)
+  const host = fillingHost(120_000)
+  let releaseSync: () => void = () => undefined
+  host.nextSync = () =>
+    new Promise((resolve) => {
+      releaseSync = () => resolve(synced)
+    })
+  const { statuses } = await startController(t, host)
+  assert.deepEqual(statuses.at(-1), {
+    state: 'filling',
+    rows: 120_000,
+    total: null,
+  })
+  releaseSync()
+  await settle()
+  assert.equal(statuses.at(-1)?.state, 'ready')
+})
+
+test('a copy with no fill under way opens filling from zero', async (t) => {
+  mockApi(t)
+  const host = fillingHost(null)
+  host.nextSync = async () => ({ outcome: 'feed-not-ready' })
+  const { statuses } = await startController(t, host)
+  assert.deepEqual(statuses.slice(1, 2), [
+    { state: 'filling', rows: 0, total: null },
+  ])
+})
+
+test('progress during a fill states rows and total; progress outside a fill states nothing', async (t) => {
+  mockApi(t)
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const host = fillingHost(120_000)
+  host.nextSync = async () => {
+    host.events?.progress({
+      phase: 'snapshot',
+      fill: { saved: 120_000, total: 275_000 },
+    })
+    host.events?.progress({
+      phase: 'snapshot',
+      fill: { saved: 130_000, total: 275_000 },
+    })
+    return { outcome: 'failed', error: 'unreachable' }
+  }
+  const { controller, statuses } = await startController(t, host)
+  assert.deepEqual(
+    statuses.filter((status) => status.state === 'filling'),
+    [
+      { state: 'filling', rows: 120_000, total: null },
+      { state: 'filling', rows: 120_000, total: 275_000 },
+      { state: 'filling', rows: 130_000, total: 275_000 },
+    ],
+  )
+  // A failed sync during the fill keeps its figures in the error state.
+  assert.deepEqual(statuses.at(-1), {
+    state: 'error',
+    error: 'unreachable',
+    fill: { rows: 130_000, total: 275_000 },
+  })
+  // The fill completes: its figures are cleared, and ordinary progress states nothing.
+  host.nextSync = async () => {
+    host.events?.progress({
+      phase: 'changes',
+      fill: { saved: 275_000, total: 275_000 },
+    })
+    return synced
+  }
+  assert.equal(await controller.requestSync('retry'), true)
+  assert.equal(statuses.at(-1)?.state, 'ready')
+  const count = statuses.length
+  host.nextSync = async () => {
+    host.events?.progress({ phase: 'changes', fill: null })
+    return { outcome: 'failed', error: 'version-mismatch' }
+  }
+  await controller.requestSync('interval')
+  assert.equal(statuses.length, count + 1)
+  assert.deepEqual(statuses.at(-1), {
+    state: 'error',
+    error: 'version-mismatch',
+  })
+})
+
+test('a fill interrupted before any progress keeps its opened figure through a failed sync', async (t) => {
+  mockApi(t)
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const host = fillingHost(40_000)
+  host.nextSync = async () => ({ outcome: 'failed', error: 'unreachable' })
+  const { statuses } = await startController(t, host)
+  assert.deepEqual(statuses.at(-1), {
+    state: 'error',
+    error: 'unreachable',
+    fill: { rows: 40_000, total: null },
+  })
+})
+
+test('the state line states the fill as rows saved of the total', () => {
+  assert.equal(
+    deviceStoreStatusText('on', {
+      state: 'filling',
+      rows: 120_000,
+      total: 275_000,
+    }),
+    'Filling: 120,000 of 275,000 rows saved. Browse pages read from the server until it is full.',
+  )
+  assert.equal(
+    deviceStoreStatusText('on', {
+      state: 'filling',
+      rows: 120_000,
+      total: null,
+    }),
+    'Filling: 120,000 rows saved. Browse pages read from the server until it is full.',
+  )
+  // Saved never exceeds the total shown.
+  assert.equal(
+    deviceStoreStatusText('on', { state: 'filling', rows: 300, total: 200 }),
+    'Filling: 300 of 300 rows saved. Browse pages read from the server until it is full.',
+  )
+  assert.equal(
+    deviceStoreStatusText('on', {
+      state: 'error',
+      error: 'unreachable',
+      fill: { rows: 120_000, total: 275_000 },
+    }),
+    `${storeErrorText.unreachable} 120,000 of 275,000 rows are saved. Browse pages read from the server.`,
+  )
+  assert.equal(
+    deviceStoreStatusText('on', {
+      state: 'error',
+      error: 'unreachable',
+      fill: { rows: 120_000, total: null },
+    }),
+    `${storeErrorText.unreachable} 120,000 rows are saved. Browse pages read from the server.`,
+  )
 })
 
 test('the state line shows a fixed sentence for each failure, never exception text', () => {
