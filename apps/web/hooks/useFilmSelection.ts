@@ -32,11 +32,12 @@ export function useFilmSelection(
   const { apiBaseUrl } = useConfig()
   const fields = useQuery({
     queryKey: [`${mediaType}-fields`],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         `/api/v1/${resource}/fields`,
         z.array(BrowseFieldSchema),
+        { signal },
       ),
   })
   const facets = useBrowseFacets(

@@ -55,11 +55,12 @@ function useProviderActivity(
   const client = useQueryClient()
   return useQuery({
     queryKey: ['provider-activity', provider.id, range],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         `/api/v1/providers/${encodeURIComponent(provider.id)}/activity?range=${range}`,
         ProviderActivitySchema,
+        { signal },
       ),
     refetchInterval: () => whileJobsRun(client),
   })
@@ -70,11 +71,12 @@ function useProviderRequestSeries(provider: Pick<ProviderSummary, 'id'>) {
   const client = useQueryClient()
   return useQuery({
     queryKey: ['provider-activity', provider.id, 'daily'],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         `/api/v1/providers/${encodeURIComponent(provider.id)}/requests/daily`,
         ProviderRequestSeriesSchema,
+        { signal },
       ),
     refetchInterval: () => whileJobsRun(client),
   })
@@ -164,11 +166,12 @@ export function ProviderCoverage({
   const applies = provider.mediaTypes.length > 0
   const coverage = useQuery({
     queryKey: ['provider-activity', provider.id, 'coverage'],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         `/api/v1/providers/${encodeURIComponent(provider.id)}/coverage`,
         ProviderLibraryCoverageSchema,
+        { signal },
       ),
     enabled: applies,
   })

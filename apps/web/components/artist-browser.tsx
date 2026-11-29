@@ -195,11 +195,12 @@ export default function ArtistBrowser() {
     inspector?.root?.kind === 'artist' ? inspector.root.id : null
   const fieldsQuery = useQuery({
     queryKey: [collection, 'fields'],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         `/api/v1/${collection}/fields`,
         z.array(BrowseFieldSchema),
+        { signal },
       ),
   })
   const { listening, listeningSort } = parseListeningParams(searchParams)

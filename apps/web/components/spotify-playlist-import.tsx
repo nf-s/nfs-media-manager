@@ -490,38 +490,41 @@ export default function SpotifyPlaylistImport() {
   const account = useQuery({
     queryKey: ['spotify-account'],
     staleTime: 0,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         '/api/v1/spotify/status',
         SpotifyAccountStatusSchema,
+        { signal },
       ),
   })
   const status = account.data
   const ready = Boolean(status?.connected && status.playlists)
   const imports = useQuery({
     queryKey: spotifyImportsKey,
-    refetchInterval: (query) =>
-      importsActive(query.state.data) ? 2000 : false,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         '/api/v1/spotify/playlists/imports',
         SpotifyPlaylistImportsSchema,
+        { signal },
       ),
+    refetchInterval: (query) =>
+      importsActive(query.state.data) ? 2000 : false,
   })
   // The stored list; reading it makes no Spotify request.
   const listing = useQuery({
     queryKey: spotifyListingKey,
-    enabled: ready,
-    refetchInterval: (query) =>
-      playlistJobActive(query.state.data?.job) ? 2000 : false,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         '/api/v1/spotify/playlists',
         SpotifyPlaylistListSchema,
+        { signal },
       ),
+    enabled: ready,
+    refetchInterval: (query) =>
+      playlistJobActive(query.state.data?.job) ? 2000 : false,
   })
   const authorize = useMutation({
     mutationFn: () =>

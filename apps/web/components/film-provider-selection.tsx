@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { queryOptions, useQuery } from '@tanstack/react-query'
 import { z } from 'zod'
 import {
   ProviderSummarySchema,
@@ -11,18 +11,23 @@ import { useConfig } from './providers'
 import { fetchApiData } from '@/utils/api'
 import type { MediaScope } from '@/utils/media-scope'
 
-export function useMediaProviders(mediaType: MediaScope = 'film') {
-  const { apiBaseUrl } = useConfig()
-  const [selection, setSelected] = useState<string[] | null>(null)
-  const query = useQuery({
+export function mediaProvidersOptions(apiBaseUrl: string) {
+  return queryOptions({
     queryKey: ['providers'],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         '/api/v1/providers',
         z.array(ProviderSummarySchema),
+        { signal },
       ),
   })
+}
+
+export function useMediaProviders(mediaType: MediaScope = 'film') {
+  const { apiBaseUrl } = useConfig()
+  const [selection, setSelected] = useState<string[] | null>(null)
+  const query = useQuery(mediaProvidersOptions(apiBaseUrl))
   const providers =
     query.data?.filter(
       (provider) =>

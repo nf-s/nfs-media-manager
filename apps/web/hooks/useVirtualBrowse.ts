@@ -58,7 +58,7 @@ function browseCountParams(params: URLSearchParams) {
 }
 
 /** The Browse count request for a page's parameters. */
-function browseCountOptions({
+export function browseCountOptions({
   apiBaseUrl,
   collection,
   endpoint = collection,

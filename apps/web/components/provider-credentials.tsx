@@ -34,11 +34,12 @@ export default function ProviderCredentials({
   const [draft, setDraft] = useState<Record<string, string>>({})
   const secrets = useQuery({
     queryKey: providerSecretsQueryKey(id),
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         `/api/v1/providers/${encodeURIComponent(id)}/secrets`,
         ProviderSecretsSchema,
+        { signal },
       ),
   })
   const save = useMutation({

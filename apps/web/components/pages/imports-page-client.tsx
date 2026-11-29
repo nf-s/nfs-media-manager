@@ -75,11 +75,12 @@ export default function ImportsPageClient() {
   const mediaType = useMediaScope()
   const query = useQuery({
     queryKey: ['imports', mediaType],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         `/api/v1/imports?${new URLSearchParams({ mediaType })}`,
         ImportStatusSchema,
+        { signal },
       ),
     staleTime: importIdlePollMs,
     refetchInterval: (query) => importPollInterval(query.state.data?.runs),

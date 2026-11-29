@@ -35,11 +35,12 @@ export default function JobsHealth() {
   const library = parseLibraryView(params.get('mediaType'))
   const activity = useQuery({
     queryKey: ['job-activity'],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         '/api/v1/scrape/jobs/activity',
         JobActivitySchema,
+        { signal },
       ),
     refetchInterval: (query) => jobActivityPollInterval(query.state.data),
     staleTime: 0,

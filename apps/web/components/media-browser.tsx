@@ -531,11 +531,12 @@ function MediaBrowse({
     !embedded && inspector?.root?.kind === mediaType ? inspector.root.id : null
   const fieldsQuery = useQuery({
     queryKey: [collection, 'fields'],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         `/api/v1/${collection}/fields`,
         z.array(BrowseFieldSchema),
+        { signal },
       ),
   })
   const baseFields =

@@ -299,11 +299,12 @@ function SubscriptionBrowse({
   const libraryQuery = new URLSearchParams(subscriptionLibraryParams(library))
   const fieldsQuery = useQuery({
     queryKey: [collection, 'fields'],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         `/api/v1/subscriptions/fields${libraryQuery.size ? `?${libraryQuery}` : ''}`,
         z.array(BrowseFieldSchema),
+        { signal },
       ),
   })
   const fields = orderFields(

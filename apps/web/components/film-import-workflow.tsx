@@ -83,18 +83,21 @@ export default function FilmImportWorkflow({
   const formats = useQuery({
     queryKey: ['import-formats'],
     enabled: showSourcePicker,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         '/api/v1/imports/formats',
         z.array(FileImportFormatSchema),
+        { signal },
       ),
   })
   const source = useQuery({
     queryKey: ['nfo-source'],
     enabled: kind === 'nfo',
-    queryFn: () =>
-      fetchApiData(apiBaseUrl, '/api/v1/imports/nfo-source', NfoSourceSchema),
+    queryFn: ({ signal }) =>
+      fetchApiData(apiBaseUrl, '/api/v1/imports/nfo-source', NfoSourceSchema, {
+        signal,
+      }),
   })
   const preview = useMutation({
     mutationFn: (input: z.infer<typeof FilmPreviewInputSchema>) =>

@@ -34,13 +34,14 @@ export default function AlbumPlaylists({ albumId }: { albumId: string }) {
   )
   const query = useQuery({
     queryKey: ['album-playlists', albumId],
-    refetchInterval: following ? 2000 : false,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         `/api/v1/albums/${encodeURIComponent(albumId)}/playlists`,
         AlbumPlaylistsSchema,
+        { signal },
       ),
+    refetchInterval: following ? 2000 : false,
   })
 
   const names = new Map(

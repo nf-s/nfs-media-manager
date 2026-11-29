@@ -169,12 +169,13 @@ export function ManualMediaSearch({
         ],
         staleTime: 0,
         retry: false,
-        queryFn: () =>
+        queryFn: ({ signal }) =>
           fetchApiData(
             apiBaseUrl,
             '/api/v1/manual-add/search',
             ManualMediaSearchResultSchema,
             {
+              signal,
               method: 'POST',
               body: JSON.stringify(ManualMediaSearchInputSchema.parse(input)),
             },

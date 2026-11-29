@@ -70,22 +70,24 @@ export default function AlbumImportWorkflow({
   const formats = useQuery({
     queryKey: ['album-import-formats'],
     enabled: kind === 'csv',
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         '/api/v1/album-imports/formats',
         z.array(FileImportFormatSchema),
+        { signal },
       ),
   })
   const account = useQuery({
     queryKey: ['spotify-account'],
     enabled: kind === 'spotify',
     staleTime: 0,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         '/api/v1/spotify/status',
         SpotifyAccountStatusSchema,
+        { signal },
       ),
   })
   const connect = useMutation({

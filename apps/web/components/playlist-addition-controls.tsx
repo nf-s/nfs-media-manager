@@ -159,6 +159,21 @@ export function usePlaylistAdditions(
       mediaType === 'album' ? 'playlist-additions' : 'track-playlist-additions',
       id,
     ],
+    queryFn: async ({ signal }) => {
+      if (mediaType === 'track')
+        return fetchApiData(
+          apiBaseUrl,
+          `/api/v1/tracks/${encodeURIComponent(id)}/playlist-additions`,
+          TrackPlaylistAdditionsSchema,
+          { signal },
+        )
+      return fetchApiData(
+        apiBaseUrl,
+        `/api/v1/playlists/additions?${new URLSearchParams({ albumId: id })}`,
+        PlaylistAlbumAdditionsSchema,
+        { signal },
+      )
+    },
     refetchInterval: (query) =>
       query.state.data?.additions.some((addition) =>
         playlistJobActive(addition.job),
@@ -173,19 +188,6 @@ export function usePlaylistAdditions(
       )
         ? 2000
         : false,
-    queryFn: async () => {
-      if (mediaType === 'track')
-        return fetchApiData(
-          apiBaseUrl,
-          `/api/v1/tracks/${encodeURIComponent(id)}/playlist-additions`,
-          TrackPlaylistAdditionsSchema,
-        )
-      return fetchApiData(
-        apiBaseUrl,
-        `/api/v1/playlists/additions?${new URLSearchParams({ albumId: id })}`,
-        PlaylistAlbumAdditionsSchema,
-      )
-    },
   })
   const additionList = additions.data?.additions ?? []
   const adding = additionList.some((addition) =>
@@ -317,11 +319,12 @@ export function useAddToPlaylist(
   const client = useQueryClient()
   const account = useQuery({
     queryKey: ['spotify-account'],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         '/api/v1/spotify/status',
         SpotifyAccountStatusSchema,
+        { signal },
       ),
   })
   const mutationKey = ['add-to-spotify-playlist', mediaType, id]

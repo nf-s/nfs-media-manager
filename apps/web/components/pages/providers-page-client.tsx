@@ -74,11 +74,12 @@ export default function ProvidersPageClient() {
   const overview = useQuery(providerOverviewQuery(apiBaseUrl, library))
   const summaries = useQuery({
     queryKey: ['providers'],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         '/api/v1/providers',
         z.array(ProviderSummarySchema),
+        { signal },
       ),
   })
   const items = overview.data?.providers ?? []

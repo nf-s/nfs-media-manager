@@ -50,19 +50,22 @@ function useImportsData(enabled = true) {
   const status = useQuery({
     queryKey: ['imports'],
     enabled,
-    queryFn: () =>
-      fetchApiData(apiBaseUrl, '/api/v1/imports', ImportStatusSchema),
+    queryFn: ({ signal }) =>
+      fetchApiData(apiBaseUrl, '/api/v1/imports', ImportStatusSchema, {
+        signal,
+      }),
     staleTime: importIdlePollMs,
     refetchInterval: (query) => importPollInterval(query.state.data?.runs),
   })
   const formats = useQuery({
     queryKey: ['import-formats'],
     enabled,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         '/api/v1/imports/formats',
         z.array(FileImportFormatSchema),
+        { signal },
       ),
   })
   const running =

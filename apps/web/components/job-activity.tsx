@@ -65,6 +65,21 @@ function entryPageOptions(
   })
 }
 
+export function jobActivityOptions(apiBaseUrl: string) {
+  return queryOptions({
+    queryKey: ['job-activity'],
+    queryFn: ({ signal }) =>
+      fetchApiData(
+        apiBaseUrl,
+        '/api/v1/scrape/jobs/activity',
+        JobActivitySchema,
+        { signal },
+      ),
+    refetchInterval: (query) => jobActivityPollInterval(query.state.data),
+    staleTime: 0,
+  })
+}
+
 /** One running or queued entry: name, provider, progress and why it waits. */
 export function ActivityEntry({
   entry,
@@ -132,17 +147,7 @@ export default function JobActivity() {
   const trigger = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
-  const activity = useQuery({
-    queryKey: ['job-activity'],
-    queryFn: () =>
-      fetchApiData(
-        apiBaseUrl,
-        '/api/v1/scrape/jobs/activity',
-        JobActivitySchema,
-      ),
-    refetchInterval: (query) => jobActivityPollInterval(query.state.data),
-    staleTime: 0,
-  })
+  const activity = useQuery(jobActivityOptions(apiBaseUrl))
   const providers = useQuery({
     ...providerListOptions(apiBaseUrl),
     enabled: open,

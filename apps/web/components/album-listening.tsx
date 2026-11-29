@@ -74,15 +74,16 @@ export function useAlbumListening(
   return useQuery({
     queryKey: ['album-listening', albumId, track],
     enabled,
-    // Keep the track list while switching tracks, never across albums.
-    placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[1] === albumId ? previous : undefined,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         albumListeningPath(albumId, track),
         AlbumListeningSchema,
+        { signal },
       ),
+    // Keep the track list while switching tracks, never across albums.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === albumId ? previous : undefined,
   })
 }
 

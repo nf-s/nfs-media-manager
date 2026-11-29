@@ -92,11 +92,12 @@ function useSonosAccount() {
   const { apiBaseUrl } = useConfig()
   return useQuery({
     queryKey: ['sonos-account'],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         '/api/v1/sonos/status',
         SonosAccountStatusSchema,
+        { signal },
       ),
   })
 }

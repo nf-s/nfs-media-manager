@@ -90,11 +90,12 @@ function useProviderSummaries() {
   const client = useQueryClient()
   return useQuery({
     queryKey: ['providers'],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         '/api/v1/providers',
         z.array(ProviderSummarySchema),
+        { signal },
       ),
     refetchInterval: (query) => {
       const jobs = client.getQueryData<z.infer<typeof JobActivitySchema>>([
@@ -193,11 +194,12 @@ function ProviderDetail({
   const workerBusy = changeMode.isPending || pairing.request.isPending
   const jobs = useQuery({
     queryKey: ['jobs', 'provider-summary', id],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         `/api/v1/providers/${encodeURIComponent(id)}/jobs/summary`,
         ProviderJobSummarySchema,
+        { signal },
       ),
     staleTime: 0,
     refetchInterval: 10000,

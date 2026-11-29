@@ -135,20 +135,21 @@ export function useSubscriptionSyncStatus(provider: SubscriptionType) {
   const { apiBaseUrl } = useConfig()
   return useQuery({
     queryKey: subscriptionSyncQueryKey(provider),
-    refetchInterval: (query) =>
-      youtubeSyncPollInterval(query.state.data?.state ?? null),
-    queryFn: async (): Promise<SubscriptionSyncStatus | null> => {
+    queryFn: async ({ signal }): Promise<SubscriptionSyncStatus | null> => {
       try {
         return await fetchApiData(
           apiBaseUrl,
           `/api/v1/subscriptions/sync/${provider}`,
           SubscriptionSyncStatusSchema,
+          { signal },
         )
       } catch (failure) {
         if (NotAvailableSchema.safeParse(failure).success) return null
         throw failure
       }
     },
+    refetchInterval: (query) =>
+      youtubeSyncPollInterval(query.state.data?.state ?? null),
   })
 }
 

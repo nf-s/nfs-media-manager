@@ -24,11 +24,12 @@ export function SpotifyPodcastAccount() {
   const account = useQuery({
     queryKey: ['spotify-account'],
     staleTime: 0,
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         '/api/v1/spotify/status',
         SpotifyAccountStatusSchema,
+        { signal },
       ),
   })
   // A reconnect keeps the playback and playlist access already granted.

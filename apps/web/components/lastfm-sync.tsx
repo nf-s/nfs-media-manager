@@ -108,10 +108,12 @@ export function useLastfmSyncStatus() {
   const { apiBaseUrl } = useConfig()
   return useQuery({
     queryKey: ['lastfm-sync'],
+    queryFn: ({ signal }) =>
+      fetchApiData(apiBaseUrl, '/api/v1/lastfm/sync', LastfmSyncStatusSchema, {
+        signal,
+      }),
     refetchInterval: (query) =>
       lastfmSyncPollInterval(query.state.data?.state ?? null),
-    queryFn: () =>
-      fetchApiData(apiBaseUrl, '/api/v1/lastfm/sync', LastfmSyncStatusSchema),
   })
 }
 
