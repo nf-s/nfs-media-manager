@@ -26,6 +26,7 @@ import {
   type QueryKeys,
 } from '../src/compile/query-keys'
 import { deviceQueryKeys } from '../src/device/source'
+import { LibraryItemQuerySchema } from '../src/items'
 import type { LibraryMethod } from '../src/source'
 
 type Schema = { readonly shape: object; parse: (input: unknown) => unknown }
@@ -78,6 +79,10 @@ const schemas: Record<
     input: { library: 'tracks' },
   },
   fields: null,
+  item: {
+    schema: LibraryItemQuerySchema,
+    input: { entity: 'track', id: 'track-1' },
+  },
 }
 
 const methods = Object.keys(deviceQueryKeys).filter(

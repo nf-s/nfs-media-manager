@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
   deviceQueryKeys,
+  LibraryItemQuerySchema,
+  type LibraryItemQuery,
   type LibraryMethod,
   type UnsupportedReason,
 } from '@repo/library-source'
@@ -55,6 +57,7 @@ import {
 } from './device-parity/matrix'
 import {
   ParityRunner,
+  runItemMatrix,
   runLibraryMatrix,
   unresolved,
   unresolvedPaths,
@@ -535,6 +538,7 @@ const queryKeySchemas: Record<LibraryMethod, { shape: object } | null> = {
   playlistCount: PlaylistBrowseQuerySchema,
   libraryPlaylistList: LibraryPlaylistListQuerySchema,
   fields: null,
+  item: LibraryItemQuerySchema,
 }
 
 /** Every column filter of the Playlists directory but the ranges, each with values that match some, all and none. */
@@ -805,6 +809,26 @@ async function libraryPlaylistListMatrix(run: ParityRunner, reduced: boolean) {
   }
 }
 
+/**
+ * IDs no API list holds, for the item read (DEVICE-35): items outside the
+ * library, an unknown ID of each entity, and IDs of one entity asked as
+ * another.
+ */
+const missingItems: LibraryItemQuery[] = [
+  { entity: 'track', id: 'track-outside' },
+  { entity: 'album', id: 'album-outside' },
+  { entity: 'track', id: 'album-orbit' },
+  { entity: 'album', id: 'track-aurora' },
+  { entity: 'film', id: 'artist-aster' },
+  { entity: 'artist', id: 'film-kestrel' },
+  { entity: 'playlist', id: 'library-playlist-night' },
+  { entity: 'library_playlist', id: 'playlist-morning' },
+  ...LibraryItemQuerySchema.shape.entity.options.map((entity) => ({
+    entity,
+    id: absentValue,
+  })),
+]
+
 describe('device parity', () => {
   it('maps no read for paths outside LibrarySource', () => {
     for (const path of unresolvedPaths)
@@ -923,6 +947,12 @@ describe('device parity', () => {
     expect(fields).toEqual(
       expect.arrayContaining(['fixtureMood', 'fixtureScore', 'fixtureCode']),
     )
+  })
+
+  it("answers each item's list row by its ID", async () => {
+    const run = new ParityRunner(currentStore())
+    await runItemMatrix(run, missingItems)
+    expectParity(run, 'items')
   })
 
   it('facets from the live query, before a vocabulary is built', async () => {
@@ -1405,6 +1435,16 @@ describe('device parity', () => {
       await run.refreshFacts()
       for (const routes of libraries)
         await runLibraryMatrix(run, routes, { reduced: true, extraValues })
+      // Items deleted, merged away or removed from the library by the edits.
+      await runItemMatrix(run, [
+        ...missingItems,
+        { entity: 'track', id: 'track-hum-b' },
+        { entity: 'track', id: 'track-liked' },
+        { entity: 'film', id: 'film-moth' },
+        { entity: 'artist', id: 'artist-cedar' },
+        { entity: 'library_playlist', id: edited.deleted },
+        { entity: 'library_playlist', id: 'library-playlist-rejected' },
+      ])
       await trackSpecifics(run, true)
       await mediaSpecifics(run, true)
       await playlistMatrix(run, true)

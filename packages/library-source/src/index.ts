@@ -14,8 +14,18 @@ export {
 } from './fallback'
 export { foldText, globContains } from './fold'
 export {
+  LIBRARY_ITEM_ENTITIES,
+  LibraryItemEntitySchema,
+  LibraryItemQuerySchema,
+  LibraryItemSchema,
+  type LibraryItem,
+  type LibraryItemEntity,
+  type LibraryItemQuery,
+} from './items'
+export {
   isLibraryReadRoute,
   LIBRARY_API_PREFIX,
+  LIBRARY_ITEM_ROUTE,
   LIBRARY_READ_ROUTES,
   libraryReadPath,
   mayBeLibraryRead,

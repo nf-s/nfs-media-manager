@@ -20,9 +20,11 @@ import {
   TrackPositionsQuerySchema,
   TrackQuerySchema,
 } from '@repo/schemas/tracks'
+import { LibraryItemQuerySchema } from './items'
 import {
   isLibraryReadRoute,
   LIBRARY_API_PREFIX,
+  LIBRARY_ITEM_ROUTE,
   type LibraryReadRoute,
 } from './paths'
 import type { LibraryRead } from './source'
@@ -215,6 +217,20 @@ function recordingsRead(
   }))
 }
 
+/**
+ * `device/items/:entity/:id` (DEVICE-35), the item read's address, which is
+ * no API route. It takes no query: any query string maps to nothing.
+ */
+function itemRead(
+  entity: string,
+  id: string,
+  search: string,
+): LibraryRead | undefined {
+  if (search !== '') return undefined
+  const query = LibraryItemQuerySchema.safeParse({ entity, id })
+  return query.success ? { method: 'item', query: query.data } : undefined
+}
+
 /** Percent-decoding of a path segment, where `+` is itself. */
 function decodeSegment(value: string): string | undefined {
   try {
@@ -248,7 +264,9 @@ function pathSegments(pathname: string): string[] | undefined {
  * schema, so the query equals what the route passes to its service.
  * `undefined` when the path is not a Browse read of `LibrarySource` (a
  * detail, a write, another endpoint or prefix), or when the route would
- * reject its query; the API then answers.
+ * reject its query; the API then answers. One path is not an API route:
+ * `device/items/:entity/:id`, the item read (DEVICE-35), whose entity and
+ * ID are parsed with `LibraryItemQuerySchema`.
  */
 export function resolveLibraryRead(path: string): LibraryRead | undefined {
   const [target = ''] = path.split('#', 1)
@@ -257,8 +275,16 @@ export function resolveLibraryRead(path: string): LibraryRead | undefined {
   const search = queryAt === -1 ? '' : target.slice(queryAt + 1)
   const segments = pathSegments(pathname)
   if (!segments) return undefined
-  const input = readQueryInput(search)
   const [collection, id, child, ...rest] = segments
+  // The item's ID is one segment, so a decoded `/` in it is part of the ID.
+  if (
+    `${collection}/${id}` === LIBRARY_ITEM_ROUTE &&
+    child !== undefined &&
+    rest.length === 1 &&
+    rest[0] !== undefined
+  )
+    return itemRead(child, rest[0], search)
+  const input = readQueryInput(search)
   if (
     collection === 'tracks' &&
     id !== undefined &&

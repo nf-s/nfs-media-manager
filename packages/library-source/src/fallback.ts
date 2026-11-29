@@ -36,7 +36,10 @@ async function attempt<T>(
 /**
  * Asks `primary` (the device) first and `secondary` (the API) when the
  * device does not serve the read, `store-error` included. A rejection from
- * `secondary` propagates and is not reported.
+ * `secondary` propagates and is not reported. When `secondary` does not
+ * serve the read either (the item read, which the API has no route for,
+ * answers `device-only`), the answer is the primary's, with its reason, and
+ * nothing is reported: no source answered.
  */
 export function createFallbackLibrarySource(
   primary: LibrarySource,
@@ -56,6 +59,7 @@ export function createFallbackLibrarySource(
       return first
     }
     const second = await readSource(secondary, method, query)
+    if (!second.served) return first
     options.onRead?.({
       method,
       source: 'remote',

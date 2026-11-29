@@ -29,8 +29,11 @@
  * | `playlistCount`   | `PlaylistBrowseQuerySchema`                      | `BrowseCountSchema`, without `unfilteredCount`  |
  * | `libraryPlaylistList` | `LibraryPlaylistListQuerySchema`             | `LibraryPlaylistPageSchema`                     |
  * | `fields`          | `DeviceBrowseLibrarySchema`                      | `BrowseFieldSchema[]`                           |
+ * | `item`            | `LibraryItemQuerySchema`                         | `LibraryItemSchema` (a device read, no route)   |
  *
  * Arguments are the schemas' parsed output, as a route handler receives them.
+ * `item` (DEVICE-35) is the one read the API has no route for: the device
+ * answers it from the stored row, and a remote source answers `device-only`.
  */
 import type { z } from 'zod'
 import type {
@@ -52,6 +55,7 @@ import type {
   LibraryPlaylistPage,
 } from '@repo/schemas/library-playlists'
 import type { ListeningHistogram } from '@repo/schemas/listening'
+import type { LibraryItem, LibraryItemQuery } from './items'
 import type {
   AlbumFilterOptionSchema,
   AlbumListeningHistogramQuery,
@@ -136,6 +140,16 @@ export type UnsupportedReason =
    * a schema since. Checked after `nul-text` and before every other reason.
    */
   | 'unimplemented-field'
+  /**
+   * The item read (DEVICE-35): the copy holds no row for the item. It is not
+   * in the library, was deleted or merged away, or has not been synced yet.
+   */
+  | 'item-missing'
+  /**
+   * The read exists only on a device: the API has no route for it, so a
+   * remote source does not serve it (the item read, DEVICE-35).
+   */
+  | 'device-only'
 
 export type SourceResult<T> =
   | { served: true; data: T }
@@ -217,6 +231,9 @@ export interface LibrarySource {
   ): Promise<SourceResult<LibraryPlaylistPage>>
 
   fields(library: DeviceBrowseLibrary): Promise<SourceResult<BrowseField[]>>
+
+  /** DEVICE-35: the stored list item of one item; no API route. */
+  item(query: LibraryItemQuery): Promise<SourceResult<LibraryItem>>
 }
 
 export type LibraryMethod = keyof LibrarySource

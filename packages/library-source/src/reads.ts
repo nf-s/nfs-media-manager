@@ -20,6 +20,7 @@ import {
   TrackListItemSchema,
   TrackPositionsSchema,
 } from '@repo/schemas/tracks'
+import { LibraryItemSchema } from './items'
 import type { LibraryMethod, LibrarySource, SourceResult } from './source'
 
 /** The argument of each `LibrarySource` method: the parsed query. */
@@ -43,7 +44,8 @@ export type LibraryReader = <Method extends LibraryMethod>(
 
 /**
  * The API response schema of each read (the table in `source.ts`), for the
- * envelope's `data`. A device answer is checked with the same schema.
+ * envelope's `data`. A device answer is checked with the same schema. `item`
+ * has no API route; its schema checks the device's answer only.
  */
 export const libraryResponseSchemas: {
   [Method in LibraryMethod]: z.ZodType<LibraryData[Method]>
@@ -72,6 +74,7 @@ export const libraryResponseSchemas: {
   playlistCount: BrowseCountSchema,
   libraryPlaylistList: LibraryPlaylistPageSchema,
   fields: z.array(BrowseFieldSchema),
+  item: LibraryItemSchema,
 }
 
 /** A `LibrarySource` whose every method calls `read` with its own name. */
@@ -101,6 +104,7 @@ export function librarySourceFrom(read: LibraryReader): LibrarySource {
     playlistCount: (query) => read('playlistCount', query),
     libraryPlaylistList: (query) => read('libraryPlaylistList', query),
     fields: (library) => read('fields', library),
+    item: (query) => read('item', query),
   }
 }
 

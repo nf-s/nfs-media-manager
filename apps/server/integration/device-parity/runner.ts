@@ -1,11 +1,33 @@
 import { z } from 'zod'
-import { resolveLibraryRead } from '@repo/library-source'
+import {
+  LIBRARY_ITEM_ENTITIES,
+  resolveLibraryRead,
+  type LibraryItem,
+  type LibraryItemEntity,
+  type LibraryItemQuery,
+} from '@repo/library-source'
 import {
   BrowseFieldSchema,
   LIBRARY_PLAYLIST_FILTER_FIELD,
+  LibraryPlaylistLibrarySchema,
   type BrowseField,
 } from '@repo/schemas/browse'
-import { compareRead, ParityReport, type ParityStore } from './harness'
+import {
+  DeviceAlbumItemSchema,
+  DeviceArtistItemSchema,
+  DeviceFilmItemSchema,
+  DeviceLibraryPlaylistSummarySchema,
+  DevicePlaylistItemSchema,
+  DeviceTrackItemSchema,
+} from '@repo/schemas/device'
+import { PlaylistSummarySchema } from '@repo/schemas/tracks'
+import {
+  compareItemRead,
+  compareRead,
+  ParityReport,
+  type ExpectedItem,
+  type ParityStore,
+} from './harness'
 import { readDataFacts } from './facts'
 import type { DataFacts } from './holes'
 import { parityPluginFields } from '../fixtures/device-parity-library'
@@ -60,6 +82,44 @@ export class ParityRunner {
     }
   }
 
+  /** The item read of one item (DEVICE-35), against its API list item or none. */
+  async item(query: LibraryItemQuery, expected: ExpectedItem | undefined) {
+    await compareItemRead(this.store, this.report, query, expected)
+  }
+
+  /** The IDs of the rows the store holds for an entity, and of its archived tracks. */
+  async storedIds(entity: LibraryItemEntity, archivedOnly = false) {
+    const rows = await this.store.driver.all(
+      `SELECT id FROM ${entity}${archivedOnly ? ' WHERE archived = 1' : ''}`,
+    )
+    return new Set(rows.map((row) => StoredIdSchema.parse(row).id))
+  }
+
+  /** An archived track, which no API list holds: its item read is served for its ID. */
+  async archivedTrack(id: string) {
+    const result = await this.store.source.item({ entity: 'track', id })
+    this.report.count('item', result.served ? 'served' : result.reason)
+    if (!result.served || result.data.item.id !== id)
+      this.report.fail(
+        `item track ${id}`,
+        'an archived track is not served for its ID',
+      )
+  }
+
+  /** Every item of a paged read, until the API says there are no more. */
+  async listed(route: string, params: Params): Promise<unknown[]> {
+    const items: unknown[] = []
+    for (let page = 1; page <= 40; page += 1) {
+      const result = await this.read(
+        apiPath(route, { ...params, page, size: 100 }),
+      )
+      const slice = ListedPageSchema.parse(result?.data)
+      items.push(...slice.items)
+      if (!slice.hasMore) return items
+    }
+    throw new Error(`${route} has more than 40 pages`)
+  }
+
   /** The common reads of one query: the first Browse page, the count and the list page. */
   async query(routes: LibraryRoutes, params: Params) {
     await this.read(apiPath(routes.page, { ...params, size: 4 }))
@@ -70,6 +130,11 @@ export class ParityRunner {
 }
 
 const PageSchema = z.object({ hasMore: z.boolean() })
+const ListedPageSchema = z.object({
+  items: z.array(z.unknown()),
+  hasMore: z.boolean(),
+})
+const StoredIdSchema = z.object({ id: z.string() })
 const pluginTextKeys = new Set(
   parityPluginFields
     .filter((field) => field.type === 'text')
@@ -405,4 +470,102 @@ export const unresolvedPaths = [
 
 export function unresolved(path: string) {
   return resolveLibraryRead(path) === undefined
+}
+
+/**
+ * The API's list items of one entity, unfiltered, as the item read answers
+ * them: parsed with the stored item's schema, so the fields that depend on
+ * the request (`listeningScrobbles`, `recordingGroup`, `links`,
+ * `listeningMonths`, `sync.job`, `containsItem`) are stripped.
+ */
+async function apiItems(
+  run: ParityRunner,
+  entity: LibraryItemEntity,
+): Promise<Map<string, ExpectedItem>> {
+  const items = new Map<string, ExpectedItem>()
+  const add = (item: LibraryItem, nextSync = true) =>
+    items.set(item.item.id, { item, withoutNextSync: !nextSync })
+  switch (entity) {
+    case 'track':
+      // The redundant Last.fm placeholders are listed under their source only.
+      for (const params of [
+        {},
+        { filters: [{ field: 'source', value: 'Last.fm' }] },
+      ])
+        for (const item of await run.listed('tracks/browse-page', params))
+          add({ entity, item: DeviceTrackItemSchema.parse(item) })
+      break
+    case 'album':
+      for (const item of await run.listed('albums/browse-page', {
+        includeArchived: 'true',
+        editions: 'true',
+      }))
+        add({ entity, item: DeviceAlbumItemSchema.parse(item) })
+      break
+    case 'film':
+      for (const item of await run.listed('films/browse-page', {
+        includeArchived: 'true',
+      }))
+        add({ entity, item: DeviceFilmItemSchema.parse(item) })
+      break
+    case 'artist':
+      for (const item of await run.listed('artists/browse-page', {}))
+        add({ entity, item: DeviceArtistItemSchema.parse(item) })
+      break
+    case 'playlist':
+      // The imported playlists: the directory without `library`. While a
+      // sync group's latest job has not succeeded the API's next sync is
+      // null, and the stored one is as it is with no job.
+      for (const item of await run.listed('playlists/browse-page', {})) {
+        const { job } = PlaylistSummarySchema.parse(item).sync
+        add(
+          { entity, item: DevicePlaylistItemSchema.parse(item) },
+          !job || job.status === 'succeeded',
+        )
+      }
+      break
+    case 'library_playlist':
+      for (const library of LibraryPlaylistLibrarySchema.options)
+        for (const item of await run.listed('library-playlists', { library }))
+          add({ entity, item: DeviceLibraryPlaylistSummarySchema.parse(item) })
+      break
+  }
+  return items
+}
+
+/**
+ * The item read (DEVICE-35) of every item the API lists unfiltered, for
+ * each entity: served and equal to the API's list item. Every stored row is
+ * compared but the archived tracks, which no Tracks read lists; those must
+ * be served for their own ID. Each of `missing` (IDs no list holds, and IDs
+ * of another entity) answers `item-missing`.
+ */
+export async function runItemMatrix(
+  run: ParityRunner,
+  missing: readonly LibraryItemQuery[],
+) {
+  for (const entity of LIBRARY_ITEM_ENTITIES) {
+    const listed = await apiItems(run, entity)
+    for (const [id, expected] of listed)
+      await run.item({ entity, id }, expected)
+    const stored = await run.storedIds(entity)
+    const unlisted = [...stored].filter((id) => !listed.has(id)).sort()
+    const archived =
+      entity === 'track' ? await run.storedIds(entity, true) : new Set()
+    const unchecked = unlisted.filter((id) => !archived.has(id))
+    const notStored = [...listed.keys()].filter((id) => !stored.has(id))
+    if (unchecked.length > 0 || notStored.length > 0)
+      run.report.fail(
+        `item ${entity}`,
+        `stored rows no API list holds: ${JSON.stringify(unchecked)}; listed IDs not stored: ${JSON.stringify(notStored)}`,
+      )
+    if (entity === 'track' && archived.size === 0)
+      run.report.fail('item track', 'the library holds no archived track')
+    for (const id of unlisted.filter((entry) => archived.has(entry)))
+      await run.archivedTrack(id)
+    process.stdout.write(
+      `device parity: item ${entity}, ${listed.size} compared, ${stored.size} stored\n`,
+    )
+  }
+  for (const query of missing) await run.item(query, undefined)
 }

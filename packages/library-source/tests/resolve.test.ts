@@ -22,7 +22,9 @@ import {
   TrackQuerySchema,
 } from '@repo/schemas/tracks'
 import {
+  LIBRARY_ITEM_ENTITIES,
   LIBRARY_READ_ROUTES,
+  LibraryItemQuerySchema,
   libraryReadPath,
   mayBeLibraryRead,
   resolveLibraryRead,
@@ -396,6 +398,29 @@ describe('libraryReadPath and resolveLibraryRead', () => {
     ).toMatch(/^\/api\/v1\/tracks\/a%2Fb%20c\/recordings\?/)
   })
 
+  it('round-trips item reads, the entity and the encoded ID in the device path', () => {
+    const ids = [
+      'track-1',
+      'ü id/with slash?&#',
+      'a/b/c',
+      '/',
+      '%25 literal',
+      '%',
+      '+plus+',
+      'one two',
+      'Ωμέγα 東京 🎵',
+      'x'.repeat(200),
+    ]
+    for (const entity of LIBRARY_ITEM_ENTITIES)
+      for (const id of ids) expectRoundTrip('item', { entity, id })
+    expect(libraryReadPath('item', { entity: 'track', id: 'a/b c+' })).toBe(
+      '/api/v1/device/items/track/a%2Fb%20c%2B',
+    )
+    expect(
+      libraryReadPath('item', { entity: 'library_playlist', id: 'lp-1' }),
+    ).toBe('/api/v1/device/items/library_playlist/lp-1')
+  })
+
   it('round-trips the fields of every library, with no query string', () => {
     for (const [collection, library] of fieldLibraries) {
       expect(libraryReadPath('fields', library)).toBe(
@@ -547,6 +572,8 @@ const webPaths: [LibraryMethod, string][] = [
   ],
   ['libraryPlaylistList', '/api/v1/library-playlists/?library=films'],
   ['fields', '/api/v1/tracks/fields'],
+  // The item read's device path (DEVICE-35), as libraryReadPath writes it; no API route.
+  ['item', '/api/v1/device/items/track/track%207%2F%C3%BC'],
   ['fields', '/api/v1/albums/fields'],
   ['fields', '/api/v1/films/fields'],
   ['fields', '/api/v1/artists/fields'],
@@ -623,6 +650,17 @@ function routeRead(method: LibraryMethod, path: string): LibraryRead {
       if (!library) throw new Error(`No fields route: ${pathname}`)
       return { method, query: library }
     }
+    // No API route: the entity and the decoded ID of the device path.
+    case 'item': {
+      const [, , , , , entity, id = ''] = pathname.split('/')
+      return {
+        method,
+        query: LibraryItemQuerySchema.parse({
+          entity,
+          id: decodeURIComponent(id),
+        }),
+      }
+    }
   }
 }
 
@@ -632,7 +670,7 @@ describe('resolveLibraryRead on the web client’s paths', () => {
   })
 
   it('covers every LibrarySource method', () => {
-    expect(new Set(webPaths.map(([method]) => method)).size).toBe(24)
+    expect(new Set(webPaths.map(([method]) => method)).size).toBe(25)
   })
 
   it('parses values as the route does: numbers, booleans, defaults, JSON and lists', () => {
@@ -810,6 +848,41 @@ describe('resolveLibraryRead leaves other paths to the API', () => {
   })
 
   it.each([
+    // The item read takes an entity it knows, a valid ID and no query.
+    '/api/v1/device/items/tag/tag-1',
+    '/api/v1/device/items/Track/track-1',
+    '/api/v1/device/items/tracks/track-1',
+    '/api/v1/device/items/track',
+    '/api/v1/device/items/track/',
+    '/api/v1/device/items/track//',
+    `/api/v1/device/items/track/${'x'.repeat(201)}`,
+    '/api/v1/device/items/track/track-1/extra',
+    '/api/v1/device/items/track/track-1?x=1',
+    '/api/v1/device/items/track/track-1?q',
+    '/api/v1/device/items/track/track-1?&',
+    '/api/v1/device/items/track/%E0%A4%A',
+    '/api/v1/device/items',
+    '/api/v1/device/items%2Ftrack/track-1',
+    '/api/v1/device/item/track/track-1',
+    '/api/v2/device/items/track/track-1',
+  ])('not an item read: %s', (path) => {
+    expect(resolveLibraryRead(path)).toBeUndefined()
+  })
+
+  it('reads an item path as the other paths: a trailing slash, a fragment, an empty query string', () => {
+    const read = { method: 'item', query: { entity: 'album', id: 'album-1' } }
+    for (const path of [
+      '/api/v1/device/items/album/album-1',
+      '/api/v1/device/items/album/album-1/',
+      '/api/v1/device/items/album/album-1#x',
+      '/api/v1/device/items/album/album-1?',
+      '/api/v1/device/items/album/album%2D1',
+      '/api/v1/device/%69tems/album/album-1',
+    ])
+      expect(resolveLibraryRead(path), path).toStrictEqual(read)
+  })
+
+  it.each([
     // Hono decodes a malformed escape in part and answers; the API keeps that behaviour.
     '/api/v1/tracks/browse-page?q=%E0%A4%A',
     '/api/v1/tracks/browse-page?%E0%A4%A=1',
@@ -834,6 +907,13 @@ describe('mayBeLibraryRead', () => {
     expect(mayBeLibraryRead('/api/v1/tracks/track%207/recordings?q=a')).toBe(
       true,
     )
+    for (const entity of LIBRARY_ITEM_ENTITIES)
+      for (const id of ['item-1', 'a/b', '%', 'ü'])
+        expect(
+          mayBeLibraryRead(libraryReadPath('item', { entity, id })),
+          `${entity} ${id}`,
+        ).toBe(true)
+    expect(mayBeLibraryRead('/api/v1/device/items/track/item-1/')).toBe(true)
   })
 
   it.each([
@@ -842,6 +922,10 @@ describe('mayBeLibraryRead', () => {
     '/api/v1/ai/status',
     '/api/v1/spotify/status',
     '/api/v1/device/state',
+    '/api/v1/device/snapshot?epoch=e&entity=track',
+    '/api/v1/device/items',
+    '/api/v1/device/items/track',
+    '/api/v1/device/items/track/track-1/extra',
     '/api/v1/tracks/track-1',
     '/api/v1/tracks/track-1/listening/series',
     '/api/v1/albums/selection?page=1&size=24',

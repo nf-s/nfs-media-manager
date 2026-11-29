@@ -547,6 +547,9 @@ async function heldHoles(
     case 'libraryPlaylistList':
     case 'fields':
       break
+    // No API route (DEVICE-35): compareItemRead judges it, not the holes.
+    case 'item':
+      break
   }
   return held
 }

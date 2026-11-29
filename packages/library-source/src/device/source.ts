@@ -27,6 +27,7 @@ import {
 } from './artists'
 import { filmFacetQueryKeys, filmFacets } from './film-facets'
 import { filmCount, filmList, filmPage, filmQueryKeys } from './films'
+import { item, itemQueryKeys } from './items'
 import {
   libraryPlaylistList,
   libraryPlaylistListQueryKeys,
@@ -54,7 +55,8 @@ export type DeviceSourceOptions = {
 /**
  * DEVICE-34: the key table of each read's parsed query, kept beside its
  * reader; for `trackRecordings`, of its `query` (its `id` is read). `fields`
- * takes a library name, which has no keys.
+ * takes a library name, which has no keys. `item` (DEVICE-35) reads both
+ * of its keys.
  */
 export const deviceQueryKeys = {
   trackPage: trackQueryKeys,
@@ -81,6 +83,7 @@ export const deviceQueryKeys = {
   playlistCount: playlistQueryKeys,
   libraryPlaylistList: libraryPlaylistListQueryKeys,
   fields: {},
+  item: itemQueryKeys,
 } satisfies {
   readonly [Method in LibraryMethod]: Readonly<Record<string, QueryKeyUse>>
 }
@@ -170,5 +173,7 @@ export function createDeviceLibrarySource(
       serveRead<BrowseField[]>(driver, now, library, [], (read) =>
         readBrowseFields(read.tx, library),
       ),
+
+    item: (query) => serve(query, keys.item, (read) => item(read, query)),
   }
 }

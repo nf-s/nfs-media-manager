@@ -2,12 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { TrackQuerySchema, type TrackQuery } from '@repo/schemas/tracks'
 import {
   createFallbackLibrarySource,
+  createRemoteLibrarySource,
+  libraryResponseSchemas,
   librarySourceFrom,
   type BrowseCount,
   type LibraryReadReport,
   type LibrarySource,
   type SourceResult,
 } from '../src'
+
+import { trackPayload } from './fixtures'
 
 /** Synthetic answers only. */
 
@@ -151,6 +155,50 @@ describe('createFallbackLibrarySource', () => {
     expect(reports).toStrictEqual([])
   })
 
+  it('answers the device’s reason without a report when the API does not serve the read either', async () => {
+    const device = librarySourceFrom(async () => ({
+      served: false,
+      reason: 'item-missing',
+    }))
+    const { reports, options } = recordReports()
+    const source = createFallbackLibrarySource(
+      device,
+      createRemoteLibrarySource(async () => {
+        throw new Error('No request is expected')
+      }),
+      options,
+    )
+    expect(await source.item({ entity: 'album', id: 'album-1' })).toStrictEqual(
+      { served: false, reason: 'item-missing' },
+    )
+    expect(reports).toStrictEqual([])
+  })
+
+  it('answers the device’s item as before, reported as the device’s', async () => {
+    const item = libraryResponseSchemas.item.parse({
+      entity: 'track',
+      item: trackPayload('track-1').item,
+    })
+    const device = librarySourceFrom(async (method) => {
+      if (method !== 'item') throw new Error(`Unexpected ${method}`)
+      return { served: false, reason: 'not-ready' }
+    })
+    const { reports, options } = recordReports()
+    const source = createFallbackLibrarySource(
+      { ...device, item: async () => ({ served: true, data: item }) },
+      createRemoteLibrarySource(async () => {
+        throw new Error('No request is expected')
+      }),
+      options,
+    )
+    expect(await source.item({ entity: 'track', id: 'track-1' })).toStrictEqual(
+      { served: true, data: item },
+    )
+    expect(reports).toStrictEqual([
+      { method: 'item', source: 'device', durationMs: 5 },
+    ])
+  })
+
   it('passes each method and its query through unchanged, without options', async () => {
     const seen: unknown[] = []
     const device = librarySourceFrom(async () => ({
@@ -162,9 +210,10 @@ describe('createFallbackLibrarySource', () => {
       return { served: false, reason: 'detail' }
     })
     const source = createFallbackLibrarySource(device, remote)
+    // Neither serves: the device's reason.
     expect(await source.fields('artist')).toStrictEqual({
       served: false,
-      reason: 'detail',
+      reason: 'not-ready',
     })
     await source.trackRecordings({ id: 'track-1', query })
     expect(seen).toStrictEqual([

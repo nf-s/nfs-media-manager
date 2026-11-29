@@ -875,14 +875,17 @@ const DeviceLibraryPlaylistExtraSchema = z
   })
   .strict()
 
+/** summary, library-playlists.ts, as listLibraryPlaylists returns it without `itemId`. */
+export const DeviceLibraryPlaylistSummarySchema =
+  LibraryPlaylistSummarySchema.omit({ containsItem: true })
+
 export const DeviceLibraryPlaylistRowSchema = z
   .object({
     // librarySummary, playlist-directory.ts, as listDirectoryPage returns the
     // row without a count range: `itemCount` is the listed entries of a
     // playlist and null for a smart playlist.
     item: PlaylistSummarySchema,
-    // summary, library-playlists.ts, as listLibraryPlaylists returns it without `itemId`.
-    summary: LibraryPlaylistSummarySchema.omit({ containsItem: true }),
+    summary: DeviceLibraryPlaylistSummarySchema,
     text: z.object({}).strict(),
     search: DeviceLibraryPlaylistSearchSchema,
     num: DeviceLibraryPlaylistNumberSchema,

@@ -6,10 +6,13 @@ import pg from 'pg'
 import { z } from 'zod'
 import {
   createDeviceLibrarySource,
+  libraryReadPath,
   libraryResponseSchemas,
   readSource,
   resolveLibraryRead,
   syncStore,
+  type LibraryItem,
+  type LibraryItemQuery,
   type LibraryMethod,
   type LibraryQueries,
   type LibraryRead,
@@ -416,6 +419,16 @@ export async function compareRead(
   const response = await apiRequest(path)
   const body: unknown = await response.json()
   const read: LibraryRead | undefined = resolveLibraryRead(path)
+  // The item read's path is no API route (DEVICE-35): compareItemRead
+  // checks it against the API's list item, which this path cannot give.
+  if (read?.method === 'item') {
+    report.count('item', 'not compared')
+    report.fail(path, 'a device-only read: compare it with compareItemRead')
+    return {
+      outcome: { kind: 'unresolved', status: response.status },
+      data: undefined,
+    }
+  }
   if (read === undefined) {
     // Known holes: a path with a malformed percent escape is left to the
     // API, which decodes it in part and may answer it.
@@ -466,4 +479,75 @@ export async function compareRead(
     outcome: { kind: 'fell-through', reason: result.reason },
     data: apiData,
   }
+}
+
+/**
+ * The stored item as the item read compares it with the API's list item.
+ * The API sets a playlist's `sync.nextScheduledAt` to null while its sync
+ * group's latest job has not succeeded; the stored item holds the value as
+ * it is with no job, so that field is left out of the comparison then.
+ */
+export type ExpectedItem = {
+  item: LibraryItem
+  /** Leave out `sync.nextScheduledAt` (a playlist whose job has not succeeded). */
+  withoutNextSync: boolean
+}
+
+const SyncedItemSchema = z
+  .object({ sync: z.object({}).passthrough() })
+  .passthrough()
+
+function withoutNextSync(item: LibraryItem): unknown {
+  const parsed = SyncedItemSchema.safeParse(item.item)
+  if (!parsed.success) return item
+  const sync = Object.fromEntries(
+    Object.entries(parsed.data.sync).filter(
+      ([key]) => key !== 'nextScheduledAt',
+    ),
+  )
+  return { entity: item.entity, item: { ...parsed.data, sync } }
+}
+
+/**
+ * The item read (DEVICE-35), which has no API route: the API must answer
+ * its path 404, the resolver must map the path to this read, and the
+ * device must answer the API's list item for the ID (`expected`), or
+ * `item-missing` when no API list holds it.
+ */
+export async function compareItemRead(
+  store: ParityStore,
+  report: ParityReport,
+  query: LibraryItemQuery,
+  expected: ExpectedItem | undefined,
+): Promise<void> {
+  const path = libraryReadPath('item', query)
+  report.compared += 1
+  const response = await apiRequest(path)
+  if (response.status !== 404)
+    report.fail(path, `the API answered ${response.status}, not 404`)
+  const read = resolveLibraryRead(path)
+  if (read?.method !== 'item' || !sameData(read.query, query)) {
+    report.fail(path, 'the resolver does not map the path to this item read')
+    return
+  }
+  const result = await store.source.item(read.query)
+  if (!result.served) {
+    report.count('item', result.reason)
+    if (expected !== undefined || result.reason !== 'item-missing')
+      report.fail(
+        path,
+        `fell through with ${result.reason}; expected ${expected === undefined ? 'item-missing' : 'served'}`,
+      )
+    return
+  }
+  report.count('item', 'served')
+  if (expected === undefined) {
+    report.fail(path, 'served, but no API list holds the ID')
+    return
+  }
+  const device = libraryResponseSchemas.item.parse(result.data)
+  const [api, stored] = expected.withoutNextSync
+    ? [withoutNextSync(expected.item), withoutNextSync(device)]
+    : [expected.item, device]
+  if (!sameData(api, stored)) report.fail(path, difference(api, stored))
 }

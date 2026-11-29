@@ -47,9 +47,18 @@ export function isLibraryReadRoute(route: string): route is LibraryReadRoute {
 }
 
 /**
+ * The address of the item read (DEVICE-35) under the prefix:
+ * `device/items/<entity>/<id>`. It is in the device namespace only and is
+ * not an API route; the API answers 404 for it.
+ */
+export const LIBRARY_ITEM_ROUTE = 'device/items'
+
+/**
  * Whether `resolveLibraryRead` may resolve the path, without parsing its
  * query or loading the query schemas: false means it never does. Only the
- * path is read; a path with an escape in it counts as a possible read.
+ * path is read; a path with an escape in it counts as a possible read. The
+ * item read's address, `device/items/<entity>/<id>`, counts too, though it
+ * is no API route.
  */
 export function mayBeLibraryRead(path: string): boolean {
   const [target = ''] = path.split('#', 1)
@@ -58,10 +67,13 @@ export function mayBeLibraryRead(path: string): boolean {
   const rest = pathname.slice(LIBRARY_API_PREFIX.length)
   if (rest.includes('%')) return true
   const route = rest.endsWith('/') ? rest.slice(0, -1) : rest
-  const [collection, , child, ...more] = route.split('/')
+  const [collection, second, child, ...more] = route.split('/')
   return (
     isLibraryReadRoute(route) ||
-    (collection === 'tracks' && child === 'recordings' && more.length === 0)
+    (collection === 'tracks' && child === 'recordings' && more.length === 0) ||
+    (`${collection}/${second}` === LIBRARY_ITEM_ROUTE &&
+      child !== undefined &&
+      more.length === 1)
   )
 }
 
@@ -135,11 +147,16 @@ const libraryPaths: {
   libraryPlaylistList: (query) => withQuery('library-playlists', query),
   fields: (library) =>
     `${LIBRARY_API_PREFIX}${fieldCollections[library]}/fields`,
+  // Not an API route: the item read's address in the device namespace.
+  item: ({ entity, id }) =>
+    `${LIBRARY_API_PREFIX}${LIBRARY_ITEM_ROUTE}/${entity}/${encodeURIComponent(id)}`,
 }
 
 /**
  * The API path and query string of one read: the inverse of
- * `resolveLibraryRead`, which returns the same method and query for it.
+ * `resolveLibraryRead`, which returns the same method and query for it. The
+ * item read's path, `/api/v1/device/items/<entity>/<id>` with the ID
+ * percent-encoded, has no query string and is not an API route.
  */
 export function libraryReadPath<Method extends LibraryMethod>(
   method: Method,

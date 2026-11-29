@@ -11,6 +11,7 @@ import {
 } from '@repo/schemas/tracks'
 import {
   createRemoteLibrarySource,
+  LIBRARY_ITEM_ENTITIES,
   libraryReadPath,
   libraryResponseSchemas,
   resolveLibraryRead,
@@ -148,6 +149,19 @@ describe('createRemoteLibrarySource', () => {
         'fields',
       ],
     )
+  })
+
+  it('answers the item read device-only, without a request', async () => {
+    const { paths, transport } = recordingTransport(() => {
+      throw new Error('No request is expected')
+    })
+    const source = createRemoteLibrarySource(transport)
+    for (const entity of LIBRARY_ITEM_ENTITIES)
+      expect(await source.item({ entity, id: 'item-1' })).toStrictEqual({
+        served: false,
+        reason: 'device-only',
+      })
+    expect(paths).toStrictEqual([])
   })
 
   it('rejects data that does not match the response schema', async () => {
