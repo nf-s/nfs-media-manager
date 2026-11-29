@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { ImportRunSchema, type ImportRun } from '@repo/schemas/imports'
+import { ProviderSummarySchema } from '@repo/schemas/provider'
 import {
   SpotifySavedAlbumListingSchema,
   SpotifySavedAlbumListQuerySchema,
@@ -38,6 +39,35 @@ const newest = {
   title: 'Third Light',
   dateAdded: '2026-01-02T00:00:00.000Z',
 }
+const tidal = ProviderSummarySchema.parse({
+  id: 'tidal',
+  displayName: 'TIDAL',
+  description: '',
+  surface: 'provider',
+  mediaTypes: ['album'],
+  rateLimit: { maxConcurrent: 1, minTimeMs: 1500 },
+  supportsScrape: true,
+  supportsLegacyImport: false,
+  secrets: [],
+  pluginPath: null,
+})
+const sonovault = ProviderSummarySchema.parse({
+  ...tidal,
+  id: 'sonovault',
+  displayName: 'Sonovault',
+  supportsScrape: false,
+  requireExplicitSelection: true,
+  secrets: [
+    {
+      key: 'apiKey',
+      label: 'API key',
+      required: true,
+      configured: true,
+      helpText: null,
+      placeholder: null,
+    },
+  ],
+})
 
 function ok<T>(data: T) {
   return { json: { statusCode: 200, message: 'OK', data } }
@@ -50,6 +80,7 @@ test('retains scanned albums across queue updates, imports selected IDs offline,
   const additions: unknown[] = []
   const schedules: string[] = []
   let connected = true
+  let providers = [tidal, sonovault]
   let listing = SpotifySavedAlbumListingSchema.parse({
     job: null,
     items: [first, existing],
@@ -61,6 +92,9 @@ test('retains scanned albums across queue updates, imports selected IDs offline,
   })
   const runs: ImportRun[] = []
 
+  await page.route('**/api/v1/providers', (route) =>
+    route.fulfill(ok(providers)),
+  )
   await page.route('**/api/v1/spotify/status', (route) =>
     route.fulfill(
       ok({
@@ -272,6 +306,24 @@ test('retains scanned albums across queue updates, imports selected IDs offline,
   await expect(firstAlbum).toBeChecked()
   await expect(newestAlbum).toBeChecked()
 
+  const providerOptions = page.getByRole('group', {
+    name: 'Fetch metadata from',
+  })
+  const checkboxes = providerOptions.getByRole('checkbox')
+  const sonovaultOption = providerOptions.getByRole('checkbox', {
+    name: 'Sonovault',
+  })
+  const tidalOption = providerOptions.getByRole('checkbox', { name: 'TIDAL' })
+  const sonovaultCredits = page.getByText(
+    'Sonovault track lookups use one credit per uncached track and run before the album lookup and any selected TIDAL fetch.',
+    { exact: true },
+  )
+  await expect(checkboxes.nth(0)).toHaveAccessibleName('Sonovault')
+  await expect(checkboxes.nth(1)).toHaveAccessibleName('TIDAL')
+  await expect(sonovaultOption).not.toBeChecked()
+  await expect(tidalOption).not.toBeChecked()
+  await expect(sonovaultCredits).toBeHidden()
+
   const add = page.getByRole('button', { name: 'Add to Library' })
   await add.click()
   await expect(
@@ -279,6 +331,10 @@ test('retains scanned albums across queue updates, imports selected IDs offline,
   ).toBeVisible()
   await expect(firstAlbum).toBeChecked()
   await expect(newestAlbum).toBeChecked()
+  await tidalOption.check()
+  await expect(sonovaultCredits).toBeHidden()
+  await sonovaultOption.check()
+  await expect(sonovaultCredits).toBeVisible()
   await page.getByRole('button', { name: /Add to Library/ }).click()
   await expect(
     page.getByRole('link', { name: 'View import progress' }),
@@ -288,7 +344,10 @@ test('retains scanned albums across queue updates, imports selected IDs offline,
     providers: [],
     confirmBroadRun: false,
   }
-  expect(additions).toEqual([request, request])
+  expect(additions).toEqual([
+    request,
+    { ...request, providers: ['tidal', 'sonovault'] },
+  ])
 
   listing.items = listing.items.map((item) => ({ ...item, inLibrary: true }))
   runs[0] = ImportRunSchema.parse({
@@ -311,11 +370,38 @@ test('retains scanned albums across queue updates, imports selected IDs offline,
   await expect(firstAlbum).toBeDisabled()
   await expect(newestAlbum).toBeDisabled()
 
+  providers = [
+    {
+      ...tidal,
+      safety: {
+        halted: true,
+        cooldownUntil: null,
+        consecutiveFailures: 1,
+        requestsLastHour: 0,
+        lastError: null,
+      },
+    },
+    {
+      ...sonovault,
+      secrets: sonovault.secrets.map((field) => ({
+        ...field,
+        configured: false,
+      })),
+    },
+  ]
   await page.reload()
   await expect(connectSpotify).toBeVisible()
   await expect(scan).toBeHidden()
   await expect(libraryCells).toHaveCount(3)
   await expect(firstAlbum).toBeDisabled()
+  await expect(
+    providerOptions.getByRole('checkbox', {
+      name: 'Sonovault (needs credentials)',
+    }),
+  ).toBeDisabled()
+  await expect(
+    providerOptions.getByRole('checkbox', { name: 'TIDAL (halted)' }),
+  ).toBeDisabled()
   await expect(schedule).toHaveValue('weekly')
   await schedule.selectOption('off')
   await expect(schedule).toHaveValue('off')

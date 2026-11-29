@@ -59,7 +59,7 @@ On a track's first Similar read, recommendations can appear from the recorded TI
 
 ## Sonovault
 
-`sonovault` is a paid lookup service that, given a track's Spotify track ID or ISRC, returns the same recording's IDs on other services. It fills identifiers only: nothing plays through it, and it has no similar or recommended tracks, so TIDAL and Last.fm remain the sources of related music. See the [Sonovault requirements](requirements/sonovault.md) for which stages are built; this section covers track lookups, tracks with no identifier and album lookups. It is listed among the album and track providers; album lookups are queued from an album's Sources or the API, not from album metadata selection.
+`sonovault` is a paid lookup service that, given a track's Spotify track ID or ISRC, returns the same recording's IDs on other services. It fills identifiers only: nothing plays through it, and it has no similar or recommended tracks, so TIDAL and Last.fm remain the sources of related music. See the [Sonovault requirements](requirements/sonovault.md) for which stages are built; this section covers track lookups, tracks with no identifier and album lookups. You can queue an album lookup from its Sources, the API or the provider checkboxes when adding Spotify saved albums to the library. The Spotify importer runs selected Sonovault lookups before TIDAL for each album.
 
 **Settings.** The API key is a provider secret (`SONOVAULT_API_KEY`, sent in the `x-api-key` header) set in Providers → Sonovault → Settings or in the environment; it never reaches the browser. Optional settings are requests per minute (default 60), monthly credits (default 50,000) and a credit reserve (default 2,000).
 

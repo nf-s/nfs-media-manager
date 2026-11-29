@@ -58,6 +58,7 @@ export const spotifySavedAlbumsPath = '/api/v1/spotify/saved-albums'
 
 const ALBUMS = { one: 'album', other: 'albums' }
 const CHECK_WIDTH = 36
+const SONOVAULT_PROVIDER_ID = 'sonovault'
 type Listing = z.infer<typeof SpotifySavedAlbumListingSchema>
 type ListQuery = z.infer<typeof SpotifySavedAlbumListQuerySchema>
 type Sort = ListQuery['sort']
@@ -78,7 +79,10 @@ export function SpotifySavedAlbumsTable() {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
   const { running, status } = useImportsWorkspace()
-  const providers = useMediaProviders('album', { autoSelect: false })
+  const providers = useMediaProviders('album', {
+    autoSelect: false,
+    firstTaskProviderId: SONOVAULT_PROVIDER_ID,
+  })
   const [search, setSearch] = useState('')
   const q = useDeferredValue(search.trim())
   const [membership, setMembership] = useState<Membership[]>([])
@@ -424,6 +428,12 @@ export function SpotifySavedAlbumsTable() {
                   disabled={adding}
                 />
               )
+            )}
+            {providers.selected.includes(SONOVAULT_PROVIDER_ID) && (
+              <span className="ds-muted">
+                Sonovault track lookups use one credit per uncached track and
+                run before the album lookup and any selected TIDAL fetch.
+              </span>
             )}
             <span className="ds-actions ds-toolbar-end">
               <ConfirmAction

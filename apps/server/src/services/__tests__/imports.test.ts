@@ -34,6 +34,7 @@ vi.mock('../album-imports', () => ({
 }))
 vi.mock('../film-enrichment', () => ({
   queueMediaEnrichment: mocks.enrichment,
+  countEnrichmentJobs: vi.fn(),
 }))
 
 import { filmImportPreview, libraryImport, scrapeJobItem } from '@/schemas/db'
@@ -206,7 +207,12 @@ describe('durable cloud imports (mock persistence only)', () => {
     if (!predicate) throw new Error('Missing recovery predicate')
     const statement = new PgDialect().sqlToQuery(predicate)
     expect(statement.sql).toContain('"library_import"."result" ? \'task\'')
-    expect(statement.params).toEqual(['queued', 'running'])
+    expect(statement.sql).toContain('nextSonovaultCheckAt')
+    expect(statement.params).toEqual([
+      'queued',
+      'running',
+      expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+    ])
     expect(selected.limit).toHaveBeenCalledWith(100)
     expect(send).not.toHaveBeenCalled()
     expect(mocks.commitFilm).not.toHaveBeenCalled()

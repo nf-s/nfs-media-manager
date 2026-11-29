@@ -81,8 +81,8 @@ function run<T>(
       withCloudDatabase(() =>
         withCloudQueue(
           {
-            send: async (message) => {
-              await bindings.SCRAPE_QUEUE.send(message)
+            send: async (message, options) => {
+              await bindings.SCRAPE_QUEUE.send(message, options)
             },
           },
           () =>

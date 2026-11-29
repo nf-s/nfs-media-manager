@@ -240,6 +240,7 @@ export const QueuedImportTaskSchema = z
     previewId: z.string().min(1),
     rows: z.array(z.number().int().nonnegative()).min(1).max(10000),
     providers: z.array(z.string().min(1)),
+    spotifySavedAlbumImport: z.literal(true).optional(),
     confirmBroadRun: z.boolean(),
   })
   .strict()
@@ -247,6 +248,8 @@ export type QueuedImportTask = z.infer<typeof QueuedImportTaskSchema>
 export type ImportTransaction = Parameters<
   Parameters<typeof db.transaction>[0]
 >[0]
+
+const SONOVAULT_CHECK_DELAY_SECONDS = 10
 
 const QueuedImportResultSchema = z.object({
   albums: z.number(),
@@ -263,6 +266,7 @@ const QueuedImportResultSchema = z.object({
   enrichmentCursor: z.number().int().nonnegative().default(0),
   queuedJobs: z.number().int().nonnegative().default(0),
   skippedJobs: z.number().int().nonnegative().default(0),
+  nextSonovaultCheckAt: z.iso.datetime().optional(),
 })
 
 export async function startQueuedImport(
@@ -361,6 +365,7 @@ export async function dispatchQueuedImports() {
       and(
         inArray(libraryImport.status, ['queued', 'running']),
         sql`${libraryImport.result} ? 'task'`,
+        sql`coalesce(${libraryImport.result}->>'nextSonovaultCheckAt', '') <= ${new Date().toISOString()}`,
       ),
     )
     .orderBy(libraryImport.createdAt)
@@ -374,7 +379,8 @@ export async function executeQueuedImport(importId: string) {
   z.string().min(1).parse(importId)
   const films = await import('./film-imports')
   const albums = await import('./album-imports')
-  const { queueMediaEnrichment } = await import('./film-enrichment')
+  const { queueMediaEnrichment, countEnrichmentJobs } =
+    await import('./film-enrichment')
   let preview: typeof filmImportPreview.$inferSelect | undefined
   for (let processed = 0; processed < 20; processed++) {
     const complete = await db.transaction(async (tx) => {
@@ -495,6 +501,7 @@ export async function executeQueuedImport(importId: string) {
           )
         const remaining = selected.filter(
           (pair) =>
+            (task.spotifySavedAlbumImport && pair.provider === 'sonovault') ||
             !existing.some(
               (job) =>
                 job.mediaItemId === pair.mediaItemId &&
@@ -503,8 +510,8 @@ export async function executeQueuedImport(importId: string) {
         )
         let queued = { queued: 0, skipped: 0, warnings: new Array<string>() }
         try {
-          if (remaining.length)
-            queued = await queueMediaEnrichment(
+          if (remaining.length) {
+            const result = await queueMediaEnrichment(
               remaining,
               run.requestedByUserId,
               {
@@ -512,8 +519,31 @@ export async function executeQueuedImport(importId: string) {
                 missingOnly: true,
                 confirmBroadRun: task.confirmBroadRun,
                 mediaType: task.mediaType,
+                ...(task.spotifySavedAlbumImport && {
+                  spotifySavedAlbumImport: true,
+                  deferPending: true,
+                }),
               },
             )
+            if (result.pending) {
+              // A duplicate delivery can advance completed work immediately.
+              // Only one delivery schedules the next wake while work waits.
+              if (
+                state.nextSonovaultCheckAt &&
+                Date.parse(state.nextSonovaultCheckAt) > Date.now()
+              )
+                return true
+              state.nextSonovaultCheckAt = new Date(
+                Date.now() + SONOVAULT_CHECK_DELAY_SECONDS * 1000,
+              ).toISOString()
+              await tx
+                .update(libraryImport)
+                .set({ stage: 'Waiting for Sonovault', result: state })
+                .where(eq(libraryImport.id, importId))
+              return 'waiting'
+            }
+            queued = result
+          }
         } catch (error) {
           if (!(error instanceof ServerError)) throw error
           queued = {
@@ -525,6 +555,7 @@ export async function executeQueuedImport(importId: string) {
           }
         }
         state.enrichmentCursor += selected.length
+        delete state.nextSonovaultCheckAt
         state.queuedJobs += queued.queued + selected.length - remaining.length
         state.skippedJobs += queued.skipped
         state.warnings = [...state.warnings, ...queued.warnings].slice(0, 20)
@@ -544,6 +575,9 @@ export async function executeQueuedImport(importId: string) {
             : null,
           result: {
             ...state,
+            queuedJobs: task.spotifySavedAlbumImport
+              ? await countEnrichmentJobs(task.previewId, tx)
+              : state.queuedJobs,
             skipped: task.mediaType === 'album' ? state.unchanged : 0,
             jobBatchId: task.previewId,
           },
@@ -552,6 +586,15 @@ export async function executeQueuedImport(importId: string) {
         .where(eq(libraryImport.id, importId))
       return true
     })
+    if (complete === 'waiting') {
+      const queue = cloudQueue()
+      if (!queue) throw new Error('The durable import queue is unavailable')
+      await queue.send(
+        { type: 'import', importId },
+        { delaySeconds: SONOVAULT_CHECK_DELAY_SECONDS },
+      )
+      return
+    }
     if (complete) return
   }
   const queue = cloudQueue()

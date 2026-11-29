@@ -26,21 +26,31 @@ export function mediaProvidersOptions(apiBaseUrl: string) {
 
 export function useMediaProviders(
   mediaType: MediaScope = 'film',
-  { autoSelect = true }: { autoSelect?: boolean } = {},
+  {
+    autoSelect = true,
+    firstTaskProviderId,
+  }: { autoSelect?: boolean; firstTaskProviderId?: string } = {},
 ) {
   const { apiBaseUrl } = useConfig()
   const [selection, setSelected] = useState<string[] | null>(
     autoSelect ? null : [],
   )
   const query = useQuery(mediaProvidersOptions(apiBaseUrl))
-  const providers =
+  const taskProvider = query.data?.find(
+    (provider) =>
+      provider.id === firstTaskProviderId &&
+      provider.mediaTypes.includes(mediaType),
+  )
+  const scrapers =
     query.data?.filter(
       (provider) =>
-        provider.supportsScrape && provider.mediaTypes.includes(mediaType),
+        provider !== taskProvider &&
+        provider.supportsScrape &&
+        provider.mediaTypes.includes(mediaType),
     ) ?? []
   const selected =
     selection ??
-    providers
+    scrapers
       .filter(
         (provider) =>
           !provider.safety?.halted &&
@@ -50,7 +60,7 @@ export function useMediaProviders(
       )
       .map((provider) => provider.id)
   return {
-    providers,
+    providers: taskProvider ? [taskProvider, ...scrapers] : scrapers,
     selected,
     setSelected,
     isPending: query.isPending,

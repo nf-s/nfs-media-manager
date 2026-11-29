@@ -47,6 +47,7 @@ import {
 import { lockLibraryTrackWrites } from './album-library-tracks'
 import { promoteCatalogMediaInTransaction } from './catalog-discoveries'
 import {
+  countEnrichmentJobs,
   queueMediaEnrichment,
   requireEnrichmentConfirmation,
   validateMediaProviders,
@@ -582,7 +583,17 @@ export async function confirmAlbumImport(
       message: 'Selection does not match this preview',
     })
   const providers = [...new Set(options.providers)]
-  await validateMediaProviders(providers, 'album')
+  const spotifySavedAlbumImport =
+    preview.kind === 'spotify-saved' && providers.includes('sonovault')
+  if (spotifySavedAlbumImport) {
+    const tidal = providers.indexOf('tidal')
+    const sonovault = providers.indexOf('sonovault')
+    if (tidal >= 0 && sonovault > tidal) {
+      providers.splice(sonovault, 1)
+      providers.splice(tidal, 0, 'sonovault')
+    }
+  }
+  await validateMediaProviders(providers, 'album', spotifySavedAlbumImport)
   requireEnrichmentConfirmation(
     records.filter((record) => record?.action === 'new').length *
       providers.length,
@@ -595,6 +606,7 @@ export async function confirmAlbumImport(
       previewId: preview.id,
       rows: [...new Set(options.rows)],
       providers,
+      ...(spotifySavedAlbumImport && { spotifySavedAlbumImport }),
       confirmBroadRun: options.confirmBroadRun,
     })
   const [claimed] = await db
@@ -645,6 +657,12 @@ export async function confirmAlbumImport(
             total: records.length,
           })
         }
+        if (spotifySavedAlbumImport && newIds.length)
+          await progress({
+            stage: 'Fetching selected album metadata',
+            processed: records.length,
+            total: records.length,
+          })
         const queued =
           providers.length && newIds.length
             ? await queueMediaEnrichment(
@@ -657,6 +675,7 @@ export async function confirmAlbumImport(
                   missingOnly: true,
                   confirmBroadRun: options.confirmBroadRun,
                   mediaType: 'album',
+                  spotifySavedAlbumImport,
                 },
               )
             : { queued: 0, skipped: 0, warnings: [] }
@@ -670,7 +689,9 @@ export async function confirmAlbumImport(
           failed,
           warnings: [...warnings, ...queued.warnings],
           jobBatchId: preview.id,
-          queuedJobs: queued.queued,
+          queuedJobs: spotifySavedAlbumImport
+            ? await countEnrichmentJobs(preview.id)
+            : queued.queued,
           skippedJobs: queued.skipped,
         }
       },

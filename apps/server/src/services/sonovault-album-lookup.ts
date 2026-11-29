@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import type { JsonValue } from '@repo/media-plugin-sdk'
@@ -6,6 +6,8 @@ import { EnrichmentResultSchema } from '@repo/schemas/job'
 import {
   SONOVAULT_MISS_RETRY_DAYS,
   SONOVAULT_REFRESH_MONTHS,
+  SONOVAULT_TRACK_LOOKUP_TASK,
+  SONOVAULT_BULK_LIMIT,
   SonovaultTrackLookupJobSchema,
 } from '@repo/schemas/sonovault'
 import {
@@ -64,11 +66,12 @@ import { lockLibraryTrackWrites } from './album-library-tracks'
 import { alignProviderAlbumTracks } from './album-track-provider-references'
 import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
 import { providerOperation } from './manual-add'
-import { createProviderRequest } from './provider-requests'
+import { createProviderRequest, getProviderSafety } from './provider-requests'
 import { saveProviderResponseCapture } from './provider-response-history'
 import { observeSonovaultRelease } from './sonovault-catalog-observations'
 import {
   dueForSonovaultLookup,
+  queueSonovaultTrackLookups,
   queueSonovaultTrackRefresh,
   readSonovaultTargets,
   reportedSonovaultCredits,
@@ -907,6 +910,108 @@ export async function runSonovaultAlbumLookup(
     if (!(await context.isActive())) return { outcome: 'stopped' }
     return { outcome: 'failed', error }
   }
+}
+
+/** Advance one imported album. A pending result leaves the import at this album until its provider job finishes. */
+export async function advanceImportedSonovaultAlbum(
+  albumId: string,
+  userId: string | null,
+  batchId: string,
+) {
+  const batchJobs = (task: string, scope: SQL) =>
+    db
+      .select({ status: scrapeJob.status, options: scrapeJob.options })
+      .from(scrapeJob)
+      .where(
+        and(
+          eq(scrapeJob.provider, PROVIDER),
+          sql`${scrapeJob.options}->>'batchId' = ${batchId}`,
+          sql`${scrapeJob.options}->>'task' = ${task}`,
+          scope,
+        ),
+      )
+      .orderBy(desc(scrapeJob.createdAt), desc(scrapeJob.id))
+  const [completed] = await batchJobs(
+    SONOVAULT_ALBUM_LOOKUP_TASK,
+    sql`${scrapeJob.options}->>'albumId' = ${albumId}`,
+  ).limit(1)
+  if (completed) {
+    if (completed.status === 'queued' || completed.status === 'running')
+      return null
+    const warnings: string[] = []
+    if (completed.status !== 'succeeded' || completed.options.tracksPending)
+      warnings.push(
+        'Sonovault album lookup did not finish. See the import batch in Jobs.',
+      )
+    if (completed.options.creditReserveReached)
+      warnings.push('Sonovault album lookup stopped at the credit reserve.')
+    return { queued: 1, skipped: 0, warnings }
+  }
+  const [album] = await readAlbumTargets(db, [albumId])
+  const now = new Date()
+  if (album?.active) return null
+  if (!album || !dueForLookup(album, false, now))
+    return { queued: 0, skipped: 1, warnings: [] }
+
+  // Read the jobs before the target rows. A terminal job and its lookup
+  // results commit together, so a still-due track was skipped or failed.
+  const previous = await batchJobs(
+    SONOVAULT_TRACK_LOOKUP_TASK,
+    sql`${scrapeJob.options}->'trackIds' ?| array(select ${track.trackMediaItemId} from ${track} where ${track.albumMediaItemId} = ${albumId})`,
+  )
+  if (
+    previous.some((job) => job.status === 'queued' || job.status === 'running')
+  )
+    return null
+  const targets = await readSonovaultTargets(
+    db,
+    album.tracks.map((t) => t.trackMediaItemId),
+  )
+  if (targets.some((target) => target.active)) return null
+  const due = targets.filter((target) => {
+    const input = sonovaultLookupInput(target)
+    return input && dueForSonovaultLookup(target, input.inputType, false, now)
+  })
+  const dueIds = new Set(due.map((target) => target.id))
+  if (dueIds.size) {
+    const incomplete = previous.find(
+      ({ options }) =>
+        Array.isArray(options.trackIds) &&
+        options.trackIds.some((id) => typeof id === 'string' && dueIds.has(id)),
+    )
+    if (incomplete)
+      return {
+        queued: 0,
+        skipped: 1,
+        warnings: [
+          incomplete.options.creditReserveReached
+            ? 'Sonovault track lookup stopped at the credit reserve.'
+            : 'Sonovault could not finish the prerequisite track lookup. See the import batch in Jobs.',
+        ],
+      }
+  }
+  try {
+    if (dueIds.size)
+      await queueSonovaultTrackLookups(
+        {
+          trackIds: [...dueIds].slice(0, SONOVAULT_BULK_LIMIT),
+          batchId,
+          confirmBroadRun: true,
+        },
+        userId,
+      )
+    else
+      await createTaskJob(SONOVAULT_ALBUM_LOOKUP_TASK, userId, {
+        taskOptions: { albumId, batchId },
+      })
+  } catch (error) {
+    if (!(error instanceof ServerError) || error.response.statusCode !== 429)
+      throw error
+    const safety = await getProviderSafety(PROVIDER)
+    if (safety.halted || !safety.cooldownUntil) throw error
+    // A selected lookup waits for the existing cooldown before another provider starts.
+  }
+  return null
 }
 
 /** Queues one lookup for each selected album that is due one. */

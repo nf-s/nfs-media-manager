@@ -12,6 +12,18 @@ import { providerCurrentState, scrapeJob } from '@/schemas/db'
 import { createJob, retryJob } from './jobs'
 import { listProviders } from './providers'
 import { catalogScopeCondition } from './catalog-scope'
+import { advanceImportedSonovaultAlbum } from './sonovault-album-lookup'
+
+/** Includes the track jobs an album lookup needed, counting shared jobs once. */
+export function countEnrichmentJobs(
+  batchId: string,
+  database: Pick<typeof db, '$count'> = db,
+) {
+  return database.$count(
+    scrapeJob,
+    sql`${scrapeJob.options}->>'batchId' = ${batchId}`,
+  )
+}
 
 export async function validateFilmProviders(ids: string[]) {
   return validateMediaProviders(ids, 'film')
@@ -20,10 +32,15 @@ export async function validateFilmProviders(ids: string[]) {
 export async function validateMediaProviders(
   ids: string[],
   mediaType: 'album' | 'film',
+  spotifySavedAlbumImport = false,
 ) {
   const available = (await listProviders()).filter(
     (provider) =>
-      provider.supportsScrape && provider.mediaTypes.includes(mediaType),
+      provider.mediaTypes.includes(mediaType) &&
+      (provider.supportsScrape ||
+        (mediaType === 'album' &&
+          spotifySavedAlbumImport &&
+          provider.id === 'sonovault')),
   )
   if (ids.some((id) => !available.some((provider) => provider.id === id)))
     throw new ServerError({
@@ -76,6 +93,8 @@ export async function queueMediaEnrichment(
     missingOnly: boolean
     confirmBroadRun: boolean
     mediaType: 'album' | 'film'
+    spotifySavedAlbumImport?: boolean
+    deferPending?: boolean
   },
   progress?: (
     queued: number,
@@ -92,6 +111,7 @@ export async function queueMediaEnrichment(
   const providers = await validateMediaProviders(
     [...new Set(unique.map((pair) => pair.provider))],
     options.mediaType,
+    options.spotifySavedAlbumImport,
   )
   let queued = 0
   let skipped = 0
@@ -108,37 +128,65 @@ export async function queueMediaEnrichment(
       )
       continue
     }
-    const [state] = options.missingOnly
-      ? await db
-          .select({ checked: providerCurrentState.lastScrapedAt })
-          .from(providerCurrentState)
-          .where(
-            and(
-              eq(providerCurrentState.mediaItemId, pair.mediaItemId),
-              eq(providerCurrentState.provider, pair.provider),
-            ),
-          )
-      : []
+    const sonovault =
+      options.spotifySavedAlbumImport && pair.provider === 'sonovault'
+    const [state] =
+      options.missingOnly && !sonovault
+        ? await db
+            .select({ checked: providerCurrentState.lastScrapedAt })
+            .from(providerCurrentState)
+            .where(
+              and(
+                eq(providerCurrentState.mediaItemId, pair.mediaItemId),
+                eq(providerCurrentState.provider, pair.provider),
+              ),
+            )
+        : []
     if (state?.checked) {
       skipped++
       continue
     }
     try {
-      await createJob(
-        {
-          provider: pair.provider,
-          scope: {
-            mediaType: options.mediaType,
-            mediaItemIds: [pair.mediaItemId],
-            limit: 1,
+      if (sonovault) {
+        for (;;) {
+          const result = await advanceImportedSonovaultAlbum(
+            pair.mediaItemId,
+            userId,
+            options.batchId,
+          )
+          if (result) {
+            queued += result.queued
+            skipped += result.skipped
+            for (const warning of result.warnings) warnings.add(warning)
+            break
+          }
+          if (options.deferPending)
+            return {
+              batchId: options.batchId,
+              queued,
+              skipped,
+              warnings: [...warnings],
+              pending: true,
+            }
+          await new Promise<void>((resolve) => setTimeout(resolve, 2000))
+        }
+      } else {
+        await createJob(
+          {
+            provider: pair.provider,
+            scope: {
+              mediaType: options.mediaType,
+              mediaItemIds: [pair.mediaItemId],
+              limit: 1,
+            },
+            options: { batchId: options.batchId },
+            confirmBroadRun: false,
           },
-          options: { batchId: options.batchId },
-          confirmBroadRun: false,
-        },
-        userId,
-        { deferUntilReady: true },
-      )
-      queued++
+          userId,
+          { deferUntilReady: true },
+        )
+        queued++
+      }
     } catch (error) {
       if (!(error instanceof ServerError)) throw error
       skipped++

@@ -28,6 +28,8 @@ Each release has a shadow catalog album, or links to its existing album. Its sou
 
 Checking albums and choosing **Add to library** posts their Spotify IDs to `/api/v1/spotify/saved-albums/import`. The import promotes those exact editions using the stored metadata. You can select another batch from the same results. Optional enrichment uses the normal import confirmation and jobs.
 
+Selecting **Sonovault** looks up the album’s eligible tracks in batches of up to 100. Each uncached track lookup uses one credit. The album job uses the stored track results to find and verify the release. If **TIDAL** is also selected, the import waits for Sonovault to finish for that album before starting TIDAL. Both providers keep their requests and responses in Jobs. A failed Sonovault lookup or credit-reserve stop appears in the import warnings, and a selected TIDAL lookup can still run.
+
 `PUT /api/v1/spotify/saved-albums/schedule` accepts the same intervals as playlist sync. The schedule starts off. Enabling it records the activation time. A due job checks all pages and automatically adds editions with a later Spotify saved date, using their stored metadata. Repeated checks remember each imported save. Changing the interval preserves the activation time. Turning the schedule off and on starts a new interval for eligible saves. Provider limits and job cancellation apply to scheduled checks. Retry a failed automatic job from Jobs to resume its schedule.
 
 ## File and legacy previews

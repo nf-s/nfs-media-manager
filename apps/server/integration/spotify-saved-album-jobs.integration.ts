@@ -1,6 +1,6 @@
 import '@hono/zod-openapi'
 import { randomUUID } from 'node:crypto'
-import { eq } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
@@ -8,6 +8,8 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { ImportRunSchema } from '@repo/schemas/imports'
 import { JobSchema } from '@repo/schemas/job'
+import { SONOVAULT_TRACK_LOOKUP_TASK } from '@repo/schemas/sonovault'
+import { SONOVAULT_ALBUM_LOOKUP_TASK } from '@repo/schemas/sonovault-album'
 import {
   SpotifySavedAlbumJobStateSchema,
   SpotifySavedAlbumListingSchema,
@@ -16,10 +18,23 @@ import {
 import app from '@/app'
 import { env } from '@/env'
 import { type RuntimeQueue, withCloudQueue } from '@/lib/runtime'
+import { clearTidalTokenCache } from '@/lib/tidal-api'
+import {
+  sonovaultBulkFixture,
+  sonovaultMatchedLine,
+  sonovaultTrackFixture,
+} from '@/plugins/builtin/__tests__/fixtures/sonovault'
+import { sonovaultReleaseFixture } from '@/plugins/builtin/__tests__/fixtures/sonovault/releases'
+import { sonovaultPlugin } from '@/plugins/builtin/sonovault'
 import { spotifyPlugin } from '@/plugins/builtin/spotify'
+import { tidalPlugin } from '@/plugins/builtin/tidal'
 import * as schema from '@/schemas/db'
 import { executeQueuedImport } from '@/services/imports'
-import { processQueuedJobById } from '@/services/jobs'
+import { processQueuedJobById, processQueuedJobs } from '@/services/jobs'
+import {
+  getJobProviderResponse,
+  listJobProviderResponses,
+} from '@/services/provider-response-history'
 import { queueDueSpotifySavedAlbumSyncs } from '@/services/spotify-saved-album-job'
 
 const database = `spotify_saved_albums_${randomUUID().replaceAll('-', '')}`
@@ -34,6 +49,7 @@ const pool = new pg.Pool({ ...connection, database })
 const fixture = drizzle(pool, { schema })
 const request = vi.fn<typeof fetch>()
 const send = vi.fn<RuntimeQueue['send']>()
+const plugins = [spotifyPlugin, sonovaultPlugin, tidalPlugin]
 let created = false
 
 const owner = 'saved-albums-owner'
@@ -88,9 +104,9 @@ vi.mock('@/lib/auth', () => ({
 }))
 vi.mock('@/plugins/registry', async (original) => ({
   ...(await original<typeof import('@/plugins/registry')>()),
-  listLoadedScrapePlugins: async () => [spotifyPlugin],
+  listLoadedScrapePlugins: async () => plugins,
   getScrapePlugin: async (id: string) =>
-    id === 'spotify' ? spotifyPlugin : null,
+    plugins.find((plugin) => plugin.manifest.id === id) ?? null,
 }))
 vi.mock('@/services/spotify-oauth', async (original) => ({
   ...(await original<typeof import('@/services/spotify-oauth')>()),
@@ -169,14 +185,30 @@ async function queue(input: unknown, id = owner) {
     .parse(await response.json()).data.job
 }
 
-function add(id: string, spotifyIds: string[]) {
+function add(id: string, spotifyIds: string[], providers: string[] = []) {
   return withCloudQueue({ send }, () =>
     savedAlbumsRequest(id, '/import', {
       spotifyIds,
-      providers: [],
+      providers,
       confirmBroadRun: false,
     }),
   )
+}
+
+async function readQueuedImport(response: Response) {
+  expect(response.status).toBe(202)
+  const { data: run } = z
+    .object({ data: ImportRunSchema })
+    .parse(await response.json())
+  expect(run.status).toBe('queued')
+  expect(send).toHaveBeenLastCalledWith({ type: 'import', importId: run.id })
+  return run.id
+}
+
+function storedImport(id: string) {
+  return fixture.query.libraryImport.findFirst({
+    where: eq(schema.libraryImport.id, id),
+  })
 }
 
 async function runImport(
@@ -184,17 +216,9 @@ async function runImport(
   created: number,
   unchanged: number,
 ) {
-  expect(response.status).toBe(202)
-  const { data: run } = z
-    .object({ data: ImportRunSchema })
-    .parse(await response.json())
-  expect(run.status).toBe('queued')
-  expect(send).toHaveBeenLastCalledWith({ type: 'import', importId: run.id })
-  await executeQueuedImport(run.id)
-  const stored = await fixture.query.libraryImport.findFirst({
-    where: eq(schema.libraryImport.id, run.id),
-  })
-  expect(stored).toMatchObject({
+  const id = await readQueuedImport(response)
+  await executeQueuedImport(id)
+  expect(await storedImport(id)).toMatchObject({
     status: 'succeeded',
     result: { created, unchanged, queuedJobs: 0 },
   })
@@ -236,6 +260,9 @@ function mockSavedPages(read: (offset: number, limit: number) => Response) {
 }
 
 beforeAll(async () => {
+  vi.stubEnv('SONOVAULT_API_KEY', 'offline-fixture-sonovault-key')
+  vi.stubEnv('TIDAL_CLIENT_ID', 'offline-fixture-tidal-client')
+  vi.stubEnv('TIDAL_CLIENT_SECRET', 'offline-fixture-tidal-secret')
   vi.stubGlobal('fetch', request)
   await admin.connect()
   await admin.query(`create database ${database}`)
@@ -263,6 +290,7 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  vi.unstubAllEnvs()
   vi.unstubAllGlobals()
   await pool.end()
   if (created) await admin.query(`drop database ${database}`)
@@ -599,3 +627,373 @@ it('retains earlier results and the saved page when the next page fails', async 
     ),
   ).toMatchObject({ inLibrary: false })
 })
+
+async function drainImport(id: string) {
+  // The hosted worker and import continuation have separate deliveries.
+  // Drain them in turn so the test exercises their committed state.
+  for (let delivery = 0; delivery < 5; delivery++) {
+    await withCloudQueue({ send }, () => executeQueuedImport(id))
+    await processQueuedJobs()
+    const stored = await storedImport(id)
+    if (stored?.status === 'succeeded' || stored?.status === 'failed')
+      return stored
+  }
+  throw new Error('The saved-album import did not finish')
+}
+
+async function expectRawResponses(
+  jobId: string | null,
+  provider: string,
+  expected: unknown[],
+) {
+  if (!jobId) throw new Error('Missing provider job')
+  const page = await listJobProviderResponses(jobId, { page: 1, size: 10 })
+  expect(page.totalCount).toBe(expected.length)
+  const bodies = await Promise.all(
+    page.items.map(async ({ id }) => {
+      const response = await getJobProviderResponse(jobId, id)
+      expect(response).toMatchObject({ jobId, provider, status: 200 })
+      if (response.body.state !== 'captured')
+        throw new Error('Missing raw provider response')
+      return JSON.parse(response.body.text)
+    }),
+  )
+  expect(bodies).toEqual(expected)
+  return page.items.map(({ id }) => id)
+}
+
+it.each([
+  { selection: 'both', providers: ['tidal', 'sonovault'], fixtureNumber: 1 },
+  { selection: 'sonovault', providers: ['sonovault'], fixtureNumber: 2 },
+  { selection: 'tidal', providers: ['tidal'], fixtureNumber: 3 },
+])(
+  'runs selected enrichment for a fresh saved album with $selection selected',
+  async ({ providers, fixtureNumber }) => {
+    // The scan failure test leaves Spotify cooling down.
+    await fixture.delete(schema.providerRequestState).where(
+      inArray(
+        schema.providerRequestState.provider,
+        plugins.map(({ manifest }) => manifest.id),
+      ),
+    )
+    const useSonovault = providers.includes('sonovault')
+    const useTidal = providers.includes('tidal')
+    const albumSpotifyId = spotifyId(`enrich${fixtureNumber}`)
+    const title = `Enrichment Album ${fixtureNumber}`
+    const upc = `09876543210${fixtureNumber}`
+    const tracks = [1, 2].map((position) => ({
+      position,
+      title: `Example Track ${fixtureNumber}-${position}`,
+      spotify: spotifyId(`track${fixtureNumber}${position}`),
+      sonovault: 7000 + position,
+      tidal: `72000${position}`,
+      isrc: `QZSV000000${fixtureNumber}${position}`,
+    }))
+    const entry = saved(albumSpotifyId, title, 6, upc)
+    const savedAlbum = {
+      ...entry,
+      album: {
+        ...entry.album,
+        total_tracks: tracks.length,
+        tracks: {
+          offset: 0,
+          total: tracks.length,
+          next: null,
+          items: tracks.map((track) => ({
+            id: track.spotify,
+            name: track.title,
+            artists: entry.album.artists,
+            disc_number: 1,
+            track_number: track.position,
+            duration_ms: 200000,
+          })),
+        },
+      },
+    }
+    mockSavedPages((offset) =>
+      Response.json({ offset, total: 1, next: null, items: [savedAlbum] }),
+    )
+    const scan = await queue({ limit: 1 })
+    if (!scan) throw new Error('The scan job was not queued')
+    await processJob(scan.jobId)
+    const selectedAlbum = (await list()).items.find(
+      ({ spotifyId }) => spotifyId === albumSpotifyId,
+    )
+    expect(selectedAlbum).toMatchObject({ inLibrary: false })
+    if (!selectedAlbum) throw new Error('Missing saved album')
+    const albumId = selectedAlbum.mediaItemId
+
+    const releaseId = 8001
+    const editionId = 501
+    const trackResponse = sonovaultBulkFixture(
+      tracks.map(({ spotify, sonovault, title, isrc }) =>
+        sonovaultMatchedLine(
+          spotify,
+          sonovaultTrackFixture(sonovault, { title, isrc }),
+        ),
+      ),
+    )
+    const albumResponse = (edition: number | null) =>
+      sonovaultReleaseFixture({
+        id: releaseId,
+        title,
+        tracks: tracks.map(({ sonovault, title, isrc, position }) => ({
+          id: sonovault,
+          title,
+          duration: 200,
+          isrc,
+          number: edition ? position : null,
+        })),
+        editions: [
+          {
+            id: editionId,
+            source: 'spotify',
+            externalId: albumSpotifyId,
+            tracksOnRow: tracks.length,
+          },
+        ],
+        edition,
+        digitalUpc: upc,
+      })
+    const release = albumResponse(null)
+    const edition = albumResponse(editionId)
+    const tidalResponse = {
+      data: [
+        {
+          id: '710001',
+          type: 'albums',
+          attributes: {
+            title,
+            barcodeId: upc,
+            albumType: 'ALBUM',
+            numberOfItems: tracks.length,
+          },
+          relationships: {
+            items: {
+              data: tracks.map(({ tidal, position }) => ({
+                id: tidal,
+                type: 'tracks',
+                meta: { volumeNumber: 1, trackNumber: position },
+              })),
+            },
+          },
+        },
+      ],
+      included: tracks.map(({ tidal, title, isrc }) => ({
+        id: tidal,
+        type: 'tracks',
+        attributes: { title, isrc, duration: 'PT3M20S' },
+      })),
+    }
+    const trackUrl = 'https://api.sonovault.now/v1/tracks/resolve'
+    const releaseUrl = `https://api.sonovault.now/v1/releases/${releaseId}`
+    const editionUrl = `${releaseUrl}?edition=${editionId}`
+    const tokenUrl = 'https://auth.tidal.com/v1/oauth2/token'
+    const tidalUrl = 'https://openapi.tidal.com/v2/albums'
+    const fixtureResponses = new Map<string, unknown>([
+      [trackUrl, trackResponse],
+      [releaseUrl, release],
+      [editionUrl, edition],
+      [
+        tokenUrl,
+        {
+          access_token: 'offline-fixture-tidal-token',
+          expires_in: 14400,
+          token_type: 'Bearer',
+        },
+      ],
+      [tidalUrl, tidalResponse],
+    ])
+    const calls: string[] = []
+    clearTidalTokenCache()
+    request.mockReset()
+    request.mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input)
+      const path =
+        url.hostname === 'api.sonovault.now'
+          ? url.href
+          : url.origin + url.pathname
+      calls.push(path)
+      if (path === trackUrl) {
+        const body = z
+          .object({
+            input_type: z.string(),
+            items: z.array(z.string()),
+          })
+          .parse(JSON.parse(String(init?.body)))
+        expect({ ...body, items: body.items.sort() }).toEqual({
+          input_type: 'spotify_id',
+          items: tracks.map(({ spotify }) => spotify),
+        })
+      }
+      if (!fixtureResponses.has(path)) throw new Error('Unexpected request')
+      return Response.json(fixtureResponses.get(path))
+    })
+
+    const importId = await readQueuedImport(
+      await add(owner, [albumSpotifyId], providers),
+    )
+    expect(calls).toEqual([])
+    const continueImport = vi.fn<RuntimeQueue['send']>()
+    if (useSonovault) {
+      await withCloudQueue({ send: continueImport }, async () => {
+        if (useTidal) {
+          await fixture.insert(schema.providerRequestState).values({
+            provider: 'sonovault',
+            cooldownUntil: new Date(Date.now() + 60_000),
+          })
+          await executeQueuedImport(importId)
+          expect(await storedImport(importId)).toMatchObject({
+            stage: 'Waiting for Sonovault',
+          })
+          expect(calls).toEqual([])
+          await fixture
+            .update(schema.providerRequestState)
+            .set({ cooldownUntil: null })
+            .where(eq(schema.providerRequestState.provider, 'sonovault'))
+        }
+        await executeQueuedImport(importId)
+        const pending = await fixture.query.scrapeJob.findFirst({
+          where: and(
+            eq(schema.scrapeJob.provider, 'sonovault'),
+            eq(schema.scrapeJob.status, 'queued'),
+            sql`${schema.scrapeJob.options}->>'task' = ${SONOVAULT_TRACK_LOOKUP_TASK}`,
+          ),
+        })
+        expect(pending?.status).toBe('queued')
+        await Promise.all([
+          executeQueuedImport(importId),
+          executeQueuedImport(importId),
+        ])
+      })
+      expect(calls).toEqual([])
+    }
+    const stored = await drainImport(importId)
+    if (useSonovault) {
+      const delayedDeliveries = continueImport.mock.calls.filter(
+        ([, options]) => options && options.delaySeconds > 0,
+      )
+      expect.soft(delayedDeliveries.length).toBeLessThanOrEqual(1)
+    }
+    expect(calls).toEqual([
+      ...(useSonovault ? [trackUrl, releaseUrl, editionUrl] : []),
+      ...(useTidal ? [tokenUrl, tidalUrl] : []),
+    ])
+    expect(stored).toMatchObject({
+      status: 'succeeded',
+      result: { created: 1 },
+    })
+    const { jobBatchId, queuedJobs } = z
+      .object({
+        jobBatchId: z.string(),
+        queuedJobs: z.number(),
+      })
+      .parse(stored.result)
+    const batchJobs = await fixture
+      .select()
+      .from(schema.scrapeJob)
+      .where(sql`${schema.scrapeJob.options}->>'batchId' = ${jobBatchId}`)
+    expect(batchJobs).toHaveLength((useSonovault ? 2 : 0) + (useTidal ? 1 : 0))
+    expect.soft(queuedJobs).toBe(batchJobs.length)
+    expect((await list()).items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ mediaItemId: albumId, inLibrary: true }),
+      ]),
+    )
+    const importedTracks = await fixture
+      .select({
+        spotifyId: schema.libraryTrack.spotifyTrackId,
+        isrc: schema.libraryTrack.isrc,
+        lookup: schema.sonovaultTrackLookup,
+      })
+      .from(schema.track)
+      .innerJoin(
+        schema.libraryTrack,
+        eq(schema.libraryTrack.mediaItemId, schema.track.trackMediaItemId),
+      )
+      .leftJoin(
+        schema.sonovaultTrackLookup,
+        eq(
+          schema.sonovaultTrackLookup.mediaItemId,
+          schema.libraryTrack.mediaItemId,
+        ),
+      )
+      .where(eq(schema.track.albumMediaItemId, albumId))
+      .orderBy(schema.track.position)
+    expect(importedTracks.map(({ spotifyId }) => spotifyId)).toEqual(
+      tracks.map(({ spotify }) => spotify),
+    )
+    const albumLookup = await fixture.query.sonovaultAlbumLookup.findFirst({
+      where: eq(schema.sonovaultAlbumLookup.mediaItemId, albumId),
+    })
+    if (useSonovault) {
+      const trackJobId = importedTracks[0]?.lookup?.scrapeJobId ?? null
+      const [trackResponseId] = await expectRawResponses(
+        trackJobId,
+        'sonovault',
+        [trackResponse],
+      )
+      const [, editionResponseId] = await expectRawResponses(
+        albumLookup?.scrapeJobId ?? null,
+        'sonovault',
+        [release, edition],
+      )
+      expect(importedTracks).toMatchObject(
+        tracks.map(({ isrc, spotify }) => ({
+          isrc,
+          lookup: {
+            input: spotify,
+            status: 'matched',
+            inputType: 'spotify_id',
+            verified: true,
+            scrapeJobId: trackJobId,
+            responseId: trackResponseId,
+          },
+        })),
+      )
+      expect(albumLookup).toMatchObject({
+        status: 'confirmed',
+        releaseId: String(releaseId),
+        editionId: String(editionId),
+        responseId: editionResponseId,
+      })
+      expect(batchJobs.find(({ id }) => id === trackJobId)).toMatchObject({
+        status: 'succeeded',
+        provider: 'sonovault',
+        options: { task: SONOVAULT_TRACK_LOOKUP_TASK },
+      })
+      expect(
+        batchJobs.find(({ id }) => id === albumLookup?.scrapeJobId),
+      ).toMatchObject({
+        status: 'succeeded',
+        provider: 'sonovault',
+        options: { task: SONOVAULT_ALBUM_LOOKUP_TASK, albumId },
+      })
+    } else {
+      expect(importedTracks.map(({ lookup }) => lookup)).toEqual(
+        tracks.map(() => null),
+      )
+      expect(albumLookup).toBeUndefined()
+    }
+
+    const [tidalJob] = await fixture
+      .select({ id: schema.scrapeJob.id, status: schema.scrapeJob.status })
+      .from(schema.scrapeJobItem)
+      .innerJoin(
+        schema.scrapeJob,
+        eq(schema.scrapeJob.id, schema.scrapeJobItem.jobId),
+      )
+      .where(
+        and(
+          eq(schema.scrapeJobItem.mediaItemId, albumId),
+          eq(schema.scrapeJobItem.provider, 'tidal'),
+        ),
+      )
+    if (useTidal) {
+      expect(tidalJob?.status).toBe('succeeded')
+      await expectRawResponses(tidalJob?.id ?? null, 'tidal', [tidalResponse])
+    } else {
+      expect(tidalJob).toBeUndefined()
+    }
+  },
+)
