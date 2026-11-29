@@ -31,6 +31,7 @@ import tracks from '@/routes/tracks'
 import playlists from '@/routes/playlists'
 import libraryPlaylists from '@/routes/library-playlists'
 import resourceSearch from '@/routes/resource-search'
+import providerSearch from '@/routes/provider-search'
 import { albumCollections, filmCollections } from '@/routes/collections'
 import { artists, people } from '@/routes/creators'
 import jobs from '@/routes/jobs'
@@ -166,6 +167,7 @@ v1ApiBase.route('/album-collections', albumCollections)
 v1ApiBase.route('/artists', artists)
 v1ApiBase.route('/people', people)
 v1ApiBase.route('/search', resourceSearch)
+v1ApiBase.route('/search', providerSearch)
 v1ApiBase.route('/media', media)
 v1ApiBase.route('/catalog/spotify-album-reference', spotifyAlbumReference)
 v1ApiBase.route('/catalog', catalog)

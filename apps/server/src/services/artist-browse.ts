@@ -88,6 +88,37 @@ export function scopedArtists(query: CatalogScopeQuery) {
   return sql`a.merged_into_id is null and ${known} and ${catalogScopeCondition(id, memberArtist, query, 'artist')}`
 }
 
+/**
+ * The artists with these Spotify IDs, as the name kept after a merge: whether
+ * each is in the library and whether the catalog lists it at all.
+ */
+export async function findSpotifyArtistMembership(spotifyIds: string[]) {
+  const matches = new Map<string, { inLibrary: boolean; known: boolean }>()
+  if (!spotifyIds.length) return matches
+  const { rows } = await db.execute(sql`
+    select source.catalog_external_id as spotify_id,
+      ${scopedArtists({ libraryScope: 'library' })} as in_library,
+      ${scopedArtists({ libraryScope: 'all' })} as known
+    from artist source
+    join artist a on a.id = coalesce(source.merged_into_id, source.id)
+    where source.catalog_provider = 'spotify'
+      and source.catalog_external_id = any(${sql.param(spotifyIds)}::text[])`)
+  for (const row of z
+    .array(
+      z.object({
+        spotify_id: z.string(),
+        in_library: z.boolean(),
+        known: z.boolean(),
+      }),
+    )
+    .parse(rows))
+    matches.set(row.spotify_id, {
+      inLibrary: row.in_library,
+      known: row.known,
+    })
+  return matches
+}
+
 export async function matchingArtistSelection(
   ids: string[],
   query: CatalogScopeQuery,

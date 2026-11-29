@@ -9,6 +9,16 @@ import {
   type ResourceSearchResult,
   type ResourceSearchScope,
 } from '@repo/schemas/resource-search'
+import {
+  PlayableSearchProviderSchema,
+  PROVIDER_SEARCH_MIN_LENGTH,
+  ProviderSearchRequestSchema,
+  ProviderSearchResponseSchema,
+  type PlayableSearchProvider,
+  type ProviderSearchRequest,
+  type ProviderSearchResponse,
+  type ProviderSearchResult,
+} from '@repo/schemas/provider-search'
 import { libraryPlaylistNouns } from '@repo/schemas/library-playlists'
 import { subscriptionTypeLabels } from '@repo/schemas/subscriptions'
 import { formatCount, formatDate, formatItemCount } from '@repo/ui/lib/format'
@@ -28,17 +38,38 @@ export const searchTextLimit = 200
 /** Results of a group shown with Show all, a page at a time. */
 export const searchPageSize = 50
 
+/** A provider the app plays music from, with its own toggle and section. */
+export type PlayableSearchProviderEntry = {
+  id: PlayableSearchProvider
+  name: string
+}
+
+export const playableSearchProviders: readonly PlayableSearchProviderEntry[] = [
+  { id: 'spotify', name: 'Spotify' },
+]
+
 /**
  * The page's URL state: `q` the text as typed, `libraryScope` `all` with
- * Include outside library, and `kind` the group opened with Show all.
+ * Include outside library, `providers` the providers searched as well, and
+ * `kind` the group opened with Show all.
  */
 export type SearchPageState = {
   q: string
   libraryScope: ResourceSearchScope
+  providers: PlayableSearchProvider[]
   kind: ResourceSearchGroupKind | null
 }
 
 const SearchTextSchema = z.string().max(searchTextLimit)
+
+/** Known provider IDs of a comma-separated list, once each. */
+function readProviders(value: string | null): PlayableSearchProvider[] {
+  const ids = (value ?? '').split(',').flatMap((id) => {
+    const provider = PlayableSearchProviderSchema.safeParse(id).data
+    return provider ? [provider] : []
+  })
+  return [...new Set(ids)]
+}
 
 export function readSearchPageState(
   params: Pick<URLSearchParams, 'get'>,
@@ -48,6 +79,7 @@ export function readSearchPageState(
     libraryScope:
       ResourceSearchScopeSchema.safeParse(params.get('libraryScope')).data ??
       'library',
+    providers: readProviders(params.get('providers')),
     kind:
       ResourceSearchGroupKindSchema.safeParse(params.get('kind')).data ?? null,
   }
@@ -72,6 +104,8 @@ export function searchPageHref(
       'libraryScope',
       updates.libraryScope === 'library' ? null : updates.libraryScope,
     )
+  if (updates.providers !== undefined)
+    set('providers', [...new Set(updates.providers)].join(','))
   if (updates.kind !== undefined) set('kind', updates.kind)
   return `${searchPagePath}${params.size ? `?${params}` : ''}`
 }
@@ -259,11 +293,54 @@ export function searchResultKey(result: ResourceSearchResult) {
   return `${result.kind}:${result.id}`
 }
 
-/** `12 results · 3 outside library`; empty until a search has answered. */
-export function searchStatusText(total: number | null, outside: number) {
+/**
+ * `12 results · 3 outside library · 5 on Spotify`; empty until the library
+ * search has answered. `providers` are the providers whose answer for the
+ * current text has results.
+ */
+export function searchStatusText(
+  total: number | null,
+  outside: number,
+  providers: readonly { name: string; count: number }[] = [],
+) {
   if (total === null) return ''
-  const count = formatItemCount(total, { one: 'result', other: 'results' })
-  return outside ? `${count} · ${formatCount(outside)} outside library` : count
+  return [
+    formatItemCount(total, { one: 'result', other: 'results' }),
+    outside ? `${formatCount(outside)} outside library` : '',
+    ...providers.map(({ name, count }) =>
+      count ? `${formatCount(count)} on ${name}` : '',
+    ),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/** What a provider row's second line says after its kind. */
+function providerResultFacts(result: ProviderSearchResult): string[] {
+  switch (result.kind) {
+    case 'album':
+      return [result.artists.join(', '), year(result.releaseDate)]
+    case 'track':
+      return [result.artists.join(', '), result.albumName ?? '']
+    case 'artist':
+      return []
+    case 'playlist':
+      return [
+        result.trackCount === null
+          ? ''
+          : formatItemCount(result.trackCount, nouns.track),
+      ]
+  }
+}
+
+/**
+ * A provider row's second line: its kind, then artists and year of an
+ * album, artists and album of a track, or the track count of a playlist.
+ */
+export function providerResultLine(result: ProviderSearchResult) {
+  return [kindLabels[result.kind].one, ...providerResultFacts(result)]
+    .filter(Boolean)
+    .join(' · ')
 }
 
 /** Every match of a response, over all of its groups. */
@@ -338,6 +415,131 @@ export function resourceSearchOptions(
     queryFn: ({ signal }: { signal: AbortSignal }) =>
       fetchResourceSearch(apiBaseUrl, request, signal),
   }
+}
+
+/* A provider's own matches, searched as well while its toggle is on. */
+
+/** How long typing pauses before a provider is asked for the text. */
+export const providerSearchDelayMs = 350
+
+/** The provider rows shown before Show all. */
+export const providerSearchPreview = 6
+
+/**
+ * Hands `text` to `settle` once it has stayed for `providerSearchDelayMs`.
+ * Returns the cancel for a newer text, as an effect's cleanup; nothing when
+ * the text has settled already.
+ */
+export function settleProviderText(
+  text: string,
+  settled: string,
+  settle: (text: string) => void,
+) {
+  if (text === settled) return undefined
+  const timer = setTimeout(() => settle(text), providerSearchDelayMs)
+  return () => clearTimeout(timer)
+}
+
+export const providerSearchKey = ({
+  provider,
+  q,
+  libraryScope,
+}: ProviderSearchRequest) => ['provider-search', provider, q, libraryScope]
+
+/** One search of a provider's catalogue, ended by the query or the time limit. */
+export function fetchProviderSearch(
+  apiBaseUrl: string,
+  request: ProviderSearchRequest,
+  signal?: AbortSignal,
+) {
+  return fetchApiData(
+    apiBaseUrl,
+    '/api/v1/search/provider',
+    ProviderSearchResponseSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(ProviderSearchRequestSchema.parse(request)),
+      signal: browseRequestSignal(signal),
+    },
+  )
+}
+
+/** Asked only while the provider's toggle is on and the text is long enough. */
+export function providerSearchOptions(
+  apiBaseUrl: string,
+  request: ProviderSearchRequest,
+  on: boolean,
+) {
+  return {
+    queryKey: providerSearchKey(request),
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      fetchProviderSearch(apiBaseUrl, request, signal),
+    enabled: on && request.q.length >= PROVIDER_SEARCH_MIN_LENGTH,
+    retry: false,
+  }
+}
+
+/** What a provider's section shows. */
+export type ProviderSearchView = {
+  provider: PlayableSearchProviderEntry
+  /** Too little text to ask the provider. */
+  short: boolean
+  /** The answer on screen, which can be one for earlier text. */
+  response: ProviderSearchResponse | undefined
+  /** The answer on screen is for the page's current text. */
+  current: boolean
+  busy: boolean
+  failed: boolean
+  /** Show all is open. */
+  expanded: boolean
+  /** The rows on screen: the first six, or every one with Show all. */
+  rows: ProviderSearchResult[]
+}
+
+export function providerSearchView({
+  provider,
+  text,
+  settled,
+  query,
+  expanded,
+}: {
+  provider: PlayableSearchProviderEntry
+  /** The page's text, trimmed. */
+  text: string
+  /** The text the provider was last asked for. */
+  settled: string
+  query: {
+    data: ProviderSearchResponse | undefined
+    isPlaceholderData: boolean
+    isError: boolean
+  }
+  expanded: boolean
+}): ProviderSearchView {
+  const short = text.length < PROVIDER_SEARCH_MIN_LENGTH
+  const response = short ? undefined : query.data
+  const failed = !short && query.isError
+  const current =
+    response !== undefined && !query.isPlaceholderData && settled === text
+  const results = response?.status === 'ok' && !failed ? response.results : []
+  return {
+    provider,
+    short,
+    response,
+    current,
+    busy: !short && !failed && !current,
+    failed,
+    expanded,
+    rows: expanded ? results : results.slice(0, providerSearchPreview),
+  }
+}
+
+/** The providers whose answer for the current text has results, for the status line. */
+export function providerSearchCounts(views: readonly ProviderSearchView[]) {
+  return views.flatMap(({ provider, current, response }) =>
+    current && response?.status === 'ok' && response.results.length
+      ? [{ name: provider.name, count: response.results.length }]
+      : [],
+  )
 }
 
 /* Recently opened: the results last opened from this page, on this device. */

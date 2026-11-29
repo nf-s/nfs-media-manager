@@ -567,6 +567,61 @@
                 ]),
                 { flush: true },
               )
+              const spotifyMark = D.mark('spotify', {
+                size: 'sm',
+                hidden: true,
+              })
+              const spotify = (note, body, more) =>
+                D.section('Spotify', body, {
+                  flush: true,
+                  mark: spotifyMark,
+                  note,
+                  aside: more
+                    ? btn(more, { variant: 'link', size: 'xs' })
+                    : undefined,
+                })
+              const onSpotify = (o) =>
+                D.searchRow(o.item, { ...o, provider: 'spotify' })
+              const spotifyRows = list([
+                onSpotify({
+                  item: it('album', 'Paper Satellites', 11),
+                  line: 'Album · Juno Halvorsen · 2022',
+                }),
+                onSpotify({
+                  item: it('track', 'Paperweight Summer', 12),
+                  line: 'Track · Tamsin Rook · Lowland Hours',
+                }),
+                onSpotify({
+                  item: it('artist', 'Paper Orchard', 13),
+                  line: 'Artist',
+                }),
+                onSpotify({
+                  item: it('album', 'Paper Coastline', 14),
+                  line: 'Album · Ines Moravec · 2019',
+                }),
+                onSpotify({
+                  item: it('playlist', 'Paper Trail Sundays', 15),
+                  line: 'Playlist · 32 tracks',
+                }),
+                onSpotify({
+                  item: it('track', 'Paper Lantern Waltz', 16),
+                  line: 'Track · Odo Brecht · Small Hours',
+                }),
+              ])
+              const spotifyResults = spotify('14', spotifyRows, 'Show all 14')
+              const spotifySearching = spotify(
+                'Searching…',
+                `<div class="ds-list" data-compact>${D.skelRow()}${D.skelRow()}${D.skelRow()}</div>`,
+              )
+              const spotifyOffline = spotify(
+                'Not connected',
+                D.notice('Spotify is not connected.', {
+                  action: btn('Open Providers', {
+                    variant: 'link',
+                    size: 'xs',
+                  }),
+                }),
+              )
               return (
                 g.flow(
                   [
@@ -582,6 +637,53 @@
                       'Results grouped by kind, best group first; the first result is highlighted',
                     ),
                     g.item(
+                      panel(
+                        D.searchScreen({
+                          query: 'paper',
+                          outside: true,
+                          provider: true,
+                          status:
+                            '9 results · 1 outside library · 14 on Spotify',
+                          body: results + spotifyResults,
+                        }),
+                      ),
+                      'Spotify on: its section under the library groups, with what the library results do not cover',
+                    ),
+                    g.item(
+                      panel(
+                        D.searchScreen({
+                          query: 'paper',
+                          provider: true,
+                          status: '8 results',
+                          body:
+                            group('Albums', '1', [
+                              D.searchRow(it('album', 'Paper Moons', 2), {
+                                line: 'Odile Varga · 2016',
+                                selected: true,
+                              }),
+                            ]) + spotifySearching,
+                        }),
+                      ),
+                      'Spotify while its first answer loads; the library groups are already drawn',
+                    ),
+                    g.item(
+                      panel(
+                        D.searchScreen({
+                          query: 'paper',
+                          provider: true,
+                          status: '8 results',
+                          body:
+                            group('Albums', '1', [
+                              D.searchRow(it('album', 'Paper Moons', 2), {
+                                line: 'Odile Varga · 2016',
+                                selected: true,
+                              }),
+                            ]) + spotifyOffline,
+                        }),
+                      ),
+                      'Spotify not connected',
+                    ),
+                    g.item(
                       panel(D.searchScreen({ body: recent })),
                       'The empty field: Recently opened on this device',
                     ),
@@ -594,29 +696,55 @@
                             'Searched the library only.',
                             {
                               size: 'sm',
-                              action: btn('Include outside library', {
-                                icon: 'library',
-                              }),
+                              action: `<span class="ds-actions">${btn(
+                                'Include outside library',
+                                { icon: 'library' },
+                              )}${btn('Spotify', { lead: spotifyMark, aria: 'Search Spotify' })}</span>`,
                             },
                           ),
                         }),
                       ),
-                      'No results in In library',
+                      'No results in In library, Spotify off: both are offered',
+                    ),
+                    g.item(
+                      panel(
+                        D.searchScreen({
+                          query: 'paper sat',
+                          provider: true,
+                          status: '1 on Spotify',
+                          body:
+                            D.state('No results in the library', '', {
+                              size: 'sm',
+                            }) +
+                            spotify(
+                              '1',
+                              list([
+                                onSpotify({
+                                  item: it('album', 'Paper Satellites', 11),
+                                  line: 'Album · Juno Halvorsen · 2022',
+                                  selected: true,
+                                }),
+                              ]),
+                            ),
+                        }),
+                      ),
+                      'No results in the library, Spotify on',
                     ),
                     g.item(
                       phone(
                         `<div class="g-phone-scroll" data-touch>${D.searchScreen(
                           {
                             query: 'paper',
-                            status: '8 results',
+                            provider: true,
+                            status: '8 results · 14 on Spotify',
                             notice: D.notice(
                               'The search index is still being built, so some results can be missing.',
                             ),
-                            body: results,
+                            body: results + spotifyResults,
                           },
                         )}</div>`,
                       ),
-                      'Phone: the same column, controls always shown, menus as sheets',
+                      'Phone: the same column with Spotify on, controls always shown, menus as sheets',
                     ),
                   ],
                   { top: true },
@@ -629,6 +757,10 @@
                   '<b>Keys:</b> the first result is highlighted; Up and Down move, Enter opens, Option or Alt with Enter opens a background tab, Escape clears.',
                   '<b>The empty field</b> lists Recently opened: the last six results opened from Search on this device, with their kind named.',
                   '<b>The rail</b> names no library on Search: the Library selector shows All libraries, which is also how the rail opens Search, and only Jobs and Providers are listed under it.',
+                  '<b>One toggle and one section per provider the app plays from.</b> Spotify is the only one: its toggle follows Include outside library and leads with the Spotify mark. While it is off nothing is asked of Spotify; its state is in the URL as <code>providers=spotify</code>.',
+                  '<b>The provider section is always under the library groups</b>, never above or between them, so a slower answer never moves a library row. It leaves out what the library results already show, ranks by title match across kinds, shows six rows and Show all lists the rest in place. Its note says the count, <code>Searching…</code> or why it cannot search. The status line adds <code>· N on Spotify</code>.',
+                  '<b>A provider row</b> starts its line with the kind and shows only the controls the app has for that kind: Play, Add to queue, the Spotify link and Add on albums and tracks, the Spotify link alone on artists and playlists. Add appears only for an item not in the library, and no row has More until it is. Artwork and title open the item on Spotify in a new tab.',
+                  '<b>No results:</b> with Spotify off the page offers both Include outside library and Spotify; with it on it says <code>No results in the library</code> above the Spotify section. Up, Down and Enter continue into the Spotify rows.',
                 ])
               )
             })(),

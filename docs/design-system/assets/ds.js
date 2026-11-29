@@ -155,8 +155,9 @@
 
   /* Controls */
 
+  /* o.lead is ready markup in the icon's place, such as a provider mark */
   function btn(label, o = {}) {
-    const inner = `${o.icon ? icon(o.icon, { size: 'sm' }) : ''}${label ? esc(label) : ''}${o.end ? icon(o.end, { size: 'sm' }) : ''}`
+    const inner = `${o.lead || (o.icon ? icon(o.icon, { size: 'sm' }) : '')}${label ? esc(label) : ''}${o.end ? icon(o.end, { size: 'sm' }) : ''}`
     return `<button type="button" class="ds-btn${o.cls ? ` ${o.cls}` : ''}"${attrs(
       {
         'data-variant': o.variant,
@@ -567,9 +568,11 @@
     `<span class="ds-group-actions">${buttons}${evidence ? `<span class="ds-group-evidence" title="${esc(evidence)}">${esc(evidence)}</span>` : ''}</span>`
 
   /* A toolbar button that switches the list to another view of its rows and
-     back: an icon, the label, then how many the view holds (o.count). */
+     back: an icon, the label, then how many the view holds (o.count).
+     o.lead is ready markup in the icon's place, such as a provider mark for
+     a toggle that searches that provider; o.aria and o.title name it. */
   const toolbarToggle = (label, o = {}) =>
-    `<button type="button" class="ds-btn" aria-pressed="${Boolean(o.pressed)}"${attrs(o.iconOnly ? { 'aria-label': label, title: label, 'data-icon': true } : {})}>${o.icon ? icon(o.icon, { size: 'sm' }) : ''}${o.iconOnly ? '' : esc(label)}${o.count === undefined ? '' : count(Number(o.count).toLocaleString('en'))}</button>`
+    `<button type="button" class="ds-btn" aria-pressed="${Boolean(o.pressed)}"${attrs(o.iconOnly ? { 'aria-label': label, title: label, 'data-icon': true } : { 'aria-label': o.aria, title: o.title })}>${o.lead || (o.icon ? icon(o.icon, { size: 'sm' }) : '')}${o.iconOnly ? '' : esc(label)}${o.count === undefined ? '' : count(Number(o.count).toLocaleString('en'))}</button>`
 
   function card(item, o = {}) {
     const controls = itemPlay(item, 'tile', {
@@ -635,21 +638,33 @@
   /* A result on the Search page: artwork, title, one line (o.line), then
      the kind's own controls (o.play: false for none, o.more: false for no
      More) and, outside the library (o.outside), Add. o.selected highlights
-     the row the arrow keys are on. */
+     the row the arrow keys are on. o.provider ('spotify') draws a row of a
+     provider's section: albums and tracks get Play, Add to queue, the
+     provider link and Add; other kinds the link alone; none has More. */
   function searchRow(item, o = {}) {
-    const controls = o.outside
-      ? itemPlay(item, 'row', { play: o.play, more: false })
-      : itemPlay(item, 'row', { play: o.play, more: o.more })
-    const add = o.outside
+    const providerPlayable =
+      Boolean(o.provider) && (item.kind === 'album' || item.kind === 'track')
+    let controls
+    if (o.provider)
+      controls = play('row', {
+        playable: providerPlayable,
+        more: false,
+        provider: o.provider,
+      })
+    else if (o.outside)
+      controls = itemPlay(item, 'row', { play: o.play, more: false })
+    else controls = itemPlay(item, 'row', { play: o.play, more: o.more })
+    const add = (o.provider ? providerPlayable : o.outside)
       ? libraryAction(item.kind, item.title, { short: true })
       : ''
     return `<div class="ds-row"${attrs({ 'aria-selected': o.selected ? 'true' : undefined })}>${thumb(item)}<div class="ds-row-main"><a class="ds-row-title" href="#">${esc(item.title)}</a><span class="ds-row-by">${esc(o.line || '')}</span></div><span class="ds-actions">${controls}${add}</span><div class="ds-row-tags"></div><div class="ds-row-meta"></div></div>`
   }
 
-  /* The Search page's column: the field and Include outside library, the
-     status line, then o.body (sections of searchRow lists). */
+  /* The Search page's column: the field, Include outside library and the
+     Spotify toggle (o.provider), the status line, then o.body (sections of
+     searchRow lists, a provider's section last). */
   function searchScreen(o = {}) {
-    return `<div class="g-search"><div class="ds-toolbar">${search('Search albums, tracks, artists, playlists, collections, films', { value: o.query })}${toolbarToggle('Include outside library', { icon: 'library', iconOnly: true, pressed: o.outside })}</div><div class="g-search-status"><span class="ds-toolbar-count">${esc(o.status || '')}</span></div>${o.notice || ''}${o.body || ''}</div>`
+    return `<div class="g-search"><div class="ds-toolbar">${search('Search albums, tracks, artists, playlists, collections, films', { value: o.query })}${toolbarToggle('Include outside library', { icon: 'library', iconOnly: true, pressed: o.outside })}${toolbarToggle('Spotify', { lead: mark('spotify', { size: 'sm', hidden: true }), aria: 'Search Spotify', title: 'Search Spotify as well · plays on your Spotify devices', pressed: o.provider })}</div><div class="g-search-status"><span class="ds-toolbar-count">${esc(o.status || '')}</span></div>${o.notice || ''}${o.body || ''}</div>`
   }
 
   /* Similar albums use a compact row. Tracks reuse the track detail header. */
@@ -726,8 +741,9 @@
   const stats = (list) =>
     `<div class="ds-stats">${list.map((s) => stat(...s)).join('')}</div>`
 
+  /* o.mark is markup before the title, such as a provider mark */
   function section(title, body, o = {}) {
-    return `<section class="ds-section"${attrs({ 'data-flush': o.flush })}>${title ? `<div class="ds-section-head"><h3>${esc(title)}</h3>${o.note ? `<span class="ds-muted">${o.note}</span>` : ''}${o.aside ? `<span class="ds-section-aside">${o.aside}</span>` : ''}</div>` : ''}${body}</section>`
+    return `<section class="ds-section"${attrs({ 'data-flush': o.flush })}>${title ? `<div class="ds-section-head">${o.mark || ''}<h3>${esc(title)}</h3>${o.note ? `<span class="ds-muted">${o.note}</span>` : ''}${o.aside ? `<span class="ds-section-aside">${o.aside}</span>` : ''}</div>` : ''}${body}</section>`
   }
 
   const meter = (pct, tone) =>

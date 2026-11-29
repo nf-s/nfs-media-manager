@@ -190,14 +190,18 @@ export function spotifyAlbumPlayable(
   }
 }
 
-function SpotifyPlayButton({
+/** Play and queue for a Spotify album the library may not hold. */
+export function SpotifyPlayButton({
   item,
   place,
   more,
+  afterQueue,
 }: {
   item: PlayableItem
   place: 'row' | 'tile'
   more?: ReactNode
+  /** Provider marks, after the group. */
+  afterQueue?: ReactNode
 }) {
   const view = usePlaybackForPlayButton()
   const controls = usePlaybackControls()
@@ -212,6 +216,7 @@ function SpotifyPlayButton({
         onPlay={() => undefined}
         onQueue={() => undefined}
         more={more}
+        afterQueue={afterQueue}
       />
     )
   const { snapshot } = view
@@ -230,6 +235,7 @@ function SpotifyPlayButton({
       }
       onQueue={() => pair.enqueue(item, () => controls.enqueue(item))}
       more={more}
+      afterQueue={afterQueue}
     />
   )
 }

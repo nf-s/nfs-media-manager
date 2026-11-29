@@ -9,10 +9,19 @@ import {
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import {
+  ProviderSearchResponseSchema,
+  type ProviderSearchResponse,
+} from '@repo/schemas/provider-search'
+import {
   ResourceSearchResponseSchema,
   ResourceSearchResultSchema,
   type ResourceSearchResponse,
 } from '@repo/schemas/resource-search'
+import { formatUntil } from '@repo/ui/lib/format'
+import {
+  playableSearchProviders,
+  providerSearchView,
+} from '@/utils/resource-search'
 import type {
   ResourceSearch as ResourceSearchComponent,
   SearchResults as SearchResultsComponent,
@@ -173,6 +182,10 @@ function results(
       onRetry={async () => undefined}
       onToggleGroup={() => undefined}
       onIncludeOutside={() => undefined}
+      providers={[]}
+      onSearchProvider={() => undefined}
+      onToggleProvider={() => undefined}
+      onRetryProvider={async () => undefined}
       {...o}
     />,
   )
@@ -279,6 +292,10 @@ test('once added, an outside row loses Outside library and Add, and gains More',
       onRetry={async () => undefined}
       onToggleGroup={() => undefined}
       onIncludeOutside={() => undefined}
+      providers={[]}
+      onSearchProvider={() => undefined}
+      onToggleProvider={() => undefined}
+      onRetryProvider={async () => undefined}
     />,
     '',
     client,
@@ -426,4 +443,370 @@ test('an empty field has no status and no results to highlight', () => {
 
 test('results are not fetched while rendering on the server', () => {
   assert.equal(network.mock.callCount(), 0)
+})
+
+/* The Spotify toggle and section (SEARCH-26 to 31) */
+
+const spotify = playableSearchProviders[0] ?? { id: 'spotify', name: 'Spotify' }
+const spotifyId = (n: number) =>
+  `${'a'.repeat(20)}${String(n).padStart(2, '0')}`
+const onSpotify = (n: number, kind: string, title: string, extra = {}) => ({
+  kind,
+  id: spotifyId(n),
+  title,
+  url: `https://open.spotify.com/${kind}/${spotifyId(n)}`,
+  artworkUrl: null,
+  ...extra,
+})
+const spotifyAlbum = onSpotify(1, 'album', 'Paper Satellites', {
+  artists: ['Juno Halvorsen'],
+  releaseDate: '2022-03-04',
+  trackCount: 11,
+})
+const spotifyTrack = onSpotify(2, 'track', 'Paperweight Summer', {
+  artists: ['Tamsin Rook', 'Ines Moravec'],
+  albumId: spotifyId(9),
+  albumName: 'Lowland Hours',
+})
+const spotifyArtist = onSpotify(3, 'artist', 'Paper Orchard')
+const spotifyPlaylist = onSpotify(4, 'playlist', 'Paper Trail Sundays', {
+  trackCount: 32,
+})
+
+function spotifyResponse(
+  results: object[] = [
+    spotifyAlbum,
+    spotifyTrack,
+    spotifyArtist,
+    spotifyPlaylist,
+  ],
+  o: Partial<ProviderSearchResponse> = {},
+) {
+  return ProviderSearchResponseSchema.parse({
+    provider: 'spotify',
+    query: 'paper',
+    status: 'ok',
+    retryAt: null,
+    cached: false,
+    results,
+    ...o,
+  })
+}
+
+function spotifyView({
+  text = 'paper',
+  data = spotifyResponse(),
+  isPlaceholderData = false,
+  isError = false,
+  expanded = false,
+}: {
+  text?: string
+  data?: ProviderSearchResponse
+  isPlaceholderData?: boolean
+  isError?: boolean
+  expanded?: boolean
+} = {}) {
+  return providerSearchView({
+    provider: spotify,
+    text,
+    settled: text,
+    query: { data, isPlaceholderData, isError },
+    expanded,
+  })
+}
+
+/** The markup of the Spotify section, from its head to the end. */
+const spotifySection = (html: string) =>
+  /<section[^>]*><div class="ds-section-head"><span class="ds-logo"[\s\S]*?<h3>Spotify<\/h3>[\s\S]*$/.exec(
+    html,
+  )?.[0] ?? ''
+
+function spotifyRow(html: string, title: string) {
+  const start = html.indexOf(`title="${title}"`)
+  const row = html.lastIndexOf('<div class="ds-row"', start)
+  const end = html.indexOf('<div class="ds-row"', start)
+  return html.slice(row, end === -1 ? undefined : end)
+}
+
+test('the Spotify toggle is off by default and nothing of Spotify shows', () => {
+  const html = page('q=paper', (client) => {
+    client.setQueryData(['resource-search', 'paper', 'library'], {
+      ...response,
+      libraryScope: 'library',
+    })
+  })
+  assert.match(
+    html,
+    /aria-pressed="false"[^>]*aria-label="Search Spotify"[^>]*title="Search Spotify as well · plays on your Spotify devices"[^>]*><span class="ds-logo"[^>]*aria-hidden="true"><\/span>Spotify<\/button>/,
+  )
+  assert.doesNotMatch(html, /<h3>Spotify<\/h3>/)
+  assert.match(html, /role="status">14 results</)
+  assert.equal(network.mock.callCount(), 0)
+})
+
+test('with providers=spotify the toggle is pressed and the section follows every library group', () => {
+  const html = page('q=paper&libraryScope=all&providers=spotify', (client) => {
+    client.setQueryData(
+      ['resource-search', 'paper', 'all'],
+      searchResponse([
+        { kind: 'film', total: 1, outsideTotal: 1, results: [film] },
+        { kind: 'album', total: 12, outsideTotal: 1, results: albums },
+        { kind: 'track', total: 1, outsideTotal: 0, results: [track] },
+      ]),
+    )
+    client.setQueryData(
+      ['provider-search', 'spotify', 'paper', 'all'],
+      spotifyResponse(),
+    )
+  })
+  assert.match(html, /aria-pressed="true"[^>]*aria-label="Search Spotify"/)
+  assert.deepEqual(headings(html), [
+    'Films 1',
+    'Albums 12',
+    'Tracks 1',
+    'Spotify 4',
+  ])
+  assert.ok(html.indexOf('<h3>Spotify</h3>') > html.indexOf('<h3>Tracks</h3>'))
+  assert.match(
+    html,
+    /role="status">14 results · 2 outside library · 4 on Spotify</,
+  )
+  // The library's six rows come first; Spotify's continue the numbering.
+  assert.match(spotifySection(html), /class="ds-row" id="[^"]*-result-6"/)
+  assert.equal(network.mock.callCount(), 0)
+})
+
+test('an empty field has no Spotify section while the toggle is on', () => {
+  const html = page('providers=spotify', () => undefined)
+  assert.match(html, /aria-pressed="true"[^>]*aria-label="Search Spotify"/)
+  assert.doesNotMatch(html, /<h3>Spotify<\/h3>/)
+  assert.equal(network.mock.callCount(), 0)
+})
+
+test('before its first answer the section says Searching… over three placeholders', () => {
+  const html = page('q=paper&providers=spotify', (client) => {
+    client.setQueryData(['resource-search', 'paper', 'library'], {
+      ...response,
+      libraryScope: 'library',
+    })
+  })
+  const section = spotifySection(html)
+  assert.match(
+    html,
+    /<section class="ds-section" data-flush="" aria-busy="true"><div class="ds-section-head"><span class="ds-logo"/,
+  )
+  assert.match(
+    section,
+    /<h3>Spotify<\/h3><span class="ds-muted">Searching…<\/span>/,
+  )
+  assert.match(
+    section,
+    /<div class="ds-list" data-compact="" aria-hidden="true">/,
+  )
+  assert.equal(section.match(/data-placeholder=""/g)?.length, 3)
+  // No answer for the current text: the status line has no Spotify part.
+  assert.match(html, /role="status">14 results</)
+})
+
+test('an earlier answer stays on screen, busy, while the next one loads', () => {
+  const html = results({
+    providers: [spotifyView({ isPlaceholderData: true })],
+  })
+  const section = spotifySection(html)
+  assert.match(
+    html,
+    /aria-busy="true"><div class="ds-section-head"><span class="ds-logo"/,
+  )
+  assert.match(section, /<span class="ds-muted">Searching…<\/span>/)
+  assert.match(section, /Paper Satellites/)
+  assert.doesNotMatch(section, /data-placeholder/)
+})
+
+test('each Spotify kind has the controls the app has for it, and no More', () => {
+  const html = results({ providers: [spotifyView()] })
+  const section = spotifySection(html)
+  assert.doesNotMatch(
+    section,
+    /data-search-result|More actions|Outside library/,
+  )
+  for (const { title, kind } of [
+    { title: 'Paper Satellites', kind: 'album' },
+    { title: 'Paperweight Summer', kind: 'track' },
+  ]) {
+    const row = spotifyRow(section, title)
+    const order = [
+      `aria-label="Play ${title}`,
+      `aria-label="Add ${title} to queue`,
+      `aria-label="Open on Spotify: ${title} (opens in a new tab)"`,
+      `aria-label="Add ${kind} to library · ${title}"`,
+    ].map((label) => row.indexOf(label))
+    assert.ok(
+      order.every((at) => at > 0),
+      title,
+    )
+    assert.deepEqual(
+      order,
+      [...order].sort((a, b) => a - b),
+      title,
+    )
+  }
+  for (const title of ['Paper Orchard', 'Paper Trail Sundays']) {
+    const row = spotifyRow(section, title)
+    assert.match(
+      row,
+      new RegExp(
+        `aria-label="Open on Spotify: ${title} \\(opens in a new tab\\)"`,
+      ),
+    )
+    assert.doesNotMatch(row, /aria-label="(Play|Add )/)
+  }
+  // Artwork and title open the item on Spotify in a new tab.
+  const album = spotifyRow(section, 'Paper Satellites')
+  assert.match(
+    album,
+    new RegExp(
+      `<a href="https://open.spotify.com/album/${spotifyId(1)}" class="bi-thumb-link" tabindex="-1" target="_blank" rel="noopener noreferrer" aria-label="Open Paper Satellites on Spotify \\(opens in a new tab\\)">`,
+    ),
+  )
+  assert.match(
+    album,
+    new RegExp(
+      `<a href="https://open.spotify.com/album/${spotifyId(1)}" target="_blank" rel="noopener noreferrer" title="Paper Satellites" class="ds-row-title">Paper Satellites</a>`,
+    ),
+  )
+})
+
+test("a Spotify row's line starts with its kind", () => {
+  const section = spotifySection(results({ providers: [spotifyView()] }))
+  assert.deepEqual(
+    [...section.matchAll(/class="ds-row-by">([^<]*)</g)].map((m) => m[1]),
+    [
+      'Album · Juno Halvorsen · 2022',
+      'Track · Tamsin Rook, Ines Moravec · Lowland Hours',
+      'Artist',
+      'Playlist · 32 tracks',
+    ],
+  )
+})
+
+test('Show all appears above six Spotify results and lists them all', () => {
+  const many = (count: number) =>
+    spotifyResponse(
+      Array.from({ length: count }, (_, index) =>
+        onSpotify(index + 10, 'artist', `Paper Kite ${index + 1}`),
+      ),
+    )
+  const six = spotifySection(
+    results({ providers: [spotifyView({ data: many(6) })] }),
+  )
+  assert.doesNotMatch(six, /Show all/)
+  assert.equal(six.match(/class="ds-row"/g)?.length, 6)
+  const nine = spotifySection(
+    results({ providers: [spotifyView({ data: many(9) })] }),
+  )
+  assert.match(nine, /<span class="ds-muted">9<\/span>/)
+  assert.match(nine, /aria-expanded="false"[^>]*>Show all 9<\/button>/)
+  assert.equal(nine.match(/class="ds-row"/g)?.length, 6)
+  const open = spotifySection(
+    results({ providers: [spotifyView({ data: many(9), expanded: true })] }),
+  )
+  assert.match(open, /aria-expanded="true"[^>]*>Show fewer<\/button>/)
+  assert.equal(open.match(/class="ds-row"/g)?.length, 9)
+})
+
+test('the arrow keys move on from the library rows into the Spotify rows', () => {
+  const html = results({ providers: [spotifyView()], highlighted: 7 })
+  const section = spotifySection(html)
+  assert.match(html, /class="ds-row" id="row-5"/)
+  assert.match(section, /class="ds-row" id="row-6"/)
+  assert.match(section, /class="ds-row" aria-selected="true" id="row-7"/)
+  assert.match(section, /class="ds-row" id="row-9"/)
+  assert.equal(html.match(/aria-selected="true"/g)?.length, 1)
+})
+
+test('Spotify says why it cannot search, or that a search failed', () => {
+  const status = (o: Partial<ProviderSearchResponse>) =>
+    spotifySection(
+      results({
+        providers: [spotifyView({ data: spotifyResponse([], o) })],
+      }),
+    )
+  const offline = status({ status: 'not-connected' })
+  assert.match(offline, /<span class="ds-muted">Not connected<\/span>/)
+  assert.match(
+    offline,
+    /<span>Spotify is not connected\.<\/span><a[^>]*href="\/providers\/spotify\?tab=settings"[^>]*>Open Providers<\/a>/,
+  )
+  const market = status({ status: 'market-required' })
+  assert.match(market, /<span class="ds-muted">Market needed<\/span>/)
+  assert.match(
+    market,
+    /<span>Set a Spotify market in Providers to search\.<\/span><a[^>]*>Open Providers<\/a>/,
+  )
+  const retryAt = '2026-11-29T14:20:00.000Z'
+  const paused = status({ status: 'cooldown', retryAt })
+  assert.match(paused, /<span class="ds-muted">Paused<\/span>/)
+  assert.ok(
+    paused.includes(
+      `<span>Spotify requests are paused until ${formatUntil(retryAt)}.</span>`,
+    ),
+  )
+  assert.match(
+    status({ status: 'cooldown' }),
+    /<span>Spotify requests are paused\. Try again shortly\.<\/span>/,
+  )
+  assert.match(
+    status({}),
+    /<h3>Spotify<\/h3><span class="ds-muted">No results<\/span><\/div><\/section>/,
+  )
+  const failed = spotifySection(
+    results({ providers: [spotifyView({ isError: true })] }),
+  )
+  assert.match(
+    failed,
+    /<h3>Spotify<\/h3><\/div><div class="ds-state" data-size="sm" role="alert"><strong>Could not search Spotify<\/strong>/,
+  )
+  assert.match(failed, />Retry</)
+  assert.doesNotMatch(failed, /class="ds-row"/)
+})
+
+test('with one letter the section asks for more', () => {
+  const section = spotifySection(
+    results({ text: 'p', providers: [spotifyView({ text: 'p' })] }),
+  )
+  assert.match(
+    section,
+    /<h3>Spotify<\/h3><span class="ds-muted">Type two letters or more<\/span><\/div><\/section>/,
+  )
+})
+
+test('no library results offer Spotify while it is off, and head its section while it is on', () => {
+  const none = searchResponse([], { query: 'zzz', libraryScope: 'library' })
+  const off = results({ text: 'zzz', response: none, groups: [] })
+  assert.match(
+    off,
+    /<strong>No results for “zzz”<\/strong><span>Searched the library only\.<\/span><span class="ds-actions"><button[^>]*>.*Include outside library<\/button><button[^>]*aria-label="Search Spotify"[^>]*><span class="ds-logo"[^>]*><\/span>Spotify<\/button><\/span>/,
+  )
+  const outside = results({
+    text: 'zzz',
+    response: { ...none, libraryScope: 'all' },
+    groups: [],
+  })
+  assert.doesNotMatch(outside, /Include outside library/)
+  assert.match(outside, /aria-label="Search Spotify"/)
+  const on = results({
+    text: 'zzz',
+    response: none,
+    groups: [],
+    providers: [spotifyView({ text: 'zzz' })],
+  })
+  assert.match(
+    on,
+    /^<div class="ds-state" data-size="sm" role="status"><strong>No results in the library<\/strong><\/div><section/,
+  )
+  assert.doesNotMatch(on, /No results for|Include outside library/)
+  assert.match(
+    spotifySection(on),
+    /class="ds-row" aria-selected="true" id="row-0"/,
+  )
 })

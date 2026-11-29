@@ -268,6 +268,28 @@ describe('MCP API catalog', () => {
     ).toBeUndefined()
   })
 
+  it('treats a provider catalog search as a write: it sends a request and saves the response', async () => {
+    const providerSearch = createMcpCatalog({
+      ...document,
+      paths: { '/api/v1/search/provider': { post: success } },
+    })
+    const id = 'POST /api/v1/search/provider'
+    expect(
+      (
+        await providerSearch.call(
+          'operations_describe',
+          { id },
+          dispatch,
+          origin,
+        )
+      ).structuredContent,
+    ).toMatchObject({ operation: { effect: 'write', callable: true } })
+    expect(
+      (await providerSearch.call('api_read', { id }, dispatch, origin)).isError,
+    ).toBe(true)
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
   it('returns API error bodies and retry timing and does not follow redirects', async () => {
     const args = { id: 'GET /api/v1/albums/browse-page' }
     const body = { message: 'Limit reached', details: ['Original API details'] }

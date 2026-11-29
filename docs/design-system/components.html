@@ -844,6 +844,7 @@
                 '<b>The count reads the same everywhere:</b> <code>128 albums</code>, or <code>14 of 128 albums</code> when filtered. A Browse list inside a detail puts it on the filter line instead.',
                 '<b>On a phone</b> the toolbar wraps: the search takes the first line; the sort picker, direction, view switch and Filters button share the second, the sort picker taking the room the others leave, and the count follows where it fits. The Filters button is short on every phone toolbar.',
                 '<b>A view of the same rows</b> is a toolbar button that stays pressed while it is on (<code>ToolbarToggle</code>): an icon, the label and the count the view holds, such as Possible duplicates. Pressing it again returns to every row. It changes which rows show and how they are grouped, not how they are drawn: Grid, List and Table stay in the view switch.',
+                '<b>A toggle that searches a provider</b>, such as Spotify on Search, leads with that provider’s mark in place of the icon, then the label. While it is off nothing is asked of the provider.',
               ]) +
               g.note(
                 'Replaces',
@@ -1739,7 +1740,7 @@
                   ),
               ) +
               g.rules([
-                '<b>Section.</b> A 12px semibold title, an optional count or note, and one action on the right, always a link button (All fields, Add to playlist, Manage tags). Sections are separated by a hairline, not boxes. On a phone the controls wrap under the title instead of widening the page.',
+                '<b>Section.</b> A 12px semibold title, an optional count or note, and one action on the right, always a link button (All fields, Add to playlist, Manage tags). Sections are separated by a hairline, not boxes. On a phone the controls wrap under the title instead of widening the page. A section of one provider’s results carries that provider’s mark before the title.',
                 '<b>Facts.</b> Label above value, in a grid. Only fields a person reads; provider statistics live in Sources.',
                 '<b>Stat.</b> A large figure with its label beneath.',
                 "<b>Stat with a link.</b> A figure taken from another site, such as a rating, is one link over the figure and its label. It opens that site's page for the item in a new tab, and its hover text gives the scale and the vote count. It looks like the other stats and underlines on hover. A figure with no stored page is plain text.",

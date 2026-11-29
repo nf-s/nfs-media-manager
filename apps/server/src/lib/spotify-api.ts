@@ -188,7 +188,7 @@ export const SpotifySavedPageSchema = z.object({
   offset: z.number().int().nonnegative(),
   next: z.string().nullable(),
 })
-const LooseImagesSchema = z
+export const LooseImagesSchema = z
   .array(z.object({ url: z.string() }))
   .nullable()
   .optional()

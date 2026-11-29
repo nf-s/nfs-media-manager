@@ -175,8 +175,10 @@ export async function providerOperation<T>(
   return runProviderOperation(provider, execute, assertActive, maxSlotWaitMs)
 }
 
-async function runProviderOperation<T>(
-  { plugin, secrets }: Awaited<ReturnType<typeof manualProvider>>,
+type ManualProvider = Awaited<ReturnType<typeof manualProvider>>
+
+export async function runProviderOperation<T>(
+  { plugin, secrets }: ManualProvider,
   execute: (
     context: MediaPluginTestContext,
     plugin: MediaProviderPlugin,
@@ -229,10 +231,24 @@ function spotifyMarket(secrets: Record<string, string>): { market?: string } {
   return market ? { market } : {}
 }
 
-async function spotifyTrackSearchAccess(
+type SpotifyCatalogAccess =
+  | {
+      status: 'ok'
+      provider: ManualProvider
+      params: { market?: string }
+      /** The connected account whose token is used, or null for app credentials. */
+      account: string | null
+    }
+  | { status: 'market-required' | 'not-connected' }
+
+/**
+ * How a Spotify catalog read is made for a user: the app credentials with a
+ * market, or the user's connected account. Without either, the reason.
+ */
+export async function spotifyCatalogAccess(
   userId: string | null,
   market?: string,
-) {
+): Promise<SpotifyCatalogAccess> {
   const explicitMarket = SpotifyTrackSearchMarketSchema.optional().parse(market)
   const provider = await manualProvider('spotify', 'searching tracks', {
     requireCredentials: false,
@@ -242,16 +258,33 @@ async function spotifyTrackSearchAccess(
   const hasClientCredentials =
     Boolean(secrets.clientId?.trim()) && Boolean(secrets.clientSecret?.trim())
   if (params.market && hasClientCredentials)
-    return { provider, params, account: null }
+    return { status: 'ok', provider, params, account: null }
   if (userId && (await getSpotifyAccountStatus(userId)).connected)
-    return { provider, params, account: userId }
+    return { status: 'ok', provider, params, account: userId }
   if (explicitMarket && hasClientCredentials)
-    return { provider, params: { market: explicitMarket }, account: null }
+    return {
+      status: 'ok',
+      provider,
+      params: { market: explicitMarket },
+      account: null,
+    }
+  return {
+    status: hasClientCredentials ? 'market-required' : 'not-connected',
+  }
+}
+
+async function spotifyTrackSearchAccess(
+  userId: string | null,
+  market?: string,
+) {
+  const access = await spotifyCatalogAccess(userId, market)
+  if (access.status === 'ok') return access
   throw new ServerError({
     statusCode: 422,
-    message: hasClientCredentials
-      ? SPOTIFY_TRACK_SEARCH_MARKET_REQUIRED
-      : 'Configure Spotify Client ID and Client secret in Providers or connect a Spotify account to search tracks.',
+    message:
+      access.status === 'market-required'
+        ? SPOTIFY_TRACK_SEARCH_MARKET_REQUIRED
+        : 'Configure Spotify Client ID and Client secret in Providers or connect a Spotify account to search tracks.',
   })
 }
 
@@ -869,7 +902,7 @@ export async function readCatalogMembership({
   }
 }
 
-async function findCatalogAlbumMembership(
+export async function findCatalogAlbumMembership(
   albumIds: string[],
   forAddition = false,
 ) {

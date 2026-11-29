@@ -9,7 +9,8 @@ import { safeRatingHref } from '../utils/provider-ratings'
 import { providerLogoUrl } from '../utils/provider-logos'
 import { albumSpotifyDestination } from '../utils/album-links'
 
-function ServiceAnchor({
+/** One service's logo, opening the item there in a new tab. */
+export function ServiceAnchor({
   link,
   compact = false,
   itemTitle,

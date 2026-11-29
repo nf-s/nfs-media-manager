@@ -12,6 +12,8 @@ The app can [add a library album](#adding-an-album-to-a-playlist) or [one track]
 
 In **Tracks → Browse**, choose **Add track**, search Spotify by track or artist, then choose **Add** beside the recording you want. The track opens in your library. Results already in the library show **Open**. A track added this way has **Spotify track search** as a source. Search uses the market set in **Providers → Spotify** or the market of your connected Spotify account.
 
+On the **Search** page, turn on **Spotify** to search Spotify as well. A Spotify section under the library results lists albums, tracks, artists and playlists the library results do not already show. Albums and tracks can be played, queued or added with **Add**; artists and playlists open on Spotify. See [SEARCH-26 to 31](requirements/search.md#searching-spotify).
+
 ## Connecting
 
 Playlists need a connected Spotify account with the `playlist-read-private` and `playlist-read-collaborative` permissions, as well as `user-library-read` for Liked Songs. An account connected before playlist support does not have them: **Imports → Spotify playlists** shows a reconnect button, which returns to the same page afterwards. Adding albums or tracks also needs `playlist-modify-private` and `playlist-modify-public`, which are requested only when asked for; see [adding an album](#adding-an-album-to-a-playlist). Account setup is described in [Spotify account setup](spotify-album-imports.md#account-setup).

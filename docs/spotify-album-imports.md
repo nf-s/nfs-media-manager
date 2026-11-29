@@ -59,4 +59,6 @@ Official references verified 2026-10-27:
 
 - [Add items to playlist](https://developer.spotify.com/documentation/web-api/reference/add-items-to-playlist), verified 2026-11-13: `POST /playlists/{id}/items` with a JSON body of track URIs, at most 100 per request, answered with the new `snapshot_id`; it replaced `POST /playlists/{id}/tracks` in February 2026, as `GET /playlists/{id}/items` replaced the track read. [Get playlist](https://developer.spotify.com/documentation/web-api/reference/get-playlist) returns `items` only for playlists the account owns or collaborates on.
 
+The Search page's Spotify toggle ([SEARCH-27](requirements/search.md#searching-spotify)) sends one [search](https://developer.spotify.com/documentation/web-api/reference/search) request per text, `GET /v1/search` with `type=album,track,artist,playlist`, `limit=10` and the configured market, through the shared Spotify request limiter and cooldowns. The saved response answers the same text for four hours.
+
 Legacy `spotify.ts`, `spotify-server.ts`, album/UPC CSV and playlist scripts were read as references only. Their broad recursive discovery, OAuth scopes, automatic existing-album date writes, playlist synchronization and audio-feature behavior are intentionally not reproduced.

@@ -6,6 +6,11 @@ import {
   QueryObserver,
 } from '@tanstack/react-query'
 import {
+  ProviderSearchResponseSchema,
+  ProviderSearchResultSchema,
+  type ProviderSearchResponse,
+} from '@repo/schemas/provider-search'
+import {
   ResourceSearchResponseSchema,
   ResourceSearchResultSchema,
   type ResourceSearchResult,
@@ -14,6 +19,12 @@ import { clientQueryDefaults } from './query-cache'
 import {
   forgetRecentlyOpened,
   moveSearchHighlight,
+  playableSearchProviders,
+  providerResultLine,
+  providerSearchCounts,
+  providerSearchDelayMs,
+  providerSearchOptions,
+  providerSearchView,
   readRecentlyOpened,
   readSearchPageState,
   recentLimit,
@@ -27,7 +38,9 @@ import {
   searchResultDestination,
   searchResultLine,
   searchStatusText,
+  settleProviderText,
   subscribeRecentlyOpened,
+  type PlayableSearchProviderEntry,
 } from './resource-search'
 
 const API = 'http://api.test'
@@ -122,7 +135,7 @@ test('the URL state reads the text, scope and open group, and drops anything els
     readSearchPageState(
       new URLSearchParams({ q: 'paper ', libraryScope: 'all', kind: 'album' }),
     ),
-    { q: 'paper ', libraryScope: 'all', kind: 'album' },
+    { q: 'paper ', libraryScope: 'all', providers: [], kind: 'album' },
   )
   // Outside library is a Browse scope the search does not have.
   assert.deepEqual(
@@ -133,7 +146,7 @@ test('the URL state reads the text, scope and open group, and drops anything els
         kind: 'tag',
       }),
     ),
-    { q: '', libraryScope: 'library', kind: null },
+    { q: '', libraryScope: 'library', providers: [], kind: null },
   )
   const open = new URLSearchParams({
     q: 'paper',
@@ -156,6 +169,47 @@ test('the URL state reads the text, scope and open group, and drops anything els
     }),
     '/search',
   )
+})
+
+test('the providers searched as well are read from the URL, known and once each', () => {
+  const read = (providers: string) =>
+    readSearchPageState(new URLSearchParams({ q: 'paper', providers }))
+      .providers
+  assert.deepEqual(read('spotify'), ['spotify'])
+  assert.deepEqual(read('tidal,spotify,spotify,'), ['spotify'])
+  assert.deepEqual(read('Spotify'), [])
+  assert.deepEqual(
+    readSearchPageState(new URLSearchParams({ q: 'paper' })).providers,
+    [],
+  )
+  const open = new URLSearchParams({
+    q: 'paper',
+    libraryScope: 'all',
+    kind: 'album',
+  })
+  // The toggle keeps the text, the scope and the open group.
+  assert.equal(
+    searchPageHref(open, { providers: ['spotify', 'spotify'] }),
+    '/search?q=paper&libraryScope=all&kind=album&providers=spotify',
+  )
+  assert.equal(
+    searchPageHref(
+      new URLSearchParams({ q: 'paper', providers: 'spotify', kind: 'album' }),
+      { providers: [] },
+    ),
+    '/search?q=paper&kind=album',
+  )
+  // Typing leaves the providers as they are.
+  assert.equal(
+    searchPageHref(new URLSearchParams({ q: 'pa', providers: 'spotify' }), {
+      q: 'pap',
+      kind: null,
+    }),
+    '/search?q=pap&providers=spotify',
+  )
+  assert.deepEqual(playableSearchProviders, [
+    { id: 'spotify', name: 'Spotify' },
+  ])
 })
 
 test('a row says what it is, whether it is outside, and the other name that matched', () => {
@@ -214,6 +268,19 @@ test('the status line counts every match and those outside the library', () => {
   assert.equal(searchStatusText(1, 0), '1 result')
   assert.equal(searchStatusText(1280, 0), '1,280 results')
   assert.equal(searchStatusText(12, 3), '12 results · 3 outside library')
+  assert.equal(
+    searchStatusText(12, 3, [{ name: 'Spotify', count: 5 }]),
+    '12 results · 3 outside library · 5 on Spotify',
+  )
+  assert.equal(
+    searchStatusText(0, 0, [{ name: 'Spotify', count: 1 }]),
+    '0 results · 1 on Spotify',
+  )
+  assert.equal(
+    searchStatusText(4, 0, [{ name: 'Spotify', count: 0 }]),
+    '4 results',
+  )
+  assert.equal(searchStatusText(null, 0, [{ name: 'Spotify', count: 5 }]), '')
   const all = response('paper', 'all', [
     [4, 2],
     [8, 1],
@@ -365,4 +432,330 @@ test('typing cancels the request for the earlier text, and earlier results stay 
   await flush()
   assert.equal(observer.getCurrentResult().data?.query, 'pape')
   assert.equal(observer.getCurrentResult().isPlaceholderData, false)
+})
+
+/* A provider searched as well (SEARCH-26 to 31) */
+
+const spotifyId = (n: number) =>
+  `${'b'.repeat(20)}${String(n).padStart(2, '0')}`
+function onSpotify(n: number, kind: string, extra: object = {}) {
+  return ProviderSearchResultSchema.parse({
+    kind,
+    id: spotifyId(n),
+    title: `Paper ${n}`,
+    url: `https://open.spotify.com/${kind}/${spotifyId(n)}`,
+    artworkUrl: null,
+    ...extra,
+  })
+}
+function spotifyAnswer(
+  query: string,
+  count = 1,
+  o: Partial<ProviderSearchResponse> = {},
+) {
+  return ProviderSearchResponseSchema.parse({
+    provider: 'spotify',
+    query,
+    status: 'ok',
+    retryAt: null,
+    cached: false,
+    results: Array.from({ length: count }, (_, index) =>
+      onSpotify(index, 'artist'),
+    ),
+    ...o,
+  })
+}
+
+test("a Spotify row's line names its kind, then what its kind shows", () => {
+  assert.equal(
+    providerResultLine(
+      onSpotify(1, 'album', {
+        artists: ['Juno Halvorsen', 'Odo Brecht'],
+        releaseDate: '2022-03',
+        trackCount: 11,
+      }),
+    ),
+    'Album · Juno Halvorsen, Odo Brecht · 2022',
+  )
+  assert.equal(
+    providerResultLine(
+      onSpotify(1, 'album', {
+        artists: [],
+        releaseDate: null,
+        trackCount: null,
+      }),
+    ),
+    'Album',
+  )
+  assert.equal(
+    providerResultLine(
+      onSpotify(2, 'track', {
+        artists: ['Tamsin Rook'],
+        albumId: null,
+        albumName: 'Lowland Hours',
+      }),
+    ),
+    'Track · Tamsin Rook · Lowland Hours',
+  )
+  assert.equal(
+    providerResultLine(
+      onSpotify(2, 'track', { artists: [], albumId: null, albumName: null }),
+    ),
+    'Track',
+  )
+  assert.equal(providerResultLine(onSpotify(3, 'artist')), 'Artist')
+  assert.equal(
+    providerResultLine(onSpotify(4, 'playlist', { trackCount: 1 })),
+    'Playlist · 1 track',
+  )
+  assert.equal(
+    providerResultLine(onSpotify(4, 'playlist', { trackCount: null })),
+    'Playlist',
+  )
+})
+
+const spotify: PlayableSearchProviderEntry = { id: 'spotify', name: 'Spotify' }
+
+test('a provider section shows six rows, every row with Show all, and is busy until the current answer', () => {
+  const view = (o: Partial<Parameters<typeof providerSearchView>[0]> = {}) =>
+    providerSearchView({
+      provider: spotify,
+      text: 'paper',
+      settled: 'paper',
+      query: {
+        data: spotifyAnswer('paper', 9),
+        isPlaceholderData: false,
+        isError: false,
+      },
+      expanded: false,
+      ...o,
+    })
+  const answered = view()
+  assert.equal(answered.rows.length, 6)
+  assert.equal(answered.current, true)
+  assert.equal(answered.busy, false)
+  assert.equal(view({ expanded: true }).rows.length, 9)
+  assert.deepEqual(providerSearchCounts([answered]), [
+    { name: 'Spotify', count: 9 },
+  ])
+  // Typing has not paused yet: the earlier answer stays, busy.
+  const typing = view({ text: 'paper m' })
+  assert.equal(typing.rows.length, 6)
+  assert.equal(typing.busy, true)
+  assert.deepEqual(providerSearchCounts([typing]), [])
+  const loading = view({
+    query: {
+      data: spotifyAnswer('pape', 2),
+      isPlaceholderData: true,
+      isError: false,
+    },
+  })
+  assert.equal(loading.busy, true)
+  assert.equal(loading.rows.length, 2)
+  assert.deepEqual(providerSearchCounts([loading]), [])
+  const first = view({
+    query: { data: undefined, isPlaceholderData: false, isError: false },
+  })
+  assert.equal(first.busy, true)
+  assert.deepEqual(first.rows, [])
+  const short = view({ text: 'p', settled: 'p' })
+  assert.equal(short.short, true)
+  assert.equal(short.busy, false)
+  assert.deepEqual(short.rows, [])
+  const failed = view({
+    query: { data: undefined, isPlaceholderData: false, isError: true },
+  })
+  assert.equal(failed.failed, true)
+  assert.equal(failed.busy, false)
+  const offline = view({
+    query: {
+      data: spotifyAnswer('paper', 0, { status: 'not-connected' }),
+      isPlaceholderData: false,
+      isError: false,
+    },
+  })
+  assert.deepEqual(offline.rows, [])
+  assert.deepEqual(providerSearchCounts([offline]), [])
+  // The keyboard list runs through the library rows, then these, and wraps.
+  const rows = 6 + answered.rows.length
+  assert.equal(moveSearchHighlight(5, rows, 'ArrowDown'), 6)
+  assert.equal(moveSearchHighlight(11, rows, 'ArrowDown'), 0)
+  assert.equal(moveSearchHighlight(0, rows, 'ArrowUp'), 11)
+})
+
+test('the provider is asked once typing has paused, and at once for settled text', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let settled = 'pa'
+  const settle = (text: string) => {
+    settled = text
+  }
+  assert.equal(settleProviderText('pa', settled, settle), undefined)
+  let cancel = settleProviderText('pap', settled, settle)
+  t.mock.timers.tick(200)
+  cancel?.()
+  cancel = settleProviderText('pape', settled, settle)
+  t.mock.timers.tick(providerSearchDelayMs - 1)
+  assert.equal(settled, 'pa')
+  t.mock.timers.tick(1)
+  assert.equal(settled, 'pape')
+  // Back to the settled text before the pause ends: nothing changes.
+  cancel = settleProviderText('paper', settled, settle)
+  t.mock.timers.tick(100)
+  cancel?.()
+  assert.equal(settleProviderText('pape', settled, settle), undefined)
+  t.mock.timers.tick(providerSearchDelayMs)
+  assert.equal(settled, 'pape')
+  assert.equal(providerSearchDelayMs, 350)
+})
+
+function stalledProviderFetch(t: TestContext) {
+  const calls: {
+    url: string
+    method: string | undefined
+    body: unknown
+    signal: AbortSignal | null | undefined
+  }[] = []
+  const answers: (() => void)[] = []
+  t.mock.method(
+    globalThis,
+    'fetch',
+    (input: RequestInfo | URL, init?: RequestInit) => {
+      const body: unknown = JSON.parse(String(init?.body))
+      calls.push({
+        url: String(input),
+        method: init?.method,
+        body,
+        signal: init?.signal,
+      })
+      const q =
+        body !== null && typeof body === 'object' && 'q' in body
+          ? String(body.q)
+          : ''
+      return new Promise<Response>((resolve, reject) => {
+        const signal = init?.signal
+        signal?.addEventListener('abort', () => reject(signal.reason), {
+          once: true,
+        })
+        answers.push(() =>
+          resolve(
+            Response.json({
+              statusCode: 200,
+              message: 'ok',
+              data: spotifyAnswer(q),
+            }),
+          ),
+        )
+      })
+    },
+  )
+  return { calls, answers }
+}
+
+test('nothing is sent to the provider while its toggle is off or the text is short', async (t) => {
+  const { calls, answers } = stalledProviderFetch(t)
+  const client = new QueryClient({
+    defaultOptions: { queries: clientQueryDefaults },
+  })
+  client.mount()
+  t.after(() => {
+    client.clear()
+    client.unmount()
+  })
+  const options = (q: string, on: boolean) => ({
+    ...providerSearchOptions(
+      API,
+      { provider: 'spotify', q, libraryScope: 'library' },
+      on,
+    ),
+    placeholderData: keepPreviousData,
+  })
+  const observer = new QueryObserver(client, options('paper', false))
+  t.after(observer.subscribe(() => undefined))
+  await flush()
+  observer.setOptions(options('papers', false))
+  await flush()
+  assert.equal(calls.length, 0)
+  observer.setOptions(options('p', true))
+  await flush()
+  assert.equal(calls.length, 0)
+  // Switched on with the text settled: asked at once.
+  observer.setOptions(options('papers', true))
+  await flush()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]?.url, `${API}/api/v1/search/provider`)
+  assert.equal(calls[0]?.method, 'POST')
+  assert.deepEqual(calls[0]?.body, {
+    provider: 'spotify',
+    q: 'papers',
+    libraryScope: 'library',
+  })
+  answers[0]?.()
+  await flush()
+  assert.equal(observer.getCurrentResult().data?.query, 'papers')
+})
+
+test('a provider request for earlier text is cancelled, and its answer stays until the next one', async (t) => {
+  const { calls, answers } = stalledProviderFetch(t)
+  const client = new QueryClient({
+    defaultOptions: { queries: clientQueryDefaults },
+  })
+  client.mount()
+  t.after(() => {
+    client.clear()
+    client.unmount()
+  })
+  const options = (q: string) => ({
+    ...providerSearchOptions(
+      API,
+      { provider: 'spotify', q, libraryScope: 'all' },
+      true,
+    ),
+    placeholderData: keepPreviousData,
+  })
+  const observer = new QueryObserver(client, options('pa'))
+  t.after(observer.subscribe(() => undefined))
+  await flush()
+  answers[0]?.()
+  await flush()
+  assert.equal(observer.getCurrentResult().data?.query, 'pa')
+  observer.setOptions(options('pap'))
+  await flush()
+  observer.setOptions(options('pape'))
+  await flush()
+  assert.equal(calls.length, 3)
+  assert.equal(calls[1]?.signal?.aborted, true)
+  assert.equal(calls[2]?.signal?.aborted, false)
+  const waiting = observer.getCurrentResult()
+  assert.equal(waiting.isPlaceholderData, true)
+  assert.equal(waiting.data?.query, 'pa')
+  answers[2]?.()
+  await flush()
+  assert.equal(observer.getCurrentResult().data?.query, 'pape')
+})
+
+test('a failed provider search is not retried on its own', async (t) => {
+  const calls = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ statusCode: 502, message: 'Bad gateway' }, { status: 502 }),
+  )
+  const client = new QueryClient({
+    defaultOptions: { queries: clientQueryDefaults },
+  })
+  client.mount()
+  t.after(() => {
+    client.clear()
+    client.unmount()
+  })
+  const observer = new QueryObserver(
+    client,
+    providerSearchOptions(
+      API,
+      { provider: 'spotify', q: 'paper', libraryScope: 'library' },
+      true,
+    ),
+  )
+  t.after(observer.subscribe(() => undefined))
+  await flush()
+  await flush()
+  assert.equal(observer.getCurrentResult().isError, true)
+  assert.equal(calls.mock.callCount(), 1)
 })

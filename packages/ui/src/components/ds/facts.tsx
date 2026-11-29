@@ -109,16 +109,22 @@ export function Stats({ items }: { items: readonly StatItem[] }) {
 /** A titled block in an overview. `aside` sits at the end of the heading. */
 export function Section({
   title,
+  mark,
   note,
   aside,
   flush = false,
+  busy = false,
   className,
   children,
 }: {
   title?: string
+  /** A provider's mark before the title. */
+  mark?: ReactNode
   note?: ReactNode
   aside?: ReactNode
   flush?: boolean
+  /** Its contents are loading. */
+  busy?: boolean
   className?: string
   children: ReactNode
 }) {
@@ -126,9 +132,11 @@ export function Section({
     <section
       className={cn('ds-section', className)}
       data-flush={flush ? '' : undefined}
+      aria-busy={busy || undefined}
     >
       {title && (
         <div className="ds-section-head">
+          {mark}
           <h3>{title}</h3>
           {note != null && note !== false && (
             <span className="ds-muted">{note}</span>

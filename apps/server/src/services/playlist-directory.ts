@@ -179,6 +179,32 @@ export const playlistMember = sql`(p.added_to_library or p.source is not null or
 export const visiblePlaylists = sql`p.kind = 'playlist' and (${playlistMember} or p.catalog_provider is not null)`
 /** An imported playlist the directory lists by default, as `p`. */
 export const listedImportedPlaylist = sql`(${visiblePlaylists} and ${playlistMember})`
+/**
+ * The playlists with these Spotify IDs: whether each is in the library and
+ * whether the catalog lists it at all.
+ */
+export async function findSpotifyPlaylistMembership(spotifyIds: string[]) {
+  const matches = new Map<string, { inLibrary: boolean; known: boolean }>()
+  if (!spotifyIds.length) return matches
+  const { rows } = await db.execute(sql`
+    select p.spotify_id, ${playlistMember} as in_library, ${visiblePlaylists} as known
+    from playlist p
+    where p.spotify_id = any(${sql.param(spotifyIds)}::text[])`)
+  for (const row of z
+    .array(
+      z.object({
+        spotify_id: z.string(),
+        in_library: z.boolean(),
+        known: z.boolean(),
+      }),
+    )
+    .parse(rows))
+    matches.set(row.spotify_id, {
+      inLibrary: row.in_library,
+      known: row.known,
+    })
+  return matches
+}
 const playlistCanAcceptAdditions = sql`(p.source = 'spotify' and p.spotify_id is not null and p.spotify_editable)`
 export const playlistGroup = sql`case
   when p.source = 'spotify-liked' then ${LIKED_SONGS_KEY}

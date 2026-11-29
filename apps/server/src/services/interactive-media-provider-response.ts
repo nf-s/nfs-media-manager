@@ -25,14 +25,15 @@ type Evidence = {
 }
 
 type InteractiveMediaRead = {
-  mediaItemId: string
+  /** The item the read is for; null for a read made for no one item, such as a catalog search. */
+  mediaItemId: string | null
   plugin: MediaProviderPlugin
   secrets: Record<string, string>
   maxSlotWaitMs: number
   normalizedData?: Record<string, JsonValue>
 }
 
-/** Retain allowed responses on the item as they arrive, including failed reads. */
+/** Retain allowed responses, on the item when there is one, as they arrive, including failed reads. */
 export async function readMediaProviderWithEvidence<T>(
   {
     mediaItemId,

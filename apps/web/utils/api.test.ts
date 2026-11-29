@@ -181,6 +181,7 @@ test('library writes are pending while a non-GET request runs and settle when it
     '/api/v1/playback/session/release',
     '/api/v1/sonos/groups/example/play',
     '/api/v1/ai/search',
+    '/api/v1/search/provider',
     '/api/v1/ratings/report',
     '/api/v1/lastfm/scrobbles',
     '/api/v1/spotify/playback/token',

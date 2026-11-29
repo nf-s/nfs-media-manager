@@ -16,3 +16,32 @@ export const isInteractiveSpotifyTrackSearchResponse = sql`
   and ${providerSnapshot.source} = ${DIRECT_PROVIDER_RESPONSE_SOURCE}
   and ${providerSnapshot.normalizedData}->>'kind' = ${SPOTIFY_INTERACTIVE_TRACK_SEARCH}
 `
+
+/** A search of Spotify's catalog from the Search page, saved with no item. */
+export const SPOTIFY_CATALOG_SEARCH = 'spotify-catalog-search'
+
+/**
+ * Tags a saved catalog search with its owner and with the text and market it
+ * answers. Text that differs only in case or spacing is the same search.
+ */
+export function spotifyCatalogSearchMetadata(
+  userId: string,
+  query: string,
+  market: string | undefined,
+) {
+  const text = query.trim().toLowerCase().replace(/\s+/g, ' ')
+  return {
+    kind: SPOTIFY_CATALOG_SEARCH,
+    ownerKey: createStableId(SPOTIFY_CATALOG_SEARCH, userId),
+    searchKey: createStableId(
+      SPOTIFY_CATALOG_SEARCH,
+      JSON.stringify([text, market ?? null]),
+    ),
+  }
+}
+
+export const isSpotifyCatalogSearchResponse = sql`
+  ${providerSnapshot.provider} = 'spotify'
+  and ${providerSnapshot.source} = ${DIRECT_PROVIDER_RESPONSE_SOURCE}
+  and ${providerSnapshot.normalizedData}->>'kind' = ${SPOTIFY_CATALOG_SEARCH}
+`

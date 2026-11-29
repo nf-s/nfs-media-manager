@@ -33,8 +33,9 @@ export function installDeviceSeam(seam: DeviceSeam | undefined) {
  * non-`GET` request holds reads on the API until the copy has caught up and
  * stops cached placeholder rows (`library-writes.ts`), so these, which the
  * page sends on its own, must not: the player's state and its release,
- * Sonos commands, AI search, ratings reports, the scrobble report (it stores
- * plays in Last.fm's outbox, `lastfm_play`), the Spotify player's token (it
+ * Sonos commands, AI search, a provider's catalogue search, ratings
+ * reports, the scrobble report (it stores plays in Last.fm's outbox,
+ * `lastfm_play`), the Spotify player's token (it
  * refreshes the stored token), and the reads sent as `POST` for their body:
  * catalog membership and the Tidal, Spotify and Sonovault track job
  * statuses, which their views poll. An entry ending in `/` covers every path
@@ -47,6 +48,7 @@ const nonLibraryWrites = [
   '/api/v1/playback/session/release',
   '/api/v1/sonos/',
   '/api/v1/ai/',
+  '/api/v1/search/provider',
   '/api/v1/ratings/',
   '/api/v1/lastfm/scrobbles',
   '/api/v1/spotify/playback/token',

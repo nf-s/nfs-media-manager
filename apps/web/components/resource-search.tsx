@@ -17,6 +17,7 @@ import {
   useInfiniteQuery,
   useQuery,
 } from '@tanstack/react-query'
+import type { PlayableSearchProvider } from '@repo/schemas/provider-search'
 import type {
   ResourceSearchGroup,
   ResourceSearchGroupKind,
@@ -27,7 +28,11 @@ import type {
 import { Section } from '@repo/ui/components/ds/facts'
 import { Notice, State } from '@repo/ui/components/ds/feedback'
 import { List } from '@repo/ui/components/ds/list-row'
-import { Toolbar, ToolbarCount } from '@repo/ui/components/ds/toolbar'
+import {
+  Toolbar,
+  ToolbarCount,
+  ToolbarToggle,
+} from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatCount } from '@repo/ui/lib/format'
 import { usePhoneWidth } from '@/hooks/useGridDensity'
@@ -35,6 +40,10 @@ import {
   fetchResourceSearch,
   moveSearchHighlight,
   noRecentlyOpened,
+  playableSearchProviders,
+  providerSearchCounts,
+  providerSearchOptions,
+  providerSearchView,
   readRecentlyOpened,
   readSearchPageState,
   rememberOpened,
@@ -48,7 +57,10 @@ import {
   searchResultKey,
   searchStatusText,
   searchTextLimit,
+  settleProviderText,
   subscribeRecentlyOpened,
+  type PlayableSearchProviderEntry,
+  type ProviderSearchView,
   type SearchPageState,
 } from '@/utils/resource-search'
 import { isWorkspaceTabGesture } from '@/utils/workspace-tab-destination'
@@ -57,6 +69,10 @@ import { replaceWorkspaceUrl } from './detail-inspector-context'
 import { LibraryScopeToggle } from './library-scope-controls'
 import { useConfig } from './providers'
 import { SearchResultRow } from './resource-search-row'
+import {
+  ProviderSearchMark,
+  ProviderSearchSection,
+} from './resource-search-provider'
 
 /** The rows a group shows: its first results, or every page with Show all. */
 export type ShownGroup = {
@@ -100,24 +116,7 @@ function MoreRows({
   )
 }
 
-/**
- * What the page shows under its field: Recently opened for an empty field,
- * then placeholders, an error, No results, or the groups in the order the
- * search ranked them, each with Show all or Show fewer.
- */
-export function SearchResults({
-  text,
-  response,
-  failed,
-  groups,
-  recent,
-  highlighted,
-  rowId,
-  more,
-  onRetry,
-  onToggleGroup,
-  onIncludeOutside,
-}: {
+type LibraryResultsProps = {
   text: string
   response: ResourceSearchResponse | undefined
   failed: boolean
@@ -130,6 +129,33 @@ export function SearchResults({
   onRetry: () => Promise<unknown>
   onToggleGroup: (kind: ResourceSearchGroupKind, open: boolean) => void
   onIncludeOutside: () => void
+}
+
+/**
+ * The library's part: Recently opened for an empty field, then
+ * placeholders, an error, No results, or the groups in the order the search
+ * ranked them, each with Show all or Show fewer. With no results it offers
+ * the providers that are off, or, while one is on, says only that the
+ * library has none.
+ */
+function LibraryResults({
+  text,
+  response,
+  failed,
+  groups,
+  recent,
+  highlighted,
+  rowId,
+  more,
+  onRetry,
+  onToggleGroup,
+  onIncludeOutside,
+  searching,
+  onSearchProvider,
+}: LibraryResultsProps & {
+  /** A provider is searched as well. */
+  searching: boolean
+  onSearchProvider: (provider: PlayableSearchProviderEntry) => void
 }) {
   if (!text) {
     if (!recent.length) return null
@@ -164,25 +190,39 @@ export function SearchResults({
       </List>
     )
   }
-  if (!groups.length)
+  if (!groups.length) {
+    if (searching) return <State title="No results in the library" size="sm" />
+    const inLibrary = response.libraryScope === 'library'
     return (
       <State
         title={`No results for “${response.query}”`}
         size="sm"
         action={
-          response.libraryScope === 'library' ? (
-            <Button type="button" onClick={onIncludeOutside}>
-              <Library className="ds-i" data-size="sm" aria-hidden />
-              Include outside library
-            </Button>
-          ) : undefined
+          <span className="ds-actions">
+            {inLibrary && (
+              <Button type="button" onClick={onIncludeOutside}>
+                <Library className="ds-i" data-size="sm" aria-hidden />
+                Include outside library
+              </Button>
+            )}
+            {playableSearchProviders.map((provider) => (
+              <Button
+                key={provider.id}
+                type="button"
+                aria-label={`Search ${provider.name}`}
+                onClick={() => onSearchProvider(provider)}
+              >
+                <ProviderSearchMark provider={provider} />
+                {provider.name}
+              </Button>
+            ))}
+          </span>
         }
       >
-        {response.libraryScope === 'library'
-          ? 'Searched the library only.'
-          : undefined}
+        {inLibrary ? 'Searched the library only.' : undefined}
       </State>
     )
+  }
   let index = 0
   return groups.map(({ group, results, expanded }) => {
     const remaining = group.total - results.length
@@ -232,9 +272,85 @@ export function SearchResults({
 }
 
 /**
- * SEARCH-18 to 25: one field over every kind. Results appear as the text is
- * typed, grouped by kind with the best group first; the empty field lists
- * what was last opened from here.
+ * What the page shows under its field: the library's results, then a
+ * section for each provider searched as well, always after every library
+ * group. Row numbers run on from the library rows into the providers' rows.
+ */
+export function SearchResults({
+  providers,
+  onSearchProvider,
+  onToggleProvider,
+  onRetryProvider,
+  ...library
+}: LibraryResultsProps & {
+  /** The providers whose toggle is on. */
+  providers: readonly ProviderSearchView[]
+  onSearchProvider: (provider: PlayableSearchProviderEntry) => void
+  onToggleProvider: (provider: PlayableSearchProvider, open: boolean) => void
+  onRetryProvider: (provider: PlayableSearchProvider) => Promise<unknown>
+}) {
+  let index =
+    library.text && library.response
+      ? library.groups.reduce((sum, { results }) => sum + results.length, 0)
+      : 0
+  return (
+    <>
+      <LibraryResults
+        {...library}
+        searching={providers.length > 0}
+        onSearchProvider={onSearchProvider}
+      />
+      {providers.map((view) => {
+        const firstIndex = index
+        index += view.rows.length
+        return (
+          <ProviderSearchSection
+            key={view.provider.id}
+            view={view}
+            firstIndex={firstIndex}
+            highlighted={library.highlighted}
+            rowId={library.rowId}
+            onToggle={(open) => onToggleProvider(view.provider.id, open)}
+            onRetry={() => onRetryProvider(view.provider.id)}
+          />
+        )
+      })}
+    </>
+  )
+}
+
+/** The page's text once typing has paused, as the providers are asked for it. */
+function useSettledText(text: string) {
+  const [settled, setSettled] = useState(text)
+  useEffect(
+    () => settleProviderText(text, settled, setSettled),
+    [text, settled],
+  )
+  return settled
+}
+
+/**
+ * One provider's search of the settled text while its toggle is on. An
+ * earlier answer stays on screen while the next loads.
+ */
+function useProviderSearch(
+  provider: PlayableSearchProvider,
+  on: boolean,
+  q: string,
+  libraryScope: ResourceSearchScope,
+) {
+  const { apiBaseUrl } = useConfig()
+  return useQuery({
+    ...providerSearchOptions(apiBaseUrl, { provider, q, libraryScope }, on),
+    placeholderData: on ? keepPreviousData : undefined,
+  })
+}
+
+/**
+ * SEARCH-18 to 31: one field over every kind. Results appear as the text is
+ * typed, grouped by kind with the best group first, then the matches of
+ * each provider searched as well; the empty field lists what was last
+ * opened from here.
  */
 export function ResourceSearch() {
   const { apiBaseUrl } = useConfig()
@@ -300,6 +416,19 @@ export function ResourceSearch() {
     noRecentlyOpened,
   )
 
+  const settled = useSettledText(text)
+  const providerQueries: Record<
+    PlayableSearchProvider,
+    ReturnType<typeof useProviderSearch>
+  > = {
+    spotify: useProviderSearch(
+      'spotify',
+      page.providers.includes('spotify'),
+      settled,
+      scope,
+    ),
+  }
+
   const response = text ? grouped.data : undefined
   const groups: ShownGroup[] = (response?.groups ?? []).map((group) => {
     if (group.kind !== expandedKind)
@@ -313,11 +442,34 @@ export function ResourceSearch() {
     }
   })
   const rows = text ? groups.flatMap((entry) => entry.results) : []
-  const highlightKey = `${text}\n${scope}`
+  // Show all of a provider's section closes when the text or the toggles change.
+  const providerOpenKey = `${text}\n${page.providers.join(',')}`
+  const [providerOpen, setProviderOpen] = useState<{
+    key: string
+    ids: PlayableSearchProvider[]
+  }>({ key: providerOpenKey, ids: [] })
+  const openProviders =
+    providerOpen.key === providerOpenKey ? providerOpen.ids : []
+  // An empty field lists Recently opened alone.
+  const providerViews = playableSearchProviders
+    .filter(({ id }) => text !== '' && page.providers.includes(id))
+    .map((provider) =>
+      providerSearchView({
+        provider,
+        text,
+        settled,
+        query: providerQueries[provider.id],
+        expanded: openProviders.includes(provider.id),
+      }),
+    )
+  // The keyboard moves through the library rows, then the providers' rows.
+  const rowCount =
+    rows.length + providerViews.reduce((sum, view) => sum + view.rows.length, 0)
+  const highlightKey = `${text}\n${scope}\n${page.providers.join(',')}`
   const [highlight, setHighlight] = useState({ key: highlightKey, index: 0 })
   const highlighted =
     highlight.key === highlightKey
-      ? Math.min(highlight.index, Math.max(0, rows.length - 1))
+      ? Math.min(highlight.index, Math.max(0, rowCount - 1))
       : 0
 
   shownResults.current = new Map(
@@ -364,21 +516,39 @@ export function ResourceSearch() {
     navigate({ kind: open ? kind : null }, true)
   }
 
+  function toggleProvider(id: PlayableSearchProvider, on: boolean) {
+    navigate({
+      providers: on
+        ? [...page.providers, id]
+        : page.providers.filter((provider) => provider !== id),
+    })
+  }
+
+  function toggleProviderRows(id: PlayableSearchProvider, open: boolean) {
+    setProviderOpen({
+      key: providerOpenKey,
+      ids: open
+        ? [...openProviders, id]
+        : openProviders.filter((provider) => provider !== id),
+    })
+  }
+
   function openHighlighted(event: KeyboardEvent<HTMLInputElement>) {
     const link = document
       .getElementById(rowId(highlighted))
       ?.querySelector<HTMLAnchorElement>('a.ds-row-title')
     if (!link) return
-    const background = isWorkspaceTabGesture(event.nativeEvent)
+    const gesture = isWorkspaceTabGesture(event.nativeEvent)
     if (
-      !background &&
+      !gesture &&
       (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
     )
       return
     event.preventDefault()
     // The row's own link opens it, so a background tab takes the same
-    // Alt gesture as a click on the title.
-    if (background)
+    // Alt gesture as a click on the title. A provider's row opens the
+    // provider in a new tab either way: it has no page in the app.
+    if (gesture && link.target !== '_blank')
       link.dispatchEvent(
         new MouseEvent('click', {
           bubbles: true,
@@ -394,15 +564,15 @@ export function ResourceSearch() {
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      if (!rows.length) return
+      if (!rowCount) return
       event.preventDefault()
-      const index = moveSearchHighlight(highlighted, rows.length, event.key)
+      const index = moveSearchHighlight(highlighted, rowCount, event.key)
       setHighlight({ key: highlightKey, index })
       document
         .getElementById(rowId(index))
         ?.scrollIntoView({ block: 'nearest' })
     } else if (event.key === 'Enter') {
-      if (text && rows.length) openHighlighted(event)
+      if (text && rowCount) openHighlighted(event)
     } else if (event.key === 'Escape' && draft) {
       event.preventDefault()
       changeText('')
@@ -413,6 +583,7 @@ export function ResourceSearch() {
     ? searchStatusText(
         searchResponseTotal(response),
         searchOutsideTotal(response),
+        providerSearchCounts(providerViews),
       )
     : ''
 
@@ -442,6 +613,18 @@ export function ResourceSearch() {
                 changeScope(value.scope === 'all' ? 'all' : 'library')
               }
             />
+            {playableSearchProviders.map((provider) => (
+              <ToolbarToggle
+                key={provider.id}
+                icon={<ProviderSearchMark provider={provider} />}
+                aria-label={`Search ${provider.name}`}
+                title={`Search ${provider.name} as well · plays on your ${provider.name} devices`}
+                pressed={page.providers.includes(provider.id)}
+                onPressedChange={(on) => toggleProvider(provider.id, on)}
+              >
+                {provider.name}
+              </ToolbarToggle>
+            ))}
           </Toolbar>
           <div className="search-status">
             <ToolbarCount>{text ? status : ''}</ToolbarCount>
@@ -475,6 +658,10 @@ export function ResourceSearch() {
             onRetry={() => grouped.refetch()}
             onToggleGroup={toggleGroup}
             onIncludeOutside={() => changeScope('all')}
+            providers={providerViews}
+            onSearchProvider={(provider) => toggleProvider(provider.id, true)}
+            onToggleProvider={toggleProviderRows}
+            onRetryProvider={(provider) => providerQueries[provider].refetch()}
           />
         </div>
       </div>
