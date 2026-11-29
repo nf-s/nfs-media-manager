@@ -2,7 +2,6 @@ import {
   DEVICE_PAGE_DEFAULT_ROWS,
   DEVICE_ROW_VERSION,
   DeviceChangesResponseSchema,
-  DeviceEntitySchema,
   DeviceFeedStateSchema,
   DeviceSnapshotResponseSchema,
   type DeviceEntity,
@@ -13,6 +12,7 @@ import { applyRows } from './apply'
 import type { SqliteDriver, SqliteExecutor } from './driver'
 import { createTextFold, isFoldRow, parseTextFold, readFoldRow } from './fold'
 import {
+  FILL_ORDER,
   countAllStoredRows,
   countStoredRows,
   prepareStore,
@@ -70,15 +70,6 @@ export type SyncResult =
    * ran; the call wrote nothing after the clear and left the store empty.
    */
   | { status: 'cleared' }
-
-/**
- * Entities in the order a fill pages them. `meta` comes first: its `fold`
- * row folds the text of every item row after it.
- */
-export const FILL_ORDER: readonly DeviceEntity[] = [
-  'meta',
-  ...DeviceEntitySchema.options.filter((entity) => entity !== 'meta'),
-]
 
 const FEED_PATH = '/api/v1/device'
 /** A reset that keeps recurring within one call is a fault, not a race. */

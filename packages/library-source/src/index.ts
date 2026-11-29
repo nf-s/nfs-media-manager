@@ -35,9 +35,12 @@ export {
   ITEM_ENTITIES,
   STORE_SCHEMA,
   STORE_SCHEMA_VERSION,
+  STORE_UPGRADES,
   type ItemEntity,
+  type StoreUpgrade,
 } from './schema'
 export {
+  FILL_ORDER,
   clearStore,
   openStore,
   readSavedFillRows,
@@ -45,7 +48,6 @@ export {
   type StoreStatus,
 } from './store'
 export {
-  FILL_ORDER,
   FeedError,
   syncStore,
   type FeedTransport,

@@ -1,3 +1,5 @@
+import type { DeviceEntity } from '@repo/schemas/device'
+
 /**
  * The SQLite schema of the device store (DEVICE-21). Plain SQLite: FTS5 with
  * the trigram tokenizer and the JSON functions, nothing host-specific.
@@ -22,8 +24,10 @@
  * - The item tables repeat a few values from `item_num` and `item_sort` as
  *   indexed columns, so the common sorts read one table.
  *
- * A change to any statement bumps `STORE_SCHEMA_VERSION`; a store with
- * another version is dropped and refilled, never migrated.
+ * A change to any statement bumps `STORE_SCHEMA_VERSION`. When the new
+ * version only adds to the one before it, `STORE_UPGRADES` names what it
+ * adds and a store of that version keeps its rows; a store of a version
+ * with no such step is dropped and refilled.
  */
 export const STORE_SCHEMA_VERSION = 3
 
@@ -421,6 +425,37 @@ CREATE TABLE meta (
 ]
 
 /** Every statement of the schema, one per entry, in order. */
+/**
+ * How a store of one schema version becomes the next without losing its
+ * rows (DEVICE-21).
+ */
+export type StoreUpgrade = {
+  /**
+   * What the next version adds to this one: tables, indexes, or columns
+   * together with the statements that set their values from stored rows.
+   * Run on a store of this version, they must leave exactly the next
+   * version's schema.
+   */
+  statements: readonly string[]
+  /**
+   * Entities whose rows a store of this version does not hold. Their
+   * snapshots are paged before the store is ready again; every other row
+   * stays. They must be the last entities of the fill order.
+   */
+  fill: readonly DeviceEntity[]
+}
+
+/**
+ * Upgrades by the version they start from. A version missing here cannot
+ * be upgraded: a store of it, or of any version before it, is dropped.
+ * Give a new version its step only when the version changes nothing but
+ * what the step's statements add.
+ */
+export const STORE_UPGRADES: ReadonlyMap<number, StoreUpgrade> = new Map<
+  number,
+  StoreUpgrade
+>([[2, { statements: libraryPlaylist, fill: ['library_playlist'] }]])
+
 export const STORE_SCHEMA: readonly string[] = [
   ...syncState,
   ...track,

@@ -1,7 +1,21 @@
 import { z } from 'zod'
 import { DeviceEntitySchema, type DeviceEntity } from '@repo/schemas/device'
 import type { SqliteDriver, SqliteExecutor } from './driver'
-import { STORE_SCHEMA, STORE_SCHEMA_VERSION } from './schema'
+import {
+  STORE_SCHEMA,
+  STORE_SCHEMA_VERSION,
+  STORE_UPGRADES,
+  type StoreUpgrade,
+} from './schema'
+
+/**
+ * Entities in the order a fill pages them. `meta` comes first: its `fold`
+ * row folds the text of every item row after it.
+ */
+export const FILL_ORDER: readonly DeviceEntity[] = [
+  'meta',
+  ...DeviceEntitySchema.options.filter((entity) => entity !== 'meta'),
+]
 
 const UserVersionSchema = z.object({ user_version: z.number().int() })
 
@@ -43,9 +57,11 @@ export type StoreStatus = {
 }
 
 /**
- * Creates the schema on an empty database, or drops and recreates it when the
- * stored schema version differs or the sync state is missing or unreadable.
- * Call once after opening a driver.
+ * Creates the schema on an empty database. A store of an earlier schema
+ * version that `STORE_UPGRADES` leads from keeps its rows and gains what
+ * the versions since added; any other version, or a sync state that is
+ * missing or unreadable, drops the schema and recreates it empty. Call once
+ * after opening a driver.
  */
 export async function openStore(driver: SqliteDriver): Promise<void> {
   await prepareStore(driver)
@@ -57,11 +73,72 @@ export function prepareStore(driver: SqliteDriver): Promise<string> {
     const [row] = await tx.all('PRAGMA user_version')
     const version = UserVersionSchema.parse(row).user_version
     const state =
-      version === STORE_SCHEMA_VERSION ? await readUsableSyncState(tx) : null
+      version === STORE_SCHEMA_VERSION
+        ? await readUsableSyncState(tx)
+        : await upgradeStore(tx, version)
     if (state !== null) return state.generation
     await rebuildSchema(tx)
     return (await readSyncState(tx)).generation
   })
+}
+
+/**
+ * Brings a store of an earlier version to this one with its rows, when
+ * every version between has an upgrade. The entities the earlier versions
+ * did not hold are left to the next sync, which pages their snapshots and
+ * then reads changes from the store's cursor, as a fill does; until then
+ * the store is not ready. Returns null, for the caller to rebuild the
+ * store empty, when a version has no upgrade, a statement fails or the
+ * sync state cannot be read.
+ */
+async function upgradeStore(
+  tx: SqliteExecutor,
+  from: number,
+): Promise<SyncStateRow | null> {
+  if (from >= STORE_SCHEMA_VERSION) return null
+  const steps: StoreUpgrade[] = []
+  for (let version = from; version < STORE_SCHEMA_VERSION; version += 1) {
+    const step = STORE_UPGRADES.get(version)
+    if (step === undefined) return null
+    steps.push(step)
+  }
+  try {
+    for (const step of steps)
+      for (const statement of step.statements) await tx.run(statement)
+    await tx.run(`PRAGMA user_version = ${STORE_SCHEMA_VERSION}`)
+  } catch {
+    return null
+  }
+  const state = await readUsableSyncState(tx)
+  if (state === null) return null
+  const upgraded = withEntitiesToFill(
+    state,
+    steps.flatMap((step) => step.fill),
+  )
+  await writeSyncState(tx, upgraded)
+  return upgraded
+}
+
+/**
+ * The sync state of a store that must still page the snapshots of `added`:
+ * a fill standing at the first of them. A filled store becomes a fill that
+ * keeps its cursor, so the changes since are read once the snapshots are
+ * in; a fill that has not reached them yet is left to reach them.
+ */
+function withEntitiesToFill(
+  state: SyncStateRow,
+  added: readonly DeviceEntity[],
+): SyncStateRow {
+  if (state.phase === 'empty') return state
+  const first = FILL_ORDER.find((entity) => added.includes(entity))
+  if (first === undefined) return state
+  if (
+    state.phase === 'filling' &&
+    state.fill_entity !== null &&
+    FILL_ORDER.indexOf(state.fill_entity) <= FILL_ORDER.indexOf(first)
+  )
+    return state
+  return { ...state, phase: 'filling', fill_entity: first, fill_after: 0 }
 }
 
 /**
