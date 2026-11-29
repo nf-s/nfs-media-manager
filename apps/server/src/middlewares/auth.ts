@@ -10,6 +10,30 @@ import { authenticateApiKey } from '@/services/api-keys'
 
 type AuthContext = Context<{ Variables: AuthType }>
 
+type McpPrincipal = { user: NonNullable<AuthType['user']>; grantId: string }
+const mcpRequests = new WeakMap<Request, McpPrincipal>()
+
+/** Only requests constructed inside the MCP dispatcher can carry this identity. */
+export async function dispatchMcpRequest(
+  request: Request,
+  principal: McpPrincipal,
+  dispatch: (request: Request) => Promise<Response> | Response,
+) {
+  const url = new URL(request.url)
+  if (
+    url.origin !== new URL(env.APP_URL).origin ||
+    !url.pathname.startsWith('/api/v1/')
+  ) {
+    throw new Error('Unknown API operation')
+  }
+  mcpRequests.set(request, principal)
+  try {
+    return await dispatch(request)
+  } finally {
+    mcpRequests.delete(request)
+  }
+}
+
 function readBearerKey(headers: Headers): string | undefined {
   return /^Bearer +([^\s,]+)$/i.exec(headers.get('authorization') ?? '')?.[1]
 }
@@ -36,6 +60,13 @@ export function requireBrowserSession(c: AuthContext) {
 }
 
 async function resolveCredentials(c: AuthContext) {
+  const principal = mcpRequests.get(c.req.raw)
+  if (principal) {
+    c.set('user', principal.user)
+    c.set('apiKeyId', principal.grantId)
+    c.set('session', null)
+    return
+  }
   const headers = c.req.raw.headers
   if (headers.has('authorization')) {
     const key = readBearerKey(headers)
@@ -108,6 +139,7 @@ export function mutationOriginMiddleware() {
     const headers = c.req.raw.headers
     if (
       !['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) &&
+      !mcpRequests.has(c.req.raw) &&
       !isMutationOriginAllowed(headers, env) &&
       !(
         // A pairing exchange sends no cookie or key. It comes from a device

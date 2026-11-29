@@ -9,8 +9,9 @@ import { useRouter } from 'next/navigation'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from '@repo/ui/components/ui/sonner'
 import { useAuthClient } from '@/hooks/useAuthClient'
+import { mcpConsentHref } from '@/utils/mcp-oauth'
 
-export default function LoginForm() {
+export default function LoginForm({ mcpRequest }: { mcpRequest?: string }) {
   const router = useRouter()
   const authClient = useAuthClient()
   const [email, setEmail] = useState('')
@@ -50,7 +51,7 @@ export default function LoginForm() {
     },
     onSuccess: async () => {
       signedIn.current = true
-      router.replace('/albums')
+      router.replace(mcpRequest ? mcpConsentHref(mcpRequest) : '/albums')
       router.refresh()
     },
   })

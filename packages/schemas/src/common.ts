@@ -13,6 +13,15 @@ export const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
   ]),
 )
 
+// The Node server loads both source schemas and built schemas used by native
+// plugins. Each recursive instance needs its own reference in the API catalog.
+if (
+  'openapi' in JsonValueSchema &&
+  typeof JsonValueSchema.openapi === 'function'
+) {
+  JsonValueSchema.openapi('JsonValue')
+}
+
 export type JsonValue =
   | string
   | number

@@ -68,6 +68,7 @@
   "dependencies": {
     "@hono/node-server": "^1.19.19",
     "@hono/zod-openapi": "catalog:",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@neondatabase/serverless": "1.2.0",
     "@repo/media-plugin-sdk": "workspace:*",
     "@repo/schemas": "workspace:*",

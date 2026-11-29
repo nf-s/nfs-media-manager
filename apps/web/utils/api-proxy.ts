@@ -2,6 +2,11 @@ import { z } from 'zod'
 import { privateResponse } from './private-response'
 
 type ApiFetch = (request: Request) => Promise<Response>
+const mcpDiscoveryPaths = new Set([
+  '/.well-known/oauth-authorization-server',
+  '/.well-known/oauth-protected-resource',
+  '/.well-known/oauth-protected-resource/api/mcp',
+])
 export const trustedClientIpHeader = 'x-media-client-ip'
 const clientIpSchema = z.union([z.ipv4(), z.ipv6()])
 
@@ -26,7 +31,13 @@ export async function proxyApiRequest(
   trustedClientIp?: string | null,
 ): Promise<Response> {
   const url = new URL(request.url)
-  if (url.pathname !== '/api' && !url.pathname.startsWith('/api/')) {
+  const discovery =
+    request.method === 'GET' && mcpDiscoveryPaths.has(url.pathname)
+  if (
+    !discovery &&
+    url.pathname !== '/api' &&
+    !url.pathname.startsWith('/api/')
+  ) {
     return privateResponse(new Response(null, { status: 404 }))
   }
 

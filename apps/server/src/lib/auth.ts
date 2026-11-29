@@ -6,17 +6,12 @@ import { env } from '@/env'
 import * as schema from '@/schemas/db'
 import { db } from '@/lib/db'
 import { assertOwnerConfiguration, isOwnerUser } from '@/lib/owner'
+import { allowedAuthPaths } from '@/lib/owner-auth-paths'
 
 assertOwnerConfiguration(env)
 
 const sessionResponseSchema = z.object({ user: z.unknown() })
 const clientIpSchema = z.union([z.ipv4(), z.ipv6()])
-const allowedAuthPaths = new Set([
-  '/sign-in/email',
-  '/sign-up/email', // Better Auth returns its explicit disabled-signup error.
-  '/get-session',
-  '/sign-out',
-])
 
 const authConfig = {
   appName: 'NFS Media Manager',

@@ -8,6 +8,7 @@ import {
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
 import { ApiKeysSchema } from '@repo/schemas/api-key'
+import { McpGrantsSchema } from '@repo/schemas/mcp-oauth'
 import UserPageClient from './pages/user-page-client'
 import { ConfigContext } from './providers'
 import UserLink from './user-link'
@@ -54,6 +55,20 @@ test('User renders key actions, table metadata and documentation without making 
   })
   const client = new QueryClient()
   client.setQueryData(['user-api-keys'], apiKeys)
+  client.setQueryData(
+    ['user-mcp-connections'],
+    McpGrantsSchema.parse({
+      grants: [
+        {
+          id: 'a'.repeat(21),
+          clientName: 'Fixture connector',
+          scope: 'library:read',
+          createdAt: '2026-01-01T14:00:00.000Z',
+          lastUsedAt: null,
+        },
+      ],
+    }).grants,
+  )
   try {
     const html = renderToStaticMarkup(
       <QueryClientProvider client={client}>
@@ -68,6 +83,12 @@ test('User renders key actions, table metadata and documentation without making 
       </QueryClientProvider>,
     )
     assert.match(html, /<h1>User<\/h1>/)
+    assert.match(html, /<h3>MCP connections<\/h3>/)
+    assert.match(html, /value="https:\/\/media\.example\.test\/api\/mcp"/)
+    assert.match(html, /href="https:\/\/chatgpt\.com\/plugins"/)
+    assert.match(html, /href="https:\/\/claude\.ai\/customize\/connectors"/)
+    assert.match(html, /aria-label="Revoke Fixture connector connection"/)
+    assert.match(html, /Read only/)
     assert.match(html, />Grant Agent Access<\/button>/)
     assert.match(html, /expires in 60 minutes/)
     assert.match(html, /href="https:\/\/media\.example\.test\/api\/v1\/scalar"/)

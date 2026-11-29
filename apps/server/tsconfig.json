@@ -16,6 +16,9 @@
         "../../packages/schemas/dist/provider-response-body"
       ],
       "@repo/schemas/*": ["../../packages/schemas/src/*"],
+      "@repo/media-plugin-sdk/local-worker": [
+        "../../packages/media-plugin-sdk/src/local-worker.ts"
+      ],
       "@repo/media-plugin-sdk": [
         "../../packages/media-plugin-sdk/src/index.ts"
       ],

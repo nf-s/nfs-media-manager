@@ -63,6 +63,9 @@ import findMatch from '@/routes/find-match'
 import ai from '@/routes/ai'
 import user from '@/routes/user'
 import device from '@/routes/device'
+import mcpOAuthRoutes from '@/routes/mcp-oauth'
+import { handleMcpRequest } from '@/routes/mcp'
+import { createMcpCatalog } from '@/services/mcp-catalog'
 
 const app = createOpenAPIApp({
   strict: false,
@@ -84,13 +87,19 @@ const trustedCors = cors({
   allowHeaders: [
     'Content-Type',
     'Authorization',
+    'MCP-Protocol-Version',
     SONOS_PAGE_HEADER,
     SONOS_REASON_HEADER,
     SONOS_PLAYBACK_CLIENT_HEADER,
   ],
   allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
   credentials: true,
-  exposeHeaders: ['Content-Type', 'Authorization', 'Retry-After'],
+  exposeHeaders: [
+    'Content-Type',
+    'Authorization',
+    'Retry-After',
+    'WWW-Authenticate',
+  ],
 })
 // Device clients send a device key, never cookies, so no credentials.
 const deviceCors = cors({
@@ -110,6 +119,11 @@ app.use((c, next) => {
     : trustedCors(c, next)
 })
 app.use('*', secureHeaders())
+
+app.route('/', mcpOAuthRoutes)
+app.all('/api/mcp', (c) =>
+  handleMcpRequest(c.req.raw, getCatalog, (request) => app.fetch(request)),
+)
 
 app.use('*', mutationOriginMiddleware())
 
@@ -201,6 +215,28 @@ v1ApiBase.openAPIRegistry.registerComponent('securitySchemes', 'ownerSession', {
   description: 'Owner browser session from signing in.',
 })
 
+const apiDescription = {
+  openapi: '3.0.0',
+  info: {
+    version: '0.0.1',
+    title: 'NFS Media Manager API',
+    description:
+      'Send an API key as Authorization: Bearer <key> for library requests. API keys work with authenticated machine requests that omit browser origin headers. API key management, provider credentials and connections, playback tokens and local worker pairing require an owner browser session. Each key allows 10,000 requests per hour. A 429 response from key authentication includes a Retry-After header.',
+  },
+  servers: [{ url: '/' }],
+  security: [...ownerSessionSecurity, { bearerAuth: [] }],
+}
+
+// Generate from the mounted routes after runtime-specific handlers are registered.
+// Cache only route definitions. Tool results and grants belong to individual requests.
+let mcpCatalog: ReturnType<typeof createMcpCatalog> | undefined
+function getCatalog(): ReturnType<typeof createMcpCatalog> {
+  return (mcpCatalog ??= createMcpCatalog(
+    v1ApiBase.getOpenAPIDocument(apiDescription),
+    app.routes,
+  ))
+}
+
 const v1ApiRoutes = v1ApiBase
   .openapi(
     createRoute({
@@ -225,17 +261,7 @@ const v1ApiRoutes = v1ApiBase
     }),
     (c) => generateJsonResponse(c, { message: 'OK' }, 200),
   )
-  .doc('/doc', {
-    openapi: '3.0.0',
-    info: {
-      version: '0.0.1',
-      title: 'NFS Media Manager API',
-      description:
-        'Send an API key as Authorization: Bearer <key> for library requests. API keys work with authenticated machine requests that omit browser origin headers. API key management, provider credentials and connections, playback tokens and local worker pairing require an owner browser session. Each key allows 10,000 requests per hour. A 429 response from key authentication includes a Retry-After header.',
-    },
-    servers: [{ url: '/' }],
-    security: [...ownerSessionSecurity, { bearerAuth: [] }],
-  })
+  .doc('/doc', apiDescription)
   .get(
     '/scalar',
     Scalar(() => ({
@@ -255,6 +281,13 @@ app.onError(async (err, c) => {
   recordCatalogRequestFailure(err)
   if (err instanceof ServerError) {
     return c.json(err.response, err.response.statusCode)
+  }
+  if (
+    c.req.path === '/api/mcp' ||
+    c.req.path.startsWith('/api/mcp/') ||
+    c.req.path.startsWith('/.well-known/')
+  ) {
+    return c.json({ error: 'Service unavailable' }, 500)
   }
 
   if (err instanceof Error) {

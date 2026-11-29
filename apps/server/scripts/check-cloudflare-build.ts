@@ -58,6 +58,22 @@ async function main() {
       message: 'OK',
       data: { message: 'OK' },
     })
+    const mcp = await harness.fetch(`${origin}/api/mcp`, { method: 'POST' })
+    assert.equal(mcp.status, 401)
+    assert.equal(
+      mcp.headers.get('www-authenticate'),
+      `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/api/mcp"`,
+    )
+    const discovery = await harness.fetch(
+      `${origin}/.well-known/oauth-protected-resource/api/mcp`,
+    )
+    assert.equal(discovery.status, 200)
+    assert.deepEqual(await discovery.json(), {
+      resource: `${origin}/api/mcp`,
+      authorization_servers: [origin],
+      bearer_methods_supported: ['header'],
+      scopes_supported: ['library:read', 'library:write'],
+    })
   } finally {
     globalThis.fetch = fetch
     await harness.close()

@@ -7,8 +7,17 @@ function requiresAuthRateLimit(request: Request): boolean {
     .replace(/\/+/g, '/')
     .replace(/\/$/, '')
     .toLowerCase()
-  if (!path.startsWith('/api/auth/')) return false
   if (request.method === 'OPTIONS') return false
+  if (
+    [
+      '/api/mcp/oauth/register',
+      '/api/mcp/oauth/revoke',
+      '/api/mcp/oauth/authorize',
+      '/api/mcp/oauth/token',
+    ].includes(path)
+  )
+    return true
+  if (!path.startsWith('/api/auth/')) return false
   if (path === '/api/auth/sign-out' && request.method === 'POST') return false
   if (
     path === '/api/auth/get-session' &&

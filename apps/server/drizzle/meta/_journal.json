@@ -589,6 +589,13 @@
       "when": 1795918607760,
       "tag": "0083_album_collection_scan_pages",
       "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1795922800771,
+      "tag": "0084_mcp_oauth",
+      "breakpoints": true
     }
   ]
 }

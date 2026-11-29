@@ -138,6 +138,28 @@ test('auth attempts fail closed without the binding or a valid Cloudflare IP', a
   assert.equal(calls, 0)
 })
 
+test('public MCP OAuth operations use the edge auth rate limit', async () => {
+  for (const route of ['authorize', 'register', 'token', 'revoke']) {
+    const request = new Request(
+      `https://media.example/api/mcp/oauth/${route}`,
+      {
+        method: route === 'authorize' ? 'GET' : 'POST',
+        headers: { 'cf-connecting-ip': '192.0.2.10' },
+      },
+    )
+    const response = await protectCloudAuth(
+      request,
+      {
+        limit: async () => ({ success: false }),
+      },
+      async () => {
+        throw new Error('MCP OAuth rate limit skipped')
+      },
+    )
+    assert.equal(response.status, 429)
+  }
+})
+
 test('logout and SSR session checks work without a rate binding or client IP', async () => {
   for (const [path, method] of [
     ['/api/auth/sign-out', 'POST'],

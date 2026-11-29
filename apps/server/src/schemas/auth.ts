@@ -164,6 +164,67 @@ export const devicePairing = pgTable(
   ],
 )
 
+export const mcpOAuthClient = pgTable('mcp_oauth_client', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  redirectUris: text('redirect_uris').array().notNull(),
+  authMethod: text('auth_method', {
+    enum: ['none', 'client_secret_basic', 'client_secret_post'],
+  }).notNull(),
+  secretHash: text('secret_hash'),
+  createdAt: timestamp('created_at').notNull(),
+})
+
+export const mcpOAuthGrant = pgTable(
+  'mcp_oauth_grant',
+  {
+    id: text('id').primaryKey(),
+    clientId: text('client_id')
+      .notNull()
+      .references(() => mcpOAuthClient.id, { onDelete: 'cascade' }),
+    userId: text('user_id').references(() => user.id, { onDelete: 'cascade' }),
+    resource: text('resource').notNull(),
+    scope: text('scope', { enum: ['library:read', 'library:write'] }).notNull(),
+    redirectUri: text('redirect_uri').notNull(),
+    state: text('state'),
+    codeChallenge: text('code_challenge').notNull(),
+    requestHash: text('request_hash'),
+    codeHash: text('code_hash'),
+    createdAt: timestamp('created_at').notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    authorizedAt: timestamp('authorized_at'),
+    revokedAt: timestamp('revoked_at'),
+    lastUsedAt: timestamp('last_used_at'),
+    windowStartedAt: timestamp('window_started_at'),
+    windowRequests: integer('window_requests').notNull().default(0),
+  },
+  (table) => [
+    uniqueIndex('mcp_oauth_grant_request_hash_idx').on(table.requestHash),
+    uniqueIndex('mcp_oauth_grant_code_hash_idx').on(table.codeHash),
+    index('mcp_oauth_grant_user_idx').on(table.userId),
+    index('mcp_oauth_grant_client_idx').on(table.clientId),
+    index('mcp_oauth_grant_expiry_idx').on(table.expiresAt),
+  ],
+)
+
+export const mcpOAuthToken = pgTable(
+  'mcp_oauth_token',
+  {
+    refreshHash: text('refresh_hash').primaryKey(),
+    grantId: text('grant_id')
+      .notNull()
+      .references(() => mcpOAuthGrant.id, { onDelete: 'cascade' }),
+    accessHash: text('access_hash').notNull(),
+    scope: text('scope', { enum: ['library:read', 'library:write'] }).notNull(),
+    accessExpiresAt: timestamp('access_expires_at').notNull(),
+    rotatedAt: timestamp('rotated_at'),
+  },
+  (table) => [
+    uniqueIndex('mcp_oauth_token_access_hash_idx').on(table.accessHash),
+    index('mcp_oauth_token_grant_idx').on(table.grantId),
+  ],
+)
+
 export const organization = pgTable(
   'organization',
   {

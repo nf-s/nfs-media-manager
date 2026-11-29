@@ -1,5 +1,24 @@
 # API access
 
+## Connect ChatGPT or Claude
+
+Open **User → MCP** and copy the server URL. Use an HTTPS origin the client can reach. Each client connects from its own servers, including when you use its desktop app.
+
+- **ChatGPT** — Open the [plugin settings](https://chatgpt.com/plugins), add a custom MCP server, paste the URL, and select OAuth. Install or enable the connection for your chat. Workspace policy may require an administrator to enable custom servers.
+- **Claude** — Open [Connectors](https://claude.ai/customize/connectors), add a custom connector, and paste the URL. Choose **Register automatically** if prompted for an OAuth client. Select **Connect**.
+
+Sign in to Media Manager and approve the access you want to give that client. Read access supports library queries. Write access also permits actions such as editing items or starting jobs. Each connection can be revoked from **User → MCP**. Reconnect to change its permissions.
+
+A connection lasts up to 90 days. Its access token lasts 15 minutes and the client can refresh it automatically. Each connection allows 120 MCP requests per minute. If it reaches that limit, wait for the interval in the HTTP `Retry-After` header.
+
+The connector uses Streamable HTTP at `/api/mcp` and OAuth authorization code with PKCE. Clients discover the authorization server from the HTTP 401 challenge. Hosts and reverse proxies must serve `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource/api/mcp`, and the MCP path on the same public origin. Keep OAuth callback query strings and authorization headers out of access logs.
+
+### Using the connector
+
+Search the catalog by task or endpoint, then describe the matching operation to see its parameters, response and access requirements. Read or write by operation ID. The usage guide is available in the connector. For example, ask “Find the endpoint for listing tracks and show me the first five.” A browser-only operation in the catalog indicates that you need to perform that action in Media Manager.
+
+## API keys
+
 Open **User** beside **Sign out** to manage API keys. Choose a name, expiry and rate limit, then copy the new key. The complete key is shown only once. The list shows its prefix, status, creation time, expiry, last use and rate limit. **Revoke** asks for confirmation and stops subsequent requests immediately.
 
 **Grant Agent Access** creates a key that expires 60 minutes after creation and shows instructions to paste into an agent. The instructions include the API URL, authentication header, expiry and documentation links. Copying uses the browser clipboard; if clipboard access is blocked, select and copy the text manually. Closing the result or leaving the page discards the displayed key. Create another grant when access expires.

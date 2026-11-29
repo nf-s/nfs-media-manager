@@ -79,6 +79,25 @@ test('API proxy rejects non-API requests and sanitizes binding failures', async 
   assert.deepEqual(await failed.json(), { message: 'API unavailable' })
 })
 
+test('only published OAuth discovery paths reach the API through the well-known route', async () => {
+  for (const [path, expected] of [
+    ['oauth-authorization-server', 204],
+    ['oauth-protected-resource/api/mcp', 204],
+    ['oauth-protected-resource', 204],
+    ['oauth-protected-resource/api/v1/doc', 404],
+  ] satisfies [string, number][]) {
+    const url = new URL('/.well-known/' + path, 'https://media.example')
+    const response = await proxyApiRequest(
+      new Request(url),
+      async (upstream) => {
+        assert.equal(upstream.url, url.href)
+        return new Response(null, { status: 204 })
+      },
+    )
+    assert.equal(response.status, expected)
+  }
+})
+
 test('Node requests identity encoding without changing request semantics or browser headers', async () => {
   const original = new Request(
     'https://media.example/api/v1/imports?preview=true',
