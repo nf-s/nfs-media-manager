@@ -1,8 +1,10 @@
+import type { NetworkMode } from '@tanstack/react-query'
+
 /**
  * A detail view's own request ends: it answers, fails, or is aborted after
  * `DETAIL_REQUEST_TIMEOUT_MS`, so the view never sits in a loading state
  * for ever. Pass `signal: detailRequestSignal(signal)` to `fetchApiData`
- * from the query function and `retry: detailRetry` to the query.
+ * from the query function and spread `detailQuery` into the query.
  */
 export const DETAIL_REQUEST_TIMEOUT_MS = 20_000
 
@@ -53,3 +55,14 @@ export function isDetailTimeout(error: unknown): boolean {
 export function detailRetry(failureCount: number, error: unknown): boolean {
   return !isDetailTimeout(error) && failureCount < DEFAULT_RETRIES
 }
+
+/**
+ * A detail query's retry rule and network mode. In the default mode TanStack
+ * Query holds a request while the browser reports itself offline, before the
+ * time limit starts; `always` sends it, so it fails, is retried by
+ * `detailRetry` (after 1, 2 and 4 seconds) and ends in the failure state.
+ */
+export const detailQuery = {
+  retry: detailRetry,
+  networkMode: 'always',
+} satisfies { retry: typeof detailRetry; networkMode: NetworkMode }

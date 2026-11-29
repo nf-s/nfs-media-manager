@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 import { before, mock, test } from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query'
 import { SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import { TrackDetailSchema, type TrackDetail } from '@repo/schemas/tracks'
@@ -937,7 +941,40 @@ test('a request that never answers ends in the failure state after the time limi
   await request
   assert.equal(query.state.status, 'error')
   assert.equal(query.state.error?.name, 'TimeoutError')
+  assert.equal(query.options.networkMode, 'always')
   assert.equal(fetches.mock.callCount(), 1)
+  const html = renderView(client, scrobbled.id)
+  assert.match(html, /Listed title/)
+  assert.match(html, /Could not load the rest of this track\./)
+  assert.doesNotMatch(html, /aria-label="Loading/)
+})
+
+test('offline, the request fails, is retried and ends in the failure state', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  onlineManager.setOnline(false)
+  t.after(() => onlineManager.setOnline(true))
+  const client = new QueryClient({
+    defaultOptions: { queries: { retryOnMount: false } },
+  })
+  seedRow(client)
+  const fetches = t.mock.method(globalThis, 'fetch', async () => {
+    throw new TypeError('Failed to fetch')
+  })
+  renderView(client, scrobbled.id)
+  const query = client
+    .getQueryCache()
+    .find({ queryKey: ['track', scrobbled.id] })
+  assert.ok(query)
+  void query.fetch().catch(() => undefined)
+  // Retries wait 1, 2 and 4 seconds.
+  for (let step = 0; step < 8; step += 1) {
+    await flush()
+    t.mock.timers.tick(1000)
+  }
+  await flush()
+  assert.equal(query.state.status, 'error')
+  assert.equal(query.state.fetchStatus, 'idle')
+  assert.equal(fetches.mock.callCount(), 4)
   const html = renderView(client, scrobbled.id)
   assert.match(html, /Listed title/)
   assert.match(html, /Could not load the rest of this track\./)
@@ -989,7 +1026,54 @@ test("with the copy installed and no cached row, the copy's row is shown", async
   assert.equal(network.mock.callCount(), 0)
 })
 
-test('a write that begins while the placeholder is shown removes it', () => {
+test("with a cached row, the copy is asked too and its row replaces the cached one's", async (t) => {
+  installDeviceSeam({
+    read: async () => ({
+      data: { entity: 'track', item: { ...listRow, title: 'Copied title' } },
+    }),
+    beginWrite: () => () => undefined,
+    unauthorized: () => undefined,
+  })
+  t.after(() => installDeviceSeam(undefined))
+  const client = new QueryClient()
+  seedRow(client)
+  assert.match(
+    renderView(client, scrobbled.id),
+    /<h2 class="ds-detail-title">Listed title<\/h2>/,
+  )
+  const reads = client
+    .getQueryCache()
+    .findAll({ queryKey: ['detail-placeholder'] })
+  assert.equal(reads.length, 1)
+  await Promise.all(reads.map((query) => query.fetch()))
+  const html = renderView(client, scrobbled.id)
+  assert.match(html, /<h2 class="ds-detail-title">Copied title<\/h2>/)
+  assert.doesNotMatch(html, /Listed title/)
+})
+
+test('a copy that does not answer leaves the cached row', async (t) => {
+  installDeviceSeam({
+    read: async () => undefined,
+    beginWrite: () => () => undefined,
+    unauthorized: () => undefined,
+  })
+  t.after(() => installDeviceSeam(undefined))
+  const client = new QueryClient()
+  seedRow(client)
+  renderView(client, scrobbled.id)
+  const reads = client
+    .getQueryCache()
+    .findAll({ queryKey: ['detail-placeholder'] })
+  assert.equal(reads.length, 1)
+  await Promise.all(reads.map((query) => query.fetch()))
+  assert.equal(reads[0]?.state.data, null)
+  assert.match(
+    renderView(client, scrobbled.id),
+    /<h2 class="ds-detail-title">Listed title<\/h2>/,
+  )
+})
+
+test('a write that begins while the placeholder is shown removes it, until a list is fetched after it', async () => {
   const client = new QueryClient()
   seedRow(client, Date.now() - 1)
   assert.match(renderView(client, scrobbled.id), /Listed title/)
@@ -999,6 +1083,16 @@ test('a write that begins while the placeholder is shown removes it', () => {
   assert.match(during, /aria-label="Loading track"/)
   settle()
   assert.doesNotMatch(renderView(client, scrobbled.id), /Listed title/)
-  seedRow(client)
+  seedRow(client, Date.now())
+  assert.doesNotMatch(renderView(client, scrobbled.id), /Listed title/)
+  await client.fetchQuery({
+    queryKey: ['tracks', 'browse', 'identity', 1],
+    queryFn: async () => ({
+      items: [listRow],
+      page: 1,
+      size: 50,
+      hasMore: false,
+    }),
+  })
   assert.match(renderView(client, scrobbled.id), /Listed title/)
 })

@@ -177,14 +177,14 @@ function browserGlobals(t: TestContext) {
   return target
 }
 
-/** Counts the channels opened while the test runs. */
+/** Counts the store's channels opened while the test runs; the library writes' own channel is not the store's. */
 function countChannels(t: TestContext) {
   const opened = { count: 0 }
   const Original = globalThis.BroadcastChannel
   class CountedChannel extends Original {
     constructor(name: string) {
       super(name)
-      opened.count += 1
+      if (name === 'media-device-store') opened.count += 1
     }
   }
   Object.defineProperty(globalThis, 'BroadcastChannel', {

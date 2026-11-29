@@ -176,13 +176,34 @@ test('library writes are pending while a non-GET request runs and settle when it
   await fetchApiData('', '/api/v1/tracks/track-1', z.string(), {
     method: 'HEAD',
   })
-  for (const path of [
+  const reads = [
     '/api/v1/playback/session',
+    '/api/v1/playback/session/release',
     '/api/v1/sonos/groups/example/play',
     '/api/v1/ai/search',
     '/api/v1/ratings/report',
+    '/api/v1/lastfm/scrobbles',
+    '/api/v1/spotify/playback/token',
+    '/api/v1/manual-add/membership',
+    '/api/v1/tidal/tracks/match/status',
+    '/api/v1/spotify/tracks/search/status',
+    '/api/v1/sonovault/tracks/lookup/status',
+    '/api/v1/sonovault/tracks/candidates/status',
+  ]
+  for (const path of reads)
+    await fetchApiData('', path, z.string(), { method: 'POST' })
+  assert.deepEqual(
+    pendingDuringFetch.slice(4),
+    Array.from({ length: reads.length + 2 }, () => 0),
+  )
+  assert.equal(libraryWriteState().generation, generation)
+  // A path that only begins like one of them is a write: a track's ID can be any text.
+  for (const path of [
+    '/api/v1/tidal/tracks/match/status/accept',
+    '/api/v1/sonovault/tracks/candidates/status/reject',
+    '/api/v1/playback/catalog',
+    '/api/v1/manual-add/add',
   ])
     await fetchApiData('', path, z.string(), { method: 'POST' })
-  assert.deepEqual(pendingDuringFetch.slice(4), [0, 0, 0, 0, 0, 0])
-  assert.equal(libraryWriteState().generation, generation)
+  assert.deepEqual(pendingDuringFetch.slice(-4), [1, 1, 1, 1])
 })

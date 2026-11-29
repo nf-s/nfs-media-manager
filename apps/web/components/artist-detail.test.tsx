@@ -16,6 +16,7 @@ import type {
   ArtistDetail as ArtistDetailComponent,
   keptArtistHref as keptArtistHrefFunction,
 } from './artist-detail'
+import type { CreatorScopeChip as CreatorScopeChipComponent } from './creator-scope-chip'
 import { ConfigContext } from './providers'
 
 // Node cannot load the Browse CSS modules. The rendered class names are not under test.
@@ -29,10 +30,12 @@ const network = mock.method(globalThis, 'fetch', async () => {
 
 let ArtistDetail: typeof ArtistDetailComponent
 let keptArtistHref: typeof keptArtistHrefFunction
+let CreatorScopeChip: typeof CreatorScopeChipComponent
 before(async () => {
   const detail = await import('./artist-detail')
   ArtistDetail = detail.ArtistDetail
   keptArtistHref = detail.keptArtistHref
+  CreatorScopeChip = (await import('./creator-scope-chip')).CreatorScopeChip
 })
 
 const timestamp = '2026-01-01T00:00:00.000Z'
@@ -343,11 +346,57 @@ test('a request that never answers ends in the failure state after the time limi
   await request
   assert.equal(query.state.status, 'error')
   assert.equal(query.state.error?.name, 'TimeoutError')
+  assert.equal(query.options.networkMode, 'always')
   assert.equal(fetches.mock.callCount(), 1)
   const html = renderView(client, kept.id)
   assert.match(html, /Listed name/)
   assert.match(html, /Could not load the rest of this artist\./)
   assert.doesNotMatch(html, /aria-label="Loading/)
+})
+
+test("the artist scope chip's request, which the detail can join, has the detail's time limit", async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retryOnMount: false } },
+  })
+  const fetches = t.mock.method(
+    globalThis,
+    'fetch',
+    (_url: string, init: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init.signal
+        signal?.addEventListener('abort', () => reject(signal.reason))
+      }),
+  )
+  renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <ConfigContext.Provider
+        value={{
+          appUrl: 'http://localhost:3001',
+          apiBaseUrl: 'http://localhost:4001',
+        }}
+      >
+        <CreatorScopeChip
+          scope={{ creatorId: kept.id }}
+          onMoved={() => undefined}
+          onRemove={() => undefined}
+        />
+      </ConfigContext.Provider>
+    </QueryClientProvider>,
+  )
+  const query = client.getQueryCache().find({ queryKey: ['artist', kept.id] })
+  assert.ok(query)
+  void query.fetch().catch(() => undefined)
+  await flush()
+  t.mock.timers.tick(DETAIL_REQUEST_TIMEOUT_MS)
+  await flush()
+  assert.equal(query.state.status, 'error')
+  assert.equal(query.state.error?.name, 'TimeoutError')
+  assert.deepEqual(
+    fetches.mock.calls.map((call) => call.arguments[0]),
+    [`http://localhost:4001/api/v1/artists/${kept.id}`],
+  )
+  assert.equal(query.options.networkMode, 'always')
 })
 
 test('without a local row the loading and error states are unchanged', async () => {

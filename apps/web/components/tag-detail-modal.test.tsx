@@ -7,6 +7,7 @@ import { SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.s
 import { TagDetailSchema } from '@repo/schemas/tags'
 import { findCachedRow } from '@/utils/detail-placeholder'
 import { tagPlaceholder } from '@/utils/detail-placeholders/tag'
+import { DETAIL_REQUEST_TIMEOUT_MS } from '@/utils/detail-request'
 import { libraryWriteState } from '@/utils/library-writes'
 import TagDetailModal, { TagDetail } from './tag-detail-modal'
 import { ConfigContext } from './providers'
@@ -326,4 +327,43 @@ test('without a local row the tag loading and error states are unchanged', async
   const failed = renderView(client)
   assert.match(failed, /Could not load this tag/)
   assert.doesNotMatch(failed, /Could not load the rest/)
+})
+
+test('a page that never answers ends after the time limit, with the row or in the error state', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(
+    globalThis,
+    'fetch',
+    (_url: string, init: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init.signal
+        signal?.addEventListener('abort', () => reject(signal.reason))
+      }),
+  )
+  for (const cached of [true, false]) {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retryOnMount: false } },
+    })
+    if (cached) seedTable(client)
+    renderView(client)
+    const query = client
+      .getQueryCache()
+      .find({ queryKey: ['tag-detail', 'album', 'tag-9', 1], exact: true })
+    assert.ok(query)
+    void query.fetch().catch(() => undefined)
+    for (let turn = 0; turn < 5; turn += 1)
+      await new Promise((resolve) => setImmediate(resolve))
+    t.mock.timers.tick(DETAIL_REQUEST_TIMEOUT_MS)
+    for (let turn = 0; turn < 5; turn += 1)
+      await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(query.state.error?.name, 'TimeoutError')
+    assert.equal(query.options.networkMode, 'always')
+    const html = renderView(client)
+    if (cached) {
+      assert.match(html, /<h2 class="ds-detail-title">Listed Tag<\/h2>/)
+      assert.match(html, /Could not load the rest of this tag\./)
+      assert.match(html, />Retry<\/button>/)
+    } else assert.match(html, /Could not load this tag/)
+    assert.doesNotMatch(html, /aria-label="Loading/)
+  }
 })

@@ -491,6 +491,7 @@ test('a request that never answers ends in the failure state after the time limi
   await request
   assert.equal(query.state.status, 'error')
   assert.equal(query.state.error?.name, 'TimeoutError')
+  assert.equal(query.options.networkMode, 'always')
   assert.equal(fetches.mock.callCount(), 1)
   const html = renderView(client, record.id)
   assert.match(html, /Listed shift/)
@@ -566,6 +567,7 @@ test('a request the page starts ends in the failure state after the time limit',
   await request
   assert.equal(query.state.status, 'error')
   assert.equal(query.state.error?.name, 'TimeoutError')
+  assert.equal(query.options.networkMode, 'always')
   assert.equal(fetches.mock.callCount(), 1)
   const html = renderPage()
   assert.match(html, /Listed shift/)

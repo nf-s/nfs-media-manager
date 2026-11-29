@@ -174,6 +174,43 @@ test('a sources request that never answers ends after the time limit', async (t)
   await request
   assert.equal(query.state.error?.name, 'TimeoutError')
   assert.equal(fetches.mock.callCount(), 1)
+  assert.equal(query.options.networkMode, 'always')
+})
+
+test('a member page that never answers ends after the time limit, with the row or in the error state', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(
+    globalThis,
+    'fetch',
+    (_url: string, init: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init.signal
+        signal?.addEventListener('abort', () => reject(signal.reason))
+      }),
+  )
+  for (const cached of [true, false]) {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retryOnMount: false } },
+    })
+    if (cached) seedRow(client)
+    renderView(client)
+    const query = client
+      .getQueryCache()
+      .find({ queryKey: pageKey, exact: true })
+    assert.ok(query)
+    void query.fetch().catch(() => undefined)
+    await flush()
+    t.mock.timers.tick(DETAIL_REQUEST_TIMEOUT_MS)
+    await flush()
+    assert.equal(query.state.error?.name, 'TimeoutError')
+    assert.equal(query.options.networkMode, 'always')
+    const html = renderView(client)
+    if (cached) {
+      assert.match(html, /<h2 class="ds-detail-title">Listed collection<\/h2>/)
+      assert.match(html, /Could not load the rest of this collection\./)
+      assert.match(html, />Retry<\/button>/)
+    } else assert.match(html, /Could not load this collection/)
+  }
 })
 
 test('without a local row the loading and error states are unchanged', async () => {

@@ -6,7 +6,11 @@ import {
 } from '@repo/library-source/items'
 import { libraryReadPath } from '@repo/library-source/paths'
 import { deviceSeam, type DeviceAnswer } from './device-store/seam'
-import { libraryWriteState } from './library-writes'
+import {
+  libraryWriteState,
+  requestedGeneration,
+  trackListFetches,
+} from './library-writes'
 
 /**
  * What the browser already holds for one item, shown by its detail view at
@@ -72,15 +76,19 @@ function sameId(raw: unknown, id: string) {
 /**
  * The row for `id` in the query cache, parsed with `kind.schema`, or
  * `undefined`. Rows are read defensively: a row that does not parse is
- * skipped, never thrown. A query is skipped when it is invalidated, has no
- * data, or was last updated before the last library write settled; while a
- * write is pending no row is used. The most recently updated query wins.
+ * skipped, never thrown. While a write is pending no row is used. A query is
+ * skipped when it is invalidated or has no data, and unless its data came
+ * from a fetch that started at the current write generation (after the last
+ * write settled, in this tab or another); data with no recorded fetch is
+ * used only while no write has settled since the page loaded. The most
+ * recently updated query wins.
  */
 export function findCachedRow<Row extends { id: string }>(
   client: QueryClient,
   kind: PlaceholderKind<Row>,
   id: string,
 ): Row | undefined {
+  trackListFetches(client)
   const writes = libraryWriteState()
   if (writes.pending > 0) return undefined
   const cache = client.getQueryCache()
@@ -89,13 +97,16 @@ export function findCachedRow<Row extends { id: string }>(
       cache.findAll({ queryKey: source.queryKey }).map((query) => ({
         rows: source.rows,
         state: query.state,
+        requestedAt: requestedGeneration(query),
       })),
     )
     .filter(
-      ({ state }) =>
+      ({ state, requestedAt }) =>
         state.data !== undefined &&
         !state.isInvalidated &&
-        state.dataUpdatedAt > writes.settledAt,
+        (requestedAt === undefined
+          ? writes.settledAt === 0
+          : requestedAt === writes.generation),
     )
     .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)
   const matches = kind.matches ?? sameId

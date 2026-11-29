@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { QueryClient } from '@tanstack/react-query'
+import { z } from 'zod'
+import { fetchApiData } from './api'
 import { findCachedRow, readDeviceRow } from './detail-placeholder'
 import { trackPlaceholder } from './detail-placeholders/track'
 import { installDeviceSeam, type DeviceAnswer } from './device-store/seam'
@@ -168,20 +170,73 @@ test('playlist and library playlist entry pages hold track rows', () => {
   )
 })
 
-test('no row while a write is pending, nor from a list fetched before it settled', () => {
+test('no row while a write is pending, and a seeded row only while no write has settled', async () => {
   const client = new QueryClient()
   const key = ['tracks', 'browse', 'writes', 1]
   client.setQueryData(key, page([trackRow()]), { updatedAt: Date.now() - 1 })
+  assert.equal(
+    findCachedRow(client, trackPlaceholder, 'track-1')?.id,
+    'track-1',
+  )
   const settle = beginLibraryWrite()
   assert.equal(findCachedRow(client, trackPlaceholder, 'track-1'), undefined)
   settle()
   assert.equal(findCachedRow(client, trackPlaceholder, 'track-1'), undefined)
-  client.setQueryData(key, page([trackRow({ title: 'After the write' })]), {
-    updatedAt: fresh(),
+  // Data that no recorded fetch brought is not used once a write has settled.
+  client.setQueryData(key, page([trackRow({ title: 'Seeded' })]))
+  assert.equal(findCachedRow(client, trackPlaceholder, 'track-1'), undefined)
+  await client.fetchQuery({
+    queryKey: key,
+    queryFn: async () => page([trackRow({ title: 'After the write' })]),
   })
   assert.equal(
     findCachedRow(client, trackPlaceholder, 'track-1')?.title,
     'After the write',
+  )
+})
+
+function envelope(data: unknown) {
+  return Response.json({ statusCode: 200, message: 'OK', data })
+}
+
+test('a list request in flight across a write gives no row; one sent wholly after it does', async (t) => {
+  let answerList: (response: Response) => void = () => undefined
+  t.mock.method(globalThis, 'fetch', (_url: string, init: RequestInit) =>
+    (init.method ?? 'GET') === 'GET'
+      ? new Promise<Response>((resolve) => {
+          answerList = resolve
+        })
+      : Promise.resolve(envelope({})),
+  )
+  const client = new QueryClient()
+  findCachedRow(client, trackPlaceholder, 'track-1')
+  // The list's request leaves; the server reads the row before the edit.
+  const list = client.fetchQuery({
+    queryKey: ['tracks', 'browse', 'in-flight', 1],
+    queryFn: ({ signal }) =>
+      fetchApiData('http://api.test', '/api/v1/tracks/browse', z.unknown(), {
+        signal,
+      }),
+  })
+  await new Promise((resolve) => setTimeout(resolve, 2))
+  await fetchApiData('http://api.test', '/api/v1/tracks/track-1', z.unknown(), {
+    method: 'PATCH',
+    body: JSON.stringify({ title: 'New title' }),
+  })
+  assert.equal(libraryWriteState().pending, 0)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  // Its answer, read before the write, arrives after the write settled.
+  answerList(envelope(page([trackRow({ title: 'Old title' })])))
+  await list
+  assert.equal(findCachedRow(client, trackPlaceholder, 'track-1'), undefined)
+
+  await client.fetchQuery({
+    queryKey: ['tracks', 'browse', 'after', 1],
+    queryFn: async () => page([trackRow({ title: 'New title' })]),
+  })
+  assert.equal(
+    findCachedRow(client, trackPlaceholder, 'track-1')?.title,
+    'New title',
   )
 })
 

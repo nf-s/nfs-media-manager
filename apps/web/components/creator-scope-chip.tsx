@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ArtistDetailSchema } from '@repo/schemas/creators'
 import { fetchApiData } from '@/utils/api'
 import { personDetailOptions } from '@/utils/detail-queries'
+import { detailQuery, detailRequestSignal } from '@/utils/detail-request'
 import { detailPageHref } from '@/utils/detail-inspector'
 import {
   personRoleLabels,
@@ -31,6 +32,7 @@ export function CreatorScopeChip({
     ...personDetailOptions(apiBaseUrl, creatorId),
     enabled: film,
   })
+  // The artist detail observes this key too: the same limit, retry and network mode.
   const artist = useQuery({
     queryKey: ['artist', creatorId],
     queryFn: ({ signal }) =>
@@ -38,8 +40,9 @@ export function CreatorScopeChip({
         apiBaseUrl,
         `/api/v1/artists/${encodeURIComponent(creatorId)}`,
         ArtistDetailSchema,
-        { signal },
+        { signal: detailRequestSignal(signal) },
       ),
+    ...detailQuery,
     enabled: !film,
   })
   const creator = film ? person.data : artist.data

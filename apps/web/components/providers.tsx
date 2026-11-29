@@ -14,6 +14,7 @@ import { observeDocumentBrowsePath } from '@/hooks/useBrowsePerformance'
 import { clientQueryDefaults } from '@/utils/query-cache'
 import { initializeKeyNotation } from '@/utils/key-notation'
 import { startDeviceStore } from '@/utils/device-store/bootstrap'
+import { trackListFetches } from '@/utils/library-writes'
 
 initializeKeyNotation()
 
@@ -117,6 +118,8 @@ export const queryClient = new QueryClient({
     onError: handleError,
   }),
 })
+// Before any query fetches, so a detail's placeholder knows when each list was requested.
+trackListFetches(queryClient)
 
 export const ConfigContext = createContext<{
   appUrl: string

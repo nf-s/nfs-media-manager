@@ -17,12 +17,13 @@ import {
  * failed, or `undefined`. Pass `enabled` as "the detail has no record yet".
  *
  * A cached list row is found during render, so the first paint already has
- * it; the cached row wins over the copy's, since it is what the list just
- * showed (and with Library copy on the list came from the copy). Without
- * one, the copy's item read runs in the background under
- * `['detail-placeholder', kind.resource, id, generation]`. A library write
- * that starts drops the placeholder until a list fetched after it settled,
- * or the copy, gives a row again.
+ * it. When the kind has an `entity`, the copy's item read also runs in the
+ * background under `['detail-placeholder', kind.resource, id, generation]`,
+ * and the row it answers replaces the cached one: a cached list can be hours
+ * old, while the copy syncs every minute. The copy answers nothing while the
+ * setting is off, the copy is not filled or a write holds reads. A library
+ * write that starts, here or in another tab, drops the placeholder until a
+ * list fetched after it settled, or the copy, gives a row again.
  */
 export function useDetailPlaceholder<Row extends { id: string }>(
   kind: PlaceholderKind<Row>,
@@ -40,11 +41,11 @@ export function useDetailPlaceholder<Row extends { id: string }>(
   const device = useQuery({
     queryKey: ['detail-placeholder', kind.resource, id, writes.generation],
     queryFn: ({ signal }) => readDeviceRow(kind, id, signal),
-    enabled: active && cached === undefined && kind.entity !== undefined,
+    enabled: active && kind.entity !== undefined,
     staleTime: 0,
     gcTime: 0,
     retry: false,
   })
   if (!active) return undefined
-  return cached ?? device.data ?? undefined
+  return device.data ?? cached
 }

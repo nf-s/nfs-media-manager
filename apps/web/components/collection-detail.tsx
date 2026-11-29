@@ -53,7 +53,7 @@ import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { useNestedGridDensity } from '@/hooks/useGridDensity'
 import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { collectionPlaceholders } from '@/utils/detail-placeholders/collection'
-import { detailRequestSignal } from '@/utils/detail-request'
+import { detailQuery, detailRequestSignal } from '@/utils/detail-request'
 import {
   collectionBrowseHref,
   collectionItemsHref,
@@ -251,6 +251,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
         signal: detailRequestSignal(signal),
       }),
     ...clientQueryDefaults,
+    networkMode: detailQuery.networkMode,
     retry: false,
   })
   const query = useVirtualTable({
@@ -259,12 +260,13 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
     presentation: { view: presentation, mediaType, density },
     fitDetail: true,
     enabled: !showSources,
+    networkMode: detailQuery.networkMode,
     loadPage: async (page, size, signal) => {
       const result = await fetchApiData(
         apiBaseUrl,
         `${path}?${new URLSearchParams({ ...catalogParams, page: String(page), size: String(size), sortBy, direction, includeSources: 'false', ...(q ? { q } : {}), ...(watchedStates.length ? { watchedStates: JSON.stringify(watchedStates) } : {}) })}`,
         schema,
-        { signal },
+        { signal: detailRequestSignal(signal) },
       )
       return { ...result.items, summary: result }
     },

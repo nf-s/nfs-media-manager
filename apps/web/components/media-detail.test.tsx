@@ -376,6 +376,7 @@ for (const mediaType of mediaTypes) {
     await request
     assert.equal(query.state.status, 'error')
     assert.equal(query.state.error?.name, 'TimeoutError')
+    assert.equal(query.options.networkMode, 'always')
     assert.equal(fetches.mock.callCount(), 1)
     const html = renderView(client, mediaType)
     assert.match(html, new RegExp(listed))

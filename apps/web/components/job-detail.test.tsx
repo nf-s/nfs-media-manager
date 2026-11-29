@@ -563,6 +563,7 @@ test('a job request that never answers ends in the failure state after the time 
   await flush()
   await request
   assert.equal(query.state.error?.name, 'TimeoutError')
+  assert.equal(query.options.networkMode, 'always')
   assert.equal(fetches.mock.callCount(), 1)
   assert.match(renderView(client), /Could not load the rest of this job\./)
 })

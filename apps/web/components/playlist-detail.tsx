@@ -54,7 +54,7 @@ import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { fetchApiData } from '@/utils/api'
-import { detailRequestSignal, detailRetry } from '@/utils/detail-request'
+import { detailQuery, detailRequestSignal } from '@/utils/detail-request'
 import {
   playlistPlaceholder,
   type PlaylistPlaceholder,
@@ -166,7 +166,7 @@ function usePlaylistSummary(id: string) {
       playlistJobActive(query.state.data?.sync.job)
         ? PLAYLIST_SYNC_POLL_MS
         : false,
-    retry: detailRetry,
+    ...detailQuery,
   })
 }
 

@@ -47,7 +47,7 @@ import {
 } from '@/utils/subscriptions'
 import type { BrowseFilterHref } from '@/utils/browse-items'
 import { fetchApiData } from '@/utils/api'
-import { detailRequestSignal, detailRetry } from '@/utils/detail-request'
+import { detailQuery, detailRequestSignal } from '@/utils/detail-request'
 import {
   mixPlaceholder,
   subscriptionItemPlaceholder,
@@ -94,7 +94,7 @@ export function SubscriptionItemDetails({
         SubscriptionItemSchema,
         { signal: detailRequestSignal(signal) },
       ),
-    retry: detailRetry,
+    ...detailQuery,
   })
   // Only where no list row was handed in: then the query has no data yet.
   const placeholder = useDetailPlaceholder(

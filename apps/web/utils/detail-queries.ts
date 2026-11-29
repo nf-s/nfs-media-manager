@@ -4,7 +4,7 @@ import { PersonDetailSchema } from '@repo/schemas/creators'
 import { AlbumDetailSchema, FilmDetailSchema } from '@repo/schemas/media'
 import { TrackDetailSchema } from '@repo/schemas/tracks'
 import { fetchApiData } from './api'
-import { detailRequestSignal, detailRetry } from './detail-request'
+import { detailQuery, detailRequestSignal } from './detail-request'
 
 /**
  * The detail reads that other components also observe under the detail's
@@ -23,7 +23,7 @@ export function trackDetailOptions(apiBaseUrl: string, id: string) {
         TrackDetailSchema,
         { signal: detailRequestSignal(signal) },
       ),
-    retry: detailRetry,
+    ...detailQuery,
   })
 }
 
@@ -45,7 +45,7 @@ export function mediaDetailOptions(
         MediaDetailSchema,
         { signal: detailRequestSignal(signal) },
       ),
-    retry: detailRetry,
+    ...detailQuery,
   })
 }
 
@@ -59,6 +59,6 @@ export function personDetailOptions(apiBaseUrl: string, id: string) {
         PersonDetailSchema,
         { signal: detailRequestSignal(signal) },
       ),
-    retry: detailRetry,
+    ...detailQuery,
   })
 }

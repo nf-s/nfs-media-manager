@@ -41,7 +41,7 @@ import {
 import { TabsContent } from '@repo/ui/components/ui/tabs'
 import { EMPTY_VALUE, formatCount, formatDate } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
-import { detailRequestSignal, detailRetry } from '@/utils/detail-request'
+import { detailQuery, detailRequestSignal } from '@/utils/detail-request'
 import {
   artistPlaceholder,
   type ArtistPlaceholder,
@@ -697,7 +697,7 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
         ArtistDetailSchema,
         { signal: detailRequestSignal(signal) },
       ),
-    retry: detailRetry,
+    ...detailQuery,
   })
   const placeholder = useDetailPlaceholder(
     artistPlaceholder,

@@ -46,7 +46,7 @@ import {
 } from '@repo/schemas/library-playlists'
 import { formatCount, formatDate, formatItemCount } from '@repo/ui/lib/format'
 import { fetchApiData } from './api'
-import { detailRequestSignal, detailRetry } from './detail-request'
+import { detailQuery, detailRequestSignal, detailRetry } from './detail-request'
 import type {
   FilterSuggestion,
   SmartPlaylistSuggestion,
@@ -575,7 +575,7 @@ export function libraryPlaylistOptions(apiBaseUrl: string, id: string) {
     queryKey: libraryPlaylistKey(id),
     queryFn: ({ signal }) =>
       fetchLibraryPlaylist(apiBaseUrl, id, detailRequestSignal(signal)),
-    retry: detailRetry,
+    ...detailQuery,
   })
 }
 

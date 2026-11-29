@@ -33,6 +33,7 @@ import { TabsContent } from '@repo/ui/components/ui/tabs'
 import { formatCount, formatItemCount } from '@repo/ui/lib/format'
 import { useConfig } from './providers'
 import { fetchApiData } from '@/utils/api'
+import { detailQuery, detailRequestSignal } from '@/utils/detail-request'
 import {
   detailPageHref,
   tagDetailId,
@@ -363,12 +364,13 @@ export function TagDetail({
   })
   const detail = useVirtualTable({
     queryKey: ['tag-detail', mediaType, id],
+    networkMode: detailQuery.networkMode,
     loadPage: async (page, size, signal) => {
       const result = await fetchApiData(
         apiBaseUrl,
         `/api/v1/tags/${encodeURIComponent(id)}?${new URLSearchParams({ mediaType, page: String(page), size: String(size) })}`,
         TagDetailSchema,
-        { signal },
+        { signal: detailRequestSignal(signal) },
       )
       return { ...result.provenance, summary: result }
     },
