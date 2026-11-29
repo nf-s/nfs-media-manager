@@ -12,6 +12,11 @@ import {
 import { AlbumImportPreviewSchema } from '@repo/schemas/album-imports'
 import { EnrichmentResultSchema } from '@repo/schemas/job'
 import {
+  ConnectAlbumInputSchema,
+  ConnectAlbumTracksSchema,
+} from '@repo/schemas/playback'
+import { resolveConnectAlbumTracks } from '@/services/spotify-connect-transport'
+import {
   SpotifyTrackSearchInputSchema,
   SpotifyTrackSearchParamsSchema,
   SpotifyTrackSearchSchema,
@@ -153,6 +158,43 @@ app.openapi(
       200,
     )
   },
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/playback/album-tracks',
+    security: ownerSessionSecurity,
+    middleware: [browserSession, sameOrigin],
+    request: {
+      body: {
+        required: true,
+        content: { 'application/json': { schema: ConnectAlbumInputSchema } },
+      },
+    },
+    responses: {
+      200: {
+        description: 'Playable tracks of this Spotify album in release order',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(ConnectAlbumTracksSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Owner browser session required'),
+      403: jsonErrorResponse('Forbidden'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await resolveConnectAlbumTracks(
+        requireBrowserSession(c).user.id,
+        c.req.valid('json'),
+      ),
+      200,
+    ),
 )
 
 app.openapi(

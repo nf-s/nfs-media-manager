@@ -6,10 +6,12 @@ import {
   SavedPlaybackSchema,
   SharedSonosObservationSchema,
   SharedSonosRoomsStateSchema,
+  type ConnectLeaveInput,
   type PlaybackReleaseInput,
   type PlaybackReleaseResultSchema,
   type PlaybackSyncInput,
   type PlaybackSyncResult,
+  type SavedPlayback,
 } from '@repo/schemas/playback'
 
 export type PlaybackReleaseResult = z.infer<typeof PlaybackReleaseResultSchema>
@@ -54,6 +56,22 @@ export const EMPTY_PLAYBACK_SESSION: PlaybackSessionRecord = {
   revision: 0,
   state: null,
   driver: null,
+}
+
+export function connectRun(state: SavedPlayback | null): string | undefined {
+  return state?.target.kind === 'spotify' &&
+    state.target.browser === null &&
+    state.target.device
+    ? state.connectRun
+    : undefined
+}
+
+export function leaveConnectPlayback(
+  stored: PlaybackSessionRecord,
+  { run }: ConnectLeaveInput,
+): PlaybackSessionRecord {
+  if (stored.state?.connectRun !== run) return stored
+  return { ...stored, revision: stored.revision + 1, state: null }
 }
 
 function liveDriver(stored: PlaybackSessionRecord, now: number) {
@@ -128,6 +146,7 @@ export function syncPlaybackSession(
   stored: PlaybackSessionRecord,
   input: PlaybackSyncInput,
   now: number,
+  retiredRun = false,
 ): { stored: PlaybackSessionRecord; result: PlaybackSyncResult } {
   const live = liveDriver(stored, now)
   const upgrade =
@@ -168,6 +187,7 @@ export function syncPlaybackSession(
 
   if (
     holds &&
+    !retiredRun &&
     input.state !== undefined &&
     input.revision === stored.revision
   ) {
@@ -178,7 +198,7 @@ export function syncPlaybackSession(
     }
   }
 
-  const changed = input.revision !== stored.revision
+  const changed = input.revision !== stored.revision || retiredRun
   return {
     stored: next,
     result: {
@@ -194,6 +214,7 @@ export function releasePlaybackSession(
   stored: PlaybackSessionRecord,
   input: PlaybackReleaseInput,
   now: number,
+  retiredRun = false,
 ): { stored: PlaybackSessionRecord; result: PlaybackReleaseResult } {
   if (liveDriver(stored, now)?.clientId !== input.clientId)
     return {
@@ -207,8 +228,12 @@ export function releasePlaybackSession(
       ? { sonos: { ...stored.sonos, clientId: null } }
       : {}),
   }
+  const activeRun = connectRun(stored.state)
   const next: PlaybackSessionRecord =
-    input.state !== undefined && input.revision === stored.revision
+    !retiredRun &&
+    input.state !== undefined &&
+    input.revision === stored.revision &&
+    (!activeRun || connectRun(input.state) !== undefined)
       ? { ...released, revision: stored.revision + 1, state: input.state }
       : released
   return {

@@ -1,0 +1,565 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ProviderRequestError } from '@repo/media-plugin-sdk'
+import {
+  SavedPlaybackSchema,
+  type PlayableItem,
+  type PlaybackSnapshot,
+  type SavedPlayback,
+  type SavedSource,
+} from '@repo/schemas/playback'
+import {
+  ConnectJournalSchema,
+  emptyConnectJournal,
+  runConnectQueue,
+} from '../spotify-connect-queue'
+import type {
+  ConnectAlbumTrack,
+  SpotifyConnectTransport,
+} from '../spotify-connect-transport'
+
+const mocks = vi.hoisted(() => ({
+  open: vi.fn<
+    (userId: string, signal?: AbortSignal) => Promise<SpotifyConnectTransport>
+  >(),
+  refill:
+    vi.fn<
+      (
+        source: NonNullable<SavedPlayback['source']>,
+        shuffle: boolean,
+      ) => Promise<NonNullable<SavedPlayback['source']>>
+    >(),
+}))
+
+vi.mock('../spotify-connect-transport', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../spotify-connect-transport')>()),
+  openSpotifyConnect: mocks.open,
+}))
+vi.mock('../spotify-connect-source', () => ({
+  refillConnectSource: mocks.refill,
+}))
+
+const deviceId = 'fixture-speaker'
+const albumUri = `spotify:album:${'A'.repeat(22)}`
+
+function track(number: number): PlayableItem {
+  return {
+    kind: 'track',
+    uri: `spotify:track:${String(number).padStart(22, '0')}`,
+    albumId: null,
+    albumUri,
+    title: `Fixture track ${number}`,
+    artist: 'Fixture artist',
+    albumTitle: 'Fixture album',
+    artworkUrl: null,
+    trackCount: 1,
+  }
+}
+
+function album(): PlayableItem {
+  return {
+    ...track(1),
+    uri: albumUri,
+    kind: 'album',
+    title: 'Fixture album',
+    trackCount: 3,
+  }
+}
+
+function tracks(first: number, length: number) {
+  return Array.from({ length }, (_, index) => track(first + index))
+}
+
+function account(
+  current: PlayableItem,
+  manual: PlayableItem[] = [],
+  context = [current],
+) {
+  let saved = SavedPlaybackSchema.parse({
+    version: 1,
+    connectRun: 'fixture-start',
+    savedAt: Date.now(),
+    queue: manual.map((item, index) => ({ item, key: `fixture:${index}` })),
+    sequence: manual.length,
+    current,
+    currentFromSource: false,
+    session: { item: current, sent: context, index: 0, anchorUri: null },
+    snapshot: null,
+    source: null,
+    shuffle: false,
+    target: {
+      kind: 'spotify',
+      browser: null,
+      device: { id: deviceId, name: 'Fixture', type: 'speaker', volume: 0.5 },
+    },
+  })
+  let journal = emptyConnectJournal()
+  const commit = vi.fn(async (state: SavedPlayback, value: typeof journal) => {
+    // A new alarm reconstructs the state from storage without a browser.
+    saved = SavedPlaybackSchema.parse(JSON.parse(JSON.stringify(state)))
+    journal = ConnectJournalSchema.parse(JSON.parse(JSON.stringify(value)))
+    return true
+  })
+  return {
+    get saved() {
+      return saved
+    },
+    get journal() {
+      return journal
+    },
+    setSaved(state: SavedPlayback) {
+      saved = state
+    },
+    commit,
+    async wake() {
+      const wait = await runConnectQueue('fixture-user', saved, journal, commit)
+      if (wait !== null) vi.setSystemTime(Date.now() + wait)
+      return wait
+    },
+    async wakeTimes(times: number) {
+      for (let offset = 0; offset < times; offset++) await this.wake()
+    },
+  }
+}
+
+function spotify(
+  playing: PlayableItem,
+  context: PlayableItem[] = [],
+  contextUri: string | null = null,
+) {
+  const native: PlayableItem[] = []
+  let activeDevice = deviceId
+  let paused = false
+  let restricted = false
+  let current = playing
+  let ordered = true
+  let foreign: PlayableItem[] = []
+  let autoplay: PlayableItem[] = []
+  const heard = [playing.uri]
+  const wire = (track: PlayableItem) => ({
+    uri: track.uri,
+    linkedFromUri: null,
+  })
+  const media = [...tracks(1, 100)]
+  const albumTracks = tracks(1, 3).map(
+    (item, index): ConnectAlbumTrack => ({
+      uri: item.uri,
+      linkedFromUri: null,
+      title: item.title,
+      disc: index < 2 ? 1 : 2,
+      number: index < 2 ? index + 1 : 1,
+    }),
+  )
+
+  const api: SpotifyConnectTransport = {
+    state: vi.fn(async () => {
+      const position = albumTracks.find((track) => track.uri === current.uri)
+      const snapshot: PlaybackSnapshot = {
+        trackUri: current.uri,
+        linkedFromUri: null,
+        trackName: current.title,
+        artists: current.artist,
+        albumName: current.albumTitle,
+        albumUri: current.albumUri ?? null,
+        artistLinks: [],
+        artworkUrl: null,
+        durationMs: 180_000,
+        positionMs: 30_000,
+        paused,
+        contextUri,
+        hasNext: null,
+        trackNumber: position?.number ?? null,
+        discNumber: position?.disc ?? null,
+        at: Date.now(),
+      }
+      return {
+        deviceId: activeDevice,
+        restricted,
+        active: true,
+        ordered,
+        snapshot,
+      }
+    }),
+    queue: vi.fn(async () => ({
+      current: wire(current),
+      upcoming: [...foreign, ...native, ...context, ...autoplay].map(wire),
+    })),
+    append: vi.fn(async (target, uri) => {
+      if (target !== activeDevice) throw new Error('Unexpected device')
+      const item = media.find((item) => item.uri === uri)
+      if (!item) throw new Error('Unexpected track')
+      native.push(item)
+    }),
+    albumTracks: vi.fn(async () => albumTracks),
+  }
+  mocks.open.mockResolvedValue(api)
+  return {
+    api,
+    heard,
+    native,
+    setPaused(value: boolean) {
+      paused = value
+    },
+    setRestricted() {
+      restricted = true
+    },
+    setShuffle() {
+      ordered = false
+    },
+    addForeign(item: PlayableItem) {
+      foreign.push(item)
+    },
+    setAutoplay(items: PlayableItem[]) {
+      autoplay = items
+    },
+    startElsewhere(item: PlayableItem) {
+      activeDevice = 'fixture-other-speaker'
+      current = item
+      foreign = []
+    },
+    advance() {
+      const next =
+        foreign.shift() ?? native.shift() ?? context.shift() ?? autoplay.shift()
+      if (next) {
+        current = next
+        heard.push(next.uri)
+      }
+    },
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(10_000)
+  mocks.open.mockReset()
+  mocks.refill.mockImplementation(async (source) => source)
+})
+
+afterEach(() => vi.useRealTimers())
+
+describe('server-managed Spotify Connect', () => {
+  it('lets a two-disc context finish before three additions while every browser stays closed', async () => {
+    const speaker = spotify(track(1), tracks(2, 2), albumUri)
+    speaker.setAutoplay(tracks(30, 3))
+    const playback = account(album(), tracks(4, 3))
+    await playback.wakeTimes(4)
+    expect(speaker.api.append).not.toHaveBeenCalled()
+    speaker.advance()
+    await playback.wakeTimes(2)
+    expect(speaker.api.append).not.toHaveBeenCalled()
+    speaker.advance()
+    await playback.wakeTimes(4)
+    expect(speaker.native.map((item) => item.uri)).toEqual(
+      tracks(4, 3).map((item) => item.uri),
+    )
+    for (let index = 0; index < 3; index++) {
+      speaker.advance()
+      await playback.wake()
+    }
+    expect(speaker.heard).toEqual(tracks(1, 6).map((item) => item.uri))
+    expect(playback.saved.queue).toEqual([])
+    expect(playback.saved.current?.uri).toBe(track(6).uri)
+    speaker.advance()
+    await playback.wake()
+    expect(speaker.heard.at(-1)).toBe(track(30).uri)
+    expect(playback.saved.connectRun).toBeUndefined()
+    expect(speaker.api.append).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps ten upcoming tracks and starts another refill at five, not six', async () => {
+    const speaker = spotify(track(1))
+    const playback = account(track(1), tracks(2, 20))
+    await playback.wakeTimes(12)
+    expect(speaker.native).toHaveLength(10)
+    expect(speaker.api.append).toHaveBeenCalledTimes(10)
+    for (let index = 0; index < 4; index++) {
+      speaker.advance()
+      await playback.wake()
+    }
+    expect(speaker.native).toHaveLength(6)
+    expect(speaker.api.append).toHaveBeenCalledTimes(10)
+    speaker.advance()
+    await playback.wakeTimes(6)
+    expect(speaker.native.map((item) => item.uri)).toEqual(
+      tracks(7, 10).map((item) => item.uri),
+    )
+    expect(speaker.api.append).toHaveBeenCalledTimes(15)
+  })
+
+  it('uses source positions for an expanded album and its continuation ahead of manual entries', async () => {
+    const speaker = spotify(track(1), [track(2)])
+    const playback = account(track(1), [track(6)], tracks(1, 2))
+    const source: SavedSource = {
+      kind: 'list',
+      label: 'Fixture playlist',
+      href: '/',
+      length: 2,
+      startIndex: 0,
+      descriptor: { type: 'playlist', id: 'fixture', params: '' },
+      remaining: [],
+      played: ['0:0'],
+      skipped: [],
+      exhausted: [],
+      history: [{ index: 0, position: 0, item: track(1) }],
+      upcoming: [
+        { index: 0, position: 1, item: track(2) },
+        { index: 0, position: 2, item: track(3) },
+        { index: 0, position: 3, item: track(4) },
+        { index: 1, position: 0, item: track(5) },
+      ],
+    }
+    playback.setSaved({ ...playback.saved, source, currentFromSource: true })
+    await playback.wakeTimes(3)
+    expect(speaker.api.append).not.toHaveBeenCalled()
+    speaker.advance()
+    await playback.wakeTimes(5)
+    expect(speaker.native.map((item) => item.uri)).toEqual(
+      [3, 4, 6, 5].map((number) => track(number).uri),
+    )
+    for (let index = 0; index < 4; index++) {
+      speaker.advance()
+      await playback.wake()
+    }
+    expect(playback.saved.source?.played).toEqual([
+      '0:0',
+      '0:1',
+      '0:2',
+      '0:3',
+      '1:0',
+    ])
+    expect(playback.saved.source?.upcoming).toEqual([])
+  })
+
+  it('continues protecting each later album reached through a saved album playlist', async () => {
+    const speaker = spotify(track(1))
+    const playback = account(track(1))
+    const source: SavedSource = {
+      kind: 'album',
+      label: 'Fixture albums',
+      href: '/',
+      length: 2,
+      startIndex: 0,
+      descriptor: {
+        type: 'library-playlist',
+        id: 'fixture',
+        library: 'albums',
+      },
+      remaining: [],
+      played: ['0:0'],
+      skipped: [],
+      exhausted: [],
+      history: [{ index: 0, position: 0, item: track(1) }],
+      upcoming: tracks(2, 12).map((item, position) => ({
+        index: 1,
+        position,
+        item,
+      })),
+    }
+    playback.setSaved({ ...playback.saved, source, currentFromSource: true })
+    await playback.wakeTimes(12)
+    expect(speaker.native).toHaveLength(10)
+    speaker.advance()
+    await playback.wake()
+    playback.setSaved({
+      ...playback.saved,
+      queue: [{ key: 'fixture:manual', item: track(20) }],
+    })
+    for (let index = 0; index < 4; index++) {
+      speaker.advance()
+      await playback.wake()
+    }
+    await playback.wakeTimes(4)
+    expect(speaker.native.map(({ uri }) => uri)).toEqual(
+      [...tracks(7, 7), track(20)].map(({ uri }) => uri),
+    )
+  })
+
+  it('resolves and plays a queued album as one occurrence ahead of later manual tracks', async () => {
+    const speaker = spotify(track(8))
+    const playback = account(track(8), [album(), track(9)])
+    await playback.wakeTimes(7)
+    expect(speaker.native.map((item) => item.uri)).toEqual(
+      [1, 2, 3, 9].map((number) => track(number).uri),
+    )
+    expect(speaker.api.albumTracks).toHaveBeenCalledTimes(1)
+    speaker.advance()
+    await playback.wake()
+    expect(playback.saved.queue.map((entry) => entry.key)).toEqual([
+      'fixture:0',
+      'fixture:1',
+    ])
+    speaker.advance()
+    speaker.advance()
+    await playback.wake()
+    expect(playback.saved.queue.map((entry) => entry.key)).toEqual([
+      'fixture:1',
+    ])
+  })
+
+  it('keeps the active album in the session when another occurrence is already staged', async () => {
+    const speaker = spotify(track(8))
+    const playback = account(track(8), [album(), album(), track(9)])
+    await playback.wakeTimes(11)
+    expect(speaker.native.map(({ uri }) => uri)).toEqual(
+      [1, 2, 3, 1, 2, 3, 9].map((number) => track(number).uri),
+    )
+    for (let index = 0; index < 6; index++) {
+      speaker.advance()
+      await playback.wake()
+      expect(playback.saved.session?.item.kind).toBe('album')
+      expect(playback.saved.current?.kind).toBe('track')
+    }
+    speaker.advance()
+    await playback.wake()
+    expect(playback.saved.session?.item.kind).toBe('track')
+    expect(playback.saved.queue).toEqual([])
+  })
+
+  it('explodes a staged album without resending its buffered tracks or showing its played prefix', async () => {
+    const speaker = spotify(track(8))
+    const playback = account(track(8), [album(), track(9)])
+    await playback.wakeTimes(7)
+    speaker.advance()
+    await playback.wake()
+    playback.setSaved({
+      ...playback.saved,
+      queue: [
+        ...tracks(1, 3).map((item, index) => ({
+          key: `fixture:0~${index}`,
+          item,
+        })),
+        { key: 'fixture:1', item: track(9) },
+      ],
+    })
+    await playback.wakeTimes(2)
+    expect(playback.saved.queue.map(({ key }) => key)).toEqual([
+      'fixture:0~1',
+      'fixture:0~2',
+      'fixture:1',
+    ])
+    expect(speaker.native.map(({ uri }) => uri)).toEqual([
+      track(2).uri,
+      track(3).uri,
+      track(9).uri,
+    ])
+    expect(speaker.api.append).toHaveBeenCalledTimes(4)
+    speaker.advance()
+    await playback.wake()
+    expect(playback.saved.queue.map(({ key }) => key)).toEqual([
+      'fixture:0~2',
+      'fixture:1',
+    ])
+  })
+
+  it('deduplicates an append whose response was lost using the ordered readback, preserving repeated URIs', async () => {
+    const speaker = spotify(track(1))
+    const playback = account(track(1), [track(2), track(2), track(3)])
+    vi.mocked(speaker.api.append).mockImplementationOnce(async () => {
+      speaker.native.push(track(2))
+      throw new Error('Lost response')
+    })
+    await playback.wakeTimes(2)
+    expect(playback.journal.pending?.accepted).toBe(false)
+    expect(playback.saved.queue).toHaveLength(3)
+    await playback.wakeTimes(3)
+    expect(speaker.native.map((item) => item.uri)).toEqual([
+      track(2).uri,
+      track(2).uri,
+      track(3).uri,
+    ])
+    expect(speaker.api.append).toHaveBeenCalledTimes(3)
+    speaker.advance()
+    await playback.wake()
+    expect(playback.saved.queue.map(({ key }) => key)).toEqual([
+      'fixture:1',
+      'fixture:2',
+    ])
+    speaker.advance()
+    await playback.wake()
+    expect(playback.saved.queue.map(({ key }) => key)).toEqual(['fixture:2'])
+  })
+
+  it('keeps an unresolved intent from being sent again and retains the manual entry', async () => {
+    const speaker = spotify(track(1))
+    const playback = account(track(1), [track(2)])
+    vi.mocked(speaker.api.append).mockRejectedValueOnce(
+      new Error('Unknown result'),
+    )
+    await playback.wakeTimes(3)
+    vi.setSystemTime(Date.now() + 31_000)
+    await playback.wake()
+    expect(speaker.api.append).toHaveBeenCalledTimes(1)
+    expect(playback.saved.connectRun).toBeUndefined()
+    expect(playback.saved.queue.map(({ item }) => item.uri)).toEqual([
+      track(2).uri,
+    ])
+  })
+
+  it('honors a definite rate limit without forgetting the track or resending before Retry-After', async () => {
+    const speaker = spotify(track(1))
+    const playback = account(track(1), [track(2)])
+    vi.mocked(speaker.api.append).mockRejectedValueOnce(
+      new ProviderRequestError(
+        'Rate limited',
+        'rate-limit',
+        Date.now() + 90_000,
+        true,
+        {
+          diagnostics: {
+            source: 'provider-response',
+            httpStatus: 429,
+            responseReceivedAt: new Date().toISOString(),
+          },
+        },
+      ),
+    )
+    await playback.wake()
+    const wait = await playback.wake()
+    expect(wait).toBeGreaterThan(85_000)
+    expect(playback.journal.pending).toBeNull()
+    await playback.wake()
+    expect(speaker.native.map((item) => item.uri)).toEqual([track(2).uri])
+    expect(speaker.api.append).toHaveBeenCalledTimes(2)
+  })
+
+  it('makes no writes while paused, protects foreign queue entries, and ends ownership after a device takeover', async () => {
+    const speaker = spotify(track(1))
+    speaker.setPaused(true)
+    const playback = account(track(1), [track(2)])
+    await playback.wakeTimes(3)
+    expect(speaker.api.append).not.toHaveBeenCalled()
+    speaker.setPaused(false)
+    speaker.addForeign(track(12))
+    await playback.wake()
+    expect(speaker.api.append).not.toHaveBeenCalled()
+    speaker.startElsewhere(track(12))
+    await playback.wake()
+    expect(playback.saved.connectRun).toBeUndefined()
+    expect(playback.saved.queue).toHaveLength(1)
+    expect(speaker.api.append).not.toHaveBeenCalled()
+  })
+
+  it.each(['restricted', 'shuffle'])(
+    'leaves a %s device with its queue intact',
+    async (reason) => {
+      const speaker = spotify(track(1))
+      if (reason === 'restricted') speaker.setRestricted()
+      else speaker.setShuffle()
+      const playback = account(track(1), [track(2)])
+      await playback.wakeTimes(2)
+      expect(speaker.api.append).not.toHaveBeenCalled()
+      expect(playback.saved.connectRun).toBeUndefined()
+      expect(playback.saved.queue).toHaveLength(1)
+    },
+  )
+
+  it('stops immediately when an edit prevents the append intent from being saved', async () => {
+    const speaker = spotify(track(1))
+    const playback = account(track(1), [track(2)])
+    await playback.wake()
+    playback.commit
+      .mockImplementationOnce(async () => true)
+      .mockImplementationOnce(async () => false)
+    expect(await playback.wake()).toBeNull()
+    expect(speaker.api.append).not.toHaveBeenCalled()
+  })
+})

@@ -37,6 +37,7 @@ import {
 } from '@repo/schemas/playback'
 import {
   EMPTY_PLAYBACK_SESSION,
+  leaveConnectPlayback,
   releasePlaybackSession,
   syncPlaybackSession,
 } from '../../server/src/services/playback-session'
@@ -146,6 +147,8 @@ function harness(
       | 'onRoom'
       | 'browserId'
       | 'restoreSource'
+      | 'resolveAlbumTracks'
+      | 'serverConnect'
       | 'recordDiagnostic'
       | 'loadSdk'
       | 'scrobbles'
@@ -4225,11 +4228,18 @@ function fakeSessions() {
         clock,
       ).stored
     },
+    async leaveConnect(run) {
+      if (down.is) throw new Error('unreachable')
+      record = leaveConnectPlayback(record, { run })
+    },
   }
   return {
     api,
     get record() {
       return record
+    },
+    observe(state: SavedPlayback) {
+      record = { ...record, revision: record.revision + 1, state }
     },
     down,
   }
@@ -4243,11 +4253,15 @@ function page(
   sonos?: SonosControlApi,
   scrobbles?: PlaybackEngineOptions['scrobbles'],
   readSonosRooms?: () => Promise<SonosRooms>,
+  engineOptions?: Pick<
+    PlaybackEngineOptions,
+    'serverConnect' | 'resolveAlbumTracks'
+  >,
 ) {
   const setup = harness(
     undefined,
     sonos,
-    { browserId: `client-${name}`, restoreSource, scrobbles },
+    { browserId: `client-${name}`, restoreSource, scrobbles, ...engineOptions },
     world,
   )
   const sync = createPlaybackSync({
@@ -4784,6 +4798,7 @@ test('the server is asked less often while nothing plays, and a hidden page asks
       return sessions.api.sync(input)
     },
     release: sessions.api.release,
+    leaveConnect: sessions.api.leaveConnect,
   }
   const setup = harness(undefined, undefined, {
     browserId: 'the-tab',
@@ -6682,4 +6697,343 @@ test("a stopped Sonos room's tracks are reported from Spotify's play history", a
     ],
   )
   again.close()
+})
+
+test('managed Connect starts an album in order and leaves native writes to the server', async () => {
+  const setup = harness(undefined, undefined, { serverConnect: true })
+  await setup.engine.selectDevice({ kind: 'remote', device: speaker })
+  setup.engine.enqueue(track)
+  const songs = [sourceTrack(0), sourceTrack(1), sourceTrack(2)]
+  setup.engine.play(songs[0] ?? track, {
+    label: 'Fixture album',
+    href: '/fixture-album',
+    kind: 'album',
+    length: 1,
+    startIndex: 0,
+    descriptor: { type: 'album', tracks: songs },
+    load: async () => songs,
+  })
+  await settle()
+  const first = setup.engine.saved()
+  assert.ok(first?.connectRun)
+  assert.deepEqual(first.session?.sent, songs)
+  assert.equal(setup.engine.getState().albumFirst, true)
+  assert.equal(setup.engine.getState().queue[0]?.item, track)
+  setup.remote.device = speaker
+  setup.remote.snapshot = playing(0, 1_000)
+  await advance(700)
+  setup.engine.next()
+  await settle()
+  assert.deepEqual(setup.sent('next '), ['next speaker'])
+  setup.remote.snapshot = playing(1, 1_000)
+  await advance(4_000)
+  assert.equal(setup.engine.getState().snapshot?.trackUri, songs[1]?.uri)
+  assert.equal(setup.engine.saved()?.session?.index, 0)
+  assert.equal(setup.engine.saved()?.snapshot, null)
+  setup.remote.snapshot = null
+  await advance(20_000)
+  assert.equal(setup.engine.saved()?.connectRun, first.connectRun)
+  assert.equal(setup.sent('play ').length, 1)
+  assert.deepEqual(setup.sent('enqueue '), [])
+  assert.deepEqual(setup.sent('queue'), [])
+  setup.engine.dispose()
+})
+
+test('Next on a reopened native album advances the speaker through the album', async () => {
+  const setup = harness(undefined, undefined, { serverConnect: true })
+  const first = sourceTrack(0)
+  const second = sourceTrack(1)
+  const observed = remoteSnapshot({
+    trackUri: first.uri,
+    albumUri: album.uri,
+    contextUri: album.uri,
+  })
+  setup.remote.device = { ...speaker, active: true }
+  setup.remote.snapshot = observed
+  await setup.engine.restore({
+    version: 1,
+    savedAt: Date.now(),
+    connectRun: 'test-album-run',
+    current: first,
+    currentFromSource: false,
+    session: {
+      item: album,
+      sent: [first, second],
+      index: 0,
+      anchorUri: first.uri,
+    },
+    sequence: 1,
+    queue: [{ key: 'queue-1', item: track }],
+    snapshot: observed,
+    target: { kind: 'spotify', device: speaker, browser: null },
+    shuffle: false,
+    source: null,
+  })
+  assert.equal(setup.engine.getState().albumFirst, true)
+  setup.engine.next()
+  await settle()
+  assert.deepEqual(setup.sent('next '), ['next speaker'])
+  assert.deepEqual(setup.sent('play '), [])
+  assert.deepEqual(
+    setup.engine.getState().queue.map((entry) => entry.item.uri),
+    [track.uri],
+  )
+  setup.engine.dispose()
+})
+
+test('Connect edits rebase on server progress, survive closing, and do not restore ownership after leave', async () => {
+  const sessions = fakeSessions()
+  const world: SpotifyWorld = {
+    device: speaker,
+    restricted: null,
+    snapshot: playing(0, 1_000),
+    devices: [speaker],
+    failures: [],
+  }
+  const one = page(
+    'Connect owner',
+    sessions,
+    world,
+    undefined,
+    undefined,
+    undefined,
+    { serverConnect: true },
+  )
+  one.sync.start()
+  await settle()
+  await one.sync.selectDevice({ kind: 'remote', device: speaker })
+  one.sync.enqueue(track)
+  one.sync.play(sourceTrack(0), savedFixtureSource(40))
+  await advance(400)
+  const started = sessions.record.state
+  assert.ok(started?.connectRun)
+  assert.deepEqual(started.session?.sent, [sourceTrack(0)])
+  assert.equal(started.queue.length, 1)
+  const revision = sessions.record.revision
+  world.snapshot = playing(0, 11_000)
+  await advance(12_000)
+  assert.equal(sessions.record.revision, revision)
+
+  sessions.observe({
+    ...started,
+    current: track,
+    snapshot: remoteSnapshot({ trackUri: track.uri }),
+    queue: [],
+  })
+  world.snapshot = remoteSnapshot({ trackUri: track.uri })
+  one.sync.enqueue(sourceTrack(1))
+  await advance(400)
+  assert.equal(sessions.record.state?.connectRun, started.connectRun)
+  assert.equal(sessions.record.state?.current?.uri, track.uri)
+  assert.deepEqual(
+    sessions.record.state?.queue.map(({ item }) => item.uri),
+    [sourceTrack(1).uri],
+  )
+  assert.equal(one.sync.close(), true)
+  one.close()
+  assert.equal(sessions.record.state?.connectRun, started.connectRun)
+
+  const two = page(
+    'Connect reload',
+    sessions,
+    world,
+    undefined,
+    undefined,
+    undefined,
+    { serverConnect: true },
+  )
+  two.engine.watch()
+  two.sync.start()
+  await advance(1_000)
+  assert.equal(two.sync.getState().connectManaged, true)
+  assert.equal(two.engine.saved()?.connectRun, started.connectRun)
+  assert.deepEqual(two.sent('play '), [])
+  sessions.down.is = true
+  await two.sync.leaveConnectQueue()
+  assert.equal(two.sync.getState().connectManaged, true)
+  assert.equal(
+    two.sync.getState().failure?.message,
+    'Could not leave the Spotify Connect queue. Try again.',
+  )
+  sessions.down.is = false
+  await two.sync.leaveConnectQueue()
+  assert.equal(sessions.record.state, null)
+  assert.equal(two.sync.getState().connectManaged, false)
+  assert.deepEqual(two.sync.getState().queue, [])
+  assert.equal(two.sync.getState().snapshot?.trackUri, track.uri)
+  two.sync.next()
+  await advance(1_000)
+  assert.deepEqual(two.sent('next '), ['next speaker'])
+  assert.deepEqual(two.sent('play '), [])
+  assert.deepEqual(two.sent('pause '), [])
+  two.close()
+})
+
+test('managed Connect transfers app playback without replaying it', async () => {
+  const setup = harness(undefined, undefined, { serverConnect: true })
+  await playLocally(setup, album, {
+    context: album.uri,
+    track: track.uri,
+    position: 10_000,
+  })
+  const before = setup.engine.saved()
+  assert.ok(before?.session)
+  assert.equal(before.connectRun, undefined)
+  await setup.engine.selectDevice({ kind: 'remote', device: speaker })
+  const after = setup.engine.saved()
+  assert.ok(after && after.connectRun?.startsWith('transfer-'))
+  assert.deepEqual(after.session, before.session)
+  assert.deepEqual(setup.sent('transfer '), ['transfer speaker true'])
+  assert.equal(setup.sent('play ').length, 1)
+  setup.engine.dispose()
+})
+
+test('a leave acknowledgement cannot retire a newer Connect start', async () => {
+  const sessions = fakeSessions()
+  const entered = sessions.api.leaveConnect
+  let acknowledge: () => void = () => undefined
+  sessions.api.leaveConnect = async (run) => {
+    await entered(run)
+    await new Promise<void>((resolve) => {
+      acknowledge = resolve
+    })
+  }
+  const one = page(
+    'Connect owner',
+    sessions,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { serverConnect: true },
+  )
+  one.sync.start()
+  await settle()
+  await one.sync.selectDevice({ kind: 'remote', device: speaker })
+  one.sync.play(track)
+  await advance(400)
+  const original = sessions.record.state?.connectRun
+  assert.ok(original)
+  const leaving = one.sync.leaveConnectQueue()
+  await settle()
+  const retired = sessions.record
+  assert.equal(retired.state, null)
+  one.sync.play(sourceTrack(1))
+  await settle()
+  const next = one.engine.saved()?.connectRun
+  assert.ok(next)
+  assert.notEqual(next, original)
+  acknowledge()
+  await leaving
+  await advance(400)
+  assert.equal(sessions.record.state?.connectRun, next)
+  assert.equal(one.sync.getState().connectManaged, true)
+  one.close()
+})
+
+test('a follower controls paused Connect playback and leaves it playing after leaving the queue', async () => {
+  const sessions = fakeSessions()
+  const world: SpotifyWorld = {
+    device: speaker,
+    restricted: null,
+    snapshot: remoteSnapshot({ trackUri: track.uri, paused: true }),
+    devices: [speaker],
+    failures: [],
+  }
+  const options = { serverConnect: true }
+  const one = page(
+    'first',
+    sessions,
+    world,
+    undefined,
+    undefined,
+    undefined,
+    options,
+  )
+  one.sync.start()
+  await settle()
+  await one.sync.selectDevice({ kind: 'remote', device: speaker })
+  one.sync.play(track)
+  await advance(400)
+  const two = page(
+    'second',
+    sessions,
+    world,
+    undefined,
+    undefined,
+    undefined,
+    options,
+  )
+  two.sync.start()
+  await advance(1_000)
+  assert.equal(two.sync.getState().sharing.role, 'follower')
+  assert.equal(two.sync.getState().target.kind, 'remote')
+  assert.equal(two.sync.getState().snapshot?.paused, true)
+  two.sync.toggle()
+  await settle()
+  await two.sync.leaveConnectQueue()
+  assert.deepEqual(two.sent('resume '), ['resume speaker'])
+  assert.deepEqual(two.sent('pause '), [])
+  assert.equal(two.sync.getState().connectManaged, false)
+  one.sync.refresh()
+  await settle()
+  assert.equal(one.sync.getState().connectManaged, false)
+  two.close()
+  one.close()
+})
+
+test('exploding a queued album replaces only that occurrence at its current position', async () => {
+  const resolved = [sourceTrack(1), sourceTrack(2)]
+  let complete: (items: PlayableItem[]) => void = () => undefined
+  let reads = 0
+  const setup = harness(undefined, undefined, {
+    resolveAlbumTracks: () => {
+      reads += 1
+      return new Promise((resolve) => {
+        complete = resolve
+      })
+    },
+  })
+  setup.engine.enqueue(album)
+  setup.engine.enqueue(album)
+  setup.engine.enqueue(track)
+  const [first, second] = setup.engine.getState().queue
+  assert.ok(first && second)
+  const expansion = setup.engine.explodeAlbum(first.key)
+  await setup.engine.explodeAlbum(first.key)
+  assert.equal(reads, 1)
+  setup.engine.moveInQueue(0, 2)
+  complete(resolved)
+  await expansion
+  assert.deepEqual(
+    setup.engine.getState().queue.map(({ item }) => item),
+    [album, track, ...resolved],
+  )
+  const removed = setup.engine.explodeAlbum(second.key)
+  setup.engine.removeFromQueue(second.key)
+  complete(resolved)
+  await removed
+  assert.deepEqual(
+    setup.engine.getState().queue.map(({ item }) => item),
+    [track, ...resolved],
+  )
+  setup.engine.dispose()
+})
+
+test('a failed album expansion leaves the queued album in place', async () => {
+  const setup = harness(undefined, undefined, {
+    resolveAlbumTracks: async () => {
+      throw new Error('unavailable')
+    },
+  })
+  setup.engine.enqueue(album)
+  const [entry] = setup.engine.getState().queue
+  assert.ok(entry)
+  await setup.engine.explodeAlbum(entry.key)
+  assert.deepEqual(setup.engine.getState().queue, [entry])
+  assert.equal(
+    setup.engine.getState().failure?.message,
+    'Could not load the album tracks. Try again.',
+  )
+  setup.engine.dispose()
 })

@@ -246,6 +246,8 @@ test('the queue links to the saved source and places ten upcoming tracks after q
   assert.doesNotMatch(html, /Source track 11|Source track 12/)
   // A queued entry can be played now, moved and removed.
   assert.match(html, /aria-label="Play Queued album now"/)
+  assert.match(html, /aria-label="Explode album Queued album into tracks"/)
+  assert.doesNotMatch(html, /aria-label="Explode album Source track/)
   assert.match(html, /aria-label="Move Queued album up"[^>]* disabled=""/)
   assert.match(html, /aria-label="Remove Queued album from queue"/)
   assert.doesNotMatch(html, /aria-label="Move Queued album to queue"/)
@@ -263,6 +265,24 @@ test('the queue links to the saved source and places ten upcoming tracks after q
   assert.equal(
     html.match(/<li class="queue-row"[^>]* draggable="true"/g)?.length,
     11,
+  )
+})
+
+test('a server-managed album queue exposes the handoff to Spotify', () => {
+  const html = render({
+    ...on,
+    active: true,
+    current: item,
+    connectManaged: true,
+    albumFirst: true,
+    queue: [{ key: 'album-1', item }],
+  })
+  assert.match(html, />Leave queue</)
+  assert.match(html, /Spotify keeps playing the tracks it already has/)
+  assert.match(html, /<h3>Queued after this album<\/h3>/)
+  assert.doesNotMatch(
+    render({ ...on, active: true, current: item }),
+    />Leave queue</,
   )
 })
 

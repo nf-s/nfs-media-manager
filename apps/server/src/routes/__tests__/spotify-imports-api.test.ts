@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   callback: vi.fn(),
   disconnect: vi.fn(),
   playbackToken: vi.fn(),
+  albumTracks: vi.fn(),
   preview: vi.fn(),
   csv: vi.fn(),
   commit: vi.fn(),
@@ -30,6 +31,9 @@ vi.mock('@/services/spotify-oauth', () => ({
 }))
 vi.mock('@/services/spotify-imports', () => ({
   previewSpotifyAlbums: mocks.preview,
+}))
+vi.mock('@/services/spotify-connect-transport', () => ({
+  resolveConnectAlbumTracks: mocks.albumTracks,
 }))
 vi.mock('@/services/album-imports', () => ({
   prepareAlbumCsv: mocks.csv,
@@ -72,7 +76,12 @@ describe('Spotify and album import API security', () => {
       expect(
         (await spotify.request(`http://localhost:4001${path}`)).status,
       ).toBe(401)
-    for (const path of ['/authorize', '/preview', '/playback/token'])
+    for (const path of [
+      '/authorize',
+      '/preview',
+      '/playback/token',
+      '/playback/album-tracks',
+    ])
       expect((await spotify.request(post(path, {}))).status).toBe(401)
     expect(
       (
@@ -93,6 +102,7 @@ describe('Spotify and album import API security', () => {
       mocks.callback,
       mocks.disconnect,
       mocks.playbackToken,
+      mocks.albumTracks,
       mocks.preview,
       mocks.csv,
       mocks.commit,
@@ -166,6 +176,37 @@ describe('Spotify and album import API security', () => {
     ])
       expect((await spotify.request(post('/authorize', body))).status).toBe(422)
     expect(mocks.authorize).not.toHaveBeenCalled()
+  })
+
+  it('validates the album before loading its ordered tracks for the signed-in account', async () => {
+    const path = '/playback/album-tracks'
+    const album = {
+      kind: 'album',
+      uri: 'spotify:album:' + '1'.repeat(22),
+      title: 'Release',
+      artist: 'Artist',
+      albumTitle: 'Release',
+      albumId: null,
+      artworkUrl: null,
+      trackCount: 2,
+    }
+    expect(
+      (await spotify.request(post(path, album, 'https://evil.invalid'))).status,
+    ).toBe(403)
+    expect(
+      (await spotify.request(post(path, { ...album, uri: 'invalid' }))).status,
+    ).toBe(422)
+    expect(mocks.albumTracks).not.toHaveBeenCalled()
+    const tracks = ['2', '3'].map((id) => ({
+      ...album,
+      kind: 'track',
+      uri: 'spotify:track:' + id.repeat(22),
+    }))
+    mocks.albumTracks.mockResolvedValueOnce(tracks)
+    const response = await spotify.request(post(path, album))
+    expect(response.status).toBe(200)
+    expect((await response.json()).data).toEqual(tracks)
+    expect(mocks.albumTracks).toHaveBeenCalledExactlyOnceWith('user-1', album)
   })
 
   it('returns a playback token for the authenticated owner without caching', async () => {

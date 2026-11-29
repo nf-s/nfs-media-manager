@@ -15,6 +15,8 @@ import { logApiRequest, requestQueryLogger } from '@/lib/request-log'
 import { parseSpotifyArtistAlbumPage } from '@/lib/spotify-artist-albums'
 import { spotifyTokenFixture } from '@/plugins/builtin/__tests__/fixtures/spotify'
 import { spotifyPlugin } from '@/plugins/builtin/spotify'
+import * as spotifyOAuth from '@/services/spotify-oauth'
+import { resolveConnectAlbumTracks } from '@/services/spotify-connect-transport'
 import * as schema from '@/schemas/db'
 
 const database = `spotify_artist_albums_${randomUUID().replaceAll('-', '')}`
@@ -1653,4 +1655,78 @@ it('refuses missing identifiers, conflicting retained evidence and duplicate alb
   expect(
     request.mock.calls.map(([input]) => new URL(String(input)).pathname),
   ).toEqual(['/api/token', trackPath])
+}, 20_000)
+
+it('explodes a Connect album in playable disc order and retains both catalog pages on the release', async () => {
+  const releaseId = 'connectfixture'.padEnd(22, '0')
+  const mediaItemId = 'connect-fixture-release'
+  const uri = 'spotify:album:' + releaseId
+  await fixture.delete(schema.providerRequestState)
+  await seedParentAlbum(mediaItemId, releaseId)
+  const track = (
+    i: number,
+    disc: number,
+    number: number,
+    playable: boolean,
+  ) => ({
+    id: String(i).padStart(22, '0'),
+    name: 'Track ' + i,
+    disc_number: disc,
+    track_number: number,
+    duration_ms: 1000,
+    artists: [],
+    is_playable: playable,
+  })
+  const path = '/v1/albums/' + releaseId + '/tracks'
+  const pages = [
+    {
+      offset: 0,
+      total: 3,
+      items: [track(2, 2, 1, true), track(3, 2, 2, false)],
+      next: 'https://api.spotify.com' + path + '?offset=2',
+    },
+    { offset: 2, total: 3, items: [track(1, 1, 1, true)], next: null },
+  ]
+  request.mockImplementation(async (input) => {
+    const url = new URL(String(input))
+    const page = pages.find(
+      (page) => String(page.offset) === url.searchParams.get('offset'),
+    )
+    if (!page || url.pathname !== path)
+      throw new Error('Unexpected fixture request')
+    return Response.json(page)
+  })
+  const token = vi
+    .spyOn(spotifyOAuth, 'spotifyPlaybackToken')
+    .mockResolvedValue({
+      accessToken: 'fixture-playback',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    })
+  try {
+    const tracks = await resolveConnectAlbumTracks(ownerId, {
+      kind: 'album',
+      uri,
+      title: 'Test release',
+      artist: 'Test artist',
+      albumTitle: 'Test release',
+      albumId: mediaItemId,
+      trackCount: 3,
+      artworkUrl: null,
+    })
+    expect(tracks.map((item) => item.title)).toEqual(['Track 1', 'Track 2'])
+    const responses = await directSpotifyResponses(mediaItemId)
+    expect(responses).toHaveLength(2)
+    expect(
+      responses
+        .sort((a, b) => a.ordinal - b.ordinal)
+        .map(({ response }) => response),
+    ).toMatchObject(
+      pages.map((page) => ({
+        status: 200,
+        body: { state: 'captured', text: JSON.stringify(page) },
+      })),
+    )
+  } finally {
+    token.mockRestore()
+  }
 }, 20_000)

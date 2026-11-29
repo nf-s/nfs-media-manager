@@ -882,7 +882,7 @@ type QueueSection = 'queue' | 'upcoming'
 type QueueActionOrigin = {
   section: QueueSection
   key: string
-  button: 'play' | 'remove' | 'enqueue'
+  button: 'play' | 'remove' | 'enqueue' | 'explode'
 }
 
 function useQueueAction(actionKey: 'queue:play' | 'queue:edit') {
@@ -1191,6 +1191,39 @@ function QueueRowActions({
           <ListPlus size={14} aria-hidden="true" />
         </Button>
       )}
+      {queued && entry.item.kind === 'album' && (
+        <Button
+          type="button"
+          icon
+          variant="ghost"
+          aria-label={`Explode album ${title} into tracks`}
+          title="Explode album into tracks"
+          feedback={edit.forButton(section, key, 'explode')}
+          disabled={edit.pending}
+          onClick={() =>
+            edit.run(
+              { section, key, button: 'explode' },
+              queueButtonRequest(
+                (next, previous) => {
+                  const existing = new Set(previous.queue.map((row) => row.key))
+                  return (
+                    removed(next) &&
+                    next.queue.some(
+                      (row) =>
+                        row.item.kind === 'track' && !existing.has(row.key),
+                    )
+                  )
+                },
+                'Album expanded',
+                'Loading Spotify tracks…',
+              ),
+              () => controls.explodeAlbum(key),
+            )
+          }
+        >
+          <ListMusic size={14} aria-hidden="true" />
+        </Button>
+      )}
       <Button
         type="button"
         icon
@@ -1262,6 +1295,7 @@ function QueueContents({
   const play = useQueueAction('queue:play')
   const playReceipt = queueReceipt(play, view.queue, upcoming)
   const editReceipt = queueReceipt(edit, view.queue, upcoming)
+  const leave = usePlaybackCommand('leave-connect-queue')
   return (
     <div
       className="queue-contents"
@@ -1272,7 +1306,34 @@ function QueueContents({
           drag.over(null)
       }}
     >
-      {sharing.role === 'follower' && (
+      {view.connectManaged && (
+        <section>
+          <Button
+            type="button"
+            disabled={leave.pending}
+            feedback={leave.feedback}
+            onClick={() =>
+              leave.run(
+                {
+                  pending: 'Leaving queue…',
+                  observe: (next) =>
+                    next.connectManaged
+                      ? undefined
+                      : { phase: 'done', label: 'Left queue' },
+                },
+                controls.leaveConnectQueue,
+              )
+            }
+          >
+            Leave queue
+          </Button>
+          <p className="quiet">
+            Leaving clears the Media Manager queue. Spotify keeps playing the
+            tracks it already has.
+          </p>
+        </section>
+      )}
+      {sharing.role === 'follower' && !view.connectManaged && (
         <p className="quiet">
           This queue is run from {sharing.driverName ?? 'another browser'}. A
           change made here moves it to this browser.
@@ -1323,7 +1384,7 @@ function QueueContents({
       )}
       <section>
         <div className="queue-heading">
-          <h3>Queued</h3>
+          <h3>{view.albumFirst ? 'Queued after this album' : 'Queued'}</h3>
           <div className="queue-feedback-slot">
             <span className="queue-feedback" role="status">
               {editReceipt && (

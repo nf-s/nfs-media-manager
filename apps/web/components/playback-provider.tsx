@@ -12,6 +12,7 @@ import {
 } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
+import { ConnectAlbumTracksSchema } from '@repo/schemas/playback'
 import { LastfmScrobblingStatusSchema } from '@repo/schemas/lastfm'
 import {
   SpotifyAccountStatusSchema,
@@ -72,6 +73,8 @@ export type PlaybackControls = Pick<
   | 'activate'
   | 'play'
   | 'enqueue'
+  | 'explodeAlbum'
+  | 'leaveConnectQueue'
   | 'playFromQueue'
   | 'removeFromQueue'
   | 'moveInQueue'
@@ -113,6 +116,8 @@ const disabledControls: PlaybackControls = {
   activate: () => undefined,
   play: () => undefined,
   enqueue: () => undefined,
+  explodeAlbum: async () => undefined,
+  leaveConnectQueue: async () => undefined,
   playFromQueue: () => undefined,
   removeFromQueue: () => undefined,
   moveInQueue: () => undefined,
@@ -246,6 +251,18 @@ function createEngine(
     return pending
   }
   return createPlaybackEngine({
+    serverConnect: true,
+    resolveAlbumTracks: (album) =>
+      fetchApiData(
+        apiBaseUrl,
+        '/api/v1/spotify/playback/album-tracks',
+        ConnectAlbumTracksSchema,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(album),
+        },
+      ),
     recordDiagnostic,
     needsObservation,
     api: createPlayerApi(token, fetch, (operation, items) => {

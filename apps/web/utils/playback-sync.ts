@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   PLAYBACK_LEASE_MS,
+  ConnectLeaveInputSchema,
   PlaybackReleaseInputSchema,
   PlaybackReleaseResultSchema,
   PlaybackSyncInputSchema,
@@ -11,6 +12,7 @@ import {
   type PlaybackSyncInput,
   type PlaybackSyncResult,
   type SavedPlayback,
+  type SavedSource,
   type SharedSonosObservation,
 } from '@repo/schemas/playback'
 import type { SonosRooms } from '@repo/schemas/sonos'
@@ -25,6 +27,7 @@ import {
   type PlaybackSource,
 } from './playback'
 import {
+  connectAlbumFirst,
   upcomingEntries,
   type PlaybackEngine,
   type PlaybackSharing,
@@ -35,6 +38,7 @@ import {
 /** The server's record of the account's session. */
 export type SessionApi = {
   sync(input: PlaybackSyncInput): Promise<PlaybackSyncResult>
+  leaveConnect(run: string): Promise<void>
   /** Sent as the page closes; nothing waits for its answer. */
   release(input: PlaybackReleaseInput): void
 }
@@ -138,6 +142,20 @@ export function createSessionApi(apiBaseUrl: string): SessionApi {
         },
       ).catch(() => undefined)
     },
+    async leaveConnect(run) {
+      const response = await fetch(
+        `${apiBaseUrl}/api/v1/playback/connect/leave`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(PLAYBACK_LEASE_MS),
+          body: JSON.stringify(ConnectLeaveInputSchema.parse({ run })),
+        },
+      )
+      if (response.status !== 204)
+        throw new Error('Could not leave the Spotify Connect queue.')
+    },
   }
 }
 
@@ -147,6 +165,10 @@ export function createSessionApi(apiBaseUrl: string): SessionApi {
  */
 function savedKey(state: SavedPlayback | null) {
   if (!state) return 'null'
+  if (state.connectRun) {
+    const { connectRun, queue, sequence, shuffle, source } = state
+    return JSON.stringify({ connectRun, queue, sequence, shuffle, source })
+  }
   const shown = state.snapshot
   return JSON.stringify({
     ...state,
@@ -159,6 +181,128 @@ function savedKey(state: SavedPlayback | null) {
       position: shown.paused ? Math.round(shown.positionMs / 1000) : null,
     },
   })
+}
+
+function mergeOrdered<T>(
+  before: readonly T[],
+  edited: readonly T[],
+  stored: readonly T[],
+  key: (entry: T) => string,
+  incoming: (entry: T) => T = (entry) => entry,
+) {
+  if (JSON.stringify(before.map(key)) === JSON.stringify(edited.map(key)))
+    return [...stored]
+  const originalKeys = new Set(before.map(key))
+  const remaining = new Map(stored.map((entry) => [key(entry), entry]))
+  const merged: T[] = []
+  for (const entry of edited) {
+    const id = key(entry)
+    if (!originalKeys.has(id)) {
+      merged.push(incoming(entry))
+      continue
+    }
+    const current = remaining.get(id)
+    if (current !== undefined) merged.push(current)
+  }
+  // Entries added elsewhere were not part of the local edit.
+  for (const entry of stored)
+    if (!originalKeys.has(key(entry))) merged.push(entry)
+  return merged
+}
+
+function mergeSet<T>(before: T[], edited: T[], stored: T[]) {
+  const original = new Set(before)
+  const changes = new Set(edited)
+  return [
+    ...new Set([
+      ...stored.filter((entry) => !original.has(entry) || changes.has(entry)),
+      ...edited.filter((entry) => !original.has(entry)),
+    ]),
+  ]
+}
+
+function sourceKey(track: SavedSource['upcoming'][number]) {
+  return `${track.index}:${track.position}`
+}
+
+/** Apply local edits to the server's newer progress without replaying consumed items. */
+function rebaseConnectState(
+  before: SavedPlayback | null,
+  edited: SavedPlayback | null,
+  stored: SavedPlayback | null,
+) {
+  if (!edited || (!before?.connectRun && !edited.connectRun)) return stored
+  const newRun = edited.connectRun && edited.connectRun !== before?.connectRun
+  const moved =
+    before?.connectRun &&
+    !edited.connectRun &&
+    JSON.stringify(before.target) !== JSON.stringify(edited.target)
+  if (!stored) return newRun || moved ? edited : stored
+  const current = newRun || moved ? edited : stored
+  let sequence = Math.max(stored.sequence, edited.sequence)
+  const occupied = new Set(stored.queue.map(({ key }) => key))
+  const queue = mergeOrdered(
+    before?.queue ?? [],
+    edited.queue,
+    stored.queue,
+    ({ key }) => key,
+    (entry) =>
+      occupied.has(entry.key)
+        ? { ...entry, key: `queue-${++sequence}` }
+        : entry,
+  )
+  let source = current.source
+  const original = before?.source
+  const changed = edited.source
+  const shuffleChanged = edited.shuffle !== before?.shuffle
+  if (
+    !newRun &&
+    !moved &&
+    source &&
+    original &&
+    changed &&
+    JSON.stringify(original.descriptor) === JSON.stringify(source.descriptor) &&
+    JSON.stringify(changed.descriptor) === JSON.stringify(source.descriptor)
+  ) {
+    const played = mergeSet(original.played, changed.played, source.played)
+    const skipped = mergeSet(original.skipped, changed.skipped, source.skipped)
+    const excluded = new Set([...played, ...skipped])
+    source = {
+      ...source,
+      remaining: shuffleChanged ? changed.remaining : source.remaining,
+      played,
+      skipped,
+      exhausted: mergeSet(
+        original.exhausted,
+        changed.exhausted,
+        source.exhausted,
+      ),
+      upcoming: mergeOrdered(
+        original.upcoming,
+        changed.upcoming,
+        source.upcoming,
+        sourceKey,
+      )
+        .filter((track) => !excluded.has(sourceKey(track)))
+        .slice(0, 50),
+    }
+  } else if (
+    !newRun &&
+    !moved &&
+    !original &&
+    before?.connectRun === stored.connectRun &&
+    changed
+  ) {
+    // A browse source can finish resolving its descriptor after playback starts.
+    source = changed
+  }
+  return {
+    ...current,
+    queue,
+    sequence,
+    source,
+    shuffle: shuffleChanged ? edited.shuffle : current.shuffle,
+  }
 }
 
 /**
@@ -198,6 +342,7 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
   let mirrored: string | undefined
   let closed = false
   let generation = 0
+  let leavingConnect: string | undefined
   engine.setSonosPolling(false)
   const rooms = createPlaybackSonosRooms(
     options.readSonosRooms ??
@@ -270,6 +415,7 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
       const differs =
         !sameQueue ||
         !sameUpcoming ||
+        engine.getConnectRun() !== stored?.connectRun ||
         state.shuffle !== (stored?.shuffle ?? false)
       return {
         ...state,
@@ -301,6 +447,8 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
       upcoming: source ? upcomingEntries(source.upcoming) : [],
       source: source ? { label: source.label, href: source.href } : null,
       shuffle: stored.shuffle,
+      connectManaged: Boolean(stored.connectRun),
+      albumFirst: connectAlbumFirst(stored),
       // Until this page sees the device itself, the driver's last report.
       snapshot:
         (snapshot &&
@@ -330,11 +478,13 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
 
   /** The state to save now, when it differs from what was saved last. */
   function unsaved() {
-    if (role !== 'driver') return null
+    if (role !== 'driver' || leavingConnect || engine.connectStarting())
+      return null
     const state = engine.saved()
     const key = savedKey(state)
     const playing = state?.snapshot ? !state.snapshot.paused : false
-    const due = playing && now() - savedAt >= POSITION_EVERY_MS
+    const due =
+      !state?.connectRun && playing && now() - savedAt >= POSITION_EVERY_MS
     return key !== savedAs || due ? { state, key } : null
   }
 
@@ -385,14 +535,26 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
       savedAs = sent.key
       savedAt = now()
     }
-    revision = result.revision
-    if (result.changed) {
+    // A Spotify start already in flight must finish before a newer server
+    // snapshot can replace it. The next exchange will rebase its saved plan.
+    const waitForStart =
+      role === 'driver' && result.changed && engine.connectStarting()
+    if (!waitForStart) revision = result.revision
+    if (result.changed && !waitForStart) {
+      const previous = stored
       stored = result.state
       storedAt = now()
-      savedAs = undefined
-      if (keep) saveSoon()
+      const draft = engine.saved()
+      const connect =
+        previous?.connectRun || stored?.connectRun || draft?.connectRun
+      savedAs = connect ? savedKey(stored) : undefined
+      if (keep && !connect) saveSoon()
       else if (role === 'driver') {
-        if (stored) await engine.restore(stored, { claimed: command })
+        const desired =
+          connect && !leavingConnect
+            ? rebaseConnectState(previous, draft, stored)
+            : stored
+        if (desired) await engine.restore(desired, { claimed: command })
         else engine.release()
       } else if (before === 'driver') engine.release()
     } else if (
@@ -403,19 +565,27 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
           engine.getState().rejoin?.status === 'checking'))
     ) {
       // The driver went away: its session carries on here.
-      savedAs = undefined
+      savedAs = stored?.connectRun ? savedKey(stored) : undefined
       if (stored) await engine.restore(stored, { claimed: command })
     } else if (role === 'follower' && before === 'driver') engine.release()
     if (disposed || closed || generation !== version) return
     if (role === 'follower') {
-      const observation = result.sonosObservation ?? null
-      const key = JSON.stringify(observation)
-      if (mirrored !== key) {
-        mirrored = key
-        engine.followSonos(observation)
+      if (stored?.connectRun) {
+        if (result.changed || !engine.getState().connectManaged)
+          await engine.restore(stored, { claimed: true })
+        mirrored = undefined
+      } else {
+        if (engine.getState().connectManaged) engine.release()
+        const observation = result.sonosObservation ?? null
+        const key = JSON.stringify(observation)
+        if (mirrored !== key) {
+          mirrored = key
+          engine.followSonos(observation)
+        }
+        if (!observation && stored) engine.watchSaved(stored.target)
       }
-      if (!observation && stored) engine.watchSaved(stored.target)
     }
+    if (disposed || closed || generation !== version) return
     if (!result.sonosManaged) rooms.unavailable()
     else rooms.apply(result.sonosRooms, hasSonosLease)
     publish()
@@ -518,6 +688,7 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
     const keepHidden =
       role === 'driver' &&
       paced &&
+      !shown.connectManaged &&
       (!onSonos() || Boolean(engine.saved()?.session))
     if (!rooms.waiting() && !visible() && !keepHidden) return
     timer = setTimeout(
@@ -530,16 +701,26 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
   }
 
   function saveSoon() {
-    if (saveTimer || role !== 'driver' || disposed || closed) return
-    saveTimer = setTimeout(() => {
-      saveTimer = null
-      if (
-        unsaved() ||
-        (hasSonosLease &&
-          JSON.stringify(sonosObservation()) !== observationSent)
-      )
-        void exchange()
-    }, SAVE_DELAY_MS)
+    if (role !== 'driver' || disposed || closed) return
+    const connect = shown.connectManaged || stored?.connectRun
+    if (saveTimer) {
+      if (!connect) return
+      clearTimeout(saveTimer)
+    }
+    saveTimer = setTimeout(
+      () => {
+        saveTimer = null
+        if (
+          unsaved() ||
+          (hasSonosLease &&
+            JSON.stringify(sonosObservation()) !== observationSent)
+        ) {
+          if (busy) void busy.then(saveSoon)
+          else void exchange()
+        }
+      },
+      connect ? 0 : SAVE_DELAY_MS,
+    )
   }
 
   const unsubscribe = engine.subscribe(() => {
@@ -619,7 +800,17 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
       stopSonos()
       rooms.unavailable()
       if (role !== 'driver') return false
-      api.release({ clientId, revision, state: engine.saved() })
+      const state = engine.saved()
+      const managed = state?.connectRun || stored?.connectRun
+      api.release({
+        clientId,
+        revision,
+        ...(!leavingConnect &&
+        !engine.connectStarting() &&
+        (!managed || savedKey(state) !== savedAs)
+          ? { state }
+          : {}),
+      })
       return true
     },
     dispose() {
@@ -658,8 +849,51 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
       ),
     ),
     removeFromQueue: drive(engine.removeFromQueue),
+    explodeAlbum: drive(engine.explodeAlbum),
     moveInQueue: drive(engine.moveInQueue),
     clearQueue: drive(engine.clearQueue),
+    async leaveConnectQueue() {
+      if (disposed || closed || leavingConnect) return
+      const known = stored?.connectRun
+      const run = role === 'follower' ? known : engine.getConnectRun()
+      if (!run) return
+      leavingConnect = run
+      let retiredKnown = false
+      try {
+        // A save already dispatched can finish before the server retires this run.
+        await busy
+        if (
+          known &&
+          known !== run &&
+          stored?.connectRun === known &&
+          engine.getConnectRun() === run
+        ) {
+          await api.leaveConnect(known)
+          retiredKnown = true
+        }
+        await api.leaveConnect(run)
+        if (disposed || closed) return
+        if (engine.getConnectRun() === run) {
+          engine.leaveConnectQueue(run)
+          savedAs = savedKey(engine.saved())
+        }
+        if (
+          stored?.connectRun === run ||
+          (retiredKnown && stored?.connectRun === known)
+        )
+          stored = null
+      } catch {
+        if (!disposed && !closed)
+          engine.reportFailure(
+            'Could not leave the Spotify Connect queue. Try again.',
+          )
+        return
+      } finally {
+        leavingConnect = undefined
+        publish()
+      }
+      await exchange()
+    },
     playUpcoming: drive(engine.playUpcoming, (key) =>
       engine.request(
         'play-upcoming',

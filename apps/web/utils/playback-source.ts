@@ -22,13 +22,13 @@ import { fetchApiData } from './api'
 import { detailPageHref } from './detail-inspector'
 import type { PlayableLibrary } from './library-playlists'
 import {
-  albumPlayable,
   libraryTrackPlayable,
   type PendingPlaybackSource,
   type PlayableItem,
   type PlaybackSource,
 } from './playback'
 import { browsePageSize } from './virtual-browse'
+import { tracksInAlbum } from '@repo/schemas/playback-items'
 
 const AlbumPageSchema = PaginatedDataSchema(AlbumListItemSchema)
 const TrackPageSchema = BrowsePageSliceSchema(TrackListItemSchema)
@@ -90,21 +90,6 @@ function cached<K, V>(limit: number, load: (key: K) => Promise<V>) {
     }
     return pending
   }
-}
-
-function tracksInAlbum(
-  album: AlbumDetail,
-  selection?: readonly AlbumDetail['tracks'][number][],
-): PlayableItem[] {
-  const tracks = (
-    selection ?? [...album.tracks].sort((a, b) => a.position - b.position)
-  ).flatMap(({ track }) => {
-    const playable = libraryTrackPlayable(track)
-    return playable ? [playable] : []
-  })
-  if (tracks.length || selection) return tracks
-  const playable = albumPlayable(album)
-  return playable ? [playable] : []
 }
 
 function albumLoader(apiBaseUrl: string) {

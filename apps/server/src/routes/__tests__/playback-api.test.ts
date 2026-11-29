@@ -5,6 +5,7 @@ import type { PlaybackDiagnosticInput } from '@repo/schemas/playback-diagnostics
 const first = 'client-aaaaaaaa'
 const second = 'client-bbbbbbbb'
 const diagnosticsPath = '/api/v1/playback/diagnostics'
+const connectLeavePath = '/api/v1/playback/connect/leave'
 const diagnostic: PlaybackDiagnosticInput = {
   attemptId: '77001d4e-a2a4-4c85-8d81-5bb18b943d20',
   browser: 'android',
@@ -110,6 +111,10 @@ describe('Playback session API', () => {
     ).toBe(401)
     expect((await app.request(diagnosticsPath)).status).toBe(401)
     expect(
+      (await app.request(connectLeavePath, jsonRequest({ run: 'fixture-run' })))
+        .status,
+    ).toBe(401)
+    expect(
       (await app.request(diagnosticsPath, jsonRequest(diagnostic))).status,
     ).toBe(401)
   })
@@ -117,7 +122,12 @@ describe('Playback session API', () => {
   it('rejects cross-origin requests', async () => {
     mockAppSession(true)
     const { default: app } = await import('@/app')
-    for (const path of ['session', 'session/release', 'diagnostics'])
+    for (const path of [
+      'session',
+      'session/release',
+      'diagnostics',
+      'connect/leave',
+    ])
       expect(
         (
           await app.request(
@@ -136,6 +146,45 @@ describe('Playback session API', () => {
         })
       ).status,
     ).toBe(403)
+  })
+
+  it('validates the run, returns no content and fences a late save', async () => {
+    mockAppSession(true)
+    const { default: app } = await import('@/app')
+    const invalid = await app.request(
+      connectLeavePath,
+      jsonRequest({ run: '' }),
+    )
+    expect(invalid.status).toBe(422)
+
+    const run = 'fixture-run'
+    const response = await app.request(connectLeavePath, jsonRequest({ run }))
+    expect(response.status).toBe(204)
+    expect(response.headers.get('Cache-Control')).toContain('no-store')
+    const save = await app.request(
+      '/api/v1/playback/session',
+      sync({
+        clientId: first,
+        revision: 0,
+        state: {
+          ...savedPlayback,
+          connectRun: run,
+          target: {
+            kind: 'spotify',
+            browser: null,
+            device: {
+              id: 'fixture-device',
+              name: 'Speaker',
+              type: 'Speaker',
+              volume: null,
+            },
+          },
+        },
+      }),
+    )
+    expect(await save.json()).toMatchObject({
+      data: { revision: 0, changed: true, state: null },
+    })
   })
 
   it('records single events and batches in receipt order, with idempotent retries', async () => {

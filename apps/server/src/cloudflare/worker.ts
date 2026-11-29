@@ -253,6 +253,7 @@ export default {
                   sync: async (userId, input) =>
                     PlaybackSyncResultSchema.parse(
                       await bindings.PLAYBACK_SESSIONS.getByName(userId).sync(
+                        userId,
                         input,
                       ),
                     ),
@@ -260,7 +261,11 @@ export default {
                     PlaybackReleaseResultSchema.parse(
                       await bindings.PLAYBACK_SESSIONS.getByName(
                         userId,
-                      ).release(input),
+                      ).release(userId, input),
+                    ),
+                  leaveConnect: async (userId, input) =>
+                    bindings.PLAYBACK_SESSIONS.getByName(userId).leaveConnect(
+                      input,
                     ),
                   appendDiagnostics: async (userId, input) =>
                     bindings.PLAYBACK_SESSIONS.getByName(

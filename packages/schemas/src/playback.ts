@@ -262,8 +262,22 @@ export const PlaybackListenSchema = z.object({
 })
 export type PlaybackListen = z.infer<typeof PlaybackListenSchema>
 
+const ConnectRunSchema = z.string().min(1).max(100)
+export const ConnectLeaveInputSchema = z
+  .object({ run: ConnectRunSchema })
+  .strict()
+export type ConnectLeaveInput = z.infer<typeof ConnectLeaveInputSchema>
+
+export const ConnectAlbumInputSchema = PlayableItemSchema.extend({
+  kind: z.literal('album'),
+  uri: z.string().regex(/^spotify:album:[A-Za-z0-9]{22}$/),
+})
+export const ConnectAlbumTracksSchema = z.array(PlayableItemSchema).max(2000)
+
 export const SavedPlaybackSchema = z.object({
   version: z.literal(1),
+  /** Identifies the explicit start that gave the server control of a Connect device. */
+  connectRun: ConnectRunSchema.optional(),
   /** Clock time of the save, in milliseconds. */
   savedAt: z.number().nonnegative(),
   queue: z.array(QueueEntrySchema).max(2000),

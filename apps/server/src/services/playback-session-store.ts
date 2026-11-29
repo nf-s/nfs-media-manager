@@ -1,8 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { clearTimeout, setTimeout } from 'node:timers'
 import type {
+  ConnectLeaveInput,
   PlaybackReleaseInput,
   PlaybackSyncInput,
   PlaybackSyncResult,
+  SavedPlayback,
 } from '@repo/schemas/playback'
 import type {
   PlaybackDiagnostic,
@@ -15,12 +18,53 @@ import { ServerError } from '@/lib/error'
 import { updatePlaybackDiagnostics } from './playback-diagnostics'
 import {
   canDispatchSonos,
+  connectRun,
   EMPTY_PLAYBACK_SESSION,
+  leaveConnectPlayback,
   releasePlaybackSession,
   syncPlaybackSession,
   type PlaybackReleaseResult,
   type PlaybackSessionRecord,
 } from './playback-session'
+import {
+  emptyConnectJournal,
+  runConnectQueue,
+  type ConnectJournal,
+} from './spotify-connect-queue'
+
+export const CONNECT_QUEUE_RETRY_MS = 30_000
+
+/** Serializes Spotify work for an account while browser edits continue. */
+export class ConnectQueueWorker {
+  private active?: {
+    run: string
+    controller: AbortController
+    done: Promise<void>
+  }
+
+  get busy() {
+    return this.active !== undefined
+  }
+
+  start(run: string, execute: (signal: AbortSignal) => Promise<void>) {
+    const controller = new AbortController()
+    const done = Promise.resolve()
+      .then(() => execute(controller.signal))
+      .finally(() => {
+        this.active = undefined
+      })
+    this.active = { run, controller, done }
+    return done
+  }
+
+  invalidate() {
+    this.active?.controller.abort()
+  }
+
+  async drain(run: string) {
+    if (this.active?.run === run) await this.active.done.catch(() => undefined)
+  }
+}
 
 /** Keeps one shared playback session per signed-in user. */
 export interface PlaybackSessions {
@@ -30,6 +74,7 @@ export interface PlaybackSessions {
     userId: string,
     input: PlaybackReleaseInput,
   ): Promise<PlaybackReleaseResult>
+  leaveConnect(userId: string, input: ConnectLeaveInput): Promise<void>
   appendDiagnostics(
     userId: string,
     input: PlaybackDiagnosticInput[],
@@ -37,37 +82,139 @@ export interface PlaybackSessions {
   readDiagnostics(userId: string): Promise<PlaybackDiagnosticsResult>
 }
 
+type MemoryPlaybackAccount = {
+  record: PlaybackSessionRecord
+  retired: Set<string>
+  connect: { run: string; journal: ConnectJournal } | null
+  timer?: ReturnType<typeof setTimeout>
+  worker: ConnectQueueWorker
+}
+
 /** Sessions held in this process; for the Node runtime and tests. */
 export function createMemoryPlaybackSessions(
   now: () => number = Date.now,
+  reconcile: typeof runConnectQueue = runConnectQueue,
 ): PlaybackSessions {
-  const records = new Map<string, PlaybackSessionRecord>()
+  const accounts = new Map<string, MemoryPlaybackAccount>()
   const diagnostics = new Map<string, PlaybackDiagnostic[]>()
+
+  function accountFor(userId: string) {
+    const existing = accounts.get(userId)
+    if (existing) return existing
+    const account: MemoryPlaybackAccount = {
+      record: EMPTY_PLAYBACK_SESSION,
+      retired: new Set(),
+      connect: null,
+      worker: new ConnectQueueWorker(),
+    }
+    accounts.set(userId, account)
+    return account
+  }
+
+  function schedule(
+    userId: string,
+    account: MemoryPlaybackAccount,
+    delay: number,
+  ) {
+    if (!account.connect || account.timer || account.worker.busy) return
+    account.timer = setTimeout(() => {
+      account.timer = undefined
+      const { connect, record } = account
+      const state = record.state
+      if (!connect || !state || connectRun(state) !== connect.run) return
+      let next: number | null = CONNECT_QUEUE_RETRY_MS
+      let revision = record.revision
+      let current = state
+      const commit = async (saved: SavedPlayback, journal: ConnectJournal) => {
+        if (account.connect !== connect || account.record.revision !== revision)
+          return false
+        connect.journal = journal
+        if (saved !== current) {
+          current = saved
+          revision += 1
+          account.record = { ...account.record, revision, state: saved }
+        }
+        if (connectRun(saved) !== connect.run) {
+          account.retired.add(connect.run)
+          account.connect = null
+        }
+        return true
+      }
+      const work = account.worker.start(connect.run, async (signal) => {
+        try {
+          next = await reconcile(userId, state, connect.journal, commit, signal)
+        } catch {
+          // A persisted intent is reconciled before retrying an uncertain write.
+        }
+      })
+      void work.then(() => {
+        if (account.connect !== connect || account.record.revision !== revision)
+          next = 0
+        if (next !== null) schedule(userId, account, next)
+      })
+    }, delay)
+    account.timer.unref()
+  }
+
+  function save(
+    userId: string,
+    account: MemoryPlaybackAccount,
+    record: PlaybackSessionRecord,
+  ) {
+    const previous = account.record
+    account.record = record
+    if (previous.revision === record.revision) return
+    account.worker.invalidate()
+    const before = previous.state?.connectRun
+    const after = connectRun(record.state)
+    if (before && before !== after) account.retired.add(before)
+    if (account.connect?.run !== after) {
+      clearTimeout(account.timer)
+      account.timer = undefined
+      account.connect = after
+        ? { run: after, journal: emptyConnectJournal() }
+        : null
+    }
+    schedule(userId, account, 0)
+  }
+
   return {
     async canDispatchSonos(userId, clientId) {
       return canDispatchSonos(
-        records.get(userId) ?? EMPTY_PLAYBACK_SESSION,
+        accounts.get(userId)?.record ?? EMPTY_PLAYBACK_SESSION,
         clientId,
         now(),
       )
     },
     async sync(userId, input) {
+      const account = accountFor(userId)
+      const run = input.state?.connectRun
       const next = syncPlaybackSession(
-        records.get(userId) ?? EMPTY_PLAYBACK_SESSION,
+        account.record,
         input,
         now(),
+        run !== undefined && account.retired.has(run),
       )
-      records.set(userId, next.stored)
+      save(userId, account, next.stored)
       return next.result
     },
     async release(userId, input) {
+      const account = accountFor(userId)
+      const run = input.state?.connectRun
       const next = releasePlaybackSession(
-        records.get(userId) ?? EMPTY_PLAYBACK_SESSION,
+        account.record,
         input,
         now(),
+        run !== undefined && account.retired.has(run),
       )
-      records.set(userId, next.stored)
+      save(userId, account, next.stored)
       return next.result
+    },
+    async leaveConnect(userId, input) {
+      const account = accountFor(userId)
+      account.retired.add(input.run)
+      save(userId, account, leaveConnectPlayback(account.record, input))
+      await account.worker.drain(input.run)
     },
     async appendDiagnostics(userId, input) {
       const { events } = updatePlaybackDiagnostics(
@@ -124,6 +271,13 @@ export function releaseUserPlayback(
   input: PlaybackReleaseInput,
 ) {
   return playbackSessions().release(userId, input)
+}
+
+export function leaveUserConnectPlayback(
+  userId: string,
+  input: ConnectLeaveInput,
+) {
+  return playbackSessions().leaveConnect(userId, input)
 }
 
 export function appendUserPlaybackDiagnostics(

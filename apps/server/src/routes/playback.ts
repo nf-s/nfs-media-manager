@@ -2,6 +2,7 @@ import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import { bodyLimit } from 'hono/body-limit'
 import { createMiddleware } from 'hono/factory'
 import {
+  ConnectLeaveInputSchema,
   PlaybackCatalogInputSchema,
   PlaybackCatalogResultSchema,
   PlaybackReleaseInputSchema,
@@ -33,6 +34,7 @@ import {
 import { observePlaybackCatalog } from '@/services/playback-catalog'
 import {
   appendUserPlaybackDiagnostics,
+  leaveUserConnectPlayback,
   readUserPlaybackDiagnostics,
   releaseUserPlayback,
   syncUserPlayback,
@@ -69,6 +71,17 @@ const diagnosticsBodyLimit = bodyLimit({
       null,
       413,
       'Playback diagnostics exceed the size limit',
+    ),
+})
+
+const connectLeaveBodyLimit = bodyLimit({
+  maxSize: 1024,
+  onError: (c) =>
+    generateJsonResponse(
+      c,
+      null,
+      413,
+      'Spotify Connect request exceeds the size limit',
     ),
 })
 
@@ -215,6 +228,36 @@ app.openapi(
     )
     setPlaybackLogRole(result.role)
     return generateJsonResponse(c, result, 200)
+  },
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/connect/leave',
+    security: ownerSessionSecurity,
+    middleware: [browserSession, sameOrigin, connectLeaveBodyLimit],
+    request: {
+      body: {
+        required: true,
+        content: { 'application/json': { schema: ConnectLeaveInputSchema } },
+      },
+    },
+    responses: {
+      204: { description: 'Spotify Connect queue left' },
+      401: jsonErrorResponse('Owner browser session required'),
+      403: jsonErrorResponse('Forbidden'),
+      413: jsonErrorResponse('Spotify Connect request exceeds the size limit'),
+      422: validationErrorResponse,
+      503: jsonErrorResponse('Playback sessions unavailable'),
+    },
+  }),
+  async (c) => {
+    await leaveUserConnectPlayback(
+      requireBrowserSession(c).user.id,
+      c.req.valid('json'),
+    )
+    return c.body(null, 204)
   },
 )
 

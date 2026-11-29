@@ -206,6 +206,119 @@ function openQueue(page: Page, isMobile: boolean, playing: PlayableItem) {
 
 const savedActionName = /is in your library/
 
+test('Explode album preserves the queue order and Leave queue hands the speaker back to Spotify', async ({
+  page,
+  isMobile,
+}) => {
+  const playing = item('track', 801, 'Playing')
+  const album = item('album', 802, 'Queued album')
+  const after = item('track', 803, 'After the album')
+  const tracks = [
+    item('track', 804, 'First album track'),
+    item('track', 805, 'Second album track'),
+  ]
+  const device = {
+    id: 'test-speaker',
+    name: 'Test speaker',
+    type: 'Speaker',
+    volume: 0.5,
+  }
+  const run = 'test-connect-run'
+  let saved: SavedPlayback | null = {
+    ...playback(playing),
+    connectRun: run,
+    snapshot: snapshot(playing, album),
+    target: { kind: 'spotify', device, browser: null },
+    session: {
+      item: playing,
+      sent: [playing],
+      index: 0,
+      anchorUri: playing.uri,
+    },
+    queue: [
+      { key: 'album', item: album },
+      { key: 'after', item: after },
+    ],
+  }
+  const { writes } = await mockPlayback(page, saved, new Set())
+  let revision = 1
+  let left = false
+  await page.route(`${webOrigin}/api/v1/playback/session`, async (route) => {
+    const input = PlaybackSyncInputSchema.parse(route.request().postDataJSON())
+    const changed = input.revision !== revision
+    if (!changed && input.state !== undefined) {
+      saved = input.state
+      revision++
+    }
+    await route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          revision,
+          role: 'driver',
+          driver: { clientId: input.clientId, name: input.clientName },
+          changed,
+          state: changed ? saved : null,
+        },
+      },
+    })
+  })
+  await page.route(
+    `${webOrigin}/api/v1/spotify/playback/album-tracks`,
+    async (route) => {
+      expect(route.request().postDataJSON().uri).toBe(album.uri)
+      await route.fulfill({
+        json: { statusCode: 200, message: 'OK', data: tracks },
+      })
+    },
+  )
+  await page.route(
+    `${webOrigin}/api/v1/playback/connect/leave`,
+    async (route) => {
+      expect(route.request().postDataJSON()).toEqual({ run })
+      left = true
+      saved = saved && {
+        ...saved,
+        connectRun: undefined,
+        source: null,
+        session: null,
+        queue: [],
+      }
+      revision++
+      await route.fulfill({ status: 204 })
+    },
+  )
+  await page.goto('/tracks')
+  await page
+    .getByRole('button', { name: isMobile ? /^Open player:/ : /^Queue: / })
+    .click()
+  const sheet = isMobile
+    ? page.locator('.player-sheet-body')
+    : page.getByRole('region', { name: 'Queue', exact: true })
+  const contents = sheet.locator('.queue-contents')
+  await contents.getByRole('button', { name: /^Explode album / }).click()
+  const queuedRows = contents
+    .locator('section')
+    .filter({ has: page.getByRole('heading', { name: /^Queued/ }) })
+    .locator('.queue-row')
+  await expect(queuedRows).toHaveCount(3)
+  for (const [index, track] of [...tracks, after].entries())
+    await expect(queuedRows.nth(index)).toContainText(track.title)
+  await expect
+    .poll(() => saved?.queue.map(({ item }) => item.uri))
+    .toEqual([...tracks, after].map((track) => track.uri))
+  await contents
+    .getByRole('button', { name: 'Leave queue', exact: true })
+    .click()
+  await expect.poll(() => left).toBe(true)
+  await expect(
+    contents.getByRole('button', { name: 'Leave queue', exact: true }),
+  ).toHaveCount(0)
+  await expect(queuedRows).toHaveCount(0)
+  expect(writes).toEqual([])
+})
+
 for (const from of ['Tracks Browse', 'album tracks']) {
   test(`playing from ${from} keeps the saved track through a verified device substitution`, async ({
     page,

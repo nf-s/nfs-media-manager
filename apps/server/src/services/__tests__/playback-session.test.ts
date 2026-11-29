@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   PLAYBACK_LEASE_MS,
   SavedPlaybackSchema,
@@ -14,6 +14,23 @@ import {
   type PlaybackSessionRecord,
 } from '@/services/playback-session'
 import { createMemoryPlaybackSessions } from '@/services/playback-session-store'
+
+function savedConnect(run: string): SavedPlayback {
+  return {
+    ...savedPlayback('Connect'),
+    connectRun: run,
+    target: {
+      kind: 'spotify',
+      browser: null,
+      device: {
+        id: 'fixture-device',
+        name: 'Speaker',
+        type: 'Speaker',
+        volume: null,
+      },
+    },
+  }
+}
 
 const first = 'client-aaaaaaaa'
 const second = 'client-bbbbbbbb'
@@ -308,6 +325,108 @@ describe('releasePlaybackSession', () => {
 })
 
 describe('createMemoryPlaybackSessions', () => {
+  it('keeps running after the browser releases the session', async () => {
+    const reconcile =
+      vi.fn<NonNullable<Parameters<typeof createMemoryPlaybackSessions>[1]>>()
+    reconcile
+      .mockImplementationOnce(async (_userId, state, journal, commit) => {
+        expect(
+          await commit({ ...state, savedAt: state.savedAt + 1 }, journal),
+        ).toBe(true)
+        return 1
+      })
+      .mockResolvedValue(null)
+    const sessions = createMemoryPlaybackSessions(() => 1000, reconcile)
+    const user = 'fixture-user'
+    const started = await sessions.sync(
+      user,
+      input(first, { state: savedConnect('fixture-run') }),
+    )
+    const released = await sessions.release(user, {
+      clientId: first,
+      revision: started.revision,
+      state: null,
+    })
+    expect(released).toEqual({ released: true, revision: started.revision })
+    await vi.waitFor(() => expect(reconcile).toHaveBeenCalledTimes(2))
+    const restored = await sessions.sync(user, input(second))
+    expect(restored.state).toMatchObject({
+      connectRun: 'fixture-run',
+      savedAt: 1001,
+    })
+  })
+
+  it('registers a new Connect start sent with the browser’s final release', async () => {
+    const reconcile = vi
+      .fn<NonNullable<Parameters<typeof createMemoryPlaybackSessions>[1]>>()
+      .mockResolvedValue(null)
+    const sessions = createMemoryPlaybackSessions(() => 1000, reconcile)
+    const user = 'fixture-user'
+    const started = await sessions.sync(
+      user,
+      input(first, { state: savedConnect('first-run') }),
+    )
+    const next = savedConnect('next-run')
+    const released = await sessions.release(user, {
+      clientId: first,
+      revision: started.revision,
+      state: next,
+    })
+    expect(released).toEqual({ released: true, revision: started.revision + 1 })
+    await vi.waitFor(() => expect(reconcile).toHaveBeenCalledTimes(1))
+    expect(reconcile.mock.calls[0]?.[1]).toBe(next)
+  })
+
+  it('waits for in-flight Spotify work on Leave and rejects stale snapshots', async () => {
+    let finish: (() => void) | undefined
+    const waitForSpotify = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const reconcile =
+      vi.fn<NonNullable<Parameters<typeof createMemoryPlaybackSessions>[1]>>()
+    const commitResults: boolean[] = []
+    reconcile.mockImplementation(async (_userId, state, journal, commit) => {
+      if (state.connectRun === 'next-run') return null
+      commitResults.push(await commit(state, journal))
+      await waitForSpotify
+      commitResults.push(await commit({ ...state, savedAt: 1001 }, journal))
+      return 1
+    })
+    const user = 'fixture-user'
+    const state = savedConnect('fixture-run')
+    const sessions = createMemoryPlaybackSessions(() => 1000, reconcile)
+    const started = await sessions.sync(user, input(first, { state }))
+    await vi.waitFor(() => expect(commitResults).toEqual([true]))
+    let left = false
+    const leaving = sessions
+      .leaveConnect(user, { run: 'fixture-run' })
+      .then(() => {
+        left = true
+      })
+    try {
+      const retired = await sessions.sync(
+        user,
+        input(first, { revision: started.revision + 1, state }),
+      )
+      expect(retired).toMatchObject({ revision: 2, changed: true, state: null })
+      expect(left).toBe(false)
+      expect(reconcile.mock.calls[0]?.[4]?.aborted).toBe(true)
+    } finally {
+      finish?.()
+      await leaving
+    }
+    expect(commitResults).toEqual([true, false])
+
+    await sessions.sync(
+      user,
+      input(first, { revision: 2, state: savedConnect('next-run') }),
+    )
+    await sessions.leaveConnect(user, { run: 'fixture-run' })
+    const restored = await sessions.sync(user, input(second))
+    expect(restored.state?.connectRun).toBe('next-run')
+    await sessions.leaveConnect(user, { run: 'next-run' })
+  })
+
   it('keeps one session per user', async () => {
     let now = 1000
     const sessions = createMemoryPlaybackSessions(() => now)
