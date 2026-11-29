@@ -1,5 +1,6 @@
 import { MixStationSchema } from '@repo/schemas/subscriptions'
 import { mixStationImportHref } from './import-navigation'
+import { startPageHref } from './workspace-tab-destination'
 
 export type MediaScope = 'album' | 'film'
 /**
@@ -43,6 +44,11 @@ function isUnder(path: string, root: string) {
 
 export function isSystemPath(path: string) {
   return systemPaths.some((root) => isUnder(path, root))
+}
+
+/** The start page covers every library, so the rail names none of them there. */
+export function isStartPath(path: string) {
+  return isUnder(path, startPageHref)
 }
 
 /** The library filter of a System page; null means every library. */

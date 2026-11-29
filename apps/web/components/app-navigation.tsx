@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { Count } from '@repo/ui/components/ds/pill'
 import {
+  isStartPath,
   libraryImportsHome,
   libraryMatchesHref,
   libraryRatingsHref,
@@ -279,9 +280,11 @@ export default function AppNavigation() {
   const view = useRailLibraryView()
   return (
     <nav className="shell-nav" aria-label="Main navigation">
-      {libraryNavigation(view).map((item) => (
-        <NavLink key={item.href} item={item} path={path} params={params} />
-      ))}
+      {isStartPath(path)
+        ? null
+        : libraryNavigation(view).map((item) => (
+            <NavLink key={item.href} item={item} path={path} params={params} />
+          ))}
       <div className="ds-rail-label shell-nav-label">System</div>
       <div className="shell-nav-row">
         <NavLink

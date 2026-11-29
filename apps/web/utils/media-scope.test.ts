@@ -9,6 +9,7 @@ import {
 } from '@repo/schemas/subscriptions'
 import { YOUTUBE_SYNC_TASK } from '@repo/schemas/youtube'
 import {
+  isStartPath,
   isSystemPath,
   libraryViewForPath,
   parseLibraryView,
@@ -603,6 +604,12 @@ test('Search, Jobs and Providers belong to no library; System pages filter by li
     assert.equal(systemLibraryFilter(value), value)
   assert.equal(parseLibraryView('track'), 'track')
   assert.equal(parseLibraryView('other'), null)
+})
+
+test('only Search is the start page', () => {
+  assert.equal(isStartPath('/search'), true)
+  for (const path of ['/jobs', '/providers', '/albums', '/searching'])
+    assert.equal(isStartPath(path), false)
 })
 
 test('Metadata selects from the linked library, then the rail, then Albums', () => {

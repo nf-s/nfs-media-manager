@@ -657,6 +657,40 @@ test('library selector reflects explicit and route-implied scope without duplica
   }
 })
 
+test('Search names no library: the selector shows All libraries and the rail lists only System', () => {
+  function unexpectedNavigation() {
+    throw new Error('Navigation forbidden during rendering')
+  }
+  const selector = (path: string, search: string) =>
+    render(
+      path,
+      search,
+      <AppRouterContext.Provider
+        value={{
+          back: unexpectedNavigation,
+          forward: unexpectedNavigation,
+          refresh: unexpectedNavigation,
+          push: unexpectedNavigation,
+          replace: unexpectedNavigation,
+          prefetch: unexpectedNavigation,
+        }}
+      >
+        <LibrarySelector />
+      </AppRouterContext.Provider>,
+    )
+  const start = selector('/search', 'q=harbour')
+  assert.match(start, /<option value="all" selected="">All libraries<\/option>/)
+  assert.doesNotMatch(start, /<option value="album" selected=""/)
+  const albums = selector('/albums', '')
+  assert.match(albums, /<option value="all">All libraries<\/option>/)
+  assert.match(albums, /<option value="album" selected="">Albums<\/option>/)
+
+  const navigation = renderNavigation('/search', 'q=harbour')
+  assert.doesNotMatch(navigation, />Browse<|>Playlists<|>Imports</)
+  assert.match(navigation, /href="\/jobs">Jobs/)
+  assert.match(navigation, /href="\/providers">Providers/)
+})
+
 test('active administration links retain context but do not leak filters to other sections', () => {
   const html = renderNavigation(
     '/jobs',

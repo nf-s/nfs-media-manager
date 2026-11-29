@@ -8,6 +8,7 @@ import {
 } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import {
+  isStartPath,
   isSystemPath,
   libraryViewForPath,
   mediaScopeForPath,
@@ -17,6 +18,7 @@ import {
   workspaceScopeForPath,
   type Library,
 } from '@/utils/media-scope'
+import { startPageHref } from '@/utils/workspace-tab-destination'
 
 export function useMediaScope() {
   const path = usePathname()
@@ -73,8 +75,8 @@ function subscribeLastLibrary(listener: () => void) {
 }
 
 /**
- * The library the rail shows. Jobs and Providers belong to no library, so the
- * rail keeps the library that was open before them.
+ * The library the rail shows. Search, Jobs and Providers belong to no library,
+ * so the rail keeps the library that was open before them.
  */
 export function useRailLibraryView(): Library {
   const path = usePathname()
@@ -91,6 +93,9 @@ export function useRailLibraryView(): Library {
   return system ? last : view
 }
 
+const allLibraries = 'all'
+
+/** All libraries is the Search start page; a library opens its own pages. */
 export function LibrarySelector() {
   const router = useRouter()
   const path = usePathname()
@@ -101,13 +106,18 @@ export function LibrarySelector() {
       aria-label="Library"
       className="ds-select ds-library"
       data-size="md"
-      value={view}
+      value={isStartPath(path) ? allLibraries : view}
       onChange={(event) => {
+        if (event.target.value === allLibraries) {
+          router.push(startPageHref)
+          return
+        }
         const next = parseLibraryView(event.target.value)
         if (!next) return
         router.push(switchLibraryHref(path, params.toString(), next))
       }}
     >
+      <option value={allLibraries}>All libraries</option>
       <option value="album">Albums</option>
       <option value="track">Tracks</option>
       <option value="artist">Artists</option>
