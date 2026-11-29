@@ -87,19 +87,13 @@ const trustedCors = cors({
   allowHeaders: [
     'Content-Type',
     'Authorization',
-    'MCP-Protocol-Version',
     SONOS_PAGE_HEADER,
     SONOS_REASON_HEADER,
     SONOS_PLAYBACK_CLIENT_HEADER,
   ],
   allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
   credentials: true,
-  exposeHeaders: [
-    'Content-Type',
-    'Authorization',
-    'Retry-After',
-    'WWW-Authenticate',
-  ],
+  exposeHeaders: ['Content-Type', 'Authorization', 'Retry-After'],
 })
 // Device clients send a device key, never cookies, so no credentials.
 const deviceCors = cors({
