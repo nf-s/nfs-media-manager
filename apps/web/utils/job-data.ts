@@ -1,6 +1,7 @@
 import { queryOptions } from '@tanstack/react-query'
 import { JobDataSchema, JobSchema, type Job } from '@repo/schemas/job'
 import { fetchApiData } from './api'
+import { detailRequestSignal, detailRetry } from './detail-request'
 import { canCancelJob } from './job-selection'
 import { clientCacheStaleTime } from './query-cache'
 
@@ -12,8 +13,9 @@ export function jobDetailOptions(apiBaseUrl: string, id: string) {
         apiBaseUrl,
         `/api/v1/scrape/jobs/${encodeURIComponent(id)}`,
         JobSchema,
-        { signal },
+        { signal: detailRequestSignal(signal) },
       ),
+    retry: detailRetry,
     staleTime: (query) =>
       query.state.data && canCancelJob(query.state.data)
         ? 0

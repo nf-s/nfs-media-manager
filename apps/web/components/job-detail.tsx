@@ -51,6 +51,12 @@ import {
 } from '@/utils/job-selection'
 import { jobDetailOptions } from '@/utils/job-data'
 import {
+  jobPlaceholder,
+  type JobPlaceholder,
+} from '@/utils/detail-placeholders/job'
+import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
+import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
+import {
   jobBatchHref,
   jobStatus,
   jobTitle,
@@ -121,6 +127,85 @@ function matchTarget(
     : null
 }
 
+/** The header's facts: status, provider, progress and timings; a Jobs row holds them all. */
+function jobFacts(job: JobPlaceholder, provider: string, now: Date) {
+  const state = jobStatus(job)
+  const dismissal = getJobDismissal(job.options)
+  const activity = getJobActivityStage(job.options)
+  const progress = activity
+    ? canCancelJob(job)
+      ? jobActivityLabel(activity)
+      : job.status === 'failed'
+        ? `Last stage · ${jobActivityLabel(activity)}`
+        : null
+    : activeJobProgressLabel(job)
+  const facts: ReactNode[] = [
+    <Status
+      key="status"
+      state={state}
+      title={job.status === 'queued' ? job.waiting?.detail : undefined}
+    >
+      {state === 'waiting' && job.waiting?.until
+        ? `Waiting until ${formatUntil(job.waiting.until, now)}`
+        : statusLabels[state]}
+      {dismissal ? ' · dismissed' : ''}
+    </Status>,
+    <Link
+      key="provider"
+      href={`/providers/${encodeURIComponent(job.provider)}`}
+    >
+      {provider}
+    </Link>,
+    progress,
+    spotifyTrackSearchResult(job),
+    job.startedAt ? `Started ${formatDateTime(job.startedAt)}` : null,
+    job.startedAt
+      ? formatElapsed(
+          (job.finishedAt ? Date.parse(job.finishedAt) : now.getTime()) -
+            Date.parse(job.startedAt),
+        )
+      : null,
+  ]
+  return facts
+}
+
+/**
+ * The detail before the API's record arrives: the title and facts of the
+ * job's Jobs row, with the rest loading or failed. The summary is the
+ * detail's own, so no headline, code or next step is drawn from the row, and
+ * nothing here acts: actions, the tabs and More come with the record.
+ */
+function JobPlaceholderView({
+  job,
+  provider,
+  headingLevel,
+  failed,
+  retry,
+}: {
+  job: JobPlaceholder
+  provider: string
+  headingLevel: 1 | 2
+  failed: boolean
+  retry: () => Promise<unknown>
+}) {
+  const title = jobTitle(job)
+  usePlaceholderCrumb({ title, batchHref: jobBatchHref(job) ?? undefined })
+  return (
+    <article className="ops-job">
+      {failed && <CreatorDetailState partial retry={retry} subject="job" />}
+      <DetailHeader
+        kind="Job"
+        title={title}
+        headingLevel={headingLevel}
+        facts={jobFacts(job, provider, new Date())}
+      />
+      {!failed && (
+        <CreatorDetailState partial pending retry={retry} subject="job" />
+      )}
+    </article>
+  )
+}
+
 export function JobDetail({
   id,
   headingLevel = 2,
@@ -180,8 +265,21 @@ export function JobDetail({
             : retry.variables === id && retry.isError
               ? { phase: 'unconfirmed', label: 'Retry unconfirmed' }
               : undefined
+  const placeholder = useDetailPlaceholder(
+    jobPlaceholder,
+    id,
+    query.data === undefined,
+  )
   if (!query.data)
-    return (
+    return placeholder ? (
+      <JobPlaceholderView
+        job={placeholder}
+        provider={providerDisplayName(providers.data, placeholder.provider)}
+        headingLevel={headingLevel}
+        failed={query.isError}
+        retry={query.refetch}
+      />
+    ) : (
       <CreatorDetailState
         pending={query.isPending}
         retry={query.refetch}
@@ -196,14 +294,6 @@ export function JobDetail({
   const dismissal = getJobDismissal(job.options)
   const activity = getJobActivityStage(job.options)
   const active = canCancelJob(job)
-  const progress = activity
-    ? active
-      ? jobActivityLabel(activity)
-      : job.status === 'failed'
-        ? `Last stage · ${jobActivityLabel(activity)}`
-        : null
-    : activeJobProgressLabel(job)
-  const state = jobStatus(job)
   const summary = job.summary ?? fallbackSummary(job)
   const target = matchTarget(job)
   const batchId =
@@ -255,30 +345,7 @@ export function JobDetail({
     )
   }
 
-  const facts: ReactNode[] = [
-    <Status
-      key="status"
-      state={state}
-      title={job.status === 'queued' ? job.waiting?.detail : undefined}
-    >
-      {state === 'waiting' && job.waiting?.until
-        ? `Waiting until ${formatUntil(job.waiting.until, now)}`
-        : statusLabels[state]}
-      {dismissal ? ' · dismissed' : ''}
-    </Status>,
-    <Link key="provider" href={providerHref}>
-      {provider}
-    </Link>,
-    progress,
-    spotifyTrackSearchResult(job),
-    job.startedAt ? `Started ${formatDateTime(job.startedAt)}` : null,
-    job.startedAt
-      ? formatElapsed(
-          (job.finishedAt ? Date.parse(job.finishedAt) : now.getTime()) -
-            Date.parse(job.startedAt),
-        )
-      : null,
-  ]
+  const facts = jobFacts(job, provider, now)
   const tone =
     job.status === 'failed'
       ? 'danger'

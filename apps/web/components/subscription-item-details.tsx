@@ -1,5 +1,6 @@
 'use client'
 
+import type { ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from 'next/navigation'
 import type { BrowseFilter } from '@repo/schemas/browse'
@@ -46,6 +47,14 @@ import {
 } from '@/utils/subscriptions'
 import type { BrowseFilterHref } from '@/utils/browse-items'
 import { fetchApiData } from '@/utils/api'
+import { detailRequestSignal, detailRetry } from '@/utils/detail-request'
+import {
+  mixPlaceholder,
+  subscriptionItemPlaceholder,
+  type SubscriptionItemPlaceholder,
+} from '@/utils/detail-placeholders/subscription-item'
+import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
+import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { useConfig } from './providers'
 import ServiceIconLinks from './service-icon-links'
 import { MediaThumb } from './media-artwork'
@@ -83,26 +92,97 @@ export function SubscriptionItemDetails({
         apiBaseUrl,
         `/api/v1/subscriptions/${encodeURIComponent(id)}`,
         SubscriptionItemSchema,
-        { signal },
+        { signal: detailRequestSignal(signal) },
       ),
+    retry: detailRetry,
   })
+  // Only where no list row was handed in: then the query has no data yet.
+  const placeholder = useDetailPlaceholder(
+    mixes ? mixPlaceholder : subscriptionItemPlaceholder,
+    id,
+    query.data === undefined,
+  )
+  const filter =
+    onFilter ?? ((filter) => router.push(subscriptionsHref([filter], library)))
+  const subject = mixes ? 'mix' : 'item'
   if (query.data)
     return (
       <ItemDetails
         item={query.data}
         filterHref={filterHref}
-        onFilter={
-          onFilter ??
-          ((filter) => router.push(subscriptionsHref([filter], library)))
-        }
+        onFilter={filter}
+      />
+    )
+  if (placeholder)
+    return (
+      <ItemPlaceholderView
+        item={placeholder}
+        subject={subject}
+        failed={query.isError}
+        retry={() => query.refetch()}
+        onFilter={filter}
+        filterHref={filterHref}
       />
     )
   return (
     <CreatorDetailState
       pending={!query.isError}
       retry={() => query.refetch()}
-      subject={mixes ? 'mix' : 'item'}
+      subject={subject}
     />
+  )
+}
+
+/**
+ * The detail before the API's record arrives: the header and Overview
+ * fields of the item's list row, in the Overview's order, with the rest
+ * loading or failed. A mix's artists and tracklist are read with the mix
+ * alone, so they wait for the record. Nothing here acts: Watched, the
+ * library action, Add to playlist, More and the tabs come with the record.
+ */
+function ItemPlaceholderView({
+  item,
+  subject,
+  failed,
+  retry,
+  onFilter,
+  filterHref,
+}: {
+  item: SubscriptionItemPlaceholder
+  subject: string
+  failed: boolean
+  retry: () => Promise<unknown>
+  onFilter: (filter: BrowseFilter) => void
+  filterHref: BrowseFilterHref
+}) {
+  usePlaceholderCrumb({ title: item.title })
+  return (
+    <article className="dtl-detail">
+      {failed && <CreatorDetailState partial retry={retry} subject={subject} />}
+      {item.type === 'youtube' || item.type === 'spotify' ? (
+        <>
+          <ItemHeader item={item} />
+          <ItemOverviewFields
+            item={item}
+            onFilter={onFilter}
+            filterHref={filterHref}
+          />
+        </>
+      ) : (
+        <>
+          <MixHeader item={item} />
+          <MixTagsAndDetails
+            item={item}
+            first
+            onFilter={onFilter}
+            filterHref={filterHref}
+          />
+        </>
+      )}
+      {!failed && (
+        <CreatorDetailState partial pending retry={retry} subject={subject} />
+      )}
+    </article>
   )
 }
 
@@ -151,6 +231,153 @@ function WatchedButton({ item }: { item: SubscriptionItem }) {
   )
 }
 
+type VideoItem = Extract<SubscriptionItem, { type: 'youtube' | 'spotify' }>
+
+function publishedTime(item: SubscriptionItem) {
+  return (
+    <time dateTime={item.publishedAt}>
+      {formatSubscriptionPublished(item.publishedAt, item.publishedPrecision, {
+        detail: true,
+      })}
+    </time>
+  )
+}
+
+/** A video's or episode's header; a list row holds every field it shows. */
+function ItemHeader({
+  item,
+  actions,
+}: {
+  item: VideoItem
+  actions?: ReactNode
+}) {
+  const provider = item.type === 'youtube' ? 'YouTube' : 'Spotify'
+  const duration = formatSubscriptionDuration(item)
+  return (
+    <DetailHeader
+      art={
+        <DetailArt
+          src={subscriptionArtworkUrl(item)}
+          ratio="video"
+          badge={duration !== '-' ? duration : undefined}
+          fallback={<Tv className="ds-i" aria-hidden="true" />}
+        />
+      }
+      kind={item.type === 'youtube' ? 'Video' : 'Episode'}
+      title={item.title}
+      by={
+        <>
+          from{' '}
+          <DetailLink kind="channel" id={item.sourceId}>
+            {item.sourceTitle}
+          </DetailLink>
+        </>
+      }
+      facts={[
+        subscriptionTypeLabels[item.type],
+        publishedTime(item),
+        duration !== '-' ? duration : null,
+        item.type === 'youtube' && item.viewCount !== null
+          ? `${formatCount(item.viewCount)} views`
+          : null,
+        item.watchedAt ? `Watched ${formatDate(item.watchedAt)}` : null,
+        item.inLibrary === false ? 'Outside library' : null,
+      ]}
+      links={
+        <ServiceIconLinks
+          links={[
+            {
+              provider: item.type === 'youtube' ? 'youtube' : 'spotify',
+              label: provider,
+              url: item.url,
+            },
+          ]}
+          itemTitle={item.title}
+        />
+      }
+      actions={actions}
+    />
+  )
+}
+
+/** A video's or episode's Overview fields before its playlists; a list row holds them all. */
+function ItemOverviewFields({
+  item,
+  onFilter,
+  filterHref,
+}: {
+  item: VideoItem
+  onFilter: (filter: BrowseFilter) => void
+  filterHref: BrowseFilterHref
+}) {
+  const typeLabel = subscriptionTypeLabels[item.type]
+  const duration = formatSubscriptionDuration(item)
+  return (
+    <>
+      {item.type === 'youtube' && (
+        <Section flush>
+          <Stats
+            items={[
+              { label: 'views', value: formatYoutubeCount(item.viewCount) },
+              { label: 'likes', value: formatYoutubeCount(item.likeCount) },
+              {
+                label: 'comments',
+                value: formatYoutubeCount(item.commentCount),
+              },
+            ]}
+          />
+        </Section>
+      )}
+      {item.description && (
+        <Section title="About">
+          <p className="dtl-text">{item.description}</p>
+        </Section>
+      )}
+      {item.tags.length > 0 && (
+        <Section title="Tags">
+          <span
+            className="ds-pills"
+            data-wrap=""
+            role="group"
+            aria-label="Tags"
+          >
+            {item.tags.map((tag) => (
+              <FilterPill
+                key={tag}
+                label={tag}
+                workspaceHref={filterHref({ field: 'genre', value: tag })}
+                title={`Filter Tags: ${tag}`}
+                onClick={() => onFilter({ field: 'genre', value: tag })}
+              />
+            ))}
+          </span>
+        </Section>
+      )}
+      <Section title="Details">
+        <Facts
+          items={[
+            {
+              label: 'Type',
+              value: (
+                <FilterPill
+                  label={typeLabel}
+                  title={`Filter Type: ${typeLabel}`}
+                  onClick={() => onFilter(subscriptionTypeFilter(item.type))}
+                />
+              ),
+            },
+            { label: 'Published', value: publishedTime(item) },
+            {
+              label: 'Duration',
+              value: duration !== '-' ? duration : EMPTY_VALUE,
+            },
+          ]}
+        />
+      </Section>
+    </>
+  )
+}
+
 function ItemDetails({
   item,
   onFilter,
@@ -176,60 +403,12 @@ function ItemDetails({
         addToPlaylist={playlists ? addToPlaylist : null}
       />
     )
-  const typeLabel = subscriptionTypeLabels[item.type]
   const provider = item.type === 'youtube' ? 'YouTube' : 'Spotify'
   const itemLink = { provider: item.type, label: provider, url: item.url }
-  const duration = formatSubscriptionDuration(item)
-  const published = (
-    <time dateTime={item.publishedAt}>
-      {formatSubscriptionPublished(item.publishedAt, item.publishedPrecision, {
-        detail: true,
-      })}
-    </time>
-  )
   return (
     <article className="dtl-detail">
-      <DetailHeader
-        art={
-          <DetailArt
-            src={subscriptionArtworkUrl(item)}
-            ratio="video"
-            badge={duration !== '-' ? duration : undefined}
-            fallback={<Tv className="ds-i" aria-hidden="true" />}
-          />
-        }
-        kind={item.type === 'youtube' ? 'Video' : 'Episode'}
-        title={item.title}
-        by={
-          <>
-            from{' '}
-            <DetailLink kind="channel" id={item.sourceId}>
-              {item.sourceTitle}
-            </DetailLink>
-          </>
-        }
-        facts={[
-          typeLabel,
-          published,
-          duration !== '-' ? duration : null,
-          item.type === 'youtube' && item.viewCount !== null
-            ? `${formatCount(item.viewCount)} views`
-            : null,
-          item.watchedAt ? `Watched ${formatDate(item.watchedAt)}` : null,
-          item.inLibrary === false ? 'Outside library' : null,
-        ]}
-        links={
-          <ServiceIconLinks
-            links={[
-              {
-                provider: item.type === 'youtube' ? 'youtube' : 'spotify',
-                label: provider,
-                url: item.url,
-              },
-            ]}
-            itemTitle={item.title}
-          />
-        }
+      <ItemHeader
+        item={item}
         actions={
           <>
             {item.inLibrary !== false && <WatchedButton item={item} />}
@@ -258,68 +437,11 @@ function ItemDetails({
         ]}
       >
         <TabsContent value="overview">
-          {item.type === 'youtube' && (
-            <Section flush>
-              <Stats
-                items={[
-                  { label: 'views', value: formatYoutubeCount(item.viewCount) },
-                  { label: 'likes', value: formatYoutubeCount(item.likeCount) },
-                  {
-                    label: 'comments',
-                    value: formatYoutubeCount(item.commentCount),
-                  },
-                ]}
-              />
-            </Section>
-          )}
-          {item.description && (
-            <Section title="About">
-              <p className="dtl-text">{item.description}</p>
-            </Section>
-          )}
-          {item.tags.length > 0 && (
-            <Section title="Tags">
-              <span
-                className="ds-pills"
-                data-wrap=""
-                role="group"
-                aria-label="Tags"
-              >
-                {item.tags.map((tag) => (
-                  <FilterPill
-                    key={tag}
-                    label={tag}
-                    workspaceHref={filterHref({ field: 'genre', value: tag })}
-                    title={`Filter Tags: ${tag}`}
-                    onClick={() => onFilter({ field: 'genre', value: tag })}
-                  />
-                ))}
-              </span>
-            </Section>
-          )}
-          <Section title="Details">
-            <Facts
-              items={[
-                {
-                  label: 'Type',
-                  value: (
-                    <FilterPill
-                      label={typeLabel}
-                      title={`Filter Type: ${typeLabel}`}
-                      onClick={() =>
-                        onFilter(subscriptionTypeFilter(item.type))
-                      }
-                    />
-                  ),
-                },
-                { label: 'Published', value: published },
-                {
-                  label: 'Duration',
-                  value: duration !== '-' ? duration : EMPTY_VALUE,
-                },
-              ]}
-            />
-          </Section>
+          <ItemOverviewFields
+            item={item}
+            onFilter={onFilter}
+            filterHref={filterHref}
+          />
           {playlists && (
             <ItemPlaylistsSection
               key={item.id}
@@ -382,6 +504,109 @@ function MixArtistPill({
   )
 }
 
+function showLink(item: MixItem) {
+  return (
+    <DetailLink kind="show" id={item.sourceId}>
+      {item.sourceTitle}
+    </DetailLink>
+  )
+}
+
+/** A mix's header; a list row holds every field it shows. */
+function MixHeader({ item, actions }: { item: MixItem; actions?: ReactNode }) {
+  const station = subscriptionTypeLabels[item.type]
+  const duration = formatSubscriptionDuration(item)
+  return (
+    <DetailHeader
+      art={
+        <DetailArt
+          src={subscriptionArtworkUrl(item)}
+          fallback={<Radio className="ds-i" aria-hidden="true" />}
+        />
+      }
+      kind="Mix"
+      title={item.title}
+      by={<>from {showLink(item)}</>}
+      facts={[
+        station,
+        publishedTime(item),
+        duration !== EMPTY_VALUE ? duration : null,
+        item.watchedAt ? `Listened ${formatDate(item.watchedAt)}` : null,
+        item.inLibrary === false ? 'Outside library' : null,
+      ]}
+      links={
+        <ServiceIconLinks
+          links={[{ provider: station, label: station, url: item.url }]}
+          itemTitle={item.title}
+        />
+      }
+      actions={actions}
+    />
+  )
+}
+
+/**
+ * A mix's Tags and Details, which a list row holds; `first` when no Artists
+ * section is above them.
+ */
+function MixTagsAndDetails({
+  item,
+  first,
+  onFilter,
+  filterHref,
+}: {
+  item: MixItem
+  first: boolean
+  onFilter: (filter: BrowseFilter) => void
+  filterHref: BrowseFilterHref
+}) {
+  const station = subscriptionTypeLabels[item.type]
+  return (
+    <>
+      {item.tags.length > 0 && (
+        <Section title="Tags" flush={first}>
+          <span
+            className="ds-pills"
+            data-wrap=""
+            role="group"
+            aria-label="Tags"
+          >
+            {item.tags.map((tag) => (
+              <FilterPill
+                key={tag}
+                label={tag}
+                workspaceHref={filterHref({ field: 'genre', value: tag })}
+                title={`Filter Tags: ${tag}`}
+                onClick={() => onFilter({ field: 'genre', value: tag })}
+              />
+            ))}
+          </span>
+        </Section>
+      )}
+      <Section title="Details" flush={first && item.tags.length === 0}>
+        <Facts
+          items={[
+            {
+              label: 'Station',
+              value: (
+                <FilterPill
+                  label={station}
+                  workspaceHref={filterHref(subscriptionTypeFilter(item.type))}
+                  title={`Filter Station: ${station}`}
+                  onClick={() => onFilter(subscriptionTypeFilter(item.type))}
+                />
+              ),
+            },
+            { label: 'Show', value: showLink(item) },
+            { label: 'Broadcast', value: publishedTime(item) },
+            { label: 'Duration', value: formatSubscriptionDuration(item) },
+          ]}
+        />
+      </Section>
+    </>
+  )
+}
+
 /** A station mix: links out to the station and the recording; no player. */
 function MixDetails({
   item,
@@ -400,45 +625,10 @@ function MixDetails({
   addToPlaylist: AddToPlaylist | null
 }) {
   const station = subscriptionTypeLabels[item.type]
-  const duration = formatSubscriptionDuration(item)
-  const known = duration !== EMPTY_VALUE
-  const broadcast = (
-    <time dateTime={item.publishedAt}>
-      {formatSubscriptionPublished(item.publishedAt, item.publishedPrecision, {
-        detail: true,
-      })}
-    </time>
-  )
-  const show = (
-    <DetailLink kind="show" id={item.sourceId}>
-      {item.sourceTitle}
-    </DetailLink>
-  )
   return (
     <article className="dtl-detail">
-      <DetailHeader
-        art={
-          <DetailArt
-            src={subscriptionArtworkUrl(item)}
-            fallback={<Radio className="ds-i" aria-hidden="true" />}
-          />
-        }
-        kind="Mix"
-        title={item.title}
-        by={<>from {show}</>}
-        facts={[
-          station,
-          broadcast,
-          known ? duration : null,
-          item.watchedAt ? `Listened ${formatDate(item.watchedAt)}` : null,
-          item.inLibrary === false ? 'Outside library' : null,
-        ]}
-        links={
-          <ServiceIconLinks
-            links={[{ provider: station, label: station, url: item.url }]}
-            itemTitle={item.title}
-          />
-        }
+      <MixHeader
+        item={item}
         actions={
           <>
             {item.inLibrary !== false && <WatchedButton item={item} />}
@@ -494,53 +684,12 @@ function MixDetails({
               </span>
             </Section>
           )}
-          {item.tags.length > 0 && (
-            <Section title="Tags" flush={item.artists.length === 0}>
-              <span
-                className="ds-pills"
-                data-wrap=""
-                role="group"
-                aria-label="Tags"
-              >
-                {item.tags.map((tag) => (
-                  <FilterPill
-                    key={tag}
-                    label={tag}
-                    workspaceHref={filterHref({ field: 'genre', value: tag })}
-                    title={`Filter Tags: ${tag}`}
-                    onClick={() => onFilter({ field: 'genre', value: tag })}
-                  />
-                ))}
-              </span>
-            </Section>
-          )}
-          <Section
-            title="Details"
-            flush={item.artists.length === 0 && item.tags.length === 0}
-          >
-            <Facts
-              items={[
-                {
-                  label: 'Station',
-                  value: (
-                    <FilterPill
-                      label={station}
-                      workspaceHref={filterHref(
-                        subscriptionTypeFilter(item.type),
-                      )}
-                      title={`Filter Station: ${station}`}
-                      onClick={() =>
-                        onFilter(subscriptionTypeFilter(item.type))
-                      }
-                    />
-                  ),
-                },
-                { label: 'Show', value: show },
-                { label: 'Broadcast', value: broadcast },
-                { label: 'Duration', value: duration },
-              ]}
-            />
-          </Section>
+          <MixTagsAndDetails
+            item={item}
+            first={item.artists.length === 0}
+            onFilter={onFilter}
+            filterHref={filterHref}
+          />
           {item.tracklist?.length ? (
             <Section title="Tracklist">
               <List compact aria-label="Tracklist">

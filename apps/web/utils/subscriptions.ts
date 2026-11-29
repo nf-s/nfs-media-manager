@@ -502,12 +502,22 @@ export function parseSubscriptionTypes(
   }
 }
 
+/** The fields of a source that its size reads. */
+type SubscriptionSourceSizeFields =
+  | Pick<
+      Extract<SubscriptionSource, { type: 'youtube' }>,
+      'type' | 'subscriberCount'
+    >
+  | Pick<Exclude<SubscriptionSource, { type: 'youtube' }>, 'type' | 'itemTotal'>
+
 /** A channel's subscribers or a podcast's episode total; null when hidden or unknown. */
-export function subscriptionSourceSize(source: SubscriptionSource) {
+export function subscriptionSourceSize(source: SubscriptionSourceSizeFields) {
   return source.type === 'youtube' ? source.subscriberCount : source.itemTotal
 }
 
-export function formatSubscriptionSourceSize(source: SubscriptionSource) {
+export function formatSubscriptionSourceSize(
+  source: SubscriptionSourceSizeFields,
+) {
   const size = subscriptionSourceSize(source)
   if (size === null) return source.type === 'youtube' ? 'Hidden' : EMPTY_VALUE
   return `${formatCount(size)} ${

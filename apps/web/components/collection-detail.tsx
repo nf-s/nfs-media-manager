@@ -49,7 +49,11 @@ import {
   TableState,
 } from '@repo/ui/components/ui/table'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
+import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { useNestedGridDensity } from '@/hooks/useGridDensity'
+import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
+import { collectionPlaceholders } from '@/utils/detail-placeholders/collection'
+import { detailRequestSignal } from '@/utils/detail-request'
 import {
   collectionBrowseHref,
   collectionItemsHref,
@@ -244,7 +248,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
     queryKey: [...queryKey, 'sources'],
     queryFn: ({ signal }) =>
       fetchApiData(apiBaseUrl, `${path}?size=1&includeSources=true`, schema, {
-        signal,
+        signal: detailRequestSignal(signal),
       }),
     ...clientQueryDefaults,
     retry: false,
@@ -288,6 +292,12 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
     },
   })
   const providers = scanProviders.data?.providers ?? []
+  const placeholder = useDetailPlaceholder(
+    collectionPlaceholders[mediaType],
+    id,
+    summary === undefined,
+  )
+  usePlaceholderCrumb({ title: placeholder?.name ?? '' })
   const sourceLinks = sources.data?.sourceLinks ?? []
   const sourceLabels = new Map<string, number>()
   for (const { providerLabel } of sourceLinks)
@@ -615,25 +625,31 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
       )}
     </ResultFeedbackScope>
   )
-  if (!summary && (showSources ? sources.isError : query.isError))
-    return (
-      <CreatorDetailState
-        retry={() => (showSources ? sources.refetch() : query.retry())}
-        subject="collection"
-      />
+  const art = (
+    <DetailArt
+      src={null}
+      ratio={ratio}
+      fallback={<Library className="ds-i" aria-hidden="true" />}
+    />
+  )
+  if (!summary && (showSources ? sources.isError : query.isError)) {
+    const retry = () => (showSources ? sources.refetch() : query.retry())
+    // The row's name stays, without the tabs or anything that acts.
+    return placeholder ? (
+      <article className="dtl-detail">
+        <CreatorDetailState partial retry={retry} subject="collection" />
+        <DetailHeader art={art} kind="Collection" title={placeholder.name} />
+      </article>
+    ) : (
+      <CreatorDetailState retry={retry} subject="collection" />
     )
+  }
   return (
     <article className="dtl-detail">
       <DetailHeader
-        art={
-          <DetailArt
-            src={null}
-            ratio={ratio}
-            fallback={<Library className="ds-i" aria-hidden="true" />}
-          />
-        }
+        art={art}
         kind="Collection"
-        title={summary?.name ?? 'Collection'}
+        title={summary?.name ?? placeholder?.name ?? 'Collection'}
         facts={[
           summary ? formatItemCount(collectionCount(summary), countNoun) : null,
         ]}

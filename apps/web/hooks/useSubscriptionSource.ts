@@ -7,6 +7,7 @@ import {
 } from '@repo/schemas/subscriptions'
 import { useConfig } from '@/components/providers'
 import { fetchApiData } from '@/utils/api'
+import { detailRequestSignal, detailRetry } from '@/utils/detail-request'
 import { subscriptionLibraryPages } from '@/utils/subscriptions'
 
 /** One channel, podcast or show; its ID alone finds it, the library names the cache entry. */
@@ -23,8 +24,9 @@ export function useSubscriptionSource(
             apiBaseUrl,
             `/api/v1/subscriptions/sources/${encodeURIComponent(id)}?size=1`,
             SubscriptionSourceDetailSchema,
-            { signal },
+            { signal: detailRequestSignal(signal) },
           )
       : skipToken,
+    retry: detailRetry,
   })
 }

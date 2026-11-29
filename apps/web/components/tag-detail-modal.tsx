@@ -1,8 +1,14 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { X } from 'lucide-react'
+import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
+import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
+import {
+  tagPlaceholder,
+  type TagPlaceholder,
+} from '@/utils/detail-placeholders/tag'
 import {
   formatTagName,
   TagDetailSchema,
@@ -279,6 +285,70 @@ function TagHierarchySections({ detail }: { detail: TagDetailData }) {
   )
 }
 
+/**
+ * The header. A tags table row holds every fact but the subtag count; a
+ * hierarchy node has no track or source count.
+ */
+function TagHeader({
+  tag,
+  subtags,
+  actions,
+}: {
+  tag: TagPlaceholder
+  subtags?: number
+  actions?: ReactNode
+}) {
+  const album = tag.mediaType === 'album'
+  return (
+    <DetailHeader
+      kind="Tag"
+      title={formatTagName(tag.name)}
+      by={album ? 'Album tag' : 'Film tag'}
+      facts={[
+        album
+          ? `${formatCount(tag.mediaCount)} albums`
+          : `${formatCount(tag.mediaCount)} items`,
+        album && 'trackCount' in tag
+          ? `${formatCount(tag.trackCount)} tracks`
+          : null,
+        'sourceCount' in tag ? `${formatCount(tag.sourceCount)} sources` : null,
+        subtags
+          ? formatItemCount(subtags, { one: 'subtag', other: 'subtags' })
+          : null,
+        tag.hidden ? <Status state="paused">Hidden</Status> : null,
+      ]}
+      actions={actions}
+    />
+  )
+}
+
+/**
+ * The detail before the API's record arrives: the header from the tag's row
+ * in a tags table or the hierarchy, with the rest loading or failed. Nothing
+ * here acts: management, the hierarchy sections, More and the tabs come with
+ * the record.
+ */
+function TagPlaceholderView({
+  tag,
+  failed,
+  retry,
+}: {
+  tag: TagPlaceholder
+  failed: boolean
+  retry: () => Promise<unknown>
+}) {
+  usePlaceholderCrumb({ title: formatTagName(tag.name) })
+  return (
+    <article className="dtl-detail">
+      {failed && <CreatorDetailState partial retry={retry} subject="tag" />}
+      <TagHeader tag={tag} />
+      {!failed && (
+        <CreatorDetailState partial pending retry={retry} subject="tag" />
+      )}
+    </article>
+  )
+}
+
 /** A tag in the shared detail drawer: its use, management and sources. */
 export function TagDetail({
   id,
@@ -304,8 +374,19 @@ export function TagDetail({
     },
   })
   const data = detail.firstPage?.summary
+  const placeholder = useDetailPlaceholder(
+    tagPlaceholder,
+    tagDetailId(mediaType, id),
+    data === undefined,
+  )
   if (!data)
-    return (
+    return placeholder ? (
+      <TagPlaceholderView
+        tag={placeholder}
+        failed={detail.isError}
+        retry={detail.retry}
+      />
+    ) : (
       <CreatorDetailState
         pending={!detail.isError}
         retry={detail.retry}
@@ -315,26 +396,9 @@ export function TagDetail({
   const library = data.tag.mediaType === 'album' ? 'albums' : 'films'
   return (
     <article className="dtl-detail">
-      <DetailHeader
-        kind="Tag"
-        title={formatTagName(data.tag.name)}
-        by={data.tag.mediaType === 'album' ? 'Album tag' : 'Film tag'}
-        facts={[
-          data.tag.mediaType === 'album'
-            ? `${formatCount(data.tag.mediaCount)} albums`
-            : `${formatCount(data.tag.mediaCount)} items`,
-          data.tag.mediaType === 'album'
-            ? `${formatCount(data.tag.trackCount)} tracks`
-            : null,
-          `${formatCount(data.tag.sourceCount)} sources`,
-          data.children.length
-            ? formatItemCount(data.children.length, {
-                one: 'subtag',
-                other: 'subtags',
-              })
-            : null,
-          data.tag.hidden ? <Status state="paused">Hidden</Status> : null,
-        ]}
+      <TagHeader
+        tag={data.tag}
+        subtags={data.children.length}
         actions={
           <>
             <DetailActionsSpacer />

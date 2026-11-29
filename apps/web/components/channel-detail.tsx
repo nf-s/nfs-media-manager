@@ -1,5 +1,6 @@
 'use client'
 
+import type { ReactNode } from 'react'
 import { Check, Radio, Tv } from 'lucide-react'
 import {
   type SubscriptionSourceDetail,
@@ -13,7 +14,14 @@ import {
 import { Section } from '@repo/ui/components/ds/facts'
 import { Button } from '@repo/ui/components/ui/button'
 import { TabsContent } from '@repo/ui/components/ui/tabs'
+import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
+import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { useSubscriptionSource } from '@/hooks/useSubscriptionSource'
+import {
+  channelPlaceholder,
+  showPlaceholder,
+  type SubscriptionSourcePlaceholder,
+} from '@/utils/detail-placeholders/subscription-source'
 import { browseStateKeys } from '@/utils/embedded-browse'
 import {
   formatSubscriptionSourceSize,
@@ -34,6 +42,125 @@ const channelTabs: readonly [ChannelTab, ...ChannelTab[]] = [
   'sources',
 ]
 
+/** A channel's or podcast's header; a sources row holds every field it shows. */
+function ChannelHeader({
+  source,
+  actions,
+}: {
+  source: SubscriptionSourcePlaceholder
+  actions?: ReactNode
+}) {
+  const isVideo = source.type === 'youtube'
+  return (
+    <DetailHeader
+      art={
+        <DetailArt
+          src={source.thumbnailUrl}
+          ratio="round"
+          fallback={<Tv className="ds-i" aria-hidden="true" />}
+        />
+      }
+      kind="Channel"
+      title={source.title}
+      facts={[
+        subscriptionTypeLabels[source.type],
+        source.type === 'youtube' ? source.handle : null,
+        formatSubscriptionSourceSize(source),
+        source.historyComplete ? null : 'Reading history',
+        source.inLibrary === false ? 'Outside library' : null,
+      ]}
+      links={
+        <ServiceIconLinks
+          links={[
+            {
+              provider: isVideo ? 'youtube' : 'spotify',
+              label: isVideo ? 'YouTube' : 'Spotify',
+              url: source.url,
+            },
+          ]}
+          itemTitle={source.title}
+        />
+      }
+      actions={actions}
+    />
+  )
+}
+
+/** A station show's header; a sources row holds every field it shows. */
+function ShowHeader({
+  source,
+  actions,
+}: {
+  source: SubscriptionSourcePlaceholder
+  actions?: ReactNode
+}) {
+  const station = subscriptionTypeLabels[source.type]
+  return (
+    <DetailHeader
+      art={
+        <DetailArt
+          src={source.thumbnailUrl}
+          fallback={<Radio className="ds-i" aria-hidden="true" />}
+        />
+      }
+      kind="Show"
+      title={source.title}
+      facts={[
+        station,
+        formatSubscriptionSourceSize(source),
+        source.historyComplete ? null : 'Reading history',
+        source.inLibrary === false ? 'Outside library' : null,
+      ]}
+      links={
+        <ServiceIconLinks
+          links={[{ provider: station, label: station, url: source.url }]}
+          itemTitle={source.title}
+        />
+      }
+      actions={actions}
+    />
+  )
+}
+
+/**
+ * The detail before the API's record arrives: the header and About of the
+ * channel's or show's row in the sources list, with the rest loading or
+ * failed. Nothing here acts: Subscribed, the library action, More, the tabs
+ * and the item list come with the record.
+ */
+function SourcePlaceholderView({
+  source,
+  library,
+  failed,
+  retry,
+}: {
+  source: SubscriptionSourcePlaceholder
+  library: SubscriptionLibrary
+  failed: boolean
+  retry: () => Promise<unknown>
+}) {
+  const subject = subscriptionLibraryPages[library].sources.one
+  usePlaceholderCrumb({ title: source.title })
+  return (
+    <article className="dtl-detail">
+      {failed && <CreatorDetailState partial retry={retry} subject={subject} />}
+      {library === 'mixes' ? (
+        <ShowHeader source={source} />
+      ) : (
+        <ChannelHeader source={source} />
+      )}
+      {source.description && (
+        <Section title="About" flush>
+          <p className="dtl-text">{source.description}</p>
+        </Section>
+      )}
+      {!failed && (
+        <CreatorDetailState partial pending retry={retry} subject={subject} />
+      )}
+    </article>
+  )
+}
+
 /** A channel or podcast in Subscriptions, or a station's show in Mixes. */
 export function ChannelDetail({
   id,
@@ -49,8 +176,20 @@ export function ChannelDetail({
   })
   const query = useSubscriptionSource(id, library)
   const page = subscriptionLibraryPages[library]
+  const placeholder = useDetailPlaceholder(
+    library === 'mixes' ? showPlaceholder : channelPlaceholder,
+    id,
+    query.data === undefined,
+  )
   if (!query.data)
-    return (
+    return placeholder ? (
+      <SourcePlaceholderView
+        source={placeholder}
+        library={library}
+        failed={query.isError}
+        retry={query.refetch}
+      />
+    ) : (
       <CreatorDetailState
         pending={query.isPending}
         retry={query.refetch}
@@ -83,35 +222,8 @@ export function ChannelDetail({
       {query.isRefetchError && (
         <CreatorDetailState stale retry={query.refetch} subject="channel" />
       )}
-      <DetailHeader
-        art={
-          <DetailArt
-            src={source.thumbnailUrl}
-            ratio="round"
-            fallback={<Tv className="ds-i" aria-hidden="true" />}
-          />
-        }
-        kind="Channel"
-        title={source.title}
-        facts={[
-          subscriptionTypeLabels[source.type],
-          source.type === 'youtube' ? source.handle : null,
-          formatSubscriptionSourceSize(source),
-          source.historyComplete ? null : 'Reading history',
-          source.inLibrary === false ? 'Outside library' : null,
-        ]}
-        links={
-          <ServiceIconLinks
-            links={[
-              {
-                provider: isVideo ? 'youtube' : 'spotify',
-                label: isVideo ? 'YouTube' : 'Spotify',
-                url: source.url,
-              },
-            ]}
-            itemTitle={source.title}
-          />
-        }
+      <ChannelHeader
+        source={source}
         actions={
           <>
             {source.subscribed !== false && (
@@ -213,27 +325,8 @@ function ShowDetail({
   return (
     <article className="dtl-detail">
       {stale && <CreatorDetailState stale retry={retry} subject="show" />}
-      <DetailHeader
-        art={
-          <DetailArt
-            src={source.thumbnailUrl}
-            fallback={<Radio className="ds-i" aria-hidden="true" />}
-          />
-        }
-        kind="Show"
-        title={source.title}
-        facts={[
-          station,
-          formatSubscriptionSourceSize(source),
-          source.historyComplete ? null : 'Reading history',
-          source.inLibrary === false ? 'Outside library' : null,
-        ]}
-        links={
-          <ServiceIconLinks
-            links={[{ provider: station, label: station, url: source.url }]}
-            itemTitle={source.title}
-          />
-        }
+      <ShowHeader
+        source={source}
         actions={
           <>
             <CatalogLibraryAction
