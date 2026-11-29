@@ -12,6 +12,7 @@ import { LibraryAction } from '@repo/ui/components/ds/library-action'
 import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
 import { ProviderMark } from '@repo/ui/components/ds/pill'
 import { BrowseActions } from '@repo/ui/components/ds/play'
+import { ToolbarToggle } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatCount, formatUntil } from '@repo/ui/lib/format'
 import {
@@ -58,6 +59,32 @@ export function ProviderSearchMark({
       size="sm"
       hidden
     />
+  )
+}
+
+/**
+ * Searches the provider as well: the toolbar's toggle, and the offer when the
+ * library has no results.
+ */
+export function ProviderSearchToggle({
+  provider,
+  pressed,
+  onPressedChange,
+}: {
+  provider: PlayableSearchProviderEntry
+  pressed: boolean
+  onPressedChange: (pressed: boolean) => void
+}) {
+  return (
+    <ToolbarToggle
+      icon={<ProviderSearchMark provider={provider} />}
+      aria-label={`Search ${provider.name}`}
+      title={`Search ${provider.name} as well · plays on your ${provider.name} devices`}
+      pressed={pressed}
+      onPressedChange={onPressedChange}
+    >
+      {provider.name}
+    </ToolbarToggle>
   )
 }
 
@@ -234,13 +261,15 @@ function ProviderResultRow({
   )
 }
 
-/** Why a provider answered without results, with where to fix it. */
+/** Why a provider answered without results, with where to fix it or Retry. */
 function ProviderStatusNotice({
   provider,
   response,
+  onRetry,
 }: {
   provider: PlayableSearchProviderEntry
   response: ProviderSearchResponse
+  onRetry: () => Promise<unknown>
 }) {
   const open = (
     <Button size="xs" variant="link" asChild>
@@ -260,7 +289,7 @@ function ProviderStatusNotice({
       )
     case 'cooldown':
       return (
-        <Notice>
+        <Notice action={<RetryButton onClick={onRetry} />}>
           {response.retryAt
             ? `${provider.name} requests are paused until ${formatUntil(response.retryAt)}.`
             : `${provider.name} requests are paused. Try again shortly.`}
@@ -329,7 +358,13 @@ export function ProviderSearchSection({
       </List>
     )
   else if (response && response.status !== 'ok')
-    body = <ProviderStatusNotice provider={provider} response={response} />
+    body = (
+      <ProviderStatusNotice
+        provider={provider}
+        response={response}
+        onRetry={onRetry}
+      />
+    )
   else if (rows.length)
     body = (
       <List compact>

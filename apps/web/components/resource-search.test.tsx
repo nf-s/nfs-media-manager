@@ -746,6 +746,12 @@ test('Spotify says why it cannot search, or that a search failed', () => {
   const retryAt = '2026-11-29T14:20:00.000Z'
   const paused = status({ status: 'cooldown', retryAt })
   assert.match(paused, /<span class="ds-muted">Paused<\/span>/)
+  assert.match(
+    paused,
+    /paused until [^<]*<\/span><button[^>]*>.*Retry<\/button>/,
+  )
+  assert.doesNotMatch(offline, />Retry</)
+  assert.doesNotMatch(market, />Retry</)
   assert.ok(
     paused.includes(
       `<span>Spotify requests are paused until ${formatUntil(retryAt)}.</span>`,
@@ -785,7 +791,7 @@ test('no library results offer Spotify while it is off, and head its section whi
   const off = results({ text: 'zzz', response: none, groups: [] })
   assert.match(
     off,
-    /<strong>No results for “zzz”<\/strong><span>Searched the library only\.<\/span><span class="ds-actions"><button[^>]*>.*Include outside library<\/button><button[^>]*aria-label="Search Spotify"[^>]*><span class="ds-logo"[^>]*><\/span>Spotify<\/button><\/span>/,
+    /<strong>No results for “zzz”<\/strong><span>Searched the library only\.<\/span><span class="ds-actions"><button[^>]*>.*Include outside library<\/button><button[^>]*aria-pressed="false"[^>]*aria-label="Search Spotify"[^>]*title="Search Spotify as well · plays on your Spotify devices"[^>]*><span class="ds-logo"[^>]*><\/span>Spotify<\/button><\/span>/,
   )
   const outside = results({
     text: 'zzz',

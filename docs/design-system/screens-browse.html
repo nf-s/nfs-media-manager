@@ -654,7 +654,7 @@
                         D.searchScreen({
                           query: 'paper',
                           provider: true,
-                          status: '8 results',
+                          status: '1 result',
                           body:
                             group('Albums', '1', [
                               D.searchRow(it('album', 'Paper Moons', 2), {
@@ -671,7 +671,7 @@
                         D.searchScreen({
                           query: 'paper',
                           provider: true,
-                          status: '8 results',
+                          status: '1 result',
                           body:
                             group('Albums', '1', [
                               D.searchRow(it('album', 'Paper Moons', 2), {
@@ -699,7 +699,7 @@
                               action: `<span class="ds-actions">${btn(
                                 'Include outside library',
                                 { icon: 'library' },
-                              )}${btn('Spotify', { lead: spotifyMark, aria: 'Search Spotify' })}</span>`,
+                              )}${D.toolbarToggle('Spotify', { lead: spotifyMark, aria: 'Search Spotify', title: 'Search Spotify as well · plays on your Spotify devices', pressed: false })}</span>`,
                             },
                           ),
                         }),
@@ -711,7 +711,7 @@
                         D.searchScreen({
                           query: 'paper sat',
                           provider: true,
-                          status: '1 on Spotify',
+                          status: '0 results · 1 on Spotify',
                           body:
                             D.state('No results in the library', '', {
                               size: 'sm',
@@ -735,8 +735,10 @@
                         `<div class="g-phone-scroll" data-touch>${D.searchScreen(
                           {
                             query: 'paper',
+                            outside: true,
                             provider: true,
-                            status: '8 results · 14 on Spotify',
+                            status:
+                              '9 results · 1 outside library · 14 on Spotify',
                             notice: D.notice(
                               'The search index is still being built, so some results can be missing.',
                             ),

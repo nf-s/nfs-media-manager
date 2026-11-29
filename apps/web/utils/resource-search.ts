@@ -27,6 +27,7 @@ import { personRoleLabels } from './creator-browse'
 import type { DetailTarget } from './detail-inspector'
 import { smartPlaylistHref } from './library-playlists'
 import { playlistSourceLabel } from './playlist-sync'
+import { clientCacheStaleTime } from './query-cache'
 import { browseRequestSignal } from './virtual-browse'
 
 /** The Search page, where the app root and every new workspace tab open. */
@@ -464,7 +465,12 @@ export function fetchProviderSearch(
   )
 }
 
-/** Asked only while the provider's toggle is on and the text is long enough. */
+/**
+ * Asked only while the provider's toggle is on and the text is long enough.
+ * An answer without results (paused, not connected, market needed) is stale
+ * at once, so switching the toggle on, reopening the page or retyping the
+ * text asks again.
+ */
 export function providerSearchOptions(
   apiBaseUrl: string,
   request: ProviderSearchRequest,
@@ -476,7 +482,36 @@ export function providerSearchOptions(
       fetchProviderSearch(apiBaseUrl, request, signal),
     enabled: on && request.q.length >= PROVIDER_SEARCH_MIN_LENGTH,
     retry: false,
+    staleTime: ({
+      state,
+    }: {
+      state: { data: ProviderSearchResponse | undefined }
+    }) => (state.data?.status === 'ok' ? clientCacheStaleTime : 0),
   }
+}
+
+/** What Enter does on the highlighted row. */
+export type SearchEnterAction = 'ignore' | 'background-tab' | 'click'
+
+/**
+ * Enter opens the highlighted row with its own link; Alt+Enter opens a
+ * library row in a background tab. A provider's row opens the provider in a
+ * new browser tab either way. Enter with any other modifier is left alone.
+ */
+export function searchEnterAction({
+  workspaceTabGesture,
+  otherModifier,
+  opensNewBrowserTab,
+}: {
+  /** The key event is the workspace-tab gesture (Alt+Enter). */
+  workspaceTabGesture: boolean
+  /** Alt, Ctrl, Meta or Shift is held. */
+  otherModifier: boolean
+  /** The row's link opens in a new browser tab. */
+  opensNewBrowserTab: boolean
+}): SearchEnterAction {
+  if (!workspaceTabGesture && otherModifier) return 'ignore'
+  return workspaceTabGesture && !opensNewBrowserTab ? 'background-tab' : 'click'
 }
 
 /** What a provider's section shows. */

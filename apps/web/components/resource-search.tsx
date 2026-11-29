@@ -28,11 +28,7 @@ import type {
 import { Section } from '@repo/ui/components/ds/facts'
 import { Notice, State } from '@repo/ui/components/ds/feedback'
 import { List } from '@repo/ui/components/ds/list-row'
-import {
-  Toolbar,
-  ToolbarCount,
-  ToolbarToggle,
-} from '@repo/ui/components/ds/toolbar'
+import { Toolbar, ToolbarCount } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatCount } from '@repo/ui/lib/format'
 import { usePhoneWidth } from '@/hooks/useGridDensity'
@@ -49,6 +45,7 @@ import {
   rememberOpened,
   resourceSearchGroupKey,
   resourceSearchOptions,
+  searchEnterAction,
   searchGroupLabel,
   searchOutsideTotal,
   searchPageHref,
@@ -70,8 +67,8 @@ import { LibraryScopeToggle } from './library-scope-controls'
 import { useConfig } from './providers'
 import { SearchResultRow } from './resource-search-row'
 import {
-  ProviderSearchMark,
   ProviderSearchSection,
+  ProviderSearchToggle,
 } from './resource-search-provider'
 
 /** The rows a group shows: its first results, or every page with Show all. */
@@ -206,15 +203,12 @@ function LibraryResults({
               </Button>
             )}
             {playableSearchProviders.map((provider) => (
-              <Button
+              <ProviderSearchToggle
                 key={provider.id}
-                type="button"
-                aria-label={`Search ${provider.name}`}
-                onClick={() => onSearchProvider(provider)}
-              >
-                <ProviderSearchMark provider={provider} />
-                {provider.name}
-              </Button>
+                provider={provider}
+                pressed={false}
+                onPressedChange={() => onSearchProvider(provider)}
+              />
             ))}
           </span>
         }
@@ -538,17 +532,17 @@ export function ResourceSearch() {
       .getElementById(rowId(highlighted))
       ?.querySelector<HTMLAnchorElement>('a.ds-row-title')
     if (!link) return
-    const gesture = isWorkspaceTabGesture(event.nativeEvent)
-    if (
-      !gesture &&
-      (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
-    )
-      return
+    const action = searchEnterAction({
+      workspaceTabGesture: isWorkspaceTabGesture(event.nativeEvent),
+      otherModifier:
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey,
+      opensNewBrowserTab: link.target === '_blank',
+    })
+    if (action === 'ignore') return
     event.preventDefault()
     // The row's own link opens it, so a background tab takes the same
-    // Alt gesture as a click on the title. A provider's row opens the
-    // provider in a new tab either way: it has no page in the app.
-    if (gesture && link.target !== '_blank')
+    // Alt gesture as a click on the title.
+    if (action === 'background-tab')
       link.dispatchEvent(
         new MouseEvent('click', {
           bubbles: true,
@@ -614,16 +608,12 @@ export function ResourceSearch() {
               }
             />
             {playableSearchProviders.map((provider) => (
-              <ToolbarToggle
+              <ProviderSearchToggle
                 key={provider.id}
-                icon={<ProviderSearchMark provider={provider} />}
-                aria-label={`Search ${provider.name}`}
-                title={`Search ${provider.name} as well · plays on your ${provider.name} devices`}
+                provider={provider}
                 pressed={page.providers.includes(provider.id)}
                 onPressedChange={(on) => toggleProvider(provider.id, on)}
-              >
-                {provider.name}
-              </ToolbarToggle>
+              />
             ))}
           </Toolbar>
           <div className="search-status">

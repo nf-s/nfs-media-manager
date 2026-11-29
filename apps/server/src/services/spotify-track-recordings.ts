@@ -190,7 +190,12 @@ export async function storeConfirmedRecording(
         and position.album_media_item_id = library_track.album_media_item_id)`)
 }
 
-type TrackMatch = { id: string; hidden: boolean; inLibrary: boolean }
+type TrackMatch = {
+  id: string
+  hidden: boolean
+  inLibrary: boolean
+  hasArtists: boolean
+}
 
 export async function findManualTrackMatches(
   spotifyIds: string[],
@@ -203,6 +208,7 @@ export async function findManualTrackMatches(
       inLibrary: mediaItem.inLibrary,
       spotifyId: libraryTrack.spotifyTrackId,
       hidden: sql<boolean>`coalesce(${mediaItem.metadata}->>'legacyHidden' = 'true', false)`,
+      hasArtists: sql<boolean>`exists (select 1 from media_credit c where c.media_item_id = ${mediaItem.id} and c.role = 'artist')`,
     })
     .from(libraryTrack)
     .innerJoin(mediaItem, eq(mediaItem.id, libraryTrack.mediaItemId))
@@ -227,22 +233,32 @@ export function existingManualTrack(
 
 export async function storeManualTrack(
   candidate: SpotifyTrackSearchCandidate & { releaseDate: string | null },
+  ownerId?: string,
 ): Promise<ManualMediaAddResult> {
   return db.transaction(async (tx) => {
     await lockLibraryTrackWrites(tx)
-    return storeManualTrackInTransaction(tx, candidate)
+    return storeManualTrackInTransaction(tx, candidate, ownerId)
   })
 }
 
 export async function storeManualTrackInTransaction(
   tx: Transaction,
   candidate: SpotifyRecording & { releaseDate: string | null },
+  ownerId?: string,
 ): Promise<ManualMediaAddResult> {
   const spotifyId = candidate.spotifyTrackId
   const match = (await findManualTrackMatches([spotifyId], tx)).get(spotifyId)
   const existing = existingManualTrack(match)
   if (existing) return existing
-  if (match) return promoteCatalogMediaInTransaction(tx, match.id)
+  if (match) {
+    // Playback records a track by artist names alone; the provider's artists fill it.
+    if (!match.hasArtists)
+      await storeConfirmedRecording(tx, match.id, candidate, {
+        addedAt: new Date(),
+        releaseDate: candidate.releaseDate,
+      })
+    return promoteCatalogMediaInTransaction(tx, match.id, ownerId)
+  }
   const resolved = (await resolveSpotifyTrackIds(tx, [candidate])).get(
     spotifyId,
   )

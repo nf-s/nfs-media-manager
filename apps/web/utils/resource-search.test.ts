@@ -30,6 +30,7 @@ import {
   recentLimit,
   rememberOpened,
   resourceSearchOptions,
+  searchEnterAction,
   searchOutsideTotal,
   searchPageHref,
   searchResponseTotal,
@@ -758,4 +759,67 @@ test('a failed provider search is not retried on its own', async (t) => {
   await flush()
   assert.equal(observer.getCurrentResult().isError, true)
   assert.equal(calls.mock.callCount(), 1)
+})
+
+test('an answer other than results is asked again when the toggle is switched on again; results are kept', async (t) => {
+  const past = '2026-11-29T14:20:00.000Z'
+  const cases = [
+    { answer: { status: 'cooldown' as const, retryAt: past }, calls: 2 },
+    { answer: { status: 'not-connected' as const }, calls: 2 },
+    { answer: { status: 'market-required' as const }, calls: 2 },
+    { answer: {}, calls: 1 },
+  ]
+  for (const { answer, calls: expected } of cases) {
+    const calls = t.mock.method(globalThis, 'fetch', async () =>
+      Response.json({
+        statusCode: 200,
+        message: 'ok',
+        data: spotifyAnswer('paper', 0, answer),
+      }),
+    )
+    const client = new QueryClient({
+      defaultOptions: { queries: clientQueryDefaults },
+    })
+    client.mount()
+    const options = (on: boolean) =>
+      providerSearchOptions(
+        API,
+        { provider: 'spotify', q: 'paper', libraryScope: 'library' },
+        on,
+      )
+    const observer = new QueryObserver(client, options(true))
+    const unsubscribe = observer.subscribe(() => undefined)
+    await flush()
+    observer.setOptions(options(false))
+    await flush()
+    observer.setOptions(options(true))
+    await flush()
+    unsubscribe()
+    client.clear()
+    client.unmount()
+    assert.equal(calls.mock.callCount(), expected, answer.status ?? 'ok')
+    calls.mock.restore()
+  }
+})
+
+test('Enter opens the highlighted row; Alt+Enter opens a library row in a background tab', () => {
+  const enter = (
+    workspaceTabGesture: boolean,
+    otherModifier: boolean,
+    opensNewBrowserTab: boolean,
+  ) =>
+    searchEnterAction({
+      workspaceTabGesture,
+      otherModifier,
+      opensNewBrowserTab,
+    })
+  // Library row: Enter, then Alt+Enter (Alt counts as a modifier too).
+  assert.equal(enter(false, false, false), 'click')
+  assert.equal(enter(true, true, false), 'background-tab')
+  // Spotify row: a new browser tab either way, never the background-tab path.
+  assert.equal(enter(false, false, true), 'click')
+  assert.equal(enter(true, true, true), 'click')
+  // Enter with another modifier is left alone.
+  assert.equal(enter(false, true, false), 'ignore')
+  assert.equal(enter(false, true, true), 'ignore')
 })

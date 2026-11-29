@@ -189,6 +189,7 @@ import {
   readCatalogMembership,
   searchManualMedia,
 } from '@/services/manual-add'
+import { observePlaybackCatalog } from '@/services/playback-catalog'
 import { removeOrphanTracks } from '@/services/album-library-tracks'
 import { refreshTrackAddedDates } from '@/services/spotify-playlists'
 import { trackSourcesExpression } from '@/services/track-values'
@@ -537,6 +538,50 @@ describe('manual Spotify tracks', () => {
     expect((await searchManualMedia({ ...search, page: 2 })).items).toEqual([
       { ...expectedItem, mediaItemId: albumTrack?.mediaItemId },
     ])
+  })
+
+  it('reads the artists of a track that playback recorded by artist name alone', async () => {
+    // What the queue and the player send for a track played from a provider row.
+    const {
+      items: [observed],
+    } = await observePlaybackCatalog({
+      operation: 'playback-queue',
+      items: [
+        {
+          kind: 'track',
+          spotifyId: spotifyTrackId,
+          title: 'Opening',
+          album: { title: 'Example Album', spotifyId: spotifyAlbumId },
+          artists: [{ name: 'Example Artist' }],
+        },
+      ],
+    })
+    if (!observed) throw new Error('Missing playback observation')
+    const { id } = observed.item
+    expect(observed.item.inLibrary).toBe(false)
+    expect(await databaseClient.select().from(schema.mediaCredit)).toEqual([])
+    request.mockClear()
+
+    expect(
+      await addManualMedia({ mediaType: 'track', externalId: spotifyTrackId }),
+    ).toEqual({ mediaItemId: id, created: true })
+    expect(
+      request.mock.calls.map(([input]) => new URL(input).pathname),
+    ).toContain(`/v1/tracks/${spotifyTrackId}`)
+    const credits = await databaseClient
+      .select({ name: schema.artist.name })
+      .from(schema.mediaCredit)
+      .innerJoin(
+        schema.artist,
+        eq(schema.artist.id, schema.mediaCredit.artistId),
+      )
+      .where(eq(schema.mediaCredit.mediaItemId, id))
+    expect(credits).toEqual([{ name: 'Example Artist' }])
+    const [item] = await databaseClient
+      .select({ inLibrary: schema.mediaItem.inLibrary })
+      .from(schema.mediaItem)
+      .where(eq(schema.mediaItem.id, id))
+    expect(item?.inLibrary).toBe(true)
   })
 
   it('recognizes a saved recording under the original ID of a relinked Spotify result', async () => {

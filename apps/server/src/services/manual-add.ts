@@ -593,7 +593,8 @@ async function addManualSpotifyTrack(spotifyId: string, userId: string | null) {
   const match = (await findManualTrackMatches([spotifyId])).get(spotifyId)
   const existing = existingManualTrack(match)
   if (existing) return existing
-  if (match)
+  // A known recording without artists is read from Spotify like a first add.
+  if (match?.hasArtists)
     return db.transaction((tx) =>
       promoteCatalogMediaInTransaction(tx, match.id, userId ?? undefined),
     )
@@ -609,7 +610,7 @@ async function addManualSpotifyTrack(spotifyId: string, userId: string | null) {
       return candidate
     },
   )
-  return storeManualTrack(track)
+  return storeManualTrack(track, userId ?? undefined)
 }
 
 async function libraryMatches(
