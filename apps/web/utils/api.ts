@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { SONOS_PAGE_HEADER } from '@repo/schemas/sonos'
 import { playerClientId } from './player-client'
 import { changesLibraryRows, deviceSeam } from './device-store/seam'
+import { beginLibraryWrite } from './library-writes'
 
 let sonosPage: string | undefined
 
@@ -56,10 +57,10 @@ export async function fetchApiData<TSchema extends z.ZodTypeAny>(
       return parsed.data
     }
   }
-  const settle =
-    device && method !== 'GET' && method !== 'HEAD' && changesLibraryRows(path)
-      ? device.beginWrite(path)
-      : undefined
+  const writes =
+    method !== 'GET' && method !== 'HEAD' && changesLibraryRows(path)
+  const settle = device && writes ? device.beginWrite(path) : undefined
+  const settleRows = writes ? beginLibraryWrite() : undefined
   try {
     return await requestApiData(apiBaseUrl, path, dataSchema, errorData, init, {
       onAnswer,
@@ -75,6 +76,7 @@ export async function fetchApiData<TSchema extends z.ZodTypeAny>(
     })
   } finally {
     settle?.()
+    settleRows?.()
   }
 }
 

@@ -1,8 +1,9 @@
 'use client'
 
 import { useSearchParams } from 'next/navigation'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useDetailPerformance } from '@/hooks/useDetailPerformance'
+import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { useQuery } from '@tanstack/react-query'
 import { musicDisplayTags } from '@repo/schemas/music-tags'
 import {
@@ -18,6 +19,7 @@ import {
   trackSpotifyMatchLabels,
   type TrackDetail,
   type TrackFact,
+  type TrackListItem,
 } from '@repo/schemas/tracks'
 import { formatMusicalKey, type KeyNotation } from '@repo/schemas/musical-keys'
 import { formatTagName } from '@repo/schemas/tags'
@@ -34,6 +36,15 @@ import {
 } from '@repo/ui/lib/format'
 import { useConfig } from './providers'
 import { fetchApiData } from '@/utils/api'
+import { detailRequestSignal, detailRetry } from '@/utils/detail-request'
+import {
+  trackPlaceholder,
+  type TrackPlaceholder,
+} from '@/utils/detail-placeholders/track'
+import {
+  trackAlbumName,
+  trackAlbumReference,
+} from '@/utils/track-album-notices'
 import { providerLabel } from '@/utils/field-provenance'
 import { trackServiceLinks } from '@/utils/track-links'
 import { useKeyNotation } from '@/utils/key-notation'
@@ -45,6 +56,8 @@ import {
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import type { BrowseFilterHref } from '@/utils/browse-items'
 import { CreatorDetailState } from './creator-detail-state'
+import { useInspectorPage } from './detail-inspector-context'
+import { DetailLink } from './detail-link'
 
 import { DetailTabs, FilterPill, useDetailTab } from './detail-frame'
 import { TrackDetailHeader } from './track-detail-header'
@@ -381,6 +394,148 @@ function TrackTags({
   )
 }
 
+/** The Overview's figures; a list row holds them all. */
+function trackStats(
+  item: Pick<TrackListItem, 'scrobbles' | 'lastListenedAt' | 'dateAdded'>,
+) {
+  return [
+    { label: 'scrobbles', value: formatCount(item.scrobbles) },
+    { label: 'last played', value: formatDate(item.lastListenedAt) },
+    { label: 'added', value: formatDate(item.dateAdded) },
+  ]
+}
+
+/** The album's and artists' tags shown beside the track's own; a list row holds them. */
+function trackTagGroups(item: Pick<TrackListItem, 'albumTags' | 'artistTags'>) {
+  const artistTags = musicDisplayTags(item.albumTags, item.artistTags)
+    .filter((tag) => tag.source === 'artist')
+    .map((tag) => tag.name)
+  return [
+    {
+      label: 'Album tags',
+      field: 'albumTag',
+      values: item.albumTags,
+    },
+    {
+      label: 'Artist tags',
+      field: 'artistTag',
+      values: artistTags,
+    },
+  ].filter((group) => group.values.length > 0)
+}
+
+/**
+ * The Details facts. A list row holds every field but the providers' tempo
+ * and key (`facts`) and every recorded ISRC (`isrcs`), which only the API's
+ * record has.
+ */
+function TrackDetailFacts({
+  item,
+  facts = [],
+  isrcs = [],
+  onFilter,
+  filterHref,
+}: {
+  item: Pick<
+    TrackListItem,
+    | 'durationSec'
+    | 'releaseDate'
+    | 'dateAdded'
+    | 'isrc'
+    | 'sources'
+    | 'spotifyMatch'
+  >
+  facts?: TrackDetail['facts']
+  isrcs?: TrackDetail['isrcs']
+  onFilter?: OnFilter
+  filterHref: BrowseFilterHref
+}) {
+  const notation = useKeyNotation()
+  const factItems = facts.length
+    ? [
+        {
+          label: 'Tempo',
+          value: <TrackFactValues facts={facts} value={factTempo} />,
+        },
+        {
+          label: 'Key',
+          value: (
+            <TrackFactValues
+              facts={facts}
+              value={(fact) => factKey(fact, notation)}
+            />
+          ),
+        },
+      ]
+    : []
+  return (
+    <Facts
+      items={[
+        {
+          label: 'Length',
+          value: formatTrackLength(
+            item.durationSec === null ? null : item.durationSec * 1000,
+          ),
+        },
+        ...factItems,
+        {
+          label: 'Released',
+          value: item.releaseDate?.slice(0, 10) ?? EMPTY_VALUE,
+        },
+        { label: 'Added', value: formatDate(item.dateAdded) },
+        {
+          label: 'ISRC',
+          value: isrcs.length ? (
+            isrcs.map((code) => {
+              const providers = code.providers
+                .map((provider) => providerLabel(provider))
+                .join(', ')
+              return (
+                <div
+                  key={code.isrc}
+                  className="ds-truncate"
+                  title={`${code.isrc} ${providers}`}
+                >
+                  <span className="ds-mono">{code.isrc}</span>{' '}
+                  <span className="ds-muted">{providers}</span>
+                </div>
+              )
+            })
+          ) : item.isrc ? (
+            <span className="ds-mono">{item.isrc}</span>
+          ) : (
+            EMPTY_VALUE
+          ),
+        },
+        {
+          label: 'Source',
+          value: item.sources.length ? (
+            <FilterValues
+              field="source"
+              values={item.sources.map((source) => trackSourceLabels[source])}
+              onFilter={onFilter}
+              filterHref={filterHref}
+            />
+          ) : (
+            EMPTY_VALUE
+          ),
+        },
+        {
+          label: 'Spotify match',
+          value: (
+            <FilterValues
+              field="spotifyMatch"
+              values={[trackSpotifyMatchLabels[item.spotifyMatch]]}
+              onFilter={onFilter}
+              filterHref={filterHref}
+            />
+          ),
+        },
+      ]}
+    />
+  )
+}
+
 function TrackOverview({
   item,
   albumAddition,
@@ -398,43 +553,11 @@ function TrackOverview({
   showSources: () => void
   sourcesHref: string
 }) {
-  const notation = useKeyNotation()
-  const facts = item.facts.length
-    ? [
-        {
-          label: 'Tempo',
-          value: <TrackFactValues facts={item.facts} value={factTempo} />,
-        },
-        {
-          label: 'Key',
-          value: (
-            <TrackFactValues
-              facts={item.facts}
-              value={(fact) => factKey(fact, notation)}
-            />
-          ),
-        },
-      ]
-    : []
-  const artistTags = musicDisplayTags(item.albumTags, item.artistTags)
-    .filter((tag) => tag.source === 'artist')
-    .map((tag) => tag.name)
   const sourcesLabel =
     item.spotifyMatch === 'unmatched' && !item.spotifyAlternate
       ? 'Match to Spotify'
       : 'View source details'
-  const tags = [
-    {
-      label: 'Album tags',
-      field: 'albumTag',
-      values: item.albumTags,
-    },
-    {
-      label: 'Artist tags',
-      field: 'artistTag',
-      values: artistTags,
-    },
-  ].filter((group) => group.values.length > 0)
+  const tags = trackTagGroups(item)
   return (
     <div className="dtl-overview">
       <div className="dtl-main">
@@ -443,11 +566,7 @@ function TrackOverview({
             kind="track"
             id={item.id}
             trendOn="scrobbles"
-            items={[
-              { label: 'scrobbles', value: formatCount(item.scrobbles) },
-              { label: 'last played', value: formatDate(item.lastListenedAt) },
-              { label: 'added', value: formatDate(item.dateAdded) },
-            ]}
+            items={trackStats(item)}
           />
         </Section>
         <ListeningTrend kind="track" id={item.id} />
@@ -483,71 +602,12 @@ function TrackOverview({
             </Button>
           }
         >
-          <Facts
-            items={[
-              {
-                label: 'Length',
-                value: formatTrackLength(
-                  item.durationSec === null ? null : item.durationSec * 1000,
-                ),
-              },
-              ...facts,
-              {
-                label: 'Released',
-                value: item.releaseDate?.slice(0, 10) ?? EMPTY_VALUE,
-              },
-              { label: 'Added', value: formatDate(item.dateAdded) },
-              {
-                label: 'ISRC',
-                value: item.isrcs.length ? (
-                  item.isrcs.map((code) => {
-                    const providers = code.providers
-                      .map((provider) => providerLabel(provider))
-                      .join(', ')
-                    return (
-                      <div
-                        key={code.isrc}
-                        className="ds-truncate"
-                        title={`${code.isrc} ${providers}`}
-                      >
-                        <span className="ds-mono">{code.isrc}</span>{' '}
-                        <span className="ds-muted">{providers}</span>
-                      </div>
-                    )
-                  })
-                ) : item.isrc ? (
-                  <span className="ds-mono">{item.isrc}</span>
-                ) : (
-                  EMPTY_VALUE
-                ),
-              },
-              {
-                label: 'Source',
-                value: item.sources.length ? (
-                  <FilterValues
-                    field="source"
-                    values={item.sources.map(
-                      (source) => trackSourceLabels[source],
-                    )}
-                    onFilter={onFilter}
-                    filterHref={filterHref}
-                  />
-                ) : (
-                  EMPTY_VALUE
-                ),
-              },
-              {
-                label: 'Spotify match',
-                value: (
-                  <FilterValues
-                    field="spotifyMatch"
-                    values={[trackSpotifyMatchLabels[item.spotifyMatch]]}
-                    onFilter={onFilter}
-                    filterHref={filterHref}
-                  />
-                ),
-              },
-            ]}
+          <TrackDetailFacts
+            item={item}
+            facts={item.facts}
+            isrcs={item.isrcs}
+            onFilter={onFilter}
+            filterHref={filterHref}
           />
         </Section>
       </div>
@@ -571,16 +631,31 @@ export default function TrackDetailView({
   const { apiBaseUrl } = useConfig()
   const detail = useQuery({
     queryKey: ['track', id],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
         `/api/v1/tracks/${encodeURIComponent(id)}`,
         TrackDetailSchema,
+        { signal: detailRequestSignal(signal) },
       ),
+    retry: detailRetry,
   })
+  const placeholder = useDetailPlaceholder(
+    trackPlaceholder,
+    id,
+    detail.data === undefined,
+  )
   useDetailPerformance('tracks', id, detail)
   if (!detail.data)
-    return (
+    return placeholder ? (
+      <TrackPlaceholderView
+        track={placeholder}
+        failed={detail.isError}
+        retry={() => detail.refetch()}
+        onFilter={onFilter}
+        filterHref={filterHref}
+      />
+    ) : (
       <CreatorDetailState
         pending={detail.isPending}
         retry={() => detail.refetch()}
@@ -597,6 +672,105 @@ export default function TrackDetailView({
       stale={detail.isRefetchError}
       retry={() => detail.refetch()}
     />
+  )
+}
+
+/**
+ * The detail before the API's record arrives: the header and the Overview
+ * fields of the track's list row, in the Overview's order, with the rest
+ * loading or failed. Nothing here writes or plays: those controls, the tabs
+ * and More come with the record.
+ */
+function TrackPlaceholderView({
+  track,
+  failed,
+  retry,
+  onFilter,
+  filterHref,
+}: {
+  track: TrackPlaceholder
+  failed: boolean
+  retry: () => Promise<unknown>
+  onFilter?: OnFilter
+  filterHref: BrowseFilterHref
+}) {
+  const setCrumb = useInspectorPage()?.setCrumb
+  useEffect(() => {
+    if (setCrumb) setCrumb({ title: track.title })
+  }, [setCrumb, track.title])
+  const reference = trackAlbumReference(track)
+  const albumName = trackAlbumName(track, reference)
+  const album =
+    albumName &&
+    (reference.openBySpotify ? (
+      albumName
+    ) : reference.album ? (
+      <DetailLink kind="album" id={reference.album.id}>
+        {albumName}
+      </DetailLink>
+    ) : track.albumName ? (
+      <span {...albumShortcut(track.albumName, filterHref)}>
+        {track.albumName}
+      </span>
+    ) : null)
+  return (
+    <article className="dtl-detail">
+      {failed && <CreatorDetailState partial retry={retry} subject="track" />}
+      <TrackDetailHeader
+        track={track}
+        withPlay={false}
+        artistHref={(value) => filterHref({ field: 'artist', value })}
+        album={album}
+        links={trackServiceLinks(track)}
+        actions={null}
+      />
+      <div className="dtl-overview">
+        <div className="dtl-main">
+          <Section flush>
+            <ListeningStats
+              kind="track"
+              id={track.id}
+              trendOn="scrobbles"
+              items={trackStats(track)}
+            />
+          </Section>
+          {!failed && (
+            <CreatorDetailState partial pending retry={retry} subject="track" />
+          )}
+        </div>
+        <div className="dtl-side">
+          <Section title="Track tags">
+            {track.trackTags.length ? (
+              <FilterValues
+                field="trackTag"
+                values={track.trackTags}
+                onFilter={onFilter}
+                filterHref={filterHref}
+              />
+            ) : (
+              <span className="ds-muted">{EMPTY_VALUE}</span>
+            )}
+          </Section>
+          {trackTagGroups(track).map((group) => (
+            <Section key={group.field} title={group.label}>
+              <FilterValues
+                field={group.field}
+                values={group.values}
+                onFilter={onFilter}
+                filterHref={filterHref}
+              />
+            </Section>
+          ))}
+          <Section title="Details">
+            <TrackDetailFacts
+              item={track}
+              onFilter={onFilter}
+              filterHref={filterHref}
+            />
+          </Section>
+        </div>
+      </div>
+    </article>
   )
 }
 

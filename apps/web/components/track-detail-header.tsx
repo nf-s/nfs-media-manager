@@ -23,6 +23,7 @@ export function TrackDetailHeader({
   links,
   actions,
   playbackSource,
+  withPlay = true,
 }: {
   track: LibraryTrackSource &
     Pick<TrackListItem, 'artistCredits' | 'durationSec' | 'releaseDate'>
@@ -33,6 +34,8 @@ export function TrackDetailHeader({
   links: AlbumListItem['links']
   actions: ReactNode
   playbackSource?: PlaybackSource
+  /** False before the API's record arrives: a placeholder header has no play pair. */
+  withPlay?: boolean
 }) {
   const destinations = serviceLinks(links)
   const art = (
@@ -90,7 +93,9 @@ export function TrackDetailHeader({
           : formatTrackLength(track.durationSec * 1000),
         track.releaseDate?.slice(0, 4),
       ]}
-      play={<TrackHeaderPlay track={track} source={playbackSource} />}
+      play={
+        withPlay && <TrackHeaderPlay track={track} source={playbackSource} />
+      }
       links={
         destinations.length > 0 && (
           <ServiceIconLinks links={destinations} itemTitle={track.title} />

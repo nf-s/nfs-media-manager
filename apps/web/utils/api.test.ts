@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { SONOS_PAGE_HEADER, SonosPageHeaderSchema } from '@repo/schemas/sonos'
 import { createSessionApi } from './playback-sync'
 import { fetchApiData } from './api'
+import { libraryWriteState } from './library-writes'
 
 test('Sonos reads from one page share a diagnostic ID and report its current visibility', async (t) => {
   const document = { visibilityState: 'visible' }
@@ -151,4 +152,37 @@ test('API errors preserve generic fields with missing opt-in, mismatched status 
     fetchApiData('', '/accept', z.string(), { errorData }),
     checkError,
   )
+})
+
+test('library writes are pending while a non-GET request runs and settle when it fails', async (t) => {
+  const pendingDuringFetch: number[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    pendingDuringFetch.push(libraryWriteState().pending)
+    return url.endsWith('/fails')
+      ? Response.json({ statusCode: 500, message: 'Failed' }, { status: 500 })
+      : Response.json({ statusCode: 200, message: 'OK', data: 'ok' })
+  })
+  for (const method of ['POST', 'PATCH', 'DELETE'])
+    await fetchApiData('', '/api/v1/tracks/track-1/tags', z.string(), {
+      method,
+    })
+  await assert.rejects(
+    fetchApiData('', '/api/v1/tracks/fails', z.string(), { method: 'POST' }),
+  )
+  assert.deepEqual(pendingDuringFetch, [1, 1, 1, 1])
+  assert.equal(libraryWriteState().pending, 0)
+  const generation = libraryWriteState().generation
+  await fetchApiData('', '/api/v1/tracks/track-1', z.string())
+  await fetchApiData('', '/api/v1/tracks/track-1', z.string(), {
+    method: 'HEAD',
+  })
+  for (const path of [
+    '/api/v1/playback/session',
+    '/api/v1/sonos/groups/example/play',
+    '/api/v1/ai/search',
+    '/api/v1/ratings/report',
+  ])
+    await fetchApiData('', path, z.string(), { method: 'POST' })
+  assert.deepEqual(pendingDuringFetch.slice(4), [0, 0, 0, 0, 0, 0])
+  assert.equal(libraryWriteState().generation, generation)
 })

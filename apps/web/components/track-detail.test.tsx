@@ -17,6 +17,9 @@ import {
 import { ConfigContext } from './providers'
 import { PlaybackViewContext } from './playback-provider'
 import { idlePlaybackState } from '@/utils/playback-engine'
+import { installDeviceSeam } from '@/utils/device-store/seam'
+import { DETAIL_REQUEST_TIMEOUT_MS } from '@/utils/detail-request'
+import { beginLibraryWrite, libraryWriteState } from '@/utils/library-writes'
 
 // The detail page imports a CSS module, which Node cannot load; class names are not under test.
 require.extensions['.css'] = (module) => {
@@ -126,34 +129,42 @@ function render(
   const params = new URLSearchParams(filters)
   if (view === 'sources') params.set('tab', 'sources')
   try {
-    return renderToStaticMarkup(
-      <QueryClientProvider client={client}>
-        <ConfigContext.Provider
-          value={{
-            appUrl: 'http://localhost:3001',
-            apiBaseUrl: 'http://localhost:4001',
-          }}
-        >
-          <SearchParamsContext.Provider value={params}>
-            <PlaybackViewContext.Provider
-              value={{
-                ...idlePlaybackState,
-                enabled: true,
-                connection: 'connected',
-              }}
-            >
-              <AppRouterContext.Provider value={router}>
-                <TrackDetailView id={item.id} />
-              </AppRouterContext.Provider>
-            </PlaybackViewContext.Provider>
-          </SearchParamsContext.Provider>
-        </ConfigContext.Provider>
-      </QueryClientProvider>,
-    )
+    return renderView(client, item.id, params)
   } finally {
     client.clear()
     assert.equal(network.mock.callCount(), 0)
   }
+}
+
+function renderView(
+  client: QueryClient,
+  id: string,
+  params = new URLSearchParams(),
+) {
+  return renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <ConfigContext.Provider
+        value={{
+          appUrl: 'http://localhost:3001',
+          apiBaseUrl: 'http://localhost:4001',
+        }}
+      >
+        <SearchParamsContext.Provider value={params}>
+          <PlaybackViewContext.Provider
+            value={{
+              ...idlePlaybackState,
+              enabled: true,
+              connection: 'connected',
+            }}
+          >
+            <AppRouterContext.Provider value={router}>
+              <TrackDetailView id={id} />
+            </AppRouterContext.Provider>
+          </PlaybackViewContext.Provider>
+        </SearchParamsContext.Provider>
+      </ConfigContext.Provider>
+    </QueryClientProvider>,
+  )
 }
 
 function pillHref(html: string, label: string) {
@@ -764,4 +775,230 @@ test('details offer Add to playlist only for a track Tracks Browse lists', () =>
     render({ ...scrobbled, listedInLibrary: false }),
     addButton,
   )
+})
+
+/** The track's Tracks Browse row, with values that differ from its record. */
+const listRow = {
+  id: scrobbled.id,
+  mediaType: 'track',
+  title: 'Listed title',
+  artworkUrl: null,
+  releaseDate: '2024-03-01',
+  artists: ['Example artist'],
+  artistCredits: [{ id: 'fixture-artist', name: 'Example artist' }],
+  albumName: 'Recorded album',
+  album: null,
+  albumLinkStrategy: null,
+  trackTags: ['Listed tag'],
+  albumTags: ['Album mood'],
+  artistTags: [],
+  playlists: [],
+  sources: ['lastfm'],
+  durationSec: 245,
+  dateAdded: '2026-01-02T00:00:00.000Z',
+  spotifyTrackId: null,
+  spotifyMatch: 'unmatched',
+  spotifyUrl: null,
+  isrc: 'XX0000000001',
+  scrobbles: 5,
+  listeningScrobbles: 2,
+  lastListenedAt: '2026-01-04T00:00:00.000Z',
+}
+
+/** Caches a Tracks Browse page holding the row, by default fetched after any write settled. */
+function seedRow(
+  client: QueryClient,
+  updatedAt = Math.max(Date.now(), libraryWriteState().settledAt) + 1,
+) {
+  client.setQueryData(
+    ['tracks', 'browse', 'identity', 1],
+    { items: [listRow], page: 1, size: 50, hasMore: false },
+    { updatedAt },
+  )
+}
+
+/** Lets pending promises and response bodies settle. */
+async function flush() {
+  for (let turn = 0; turn < 5; turn += 1)
+    await new Promise((resolve) => setImmediate(resolve))
+}
+
+const writeControls =
+  /<button|role="tab"|Edit tags|Add to playlist|Merge|Add to queue|aria-label="Play |Sources for|Add album to library/
+
+test('a cached list row shows at once while the track loads, without controls that act', () => {
+  const client = new QueryClient()
+  seedRow(client)
+  const html = renderView(client, scrobbled.id)
+  assert.match(html, /<h2 class="ds-detail-title">Listed title<\/h2>/)
+  assert.match(html, /href="\/artists\/fixture-artist">Example artist<\/a>/)
+  assert.match(html, / · on <span[^>]*>Recorded album<\/span>/)
+  assert.match(html, /<span>4:05<\/span><span>2024<\/span>/)
+  assert.match(
+    html,
+    /ds-stat-value">5<\/span><span class="ds-stat-label">scrobbles/,
+  )
+  assert.match(html, /<h3>Track tags<\/h3>.*>Listed Tag</)
+  assert.match(html, /<h3>Album tags<\/h3>.*>Album Mood</)
+  assert.match(html, /<h3>Details<\/h3>.*XX0000000001/)
+  assert.match(
+    html,
+    /role="status" aria-label="Loading the rest of this track"/,
+  )
+  assert.doesNotMatch(html, writeControls)
+  assert.doesNotMatch(html, /aria-label="Loading track"/)
+  assert.equal(client.getQueryData(['track', scrobbled.id]), undefined)
+  assert.equal(network.mock.callCount(), 0)
+})
+
+test("the API's record replaces the placeholder and brings the controls", () => {
+  const client = new QueryClient()
+  seedRow(client)
+  client.setQueryData(['track', scrobbled.id], scrobbled)
+  const html = renderView(client, scrobbled.id)
+  assert.match(html, /<h2 class="ds-detail-title">Synthetic track /)
+  assert.doesNotMatch(html, /Listed title|Listed Tag|Loading the rest/)
+  assert.match(
+    html,
+    /ds-stat-value">3<\/span><span class="ds-stat-label">scrobbles/,
+  )
+  assert.match(html, /role="tab"/)
+  assert.match(html, />Edit tags</)
+  assert.match(html, /aria-label="Play Synthetic track"/)
+  assert.match(html, /Add to playlist/)
+})
+
+test('a failed request keeps the row with a notice and Retry, and Retry shows the record', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  // The view stays mounted after a failure; a fresh static render must not refetch.
+  const client = new QueryClient({
+    defaultOptions: { queries: { retryOnMount: false } },
+  })
+  seedRow(client)
+  let answer: 'fail' | 'record' = 'fail'
+  const fetches = t.mock.method(globalThis, 'fetch', async () =>
+    answer === 'fail'
+      ? Response.json({ statusCode: 500, message: 'Failed' }, { status: 500 })
+      : Response.json({ statusCode: 200, message: 'OK', data: scrobbled }),
+  )
+  assert.match(renderView(client, scrobbled.id), /Loading the rest/)
+  const query = client
+    .getQueryCache()
+    .find({ queryKey: ['track', scrobbled.id] })
+  assert.ok(query)
+  const failed = query.fetch().catch(() => undefined)
+  for (let step = 0; step < 10; step += 1) {
+    await flush()
+    t.mock.timers.tick(1000)
+  }
+  await failed
+  assert.equal(query.state.status, 'error')
+  assert.equal(fetches.mock.callCount(), 4)
+  const html = renderView(client, scrobbled.id)
+  assert.match(html, /<h2 class="ds-detail-title">Listed title<\/h2>/)
+  assert.match(html, /<h3>Track tags<\/h3>.*>Listed Tag</)
+  assert.match(html, /Could not load the rest of this track\./)
+  assert.match(html, />Retry<\/button>/)
+  assert.doesNotMatch(html, /aria-label="Loading/)
+
+  answer = 'record'
+  const retried = query.fetch()
+  await flush()
+  await retried
+  const loaded = renderView(client, scrobbled.id)
+  assert.match(loaded, /<h2 class="ds-detail-title">Synthetic track /)
+  assert.doesNotMatch(loaded, /Could not load|Listed title/)
+})
+
+test('a request that never answers ends in the failure state after the time limit', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retryOnMount: false } },
+  })
+  seedRow(client)
+  const fetches = t.mock.method(
+    globalThis,
+    'fetch',
+    (_url: string, init: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init.signal
+        signal?.addEventListener('abort', () => reject(signal.reason))
+      }),
+  )
+  renderView(client, scrobbled.id)
+  const query = client
+    .getQueryCache()
+    .find({ queryKey: ['track', scrobbled.id] })
+  assert.ok(query)
+  const request = query.fetch().catch(() => undefined)
+  await flush()
+  t.mock.timers.tick(DETAIL_REQUEST_TIMEOUT_MS)
+  await flush()
+  await request
+  assert.equal(query.state.status, 'error')
+  assert.equal(query.state.error?.name, 'TimeoutError')
+  assert.equal(fetches.mock.callCount(), 1)
+  const html = renderView(client, scrobbled.id)
+  assert.match(html, /Listed title/)
+  assert.match(html, /Could not load the rest of this track\./)
+  assert.doesNotMatch(html, /aria-label="Loading/)
+})
+
+test('without a local row the loading and error states are unchanged', async () => {
+  const pending = renderView(new QueryClient(), scrobbled.id)
+  assert.match(pending, /role="status" aria-label="Loading track"/)
+  assert.doesNotMatch(pending, /Loading the rest/)
+  const client = new QueryClient({
+    defaultOptions: { queries: { retryOnMount: false } },
+  })
+  await client
+    .prefetchQuery({
+      queryKey: ['track', scrobbled.id],
+      queryFn: () => Promise.reject(new Error('Request failed')),
+      retry: false,
+    })
+    .catch(() => undefined)
+  const failed = renderView(client, scrobbled.id)
+  assert.match(failed, /Could not load this track/)
+  assert.doesNotMatch(failed, /Could not load the rest/)
+})
+
+test("with the copy installed and no cached row, the copy's row is shown", async (t) => {
+  const paths: string[] = []
+  installDeviceSeam({
+    read: async (path) => {
+      paths.push(path)
+      return { data: { entity: 'track', item: listRow } }
+    },
+    beginWrite: () => () => undefined,
+    unauthorized: () => undefined,
+  })
+  t.after(() => installDeviceSeam(undefined))
+  const client = new QueryClient()
+  assert.match(renderView(client, scrobbled.id), /aria-label="Loading track"/)
+  const reads = client
+    .getQueryCache()
+    .findAll({ queryKey: ['detail-placeholder'] })
+  assert.equal(reads.length, 1)
+  await Promise.all(reads.map((query) => query.fetch()))
+  const html = renderView(client, scrobbled.id)
+  assert.match(html, /<h2 class="ds-detail-title">Listed title<\/h2>/)
+  assert.match(html, /Loading the rest of this track/)
+  assert.deepEqual(paths, [`/api/v1/device/items/track/${scrobbled.id}`])
+  assert.equal(client.getQueryData(['track', scrobbled.id]), undefined)
+  assert.equal(network.mock.callCount(), 0)
+})
+
+test('a write that begins while the placeholder is shown removes it', () => {
+  const client = new QueryClient()
+  seedRow(client, Date.now() - 1)
+  assert.match(renderView(client, scrobbled.id), /Listed title/)
+  const settle = beginLibraryWrite()
+  const during = renderView(client, scrobbled.id)
+  assert.doesNotMatch(during, /Listed title/)
+  assert.match(during, /aria-label="Loading track"/)
+  settle()
+  assert.doesNotMatch(renderView(client, scrobbled.id), /Listed title/)
+  seedRow(client)
+  assert.match(renderView(client, scrobbled.id), /Listed title/)
 })

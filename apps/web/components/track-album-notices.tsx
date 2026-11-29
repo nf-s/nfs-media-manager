@@ -22,6 +22,7 @@ import {
 import {
   describeScrobbledAlbum,
   describeUnlistedAlbum,
+  trackAlbumName,
   trackAlbumReference,
 } from '@/utils/track-album-notices'
 import { DetailLink } from './detail-link'
@@ -35,7 +36,8 @@ export function useTrackAlbumAddition(item: TrackDetail) {
   const { apiBaseUrl } = useConfig()
   const announceAddition = useAnnounceLibraryAddition()
   const client = useQueryClient()
-  const { exactId, album, openBySpotify } = trackAlbumReference(item)
+  const reference = trackAlbumReference(item)
+  const { exactId, album, openBySpotify } = reference
   const target = { kind: 'album', catalogId: album?.id, externalId: exactId }
   const receipt = useLibraryAddition(target, album?.inLibrary)
   const feedback = receipt?.feedback
@@ -46,8 +48,7 @@ export function useTrackAlbumAddition(item: TrackDetail) {
   const exact = membership.data?.items.find(
     (entry) => entry.mediaType === 'album' && entry.externalId === exactId,
   )
-  const recordedName = item.albumName?.trim() || null
-  const name = album?.title ?? recordedName ?? (openBySpotify ? 'Album' : null)
+  const name = trackAlbumName(item, reference)
   const add = useMutation({
     retry: false,
     mutationFn: (spotifyAlbumId: string) =>

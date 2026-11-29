@@ -36,6 +36,18 @@ export function trackAlbumReference(
 }
 
 /**
+ * The album a track's header names: the linked album's title, else the
+ * reported name, else "Album" for a release that only Spotify identifies.
+ */
+export function trackAlbumName(
+  item: Pick<TrackListItem, 'albumName'>,
+  { album, openBySpotify }: ReturnType<typeof trackAlbumReference>,
+) {
+  const recordedName = item.albumName?.trim() || null
+  return album?.title ?? recordedName ?? (openBySpotify ? 'Album' : null)
+}
+
+/**
  * The words around the album link when the addition returned a library
  * album and the track is still not on it.
  */
