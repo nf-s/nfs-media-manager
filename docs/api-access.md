@@ -32,7 +32,7 @@ Device keys appear in the User page key list and are revoked there or with `DELE
 
 A device keeps a copy of the library by reading the feed described in [device store](requirements/device-store.md). The three routes accept an owner session or any API key, including a device key, and use the request and response schemas in `packages/schemas/src/device.ts`.
 
-- `GET /api/v1/device/state` returns `ready` (false until the first complete build), `epoch`, `seq` (the highest committed sequence number), `minSeq` (the oldest sequence from which tombstones are held) and `rowVersion`.
+- `GET /api/v1/device/state` returns `ready` (false until the first complete build), `epoch`, `seq` (the highest committed sequence number), `minSeq` (the oldest sequence from which tombstones are held) and `rowVersion`. With `rows=true` it also returns `rows`, the number of live rows of every entity: the size of a fill, for showing its progress.
 - `GET /api/v1/device/snapshot?epoch=&entity=&after=&limit=` returns live rows of one entity with a sequence above `after`, in sequence order, as `{ reset: false, rows, seq, hasMore }`. Pass the returned `seq` as the next `after`.
 - `GET /api/v1/device/changes?epoch=&since=&limit=` returns rows and tombstones of every entity with a sequence above `since`, in sequence order, as `{ reset: false, rows, seq, hasMore, pending }`. Marked rows are rendered first for up to two seconds; `pending` says marks remain, so more rows can follow.
 
