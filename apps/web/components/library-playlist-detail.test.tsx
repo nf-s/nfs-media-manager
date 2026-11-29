@@ -17,7 +17,10 @@ import { ConfigContext } from './providers'
 import {
   libraryPlaylistEntriesKey,
   libraryPlaylistKey,
+  libraryPlaylistMembershipsKey,
 } from '@/utils/library-playlists'
+import { DETAIL_REQUEST_TIMEOUT_MS } from '@/utils/detail-request'
+import { libraryWriteState } from '@/utils/library-writes'
 
 const network = mock.method(globalThis, 'fetch', async () => {
   throw new Error('Network forbidden in UI tests')
@@ -177,26 +180,30 @@ function render(library: LibraryPlaylistLibrary, entryCount = 1, repeats = 0) {
     },
   )
   try {
-    return renderToStaticMarkup(
-      <QueryClientProvider client={client}>
-        <ConfigContext.Provider
-          value={{
-            appUrl: 'http://localhost:3001',
-            apiBaseUrl: 'http://localhost:4001',
-          }}
-        >
-          <PathnameContext.Provider value="/playlists">
-            <SearchParamsContext.Provider value={new URLSearchParams()}>
-              <LibraryPlaylistDetail id={detail.id} />
-            </SearchParamsContext.Provider>
-          </PathnameContext.Provider>
-        </ConfigContext.Provider>
-      </QueryClientProvider>,
-    )
+    return renderView(client, detail.id)
   } finally {
     client.clear()
     assert.equal(network.mock.callCount(), 0)
   }
+}
+
+function renderView(client: QueryClient, id: string) {
+  return renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <ConfigContext.Provider
+        value={{
+          appUrl: 'http://localhost:3001',
+          apiBaseUrl: 'http://localhost:4001',
+        }}
+      >
+        <PathnameContext.Provider value="/playlists">
+          <SearchParamsContext.Provider value={new URLSearchParams()}>
+            <LibraryPlaylistDetail id={id} />
+          </SearchParamsContext.Provider>
+        </PathnameContext.Provider>
+      </ConfigContext.Provider>
+    </QueryClientProvider>,
+  )
 }
 
 const libraries = [
@@ -341,4 +348,203 @@ test('an empty playlist says so in its library’s words', () => {
     )
     assert.doesNotMatch(html, /<table/)
   }
+})
+
+const record = playlist('tracks', 52, 3)
+
+/** The playlist's row among an item's playlists, with values that differ from its record. */
+const listRow = {
+  id: record.id,
+  library: 'tracks',
+  type: 'playlist',
+  name: 'Listed shift',
+  entryCount: 9,
+  view: null,
+  updatedAt: '2026-11-20T08:00:00.000Z',
+  containsItem: true,
+}
+
+/** Caches an item's playlists holding the row, fetched after any write settled. */
+function seedRow(client: QueryClient) {
+  client.setQueryData(
+    libraryPlaylistMembershipsKey('tracks', 'track-1'),
+    [listRow],
+    { updatedAt: Math.max(Date.now(), libraryWriteState().settledAt) + 1 },
+  )
+}
+
+/** Lets pending promises and response bodies settle. */
+async function flush() {
+  for (let turn = 0; turn < 5; turn += 1)
+    await new Promise((resolve) => setImmediate(resolve))
+}
+
+const writeControls =
+  /<button|<table|aria-label="More actions"|Filter tracks|Rename|Delete playlist|Remove repeats|aria-label="Play /
+
+test('a cached list row shows at once while the playlist loads, without controls that act', () => {
+  const client = new QueryClient()
+  seedRow(client)
+  const html = renderView(client, record.id)
+  assert.match(html, /<h2 class="ds-detail-title">Listed shift<\/h2>/)
+  assert.match(
+    html,
+    /<span>9 tracks<\/span><span>Updated 2026-11-20<\/span><span>Library<\/span>/,
+  )
+  assert.match(
+    html,
+    /role="status" aria-label="Loading the rest of this playlist"/,
+  )
+  assert.doesNotMatch(html, writeControls)
+  assert.doesNotMatch(html, /aria-label="Loading playlist"/)
+  assert.equal(client.getQueryData(libraryPlaylistKey(record.id)), undefined)
+  assert.equal(network.mock.callCount(), 0)
+})
+
+test("the API's record replaces the placeholder and brings the controls", () => {
+  const client = new QueryClient()
+  seedRow(client)
+  client.setQueryData(libraryPlaylistKey(record.id), record)
+  const html = renderView(client, record.id)
+  assert.match(html, /<h2 class="ds-detail-title">Late Shift<\/h2>/)
+  assert.match(html, /<span>52 tracks<\/span><span>Updated 2026-11-28<\/span>/)
+  assert.doesNotMatch(html, /Listed shift|Loading the rest/)
+  assert.match(html, /aria-label="More actions"/)
+  assert.match(html, />Filter tracks<\/a>/)
+  assert.match(html, /Remove repeats/)
+  assert.match(html, /aria-label="Play Late Shift/)
+})
+
+test('a failed request keeps the row with a notice and Retry, and Retry shows the record', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  // The view stays mounted after a failure; a fresh static render must not refetch.
+  const client = new QueryClient({
+    defaultOptions: { queries: { retryOnMount: false } },
+  })
+  seedRow(client)
+  let answer: 'fail' | 'record' = 'fail'
+  const fetches = t.mock.method(globalThis, 'fetch', async () =>
+    answer === 'fail'
+      ? Response.json({ statusCode: 500, message: 'Failed' }, { status: 500 })
+      : Response.json({ statusCode: 200, message: 'OK', data: record }),
+  )
+  assert.match(renderView(client, record.id), /Loading the rest/)
+  const query = client
+    .getQueryCache()
+    .find({ queryKey: libraryPlaylistKey(record.id), exact: true })
+  assert.ok(query)
+  const failed = query.fetch().catch(() => undefined)
+  for (let step = 0; step < 10; step += 1) {
+    await flush()
+    t.mock.timers.tick(1000)
+  }
+  await failed
+  assert.equal(query.state.status, 'error')
+  assert.equal(fetches.mock.callCount(), 4)
+  const html = renderView(client, record.id)
+  assert.match(html, /<h2 class="ds-detail-title">Listed shift<\/h2>/)
+  assert.match(html, /<span>9 tracks<\/span>/)
+  assert.match(html, /Could not load the rest of this playlist\./)
+  assert.match(html, />Retry<\/button>/)
+  assert.doesNotMatch(html, /aria-label="Loading/)
+
+  answer = 'record'
+  const retried = query.fetch()
+  await flush()
+  await retried
+  const loaded = renderView(client, record.id)
+  assert.match(loaded, /<h2 class="ds-detail-title">Late Shift<\/h2>/)
+  assert.doesNotMatch(loaded, /Could not load the rest|Listed shift/)
+})
+
+test('a request that never answers ends in the failure state after the time limit', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retryOnMount: false } },
+  })
+  seedRow(client)
+  const fetches = t.mock.method(
+    globalThis,
+    'fetch',
+    (_url: string, init: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init.signal
+        signal?.addEventListener('abort', () => reject(signal.reason))
+      }),
+  )
+  renderView(client, record.id)
+  const query = client
+    .getQueryCache()
+    .find({ queryKey: libraryPlaylistKey(record.id), exact: true })
+  assert.ok(query)
+  const request = query.fetch().catch(() => undefined)
+  await flush()
+  t.mock.timers.tick(DETAIL_REQUEST_TIMEOUT_MS)
+  await flush()
+  await request
+  assert.equal(query.state.status, 'error')
+  assert.equal(query.state.error?.name, 'TimeoutError')
+  assert.equal(fetches.mock.callCount(), 1)
+  const html = renderView(client, record.id)
+  assert.match(html, /Listed shift/)
+  assert.match(html, /Could not load the rest of this playlist\./)
+  assert.doesNotMatch(html, /aria-label="Loading/)
+})
+
+test('without a local row the loading and error states are unchanged', async () => {
+  const pending = renderView(new QueryClient(), record.id)
+  assert.match(pending, /role="status" aria-label="Loading playlist"/)
+  assert.doesNotMatch(pending, /Loading the rest/)
+  const client = new QueryClient({
+    defaultOptions: { queries: { retryOnMount: false } },
+  })
+  await client
+    .prefetchQuery({
+      queryKey: libraryPlaylistKey(record.id),
+      queryFn: () => Promise.reject(new Error('Request failed')),
+      retry: false,
+    })
+    .catch(() => undefined)
+  const failed = renderView(client, record.id)
+  assert.match(failed, /Could not load this playlist/)
+  assert.doesNotMatch(failed, /Could not load the rest/)
+})
+
+test('an imported playlist row in the directory is not shown as a library playlist', () => {
+  const client = new QueryClient()
+  client.setQueryData(
+    ['playlists', 'browse', { library: 'tracks', q: '' }, 'name', 'asc', 1],
+    {
+      items: [
+        {
+          id: record.id,
+          inLibrary: true,
+          name: 'Imported mix',
+          source: 'spotify',
+          ownerName: null,
+          description: null,
+          artworkUrl: null,
+          spotifyUrl: null,
+          importedAt: '2026-11-01T00:00:00.000Z',
+          trackCount: 4,
+          linkedTrackCount: 0,
+          albumCount: 0,
+          durationSec: 600,
+          origin: 'imported',
+          type: 'playlist',
+          library: null,
+          view: null,
+          updatedAt: '2026-11-01T00:00:00.000Z',
+          itemCount: 4,
+        },
+      ],
+      page: 1,
+      size: 100,
+      hasMore: false,
+    },
+    { updatedAt: Math.max(Date.now(), libraryWriteState().settledAt) + 1 },
+  )
+  const html = renderView(client, record.id)
+  assert.doesNotMatch(html, /Imported mix/)
+  assert.match(html, /aria-label="Loading playlist"/)
 })

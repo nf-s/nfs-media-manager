@@ -50,8 +50,14 @@ import {
   formatDateTime,
   formatItemCount,
 } from '@repo/ui/lib/format'
+import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { fetchApiData } from '@/utils/api'
+import { detailRequestSignal, detailRetry } from '@/utils/detail-request'
+import {
+  playlistPlaceholder,
+  type PlaylistPlaceholder,
+} from '@/utils/detail-placeholders/playlist'
 import {
   COVERAGE_SUBJECT_PARAM,
   GAP_FILTER_PARAM,
@@ -99,7 +105,11 @@ import { youtubeScheduleLabels } from '@/utils/youtube'
 import { errorMessage } from './lastfm-sync'
 import { usePlayback, usePlaybackControls } from './playback-provider'
 import { queueButtonRequest, usePlaybackPair } from './playback-button-feedback'
-import { useDetailInspector, useDetailView } from './detail-inspector-context'
+import {
+  useDetailInspector,
+  useDetailView,
+  useInspectorPage,
+} from './detail-inspector-context'
 import { DetailLink } from './detail-link'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailArt, DetailTabs } from './detail-frame'
@@ -151,12 +161,15 @@ function usePlaylistSummary(id: string) {
   const { apiBaseUrl } = useConfig()
   return useQuery({
     queryKey: ['playlist', id],
+    queryFn: ({ signal }) =>
+      fetchApiData(apiBaseUrl, playlistPath(id, 1, 1), PlaylistDetailSchema, {
+        signal: detailRequestSignal(signal),
+      }),
     refetchInterval: (query) =>
       playlistJobActive(query.state.data?.sync.job)
         ? PLAYLIST_SYNC_POLL_MS
         : false,
-    queryFn: () =>
-      fetchApiData(apiBaseUrl, playlistPath(id, 1, 1), PlaylistDetailSchema),
+    retry: detailRetry,
   })
 }
 
@@ -908,6 +921,104 @@ function PlaylistSyncPanel({ playlist }: { playlist: PlaylistSummary }) {
   )
 }
 
+/**
+ * The playlist's art, kind, name, facts and Spotify logo. A list row holds
+ * them all; the play pair and actions come with the API's record.
+ */
+function PlaylistDetailHeader({
+  playlist,
+  play,
+  actions,
+}: {
+  playlist: Pick<
+    PlaylistPlaceholder,
+    | 'artworkUrl'
+    | 'presentation'
+    | 'name'
+    | 'source'
+    | 'ownerName'
+    | 'inLibrary'
+    | 'albumCount'
+    | 'trackCount'
+    | 'durationSec'
+    | 'importedAt'
+    | 'spotifyUrl'
+  >
+  play?: ReactNode
+  actions?: ReactNode
+}) {
+  const sourceLabel = playlistSourceLabel(playlist.source)
+  return (
+    <DetailHeader
+      art={
+        <DetailArt
+          src={playlist.artworkUrl}
+          fallback={<ListMusic className="ds-i" aria-hidden="true" />}
+        />
+      }
+      kind={playlistPresentationLabels[playlist.presentation]}
+      title={playlist.name}
+      by={
+        [
+          sourceLabel ? `from ${sourceLabel}` : null,
+          playlist.ownerName ? `by ${playlist.ownerName}` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ') || undefined
+      }
+      facts={[
+        playlist.inLibrary === false ? 'Outside library' : null,
+        ...(playlist.presentation === 'albums'
+          ? [
+              formatItemCount(playlist.albumCount, {
+                one: 'album',
+                other: 'albums',
+              }),
+            ]
+          : []),
+        playlist.presentation === 'tracks' || playlist.trackCount > 0
+          ? formatItemCount(playlist.trackCount, {
+              one: 'track',
+              other: 'tracks',
+            })
+          : null,
+        playlist.durationSec > 0
+          ? formatPlaylistDuration(playlist.durationSec)
+          : null,
+        playlist.importedAt
+          ? `Updated ${formatDate(playlist.importedAt)}`
+          : null,
+      ]}
+      play={play}
+      links={
+        playlist.spotifyUrl && (
+          <ServiceIconLinks
+            links={[
+              {
+                provider: 'spotify',
+                label: 'Spotify',
+                url: playlist.spotifyUrl,
+              },
+            ]}
+            itemTitle={playlist.name}
+          />
+        )
+      }
+      actions={actions}
+    />
+  )
+}
+
+/** The Overview's figures; a list row holds them all. */
+function playlistStats(
+  playlist: Pick<PlaylistPlaceholder, 'albumCount' | 'linkedTrackCount'>,
+) {
+  return [
+    { label: 'library albums', value: formatCount(playlist.albumCount) },
+    { label: 'linked tracks', value: formatCount(playlist.linkedTrackCount) },
+  ]
+}
+
 /** A playlist's header: play pair, Spotify logo and More, with Playlist type in More. */
 function PlaylistHeader({
   playlist,
@@ -919,49 +1030,10 @@ function PlaylistHeader({
   filterTracks?: (playlist: PlaylistSummary) => void
 }) {
   const type = usePlaylistType(playlist)
-  const sourceLabel = playlistSourceLabel(playlist.source)
   return (
     <>
-      <DetailHeader
-        art={
-          <DetailArt
-            src={playlist.artworkUrl}
-            fallback={<ListMusic className="ds-i" aria-hidden="true" />}
-          />
-        }
-        kind={playlistPresentationLabels[playlist.presentation]}
-        title={playlist.name}
-        by={
-          [
-            sourceLabel ? `from ${sourceLabel}` : null,
-            playlist.ownerName ? `by ${playlist.ownerName}` : null,
-          ]
-            .filter(Boolean)
-            .join(' · ') || undefined
-        }
-        facts={[
-          playlist.inLibrary === false ? 'Outside library' : null,
-          ...(playlist.presentation === 'albums'
-            ? [
-                formatItemCount(playlist.albumCount, {
-                  one: 'album',
-                  other: 'albums',
-                }),
-              ]
-            : []),
-          playlist.presentation === 'tracks' || playlist.trackCount > 0
-            ? formatItemCount(playlist.trackCount, {
-                one: 'track',
-                other: 'tracks',
-              })
-            : null,
-          playlist.durationSec > 0
-            ? formatPlaylistDuration(playlist.durationSec)
-            : null,
-          playlist.importedAt
-            ? `Updated ${formatDate(playlist.importedAt)}`
-            : null,
-        ]}
+      <PlaylistDetailHeader
+        playlist={playlist}
         play={
           <PlaylistPlayButton
             playlist={playlist}
@@ -969,20 +1041,6 @@ function PlaylistHeader({
             compact={false}
             presentation={presentation}
           />
-        }
-        links={
-          playlist.spotifyUrl && (
-            <ServiceIconLinks
-              links={[
-                {
-                  provider: 'spotify',
-                  label: 'Spotify',
-                  url: playlist.spotifyUrl,
-                },
-              ]}
-              itemTitle={playlist.name}
-            />
-          )
         }
         actions={
           <>
@@ -1027,6 +1085,50 @@ function PlaylistHeader({
   )
 }
 
+/**
+ * The detail before the API's record arrives: the header and the Overview
+ * figures and description of the playlist's list row, with the entries
+ * loading or failed. Nothing here writes or plays: the play pair, the
+ * library action, More, the tabs and the sync state come with the record.
+ */
+function PlaylistPlaceholderView({
+  playlist,
+  failed,
+  retry,
+}: {
+  playlist: PlaylistPlaceholder
+  failed: boolean
+  retry: () => Promise<unknown>
+}) {
+  const setCrumb = useInspectorPage()?.setCrumb
+  useEffect(() => {
+    if (setCrumb) setCrumb({ title: playlist.name })
+  }, [setCrumb, playlist.name])
+  return (
+    <article className="dtl-detail">
+      {failed && (
+        <CreatorDetailState partial retry={retry} subject="playlist" />
+      )}
+      <PlaylistDetailHeader playlist={playlist} />
+      <Section flush>
+        <ScrobbleStats
+          kind="playlist"
+          id={playlist.id}
+          items={playlistStats(playlist)}
+        />
+      </Section>
+      {playlist.description && (
+        <Section title="About">
+          <p className="dtl-text">{playlist.description}</p>
+        </Section>
+      )}
+      {!failed && (
+        <CreatorDetailState partial pending retry={retry} subject="playlist" />
+      )}
+    </article>
+  )
+}
+
 export default function PlaylistDetailView({
   id,
   tab,
@@ -1042,6 +1144,11 @@ export default function PlaylistDetailView({
   const client = useQueryClient()
   const detail = useDetailView()
   const summary = usePlaylistSummary(id)
+  const placeholder = useDetailPlaceholder(
+    playlistPlaceholder,
+    id,
+    summary.data === undefined,
+  )
   const view = playlistEntryView(detail.params.get('playlistView'), id)
   const defaultContents = summary.data?.presentation ?? 'tracks'
   const canSwitch = Boolean(
@@ -1069,7 +1176,13 @@ export default function PlaylistDetailView({
   }, [active, client])
 
   if (!summary.data)
-    return (
+    return placeholder ? (
+      <PlaylistPlaceholderView
+        playlist={placeholder}
+        failed={summary.isError}
+        retry={() => summary.refetch()}
+      />
+    ) : (
       <CreatorDetailState
         pending={summary.isPending}
         retry={() => summary.refetch()}
@@ -1111,16 +1224,7 @@ export default function PlaylistDetailView({
             <ScrobbleStats
               kind="playlist"
               id={playlist.id}
-              items={[
-                {
-                  label: 'library albums',
-                  value: formatCount(playlist.albumCount),
-                },
-                {
-                  label: 'linked tracks',
-                  value: formatCount(playlist.linkedTrackCount),
-                },
-              ]}
+              items={playlistStats(playlist)}
             />
           </Section>
           {playlist.description && (

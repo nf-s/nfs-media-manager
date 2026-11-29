@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ListMusic, Pencil, Trash2 } from 'lucide-react'
 import type {
@@ -32,8 +32,14 @@ import {
   formatDate,
   formatDateTime,
 } from '@repo/ui/lib/format'
+import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { detailPageHref, type DetailTarget } from '@/utils/detail-inspector'
+import {
+  libraryPlaylistPlaceholder,
+  type LibraryPlaylistPlaceholder,
+} from '@/utils/detail-placeholders/library-playlist'
+import { detailRequestSignal, detailRetry } from '@/utils/detail-request'
 import {
   fetchLibraryPlaylist,
   fetchLibraryPlaylistEntries,
@@ -56,7 +62,10 @@ import {
 } from '@/utils/subscriptions'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailArt } from './detail-frame'
-import { useDetailInspector } from './detail-inspector-context'
+import {
+  useDetailInspector,
+  useInspectorPage,
+} from './detail-inspector-context'
 import { DetailLink } from './detail-link'
 import { DetailMore } from './detail-more'
 import { ItemMore } from './item-more'
@@ -173,10 +182,23 @@ export function LibraryPlaylistDetail({
   const { apiBaseUrl } = useConfig()
   const query = useQuery({
     queryKey: libraryPlaylistKey(id),
-    queryFn: ({ signal }) => fetchLibraryPlaylist(apiBaseUrl, id, signal),
+    queryFn: ({ signal }) =>
+      fetchLibraryPlaylist(apiBaseUrl, id, detailRequestSignal(signal)),
+    retry: detailRetry,
   })
+  const placeholder = useDetailPlaceholder(
+    libraryPlaylistPlaceholder,
+    id,
+    query.data === undefined,
+  )
   if (!query.data)
-    return (
+    return placeholder ? (
+      <LibraryPlaylistPlaceholderView
+        playlist={placeholder}
+        failed={query.isError}
+        retry={() => query.refetch()}
+      />
+    ) : (
       <CreatorDetailState
         pending={query.isPending}
         retry={() => query.refetch()}
@@ -190,6 +212,38 @@ export function LibraryPlaylistDetail({
       retry={() => query.refetch()}
       onDeleted={onDeleted}
     />
+  )
+}
+
+/**
+ * The detail before the API's record arrives: the header of the playlist's
+ * list row, with the rest loading or failed. Nothing here writes or plays:
+ * the play pair, Filter, More, the repeats notice and the entries come with
+ * the record.
+ */
+function LibraryPlaylistPlaceholderView({
+  playlist,
+  failed,
+  retry,
+}: {
+  playlist: LibraryPlaylistPlaceholder
+  failed: boolean
+  retry: () => Promise<unknown>
+}) {
+  const setCrumb = useInspectorPage()?.setCrumb
+  useEffect(() => {
+    if (setCrumb) setCrumb({ title: playlist.name })
+  }, [setCrumb, playlist.name])
+  return (
+    <article className="dtl-detail">
+      {failed && (
+        <CreatorDetailState partial retry={retry} subject="playlist" />
+      )}
+      <LibraryPlaylistDetailHeader playlist={playlist} />
+      {!failed && (
+        <CreatorDetailState partial pending retry={retry} subject="playlist" />
+      )}
+    </article>
   )
 }
 
@@ -281,6 +335,36 @@ const icon = {
   delete: <Trash2 className="ds-i" data-size="sm" aria-hidden />,
 }
 
+/** The playlist's art, kind, name and facts; a list row holds them all. */
+function LibraryPlaylistDetailHeader({
+  playlist,
+  play,
+  actions,
+}: {
+  playlist: Pick<
+    LibraryPlaylistPlaceholder,
+    'name' | 'library' | 'entryCount' | 'updatedAt'
+  >
+  play?: ReactNode
+  actions?: ReactNode
+}) {
+  return (
+    <DetailHeader
+      art={
+        <DetailArt
+          src={null}
+          fallback={<ListMusic className="ds-i" aria-hidden="true" />}
+        />
+      }
+      kind="Playlist"
+      title={playlist.name}
+      facts={libraryPlaylistFacts(playlist)}
+      play={play}
+      actions={actions}
+    />
+  )
+}
+
 function LibraryPlaylistHeader({
   playlist,
   onDeleted,
@@ -294,16 +378,8 @@ function LibraryPlaylistHeader({
   const library = playableLibrary(playlist.library)
   return (
     <>
-      <DetailHeader
-        art={
-          <DetailArt
-            src={null}
-            fallback={<ListMusic className="ds-i" aria-hidden="true" />}
-          />
-        }
-        kind="Playlist"
-        title={playlist.name}
-        facts={libraryPlaylistFacts(playlist)}
+      <LibraryPlaylistDetailHeader
+        playlist={playlist}
         play={
           library && (
             <LibraryPlaylistPlayButton

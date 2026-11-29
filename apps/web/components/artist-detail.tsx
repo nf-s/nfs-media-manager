@@ -4,6 +4,7 @@ import { ReadButton } from '@/components/read-button'
 import Link from 'next/link'
 import { useContext, useEffect, useState, type ReactNode } from 'react'
 import { useDetailPerformance } from '@/hooks/useDetailPerformance'
+import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { z } from 'zod'
 import { Disc3, UserRound } from 'lucide-react'
@@ -39,6 +40,11 @@ import {
 import { TabsContent } from '@repo/ui/components/ui/tabs'
 import { EMPTY_VALUE, formatCount, formatDate } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
+import { detailRequestSignal, detailRetry } from '@/utils/detail-request'
+import {
+  artistPlaceholder,
+  type ArtistPlaceholder,
+} from '@/utils/detail-placeholders/artist'
 import { artistBrowseHref, artistTagBrowseHref } from '@/utils/creator-browse'
 import { detailPageHref } from '@/utils/detail-inspector'
 import { browseStateKeys } from '@/utils/embedded-browse'
@@ -61,6 +67,7 @@ import { CreatorDetailState } from './creator-detail-state'
 import {
   InspectorEntryContext,
   useDetailInspector,
+  useInspectorPage,
 } from './detail-inspector-context'
 import { DetailMore } from './detail-more'
 import {
@@ -231,6 +238,16 @@ function ListState({
   )
 }
 
+/** The Overview's figures; a list row holds them all. */
+function artistStats(
+  artist: Pick<ArtistPlaceholder, 'playlistCount' | 'createdAt'>,
+) {
+  return [
+    { label: 'playlists', value: formatCount(artist.playlistCount) },
+    { label: 'added', value: formatDate(artist.createdAt) },
+  ]
+}
+
 function ArtistOverview({
   artist,
   path,
@@ -286,10 +303,7 @@ function ArtistOverview({
         <ScrobbleStats
           kind="artist"
           id={artist.id}
-          items={[
-            { label: 'playlists', value: formatCount(artist.playlistCount) },
-            { label: 'added', value: formatDate(artist.createdAt) },
-          ]}
+          items={artistStats(artist)}
         />
       </Section>
       {profile.summary && (
@@ -561,6 +575,98 @@ function ArtistOverview({
   )
 }
 
+/**
+ * The artist's header. A list row has no profile, kept names, provider
+ * links or actions; those come with the API's record.
+ */
+function ArtistDetailHeader({
+  artist,
+  profile,
+  keptNames = [],
+  links,
+  actions,
+}: {
+  artist: Pick<
+    ArtistPlaceholder,
+    'name' | 'artworkUrl' | 'inLibrary' | 'albumCount' | 'trackCount'
+  >
+  profile?: Pick<Artist['profile'], 'artworkUrl' | 'name' | 'country' | 'type'>
+  keptNames?: Artist['keptNames']
+  links?: ReactNode
+  actions?: ReactNode
+}) {
+  const artwork = safeRatingHref(
+    profile?.artworkUrl ?? artist.artworkUrl ?? undefined,
+  )
+  return (
+    <DetailHeader
+      art={
+        <DetailArt
+          src={artwork}
+          ratio="round"
+          fallback={<UserRound className="ds-i" aria-hidden="true" />}
+        />
+      }
+      kind="Artist"
+      title={artist.name}
+      by={
+        profile?.name && profile.name !== artist.name
+          ? `Profile: ${profile.name}`
+          : undefined
+      }
+      facts={[
+        artist.inLibrary === false ? 'Outside library' : undefined,
+        profile?.country,
+        profile?.type,
+        `${formatCount(artist.albumCount)} ${artist.albumCount === 1 ? 'album' : 'albums'}`,
+        `${formatCount(artist.trackCount)} ${artist.trackCount === 1 ? 'track' : 'tracks'}`,
+        keptNames.length
+          ? `Also known as ${keptNames.map(({ name }) => `“${name}”`).join(', ')}`
+          : undefined,
+      ]}
+      links={links}
+      actions={actions}
+    />
+  )
+}
+
+/**
+ * The detail before the API's record arrives: the header and the Overview
+ * figures of the artist's list row, with the rest loading or failed. Nothing
+ * here writes: the library action, More, the tabs and the Mixes count come
+ * with the record.
+ */
+function ArtistPlaceholderView({
+  artist,
+  failed,
+  retry,
+}: {
+  artist: ArtistPlaceholder
+  failed: boolean
+  retry: () => Promise<unknown>
+}) {
+  const setCrumb = useInspectorPage()?.setCrumb
+  useEffect(() => {
+    if (setCrumb) setCrumb({ title: artist.name })
+  }, [setCrumb, artist.name])
+  return (
+    <article className="dtl-detail">
+      {failed && <CreatorDetailState partial retry={retry} subject="artist" />}
+      <ArtistDetailHeader artist={artist} />
+      <Section flush>
+        <ScrobbleStats
+          kind="artist"
+          id={artist.id}
+          items={artistStats(artist)}
+        />
+      </Section>
+      {!failed && (
+        <CreatorDetailState partial pending retry={retry} subject="artist" />
+      )}
+    </article>
+  )
+}
+
 /** The page of the artist a merged name was merged into, keeping the page's view. */
 export function keptArtistHref(
   keptId: string,
@@ -592,9 +698,15 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
         apiBaseUrl,
         `${path}?includeHistory=false`,
         ArtistDetailSchema,
-        { signal },
+        { signal: detailRequestSignal(signal) },
       ),
+    retry: detailRetry,
   })
+  const placeholder = useDetailPlaceholder(
+    artistPlaceholder,
+    id,
+    query.data === undefined,
+  )
   useDetailPerformance('artists', id, query)
   /** Shows another artist in place of this one, replacing the URL. */
   function showArtist(nextId: string) {
@@ -627,7 +739,13 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
     showArtist(loaded.id)
   })
   if (!query.data)
-    return (
+    return placeholder ? (
+      <ArtistPlaceholderView
+        artist={placeholder}
+        failed={query.isError}
+        retry={() => query.refetch()}
+      />
+    ) : (
       <CreatorDetailState
         pending={query.isPending}
         retry={query.refetch}
@@ -635,10 +753,6 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
       />
     )
   const artist = query.data
-  const artwork = safeRatingHref(
-    artist.profile.artworkUrl ?? artist.artworkUrl ?? undefined,
-  )
-  const { profile } = artist
   const allTabs: DetailTabItem<ArtistTab>[] = [
     { value: 'overview', label: 'Overview' },
     { value: 'albums', label: 'Albums', count: artist.albumCount },
@@ -658,31 +772,10 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
       {query.isRefetchError && (
         <CreatorDetailState stale retry={query.refetch} subject="artist" />
       )}
-      <DetailHeader
-        art={
-          <DetailArt
-            src={artwork}
-            ratio="round"
-            fallback={<UserRound className="ds-i" aria-hidden="true" />}
-          />
-        }
-        kind="Artist"
-        title={artist.name}
-        by={
-          profile.name && profile.name !== artist.name
-            ? `Profile: ${profile.name}`
-            : undefined
-        }
-        facts={[
-          artist.inLibrary === false ? 'Outside library' : undefined,
-          profile.country,
-          profile.type,
-          `${formatCount(artist.albumCount)} ${artist.albumCount === 1 ? 'album' : 'albums'}`,
-          `${formatCount(artist.trackCount)} ${artist.trackCount === 1 ? 'track' : 'tracks'}`,
-          artist.keptNames.length
-            ? `Also known as ${artist.keptNames.map(({ name }) => `“${name}”`).join(', ')}`
-            : undefined,
-        ]}
+      <ArtistDetailHeader
+        artist={artist}
+        profile={artist.profile}
+        keptNames={artist.keptNames}
         links={
           <ArtistProfileLinks
             snapshots={artist.providers}
