@@ -253,6 +253,7 @@ describe('resource search', () => {
     expect(group(await search({ q: 'northern lights' }), 'album')).toEqual({
       kind: 'album',
       total: 1,
+      outsideTotal: 0,
       results: [
         {
           kind: 'album',
@@ -556,7 +557,7 @@ describe('resource search', () => {
     ])
     const library = await search({ q: 'creep', kind: 'track' })
     expect(ids(library, 'track')).not.toContain('trk-creep-out')
-    expect(group(library, 'track')?.total).toBe(6)
+    expect(group(library, 'track')).toMatchObject({ total: 6, outsideTotal: 0 })
   })
 
   it('orders groups by their best result and shows four of each with a total', async () => {
@@ -564,7 +565,14 @@ describe('resource search', () => {
     // Both lead with an exact title; the track is played more. The artist
     // name only starts with the text.
     expect(kinds(response)).toEqual(['track', 'album', 'artist'])
-    expect(group(response, 'track')).toMatchObject({ total: 7 })
+    expect(group(response, 'track')).toMatchObject({
+      total: 7,
+      outsideTotal: 1,
+    })
+    expect(group(response, 'album')).toMatchObject({
+      total: 1,
+      outsideTotal: 0,
+    })
     expect(ids(response, 'track')).toEqual([
       'trk-creep-50',
       'trk-creep-5',
@@ -578,12 +586,41 @@ describe('resource search', () => {
   it('pages all of one kind', async () => {
     const page = await all('creep', { kind: 'track', limit: '3', offset: '2' })
     expect(kinds(page)).toEqual(['track'])
-    expect(group(page, 'track')?.total).toBe(7)
+    expect(group(page, 'track')).toMatchObject({ total: 7, outsideTotal: 1 })
     expect(ids(page, 'track')).toEqual([
       'trk-creep-out',
       'trk-creeping',
       'trk-creep-show',
     ])
+    // A page without the outside row still counts it.
+    const last = await all('creep', { kind: 'track', limit: '2', offset: '5' })
+    expect(ids(last, 'track')).toEqual(['trk-lightcreeper', 'trk-quiet'])
+    expect(group(last, 'track')).toMatchObject({ total: 7, outsideTotal: 1 })
+  })
+
+  it('counts the matches outside the library, the typo matches too', async () => {
+    expect(group(await all('ember'), 'track')).toMatchObject({
+      total: 4,
+      outsideTotal: 2,
+    })
+    expect(group(await search({ q: 'ember' }), 'track')).toMatchObject({
+      total: 2,
+      outsideTotal: 0,
+    })
+    // `embr` matches nothing as typed, so Ember matches one letter away.
+    expect(group(await all('embr'), 'track')).toMatchObject({
+      total: 4,
+      outsideTotal: 2,
+    })
+    expect(group(await search({ q: 'embr' }), 'track')).toMatchObject({
+      total: 2,
+      outsideTotal: 0,
+    })
+    expect(group(await all('shroe'), 'film')).toMatchObject({
+      total: 1,
+      outsideTotal: 1,
+      results: [expect.objectContaining({ id: 'flm-shore' })],
+    })
   })
 
   it('hides outside-library items in the library scope', async () => {

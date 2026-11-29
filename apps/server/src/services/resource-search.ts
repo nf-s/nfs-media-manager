@@ -315,9 +315,10 @@ function matchedName(tokens: readonly string[]) {
 
 /**
  * SEARCH-10 to SEARCH-17 in one statement: the matches, ranked; the typo
- * matches only when nothing matches as typed; per group the total and the
- * first rows, or one page of one group; their display fields; and whether
- * marks are pending and the index was ever built.
+ * matches only when nothing matches as typed; per group the total, how many
+ * of it are outside the library, and the first rows, or one page of one
+ * group; their display fields; and whether marks are pending and the index
+ * was ever built.
  */
 export function resourceSearchStatement(
   tokens: readonly string[],
@@ -347,7 +348,7 @@ export function resourceSearchStatement(
   const columns = sql`r.ctid as row_id, r.id, ${titleKey} as title_key,
     array_position(${groupCodes}, r.grp) as grp_code, r.in_library, r.plays, r.title_order`
   return sql`with matched as (
-      select m.row_id, m.id, m.title_key,
+      select m.row_id, m.id, m.title_key, m.in_library,
         ${rankKey(sql`coalesce(m.alt / ${ALT_RANK}, m.class)`, sql`m.alt is not null`)} as rank,
         (m.alt % ${ALT_RANK})::int as alt_n
       from (
@@ -362,7 +363,8 @@ export function resourceSearchStatement(
         offset 0
       ) m
     ), typo as (
-      select m.row_id, m.id, m.title_key, ${rankKey(sql`5`, sql`false`)} as rank, null::int as alt_n
+      select m.row_id, m.id, m.title_key, m.in_library,
+        ${rankKey(sql`5`, sql`false`)} as rank, null::int as alt_n
       from (
         select ${columns}
         from resource_search r
@@ -370,7 +372,8 @@ export function resourceSearchStatement(
       ) m
     ), ranked as (
       select hit.row_id, hit.rank, hit.alt_n,
-        row_number() over places as position, count(*) over places as total
+        row_number() over places as position, count(*) over places as total,
+        count(*) filter (where not hit.in_library) over places as outside_total
       from (select * from matched union all select * from typo) hit
       window places as (partition by hit.rank >> 59
         order by hit.rank, ${titleOrder} hit.id collate "C"
@@ -385,6 +388,7 @@ export function resourceSearchStatement(
           'kind', page.kind, 'id', page.id, 'rankClass', (hit_page.rank >> 56) & 7,
           'alternate', hit_page.alt_n is not null, 'inLibrary', page.in_library,
           'plays', page.plays, 'total', hit_page.total,
+          'outsideTotal', hit_page.outside_total,
           'matchedName', ${matchedName(tokens)},
           'data', display.data) order by hit_page.rank >> 59, hit_page.position)
         from hit_page
@@ -403,6 +407,7 @@ const HitSchema = z.object({
   inLibrary: z.boolean(),
   plays: z.number().int(),
   total: z.number().int().nonnegative(),
+  outsideTotal: z.number().int().nonnegative(),
   matchedName: z.string().nullable(),
   data: z.record(z.string(), z.unknown()).nullable(),
 })
@@ -457,7 +462,12 @@ function groupHits(
         inLibrary: hit.inLibrary,
         plays: hit.plays,
       },
-      group: { kind: group, total: hit.total, results: [] },
+      group: {
+        kind: group,
+        total: hit.total,
+        outsideTotal: hit.outsideTotal,
+        results: [],
+      },
     }
     groups.set(group, entry)
     // A row whose source is gone stays in `total`, which counts index rows;

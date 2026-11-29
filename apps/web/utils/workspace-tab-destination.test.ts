@@ -4,6 +4,7 @@ import {
   isWorkspaceHref,
   isWorkspaceTabGesture,
   resolveWorkspaceHref,
+  startPageHref,
 } from './workspace-tab-destination'
 
 test('workspace URLs are root-relative authenticated pages with their view state', () => {
@@ -18,8 +19,11 @@ test('workspace URLs are root-relative authenticated pages with their view state
     '/tags?mediaType=album&tag=fixture',
     '/jobs/fixture',
     '/user?mediaType=track',
+    '/search',
+    '/search?q=Night+Cities',
   ])
     assert.equal(isWorkspaceHref(href), true, href)
+  assert.equal(isWorkspaceHref(startPageHref), true)
 
   for (const href of [
     '/login',
@@ -29,6 +33,7 @@ test('workspace URLs are root-relative authenticated pages with their view state
     '/films/%E0%A4%A',
     '/films//fixture',
     '/imports/unknown',
+    '/search/fixture',
     '/icons/fixture.svg',
     '//example.test/films',
     '/\\example.test/films',

@@ -499,6 +499,140 @@
               ]),
           },
           {
+            id: 'search',
+            title: 'Search',
+            body: (() => {
+              const it = (kind, title, seed) => ({ kind, title, seed })
+              const list = (rows) =>
+                `<div class="ds-list" data-compact>${rows.join('')}</div>`
+              const group = (title, count, rows, more) =>
+                D.section(title, list(rows), {
+                  flush: true,
+                  note: count,
+                  aside: more
+                    ? btn(more, { variant: 'link', size: 'xs' })
+                    : undefined,
+                })
+              const results =
+                group(
+                  'Albums',
+                  '6',
+                  [
+                    D.searchRow(it('album', 'Paper Moons', 2), {
+                      line: 'Odile Varga · 2016',
+                      selected: true,
+                    }),
+                    D.searchRow(it('album', 'Paper Rooms', 8), {
+                      line: 'Vesper Lane · 2021',
+                    }),
+                    D.searchRow(it('album', 'Paper Harbour', 6), {
+                      line: 'Outside library · Idris Fenn · 2023',
+                      outside: true,
+                    }),
+                    D.searchRow(it('album', 'Lunes de papel', 4), {
+                      line: 'Matched “Paper Moons (Live)” · Odile Varga · 2018',
+                    }),
+                  ],
+                  'Show all 6',
+                ) +
+                group('Tracks', '1', [
+                  D.searchRow(it('track', 'Paper Boats', 3), {
+                    line: 'Odile Varga · Paper Moons',
+                  }),
+                ]) +
+                group('Artists', '1', [
+                  D.searchRow(it('artist', 'Paper Aeroplane Club', 5), {
+                    line: '2 albums · 18 tracks',
+                    play: false,
+                  }),
+                ]) +
+                group('Films', '1', [
+                  D.searchRow(it('film', 'Paper Lanterns', 10), {
+                    line: 'Hiro Tanabe · 2018',
+                  }),
+                ])
+              const recent = D.section(
+                'Recently opened',
+                list([
+                  D.searchRow(it('album', 'Sodium Glow', 0), {
+                    line: 'Album · Mira Kestrel · 2019',
+                  }),
+                  D.searchRow(it('film', 'The Quiet Meridian', 3), {
+                    line: 'Film · Dov Arendt · 2021',
+                  }),
+                  D.searchRow(it('playlist', 'Late shift', 1), {
+                    line: 'Playlist · 24 tracks',
+                    more: false,
+                  }),
+                ]),
+                { flush: true },
+              )
+              return (
+                g.flow(
+                  [
+                    g.item(
+                      panel(
+                        D.searchScreen({
+                          query: 'paper',
+                          outside: true,
+                          status: '9 results · 1 outside library',
+                          body: results,
+                        }),
+                      ),
+                      'Results grouped by kind, best group first; the first result is highlighted',
+                    ),
+                    g.item(
+                      panel(D.searchScreen({ body: recent })),
+                      'The empty field: Recently opened on this device',
+                    ),
+                    g.item(
+                      panel(
+                        D.searchScreen({
+                          query: 'zzz',
+                          body: D.state(
+                            'No results for “zzz”',
+                            'Searched the library only.',
+                            {
+                              size: 'sm',
+                              action: btn('Include outside library', {
+                                icon: 'library',
+                              }),
+                            },
+                          ),
+                        }),
+                      ),
+                      'No results in In library',
+                    ),
+                    g.item(
+                      phone(
+                        `<div class="g-phone-scroll" data-touch>${D.searchScreen(
+                          {
+                            query: 'paper',
+                            status: '8 results',
+                            notice: D.notice(
+                              'The search index is still being built, so some results can be missing.',
+                            ),
+                            body: results,
+                          },
+                        )}</div>`,
+                      ),
+                      'Phone: the same column, controls always shown, menus as sheets',
+                    ),
+                  ],
+                  { top: true },
+                ) +
+                g.rules([
+                  '<b>New tab opens Search.</b> One field, focused, with Include outside library beside it: off is In library, on is All known. Nothing else is filtered.',
+                  '<b>Results appear as you type.</b> The earlier request is cancelled and its results stay until the next answer, so nothing moves. Under the field: <code>N results</code>, then <code>· N outside library</code> with All known.',
+                  '<b>Groups</b> follow the search’s ranking, each with its count and four results. Show all lists the rest in place; Show fewer returns to four. Both are in the URL with the text and the scope.',
+                  '<b>A row</b> has the controls of its kind’s own list: Play, Add to queue and More on albums and tracks, the play pair on playlists, More alone on films, subscription items and mixes, nothing on artists, collections, people, channels and shows. Outside the library it says so and has Add instead of More until it is added. <code>Matched “name”</code> names the other name that found it.',
+                  '<b>Keys:</b> the first result is highlighted; Up and Down move, Enter opens, Option or Alt with Enter opens a background tab, Escape clears.',
+                  '<b>The empty field</b> lists Recently opened: the last six results opened from Search on this device, with their kind named.',
+                ])
+              )
+            })(),
+          },
+          {
             id: 'phone',
             title: 'Phone',
             body:

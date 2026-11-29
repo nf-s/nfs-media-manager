@@ -64,7 +64,7 @@ describe('resource search endpoint', () => {
     const answer = {
       query: 'example',
       libraryScope: 'all',
-      groups: [],
+      groups: [{ kind: 'track', total: 60, outsideTotal: 12, results: [] }],
       indexing: false,
     }
     search.mockResolvedValue(answer)

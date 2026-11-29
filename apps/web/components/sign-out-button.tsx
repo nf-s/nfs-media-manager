@@ -3,6 +3,7 @@
 import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useAuthClient } from '@/hooks/useAuthClient'
+import { forgetRecentlyOpened } from '@/utils/resource-search'
 import { forgetWorkspace } from '@/utils/workspace-tabs'
 import { clearSessionData } from '@/utils/logout'
 
@@ -20,6 +21,7 @@ export default function SignOutButton() {
     },
     onSuccess: async () => {
       forgetWorkspace()
+      forgetRecentlyOpened()
       await clearSessionData(queryClient, (path, copyCleared) => {
         try {
           window.sessionStorage.setItem(

@@ -249,6 +249,7 @@ const libraries = {
   jobs: { path: '/jobs', label: 'Jobs' },
   providers: { path: '/providers', label: 'Providers' },
   account: { path: '/user', label: 'Account' },
+  search: { path: '/search', label: 'Search' },
 } satisfies Record<string, LibraryPage>
 
 const pathLibraries: readonly LibraryPage[] = Object.values(libraries)

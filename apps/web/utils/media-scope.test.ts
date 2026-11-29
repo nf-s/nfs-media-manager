@@ -578,11 +578,24 @@ test('artist jobs belong only to Artists even when stored with legacy album scop
   )
 })
 
-test('Jobs and Providers are System pages with a library filter', () => {
-  for (const path of ['/jobs', '/jobs/metadata', '/jobs/one', '/providers'])
+test('Search, Jobs and Providers belong to no library; System pages filter by library', () => {
+  for (const path of [
+    '/jobs',
+    '/jobs/metadata',
+    '/jobs/one',
+    '/providers',
+    '/search',
+  ])
     assert.equal(isSystemPath(path), true)
-  for (const path of ['/jobsite', '/albums', '/imports', '/provider'])
+  for (const path of [
+    '/jobsite',
+    '/albums',
+    '/imports',
+    '/provider',
+    '/searches',
+  ])
     assert.equal(isSystemPath(path), false)
+  assert.equal(switchLibraryHref('/search', 'q=night', 'track'), '/tracks')
   assert.equal(systemLibraryFilter(null), null)
   assert.equal(systemLibraryFilter('track'), null)
   assert.equal(systemLibraryFilter('unsupported'), null)

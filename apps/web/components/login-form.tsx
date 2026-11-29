@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from 'react'
 import { toast } from '@repo/ui/components/ui/sonner'
 import { useAuthClient } from '@/hooks/useAuthClient'
 import { mcpConsentHref } from '@/utils/mcp-oauth'
+import { startPageHref } from '@/utils/workspace-tab-destination'
 
 export default function LoginForm({ mcpRequest }: { mcpRequest?: string }) {
   const router = useRouter()
@@ -51,7 +52,7 @@ export default function LoginForm({ mcpRequest }: { mcpRequest?: string }) {
     },
     onSuccess: async () => {
       signedIn.current = true
-      router.replace(mcpRequest ? mcpConsentHref(mcpRequest) : '/albums')
+      router.replace(mcpRequest ? mcpConsentHref(mcpRequest) : startPageHref)
       router.refresh()
     },
   })

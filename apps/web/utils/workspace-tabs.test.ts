@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { createElement, type RefObject } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { WorkspaceTabs } from '@repo/ui/components/ds/workspace-tabs'
 import {
   WorkspaceBrowseNavigation,
   useRestoreBrowsePreferences,
@@ -10,6 +11,7 @@ import {
   captureScroll,
   forgetWorkspace,
   locationHref,
+  makeStartTab,
   makeWorkspaceTab,
   readWorkspace,
   saveWorkspace,
@@ -92,6 +94,41 @@ test('workspace labels follow the route, browse search and known detail title', 
     'Example',
   )
   assert.equal(workspaceRoute('/user?mediaType=track').label, 'Account')
+  assert.equal(workspaceRoute('/search').label, 'Search')
+  assert.equal(
+    workspaceRoute('/search?q=Night+Cities').label,
+    'Search · Night Cities',
+  )
+})
+
+test('a new tab opens Search and keeps the library shown in the rail', () => {
+  assert.deepEqual(makeStartTab('fixture-1', 'track'), {
+    id: 'fixture-1',
+    href: '/search',
+    label: 'Search',
+    scroll: [],
+    library: 'track',
+  })
+  assert.equal(
+    makeWorkspaceTab('fixture-2', '/search?q=night', undefined, 'mix').library,
+    'mix',
+  )
+})
+
+test('the tab bar offers a New tab button and no duplicate action', () => {
+  const html = renderToStaticMarkup(
+    createElement(WorkspaceTabs, {
+      tabs: [makeStartTab('fixture-1', 'album')],
+      activeId: 'fixture-1',
+      panelId: 'fixture-panel',
+      onSelect: () => undefined,
+      onClose: () => undefined,
+      onNewTab: () => undefined,
+    }),
+  )
+  assert.match(html, /aria-label="New tab" title="New tab"/)
+  assert.match(html, /aria-label="Close Search tab"/)
+  assert.doesNotMatch(html, /Duplicate/)
 })
 
 test('a workspace entry uses its assigned ID and preserves the full filtered destination', () => {

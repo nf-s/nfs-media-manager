@@ -640,3 +640,43 @@ body.g {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* The Search page's column, as packages/ui/src/styles/search.css lays it out */
+.g-search {
+  padding-bottom: var(--ds-4);
+}
+.g-search > .ds-toolbar {
+  flex-wrap: nowrap;
+}
+.g-search > .ds-toolbar > .ds-search {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.g-search-status {
+  display: flex;
+  align-items: center;
+  min-height: var(--ds-h-xs);
+  padding: 0 var(--ds-gutter);
+}
+.g-search > .ds-notice {
+  margin: var(--ds-2) var(--ds-gutter) 0;
+}
+.g-search .ds-section {
+  padding: var(--ds-5) 0 0;
+}
+.g-search .ds-section-head {
+  padding: 0 var(--ds-gutter);
+}
+.g-search .ds-list[data-compact] .ds-row {
+  grid-template-columns: minmax(var(--ds-h-touch), auto) minmax(0, 1fr) auto;
+}
+.g-search .ds-row > .ds-thumb {
+  justify-self: center;
+}
+.g-search .ds-row > .ds-actions {
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+}
+.g-search > .ds-state {
+  margin-top: var(--ds-5);
+}

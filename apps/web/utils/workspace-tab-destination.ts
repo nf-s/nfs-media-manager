@@ -1,5 +1,8 @@
 const appOrigin = 'https://workspace.invalid'
 
+/** Where signing in, the app root and every new workspace tab open. */
+export const startPageHref = '/search'
+
 // The authenticated App Router pages. Keep login, API, and static files outside
 // this set so opening a workspace tab never starts a download or auth flow.
 const appPagePaths = [
@@ -8,7 +11,7 @@ const appPagePaths = [
   /^\/mixes(?:\/[^/]+|\/shows\/[^/]+)?$/,
   /^\/imports(?:\/(?:albums|csv|lastfm|legacy|lotradio|nfo|nts|rinse|spotify-playlists|spotify-podcasts|spotify|youtube))?$/,
   /^\/tags(?:\/(?:all|hidden|hierarchy))?$/,
-  /^\/(?:user|youtube(?:\/subscriptions)?)$/,
+  /^\/(?:search|user|youtube(?:\/subscriptions)?)$/,
 ]
 
 function pageHref(url: URL) {

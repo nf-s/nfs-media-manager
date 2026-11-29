@@ -28,7 +28,7 @@ Then open `http://127.0.0.1:8080/docs/design-system/index.html`.
 | `index.html`                                   | Overview and the decisions behind the system                                                |
 | `foundations.html`                             | Principles, colour, type, space and size, layout and overflow, icons, formats, wording      |
 | `components.html`                              | Each component with its variants, rules and what it replaced                                |
-| `screens-browse.html`                          | Card, Grid, List and Table, default columns per resource, phone                             |
+| `screens-browse.html`                          | Card, Grid, List and Table, default columns per resource, Search, phone                     |
 | `screens-detail.html`                          | Detail header, tab order, overviews, standalone page                                        |
 | `screens-data.html`                            | Sources, field provenance, the listening chart, coverage                                    |
 | `screens-ops.html`                             | Jobs, job details, activity, Metadata, providers overview, provider page                    |
@@ -83,7 +83,7 @@ The components page states the rules for each one. The ones that matter most:
 - **Pills** are never clipped or scrolled: show what fits and count the rest (`+N`).
 - **Status** uses one vocabulary: Queued, Running, Waiting, Done, Failed, Cancelled, Paused, Never.
 - **Tabs** are for sections of one item; the segmented control is only for views, ranges and grid size.
-- **Workspace tabs** switch between independent views. The strip stays visible with one tab. Each tab has a close button and the strip has an icon-only duplicate button. See [workspace tabs](components.html#workspace-tabs).
+- **Workspace tabs** switch between independent views. The strip stays visible with one tab. Each tab has a close button and the strip has an icon-only New tab button that opens Search. See [workspace tabs](components.html#workspace-tabs).
 - **One toolbar order:** actions, search, sort picker, direction, view switch, Filters button, count. Grid size and columns are in the Filters drawer.
 - **One chart.** `TrendChart` picks days, weeks, months, quarters or years so each point has enough in it to read as a line.
 - **A filter on a count** is one filter with two views: `Histogram` sets a range by its bars, `Condition` cards state it exactly. It applies on change and is written out as a sentence.

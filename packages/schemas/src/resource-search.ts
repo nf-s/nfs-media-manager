@@ -164,6 +164,8 @@ export const ResourceSearchGroupSchema = z.object({
   kind: ResourceSearchGroupKindSchema,
   /** Every match of the group, beyond the results returned. */
   total: z.number().int().nonnegative(),
+  /** The matches of `total` outside the library; 0 in the library scope. */
+  outsideTotal: z.number().int().nonnegative(),
   results: z.array(ResourceSearchResultSchema),
 })
 export type ResourceSearchGroup = z.infer<typeof ResourceSearchGroupSchema>

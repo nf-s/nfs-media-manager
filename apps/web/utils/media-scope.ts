@@ -23,8 +23,11 @@ const trackImportPaths = [
   '/imports/lastfm',
 ]
 const trackUnsupportedPaths = ['/tags', '/providers']
-/** Jobs and Providers sit once under System and filter by library. */
-const systemPaths = ['/jobs', '/providers']
+/**
+ * Pages outside any library: Search covers every library, and Jobs and
+ * Providers sit once under System and filter by library.
+ */
+const systemPaths = ['/jobs', '/providers', '/search']
 const subscriptionPaths = [
   '/subscriptions',
   '/channels',

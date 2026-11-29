@@ -264,6 +264,11 @@ test('the library crumb closes the drawer only over that library, and otherwise 
     detailCrumbTrail('/subscriptions/channels/x', artist, new Map())[0],
     { label: 'Channels', to: 'href', href: '/subscriptions/channels' },
   )
+  // Over Search the crumb closes the drawer and returns to the results.
+  assert.deepEqual(detailCrumbTrail('/search', artist, new Map())[0], {
+    label: 'Search',
+    to: 'library',
+  })
   // Outside the libraries the root item's library is named and linked.
   assert.deepEqual(
     detailCrumbTrail('/', [{ kind: 'person', id: 'p' }], new Map())[0],

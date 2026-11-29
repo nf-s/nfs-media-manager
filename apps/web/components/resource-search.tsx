@@ -1,0 +1,483 @@
+'use client'
+
+import { useRouter, useSearchParams } from 'next/navigation'
+import {
+  useDeferredValue,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+} from 'react'
+import { Library, Search } from 'lucide-react'
+import {
+  keepPreviousData,
+  skipToken,
+  useInfiniteQuery,
+  useQuery,
+} from '@tanstack/react-query'
+import type {
+  ResourceSearchGroup,
+  ResourceSearchGroupKind,
+  ResourceSearchResponse,
+  ResourceSearchResult,
+  ResourceSearchScope,
+} from '@repo/schemas/resource-search'
+import { Section } from '@repo/ui/components/ds/facts'
+import { Notice, State } from '@repo/ui/components/ds/feedback'
+import { List } from '@repo/ui/components/ds/list-row'
+import { Toolbar, ToolbarCount } from '@repo/ui/components/ds/toolbar'
+import { Button } from '@repo/ui/components/ui/button'
+import { formatCount } from '@repo/ui/lib/format'
+import { usePhoneWidth } from '@/hooks/useGridDensity'
+import {
+  fetchResourceSearch,
+  moveSearchHighlight,
+  noRecentlyOpened,
+  readRecentlyOpened,
+  readSearchPageState,
+  rememberOpened,
+  resourceSearchGroupKey,
+  resourceSearchOptions,
+  searchGroupLabel,
+  searchOutsideTotal,
+  searchPageHref,
+  searchPageSize,
+  searchResponseTotal,
+  searchResultKey,
+  searchStatusText,
+  searchTextLimit,
+  subscribeRecentlyOpened,
+  type SearchPageState,
+} from '@/utils/resource-search'
+import { isWorkspaceTabGesture } from '@/utils/workspace-tab-destination'
+import { RetryButton, RowSkeleton } from './browse-items'
+import { replaceWorkspaceUrl } from './detail-inspector-context'
+import { LibraryScopeToggle } from './library-scope-controls'
+import { useConfig } from './providers'
+import { SearchResultRow } from './resource-search-row'
+
+/** The rows a group shows: its first results, or every page with Show all. */
+export type ShownGroup = {
+  group: ResourceSearchGroup
+  results: ResourceSearchResult[]
+  expanded: boolean
+}
+
+/** Loads the next page of an open group when its placeholder rows scroll into view. */
+function MoreRows({
+  count,
+  loading,
+  onVisible,
+}: {
+  count: number
+  loading: boolean
+  onVisible: () => void
+}) {
+  const first = useRef<HTMLDivElement>(null)
+  const latest = useRef(onVisible)
+  latest.current = onVisible
+  useEffect(() => {
+    const element = first.current
+    if (!element || loading || typeof IntersectionObserver !== 'function')
+      return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) latest.current()
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [loading])
+  return (
+    <>
+      <div ref={first} aria-hidden="true">
+        <RowSkeleton />
+      </div>
+      {Array.from({ length: Math.min(count, 4) - 1 }, (_, index) => (
+        <RowSkeleton key={index} />
+      ))}
+    </>
+  )
+}
+
+/**
+ * What the page shows under its field: Recently opened for an empty field,
+ * then placeholders, an error, No results, or the groups in the order the
+ * search ranked them, each with Show all or Show fewer.
+ */
+export function SearchResults({
+  text,
+  response,
+  failed,
+  groups,
+  recent,
+  highlighted,
+  rowId,
+  more,
+  onRetry,
+  onToggleGroup,
+  onIncludeOutside,
+}: {
+  text: string
+  response: ResourceSearchResponse | undefined
+  failed: boolean
+  groups: readonly ShownGroup[]
+  recent: readonly ResourceSearchResult[]
+  highlighted: number
+  rowId: (index: number) => string
+  /** The next page of the group opened with Show all. */
+  more: { hasNextPage: boolean; loading: boolean; load: () => void }
+  onRetry: () => Promise<unknown>
+  onToggleGroup: (kind: ResourceSearchGroupKind, open: boolean) => void
+  onIncludeOutside: () => void
+}) {
+  if (!text) {
+    if (!recent.length) return null
+    return (
+      <Section title="Recently opened" flush>
+        <List compact>
+          {recent.map((result) => (
+            <SearchResultRow
+              key={searchResultKey(result)}
+              result={result}
+              kind
+            />
+          ))}
+        </List>
+      </Section>
+    )
+  }
+  if (!response) {
+    if (failed)
+      return (
+        <State
+          title="Could not search"
+          error
+          action={<RetryButton onClick={onRetry} />}
+        />
+      )
+    return (
+      <List compact aria-hidden="true">
+        {Array.from({ length: 4 }, (_, index) => (
+          <RowSkeleton key={index} />
+        ))}
+      </List>
+    )
+  }
+  if (!groups.length)
+    return (
+      <State
+        title={`No results for “${response.query}”`}
+        size="sm"
+        action={
+          response.libraryScope === 'library' ? (
+            <Button type="button" onClick={onIncludeOutside}>
+              <Library className="ds-i" data-size="sm" aria-hidden />
+              Include outside library
+            </Button>
+          ) : undefined
+        }
+      >
+        {response.libraryScope === 'library'
+          ? 'Searched the library only.'
+          : undefined}
+      </State>
+    )
+  let index = 0
+  return groups.map(({ group, results, expanded }) => {
+    const remaining = group.total - results.length
+    return (
+      <Section
+        key={group.kind}
+        flush
+        title={searchGroupLabel(group.kind)}
+        note={formatCount(group.total)}
+        aside={
+          expanded || remaining > 0 ? (
+            <Button
+              type="button"
+              variant="link"
+              size="xs"
+              aria-expanded={expanded}
+              onClick={() => onToggleGroup(group.kind, !expanded)}
+            >
+              {expanded ? 'Show fewer' : `Show all ${formatCount(group.total)}`}
+            </Button>
+          ) : undefined
+        }
+      >
+        <List compact>
+          {results.map((result) => {
+            const position = index++
+            return (
+              <SearchResultRow
+                key={searchResultKey(result)}
+                id={rowId(position)}
+                result={result}
+                selected={position === highlighted}
+              />
+            )
+          })}
+          {expanded && remaining > 0 && more.hasNextPage && (
+            <MoreRows
+              count={Math.min(remaining, searchPageSize)}
+              loading={more.loading}
+              onVisible={more.load}
+            />
+          )}
+        </List>
+      </Section>
+    )
+  })
+}
+
+/**
+ * SEARCH-18 to 25: one field over every kind. Results appear as the text is
+ * typed, grouped by kind with the best group first; the empty field lists
+ * what was last opened from here.
+ */
+export function ResourceSearch() {
+  const { apiBaseUrl } = useConfig()
+  const router = useRouter()
+  const params = useSearchParams()
+  const page = readSearchPageState(params)
+  const [draft, setDraft] = useState(page.q)
+  // The URL text this page last wrote; any other value came from Back or a link.
+  const written = useRef(page.q)
+  useEffect(() => {
+    if (page.q === written.current) return
+    written.current = page.q
+    setDraft(page.q)
+  }, [page.q])
+  const text = useDeferredValue(draft).trim()
+  const scope = page.libraryScope
+  const expandedKind = text === page.q.trim() ? page.kind : null
+  const phone = usePhoneWidth()
+  const rowPrefix = useId()
+  const rowId = (index: number) => `${rowPrefix}-result-${index}`
+  const shownResults = useRef(new Map<string, ResourceSearchResult>())
+
+  const grouped = useQuery({
+    ...resourceSearchOptions(apiBaseUrl, { q: text, libraryScope: scope }),
+    enabled: text !== '',
+    placeholderData: keepPreviousData,
+  })
+  const expanded = useInfiniteQuery({
+    queryKey: resourceSearchGroupKey(
+      { q: text, libraryScope: scope },
+      expandedKind,
+    ),
+    queryFn: expandedKind
+      ? ({ pageParam, signal }) =>
+          fetchResourceSearch(
+            apiBaseUrl,
+            {
+              q: text,
+              libraryScope: scope,
+              kind: expandedKind,
+              offset: pageParam,
+            },
+            signal,
+          )
+      : skipToken,
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce(
+        (sum, response) => sum + (response.groups[0]?.results.length ?? 0),
+        0,
+      )
+      const total = last.groups[0]?.total ?? 0
+      return loaded < total && last.groups[0]?.results.length
+        ? loaded
+        : undefined
+    },
+    enabled: text !== '',
+  })
+
+  const recent = useSyncExternalStore(
+    subscribeRecentlyOpened,
+    readRecentlyOpened,
+    noRecentlyOpened,
+  )
+
+  const response = text ? grouped.data : undefined
+  const groups: ShownGroup[] = (response?.groups ?? []).map((group) => {
+    if (group.kind !== expandedKind)
+      return { group, results: group.results, expanded: false }
+    const pages = expanded.data?.pages ?? []
+    const results = pages.flatMap((page) => page.groups[0]?.results ?? [])
+    return {
+      group,
+      results: results.length ? results : group.results,
+      expanded: true,
+    }
+  })
+  const rows = text ? groups.flatMap((entry) => entry.results) : []
+  const highlightKey = `${text}\n${scope}`
+  const [highlight, setHighlight] = useState({ key: highlightKey, index: 0 })
+  const highlighted =
+    highlight.key === highlightKey
+      ? Math.min(highlight.index, Math.max(0, rows.length - 1))
+      : 0
+
+  shownResults.current = new Map(
+    [...rows, ...(text ? [] : recent)].map((result) => [
+      searchResultKey(result),
+      result,
+    ]),
+  )
+
+  // A result opened from its title or artwork, in this tab or another, is recorded.
+  useEffect(() => {
+    function onClick(event: MouseEvent) {
+      if (!(event.target instanceof Element)) return
+      const link = event.target.closest('a')
+      if (!link?.matches('.ds-row-title, .bi-thumb-link')) return
+      const row = link.closest<HTMLElement>('[data-search-result]')
+      const result = shownResults.current.get(row?.dataset.searchResult ?? '')
+      if (result) rememberOpened(result)
+    }
+    window.addEventListener('click', onClick, true)
+    return () => window.removeEventListener('click', onClick, true)
+  }, [])
+
+  function navigate(updates: Partial<SearchPageState>, push = false) {
+    const href = searchPageHref(
+      new URLSearchParams(window.location.search),
+      updates,
+    )
+    if (push) router.push(href, { scroll: false })
+    else replaceWorkspaceUrl(href, true)
+  }
+
+  function changeText(value: string) {
+    setDraft(value)
+    written.current = value
+    navigate({ q: value, kind: null })
+  }
+
+  function changeScope(next: ResourceSearchScope) {
+    navigate({ libraryScope: next, kind: null })
+  }
+
+  function toggleGroup(kind: ResourceSearchGroupKind, open: boolean) {
+    navigate({ kind: open ? kind : null }, true)
+  }
+
+  function openHighlighted(event: KeyboardEvent<HTMLInputElement>) {
+    const link = document
+      .getElementById(rowId(highlighted))
+      ?.querySelector<HTMLAnchorElement>('a.ds-row-title')
+    if (!link) return
+    const background = isWorkspaceTabGesture(event.nativeEvent)
+    if (
+      !background &&
+      (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+    )
+      return
+    event.preventDefault()
+    // The row's own link opens it, so a background tab takes the same
+    // Alt gesture as a click on the title.
+    if (background)
+      link.dispatchEvent(
+        new MouseEvent('click', {
+          bubbles: true,
+          cancelable: true,
+          altKey: true,
+          button: 0,
+          view: window,
+        }),
+      )
+    else link.click()
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing) return
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!rows.length) return
+      event.preventDefault()
+      const index = moveSearchHighlight(highlighted, rows.length, event.key)
+      setHighlight({ key: highlightKey, index })
+      document
+        .getElementById(rowId(index))
+        ?.scrollIntoView({ block: 'nearest' })
+    } else if (event.key === 'Enter') {
+      if (text && rows.length) openHighlighted(event)
+    } else if (event.key === 'Escape' && draft) {
+      event.preventDefault()
+      changeText('')
+    }
+  }
+
+  const status = response
+    ? searchStatusText(
+        searchResponseTotal(response),
+        searchOutsideTotal(response),
+      )
+    : ''
+
+  return (
+    <div className="search-page">
+      <div className="search-bar">
+        <div className="search-column">
+          <Toolbar>
+            <label className="ds-search">
+              <Search className="ds-i" data-size="sm" aria-hidden="true" />
+              <input
+                type="search"
+                aria-label="Search everything"
+                placeholder="Search albums, tracks, artists, playlists, collections, films"
+                autoComplete="off"
+                spellCheck={false}
+                autoFocus
+                maxLength={searchTextLimit}
+                value={draft}
+                onChange={(event) => changeText(event.target.value)}
+                onKeyDown={onKeyDown}
+              />
+            </label>
+            <LibraryScopeToggle
+              value={{ scope, sources: [], mode: 'any' }}
+              onChange={(value) =>
+                changeScope(value.scope === 'all' ? 'all' : 'library')
+              }
+            />
+          </Toolbar>
+          <div className="search-status">
+            <ToolbarCount>{text ? status : ''}</ToolbarCount>
+          </div>
+        </div>
+      </div>
+      <div
+        className="sec-scroll search-scroll"
+        data-touch={phone ? '' : undefined}
+      >
+        <div className="search-column search-results">
+          {text && response?.indexing && (
+            <Notice>
+              The search index is still being built, so some results can be
+              missing.
+            </Notice>
+          )}
+          <SearchResults
+            text={text}
+            response={response}
+            failed={grouped.isError}
+            groups={groups}
+            recent={recent}
+            highlighted={highlighted}
+            rowId={rowId}
+            more={{
+              hasNextPage: expanded.hasNextPage,
+              loading: expanded.isFetchingNextPage,
+              load: () => void expanded.fetchNextPage(),
+            }}
+            onRetry={() => grouped.refetch()}
+            onToggleGroup={toggleGroup}
+            onIncludeOutside={() => changeScope('all')}
+          />
+        </div>
+      </div>
+    </div>
+  )
+}

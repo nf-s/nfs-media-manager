@@ -1,6 +1,6 @@
 'use client'
 
-import { Film, LayoutGrid, Music2 } from 'lucide-react'
+import { Film, LayoutGrid, Music2, Search } from 'lucide-react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import {
   useCallback,
@@ -23,6 +23,7 @@ import { isSystemPath, libraryViewForPath } from '@/utils/media-scope'
 import {
   captureScroll,
   locationHref,
+  makeStartTab,
   makeWorkspaceTab,
   readWorkspace,
   restoreScroll,
@@ -41,11 +42,13 @@ const currentTab = (state: WorkspaceState) =>
 function workspaceIcon(href: string) {
   const { area, isDetail } = workspaceRoute(href)
   const Icon =
-    isDetail && area === 'films'
-      ? Film
-      : isDetail && ['tracks', 'albums'].includes(area)
-        ? Music2
-        : LayoutGrid
+    area === 'search'
+      ? Search
+      : isDetail && area === 'films'
+        ? Film
+        : isDetail && ['tracks', 'albums'].includes(area)
+          ? Music2
+          : LayoutGrid
   return <Icon className="ds-i" />
 }
 
@@ -283,15 +286,13 @@ export function WorkspaceFrame({
           const tab = next.tabs.find((tab) => tab.id === id)
           if (tab) activate(next.tabs, tab)
         }}
-        onDuplicate={() => {
+        onNewTab={() => {
           const next = snapshot()
-          const source = currentTab(next)
-          if (!source) return
-          const tab = { ...source, id: crypto.randomUUID() }
+          const tab = makeStartTab(crypto.randomUUID(), readLastLibrary())
           activate([...next.tabs, tab], tab)
           setAnnouncement(
-            source.label +
-              ' duplicated. ' +
+            tab.label +
+              ' tab opened. ' +
               (next.tabs.length + 1) +
               ' tabs open.',
           )
@@ -307,7 +308,7 @@ export function WorkspaceFrame({
             const neighbour = tabs[Math.min(index, tabs.length - 1)]
             if (neighbour) activate(tabs, neighbour)
             else {
-              const fresh = makeWorkspaceTab(crypto.randomUUID(), '/films')
+              const fresh = makeStartTab(crypto.randomUUID(), readLastLibrary())
               activate([fresh], fresh)
             }
           }

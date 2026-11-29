@@ -1,0 +1,74 @@
+/* Search page layout. Tokens only; visual patterns belong in the design system. */
+
+/* One centred column: the field and its status stay put, the results scroll */
+.app-main:has(.search-page) {
+  padding: 0;
+  overflow: hidden;
+}
+.search-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.search-column {
+  width: 100%;
+  max-width: calc(var(--ds-inspector) * 1.4);
+  margin: 0 auto;
+}
+.search-bar {
+  flex: none;
+  padding-top: var(--ds-8);
+}
+/* The field takes what the toggle leaves; the toolbar never wraps */
+.search-bar .ds-toolbar {
+  flex-wrap: nowrap;
+  padding-bottom: var(--ds-2);
+}
+.search-bar .ds-toolbar > .ds-search {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+.search-bar .ds-toolbar > .ds-btn {
+  flex: none;
+}
+.search-status {
+  display: flex;
+  align-items: center;
+  min-height: var(--ds-h-xs);
+  padding: 0 var(--ds-gutter);
+}
+.search-results {
+  padding-bottom: var(--ds-8);
+}
+.search-results > .ds-notice {
+  margin: var(--ds-2) var(--ds-gutter) 0;
+}
+.search-results .ds-section {
+  gap: var(--ds-2);
+  padding: var(--ds-5) 0 0;
+}
+.search-results .ds-section-head {
+  padding: 0 var(--ds-gutter);
+}
+/* A poster is narrower than a cover: keep the titles of a mixed list in line */
+.search-results .ds-list[data-compact] .ds-row {
+  grid-template-columns: minmax(var(--ds-h-touch), auto) minmax(0, 1fr) auto;
+}
+.search-results .ds-row > .bi-thumb-link {
+  justify-self: center;
+}
+.search-results .ds-row > .ds-actions {
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+}
+.search-results > .ds-state {
+  margin-top: var(--ds-5);
+}
+
+@media (max-width: 700px) {
+  .search-bar {
+    padding-top: var(--ds-2);
+  }
+}

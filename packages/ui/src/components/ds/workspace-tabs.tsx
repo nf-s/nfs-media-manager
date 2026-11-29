@@ -36,14 +36,14 @@ export function WorkspaceTabs({
   panelId,
   onSelect,
   onClose,
-  onDuplicate,
+  onNewTab,
 }: {
   tabs: readonly { id: string; label: string; icon?: ReactNode }[]
   activeId: string
   panelId: string
   onSelect: Dispatch<string>
   onClose: Dispatch<string>
-  onDuplicate: () => void
+  onNewTab: () => void
 }) {
   const listRef = useRef<HTMLDivElement>(null)
   const focusActive = useRef(false)
@@ -177,11 +177,11 @@ export function WorkspaceTabs({
         type="button"
         variant="ghost"
         icon
-        aria-label="Duplicate current tab"
-        title="Duplicate current tab"
+        aria-label="New tab"
+        title="New tab"
         onClick={() => {
           focusActive.current = true
-          onDuplicate()
+          onNewTab()
         }}
       >
         <Plus className="ds-i" aria-hidden="true" />

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { isWorkspaceHref } from './workspace-tab-destination'
+import { isWorkspaceHref, startPageHref } from './workspace-tab-destination'
 import {
   albumImportDestinations,
   importDestinations,
@@ -102,6 +102,7 @@ export function locationHref() {
 
 const sectionLabels = new Map(
   Object.entries({
+    search: 'Search',
     films: 'Films',
     albums: 'Albums',
     tracks: 'Tracks',
@@ -184,6 +185,11 @@ export function makeWorkspaceTab(
         ? railLibrary
         : libraryViewForPath(url.pathname, url.searchParams.get('mediaType')),
   }
+}
+
+/** A new tab, including the one that replaces the last closed tab, opens Search. */
+export function makeStartTab(id: string, railLibrary: Library): WorkspaceTab {
+  return makeWorkspaceTab(id, startPageHref, undefined, railLibrary)
 }
 
 export function captureScroll(): WorkspaceTab['scroll'] {

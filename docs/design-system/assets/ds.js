@@ -402,7 +402,7 @@
       })
       .join(
         '',
-      )}</div><button type="button" class="ds-btn" data-variant="ghost" data-icon aria-label="Duplicate current tab" title="Duplicate current tab">${icon('plus')}</button></div>`
+      )}</div><button type="button" class="ds-btn" data-variant="ghost" data-icon aria-label="New tab" title="New tab">${icon('plus')}</button></div>`
   }
 
   function seg(items, selected = 0, o = {}) {
@@ -630,6 +630,26 @@
       playing: o.state === 'playing',
     })
     return `<div class="ds-row"${attrs({ 'data-state': o.state, 'aria-selected': o.selected ? 'true' : undefined })}>${thumb(item)}<div class="ds-row-main"><a class="ds-row-title" href="#">${esc(item.title)}</a><span class="ds-row-by">${esc(o.by || item.by || '')}</span></div>${controls || '<span></span>'}<div class="ds-row-tags">${item.tags ? pills(item.tags, { max: o.maxTags || 3 }) : ''}</div><div class="ds-row-meta">${(o.meta || []).join('')}</div></div>`
+  }
+
+  /* A result on the Search page: artwork, title, one line (o.line), then
+     the kind's own controls (o.play: false for none, o.more: false for no
+     More) and, outside the library (o.outside), Add. o.selected highlights
+     the row the arrow keys are on. */
+  function searchRow(item, o = {}) {
+    const controls = o.outside
+      ? itemPlay(item, 'row', { play: o.play, more: false })
+      : itemPlay(item, 'row', { play: o.play, more: o.more })
+    const add = o.outside
+      ? libraryAction(item.kind, item.title, { short: true })
+      : ''
+    return `<div class="ds-row"${attrs({ 'aria-selected': o.selected ? 'true' : undefined })}>${thumb(item)}<div class="ds-row-main"><a class="ds-row-title" href="#">${esc(item.title)}</a><span class="ds-row-by">${esc(o.line || '')}</span></div><span class="ds-actions">${controls}${add}</span><div class="ds-row-tags"></div><div class="ds-row-meta"></div></div>`
+  }
+
+  /* The Search page's column: the field and Include outside library, the
+     status line, then o.body (sections of searchRow lists). */
+  function searchScreen(o = {}) {
+    return `<div class="g-search"><div class="ds-toolbar">${search('Search albums, tracks, artists, playlists, collections, films', { value: o.query })}${toolbarToggle('Include outside library', { icon: 'library', iconOnly: true, pressed: o.outside })}</div><div class="g-search-status"><span class="ds-toolbar-count">${esc(o.status || '')}</span></div>${o.notice || ''}${o.body || ''}</div>`
   }
 
   /* Similar albums use a compact row. Tracks reuse the track detail header. */
@@ -1923,6 +1943,8 @@
     card,
     badgeCards,
     row,
+    searchRow,
+    searchScreen,
     suggestion,
     SUGGESTION,
     skelRow,
