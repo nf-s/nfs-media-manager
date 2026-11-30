@@ -42,6 +42,7 @@ import {
   isSpotifyAlbumReference,
   discogsAlbumReferenceTypes,
   isDiscogsAlbumReference,
+  legacySpotifyAlbumReference,
   type RejectedAlbumIdentity,
 } from '@/lib/album-match-identities'
 import { spotifyAlbumId } from '@/lib/spotify-api'
@@ -682,12 +683,21 @@ export async function getAlbumDetail(id: string): Promise<AlbumDetail | null> {
     rejections,
   )
   const tracks = new Map(trackRows.map((item) => [item.id, item]))
+  const spotifyHint = legacySpotifyAlbumReference({
+    spotifyUrl: record.album.spotifyUrl,
+    references: record.providerReferences,
+    overrides: record.referenceOverrides,
+    rejected: rejections,
+  })
   const albumDetail: AlbumDetail = {
     artistTags: artistTags.get(id) ?? [],
     providerDetails,
     relationshipSources,
     collectionSources,
     ...common,
+    ...(spotifyHint && {
+      providerReferences: [...common.providerReferences, spotifyHint],
+    }),
     playlists: withTrackPlaylists(common.playlists, trackPlaylists.get(id)),
     mediaType: 'album',
     dateAdded: record.inLibrary

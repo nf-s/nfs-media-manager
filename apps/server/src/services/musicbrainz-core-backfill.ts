@@ -1,7 +1,12 @@
+import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
 import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { PluginReferenceSchema } from '@repo/media-plugin-sdk'
 import { db } from '@/lib/db'
+import {
+  isRecordingMbidReference,
+  recordingMbidCandidates,
+} from './effective-recording-mbid'
 import { coreReadFailed, discoveryReader } from './catalog-core-discoveries'
 import {
   coreProvider,
@@ -28,6 +33,21 @@ async function readInputs(
   gapsOnly: boolean,
 ) {
   const selected = sql.param([...ids])
+  // Stored recording IDs use the same manual choices and trusted sources as
+  // Track Sources. Pass conflicting automatic IDs together so Core must
+  // corroborate them before it can identify the recording.
+  const trackRecordingIds =
+    kind === 'track'
+      ? sql`
+    union all select distinct 'musicbrainz','recording',r.external_id,null::jsonb,false from (
+      select c.external_id, dense_rank() over(order by c.manual desc,
+        case when c.manual then c.precedence end,
+        case when c.manual then c.updated_at end desc,
+        case when c.manual then c.provider end,
+        case when c.manual then c.external_id end) as choice
+      from (${recordingMbidCandidates(sql`m.id`, { includeCore: false })}) c
+    ) r where r.choice=1`
+      : sql``
   // Select a bounded page of addresses first. Filtering the whole library for
   // the next eligible gap can scan arbitrarily far on a nearly finished run.
   const covered = gapsOnly
@@ -52,27 +72,25 @@ async function readInputs(
     select m.id,m.title,to_char(m.release_date,'YYYY-MM-DD') as date,t.duration_sec as duration,
       array(select a.name from media_credit c join artist a on a.id=c.artist_id
         where c.media_item_id=m.id and c.role='artist' order by c.billing_order,a.id) as names,
-      coalesce((select jsonb_agg(jsonb_build_object('referenceType',r.ref,'externalId',r.value,'metadata',
+      coalesce((select jsonb_agg(jsonb_build_object('referenceType',r.ref,'externalId',r.value,'isPrimary',r.is_primary,'metadata',
         coalesce(r.metadata,'{}'::jsonb)||jsonb_build_object('sourceProvider',r.provider))) from (
-          select r.provider,r.reference_type as ref,r.external_id as value,r.metadata from provider_reference r
+          select r.provider,r.reference_type as ref,r.external_id as value,r.metadata,r.is_primary from provider_reference r
             where r.media_item_id=m.id and r.provider<>${coreProvider}
             and r.metadata->>'superseded' is distinct from 'true'
+            ${kind === 'track' ? sql`and not (${isRecordingMbidReference(sql`r.provider`, sql`r.reference_type`)})` : sql``}
             and not exists (select from provider_reference_override o where o.media_item_id=m.id
               and o.provider=r.provider and (o.reference_type=r.reference_type or
                 (o.provider='musicbrainz' and o.reference_type in ('release','release-group') and r.reference_type in ('release','release-group'))))
-          union all select o.provider,o.ref,o.external,'{}'::jsonb from (
+          union all select o.provider,o.ref,o.external,'{}'::jsonb,false from (
             select distinct on (provider, family) provider,reference_type as ref,external_id as external from (
               select *,case when provider='musicbrainz' and reference_type in ('release','release-group')
                 then 'mb-album' else reference_type end as family from provider_reference_override where media_item_id=m.id
             ) choices order by provider,family,created_at desc,id desc
-          ) o
-          union all select 'spotify','track',t.spotify_track_id,null::jsonb
-          union all select 'spotify','album',substring(al.spotify_url from '/album/([A-Za-z0-9]{22})'),null::jsonb
-          union all select 'library','isrc',t.isrc,null::jsonb
-          union all select 'musicbrainz','recording',min(sc.track_mbid),null::jsonb
-            from lastfm_track_source ls join lastfm_scrobble sc using (username,artist_key,track_key)
-            where ls.track_media_item_id=t.media_item_id and sc.track_mbid<>''
-            having min(sc.track_mbid)=max(sc.track_mbid)
+          ) o ${kind === 'track' ? sql`where not (${isRecordingMbidReference(sql`o.provider`, sql`o.ref`)})` : sql``}
+          union all select 'spotify','track',t.spotify_track_id,null::jsonb,false
+          union all select 'spotify','album',${spotifyAlbumIdSql(sql`al.spotify_url`)},null::jsonb,false
+          union all select 'library','isrc',t.isrc,null::jsonb,false
+          ${trackRecordingIds}
         ) r where r.value is not null and r.value<>''),'[]') as refs
     from media_item m left join album al on al.media_item_id=m.id left join library_track t on t.media_item_id=m.id
     where m.id=any(${selected}::text[]) and m.media_type=${kind} and m.metadata->>'legacyHidden' is distinct from 'true'
@@ -84,9 +102,14 @@ export async function matchStoredCoreItems(
   tx: Transaction,
   kind: CoreKind,
   ids: readonly string[],
-  options: { apply: boolean; jobId?: string; requireReader?: boolean },
+  options: {
+    apply: boolean
+    jobId?: string
+    requireReader?: boolean
+    lookup?: NonNullable<ReturnType<typeof discoveryReader>>
+  },
 ) {
-  const lookup = discoveryReader(tx, kind)
+  const lookup = options.lookup ?? discoveryReader(tx, kind)
   if (!ids.length || !lookup) {
     if (ids.length && options.requireReader)
       throw new Error('The MusicBrainz Core catalogue is not configured.')

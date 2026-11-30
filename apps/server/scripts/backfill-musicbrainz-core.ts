@@ -4,6 +4,10 @@ import {
   backfillCorePage,
   CoreBackfillPageSchema,
 } from '@/services/musicbrainz-core-backfill'
+import {
+  backfillCoreSeriesPage,
+  CoreSeriesBackfillPageSchema,
+} from '@/services/musicbrainz-core-series'
 
 try {
   const { values } = parseArgs({
@@ -12,13 +16,14 @@ try {
       after: { type: 'string' },
       limit: { type: 'string', default: '1' },
       apply: { type: 'boolean', default: false },
+      series: { type: 'boolean', default: false },
     },
   })
-  const page = CoreBackfillPageSchema.parse({
-    ...values,
-    limit: Number(values.limit),
-  })
-  const result = await backfillCorePage(page)
+  const { series, ...options } = values
+  const page = { ...options, limit: Number(options.limit) }
+  const result = series
+    ? await backfillCoreSeriesPage(CoreSeriesBackfillPageSchema.parse(page))
+    : await backfillCorePage(CoreBackfillPageSchema.parse(page))
   process.stdout.write(JSON.stringify(result) + '\n')
 } catch {
   process.stderr.write(

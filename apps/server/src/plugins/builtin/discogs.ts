@@ -197,7 +197,7 @@ type DiscogsScrapeReference = {
   id: string
   fromSearch: boolean
   previousSearchMatch?: boolean
-  catalogueIdentity?: { snapshot: DiscogsCatalogueRecord; evidence: JsonValue }
+  catalogueIdentity?: { snapshot?: DiscogsCatalogueRecord; evidence: JsonValue }
 }
 
 const DiscogsBarcodeIdentifiersSchema = z.object({
@@ -232,16 +232,20 @@ async function resolveDiscogsMasterFromGroup(
   if (!selected) return undefined
   const { id, relation } = selected
   if (context.isRejectedMatch?.({ referenceType: 'master', externalId: id }))
-    return undefined
+    throw new ProviderItemNotFoundError(
+      'The related Discogs master was rejected.',
+    )
   const snapshot = await readDiscogsCatalogue('master', id, signal)
-  if (!snapshot || !discogsNamesMatch(context, snapshot.record))
-    return undefined
+  if (snapshot && !discogsNamesMatch(context, snapshot.record))
+    throw new ProviderItemAmbiguousError(
+      'The related Discogs master has different credits.',
+    )
   return {
     type: 'master',
     id,
     fromSearch: true,
     catalogueIdentity: {
-      snapshot,
+      snapshot: snapshot ?? undefined,
       evidence: {
         provider: 'musicbrainz',
         revision: match.revision,
@@ -351,13 +355,11 @@ async function resolveDiscogsReference(
       (pagination === undefined || pagination.items === results.length)
     )
       return { type: 'release', id: String(eligible[0].id), fromSearch: true }
-    if (!context.media?.title || !context.media.artists.length) {
-      if (eligible.length || (pagination && pagination.items > results.length))
-        throw new ProviderItemAmbiguousError(
-          'Discogs barcode match is ambiguous. Set a master or release ID.',
-        )
-      throw new ProviderItemNotFoundError('Discogs found no barcode match.')
-    }
+    if (eligible.length || (pagination && pagination.items > results.length))
+      throw new ProviderItemAmbiguousError(
+        'Discogs barcode match is ambiguous. Set a master or release ID.',
+      )
+    throw new ProviderItemNotFoundError('Discogs found no barcode match.')
   }
   const names = albumNames(context)
   for (const type of ['master', 'release'] satisfies Array<
@@ -671,11 +673,10 @@ function discogsAlbumReader(
     if (!catalogue || !signal) return live(type, id, mainRelease)
     const foundIdentity = reference.catalogueIdentity
     const supplied =
-      foundIdentity?.snapshot.kind === type && foundIdentity.snapshot.id === id
-        ? foundIdentity
-        : undefined
-    const snapshot =
-      supplied?.snapshot ?? (await readDiscogsCatalogue(type, id, signal))
+      reference.type === type && reference.id === id ? foundIdentity : undefined
+    const snapshot = supplied
+      ? supplied.snapshot
+      : await readDiscogsCatalogue(type, id, signal)
     if (snapshot) {
       const record = catalogueRecordEvidence(snapshot)
       selected.push(record)
@@ -888,6 +889,14 @@ export const discogsPlugin: MediaProviderPlugin = {
       reference.id,
       { artwork: true },
     )
+    if (
+      reference.type === 'master' &&
+      reference.catalogueIdentity &&
+      !discogsNamesMatch(context, record)
+    )
+      throw new ProviderItemAmbiguousError(
+        'The related Discogs master has different credits.',
+      )
     if (
       reference.fromSearch &&
       reference.type === 'release' &&

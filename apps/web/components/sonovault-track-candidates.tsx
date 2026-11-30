@@ -138,7 +138,7 @@ function acceptedLabel(candidate: SonovaultTrackCandidate) {
 /**
  * A table cell: the latest lookup by artist and title, then Review for a
  * candidate waiting for the owner, or what became of the candidates. A dash
- * for a track with a Spotify ID or ISRC, which is looked up by ID instead.
+ * for a track eligible for an ordinary lookup by ID or ISRC.
  */
 export function SonovaultCandidateCell({
   review,
@@ -153,7 +153,8 @@ export function SonovaultCandidateCell({
   const accepted = candidates.find(({ status }) => status === 'accepted')
   const waiting = pending(review)
   if (!job && !candidates.length && !notFound)
-    return track.spotifyTrackId || track.isrc ? (
+    return (review.hasLookupId ??
+      Boolean(track.spotifyTrackId || track.isrc)) ? (
       <EmptyValue />
     ) : (
       <Status state="never" />

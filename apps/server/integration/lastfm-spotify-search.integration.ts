@@ -19,9 +19,12 @@ import { spotifyPlugin } from '@/plugins/builtin/spotify'
 import { lastfmPlugin } from '@/plugins/builtin/lastfm'
 import {
   spotifyAlbumFixture,
+  spotifyAlbumId,
   spotifyTokenFixture,
 } from '@/plugins/builtin/__tests__/fixtures/spotify'
 import { albumNameKey } from '@/lib/album-import-candidates'
+import * as catalogue from '@/services/album-catalogue'
+import type { JsonValue } from '@repo/media-plugin-sdk'
 
 const database = `lastfm_search_${randomUUID().replaceAll('-', '')}`
 const connection = {
@@ -96,6 +99,8 @@ beforeEach(async () => {
         albums: { items: [spotifyAlbumFixture()], total: 1, offset: 0 },
         catalogEvidence: { revision: 7 },
       })
+    if (url.pathname === `/v1/albums/${spotifyAlbumId}`)
+      return Response.json(spotifyAlbumFixture())
     throw new Error('Unexpected offline provider request')
   })
   await databaseClient.delete(schema.scrapeJob)
@@ -152,7 +157,170 @@ async function queuedId() {
   return job.id
 }
 
+function stubAlbumPack(rows: Record<string, JsonValue>) {
+  return vi.spyOn(catalogue, 'musicBrainzCatalogueBatchLookup').mockReturnValue(
+    async (keys) =>
+      new Map(
+        keys.flatMap((key) => {
+          const value = rows[key]
+          return value
+            ? [
+                [
+                  key,
+                  {
+                    revision: 'fixture-core',
+                    snapshotDate: '2026-11-28',
+                    value,
+                  },
+                ],
+              ]
+            : []
+        }),
+      ),
+  )
+}
+
 describe('scrobbled album Spotify searches through persistent jobs', () => {
+  it.each(['id', 'barcode'])(
+    'uses a corroborated MusicBrainz release and its Spotify %s key',
+    async (mode) => {
+      await addGroup()
+      const releaseId = '00000000-0000-4000-8000-000000000081'
+      const groupId = '00000000-0000-4000-8000-000000000082'
+      await databaseClient
+        .update(schema.lastfmScrobble)
+        .set({ albumMbid: releaseId })
+      const identity = {
+        title: group.albumName,
+        'artist-credit': [
+          {
+            artist: {
+              id: '00000000-0000-4000-8000-000000000083',
+              name: group.artistName,
+            },
+          },
+        ],
+      }
+      const rows: Record<string, JsonValue> = {
+        [`group:${groupId}`]: {
+          kind: 'group',
+          group: { ...identity, id: groupId },
+        },
+        [`edition:${releaseId}`]: {
+          kind: 'edition',
+          groupId,
+          edition: {
+            ...identity,
+            id: releaseId,
+            date: '2020-05',
+            'track-count': 1,
+            barcode: '012345678901',
+            relations:
+              mode === 'barcode'
+                ? []
+                : [
+                    {
+                      type: 'free streaming',
+                      'type-id': '08445ccf-7b99-4438-9f9a-fb9ac18099ee',
+                      'target-type': 'url',
+                      direction: 'forward',
+                      url: {
+                        resource: `https://open.spotify.com/album/${spotifyAlbumId}`,
+                      },
+                    },
+                  ],
+          },
+        },
+      }
+      const read = stubAlbumPack(rows)
+      try {
+        await queueLastfmSpotifySearches({ groups: [group] }, null)
+        await processQueuedJobs()
+        const urls = request.mock.calls
+          .map(([input]) => new URL(String(input)))
+          .filter(({ pathname }) => pathname.startsWith('/v1/'))
+        expect(urls.map(({ pathname }) => pathname)).toEqual([
+          mode === 'id' ? `/v1/albums/${spotifyAlbumId}` : '/v1/search',
+        ])
+        expect(urls[0]?.searchParams.get('q')).toBe(
+          mode === 'id' ? null : 'upc:012345678901',
+        )
+        expect(await getLastfmSpotifySearch(group)).toMatchObject({
+          result: { items: [{ externalId: spotifyAlbumId }] },
+        })
+        const job = await getJob(await queuedId())
+        const steps = ProviderTaskReplayStepsSchema.parse(
+          job?.options.providerReplaySteps,
+        )
+        const captures = (
+          await readProviderResponseAttempt({
+            jobId: job?.id ?? '',
+            attempt: 1,
+          })
+        ).map(({ capture }) => capture)
+        expect(steps[0]?.operation).toBe('album-lookup')
+        expect(
+          await replayProviderTask(
+            LASTFM_SPOTIFY_SEARCH_TASK,
+            'spotify',
+            steps,
+            captures,
+          ),
+        ).toMatchObject([{ items: [{ externalId: spotifyAlbumId }] }])
+        expect(request).toHaveBeenCalledTimes(2)
+      } finally {
+        read.mockRestore()
+      }
+    },
+  )
+
+  it('makes no Spotify request for group-only or conflicting Last.fm album MBIDs', async () => {
+    const groupId = '00000000-0000-4000-8000-000000000082'
+    const conflicting = '00000000-0000-4000-8000-000000000083'
+    const groupOnly = await addGroup()
+    const mixed = await addGroup('Mixed Evidence')
+    await databaseClient
+      .update(schema.lastfmScrobble)
+      .set({ albumMbid: groupId })
+    await databaseClient.insert(schema.lastfmScrobble).values({
+      id: randomUUID(),
+      username: account,
+      listenedAt: new Date('2026-01-02T12:00:00Z'),
+      artistName: mixed.artistName,
+      albumName: mixed.albumName,
+      trackName: 'Closing',
+      artistKey: albumNameKey(mixed.artistName),
+      albumKey: albumNameKey(mixed.albumName),
+      trackKey: 'closing',
+      albumMbid: conflicting,
+    })
+    const read = stubAlbumPack({
+      [`group:${groupId}`]: {
+        kind: 'group',
+        group: {
+          id: groupId,
+          title: groupOnly.albumName,
+          'artist-credit': [
+            { artist: { id: conflicting, name: groupOnly.artistName } },
+          ],
+        },
+      },
+    })
+    try {
+      expect(
+        await queueLastfmSpotifySearches({ groups: [groupOnly, mixed] }, null),
+      ).toMatchObject({ queued: 2 })
+      await processQueuedJobs()
+      expect(request).not.toHaveBeenCalled()
+      for (const entry of [groupOnly, mixed])
+        expect(await getLastfmSpotifySearch(entry)).toMatchObject({
+          job: { status: 'succeeded', resultCount: 0 },
+          result: null,
+        })
+    } finally {
+      read.mockRestore()
+    }
+  })
   it('reads distinct track evidence only for the configured account and exact album group', async () => {
     const { getLastfmGroupTracks } = await import('@/services/lastfm-scrobbles')
     await addGroup()

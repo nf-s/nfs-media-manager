@@ -415,4 +415,138 @@ describe('the Provider field on Tracks', () => {
       { value: 'sonovault', count: 1, label: 'Provider ID: Sonovault' },
     ])
   })
+
+  it('filters and links tracks by effective MusicBrainz recording identities', async () => {
+    const recordingId = '10000000-0000-0000-0000-000000000001'
+    await fixture.insert(schema.providerReference).values([
+      {
+        id: 'cross-provider-recording-1',
+        mediaItemId: 'track-1',
+        provider: 'sonovault',
+        referenceType: 'musicbrainz-recording',
+        externalId: recordingId,
+        metadata: { verified: true },
+      },
+      {
+        id: 'cross-provider-recording-2',
+        mediaItemId: 'track-2',
+        provider: 'lastfm',
+        referenceType: 'recording-mbid',
+        externalId: recordingId,
+        metadata: { rejected: true },
+      },
+      {
+        id: 'cross-provider-recording-3',
+        mediaItemId: 'track-3',
+        provider: 'musicbrainz',
+        referenceType: 'release-track',
+        externalId: recordingId,
+      },
+    ])
+    const filtered = await page({
+      filters: providerFilter('musicbrainz', 'required'),
+    })
+    expect(
+      filtered.items.map(({ id, providers, links }) => ({
+        id,
+        providers,
+        links,
+      })),
+    ).toEqual([
+      {
+        id: 'track-1',
+        providers: ['musicbrainz', 'sonovault', 'tidal'],
+        links: [
+          {
+            provider: 'musicbrainz',
+            label: 'MusicBrainz',
+            url: `https://musicbrainz.org/recording/${recordingId}`,
+          },
+        ],
+      },
+    ])
+    const { listTrackMatchDiagnosticIds } =
+      await import('@/services/track-match-diagnostics')
+    expect(
+      (
+        await listTrackMatchDiagnosticIds(
+          TrackMatchDiagnosticsQuerySchema.parse({
+            view: 'providers',
+            filters: providerFilter('musicbrainz', 'required'),
+          }),
+        )
+      ).ids,
+    ).toEqual(['track-1'])
+    expect(await suggestions('musicbrainz')).toEqual([
+      { value: 'musicbrainz', count: 1, label: 'Provider: MusicBrainz API' },
+    ])
+    const { renderMedia } = await import('@/services/device-rows/media')
+    const rows = await renderMedia('track', ['track-1', 'track-2', 'track-3'])
+    expect(rows.get('track-1')).toMatchObject({
+      text: { provider: ['musicbrainz', 'sonovault', 'tidal'] },
+    })
+    expect(rows.get('track-3')).toMatchObject({
+      text: { provider: ['spotify'] },
+    })
+
+    const { refreshTrackFacetVocabularyForMaintenance } =
+      await import('@/services/browse')
+    await pool.query(`update track_facet_state set retry_after = '-infinity'`)
+    expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(true)
+    await pool.query(`update provider_reference set metadata = '{"rejected":true}'
+      where id = 'cross-provider-recording-1'`)
+    expect(await suggestions('musicbrainz')).toEqual([])
+
+    await fixture.insert(schema.lastfmTrackSource).values({
+      username: 'fixture',
+      artistKey: 'fixture artist',
+      trackKey: 'delta fixture',
+      trackMediaItemId: 'track-4',
+    })
+    await fixture.insert(schema.lastfmScrobble).values({
+      id: 'historical-recording',
+      username: 'fixture',
+      artistName: 'Fixture Artist',
+      artistKey: 'fixture artist',
+      trackName: 'Delta fixture',
+      trackKey: 'delta fixture',
+      trackMbid: recordingId,
+      listenedAt: new Date('2026-01-01T00:00:00Z'),
+    })
+    expect(await suggestions('musicbrainz')).toEqual([
+      { value: 'musicbrainz', count: 1, label: 'Provider: MusicBrainz API' },
+    ])
+    await pool.query(`update track_facet_state set retry_after = '-infinity'`)
+    expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(true)
+    await pool.query(
+      `delete from device_dirty where entity = 'track' and id = 'track-4'`,
+    )
+    await pool.query(
+      `update lastfm_scrobble set track_mbid = null where id = 'historical-recording'`,
+    )
+    expect(await suggestions('musicbrainz')).toEqual([])
+    expect(
+      (
+        await pool.query(
+          `select id from device_dirty where entity = 'track' and id = 'track-4'`,
+        )
+      ).rows,
+    ).toEqual([{ id: 'track-4' }])
+
+    await pool.query(`update track_facet_state set retry_after = '-infinity'`)
+    expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(true)
+    await fixture.insert(schema.providerReferenceOverride).values({
+      id: 'manual-recording',
+      mediaItemId: 'track-5',
+      provider: 'musicbrainz',
+      referenceType: 'recording',
+      externalId: recordingId,
+    })
+    expect(await suggestions('musicbrainz')).toEqual([
+      { value: 'musicbrainz', count: 1, label: 'Provider: MusicBrainz API' },
+    ])
+    expect(
+      ids(await page({ filters: providerFilter('musicbrainz', 'required') })),
+    ).toEqual(['track-5'])
+  })
 })

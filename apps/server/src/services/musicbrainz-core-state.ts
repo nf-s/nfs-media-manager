@@ -1,11 +1,14 @@
-import { and, asc, eq, inArray, or, sql } from 'drizzle-orm'
+import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
+import { and, asc, eq, inArray, or, sql, type SQLWrapper } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { ArtistProfileSchema } from '@repo/schemas/artist-profiles'
 import {
   MusicBrainzCoreEvidenceSchema,
   MusicBrainzCoreStateSchema,
+  MusicBrainzIdSchema,
   type MusicBrainzCoreScope,
   type MusicBrainzCoreState,
+  type MusicBrainzCoreRedirect,
 } from '@repo/schemas/musicbrainz-core'
 import type { db } from '@/lib/db'
 import {
@@ -15,6 +18,7 @@ import {
 import { ServerError } from '@/lib/error'
 import { checksumJson } from '@/lib/media-utils'
 import { spotifyAlbumId } from '@/lib/spotify-api'
+import { spotifyTrackReferenceTypes } from '@/lib/musicbrainz-reference-identities'
 import {
   album,
   artist,
@@ -28,6 +32,11 @@ import {
   providerSnapshot,
 } from '@/schemas/db'
 import { readAlbumMatchRejections } from './album-match-rejections'
+import {
+  coreSeriesMemberships,
+  reconcileCoreSeriesMemberships,
+  removeCoreSeriesMemberships,
+} from './musicbrainz-core-series'
 import {
   coreProvider,
   type CoreIdentity,
@@ -113,7 +122,7 @@ async function removeCoreReferences(
         where media_item_id=${mediaItemId} and spotify_track_id=${value} and not ${independent}`)
       else
         await tx.execute(sql`update album set spotify_url=null where media_item_id=${mediaItemId}
-        and substring(spotify_url from '/album/([A-Za-z0-9]{22})')=${value} and not ${independent}`)
+        and ${spotifyAlbumIdSql(sql`spotify_url`)}=${value} and not ${independent}`)
     }
     if (removed.rows.length)
       await tx.execute(sql`update media_item set metadata=metadata-'spotifyTrackIdInferredByCore'-'spotifyAlbumIdInferredByCore'
@@ -151,7 +160,7 @@ function matchReferenceType(
       return 'album'
     if (
       scope.kind === 'track' &&
-      ['spotify', 'spotify_track'].includes(identity.referenceType)
+      spotifyTrackReferenceTypes.includes(identity.referenceType)
     )
       return 'track'
   }
@@ -162,22 +171,62 @@ async function conflictsWithNativeIdentities(
   tx: Transaction,
   scope: MusicBrainzCoreScope,
   identities: CoreIdentity[],
+  redirects: readonly MusicBrainzCoreRedirect[],
 ) {
   const providers = [...new Set(identities.map(({ provider }) => provider))]
-  const conflicts = (ref: CoreIdentity) =>
-    identities.some(
-      (identity) =>
-        identity.provider === ref.provider &&
-        identity.referenceType === matchReferenceType(scope, ref) &&
-        identity.externalId !== ref.externalId,
-    )
-  const contains = (ref: CoreIdentity) =>
-    identities.some(
-      (identity) =>
-        identity.provider === ref.provider &&
-        identity.referenceType === matchReferenceType(scope, ref) &&
-        identity.externalId === ref.externalId,
-    )
+  if (scope.kind === 'artist' && providers.includes('musicbrainz'))
+    providers.push('lastfm')
+  const normalized = (reference: CoreIdentity) => {
+    const referenceType = matchReferenceType(scope, reference)
+    if (
+      reference.provider === 'musicbrainz' ||
+      (reference.provider === 'lastfm' && scope.kind === 'artist')
+    ) {
+      const externalId = MusicBrainzIdSchema.safeParse(
+        reference.externalId.trim(),
+      ).data
+      if (externalId)
+        return {
+          ...reference,
+          referenceType,
+          provider: 'musicbrainz',
+          externalId:
+            redirects.find(
+              (alias) =>
+                alias.referenceType === referenceType &&
+                alias.externalId === externalId,
+            )?.canonicalId ?? externalId,
+        }
+    }
+    if (reference.provider === 'spotify' && referenceType === 'album')
+      return {
+        ...reference,
+        referenceType,
+        externalId:
+          spotifyAlbumId(reference.externalId) ?? reference.externalId,
+      }
+    return { ...reference, referenceType }
+  }
+  const current = identities.map(normalized)
+  function matchingFamily(reference: CoreIdentity) {
+    const ref = normalized(reference)
+    return {
+      ref,
+      known: current.filter(
+        (identity) =>
+          identity.provider === ref.provider &&
+          identity.referenceType === ref.referenceType,
+      ),
+    }
+  }
+  const conflicts = (reference: CoreIdentity) => {
+    const { ref, known } = matchingFamily(reference)
+    return known.some((identity) => identity.externalId !== ref.externalId)
+  }
+  const contains = (reference: CoreIdentity) => {
+    const { ref, known } = matchingFamily(reference)
+    return known.some((identity) => identity.externalId === ref.externalId)
+  }
 
   if (scope.kind === 'artist') {
     const catalog = await tx.query.artist.findFirst({
@@ -249,7 +298,14 @@ async function conflictsWithNativeIdentities(
   const rejections =
     scope.kind === 'album' ? await readAlbumMatchRejections(tx, scope.id) : []
   if (
-    identities.some(
+    [
+      ...identities,
+      ...redirects.map(({ referenceType, externalId }) => ({
+        provider: 'musicbrainz',
+        referenceType,
+        externalId,
+      })),
+    ].some(
       (ref) =>
         createAlbumMatchRejectionPredicate(ref.provider, rejections)(ref) ||
         createAlbumMatchRejectionPredicate(coreProvider, rejections)(ref),
@@ -329,11 +385,36 @@ async function saveMatch(
     ({ provider }) => provider === 'musicbrainz',
   )
   if (!primary) return false
+  const redirects = evidence.redirects ?? []
+  if (
+    redirects.some(({ referenceType, externalId, canonicalId }) => {
+      const inScope =
+        scope.kind === 'album'
+          ? referenceType === 'release' || referenceType === 'release-group'
+          : referenceType === (scope.kind === 'track' ? 'recording' : 'artist')
+      return (
+        !inScope ||
+        externalId === canonicalId ||
+        !evidence.identities.some(
+          (ref) =>
+            ref.provider === 'musicbrainz' &&
+            ref.referenceType === referenceType &&
+            ref.externalId === canonicalId,
+        )
+      )
+    })
+  )
+    return false
   const target = targetColumn(scope)
   await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
   if (
     status === 'automatic' &&
-    (await conflictsWithNativeIdentities(tx, scope, evidence.identities))
+    (await conflictsWithNativeIdentities(
+      tx,
+      scope,
+      evidence.identities,
+      redirects,
+    ))
   )
     return false
   const now = new Date()
@@ -346,9 +427,25 @@ async function saveMatch(
           .from(musicBrainzCoreMatch)
           .where(eq(target, scope.id))
       : []
-  // Inference can refresh the same identity but never replace a different
-  // accepted association or a person’s decision. The upsert arbitrates races
-  // with dismissals and explicit selections before any references are written.
+  const provesRedirect = (previous: SQLWrapper, next: SQLWrapper) =>
+    redirects.length
+      ? sql`(
+    ${musicBrainzCoreMatch.evidence}->>'revision' is distinct from ${evidence.revision}
+    and (${previous})->>'provider'='musicbrainz' and (${next})->>'provider'='musicbrainz'
+    and (${previous})->>'referenceType'=(${next})->>'referenceType'
+    and exists (
+      select from jsonb_to_recordset(${JSON.stringify(redirects)}::jsonb)
+        proof("referenceType" text,"externalId" text,"canonicalId" text)
+      where proof."referenceType"=(${previous})->>'referenceType'
+        and proof."externalId"=lower(btrim((${previous})->>'externalId'))
+        and proof."canonicalId"=(${next})->>'externalId'
+    )
+  )`
+      : sql`false`
+  const previousPrimary = sql`${musicBrainzCoreMatch.evidence}->'identities'->0`
+  const nextPrimary = sql`${JSON.stringify(primary)}::jsonb`
+  // The upsert protects manual and dismissed decisions. A new revision can
+  // refresh an automatic identity when it corroborates a typed redirect.
   const [changed] = await tx
     .insert(musicBrainzCoreMatch)
     .values({
@@ -370,13 +467,13 @@ async function saveMatch(
         status === 'automatic'
           ? and(
               eq(musicBrainzCoreMatch.status, 'automatic'),
-              sql`${musicBrainzCoreMatch.evidence}->'identities'->0 = ${JSON.stringify(primary)}::jsonb`,
+              sql`(${previousPrimary} = ${nextPrimary} or ${provesRedirect(previousPrimary, nextPrimary)})`,
               // An existing album group does not make two distinct editions equivalent.
               sql`not exists (
           select 1 from jsonb_array_elements(${musicBrainzCoreMatch.evidence}->'identities') a
           join jsonb_array_elements(${JSON.stringify(evidence.identities)}::jsonb) b
             on a->>'provider'=b->>'provider' and a->>'referenceType'=b->>'referenceType'
-          where a->>'externalId'<>b->>'externalId'
+          where a->>'externalId'<>b->>'externalId' and not ${provesRedirect(sql`a`, sql`b`)}
         )`,
             )
           : undefined,
@@ -479,6 +576,13 @@ async function saveMatch(
       },
     })),
   )
+  if (scope.kind === 'album')
+    await reconcileCoreSeriesMemberships(
+      tx,
+      scope.id,
+      snapshotId,
+      coreSeriesMemberships(match.record, evidence),
+    )
   return true
 }
 
@@ -536,6 +640,7 @@ export async function dismissCoreMatch(
       )
   } else {
     await removeCoreReferences(tx, scope.id, true)
+    if (scope.kind === 'album') await removeCoreSeriesMemberships(tx, scope.id)
     await tx
       .delete(providerCurrentState)
       .where(

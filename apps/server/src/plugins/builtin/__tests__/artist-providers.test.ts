@@ -378,7 +378,7 @@ describe('artist provider lookups', () => {
   })
 
   it.each([true, false])(
-    'rechecks a stale Last.fm MBID only when inferred (inferred: %s)',
+    'holds a missing Last.fm artist MBID without searching by name (inferred: %s)',
     async (inferred) => {
       const stale = '22222222-2222-4222-8222-222222222222'
       const artist = { name: artistName, mbid, url: lastFmUrl }
@@ -400,19 +400,8 @@ describe('artist provider lookups', () => {
           titles.map((title) => ({ title, albumName: null })),
       }
       const result = lookupArtistProvider('lastfm', artistName, stale, context)
-      if (inferred) {
-        await expect(result).resolves.toMatchObject({
-          profile: { externalId: mbid },
-          payload: {
-            rejectedInferredId: stale,
-            recordingVerification: { matchedTitles: titles },
-          },
-        })
-        expect(context.request).toHaveBeenCalledTimes(4)
-      } else {
-        await expect(result).rejects.toBeInstanceOf(ProviderItemNotFoundError)
-        expect(context.request).toHaveBeenCalledOnce()
-      }
+      await expect(result).rejects.toBeInstanceOf(ProviderItemNotFoundError)
+      expect(context.request).toHaveBeenCalledOnce()
     },
   )
 

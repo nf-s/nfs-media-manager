@@ -153,7 +153,7 @@ describe('Serply indexed RYM provider', () => {
     expect(new Headers(call[1]?.headers).get('X-User-Agent')).toBe('mobile')
   })
 
-  it('evaluates the fresh date-prefixed One Battle result with six exact-query responses and no stale rating', async () => {
+  it('keeps the fresh date-prefixed result from a corroborated URL without additional name queries', async () => {
     const title =
       'One Battle After Another (Original Motion Picture Soundtrack)'
     const link =
@@ -207,7 +207,7 @@ describe('Serply indexed RYM provider', () => {
     )
     expect(
       request.mock.calls.map(([url]) => new URL(url).searchParams.get('q')),
-    ).toEqual(expected)
+    ).toEqual([`site:${link}`])
     expect(output.normalized.mediaPatch?.metadata?.['browse']).toEqual({})
     expect(
       output.normalized.mediaPatch?.metadata?.['plugin.serply.provenance'],
@@ -2791,7 +2791,7 @@ describe('Serply indexed RYM provider', () => {
             referenceType: 'rym-url',
             externalId: pripyatUrl,
             isPrimary: true,
-            metadata: { sourceProvider: 'serply' },
+            metadata: { sourceProvider: 'serply', manualOverride: true },
           },
           {
             referenceType: 'rym-url',
@@ -3188,7 +3188,7 @@ describe('Serply indexed RYM provider', () => {
     })
   })
 
-  it('keeps the exact-URL second query when a saved reference exists, even after an empty result', async () => {
+  it('tries a historical URL hint before a name query when the hint returns no result', async () => {
     const request = replies({ results: [] }, { results: [pripyat] })
     await scrape(
       context(undefined, {
@@ -3204,7 +3204,7 @@ describe('Serply indexed RYM provider', () => {
     )
     expect(request).toHaveBeenCalledTimes(2)
     expect(
-      new URL(String(request.mock.calls[1]?.[0])).searchParams.get('q'),
+      new URL(String(request.mock.calls[0]?.[0])).searchParams.get('q'),
     ).toBe(`site:${pripyatUrl}`)
   })
 
@@ -3231,10 +3231,10 @@ describe('Serply indexed RYM provider', () => {
       const queries = request.mock.calls.map(([input]) =>
         new URL(input).searchParams.get('q'),
       )
-      expect(queries[1]).toBe(`site:${link}`)
+      expect(queries[0]).toBe(`site:${link}`)
       expect(queries).not.toContain(`site:${pripyatUrl}`)
-      expect(queries).toHaveLength(5)
-      expect(new Set(queries).size).toBe(5)
+      expect(queries).toHaveLength(sourceProvider === 'serply' ? 1 : 5)
+      expect(new Set(queries).size).toBe(queries.length)
     },
   )
 
@@ -3290,9 +3290,7 @@ describe('Serply indexed RYM provider', () => {
     const queries = request.mock.calls.map(([input]) =>
       new URL(input).searchParams.get('q'),
     )
-    expect(queries[1]).toBe(`site:${link}`)
-    expect(queries).not.toContain(`site:${link.replace('.p/', '/')}`)
-    expect(queries).toHaveLength(5)
+    expect(queries).toEqual([`site:${link}`])
   })
 
   it('persists identity-only matches with provenance and preserves the five-search cap', async () => {

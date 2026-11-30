@@ -31,11 +31,16 @@ const trackId = z.string().trim().pipe(id)
 const dateTime = z.string().datetime()
 
 /**
- * How a library track is sent to the bulk call: by Spotify ID or ISRC
- * (stage 1), or by artist and title for a track with neither (stage 4).
+ * How a library track is sent to the bulk call, including explicit
+ * artist-and-title candidate searches.
  */
 export const SonovaultLookupInputTypeSchema = z.enum([
+  'sonovault_id',
   'spotify_id',
+  'tidal_id',
+  'applemusic_id',
+  'beatport_id',
+  'musicbrainz_id',
   'isrc',
   'track_name',
 ])
@@ -111,7 +116,7 @@ export const SonovaultTrackLookupParamsSchema = z.object({
   inputType: SonovaultLookupInputTypeSchema,
 })
 
-/** Tracks to look up; each call queues at most two jobs (one per input type). */
+/** Tracks to look up, grouped into a job per input type. */
 export const SonovaultTrackLookupInputSchema = z
   .object({
     catalogScope: CatalogScopeQuerySchema.optional(),
@@ -159,6 +164,7 @@ export type SonovaultTrackReference = z.infer<
 /** One library track's latest Sonovault lookup, its references and job. */
 export const SonovaultTrackStateSchema = z.object({
   trackId: z.string(),
+  lookupInputType: SonovaultLookupInputTypeSchema.nullable().optional(),
   lookup: z
     .object({
       status: SonovaultLookupStatusSchema,

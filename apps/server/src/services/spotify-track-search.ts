@@ -25,7 +25,10 @@ import { parseTrackNumberPrefix } from '@/lib/album-track-aliases'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
+import { validIsrc } from '@/lib/isrc'
 import { createStableId } from '@/lib/media-utils'
+import { spotifyTrackReferenceTypes } from '@/lib/musicbrainz-reference-identities'
+import { SpotifyIdSchema } from '@/lib/spotify-api'
 import {
   isInteractiveSpotifyTrackSearchResponse,
   spotifyInteractiveSearchMetadata,
@@ -40,6 +43,11 @@ import {
   scrapeJobLog,
 } from '@/schemas/db'
 import { lockLibraryTrackWrites } from './album-library-tracks'
+import { musicBrainzCatalogueLookup } from './album-catalogue'
+import {
+  acceptedRecordingReference,
+  effectiveRecordingMbid,
+} from './effective-recording-mbid'
 import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
 import {
   lookupSpotifyTrackCandidates,
@@ -57,6 +65,7 @@ import {
   observeSpotifySearchResults,
   observeSpotifySearchTrack,
 } from './music-catalog-observations'
+import { matchCoreIdentity } from './musicbrainz-core-match'
 import type { SpotifySearchObservation } from './provider-search-task-replay'
 import { reconcileSpotifyTrackSearchInTransaction } from './spotify-track-search-acceptance'
 import {
@@ -172,6 +181,7 @@ async function trackSearchTarget(
       title: mediaItem.title,
       sourceLabel: mediaItem.sourceLabel,
       artists: spotifySearchArtistNames(sql`${mediaItem.id}`),
+      durationSec: libraryTrack.durationSec,
     })
     .from(mediaItem)
     .innerJoin(libraryTrack, eq(libraryTrack.mediaItemId, mediaItem.id))
@@ -192,6 +202,7 @@ async function trackSearchTarget(
   return {
     trackTitle: track.title.trim(),
     trackArtists: track.artists,
+    durationSec: track.durationSec,
     query: title
       ? `track:"${title}"${artistName ? ` artist:"${artistName}"` : ''}`
       : '',
@@ -203,6 +214,137 @@ async function needsMatch(
   trackId: string,
 ) {
   return (await listTracksNeedingSpotifyMatch(database, [trackId])).length > 0
+}
+
+const KeyEvidenceSchema = z.object({
+  override: z.string().nullable(),
+  accepted: z.array(z.string()),
+  rejected: z.array(z.string()),
+  isrcs: z.array(z.string().nullable()),
+  rejectedIsrcs: z.array(z.string()),
+  recordingId: z.string().nullable(),
+  coreDismissed: z.boolean(),
+})
+
+async function readKeyEvidence(
+  database: Pick<typeof db, 'execute'>,
+  trackId: string,
+) {
+  const referenceType = sql`((r.provider='spotify' and r.reference_type=any(${sql.param(spotifyTrackReferenceTypes)}::text[]))
+    or (r.provider='sonovault' and r.reference_type='spotify-track'))`
+  const result = await database.execute(sql`
+    select
+      (select btrim(o.external_id) from provider_reference_override o
+        where o.media_item_id=lt.media_item_id and o.provider='spotify'
+          and o.reference_type=any(${sql.param(spotifyTrackReferenceTypes)}::text[])
+        order by o.created_at desc, o.id desc limit 1) as override,
+      array(select distinct id from (
+        select btrim(r.external_id) as id from provider_reference r
+        where r.media_item_id=lt.media_item_id and ${referenceType}
+          and ${acceptedRecordingReference(sql`r.metadata`, sql`r.provider`)}
+        union
+        select i.value->>'externalId' from musicbrainz_core_match c
+        cross join lateral jsonb_array_elements(c.evidence->'identities') i(value)
+        where c.media_item_id=lt.media_item_id and c.status in ('automatic','manual')
+          and i.value->>'provider'='spotify' and i.value->>'referenceType'='track'
+      ) eligible where id is not null order by id) as accepted,
+      array(select distinct btrim(r.external_id) from provider_reference r
+        where r.media_item_id=lt.media_item_id and ${referenceType}
+          and r.metadata->>'rejected'='true' order by btrim(r.external_id)) as rejected,
+      array[lt.isrc] || array(select distinct r.external_id from provider_reference r
+        where r.media_item_id=lt.media_item_id and r.reference_type='isrc'
+          and ${acceptedRecordingReference(sql`r.metadata`, sql`r.provider`)}
+        order by r.external_id) as isrcs,
+      array(select distinct r.external_id from provider_reference r
+        where r.media_item_id=lt.media_item_id and r.reference_type='isrc'
+          and r.metadata->>'rejected'='true' order by r.external_id) as "rejectedIsrcs",
+      ${effectiveRecordingMbid(sql`lt.media_item_id`)} as "recordingId",
+      exists(select from musicbrainz_core_match c
+        where c.media_item_id=lt.media_item_id and c.status='dismissed') as "coreDismissed"
+    from library_track lt where lt.media_item_id=${trackId}
+  `)
+  const [evidence] = KeyEvidenceSchema.array().parse(result.rows)
+  return evidence
+}
+
+type LookupPlan =
+  | { kind: 'track'; value: string }
+  | { kind: 'isrc'; value: string }
+  | { kind: 'text'; value: string }
+  | { kind: 'review' }
+
+async function currentLookupPlan(
+  trackId: string,
+  query: string,
+  evidence: Awaited<ReturnType<typeof readKeyEvidence>>,
+): Promise<LookupPlan> {
+  if (!evidence) return { kind: 'review' }
+  const accepted = new Set(
+    evidence.accepted.flatMap((value) => {
+      const id = SpotifyIdSchema.safeParse(value).data
+      return id && !evidence.rejected.includes(id) ? [id] : []
+    }),
+  )
+  const override = SpotifyIdSchema.safeParse(evidence.override).data
+  if (override) return { kind: 'track', value: override }
+  if (evidence.override || accepted.size > 1) return { kind: 'review' }
+  const [directId] = accepted
+  if (directId) return { kind: 'track', value: directId }
+  if (
+    evidence.rejected.some((value) => SpotifyIdSchema.safeParse(value).success)
+  )
+    return { kind: 'review' }
+
+  if (evidence.recordingId && !evidence.coreDismissed) {
+    const lookup = musicBrainzCatalogueLookup('core-entities')
+    const target = lookup && (await trackSearchTarget(db, trackId))
+    if (target && lookup) {
+      const core = await matchCoreIdentity(
+        {
+          kind: 'track',
+          title: target.trackTitle,
+          artists: target.trackArtists,
+          durationSec: target.durationSec ?? undefined,
+          references: [
+            {
+              referenceType: 'recording',
+              externalId: evidence.recordingId,
+              isPrimary: true,
+              metadata: { sourceProvider: 'musicbrainz' },
+            },
+          ],
+        },
+        lookup,
+      )
+      const ids = new Set(
+        core?.identities.flatMap(({ provider, referenceType, externalId }) =>
+          provider === 'spotify' &&
+          referenceType === 'track' &&
+          SpotifyIdSchema.safeParse(externalId).success
+            ? [externalId]
+            : [],
+        ),
+      )
+      const [id] = ids
+      if (ids.size > 1) return { kind: 'review' }
+      if (id) return { kind: 'track', value: id }
+    }
+  }
+
+  const blockedIsrcs = new Set(
+    evidence.rejectedIsrcs.flatMap((value) => validIsrc(value) ?? []),
+  )
+  const isrcs = new Set(
+    evidence.isrcs.flatMap((value) => {
+      const isrc = validIsrc(value)
+      return isrc && !blockedIsrcs.has(isrc) ? [isrc] : []
+    }),
+  )
+  const [isrc] = isrcs
+  if (isrcs.size === 1 && isrc) return { kind: 'isrc', value: isrc }
+  if (isrcs.size > 1 || blockedIsrcs.size || evidence.recordingId)
+    return { kind: 'review' }
+  return { kind: 'text', value: query }
 }
 
 function sameSearchTarget(
@@ -571,41 +713,69 @@ export async function runSpotifyTrackSearch(
         message:
           'Lookup skipped: the Sonovault candidate is no longer accepted.',
       }
+    const evidence =
+      sonovault || options.reviewOnly
+        ? undefined
+        : await readKeyEvidence(db, options.trackId)
+    const lookup: LookupPlan = sonovault
+      ? { kind: 'track', value: sonovault.spotifyTrackId }
+      : options.reviewOnly
+        ? { kind: 'text', value: options.query }
+        : await currentLookupPlan(options.trackId, options.query, evidence)
+    if (lookup.kind === 'review')
+      return {
+        outcome: 'complete',
+        message:
+          'Spotify search skipped because the saved identifiers need review.',
+        noProviderRequests: true,
+        options: { resultCount: 0 },
+      }
+    const query =
+      lookup.kind === 'track'
+        ? `spotify:track:${lookup.value}`
+        : lookup.kind === 'isrc'
+          ? `isrc:${lookup.value}`
+          : lookup.value
     let observed: SpotifySearchObservation[] | undefined
     const capture = (results: SpotifySearchObservation[]) => {
       observed = results
     }
     await context.activity(
-      sonovault
+      lookup.kind === 'track'
         ? 'Reading the Spotify track'
-        : 'Searching Spotify for the track',
+        : lookup.kind === 'isrc'
+          ? 'Looking up the recording ISRC on Spotify'
+          : 'Searching Spotify for the track',
     )
-    const candidates = sonovault
-      ? await lookupSpotifyTrackCandidates(
-          sonovault.spotifyTrackId,
-          context.requestedByUserId,
-          context.assertActive,
-          options.market,
-          context.jobId,
-          capture,
-        )
-      : await searchSpotifyTrackCandidates(
-          options.query,
-          context.requestedByUserId,
-          context.assertActive,
-          options.market,
-          context.jobId,
-          capture,
-        )
+    const results =
+      lookup.kind === 'track'
+        ? await lookupSpotifyTrackCandidates(
+            lookup.value,
+            context.requestedByUserId,
+            context.assertActive,
+            options.market,
+            context.jobId,
+            capture,
+          )
+        : await searchSpotifyTrackCandidates(
+            query,
+            context.requestedByUserId,
+            context.assertActive,
+            options.market,
+            context.jobId,
+            capture,
+          )
+    const candidates =
+      lookup.kind === 'isrc'
+        ? results.filter(({ isrc }) => validIsrc(isrc) === lookup.value)
+        : results
     if (!(await context.isActive())) return { outcome: 'stopped' }
     return {
       outcome: 'complete',
       message: `Spotify search returned ${candidates.length} tracks.`,
-      options: { resultCount: candidates.length },
+      options: { query, resultCount: candidates.length },
       metadata: {
-        diagnostics: [
-          { kind: SPOTIFY_TRACK_SEARCH_TASK, query: options.query, candidates },
-        ],
+        diagnostics: [{ kind: SPOTIFY_TRACK_SEARCH_TASK, query, candidates }],
       },
       persist: async (tx) => {
         if (sonovault && context.requestedByUserId) {
@@ -616,18 +786,22 @@ export async function runSpotifyTrackSearch(
             ...sonovault,
           })
         } else if (!options.reviewOnly && context.requestedByUserId) {
-          const batchId = await openChangeBatch(tx, 'spotify-search')
-          await reconcileSpotifyTrackSearchInTransaction(
-            tx,
-            {
-              trackId: options.trackId,
-              userId: context.requestedByUserId,
-              jobId: context.jobId,
-            },
-            false,
-            batchId,
-          )
-          await closeChangeBatch(tx, batchId)
+          await lockLibraryTrackWrites(tx)
+          const current = await readKeyEvidence(tx, options.trackId)
+          if (JSON.stringify(current) === JSON.stringify(evidence)) {
+            const batchId = await openChangeBatch(tx, 'spotify-search')
+            await reconcileSpotifyTrackSearchInTransaction(
+              tx,
+              {
+                trackId: options.trackId,
+                userId: context.requestedByUserId,
+                jobId: context.jobId,
+              },
+              false,
+              batchId,
+            )
+            await closeChangeBatch(tx, batchId)
+          }
         }
         if (observed?.length) {
           const responseId = await latestCatalogResponseId(

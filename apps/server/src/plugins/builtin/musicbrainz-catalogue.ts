@@ -1,10 +1,15 @@
 import {
   JsonValueSchema,
+  ProviderItemAmbiguousError,
   type JsonValue,
   type MediaPluginScrapeContext,
   type PluginReference,
 } from '@repo/media-plugin-sdk'
 import { TidalIdSchema } from '@repo/schemas/tidal'
+import {
+  preferredAlbumBarcode,
+  UsableAlbumBarcodeSchema,
+} from '@repo/schemas/provider-identification'
 import { z } from 'zod'
 import {
   isAcceptedAlbumReference,
@@ -14,12 +19,13 @@ import {
   MusicBrainzGroupIdentitySchema,
   MusicBrainzReleaseGroupSchema,
 } from '@/lib/album-provider-details'
-import { SpotifyIdSchema, UpcSchema, spotifyAlbumId } from '@/lib/spotify-api'
+import { SpotifyIdSchema, spotifyAlbumId } from '@/lib/spotify-api'
 import {
   AlbumHttpUrlSchema,
   DiscogsReferenceIdSchema,
   AlbumMbidSchema,
   albumNameSearchKey,
+  albumReference,
 } from './album-provider-helpers'
 
 const DiscogsMasterRelationSchema = z.object({
@@ -202,7 +208,7 @@ function musicBrainzNativeReference(
     (reference) => reference.metadata?.['manualOverride'] === true,
   )
   if (manual) return manual.referenceType === referenceType ? manual : undefined
-  return accepted.find((reference) => reference.referenceType === referenceType)
+  return albumReference(context, 'musicbrainz', referenceType)
 }
 
 export function musicBrainzGroupReference(context: CatalogueContext) {
@@ -213,13 +219,7 @@ export function musicBrainzReleaseReference(context: CatalogueContext) {
 }
 
 function legacyMbid(context: CatalogueContext) {
-  return context.existingReferences.find(
-    (reference) =>
-      reference.referenceType === 'mbid' &&
-      reference.metadata?.['sourceProvider'] === 'musicbrainz' &&
-      isAcceptedAlbumReference(reference) &&
-      !context.isRejectedMatch?.(reference),
-  )
+  return albumReference(context, 'musicbrainz', 'mbid')
 }
 
 export function rejectedMusicBrainz(
@@ -277,9 +277,9 @@ export function matchesMusicBrainzAlbumCredit(
 }
 
 export const musicBrainzBarcode = (value: string | null | undefined) =>
-  UpcSchema.safeParse(value?.trim()).data?.padStart(14, '0')
+  UsableAlbumBarcodeSchema.safeParse(value?.trim()).data?.padStart(14, '0')
 
-function streamingReference(ref: PluginReference) {
+export function musicBrainzAlbumServiceReference(ref: PluginReference) {
   const provider = ref.metadata?.['sourceProvider']
   if (
     isSpotifyAlbumReference({
@@ -304,15 +304,24 @@ function editionIdentifiers(context: CatalogueContext) {
       matches: (edition: z.infer<typeof ReleaseSchema>) => boolean
     }
   >()
-  const barcodeIds = new Set<string>()
+  const barcodes: {
+    provider: string
+    referenceType: string
+    externalId: string
+  }[] = []
   for (const ref of context.existingReferences) {
     if (!eligibleReference(context, ref)) continue
     if (ref.referenceType === 'upc' || ref.referenceType === 'ean') {
       const barcode = musicBrainzBarcode(ref.externalId)
-      if (barcode) barcodeIds.add(barcode)
+      if (barcode)
+        barcodes.push({
+          provider: String(ref.metadata?.sourceProvider ?? ''),
+          referenceType: ref.referenceType,
+          externalId: barcode,
+        })
       continue
     }
-    const streaming = streamingReference(ref)
+    const streaming = musicBrainzAlbumServiceReference(ref)
     if (streaming)
       identifiers.set(`${streaming.service}:${streaming.id}`, {
         method: 'streaming-link',
@@ -323,7 +332,9 @@ function editionIdentifiers(context: CatalogueContext) {
           ),
       })
   }
-  for (const barcode of barcodeIds)
+  const barcode = preferredAlbumBarcode(barcodes)
+  if (!barcode && barcodes.length) return null
+  if (barcode)
     identifiers.set(`barcode:${barcode}`, {
       method: 'barcode',
       matches: (edition) => musicBrainzBarcode(edition.barcode) === barcode,
@@ -450,7 +461,7 @@ async function catalogueIdentity(context: CatalogueContext) {
   }
 
   const identifiers = editionIdentifiers(context)
-  if (identifiers.size > identifierLimit)
+  if (!identifiers || identifiers.size > identifierLimit)
     return selectedGroup
       ? match(selectedGroup.row, selectedGroup.identity.id, 'release-group')
       : null
@@ -517,6 +528,7 @@ async function catalogueIdentity(context: CatalogueContext) {
       : null
   }
 
+  if (legacyId || identifiers.size) return null
   const title = albumNameSearchKey(context.media?.title ?? '')
   const artist = context.media?.artists.map(albumNameSearchKey).find(Boolean)
   if (!title || !artist) return null
@@ -542,7 +554,8 @@ export async function resolveMusicBrainzCatalogue(context: CatalogueContext) {
     return null
   try {
     return await catalogueIdentity(context)
-  } catch {
+  } catch (error) {
+    if (error instanceof ProviderItemAmbiguousError) throw error
     // An unavailable or invalid snapshot falls through to the provider's live lookup.
     return null
   }
@@ -597,6 +610,7 @@ export async function musicBrainzStreamingHint(
     .safeParse(savedGroup?.metadata?.['catalogueEdition']).data
   const savedRelease = saved && ReleaseSchema.parse(saved.release)
   const identifiers = editionIdentifiers(context)
+  if (!identifiers) return null
   if (
     saved &&
     savedRelease &&
@@ -653,7 +667,7 @@ function streamingHint(
   )
     return null
   for (const reference of context.existingReferences) {
-    const stored = streamingReference(reference)
+    const stored = musicBrainzAlbumServiceReference(reference)
     if (stored?.service !== service) continue
     if (
       eligibleReference(context, reference)

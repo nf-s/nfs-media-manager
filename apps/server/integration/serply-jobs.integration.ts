@@ -166,7 +166,7 @@ const readFixtureAlbumReferences = () =>
     .where(eq(schema.providerReference.mediaItemId, 'album-fixture'))
 
 describe('Serply indexed metadata through the queue, with offline HTTP', () => {
-  it('uses six bounded soundtrack searches and persists the fresh date-prefixed result without a rating', async () => {
+  it('uses the saved soundtrack URL and persists the fresh result without a rating or additional searches', async () => {
     const title =
       'One Battle After Another (Original Motion Picture Soundtrack)'
     const url =
@@ -197,17 +197,9 @@ describe('Serply indexed metadata through the queue, with offline HTTP', () => {
         },
       ],
     }
-    const empty = { results: [] }
-    const job = await runJob(empty, fresh, empty, empty, empty, empty)
+    const job = await runJob(fresh)
     expect(job?.status).toBe('succeeded')
-    const queries = [
-      `site:rateyourmusic.com Jonny Greenwood ${title}`,
-      `site:${url}`,
-      `site:rateyourmusic.com/release/ Jonny Greenwood ${title}`,
-      `site:rateyourmusic.com/release/ "Jonny Greenwood" "${title}"`,
-      `Jonny Greenwood ${title} Rate Your Music rating genres`,
-      'Jonny Greenwood One Battle After Another Rate Your Music rating genres',
-    ]
+    const queries = [`site:${url}`]
     expect(requestedQueries()).toEqual(queries)
     const item = await readFixtureAlbum()
     expect(item?.metadata?.['plugin.serply.provenance']).toMatchObject({
@@ -219,9 +211,9 @@ describe('Serply indexed metadata through the queue, with offline HTTP', () => {
       .select()
       .from(schema.providerSnapshot)
     expect(snapshot?.payload).toEqual({
-      searches: queries.map((query, index) => ({
+      searches: queries.map((query) => ({
         query,
-        response: index === 1 ? fresh : empty,
+        response: fresh,
       })),
     })
   })
@@ -409,7 +401,7 @@ describe('Serply indexed metadata through the queue, with offline HTTP', () => {
       const scrape = vi.spyOn(serplyPlugin, 'scrapeMediaItem')
       try {
         const job = manualOverride
-          ? await runJob(empty, indexed)
+          ? await runJob(indexed)
           : await runJob(empty, wrong, empty, empty, indexed)
         expect(job?.status).toBe('succeeded')
         expect(scrape).toHaveBeenCalledTimes(1)
@@ -440,8 +432,8 @@ describe('Serply indexed metadata through the queue, with offline HTTP', () => {
         )
         expect(requestedQueries()).toEqual(
           manualOverride
-            ? [albumQuery, siteQuery]
-            : [albumQuery, `site:${legacyUrl}`, ...fallbackQueries],
+            ? [siteQuery]
+            : [`site:${legacyUrl}`, albumQuery, ...fallbackQueries],
         )
         if (manualOverride)
           expect(requestedQueries()).not.toContain(`site:${legacyUrl}`)
@@ -525,9 +517,7 @@ describe('Serply indexed metadata through the queue, with offline HTTP', () => {
           },
         ],
       }
-      const job = manual
-        ? await runJob(payload)
-        : await runJob(payload, payload, payload, payload, payload)
+      const job = await runJob(payload)
       expect(job?.status).toBe(manual ? 'succeeded' : 'failed')
       const item = await readFixtureAlbum()
       expect(item?.title).toBe('Pripyat')
@@ -558,7 +548,7 @@ describe('Serply indexed metadata through the queue, with offline HTTP', () => {
           .select()
           .from(schema.providerSnapshot)
         expect(snapshot?.payload).toEqual({
-          searches: [{ query: albumQuery, response: payload }],
+          searches: [{ query: `site:${url}`, response: payload }],
         })
       } else {
         expect(item?.metadata).toBeNull()

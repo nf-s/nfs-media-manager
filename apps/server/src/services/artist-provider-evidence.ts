@@ -13,7 +13,11 @@ import { z } from 'zod'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { SpotifyIdSchema, spotifyAlbumTrackPaths } from '@/lib/spotify-api'
-import { listCurrentArtistProfiles } from './artist-profiles'
+import {
+  artistExactIdentityEvidence,
+  listCurrentArtistProfiles,
+  loadArtistProviderTarget,
+} from './artist-profiles'
 import { currentArtistId } from './artist-names'
 import {
   readSpotifyArtistCatalogIdentity,
@@ -232,6 +236,11 @@ function evidenceQuery(
         providers.map((value) => sql`${value}`),
         sql`, `,
       )})
+      union all
+      select ${artistId}, ${name}, exact.external_id, exact.name, null::text,
+        exact.provider, 'artist', ${artistId}, ${name}, exact.snapshot_id,
+        exact.job_id, exact.created_at
+      from (${artistExactIdentityEvidence(sql`${artistId}`, provider)}) exact
       ${
         provider === 'spotify'
           ? sql`
@@ -429,8 +438,24 @@ export async function listArtistIdentifiers(
           provider,
         )
         const [candidate] = candidates
-        if (candidates.length > 1)
+        if (candidates.length > 1) {
+          const target = await loadArtistProviderTarget(
+            artistId,
+            provider,
+            undefined,
+            {
+              includeCatalog: true,
+            },
+          )
+          if (target?.providerArtistId)
+            return {
+              provider,
+              externalId: target.providerArtistId,
+              status: target.inferredProviderId ? 'inferred' : 'confirmed',
+              url: identifierUrl(provider, target.providerArtistId),
+            }
           return { provider, externalId: null, status: 'conflict', url: null }
+        }
         if (candidate?.exact)
           return {
             provider,

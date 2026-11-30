@@ -1,3 +1,4 @@
+import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
 import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
@@ -635,18 +636,18 @@ export async function resolveSpotifyTrackIds(
       left join lateral (
         select lt.media_item_id as id, am.title as album_title,
           (
-            al.spotify_url ~ '/album/[A-Za-z0-9]{22}([/?#]|$)'
+            ${spotifyAlbumIdSql(sql`al.spotify_url`)} is not null
             or exists (select 1 from provider_reference ref where ref.media_item_id = am.id
-              and (ref.reference_type = 'spotify' or (ref.provider = 'spotify' and ref.reference_type = 'album'))
+              and (ref.reference_type = 'spotify' or (ref.provider = 'spotify' and ref.reference_type in ('album','spotify_album')))
               and ref.metadata->>'rejected' is distinct from 'true'
               and ref.metadata->>'verified' is distinct from 'false'
               and ref.metadata->>'superseded' is distinct from 'true')
           ) as known_album_id,
           (
-            al.spotify_url ~ ('/album/' || r."spotifyAlbumId" || '([/?#]|$)')
+            ${spotifyAlbumIdSql(sql`al.spotify_url`)} = r."spotifyAlbumId"
             or exists (select 1 from provider_reference ref where ref.media_item_id = am.id
-              and ref.external_id = r."spotifyAlbumId"
-              and (ref.reference_type = 'spotify' or (ref.provider = 'spotify' and ref.reference_type = 'album'))
+              and ${spotifyAlbumIdSql(sql`ref.external_id`)} = r."spotifyAlbumId"
+              and (ref.reference_type = 'spotify' or (ref.provider = 'spotify' and ref.reference_type in ('album','spotify_album')))
               and ref.metadata->>'rejected' is distinct from 'true'
               and ref.metadata->>'verified' is distinct from 'false'
               and ref.metadata->>'superseded' is distinct from 'true')

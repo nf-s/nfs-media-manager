@@ -31,6 +31,12 @@ import {
   type SonovaultAlbumReview,
 } from '@repo/schemas/sonovault-album'
 import { db } from '@/lib/db'
+import {
+  isSpotifyAlbumIdentification,
+  isAcceptedAlbumReference,
+  preferredAlbumBarcode,
+  spotifyAlbumId,
+} from '@repo/schemas/provider-identification'
 import { ServerError } from '@/lib/error'
 import { validIsrc } from '@/lib/isrc'
 import { createStableId } from '@/lib/media-utils'
@@ -56,6 +62,7 @@ import {
 import {
   mediaItem,
   providerReference,
+  providerReferenceOverride,
   providerResponse,
   scrapeJob,
   sonovaultAlbumLookup,
@@ -106,6 +113,14 @@ type AlbumTrack = {
   durationSec: number | null
 }
 
+const sonovaultReleaseId = z
+  .string()
+  .regex(/^[1-9]\d*$/)
+  .transform(Number)
+  .pipe(z.number().int().positive())
+
+type ManualAlbumIdentity = { referenceType: string; externalId: string }
+
 type AlbumTarget = {
   id: string
   title: string
@@ -113,6 +128,11 @@ type AlbumTarget = {
   discogsMasters: string[]
   discogsReleases: string[]
   tracks: AlbumTrack[]
+  directReleaseId: number | null
+  blockedReleases: ReadonlySet<number>
+  manualRelease: boolean
+  manualSpotify: boolean
+  manualMusicBrainz?: ManualAlbumIdentity
   lookup: { status: string; lookedUpAt: Date } | null
   active: boolean
 }
@@ -126,12 +146,13 @@ async function readAlbumTargets(
   ids: string[],
 ): Promise<AlbumTarget[]> {
   if (!ids.length) return []
-  const [albums, references, tracks] = await Promise.all([
+  const [albums, references, tracks, overrides] = await Promise.all([
     database
       .select({
         id: mediaItem.id,
         title: mediaItem.title,
         lookupStatus: sonovaultAlbumLookup.status,
+        releaseId: sonovaultAlbumLookup.releaseId,
         lookedUpAt: sonovaultAlbumLookup.lookedUpAt,
         active: sql<boolean>`exists (select 1 from scrape_job j
           where j.provider = ${PROVIDER}
@@ -157,14 +178,19 @@ async function readAlbumTargets(
         provider: providerReference.provider,
         referenceType: providerReference.referenceType,
         externalId: providerReference.externalId,
+        metadata: providerReference.metadata,
+        isPrimary: providerReference.isPrimary,
       })
       .from(providerReference)
       .where(
         and(
           inArray(providerReference.mediaItemId, ids),
           sql`(${providerReference.provider}, ${providerReference.referenceType}) in
-            (('spotify', 'album'), ('spotify', 'upc'), ('musicbrainz', 'release-group'),
-             ('discogs', 'master'), ('discogs', 'release'))`,
+            (('spotify', 'album'), ('spotify','spotify'), ('spotify','spotify_album'), ('spotify','ean'), ('spotify', 'upc'), ('musicbrainz', 'release-group'), ('musicbrainz', 'release'),
+             ('discogs', 'master'), ('discogs', 'release'), ('sonovault','sonovault-release'))`,
+          sql`(${providerReference.provider}='sonovault' or (${providerReference.metadata}->>'verified' is distinct from 'false'
+            and ${providerReference.metadata}->>'rejected' is distinct from 'true'
+            and ${providerReference.metadata}->>'superseded' is distinct from 'true'))`,
         ),
       )
       .orderBy(providerReference.createdAt, providerReference.externalId),
@@ -179,9 +205,81 @@ async function readAlbumTargets(
       .from(track)
       .where(inArray(track.albumMediaItemId, ids))
       .orderBy(track.albumMediaItemId, asc(track.position)),
+    database
+      .select({
+        albumId: providerReferenceOverride.mediaItemId,
+        provider: providerReferenceOverride.provider,
+        referenceType: providerReferenceOverride.referenceType,
+        externalId: providerReferenceOverride.externalId,
+      })
+      .from(providerReferenceOverride)
+      .where(
+        and(
+          inArray(providerReferenceOverride.mediaItemId, ids),
+          sql`(${providerReferenceOverride.provider},${providerReferenceOverride.referenceType}) in
+        (('sonovault','sonovault-release'),('spotify','album'),('spotify','spotify'),('spotify','spotify_album'),('musicbrainz','release'),('musicbrainz','release-group'))`,
+        ),
+      )
+      .orderBy(
+        desc(providerReferenceOverride.createdAt),
+        desc(providerReferenceOverride.id),
+      ),
   ])
   return albums.map((album) => {
     const own = references.filter((row) => row.albumId === album.id)
+    const manual = (provider: string) =>
+      overrides.find(
+        (row) => row.albumId === album.id && row.provider === provider,
+      ) ??
+      own.find(
+        (row) =>
+          row.provider === provider &&
+          row.metadata?.manualOverride === true &&
+          isAcceptedAlbumReference(row) &&
+          (provider !== 'spotify' || isSpotifyAlbumIdentification(row)),
+      )
+    const spotifyChoice = manual('spotify')
+    const musicBrainzChoice = manual('musicbrainz')
+    const nativeChoice = manual(PROVIDER)
+    const native = own.filter(
+      (row) =>
+        row.provider === PROVIDER && row.referenceType === 'sonovault-release',
+    )
+    const blockedReleases = new Set(
+      native.flatMap((row) => {
+        const id = sonovaultReleaseId.safeParse(row.externalId).data
+        return id && !isAcceptedAlbumReference(row) ? [id] : []
+      }),
+    )
+    const confirmedReleaseIds = new Set(
+      native.flatMap((row) => {
+        const id = sonovaultReleaseId.safeParse(row.externalId).data
+        const confirmedBy = SonovaultAlbumReferenceMetadataSchema.safeParse(
+          row.metadata,
+        ).data?.confirmedBy
+        return id &&
+          row.isPrimary &&
+          confirmedBy?.length &&
+          !blockedReleases.has(id)
+          ? [id]
+          : []
+      }),
+    )
+    const prior =
+      album.lookupStatus === 'confirmed'
+        ? sonovaultReleaseId.safeParse(album.releaseId).data
+        : undefined
+    if (prior && !blockedReleases.has(prior)) confirmedReleaseIds.add(prior)
+    const direct = nativeChoice
+      ? sonovaultReleaseId.safeParse(nativeChoice.externalId).data
+      : confirmedReleaseIds.size === 1
+        ? [...confirmedReleaseIds][0]
+        : undefined
+    const spotifyIds = new Set(
+      own
+        .filter(isSpotifyAlbumIdentification)
+        .map((row) => spotifyAlbumId(row.externalId)),
+    )
     const of = (provider: string, referenceType: string) =>
       own
         .filter(
@@ -202,14 +300,26 @@ async function readAlbumTargets(
       id: album.id,
       title: album.title.trim(),
       identity: {
-        spotifyAlbumId: of('spotify', 'album')[0] ?? null,
-        upc: of('spotify', 'upc')[0] ?? null,
-        musicbrainzReleaseGroups: of('musicbrainz', 'release-group'),
+        spotifyAlbumId: spotifyChoice
+          ? spotifyAlbumId(spotifyChoice.externalId)
+          : spotifyIds.size === 1
+            ? ([...spotifyIds][0] ?? null)
+            : null,
+        upc: preferredAlbumBarcode(own) ?? null,
+        musicbrainzReleaseGroups:
+          musicBrainzChoice?.referenceType === 'release-group'
+            ? [musicBrainzChoice.externalId]
+            : of('musicbrainz', 'release-group'),
         trackCount: albumTracks.length,
       },
       discogsMasters: of('discogs', 'master'),
       discogsReleases: of('discogs', 'release'),
       tracks: albumTracks,
+      directReleaseId: direct && !blockedReleases.has(direct) ? direct : null,
+      blockedReleases,
+      manualRelease: Boolean(nativeChoice),
+      manualSpotify: Boolean(spotifyChoice),
+      manualMusicBrainz: musicBrainzChoice,
       lookup:
         album.lookupStatus && album.lookedUpAt
           ? { status: album.lookupStatus, lookedUpAt: album.lookedUpAt }
@@ -310,7 +420,7 @@ type Candidates =
   | {
       kind: 'releases'
       /** The first album track with a record. */
-      trackId: string
+      trackId: string | null
       /** Release IDs, most album tracks listing them first. */
       releases: number[]
     }
@@ -373,6 +483,7 @@ async function releaseCandidates(
     for (const id of new Set(record.releases.map((release) => release.id)))
       counts.set(id, (counts.get(id) ?? 0) + 1)
   }
+  for (const id of album.blockedReleases) counts.delete(id)
   if (first)
     return counts.size
       ? {
@@ -424,6 +535,33 @@ type Confirmed = {
   numbered: SonovaultRelease | null
   confirmedBy: SonovaultAlbumConfirmation[]
   editionId: number | null
+}
+
+function confirmAlbumRelease(release: SonovaultRelease, album: AlbumTarget) {
+  const confirmed = confirmSonovaultRelease(release, album.identity)
+  if (
+    !confirmed ||
+    (album.manualSpotify && !confirmed.confirmedBy.includes('spotify-album'))
+  )
+    return null
+  const choice = album.manualMusicBrainz
+  if (!choice) return confirmed
+  const selected = choice.externalId.trim().toLowerCase()
+  if (choice.referenceType === 'release-group')
+    return confirmed.confirmedBy.includes('musicbrainz-release-group')
+      ? confirmed
+      : null
+  const edition = release.editions.find(
+    (edition) =>
+      edition.source === 'musicbrainz' &&
+      edition.external_id.trim().toLowerCase() === selected,
+  )
+  return edition
+    ? {
+        ...confirmed,
+        edition: album.manualSpotify ? confirmed.edition : edition,
+      }
+    : null
 }
 
 type Run =
@@ -497,7 +635,7 @@ async function writeAlbumLookup(
   input: {
     jobId: string
     albumId: string
-    seedTrackId: string
+    seedTrackId: string | null
     run: Extract<Run, { kind: 'done' }>
     creditsUsed: number
   },
@@ -515,16 +653,30 @@ async function writeAlbumLookup(
     albumReferences: 0,
   }
   if (!album) return written
-  // A new result replaces what an earlier lookup gave the album.
-  await tx
-    .delete(providerReference)
-    .where(
-      and(
-        eq(providerReference.mediaItemId, album.id),
-        eq(providerReference.provider, PROVIDER),
-      ),
-    )
   const { confirmed } = run
+  if (confirmed) {
+    const current = confirmAlbumRelease(confirmed.release, album)
+    if (
+      !current ||
+      (current.edition?.id ?? null) !== confirmed.editionId ||
+      (album.manualRelease && album.directReleaseId !== confirmed.release.id) ||
+      album.blockedReleases.has(confirmed.release.id)
+    )
+      return written
+  }
+  // A new result replaces what an earlier lookup gave the album.
+  await tx.delete(providerReference).where(
+    and(
+      eq(providerReference.mediaItemId, album.id),
+      eq(providerReference.provider, PROVIDER),
+      sql`(${providerReference.referenceType}<>'sonovault-release' or (
+          ${providerReference.metadata}->>'manualOverride' is distinct from 'true'
+          and ${providerReference.metadata}->>'rejected' is distinct from 'true'
+          and ${providerReference.metadata}->>'superseded' is distinct from 'true'
+          and ${providerReference.metadata}->>'verified' is distinct from 'false'
+        ))`,
+    ),
+  )
   const miss: SonovaultAlbumMiss | null = confirmed
     ? null
     : run.releases === 0
@@ -718,7 +870,6 @@ export async function runSonovaultAlbumLookup(
     const options = JobOptionsSchema.parse(input)
     await context.assertActive()
     const now = new Date()
-    await context.activity('Checking album tracks for release candidates')
     const [album] = await readAlbumTargets(db, [options.albumId])
     if (!album || !dueForLookup(album, options.refresh, now, options.retry))
       return {
@@ -727,7 +878,27 @@ export async function runSonovaultAlbumLookup(
         noProviderRequests: true,
         options: { creditsUsed: 0 },
       }
-    const candidates = await releaseCandidates(db, album, now)
+    if (album.manualRelease && !album.directReleaseId)
+      return {
+        outcome: 'complete',
+        message: 'The selected Sonovault release is unavailable for lookup.',
+        noProviderRequests: true,
+        options: { creditsUsed: 0 },
+      }
+    let candidates: Candidates
+    if (album.directReleaseId) {
+      candidates = {
+        kind: 'releases',
+        trackId: null,
+        releases: [album.directReleaseId],
+      }
+    } else {
+      await context.activity('Checking album tracks for release candidates')
+      candidates = await releaseCandidates(db, album, now)
+    }
+    const reservedCredits = album.directReleaseId
+      ? 2
+      : SONOVAULT_ALBUM_MAX_CREDITS
     if (candidates.kind === 'pending')
       return {
         outcome: 'complete',
@@ -755,7 +926,7 @@ export async function runSonovaultAlbumLookup(
         const remaining = report?.current
           ? report.remaining
           : settings.monthlyCredits
-        if (remaining - SONOVAULT_ALBUM_MAX_CREDITS < settings.creditReserve)
+        if (remaining - reservedCredits < settings.creditReserve)
           return {
             kind: 'reserve',
             remaining,
@@ -794,6 +965,8 @@ export async function runSonovaultAlbumLookup(
             settings.apiKey,
             candidate,
           )
+          if (release.id !== candidate)
+            throw new Error('Sonovault returned a different release.')
           releases += 1
           await context.activity('Checking Sonovault releases', {
             done: releases,
@@ -801,7 +974,7 @@ export async function runSonovaultAlbumLookup(
             unit: 'releases',
           })
           observed.push({ release, occurrence: 1 })
-          const confirmation = confirmSonovaultRelease(release, album.identity)
+          const confirmation = confirmAlbumRelease(release, album)
           if (!confirmation) continue
           const editionId = confirmation.edition?.id ?? null
           confirmed = {
@@ -818,8 +991,14 @@ export async function runSonovaultAlbumLookup(
             confirmedBy: confirmation.confirmedBy,
             editionId,
           }
-          if (confirmed.numbered)
+          if (confirmed.numbered) {
+            if (
+              confirmed.numbered.id !== release.id ||
+              confirmed.numbered.edition !== editionId
+            )
+              throw new Error('Sonovault returned a different release edition.')
             observed.push({ release: confirmed.numbered, occurrence: 2 })
+          }
           break
         }
         recorder.assertStored()
@@ -838,7 +1017,7 @@ export async function runSonovaultAlbumLookup(
     if (run.kind === 'reserve')
       return {
         outcome: 'complete',
-        message: `Not looked up: up to ${SONOVAULT_ALBUM_MAX_CREDITS} credits would leave fewer than the ${run.reserve}-credit reserve (${run.remaining} left).`,
+        message: `Not looked up: up to ${reservedCredits} credits would leave fewer than the ${run.reserve}-credit reserve (${run.remaining} left).`,
         noProviderRequests: true,
         options: { creditsUsed: 0, creditReserveReached: true },
       }
@@ -1029,7 +1208,8 @@ export async function queueSonovaultAlbumLookups(
   const now = new Date()
   let queued = 0
   for (const album of await readAlbumTargets(db, unique)) {
-    if (album.active || !album.tracks.length) continue
+    if (album.active || (!album.tracks.length && !album.directReleaseId))
+      continue
     if (!dueForLookup(album, refresh, now, retry)) continue
     await createTaskJob(SONOVAULT_ALBUM_LOOKUP_TASK, userId, {
       taskOptions: { albumId: album.id, refresh, retry, batchId },

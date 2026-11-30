@@ -38,6 +38,7 @@ import {
 import { spotifyTrackUri } from '@/utils/album-links'
 import { fetchApiData } from '@/utils/api'
 import { dispatchFilmSelection } from '@/utils/film-selection'
+import { sonovaultLookupInputLabels } from '@/utils/job-selection'
 import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
 import { scopedHref } from '@/utils/media-scope'
 import { providerLogoUrl } from '@/utils/provider-logos'
@@ -79,9 +80,7 @@ const referenceServices: Record<
 const referenceOrder = Object.keys(referenceServices)
 
 const inputTypeLabels = {
-  spotify_id: 'Spotify ID',
-  isrc: 'ISRC',
-  track_name: 'artist and title',
+  ...sonovaultLookupInputLabels,
   release: 'its album’s Sonovault release',
 }
 
@@ -94,7 +93,10 @@ export function isActiveSonovaultLookup(
 /** Whether the track has what Sonovault looks tracks up by. */
 export function hasSonovaultLookupInput(
   track: Pick<TrackListItem, 'spotifyTrackId' | 'isrc'>,
+  state?: SonovaultTrackState,
 ) {
+  if (state?.lookupInputType !== undefined)
+    return state.lookupInputType !== null
   return Boolean(spotifyTrackUri(track.spotifyTrackId?.trim()) || track.isrc)
 }
 
@@ -371,7 +373,7 @@ export function useSonovaultLookupSelection({
         <ConfirmAction
           confirm={selectedIds.length > 5}
           question={`Look up ${formatItemCount(selectedIds.length, TRACKS)} on Sonovault?`}
-          details="Each track looked up uses one Sonovault credit. Tracks without a Spotify ID or ISRC, and tracks already looked up, are skipped."
+          details="Each track looked up uses one Sonovault credit. Tracks without a supported ID or ISRC, and tracks already looked up, are skipped."
           confirmLabel="Look up on Sonovault"
           disabled={disabled || queue.isPending || !selectedIds.length}
           feedback={feedback}
@@ -439,7 +441,7 @@ export function LookupTime({
 /**
  * A table cell: the latest job's status, the lookup's result opening the
  * track's Sonovault source, and its age. Never for a track that can be looked
- * up, a dash for one without a Spotify ID or ISRC.
+ * up, a dash for one without a supported ID or ISRC.
  */
 export function SonovaultTrackLookupCell({
   status,
@@ -536,8 +538,10 @@ export function SonovaultLookupBody({
         {!lookup ? (
           <p className="ds-help">
             {canLookUp
-              ? 'Sonovault looks tracks up by Spotify ID or ISRC.'
-              : 'No Spotify ID or ISRC to look up on Sonovault.'}
+              ? state.lookupInputType
+                ? `Lookup uses ${inputTypeLabels[state.lookupInputType]}.`
+                : 'Ready to look up on Sonovault.'
+              : 'No supported ID or ISRC to look up on Sonovault.'}
           </p>
         ) : lookup.status === 'not_found' ? (
           <p className="ds-help">
@@ -585,11 +589,14 @@ export function TrackSonovaultSource({ item }: { item: TrackDetail }) {
   sourceParams.set('tab', 'sources')
   const lookup = useSonovaultTrackLookup(item.id)
   const queue = useQueueSonovaultLookups()
-  const canLookUp = hasSonovaultLookupInput({
-    spotifyTrackId: item.spotifyTrackId,
-    isrc: item.isrc ?? item.isrcs[0]?.isrc ?? null,
-  })
   const state = lookup.data
+  const canLookUp = hasSonovaultLookupInput(
+    {
+      spotifyTrackId: item.spotifyTrackId,
+      isrc: item.isrc ?? item.isrcs[0]?.isrc ?? null,
+    },
+    state,
+  )
   const job = state?.job
   const due = canLookUp ? sonovaultLookupDue(state) : null
   const batch = useJobBatchFeedback(

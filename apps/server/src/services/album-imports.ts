@@ -1,3 +1,4 @@
+import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
 import { nanoid } from 'nanoid'
 import { and, eq, gt, inArray, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
@@ -144,7 +145,10 @@ async function findAlbumCandidates(
                 eq(providerReference.referenceType, 'spotify'),
                 and(
                   eq(providerReference.provider, 'spotify'),
-                  eq(providerReference.referenceType, 'album'),
+                  inArray(providerReference.referenceType, [
+                    'album',
+                    'spotify_album',
+                  ]),
                 ),
               )
             : eq(mediaItem.inLibrary, true),
@@ -152,7 +156,8 @@ async function findAlbumCandidates(
           sql`${providerReference.metadata}->>'verified' is distinct from 'false'`,
           sql`${providerReference.metadata}->>'superseded' is distinct from 'true'`,
           sql`(
-        case when ${providerReference.referenceType} = 'spotify' or (${providerReference.provider} = 'spotify' and ${providerReference.referenceType} = 'album') then 'spotify:' || ${providerReference.externalId}
+        case when ${providerReference.referenceType} = 'spotify' or (${providerReference.provider} = 'spotify' and ${providerReference.referenceType} in ('album','spotify_album')) then 'spotify:' ||
+          ${spotifyAlbumIdSql(providerReference.externalId)}
         when ${providerReference.referenceType} in ('upc', 'ean') then 'barcode:' || lpad(${providerReference.externalId}, 14, '0') end
       ) in (${sql.join(
         keys.map((key) => sql`${key}`),
@@ -258,7 +263,7 @@ async function matchAlbumRelease(
             sql`(exists (select 1 from provider_reference r where r.media_item_id = ${mediaItem.id}
               and (r.reference_type = 'spotify' or (r.provider = 'spotify' and r.reference_type = 'album')))
               or exists (select 1 from album a where a.media_item_id = ${mediaItem.id}
-                and a.spotify_url ~ '/album/[A-Za-z0-9]{22}([/?#]|$)')
+                and ${spotifyAlbumIdSql(sql`a.spotify_url`)} is not null)
               or exists (select 1 from musicbrainz_core_match core where core.media_item_id = ${mediaItem.id}
                 and core.status = 'dismissed'))`,
           ),

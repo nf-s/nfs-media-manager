@@ -57,6 +57,7 @@ import { readProviderResponseAttempt } from '@/services/provider-response-histor
 import { replaceAlbumTracks } from '@/services/album-library-tracks'
 import { storeConfirmedRecording } from '@/services/spotify-track-recordings'
 import { listTrackMatchDiagnostics } from '@/services/track-match-diagnostics'
+import { backfillSonovaultTrackRecords } from '@/services/sonovault-track-records'
 import {
   getSonovaultSummary,
   getSonovaultTrackState,
@@ -369,6 +370,144 @@ const sonovaultResponses = () =>
     .where(eq(schema.providerResponse.provider, 'sonovault'))
 
 describe('Sonovault track lookup through the queue, with offline HTTP', () => {
+  it('queues a native TIDAL track ID ahead of ISRC', async () => {
+    const id = trackId(scenario.isrcOnly)
+    const tidalId = '123456789'
+    await databaseClient.insert(schema.providerReference).values({
+      id: 'typed-tidal-track',
+      mediaItemId: id,
+      provider: 'tidal',
+      referenceType: 'track',
+      externalId: tidalId,
+      isPrimary: true,
+    })
+    catalog.set(tidalId, matched(scenario.isrcOnly, tidalId))
+    expect(
+      await queueSonovaultTrackLookups({ trackIds: [id] }, userId),
+    ).toMatchObject({ queued: 1 })
+    await processQueuedJobs()
+    expect(bodies).toEqual([{ input_type: 'tidal_id', items: [tidalId] }])
+    expect(await getSonovaultTrackState(id)).toMatchObject({
+      lookup: { inputType: 'tidal_id', status: 'matched' },
+    })
+    const stored = await lookupRow(scenario.isrcOnly)
+    expect(stored?.record).toMatchObject({ kind: 'resolve' })
+    await databaseClient
+      .update(schema.sonovaultTrackLookup)
+      .set({ record: null })
+      .where(eq(schema.sonovaultTrackLookup.mediaItemId, id))
+    expect(
+      await backfillSonovaultTrackRecords(databaseClient, { apply: true }),
+    ).toMatchObject({ filled: 1, unreadable: 0 })
+    expect((await lookupRow(scenario.isrcOnly))?.record).toEqual(stored?.record)
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses typed service IDs and skips rejected, conflicting and album evidence', async () => {
+    const recording = '00000000-0000-4000-8000-000000012345'
+    const refs = [
+      {
+        position: scenario.fills,
+        provider: 'sonovault',
+        type: 'sonovault-track',
+        value: '80001',
+        verified: true,
+      },
+      {
+        position: scenario.isrcOnly,
+        provider: 'sonovault',
+        type: 'spotify-track',
+        value: spotifyId(12),
+        verified: true,
+      },
+      {
+        position: scenario.miss,
+        provider: 'applemusic',
+        type: 'track',
+        value: '70003',
+      },
+      {
+        position: scenario.miss,
+        provider: 'sonovault',
+        type: 'beatport-track',
+        value: '60004',
+        verified: true,
+      },
+      {
+        position: scenario.noCredits,
+        provider: 'sonovault',
+        type: 'beatport-track',
+        value: '60005',
+        verified: true,
+      },
+      {
+        position: scenario.none,
+        provider: 'tidal',
+        type: 'track',
+        value: '50005',
+      },
+      {
+        position: scenario.none,
+        provider: 'sonovault',
+        type: 'tidal-track',
+        value: '50006',
+        verified: true,
+      },
+      {
+        position: scenario.none,
+        provider: 'applemusic',
+        type: 'track',
+        value: '50007',
+        rejected: true,
+      },
+      {
+        position: scenario.none,
+        provider: 'beatport',
+        type: 'album',
+        value: '50008',
+      },
+      {
+        position: scenario.none,
+        provider: 'musicbrainz',
+        type: 'recording',
+        value: recording,
+      },
+    ]
+    await databaseClient.insert(schema.providerReference).values(
+      refs.map((ref, index) => ({
+        id: `selector-evidence-${index}`,
+        mediaItemId: trackId(ref.position),
+        provider: ref.provider,
+        referenceType: ref.type,
+        externalId: ref.value,
+        metadata: {
+          verified: ref.verified ?? true,
+          rejected: ref.rejected ?? false,
+        },
+      })),
+    )
+    await databaseClient
+      .update(schema.libraryTrack)
+      .set({ spotifyTrackId: null })
+      .where(eq(schema.libraryTrack.mediaItemId, trackId(scenario.miss)))
+    await databaseClient
+      .update(schema.libraryTrack)
+      .set({ spotifyTrackId: null })
+      .where(eq(schema.libraryTrack.mediaItemId, trackId(scenario.noCredits)))
+    const expected = [
+      { position: scenario.fills, type: 'sonovault_id' },
+      { position: scenario.isrcOnly, type: 'spotify_id' },
+      { position: scenario.miss, type: 'applemusic_id' },
+      { position: scenario.noCredits, type: 'beatport_id' },
+      { position: scenario.none, type: 'musicbrainz_id' },
+    ]
+    for (const { position, type } of expected)
+      expect(await getSonovaultTrackState(trackId(position))).toMatchObject({
+        lookupInputType: type,
+      })
+    expect(request).not.toHaveBeenCalled()
+  })
+
   it('queues one job per input type and writes references from the stored response', async () => {
     const result = await lookUp(positions)
     expect(result).toMatchObject({ queued: 6, skipped: 1 })
@@ -426,12 +565,32 @@ describe('Sonovault track lookup through the queue, with offline HTTP', () => {
     })
 
     const fills = await references(scenario.fills)
+    const { musicBrainzSourceMatches } =
+      await import('@/services/musicbrainz-source-matches')
+    const recordingId = `00000000-0000-4000-8000-${String(sonovaultId(scenario.fills)).padStart(12, '0')}`
+    expect(
+      await musicBrainzSourceMatches({
+        kind: 'track',
+        id: trackId(scenario.fills),
+      }),
+    ).toMatchObject({
+      recording: { externalId: recordingId, provider: 'sonovault' },
+      core: null,
+      liveReadAt: null,
+    })
+    expect(
+      await musicBrainzSourceMatches({
+        kind: 'track',
+        id: trackId(scenario.unverified),
+      }),
+    ).toMatchObject({
+      recording: null,
+      core: null,
+      liveReadAt: null,
+    })
     expect(fills.map((row) => [row.referenceType, row.externalId])).toEqual([
       ['isrc', sonovaultIsrc(scenario.fills)],
-      [
-        'musicbrainz-recording',
-        `00000000-0000-4000-8000-${String(sonovaultId(scenario.fills)).padStart(12, '0')}`,
-      ],
+      ['musicbrainz-recording', recordingId],
       ['sonovault-track', String(sonovaultId(scenario.fills))],
       ['spotify-track', spotifyId(scenario.fills)],
       ['tidal-track', `55${sonovaultId(scenario.fills)}`],

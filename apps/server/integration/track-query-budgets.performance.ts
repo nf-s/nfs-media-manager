@@ -2655,6 +2655,44 @@ it('bounds Track pages filtered and sorted by provider', async () => {
           expect(result.ids).toHaveLength(100)
         },
       )
+    await pool.query(`
+      insert into provider_reference (id, media_item_id, provider, reference_type, external_id, metadata)
+      select 'pref-musicbrainz-' || n, 'track-' || n, 'fixture-catalog',
+        'musicbrainz-recording', '10000000-0000-0000-0000-' || lpad(n::text, 12, '0'),
+        '{"verified": true}'
+      from generate_series(1, 2000) n
+      union all
+      select 'pref-conflicting-' || n, 'track-' || n, 'musicbrainz',
+        'recording', '20000000-0000-0000-0000-' || lpad(n::text, 12, '0'),
+        '{}'::jsonb
+      from generate_series(10, 2000, 10) n;
+    `)
+    await pool.query('vacuum analyze provider_reference')
+    await checkBudget(
+      'Provider MusicBrainz page with cross-provider IDs and links',
+      40_000,
+      2,
+      async () => {
+        const result = await listTrackBrowsePage(
+          TrackQuerySchema.parse({
+            size: 100,
+            filters: providerFilter('musicbrainz', 'required'),
+          }),
+        )
+        expect(result.items).toHaveLength(100)
+        for (const { id, links } of result.items) {
+          const number = Number(id.slice('track-'.length))
+          expect(number % 10).not.toBe(0)
+          expect(links).toEqual([
+            {
+              provider: 'musicbrainz',
+              label: 'MusicBrainz',
+              url: `https://musicbrainz.org/recording/10000000-0000-0000-0000-${String(number).padStart(12, '0')}`,
+            },
+          ])
+        }
+      },
+    )
   } finally {
     await pool.query("delete from provider_reference where id like 'pref-%'")
     await pool.query('vacuum analyze provider_reference')

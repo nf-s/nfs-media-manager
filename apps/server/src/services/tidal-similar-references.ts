@@ -83,6 +83,10 @@ export async function shareSimilarReferences(
   })
   if (!candidates.length) return 0
   const codeType = kind === 'track' ? 'isrc' : 'upc'
+  const codeTypes =
+    kind === 'track'
+      ? sql`c.reference_type='isrc'`
+      : sql`c.reference_type in ('upc','ean')`
   const observedCode =
     kind === 'track'
       ? validIsrcSql(sql`coalesce(r.metadata->>'code',r.metadata->>'isrc')`)
@@ -115,11 +119,13 @@ export async function shareSimilarReferences(
              and r.provider='tidal' and r.reference_type=${kind} and r.external_id=i.native)
         or (m.in_library and not i.catalog and cardinality(i.variants)>0 and (${kind}='track' or not i.competing)
           and (exists (select from provider_reference c where c.media_item_id=i.id
-                and c.reference_type=${codeType} and c.provider<>'sonovault' and c.external_id=any(i.variants)
+                and ${codeTypes} and c.provider<>'sonovault' and c.external_id=any(i.variants)
                 and c.metadata->>'verified' is distinct from 'false' and c.metadata->>'rejected' is distinct from 'true')
             or exists (select from library_track t where t.media_item_id=i.id and t.spotify_track_id=i.spotify))
           and not exists (select from provider_reference c join media_item other on other.id=c.media_item_id
-             where c.reference_type=${codeType} and c.external_id=any(i.variants) and other.id<>i.id
+             where ${codeTypes} and c.external_id=any(i.variants) and other.id<>i.id
+               and c.metadata->>'verified' is distinct from 'false' and c.metadata->>'rejected' is distinct from 'true'
+               and c.metadata->>'superseded' is distinct from 'true'
                and other.in_library and other.media_type=${kind} and other.metadata->>'legacyHidden' is distinct from 'true')
           and not exists (select from library_track t join media_item other on other.id=t.media_item_id
               where t.spotify_track_id=i.spotify and t.media_item_id<>i.id and other.in_library

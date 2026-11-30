@@ -68,7 +68,6 @@ import {
   readSonovaultTargets,
   reportedSonovaultCredits,
   storedSonovaultResponse,
-  sonovaultLookupInput,
   sonovaultTrackNameInput,
   writeSonovaultLookups,
   type SonovaultTarget,
@@ -149,7 +148,7 @@ async function readNameTargets(
 ): Promise<NameTarget[]> {
   if (!ids.length) return []
   const [targets, names, candidates] = await Promise.all([
-    readSonovaultTargets(database, ids),
+    readSonovaultTargets(database, ids, true),
     database
       .select({
         id: mediaItem.id,
@@ -181,7 +180,7 @@ async function readNameTargets(
 }
 
 /**
- * SONO-23: a track with neither a Spotify ID nor an ISRC, with an artist and
+ * SONO-23: a track without a supported lookup ID or ISRC, with an artist and
  * title, no candidate yet, and no lookup by artist and title in the last 30
  * days.
  */
@@ -192,7 +191,7 @@ function dueForNameLookup(
 ) {
   return (
     target.item !== null &&
-    sonovaultLookupInput(target) === null &&
+    target.ordinaryLookup === null &&
     // The running job holds its own tracks.
     (running || !target.active) &&
     !target.candidates.length &&
@@ -308,7 +307,7 @@ async function writeNameLookups(
     }
     // Another job may have given the track an ID or a candidate meanwhile.
     if (
-      sonovaultLookupInput(target) !== null ||
+      target.ordinaryLookup !== null ||
       target.candidates.some(({ status }) => status !== 'rejected')
     ) {
       written.skipped += 1
@@ -583,7 +582,7 @@ export async function queueSonovaultTrackNameLookups(
     skipped,
     warnings: skipped
       ? [
-          'Tracks with a Spotify ID or ISRC, without an artist, with a Sonovault candidate, misses from the last 30 days and queued tracks were skipped.',
+          'Tracks with a supported ID or ISRC, without an artist, with a Sonovault candidate, recent misses and queued tracks were skipped.',
         ]
       : [],
   })
@@ -693,7 +692,8 @@ async function readReviews(
   trackIds: string[],
 ) {
   const ids = [...new Set(trackIds)]
-  const [candidates, jobs, misses] = await Promise.all([
+  const [targets, candidates, jobs, misses] = await Promise.all([
+    readSonovaultTargets(database, ids, true),
     readCandidates(database, ids),
     database
       .selectDistinctOn([sql`t.id`], {
@@ -731,11 +731,15 @@ async function readReviews(
   ])
   const jobById = new Map(jobs.map((job) => [job.trackId, job]))
   const missed = new Set(misses.map(({ id }) => id))
+  const hasLookupId = new Set(
+    targets.filter(({ ordinaryLookup }) => ordinaryLookup).map(({ id }) => id),
+  )
   return SonovaultCandidateStatusListSchema.parse({
     items: ids.map((trackId) => {
       const job = jobById.get(trackId)
       return SonovaultTrackCandidateReviewSchema.parse({
         trackId,
+        hasLookupId: hasLookupId.has(trackId),
         job: job
           ? SonovaultTrackLookupJobSchema.parse({
               jobId: job.jobId,

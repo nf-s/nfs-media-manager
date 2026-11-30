@@ -4,6 +4,7 @@ import {
   albumCandidateNameKey,
 } from '@/lib/album-import-candidates'
 import type { db } from '@/lib/db'
+import { preferredAlbumBarcode } from '@repo/schemas/provider-identification'
 import type { SpotifySavedPageSchema } from '@/lib/spotify-api'
 import { parseOptionalDate } from '@/lib/media-utils'
 import { spotifyReleaseObservation } from '@/lib/music-provider-discoveries'
@@ -34,9 +35,9 @@ export function albumImportDiscovery(
   const spotifyId = keys
     .find((key) => key.startsWith('spotify:'))
     ?.slice('spotify:'.length)
-  const upc = normalized.references.find(
-    ({ referenceType }) => referenceType === 'upc' || referenceType === 'ean',
-  )?.externalId
+  const code = preferredAlbumBarcode(
+    normalized.references.map((ref) => ({ ...ref, provider })),
+  )
   const spotifyUrl = spotifyId
     ? `https://open.spotify.com/album/${spotifyId}`
     : undefined
@@ -52,8 +53,8 @@ export function albumImportDiscovery(
       .filter(({ role }) => role === 'artist')
       .map(({ name }) => ({ name })),
     referenceMetadata:
-      upc || spotifyUrl
-        ? { ...(spotifyUrl && { url: spotifyUrl }), ...(upc && { upc }) }
+      code || spotifyUrl
+        ? { ...(spotifyUrl && { url: spotifyUrl }), ...(code && { code }) }
         : undefined,
   }
 }
@@ -69,7 +70,10 @@ export async function observeAlbumImportCandidate(
   preloaded?: Awaited<ReturnType<typeof resolveDiscoveryReferences>>,
   preloadedWithoutNative?: { id?: string },
 ) {
-  const upc = media.referenceMetadata?.upc
+  const code = media.referenceMetadata?.code
+  const barcodes = candidate.result.normalized.references.filter(
+    ({ referenceType }) => referenceType === 'upc' || referenceType === 'ean',
+  )
   const observation: CatalogOrigin = {
     ...origin,
     occurrenceKey: JSON.stringify([
@@ -84,14 +88,19 @@ export async function observeAlbumImportCandidate(
     position: ordinal,
     details: {
       ...origin.details,
-      ...(upc ? { upc } : {}),
+      ...Object.fromEntries(
+        barcodes.map(({ referenceType, externalId }) => [
+          referenceType,
+          externalId,
+        ]),
+      ),
       ...(media.spotifyUrl ? { url: media.spotifyUrl } : {}),
     },
   }
   media.provisionalKey = JSON.stringify([
     previewScope,
     albumCandidateNameKey(candidate),
-    upc,
+    code,
   ])
   const refs = media.externalId
     ? preloaded?.get(media.externalId)?.references
@@ -168,11 +177,8 @@ export async function observeSavedAlbumReleases(
       artworkUrl: release.artworkUrl,
       releaseDate: parseOptionalDate(release.date) ?? undefined,
       trackCount: release.trackCount,
-      upc:
-        release.upc ??
-        (typeof release.details?.ean === 'string'
-          ? release.details.ean
-          : undefined),
+      upc: release.upc,
+      ean: release.ean,
       details: release.details,
       credits: (release.credits ?? []).flatMap(({ name, externalId }) =>
         externalId ? [{ name, externalId }] : [],

@@ -1,6 +1,10 @@
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { DIRECT_PROVIDER_RESPONSE_SOURCE } from '@repo/schemas/provider-response'
+import {
+  isAcceptedAlbumReference,
+  spotifyAlbumBarcodeReferences,
+} from '@repo/schemas/provider-identification'
 import type { db } from '@/lib/db'
 import { SpotifyIdSchema, UpcSchema } from '@/lib/spotify-api'
 import { providerReference } from '@/schemas/db'
@@ -14,7 +18,10 @@ import { recordSpotifyCatalogCodes } from './spotify-catalog-codes'
 const SpotifyAlbumCode = z.object({
   id: SpotifyIdSchema,
   name: z.string().min(1),
-  external_ids: z.object({ upc: UpcSchema }),
+  external_ids: z.object({
+    upc: UpcSchema.optional().catch(undefined),
+    ean: UpcSchema.optional().catch(undefined),
+  }),
 })
 const AlbumSearchPage = z.object({
   albums: z.object({ items: z.array(z.unknown()).max(50) }),
@@ -29,11 +36,16 @@ const AlbumEvidence = z.object({
   requestUrl: z.string().nullable(),
   text: z.string().nullable(),
   upc: UpcSchema.nullable(),
+  ean: UpcSchema.nullable(),
 })
 type Candidate = {
   album: CatalogMedia & { externalId: string }
-  upc: string
+  barcodes: ReturnType<typeof spotifyAlbumBarcodeReferences>
   evidence: z.infer<typeof AlbumEvidence>
+}
+type PendingBarcode = {
+  barcode: string
+  code: Parameters<typeof recordSpotifyCatalogCodes>[1][number]
 }
 
 function albumCodeCandidates(
@@ -60,6 +72,8 @@ function albumCodeCandidates(
       url !== `https://api.spotify.com/v1/albums/${id}`
     )
       return []
+    const barcodes = spotifyAlbumBarcodeReferences(external_ids)
+    if (!barcodes.length) return []
     return [
       {
         album: {
@@ -69,7 +83,7 @@ function albumCodeCandidates(
           referenceType: 'spotify',
           externalId: id,
         },
-        upc: external_ids.upc,
+        barcodes,
         evidence,
       },
     ]
@@ -88,24 +102,27 @@ export async function recoverStoredSpotifyAlbumUpcs(
   const { rows } = await database.execute(sql`
     with retained as (
       select 'response:' || id as cursor, id as "responseId", job_id as "jobId", null::text as "snapshotId",
-        null::text as "importId", null::text as "mediaItemId", request_url as "requestUrl", body->>'text' as text, null::text as upc
+        null::text as "importId", null::text as "mediaItemId", request_url as "requestUrl", body->>'text' as text,
+        null::text as upc, null::text as ean
       from provider_response
       where provider = 'spotify' and method = 'GET' and status between 200 and 299 and body_state = 'captured'
         and request_url ~ '^https://api[.]spotify[.]com/v1/(search([?]|$)|albums/[A-Za-z0-9]{22}([?]|$))'
       union all
       select 'snapshot:' || id, null, null, id, null, null, payload #>> '{request,url}',
-        payload #>> '{response,body,text}', null
+        payload #>> '{response,body,text}', null, null
       from provider_snapshot
       where provider = 'spotify' and source = ${DIRECT_PROVIDER_RESPONSE_SOURCE}
         and payload #>> '{response,status}' ~ '^2[0-9]{2}$'
         and payload #>> '{response,body,state}' = 'captured'
         and payload #>> '{request,url}' ~ '^https://api[.]spotify[.]com/v1/albums/[A-Za-z0-9]{22}([?]|$)'
       union all
-      select 'preview:' || id, null, null, null, import_id, media_item_id, null, null, details->>'upc'
+      select 'preview:' || id, null, null, null, import_id, media_item_id, null, null,
+        case when details->>'upc' ~ '^[0-9]{8,14}$' then details->>'upc' end,
+        case when details->>'ean' ~ '^[0-9]{8,14}$' then details->>'ean' end
       from catalog_observation
       where provider = 'spotify' and operation = 'album-import-preview' and relationship_role = 'preview_album'
         and target_kind = 'album' and import_id is not null and media_item_id is not null
-        and details->>'upc' ~ '^[0-9]{8,14}$'
+        and (details->>'upc' ~ '^[0-9]{8,14}$' or details->>'ean' ~ '^[0-9]{8,14}$')
     )
     select * from retained
     ${after ? sql`where cursor > ${after}` : sql``}
@@ -144,10 +161,14 @@ export async function recoverStoredSpotifyAlbumUpcs(
       native.set(id, ids)
     }
     for (const row of evidence) {
-      if (!row.mediaItemId || !row.upc) continue
+      if (!row.mediaItemId) continue
+      const barcodes = spotifyAlbumBarcodeReferences({
+        upc: row.upc ?? undefined,
+        ean: row.ean ?? undefined,
+      })
       const ids = native.get(row.mediaItemId)
       const externalId = ids?.size === 1 ? ids.values().next().value : undefined
-      if (externalId)
+      if (externalId && barcodes.length)
         candidates.push({
           album: {
             kind: 'album',
@@ -156,7 +177,7 @@ export async function recoverStoredSpotifyAlbumUpcs(
             referenceType: 'spotify',
             externalId,
           },
-          upc: row.upc,
+          barcodes,
           evidence: row,
         })
     }
@@ -164,11 +185,8 @@ export async function recoverStoredSpotifyAlbumUpcs(
       tx,
       candidates.map(({ album }) => album),
     )
-    const codes = new Map<
-      string,
-      Parameters<typeof recordSpotifyCatalogCodes>[1][number]
-    >()
-    for (const { album, upc, evidence } of candidates) {
+    const codes = new Map<string, Map<string, PendingBarcode>>()
+    for (const { album, barcodes, evidence } of candidates) {
       const references = matches.get(album.externalId)?.references
       const mediaItemId =
         references?.size === 1 ? references.values().next().value : undefined
@@ -177,48 +195,80 @@ export async function recoverStoredSpotifyAlbumUpcs(
         (evidence.mediaItemId && evidence.mediaItemId !== mediaItemId)
       )
         continue
-      const key = JSON.stringify([mediaItemId, upc])
-      if (/^0+$/.test(upc) || codes.has(key)) continue
-      codes.set(key, {
-        mediaItemId,
-        kind: 'album',
-        value: upc,
-        origin: {
-          operation: 'spotify-upc-recovery',
-          ...(evidence.jobId ? { jobId: evidence.jobId } : {}),
-          ...(evidence.responseId ? { responseId: evidence.responseId } : {}),
-          ...(evidence.snapshotId ? { snapshotId: evidence.snapshotId } : {}),
-          ...(evidence.importId ? { importId: evidence.importId } : {}),
-        },
-      })
+      const itemCodes =
+        codes.get(mediaItemId) ?? new Map<string, PendingBarcode>()
+      for (const { externalId, referenceType } of barcodes) {
+        const key = JSON.stringify([referenceType, externalId])
+        if (/^0+$/.test(externalId) || itemCodes.has(key)) continue
+        itemCodes.set(key, {
+          barcode: externalId.padStart(14, '0'),
+          code: {
+            mediaItemId,
+            kind: 'album',
+            ...(referenceType === 'upc'
+              ? { value: externalId }
+              : { ean: externalId }),
+            origin: {
+              operation: 'spotify-upc-recovery',
+              ...(evidence.jobId ? { jobId: evidence.jobId } : {}),
+              ...(evidence.responseId
+                ? { responseId: evidence.responseId }
+                : {}),
+              ...(evidence.snapshotId
+                ? { snapshotId: evidence.snapshotId }
+                : {}),
+              ...(evidence.importId ? { importId: evidence.importId } : {}),
+            },
+          },
+        })
+      }
+      if (itemCodes.size) codes.set(mediaItemId, itemCodes)
     }
     const saved = codes.size
       ? await tx
           .select({
             id: providerReference.mediaItemId,
-            upc: providerReference.externalId,
+            externalId: providerReference.externalId,
+            referenceType: providerReference.referenceType,
+            metadata: providerReference.metadata,
           })
           .from(providerReference)
           .where(
             and(
-              inArray(providerReference.mediaItemId, [
-                ...new Set(
-                  [...codes.values()].map(({ mediaItemId }) => mediaItemId),
-                ),
-              ]),
+              inArray(providerReference.mediaItemId, [...codes.keys()]),
               eq(providerReference.provider, 'spotify'),
-              eq(providerReference.referenceType, 'upc'),
+              inArray(providerReference.referenceType, ['upc', 'ean']),
             ),
           )
       : []
-    for (const { id, upc } of saved) codes.delete(JSON.stringify([id, upc]))
+    const savedById = new Map<string, typeof saved>()
+    for (const row of saved) {
+      const entries = savedById.get(row.id) ?? []
+      entries.push(row)
+      savedById.set(row.id, entries)
+    }
+    const pending = [...codes].flatMap(([id, itemCodes]) => {
+      const recorded = savedById.get(id) ?? []
+      const distinct = new Set([
+        ...[...itemCodes.values()].map(({ barcode }) => barcode),
+        ...recorded.flatMap((reference) =>
+          isAcceptedAlbumReference(reference) &&
+          UpcSchema.safeParse(reference.externalId).success &&
+          !/^0+$/.test(reference.externalId)
+            ? [reference.externalId.padStart(14, '0')]
+            : [],
+        ),
+      ])
+      if (distinct.size !== 1) return []
+      for (const { externalId, referenceType } of recorded)
+        itemCodes.delete(JSON.stringify([referenceType, externalId]))
+      return [...itemCodes.values()].map(({ code }) => code)
+    })
     return {
       inspected: evidence.length,
       candidates: candidates.length,
-      pendingReferences: codes.size,
-      references: apply
-        ? await recordSpotifyCatalogCodes(tx, [...codes.values()])
-        : 0,
+      pendingReferences: pending.length,
+      references: apply ? await recordSpotifyCatalogCodes(tx, pending) : 0,
       next: evidence.at(-1)?.cursor ?? null,
     }
   })

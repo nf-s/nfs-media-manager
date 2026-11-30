@@ -1,5 +1,6 @@
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
+import { spotifyAlbumBarcode } from '@repo/schemas/provider-identification'
 import type { db } from '@/lib/db'
 import { createStableId, parseOptionalDate } from '@/lib/media-utils'
 import {
@@ -38,6 +39,7 @@ type Parent = { kind: MusicDiscovery['kind']; id: string; title: string }
 
 const unresolvedTitles = [
   'Spotify release',
+  'TIDAL release',
   'Discogs release',
   'Discogs main release',
   'Discogs master',
@@ -136,11 +138,20 @@ export async function observeMusicDiscovery(
               ])
             : undefined),
         referenceMetadata:
-          node.url || node.upc || node.details?.upc || node.details?.isrc
+          node.url ||
+          node.upc ||
+          node.ean ||
+          node.details?.upc ||
+          node.details?.isrc
             ? {
                 ...(node.url && { url: node.url }),
                 code:
-                  node.upc ?? node.details?.upc ?? node.details?.isrc ?? null,
+                  node.kind === 'album' && node.provider === 'spotify'
+                    ? (spotifyAlbumBarcode(node) ?? null)
+                    : (node.upc ??
+                      node.details?.upc ??
+                      node.details?.isrc ??
+                      null),
               }
             : undefined,
         releaseDate: parseOptionalDate(node.date),
@@ -164,7 +175,13 @@ export async function observeMusicDiscovery(
     )
     if (node.kind === 'album' && node.provider === 'spotify' && node.externalId)
       await recordSpotifyCatalogCodes(tx, [
-        { mediaItemId: id, kind: node.kind, value: node.upc, origin },
+        {
+          mediaItemId: id,
+          kind: node.kind,
+          value: node.upc,
+          ean: node.ean,
+          origin,
+        },
       ])
     if (
       node.kind === 'album' &&

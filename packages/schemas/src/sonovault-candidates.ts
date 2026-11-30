@@ -56,6 +56,7 @@ export type SonovaultTrackCandidate = z.infer<
 /** A library track's latest artist-and-title lookup and its candidates. */
 export const SonovaultTrackCandidateReviewSchema = z.object({
   trackId,
+  hasLookupId: z.boolean().optional(),
   /** The latest artist-and-title lookup job, or null before any. */
   job: SonovaultTrackLookupJobSchema.nullable(),
   /** Whether the latest lookup by artist and title found nothing. */

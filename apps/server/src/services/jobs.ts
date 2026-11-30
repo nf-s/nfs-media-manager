@@ -96,6 +96,10 @@ import { db } from '@/lib/db'
 import { isJsonRecord } from '@/lib/provider-normalizers'
 import { albumCatalogueContext } from './album-catalogue'
 import {
+  forcedAlbumAddress,
+  verifyForcedAlbumAddress,
+} from './forced-album-address'
+import {
   confirmedSpotifyAlbumId,
   createAlbumMatchRejectionPredicate,
   effectiveReferenceOverrides,
@@ -103,6 +107,7 @@ import {
   isRejectedSpotifyAlbumId,
   isSpotifyAlbumReference,
 } from '@/lib/album-match-identities'
+import { readAlbumSpotifyUrlHints } from './album-spotify-url-hints'
 import { ServerError } from '@/lib/error'
 import {
   jobErrorDetails,
@@ -145,7 +150,10 @@ import {
 import { applyProviderResultInTransaction } from '@/services/provider-state'
 import { hasBlockedFilmReference } from '@/services/film-reference-state'
 import { readAlbumMatchRejections } from '@/services/album-match-rejections'
-import { getProviderReferenceHints } from '@/services/provider-reference-hints'
+import {
+  albumRequestAddressHints,
+  getProviderReferenceHints,
+} from '@/services/provider-reference-hints'
 import { getAlbumReleaseHints } from '@/services/album-release-hints'
 import {
   IN_REQUEST_SLOT_WAIT_MS,
@@ -857,7 +865,10 @@ async function runClaimedJob(
     const storedRecord = mediaItemId
       ? await db.query.mediaItem.findFirst({
           where: (table, operators) => operators.eq(table.id, mediaItemId),
-          with: { credits: { with: { artist: true } } },
+          with: {
+            album: { columns: { spotifyUrl: true } },
+            credits: { with: { artist: true } },
+          },
         })
       : null
     // A library track is never queued for scraping; treat one as missing.
@@ -899,17 +910,19 @@ async function runClaimedJob(
     const storedReferences = await db.query.providerReference.findMany({
       where: (table, operators) => operators.eq(table.mediaItemId, mediaItemId),
     })
-    const useCatalogue =
+    const supportsCatalogue =
       mediaRecord.mediaType === 'album' &&
-      nextJob.options.force !== true &&
       ['discogs', 'musicbrainz', 'spotify', 'tidal'].includes(
         plugin.manifest.id,
       )
-    const crossProviders = useCatalogue
+    const useCatalogue = supportsCatalogue && nextJob.options.force !== true
+    const crossProviders = supportsCatalogue
       ? ['musicbrainz', 'spotify', 'tidal'].filter(
           (provider) => provider !== plugin.manifest.id,
         )
-      : []
+      : mediaRecord.mediaType === 'album' && plugin.manifest.id === 'lastfm'
+        ? ['musicbrainz']
+        : []
     const overrideRows = await db.query.providerReferenceOverride.findMany({
       where: (table, operators) =>
         operators.and(
@@ -1054,6 +1067,21 @@ async function runClaimedJob(
         mediaItemId,
         existingReferences: [...references, ...overrides],
       })
+      if (mediaRecord.mediaType === 'album') {
+        referenceHints.push(
+          ...albumRequestAddressHints(
+            plugin.manifest.id,
+            {
+              spotifyUrl: mediaRecord.album?.spotifyUrl ?? null,
+              references: storedReferences,
+              overrides: overrideRows,
+              rejected: rejections,
+            },
+            !collectionSpotifyLookup &&
+              (useCatalogue || plugin.manifest.id === 'spotify'),
+          ),
+        )
+      }
       const capture = createProviderResponseRecorder(
         (capture, artistId) =>
           saveProviderResponseCapture({
@@ -1130,7 +1158,10 @@ async function runClaimedJob(
             ...overrides,
             ...availableHints.map((hint) => ({
               ...hint,
-              provider: plugin.manifest.id,
+              provider:
+                typeof hint.metadata?.['sourceProvider'] === 'string'
+                  ? hint.metadata['sourceProvider']
+                  : plugin.manifest.id,
             })),
           ],
         })
@@ -1181,6 +1212,82 @@ async function runClaimedJob(
             )
           : undefined
       await assertActive()
+      const media = {
+        title: mediaRecord.title,
+        artists: artistNames,
+        releaseDate: mediaRecord.releaseDate?.toISOString(),
+        ...(releaseHints?.length ? { releaseHints } : {}),
+      }
+      const existingReferences: PluginReference[] = [
+        ...[...effectiveIds].map(([referenceType, externalId]) => ({
+          referenceType,
+          externalId,
+          isPrimary: true,
+          metadata: {
+            sourceProvider: plugin.manifest.id,
+            manualOverride: true,
+          },
+        })),
+        ...crossOverrides.map(({ provider, referenceType, externalId }) => ({
+          referenceType,
+          externalId,
+          isPrimary: true,
+          metadata: { sourceProvider: provider, manualOverride: true },
+        })),
+        ...references
+          .filter(
+            (reference) =>
+              !effectiveIds.has(reference.referenceType) &&
+              !crossRejections.get(reference.provider)?.(reference) &&
+              !crossOverrides.some(
+                (override) =>
+                  override.provider === reference.provider &&
+                  override.referenceType === reference.referenceType,
+              ),
+          )
+          .sort(
+            (a, b) =>
+              Number(b.provider === plugin.manifest.id) -
+              Number(a.provider === plugin.manifest.id),
+          )
+          .map((reference) => {
+            const metadata = { ...reference.metadata }
+            // Only reviewed override rows may grant manual-match authority.
+            delete metadata['manualOverride']
+            delete metadata['identifiedBy']
+            return {
+              referenceType: reference.referenceType,
+              externalId: reference.externalId,
+              isPrimary: reference.isPrimary,
+              metadata: {
+                ...metadata,
+                sourceProvider: reference.provider,
+              },
+            }
+          }),
+        ...availableHints,
+      ]
+      const forced =
+        supportsCatalogue && !useCatalogue && !collectionSpotifyLookup
+          ? await forcedAlbumAddress({
+              ...media,
+              provider: plugin.manifest.id,
+              references: existingReferences,
+              rejected: rejections,
+              coreDismissed: async () => {
+                const decision = await db.query.musicBrainzCoreMatch.findFirst({
+                  columns: { status: true },
+                  where: (table, op) => op.eq(table.mediaItemId, mediaItemId),
+                })
+                return decision?.status === 'dismissed'
+              },
+            })
+          : undefined
+      if (forced?.address) {
+        existingReferences.unshift(forced.address.reference)
+        catalogueEvidence.push(forced.address.evidence)
+      }
+      await assertActive()
       await activity('Fetching provider metadata')
       const scraped = PluginResultSchema.parse(
         await scrapeMediaItem({
@@ -1201,62 +1308,8 @@ async function runClaimedJob(
                 ? storedRejection
                 : crossRejections.get(provider))?.(reference) ?? false,
           }),
-          media: {
-            title: mediaRecord.title,
-            artists: artistNames,
-            releaseDate: mediaRecord.releaseDate?.toISOString(),
-            ...(releaseHints?.length ? { releaseHints } : {}),
-          },
-          existingReferences: [
-            ...[...effectiveIds].map(([referenceType, externalId]) => ({
-              referenceType,
-              externalId,
-              isPrimary: true,
-              metadata: {
-                sourceProvider: plugin.manifest.id,
-                manualOverride: true,
-              },
-            })),
-            ...crossOverrides.map(
-              ({ provider, referenceType, externalId }) => ({
-                referenceType,
-                externalId,
-                isPrimary: true,
-                metadata: { sourceProvider: provider, manualOverride: true },
-              }),
-            ),
-            ...references
-              .filter(
-                (reference) =>
-                  !effectiveIds.has(reference.referenceType) &&
-                  !crossRejections.get(reference.provider)?.(reference) &&
-                  !crossOverrides.some(
-                    (override) =>
-                      override.provider === reference.provider &&
-                      override.referenceType === reference.referenceType,
-                  ),
-              )
-              .sort(
-                (a, b) =>
-                  Number(b.provider === plugin.manifest.id) -
-                  Number(a.provider === plugin.manifest.id),
-              )
-              .map((reference) => {
-                const metadata = { ...reference.metadata }
-                // Only reviewed override rows may grant manual-match authority.
-                delete metadata['manualOverride']
-                return {
-                  referenceType: reference.referenceType,
-                  externalId: reference.externalId,
-                  isPrimary: reference.isPrimary,
-                  metadata: {
-                    ...metadata,
-                    sourceProvider: reference.provider,
-                  },
-                }
-              }),
-            ...availableHints,
-          ],
+          media,
+          existingReferences,
           ...(rejections.length || collectionSpotifyLookup
             ? { isRejectedMatch }
             : {}),
@@ -1278,6 +1331,7 @@ async function runClaimedJob(
         }),
       )
       capture.assertStored()
+      if (forced?.address) verifyForcedAlbumAddress(forced.address, scraped)
       const result =
         mediaRecord.mediaType === 'album'
           ? sanitizeAlbumProviderResult(scraped.payload, scraped.normalized)
@@ -1319,6 +1373,7 @@ async function runClaimedJob(
             payload: result.payload,
             normalized: result.normalized,
             scrapeJobId: nextJob.id,
+            albumAddressLookup: forced?.lookup,
             catalogueOnly,
             ...(plugin.manifest.id === 'musicbrainz' && {
               musicBrainzSelectionAtStart:
@@ -2687,7 +2742,14 @@ export async function queueSpotifyAlbumLookupJobs(
             externalId: true,
             metadata: true,
           },
-          where: (table, { eq }) => eq(table.referenceType, 'upc'),
+          where: (table, { and, eq, inArray, or }) =>
+            or(
+              inArray(table.referenceType, ['upc', 'ean']),
+              and(
+                eq(table.provider, 'musicbrainz-core'),
+                eq(table.referenceType, 'spotify-album'),
+              ),
+            ),
         },
         credits: {
           columns: {},
@@ -2815,24 +2877,47 @@ export async function createJob(
   const selectedItems = (
     await db.query.mediaItem.findMany({
       where: (table, operators) => operators.inArray(table.id, mediaItemIds),
-      with: { providerReferences: true, credits: { with: { artist: true } } },
+      with: {
+        album: { columns: { spotifyUrl: true } },
+        providerReferences: true,
+        credits: { with: { artist: true } },
+      },
     })
   ).flatMap((item) => {
     // Library tracks are not scraped; one fails the selection check below.
     const mediaType = scrapeMediaType(item.mediaType)
     return mediaType ? [{ ...item, mediaType }] : []
   })
+  const spotifyHints = await readAlbumSpotifyUrlHints(
+    plugin.manifest.id === 'spotify' ||
+      (plugin.manifest.id === 'tidal' && parsedInput.options.force !== true)
+      ? selectedItems.flatMap((item) =>
+          item.mediaType === 'album' && item.album?.spotifyUrl
+            ? [
+                {
+                  id: item.id,
+                  spotifyUrl: item.album.spotifyUrl,
+                  references: item.providerReferences,
+                },
+              ]
+            : [],
+        )
+      : [],
+  )
   const identifierTypes = plugin.manifest.identifierTypes ?? []
   if (
-    selectedItems.some(
-      (item) =>
-        !canIdentifyMedia(plugin.manifest, {
-          ...item,
-          artists: item.credits
-            .filter((credit) => credit.role === 'artist')
-            .map((credit) => credit.artist.name),
-        }),
-    )
+    selectedItems.some((item) => {
+      const hint = spotifyHints.get(item.id)
+      return !canIdentifyMedia(plugin.manifest, {
+        ...item,
+        artists: item.credits
+          .filter((credit) => credit.role === 'artist')
+          .map((credit) => credit.artist.name),
+        providerReferences: hint
+          ? [...item.providerReferences, hint]
+          : item.providerReferences,
+      })
+    })
   )
     throw new ServerError({
       statusCode: 422,

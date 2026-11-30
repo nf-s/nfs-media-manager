@@ -28,6 +28,7 @@ import {
   type SonovaultTrackLookupInput,
 } from '@repo/schemas/sonovault'
 import { SONOVAULT_ALBUM_LOOKUP_TASK } from '@repo/schemas/sonovault-album'
+import { MusicBrainzIdSchema } from '@repo/schemas/musicbrainz-core'
 import { TIDAL_SIMILAR_TASK } from '@repo/schemas/tidal'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
@@ -69,6 +70,7 @@ import {
 } from '@/schemas/db'
 import { lockLibraryTrackWrites } from './album-library-tracks'
 import { requireTrackSelectionScope } from './catalog-scope'
+import { effectiveRecordingMbid } from './effective-recording-mbid'
 import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
 import { providerOperation } from './manual-add'
 import { createProviderRequest } from './provider-requests'
@@ -113,7 +115,7 @@ function refreshCutoff(now: Date) {
   return cutoff
 }
 
-/** How a track is sent: by Spotify ID where it has one, otherwise by ISRC (SONO-04). */
+/** Legacy Spotify/ISRC selector used by album and title lookup stages. */
 export function sonovaultLookupInput(track: {
   spotifyTrackId: string | null
   isrc: string | null
@@ -123,6 +125,107 @@ export function sonovaultLookupInput(track: {
     return { inputType: 'spotify_id', input: spotifyTrackId }
   const isrc = validIsrc(track.isrc)
   return isrc ? { inputType: 'isrc', input: isrc } : null
+}
+
+const directTrackIds = [
+  {
+    inputType: 'sonovault_id',
+    provider: PROVIDER,
+    alias: 'sonovault-track',
+    pattern: /^\d{1,20}$/,
+  },
+  {
+    inputType: 'spotify_id',
+    provider: 'spotify',
+    alias: 'spotify-track',
+    pattern: spotifyTrackIdPattern,
+  },
+  {
+    inputType: 'tidal_id',
+    provider: 'tidal',
+    alias: 'tidal-track',
+    pattern: /^\d{1,20}$/,
+  },
+  {
+    inputType: 'applemusic_id',
+    provider: 'applemusic',
+    alias: 'applemusic-track',
+    pattern: /^\d{1,20}$/,
+  },
+  {
+    inputType: 'beatport_id',
+    provider: 'beatport',
+    alias: 'beatport-track',
+    pattern: /^\d{1,20}$/,
+  },
+] satisfies {
+  inputType: SonovaultLookupInputType
+  provider: string
+  alias: string
+  pattern: RegExp
+}[]
+
+const trackLookupReferences = z.array(
+  z.object({
+    provider: z.string(),
+    type: z.string(),
+    id: z.string(),
+    accepted: z.boolean(),
+  }),
+)
+
+function ordinaryTrackLookupInput(
+  track: {
+    spotifyTrackId: string | null
+    libraryIsrc: string | null
+    recordingId: string | null
+  },
+  references: unknown,
+): ReturnType<typeof sonovaultLookupInput> {
+  const refs = trackLookupReferences.parse(references)
+  for (const { inputType, provider, alias, pattern } of directTrackIds) {
+    const native = refs.filter(
+      (ref) =>
+        ref.provider === provider &&
+        ref.type === 'track' &&
+        provider !== PROVIDER,
+    )
+    const aliases = refs.filter(
+      (ref) => ref.provider === PROVIDER && ref.type === alias,
+    )
+    const ids = new Set(
+      [...native, ...aliases].flatMap((ref) =>
+        ref.accepted && pattern.test(ref.id) ? [ref.id] : [],
+      ),
+    )
+    const spotify = track.spotifyTrackId?.trim()
+    if (
+      inputType === 'spotify_id' &&
+      spotify &&
+      pattern.test(spotify) &&
+      !native.some((ref) => ref.id === spotify && !ref.accepted)
+    )
+      ids.add(spotify)
+    const [id] = ids
+    if (ids.size === 1 && id) return { inputType, input: id }
+  }
+  const recording = MusicBrainzIdSchema.safeParse(track.recordingId).data
+  if (recording) return { inputType: 'musicbrainz_id', input: recording }
+  const primary = validIsrc(track.libraryIsrc)
+  const isrcs = refs.filter((ref) => ref.type === 'isrc')
+  const codes = new Set(
+    isrcs.flatMap((ref) => {
+      const code = ref.accepted ? validIsrc(ref.id) : null
+      return code ? [code] : []
+    }),
+  )
+  if (
+    primary &&
+    (codes.has(primary) || !isrcs.some((ref) => validIsrc(ref.id) === primary))
+  )
+    return { inputType: 'isrc', input: primary }
+  const [code] = codes
+  return codes.size === 1 && code ? { inputType: 'isrc', input: code } : null
 }
 
 /**
@@ -151,6 +254,7 @@ export type SonovaultTarget = {
   spotifyTrackId: string | null
   isrc: string | null
   libraryIsrc: string | null
+  ordinaryLookup: ReturnType<typeof sonovaultLookupInput>
   lookup: {
     status: string
     inputType: string
@@ -167,6 +271,7 @@ export type SonovaultTarget = {
 export async function readSonovaultTargets(
   database: Reader,
   ids: string[],
+  withOrdinaryLookup = false,
 ): Promise<SonovaultTarget[]> {
   if (!ids.length) return []
   const rows = await database
@@ -179,6 +284,25 @@ export async function readSonovaultTargets(
           order by t.created_at, t.id limit 1))`,
       spotifyTrackId: libraryTrack.spotifyTrackId,
       libraryIsrc: libraryTrack.isrc,
+      recordingId: withOrdinaryLookup
+        ? sql<string | null>`${effectiveRecordingMbid(mediaItem.id)}`
+        : sql<string | null>`null`,
+      lookupReferences: withOrdinaryLookup
+        ? sql<unknown>`(
+            select coalesce(jsonb_agg(jsonb_build_object(
+              'provider', r.provider, 'type', r.reference_type, 'id', btrim(r.external_id),
+              'accepted', (r.metadata->>'verified' is distinct from 'false'
+                and r.metadata->>'rejected' is distinct from 'true'
+                and r.metadata->>'superseded' is distinct from 'true'
+                and r.metadata->>'inferredByCore' is distinct from 'true'
+                and (r.provider <> ${PROVIDER} or coalesce(r.metadata->>'verified' = 'true', false)))
+            )), '[]'::jsonb)
+            from provider_reference r where r.media_item_id = ${mediaItem.id}
+              and ((r.provider = ${PROVIDER} and r.reference_type in ${directTrackIds.map(({ alias }) => alias)})
+                or (r.provider in ${directTrackIds.map(({ provider }) => provider)} and r.reference_type = 'track')
+                or (r.provider <> ${PROVIDER} and r.reference_type = 'isrc'))
+          )`
+        : sql<unknown>`null`,
       referenceIsrc: sql<
         string | null
       >`(select r.external_id from provider_reference r
@@ -222,6 +346,9 @@ export async function readSonovaultTargets(
     spotifyTrackId: row.spotifyTrackId,
     libraryIsrc: validIsrc(row.libraryIsrc),
     isrc: validIsrc(row.libraryIsrc) ?? validIsrc(row.referenceIsrc),
+    ordinaryLookup: withOrdinaryLookup
+      ? ordinaryTrackLookupInput(row, row.lookupReferences)
+      : null,
     lookup:
       row.lookupStatus && row.lookedUpAt
         ? {
@@ -244,15 +371,20 @@ export async function readSonovaultTargets(
  */
 export function dueForSonovaultLookup(
   target: SonovaultTarget,
-  inputType: SonovaultLookupInputType,
+  input:
+    | SonovaultLookupInputType
+    | NonNullable<SonovaultTarget['ordinaryLookup']>,
   refresh: boolean,
   now: Date,
 ) {
   const { lookup } = target
   if (!lookup) return true
+  const inputType = typeof input === 'string' ? input : input.inputType
   if (lookup.status === 'not_found')
     return (
-      lookup.inputType !== inputType || lookup.lookedUpAt < missRetryCutoff(now)
+      lookup.inputType !== inputType ||
+      (typeof input !== 'string' && lookup.input !== input.input) ||
+      lookup.lookedUpAt < missRetryCutoff(now)
     )
   return refresh && lookup.lookedUpAt < refreshCutoff(now)
 }
@@ -372,7 +504,9 @@ export const sameSonovaultInput = (
       }) === sent
     : inputType === 'isrc'
       ? validIsrc(echoed) === sent
-      : echoed.trim() === sent
+      : inputType === 'musicbrainz_id'
+        ? echoed.trim().toLowerCase() === sent.toLowerCase()
+        : echoed.trim() === sent
 
 export type SonovaultRecordsWritten = {
   matched: number
@@ -546,12 +680,18 @@ export async function writeSonovaultRecords(
       title: record.title.slice(0, 2000),
       durationSec: record.duration,
     })
-    for (const link of entry.record.links)
-      add(
-        sonovaultLinkReferenceTypes[link.source],
-        link.external_id.trim(),
-        metadata(sonovaultLinkUrl(link)),
+    for (const link of entry.record.links) {
+      const type = sonovaultLinkReferenceTypes[link.source]
+      const externalId = link.external_id.trim()
+      const direct = directTrackIds.find(({ alias }) => alias === type)
+      if (direct && !direct.pattern.test(externalId)) continue
+      if (
+        type === 'musicbrainz-recording' &&
+        !MusicBrainzIdSchema.safeParse(externalId).success
       )
+        continue
+      add(type, externalId, metadata(sonovaultLinkUrl(link)))
+    }
     // An unverified record may be another version: its ISRC stays on the
     // Sonovault track reference and is not offered to other features.
     if (verified && recordIsrc) {
@@ -713,15 +853,15 @@ export async function runSonovaultTrackLookup(
     await context.assertActive()
     const now = new Date()
     await context.activity('Checking tracks due for lookup')
-    const sent = (await readSonovaultTargets(db, options.trackIds)).flatMap(
-      (target) => {
-        const lookup = sonovaultLookupInput(target)
-        return lookup?.inputType === options.inputType &&
-          dueForSonovaultLookup(target, lookup.inputType, options.refresh, now)
-          ? [{ target, input: lookup.input }]
-          : []
-      },
-    )
+    const sent = (
+      await readSonovaultTargets(db, options.trackIds, true)
+    ).flatMap((target) => {
+      const lookup = target.ordinaryLookup
+      return lookup?.inputType === options.inputType &&
+        dueForSonovaultLookup(target, lookup, options.refresh, now)
+        ? [{ target, input: lookup.input }]
+        : []
+    })
     if (!sent.length)
       return {
         outcome: 'complete',
@@ -864,12 +1004,12 @@ export async function queueSonovaultTrackLookups(
   const unique = [...new Set(trackIds)]
   const now = new Date()
   const groups = new Map<SonovaultLookupInputType, string[]>()
-  for (const target of await readSonovaultTargets(db, unique)) {
-    const lookup = sonovaultLookupInput(target)
+  for (const target of await readSonovaultTargets(db, unique, true)) {
+    const lookup = target.ordinaryLookup
     if (
       !lookup ||
       target.active ||
-      !dueForSonovaultLookup(target, lookup.inputType, refresh, now)
+      !dueForSonovaultLookup(target, lookup, refresh, now)
     )
       continue
     groups.set(lookup.inputType, [
@@ -891,7 +1031,7 @@ export async function queueSonovaultTrackLookups(
     skipped,
     warnings: skipped
       ? [
-          'Tracks without a Spotify ID or ISRC, tracks already looked up, misses from the last 30 days and queued tracks were skipped.',
+          'Tracks without a supported ID or ISRC, tracks already looked up, recent misses and queued tracks were skipped.',
         ]
       : [],
   })
@@ -959,7 +1099,8 @@ async function readStates(
   trackIds: string[],
 ) {
   const ids = [...new Set(trackIds)]
-  const [lookups, references, jobs] = await Promise.all([
+  const [targets, lookups, references, jobs] = await Promise.all([
+    readSonovaultTargets(database, ids, true),
     database
       .select()
       .from(sonovaultTrackLookup)
@@ -1003,13 +1144,18 @@ async function readStates(
       .orderBy(sql`t.id`, desc(scrapeJob.createdAt), desc(scrapeJob.id)),
   ])
   const lookupById = new Map(lookups.map((row) => [row.mediaItemId, row]))
+  const inputById = new Map(
+    targets.map((target) => [target.id, target.ordinaryLookup]),
+  )
   const jobById = new Map(jobs.map((row) => [row.trackId, row]))
   return SonovaultTrackStatusSchema.parse({
     items: ids.map((trackId) => {
       const lookup = lookupById.get(trackId)
       const job = jobById.get(trackId)
+      const input = inputById.get(trackId)
       return SonovaultTrackStateSchema.parse({
         trackId,
+        lookupInputType: input?.inputType ?? null,
         lookup: lookup
           ? {
               status: lookup.status,
@@ -1019,7 +1165,10 @@ async function readStates(
               primaryIsrc: lookup.primaryIsrc,
               lookedUpAt: lookup.lookedUpAt.toISOString(),
               retryAfter:
-                lookup.status === 'not_found'
+                lookup.status === 'not_found' &&
+                (!input ||
+                  (lookup.inputType === input.inputType &&
+                    lookup.input === input.input))
                   ? new Date(
                       lookup.lookedUpAt.getTime() +
                         SONOVAULT_MISS_RETRY_DAYS * DAY_MS,

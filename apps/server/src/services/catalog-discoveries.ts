@@ -1,4 +1,14 @@
-import { and, desc, eq, inArray, notInArray, or, sql } from 'drizzle-orm'
+import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  notInArray,
+  or,
+  sql,
+  type SQLWrapper,
+} from 'drizzle-orm'
 import { z } from 'zod'
 import type { JsonValue } from '@repo/media-plugin-sdk'
 import {
@@ -13,7 +23,13 @@ import { measureCatalogWriteLock } from '@/lib/request-log'
 import { catalogNativeAddition } from '@/schemas/db'
 import { createStableId, slugifyParts } from '@/lib/media-utils'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
-import { createAlbumMatchRejectionPredicate } from '@/lib/album-match-identities'
+import {
+  albumReferenceAddress,
+  createAlbumMatchRejectionPredicate,
+  isMusicBrainzAlbumReference,
+  spotifyAlbumReferenceTypes,
+} from '@/lib/album-match-identities'
+import { spotifyTrackReferenceTypes } from '@/lib/musicbrainz-reference-identities'
 import { readAlbumMatchRejectionsForItems } from './album-match-rejections'
 import { admitAlbumTrackMembers } from './album-track-membership'
 import { currentArtistId } from './artist-names'
@@ -146,9 +162,9 @@ export type CatalogOrigin = {
 
 function nativeReference(media: CatalogMedia) {
   if (media.provider === 'spotify' && media.kind === 'album')
-    return { type: 'spotify', aliases: ['spotify', 'album', 'spotify_album'] }
+    return { type: 'spotify', aliases: spotifyAlbumReferenceTypes }
   if (media.provider === 'spotify' && media.kind === 'track')
-    return { type: 'track', aliases: ['track', 'spotify_track', 'spotify'] }
+    return { type: 'track', aliases: spotifyTrackReferenceTypes }
   return { type: media.referenceType, aliases: [media.referenceType] }
 }
 
@@ -158,7 +174,11 @@ async function existingMedia(
   coreEnabled: boolean,
   preloaded?: Awaited<ReturnType<typeof resolveDiscoveryReferences>>,
   preloadedWithoutNative?: { id?: string },
-) {
+): Promise<
+  | string
+  | { id?: string; blocked: Set<string>; blockedSpotifyTrack?: boolean }
+  | undefined
+> {
   if (!media.externalId) {
     if (preloadedWithoutNative)
       return { id: preloadedWithoutNative.id, blocked: new Set<string>() }
@@ -168,12 +188,22 @@ async function existingMedia(
   }
   const externalId = media.externalId
   const spotifyTrack = media.provider === 'spotify' && media.kind === 'track'
+  let blockedSpotifyTrack = false
   if (spotifyTrack) {
     const [match] = await tx
-      .select({ id: libraryTrack.mediaItemId })
+      .select({
+        id: libraryTrack.mediaItemId,
+        blocked: sql<boolean>`exists (
+          select from provider_reference r where r.media_item_id=${libraryTrack.mediaItemId}
+            and r.provider='spotify' and r.reference_type in ('track','spotify-track','spotify_track','spotify')
+            and r.external_id=${media.externalId}
+            and (r.metadata->>'verified'='false' or r.metadata->>'rejected'='true' or r.metadata->>'superseded'='true')
+        )`,
+      })
       .from(libraryTrack)
       .where(eq(libraryTrack.spotifyTrackId, media.externalId))
-    if (match) return match.id
+    if (match && !match.blocked) return match.id
+    blockedSpotifyTrack = match?.blocked ?? false
   }
   const resolve = coreEnabled
     ? resolveDiscoveryReferences
@@ -186,8 +216,22 @@ async function existingMedia(
           ? match.references.values().next().value
           : undefined,
       blocked: match.blocked,
+      blockedSpotifyTrack,
     }
   )
+}
+
+export function spotifyAlbumUrlAgreesWithReferences(
+  mediaItemId: SQLWrapper,
+  externalId: SQLWrapper,
+) {
+  return sql`not exists (
+    select from provider_reference r
+    where r.media_item_id=${mediaItemId} and r.provider='spotify' and r.reference_type in ('spotify','album','spotify_album')
+      and ${spotifyAlbumIdSql(sql`r.external_id`)}<>${externalId}
+      and r.metadata->>'verified' is distinct from 'false' and r.metadata->>'rejected' is distinct from 'true'
+      and r.metadata->>'superseded' is distinct from 'true'
+  )`
 }
 
 /** Discovery callers may attach a new native ID. Identity-only callers, such as
@@ -245,43 +289,76 @@ export async function resolveCatalogReferences(
   )
   if (!media || !matches.size) return matches
   const { aliases } = nativeReference(media)
+  const spotifyAlbum = media.provider === 'spotify' && media.kind === 'album'
+  const musicBrainzAlbum =
+    media.kind === 'album' && isMusicBrainzAlbumReference(media)
+  const nativeId = spotifyAlbum
+    ? spotifyAlbumIdSql(providerReference.externalId)
+    : musicBrainzAlbum
+      ? sql<string>`lower(btrim(${providerReference.externalId}))`
+      : providerReference.externalId
+  const requestedIds = new Map<string, string[]>()
+  for (const [id, entry] of identities) {
+    const canonical = musicBrainzAlbum
+      ? albumReferenceAddress({ ...entry, externalId: id })
+      : id
+    if (!canonical) continue
+    const inputs = requestedIds.get(canonical)
+    if (inputs) inputs.push(id)
+    else requestedIds.set(canonical, [id])
+  }
+  if (!requestedIds.size) return matches
   const nativeReferences = await tx
     .selectDistinct({
       id: mediaItem.id,
-      externalId: providerReference.externalId,
+      externalId: nativeId,
       metadata: providerReference.metadata,
     })
     .from(providerReference)
     .innerJoin(mediaItem, eq(mediaItem.id, providerReference.mediaItemId))
     .where(
       and(
-        inArray(providerReference.externalId, externalIds),
-        media.kind === 'film' && ['imdb', 'tmdb'].includes(media.referenceType)
-          ? undefined
-          : eq(providerReference.provider, media.provider),
-        inArray(providerReference.referenceType, aliases),
+        sql`${nativeId} = any(${sql.param([...requestedIds.keys()])}::text[])`,
+        spotifyAlbum
+          ? sql`${providerReference.provider}='spotify' and ${providerReference.referenceType} in ('spotify','album','spotify_album')`
+          : musicBrainzAlbum
+            ? and(
+                eq(providerReference.provider, 'musicbrainz'),
+                eq(providerReference.referenceType, media.referenceType),
+                sql`${providerReference.referenceType} in ('release', 'release-group')`,
+              )
+            : and(
+                media.kind === 'film' &&
+                  ['imdb', 'tmdb'].includes(media.referenceType)
+                  ? undefined
+                  : eq(providerReference.provider, media.provider),
+                inArray(providerReference.referenceType, aliases),
+              ),
         eq(mediaItem.mediaType, media.kind),
       ),
     )
   for (const { id, externalId, metadata } of nativeReferences) {
-    const match = matches.get(externalId)
-    if (
-      String(metadata?.verified) === 'false' ||
-      String(metadata?.rejected) === 'true'
-    )
-      match?.blocked.add(id)
-    else match?.references.add(id)
+    if (!externalId) continue
+    for (const raw of requestedIds.get(externalId) ?? []) {
+      const match = matches.get(raw)
+      if (
+        String(metadata?.verified) === 'false' ||
+        String(metadata?.rejected) === 'true' ||
+        String(metadata?.superseded) === 'true'
+      )
+        match?.blocked.add(id)
+      else match?.references.add(id)
+    }
   }
   for (const { references, blocked } of matches.values())
     for (const id of blocked) references.delete(id)
 
-  const spotifyAlbum = media.provider === 'spotify' && media.kind === 'album'
   if (spotifyAlbum) {
     const withoutReferences = [...matches]
       .filter(([, match]) => !match.references.size)
       .map(([id]) => id)
     if (withoutReferences.length) {
-      const externalId = sql<string>`substring(${album.spotifyUrl} from '/album/([A-Za-z0-9]{22})')`
+      const externalId = spotifyAlbumIdSql(album.spotifyUrl)
       const byUrl = await tx
         .select({ id: album.mediaItemId, externalId })
         .from(album)
@@ -289,10 +366,11 @@ export async function resolveCatalogReferences(
           and(
             sql`${album.spotifyUrl} is not null`,
             inArray(externalId, withoutReferences),
+            spotifyAlbumUrlAgreesWithReferences(album.mediaItemId, externalId),
           ),
         )
       for (const { id, externalId } of byUrl) {
-        const match = matches.get(externalId)
+        const match = externalId ? matches.get(externalId) : undefined
         if (match && !match.blocked.has(id)) {
           match.references.add(id)
           match.usedAlbumUrl = true
@@ -550,8 +628,9 @@ export async function reconcileSpotifyRecordingCredits(
       where (
         t.spotify_track_id=i.spotify_track or (t.spotify_track_id is null and exists (
           select 1 from provider_reference r where r.media_item_id=i.recording
-            and r.provider='spotify' and r.reference_type in ('track','spotify_track','spotify')
+            and r.provider='spotify' and r.reference_type in ('track','spotify-track','spotify_track','spotify')
             and r.external_id=i.spotify_track and r.metadata->>'rejected' is distinct from 'true'
+            and r.metadata->>'superseded' is distinct from 'true'
             and r.metadata->>'verified' is distinct from 'false'
         ))
       ) and exists (
@@ -928,7 +1007,13 @@ export async function observeCatalogMedia(
         and(eq(mediaItem.id, id), eq(mediaItem.inLibrary, false)),
       ),
     )
-  if (outside) await writeOutsideCatalogMedia(tx, [{ id, media }])
+  if (outside) {
+    const blockedProjection =
+      typeof resolved === 'object' && resolved.blockedSpotifyTrack
+    await writeOutsideCatalogMedia(tx, [
+      { id, media: blockedProjection ? { ...media, playable: false } : media },
+    ])
+  }
   await recordDiscoveryCoreMatch(tx, media, id, origin.jobId)
   const creditMatches = await observeCredits(tx, id, media, origin, outside)
 

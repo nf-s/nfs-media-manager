@@ -1,14 +1,18 @@
 import { z } from 'zod'
 import {
+  ProviderItemAmbiguousError,
   ProviderItemNotFoundError,
   isProviderItemNotFoundError,
   type MediaPluginScrapeContext,
   type MediaProviderPlugin,
 } from '@repo/media-plugin-sdk'
 import {
+  isSpotifyAlbumIdentification,
+  spotifyAlbumBarcode,
+} from '@repo/schemas/provider-identification'
+import {
   SpotifyAlbumSchema,
   SpotifyIdSchema,
-  UpcSchema,
   completeSpotifyAlbumTracks,
   normalizeSpotifyAlbum,
   spotifyAlbumId,
@@ -18,6 +22,7 @@ import {
 } from '@/lib/spotify-api'
 import { isAcceptedAlbumReference } from '@/lib/album-match-identities'
 import { isJsonRecord } from '@/lib/provider-normalizers'
+import { albumBarcode } from './album-provider-helpers'
 import {
   musicBrainzBarcode,
   musicBrainzStreamingHint,
@@ -105,7 +110,8 @@ async function hintedSpotifyAlbum(
         artistKey(data.artists.map((artist) => artist.name)) ===
           artistKey(artists)) &&
       (!expectedBarcode ||
-        musicBrainzBarcode(data.external_ids?.upc) === expectedBarcode) &&
+        musicBrainzBarcode(spotifyAlbumBarcode(data.external_ids)) ===
+          expectedBarcode) &&
       (!hint.trackCount ||
         !data.total_tracks ||
         hint.trackCount === data.total_tracks)
@@ -182,6 +188,7 @@ export const spotifyPlugin: MediaProviderPlugin = {
       releaseDate: item.release_date,
       artworkUrl: item.images[0]?.url,
       upc: item.external_ids?.upc,
+      ean: item.external_ids?.ean,
       url: `https://open.spotify.com/album/${item.id}`,
     }))
   },
@@ -194,39 +201,38 @@ export const spotifyPlugin: MediaProviderPlugin = {
     // This action searches for a missing link. Ambiguous or unverified stored
     // release IDs must never turn it into an exact read of an arbitrary release.
     const lookup = context.options?.collectionSpotifyLookup === true
-    const spotifyRef = lookup
-      ? undefined
-      : context.existingReferences.find(
-          (ref) =>
-            (ref.referenceType === 'spotify' ||
-              (ref.referenceType === 'album' &&
-                ref.metadata?.['sourceProvider'] === 'spotify')) &&
-            isAcceptedAlbumReference(ref) &&
-            !context.isRejectedMatch?.(ref) &&
-            (!exact || spotifyAlbumId(ref.externalId) === exact),
-        )
-    if (exact && !spotifyRef)
+    const accepted = context.existingReferences.filter((ref) => {
+      const provider = ref.metadata?.['sourceProvider']
+      return (
+        (!lookup || ref.metadata?.identifiedBy === 'musicbrainz-core') &&
+        isSpotifyAlbumIdentification({
+          ...ref,
+          provider: typeof provider === 'string' ? provider : '',
+        }) &&
+        isAcceptedAlbumReference(ref) &&
+        !context.isRejectedMatch?.(ref) &&
+        (!exact || spotifyAlbumId(ref.externalId) === exact)
+      )
+    })
+    const manual = accepted.filter(
+      ({ metadata }) => metadata?.['manualOverride'] === true,
+    )
+    const ids = new Set(
+      (manual.length ? manual : accepted).map(({ externalId }) =>
+        spotifyAlbumId(externalId),
+      ),
+    )
+    if (ids.size > 1)
+      throw new ProviderItemAmbiguousError(
+        'Several Spotify album IDs are saved. Choose the album edition.',
+      )
+    const [storedId] = ids
+    if (exact && !storedId)
       throw new ProviderItemNotFoundError(
         'The Spotify album reference is no longer available.',
       )
-    let id = spotifyRef ? spotifyAlbumId(spotifyRef.externalId) : null
-    if (spotifyRef && !id) throw new Error('Invalid Spotify album identifier')
-    const upcReferences = lookup
-      ? context.existingReferences.filter(
-          (ref) =>
-            ref.referenceType === 'upc' &&
-            isAcceptedAlbumReference(ref) &&
-            UpcSchema.safeParse(ref.externalId).success,
-        )
-      : context.existingReferences
-    const upc = (
-      upcReferences.find(
-        (ref) =>
-          ref.referenceType === 'upc' &&
-          ref.metadata?.['sourceProvider'] === 'spotify',
-      ) ?? upcReferences.find((ref) => ref.referenceType === 'upc')
-    )?.externalId
-    if (upc) UpcSchema.parse(upc)
+    let id = storedId ?? null
+    const upc = id ? undefined : albumBarcode(context, 'spotify')
     const media = context.media
     const hint = id ? null : await musicBrainzStreamingHint(context, 'spotify')
     if (!id && !hint && !upc && (!media?.title || !media.artists.length))
@@ -238,6 +244,10 @@ export const spotifyPlugin: MediaProviderPlugin = {
       ? await hintedSpotifyAlbum(context, token, params, hint, upc)
       : null
     if (hinted) id = hinted.id
+    if (hint && !hinted && !upc)
+      throw new ProviderItemNotFoundError(
+        'Spotify could not confirm the linked album edition.',
+      )
     if (!id) {
       const q = upc
         ? `upc:${upc}`
@@ -280,15 +290,16 @@ export const spotifyPlugin: MediaProviderPlugin = {
       )
     if (
       data.id !== id ||
-      (!spotifyRef &&
+      (!storedId &&
         upc &&
-        data.external_ids?.upc?.padStart(14, '0') !== upc.padStart(14, '0'))
+        spotifyAlbumBarcode(data.external_ids)?.padStart(14, '0') !==
+          upc.padStart(14, '0'))
     )
       throw new Error(
         'Spotify album identity does not match the requested identifier',
       )
     if (
-      !spotifyRef &&
+      !storedId &&
       !hinted &&
       !upc &&
       (nameKey(data.name) !== nameKey(media?.title ?? '') ||
@@ -308,12 +319,27 @@ export const spotifyPlugin: MediaProviderPlugin = {
     const result = normalizeSpotifyAlbum(complete)
     if (hint && hinted && isJsonRecord(result.payload))
       result.payload = { ...result.payload, catalogue: hint.evidence }
-    if (!data.external_ids?.upc && upc) {
-      result.normalized.references.push({
-        referenceType: 'upc',
-        externalId: upc,
-        isPrimary: false,
-      })
+    if (!data.external_ids?.upc && !data.external_ids?.ean && storedId) {
+      const storedBarcode = musicBrainzBarcode(
+        albumBarcode(context, 'spotify', true),
+      )
+      if (storedBarcode)
+        for (const referenceType of ['upc', 'ean']) {
+          const savedCode = context.existingReferences.find(
+            (ref) =>
+              ref.referenceType === referenceType &&
+              ref.metadata?.['sourceProvider'] === 'spotify' &&
+              isAcceptedAlbumReference(ref) &&
+              !context.isRejectedMatch?.(ref) &&
+              musicBrainzBarcode(ref.externalId) === storedBarcode,
+          )
+          if (savedCode)
+            result.normalized.references.push({
+              referenceType,
+              externalId: savedCode.externalId,
+              isPrimary: false,
+            })
+        }
     }
     return result
   },

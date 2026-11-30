@@ -1,3 +1,4 @@
+import { spotifyAlbumIdSql } from '../lib/spotify-album-id-sql'
 import { relations, sql } from 'drizzle-orm'
 import {
   bigint,
@@ -129,8 +130,8 @@ export const album = pgTable(
   },
   (table) => [
     index('album_edition_of_idx').on(table.editionOfId),
-    index('album_spotify_url_native_idx')
-      .on(sql`substring(${table.spotifyUrl} from '/album/([A-Za-z0-9]{22})')`)
+    index('album_spotify_url_typed_idx')
+      .on(spotifyAlbumIdSql(table.spotifyUrl))
       .where(sql`${table.spotifyUrl} is not null`),
   ],
 )
@@ -883,11 +884,19 @@ export const playlistItem = pgTable(
       .references(() => mediaItem.id, { onDelete: 'cascade' }),
     position: integer('position').default(0).notNull(),
     admitsToLibrary: boolean('admits_to_library').default(true).notNull(),
+    // Only set while an accepted Core snapshot is the sole evidence for this membership.
+    musicBrainzCoreSnapshotId: text('musicbrainz_core_snapshot_id').references(
+      (): AnyPgColumn => providerSnapshot.id,
+      { onDelete: 'cascade' },
+    ),
     addedAt: timestamp('added_at', { mode: 'date', withTimezone: false }),
   },
   (table) => [
     primaryKey({ columns: [table.playlistId, table.mediaItemId] }),
     index('playlist_item_media_item_idx').on(table.mediaItemId),
+    index('playlist_item_musicbrainz_core_snapshot_idx')
+      .on(table.musicBrainzCoreSnapshotId)
+      .where(sql`${table.musicBrainzCoreSnapshotId} is not null`),
   ],
 )
 
@@ -1210,6 +1219,16 @@ export const providerReference = pgTable(
       table.referenceType,
       table.externalId,
     ),
+    index('provider_reference_spotify_album_idx')
+      .on(spotifyAlbumIdSql(table.externalId))
+      .where(
+        sql`${table.provider} = 'spotify' and ${table.referenceType} in ('spotify', 'album', 'spotify_album')`,
+      ),
+    index('provider_reference_mbid_idx')
+      .on(table.referenceType, sql`lower(btrim(${table.externalId}))`)
+      .where(
+        sql`${table.referenceType} in ('recording', 'recording-mbid', 'musicbrainz-recording', 'release', 'release-group', 'musicbrainz-release', 'musicbrainz-release-group')`,
+      ),
   ],
 )
 
@@ -2056,6 +2075,9 @@ export const lastfmScrobble = pgTable(
     index('lastfm_scrobble_name_idx').on(table.albumKey, table.artistKey),
     index('lastfm_scrobble_user_time_idx').on(table.username, table.listenedAt),
     index('lastfm_scrobble_track_idx').on(table.trackKey, table.artistKey),
+    index('lastfm_scrobble_recording_mbid_idx')
+      .on(sql`lower(btrim(${table.trackMbid}))`)
+      .where(sql`${table.trackMbid} is not null`),
     index('lastfm_scrobble_track_time_user_idx').on(
       table.trackKey,
       table.artistKey,

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import {
   canIdentifyMedia,
   hasProviderIdentifier,
+  spotifyAlbumBarcode,
 } from '@repo/schemas/provider-identification'
 import { tidalPlugin } from '@/plugins/builtin/tidal'
+import { spotifyPlugin } from '@/plugins/builtin/spotify'
 
 describe('provider-specific album identification', () => {
   it('accepts shared validated RYM URLs for Serply, including corrected review URLs', () => {
@@ -50,7 +52,7 @@ describe('provider-specific album identification', () => {
         {
           provider: 'spotify',
           referenceType: 'album',
-          externalId: 'spotify-id',
+          externalId: '52kBHAvk3mxswlCWcHrSC4',
         },
       ]),
     ).toBe(true)
@@ -120,6 +122,75 @@ describe('provider-specific album identification', () => {
         },
       ]),
     ).toBe(false)
+  })
+  it('accepts a typed Spotify album URI or URL and ignores blocked references', () => {
+    const ref = {
+      provider: 'spotify',
+      referenceType: 'spotify_album',
+      externalId: 'spotify:album:52kBHAvk3mxswlCWcHrSC4',
+    }
+    expect(hasProviderIdentifier(spotifyPlugin.manifest, 'album', [ref])).toBe(
+      true,
+    )
+    expect(
+      hasProviderIdentifier(spotifyPlugin.manifest, 'album', [
+        {
+          ...ref,
+          externalId: 'https://open.spotify.com/album/52kBHAvk3mxswlCWcHrSC4',
+        },
+      ]),
+    ).toBe(true)
+    expect(
+      hasProviderIdentifier(spotifyPlugin.manifest, 'album', [
+        {
+          ...ref,
+          externalId: 'spotify:track:52kBHAvk3mxswlCWcHrSC4',
+        },
+      ]),
+    ).toBe(false)
+    const blocked = { ...ref, metadata: { verified: false } }
+    expect(
+      hasProviderIdentifier(spotifyPlugin.manifest, 'album', [blocked]),
+    ).toBe(false)
+  })
+
+  it('recognizes a unique EAN and requires a valid numeric TIDAL album ID', () => {
+    const ean = {
+      provider: 'spotify',
+      referenceType: 'ean',
+      externalId: '0012345678901',
+    }
+    expect(hasProviderIdentifier(tidalPlugin.manifest, 'album', [ean])).toBe(
+      true,
+    )
+    expect(hasProviderIdentifier(spotifyPlugin.manifest, 'album', [ean])).toBe(
+      true,
+    )
+    expect(
+      hasProviderIdentifier(tidalPlugin.manifest, 'album', [
+        { ...ean, provider: 'discogs' },
+      ]),
+    ).toBe(false)
+    expect(
+      hasProviderIdentifier(tidalPlugin.manifest, 'album', [
+        {
+          provider: 'tidal',
+          referenceType: 'album',
+          externalId: 'not-an-id',
+        },
+      ]),
+    ).toBe(false)
+  })
+  it('normalizes barcode aliases for matching and ignores placeholder or conflicting codes', () => {
+    expect(
+      spotifyAlbumBarcode({ upc: '012345678901', ean: '0012345678901' }),
+    ).toBe('012345678901')
+    expect(
+      spotifyAlbumBarcode({ upc: '000000000000', ean: '0012345678901' }),
+    ).toBe('0012345678901')
+    expect(
+      spotifyAlbumBarcode({ upc: '999999999999', ean: '0012345678901' }),
+    ).toBeUndefined()
   })
   it('allows TIDAL album lookup from an exact MusicBrainz edition alone', () => {
     const reference = {

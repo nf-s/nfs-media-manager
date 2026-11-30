@@ -319,7 +319,7 @@ export default function TrackMetadataTable({
       !tidalJob?.acceptedTidalTrackId &&
       !isActiveTidalTrackMatch(tidalJob)
     const sonovaultEligible =
-      hasSonovaultLookupInput(track) &&
+      hasSonovaultLookupInput(track, sonovault.byId.get(track.id)) &&
       sonovaultLookupDue(sonovault.byId.get(track.id)) !== null
     return spotifyEligible || tidalEligible || sonovaultEligible
       ? [track.id]
@@ -844,7 +844,7 @@ export default function TrackMetadataTable({
                           ) : (
                             <SonovaultTrackLookupCell
                               status={lookup}
-                              canLookUp={hasSonovaultLookupInput(track)}
+                              canLookUp={hasSonovaultLookupInput(track, lookup)}
                             />
                           )}
                         </TableCell>

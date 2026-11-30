@@ -7,6 +7,88 @@ import {
   AlbumRymUrlSchema,
 } from '@/plugins/builtin/album-provider-helpers'
 import { externalLink } from '@/schemas/db'
+import {
+  albumLookupAddress,
+  isAcceptedAlbumReference,
+} from '@repo/schemas/provider-identification'
+import {
+  createAlbumMatchRejectionPredicate,
+  effectiveReferenceOverrides,
+  legacySpotifyAlbumReference,
+} from '@/lib/album-match-identities'
+
+/** Reconstruct the same typed lookup addresses for a job and its offline replay. */
+export function albumRequestAddressHints(
+  provider: string,
+  input: Parameters<typeof legacySpotifyAlbumReference>[0],
+  useSpotifyUrl: boolean,
+): PluginReference[] {
+  const rejected = createAlbumMatchRejectionPredicate(provider, input.rejected)
+  const own = input.references.filter(
+    (ref) =>
+      ref.provider === provider &&
+      isAcceptedAlbumReference(ref) &&
+      !rejected(ref),
+  )
+  const { active } = effectiveReferenceOverrides(
+    input.overrides.filter((ref) => ref.provider === provider),
+    rejected,
+  )
+  const hints: PluginReference[] = []
+  const hasLastFmAddress =
+    provider === 'lastfm' &&
+    [...own, ...active].some((ref) =>
+      ['mbid', 'url'].includes(ref.referenceType),
+    )
+  const donorOverrides =
+    provider === 'lastfm'
+      ? input.overrides.filter(
+          (ref) =>
+            ref.provider === 'musicbrainz' &&
+            ['release', 'release-group'].includes(ref.referenceType),
+        )
+      : []
+  const donors: typeof input.references = donorOverrides.length
+    ? effectiveReferenceOverrides(
+        donorOverrides,
+        createAlbumMatchRejectionPredicate('musicbrainz', input.rejected),
+      ).active
+    : input.references
+  if (!hasLastFmAddress) {
+    for (const ref of donors) {
+      const address = albumLookupAddress(provider, ref)
+      if (
+        !address ||
+        rejected(address) ||
+        active.some(
+          (override) => override.referenceType === address.referenceType,
+        ) ||
+        createAlbumMatchRejectionPredicate(ref.provider, input.rejected)(ref)
+      )
+        continue
+      const snapshotId = ref.metadata?.sourceSnapshotId
+      hints.push({
+        ...address,
+        isPrimary: false,
+        metadata: {
+          sourceProvider: provider,
+          identifiedBy: ref.provider,
+          sourceReferenceType: ref.referenceType,
+          ...(typeof snapshotId === 'string'
+            ? { sourceSnapshotId: snapshotId }
+            : {}),
+        },
+      })
+    }
+  }
+  const legacy = useSpotifyUrl ? legacySpotifyAlbumReference(input) : null
+  if (legacy)
+    hints.push({
+      ...legacy,
+      metadata: { ...legacy.metadata, sourceProvider: legacy.provider },
+    })
+  return hints
+}
 
 const LegacyProviderSchema = z.enum(['google-custom-search', 'legacy-browser'])
 const LegacyLinkSchema = z.object({

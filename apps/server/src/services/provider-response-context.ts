@@ -20,11 +20,18 @@ import { scrapeJob, scrapeJobItem } from '@/schemas/db'
 import { readAlbumMatchRejections } from './album-match-rejections'
 import { getAlbumReleaseHints } from './album-release-hints'
 import {
+  isDirectForcedAlbumAddress,
+  savedForcedAlbumAddress,
+} from './forced-album-address'
+import {
   loadArtistProviderTarget,
   loadCurrentArtistPayloads,
 } from './artist-profiles'
 import { isProviderReplayTask } from '@/lib/provider-task-scope'
-import { getProviderReferenceHints } from './provider-reference-hints'
+import {
+  albumRequestAddressHints,
+  getProviderReferenceHints,
+} from './provider-reference-hints'
 
 const id = z.string().min(1).max(200)
 export const ProviderReplayScopeSchema = z
@@ -137,6 +144,7 @@ type JobScope = {
   provider: string
   mediaItemId: string | null
   options: Record<string, import('@repo/schemas/common').JsonValue>
+  albumAddress?: PluginReference
 }
 
 export async function readProviderReplayJobScope(
@@ -153,7 +161,11 @@ export async function readProviderReplayJobScope(
   if (!job) return null
   if (scope.jobItemId !== null) {
     const [item] = await db
-      .select({ mediaItemId: scrapeJobItem.mediaItemId })
+      .select({
+        mediaItemId: scrapeJobItem.mediaItemId,
+        payload: scrapeJobItem.payload,
+        attemptCount: scrapeJobItem.attemptCount,
+      })
       .from(scrapeJobItem)
       .where(
         and(
@@ -162,7 +174,16 @@ export async function readProviderReplayJobScope(
           eq(scrapeJobItem.provider, job.provider),
         ),
       )
-    return item ? { ...job, mediaItemId: item.mediaItemId } : null
+    if (!item) return null
+    const albumAddress =
+      item.attemptCount === scope.attempt && job.options?.force === true
+        ? savedForcedAlbumAddress(item.payload, job.provider)
+        : undefined
+    return {
+      ...job,
+      mediaItemId: item.mediaItemId,
+      ...(albumAddress ? { albumAddress } : {}),
+    }
   }
 
   if (scope.task)
@@ -227,7 +248,10 @@ export async function reconstructProviderReplayContext(
     const [record, references, overrides] = await Promise.all([
       db.query.mediaItem.findFirst({
         where: (table, operators) => operators.eq(table.id, mediaItemId),
-        with: { credits: { with: { artist: true } } },
+        with: {
+          album: { columns: { spotifyUrl: true } },
+          credits: { with: { artist: true } },
+        },
       }),
       db.query.providerReference.findMany({
         where: (table, operators) =>
@@ -239,7 +263,12 @@ export async function reconstructProviderReplayContext(
             eq(table.mediaItemId, mediaItemId),
             or(
               eq(table.provider, job.provider),
-              inArray(table.provider, ['imdb', 'tmdb']),
+              inArray(
+                table.provider,
+                job.provider === 'lastfm'
+                  ? ['imdb', 'tmdb', 'musicbrainz']
+                  : ['imdb', 'tmdb'],
+              ),
             ),
           ),
         orderBy: (table) => [asc(table.createdAt), asc(table.id)],
@@ -256,7 +285,11 @@ export async function reconstructProviderReplayContext(
     )
     const existingReferences: PluginReference[] = []
     const { active, keepStoredReference } = effectiveReferenceOverrides(
-      overrides,
+      overrides.filter(
+        (row) =>
+          row.provider === job.provider ||
+          ['imdb', 'tmdb'].includes(row.provider),
+      ),
       rejected,
     )
     const effective = new Map(
@@ -282,6 +315,7 @@ export async function reconstructProviderReplayContext(
         continue
       const metadata = { ...row.metadata }
       delete metadata['manualOverride']
+      delete metadata['identifiedBy']
       existingReferences.push({
         referenceType: row.referenceType,
         externalId: row.externalId,
@@ -313,6 +347,28 @@ export async function reconstructProviderReplayContext(
           )
         : undefined,
     ])
+    if (record.mediaType === 'album') {
+      const supportsCatalogue =
+        job.options?.force !== true &&
+        ['discogs', 'musicbrainz', 'spotify', 'tidal'].includes(job.provider)
+      referenceHints.push(
+        ...albumRequestAddressHints(
+          job.provider,
+          {
+            spotifyUrl: record.album?.spotifyUrl ?? null,
+            references,
+            overrides,
+            rejected: rejections,
+          },
+          job.options?.collectionSpotifyLookup !== true &&
+            (supportsCatalogue || job.provider === 'spotify'),
+        ),
+      )
+    }
+    const requestReferences = [
+      ...existingReferences,
+      ...referenceHints.filter((reference) => !rejected(reference)),
+    ]
     inputs.push({
       phase: 'media',
       context: {
@@ -326,10 +382,14 @@ export async function reconstructProviderReplayContext(
           releaseHints: releaseHints?.map((value) => hint.parse(value)),
         },
         artistProfiles,
-        existingReferences: [
-          ...existingReferences,
-          ...referenceHints.filter((reference) => !rejected(reference)),
-        ],
+        existingReferences: job.albumAddress
+          ? [
+              job.albumAddress,
+              ...requestReferences.filter(
+                (ref) => !isDirectForcedAlbumAddress(job.provider, ref),
+              ),
+            ]
+          : requestReferences,
       },
     })
   }

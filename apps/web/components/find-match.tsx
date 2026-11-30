@@ -92,6 +92,7 @@ export function FindMatch({
   label,
   context,
   chooseUnavailable,
+  onRead,
   onChoose,
   choosePending = 'Saving ID…',
 }: {
@@ -101,6 +102,7 @@ export function FindMatch({
   context: FindMatchContext
   /** Why a candidate cannot be chosen now. */
   chooseUnavailable?: string
+  onRead?: () => void
   onChoose: (candidate: MatchCandidate) => Promise<FindMatchChoice | void>
   choosePending?: string
 }) {
@@ -127,8 +129,8 @@ export function FindMatch({
     gcTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    queryFn: ({ signal }) =>
-      fetchApiData(
+    queryFn: async ({ signal }) => {
+      const result = await fetchApiData(
         apiBaseUrl,
         '/api/v1/find-match/search',
         MatchSearchResultSchema,
@@ -144,7 +146,10 @@ export function FindMatch({
             }),
           ),
         },
-      ),
+      )
+      onRead?.()
+      return result
+    },
   })
   const choose = useMutation({
     retry: false,

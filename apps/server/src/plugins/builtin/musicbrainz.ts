@@ -1,4 +1,5 @@
 import {
+  isProviderItemNotFoundError,
   PluginResultSchema,
   ProviderItemNotFoundError,
   type MediaProviderPlugin,
@@ -18,12 +19,14 @@ import {
   albumBarcode,
   albumNameMatches,
   albumNames,
+  albumReference,
   albumSecret,
   requestAlbumJson,
   requireAlbum,
 } from './album-provider-helpers'
 import {
   musicBrainzCatalogueEdition,
+  matchesMusicBrainzAlbumCredit,
   musicBrainzCatalogueEditionLinks,
   musicBrainzGroupReference,
   musicBrainzReleaseReference,
@@ -39,6 +42,7 @@ export async function musicBrainzRequest(
   context: MediaPluginTestContext,
   path: string,
   params: Record<string, string>,
+  requestOptions?: Parameters<MediaPluginTestContext['request']>[2],
 ) {
   const app = albumSecret(context, 'appName', 'MusicBrainz')
   const version = albumSecret(context, 'appVersion', 'MusicBrainz')
@@ -46,12 +50,19 @@ export async function musicBrainzRequest(
   const url = new URL(`https://musicbrainz.org/ws/2/${path}`)
   for (const [key, value] of Object.entries({ ...params, fmt: 'json' }))
     url.searchParams.set(key, value)
-  const payload = await requestAlbumJson(context, 'MusicBrainz', url, {
-    headers: {
-      'User-Agent': `${app}/${version} (${contact})`,
-      Accept: 'application/json',
+  const payload = await requestAlbumJson(
+    context,
+    'MusicBrainz',
+    url,
+    {
+      headers: {
+        'User-Agent': `${app}/${version} (${contact})`,
+        Accept: 'application/json',
+      },
     },
-  })
+    undefined,
+    requestOptions,
+  )
   if ('error' in payload)
     throw new Error('MusicBrainz returned a service error.')
   return payload
@@ -164,19 +175,17 @@ async function resolveReleaseGroup(
       (result.count === undefined || result.count <= result.releases.length)
     )
       return ids[0]
-    if (!names) {
-      if (
-        result.releases.some((release) => {
-          const id = release['release-group']?.id
-          return !id || !isRejected(id)
-        }) ||
-        (result.count !== undefined && result.count > result.releases.length)
+    if (
+      result.releases.some((release) => {
+        const id = release['release-group']?.id
+        return !id || !isRejected(id)
+      }) ||
+      (result.count !== undefined && result.count > result.releases.length)
+    )
+      throw new Error(
+        'MusicBrainz barcode match is ambiguous. Set a release-group ID.',
       )
-        throw new Error(
-          'MusicBrainz barcode match is ambiguous. Set a release-group ID.',
-        )
-      throw new ProviderItemNotFoundError('MusicBrainz found no barcode match.')
-    }
+    throw new ProviderItemNotFoundError('MusicBrainz found no barcode match.')
   }
   const names = albumNames(context)
   const result = await searchReleaseGroups(context, releaseGroupQuery(names))
@@ -257,15 +266,72 @@ async function readReleaseGroup(context: MediaPluginScrapeContext, id: string) {
   return payload
 }
 
+/** A historical MBID is only an album match after checking its type and credits. */
+async function readLegacyAlbumReference(context: MediaPluginScrapeContext) {
+  const reference = albumReference(context, 'musicbrainz', 'mbid')
+  const id = AlbumMbidSchema.safeParse(reference?.externalId).data
+  if (
+    !id ||
+    !context.media?.title.trim() ||
+    !context.media.artists.some((name) => name.trim())
+  )
+    return null
+  const probe = (path: string, inc: string) =>
+    musicBrainzRequest(context, path, { inc }, { notFoundOn404: true }).catch(
+      (error: unknown) => {
+        if (isProviderItemNotFoundError(error)) return null
+        throw error
+      },
+    )
+  if (!rejectedMusicBrainz(context, 'release-group', id)) {
+    const payload = await probe(
+      `release-group/${id}`,
+      'artists+tags+genres+url-rels+series-rels',
+    )
+    if (payload) {
+      const group = ReleaseGroupSchema.parse(payload)
+      return matchesMusicBrainzAlbumCredit(context.media, group) &&
+        !rejectedMusicBrainz(context, 'release-group', group.id)
+        ? { releaseGroup: payload, releaseId: undefined }
+        : null
+    }
+  }
+  if (rejectedMusicBrainz(context, 'release', id)) return null
+  const payload = await probe(`release/${id}`, 'release-groups+artist-credits')
+  if (!payload) return null
+  const release = GroupIdentitySchema.extend({
+    'release-group': z.object({ id: AlbumMbidSchema }),
+  }).parse(payload)
+  if (
+    !matchesMusicBrainzAlbumCredit(context.media, release) ||
+    rejectedMusicBrainz(context, 'release', release.id)
+  )
+    return null
+  return {
+    releaseGroup: await readReleaseGroup(context, release['release-group'].id),
+    releaseId: release.id,
+  }
+}
+
 async function readMusicBrainzAlbum(context: MediaPluginScrapeContext) {
   const match = await resolveMusicBrainzCatalogue(context)
   const ownedRelease = AlbumMbidSchema.safeParse(
     musicBrainzReleaseReference(context)?.externalId,
   ).data
   if (!match) {
-    const releaseId = musicBrainzGroupReference(context)
-      ? undefined
-      : ownedRelease
+    const ownedGroup = musicBrainzGroupReference(context)
+    const releaseId = ownedGroup ? undefined : ownedRelease
+    if (!ownedGroup && !ownedRelease) {
+      const legacy = await readLegacyAlbumReference(context)
+      if (legacy) return legacy
+      if (
+        albumReference(context, 'musicbrainz', 'mbid') &&
+        !albumBarcode(context)
+      )
+        throw new ProviderItemNotFoundError(
+          'The saved MusicBrainz ID did not identify this album.',
+        )
+    }
     return {
       releaseGroup: await readReleaseGroup(
         context,

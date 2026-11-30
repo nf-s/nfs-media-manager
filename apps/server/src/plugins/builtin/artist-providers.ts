@@ -630,7 +630,7 @@ export async function lookupArtistProvider(
     recordingMbid?: string
     recordingUrl?: string
   } = {}
-  async function find({ spotifyToken = '', requireRecordings = false } = {}) {
+  async function find({ spotifyToken = '' } = {}) {
     const { response, total, candidates } = await searchArtistProvider(
       provider,
       artistNameQuery(provider, name),
@@ -651,10 +651,8 @@ export async function lookupArtistProvider(
         })),
         context.recordDiagnostic,
       )
-      if (!requireRecordings) {
-        lookup.match = selected
-        return selected.id
-      }
+      lookup.match = selected
+      return selected.id
     } catch (error) {
       if (!(error instanceof ArtistSearchAmbiguousError)) throw error
     }
@@ -748,32 +746,12 @@ export async function lookupArtistProvider(
     }
     case 'lastfm': {
       if (!id) id = await find()
-      let details: Awaited<ReturnType<typeof fetchLastFmArtist>>
-      try {
-        details = await fetchLastFmArtist(id, providerContext)
-        if (
-          context.inferredLastfmMbid &&
-          artistNameKey(details.artist.name) !== artistNameKey(name)
-        )
-          throw new LastFmArtistIdentityMismatch()
-      } catch (error) {
-        if (
-          !context.inferredLastfmMbid ||
-          !context.loadLastfmRecordings ||
-          !(
-            error instanceof LastFmArtistIdentityMismatch ||
-            isProviderItemNotFoundError(error)
-          )
-        )
-          throw error
-        evidence.rejectedInferredId = id
-        const verifiedId = await find({ requireRecordings: true })
-        if (verifiedId === id) {
-          if (!lookup.recordingUrl) throw error
-          id = lookup.recordingUrl
-        } else id = verifiedId
-        details = await fetchLastFmArtist(id, providerContext)
-      }
+      const details = await fetchLastFmArtist(id, providerContext)
+      if (
+        context.inferredLastfmMbid &&
+        artistNameKey(details.artist.name) !== artistNameKey(name)
+      )
+        throw new LastFmArtistIdentityMismatch()
       const { artist } = details
       evidence.artist = details.response
       if (

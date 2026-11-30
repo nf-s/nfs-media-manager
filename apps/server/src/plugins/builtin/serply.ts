@@ -1291,16 +1291,24 @@ export const serplyPlugin: MediaProviderPlugin = {
       '',
     )
     const quote = (value: string) => `"${value.replaceAll('"', ' ')}"`
-    const queries = [
-      `site:rateyourmusic.com ${names.artist} ${names.title}`,
-      `site:rateyourmusic.com/release/ ${names.artist} ${cleanTitle}`,
-      `site:rateyourmusic.com/release/ ${quote(names.artist)} ${quote(cleanTitle)}`,
-      `${names.artist} ${cleanTitle} Rate Your Music rating genres`,
-    ]
+    const queries = reference
+      ? [
+          `site:${reference.primaryIssue ? reference.referenceUrl : reference.releaseUrl}`,
+        ]
+      : [
+          `site:rateyourmusic.com ${names.artist} ${names.title}`,
+          `site:rateyourmusic.com/release/ ${names.artist} ${cleanTitle}`,
+          `site:rateyourmusic.com/release/ ${quote(names.artist)} ${quote(cleanTitle)}`,
+          `${names.artist} ${cleanTitle} Rate Your Music rating genres`,
+        ]
     const maxSearches = queryTitle !== cleanTitle ? 6 : 5
-    if (queryTitle !== cleanTitle)
+    if (!reference && queryTitle !== cleanTitle)
       queries.push(
         `${names.artist} ${queryTitle} Rate Your Music rating genres`,
+      )
+    if (!reference && hint)
+      queries.unshift(
+        `site:${hint.primaryIssue ? hint.referenceUrl : hint.releaseUrl}`,
       )
     const searched = new Set<string>()
     for (let attempt = 0; attempt < maxSearches; attempt++) {
@@ -1344,6 +1352,13 @@ export const serplyPlugin: MediaProviderPlugin = {
         })
       }
       const { selected, rated, tagged } = selectMatches(matches, singleEvidence)
+      if (
+        hint &&
+        selected?.page.releaseUrl === hint.releaseUrl &&
+        query ===
+          `site:${hint.primaryIssue ? hint.referenceUrl : hint.releaseUrl}`
+      )
+        break
       if (
         rated &&
         !rated.page.primaryIssue &&

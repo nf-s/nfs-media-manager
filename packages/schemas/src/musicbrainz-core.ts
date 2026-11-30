@@ -7,9 +7,11 @@ export const MusicBrainzCoreReferenceTypeSchema = z.enum([
   'recording',
   'artist',
 ])
+export const musicBrainzIdPattern =
+  /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i
 export const MusicBrainzIdSchema = z
   .string()
-  .regex(/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i)
+  .regex(musicBrainzIdPattern)
   .transform((id) => id.toLowerCase())
 export const MusicBrainzCoreScopeSchema = z.object({
   kind: MusicBrainzCoreKindSchema,
@@ -25,6 +27,13 @@ export const MusicBrainzCoreSelectionSchema = z
   .strict()
 export type MusicBrainzCoreSelection = z.infer<
   typeof MusicBrainzCoreSelectionSchema
+>
+
+const MusicBrainzCoreRedirectSchema = MusicBrainzCoreSelectionSchema.extend({
+  canonicalId: MusicBrainzIdSchema,
+})
+export type MusicBrainzCoreRedirect = z.infer<
+  typeof MusicBrainzCoreRedirectSchema
 >
 
 export const MusicBrainzCoreEvidenceSchema = z.object({
@@ -50,6 +59,7 @@ export const MusicBrainzCoreEvidenceSchema = z.object({
       externalId: z.string(),
     }),
   ),
+  redirects: z.array(MusicBrainzCoreRedirectSchema).max(6).optional(),
 })
 export const MusicBrainzCoreStateSchema = z.object({
   status: z.enum(['automatic', 'manual', 'dismissed']),
@@ -58,15 +68,27 @@ export const MusicBrainzCoreStateSchema = z.object({
 })
 export type MusicBrainzCoreState = z.infer<typeof MusicBrainzCoreStateSchema>
 
+const MusicBrainzRecordingChoiceSchema = z.object({
+  externalId: MusicBrainzIdSchema,
+  manual: z.boolean().default(false),
+  updatedAt: z.string().datetime(),
+})
+
+export const MusicBrainzRecordingIdentitySchema =
+  MusicBrainzRecordingChoiceSchema.extend({ provider: z.string().min(1) })
+
+export const MusicBrainzCoreSeriesMembershipSchema = z.object({
+  id: MusicBrainzIdSchema,
+  name: z.string().trim().min(1),
+  position: z.number().int().nonnegative(),
+})
+
 export const MusicBrainzSourcesSchema = z.object({
   core: MusicBrainzCoreStateSchema.nullable(),
-  liveRecording: z
-    .object({
-      externalId: MusicBrainzIdSchema,
-      manual: z.boolean().default(false),
-      updatedAt: z.string().datetime(),
-    })
-    .nullable(),
+  coreSeries: z.array(MusicBrainzCoreSeriesMembershipSchema).optional(),
+  liveRecording: MusicBrainzRecordingChoiceSchema.nullable(),
+  recording: MusicBrainzRecordingIdentitySchema.nullable().optional(),
+  liveReadAt: z.string().datetime().nullable().optional(),
 })
 
 export const MusicBrainzSourceActionSchema = z.discriminatedUnion('action', [

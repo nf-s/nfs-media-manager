@@ -148,8 +148,16 @@ function listLength(value: unknown) {
   return Array.isArray(value) ? value.length : 0
 }
 
-const lookupInputs: Record<SonovaultLookupInputType, string> = {
+export const sonovaultLookupInputLabels: Record<
+  SonovaultLookupInputType,
+  string
+> = {
+  sonovault_id: 'Sonovault ID',
   spotify_id: 'Spotify ID',
+  tidal_id: 'TIDAL ID',
+  applemusic_id: 'Apple Music ID',
+  beatport_id: 'Beatport ID',
+  musicbrainz_id: 'MusicBrainz recording ID',
   isrc: 'ISRC',
   track_name: 'artist and title',
 }
@@ -175,7 +183,7 @@ function sonovaultTrackLookupTitle(job: Pick<Job, 'options' | 'subject'>) {
     options.inputType === 'spotify_id' ||
     options.inputType === 'isrc' ||
     options.inputType === 'track_name'
-      ? lookupInputs[options.inputType]
+      ? sonovaultLookupInputLabels[options.inputType]
       : null
   const tracks = count
     ? formatItemCount(

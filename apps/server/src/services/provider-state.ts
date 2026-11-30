@@ -80,6 +80,7 @@ interface ApplyProviderResultInput {
   payload: JsonValue
   normalized: PluginNormalizedResult
   scrapeJobId?: string | null
+  albumAddressLookup?: NonNullable<ReturnType<typeof discoveryReader>>
   catalogueOnly?: boolean
   musicBrainzSelectionAtStart?: {
     referenceType: string
@@ -441,7 +442,11 @@ async function upsertPlaylistMemberships(
         )
         .onConflictDoUpdate({
           target: [playlistItem.playlistId, playlistItem.mediaItemId],
-          set: { position: sql`excluded.position`, admitsToLibrary: true },
+          set: {
+            position: sql`excluded.position`,
+            admitsToLibrary: true,
+            musicBrainzCoreSnapshotId: null,
+          },
         })
     }
     await database.delete(playlistItem).where(
@@ -1262,5 +1267,6 @@ export async function applyProviderResultInTransaction(
     await matchStoredCoreItems(database, 'album', [input.mediaItemId], {
       apply: true,
       jobId: input.scrapeJobId ?? undefined,
+      lookup: input.albumAddressLookup,
     })
 }

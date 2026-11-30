@@ -798,6 +798,8 @@ it('reads a fresh first page after a continuation proves the saved one is stale'
 
 it('identifies catalog requests cancelled while waiting for the write lock and allows a clean retry', async () => {
   const { default: app } = await import('@/app')
+  const [trustedOrigin] = env.TRUSTED_ORIGINS
+  if (!trustedOrigin) throw new Error('The fixture requires a trusted origin.')
   const albumId = await seedParentAlbum('catalog-contention-album')
   const trackId = await seedParentTrack('catalog-contention-track', {
     albumMediaItemId: albumId,
@@ -832,7 +834,7 @@ it('identifies catalog requests cancelled while waiting for the write lock and a
           headers: {
             'content-type': 'application/json',
             cookie: 'session=fixture',
-            origin: 'http://localhost:3000',
+            origin: trustedOrigin,
           },
           body: JSON.stringify(body),
         })

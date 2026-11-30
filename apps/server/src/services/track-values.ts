@@ -4,6 +4,10 @@ import {
   trackSpotifyMatchLabels,
 } from '@repo/schemas/tracks'
 import { libraryTrack, mediaItem } from '@/schemas/db'
+import {
+  effectiveRecordingMbid,
+  recordingMbidCandidateMediaIds,
+} from './effective-recording-mbid'
 
 export const isoTimestamp = (column: SQL) =>
   sql`to_char(${column}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
@@ -232,8 +236,16 @@ export function trackSpotifyMatchExpression(
 
 // A provider knows a track when it has given the track an ID of its own. An
 // ISRC a provider reported is a fact about the recording, not such an ID.
+const directTrackProvider = sql`r.reference_type <> 'isrc'
+  and lower(r.provider) <> 'musicbrainz'`
 const trackProviderReferences = sql`from provider_reference r
-  where r.reference_type <> 'isrc'`
+  where ${directTrackProvider}`
+
+function tracksWithMusicBrainz() {
+  return sql`select mb_candidate.id
+    from (${recordingMbidCandidateMediaIds()}) mb_candidate
+    where ${effectiveRecordingMbid(sql`mb_candidate.id`)} is not null`
+}
 
 /**
  * The providers that know a track: each provider with an ID for it, and
@@ -243,24 +255,37 @@ export function trackProvidersExpression(id: SQL, spotifyTrackId: SQL) {
   return sql`coalesce((select jsonb_agg(p.value order by p.value) from (
     select r.provider as value ${trackProviderReferences} and r.media_item_id = ${id}
     union
+    select 'musicbrainz'::text where ${effectiveRecordingMbid(id)} is not null
+    union
     select 'spotify'::text where ${spotifyTrackId} is not null
   ) p), '[]'::jsonb)`
 }
 
 /** Browse values for suggestions and sorting: a row per track and provider. */
-export function trackProviderRows(visible: SQL) {
+export function trackProviderRows(visible: SQL, batchIds?: SQL) {
+  const scoped = batchIds
+    ? sql`${visible} and media_item.id = ${batchIds}`
+    : visible
+  const recordingTracks = batchIds
+    ? sql`where ${scoped} and ${effectiveRecordingMbid(sql`media_item.id`)} is not null`
+    : sql`join (${tracksWithMusicBrainz()}) matched_mbid on matched_mbid.id = media_item.id
+      where ${scoped}`
   return sql`select media_item.id, r.provider as value from media_item
       join provider_reference r on r.media_item_id = media_item.id
-      where ${visible} and r.reference_type <> 'isrc'
+      where ${scoped} and ${directTrackProvider}
+    union all
+    select media_item.id, 'musicbrainz'::text as value from media_item
+      ${recordingTracks}
     union all
     select media_item.id, 'spotify'::text as value from media_item
       join library_track lt on lt.media_item_id = media_item.id
-      where ${visible} and lt.spotify_track_id is not null`
+      where ${scoped} and lt.spotify_track_id is not null`
 }
 
 /** The tracks one provider knows, as one set of IDs. */
 export function trackIdsWithProvider(provider: string) {
   const name = provider.toLowerCase()
+  if (name === 'musicbrainz') return tracksWithMusicBrainz()
   const referenced = sql`select r.media_item_id ${trackProviderReferences}
     and lower(r.provider) = ${name}`
   return name === 'spotify'

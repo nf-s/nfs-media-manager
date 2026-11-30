@@ -7,27 +7,50 @@ import type {
   MatchSearchResult,
 } from '@repo/schemas/find-match'
 import {
+  musicBrainzIdPattern,
   MusicBrainzIdSchema,
   MusicBrainzCoreSelectionSchema,
+  MusicBrainzRecordingIdentitySchema,
   type MusicBrainzCoreScope,
   type MusicBrainzCoreSelection,
 } from '@repo/schemas/musicbrainz-core'
+import { DIRECT_PROVIDER_RESPONSE_SOURCE } from '@repo/schemas/provider-response'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { IN_REQUEST_SLOT_WAIT_MS } from '@/lib/request-policy'
 import { MusicBrainzReleaseGroupSchema } from '@/lib/album-provider-details'
+import {
+  createAlbumMatchRejectionPredicate,
+  type RejectedAlbumIdentity,
+} from '@/lib/album-match-identities'
+import { typedMusicBrainzReference } from '@/lib/musicbrainz-reference-identities'
 import { albumNameSearchKey } from '@/plugins/builtin/album-provider-helpers'
 import {
   musicBrainzRequest,
   musicBrainzText,
 } from '@/plugins/builtin/musicbrainz'
-import { artist, providerReference } from '@/schemas/db'
+import {
+  artist,
+  musicBrainzCoreMatch,
+  providerReference,
+  providerSnapshot,
+} from '@/schemas/db'
 import { musicBrainzCatalogueLookup } from './album-catalogue'
+import { readAlbumMatchRejections } from './album-match-rejections'
+import {
+  artistExactIdentityEvidence,
+  loadArtistProviderTarget,
+} from './artist-profiles'
+import {
+  effectiveRecordingIdentity,
+  recordingMbidCandidates,
+} from './effective-recording-mbid'
 import { providerOperation } from './manual-add'
 import { readMediaProviderWithEvidence } from './interactive-media-provider-response'
 import {
   coreProvider,
   matchCoreIdentity,
+  readCoreIdentity,
   type CoreMatch,
 } from './musicbrainz-core-match'
 import {
@@ -35,6 +58,7 @@ import {
   persistManualCoreMatch,
   readMusicBrainzCoreStates,
 } from './musicbrainz-core-state'
+import { listStoredCoreSeries } from './musicbrainz-core-series'
 
 const liveProvider = 'musicbrainz'
 type Lookup = NonNullable<ReturnType<typeof musicBrainzCatalogueLookup>>
@@ -127,37 +151,55 @@ async function savedCore(scope: MusicBrainzCoreScope) {
   )
 }
 
-async function savedRecording(mediaItemId: string) {
-  return db.query.providerReference.findFirst({
+async function savedRecording(mediaItemId: string, provider?: string) {
+  const [row] = (
+    await db.execute(sql`
+      select external_id as "externalId", provider, manual,
+        to_char(updated_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "updatedAt"
+      from ${effectiveRecordingIdentity(sql`${mediaItemId}`, { provider })} recording
+    `)
+  ).rows
+  return row ? MusicBrainzRecordingIdentitySchema.parse(row) : null
+}
+
+async function liveReadDate(mediaItemId: string) {
+  const row = await db.query.providerSnapshot.findFirst({
+    columns: { createdAt: true },
     where: and(
-      eq(providerReference.mediaItemId, mediaItemId),
-      eq(providerReference.provider, liveProvider),
-      eq(providerReference.referenceType, 'recording'),
-      sql`${providerReference.metadata}->>'superseded' is distinct from 'true'`,
-      sql`${providerReference.metadata}->>'verified' is distinct from 'false'`,
-      sql`${providerReference.metadata}->>'rejected' is distinct from 'true'`,
+      eq(providerSnapshot.mediaItemId, mediaItemId),
+      eq(providerSnapshot.provider, liveProvider),
+      eq(providerSnapshot.source, DIRECT_PROVIDER_RESPONSE_SOURCE),
+      sql`(${providerSnapshot.payload}->'response'->>'status') ~ '^2[0-9]{2}$'`,
     ),
-    orderBy: [
-      desc(providerReference.isPrimary),
-      desc(providerReference.updatedAt),
-      desc(providerReference.id),
-    ],
+    orderBy: [desc(providerSnapshot.createdAt)],
   })
+  return row?.createdAt.toISOString() ?? null
 }
 
 export async function musicBrainzSourceMatches(scope: MusicBrainzCoreScope) {
   await targetNames(scope)
-  const [core, recording] = await Promise.all([
+  const [core, recording, native, liveReadAt, coreSeries] = await Promise.all([
     savedCore(scope),
     scope.kind === 'track' ? savedRecording(scope.id) : null,
+    scope.kind === 'track' ? savedRecording(scope.id, liveProvider) : null,
+    scope.kind === 'track' ? liveReadDate(scope.id) : null,
+    scope.kind === 'album' ? listStoredCoreSeries(scope.id) : undefined,
   ])
   return {
     core,
-    liveRecording: recording
+    ...(core &&
+    core.status !== 'dismissed' &&
+    coreSeries?.updatedAt === core.updatedAt &&
+    coreSeries.memberships.length
+      ? { coreSeries: coreSeries.memberships }
+      : {}),
+    recording,
+    liveReadAt,
+    liveRecording: native
       ? {
-          externalId: recording.externalId,
-          manual: recording.metadata?.manualOverride === true,
-          updatedAt: recording.updatedAt.toISOString(),
+          externalId: native.externalId,
+          manual: native.manual,
+          updatedAt: native.updatedAt,
         }
       : null,
   }
@@ -183,16 +225,6 @@ function referenceTypes(
   return ['recording']
 }
 
-function lookupKey({ referenceType, externalId }: MusicBrainzCoreSelection) {
-  const type =
-    referenceType === 'release-group'
-      ? 'group'
-      : referenceType === 'release'
-        ? 'edition'
-        : referenceType
-  return `${type}:${externalId}`
-}
-
 function referenceFromUrl(q: string) {
   return /^https:\/\/musicbrainz\.org\/(release-group|release|artist|recording)\/([a-f\d-]+)\/?$/i.exec(
     q,
@@ -201,6 +233,163 @@ function referenceFromUrl(q: string) {
 
 function musicBrainzUrl(referenceType: string, externalId: string) {
   return `https://musicbrainz.org/${referenceType}/${externalId}`
+}
+
+function keyForSelection({
+  referenceType,
+  externalId,
+}: MusicBrainzCoreSelection) {
+  return `${referenceType}:${externalId}`
+}
+
+async function storedAlbumSelections(
+  id: string,
+  lookup: Lookup,
+  allowed: (selection: MusicBrainzCoreSelection) => boolean,
+): Promise<MusicBrainzCoreSelection[] | null> {
+  const [overrides, refs] = await Promise.all([
+    db.query.providerReferenceOverride.findMany({
+      where: (table, op) =>
+        op.and(
+          op.eq(table.mediaItemId, id),
+          op.eq(table.provider, liveProvider),
+          op.inArray(table.referenceType, ['release', 'release-group']),
+        ),
+      orderBy: (table, op) => [op.desc(table.createdAt), op.desc(table.id)],
+      limit: 1,
+    }),
+    db.query.providerReference.findMany({
+      where: (table, op) =>
+        op.and(
+          op.eq(table.mediaItemId, id),
+          op.or(
+            op.and(
+              op.eq(table.provider, liveProvider),
+              op.inArray(table.referenceType, ['release', 'release-group']),
+            ),
+            op.and(
+              op.eq(table.provider, 'sonovault'),
+              op.inArray(table.referenceType, [
+                'musicbrainz-release',
+                'musicbrainz-release-group',
+              ]),
+            ),
+          ),
+        ),
+      orderBy: (table, op) => [op.desc(table.updatedAt), op.desc(table.id)],
+    }),
+  ])
+  const native = refs.flatMap((ref) => {
+    const selection = typedMusicBrainzReference('album', {
+      ...ref,
+      metadata: { ...ref.metadata, sourceProvider: ref.provider },
+    })
+    return selection ? [selection] : []
+  })
+  const explicit = overrides[0]
+  const saved = explicit
+    ? MusicBrainzCoreSelectionSchema.safeParse({
+        referenceType: explicit.referenceType,
+        externalId: explicit.externalId.trim(),
+      }).data
+    : null
+  const choices = saved ? [saved] : explicit ? [] : native
+  const distinct = [
+    ...new Map(
+      choices
+        .filter(allowed)
+        .map((selection) => [keyForSelection(selection), selection]),
+    ).values(),
+  ]
+  // An unavailable authoritative choice and conflicting exact identities
+  // are different from an item that has no known MusicBrainz identity.
+  if (!distinct.length && (explicit || choices.length)) return null
+  if (distinct.length <= 1) return distinct
+  if (distinct.length > 6) return null
+  const checked = await Promise.all(
+    distinct.map(async (selection) => ({
+      selection,
+      found: await readCoreIdentity(lookup, selection),
+    })),
+  )
+  const first = checked[0]?.found
+  if (!first) return null
+  const ids = new Map<string, MusicBrainzCoreSelection>()
+  let parent: string | undefined
+  for (const { selection, found } of checked) {
+    if (
+      !found ||
+      found.row.revision !== first.row.revision ||
+      found.row.snapshotDate !== first.row.snapshotDate
+    )
+      return null
+    const canonical = { ...selection, externalId: found.externalId }
+    if (!allowed(canonical)) return null
+    const existing = ids.get(selection.referenceType)
+    if (existing && existing.externalId !== canonical.externalId) return null
+    ids.set(selection.referenceType, canonical)
+    const edition = albumRow.safeParse(found.row.value).data
+    if (edition?.kind === 'edition') parent = edition.groupId
+  }
+  const group = ids.get('release-group')?.externalId
+  return parent && group && parent !== group ? null : [...ids.values()]
+}
+
+async function unresolvedRecordingEvidence(mediaItemId: string) {
+  const [row] = (
+    await db.execute(sql`
+    select exists (select from (${recordingMbidCandidates(sql`${mediaItemId}`)}) evidence)
+      or exists (select from ${musicBrainzCoreMatch} where ${musicBrainzCoreMatch.mediaItemId}=${mediaItemId}
+        and ${musicBrainzCoreMatch.status}='dismissed') as blocked
+  `)
+  ).rows
+  return z.object({ blocked: z.boolean() }).parse(row).blocked
+}
+
+async function conflictingArtistEvidence(id: string) {
+  const [row] = (
+    await db.execute(sql`
+    select count(distinct lower(btrim(external_id))) > 1 as blocked
+    from (${artistExactIdentityEvidence(sql`${id}`, liveProvider)}) evidence
+    where btrim(external_id) ~* ${musicBrainzIdPattern.source}
+  `)
+  ).rows
+  return z.object({ blocked: z.boolean() }).parse(row).blocked
+}
+
+function allowCoreAlbumSelection(
+  rejections: readonly RejectedAlbumIdentity[],
+  equivalent: readonly MusicBrainzCoreSelection[],
+) {
+  const coreRejected = createAlbumMatchRejectionPredicate(
+    coreProvider,
+    rejections,
+  )
+  const liveRejected = createAlbumMatchRejectionPredicate(
+    liveProvider,
+    rejections,
+  )
+  return (selection: MusicBrainzCoreSelection) =>
+    [
+      selection,
+      ...equivalent.filter(
+        ({ referenceType }) => referenceType === selection.referenceType,
+      ),
+    ].every((candidate) => {
+      const url = {
+        referenceType: 'url',
+        externalId: musicBrainzUrl(
+          candidate.referenceType,
+          candidate.externalId,
+        ),
+      }
+      return (
+        !coreRejected(candidate) &&
+        !liveRejected(candidate) &&
+        !coreRejected(url) &&
+        !liveRejected(url)
+      )
+    })
 }
 
 async function coreSelections(
@@ -253,8 +442,10 @@ async function coreCandidate(
   selection: MusicBrainzCoreSelection,
   current?: readonly MusicBrainzCoreSelection[],
 ): Promise<MatchCandidate[]> {
-  const { referenceType, externalId } = selection
-  const row = await lookup(lookupKey(selection))
+  const { referenceType } = selection
+  const found = await readCoreIdentity(lookup, selection)
+  if (!found) return []
+  const { row, externalId } = found
   const releaseRow = albumRow.safeParse(row?.value).data
   const release =
     releaseRow?.kind === 'group' && referenceType === 'release-group'
@@ -284,6 +475,7 @@ async function coreCandidate(
   return [
     {
       ...selection,
+      externalId,
       title,
       subtitle: [artists, scope, details].filter(Boolean).join(' · ') || null,
       releaseDate: release?.date ?? release?.['first-release-date'] ?? null,
@@ -305,29 +497,119 @@ export async function searchCoreMatches(
 ): Promise<MatchSearchResult> {
   const media = await targetNames(scope)
   const lookup = catalogueFor(scope.kind)
-  const [selections, current] = await Promise.all([
-    coreSelections(scope, lookup, media, q),
-    savedCore(scope),
-  ])
-  const ids =
-    current?.status === 'manual'
-      ? current.evidence.identities.slice(0, 1).flatMap((identity) => {
-          const parsed = MusicBrainzCoreSelectionSchema.safeParse({
-            referenceType: identity.referenceType,
-            externalId: identity.externalId,
-          })
-          return identity.provider === liveProvider && parsed.success
-            ? [parsed.data]
-            : []
-        })
+  if (scope.kind === 'track') {
+    const [current, known] = await Promise.all([
+      savedRecording(scope.id, coreProvider),
+      q ? null : savedRecording(scope.id),
+    ])
+    const currentRecording: MusicBrainzCoreSelection[] = current?.manual
+      ? [{ referenceType: 'recording', externalId: current.externalId }]
       : []
+    const knownId = current?.manual ? current.externalId : known?.externalId
+    if (!q && knownId) {
+      const items = await coreCandidate(
+        lookup,
+        { referenceType: 'recording', externalId: knownId },
+        currentRecording,
+      )
+      return { provider: coreProvider, query: knownId, items }
+    }
+    if (!q && (await unresolvedRecordingEvidence(scope.id)))
+      return { provider: coreProvider, query: media.title, items: [] }
+    const selections = await coreSelections(scope, lookup, media, q)
+    const candidates = await Promise.all(
+      selections.map((selection) =>
+        coreCandidate(lookup, selection, currentRecording),
+      ),
+    )
+    return {
+      provider: coreProvider,
+      query: q ?? media.title,
+      items: candidates.flat(),
+    }
+  }
+  const [current, rejections] = await Promise.all([
+    savedCore(scope),
+    scope.kind === 'album' ? readAlbumMatchRejections(db, scope.id) : [],
+  ])
+  const currentIds = current
+    ? current.evidence.identities.flatMap((identity) => {
+        const parsed = MusicBrainzCoreSelectionSchema.safeParse({
+          referenceType: identity.referenceType,
+          externalId: identity.externalId,
+        })
+        return identity.provider === liveProvider &&
+          parsed.success &&
+          referenceTypes(scope.kind).includes(parsed.data.referenceType)
+          ? [parsed.data]
+          : []
+      })
+    : []
+  const redirects = current?.evidence.redirects ?? []
+  const dismissed =
+    current?.status === 'dismissed'
+      ? new Set([...currentIds, ...redirects].map(keyForSelection))
+      : new Set<string>()
+  const allowed = (selection: MusicBrainzCoreSelection) => {
+    if (!q && dismissed.has(keyForSelection(selection))) return false
+    if (scope.kind !== 'album' || !rejections.length) return true
+    const equivalent = redirects.filter(
+      ({ referenceType, canonicalId }) =>
+        referenceType === selection.referenceType &&
+        canonicalId === selection.externalId,
+    )
+    return allowCoreAlbumSelection(rejections, equivalent)(selection)
+  }
+  const active =
+    current?.status !== 'dismissed' ? currentIds.filter(allowed) : []
+  let ids: MusicBrainzCoreSelection[] | null =
+    currentIds.length && !active.length ? null : active
+  if (!q && (!currentIds.length || current?.status === 'dismissed')) {
+    if (scope.kind === 'album') {
+      const native = await storedAlbumSelections(scope.id, lookup, allowed)
+      ids = current?.status === 'dismissed' && !native?.length ? null : native
+    } else {
+      const target = await loadArtistProviderTarget(
+        scope.id,
+        liveProvider,
+        undefined,
+        { includeCatalog: true },
+      )
+      const externalId = MusicBrainzIdSchema.safeParse(
+        target?.providerArtistId,
+      ).data
+      const selection = externalId
+        ? { referenceType: 'artist' as const, externalId }
+        : null
+      if (selection && allowed(selection)) ids = [selection]
+      else if (await conflictingArtistEvidence(scope.id)) ids = null
+    }
+  }
+  const selections =
+    !q && (ids === null || ids.length)
+      ? (ids ?? [])
+      : await coreSelections(scope, lookup, media, q)
   const candidates = await Promise.all(
-    selections.map((selection) => coreCandidate(lookup, selection, ids)),
+    selections
+      .filter(allowed)
+      .map((selection) =>
+        coreCandidate(
+          lookup,
+          selection,
+          current?.status === 'manual' ? active : [],
+        ),
+      ),
   )
   return {
     provider: coreProvider,
-    query: q ?? media.title,
-    items: candidates.flat(),
+    query: q ?? ids?.[0]?.externalId ?? media.title,
+    items: candidates.flat().filter((candidate) => {
+      const selection = MusicBrainzCoreSelectionSchema.safeParse({
+        referenceType: candidate.referenceType,
+        externalId: candidate.externalId,
+      }).data
+      return selection && allowed(selection)
+    }),
   }
 }
 
@@ -342,14 +624,15 @@ export async function chooseCoreMatch(
       message: 'Choose a MusicBrainz ID for this kind of item.',
     })
   const lookup = catalogueFor(scope.kind)
-  const row = await lookup(lookupKey(selection))
+  const found = await readCoreIdentity(lookup, selection)
   const candidate = (await coreCandidate(lookup, selection))[0]
-  if (!row || !candidate)
+  if (!found || !candidate)
     throw new ServerError({
       statusCode: 404,
       message: 'This ID is absent from MusicBrainz Core.',
     })
-  const { referenceType, externalId } = selection
+  const { row, externalId, redirect } = found
+  const { referenceType } = selection
   const selectedAlbum = albumRow.safeParse(row.value).data
   const selectedRelease =
     selectedAlbum &&
@@ -410,7 +693,7 @@ export async function chooseCoreMatch(
     snapshotDate: row.snapshotDate,
     matchedBy: 'manual',
     identities: [
-      { provider: liveProvider, ...selection },
+      { provider: liveProvider, referenceType, externalId },
       ...(verified?.identities.filter(
         (identity) =>
           !(
@@ -420,6 +703,7 @@ export async function chooseCoreMatch(
           ),
       ) ?? []),
     ],
+    ...(redirect && { redirects: [redirect] }),
     comparison: {
       title: media.title,
       artists: media.artists,
@@ -466,7 +750,13 @@ export async function searchLiveRecordings(
   const typedUrl = q && referenceFromUrl(q)
   if (typedUrl && typedUrl[1] !== 'recording')
     return { provider: liveProvider, query: q, items: [] }
-  const id = MusicBrainzIdSchema.safeParse((typedUrl && typedUrl[2]) || q).data
+  const [current, known] = await Promise.all([
+    savedRecording(scope.id, liveProvider),
+    q ? null : savedRecording(scope.id),
+  ])
+  const id = q
+    ? MusicBrainzIdSchema.safeParse((typedUrl && typedUrl[2]) || q).data
+    : known?.externalId
   const query = q
     ? musicBrainzText(q)
     : [
@@ -475,28 +765,25 @@ export async function searchLiveRecordings(
       ]
         .filter(Boolean)
         .join(' AND ')
-  const [current, { result }] = await Promise.all([
-    savedRecording(scope.id),
-    readLiveRecording(scope, async (context) =>
-      id
-        ? [
-            liveRecording.parse(
-              await musicBrainzRequest(context, `recording/${id}`, {
-                inc: 'artist-credits',
-              }),
-            ),
-          ]
-        : z.object({ recordings: z.array(liveRecording).max(20) }).parse(
-            await musicBrainzRequest(context, 'recording', {
-              query,
-              limit: '10',
+  const { result } = await readLiveRecording(scope, async (context) =>
+    id
+      ? [
+          liveRecording.parse(
+            await musicBrainzRequest(context, `recording/${id}`, {
+              inc: 'artist-credits',
             }),
-          ).recordings,
-    ),
-  ])
+          ),
+        ]
+      : z.object({ recordings: z.array(liveRecording).max(20) }).parse(
+          await musicBrainzRequest(context, 'recording', {
+            query,
+            limit: '10',
+          }),
+        ).recordings,
+  )
   return {
     provider: liveProvider,
-    query: q ?? media.title,
+    query: q ?? id ?? media.title,
     items: result.map((record) => ({
       referenceType: 'recording',
       externalId: record.id,

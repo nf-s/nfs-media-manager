@@ -205,12 +205,20 @@ export async function collectAlbumArtistProfiles(
     if (existing.has(artist.id)) continue
     await assertActive()
     try {
+      const target = await loadArtistProviderTarget(
+        artist.id,
+        provider,
+        undefined,
+        {
+          includeCatalog: true,
+        },
+      )
       const result = await lookupPluginArtist(scrapeArtist, provider, {
         secrets: context.secrets,
         recordDiagnostic: context.recordDiagnostic,
         request: context.requestFor(artist.id),
         artist,
-        providerArtistId: null,
+        providerArtistId: target?.providerArtistId ?? null,
       })
       await assertActive()
       await persist(artist.id, result)
@@ -461,9 +469,11 @@ export async function runArtistEnrichment(
       const [candidate] = candidates
       if (candidate?.exact) id = candidate.id
     }
-    const inferredLastfmMbid =
+    const needsLastfmEvidence =
       builtin === 'lastfm' &&
-      !savedOrExplicitId &&
+      (!savedOrExplicitId || (!providerArtistId && target.inferredProviderId))
+    const inferredLastfmMbid =
+      needsLastfmEvidence &&
       Boolean(id && normalizeArtistProviderId('musicbrainz', id))
     let totalPages = !builtin || id ? 1 : 2
     await context.progress({ pagesRead: 0, totalPages })
@@ -488,7 +498,7 @@ export async function runArtistEnrichment(
         await context.progress({ pagesRead: 1, totalPages })
         await context.activity('Reading the artist profile')
       },
-      ...(builtin === 'lastfm' && !savedOrExplicitId
+      ...(needsLastfmEvidence
         ? {
             inferredLastfmMbid,
             loadLastfmRecordings: () =>

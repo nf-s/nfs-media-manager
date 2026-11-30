@@ -1,13 +1,26 @@
-import { and, count, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
+import {
+  and,
+  count,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm'
 import { nanoid } from 'nanoid'
+import { z } from 'zod'
 import {
   ArtistProfileSchema,
+  ArtistProfileProviderSchema,
   ArtistProviderSnapshotSchema,
   type ArtistProfile,
   type ArtistProviderId,
 } from '@repo/schemas/artist-profiles'
 import type { PluginArtistResult } from '@repo/media-plugin-sdk'
 import { JsonValueSchema, type JsonValue } from '@repo/schemas/common'
+import { musicBrainzIdPattern } from '@repo/schemas/musicbrainz-core'
 import {
   EntityRelationshipCandidateSchema,
   EntityRelationshipSchema,
@@ -16,6 +29,7 @@ import {
 import type { SourceSnapshot } from '@repo/schemas/media'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
+import { normalizeArtistProviderId } from '@/plugins/builtin/artist-providers'
 import {
   artist,
   artistProviderCurrentState,
@@ -47,7 +61,64 @@ function lockArtist(database: ArtistProfileTransaction, id: string) {
     .for('update')
 }
 
-/** Look up an artist and its saved profile or native Spotify identity. */
+/** Native artist rows and typed identities from the accepted Core match. */
+export function artistExactIdentityEvidence(
+  artistId: SQL,
+  provider: ArtistProviderId,
+) {
+  const owner = (column: SQL) =>
+    provider === 'lastfm' || provider === 'musicbrainz'
+      ? sql`${column} in ('musicbrainz', 'lastfm')`
+      : sql`${column} = ${provider}`
+  const crossProvider =
+    provider === 'lastfm'
+      ? 'musicbrainz'
+      : provider === 'musicbrainz'
+        ? 'lastfm'
+        : null
+  return sql`
+    select native.catalog_external_id as external_id, native.catalog_provider as provider,
+      native.name, null::text as snapshot_id, null::text as job_id, native.created_at
+    from artist native
+    where native.id = ${artistId} and native.catalog_external_id is not null
+      and ${owner(sql`native.catalog_provider`)} and native.catalog_provider <> 'spotify'
+      and (native.catalog_provider = ${provider} or native.catalog_external_id ~* ${musicBrainzIdPattern.source})
+    ${
+      crossProvider
+        ? sql`
+      union all
+      select snapshot.normalized_data->>'externalId', state.provider, target.name,
+        snapshot.id, snapshot.scrape_job_id, snapshot.created_at
+      from artist_provider_current_state state
+      join artist target on target.id = state.artist_id
+      join artist_provider_snapshot snapshot on snapshot.id = state.latest_snapshot_id
+        and snapshot.artist_id = state.artist_id and snapshot.provider = state.provider
+      where state.artist_id = ${artistId} and state.provider = ${crossProvider}
+        and snapshot.normalized_data->>'externalId' ~* ${musicBrainzIdPattern.source}
+    `
+        : sql``
+    }
+    union all
+    select entry.identity->>'externalId', 'musicbrainz-core', matched.name,
+      snapshot.id, snapshot.scrape_job_id, coalesce(snapshot.created_at, core.updated_at)
+    from musicbrainz_core_match core
+    join artist matched on matched.id = core.artist_id
+    left join artist_provider_current_state state on state.artist_id = core.artist_id
+      and state.provider = 'musicbrainz-core'
+    left join artist_provider_snapshot snapshot on snapshot.id = state.latest_snapshot_id
+    cross join lateral jsonb_array_elements(core.evidence->'identities') as entry(identity)
+    where core.artist_id = ${artistId} and core.status in ('automatic', 'manual')
+      and entry.identity->>'referenceType' = 'artist'
+      and ${owner(sql`entry.identity->>'provider'`)}
+      and (entry.identity->>'provider' = ${provider} or entry.identity->>'externalId' ~* ${musicBrainzIdPattern.source})
+  `
+}
+
+const ArtistExactIdentitiesSchema = z.array(
+  z.object({ externalId: z.string(), provider: z.string() }),
+)
+
+/** Look up the current profile separately from saved IDs eligible for a refresh. */
 export async function loadArtistProviderTarget(
   artistId: string,
   provider: ArtistProviderId,
@@ -101,6 +172,11 @@ export async function loadArtistProviderTarget(
       catalogExternalId: artist.catalogExternalId,
       snapshotId: current.snapshotId,
       profile: current.profile,
+      exact: sql`coalesce((
+        select jsonb_agg(jsonb_build_object('externalId', evidence.external_id, 'provider', evidence.provider))
+        from (${artistExactIdentityEvidence(sql`${artist.id}`, provider)}) evidence
+        where evidence.external_id is not null
+      ), '[]'::jsonb)`,
       catalog:
         provider === 'spotify'
           ? spotifyArtistCatalogIdentityList(sql`${artist.id}`)
@@ -115,6 +191,10 @@ export async function loadArtistProviderTarget(
           ? isNull(artist.mergedIntoId)
           : or(
               visibleArtist,
+              and(
+                isNull(artist.mergedIntoId),
+                eq(artist.catalogProvider, provider),
+              ),
               provider === 'spotify'
                 ? and(isNull(artist.mergedIntoId), sql`exists (${family})`)
                 : undefined,
@@ -122,18 +202,39 @@ export async function loadArtistProviderTarget(
       ),
     )
   if (!target) return null
-  const profileId = target.profile?.externalId ?? null
+  const builtin = ArtistProfileProviderSchema.safeParse(provider)
+  const normalize = (value: string) =>
+    builtin.success ? normalizeArtistProviderId(builtin.data, value) : value
+  const profileId = target.profile?.externalId
+    ? normalize(target.profile.externalId)
+    : null
   const spotifyIdentity =
     provider === 'spotify'
       ? resolveSpotifyArtistIdentity(artistId, profileId, target.catalog)
       : null
+  const exact = ArtistExactIdentitiesSchema.parse(target.exact).flatMap(
+    (entry) => {
+      const id = normalize(entry.externalId)
+      return id ? [{ ...entry, id }] : []
+    },
+  )
+  const exactIds = [...new Set(exact.map(({ id }) => id))]
+  const candidate =
+    !spotifyIdentity?.conflictingIds.length && exactIds.length === 1
+      ? (exactIds[0] ?? null)
+      : null
+  const ownId = spotifyIdentity?.externalId ?? profileId
   return {
     name: target.name,
     catalogProvider: target.catalogProvider,
     catalogExternalId: target.catalogExternalId,
-    providerArtistId:
-      spotifyIdentity?.externalId ??
-      (spotifyIdentity?.conflictingIds.length ? null : profileId),
+    providerArtistId: ownId ?? candidate,
+    inferredProviderId:
+      !ownId &&
+      candidate !== null &&
+      !exact.some(
+        (entry) => entry.id === candidate && entry.provider === provider,
+      ),
     snapshotId: target.snapshotId,
     profile: target.profile,
   }

@@ -117,12 +117,18 @@ export async function matchTarget(
           where t.track_media_item_id = ${mediaItem.id} and t.duration_sec is not null
           order by t.created_at, t.id limit 1))`,
       isrc: sql<string | null>`coalesce(nullif(btrim(${libraryTrack.isrc}), ''),
-        (select r.external_id from provider_reference r
+        (select min(r.external_id) from provider_reference r
           where r.media_item_id = ${mediaItem.id} and r.reference_type = 'isrc'
-          order by r.created_at, r.external_id limit 1))`,
+            and r.metadata->>'verified' is distinct from 'false'
+            and r.metadata->>'rejected' is distinct from 'true' and r.metadata->>'superseded' is distinct from 'true'
+            and ${validIsrcSql(sql`r.external_id`)} is not null
+          having count(distinct ${validIsrcSql(sql`r.external_id`)}) = 1))`,
       upcs: sql<string[]>`coalesce((select array_agg(distinct r.external_id)
         from provider_reference r
-        where r.reference_type = 'upc' and r.media_item_id in (
+        where r.reference_type in ('upc','ean') and r.external_id ~ '^[0-9]{8,14}$'
+          and r.external_id ~ '[1-9]' and r.metadata->>'verified' is distinct from 'false'
+          and r.metadata->>'rejected' is distinct from 'true' and r.metadata->>'superseded' is distinct from 'true'
+          and r.media_item_id in (
           select t.album_media_item_id from track t
             where t.track_media_item_id = ${mediaItem.id}
           union select ${libraryTrack.albumMediaItemId}

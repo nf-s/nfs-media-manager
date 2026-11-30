@@ -60,6 +60,26 @@ describe('offline album CSV boundary', () => {
     expect(result.warnings).toHaveLength(3)
   })
 
+  it('recognizes the legacy Spotify album spelling and withholds conflicting barcode keys', () => {
+    const record = csv(
+      'title,artist,upc\nCopper Window,Relay Room,123456789012',
+    ).records[0]
+    if (!record) throw new Error('Missing fixture record')
+    record.result.normalized.references.push({
+      referenceType: 'ean',
+      externalId: '9876543210987',
+      isPrimary: false,
+    })
+    expect(albumCandidateKeys(record)).toEqual([])
+    expect(
+      albumReferenceKey(
+        'spotify',
+        'spotify_album',
+        'spotify:album:' + 'A'.repeat(22),
+      ),
+    ).toBe('spotify:' + 'A'.repeat(22))
+  })
+
   it('rejects non-album formats and UPC-only rows lacking descriptive identity', () => {
     expect(() => csv('upc,date\n012345678901,2020-01-01', 'upc-csv')).toThrow(
       'requires columns',

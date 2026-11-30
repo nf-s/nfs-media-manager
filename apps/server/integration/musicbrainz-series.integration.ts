@@ -5,8 +5,12 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
-import { PluginNormalizedResultSchema } from '@repo/media-plugin-sdk'
+import {
+  PluginNormalizedResultSchema,
+  type JsonValue,
+} from '@repo/media-plugin-sdk'
 import { AlbumCollectionQuerySchema } from '@repo/schemas/album-collections'
+import { MusicBrainzCoreEvidenceSchema } from '@repo/schemas/musicbrainz-core'
 import { env } from '@/env'
 import { albumProviderDetailsMetadata } from '@/lib/album-provider-details'
 import { musicbrainzPlugin } from '@/plugins/builtin/musicbrainz'
@@ -26,7 +30,17 @@ import {
   withAlbumCatalogue,
 } from '@/services/album-catalogue'
 import { readProviderResponseAttempt } from '@/services/provider-response-history'
+import {
+  readProviderReplayJobScope,
+  reconstructProviderReplayContext,
+} from '@/services/provider-response-context'
 import { applyProviderResult } from '@/services/provider-state'
+import {
+  dismissCoreMatch,
+  persistManualCoreMatch,
+} from '@/services/musicbrainz-core-state'
+import { musicBrainzSourceMatches } from '@/services/musicbrainz-source-matches'
+import { backfillCoreSeriesPage } from '@/services/musicbrainz-core-series'
 
 const database = `musicbrainz_series_${randomUUID().replaceAll('-', '')}`
 const connection = {
@@ -118,13 +132,13 @@ function albumRelationship(id: string, title: string, rank?: string) {
   }
 }
 
-async function seedAlbum(id: string, title: string) {
+async function seedAlbum(id: string, title: string, inLibrary = true) {
   await fixture.insert(schema.mediaItem).values({
     id,
     title,
     slug: id,
     mediaType: 'album',
-    inLibrary: true,
+    inLibrary,
   })
   await fixture.insert(schema.album).values({ mediaItemId: id })
   await fixture.insert(schema.mediaCredit).values({
@@ -133,6 +147,157 @@ async function seedAlbum(id: string, title: string) {
     role: 'artist',
   })
 }
+
+function acceptedCoreMatch(
+  relations: ReturnType<typeof seriesRelationship>[],
+  groupId = albumGroupId,
+) {
+  return {
+    ...MusicBrainzCoreEvidenceSchema.parse({
+      revision: 'fixture-core-series',
+      snapshotDate: '2026-11-15',
+      matchedBy: 'release-group',
+      identities: [
+        { provider, referenceType: 'release-group', externalId: groupId },
+      ],
+    }),
+    record: {
+      group: {
+        id: groupId,
+        title: 'Core album',
+        'artist-credit': [
+          { artist: { id: artistId, name: 'Fixture Ensemble' } },
+        ],
+        relations,
+      },
+    },
+  }
+}
+
+it('reads existing accepted Core series and reconciles them without a provider request', async () => {
+  const id = 'core-series-stored-album'
+  const scope = { kind: 'album', id } satisfies Parameters<
+    typeof musicBrainzSourceMatches
+  >[0]
+  const core = acceptedCoreMatch([
+    seriesRelationship(firstSeriesId, 'Core List', '17'),
+  ])
+  const snapshotId = 'core-series-historical-snapshot'
+  const updatedAt = new Date('2026-11-15T00:00:00Z')
+  await seedAlbum(id, 'Core album')
+  await fixture.insert(schema.musicBrainzCoreMatch).values({
+    id: 'core-series-historical-match',
+    mediaItemId: id,
+    evidence: MusicBrainzCoreEvidenceSchema.parse(core),
+    status: 'automatic',
+    updatedAt,
+  })
+  await fixture.insert(schema.providerSnapshot).values({
+    id: snapshotId,
+    mediaItemId: id,
+    provider: 'musicbrainz-core',
+    checksum: snapshotId,
+    payload: core,
+    source: 'reference-index',
+  })
+  await fixture.insert(schema.providerCurrentState).values({
+    id: 'core-series-historical-state',
+    mediaItemId: id,
+    provider: 'musicbrainz-core',
+    status: 'ready',
+    checksum: snapshotId,
+    payload: core,
+    latestSnapshotId: snapshotId,
+  })
+  expect(await musicBrainzSourceMatches(scope)).toMatchObject({
+    core: { status: 'automatic', evidence: { revision: core.revision } },
+    coreSeries: [{ id: firstSeriesId, name: 'Core List', position: 17 }],
+  })
+  expect(await memberships(id)).toEqual([])
+  const page = { after: 'core-series-stored-', limit: 1, apply: false }
+  expect(await backfillCoreSeriesPage(page)).toEqual({
+    scanned: 1,
+    membershipsSeen: 1,
+    nextCursor: id,
+  })
+  expect(await memberships(id)).toEqual([])
+  await backfillCoreSeriesPage({ ...page, apply: true })
+  await backfillCoreSeriesPage({ ...page, apply: true })
+  const [member] = await memberships(id)
+  if (!member) throw new Error('Missing stored Core series member')
+  expect(member).toMatchObject({ externalId: firstSeriesId, position: 17 })
+  expect(
+    await getAlbumCollection(member.id, AlbumCollectionQuerySchema.parse({})),
+  ).toMatchObject({
+    items: { totalCount: 1, items: [{ id, position: 17 }] },
+  })
+  await fixture.transaction((tx) =>
+    dismissCoreMatch(tx, scope, updatedAt.toISOString()),
+  )
+  expect(await musicBrainzSourceMatches(scope)).not.toHaveProperty('coreSeries')
+  expect(await memberships(id)).toEqual([])
+  expect(fakeFetch).not.toHaveBeenCalled()
+})
+
+it('keeps Core memberships outside the library and preserves newer live ranks after dismissal', async () => {
+  const id = 'core-series-shadow-album'
+  const scope = { kind: 'album', id } satisfies Parameters<
+    typeof persistManualCoreMatch
+  >[1]
+  const core = acceptedCoreMatch([
+    seriesRelationship(firstSeriesId, 'Core List', '3'),
+    seriesRelationship(secondSeriesId, 'Core-Only List', '8'),
+  ])
+  await seedAlbum(id, 'Core album', false)
+  await fixture.transaction((tx) => persistManualCoreMatch(tx, scope, core))
+  const before = await memberships(id)
+  expect(before).toMatchObject([
+    { externalId: firstSeriesId, position: 3 },
+    { externalId: secondSeriesId, position: 8 },
+  ])
+  const [first] = before
+  if (!first) throw new Error('Missing Core list')
+  const scopeAll = AlbumCollectionQuerySchema.parse({ libraryScope: 'all' })
+  expect(await getAlbumCollection(first.id, scopeAll)).toMatchObject({
+    items: { totalCount: 1, items: [{ id, position: 3 }] },
+  })
+  expect(
+    await fixture.query.mediaItem.findFirst({
+      where: eq(schema.mediaItem.id, id),
+    }),
+  ).toMatchObject({ inLibrary: false })
+  expect(
+    await fixture.query.playlistItem.findFirst({
+      where: and(
+        eq(schema.playlistItem.mediaItemId, id),
+        eq(schema.playlistItem.playlistId, first.id),
+      ),
+    }),
+  ).toMatchObject({
+    admitsToLibrary: false,
+    musicBrainzCoreSnapshotId: expect.any(String),
+  })
+  await saveAlbumLookup(id, albumGroupId, [
+    seriesRelationship(firstSeriesId, 'Live List', '11'),
+  ])
+  const sources = await musicBrainzSourceMatches(scope)
+  if (!sources.core) throw new Error('Missing Core decision')
+  const updatedAt = sources.core.updatedAt
+  expect(sources.coreSeries).toMatchObject([{ position: 3 }, { position: 8 }])
+  await fixture.transaction((tx) => dismissCoreMatch(tx, scope, updatedAt))
+  expect(await memberships(id)).toEqual([
+    { ...first, name: 'Live List', position: 11 },
+  ])
+  expect(
+    await fixture.query.playlistItem.findFirst({
+      where: and(
+        eq(schema.playlistItem.mediaItemId, id),
+        eq(schema.playlistItem.playlistId, first.id),
+      ),
+    }),
+  ).toMatchObject({ musicBrainzCoreSnapshotId: null })
+  expect(fakeFetch).not.toHaveBeenCalled()
+})
 
 async function saveAlbumLookup(
   mediaItemId: string,
@@ -463,6 +628,124 @@ it('removes an album-derived membership when a newer explicit scan is empty', as
   expect(await memberships(albumId)).toEqual(unrelated)
 })
 
+it('reuses the same shadow across repeated scans and different MusicBrainz series', async () => {
+  const mainId = 'shared-series-library-album'
+  const mainGroup = randomUUID()
+  const sharedGroup = randomUUID()
+  const firstSeries = randomUUID()
+  const secondSeries = randomUUID()
+  const tie = 'Shared series album'
+  await seedAlbum(mainId, 'Local album name')
+  await saveAlbumLookup(mainId, mainGroup, [
+    seriesRelationship(firstSeries, 'First selection', '2'),
+    seriesRelationship(secondSeries, 'Second selection', '5'),
+  ])
+  const stored = await memberships(mainId)
+  const first = stored.find(({ externalId }) => externalId === firstSeries)
+  const second = stored.find(({ externalId }) => externalId === secondSeries)
+  if (!first || !second) throw new Error('Expected both discovered series')
+  const albumCount = await fixture.$count(schema.album)
+  const firstScan = await scanSeries(first.id, firstSeries, [
+    albumRelationship(mainGroup, 'Title from MusicBrainz', '2'),
+    albumRelationship(sharedGroup, tie, '7'),
+  ])
+  const shadow = await fixture.query.providerReference.findFirst({
+    where: and(
+      eq(schema.providerReference.provider, provider),
+      eq(schema.providerReference.referenceType, 'release-group'),
+      eq(schema.providerReference.externalId, sharedGroup),
+    ),
+  })
+  if (!shadow)
+    throw new Error(
+      'Expected the series member to have a shared shadow identity',
+    )
+  expect(shadow.mediaItemId).not.toBe(mainId)
+  const sharedId = shadow.mediaItemId
+  const repeated = await scanSeries(first.id, firstSeries, [
+    albumRelationship(mainGroup, 'Title from MusicBrainz', '2'),
+    albumRelationship(sharedGroup, 'Title edited on MusicBrainz', '8'),
+  ])
+  const other = await scanSeries(second.id, secondSeries, [
+    albumRelationship(mainGroup, 'Title from MusicBrainz', '5'),
+    albumRelationship(sharedGroup, tie, '19'),
+  ])
+  expect(await fixture.$count(schema.album)).toBe(albumCount + 1)
+  expect(
+    await fixture.query.mediaItem.findFirst({
+      where: eq(schema.mediaItem.id, sharedId),
+    }),
+  ).toMatchObject({ inLibrary: false })
+  for (const { collectionId, jobId, position, newShadow } of [
+    {
+      collectionId: first.id,
+      jobId: firstScan.jobId,
+      position: 7,
+      newShadow: 1,
+    },
+    {
+      collectionId: first.id,
+      jobId: repeated.jobId,
+      position: 8,
+      newShadow: 0,
+    },
+    { collectionId: second.id, jobId: other.jobId, position: 19, newShadow: 0 },
+  ]) {
+    expect(
+      await fixture.query.scrapeJob.findFirst({
+        where: eq(schema.scrapeJob.id, jobId),
+      }),
+    ).toMatchObject({
+      status: 'succeeded',
+      options: {
+        collectionScan: {
+          matchedLibrary: 1,
+          reusedShadow: 1 - newShadow,
+          newShadow,
+        },
+      },
+    })
+    expect(
+      await fixture.query.catalogObservation.findFirst({
+        where: and(
+          eq(schema.catalogObservation.jobId, jobId),
+          eq(schema.catalogObservation.mediaItemId, sharedId),
+          eq(schema.catalogObservation.relationshipRole, 'collection-member'),
+        ),
+      }),
+    ).toMatchObject({
+      subjectKind: 'collection',
+      subjectId: collectionId,
+      position,
+      responseId: expect.any(String),
+      details: {
+        source: { groupId: sharedGroup, referenceType: 'release-group' },
+      },
+    })
+  }
+  for (const { collectionId, position } of [
+    { collectionId: first.id, position: 8 },
+    { collectionId: second.id, position: 19 },
+  ]) {
+    const outside = await getAlbumCollection(
+      collectionId,
+      AlbumCollectionQuerySchema.parse({ libraryScope: 'outside' }),
+    )
+    expect(outside.items).toMatchObject({
+      totalCount: 1,
+      items: [{ id: sharedId, position }],
+    })
+    expect(
+      await fixture.query.playlistItem.findFirst({
+        where: and(
+          eq(schema.playlistItem.playlistId, collectionId),
+          eq(schema.playlistItem.mediaItemId, sharedId),
+        ),
+      }),
+    ).toMatchObject({ position, admitsToLibrary: false })
+  }
+})
+
 it('removes a scan-only membership when a newer album lookup omits that series', async () => {
   const anchorId = 'scan-membership-anchor'
   const anchorGroupId = randomUUID()
@@ -504,6 +787,298 @@ it('removes a scan-only membership when a newer album lookup omits that series',
   await saveAlbumLookup(albumId, groupId, [])
   expect(await memberships(albumId)).toEqual(unrelated)
   expect(await memberships(anchorId)).toEqual([collection])
+})
+
+it('keeps the explicit scan rank after dismissing a Core-only series origin', async () => {
+  const id = 'core-series-scan-album'
+  const seriesId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const groupId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const scope = { kind: 'album', id } satisfies Parameters<
+    typeof persistManualCoreMatch
+  >[1]
+  await seedAlbum(id, 'Core album')
+  // The existing native album reference is independently usable by the scan.
+  await fixture.insert(schema.providerReference).values({
+    id: 'core-series-verified-native-album',
+    mediaItemId: id,
+    provider,
+    referenceType: 'release-group',
+    externalId: groupId,
+    isPrimary: true,
+  })
+  await fixture.transaction((tx) =>
+    persistManualCoreMatch(
+      tx,
+      scope,
+      acceptedCoreMatch(
+        [seriesRelationship(seriesId, 'Core ranked list', '19')],
+        groupId,
+      ),
+    ),
+  )
+  const [membership] = await memberships(id)
+  if (!membership) throw new Error('Missing Core rank before scan')
+  expect(membership.position).toBe(19)
+  await scanSeries(membership.id, seriesId, [
+    albumRelationship(groupId, 'Core album', '9'),
+  ])
+  const source = await musicBrainzSourceMatches(scope)
+  if (!source.core) throw new Error('Missing Core state after scan')
+  const updatedAt = source.core.updatedAt
+  expect(source.coreSeries).toMatchObject([{ position: 19 }])
+  await fixture.transaction((tx) => dismissCoreMatch(tx, scope, updatedAt))
+  expect(await memberships(id)).toEqual([
+    { ...membership, name: collectionName, position: 9 },
+  ])
+})
+
+it('resolves historical mixed-case release groups and manual overrides but respects a veto and distinct entity type', async () => {
+  const seriesId = randomUUID()
+  const ownedGroup = randomUUID()
+  const correctedGroup = randomUUID()
+  const rejectedGroup = randomUUID()
+  const wrongTypeGroup = randomUUID()
+  const collectionId = 'series-historical-mbid'
+  const legacyId = 'series-legacy-group'
+  const correctedId = 'series-corrected-group'
+  const rejectedId = 'series-rejected-group'
+  const editionId = 'series-legacy-edition'
+  for (const id of [legacyId, correctedId, rejectedId, editionId])
+    await seedAlbum(id, 'Unrelated original title ' + id)
+  await fixture.insert(schema.playlist).values({
+    id: collectionId,
+    name: collectionName,
+    kind: 'collection',
+    catalogProvider: provider,
+    catalogExternalId: seriesId,
+  })
+  for (const [mediaItemId, type, externalId] of [
+    [legacyId, 'release-group', ownedGroup],
+    [correctedId, 'release-group', randomUUID()],
+    [rejectedId, 'release-group', rejectedGroup],
+    [editionId, 'release', wrongTypeGroup],
+  ]) {
+    if (!mediaItemId || !type || !externalId)
+      throw new Error('Missing fixture address')
+    await fixture.insert(schema.providerReference).values({
+      id: mediaItemId + '-reference',
+      mediaItemId,
+      provider,
+      referenceType: type,
+      externalId: ' ' + externalId.toUpperCase() + ' ',
+    })
+  }
+  await fixture.insert(schema.providerReferenceOverride).values({
+    id: 'series-genuine-mbid-override',
+    mediaItemId: correctedId,
+    provider,
+    referenceType: 'release-group',
+    externalId: ' ' + correctedGroup.toUpperCase() + ' ',
+  })
+  await fixture.insert(schema.mediaOverride).values({
+    id: 'series-genuine-mbid-veto',
+    mediaItemId: rejectedId,
+    field: 'albumMatchRejection',
+    value: {
+      provider,
+      sourceProvider: provider,
+      snapshotId: 'series-fixture-snapshot',
+      referenceType: 'release-group',
+      identifier: ' ' + rejectedGroup.toUpperCase() + ' ',
+    },
+  })
+  const { jobId } = await scanSeries(collectionId, seriesId, [
+    albumRelationship(ownedGroup, 'Changed title', '1'),
+    albumRelationship(correctedGroup, 'Corrected title', '2'),
+    albumRelationship(rejectedGroup, 'Rejected title', '3'),
+    albumRelationship(wrongTypeGroup, 'Different release group', '4'),
+  ])
+  expect(
+    await fixture.query.scrapeJob.findFirst({
+      where: eq(schema.scrapeJob.id, jobId),
+    }),
+  ).toMatchObject({
+    status: 'succeeded',
+    options: { collectionScan: { matchedLibrary: 2, newShadow: 2 } },
+  })
+  const library = await getAlbumCollection(
+    collectionId,
+    AlbumCollectionQuerySchema.parse({ libraryScope: 'library' }),
+  )
+  expect(
+    library.items.items.map(({ id, position }) => ({ id, position })),
+  ).toEqual([
+    { id: legacyId, position: 1 },
+    { id: correctedId, position: 2 },
+  ])
+  const outside = await getAlbumCollection(
+    collectionId,
+    AlbumCollectionQuerySchema.parse({ libraryScope: 'outside' }),
+  )
+  expect(outside.items.items.map(({ position }) => position)).toEqual([3, 4])
+  const retained = await fixture.query.providerReference.findMany({
+    where: eq(schema.providerReference.mediaItemId, legacyId),
+  })
+  expect(retained.map(({ externalId }) => externalId)).toEqual([
+    ' ' + ownedGroup.toUpperCase() + ' ',
+  ])
+})
+
+it('uses a foreign ID to address a forced live read and preserves that address for offline replay', async () => {
+  const albumId = 'forced-album-address'
+  const spotifyId = 'A'.repeat(22)
+  const groupId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const editionId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  const group = {
+    id: groupId,
+    title: 'Fixture addressed album',
+    'artist-credit': [{ artist: { id: artistId, name: 'Fixture Ensemble' } }],
+    relations: [],
+  }
+  await seedAlbum(albumId, group.title)
+  await fixture.insert(schema.providerReference).values({
+    id: 'forced-address-spotify',
+    mediaItemId: albumId,
+    provider: 'spotify',
+    referenceType: 'album',
+    externalId: spotifyId,
+  })
+  const rows: Record<string, JsonValue> = {
+    [`spotify:${spotifyId}`]: {
+      kind: 'candidates',
+      groupIds: [groupId],
+      editionIds: [editionId],
+      truncated: false,
+    },
+    [`group:${groupId}`]: { kind: 'group', group },
+    [`edition:${editionId}`]: {
+      kind: 'edition',
+      groupId,
+      edition: {
+        ...group,
+        id: editionId,
+        relations: [
+          {
+            type: 'free streaming',
+            'type-id': '08445ccf-7b99-4438-9f9a-fb9ac18099ee',
+            direction: 'forward',
+            'target-type': 'url',
+            url: { resource: 'https://open.spotify.com/album/' + spotifyId },
+          },
+        ],
+      },
+    },
+  }
+  const files = new Map<string, Buffer>()
+  const shards: Record<string, [string, number, number, number, number]> = {}
+  for (const [key, row] of Object.entries(rows)) {
+    const hash = createHash('sha256').update(key).digest('hex')
+    const prefix = hash.slice(0, 3)
+    if (shards[prefix]) throw new Error('Fixture keys need distinct shards')
+    const body = gzipSync(JSON.stringify(row))
+    const index = Buffer.from(`${hash}\t0\t${body.length}\n`)
+    const file = Buffer.concat([index, body])
+    const fileId = createHash('sha256').update(file).digest('hex')
+    files.set(`packs/${fileId}`, file)
+    shards[prefix] = [fileId, 0, index.length, index.length, body.length]
+  }
+  const pointer = Buffer.from(
+    JSON.stringify({
+      format: 1,
+      revision: 'fixture-forced-address',
+      snapshotDate: '2026-11-15',
+      shards,
+    }),
+  )
+  const read = vi.fn<Parameters<typeof withAlbumCatalogue>[0]>(
+    async (name, _limit, range) =>
+      name === 'current.json'
+        ? pointer
+        : range
+          ? (files
+              .get(name)
+              ?.subarray(range.offset, range.offset + range.length) ?? null)
+          : null,
+  )
+  const requests = fakeFetch.mock.calls.length
+  fakeFetch.mockImplementationOnce(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : input)
+    expect(url.pathname).toBe('/ws/2/release-group/' + groupId)
+    expect(read.mock.calls.length).toBe(7)
+    return Response.json(group)
+  })
+  const job = await withAlbumCatalogue(read, async () => {
+    const live = await createRescrapeJob(albumId, provider, null)
+    await processQueuedJobById(live.id, provider, {
+      canContinue: async () => true,
+      recordOutcome: async () => {},
+    })
+    return live
+  })
+  expect(fakeFetch).toHaveBeenCalledTimes(requests + 1)
+  // Request addressing is bounded above. Downstream discovery can independently inspect live IDs.
+  expect(
+    read.mock.calls.filter(([name]) => name === 'current.json').length,
+  ).toBeLessThanOrEqual(2)
+  const item = await fixture.query.scrapeJobItem.findFirst({
+    where: eq(schema.scrapeJobItem.jobId, job.id),
+  })
+  expect(item?.status, item?.message).toBe('succeeded')
+  if (!item) throw new Error('Expected forced album job item')
+  expect(item.payload).toMatchObject({
+    releaseGroup: group,
+    catalogueAttempts: [
+      { purpose: 'forced-album-address', externalId: groupId },
+    ],
+  })
+  expect(
+    await fixture.query.providerCurrentState.findFirst({
+      where: and(
+        eq(schema.providerCurrentState.mediaItemId, albumId),
+        eq(schema.providerCurrentState.provider, provider),
+      ),
+    }),
+  ).toMatchObject({ lastScrapedAt: expect.any(Date) })
+  await fixture
+    .update(schema.providerReference)
+    .set({ externalId: albumGroupId })
+    .where(
+      and(
+        eq(schema.providerReference.mediaItemId, albumId),
+        eq(schema.providerReference.provider, provider),
+      ),
+    )
+  const scope = {
+    jobId: job.id,
+    jobItemId: item.id,
+    artistId: null,
+    attempt: item.attemptCount,
+  }
+  const replay = await readProviderReplayJobScope(scope)
+  if (!replay) throw new Error('Missing forced replay context')
+  expect(
+    await reconstructProviderReplayContext(scope, replay, [
+      { phase: 'media', artistId: null },
+    ]),
+  ).toMatchObject({
+    inputs: [
+      {
+        context: {
+          existingReferences: expect.arrayContaining([
+            expect.objectContaining({
+              referenceType: 'release-group',
+              externalId: groupId,
+              metadata: {
+                sourceProvider: provider,
+                identifiedBy: 'musicbrainz-core',
+              },
+            }),
+          ]),
+        },
+      },
+    ],
+  })
+  expect(fakeFetch).toHaveBeenCalledTimes(requests + 1)
 })
 
 it('reads catalogue evidence for an existing album, then uses live reads for gaps and a requested refresh', async () => {

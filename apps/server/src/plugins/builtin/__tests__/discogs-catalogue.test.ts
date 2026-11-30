@@ -246,6 +246,19 @@ describe('Discogs catalogue in the regular scrape', () => {
     expect(result.normalized.references).toMatchObject([
       { referenceType: 'master', externalId: '11' },
     ])
+    vi.mocked(readDiscogsCatalogue).mockResolvedValue(undefined)
+    input.request.mockResolvedValueOnce(Response.json(master))
+    input.request.mockResolvedValueOnce(
+      Response.json({ ...release, community }),
+    )
+    await scrape({
+      ...input,
+      existingReferences: [],
+      lookupMusicBrainzCatalogue: lookup,
+    })
+    expect(
+      input.request.mock.calls.map(([url]) => new URL(String(url)).pathname),
+    ).toEqual(['/masters/11', '/releases/22'])
   })
   it('uses the main release from the snapshot and preserves edition-scoped live values', async () => {
     const input = context('master')

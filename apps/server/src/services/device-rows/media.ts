@@ -42,7 +42,7 @@ import {
 } from '../music-tags'
 import { recordingGroupKeys, recordingPeerIds } from '../recording-groups'
 import { loadTracks } from '../tracks'
-import { redundantLastfmTrackIds } from '../track-values'
+import { redundantLastfmTrackIds, trackProviderRows } from '../track-values'
 import {
   anyId,
   epochMicroseconds,
@@ -249,6 +249,21 @@ function mediaProjection(
   const parts: ProjectionPart[] = []
   for (const field of fields) {
     const { key } = field
+    if (entity === 'track' && key === 'provider') {
+      const rows = trackProviderRows(sql`media_item.media_type = 'track'`, ids)
+      parts.push(
+        { path: 'text.provider', rows: textValues(rows, ids) },
+        {
+          path: 'sort.provider',
+          rows: orderValue(
+            key,
+            sql`select id as media_item_id, min(value) as name from (${rows}) providers group by id`,
+            ids,
+          ),
+        },
+      )
+      continue
+    }
     if (field.type !== 'text') {
       const value = numericExpression(key, entity)
       scalars.push([

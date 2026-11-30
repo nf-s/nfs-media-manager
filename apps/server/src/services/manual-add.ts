@@ -74,6 +74,7 @@ import {
   observeSpotifySearchResults,
 } from './music-catalog-observations'
 import {
+  lookupSpotifyCatalogAlbum,
   lookupSpotifyCatalogTrack,
   normalizeSpotifyCatalogTrack,
   projectSpotifyCatalogAlbums,
@@ -81,6 +82,7 @@ import {
   searchSpotifyCatalogTrackPage,
   searchSpotifyCatalogTracks,
   type SpotifySearchObservation,
+  type SpotifyAlbumLookupInput,
 } from './provider-search-task-replay'
 import {
   appendProviderTaskReplayStep,
@@ -658,11 +660,13 @@ export async function searchManualMedia(
     assertActive,
     jobId,
     subjectId,
+    albumLookup,
     userId = null,
   }: {
     assertActive?: () => Promise<void>
     jobId?: string
     subjectId?: string
+    albumLookup?: Omit<SpotifyAlbumLookupInput, 'market'>
     userId?: string | null
   } = {},
 ) {
@@ -675,6 +679,20 @@ export async function searchManualMedia(
       async ({ secrets, request }, plugin) => {
         const market = spotifyMarket(secrets)
         const token = await spotifyClientToken(secrets, request)
+        if (albumLookup) {
+          const input = { ...albumLookup, ...market }
+          const lookup = jobId
+            ? await catalogJobRequest(
+                jobId,
+                LASTFM_SPOTIFY_SEARCH_TASK,
+                { operation: 'album-lookup', args: input },
+                plugin,
+                secrets,
+                assertActive,
+              )
+            : request
+          return lookupSpotifyCatalogAlbum(lookup, token, input)
+        }
         const input = { ...market, query: options.q, page: options.page }
         const lookup = jobId
           ? await catalogJobRequest(
@@ -739,6 +757,7 @@ export async function searchManualMedia(
               mediaItemId: id,
               kind: 'album',
               value: item.external_ids?.upc,
+              ean: item.external_ids?.ean,
               origin,
             },
           ])

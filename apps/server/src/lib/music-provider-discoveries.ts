@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { TidalIdSchema } from '@repo/schemas/tidal'
 import type { JsonValue } from '@repo/media-plugin-sdk'
 import {
   LegacyRymAlbumUrlSchema,
@@ -64,6 +65,7 @@ export type MusicDiscovery = {
   referenceType: string
   externalId?: string
   upc?: string
+  ean?: string
   provisionalKey?: string
   title: string
   ordinal: number
@@ -168,6 +170,11 @@ function albumLink(
     url.hostname === 'open.spotify.com'
       ? path.match(/^\/album\/([A-Za-z0-9]{22})\/?$/)
       : null
+  const tidal = ['tidal.com', 'listen.tidal.com'].includes(url.hostname)
+    ? TidalIdSchema.safeParse(
+        /^\/(?:browse\/)?album\/(\d+)\/?$/.exec(path)?.[1],
+      ).data
+    : undefined
   const discogs = /^(?:www\.)?discogs\.com$/.test(url.hostname)
     ? path.match(/^\/(master|release)\/(\d+)(?:-[^/]+)?\/?$/)
     : null
@@ -182,6 +189,17 @@ function albumLink(
       referenceType: 'spotify',
       externalId: spotify[1],
       title: 'Spotify release',
+      url: url.href,
+      ordinal,
+      relationship,
+    }
+  if (tidal)
+    return {
+      kind: 'album',
+      provider: 'tidal',
+      referenceType: 'album',
+      externalId: tidal,
+      title: 'TIDAL release',
       url: url.href,
       ordinal,
       relationship,
@@ -605,6 +623,7 @@ export function spotifyReleaseObservation(
     referenceType: 'spotify',
     externalId: item.id,
     upc: item.external_ids?.upc,
+    ean: item.external_ids?.ean,
     title: item.name,
     ordinal,
     relationship,
@@ -612,11 +631,12 @@ export function spotifyReleaseObservation(
     date: item.release_date,
     artworkUrl: item.images[0]?.url,
     trackCount: item.total_tracks,
-    details: item.external_ids?.upc
-      ? { upc: item.external_ids.upc }
-      : item.external_ids?.ean
-        ? { ean: item.external_ids.ean }
-        : undefined,
+    details: item.external_ids
+      ? {
+          ...(item.external_ids.upc && { upc: item.external_ids.upc }),
+          ...(item.external_ids.ean && { ean: item.external_ids.ean }),
+        }
+      : undefined,
     credits: item.artists.map(({ id, name }) => ({
       name,
       externalId: SpotifyIdSchema.safeParse(id).data,

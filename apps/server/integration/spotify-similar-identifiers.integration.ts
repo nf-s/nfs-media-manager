@@ -48,6 +48,7 @@ import { SpotifySavedPageSchema } from '@/lib/spotify-api'
 import { observeSpotifySavedAlbumPage } from '@/services/album-import-observations'
 import { createTaskJob, getJob, processQueuedJobs } from '@/services/jobs'
 import { recoverStoredSpotifyAlbumUpcs } from '@/services/spotify-album-upc-recovery'
+import { searchSpotifyCode } from '@/services/spotify-code-search'
 import { searchMatchCandidates } from '@/services/find-match'
 
 const spotifyId = (n: number) => `fixturespotify${String(n).padStart(8, '0')}`
@@ -95,8 +96,11 @@ beforeAll(async () => {
         return Response.json({
           albums: {
             items: [
-              { ...spotifyAlbum(10), external_ids: { upc: returnedUpc } },
               spotifyAlbum(11),
+              {
+                ...spotifyAlbum(10),
+                external_ids: { upc: returnedUpc, ean: searchedUpc },
+              },
             ],
           },
         })
@@ -198,7 +202,7 @@ async function lookup(kind: 'album' | 'track', code: string) {
   return job.id
 }
 
-it('records the returned UPC and artist ID on the Spotify album edition', async () => {
+it('chooses the coded Spotify album and records its UPC, EAN and artist ID', async () => {
   const jobId = await lookup('album', searchedUpc)
   const found = await references('album', 10)
   const unknown = await references('album', 11)
@@ -211,6 +215,20 @@ it('records the returned UPC and artist ID on the Spotify album edition', async 
       responseId: expect.any(String),
     },
   })
+  expect(found.references).toContainEqual({
+    referenceType: 'ean',
+    externalId: searchedUpc,
+    metadata: {
+      source: 'spotify-code-search',
+      jobId,
+      responseId: expect.any(String),
+    },
+  })
+  const [lookupRow] = await fixture
+    .select()
+    .from(schema.spotifyCodeLookup)
+    .where(eq(schema.spotifyCodeLookup.scrapeJobId, jobId))
+  expect(lookupRow?.spotifyId).toBe(spotifyId(10))
   expect(unknown.references.map(({ referenceType }) => referenceType)).toEqual([
     'spotify',
   ])
@@ -219,6 +237,45 @@ it('records the returned UPC and artist ID on the Spotify album edition', async 
     promoteCatalogMediaInTransaction(tx, found.id),
   )
   expect((await references('album', 10)).references).toEqual(found.references)
+})
+
+it('matches EAN-only or a lone uncoded result and leaves conflicting Spotify albums unresolved', async () => {
+  type Entry = ReturnType<typeof spotifyAlbum> & {
+    external_ids?: { upc?: string; ean?: string }
+  }
+  const resolve = (items: Entry[]) =>
+    searchSpotifyCode(
+      async () => Response.json({ albums: { items } }),
+      'fixture-token',
+      { kind: 'album', code: searchedUpc },
+    )
+  expect(
+    await resolve([
+      { ...spotifyAlbum(10), external_ids: { ean: searchedUpc } },
+      { ...spotifyAlbum(11), external_ids: { upc: '000000000049' } },
+    ]),
+  ).toMatchObject({ album: { spotifyId: spotifyId(10) } })
+  expect(await resolve([spotifyAlbum(10)])).toMatchObject({
+    album: { spotifyId: spotifyId(10) },
+  })
+  expect(await resolve([spotifyAlbum(10), spotifyAlbum(11)])).toEqual({
+    kind: 'album',
+    album: null,
+  })
+  expect(
+    await resolve([
+      { ...spotifyAlbum(10), external_ids: { upc: returnedUpc } },
+      { ...spotifyAlbum(11), external_ids: { ean: searchedUpc } },
+    ]),
+  ).toEqual({ kind: 'album', album: null })
+  expect(
+    await resolve([
+      {
+        ...spotifyAlbum(10),
+        external_ids: { upc: returnedUpc, ean: '0000000000049' },
+      },
+    ]),
+  ).toEqual({ kind: 'album', album: null })
 })
 
 it('retains the UPC of a saved Spotify album preview with its exact edition', async () => {
@@ -280,6 +337,21 @@ it('keeps a Find match UPC on the exact Spotify result with its saved response',
   ).toBe(0)
 })
 
+it('marks a vetted legacy Spotify album URL as the current Find Match choice', async () => {
+  await fixture
+    .update(schema.album)
+    .set({ spotifyUrl: 'https://open.spotify.com/album/' + spotifyId(13) })
+    .where(eq(schema.album.mediaItemId, 'album-seed'))
+  const result = await searchMatchCandidates({
+    kind: 'album',
+    provider: 'spotify',
+    id: 'album-seed',
+  })
+  expect(result.items).toMatchObject([
+    { externalId: spotifyId(13), current: true },
+  ])
+})
+
 it('records each returned ISRC only on its own Spotify track and preserves release credits', async () => {
   await lookup('track', searchedIsrc)
   const matching = await references('track', 1)
@@ -309,7 +381,7 @@ it('records each returned ISRC only on its own Spotify track and preserves relea
   expect((await references('track', 1)).references).toEqual(matching.references)
 })
 
-it('recovers UPCs by exact Spotify album ID from a bounded retained response', async () => {
+it('recovers EAN-only barcodes by exact Spotify album ID from a bounded retained response', async () => {
   const albumId = await fixture.transaction((tx) =>
     observeCatalogMedia(
       tx,
@@ -327,6 +399,23 @@ it('recovers UPCs by exact Spotify album ID from a bounded retained response', a
       },
     ),
   )
+  await fixture.transaction((tx) =>
+    observeCatalogMedia(
+      tx,
+      {
+        kind: 'album',
+        title: 'Fixture Conflicting Spotify Album',
+        provider: 'spotify',
+        referenceType: 'spotify',
+        externalId: spotifyId(32),
+      },
+      {
+        provider: 'spotify',
+        operation: 'fixture',
+        occurrenceKey: 'conflicting-barcodes',
+      },
+    ),
+  )
   const jobId = 'fixture-older-upc-job'
   const responseId = 'zz-fixture-older-upc-response'
   await fixture.insert(schema.scrapeJob).values({
@@ -339,8 +428,12 @@ it('recovers UPCs by exact Spotify album ID from a bounded retained response', a
   const text = JSON.stringify({
     albums: {
       items: [
-        { ...spotifyAlbum(30), external_ids: { upc: returnedUpc } },
+        { ...spotifyAlbum(30), external_ids: { ean: returnedUpc } },
         { ...spotifyAlbum(31), external_ids: { upc: '0000000000049' } },
+        {
+          ...spotifyAlbum(32),
+          external_ids: { upc: returnedUpc, ean: '0000000000019' },
+        },
       ],
     },
   })
@@ -361,7 +454,7 @@ it('recovers UPCs by exact Spotify album ID from a bounded retained response', a
   const batch = { after: 'response:zz-fixture', limit: 1 }
   const counts = {
     inspected: 1,
-    candidates: 2,
+    candidates: 3,
     pendingReferences: 1,
     next: `response:${responseId}`,
   }
@@ -380,13 +473,18 @@ it('recovers UPCs by exact Spotify album ID from a bounded retained response', a
     id: albumId,
     references: expect.arrayContaining([
       {
-        referenceType: 'upc',
+        referenceType: 'ean',
         externalId: returnedUpc,
         metadata: { source: 'spotify-upc-recovery', responseId, jobId },
       },
     ]),
   })
   expect((await references('album', 30)).references).toHaveLength(2)
+  expect(
+    (await references('album', 32)).references.map(
+      ({ referenceType }) => referenceType,
+    ),
+  ).toEqual(['spotify'])
   expect(
     await fixture.$count(
       schema.providerReference,

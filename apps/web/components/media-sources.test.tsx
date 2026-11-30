@@ -436,6 +436,56 @@ test('album Sources show stored collection links under their provider', () => {
   assert.doesNotMatch(html, /Collection without a link|Fixture playlist/)
 })
 
+test('album Core Sources show matched series and reported ranks without a live collection', () => {
+  const seriesId = '11111111-1111-4111-8111-111111111111'
+  const album = AlbumDetailSchema.parse({
+    ...albumWithCollections,
+    playlists: [],
+    collectionSources: [],
+  })
+  const html = renderSources(
+    { ...provider, mediaTypes: ['album'] },
+    undefined,
+    album,
+    'sourceProvider=musicbrainz-core',
+    [
+      [
+        ['history', album.id, 'album', 'musicbrainz-matches'],
+        {
+          core: {
+            status: 'automatic',
+            updatedAt: createdAt,
+            evidence: {
+              revision: 'fixture-core-revision',
+              snapshotDate: '2026-01-01',
+              matchedBy: 'release-group',
+              identities: [
+                {
+                  provider: 'musicbrainz',
+                  referenceType: 'release-group',
+                  externalId: seriesId,
+                },
+              ],
+            },
+          },
+          coreSeries: [
+            { id: seriesId, name: 'Stored series fixture', position: 17 },
+          ],
+          liveRecording: null,
+        },
+      ],
+    ],
+  )
+  assert.match(html, /<h4>Collections<\/h4>/)
+  assert.match(
+    html,
+    new RegExp(
+      `https://musicbrainz.org/series/${seriesId}"[^>]*>Stored series fixture</a> · #17`,
+    ),
+  )
+  assert.match(html, /fixture-core-revision/)
+})
+
 test('album Sources link resolved catalog items and original provider releases', () => {
   const album = AlbumDetailSchema.parse({
     ...albumWithCollections,

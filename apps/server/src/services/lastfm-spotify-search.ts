@@ -11,14 +11,22 @@ import {
 } from '@repo/schemas/lastfm'
 import { EnrichmentResultSchema } from '@repo/schemas/job'
 import { ManualMediaSearchResultSchema } from '@repo/schemas/manual-add'
+import {
+  MusicBrainzIdSchema,
+  musicBrainzIdPattern,
+} from '@repo/schemas/musicbrainz-core'
+import { UsableAlbumBarcodeSchema } from '@repo/schemas/provider-identification'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { createStableId } from '@/lib/media-utils'
 import { mediaItem, scrapeJob, scrapeJobLog } from '@/schemas/db'
+import { musicBrainzCatalogueBatchLookup } from './album-catalogue'
 import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
 import { getLastfmAccount, getLastfmGroupTracks } from './lastfm-scrobbles'
 import { prepareManualMediaSearch, searchManualMedia } from './manual-add'
+import { matchCoreIdentity } from './musicbrainz-core-match'
+import type { SpotifyAlbumLookupInput } from './provider-search-task-replay'
 
 type SearchGroup = z.infer<typeof LastfmSpotifySearchGroupSchema>
 const SearchOptionsSchema = LastfmSpotifySearchGroupSchema.extend({
@@ -48,6 +56,93 @@ export function lastfmSpotifyGroupKey(account: string, group: SearchGroup) {
 
 function searchQuery(group: SearchGroup) {
   return `${group.artistName} ${group.albumName}`.slice(0, 200)
+}
+
+type AlbumLookup = Omit<SpotifyAlbumLookupInput, 'market'>
+const EditionFactsSchema = z.object({
+  edition: z.object({
+    date: z
+      .string()
+      .regex(/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/)
+      .optional()
+      .catch(undefined),
+    'track-count': z.number().int().positive().optional().catch(undefined),
+    barcode: UsableAlbumBarcodeSchema.optional().catch(undefined),
+  }),
+})
+
+/** The Last.fm field is untyped. Only a confirmed Core release can select a Spotify edition. */
+async function albumLookupPlan(
+  account: string,
+  group: SearchGroup,
+): Promise<
+  | { kind: 'text' }
+  | { kind: 'review' }
+  | { kind: 'key'; input: AlbumLookup; revision: string; releaseId: string }
+> {
+  const result = await db.execute(sql`
+    select distinct lower(btrim(album_mbid)) as id from lastfm_scrobble
+    where username=${account} and artist_key=${albumNameKey(group.artistName)}
+      and album_key=${albumNameKey(group.albumName)}
+      and btrim(album_mbid) ~* ${musicBrainzIdPattern.source}
+    limit 2
+  `)
+  const ids = z.array(z.object({ id: MusicBrainzIdSchema })).parse(result.rows)
+  const [identity] = ids
+  if (!identity) return { kind: 'text' }
+  if (ids.length !== 1) return { kind: 'review' }
+  const batch = musicBrainzCatalogueBatchLookup('albums')
+  if (!batch) return { kind: 'review' }
+  const editionKey = `edition:${identity.id}`
+  const groupKey = `group:${identity.id}`
+  const rows = await batch([editionKey, groupKey])
+  if (!rows.has(editionKey) || rows.has(groupKey)) return { kind: 'review' }
+  const core = await matchCoreIdentity(
+    {
+      kind: 'album',
+      title: group.albumName,
+      artists: [group.artistName],
+      references: [
+        {
+          referenceType: 'release',
+          externalId: identity.id,
+          isPrimary: true,
+          metadata: { sourceProvider: 'musicbrainz' },
+        },
+      ],
+    },
+    async (key) => rows.get(key) ?? (await batch([key])).get(key) ?? null,
+  )
+  const release = core?.identities.find(
+    ({ provider, referenceType }) =>
+      provider === 'musicbrainz' && referenceType === 'release',
+  )
+  const spotify = core?.identities.find(
+    ({ provider, referenceType }) =>
+      provider === 'spotify' && referenceType === 'album',
+  )
+  const facts = EditionFactsSchema.safeParse(core?.record).data?.edition
+  if (!core || !release || !facts) return { kind: 'review' }
+  const key: AlbumLookup['key'] | undefined = spotify
+    ? { kind: 'id', value: spotify.externalId }
+    : facts.barcode
+      ? { kind: 'barcode', value: facts.barcode }
+      : undefined
+  return key
+    ? {
+        kind: 'key',
+        input: {
+          key,
+          title: core.comparison?.sourceTitle ?? group.albumName,
+          artists: core.comparison?.sourceArtists ?? [group.artistName],
+          ...(facts.date ? { releaseDate: facts.date } : {}),
+          ...(facts['track-count'] ? { trackCount: facts['track-count'] } : {}),
+          ...(facts.barcode ? { barcode: facts.barcode } : {}),
+        },
+        revision: core.revision,
+        releaseId: release.externalId,
+      }
+    : { kind: 'review' }
 }
 
 async function requireAccount() {
@@ -137,24 +232,56 @@ export async function runLastfmSpotifySearch(
         }
       throw error
     }
-    await context.activity('Searching Spotify for the album')
+    const lookup = await albumLookupPlan(account, options)
+    if (lookup.kind === 'review')
+      return {
+        outcome: 'complete',
+        message:
+          'Spotify search skipped because the MusicBrainz album evidence does not identify one edition.',
+        noProviderRequests: true,
+        options: { resultCount: 0 },
+      }
+    const query =
+      lookup.kind === 'text'
+        ? options.query
+        : lookup.input.key.kind === 'id'
+          ? `spotify:album:${lookup.input.key.value}`
+          : `upc:${lookup.input.key.value}`
+    await context.activity(
+      lookup.kind === 'key'
+        ? 'Checking the Spotify edition'
+        : 'Searching Spotify for the album',
+    )
     const result = await searchManualMedia(
-      { mediaType: 'album', q: options.query, page: 1 },
+      {
+        mediaType: 'album',
+        q: query,
+        page: 1,
+        ...(lookup.kind === 'key' ? { exactMembership: true } : {}),
+      },
       {
         assertActive: context.assertActive,
         jobId: context.jobId,
         subjectId: options.groupKey,
+        ...(lookup.kind === 'key' ? { albumLookup: lookup.input } : {}),
       },
     )
     if (!(await context.isActive())) return { outcome: 'stopped' }
     return {
       outcome: 'complete',
       message: `Spotify search returned ${result.items.length} albums.`,
-      options: { resultCount: result.items.length },
+      options: {
+        query,
+        resultCount: result.items.length,
+        ...(lookup.kind === 'key'
+          ? {
+              musicbrainzReleaseId: lookup.releaseId,
+              catalogueRevision: lookup.revision,
+            }
+          : {}),
+      },
       metadata: {
-        diagnostics: [
-          { kind: LASTFM_SPOTIFY_SEARCH_TASK, query: options.query, result },
-        ],
+        diagnostics: [{ kind: LASTFM_SPOTIFY_SEARCH_TASK, query, result }],
       },
     }
   } catch (error) {

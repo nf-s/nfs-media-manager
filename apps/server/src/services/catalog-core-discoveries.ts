@@ -1,13 +1,26 @@
+import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
 import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { PluginReference } from '@repo/media-plugin-sdk'
+import { musicBrainzIdPattern } from '@repo/schemas/musicbrainz-core'
 import { albumNameSearchKey } from '@/plugins/builtin/album-provider-helpers'
-import { createAlbumMatchRejectionPredicate } from '@/lib/album-match-identities'
+import {
+  createAlbumMatchRejectionPredicate,
+  spotifyAlbumReferenceTypes,
+} from '@/lib/album-match-identities'
+import { spotifyTrackReferenceTypes } from '@/lib/musicbrainz-reference-identities'
 import type { db } from '@/lib/db'
 import type { providerReference } from '@/schemas/db'
 import { musicBrainzCatalogueBatchLookup } from './album-catalogue'
 import { readAlbumMatchRejectionsForItems } from './album-match-rejections'
 import type { CatalogMedia } from './catalog-discoveries'
+import {
+  acceptedRecordingReference,
+  effectiveRecordingIdentity,
+  effectiveRecordingMbid,
+  isRecordingMbidReference,
+  recordingMbidCandidates,
+} from './effective-recording-mbid'
 import {
   coreProvider,
   matchCoreIdentity,
@@ -142,12 +155,15 @@ export async function resolveCoreArtistCredits(
       if (!match) return
       results.set(native, { match })
       for (const item of match.identities)
-        keys.push({
-          native,
-          provider: item.provider,
-          ref: item.referenceType,
-          value: item.externalId,
-        })
+        for (const provider of item.provider === 'musicbrainz'
+          ? ['musicbrainz', 'lastfm']
+          : [item.provider])
+          keys.push({
+            native,
+            provider,
+            ref: item.referenceType,
+            value: item.externalId,
+          })
     }),
   )
   if (!keys.length) return results
@@ -156,10 +172,12 @@ export async function resolveCoreArtistCredits(
       select * from jsonb_to_recordset(${JSON.stringify(keys)}::jsonb) as k(native text, provider text, ref text, value text)
     ), owners as (
       select k.native, coalesce(a.merged_into_id,a.id) id from keys k join artist a
-        on (a.catalog_provider,a.catalog_external_id)=(k.provider,k.value)
+        on a.catalog_provider=k.provider and case when k.provider in ('musicbrainz','lastfm')
+          then lower(btrim(a.catalog_external_id))=k.value else a.catalog_external_id=k.value end
       union
       select k.native, coalesce(a.merged_into_id,a.id) from keys k join artist_provider_snapshot s
-        on s.provider=k.provider and s.normalized_data->>'externalId'=k.value
+        on s.provider=k.provider and case when k.provider in ('musicbrainz','lastfm')
+          then lower(btrim(s.normalized_data->>'externalId'))=k.value else s.normalized_data->>'externalId'=k.value end
       join artist_provider_current_state cs on (cs.artist_id,cs.provider,cs.latest_snapshot_id)=(s.artist_id,s.provider,s.id)
       join artist a on a.id=s.artist_id
       union
@@ -178,10 +196,16 @@ export async function resolveCoreArtistCredits(
     ) or exists (
       select 1 from artist_provider_current_state cs join artist_provider_snapshot s on cs.latest_snapshot_id=s.id
       join keys k on k.native=o.native and k.provider=cs.provider
-      where cs.artist_id=o.id and s.normalized_data->>'externalId'<>k.value
+      where cs.artist_id=o.id and case when k.provider in ('musicbrainz','lastfm')
+        then btrim(s.normalized_data->>'externalId') ~* ${musicBrainzIdPattern.source}
+          and lower(btrim(s.normalized_data->>'externalId'))<>k.value
+        else s.normalized_data->>'externalId'<>k.value end
     ) or exists (
       select 1 from artist a join keys k on k.native=o.native and k.provider=a.catalog_provider
-      where a.id=o.id and a.catalog_external_id<>k.value
+      where a.id=o.id and case when k.provider in ('musicbrainz','lastfm')
+        then btrim(a.catalog_external_id) ~* ${musicBrainzIdPattern.source}
+          and lower(btrim(a.catalog_external_id))<>k.value
+        else a.catalog_external_id<>k.value end
     ) as blocked from owners o`)
   const found = new Set<string>()
   for (const { native, id, blocked } of z
@@ -348,9 +372,9 @@ function identityVariants(identity: CoreIdentity): CoreIdentity[] {
   const { provider, referenceType, externalId } = identity
   const types =
     provider === 'spotify' && referenceType === 'album'
-      ? ['album', 'spotify', 'spotify_album']
+      ? spotifyAlbumReferenceTypes
       : provider === 'spotify' && referenceType === 'track'
-        ? ['track', 'spotify_track', 'spotify']
+        ? spotifyTrackReferenceTypes
         : [referenceType]
   return [
     ...types.map((type) => ({ provider, referenceType: type, externalId })),
@@ -362,7 +386,31 @@ function identityVariants(identity: CoreIdentity): CoreIdentity[] {
           : provider + '-' + referenceType,
       externalId,
     },
+    ...(provider === 'musicbrainz' &&
+    ['release', 'release-group'].includes(referenceType)
+      ? [
+          {
+            provider: 'sonovault',
+            referenceType: 'musicbrainz-' + referenceType,
+            externalId,
+          },
+        ]
+      : []),
+    ...((provider === 'spotify' || provider === 'tidal') &&
+    referenceType === 'track'
+      ? [
+          {
+            provider: 'sonovault',
+            referenceType: provider + '-track',
+            externalId,
+          },
+        ]
+      : []),
   ]
+}
+
+function primaryCredits(media: CatalogMedia) {
+  return media.credits?.filter(({ role }) => !role || role === 'artist') ?? []
 }
 
 /** Look for one existing owner of a corroborated identity. Keep negative and manual
@@ -370,6 +418,7 @@ function identityVariants(identity: CoreIdentity): CoreIdentity[] {
 export async function resolveCoreDiscoveries(
   tx: Transaction,
   entries: readonly CatalogMedia[],
+  resolvingScrobbles?: ReadonlyMap<CatalogMedia, [string, string, string]>,
 ) {
   if (entries.length > 100) {
     const found = new Map<CatalogMedia, { id: string; match: CoreMatch }>()
@@ -377,6 +426,7 @@ export async function resolveCoreDiscoveries(
       for (const [media, match] of await resolveCoreDiscoveries(
         tx,
         entries.slice(start, start + 100),
+        resolvingScrobbles,
       ))
         found.set(media, match)
     }
@@ -390,6 +440,8 @@ export async function resolveCoreDiscoveries(
     provider: string
     ref: string
     value: string
+    canonical?: string
+    scrobble?: [string, string, string]
   }[] = []
   const matches = new Map<number, CoreMatch>()
   const namedGroups = new Set<number>()
@@ -434,7 +486,7 @@ export async function resolveCoreDiscoveries(
         {
           kind: media.kind,
           title: media.title,
-          artists: media.credits?.map((c) => c.name) ?? [],
+          artists: primaryCredits(media).map(({ name }) => name),
           references,
           releaseDate: media.releaseDate?.toISOString(),
           durationSec: media.durationSec ?? undefined,
@@ -443,7 +495,16 @@ export async function resolveCoreDiscoveries(
       )
       if (!match) return
       matches.set(pos, match)
-      for (const identity of match.identities) {
+      const identities: (CoreIdentity & { canonical?: string })[] = [
+        ...match.identities,
+        ...(match.redirects ?? []).map((redirect) => ({
+          provider: 'musicbrainz',
+          referenceType: redirect.referenceType,
+          externalId: redirect.externalId,
+          canonical: redirect.canonicalId,
+        })),
+      ]
+      for (const identity of identities) {
         // A group can have several pressings. Sharing it alone cannot identify an edition.
         if (
           (identity.referenceType === 'release-group' ||
@@ -472,6 +533,8 @@ export async function resolveCoreDiscoveries(
             provider: ref.provider,
             ref: ref.referenceType,
             value: ref.externalId,
+            canonical: identity.canonical,
+            scrobble: resolvingScrobbles?.get(media),
           })
       }
     }),
@@ -486,16 +549,51 @@ export async function resolveCoreDiscoveries(
   const owners = await tx.execute(sql`
     with keys as (
       select * from jsonb_to_recordset(${JSON.stringify(keys)}::jsonb)
-        as k(pos int, kind text, provider text, ref text, value text)
+        as k(pos int, kind text, provider text, ref text, value text, canonical text, scrobble text[])
+    ), recording_keys as (
+      select * from keys where kind='track' and provider='musicbrainz' and ref='recording'
+    ), recording_owners as (
+      select k.pos, k.kind, k.value, k.canonical, r.media_item_id as id from recording_keys k join provider_reference r
+        on lower(btrim(r.external_id))=k.value
+      where r.reference_type in ('recording','recording-mbid','musicbrainz-recording')
+        and (${isRecordingMbidReference(sql`r.provider`, sql`r.reference_type`)}
+          or (r.provider=${coreProvider} and r.reference_type='recording'))
+        and ${acceptedRecordingReference(sql`r.metadata`, sql`r.provider`)}
+      union
+      select k.pos, k.kind, k.value, k.canonical, o.media_item_id from recording_keys k join provider_reference_override o
+        on lower(btrim(o.external_id))=k.value where o.provider='musicbrainz' and o.reference_type='recording'
+      union
+      select k.pos, k.kind, k.value, k.canonical, l.track_media_item_id from recording_keys k join lastfm_scrobble s
+        on s.track_mbid is not null and lower(btrim(s.track_mbid))=k.value
+      join lastfm_track_source l using (username,artist_key,track_key)
+      where k.scrobble is distinct from array[s.username,s.artist_key,s.track_key]
     ), owners as (
+      select c.pos, c.kind, c.id from recording_owners c where ${effectiveRecordingMbid(sql`c.id`)} in (c.value,c.canonical)
+      union
       select k.pos, k.kind, r.media_item_id as id from keys k join provider_reference r
         on (r.provider,r.reference_type,r.external_id)=(k.provider,k.ref,k.value)
       where r.metadata->>'verified' is distinct from 'false' and r.metadata->>'rejected' is distinct from 'true'
         and r.metadata->>'superseded' is distinct from 'true'
+        and not (k.provider in ('musicbrainz',${coreProvider}) and k.ref in ('recording','release','release-group'))
+        and not (k.provider='sonovault' and k.ref in ('musicbrainz-release','musicbrainz-release-group'))
+        and (k.provider<>'sonovault' or k.ref not in ('spotify-track','tidal-track') or (
+          r.metadata->'verified'='true'::jsonb and r.metadata->>'inferredByCore' is distinct from 'true'
+        ))
+      union
+      select k.pos, k.kind, r.media_item_id from keys k join provider_reference r
+        on (r.provider,r.reference_type,lower(btrim(r.external_id)))=(k.provider,k.ref,k.value)
+      where r.reference_type in ('release','release-group','musicbrainz-release','musicbrainz-release-group')
+        and (k.provider in ('musicbrainz',${coreProvider}) or (k.provider='sonovault' and r.metadata->'matchedEdition'='true'::jsonb))
+        and r.metadata->>'verified' is distinct from 'false' and r.metadata->>'rejected' is distinct from 'true'
+        and r.metadata->>'superseded' is distinct from 'true' and r.metadata->>'inferredByCore' is distinct from 'true'
       union
       select k.pos,k.kind,o.media_item_id from keys k join provider_reference_override o
-        on (o.provider,o.reference_type,o.external_id)=(k.provider,k.ref,k.value)
-      where not exists (select from provider_reference_override newer where newer.media_item_id=o.media_item_id
+        on (o.provider,o.reference_type)=(k.provider,k.ref) and
+          case when o.provider='musicbrainz' and o.reference_type in ('release','release-group')
+            then lower(btrim(o.external_id))=k.value else o.external_id=k.value end
+      where not (k.provider='musicbrainz' and k.ref='recording')
+        and not (k.provider='sonovault' and k.ref in ('spotify-track','tidal-track'))
+        and not exists (select from provider_reference_override newer where newer.media_item_id=o.media_item_id
         and newer.provider=o.provider and (newer.reference_type=o.reference_type or (o.provider='musicbrainz'
           and o.reference_type in ('release','release-group') and newer.reference_type in ('release','release-group')))
         and (newer.created_at,newer.id)>(o.created_at,o.id))
@@ -504,7 +602,7 @@ export async function resolveCoreDiscoveries(
       where k.provider='spotify' and k.ref='track' and k.kind='track'
       union
       select k.pos, k.kind, a.media_item_id from keys k join album a
-        on substring(a.spotify_url from '/album/([A-Za-z0-9]{22})')=k.value
+        on a.spotify_url is not null and ${spotifyAlbumIdSql(sql`a.spotify_url`)}=k.value
       where k.provider='spotify' and k.ref='album' and k.kind='album'
     )
     select distinct o.pos, m.id from owners o join media_item m on m.id=o.id and m.media_type::text=o.kind
@@ -561,7 +659,7 @@ export async function resolveCoreDiscoveries(
       )
     )
       continue
-    const credits = media.credits ?? []
+    const credits = primaryCredits(media)
     if (
       owner.artists.length &&
       credits.length &&
@@ -624,30 +722,71 @@ export async function resolveCoreDiscoveries(
         provider: ref.provider,
         ref: ref.referenceType,
         value: ref.externalId,
+        equivalents: [
+          ref.externalId,
+          ...(match.redirects ?? [])
+            .filter(
+              (redirect) =>
+                redirect.canonicalId === ref.externalId &&
+                (redirect.referenceType === ref.referenceType ||
+                  `musicbrainz-${redirect.referenceType}` ===
+                    ref.referenceType),
+            )
+            .map(({ externalId }) => externalId),
+        ],
       })),
   )
   const conflictingRows = await tx.execute(sql`
     with expected as (
       select * from jsonb_to_recordset(${JSON.stringify(candidates)}::jsonb)
-        as k(pos int, id text, provider text, ref text, value text)
+        as k(pos int, id text, provider text, ref text, value text, equivalents text[])
+    ), recording_decisions as (
+      select k.pos, k.id from expected k
+      left join lateral ${effectiveRecordingIdentity(sql`k.id`)} active on true
+      where k.provider='musicbrainz' and k.ref='recording' and (
+        not (active.external_id=any(k.equivalents)) or (active.external_id is null and exists (
+          select from (${recordingMbidCandidates(sql`k.id`)}) c where not (c.external_id=any(k.equivalents))
+        )) or (active.manual is distinct from true and exists (
+          select from provider_reference r where r.media_item_id=k.id and r.provider='musicbrainz'
+            and r.reference_type='recording' and lower(btrim(r.external_id))=any(k.equivalents)
+            and r.metadata->>'superseded' is distinct from 'true'
+            and (r.metadata->>'verified'='false' or r.metadata->>'rejected'='true')
+        ))
+      )
     ), decisions as (
+      select pos,id from recording_decisions
+      union
       select k.pos, r.media_item_id as id from expected k join provider_reference r
         on (r.media_item_id,r.provider,r.reference_type)=(k.id,k.provider,k.ref)
-      where r.metadata->>'superseded' is distinct from 'true' and case when r.metadata->>'verified'='false' or r.metadata->>'rejected'='true'
-        then r.external_id=k.value else r.external_id<>k.value end
+      cross join lateral (select case when k.provider in ('musicbrainz',${coreProvider},'sonovault')
+        and k.ref in ('release','release-group','musicbrainz-release','musicbrainz-release-group')
+        then lower(btrim(r.external_id)) else r.external_id end value) stored
+      where r.metadata->>'superseded' is distinct from 'true'
+        and not (k.provider in ('musicbrainz',${coreProvider}) and k.ref='recording')
+        and (k.provider<>'sonovault' or k.ref not in ('musicbrainz-release','musicbrainz-release-group')
+          or r.metadata->'matchedEdition'='true'::jsonb)
+        and (k.provider<>'sonovault' or k.ref not in ('spotify-track','tidal-track') or (
+          r.metadata->>'inferredByCore' is distinct from 'true'
+            and (r.metadata->'verified'='true'::jsonb or r.metadata->>'rejected'='true')
+        ))
+        and case when r.metadata->>'verified'='false' or r.metadata->>'rejected'='true'
+          then stored.value=any(k.equivalents) else not (stored.value=any(k.equivalents)) end
       union
       select k.pos, k.id from expected k cross join lateral (
         select o.external_id from provider_reference_override o
         where (o.media_item_id,o.provider,o.reference_type)=(k.id,k.provider,k.ref)
         order by o.created_at desc,o.id desc limit 1
       ) r
-      where r.external_id<>k.value
+      where not (k.provider='musicbrainz' and k.ref='recording')
+        and not (k.provider='sonovault' and k.ref in ('spotify-track','tidal-track'))
+        and case when k.provider='musicbrainz' and k.ref in ('release','release-group')
+          then not (lower(btrim(r.external_id))=any(k.equivalents)) else r.external_id<>k.value end
       union
       select k.pos,k.id from expected k join library_track t on t.media_item_id=k.id
       where k.provider='spotify' and k.ref='track' and t.spotify_track_id<>k.value
       union
       select k.pos,k.id from expected k join album a on a.media_item_id=k.id
-      where k.provider='spotify' and k.ref='album' and substring(a.spotify_url from '/album/([A-Za-z0-9]{22})')<>k.value
+      where k.provider='spotify' and k.ref='album' and ${spotifyAlbumIdSql(sql`a.spotify_url`)}<>k.value
     ) select distinct pos,id from decisions`)
   const blocked = new Set(
     identityResult
@@ -687,10 +826,12 @@ export async function resolveCoreDiscoveries(
       candidates.some(
         (ref) =>
           ref.pos === pos &&
-          createAlbumMatchRejectionPredicate(
-            ref.provider,
-            decisions,
-          )({ referenceType: ref.ref, externalId: ref.value }),
+          ref.equivalents.some((externalId) =>
+            createAlbumMatchRejectionPredicate(
+              ref.provider,
+              decisions,
+            )({ referenceType: ref.ref, externalId }),
+          ),
       )
     ) {
       conflicts.add(media)

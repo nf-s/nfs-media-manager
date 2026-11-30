@@ -189,6 +189,63 @@ function pillHref(html: string, label: string) {
   )
 }
 
+test('shows the known recording ID on both Sources rows before a MusicBrainz read', () => {
+  const client = new QueryClient()
+  const id = '11111111-1111-4111-8111-111111111111'
+  const matchesKey = ['history', scrobbled.id, 'track', 'musicbrainz-matches']
+  const recording = {
+    externalId: id,
+    manual: false,
+    updatedAt: '2026-10-01T00:00:00.000Z',
+    provider: 'sonovault',
+  }
+  client.setQueryData(['track', scrobbled.id], scrobbled)
+  try {
+    client.setQueryData(matchesKey, {
+      recording,
+      liveRecording: null,
+      liveReadAt: null,
+      core: null,
+    })
+    const html = renderView(
+      client,
+      scrobbled.id,
+      new URLSearchParams('tab=sources'),
+    )
+    assert.equal(html.split('>ID known<').length - 1, 2)
+    assert.equal(
+      html.split('href="https://musicbrainz.org/recording/' + id + '"').length -
+        1,
+      2,
+    )
+    assert.doesNotMatch(html, /dateTime="2026-10-01T00:00:00.000Z"/)
+    client.setQueryData(matchesKey, {
+      recording,
+      liveRecording: null,
+      liveReadAt: null,
+      core: {
+        status: 'dismissed',
+        updatedAt: recording.updatedAt,
+        evidence: {
+          revision: 'fixture',
+          snapshotDate: '2026-10-01',
+          matchedBy: 'recording',
+          identities: [],
+        },
+      },
+    })
+    const dismissed = renderView(
+      client,
+      scrobbled.id,
+      new URLSearchParams('tab=sources'),
+    )
+    assert.equal(dismissed.split('>ID known<').length - 1, 1)
+    assert.match(dismissed, />Dismissed</)
+  } finally {
+    client.clear()
+  }
+})
+
 test('unmatched Last.fm tracks show recorded metadata, listening and an actionable source filter', () => {
   const html = render(scrobbled)
   assert.match(

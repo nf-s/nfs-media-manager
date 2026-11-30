@@ -23,8 +23,11 @@ import {
 } from '@repo/schemas/find-match'
 import { db } from '@/lib/db'
 import {
+  confirmedSpotifyAlbumId,
   createAlbumMatchRejectionPredicate,
   effectiveReferenceOverrides,
+  legacySpotifyAlbumUrlId,
+  type RejectedAlbumIdentity,
 } from '@/lib/album-match-identities'
 import { ServerError } from '@/lib/error'
 import { parseOptionalDate } from '@/lib/media-utils'
@@ -103,7 +106,7 @@ async function currentMediaIdentifiers(
   kind: 'album' | 'film',
   id: string,
   provider: string,
-  isRejectedMatch: ReturnType<typeof createAlbumMatchRejectionPredicate>,
+  rejections: readonly RejectedAlbumIdentity[],
 ) {
   const shared = kind === 'film' ? SHARED_FILM_REFERENCES : []
   const overrides = await db.query.providerReferenceOverride.findMany({
@@ -120,6 +123,27 @@ async function currentMediaIdentifiers(
   const references = await db.query.providerReference.findMany({
     where: (table, operators) => operators.eq(table.mediaItemId, id),
   })
+  if (kind === 'album' && provider === 'spotify') {
+    const album = await db.query.album.findFirst({
+      columns: { spotifyUrl: true },
+      where: (table, operators) => operators.eq(table.mediaItemId, id),
+    })
+    const fallback = legacySpotifyAlbumUrlId(
+      album?.spotifyUrl ?? null,
+      references,
+    )
+    const albumId = confirmedSpotifyAlbumId({
+      spotifyUrl: fallback,
+      references,
+      overrides,
+      rejected: rejections,
+    })
+    return albumId ? new Map([['album', albumId]]) : new Map<string, string>()
+  }
+  const isRejectedMatch = createAlbumMatchRejectionPredicate(
+    provider,
+    rejections,
+  )
   const discardRejected = provider === 'discogs' ? isRejectedMatch : undefined
   const { active, keepStoredReference } = effectiveReferenceOverrides(
     overrides,
@@ -215,7 +239,7 @@ async function searchMedia(
     kind,
     input.id,
     input.provider,
-    isRejectedMatch,
+    rejections,
   )
   const albumCatalogIds =
     kind === 'album'
@@ -303,7 +327,13 @@ async function observeAlbumMatchCandidates(
         SpotifyIdSchema.safeParse(candidate.externalId).success
       )
         await recordSpotifyCatalogCodes(tx, [
-          { mediaItemId: id, kind: 'album', value: candidate.upc, origin },
+          {
+            mediaItemId: id,
+            kind: 'album',
+            value: candidate.upc,
+            ean: candidate.ean,
+            origin,
+          },
         ])
       ids.set(`${candidate.referenceType}:${candidate.externalId}`, id)
     }

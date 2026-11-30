@@ -1,3 +1,4 @@
+import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
 import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
@@ -50,7 +51,7 @@ const legacyHidden = (alias: string) =>
 const visible = (alias: string) =>
   sql`${sql.raw(`${alias}.in_library`)} and not (${legacyHidden(alias)})`
 
-const spotifyAlbumIdFromUrl = sql`substring(a.spotify_url from '/album/([A-Za-z0-9]{22})')`
+const spotifyAlbumIdFromUrl = spotifyAlbumIdSql(sql`a.spotify_url`)
 
 function toItem(row: z.infer<typeof LibraryRowSchema>): SimilarLibraryItem {
   return {
@@ -69,9 +70,18 @@ function toItem(row: z.infer<typeof LibraryRowSchema>): SimilarLibraryItem {
 
 function collect(rows: unknown[]) {
   const items = new Map<string, SimilarLibraryItem>()
-  for (const row of z.array(LibraryRowSchema).parse(rows))
-    if (!items.has(row.code)) items.set(row.code, toItem(row))
-  return items
+  const ambiguous = new Set<string>()
+  for (const row of z
+    .array(LibraryRowSchema.extend({ conflicting: z.boolean().optional() }))
+    .parse(rows)) {
+    if (ambiguous.has(row.code)) continue
+    const existing = items.get(row.code)
+    if (row.conflicting || (existing && existing.id !== row.id)) {
+      items.delete(row.code)
+      ambiguous.add(row.code)
+    } else if (!existing) items.set(row.code, toItem(row))
+  }
+  return { items, ambiguous }
 }
 
 const LibraryMembershipRowSchema = LibraryRowSchema.extend({
@@ -86,6 +96,7 @@ const LibraryMembershipRowSchema = LibraryRowSchema.extend({
 function collectMembership(rows: unknown[]) {
   const visible = new Map<string, SimilarLibraryItem>()
   const hidden = new Set<string>()
+  const ambiguous = new Set<string>()
   const evidence = new Map<string, TidalSimilarItem['libraryMatch']>()
   type OwnerEvidence = {
     inferred: boolean
@@ -105,7 +116,14 @@ function collectMembership(rows: unknown[]) {
       ownersByCode.set(row.code, owners)
     }
     if (row.hidden) hidden.add(row.code)
-    else if (row.in_library && !visible.has(row.code)) {
+    else if (row.in_library && !ambiguous.has(row.code)) {
+      const prior = visible.get(row.code)
+      if (prior && prior.id !== row.id) {
+        ambiguous.add(row.code)
+        visible.delete(row.code)
+        evidence.delete(row.code)
+        continue
+      }
       visible.set(row.code, toItem(row))
       const match = TidalSimilarItemSchema.shape.libraryMatch.safeParse(
         row.matched_by,
@@ -113,20 +131,20 @@ function collectMembership(rows: unknown[]) {
       if (match) evidence.set(row.code, match)
     }
   }
-  return { visible, hidden, evidence, ownersByCode }
+  return { visible, hidden, evidence, ownersByCode, ambiguous }
 }
 
 /**
  * Library tracks by ISRC reference, or library albums by UPC reference with
  * leading zeros ignored, keyed by the code as given (an ISRC, or a UPC key
- * without leading zeros). The earliest library item wins.
+ * without leading zeros). Multiple visible owners leave the code unresolved.
  */
 export async function libraryItemsByCode(
   database: Reader,
   kind: TidalSimilarKind,
   codes: readonly string[],
-): Promise<Map<string, SimilarLibraryItem>> {
-  if (!codes.length) return new Map()
+) {
+  if (!codes.length) return collect([])
   if (kind === 'track') {
     const result = await database.execute(sql`
       select r.external_id as code, m.id, m.title,
@@ -138,6 +156,9 @@ export async function libraryItemsByCode(
       join library_track lt on lt.media_item_id = m.id
       left join media_item am on am.id = lt.album_media_item_id
       where r.reference_type = 'isrc'
+        and r.metadata->>'verified' is distinct from 'false'
+        and r.metadata->>'rejected' is distinct from 'true'
+        and r.metadata->>'superseded' is distinct from 'true'
         and r.external_id = any(${sql.param([...codes])}::text[])
         and ${visible('m')}
       order by m.created_at, m.id`)
@@ -150,11 +171,22 @@ export async function libraryItemsByCode(
   const result = await database.execute(sql`
     select r.external_id as code, m.id, m.title, m.artwork_url,
       ${spotifyAlbumIdFromUrl} as spotify_id, null as album_id,
-      null as album_title, null as album_name, a.track_count
+      null as album_title, null as album_name, a.track_count,
+      exists (
+        select from provider_reference other where other.media_item_id=r.media_item_id
+          and other.provider=r.provider and other.reference_type in ('upc','ean')
+          and other.external_id ~ '^[0-9]{8,14}$' and other.external_id ~ '[1-9]'
+          and lpad(other.external_id,14,'0') <> lpad(r.external_id,14,'0')
+          and other.metadata->>'verified' is distinct from 'false'
+          and other.metadata->>'rejected' is distinct from 'true'
+          and other.metadata->>'superseded' is distinct from 'true') as conflicting
     from provider_reference r
     join media_item m on m.id = r.media_item_id and m.media_type = 'album'
     join album a on a.media_item_id = m.id
-    where r.reference_type = 'upc'
+    where r.reference_type in ('upc', 'ean')
+      and r.metadata->>'verified' is distinct from 'false'
+      and r.metadata->>'rejected' is distinct from 'true'
+      and r.metadata->>'superseded' is distinct from 'true'
       and r.external_id = any(${sql.param(variants.map(({ variant }) => variant))}::text[])
       and ${visible('m')}
     order by m.created_at, m.id`)
@@ -336,6 +368,8 @@ export async function mapSuggestions(
     const catalogCoreMatched = Boolean(activeOwner?.inferred)
     const coreSpotifyCorroborated = Boolean(activeOwner?.coreSpotify)
     const preventFallbackMatch =
+      byTidalId.ambiguous.has(suggestion.tidalId) ||
+      Boolean(key && byCode.ambiguous.has(key)) ||
       catalogCoreMatched ||
       coreSpotifyCorroborated ||
       activeOwner?.conflict ||
@@ -343,7 +377,8 @@ export async function mapSuggestions(
     const lookup = key && !preventFallbackMatch ? lookups.get(key) : undefined
     const spotify = SpotifyCodeMatchSchema.safeParse(lookup?.result)
     const tidal = byTidalId.visible.get(suggestion.tidalId)
-    const code = key && !preventFallbackMatch ? byCode.get(key) : undefined
+    const code =
+      key && !preventFallbackMatch ? byCode.items.get(key) : undefined
     const spotifyId = lookup?.spotifyId
     const spotifyLibrary = spotifyId
       ? bySpotifyId.visible.get(spotifyId)

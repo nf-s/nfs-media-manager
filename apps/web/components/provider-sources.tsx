@@ -817,7 +817,8 @@ export function ProviderSources({
           const stored = storedCandidates(row)
           const findMatchAction = stored.length
             ? 'Choose'
-            : match?.label === 'Needs ID' && row.findMatch
+            : (match?.label === 'Needs ID' || match?.label === 'ID known') &&
+                row.findMatch
               ? 'Find match'
               : null
           const body: ReactNode[] = []

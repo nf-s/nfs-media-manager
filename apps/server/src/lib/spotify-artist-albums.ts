@@ -26,7 +26,7 @@ const ReleaseSchema = z.object({
   release_date: z.string().optional(),
   total_tracks: z.number().int().nonnegative().optional(),
   external_ids: z
-    .object({ upc: UpcSchema.optional() })
+    .object({ upc: UpcSchema.optional(), ean: UpcSchema.optional() })
     .optional()
     .catch(undefined),
 })
@@ -97,6 +97,7 @@ export function parseSpotifyArtistAlbumPage(
         releaseDate: releaseDate(release.release_date),
         trackCount: release.total_tracks,
         ...(release.external_ids?.upc ? { upc: release.external_ids.upc } : {}),
+        ...(release.external_ids?.ean ? { ean: release.external_ids.ean } : {}),
         credits,
         primary,
         relationshipRole:

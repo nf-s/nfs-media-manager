@@ -110,6 +110,24 @@ describe('TIDAL album lookup', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
+  it('uses Spotify EAN and leaves conflicting Spotify codes unresolved', async () => {
+    const ean = {
+      ...upcReference(),
+      referenceType: 'ean',
+      externalId: '0' + tidalUpc,
+    }
+    const input = context([ean])
+    const request = respond(input, simpleAlbum())
+    await scrape(input)
+    expect(urlOf(request, 1).searchParams.get('filter[barcodeId]')).toBe(
+      ean.externalId,
+    )
+    const conflicting = context([ean, upcReference('999999999999')])
+    const unused = respond(conflicting)
+    await expect(scrape(conflicting)).rejects.toThrow('Several album barcodes')
+    expect(unused).not.toHaveBeenCalled()
+  })
+
   it('throws without a Spotify UPC and without a TIDAL album ID', async () => {
     await expect(scrape(context([]))).rejects.toThrow('needs the album UPC')
   })
@@ -343,7 +361,7 @@ describe('TIDAL album matching', () => {
 
   it('reports not found when the only album is rejected', async () => {
     const input = context()
-    input.isRejectedMatch = () => true
+    input.isRejectedMatch = (reference) => reference.referenceType === 'album'
     respond(input, simpleAlbum())
     await expect(scrape(input)).rejects.toBeInstanceOf(
       ProviderItemNotFoundError,

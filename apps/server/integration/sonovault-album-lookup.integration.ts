@@ -688,6 +688,109 @@ describe('Sonovault album lookup through the queue, with offline HTTP', () => {
     expect((await getSonovaultAlbumState(albumId)).lookup).toBeNull()
   })
 
+  it.each(['prior lookup', 'confirmed native reference'])(
+    'reads the known release directly from a %s while track lookups are still pending',
+    async (source) => {
+      if (source === 'prior lookup') {
+        await databaseClient.insert(schema.sonovaultAlbumLookup).values({
+          mediaItemId: albumId,
+          status: 'confirmed',
+          releaseId: '8102',
+          editionId: '501',
+          confirmedBy: ['spotify-album'],
+          lookedUpAt: new Date('2010-01-01T00:00:00Z'),
+        })
+      } else {
+        await databaseClient.insert(schema.providerReference).values({
+          id: 'confirmed-native-sonovault-release',
+          mediaItemId: albumId,
+          provider: 'sonovault',
+          referenceType: 'sonovault-release',
+          externalId: '8102',
+          isPrimary: true,
+          metadata: {
+            responseId: 'native-receipt',
+            jobId: 'native-job',
+            editionId: 501,
+            url: null,
+            fetchedAt: '2026-01-01T00:00:00Z',
+            matchedEdition: false,
+            confirmedBy: ['spotify-album'],
+          },
+        })
+      }
+      await queueSonovaultAlbumLookups(
+        { albumIds: [albumId], refresh: true },
+        userId,
+      )
+      await runQueued()
+      expect(requested()).toEqual([
+        '/v1/releases/8102',
+        '/v1/releases/8102?edition=501',
+      ])
+      expect((await getSonovaultAlbumState(albumId)).lookup).toMatchObject({
+        status: 'confirmed',
+        releaseId: '8102',
+        editionId: '501',
+      })
+    },
+  )
+
+  it.each(['unconfirmed', 'rejected'])(
+    'does not use an %s Sonovault release as a direct lookup',
+    async (state) => {
+      if (state === 'rejected')
+        await databaseClient.insert(schema.sonovaultAlbumLookup).values({
+          mediaItemId: albumId,
+          status: 'confirmed',
+          releaseId: '8102',
+          lookedUpAt: new Date('2010-01-01T00:00:00Z'),
+        })
+      await databaseClient.insert(schema.providerReference).values({
+        id: 'unchecked-native-sonovault-release',
+        mediaItemId: albumId,
+        provider: 'sonovault',
+        referenceType: 'sonovault-release',
+        externalId: '8102',
+        isPrimary: true,
+        metadata: state === 'rejected' ? { rejected: true } : {},
+      })
+      await queueSonovaultAlbumLookups(
+        { albumIds: [albumId], refresh: true },
+        userId,
+      )
+      await runQueued()
+      expect(requested()).toEqual([])
+    },
+  )
+
+  it('requires the current manual Spotify edition before accepting a stored Sonovault release again', async () => {
+    await databaseClient.insert(schema.sonovaultAlbumLookup).values({
+      mediaItemId: albumId,
+      status: 'confirmed',
+      releaseId: '8102',
+      confirmedBy: ['spotify-album'],
+      lookedUpAt: new Date('2010-01-01T00:00:00Z'),
+    })
+    await databaseClient.insert(schema.providerReferenceOverride).values({
+      id: 'different-spotify-edition',
+      mediaItemId: albumId,
+      provider: 'spotify',
+      referenceType: 'album',
+      externalId: 'A123456789012345678902',
+    })
+    await queueSonovaultAlbumLookups(
+      { albumIds: [albumId], refresh: true },
+      userId,
+    )
+    await runQueued()
+    expect(requested()).toEqual(['/v1/releases/8102'])
+    expect((await getSonovaultAlbumState(albumId)).lookup).toMatchObject({
+      status: 'not_found',
+      miss: 'not-confirmed',
+    })
+  })
+
   it('offers Sonovault IDs where the album has no Discogs or MusicBrainz match', async () => {
     await databaseClient
       .delete(schema.providerReference)

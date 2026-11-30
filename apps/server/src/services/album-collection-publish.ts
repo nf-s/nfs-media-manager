@@ -10,10 +10,12 @@ import type {
   PluginNormalizedResult,
 } from '@repo/media-plugin-sdk'
 import {
+  albumReferenceAddress,
   confirmedSpotifyAlbumId,
   createAlbumMatchRejectionPredicate,
   effectiveReferenceOverrides,
   isAcceptedAlbumReference,
+  isMusicBrainzAlbumReference,
   type RejectedAlbumIdentity,
 } from '@/lib/album-match-identities'
 import { albumNameKey } from '@/lib/album-import-candidates'
@@ -317,7 +319,9 @@ async function readCandidates(
         eq(providerReferenceOverride.provider, provider),
         eq(providerReferenceOverride.referenceType, type),
         inArray(
-          providerReferenceOverride.externalId,
+          isMusicBrainzAlbumReference({ provider, referenceType: type })
+            ? sql<string>`lower(btrim(${providerReferenceOverride.externalId}))`
+            : sql<string>`${providerReferenceOverride.externalId}`,
           groups.map(({ externalId }) => externalId),
         ),
       ),
@@ -416,8 +420,11 @@ async function readCandidates(
     })
   for (const credit of credits)
     candidates.get(credit.id)?.display.artists.push(credit.name)
-  for (const ref of references)
-    candidates.get(ref.mediaItemId)?.references.push(ref)
+  for (const ref of references) {
+    const externalId = albumReferenceAddress(ref)
+    if (externalId)
+      candidates.get(ref.mediaItemId)?.references.push({ ...ref, externalId })
+  }
   const histories = new Map<string, typeof overrides>()
   for (const ref of overrides) {
     const key = JSON.stringify([ref.mediaItemId, ref.provider])
@@ -428,9 +435,12 @@ async function readCandidates(
   for (const history of histories.values()) {
     const first = history[0]
     if (first)
-      candidates
-        .get(first.mediaItemId)
-        ?.overrides.push(...effectiveReferenceOverrides(history).active)
+      candidates.get(first.mediaItemId)?.overrides.push(
+        ...effectiveReferenceOverrides(history).active.flatMap((ref) => {
+          const externalId = albumReferenceAddress(ref)
+          return externalId ? [{ ...ref, externalId }] : []
+        }),
+      )
   }
   for (const candidate of candidates.values())
     candidate.spotifyId = confirmedSpotifyAlbumId(candidate)
@@ -513,11 +523,12 @@ function decide(
       })
       return false
     }
-    if (
-      [...stored.filter(isAcceptedAlbumReference), ...selected].some(
-        (ref) => ref.externalId !== group.externalId,
-      )
-    ) {
+    const effective =
+      isMusicBrainzAlbumReference({ provider, referenceType: type }) &&
+      selected.length
+        ? selected
+        : [...stored.filter(isAcceptedAlbumReference), ...selected]
+    if (effective.some((ref) => ref.externalId !== group.externalId)) {
       checked.push({
         id: candidate.id,
         reason: 'The album is assigned to a different group.',
@@ -668,8 +679,8 @@ async function claimCollection(tx: Transaction, input: PublishInput) {
         )
       // A cross-listing can appear before a verified legacy collection is scanned.
       await tx.execute(sql`
-        insert into playlist_item (playlist_id, media_item_id, position, admits_to_library, added_at)
-        select ${row.id}, media_item_id, position, admits_to_library, added_at
+        insert into playlist_item (playlist_id, media_item_id, position, admits_to_library, added_at, musicbrainz_core_snapshot_id)
+        select ${row.id}, media_item_id, position, admits_to_library, added_at, musicbrainz_core_snapshot_id
         from playlist_item where playlist_id = ${native.id}
         on conflict do nothing
       `)
@@ -852,8 +863,12 @@ async function refreshMemberships(
       .values(selected.slice(offset, offset + batchSize))
       .onConflictDoUpdate({
         target: [playlistItem.playlistId, playlistItem.mediaItemId],
-        set: { position: sql`excluded.position` },
-        setWhere: sql`${playlistItem.position} is distinct from excluded.position`,
+        set: {
+          position: sql`excluded.position`,
+          musicBrainzCoreSnapshotId: null,
+        },
+        setWhere: sql`${playlistItem.position} is distinct from excluded.position
+          or ${playlistItem.musicBrainzCoreSnapshotId} is not null`,
       })
   const seen = new Set<string>()
   const crossRows: (typeof playlistItem.$inferInsert)[] = []
@@ -864,8 +879,12 @@ async function refreshMemberships(
       .values(crossRows)
       .onConflictDoUpdate({
         target: [playlistItem.playlistId, playlistItem.mediaItemId],
-        set: { position: sql`excluded.position` },
-        setWhere: sql`not ${playlistItem.admitsToLibrary} and ${playlistItem.position} = 0 and excluded.position > 0`,
+        set: {
+          position: sql`excluded.position`,
+          musicBrainzCoreSnapshotId: null,
+        },
+        setWhere: sql`(not ${playlistItem.admitsToLibrary} and ${playlistItem.position} = 0 and excluded.position > 0)
+          or ${playlistItem.musicBrainzCoreSnapshotId} is not null`,
       })
     await observeCatalogOccurrences(tx, crossObservations)
     crossRows.length = 0
@@ -1344,9 +1363,21 @@ export async function publishAlbumCollectionScan(
     ),
   )
   await writeScanTags(tx, provider, newShadows)
-  const references = applicable.flatMap(
-    ({ id, media }) => catalogReferenceValues(id, media) ?? [],
-  )
+  const references = applicable.flatMap(({ id, media, decision }) => {
+    if (
+      isMusicBrainzAlbumReference(media) &&
+      decision.candidate?.references.some(
+        (ref) =>
+          ref.provider === media.provider &&
+          ref.referenceType === media.referenceType &&
+          ref.externalId === media.externalId &&
+          String(ref.metadata?.inferredByCore) !== 'true' &&
+          isAcceptedAlbumReference(ref),
+      )
+    )
+      return []
+    return catalogReferenceValues(id, media) ?? []
+  })
   for (let start = 0; start < references.length; start += batchSize)
     await tx
       .insert(providerReference)

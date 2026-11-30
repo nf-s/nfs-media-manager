@@ -1,5 +1,7 @@
+import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
 import { sql } from 'drizzle-orm'
 import { z } from 'zod'
+import { spotifyAlbumBarcode } from '@repo/schemas/provider-identification'
 import type { db } from '@/lib/db'
 import { createStableId, slugifyParts } from '@/lib/media-utils'
 import type { JsonValue } from '@repo/media-plugin-sdk'
@@ -8,6 +10,7 @@ import { album, mediaCredit, mediaItem, providerReference } from '@/schemas/db'
 import { observeNamedArtistIdentities } from './catalog-artist-identities'
 import {
   observeCatalogOccurrences,
+  spotifyAlbumUrlAgreesWithReferences,
   type CatalogOrigin,
 } from './catalog-discoveries'
 import { recordSpotifyCatalogCodes } from './spotify-catalog-codes'
@@ -36,7 +39,6 @@ type PageOrigin = {
 
 const provider = 'spotify'
 const referenceType = 'spotify'
-const albumReferenceTypes = [referenceType, 'album', 'spotify_album']
 const CREDIT_BATCH_SIZE = 500
 
 const AlbumIdentityRowsSchema = z.array(
@@ -91,18 +93,19 @@ export async function observeSpotifyArtistAlbumPage(
       ]),
     ),
   ]
+  const storedAlbumId = spotifyAlbumIdSql(sql`r.external_id`)
   const { rows } = await tx.execute(sql`
     with refs as (
-      select m.id, r.external_id, m.in_library,
+      select m.id, ${storedAlbumId} as external_id, m.in_library,
         coalesce(bool_or(
           r.metadata->>'verified' = 'false' or r.metadata->>'rejected' = 'true'
+          or r.metadata->>'superseded' = 'true'
         ), false) as blocked
       from provider_reference r join media_item m on m.id = r.media_item_id
-      where r.external_id = any(${sql.param(externalIds)}::text[])
-        and r.provider = ${provider}
-        and r.reference_type = any(${sql.param(albumReferenceTypes)}::text[])
+      where ${storedAlbumId} = any(${sql.param(externalIds)}::text[])
+        and r.provider = 'spotify' and r.reference_type in ('spotify','album','spotify_album')
         and m.media_type = 'album'
-      group by m.id, r.external_id, m.in_library
+      group by m.id, ${storedAlbumId}, m.in_library
     ), unmatched as (
       select id from unnest(${sql.param(externalIds)}::text[]) as wanted(id)
       where not exists (select 1 from refs where external_id = wanted.id and not blocked)
@@ -111,11 +114,12 @@ export async function observeSpotifyArtistAlbumPage(
     union all
     select m.id, unmatched.id, m.in_library, false
     from unmatched
-    join album a on substring(a.spotify_url from '/album/([A-Za-z0-9]{22})') = unmatched.id
+    join album a on ${spotifyAlbumIdSql(sql`a.spotify_url`)} = unmatched.id
     join media_item m on m.id = a.media_item_id
     where not exists (
       select 1 from refs where id = m.id and external_id = unmatched.id and blocked
     )
+      and ${spotifyAlbumUrlAgreesWithReferences(sql`m.id`, sql`unmatched.id`)}
     union all
     select id, null, in_library, false from media_item
     where id = any(${sql.param(provisionalIds)}::text[]) and in_library
@@ -140,7 +144,7 @@ export async function observeSpotifyArtistAlbumPage(
         externalId: release.externalId,
         releaseDate: release.releaseDate,
         credits: release.credits,
-        referenceMetadata: { code: release.upc ?? null },
+        referenceMetadata: { code: spotifyAlbumBarcode(release) ?? null },
       } satisfies CatalogMedia,
     ]),
   )
@@ -291,6 +295,7 @@ export async function observeSpotifyArtistAlbumPage(
       mediaItemId: id,
       kind: 'album',
       value: release.upc,
+      ean: release.ean,
       origin,
     })),
   )

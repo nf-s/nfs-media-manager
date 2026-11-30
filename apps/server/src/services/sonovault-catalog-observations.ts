@@ -7,6 +7,7 @@ import {
   type SonovaultTrack,
 } from '@/lib/sonovault-api'
 import { db } from '@/lib/db'
+import { MusicBrainzIdSchema } from '@repo/schemas/musicbrainz-core'
 import { observeCatalogMedia, type CatalogOrigin } from './catalog-discoveries'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -27,8 +28,20 @@ export async function observeSonovaultTrack(
       referenceType: 'sonovault-track',
       externalId: String(track.id),
       durationSec: track.duration,
-      reportedIdentities: links.flatMap((link) =>
-        link.source === 'spotify' || link.source === 'tidal'
+      reportedIdentities: links.flatMap((link) => {
+        if (link.source === 'musicbrainz') {
+          const id = MusicBrainzIdSchema.safeParse(link.external_id.trim()).data
+          return id
+            ? [
+                {
+                  provider: 'musicbrainz',
+                  referenceType: 'recording',
+                  externalId: id,
+                },
+              ]
+            : []
+        }
+        return link.source === 'spotify' || link.source === 'tidal'
           ? [
               {
                 provider: link.source,
@@ -36,8 +49,8 @@ export async function observeSonovaultTrack(
                 externalId: link.external_id,
               },
             ]
-          : [],
-      ),
+          : []
+      }),
       credits: track.artists.map((artist) => ({
         name: artist.name,
         externalId: String(artist.id),

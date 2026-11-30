@@ -9,6 +9,12 @@ import { resolveMusicBrainzCatalogue } from '../musicbrainz-catalogue'
 import { musicbrainzPlugin } from '../musicbrainz'
 import { spotifyPlugin } from '../spotify'
 import { tidalPlugin } from '../tidal'
+import { discogsPlugin } from '../discogs'
+import {
+  forcedAlbumAddress,
+  savedForcedAlbumAddress,
+  verifyForcedAlbumAddress,
+} from '@/services/forced-album-address'
 import {
   spotifyAlbumFixture,
   spotifyAlbumId,
@@ -151,6 +157,225 @@ function scrape(plugin: MediaProviderPlugin, ctx: MediaPluginScrapeContext) {
   if (!plugin.scrapeMediaItem) throw new Error('Missing scraper')
   return plugin.scrapeMediaItem(ctx)
 }
+
+describe('forced album address lookup', () => {
+  const discogsMaster = {
+    id: 17,
+    title: group.title,
+    artists: [{ id: 3, name: 'Example Artist' }],
+    main_release: 24,
+  }
+  const discogsRelease = { ...discogsMaster, id: 24, master_id: 17 }
+  const { items, tracks } = tidalTrackRange(1)
+  const forcedRows: Record<string, JsonValue> = {
+    ...rows,
+    [`group:${groupId}`]: {
+      kind: 'group',
+      group: {
+        ...group,
+        relations: [
+          {
+            type: 'discogs',
+            'type-id': '99e550f3-5ab4-3110-b5b9-fe01d970b126',
+            'target-type': 'url',
+            direction: 'forward',
+            ended: false,
+            url: { resource: 'https://www.discogs.com/master/17' },
+          },
+        ],
+      },
+    },
+    [`spotify:${spotifyAlbumId}`]: candidates,
+    [`tidal:${tidalAlbumId}`]: candidates,
+  }
+  it.each([
+    {
+      plugin: musicbrainzPlugin,
+      foreign: ref('spotify', 'album', spotifyAlbumId),
+      targetId: groupId,
+      responses: [group],
+      paths: [`/ws/2/release-group/${groupId}`],
+    },
+    {
+      plugin: spotifyPlugin,
+      foreign: ref('musicbrainz', 'release', editionId),
+      targetId: spotifyAlbumId,
+      responses: [spotifyTokenFixture, spotifyAlbumFixture()],
+      paths: ['/api/token', `/v1/albums/${spotifyAlbumId}`],
+    },
+    {
+      plugin: tidalPlugin,
+      foreign: ref('musicbrainz', 'release', editionId),
+      targetId: tidalAlbumId,
+      responses: [
+        tidalTokenFixture,
+        tidalAlbumsDocument([tidalAlbumFixture(items)], tracks),
+      ],
+      paths: ['/v1/oauth2/token', '/v2/albums'],
+    },
+    {
+      plugin: discogsPlugin,
+      foreign: ref('musicbrainz', 'release-group', groupId),
+      targetId: '17',
+      responses: [discogsMaster, discogsRelease],
+      paths: ['/masters/17', '/releases/24'],
+    },
+  ])(
+    'uses only the live target routes for $plugin.manifest.id after a typed bridge',
+    async ({ plugin, foreign, targetId, responses, paths }) => {
+      clearTidalTokenCache()
+      const provider = plugin.manifest.id
+      const fixture = context({}, forcedRows)
+      const lookup = vi.fn(fixture.lookupMusicBrainzCatalogue)
+      const openLookup = vi.fn(() => lookup)
+      const resolved = await forcedAlbumAddress({
+        ...fixture.media,
+        provider,
+        references: [foreign],
+        rejected: [],
+        coreDismissed: async () => false,
+        openLookup,
+      })
+      const address = resolved?.address
+      if (!address) throw new Error('Expected a proven forced address')
+      expect(address.reference.externalId).toBe(targetId)
+      expect(
+        lookup.mock.calls.every(([key]) => !key.startsWith('title:')),
+      ).toBe(true)
+      expect(lookup.mock.calls.length).toBeLessThanOrEqual(3)
+      const request = replies(...responses)
+      const result = await scrape(plugin, {
+        ...fixture,
+        albumCatalogue: undefined,
+        lookupMusicBrainzCatalogue: undefined,
+        request,
+        existingReferences: [address.reference, foreign],
+      })
+      expect(
+        request.mock.calls.map(([url]) => new URL(String(url)).pathname),
+      ).toEqual(paths)
+      if (provider === 'tidal')
+        expect(
+          new URL(String(request.mock.calls[1]?.[0])).searchParams.get(
+            'filter[id]',
+          ),
+        ).toBe(targetId)
+      expect(() => verifyForcedAlbumAddress(address, result)).not.toThrow()
+      expect(result.payload).not.toHaveProperty('catalogue')
+      expect(
+        savedForcedAlbumAddress(
+          { catalogueAttempts: [address.evidence] },
+          provider,
+        ),
+      ).toEqual(address.reference)
+
+      openLookup.mockClear()
+      await expect(
+        forcedAlbumAddress({
+          ...fixture.media,
+          provider,
+          references: [foreign, address.reference],
+          rejected: [],
+          coreDismissed: async () => false,
+          openLookup,
+        }),
+      ).resolves.toBeUndefined()
+      expect(openLookup).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does not read pack records for a group-only streaming address, a wrong type, or a dismissal', async () => {
+    const lookup = context({}, forcedRows).lookupMusicBrainzCatalogue
+    const seed = {
+      title: group.title,
+      artists: ['Example Artist'],
+      provider: 'spotify',
+      rejected: [],
+      openLookup: () => lookup,
+    }
+    for (const reference of [
+      ref('musicbrainz', 'release-group', groupId),
+      ref('musicbrainz', 'recording', editionId),
+    ])
+      await expect(
+        forcedAlbumAddress({
+          ...seed,
+          references: [reference],
+          coreDismissed: async () => false,
+        }),
+      ).resolves.toBeUndefined()
+    await expect(
+      forcedAlbumAddress({
+        ...seed,
+        references: [ref('musicbrainz', 'release', editionId)],
+        coreDismissed: async () => true,
+      }),
+    ).resolves.toBeUndefined()
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
+  it('leaves a missing mapping unresolved and rejects a vetoed proven destination', async () => {
+    const fixture = context({}, forcedRows)
+    const base = {
+      ...fixture.media,
+      provider: 'spotify',
+      openLookup: () => fixture.lookupMusicBrainzCatalogue,
+      coreDismissed: async () => false,
+    }
+    const missing = await forcedAlbumAddress({
+      ...base,
+      references: [ref('tidal', 'album', '999999999')],
+      rejected: [],
+    })
+    expect(missing?.address).toBeUndefined()
+    await expect(
+      forcedAlbumAddress({
+        ...base,
+        references: [ref('musicbrainz', 'release', editionId)],
+        rejected: [
+          {
+            provider: 'spotify',
+            sourceProvider: 'spotify',
+            referenceType: 'album',
+            identifier: spotifyAlbumId,
+            aliases: [],
+          },
+        ],
+      }),
+    ).rejects.toThrow('previously rejected')
+  })
+
+  it('does not fall back to names when live Spotify disagrees with a proven edition', async () => {
+    const fixture = context({}, forcedRows)
+    const resolved = await forcedAlbumAddress({
+      ...fixture.media,
+      provider: 'spotify',
+      references: [ref('musicbrainz', 'release', editionId)],
+      openLookup: () => fixture.lookupMusicBrainzCatalogue,
+      rejected: [],
+      coreDismissed: async () => false,
+    })
+    const address = resolved?.address
+    if (!address) throw new Error('Missing confirmed edition')
+    const request = replies(spotifyTokenFixture, {
+      ...spotifyAlbumFixture(),
+      name: 'An unrelated album',
+    })
+    const result = await scrape(spotifyPlugin, {
+      ...fixture,
+      albumCatalogue: undefined,
+      lookupMusicBrainzCatalogue: undefined,
+      request,
+      existingReferences: [address.reference],
+    })
+    expect(() => verifyForcedAlbumAddress(address, result)).toThrow(
+      'could not confirm',
+    )
+    expect(
+      request.mock.calls.map(([url]) => new URL(String(url)).pathname),
+    ).toEqual(['/api/token', '/v1/albums/' + spotifyAlbumId])
+  })
+})
 
 describe('MusicBrainz snapshot coverage and identity', () => {
   it('saves core and prior tag evidence without an API call and keeps series membership', async () => {

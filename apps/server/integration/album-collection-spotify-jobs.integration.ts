@@ -19,7 +19,12 @@ import {
   getAlbumCollection,
   queueAlbumCollectionSpotifyJobs,
 } from '@/services/collections'
-import { processQueuedJobById, retryJob } from '@/services/jobs'
+import {
+  createJob,
+  getJob,
+  processQueuedJobById,
+  retryJob,
+} from '@/services/jobs'
 import { readProviderResponseAttempt } from '@/services/provider-response-history'
 
 const database = `collection_spotify_${randomUUID().replaceAll('-', '')}`
@@ -620,4 +625,288 @@ it('keeps a 4,000-album filtered collection and its matching queue usable across
     process.stdout.write(
       `Collection detail ${unfilteredMs.toFixed(1)} ms, missing-link page ${filteredMs.toFixed(1)} ms, queue 2,000 albums ${queueMs.toFixed(1)} ms\n`,
     )
+})
+
+it('uses a legacy Spotify album URL for an ordinary scrape only while its ID is eligible', async () => {
+  fakeFetch.mockClear()
+  const mediaItemId = 'legacy-spotify-url'
+  const url = spotifyUrl('J')
+  await fixture.insert(schema.mediaItem).values({
+    id: mediaItemId,
+    slug: mediaItemId,
+    title: 'Historical album',
+    mediaType: 'album',
+  })
+  await fixture.insert(schema.album).values({ mediaItemId, spotifyUrl: url })
+  const { getAlbumDetail } = await import('@/services/media')
+  expect(await getAlbumDetail(mediaItemId)).toMatchObject({
+    providerReferences: [
+      {
+        provider: 'spotify',
+        referenceType: 'album',
+        externalId: spotifyId('J'),
+      },
+    ],
+  })
+  expect(
+    await fixture.query.providerReference.findFirst({
+      where: eq(schema.providerReference.mediaItemId, mediaItemId),
+    }),
+  ).toBeUndefined()
+  await fixture.insert(schema.providerReference).values({
+    id: 'legacy-album-owned-id',
+    mediaItemId,
+    provider: 'spotify',
+    referenceType: 'album',
+    externalId: spotifyId('K'),
+  })
+  const owned = await getAlbumDetail(mediaItemId)
+  expect(owned?.providerReferences.map(({ externalId }) => externalId)).toEqual(
+    [spotifyId('K')],
+  )
+  await fixture
+    .delete(schema.providerReference)
+    .where(eq(schema.providerReference.id, 'legacy-album-owned-id'))
+  const input = {
+    provider: 'spotify',
+    scope: { mediaType: 'album', mediaItemIds: [mediaItemId], limit: 1 },
+    options: { force: true },
+    confirmBroadRun: false,
+  } satisfies Parameters<typeof createJob>[0]
+  await fixture.insert(schema.mediaOverride).values({
+    id: 'veto-legacy-spotify-url',
+    mediaItemId,
+    field: 'albumMatchRejection',
+    value: {
+      provider: 'spotify',
+      sourceProvider: 'spotify',
+      snapshotId: 'fixture-snapshot',
+      referenceType: 'url',
+      identifier: url,
+    },
+  })
+  expect(await getAlbumDetail(mediaItemId)).toMatchObject({
+    spotifyUrl: url,
+    providerReferences: [],
+  })
+  await expect(createJob(input, owner)).rejects.toMatchObject({
+    response: { statusCode: 422 },
+  })
+  await fixture
+    .delete(schema.mediaOverride)
+    .where(eq(schema.mediaOverride.id, 'veto-legacy-spotify-url'))
+  const saved = { ...spotifyAlbumFixture(), id: spotifyId('J') }
+  fakeFetch.mockImplementation(async (request) => {
+    const endpoint = new URL(request instanceof Request ? request.url : request)
+    if (endpoint.pathname === '/api/token')
+      return Response.json(spotifyTokenFixture)
+    if (endpoint.pathname === '/v1/albums/' + saved.id)
+      return Response.json(saved)
+    throw new Error('Unexpected provider route')
+  })
+  const job = await createJob(input, owner)
+  await processQueuedJobById(job.id, 'spotify', {
+    canContinue: async () => true,
+    recordOutcome: async () => undefined,
+  })
+  expect(await getJob(job.id)).toMatchObject({ status: 'succeeded' })
+  expect(
+    fakeFetch.mock.calls.map(
+      ([request]) =>
+        new URL(request instanceof Request ? request.url : request).pathname,
+    ),
+  ).toContain('/v1/albums/' + saved.id)
+  expect(
+    fakeFetch.mock.calls.map(
+      ([request]) =>
+        new URL(request instanceof Request ? request.url : request).pathname,
+    ),
+  ).not.toContain('/v1/search')
+})
+
+it.each([false, true])(
+  'uses an accepted Core edition address without searching (collection lookup: %s)',
+  async (collectionSpotifyLookup) => {
+    fakeFetch.mockClear()
+    const mediaItemId = 'core-address-only-' + collectionSpotifyLookup
+    const saved = { ...spotifyAlbumFixture(), id: spotifyId('K') }
+    await fixture.insert(schema.mediaItem).values({
+      id: mediaItemId,
+      slug: mediaItemId,
+      title: 'Album with a Core link',
+      mediaType: 'album',
+    })
+    await fixture.insert(schema.album).values({ mediaItemId })
+    await fixture.insert(schema.providerReference).values({
+      id: 'core-edition-address-' + collectionSpotifyLookup,
+      mediaItemId,
+      provider: 'musicbrainz-core',
+      referenceType: 'spotify-album',
+      externalId: saved.id,
+      metadata: { sourceSnapshotId: 'accepted-snapshot', revision: 'fixture' },
+    })
+    fakeFetch.mockImplementation(async (request) => {
+      const path = new URL(request instanceof Request ? request.url : request)
+        .pathname
+      if (path === '/api/token') return Response.json(spotifyTokenFixture)
+      if (path === '/v1/albums/' + saved.id) return Response.json(saved)
+      throw new Error('Unexpected provider route')
+    })
+    const job = await createJob(
+      {
+        provider: 'spotify',
+        scope: { mediaType: 'album', mediaItemIds: [mediaItemId], limit: 1 },
+        options: { force: true, collectionSpotifyLookup },
+        confirmBroadRun: false,
+      },
+      owner,
+    )
+    await processQueuedJobById(job.id, 'spotify', {
+      canContinue: async () => true,
+      recordOutcome: async () => undefined,
+    })
+    expect(await getJob(job.id)).toMatchObject({ status: 'succeeded' })
+    expect(
+      fakeFetch.mock.calls.map(
+        ([request]) =>
+          new URL(request instanceof Request ? request.url : request).pathname,
+      ),
+    ).toEqual(['/api/token', '/v1/albums/' + saved.id])
+  },
+)
+
+it('dispatches collection selections with only an accepted Core address or EAN', async () => {
+  fakeFetch.mockClear()
+  await fixture.delete(schema.providerRequestState)
+  await fixture.delete(schema.providerRequestEvent)
+  const collection = 'keyed-only-fixture-collection'
+  const core = 'keyed-collection-core'
+  const ean = 'keyed-collection-ean'
+  const pending = 'keyed-collection-pending'
+  const unverified = 'keyed-collection-unverified'
+  const native = 'keyed-collection-native'
+  const members = [core, ean, pending, unverified, native]
+  await fixture.insert(schema.playlist).values({
+    id: collection,
+    name: 'Keyed fixture collection',
+    kind: 'collection',
+  })
+  await fixture.insert(schema.mediaItem).values(
+    members.map((id) => ({
+      id,
+      slug: id,
+      title: 'Edition ' + id,
+      mediaType: 'album',
+    })),
+  )
+  await fixture
+    .insert(schema.album)
+    .values(members.map((mediaItemId) => ({ mediaItemId })))
+  await fixture.insert(schema.playlistItem).values(
+    members.map((mediaItemId, position) => ({
+      playlistId: collection,
+      mediaItemId,
+      position,
+    })),
+  )
+  const coreAlbum = { ...spotifyAlbumFixture(), id: spotifyId('C') }
+  const barcode = '0012345678901'
+  const eanAlbum = {
+    ...spotifyAlbumFixture(),
+    id: spotifyId('E'),
+    external_ids: { ean: barcode },
+  }
+  await fixture.insert(schema.providerReference).values([
+    {
+      id: 'collection-accepted-core',
+      mediaItemId: core,
+      provider: 'musicbrainz-core',
+      referenceType: 'spotify-album',
+      externalId: coreAlbum.id,
+      metadata: { sourceSnapshotId: 'accepted-snapshot', revision: 'fixture' },
+    },
+    {
+      id: 'collection-confirmed-ean',
+      mediaItemId: ean,
+      provider: 'discogs',
+      referenceType: 'ean',
+      externalId: barcode,
+    },
+    {
+      id: 'collection-pending-core',
+      mediaItemId: pending,
+      provider: 'musicbrainz-core',
+      referenceType: 'spotify-album',
+      externalId: spotifyId('P'),
+    },
+    {
+      id: 'collection-unverified-ean',
+      mediaItemId: unverified,
+      provider: 'discogs',
+      referenceType: 'ean',
+      externalId: barcode,
+      metadata: { verified: false },
+    },
+    {
+      id: 'collection-native-album',
+      mediaItemId: native,
+      provider: 'spotify',
+      referenceType: 'album',
+      externalId: spotifyId('N'),
+    },
+  ])
+  fakeFetch.mockImplementation(async (request) => {
+    const url = new URL(request instanceof Request ? request.url : request)
+    if (url.pathname === '/api/token') return Response.json(spotifyTokenFixture)
+    if (url.pathname === '/v1/albums/' + coreAlbum.id)
+      return Response.json(coreAlbum)
+    if (url.pathname === '/v1/albums/' + eanAlbum.id)
+      return Response.json(eanAlbum)
+    if (
+      url.pathname === '/v1/search' &&
+      url.searchParams.get('q') === `upc:${barcode}`
+    )
+      return Response.json({ albums: { items: [eanAlbum], total: 1 } })
+    throw new Error('Unexpected provider route')
+  })
+  const batchId = randomUUID()
+  const input = QueueAlbumCollectionSpotifyJobsSchema.parse({
+    query: { libraryScope: 'all' },
+    selection: { kind: 'matching', excludedIds: [] },
+    expectedCount: 4,
+    batchId,
+  })
+  expect(
+    await queueAlbumCollectionSpotifyJobs(collection, input, owner),
+  ).toMatchObject({ queued: 2, skipped: 2 })
+  const queued = await queuedTargets(batchId)
+  expect(queued.map(({ mediaItemId }) => mediaItemId).sort()).toEqual(
+    [core, ean].sort(),
+  )
+  for (const job of queued) {
+    await fixture.delete(schema.providerRequestState)
+    await processQueuedJobById(job.id, 'spotify', {
+      canContinue: async () => true,
+      recordOutcome: async () => undefined,
+    })
+    expect(await getJob(job.id)).toMatchObject({ status: 'succeeded' })
+  }
+  const queries = fakeFetch.mock.calls
+    .map(
+      ([request]) =>
+        new URL(request instanceof Request ? request.url : request),
+    )
+    .filter(({ pathname }) => pathname.startsWith('/v1/'))
+    .map(
+      (url) =>
+        url.pathname +
+        (url.searchParams.has('q') ? '?' + url.searchParams.get('q') : ''),
+    )
+  expect(queries.sort()).toEqual(
+    [
+      '/v1/albums/' + coreAlbum.id,
+      '/v1/albums/' + eanAlbum.id,
+      `/v1/search?upc:${barcode}`,
+    ].sort(),
+  )
 })

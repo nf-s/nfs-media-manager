@@ -255,6 +255,10 @@ export const PluginMatchCandidateSchema = z.object({
     .string()
     .regex(/^\d{8,14}$/)
     .optional(),
+  ean: z
+    .string()
+    .regex(/^\d{8,14}$/)
+    .optional(),
   /** The candidate on the provider's own site. */
   url: ProviderSiteUrlSchema.optional(),
 })

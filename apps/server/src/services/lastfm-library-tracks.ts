@@ -562,7 +562,15 @@ export async function importLastfmTrackSources(
       return [[group, media] satisfies [typeof group, CatalogMedia]]
     }),
   )
-  const corroborated = await resolveCoreDiscoveries(tx, [...coreMedia.values()])
+  // A listen group's provisional link cannot independently establish its own owner.
+  const resolvingScrobbles = new Map<CatalogMedia, [string, string, string]>()
+  for (const [group, media] of coreMedia)
+    resolvingScrobbles.set(media, [account, group.artist_key, group.track_key])
+  const corroborated = await resolveCoreDiscoveries(
+    tx,
+    [...coreMedia.values()],
+    resolvingScrobbles,
+  )
   const chosen = selected.map((group) => {
     const nameKey = JSON.stringify([group.artist_key, group.track_key])
     const allowed = (id: string | undefined) =>

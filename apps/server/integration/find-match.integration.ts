@@ -311,6 +311,50 @@ it('keeps Core dismissals and manual decisions across newer automatic matches', 
   expect(request).not.toHaveBeenCalled()
 })
 
+it('reads a verified Sonovault recording ID before either MusicBrainz source has been used', async () => {
+  const { musicBrainzSourceMatches } =
+    await import('@/services/musicbrainz-source-matches')
+  const id = 'historical-recording'
+  await databaseClient
+    .insert(schema.mediaItem)
+    .values({ id, slug: id, title: 'Historical track', mediaType: 'track' })
+  await databaseClient.insert(schema.providerReference).values({
+    id: randomUUID(),
+    mediaItemId: id,
+    provider: 'sonovault',
+    referenceType: 'musicbrainz-recording',
+    externalId: firstMbid,
+    metadata: { verified: true },
+  })
+  expect(await musicBrainzSourceMatches({ kind: 'track', id })).toMatchObject({
+    core: null,
+    liveRecording: null,
+    recording: { externalId: firstMbid, provider: 'sonovault', manual: false },
+  })
+  await databaseClient.insert(schema.providerReference).values({
+    id: randomUUID(),
+    mediaItemId: id,
+    provider: 'lastfm',
+    referenceType: 'recording-mbid',
+    externalId: secondMbid,
+  })
+  expect(
+    (await musicBrainzSourceMatches({ kind: 'track', id })).recording,
+  ).toBeNull()
+  await databaseClient.insert(schema.providerReferenceOverride).values({
+    id: randomUUID(),
+    mediaItemId: id,
+    provider: 'musicbrainz',
+    referenceType: 'recording',
+    externalId: firstMbid,
+  })
+  expect(await musicBrainzSourceMatches({ kind: 'track', id })).toMatchObject({
+    liveReadAt: null,
+    recording: { externalId: firstMbid, manual: true },
+  })
+  expect(request).not.toHaveBeenCalled()
+})
+
 it('searches and confirms a live track recording with both responses retained', async () => {
   const { searchMatchCandidates } = await import('@/services/find-match')
   const { chooseLiveRecording, musicBrainzSourceMatches } =
@@ -341,25 +385,39 @@ it('searches and confirms a live track recording with both responses retained', 
     const path = new URL(String(url)).pathname
     if (path === '/ws/2/recording')
       return Response.json({ recordings: [recording] })
+    if (path === `/ws/2/recording/${secondMbid}`)
+      return Response.json({ ...recording, id: secondMbid })
     if (path === `/ws/2/recording/${firstMbid}`) return Response.json(recording)
     throw new Error('Unexpected recording request.')
   })
   expect(
     await searchMatchCandidates({ ...scope, provider: 'musicbrainz' }),
   ).toMatchObject({
+    items: [
+      { referenceType: 'recording', externalId: secondMbid, current: true },
+    ],
+  })
+  expect(
+    await searchMatchCandidates({
+      ...scope,
+      provider: 'musicbrainz',
+      q: 'Another recording',
+    }),
+  ).toMatchObject({
     items: [{ referenceType: 'recording', externalId: firstMbid }],
   })
   expect(await chooseLiveRecording(scope, firstMbid)).toMatchObject({
     core: null,
     liveRecording: { externalId: firstMbid, manual: true },
+    liveReadAt: expect.any(String),
   })
-  expect(request).toHaveBeenCalledTimes(2)
+  expect(request).toHaveBeenCalledTimes(3)
   expect(
     await databaseClient
       .select()
       .from(schema.providerSnapshot)
       .where(eq(schema.providerSnapshot.mediaItemId, scope.id)),
-  ).toHaveLength(2)
+  ).toHaveLength(3)
 })
 
 it('gives a corroborated album-track identity priority over names and preserves the legacy input contract', async () => {
@@ -1284,3 +1342,376 @@ describe('find match', () => {
     ).toEqual([])
   })
 })
+
+it('keeps linked scrobbles from reviving a rejected Last.fm recording', async () => {
+  const { musicBrainzSourceMatches } =
+    await import('@/services/musicbrainz-source-matches')
+  const { dismissCoreMatch, persistManualCoreMatch } =
+    await import('@/services/musicbrainz-core-state')
+  const scope = {
+    kind: 'track',
+    id: 'rejected-lastfm-recording-fixture',
+  } satisfies MusicBrainzCoreScope
+  await databaseClient.insert(schema.mediaItem).values({
+    id: scope.id,
+    slug: scope.id,
+    title: 'Rejected Recording Fixture',
+    mediaType: 'track',
+  })
+  await databaseClient
+    .insert(schema.libraryTrack)
+    .values({ mediaItemId: scope.id })
+  const track = {
+    username: 'rejected-recording-listener',
+    artistKey: 'fixture artist',
+    trackKey: 'rejected recording fixture',
+  }
+  await databaseClient.insert(schema.lastfmTrackSource).values({
+    ...track,
+    trackMediaItemId: scope.id,
+  })
+  const addScrobble = (trackMbid: string, day: number) =>
+    databaseClient.insert(schema.lastfmScrobble).values({
+      ...track,
+      id: randomUUID(),
+      artistName: 'Fixture Artist',
+      trackName: 'Rejected Recording Fixture',
+      trackMbid,
+      listenedAt: new Date(Date.UTC(2026, 0, day)),
+    })
+  await addScrobble(firstMbid, 1)
+  const rejected = { rejected: true }
+  await databaseClient.insert(schema.providerReference).values({
+    id: randomUUID(),
+    mediaItemId: scope.id,
+    provider: 'lastfm',
+    referenceType: 'recording-mbid',
+    externalId: firstMbid,
+    metadata: rejected,
+  })
+  const sources = () => musicBrainzSourceMatches(scope)
+  expect((await sources()).recording).toBeNull()
+
+  await addScrobble(secondMbid, 2)
+  expect((await sources()).recording).toBeNull()
+  await databaseClient.insert(schema.providerReference).values([
+    {
+      id: randomUUID(),
+      mediaItemId: scope.id,
+      provider: 'musicbrainz',
+      referenceType: 'recording',
+      externalId: secondMbid,
+      metadata: rejected,
+    },
+    {
+      id: randomUUID(),
+      mediaItemId: scope.id,
+      provider: 'sonovault',
+      referenceType: 'musicbrainz-recording',
+      externalId: secondMbid,
+      metadata: { verified: true },
+    },
+  ])
+  expect(await sources()).toMatchObject({
+    liveRecording: null,
+    recording: { externalId: secondMbid, provider: 'sonovault' },
+  })
+
+  await databaseClient.transaction((tx) =>
+    persistManualCoreMatch(tx, scope, {
+      revision: 'fixture-recording-rejection',
+      snapshotDate: '2026-01-01',
+      matchedBy: 'manual',
+      identities: [
+        {
+          provider: 'musicbrainz',
+          referenceType: 'recording',
+          externalId: secondMbid,
+        },
+      ],
+      record: { id: secondMbid },
+    }),
+  )
+  const { core, recording } = await sources()
+  expect(recording).toMatchObject({ externalId: secondMbid, manual: true })
+  if (!core) throw new Error('Expected a manual Core match.')
+  await databaseClient.transaction((tx) =>
+    dismissCoreMatch(tx, scope, core.updatedAt),
+  )
+  expect(await sources()).toMatchObject({
+    core: { status: 'dismissed' },
+    liveRecording: null,
+    recording: { externalId: secondMbid, provider: 'sonovault' },
+  })
+  expect(request).not.toHaveBeenCalled()
+})
+
+it.each(['album', 'artist'] as const)(
+  'opens the first Core match of an identified %s by its typed ID even when the name differs',
+  async (kind) => {
+    const catalogue = await import('@/services/album-catalogue')
+    const { searchCoreMatches } =
+      await import('@/services/musicbrainz-source-matches')
+    const scope = { kind, id: kind === 'album' ? albumId : artistId }
+    if (kind === 'album') {
+      await databaseClient.insert(schema.providerReference).values({
+        id: randomUUID(),
+        mediaItemId: albumId,
+        provider: 'musicbrainz',
+        referenceType: 'release-group',
+        externalId: firstMbid,
+        metadata: { manualOverride: true },
+      })
+    } else {
+      await databaseClient
+        .update(schema.artist)
+        .set({ catalogProvider: 'musicbrainz', catalogExternalId: firstMbid })
+        .where(eq(schema.artist.id, artistId))
+    }
+    const calls: string[] = []
+    const exactKey = `${kind === 'album' ? 'group' : 'artist'}:${firstMbid}`
+    const value =
+      kind === 'album'
+        ? {
+            kind: 'group',
+            group: {
+              id: firstMbid,
+              title: 'Different Core Title',
+              'artist-credit': [
+                { artist: { id: secondMbid, name: 'Different Core Credit' } },
+              ],
+            },
+          }
+        : {
+            kind: 'artist',
+            id: firstMbid,
+            name: 'Different Core Title',
+            artists: [],
+          }
+    let includeAlternative = false
+    const read = vi
+      .spyOn(catalogue, 'musicBrainzCatalogueLookup')
+      .mockReturnValue(async (key) => {
+        calls.push(key)
+        if (includeAlternative && key === `group:${secondMbid}` && value.group)
+          return {
+            revision: 'core-exact-default',
+            snapshotDate: '2026-01-01',
+            value: { kind: 'group', group: { ...value.group, id: secondMbid } },
+          }
+        return key === exactKey
+          ? {
+              revision: 'core-exact-default',
+              snapshotDate: '2026-01-01',
+              value,
+            }
+          : null
+      })
+    try {
+      expect(await searchCoreMatches(scope)).toMatchObject({
+        query: firstMbid,
+        items: [
+          {
+            externalId: firstMbid,
+            referenceType: kind === 'album' ? 'release-group' : 'artist',
+            title: 'Different Core Title',
+            current: false,
+          },
+        ],
+      })
+      expect(calls).toContain(exactKey)
+      expect((await searchCoreMatches(scope, 'Other Query')).query).toBe(
+        'Other Query',
+      )
+      expect(calls.at(-1)).toBe(
+        kind === 'artist'
+          ? 'artist-name:other query'
+          : 'title:other query\tartist fixture',
+      )
+      expect(
+        await databaseClient.select().from(schema.musicBrainzCoreMatch),
+      ).toEqual([])
+      if (kind === 'album') {
+        const conflicting = randomUUID()
+        await databaseClient.insert(schema.providerReference).values({
+          id: conflicting,
+          mediaItemId: albumId,
+          provider: 'musicbrainz',
+          referenceType: 'release-group',
+          externalId: secondMbid,
+        })
+        const beforeConflict = calls.length
+        expect(await searchCoreMatches(scope)).toMatchObject({
+          query: 'Album Fixture',
+          items: [],
+        })
+        expect(calls.slice(beforeConflict)).not.toContain(
+          'title:album fixture\tartist fixture',
+        )
+        await databaseClient
+          .update(schema.providerReference)
+          .set({ metadata: { superseded: true } })
+          .where(eq(schema.providerReference.id, conflicting))
+        expect((await searchCoreMatches(scope)).query).toBe(firstMbid)
+
+        await databaseClient.insert(schema.providerReferenceOverride).values({
+          id: randomUUID(),
+          mediaItemId: albumId,
+          provider: 'musicbrainz',
+          referenceType: 'release',
+          externalId: groupMbid,
+        })
+        expect((await searchCoreMatches(scope)).query).toBe(groupMbid)
+        expect(calls.at(-1)).toBe(`edition:${groupMbid}`)
+        await databaseClient.insert(schema.mediaOverride).values({
+          id: randomUUID(),
+          mediaItemId: albumId,
+          field: 'albumMatchRejection',
+          value: {
+            provider: 'musicbrainz',
+            sourceProvider: 'musicbrainz',
+            snapshotId: 'fixture',
+            referenceType: 'release',
+            identifier: groupMbid,
+          },
+        })
+        const beforeRejection = calls.length
+        expect(await searchCoreMatches(scope)).toMatchObject({
+          query: 'Album Fixture',
+          items: [],
+        })
+        expect(calls).toHaveLength(beforeRejection)
+
+        const {
+          dismissCoreMatch,
+          persistManualCoreMatch,
+          readMusicBrainzCoreStates,
+        } = await import('@/services/musicbrainz-core-state')
+        await databaseClient.transaction((tx) =>
+          persistManualCoreMatch(tx, scope, {
+            revision: 'core-exact-default',
+            snapshotDate: '2026-01-01',
+            matchedBy: 'manual',
+            identities: [
+              {
+                provider: 'musicbrainz',
+                referenceType: 'release-group',
+                externalId: firstMbid,
+              },
+            ],
+            record: value,
+          }),
+        )
+        const decision = (
+          await readMusicBrainzCoreStates(databaseClient, {
+            mediaItemIds: [albumId],
+          })
+        ).media.get(albumId)
+        if (!decision) throw new Error('Missing fixture decision.')
+        await databaseClient.transaction((tx) =>
+          dismissCoreMatch(tx, scope, decision.updatedAt),
+        )
+        await databaseClient
+          .delete(schema.providerReferenceOverride)
+          .where(eq(schema.providerReferenceOverride.mediaItemId, albumId))
+        await databaseClient
+          .update(schema.providerReference)
+          .set({ metadata: null })
+          .where(eq(schema.providerReference.id, conflicting))
+        includeAlternative = true
+        expect(await searchCoreMatches(scope)).toMatchObject({
+          query: secondMbid,
+          items: [{ externalId: secondMbid, referenceType: 'release-group' }],
+        })
+        expect(calls.at(-1)).toBe(`group:${secondMbid}`)
+        expect((await searchCoreMatches(scope, firstMbid)).items).toMatchObject(
+          [{ externalId: firstMbid }],
+        )
+      }
+      expect(request).not.toHaveBeenCalled()
+    } finally {
+      read.mockRestore()
+    }
+  },
+)
+
+it.each(['album', 'artist', 'track'] as const)(
+  'only runs the default %s name search when there is no known identity conflict',
+  async (kind) => {
+    const catalogue = await import('@/services/album-catalogue')
+    const { searchCoreMatches } =
+      await import('@/services/musicbrainz-source-matches')
+    const id =
+      kind === 'artist'
+        ? artistId
+        : kind === 'album'
+          ? albumId
+          : 'recording-conflict-fixture'
+    if (kind === 'track') {
+      await databaseClient
+        .insert(schema.mediaItem)
+        .values({ id, slug: id, title: 'Track Fixture', mediaType: 'track' })
+      await databaseClient
+        .insert(schema.mediaCredit)
+        .values({ mediaItemId: id, artistId, role: 'artist' })
+    }
+    const seen: string[] = []
+    const read = vi
+      .spyOn(catalogue, 'musicBrainzCatalogueLookup')
+      .mockReturnValue(async (key) => {
+        seen.push(key)
+        return null
+      })
+    try {
+      await searchCoreMatches({ kind, id })
+      expect(seen).toEqual([
+        kind === 'artist'
+          ? 'artist-name:artist fixture'
+          : kind === 'track'
+            ? 'recording-title:track fixture\tartist fixture'
+            : 'title:album fixture\tartist fixture',
+      ])
+      seen.length = 0
+      if (kind === 'album') return
+      if (kind === 'artist') {
+        const snapshotId = randomUUID()
+        await databaseClient
+          .update(schema.artist)
+          .set({ catalogProvider: 'musicbrainz', catalogExternalId: firstMbid })
+          .where(eq(schema.artist.id, id))
+        await databaseClient.insert(schema.artistProviderSnapshot).values({
+          id: snapshotId,
+          artistId: id,
+          provider: 'lastfm',
+          payload: {},
+          normalizedData: { externalId: secondMbid },
+        })
+        await databaseClient.insert(schema.artistProviderCurrentState).values({
+          artistId: id,
+          provider: 'lastfm',
+          latestSnapshotId: snapshotId,
+        })
+      } else {
+        await databaseClient.insert(schema.providerReference).values(
+          [firstMbid, secondMbid].map((externalId) => ({
+            id: randomUUID(),
+            mediaItemId: id,
+            provider: 'musicbrainz',
+            referenceType: 'recording',
+            externalId,
+          })),
+        )
+      }
+      expect((await searchCoreMatches({ kind, id })).items).toEqual([])
+      expect(seen).toEqual([])
+      await searchCoreMatches({ kind, id }, 'Search Anyway')
+      expect(seen).toEqual([
+        kind === 'artist'
+          ? 'artist-name:search anyway'
+          : 'recording-title:search anyway\tartist fixture',
+      ])
+    } finally {
+      read.mockRestore()
+    }
+  },
+)

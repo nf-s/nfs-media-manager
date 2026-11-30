@@ -226,6 +226,184 @@ afterAll(async () => {
 })
 
 describe('artist enrichment through queued jobs and stored evidence', () => {
+  it('uses accepted typed Core artist identities without creating a live profile', async () => {
+    const { loadArtistProviderTarget } =
+      await import('@/services/artist-profiles')
+    const { listArtistIdentifierSources } =
+      await import('@/services/artist-provider-evidence')
+    const { dismissCoreMatch } =
+      await import('@/services/musicbrainz-core-state')
+    const saved = {
+      revision: 'fixture-core',
+      snapshotDate: '2026-01-01',
+      matchedBy: 'reference',
+      identities: [
+        {
+          provider: 'musicbrainz',
+          referenceType: 'artist',
+          externalId: artistMbid,
+        },
+        { provider: 'discogs', referenceType: 'artist', externalId: '1234' },
+        {
+          provider: 'spotify',
+          referenceType: 'track',
+          externalId: spotifyTrackId,
+        },
+      ],
+    }
+    const updatedAt = new Date('2026-01-01T00:00:00Z')
+    await databaseClient.insert(schema.musicBrainzCoreMatch).values({
+      id: 'fixture-core',
+      artistId,
+      status: 'automatic',
+      evidence: saved,
+      updatedAt,
+    })
+    await databaseClient.insert(schema.artistProviderSnapshot).values({
+      id: 'fixture-core-snapshot',
+      artistId,
+      provider: 'musicbrainz-core',
+      normalizedData: { externalId: artistMbid },
+      payload: saved,
+    })
+    await databaseClient.insert(schema.artistProviderCurrentState).values({
+      artistId,
+      provider: 'musicbrainz-core',
+      latestSnapshotId: 'fixture-core-snapshot',
+    })
+    for (const { provider, externalId } of [
+      { provider: 'musicbrainz', externalId: artistMbid },
+      { provider: 'lastfm', externalId: artistMbid },
+      { provider: 'discogs', externalId: '1234' },
+    ]) {
+      expect(await loadArtistProviderTarget(artistId, provider)).toMatchObject({
+        providerArtistId: externalId,
+        snapshotId: null,
+        profile: null,
+      })
+      expect(
+        await listArtistIdentifierSources(artistId, provider, {
+          page: 1,
+          size: 10,
+        }),
+      ).toMatchObject({
+        items: [
+          {
+            externalId,
+            provider: 'musicbrainz-core',
+            snapshotId: 'fixture-core-snapshot',
+          },
+        ],
+      })
+    }
+    expect(await loadArtistProviderTarget(artistId, 'spotify')).toMatchObject({
+      providerArtistId: null,
+    })
+    await databaseClient
+      .update(schema.artist)
+      .set({
+        catalogProvider: 'discogs',
+        catalogExternalId: '4321',
+      })
+      .where(eq(schema.artist.id, artistId))
+    expect(await loadArtistProviderTarget(artistId, 'discogs')).toMatchObject({
+      providerArtistId: null,
+    })
+    await databaseClient
+      .update(schema.artist)
+      .set({
+        catalogProvider: null,
+        catalogExternalId: null,
+      })
+      .where(eq(schema.artist.id, artistId))
+    expect(request).not.toHaveBeenCalled()
+    request.mockResolvedValueOnce(Response.json(artistProfile))
+    const { enqueueArtistEnrichment } =
+      await import('@/services/artist-enrichment')
+    const { getJob, processQueuedJobs } = await import('@/services/jobs')
+    const queued = await enqueueArtistEnrichment(
+      { artistId, provider: 'musicbrainz' },
+      null,
+    )
+    await processQueuedJobs()
+    expect(await getJob(queued.id)).toMatchObject({ status: 'succeeded' })
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(new URL(String(request.mock.calls[0]?.[0])).pathname).toBe(
+      '/ws/2/artist/' + artistMbid,
+    )
+    await databaseClient.transaction((tx) =>
+      dismissCoreMatch(
+        tx,
+        { kind: 'artist', id: artistId },
+        updatedAt.toISOString(),
+      ),
+    )
+    expect(await loadArtistProviderTarget(artistId, 'discogs')).toMatchObject({
+      providerArtistId: null,
+    })
+    expect(
+      await loadArtistProviderTarget(artistId, 'musicbrainz'),
+    ).toMatchObject({ providerArtistId: artistMbid })
+  })
+
+  it('shares historical Last.fm artist MBIDs but scopes Last.fm URLs and native catalog IDs', async () => {
+    const { loadArtistProviderTarget } =
+      await import('@/services/artist-profiles')
+    const url = 'https://www.last.fm/music/Artist+Fixture'
+    await databaseClient
+      .update(schema.artist)
+      .set({
+        catalogProvider: 'discogs',
+        catalogExternalId: '1234',
+      })
+      .where(eq(schema.artist.id, artistId))
+    await databaseClient.insert(schema.artistProviderSnapshot).values([
+      {
+        id: 'lastfm-url',
+        artistId,
+        provider: 'lastfm',
+        normalizedData: { externalId: url },
+        payload: {},
+      },
+      {
+        id: 'lastfm-mbid',
+        artistId,
+        provider: 'lastfm',
+        normalizedData: { externalId: artistMbid, url },
+        payload: {},
+      },
+    ])
+    await databaseClient.insert(schema.artistProviderCurrentState).values({
+      artistId,
+      provider: 'lastfm',
+      latestSnapshotId: 'lastfm-url',
+    })
+    expect(await loadArtistProviderTarget(artistId, 'lastfm')).toMatchObject({
+      providerArtistId: url,
+    })
+    expect(
+      await loadArtistProviderTarget(artistId, 'musicbrainz'),
+    ).toMatchObject({ providerArtistId: null })
+    expect(await loadArtistProviderTarget(artistId, 'discogs')).toMatchObject({
+      providerArtistId: '1234',
+      snapshotId: null,
+    })
+    await databaseClient
+      .update(schema.artistProviderCurrentState)
+      .set({
+        latestSnapshotId: 'lastfm-mbid',
+      })
+      .where(eq(schema.artistProviderCurrentState.artistId, artistId))
+    expect(
+      await loadArtistProviderTarget(artistId, 'musicbrainz'),
+    ).toMatchObject({
+      providerArtistId: artistMbid,
+      snapshotId: null,
+      inferredProviderId: true,
+    })
+    expect(request).not.toHaveBeenCalled()
+  })
+
   it('previews and rebuilds only current release-derived tags from immutable evidence', async () => {
     const { rebuildArtistTags } = await import('../scripts/rebuild-artist-tags')
     const provider = fixturePlugin.manifest.id

@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
+import { SonovaultLookupInputTypeSchema } from '@repo/schemas/sonovault'
 import { db } from '@/lib/db'
 import {
   SonovaultBulkResolveResponseSchema,
@@ -15,7 +16,6 @@ type Database = Pick<typeof db, 'select' | 'execute'>
 /** Responses read at a time: a bulk response is about 130 KB. */
 const RESPONSE_BATCH = 20
 const BodySchema = z.object({ state: z.literal('captured'), text: z.string() })
-const LookupInputTypeSchema = z.enum(['spotify_id', 'isrc', 'track_name'])
 
 function parseBody(body: unknown): unknown {
   const parsed = BodySchema.safeParse(body)
@@ -45,7 +45,7 @@ function recordFrom(row: Row, payload: unknown): SonovaultStoredRecord | null {
     )
     return track ? { kind: 'release', releaseId: release.data.id, track } : null
   }
-  const inputType = LookupInputTypeSchema.safeParse(row.inputType)
+  const inputType = SonovaultLookupInputTypeSchema.safeParse(row.inputType)
   const bulk = SonovaultBulkResolveResponseSchema.safeParse(payload)
   if (!inputType.success || !bulk.success) return null
   const line = bulk.data.results.find(

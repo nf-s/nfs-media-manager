@@ -181,6 +181,31 @@ export function useMusicBrainzSourceRows(
   if (!scope) return { rows, query }
   const core = query.data?.core
   const accepted = core?.status === 'automatic' || core?.status === 'manual'
+  const series = accepted ? (query.data?.coreSeries ?? []) : []
+  const recording = scope.kind === 'track' ? query.data?.recording : null
+  const recordingLink = recording
+    ? {
+        provider: liveProvider,
+        label: 'Recording',
+        url: `https://musicbrainz.org/recording/${recording.externalId}`,
+      }
+    : null
+  const recordingDetails = recording
+    ? () => (
+        <KeyValues
+          items={[
+            {
+              label: 'Recording ID supplied by',
+              value:
+                recording.provider === musicBrainzCoreProvider
+                  ? coreLabel
+                  : providerLabel(recording.provider),
+            },
+            { label: 'Recording ID', value: recording.externalId },
+          ]}
+        />
+      )
+    : undefined
   const primary = core?.evidence.identities.find(
     (identity) => identity.provider === liveProvider,
   )
@@ -203,9 +228,14 @@ export function useMusicBrainzSourceRows(
     id: musicBrainzCoreProvider,
     label: coreLabel,
     href: providerHref(musicBrainzCoreProvider),
-    identifier: accepted ? primary?.externalId : undefined,
+    identifier: accepted
+      ? primary?.externalId
+      : !core
+        ? recording?.externalId
+        : undefined,
     updatedAt: core?.updatedAt,
-    links: coreLinks,
+    links: !core && recordingLink ? [recordingLink] : coreLinks,
+    identifierDetails: !core ? recordingDetails : undefined,
     match: accepted
       ? {
           state: 'done',
@@ -213,7 +243,9 @@ export function useMusicBrainzSourceRows(
         }
       : core?.status === 'dismissed'
         ? { state: 'attention', label: 'Dismissed' }
-        : { state: 'attention', label: 'Needs ID' },
+        : recording
+          ? { state: 'never', label: 'ID known' }
+          : { state: 'attention', label: 'Needs ID' },
     blocks: core
       ? [
           {
@@ -232,6 +264,29 @@ export function useMusicBrainzSourceRows(
               />
             ),
           },
+          ...(series.length
+            ? [
+                {
+                  title: 'Collections',
+                  content: (
+                    <ul className="data-picker">
+                      {series.map(({ id, name, position }) => (
+                        <li key={id}>
+                          <a
+                            href={`https://musicbrainz.org/series/${id}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            {name}
+                          </a>
+                          {position > 0 && <> · #{position}</>}
+                        </li>
+                      ))}
+                    </ul>
+                  ),
+                },
+              ]
+            : []),
         ]
       : [],
     findMatch: (context) => (
@@ -259,26 +314,25 @@ export function useMusicBrainzSourceRows(
       id: liveProvider,
       label: liveLabel,
       href: providerHref(liveProvider),
-      identifier: live?.externalId,
-      updatedAt: live?.updatedAt,
-      links: live
-        ? [
-            {
-              provider: liveProvider,
-              label: liveLabel,
-              url: `https://musicbrainz.org/recording/${live.externalId}`,
-            },
-          ]
-        : [],
-      match: live
-        ? { state: 'done', label: live.manual ? 'Manually matched' : 'Matched' }
-        : { state: 'attention', label: 'Needs ID' },
+      identifier: recording?.externalId,
+      identifierDetails: recordingDetails,
+      updatedAt: query.data?.liveReadAt ?? undefined,
+      links: recordingLink ? [recordingLink] : [],
+      match:
+        live?.manual && live.externalId === recording?.externalId
+          ? { state: 'done', label: 'Manually matched' }
+          : recording
+            ? { state: 'never', label: 'ID known' }
+            : { state: 'attention', label: 'Needs ID' },
       findMatch: (context) => (
         <FindMatch
           scope={scope}
           provider={liveProvider}
           label={liveLabel}
           context={context}
+          onRead={() => {
+            void client.invalidateQueries({ queryKey, exact: true })
+          }}
           onChoose={(candidate) =>
             write({
               ...scope,

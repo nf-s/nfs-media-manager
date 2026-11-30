@@ -1,3 +1,4 @@
+import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
 import { eq, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import {
@@ -134,10 +135,7 @@ const TrackRowsSchema = z.array(
 
 /** A release observation can supply the header for a shadow recording. */
 function observedTrackRelease() {
-  const nativeAlbum = sql`coalesce(
-    substring(lt.spotify_album_id from '^(?:spotify:album:)?([A-Za-z0-9]{22})$'),
-    substring(lt.spotify_album_id from '^https://open[.]spotify[.]com/album/([A-Za-z0-9]{22})/?(?:[?#].*)?$')
-  )`
+  const nativeAlbum = spotifyAlbumIdSql(sql`lt.spotify_album_id`)
   return sql`(
     select min(candidate.id)
     from (
@@ -170,7 +168,7 @@ function observedTrackRelease() {
               or (r.value->>'provider' = 'spotify' and r.value->>'identifier' = ${nativeAlbum}))
         )
         and (lt.spotify_album_id is null
-          or substring(release.spotify_url from '/album/([A-Za-z0-9]{22})') = ${nativeAlbum}
+          or ${spotifyAlbumIdSql(sql`release.spotify_url`)} = ${nativeAlbum}
           or exists (
             select 1 from provider_reference r
             where r.media_item_id = release.media_item_id and r.provider = 'spotify'

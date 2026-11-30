@@ -1,3 +1,4 @@
+import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import type { PluginNormalizedResult } from '@repo/media-plugin-sdk'
 import { TidalIdSchema } from '@repo/schemas/tidal'
@@ -639,13 +640,15 @@ export function spotifyAlbumReleaseIds(albumId?: string | SQL) {
   const albumScope =
     albumId === undefined ? sql`` : sql`and release.media_item_id = ${albumId}`
   return sql`
-    select release.media_item_id as album_id, release.external_id as spotify_id
+    select release.media_item_id as album_id, ${spotifyAlbumIdSql(sql`release.external_id`)} as spotify_id
     from provider_reference release join album a on a.media_item_id = release.media_item_id
-    where (release.reference_type = 'spotify' or (release.provider = 'spotify' and release.reference_type = 'album'))
-      and release.external_id ~ '^[A-Za-z0-9]{22}$'
+    where (release.reference_type = 'spotify' or (release.provider = 'spotify' and release.reference_type in ('album','spotify_album')))
+      and ${spotifyAlbumIdSql(sql`release.external_id`)} is not null
+      and release.metadata->>'rejected' is distinct from 'true' and release.metadata->>'verified' is distinct from 'false'
+      and release.metadata->>'superseded' is distinct from 'true'
       ${albumScope}
     union
-    select release.media_item_id, (regexp_match(release.spotify_url, '/album/([A-Za-z0-9]{22})([/?#]|$)'))[1]
+    select release.media_item_id, ${spotifyAlbumIdSql(sql`release.spotify_url`)}
     from album release where release.spotify_url is not null ${albumScope}`
 }
 

@@ -1,5 +1,7 @@
 import {
   JsonValueSchema,
+  ProviderItemAmbiguousError,
+  ProviderItemNotFoundError,
   ProviderRequestError,
   recordPluginDiagnostic,
   type MediaPluginScrapeContext,
@@ -7,6 +9,11 @@ import {
   type PluginReference,
 } from '@repo/media-plugin-sdk'
 import { z } from 'zod'
+import {
+  isAcceptedAlbumReference,
+  preferredAlbumBarcode,
+  UsableAlbumBarcodeSchema,
+} from '@repo/schemas/provider-identification'
 import { sanitizeJobDiagnostic } from '@/lib/job-diagnostics'
 import { isJsonRecord } from '@/lib/provider-normalizers'
 import { retryAfterTime } from '@/lib/request-policy'
@@ -38,30 +45,68 @@ export {
 } from '@repo/schemas/provider-identification'
 
 export function albumReference(
-  context: MediaPluginScrapeContext,
+  context: Pick<
+    MediaPluginScrapeContext,
+    'existingReferences' | 'isRejectedMatch'
+  >,
   provider: string,
   ...referenceTypes: string[]
 ): PluginReference | undefined {
-  return context.existingReferences.find(
+  const accepted = context.existingReferences.filter(
     (reference) =>
       referenceTypes.includes(reference.referenceType) &&
       reference.metadata?.['sourceProvider'] === provider &&
+      isAcceptedAlbumReference(reference) &&
       !context.isRejectedMatch?.(reference),
   )
+  const manual = accepted.filter((ref) => ref.metadata?.manualOverride === true)
+  const candidates = manual.length ? manual : accepted
+  for (const type of referenceTypes) {
+    const refs = candidates.filter((ref) => ref.referenceType === type)
+    const ids = new Set(
+      refs.map(({ externalId }) =>
+        AlbumMbidSchema.safeParse(externalId).success
+          ? externalId.toLowerCase()
+          : externalId,
+      ),
+    )
+    if (ids.size > 1)
+      throw new ProviderItemAmbiguousError(
+        `Several ${provider} ${type} identifiers are saved. Choose a match.`,
+      )
+  }
+  return referenceTypes.flatMap((type) =>
+    candidates.filter((ref) => ref.referenceType === type),
+  )[0]
 }
 
 export function albumBarcode(
   context: MediaPluginScrapeContext,
+  preferredProvider?: string,
+  ownedOnly = false,
 ): string | undefined {
-  const reference = context.existingReferences.find((item) =>
-    ['upc', 'ean'].includes(item.referenceType),
+  const references = context.existingReferences.flatMap((reference) => {
+    const source = reference.metadata?.['sourceProvider']
+    const provider = typeof source === 'string' ? source : ''
+    return (!ownedOnly || provider === preferredProvider) &&
+      !context.isRejectedMatch?.(reference)
+      ? [{ ...reference, provider }]
+      : []
+  })
+  const selected = preferredAlbumBarcode(references, preferredProvider)
+  if (
+    !selected &&
+    references.some(
+      (ref) =>
+        (ref.referenceType === 'upc' || ref.referenceType === 'ean') &&
+        isAcceptedAlbumReference(ref) &&
+        UsableAlbumBarcodeSchema.safeParse(ref.externalId).success,
+    )
   )
-  return reference
-    ? z
-        .string()
-        .regex(/^\d{8,14}$/)
-        .parse(reference.externalId)
-    : undefined
+    throw new ProviderItemAmbiguousError(
+      'Several album barcodes are saved. Choose the edition.',
+    )
+  return selected
 }
 
 export function albumNames(context: MediaPluginScrapeContext) {
@@ -126,6 +171,8 @@ export async function requestAlbumJson(
   requestOptions?: Parameters<MediaPluginTestContext['request']>[2],
 ) {
   const response = await context.request(url, init, requestOptions)
+  if (response.status === 404 && requestOptions?.notFoundOn404)
+    throw new ProviderItemNotFoundError(`${provider} has no matching item.`)
   if (!response.ok) {
     const bodyCode = classifyFailure
       ? classifyFailure(await readAlbumErrorBody(response))

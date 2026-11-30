@@ -30,6 +30,50 @@ const searchPath = `${webOrigin}/api/v1/spotify/tracks/search`
 const resolvePath = `${webOrigin}/api/v1/catalog/spotify-album-reference`
 const browsePage = BrowsePageSliceSchema(TrackListItemSchema)
 
+test('opens the source of a known recording ID before a MusicBrainz read', async ({
+  page,
+}) => {
+  const externalId = '11111111-1111-4111-8111-111111111111'
+  await page.route('**/api/v1/find-match/musicbrainz?**', (route) =>
+    route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          recording: {
+            provider: 'sonovault',
+            externalId,
+            manual: false,
+            updatedAt: '2026-11-01T00:00:00.000Z',
+          },
+          liveRecording: null,
+          liveReadAt: null,
+          core: null,
+        },
+      },
+    }),
+  )
+  await page.goto(`/tracks/${matchedTrackId}?tab=sources`)
+  const sources = page.getByRole('list', { name: 'Sources', exact: true })
+  for (const source of ['MusicBrainz Core', 'MusicBrainz API']) {
+    const row = sources
+      .getByRole('listitem')
+      .filter({ has: page.getByText(source, { exact: true }) })
+    await expect(row.getByText('ID known', { exact: true })).toBeVisible()
+    await expect(
+      row.getByRole('button', { name: 'Find match', exact: true }),
+    ).toBeVisible()
+    await row.locator('summary').click()
+    await expect(
+      row.getByText('Recording ID supplied by', { exact: true }),
+    ).toBeVisible()
+    await expect(row.getByText('Sonovault', { exact: true })).toBeVisible()
+    await expect(
+      row.getByRole('link', { name: /Open on Recording/ }),
+    ).toHaveAttribute('href', `https://musicbrainz.org/recording/${externalId}`)
+  }
+})
+
 async function recordOutsideAlbum(page: Page) {
   const response = await page.request.post(
     `${webOrigin}/api/v1/playback/catalog`,

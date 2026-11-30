@@ -15,7 +15,11 @@ import {
   prepareAlbumCandidates,
 } from '@/services/album-imports'
 import { observeSpotifySavedAlbumPage } from '@/services/album-import-observations'
-import { observeCatalogMedia } from '@/services/catalog-discoveries'
+import {
+  observeCatalogMedia,
+  type CatalogMedia,
+} from '@/services/catalog-discoveries'
+import type { MusicBrainzCoreScope } from '@repo/schemas/musicbrainz-core'
 import { backfillMusicCatalog } from '@/services/music-catalog-backfill'
 import { linkScrobblesToAlbums } from '@/services/lastfm-album-links'
 import { getAlbumDetail } from '@/services/media'
@@ -35,6 +39,691 @@ import {
 import type { JsonValue } from '@repo/media-plugin-sdk'
 
 const database = `music_discoveries_${randomUUID().replaceAll('-', '')}`
+
+it('refreshes an automatic match only for a verified same-scope redirect and keeps rejected album aliases excluded', async () => {
+  const { matchCoreIdentity } =
+    await import('@/services/musicbrainz-core-match')
+  const { persistAutomaticCoreMatch, persistManualCoreMatch } =
+    await import('@/services/musicbrainz-core-state')
+  const { resolveCoreDiscoveries } =
+    await import('@/services/catalog-core-discoveries')
+  const title = 'Core Redirect Fixture'
+  const artist = 'Core Redirect Credit'
+  const oldId = randomUUID()
+  const canonicalId = randomUUID()
+  const artistId = randomUUID()
+  const target = {
+    kind: 'track',
+    id: 'core-refresh-redirect',
+  } satisfies MusicBrainzCoreScope
+  const manual = {
+    kind: 'track',
+    id: 'core-refresh-manual',
+  } satisfies MusicBrainzCoreScope
+  const negative = {
+    kind: 'album',
+    id: 'core-rejected-redirect-album',
+  } satisfies MusicBrainzCoreScope
+  await fixture.insert(schema.artist).values({ id: artistId, name: artist })
+  await fixture.insert(schema.mediaItem).values(
+    [target, manual, negative].map(({ id, kind }) => ({
+      id,
+      slug: id,
+      title,
+      mediaType: kind,
+    })),
+  )
+  await fixture
+    .insert(schema.libraryTrack)
+    .values([target, manual].map(({ id }) => ({ mediaItemId: id })))
+  await fixture.insert(schema.album).values({ mediaItemId: negative.id })
+  await fixture.insert(schema.mediaCredit).values(
+    [target, manual, negative].map(({ id }) => ({
+      mediaItemId: id,
+      artistId,
+      role: 'artist',
+    })),
+  )
+  const recording = (id: string) => ({
+    id,
+    kind: 'recording',
+    name: title,
+    aliases: [],
+    artists: [artist],
+    durationMs: null,
+    services: [],
+    isrcs: [],
+  })
+  const group = (id: string) => ({
+    kind: 'group',
+    group: {
+      id,
+      title,
+      'artist-credit': [{ artist: { id: artistId, name: artist } }],
+    },
+  })
+  const getMatch = (kind: 'track' | 'album', redirected: boolean) => {
+    const id = redirected ? canonicalId : oldId
+    const value = kind === 'track' ? recording(id) : group(id)
+    const keyType = kind === 'track' ? 'recording' : 'group'
+    return matchCoreIdentity(
+      {
+        kind,
+        title,
+        artists: [artist],
+        references: [
+          {
+            externalId: oldId,
+            referenceType: kind === 'track' ? 'recording' : 'release-group',
+            isPrimary: true,
+            metadata: { sourceProvider: 'musicbrainz' },
+          },
+        ],
+      },
+      async (key) =>
+        [oldId, id].some((mbid) => key === `${keyType}:${mbid}`)
+          ? {
+              value,
+              snapshotDate: '2026-01-01',
+              revision: redirected ? 'after-redirect' : 'before-redirect',
+            }
+          : null,
+    )
+  }
+  const [oldTrack, nextTrack, oldAlbum, nextAlbum] = await Promise.all([
+    getMatch('track', false),
+    getMatch('track', true),
+    getMatch('album', false),
+    getMatch('album', true),
+  ])
+  if (!oldTrack || !nextTrack || !oldAlbum || !nextAlbum)
+    throw new Error('Missing typed redirect fixture.')
+  expect(
+    await fixture.transaction((tx) =>
+      persistAutomaticCoreMatch(tx, target, oldTrack),
+    ),
+  ).toBe(true)
+  expect(
+    await fixture.transaction((tx) =>
+      persistManualCoreMatch(tx, manual, oldTrack),
+    ),
+  ).toBe(true)
+  expect(
+    await fixture.transaction((tx) =>
+      persistAutomaticCoreMatch(tx, negative, oldAlbum),
+    ),
+  ).toBe(true)
+  expect(
+    await fixture.transaction((tx) =>
+      persistAutomaticCoreMatch(tx, target, {
+        ...nextTrack,
+        redirects: [
+          { referenceType: 'artist', externalId: oldId, canonicalId },
+        ],
+      }),
+    ),
+  ).toBe(false)
+  expect(
+    await fixture.transaction((tx) =>
+      persistAutomaticCoreMatch(tx, manual, nextTrack),
+    ),
+  ).toBe(false)
+  expect(
+    await fixture.transaction((tx) =>
+      persistAutomaticCoreMatch(tx, target, nextTrack),
+    ),
+  ).toBe(true)
+  expect(
+    (
+      await readMusicBrainzCoreStates(fixture, { mediaItemIds: [target.id] })
+    ).media.get(target.id),
+  ).toMatchObject({
+    status: 'automatic',
+    evidence: {
+      revision: 'after-redirect',
+      identities: [{ externalId: canonicalId }],
+    },
+  })
+
+  await fixture.insert(schema.providerReference).values({
+    id: randomUUID(),
+    mediaItemId: negative.id,
+    provider: 'musicbrainz',
+    referenceType: 'release-group',
+    externalId: oldId,
+  })
+  await fixture.insert(schema.mediaOverride).values({
+    id: randomUUID(),
+    mediaItemId: negative.id,
+    field: 'albumMatchRejection',
+    value: {
+      provider: 'musicbrainz',
+      sourceProvider: 'musicbrainz',
+      snapshotId: 'fixture-excluded',
+      referenceType: 'release-group',
+      identifier: oldId,
+    },
+  })
+  expect(
+    await fixture.transaction((tx) =>
+      persistAutomaticCoreMatch(tx, negative, nextAlbum),
+    ),
+  ).toBe(false)
+  const mock = vi
+    .spyOn(catalogue, 'musicBrainzCatalogueBatchLookup')
+    .mockImplementation(
+      () => async (keys) =>
+        new Map(
+          keys.flatMap((key) =>
+            [oldId, canonicalId].some((id) => key === `group:${id}`)
+              ? [
+                  [
+                    key,
+                    {
+                      revision: 'after-redirect',
+                      snapshotDate: '2026-01-01',
+                      value: group(canonicalId),
+                    },
+                  ],
+                ]
+              : [],
+          ),
+        ),
+    )
+  try {
+    const candidate: CatalogMedia = {
+      kind: 'album',
+      provider: 'musicbrainz',
+      referenceType: 'release-group',
+      externalId: oldId,
+      title,
+      credits: [{ name: artist }],
+    }
+    expect(
+      await fixture.transaction(async (tx) =>
+        (await resolveCoreDiscoveries(tx, [candidate])).get(candidate),
+      ),
+    ).toBeUndefined()
+    expect(
+      await backfillCorePage({
+        kind: 'album',
+        after: 'core-rejected-redirect-albu',
+        limit: 1,
+        apply: true,
+      }),
+    ).toMatchObject({ inspected: 1, matched: 0, next: negative.id })
+  } finally {
+    mock.mockRestore()
+  }
+})
+
+it('backfills verified stored Sonovault track aliases and only a confirmed release barcode', async () => {
+  const { resolveCoreDiscoveries } =
+    await import('@/services/catalog-core-discoveries')
+  const title = 'Synthetic Stored Evidence'
+  const artist = 'Synthetic Stored Credit'
+  const artistId = randomUUID()
+  const spotify = ['3000000000000000000001', '3000000000000000000002']
+  const tidal = ['540001', '540002']
+  const recordings = [randomUUID(), randomUUID()]
+  const group = randomUUID()
+  const edition = randomUUID()
+  const upc = '123456789012'
+  const rows = new Map<string, JsonValue>()
+  for (const [index, recording] of recordings.entries()) {
+    const services = [
+      { provider: 'spotify', id: spotify[index] ?? '' },
+      { provider: 'tidal', id: tidal[index] ?? '' },
+    ]
+    for (const { provider, id } of services)
+      rows.set(`${provider}-track:${id}`, {
+        kind: 'identities',
+        ids: [recording],
+        truncated: false,
+      })
+    rows.set(`recording:${recording}`, {
+      kind: 'recording',
+      id: recording,
+      name: title,
+      aliases: [],
+      artists: [artist],
+      durationMs: null,
+      services,
+      isrcs: [],
+    })
+  }
+  const credit = [{ artist: { id: artistId, name: artist } }]
+  rows.set('barcode:00' + upc, {
+    kind: 'candidates',
+    groupIds: [group],
+    editionIds: [edition],
+    truncated: false,
+  })
+  rows.set(`group:${group}`, {
+    kind: 'group',
+    group: { id: group, title, 'artist-credit': credit },
+  })
+  rows.set(`edition:${edition}`, {
+    kind: 'edition',
+    groupId: group,
+    edition: { id: edition, title, 'artist-credit': credit, barcode: upc },
+  })
+  const mock = vi
+    .spyOn(catalogue, 'musicBrainzCatalogueBatchLookup')
+    .mockImplementation(
+      () => async (keys) =>
+        new Map(
+          keys.flatMap((key) => {
+            const value = rows.get(key)
+            return value === undefined
+              ? []
+              : [
+                  [
+                    key,
+                    {
+                      revision: 'stored-cross-references',
+                      snapshotDate: '2026-01-01',
+                      value,
+                    },
+                  ],
+                ]
+          }),
+        ),
+    )
+  const tracks = ['1-spotify', '2-tidal', '3-unverified', '4-conflicting'].map(
+    (tail) => `sono-stored-track-${tail}`,
+  )
+  const albums = ['1-confirmed', '2-different-receipt'].map(
+    (tail) => `sono-stored-album-${tail}`,
+  )
+  const addReference = (
+    mediaItemId: string,
+    referenceType: string,
+    externalId: string,
+    metadata: Record<string, JsonValue>,
+  ) =>
+    fixture.insert(schema.providerReference).values({
+      id: randomUUID(),
+      mediaItemId,
+      provider: 'sonovault',
+      referenceType,
+      externalId,
+      isPrimary: referenceType === 'sonovault-release',
+      metadata,
+    })
+  try {
+    await fixture.insert(schema.artist).values({ id: artistId, name: artist })
+    await fixture.insert(schema.mediaItem).values([
+      ...tracks.map((id): typeof schema.mediaItem.$inferInsert => ({
+        id,
+        slug: id,
+        title,
+        mediaType: 'track',
+      })),
+      ...albums.map((id): typeof schema.mediaItem.$inferInsert => ({
+        id,
+        slug: id,
+        title,
+        mediaType: 'album',
+      })),
+    ])
+    await fixture
+      .insert(schema.libraryTrack)
+      .values(tracks.map((mediaItemId) => ({ mediaItemId })))
+    await fixture
+      .insert(schema.album)
+      .values(albums.map((mediaItemId) => ({ mediaItemId })))
+    await fixture.insert(schema.mediaCredit).values(
+      [...tracks, ...albums].map((mediaItemId) => ({
+        mediaItemId,
+        artistId,
+        role: 'artist',
+      })),
+    )
+    const [spotifyTrack, tidalTrack, unverified, conflicting] = tracks
+    if (!spotifyTrack || !tidalTrack || !unverified || !conflicting)
+      throw new Error('Missing fixture tracks.')
+    await addReference(spotifyTrack, 'spotify-track', spotify[0] ?? '', {
+      verified: true,
+    })
+    await addReference(tidalTrack, 'tidal-track', tidal[1] ?? '', {
+      verified: true,
+    })
+    await addReference(unverified, 'spotify-track', spotify[1] ?? '', {
+      verified: false,
+    })
+    const candidate: CatalogMedia = {
+      kind: 'track',
+      provider: 'tidal',
+      referenceType: 'track',
+      externalId: tidal[0],
+      title,
+      credits: [{ name: artist }],
+    }
+    expect(
+      await fixture.transaction(
+        async (tx) =>
+          (await resolveCoreDiscoveries(tx, [candidate])).get(candidate)?.id,
+      ),
+    ).toBe(spotifyTrack)
+    const second = { ...candidate, provider: 'spotify', externalId: spotify[1] }
+    expect(
+      await fixture.transaction(
+        async (tx) =>
+          (await resolveCoreDiscoveries(tx, [second])).get(second)?.id,
+      ),
+    ).toBe(tidalTrack)
+    await addReference(conflicting, 'spotify-track', spotify[0] ?? '', {
+      verified: true,
+    })
+    await addReference(conflicting, 'tidal-track', tidal[1] ?? '', {
+      verified: true,
+    })
+    expect(
+      await backfillCorePage({
+        kind: 'track',
+        after: 'sono-stored-track-',
+        limit: 4,
+        apply: true,
+      }),
+    ).toMatchObject({ inspected: 4, matched: 2 })
+    const trackStates = (
+      await readMusicBrainzCoreStates(fixture, { mediaItemIds: tracks })
+    ).media
+    expect([...trackStates.keys()].sort()).toEqual([spotifyTrack, tidalTrack])
+
+    for (const [index, id] of albums.entries()) {
+      const metadata = {
+        url: null,
+        fetchedAt: '2026-01-01T00:00:00Z',
+        jobId: `sono-fixture-job-${index}`,
+        responseId: `sono-fixture-receipt-${index}`,
+        editionId: null,
+        matchedEdition: false,
+      }
+      await addReference(id, 'digital-upc', upc, metadata)
+      await addReference(id, 'sonovault-release', String(80500 + index), {
+        ...metadata,
+        responseId: index ? 'another-response' : metadata.responseId,
+        confirmedBy: ['upc'],
+      })
+    }
+    expect(
+      await backfillCorePage({
+        kind: 'album',
+        after: 'sono-stored-album-',
+        limit: 2,
+        apply: true,
+      }),
+    ).toMatchObject({ inspected: 2, matched: 1 })
+    const albumStates = (
+      await readMusicBrainzCoreStates(fixture, { mediaItemIds: albums })
+    ).media
+    expect([...albumStates.keys()]).toEqual([albums[0]])
+    expect([...albumStates.values()][0]).toMatchObject({
+      evidence: { matchedBy: 'barcode' },
+    })
+  } finally {
+    mock.mockRestore()
+  }
+})
+
+it('reuses an artist whose Last.fm source stores the same typed artist MBID', async () => {
+  const { resolveCoreArtistCredits } =
+    await import('@/services/catalog-core-discoveries')
+  const artistId = 'abdc4321-1111-4111-8111-111111111111'
+  const spotifyId = '2000000000000000000001'
+  const id = 'historical-core-artist-fixture'
+  const name = 'Fixture Imported Artist'
+  await fixture.insert(schema.artist).values({
+    id,
+    name,
+    catalogProvider: 'lastfm',
+    catalogExternalId: artistId.toUpperCase(),
+  })
+  const rows = new Map<string, JsonValue>([
+    [
+      'spotify-artist:' + spotifyId,
+      { kind: 'identities', ids: [artistId], truncated: false },
+    ],
+    [
+      'artist:' + artistId,
+      {
+        kind: 'artist',
+        id: artistId,
+        name,
+        aliases: [],
+        artists: [],
+        durationMs: null,
+        services: [{ provider: 'spotify', id: spotifyId }],
+        isrcs: [],
+      },
+    ],
+  ])
+  const mock = vi
+    .spyOn(catalogue, 'musicBrainzCatalogueBatchLookup')
+    .mockImplementation(
+      () => async (keys) =>
+        new Map(
+          keys.flatMap((key) => {
+            const value = rows.get(key)
+            return value === undefined
+              ? []
+              : [
+                  [
+                    key,
+                    {
+                      revision: 'fixture-artist',
+                      snapshotDate: '2026-01-01',
+                      value,
+                    },
+                  ],
+                ]
+          }),
+        ),
+    )
+  try {
+    const owners = await fixture.transaction((tx) =>
+      resolveCoreArtistCredits(tx, 'spotify', new Map([[spotifyId, name]])),
+    )
+    expect(owners.get(spotifyId)).toMatchObject({ id })
+  } finally {
+    mock.mockRestore()
+  }
+})
+
+it('links an incoming track by a verified typed recording or a unique historical Last.fm recording', async () => {
+  const { resolveCoreDiscoveries } =
+    await import('@/services/catalog-core-discoveries')
+  const { persistAutomaticCoreMatch } =
+    await import('@/services/musicbrainz-core-state')
+  const { musicBrainzSourceMatches } =
+    await import('@/services/musicbrainz-source-matches')
+  const recordingId = 'abcd0123-1111-4111-8111-111111111111'
+  const otherRecordingId = 'abcd0123-2222-4222-8222-222222222222'
+  const priorRecordingId = 'abcd0123-3333-4333-8333-333333333333'
+  const id = 'core-historical-recording-owner'
+  const title = 'Synthetic Historical Recording'
+  const artist = 'Synthetic Historical Credit'
+  const candidate: CatalogMedia = {
+    kind: 'track',
+    provider: 'tidal',
+    referenceType: 'track',
+    externalId: '930002',
+    title,
+    credits: [{ name: artist }],
+    durationSec: 180,
+  }
+  const refs = new Map<string, JsonValue>([
+    [
+      'tidal-track:' + candidate.externalId,
+      { kind: 'identities', ids: [recordingId], truncated: false },
+    ],
+    [
+      'recording:' + recordingId,
+      {
+        kind: 'recording',
+        id: recordingId,
+        name: title,
+        aliases: [],
+        artists: [artist],
+        durationMs: 180000,
+        services: [{ provider: 'tidal', id: candidate.externalId }],
+        isrcs: [],
+      },
+    ],
+  ])
+  const mock = vi
+    .spyOn(catalogue, 'musicBrainzCatalogueBatchLookup')
+    .mockImplementation(
+      () => async (keys) =>
+        new Map(
+          keys.flatMap((key) => {
+            const value = refs.get(key)
+            return value === undefined
+              ? []
+              : [
+                  [
+                    key,
+                    {
+                      revision: 'fixture-historical',
+                      snapshotDate: '2026-01-01',
+                      value,
+                    },
+                  ],
+                ]
+          }),
+        ),
+    )
+  try {
+    await fixture
+      .insert(schema.mediaItem)
+      .values({ id, slug: id, title, mediaType: 'track' })
+    await fixture
+      .insert(schema.libraryTrack)
+      .values({ mediaItemId: id, durationSec: 180 })
+    const creditId = randomUUID()
+    await fixture.insert(schema.artist).values({ id: creditId, name: artist })
+    await fixture
+      .insert(schema.mediaCredit)
+      .values({ mediaItemId: id, artistId: creditId, role: 'artist' })
+    const resolve = () =>
+      fixture.transaction(
+        async (tx) =>
+          (await resolveCoreDiscoveries(tx, [candidate])).get(candidate)?.id,
+      )
+    const stored = {
+      id: randomUUID(),
+      mediaItemId: id,
+      provider: 'sonovault',
+      referenceType: 'musicbrainz-recording',
+      externalId: ` ${recordingId.toUpperCase()} `,
+    }
+    await fixture
+      .insert(schema.providerReference)
+      .values({ ...stored, metadata: { verified: false } })
+    expect(await resolve()).toBeUndefined()
+    await fixture
+      .update(schema.providerReference)
+      .set({ metadata: { verified: true } })
+      .where(eq(schema.providerReference.id, stored.id))
+    expect(await resolve()).toBe(id)
+    await fixture
+      .delete(schema.providerReference)
+      .where(eq(schema.providerReference.id, stored.id))
+
+    const source = {
+      username: 'historical-fixture',
+      artistKey: 'synthetic historical credit',
+      trackKey: 'synthetic historical recording',
+    }
+    await fixture
+      .insert(schema.lastfmTrackSource)
+      .values({ ...source, trackMediaItemId: id })
+    const addScrobble = (trackMbid: string, day: number) =>
+      fixture.insert(schema.lastfmScrobble).values({
+        ...source,
+        id: randomUUID(),
+        artistName: artist,
+        trackName: title,
+        trackMbid,
+        listenedAt: new Date(Date.UTC(2026, 0, day)),
+      })
+    await addScrobble(recordingId.toUpperCase(), 1)
+    expect(await resolve()).toBe(id)
+    await addScrobble(recordingId, 2)
+    expect(await resolve()).toBe(id)
+    await addScrobble(otherRecordingId, 3)
+    expect(await resolve()).toBeUndefined()
+
+    const canonical = refs.get('recording:' + recordingId)
+    if (!canonical) throw new Error('Missing canonical recording fixture.')
+    refs.set('recording:' + priorRecordingId, canonical)
+    const historical = {
+      ...candidate,
+      reportedIdentities: [
+        {
+          provider: 'musicbrainz',
+          referenceType: 'recording',
+          externalId: priorRecordingId,
+        },
+      ],
+    }
+    await fixture.insert(schema.providerReference).values({
+      ...stored,
+      provider: 'musicbrainz',
+      referenceType: 'recording',
+      externalId: ` ${priorRecordingId.toUpperCase()} `,
+    })
+    const saved = await fixture.transaction(async (tx) => {
+      const owner = (await resolveCoreDiscoveries(tx, [historical])).get(
+        historical,
+      )
+      if (!owner) return false
+      return persistAutomaticCoreMatch(
+        tx,
+        { kind: 'track', id: owner.id },
+        owner.match,
+      )
+    })
+    expect(saved).toBe(true)
+    expect(await musicBrainzSourceMatches({ kind: 'track', id })).toMatchObject(
+      {
+        core: {
+          evidence: {
+            redirects: [
+              {
+                referenceType: 'recording',
+                externalId: priorRecordingId,
+                canonicalId: recordingId,
+              },
+            ],
+          },
+        },
+        recording: { externalId: recordingId },
+      },
+    )
+
+    // Both normalized reverse joins can use their partial indexes. This small
+    // fixture favours sequential scans at normal planner settings.
+    const plans = await fixture.transaction(async (tx) => {
+      await tx.execute(sql`set local enable_seqscan = off`)
+      return tx.execute(sql`explain (costs off)
+        select id from provider_reference
+        where reference_type in ('recording','recording-mbid','musicbrainz-recording')
+          and lower(btrim(external_id))=${recordingId}
+        union all
+        select id from lastfm_scrobble
+        where track_mbid is not null and lower(btrim(track_mbid))=${recordingId}`)
+    })
+    expect(JSON.stringify(plans.rows)).toContain('provider_reference_mbid_idx')
+    expect(JSON.stringify(plans.rows)).toContain(
+      'lastfm_scrobble_recording_mbid_idx',
+    )
+  } finally {
+    mock.mockRestore()
+  }
+})
 
 it.each(['album', 'track'] as const)(
   'clears a Spotify %s projection derived from Core before replay',
@@ -773,6 +1462,35 @@ it('excludes scrobbles from catalog backfill and links them only to library albu
   expect(result?.albumMediaItemId).toBe(albumId)
 })
 
+it('requires a Spotify album address before using the legacy URL as its owner', async () => {
+  const externalId = 'ForeignAlbum'.padEnd(22, '0')
+  const target = 'other-site-album-url'
+  await fixture.insert(schema.mediaItem).values({
+    id: target,
+    slug: target,
+    title: 'Outside site',
+    mediaType: 'album',
+  })
+  await fixture.insert(schema.album).values({
+    mediaItemId: target,
+    spotifyUrl: 'https://example.test/album/' + externalId,
+  })
+  const projected = await fixture.transaction((tx) =>
+    observeCatalogMedia(
+      tx,
+      {
+        kind: 'album',
+        provider: 'spotify',
+        referenceType: 'album',
+        externalId,
+        title: 'Incoming Spotify album',
+      },
+      { provider: 'spotify', operation: 'test', occurrenceKey: 'foreign-url' },
+    ),
+  )
+  expect(projected).not.toBe(target)
+})
+
 it('keeps rejected and uncertain Spotify references off the linked library album', async () => {
   const ids = ['rejectedRelease', 'uncertainRelease'].map((id) =>
     id.padEnd(22, '0'),
@@ -837,4 +1555,94 @@ it('keeps rejected and uncertain Spotify references off the linked library album
     expect(batched.get(externalId)).toBe(projected)
     expect(await getAlbumDetail(projected)).toMatchObject({ inLibrary: false })
   }
+})
+
+it('resolves typed historical Spotify references without letting stale URLs or superseded track IDs claim an owner', async () => {
+  const { resolveCatalogReferences } =
+    await import('@/services/catalog-discoveries')
+  const albumId = 'SpotifyHistoryAlbum000001'.slice(-22)
+  const oldAlbumId = 'SpotifyHistoryAlbum000002'.slice(-22)
+  const trackId = 'SpotifyHistoryTrack000001'.slice(-22)
+  const oldTrackId = 'SpotifyHistoryTrack000002'.slice(-22)
+  const owner = 'spotify-history-album-owner'
+  const history = 'spotify-history-track-owner'
+  const title = 'Historical Identity Fixture'
+  const oldUrl = `https://open.spotify.com/album/${oldAlbumId}`
+  await fixture.insert(schema.mediaItem).values([
+    { id: owner, slug: owner, title, mediaType: 'album' },
+    { id: history, slug: history, title, mediaType: 'track' },
+  ])
+  await fixture
+    .insert(schema.album)
+    .values({ mediaItemId: owner, spotifyUrl: oldUrl })
+  await fixture
+    .insert(schema.libraryTrack)
+    .values({ mediaItemId: history, spotifyTrackId: oldTrackId })
+  await fixture.insert(schema.providerReference).values([
+    {
+      id: randomUUID(),
+      mediaItemId: owner,
+      provider: 'spotify',
+      referenceType: 'spotify_album',
+      externalId: `spotify:album:${albumId}`,
+    },
+    {
+      id: randomUUID(),
+      mediaItemId: history,
+      provider: 'spotify',
+      referenceType: 'spotify-track',
+      externalId: trackId,
+    },
+    {
+      id: randomUUID(),
+      mediaItemId: history,
+      provider: 'spotify',
+      referenceType: 'spotify-track',
+      externalId: oldTrackId,
+      metadata: { superseded: true },
+    },
+  ])
+  const music = (kind: 'album' | 'track', externalId: string) => ({
+    kind,
+    externalId,
+    title,
+    provider: 'spotify',
+    referenceType: kind,
+  })
+  const read = (kind: 'album' | 'track', native: string, old: string) =>
+    fixture.transaction((tx) =>
+      resolveCatalogReferences(tx, [music(kind, native), music(kind, old)]),
+    )
+  const albums = await read('album', albumId, oldAlbumId)
+  expect(albums.get(albumId)?.references).toEqual(new Set([owner]))
+  expect(albums.get(oldAlbumId)?.references).toEqual(new Set())
+  const tracks = await read('track', trackId, oldTrackId)
+  expect(tracks.get(trackId)?.references).toEqual(new Set([history]))
+  expect(tracks.get(oldTrackId)?.references).toEqual(new Set())
+  expect(
+    await fixture.transaction((tx) =>
+      observeCatalogMedia(tx, music('track', oldTrackId), {
+        provider: 'spotify',
+        operation: 'test',
+        occurrenceKey: 'superseded-track',
+      }),
+    ),
+  ).not.toBe(history)
+  const observed = await fixture.transaction((tx) =>
+    observeSpotifyArtistAlbumPage(
+      tx,
+      [albumId, oldAlbumId].map((externalId, position) => ({
+        externalId,
+        title,
+        position: position + 1,
+        relationshipRole: 'album',
+        primary: false,
+        credits: [],
+        spotifyUrl: `https://open.spotify.com/album/${externalId}`,
+      })),
+      { occurrencePrefix: 'historical-spotify', page: 1 },
+    ),
+  )
+  expect(observed.get(albumId)).toBe(owner)
+  expect(observed.get(oldAlbumId)).not.toBe(owner)
 })

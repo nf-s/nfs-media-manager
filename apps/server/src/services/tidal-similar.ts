@@ -152,27 +152,29 @@ const kindOf = (kind: 'albums' | 'tracks'): TidalSimilarKind =>
   kind === 'albums' ? 'album' : 'track'
 
 /**
- * A field of the item's current TIDAL album or track: for a track, a track
- * match (automatic or chosen by the owner) before an album alignment, then
- * the most recently recorded.
+ * An explicit choice precedes an automatic track match, then an alignment.
+ * Distinct IDs at the winning priority leave the seed unresolved.
  */
-function currentTidalReference(
-  kind: TidalSimilarKind,
-  field: 'externalId' | 'jobId',
-) {
-  const column = sql.raw(
-    field === 'externalId' ? 'r.external_id' : `r.metadata->>'jobId'`,
-  )
-  return sql<string | null>`(select ${column} from provider_reference r
+function currentTidalReference(kind: TidalSimilarKind) {
+  return sql`(select jsonb_build_object('count', count(*), 'tidalId', min(external_id), 'jobId', min(job_id))
+    from (select r.external_id, r.metadata->>'jobId' as job_id, dense_rank() over (order by
+      case when r.metadata->>'matchReason' = 'manual' or r.metadata->>'manualOverride' = 'true' then 0
+        when r.metadata->>'source' = 'tidal-track-match' then 1 else 2 end) as priority
+    from provider_reference r
     where r.media_item_id = ${mediaItem.id} and r.provider = 'tidal'
-      and r.reference_type = ${kind}
+      and r.reference_type = ${kind} and r.external_id ~ '^[0-9]{1,20}$'
       and r.metadata->>'selection' is distinct from 'alternate'
       and r.metadata->>'verified' is distinct from 'false'
       and r.metadata->>'rejected' is distinct from 'true'
-    order by (r.metadata->>'source' = 'tidal-track-match') desc nulls last,
-      r.metadata->>'recordedAt' desc nulls last, r.id
-    limit 1)`
+      and r.metadata->>'superseded' is distinct from 'true'
+    ) ranked where priority = 1)`
 }
+
+const SeedReferenceSchema = z.object({
+  count: z.number().int().nonnegative(),
+  tidalId: TidalIdSchema.nullable(),
+  jobId: z.string().nullable(),
+})
 
 type IdSource = TidalSimilarSource & { sonovaultResponseId: string | null }
 
@@ -185,7 +187,7 @@ async function sonovaultTidalId(
   database: Pick<typeof db, 'select'>,
   trackId: string,
 ): Promise<IdSource | null> {
-  const [reference] = await database
+  const references = await database
     .select({
       externalId: providerReference.externalId,
       metadata: providerReference.metadata,
@@ -196,11 +198,24 @@ async function sonovaultTidalId(
         eq(providerReference.mediaItemId, trackId),
         eq(providerReference.provider, 'sonovault'),
         eq(providerReference.referenceType, sonovaultLinkReferenceTypes.tidal),
-        sql`${providerReference.metadata}->>'verified' = 'true'`,
+        sql`${providerReference.metadata}->'verified' = 'true'::jsonb
+          and ${providerReference.externalId} ~ '^[0-9]{1,20}$'
+          and ${providerReference.metadata}->>'rejected' is distinct from 'true'
+          and ${providerReference.metadata}->>'superseded' is distinct from 'true'
+          and not exists (
+            select from provider_reference native
+            where native.media_item_id = ${providerReference.mediaItemId}
+              and native.provider = 'tidal' and native.reference_type = 'track'
+              and native.external_id = ${providerReference.externalId}
+              and (native.metadata->>'rejected' = 'true' or native.metadata->>'superseded' = 'true'
+                or native.metadata->>'selection' = 'alternate')
+          )`,
       ),
     )
     .orderBy(providerReference.id)
-    .limit(1)
+    .limit(2)
+  if (references.length !== 1) return null
+  const [reference] = references
   const tidalId = TidalIdSchema.safeParse(reference?.externalId)
   const metadata = SonovaultReferenceMetadataSchema.safeParse(
     reference?.metadata,
@@ -242,8 +257,7 @@ async function similarTarget(
   const [target] = await database
     .select({
       title: mediaItem.title,
-      tidalId: currentTidalReference(kind, 'externalId'),
-      tidalJobId: currentTidalReference(kind, 'jobId'),
+      nativeReference: currentTidalReference(kind),
       items: tidalSimilar.items,
       readAt: tidalSimilar.readAt,
       savedJobId: tidalSimilar.scrapeJobId,
@@ -260,21 +274,22 @@ async function similarTarget(
       ),
     )
   if (!target) return undefined
-  const tidalId = TidalIdSchema.safeParse(target.tidalId)
+  const native = SeedReferenceSchema.parse(target.nativeReference)
   const items = StoredItemsSchema.safeParse(target.items)
   const read = ReadSourceSchema.safeParse(target.readOptions)
   const tracks = SimilarTrackResponsesSchema.safeParse(target.readOptions)
   const albums = SimilarAlbumReadSchema.safeParse(target.readOptions)
-  const source: IdSource | null = tidalId.success
-    ? {
-        kind: 'tidal',
-        tidalId: tidalId.data,
-        jobId: target.tidalJobId,
-        sonovaultResponseId: null,
-      }
-    : kind === 'track'
-      ? await sonovaultTidalId(database, id)
-      : null
+  const source: IdSource | null =
+    native.count === 1 && native.tidalId
+      ? {
+          kind: 'tidal',
+          tidalId: native.tidalId,
+          jobId: native.jobId,
+          sonovaultResponseId: null,
+        }
+      : kind === 'track' && native.count === 0
+        ? await sonovaultTidalId(database, id)
+        : null
   return {
     title: target.title.trim(),
     id,
@@ -392,7 +407,12 @@ async function eligibleSpotifyLookups(
     spotifyLookups(database, kind, keys),
   ])
   return keyed.filter(({ key, suggestion }) => {
-    if (byCode.has(key) || byTidalId.visible.has(suggestion.tidalId))
+    if (
+      byCode.items.has(key) ||
+      byCode.ambiguous.has(key) ||
+      byTidalId.visible.has(suggestion.tidalId) ||
+      byTidalId.ambiguous.has(suggestion.tidalId)
+    )
       return false
     const lookup = lookups.get(key)
     return (

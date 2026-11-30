@@ -56,6 +56,56 @@ describe('Spotify read-only album adapter', () => {
     })
   })
 
+  it('retains EAN and UPC as distinct references when Spotify supplies both', () => {
+    const result = normalizeSpotifyAlbum({
+      ...spotifyAlbumFixture(),
+      external_ids: { upc: '012345678901', ean: '0012345678901' },
+    })
+    expect(result.normalized.references).toEqual([
+      { referenceType: 'album', externalId: spotifyAlbumId, isPrimary: true },
+      { referenceType: 'upc', externalId: '012345678901', isPrimary: false },
+      { referenceType: 'ean', externalId: '0012345678901', isPrimary: false },
+    ])
+    const eanOnly = normalizeSpotifyAlbum({
+      ...spotifyAlbumFixture(),
+      external_ids: { ean: '0012345678901' },
+    })
+    expect(eanOnly.normalized.references).toEqual([
+      { referenceType: 'album', externalId: spotifyAlbumId, isPrimary: true },
+      { referenceType: 'ean', externalId: '0012345678901', isPrimary: false },
+    ])
+  })
+
+  it('reads a stored Spotify album URI and leaves conflicting editions for review', async () => {
+    const reference = {
+      referenceType: 'spotify_album',
+      externalId: 'spotify:album:' + spotifyAlbumId,
+      isPrimary: true,
+      metadata: { sourceProvider: 'spotify' },
+    }
+    const input = context([reference])
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(spotifyTokenFixture))
+      .mockResolvedValueOnce(Response.json(spotifyAlbumFixture()))
+    input.request = request
+    await scrape(input)
+    expect(new URL(String(request.mock.calls[1]?.[0])).pathname).toBe(
+      '/v1/albums/' + spotifyAlbumId,
+    )
+    await expect(
+      scrape(
+        context([
+          reference,
+          {
+            ...reference,
+            externalId: 'A'.repeat(22),
+          },
+        ]),
+      ),
+    ).rejects.toThrow('Several Spotify album IDs are saved')
+  })
+
   beforeEach(() =>
     vi.stubGlobal(
       'fetch',

@@ -1,15 +1,21 @@
 import type { PluginReference } from '@repo/media-plugin-sdk'
+import { MusicBrainzIdSchema } from '@repo/schemas/musicbrainz-core'
 import {
   albumMatchIdentifierMaxLength,
   AlbumHttpUrlSchema,
+  isAcceptedAlbumReference,
   LegacyRymAlbumUrlSchema,
+  spotifyAlbumReferenceTypes,
 } from '@repo/schemas/provider-identification'
 import { spotifyAlbumId } from '@/lib/spotify-api'
 
 type AlbumMatchIdentity = Pick<PluginReference, 'referenceType' | 'externalId'>
 
 export const discogsAlbumReferenceTypes = ['master', 'release']
-export const spotifyAlbumReferenceTypes = ['spotify', 'album', 'spotify_album']
+export {
+  spotifyAlbumReferenceTypes,
+  isAcceptedAlbumReference,
+} from '@repo/schemas/provider-identification'
 
 type OwnedReference = { provider: string; referenceType: string }
 
@@ -81,6 +87,23 @@ export type RejectedAlbumIdentity = {
   aliases: readonly AlbumMatchIdentity[]
 }
 
+export function isMusicBrainzAlbumReference({
+  provider,
+  referenceType,
+}: OwnedReference) {
+  return (
+    provider === 'musicbrainz' &&
+    (referenceType === 'release' || referenceType === 'release-group')
+  )
+}
+
+/** Only the MusicBrainz album namespaces treat case/space differences as aliases. */
+export function albumReferenceAddress(reference: AlbumReference) {
+  return isMusicBrainzAlbumReference(reference)
+    ? (MusicBrainzIdSchema.safeParse(reference.externalId.trim()).data ?? null)
+    : reference.externalId
+}
+
 function trackingParameter(name: string) {
   return /^(?:utm_.+|fbclid|gclid|mc_cid|mc_eid)$/i.test(name)
 }
@@ -149,10 +172,9 @@ function referenceKey(provider: string, identity: AlbumMatchIdentity) {
     const id = spotifyAlbumId(externalId)
     if (id) return `album:${id}`
   }
-  if (
-    (provider === 'musicbrainz' && referenceType === 'release-group') ||
-    (provider === 'lastfm' && referenceType === 'mbid')
-  )
+  if (isMusicBrainzAlbumReference({ provider, referenceType }))
+    return `${referenceType}:${albumReferenceAddress({ provider, ...identity }) ?? externalId}`
+  if (provider === 'lastfm' && referenceType === 'mbid')
     return `${referenceType}:${externalId.toLowerCase()}`
   return `${referenceType}:${externalId}`
 }
@@ -201,15 +223,6 @@ export function isSpotifyAlbumReference(reference: OwnedReference) {
 type AlbumReference = AlbumMatchIdentity & OwnedReference
 type StoredAlbumReference = AlbumReference & {
   metadata?: Record<string, unknown> | null
-}
-
-export function isAcceptedAlbumReference(
-  reference: Pick<StoredAlbumReference, 'metadata'>,
-) {
-  return (
-    String(reference.metadata?.verified) !== 'false' &&
-    String(reference.metadata?.rejected) !== 'true'
-  )
 }
 
 export function isRejectedSpotifyAlbumId(
@@ -265,4 +278,35 @@ export function confirmedSpotifyAlbumId(input: {
     }),
   )
   return ids.size === 1 ? ([...ids][0] ?? null) : null
+}
+
+/** A display URL can supply a legacy identity when no accepted owned ID is stored. */
+export function legacySpotifyAlbumUrlId(
+  spotifyUrl: string | null,
+  references: readonly StoredAlbumReference[],
+) {
+  if (
+    references.some(
+      (reference) =>
+        isSpotifyAlbumReference(reference) &&
+        isAcceptedAlbumReference(reference) &&
+        spotifyAlbumId(reference.externalId) !== null,
+    )
+  )
+    return null
+  return spotifyUrl ? spotifyAlbumId(spotifyUrl) : null
+}
+
+export function legacySpotifyAlbumReference(
+  input: Parameters<typeof confirmedSpotifyAlbumId>[0],
+) {
+  const id = legacySpotifyAlbumUrlId(input.spotifyUrl, input.references)
+  if (id === null || confirmedSpotifyAlbumId(input) !== id) return null
+  return {
+    provider: 'spotify',
+    referenceType: 'album',
+    externalId: id,
+    isPrimary: true,
+    metadata: { url: input.spotifyUrl, legacySpotifyAlbumUrl: true },
+  }
 }

@@ -1,6 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import {
+  AlbumBarcodeSchema,
+  spotifyAlbumBarcodeReferences,
+} from '@repo/schemas/provider-identification'
+import {
   PluginResultSchema,
   ProviderRequestError,
   type MediaPluginTestContext,
@@ -51,7 +55,7 @@ export const spotifyAlbumTrackPaths = [
   '$.data.tracks.items[*] ? (@.id == $track_id)',
   '$.spotify.tracks.items[*] ? (@.id == $track_id)',
 ]
-export const UpcSchema = z.string().regex(/^\d{8,14}$/)
+export const UpcSchema = AlbumBarcodeSchema
 const HttpsUrlSchema = z
   .string()
   .url()
@@ -354,26 +358,7 @@ export const SpotifyTokenSchema = z.object({
 })
 export type SpotifyRequest = MediaPluginTestContext['request']
 
-export function spotifyAlbumId(value: string): string | null {
-  const direct = SpotifyIdSchema.safeParse(value)
-  if (direct.success) return direct.data
-  const uri = /^spotify:album:([A-Za-z0-9]{22})$/.exec(value)
-  if (uri?.[1]) return uri[1]
-  try {
-    const url = new URL(value)
-    if (
-      url.protocol !== 'https:' ||
-      url.hostname !== 'open.spotify.com' ||
-      url.port ||
-      url.username ||
-      url.password
-    )
-      return null
-    return /^\/album\/([A-Za-z0-9]{22})\/?$/.exec(url.pathname)?.[1] ?? null
-  } catch {
-    return null
-  }
-}
+export { spotifyAlbumId } from '@repo/schemas/provider-identification'
 
 export function spotifyRedirectUri(value: string): string {
   const url = new URL(value)
@@ -722,9 +707,7 @@ export function normalizeSpotifyAlbum(value: unknown, addedAt?: string) {
       },
       references: [
         { referenceType: 'album', externalId: data.id, isPrimary: true },
-        ...(data.external_ids?.upc
-          ? [{ referenceType: 'upc', externalId: data.external_ids.upc }]
-          : []),
+        ...spotifyAlbumBarcodeReferences(data.external_ids),
       ],
       links: [{ provider: 'spotify', label: 'Spotify', url }],
       credits: data.artists.map((artist, billingOrder) => ({

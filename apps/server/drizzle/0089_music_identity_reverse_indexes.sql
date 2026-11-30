@@ -1,0 +1,2 @@
+CREATE INDEX "lastfm_scrobble_recording_mbid_idx" ON "lastfm_scrobble" USING btree (lower(btrim("track_mbid"))) WHERE "lastfm_scrobble"."track_mbid" is not null;--> statement-breakpoint
+CREATE INDEX "provider_reference_mbid_idx" ON "provider_reference" USING btree ("reference_type",lower(btrim("external_id"))) WHERE "provider_reference"."reference_type" in ('recording', 'recording-mbid', 'musicbrainz-recording', 'release', 'release-group', 'musicbrainz-release', 'musicbrainz-release-group');

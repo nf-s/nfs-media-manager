@@ -123,6 +123,98 @@ afterEach(() => {
 })
 
 describe('MusicBrainz album adapter', () => {
+  it.each([
+    {
+      plugin: musicbrainzPlugin,
+      provider: 'musicbrainz',
+      type: 'release-group',
+      first: mbid,
+      second: otherMbid,
+    },
+    {
+      plugin: discogsPlugin,
+      provider: 'discogs',
+      type: 'master',
+      first: '11',
+      second: '12',
+    },
+    {
+      plugin: lastfmPlugin,
+      provider: 'lastfm',
+      type: 'mbid',
+      first: mbid,
+      second: otherMbid,
+    },
+  ])(
+    'holds conflicting $provider $type identifiers before sending a request',
+    async ({ plugin, provider, type, first, second }) => {
+      const request = replies()
+      await expect(
+        scrape(
+          plugin,
+          context({
+            existingReferences: [
+              ref(provider, type, first),
+              ref(provider, type, second),
+            ],
+            request,
+          }),
+        ),
+      ).rejects.toBeInstanceOf(ProviderItemAmbiguousError)
+      expect(request).not.toHaveBeenCalled()
+    },
+  )
+  it('validates the entity and credits of an untyped historical album MBID before using it live', async () => {
+    const legacy = ref('musicbrainz', 'mbid', otherMbid)
+    const request = vi
+      .fn<MediaPluginScrapeContext['request']>()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          ...group,
+          id: otherMbid,
+          'release-group': { id: mbid },
+        }),
+      )
+      .mockResolvedValueOnce(Response.json(group))
+    const result = await scrape(
+      musicbrainzPlugin,
+      context({ existingReferences: [legacy], request }),
+    )
+    expect(
+      request.mock.calls.map(([url]) => new URL(String(url)).pathname),
+    ).toEqual([
+      '/ws/2/release-group/' + otherMbid,
+      '/ws/2/release/' + otherMbid,
+      '/ws/2/release-group/' + mbid,
+    ])
+    expect(result.normalized.references).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          referenceType: 'release-group',
+          externalId: mbid,
+        }),
+        expect.objectContaining({
+          referenceType: 'release',
+          externalId: otherMbid,
+        }),
+      ]),
+    )
+
+    const mismatch = replies({
+      ...group,
+      id: otherMbid,
+      title: 'Different release',
+    })
+    await expect(
+      scrape(
+        musicbrainzPlugin,
+        context({ existingReferences: [legacy], request: mismatch }),
+      ),
+    ).rejects.toBeInstanceOf(ProviderItemNotFoundError)
+    expect(mismatch).toHaveBeenCalledOnce()
+  })
+
   it('checks for a rejected identity before choosing an exact title match', async () => {
     const alternative = { ...group, id: otherMbid }
     const request = replies(
@@ -229,26 +321,21 @@ describe('MusicBrainz album adapter', () => {
     expect(result.normalized.references[0]?.referenceType).toBe('release-group')
   })
 
-  it('uses shared UPC then exact name lookup with a three-request upper bound', async () => {
-    const request = replies(
-      { releases: [] },
-      { 'release-groups': [group] },
-      group,
-    )
-    await scrape(
-      musicbrainzPlugin,
-      context({
-        existingReferences: [ref('spotify', 'upc', '123456789012')],
-        request,
-      }),
-    )
-    expect(request).toHaveBeenCalledTimes(3)
+  it('stops after a shared barcode miss even when album names are available', async () => {
+    const request = replies({ releases: [] })
+    await expect(
+      scrape(
+        musicbrainzPlugin,
+        context({
+          existingReferences: [ref('spotify', 'upc', '123456789012')],
+          request,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ProviderItemNotFoundError)
+    expect(request).toHaveBeenCalledOnce()
     expect(
       new URL(String(request.mock.calls[0]?.[0])).searchParams.get('query'),
     ).toBe('barcode:123456789012')
-    expect(
-      new URL(String(request.mock.calls[1]?.[0])).searchParams.get('query'),
-    ).toBe('releasegroup:"Example Album" AND artist:"Example Artist"')
   })
 
   it('accepts a unique barcode release group without requiring name context', async () => {
@@ -351,7 +438,10 @@ describe('Last.fm album adapter', () => {
       lastfmPlugin,
       context({
         existingReferences: [
-          ref('lastfm', 'url', lastFmAlbum.url),
+          {
+            ...ref('lastfm', 'url', lastFmAlbum.url),
+            metadata: { sourceProvider: 'lastfm', manualOverride: true },
+          },
           ref('lastfm', 'mbid', otherMbid),
         ],
         request,
@@ -516,7 +606,10 @@ describe('Discogs album adapter', () => {
       context({
         existingReferences: [
           ref('musicbrainz', 'release', mbid),
-          ref('discogs', 'release', '22'),
+          {
+            ...ref('discogs', 'release', '22'),
+            metadata: { sourceProvider: 'discogs', manualOverride: true },
+          },
           ref('discogs', 'master', '11'),
         ],
         request,
@@ -528,25 +621,18 @@ describe('Discogs album adapter', () => {
     )
   })
 
-  it('bounds barcode, master search, release search and release detail to four requests', async () => {
-    const request = replies(
-      { results: [] },
-      { results: [] },
-      {
-        results: [
-          { id: 22, type: 'release', title: 'Example Artist - Example Album' },
-        ],
-      },
-      release,
-    )
-    await scrape(
-      discogsPlugin,
-      context({
-        existingReferences: [ref('spotify', 'upc', '123456789012')],
-        request,
-      }),
-    )
-    expect(request).toHaveBeenCalledTimes(4)
+  it('sends one barcode request on a miss with names available', async () => {
+    const request = replies({ results: [] })
+    await expect(
+      scrape(
+        discogsPlugin,
+        context({
+          existingReferences: [ref('spotify', 'upc', '123456789012')],
+          request,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ProviderItemNotFoundError)
+    expect(request).toHaveBeenCalledOnce()
   })
 
   it.each([
@@ -801,7 +887,7 @@ describe('Discogs album adapter', () => {
               { ...master, tracklist: native.tracklist },
               { ...native, master_id: master.id },
             )
-          : replies({ results: [] }, { results: [] }, search, native)
+          : replies(search, native)
       const attempt = scrape(
         discogsPlugin,
         context({
@@ -919,7 +1005,7 @@ describe('Discogs album adapter', () => {
         ? replies(nativeRelease)
         : byMaster
           ? replies(result, { ...master, tracklist }, nativeRelease)
-          : replies({ results: [] }, { results: [] }, result, nativeRelease)
+          : replies(result, nativeRelease)
       const attempt = scrape(
         discogsPlugin,
         context({
@@ -958,7 +1044,7 @@ describe('Discogs album adapter', () => {
           }),
         )
       }
-      expect(request).toHaveBeenCalledTimes(selected ? 1 : byMaster ? 3 : 4)
+      expect(request).toHaveBeenCalledTimes(selected ? 1 : byMaster ? 3 : 2)
     },
   )
 

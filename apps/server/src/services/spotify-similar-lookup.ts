@@ -293,6 +293,7 @@ export async function runSpotifySimilarLookup(
                       mediaItemId: albumId,
                       kind: 'album',
                       value: candidate.upc,
+                      ean: candidate.ean,
                       origin,
                     },
                   ])

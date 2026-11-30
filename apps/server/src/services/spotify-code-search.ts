@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { MediaPluginTestContext } from '@repo/media-plugin-sdk'
+import { spotifyAlbumBarcodeReferences } from '@repo/schemas/provider-identification'
 import { SpotifyTrackSearchMarketSchema } from '@repo/schemas/spotify-track-search'
 import {
   SpotifyCodeMatchSchema,
@@ -43,6 +44,7 @@ export type SpotifyCodeTrackCandidate = SpotifyCodeMatch & {
 
 type SpotifyCodeAlbumCandidate = SpotifyCodeMatch & {
   upc?: string
+  ean?: string
   releaseDate?: string
   albumArtistCredits: { id?: string; name: string }[]
 }
@@ -164,12 +166,40 @@ async function searchAlbum(
       ...match,
       releaseDate: album.release_date,
       upc: album.external_ids?.upc,
+      ean: album.external_ids?.ean,
       albumArtistCredits: album.artists.map(({ id, name }) => ({
         id: SpotifyIdSchema.safeParse(id).data,
         name,
       })),
     }
   })
+}
+
+/** A code search may omit external IDs. A lone uncoded response can still answer it. */
+function chooseSpotifyAlbum(
+  code: string,
+  candidates: readonly SpotifyCodeAlbumCandidate[],
+) {
+  const requested = upcKey(code)
+  const exact = new Map<string, SpotifyCodeAlbumCandidate>()
+  const uncoded = new Map<string, SpotifyCodeAlbumCandidate>()
+  const contradictory = new Set<string>()
+  for (const candidate of candidates) {
+    const codes = spotifyAlbumBarcodeReferences(candidate)
+      .map(({ externalId }) => upcKey(externalId))
+      .filter((key) => key !== null && key !== '0')
+    const { spotifyId } = candidate
+    if (!codes.length) uncoded.set(spotifyId, candidate)
+    else if (codes.every((key) => key === requested))
+      exact.set(spotifyId, candidate)
+    else contradictory.add(spotifyId)
+  }
+  for (const id of contradictory) {
+    exact.delete(id)
+    uncoded.delete(id)
+  }
+  const eligible = exact.size ? exact : uncoded
+  return eligible.size === 1 ? eligible.values().next().value : undefined
 }
 
 /**
@@ -216,8 +246,8 @@ export async function searchSpotifyCode(
     if (!upc.success) throw new Error('Invalid UPC')
     const candidates = await searchAlbum(request, token, upc.data, market)
     await observe?.(candidates)
-    const [first] = candidates
-    return { kind, album: first ? SpotifyCodeMatchSchema.parse(first) : null }
+    const chosen = chooseSpotifyAlbum(upc.data, candidates)
+    return { kind, album: chosen ? SpotifyCodeMatchSchema.parse(chosen) : null }
   }
   const isrc = validIsrc(code)
   if (!isrc) throw new Error('Invalid ISRC')

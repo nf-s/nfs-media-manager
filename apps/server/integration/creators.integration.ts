@@ -444,23 +444,26 @@ describe('creator directories and related library items', () => {
   })
 
   it('keeps provider history and moves only that provider’s current state', async () => {
+    const firstId = 'FirstArtist'.padEnd(22, '0')
+    const latestId = 'LatestArtist'.padEnd(22, '0')
     expect(await loadArtistProviderTarget('dual', 'spotify')).toEqual({
       catalogExternalId: null,
       catalogProvider: null,
       name: 'Delta Fixture',
       providerArtistId: null,
+      inferredProviderId: false,
       snapshotId: null,
       profile: null,
     })
     expect(await loadArtistProviderTarget('actor', 'spotify')).toBeNull()
     await saveArtistProviderResult('dual', 'spotify', {
-      profile: { externalId: 'first-id', tags: ['Earlier genre'] },
+      profile: { externalId: firstId, tags: ['Earlier genre'] },
       payload: { title: 'First provider fixture' },
       scrapeJobId: 'older-job',
     })
     await saveArtistProviderResult('dual', 'spotify', {
       profile: {
-        externalId: 'latest-id',
+        externalId: latestId,
         artworkUrl: 'https://example.test/profile.png',
         tags: ['  Art   Rock', 'art rock'],
       },
@@ -473,7 +476,7 @@ describe('creator directories and related library items', () => {
       scrapeJobId: 'catalog-job',
     })
     expect(await loadArtistProviderTarget('dual', 'spotify')).toMatchObject({
-      providerArtistId: 'latest-id',
+      providerArtistId: latestId,
     })
     const detail = await getArtist('dual')
     expect(detail).toMatchObject({
@@ -518,9 +521,7 @@ describe('creator directories and related library items', () => {
       ),
     ).toMatchObject({
       totalCount: 2,
-      items: [
-        { scrapeJobId: 'older-job', profile: { externalId: 'first-id' } },
-      ],
+      items: [{ scrapeJobId: 'older-job', profile: { externalId: firstId } }],
     })
     const snapshots = await listArtistSourceSnapshots('dual', 'spotify', {
       page: 2,
@@ -538,7 +539,7 @@ describe('creator directories and related library items', () => {
       getArtistSourceSnapshot('dual', 'spotify', first.id),
     ).resolves.toMatchObject({
       data: { title: 'First provider fixture' },
-      normalizedData: { externalId: 'first-id' },
+      normalizedData: { externalId: firstId },
     })
     await expect(
       getArtistSourceSnapshot('music', 'spotify', first.id),

@@ -291,6 +291,21 @@ const references = (key: Key) =>
       ),
     )
 
+it('excludes a track with a supported TIDAL ID from artist-and-title lookup', async () => {
+  const id = trackId('automatic')
+  await fixture.insert(schema.providerReference).values({
+    id: 'typed-tidal-track-for-name',
+    mediaItemId: id,
+    provider: 'tidal',
+    referenceType: 'track',
+    externalId: '123456789',
+  })
+  expect(
+    await queueSonovaultTrackNameLookups({ trackIds: [id] }, userId),
+  ).toMatchObject({ queued: 0, skipped: 1 })
+  expect(request).not.toHaveBeenCalled()
+})
+
 it('sends tracks with neither ID by artist and title and stores the response with its job', async () => {
   const result = await lookUpAll()
   expect(result).toMatchObject({ queued: 5, skipped: 1 })

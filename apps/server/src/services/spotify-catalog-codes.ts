@@ -1,6 +1,6 @@
 import type { db } from '@/lib/db'
 import { createStableId } from '@/lib/media-utils'
-import { UpcSchema } from '@/lib/spotify-api'
+import { spotifyAlbumBarcodeReferences } from '@repo/schemas/provider-identification'
 import { providerReference } from '@/schemas/db'
 import type { CatalogOrigin } from './catalog-discoveries'
 import { recordTrackIsrcs, type TrackIsrcEvidence } from './track-isrcs'
@@ -13,6 +13,7 @@ type Code = {
   mediaItemId: string
   kind: 'album' | 'track'
   value?: string | null
+  ean?: string
   origin: Origin
 }
 
@@ -42,8 +43,8 @@ export async function recordSpotifyCatalogCodes(
   const barcodes = new Map<string, typeof providerReference.$inferInsert>()
   const isrcs: TrackIsrcEvidence[] = []
   for (const code of codes) {
-    if (!code.value) continue
     if (code.kind === 'track') {
+      if (!code.value) continue
       const source = trackIsrcSource(code.origin)
       if (source)
         isrcs.push({
@@ -54,25 +55,32 @@ export async function recordSpotifyCatalogCodes(
         })
       continue
     }
-    const upc = UpcSchema.safeParse(code.value)
-    if (!upc.success || /^0+$/.test(upc.data)) continue
     const { mediaItemId, origin } = code
-    const id = createStableId('pref', `${mediaItemId}:spotify:upc:${upc.data}`)
-    if (barcodes.has(id)) continue
-    barcodes.set(id, {
-      id,
-      mediaItemId,
-      provider: 'spotify',
-      referenceType: 'upc',
-      externalId: upc.data,
-      metadata: {
-        source: origin.operation,
-        ...(origin.jobId ? { jobId: origin.jobId } : {}),
-        ...(origin.responseId ? { responseId: origin.responseId } : {}),
-        ...(origin.snapshotId ? { snapshotId: origin.snapshotId } : {}),
-        ...(origin.importId ? { importId: origin.importId } : {}),
-      },
-    })
+    for (const { referenceType, externalId } of spotifyAlbumBarcodeReferences({
+      upc: code.value ?? undefined,
+      ean: code.ean,
+    })) {
+      if (/^0+$/.test(externalId)) continue
+      const id = createStableId(
+        'pref',
+        `${mediaItemId}:spotify:${referenceType}:${externalId}`,
+      )
+      if (barcodes.has(id)) continue
+      barcodes.set(id, {
+        id,
+        mediaItemId,
+        provider: 'spotify',
+        referenceType,
+        externalId,
+        metadata: {
+          source: origin.operation,
+          ...(origin.jobId ? { jobId: origin.jobId } : {}),
+          ...(origin.responseId ? { responseId: origin.responseId } : {}),
+          ...(origin.snapshotId ? { snapshotId: origin.snapshotId } : {}),
+          ...(origin.importId ? { importId: origin.importId } : {}),
+        },
+      })
+    }
   }
   const entries = [...barcodes.values()]
   let albumCodes = 0

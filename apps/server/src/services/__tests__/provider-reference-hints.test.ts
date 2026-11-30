@@ -45,7 +45,44 @@ vi.mock('@/lib/db', () => ({
   },
 }))
 
-import { getProviderReferenceHints } from '../provider-reference-hints'
+import {
+  albumRequestAddressHints,
+  getProviderReferenceHints,
+} from '../provider-reference-hints'
+
+it('uses a corrected MusicBrainz release for Last.fm and excludes a superseded edition after a group correction', () => {
+  const old = {
+    provider: 'musicbrainz',
+    referenceType: 'release',
+    externalId: '01000000-1111-4000-8000-000000000001',
+  }
+  const selected = {
+    ...old,
+    externalId: '02000000-1111-4000-8000-000000000002',
+  }
+  const input = {
+    spotifyUrl: null,
+    references: [old],
+    overrides: [selected],
+    rejected: [],
+  }
+  expect(albumRequestAddressHints('lastfm', input, false)).toEqual([
+    expect.objectContaining({
+      referenceType: 'mbid',
+      externalId: selected.externalId,
+    }),
+  ])
+  expect(
+    albumRequestAddressHints(
+      'lastfm',
+      {
+        ...input,
+        overrides: [selected, { ...selected, referenceType: 'release-group' }],
+      },
+      false,
+    ),
+  ).toEqual([])
+})
 import { externalLink } from '@/schemas/db'
 
 const release =

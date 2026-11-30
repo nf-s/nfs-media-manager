@@ -307,6 +307,94 @@ it('queues explicit tracks once across concurrent selections and keeps the batch
   expect(request).not.toHaveBeenCalled()
 })
 
+it('reads a saved native Spotify reference directly instead of searching the title', async () => {
+  await fixture.insert(schema.providerReference).values({
+    id: 'saved-native-spotify-track',
+    mediaItemId: recordingId,
+    provider: 'spotify',
+    referenceType: 'track',
+    externalId: candidateId,
+  })
+  request.mockImplementationOnce(async () => Response.json(spotifyTokenFixture))
+  request.mockImplementationOnce(async () => Response.json(catalogTrack))
+  const job = await queueOne()
+  await processQueuedJobs()
+  const calls = request.mock.calls.filter(([input]) =>
+    new URL(String(input)).pathname.startsWith('/v1/'),
+  )
+  expect(calls.map(([input]) => new URL(String(input)).pathname)).toEqual([
+    `/v1/tracks/${candidateId}`,
+  ])
+  expect((await getJob(job.id))?.status).toBe('succeeded')
+})
+
+it('uses a recording ISRC as the queued search key when its Spotify ID is missing', async () => {
+  await fixture
+    .update(schema.libraryTrack)
+    .set({ isrc: 'AAFI12000001' })
+    .where(eq(schema.libraryTrack.mediaItemId, recordingId))
+  mockCandidates(catalogTrack)
+  await queueOne()
+  await processQueuedJobs()
+  const calls = request.mock.calls.filter(
+    ([input]) => new URL(String(input)).pathname === '/v1/search',
+  )
+  expect(
+    calls.map(([input]) => new URL(String(input)).searchParams.get('q')),
+  ).toEqual(['isrc:AAFI12000001'])
+})
+
+it('does not switch to a title search after an ISRC miss', async () => {
+  await fixture
+    .update(schema.libraryTrack)
+    .set({ isrc: 'AAFI12000002' })
+    .where(eq(schema.libraryTrack.mediaItemId, recordingId))
+  mockCandidates(catalogTrack)
+  const job = await queueOne()
+  await processQueuedJobs()
+  expect(request).toHaveBeenCalledTimes(2)
+  const url = new URL(String(request.mock.calls[1]?.[0]))
+  expect(url.searchParams.get('q')).toBe('isrc:AAFI12000002')
+  expect((await getJob(job.id))?.options).toMatchObject({ resultCount: 0 })
+})
+
+it.each([
+  [{ externalId: candidateId, metadata: { rejected: true } }],
+  [{ externalId: candidateId }, { externalId: otherCandidateId }],
+])(
+  'leaves rejected or competing saved Spotify IDs for review without a request',
+  async (...refs) => {
+    await fixture.insert(schema.providerReference).values(
+      refs.map((ref, index) => ({
+        id: `blocked-track-id-${index}`,
+        mediaItemId: recordingId,
+        provider: 'spotify',
+        referenceType: 'track',
+        ...ref,
+      })),
+    )
+    const job = await queueOne()
+    await processQueuedJobs()
+    expect(request).not.toHaveBeenCalled()
+    expect((await getJob(job.id))?.options).toMatchObject({ resultCount: 0 })
+  },
+)
+
+it('keeps an explicitly typed review query even when the track has an ISRC', async () => {
+  await fixture
+    .update(schema.libraryTrack)
+    .set({ isrc: 'AAFI12000001' })
+    .where(eq(schema.libraryTrack.mediaItemId, recordingId))
+  mockCandidates(catalogTrack)
+  await queueSpotifyTrackSearches(
+    { trackIds: [recordingId], query: 'Owner query' },
+    userId,
+  )
+  await processQueuedJobs()
+  const url = new URL(String(request.mock.calls[1]?.[0]))
+  expect(url.searchParams.get('q')).toBe('Owner query')
+})
+
 it('links an exact catalog result at completion and keeps the saved results', async () => {
   await fixture
     .update(schema.mediaItem)
@@ -381,7 +469,22 @@ it('links an exact catalog result at completion and keeps the saved results', as
       captures,
     ),
   ).toEqual([providerCandidates])
+  // A legacy title-search capture cannot satisfy a new keyed request.
+  await expect(
+    replayProviderTask(
+      SPOTIFY_TRACK_SEARCH_TASK,
+      'spotify',
+      [
+        {
+          operation: 'track-lookup',
+          args: { spotifyTrackId: candidateId, market: 'AU' },
+        },
+      ],
+      captures,
+    ),
+  ).rejects.toThrow('differs from the recorded request')
   expect(request).toHaveBeenCalledTimes(2)
+  expect(await getSpotifyTrackSearch(recordingId, userId)).toEqual(stored)
 
   expect(
     (await listSpotifyTrackSearchStatuses({ trackIds: [recordingId] }, userId))

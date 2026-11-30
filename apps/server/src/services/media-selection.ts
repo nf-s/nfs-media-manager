@@ -23,6 +23,7 @@ import {
   validateMediaProviders,
 } from './film-enrichment'
 import { albumCoverageGapSelection } from './metadata-coverage'
+import { readAlbumSpotifyUrlHints } from './album-spotify-url-hints'
 
 type SelectionFreshnessQuery = {
   provider?: string
@@ -258,16 +259,35 @@ export async function annotateSelection<T extends AlbumListItem | FilmListItem>(
     result.items.map((item) => item.id),
     providers.map((provider) => provider.id),
   )
+  const spotifyHints = await readAlbumSpotifyUrlHints(
+    providers.some(({ id }) => id === 'spotify' || id === 'tidal')
+      ? result.items.flatMap((item) =>
+          item.mediaType === 'album' && item.spotifyUrl
+            ? [
+                {
+                  id: item.id,
+                  spotifyUrl: item.spotifyUrl,
+                  references: item.providerReferences,
+                },
+              ]
+            : [],
+        )
+      : [],
+  )
   return {
     ...result,
     page: query.page,
     size: query.size,
     items: result.items.map((item) => {
+      const hint = spotifyHints.get(item.id)
       const identity = {
         ...item,
         artists: item.credits
           .filter((credit) => credit.role === 'artist')
           .map((credit) => credit.name),
+        providerReferences: hint
+          ? [...item.providerReferences, hint]
+          : item.providerReferences,
       }
       const providerFreshness = Object.fromEntries(
         providers.map((provider) => [

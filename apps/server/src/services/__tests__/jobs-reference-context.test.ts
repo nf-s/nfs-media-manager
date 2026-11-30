@@ -119,16 +119,20 @@ describe('job reference context', () => {
       vi.doMock('@/lib/provider-secrets', () => ({
         resolveProviderSecrets: () => ({}),
       }))
-      vi.doMock('@/services/provider-reference-hints', () => ({
-        getProviderReferenceHints: async () => [
-          {
-            referenceType: 'hint-id',
-            externalId: 'hint-1',
-            isPrimary: false,
-            metadata: { sourceProvider: 'legacy-browser', searchHint: true },
-          },
-        ],
-      }))
+      vi.doMock(
+        import('@/services/provider-reference-hints'),
+        async (original) => ({
+          ...(await original()),
+          getProviderReferenceHints: async () => [
+            {
+              referenceType: 'hint-id',
+              externalId: 'hint-1',
+              isPrimary: false,
+              metadata: { sourceProvider: 'legacy-browser', searchHint: true },
+            },
+          ],
+        }),
+      )
       vi.doMock('@/services/provider-state', () => ({
         applyProviderResultInTransaction: vi.fn(),
       }))

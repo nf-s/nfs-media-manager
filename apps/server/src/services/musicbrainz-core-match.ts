@@ -4,27 +4,34 @@ import type {
   PluginReference,
 } from '@repo/media-plugin-sdk'
 import { z } from 'zod'
+import {
+  MusicBrainzIdSchema,
+  type MusicBrainzCoreRedirect,
+  type MusicBrainzCoreSelection,
+} from '@repo/schemas/musicbrainz-core'
 import { TidalIdSchema } from '@repo/schemas/tidal'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
 import { validIsrc } from '@/lib/isrc'
 import { MusicBrainzReleaseGroupSchema } from '@/lib/album-provider-details'
 import {
-  isAcceptedAlbumReference,
-  isSpotifyAlbumReference,
-} from '@/lib/album-match-identities'
-import {
-  albumNameSearchKey,
-  AlbumMbidSchema,
-} from '@/plugins/builtin/album-provider-helpers'
+  confirmedSonovaultBarcodes,
+  coreProvider,
+  spotifyTrackReferenceTypes,
+  trustedCoreReference,
+  typedMusicBrainzReference,
+  verifiedSonovaultTrackLink,
+} from '@/lib/musicbrainz-reference-identities'
+import { albumNameSearchKey } from '@/plugins/builtin/album-provider-helpers'
 import {
   matchesMusicBrainzAlbumCredit,
+  musicBrainzAlbumServiceReference,
   musicBrainzCatalogueEdition,
   musicBrainzCatalogueEditionLinks,
   musicBrainzDiscogsMaster,
   resolveMusicBrainzCatalogue,
 } from '@/plugins/builtin/musicbrainz-catalogue'
 
-export const coreProvider = 'musicbrainz-core'
+export { coreProvider }
 export type CoreKind = 'album' | 'track' | 'artist'
 type Lookup = NonNullable<
   MediaPluginScrapeContext['lookupMusicBrainzCatalogue']
@@ -47,6 +54,7 @@ export type CoreMatch = {
   snapshotDate: string
   matchedBy: string
   identities: CoreIdentity[]
+  redirects?: MusicBrainzCoreRedirect[]
   comparison?: {
     title: string
     sourceTitle: string
@@ -60,10 +68,15 @@ export type CoreMatch = {
   record: JsonValue
 }
 
-const mbid = AlbumMbidSchema.transform((id) => id.toLowerCase())
 const candidateList = z.object({
   kind: z.literal('identities'),
-  ids: z.array(mbid).max(20),
+  ids: z.array(MusicBrainzIdSchema).max(20),
+  truncated: z.literal(false),
+})
+const albumCandidateList = z.object({
+  kind: z.literal('candidates'),
+  groupIds: z.array(MusicBrainzIdSchema),
+  editionIds: z.array(MusicBrainzIdSchema),
   truncated: z.literal(false),
 })
 const serviceIdentity = z.discriminatedUnion('provider', [
@@ -72,7 +85,7 @@ const serviceIdentity = z.discriminatedUnion('provider', [
 ])
 const entity = z.object({
   kind: z.enum(['recording', 'artist']),
-  id: mbid,
+  id: MusicBrainzIdSchema,
   name: z.string().min(1),
   aliases: z.array(z.string()),
   artists: z.array(z.string()),
@@ -81,30 +94,85 @@ const entity = z.object({
   isrcs: z.array(z.string()),
 })
 
-function recordingOrArtistKey(input: CoreInput, reference: PluginReference) {
-  const provider = reference.metadata?.sourceProvider
-  const type = input.kind === 'track' ? 'recording' : 'artist'
-  const id = reference.externalId
-  const lastfmMbid =
-    provider === 'lastfm' &&
-    ((type === 'recording' && reference.referenceType === 'recording-mbid') ||
-      (type === 'artist' && reference.referenceType === 'artist'))
+const identity = z.object({ id: MusicBrainzIdSchema })
+const typedPackIdentity = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('group'), group: identity }),
+  z.object({ kind: z.literal('edition'), edition: identity }),
+  identity.extend({ kind: z.literal('recording') }),
+  identity.extend({ kind: z.literal('artist') }),
+])
+
+function packEntityType(
+  referenceType: MusicBrainzCoreSelection['referenceType'],
+) {
+  if (referenceType === 'release-group') return 'group'
+  if (referenceType === 'release') return 'edition'
+  return referenceType
+}
+
+function typedPackId(
+  value: JsonValue | undefined,
+  type: ReturnType<typeof packEntityType>,
+) {
+  const parsed = typedPackIdentity.safeParse(value).data
+  if (parsed?.kind !== type) return
+  if (parsed.kind === 'group') return parsed.group.id
+  if (parsed.kind === 'edition') return parsed.edition.id
+  return parsed.id
+}
+
+/** Accept a redirect only when the requested and canonical rows agree on their entity and revision. */
+export async function readCoreIdentity(
+  lookup: Lookup,
+  selection: MusicBrainzCoreSelection,
+) {
+  const type = packEntityType(selection.referenceType)
+  const row = await lookup(`${type}:${selection.externalId}`)
+  const externalId = typedPackId(row?.value, type)
+  if (!row || !externalId) return null
+  if (externalId === selection.externalId)
+    return { row, externalId, redirect: undefined }
+  const canonical = await lookup(`${type}:${externalId}`)
   if (
-    lastfmMbid ||
-    ((provider === coreProvider || provider === 'musicbrainz') &&
-      reference.referenceType === type)
-  ) {
-    const value = mbid.safeParse(id).data
-    if (value) return { key: type + ':' + value, direct: true }
+    !canonical ||
+    canonical.revision !== row.revision ||
+    canonical.snapshotDate !== row.snapshotDate ||
+    typedPackId(canonical.value, type) !== externalId
+  )
+    return null
+  return {
+    row: canonical,
+    externalId,
+    redirect: { ...selection, canonicalId: externalId },
   }
+}
+
+function recordingOrArtistKey(input: CoreInput, reference: PluginReference) {
+  const sonovaultLink =
+    input.kind === 'track' ? verifiedSonovaultTrackLink(reference) : undefined
+  const provider = sonovaultLink ?? reference.metadata?.sourceProvider
+  const identity = typedMusicBrainzReference(input.kind, reference)
+  const id = reference.externalId.trim()
+  if (identity)
+    return {
+      key: identity.referenceType + ':' + identity.externalId,
+      direct: true,
+    }
   if (input.kind === 'track' && reference.referenceType === 'isrc') {
     const value = validIsrc(id)
     if (value) return { key: 'isrc:' + value, direct: false }
   }
-  if (reference.referenceType !== input.kind) return
-  if (provider === 'spotify' && SpotifyIdSchema.safeParse(id).success)
+  const nativeType =
+    Boolean(sonovaultLink) || reference.referenceType === input.kind
+  if (
+    provider === 'spotify' &&
+    (nativeType ||
+      (input.kind === 'track' &&
+        spotifyTrackReferenceTypes.includes(reference.referenceType))) &&
+    SpotifyIdSchema.safeParse(id).success
+  )
     return { key: 'spotify-' + input.kind + ':' + id, direct: false }
-  if (provider === 'tidal' && TidalIdSchema.safeParse(id).success)
+  if (provider === 'tidal' && nativeType && TidalIdSchema.safeParse(id).success)
     return { key: 'tidal-' + input.kind + ':' + id, direct: false }
 }
 
@@ -113,20 +181,60 @@ export async function matchCoreIdentity(
   input: CoreInput,
   lookup: Lookup,
 ): Promise<CoreMatch | null> {
-  const references = input.references.filter(isAcceptedAlbumReference)
+  const references = input.references.filter(trustedCoreReference)
   if (input.kind === 'album') {
-    for (const kind of ['release-group', 'release']) {
-      const ids = new Set(
-        references
-          .filter(
-            (ref) =>
-              [coreProvider, 'musicbrainz'].includes(
-                String(ref.metadata?.sourceProvider),
-              ) && ref.referenceType === kind,
-          )
-          .map((ref) => ref.externalId.toLowerCase()),
+    const normalized = references.map((ref) => {
+      const typed = typedMusicBrainzReference('album', ref)
+      return typed
+        ? {
+            ...ref,
+            ...typed,
+            metadata: { ...ref.metadata, sourceProvider: 'musicbrainz' },
+          }
+        : ref
+    })
+    const distinct = new Map<string, MusicBrainzCoreSelection>()
+    for (const ref of normalized) {
+      const value = typedMusicBrainzReference('album', ref)
+      if (value)
+        distinct.set(`${value.referenceType}:${value.externalId}`, value)
+    }
+    const typedAlbums = [...distinct.values()]
+    if (typedAlbums.length > 6) return null
+    const pending = new Map<string, ReturnType<Lookup>>()
+    const albumLookup: Lookup = (key) => {
+      const cached = pending.get(key)
+      if (cached) return cached
+      const read = lookup(key)
+      pending.set(key, read)
+      return read
+    }
+    const resolved = await Promise.all(
+      typedAlbums.map(async (selection) => ({
+        selection,
+        found: await readCoreIdentity(albumLookup, selection),
+      })),
+    )
+    const canonicalIds = new Map<string, string>()
+    const redirects: MusicBrainzCoreRedirect[] = []
+    for (const { selection, found } of resolved) {
+      if (!found) return null
+      const knownId = canonicalIds.get(selection.referenceType)
+      if (knownId && knownId !== found.externalId) return null
+      canonicalIds.set(selection.referenceType, found.externalId)
+      if (found.redirect) redirects.push(found.redirect)
+    }
+    const exactReferences = new Map<string, PluginReference>()
+    const otherReferences: PluginReference[] = []
+    for (const ref of normalized) {
+      const typed = typedMusicBrainzReference('album', ref)
+      const externalId = typed && canonicalIds.get(typed.referenceType)
+      if (!typed || !externalId) otherReferences.push(ref)
+      else if (
+        !exactReferences.has(typed.referenceType) ||
+        ref.metadata?.manualOverride === true
       )
-      if (ids.size > 1) return null
+        exactReferences.set(typed.referenceType, { ...ref, externalId })
     }
     const context = {
       media: {
@@ -134,21 +242,53 @@ export async function matchCoreIdentity(
         artists: input.artists,
         releaseDate: input.releaseDate,
       },
-      existingReferences: references.map((ref) =>
-        ref.metadata?.sourceProvider === coreProvider
-          ? {
-              ...ref,
-              metadata: { ...ref.metadata, sourceProvider: 'musicbrainz' },
-            }
-          : ref,
-      ),
+      existingReferences: [
+        ...exactReferences.values(),
+        ...otherReferences,
+        ...confirmedSonovaultBarcodes(references),
+      ],
       albumCatalogue: { hasArtwork: false, hasDiscogsCommunity: false },
-      lookupMusicBrainzCatalogue: lookup,
+      lookupMusicBrainzCatalogue: albumLookup,
     }
     const match = await resolveMusicBrainzCatalogue(context)
     if (!match) return null
     const group = MusicBrainzReleaseGroupSchema.parse(match.group)
     const edition = musicBrainzCatalogueEdition(match)
+    for (const { selection, found } of resolved) {
+      const canonical =
+        selection.referenceType === 'release'
+          ? match.edition?.identity.id
+          : group.id
+      if (
+        !found ||
+        found.externalId !== canonical ||
+        found.row.revision !== match.revision ||
+        found.row.snapshotDate !== match.snapshotDate
+      )
+        return null
+    }
+    const services = references.flatMap(
+      (ref) => musicBrainzAlbumServiceReference(ref) ?? [],
+    )
+    const serviceKeys = new Set(
+      services.map(({ service, id }) => `${service}:${id}`),
+    )
+    if (typedAlbums.length && serviceKeys.size) {
+      if (serviceKeys.size > 6) return null
+      for (const row of await Promise.all([...serviceKeys].map(albumLookup))) {
+        if (!row) continue
+        const indexed = albumCandidateList.safeParse(row.value).data
+        if (
+          !indexed ||
+          row.revision !== match.revision ||
+          row.snapshotDate !== match.snapshotDate ||
+          !(match.edition
+            ? indexed.editionIds.includes(match.edition.identity.id)
+            : indexed.groupIds.includes(match.groupId))
+        )
+          return null
+      }
+    }
     const source = match.edition?.identity ?? group
     const sourceDate = match.edition
       ? match.edition.identity.date
@@ -178,33 +318,31 @@ export async function matchCoreIdentity(
         referenceType: 'release',
         externalId: match.edition.identity.id,
       })
-      for (const link of musicBrainzCatalogueEditionLinks(context, edition))
+      const links = musicBrainzCatalogueEditionLinks(context, edition)
+      for (const link of links) {
+        if (
+          services.some(
+            ({ service, id }) =>
+              service === link.service && id !== link.externalId,
+          )
+        )
+          continue
         identities.push({
           provider: link.service,
           referenceType: 'album',
           externalId: link.externalId,
         })
-      for (const ref of references) {
-        const source = ref.metadata?.sourceProvider
-        const provider =
-          typeof source === 'string' &&
-          isSpotifyAlbumReference({
-            provider: source,
-            referenceType: ref.referenceType,
-          })
-            ? 'spotify'
-            : source === 'tidal' && ref.referenceType === 'album'
-              ? 'tidal'
-              : null
-        if (
-          provider &&
-          !identities.some(
-            (id) =>
-              id.provider === provider && id.externalId === ref.externalId,
-          )
-        )
-          return null
       }
+      if (
+        !typedAlbums.length &&
+        services.some(
+          ({ service, id }) =>
+            !links.some(
+              (link) => link.service === service && link.externalId === id,
+            ),
+        )
+      )
+        return null
     }
     const master = musicBrainzDiscogsMaster(match.group)
     const reportedMasters = references.filter(
@@ -225,6 +363,7 @@ export async function matchCoreIdentity(
       snapshotDate: match.snapshotDate,
       matchedBy: match.matchedBy,
       identities,
+      ...(redirects.length && { redirects }),
       comparison: {
         title: input.title,
         sourceTitle: source.title,
@@ -249,6 +388,7 @@ export async function matchCoreIdentity(
     const entry = recordingOrArtistKey(input, reference)
     if (entry) keys.set(entry.key, entry.direct)
   }
+  const directKeys = [...keys].filter(([, direct]) => direct)
   if (
     !keys.size &&
     type === 'recording' &&
@@ -260,31 +400,46 @@ export async function matchCoreIdentity(
   if (!keys.size || keys.size > 6) return null
   const records = await Promise.all(
     [...keys].map(async ([key, direct]) => {
-      const row = await lookup(key)
-      if (!row) return null
       if (direct) {
-        const value = entity.safeParse(row.value).data
-        return value?.kind === type ? { row, ids: [value.id], key } : null
+        const result = await readCoreIdentity(lookup, {
+          referenceType: type,
+          externalId: key.slice(type.length + 1),
+        })
+        return result
+          ? {
+              row: result.row,
+              ids: [result.externalId],
+              key,
+              direct,
+              redirect: result.redirect,
+            }
+          : null
       }
+      const row = await lookup(key)
+      if (!row) return directKeys.length ? undefined : null
       const list = candidateList.safeParse(row.value).data
-      return list ? { row, ids: list.ids, key } : null
+      return list
+        ? { row, ids: list.ids, key, direct, redirect: undefined }
+        : null
     }),
   )
-  const first = records[0]
+  if (records.includes(null)) return null
+  const indexed = records.filter((record) => record != null)
+  const first = indexed.find((record) => record.direct) ?? indexed[0]
   if (
     !first ||
-    records.some(
+    indexed.some(
       (r) =>
-        !r ||
         r.row.revision !== first.row.revision ||
         r.row.snapshotDate !== first.row.snapshotDate,
     )
   )
     return null
-  const ids = first.ids.filter((id) =>
-    records.every((r) => r?.ids.includes(id)),
-  )
-  const candidates = await Promise.all(ids.map((id) => lookup(type + ':' + id)))
+  const ids = first.ids.filter((id) => indexed.every((r) => r.ids.includes(id)))
+  const redirects = indexed.flatMap(({ redirect }) => redirect ?? [])
+  const candidates = first.direct
+    ? ids.map(() => first.row)
+    : await Promise.all(ids.map((id) => lookup(type + ':' + id)))
   if (
     candidates.some(
       (row) =>
@@ -334,7 +489,13 @@ export async function matchCoreIdentity(
           .map((service) => service.id),
       )
       const selected = links.size === 1 ? [...links][0] : undefined
-      if (selected)
+      const prefix = provider + '-' + input.kind + ':'
+      if (
+        selected &&
+        ![...keys.keys()].some(
+          (key) => key.startsWith(prefix) && key !== prefix + selected,
+        )
+      )
         identities.push({
           provider,
           referenceType: input.kind,
@@ -348,8 +509,8 @@ export async function matchCoreIdentity(
       ...record.isrcs.map((code) => 'isrc:' + validIsrc(code)),
     ])
     if (
-      [...keys].some(
-        ([key, direct]) =>
+      indexed.some(
+        ({ key, direct }) =>
           !direct &&
           !key.startsWith('recording-title:') &&
           !corroborated.has(key),
@@ -361,6 +522,7 @@ export async function matchCoreIdentity(
       snapshotDate: row.snapshotDate,
       identities,
       matchedBy: first.key.split(':')[0] ?? type,
+      ...(redirects.length && { redirects }),
       record: row.value,
       comparison: {
         title: input.title,

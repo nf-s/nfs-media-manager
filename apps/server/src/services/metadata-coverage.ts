@@ -22,6 +22,7 @@ import {
   providerReference,
 } from '@/schemas/db'
 import { readAlbumMetadataInventory } from './album-metadata-inventory'
+import { readAlbumSpotifyUrlHints } from './album-spotify-url-hints'
 import { artistPlaylistCredits } from './artist-library'
 import {
   artistFreshnessConditions,
@@ -32,7 +33,13 @@ import { getPlaylistSummary, playlistAlbumMembers } from './playlist-directory'
 import { listProviders } from './providers'
 import { getPlaylistDetail } from './tracks'
 
-const AlbumRowsSchema = z.array(z.object({ id: z.string(), title: z.string() }))
+const AlbumRowsSchema = z.array(
+  z.object({
+    id: z.string(),
+    title: z.string(),
+    spotifyUrl: z.string().nullable(),
+  }),
+)
 const ArtistGapsSchema = z.object({
   total: z.coerce.number().int().nonnegative(),
   providers: z.array(
@@ -83,7 +90,8 @@ async function albumGaps(
   const albums = AlbumRowsSchema.parse(
     (
       await db.execute(sql`
-        select m.id, m.title from media_item m
+        select m.id, m.title, a.spotify_url as "spotifyUrl" from media_item m
+        left join album a on a.media_item_id = m.id
         where m.id in (${albumIds}) and ${visibleAlbum}
         order by lower(m.title), m.id`)
     ).rows,
@@ -120,6 +128,7 @@ async function albumGaps(
             provider: providerReference.provider,
             referenceType: providerReference.referenceType,
             externalId: providerReference.externalId,
+            metadata: providerReference.metadata,
           })
           .from(providerReference)
           .where(sql`${providerReference.mediaItemId} in (${albumIds})`),
@@ -154,6 +163,14 @@ async function albumGaps(
   }
   const referencesById = group(references)
   const artistsById = group(credits)
+  const spotifyHints = await readAlbumSpotifyUrlHints(
+    providers.some(({ id }) => id === 'spotify' || id === 'tidal')
+      ? albums.map((album) => ({
+          ...album,
+          references: referencesById.get(album.id) ?? [],
+        }))
+      : [],
+  )
   return {
     total: albums.length,
     storedAlbums: options.stored
@@ -172,13 +189,16 @@ async function albumGaps(
         const hasData = options.stored
           ? evidence?.providers.has(provider.id)
           : Boolean(scrapedAt)
-        const canLookUp = () =>
-          canIdentifyMedia(provider, {
+        const canLookUp = () => {
+          const refs = referencesById.get(album.id) ?? []
+          const hint = spotifyHints.get(album.id)
+          return canIdentifyMedia(provider, {
             mediaType: 'album',
             title: album.title,
             artists: (artistsById.get(album.id) ?? []).map((row) => row.name),
-            providerReferences: referencesById.get(album.id) ?? [],
+            providerReferences: hint ? [...refs, hint] : refs,
           })
+        }
         if (hasData) {
           stored++
           if (!scrapedAt) continue

@@ -7,7 +7,6 @@ import {
 } from '@repo/media-plugin-sdk'
 import { JsonValueSchema } from '@repo/schemas/common'
 import { TidalIdSchema } from '@repo/schemas/tidal'
-import { isAcceptedAlbumReference } from '@/lib/album-match-identities'
 import { UpcSchema } from '@/lib/spotify-api'
 import {
   TIDAL_ALBUM_TRACK_LIMIT,
@@ -24,7 +23,11 @@ import {
   type TidalAlbumResource,
   type TidalTrackResource,
 } from '@/lib/tidal-api'
-import { albumNameMatches } from './album-provider-helpers'
+import {
+  albumBarcode,
+  albumNameMatches,
+  albumReference,
+} from './album-provider-helpers'
 import {
   musicBrainzBarcode,
   musicBrainzStreamingHint,
@@ -39,25 +42,14 @@ type AlbumLookup = { kind: 'id' | 'upc'; value: string }
 function albumLookup(
   context: MediaPluginScrapeContext,
 ): AlbumLookup | undefined {
-  const owned = context.existingReferences.find(
-    (ref) =>
-      ref.referenceType === 'album' &&
-      ref.metadata?.['sourceProvider'] === 'tidal' &&
-      isAcceptedAlbumReference(ref) &&
-      !context.isRejectedMatch?.(ref),
-  )
+  const owned = albumReference(context, 'tidal', 'album')
   if (owned) {
     const id = TidalIdSchema.safeParse(owned.externalId.trim())
     if (!id.success) throw new Error('Invalid TIDAL album identifier')
     return { kind: 'id', value: id.data }
   }
-  const upc = context.existingReferences.find(
-    (ref) =>
-      ref.referenceType === 'upc' &&
-      ref.metadata?.['sourceProvider'] === 'spotify' &&
-      isAcceptedAlbumReference(ref),
-  )?.externalId
-  if (upc) return { kind: 'upc', value: UpcSchema.parse(upc.trim()) }
+  const upc = albumBarcode(context, 'spotify', true)
+  if (upc) return { kind: 'upc', value: upc }
 }
 
 type AlbumItem = { id: string; volumeNumber: number; trackNumber: number }

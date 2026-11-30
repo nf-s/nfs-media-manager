@@ -2,6 +2,11 @@ import Papa from 'papaparse'
 import { z } from 'zod'
 import { PluginResultSchema } from '@repo/media-plugin-sdk'
 import { AlbumCsvPreviewInputSchema } from '@repo/schemas/album-imports'
+import {
+  isSpotifyAlbumIdentification,
+  preferredAlbumBarcode,
+  UsableAlbumBarcodeSchema,
+} from '@repo/schemas/provider-identification'
 import { ServerError } from './error'
 import { createStableId } from './media-utils'
 import { spotifyAlbumId, UpcSchema } from './spotify-api'
@@ -45,30 +50,36 @@ export function albumReferenceKey(
   referenceType: string,
   externalId: string,
 ) {
-  if (
-    referenceType === 'spotify' ||
-    (provider === 'spotify' && referenceType === 'album')
-  ) {
+  if (isSpotifyAlbumIdentification({ provider, referenceType, externalId })) {
     const id = spotifyAlbumId(externalId)
     return id ? `spotify:${id}` : null
   }
   if (
     (referenceType === 'upc' || referenceType === 'ean') &&
-    UpcSchema.safeParse(externalId).success
+    UsableAlbumBarcodeSchema.safeParse(externalId).success
   ) {
     return `barcode:${externalId.padStart(14, '0')}`
   }
   return null
 }
 export function albumCandidateKeys(candidate: AlbumImportCandidate) {
-  return candidate.result.normalized.references.flatMap((ref) => {
-    const key = albumReferenceKey(
-      candidate.provider,
-      ref.referenceType,
-      ref.externalId,
-    )
-    return key ? [key] : []
-  })
+  const references = candidate.result.normalized.references.map((ref) => ({
+    ...ref,
+    provider: candidate.provider,
+  }))
+  const barcode = preferredAlbumBarcode(references)
+  return [
+    ...new Set(
+      references.flatMap((ref) => {
+        const key = albumReferenceKey(
+          candidate.provider,
+          ref.referenceType,
+          ref.externalId,
+        )
+        return key && (!key.startsWith('barcode:') || barcode) ? [key] : []
+      }),
+    ),
+  ]
 }
 
 function csvDate(value: string | undefined) {

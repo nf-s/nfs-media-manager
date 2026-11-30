@@ -74,7 +74,10 @@ import {
 import { repairTidalSimilarReferences } from '@/services/tidal-similar-reference-repair'
 import { observeCatalogMedia } from '@/services/catalog-discoveries'
 import { readProviderResponseAttempt } from '@/services/provider-response-history'
-import { similarTrackDetails } from '@/services/similar-library-matches'
+import {
+  libraryItemsByCode,
+  similarTrackDetails,
+} from '@/services/similar-library-matches'
 import {
   ProviderTaskReplayStepsSchema,
   replayProviderTask,
@@ -1672,6 +1675,69 @@ describe('the TIDAL ID of a similar-tracks read (SONO-27)', () => {
       .orderBy(schema.scrapeJobLog.createdAt)
       .then((rows) => rows.slice(-1))
     expect(log?.message).toMatch(/with the TIDAL ID from Sonovault/)
+  })
+
+  it('reuses a unique EAN owner for Similar Albums and leaves conflicting barcode owners unresolved', async () => {
+    const owners = () =>
+      libraryItemsByCode(databaseClient, 'album', ['123456789012'])
+    await databaseClient
+      .insert(schema.providerReference)
+      .values(
+        reference('saved-ean', albumId, 'spotify', 'ean', '0123456789012'),
+      )
+    expect((await owners()).items.get('123456789012')?.id).toBe(albumId)
+    await databaseClient
+      .insert(schema.providerReference)
+      .values(
+        reference(
+          'another-upc',
+          'album-library',
+          'spotify',
+          'upc',
+          '123456789012',
+        ),
+      )
+    const unresolved = await owners()
+    expect(unresolved.items.has('123456789012')).toBe(false)
+    expect(unresolved.ambiguous.has('123456789012')).toBe(true)
+  })
+
+  it('leaves competing verified TIDAL links unresolved and honors a native rejection', async () => {
+    const target = {
+      kind: 'tracks',
+      id: 'track-sonovault',
+    } satisfies Parameters<typeof getTidalSimilar>[0]
+    await databaseClient
+      .insert(schema.providerReference)
+      .values([
+        sonovaultTidal('s1', target.id, '800002', true),
+        sonovaultTidal('s2', target.id, '899999', true),
+      ])
+    expect((await getTidalSimilar(target)).matched).toBe(false)
+    await databaseClient
+      .delete(schema.providerReference)
+      .where(eq(schema.providerReference.id, 's2'))
+    await databaseClient.insert(schema.providerReference).values(
+      reference('rejected-tidal', target.id, 'tidal', 'track', '800002', {
+        rejected: 'true',
+      }),
+    )
+    expect((await getTidalSimilar(target)).matched).toBe(false)
+    expect(tidalPaths()).toEqual([])
+  })
+
+  it('requires one native seed at the best priority before opening Similar', async () => {
+    await databaseClient
+      .insert(schema.providerReference)
+      .values([
+        reference('tidal-a', 'track-sonovault', 'tidal', 'track', '800002'),
+        reference('tidal-b', 'track-sonovault', 'tidal', 'track', '899999'),
+        sonovaultTidal('s1', 'track-sonovault', '899999', true),
+      ])
+    expect(
+      (await getTidalSimilar({ kind: 'tracks', id: 'track-sonovault' }))
+        .matched,
+    ).toBe(false)
   })
 
   it('matches first when the Sonovault record is not verified', async () => {

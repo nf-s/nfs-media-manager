@@ -484,6 +484,7 @@ it('moves a merged track’s album position and playlist entry and puts them bac
       position: 3,
       addedAt: new Date('2024-02-01T10:00:00Z'),
       admitsToLibrary: true,
+      musicBrainzCoreSnapshotId: null,
     },
   ])
   expect(after.tracks.find((row) => row.mediaItemId === first)).toMatchObject({

@@ -230,7 +230,7 @@ test('a miss shows when it can be looked up again; a new track offers a lookup',
   assert.match(fresh, /data-status="never"[^>]*>Not looked up</)
   assert.match(fresh, /Look up on Sonovault/)
   const without = renderSource(state({}), { ...track, spotifyTrackId: null })
-  assert.match(without, /No Spotify ID or ISRC/)
+  assert.match(without, /No supported ID or ISRC/)
   assert.doesNotMatch(without, /Look up on Sonovault/)
 })
 
@@ -274,6 +274,20 @@ test('a lookup is due when new, after a miss expires or for a record over 11 mon
   )
   assert.equal(
     hasSonovaultLookupInput({ spotifyTrackId: 'short', isrc: null }),
+    false,
+  )
+  assert.equal(
+    hasSonovaultLookupInput(
+      { spotifyTrackId: null, isrc: null },
+      state({ lookupInputType: 'musicbrainz_id' }),
+    ),
+    true,
+  )
+  assert.equal(
+    hasSonovaultLookupInput(
+      { spotifyTrackId: null, isrc: 'QZFX12600001' },
+      state({ lookupInputType: null }),
+    ),
     false,
   )
 })
