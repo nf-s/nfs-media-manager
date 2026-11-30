@@ -91,19 +91,33 @@ export function trackIdsWithTag(
 }
 
 /**
- * TTAG-23: albums whose tags at `levels` include the tag or a visible subtag.
- * Track is an album with a library track carrying the tag itself.
+ * TTAG-23: albums whose tags include the tag or a visible subtag. Auto uses
+ * release tags plus artist tags for albums with too few visible release tags.
  */
-export function albumIdsWithTag(name: string, levels: readonly TagLevel[]) {
+export function albumIdsWithTag(
+  name: string,
+  levels: readonly TagLevel[] | undefined,
+) {
+  const release = sql`select mt.media_item_id from media_item_tag mt
+    where mt.tag_id = any(array(select id from location_tags))`
+  if (!levels)
+    return sql`with location_tags as materialized (${matchingTagIds(name)})
+      ${release}
+      union all
+      select artist_items.media_item_id
+      from (${mediaIdsWithArtistTag(name, 'album')}) artist_items
+      where not exists (
+        select 1 from (${albumsWithEnoughTags()}) dense
+        where dense.media_item_id = artist_items.media_item_id
+      )`
+
   const sets: SQL[] = []
   if (levels.includes('track'))
     sets.push(sql`select lt.album_media_item_id from library_track lt
       where lt.album_media_item_id is not null and lt.media_item_id in (
         select tt.media_item_id from track_tag tt
         where tt.in_browse and tt.tag_id = any(array(select id from location_tags)))`)
-  if (levels.includes('album'))
-    sets.push(sql`select mt.media_item_id from media_item_tag mt
-      where mt.tag_id = any(array(select id from location_tags))`)
+  if (levels.includes('album')) sets.push(release)
   if (levels.includes('artist'))
     sets.push(
       sql`select media_item_id from (${mediaIdsWithArtistTag(name)}) artist_items`,
@@ -113,7 +127,7 @@ export function albumIdsWithTag(name: string, levels: readonly TagLevel[]) {
 }
 
 /** Resolve the requested canonical labels back to raw profile keys before reading snapshots. */
-export function mediaIdsWithArtistTag(name: string): SQL {
+export function mediaIdsWithArtistTag(name: string, mediaType?: 'album'): SQL {
   const names = matchingTagNames(name, 'album')
   return sql`with wanted(key) as (${names}), targets as (
       select id from tag where media_type = 'album' and ${normalizedTagSql(sql`name`)} in (select key from wanted)
@@ -127,7 +141,9 @@ export function mediaIdsWithArtistTag(name: string): SQL {
         select ${normalizedTagSql(sql`min(name)`)} from (${canonicalTagRows('album', sql`c.key`)}) labels
       ), c.key) in (select key from wanted)
     )
-    select c.media_item_id from media_credit c where c.role = 'artist'
+    select c.media_item_id from media_credit c
+    ${mediaType ? sql`join media_item m on m.id = c.media_item_id and m.media_type = ${mediaType}` : sql``}
+    where c.role = 'artist'
       and c.artist_id in (
         select state.artist_id from artist_provider_current_state state
         join artist_provider_snapshot s on s.id = state.latest_snapshot_id

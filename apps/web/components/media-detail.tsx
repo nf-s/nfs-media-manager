@@ -55,7 +55,11 @@ import {
 } from '@repo/ui/lib/format'
 import { useConfig } from './providers'
 import { fetchApiData } from '@/utils/api'
-import { MediaDetailSchema, mediaDetailOptions } from '@/utils/detail-queries'
+import {
+  albumDetailTiming,
+  MediaDetailSchema,
+  mediaDetailOptions,
+} from '@/utils/detail-queries'
 import type { PlaceholderKind } from '@/utils/detail-placeholder'
 import {
   albumPlaceholder,
@@ -675,7 +679,12 @@ export default function MediaDetail({
         ))
       : EMPTY_VALUE
   }
-  useDetailPerformance(mediaType === 'album' ? 'albums' : undefined, id, detail)
+  useDetailPerformance(
+    mediaType === 'album' ? 'albums' : undefined,
+    id,
+    detail,
+    albumDetailTiming(detail.data),
+  )
   const addToPlaylist = useItemAddToPlaylist(collection, {
     id,
     title: detail.data?.title ?? '',

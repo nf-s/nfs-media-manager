@@ -4,7 +4,7 @@ import {
   BrowsePerformanceTracker,
   browseDocumentPhases,
   navigationMatchesPath,
-  tracksChangePhases,
+  browseResultPhases,
 } from './useBrowsePerformance'
 
 const initial = {
@@ -105,7 +105,7 @@ test('splits a slow Tracks change at request, validated page and commit boundari
   )
   assert.ok(measurement)
   assert.deepEqual(
-    tracksChangePhases(
+    browseResultPhases(
       {
         measurement,
         committedAt: 2_300.2,
@@ -134,7 +134,7 @@ test('distinguishes slow paint of cached rows and clips a request already under 
   assert.ok(measurement)
   const outcome = { measurement, committedAt: 140 }
   assert.deepEqual(
-    tracksChangePhases(
+    browseResultPhases(
       {
         ...outcome,
         pageTiming: { requestedAt: 1, readyAt: 99 },
@@ -144,7 +144,7 @@ test('distinguishes slow paint of cached rows and clips a request already under 
     { source: 'cache', commitMs: 40, paintMs: 1_160 },
   )
   assert.deepEqual(
-    tracksChangePhases(
+    browseResultPhases(
       {
         ...outcome,
         pageTiming: { requestedAt: 80, readyAt: 120 },
@@ -153,9 +153,9 @@ test('distinguishes slow paint of cached rows and clips a request already under 
     ),
     { source: 'request', waitMs: 0, loadMs: 20, commitMs: 20, paintMs: 1_160 },
   )
-  assert.equal(tracksChangePhases(outcome, 1_200), undefined)
+  assert.equal(browseResultPhases(outcome, 1_200), undefined)
   assert.equal(
-    tracksChangePhases(
+    browseResultPhases(
       {
         ...outcome,
         pageTiming: { requestedAt: 1, readyAt: 99 },

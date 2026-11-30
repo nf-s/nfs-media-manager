@@ -564,3 +564,58 @@ it('keeps Album suggestions exact and bounded across playlist fan-out, editions 
   ).toBe(true)
   expect(await listAlbumFilterOptions(renamed)).toEqual(fresh)
 }, 120000)
+
+it('keeps Album Tags counts exact with broad artist-credit fan-out', async () => {
+  const { listAlbumBrowsePage } = await import('@/services/media')
+  const { queryBrowseCounts } = await import('@/services/browse')
+  const cases = []
+  for (const { value, mode } of [
+    { value: 'Ambient', mode: 'required' },
+    { value: 'Ambient', mode: 'exclude' },
+    { value: 'Spectralneedle', mode: 'required' },
+  ]) {
+    const query = AlbumQuerySchema.parse({
+      filters: JSON.stringify([{ field: 'genre', value, mode }]),
+    })
+    const counts = await queryBrowseCounts('album', query)
+    expect(counts.totalCount).toBeGreaterThan(0)
+    cases.push({ query, counts })
+  }
+  await pool.query(`
+    set local statement_timeout = '90s';
+    insert into media_item (id, slug, media_type, title, in_library)
+      select 'more-' || n, 'more-' || n, 'track', 'Synthetic track', false from generate_series(1, 300000) n;
+    insert into media_credit (media_item_id, artist_id, role)
+      select 'more-' || n, 'artist-' || ((n-1) % 2000 + 1), 'artist' from generate_series(1, 300000) n;
+    analyze media_credit;
+    analyze media_item;
+  `)
+  for (const { query, counts } of cases) {
+    logQuery.mockClear()
+    const page = await listAlbumBrowsePage(query)
+    expect(await queryBrowseCounts('album', query)).toEqual(counts)
+    expect(page.items).toHaveLength(Math.min(counts.totalCount, query.size))
+    expect(page.hasMore).toBe(counts.totalCount > query.size)
+    const [statement, params] = loggedQuery(
+      (sql) =>
+        sql.includes('count(*)::int') &&
+        sql.includes('artist_profile_tag_keys') &&
+        !isPageSql(sql),
+    )
+    const connection = await pool.connect()
+    try {
+      await connection.query("set work_mem = '64kB'")
+      const result = await connection.query<{ 'QUERY PLAN': string }>(
+        'explain (analyze, buffers, timing off, format text) ' + statement,
+        params,
+      )
+      const plan = result.rows.map((row) => row['QUERY PLAN']).join('\n')
+      expect(plan).toMatch(
+        /Anti Join[^\n]*\n\s+(?:Hash Cond|Merge Cond|Join Filter): \(c\.media_item_id = mt_\d+\.media_item_id\)/,
+      )
+    } finally {
+      await connection.query('reset work_mem')
+      connection.release()
+    }
+  }
+})

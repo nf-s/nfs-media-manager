@@ -3,7 +3,7 @@
 import { useLayoutEffect, useRef } from 'react'
 import {
   slowBrowseDocumentMs,
-  slowTracksChangeMs,
+  slowBrowseResultMs,
   type BrowserBrowseTiming,
 } from '@repo/schemas/performance'
 
@@ -82,11 +82,11 @@ type CommittedOutcome = {
   pageTiming?: BrowsePageTiming
 }
 
-export function tracksChangePhases(
+export function browseResultPhases(
   { measurement, committedAt, pageTiming }: CommittedOutcome,
   durationMs: number,
 ): BrowserBrowseTiming['phases'] {
-  if (!pageTiming || durationMs < slowTracksChangeMs) return
+  if (!pageTiming || durationMs < slowBrowseResultMs) return
   const elapsed = (at: number) =>
     Math.max(0, Math.min(durationMs, Math.round(at - measurement.startedAt)))
   const commit = elapsed(committedAt)
@@ -301,11 +301,12 @@ export function useBrowsePerformance(
       afterPaint = requestAnimationFrame(() => {
         const sample = current.finish(settled.measurement, performance.now())
         if (!sample || document.visibilityState !== 'visible') return
+        const hasResultPhases =
+          (screen === 'tracks' && sample.action === 'change') ||
+          (screen === 'albums' && sample.action === 'detail')
         const phases =
-          screen === 'tracks' &&
-          sample.action === 'change' &&
-          outcome === 'rows'
-            ? tracksChangePhases(settled, sample.durationMs)
+          hasResultPhases && outcome === 'rows'
+            ? browseResultPhases(settled, sample.durationMs)
             : undefined
         const documentPhases =
           sample.action === 'document' && outcome === 'rows'

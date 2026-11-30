@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import {
+  albumDetailTiming,
   mediaDetailOptions,
   personDetailOptions,
   trackDetailOptions,
@@ -101,6 +102,59 @@ test('closing an album detail aborts its request and reopening sends a new one',
       ).subscribe(() => undefined),
     '/api/v1/albums/a1',
   )
+})
+
+test('a refreshed Album detail retains timings with structurally shared data', async (t) => {
+  const client = newClient(t)
+  const query = { ...mediaDetailOptions(API, 'album', 'a1'), staleTime: 0 }
+  let title = 'Album'
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      statusCode: 200,
+      message: 'OK',
+      data: {
+        id: 'a1',
+        mediaType: 'album',
+        slug: 'album',
+        title,
+        originalTitle: null,
+        summary: null,
+        artworkUrl: null,
+        releaseDate: null,
+        sourceLabel: null,
+        metadata: null,
+        tags: [],
+        credits: [],
+        links: [],
+        providerReferences: [],
+        playlists: [],
+        createdAt: '2026-01-01',
+        updatedAt: '2026-01-01',
+        dateAdded: null,
+        durationSec: null,
+        spotifyUrl: null,
+        trackCount: 0,
+        tracks: [],
+      },
+    }),
+  )
+  await client.fetchQuery(query)
+  const original = client.getQueryData(query.queryKey)
+  assert.ok(original)
+  const originalTiming = albumDetailTiming(original)
+  assert.ok(originalTiming)
+
+  title = 'Updated album'
+  await client.fetchQuery(query)
+  const refreshed = client.getQueryData(query.queryKey)
+  assert.ok(refreshed)
+  assert.equal(refreshed.title, title)
+  assert.equal(refreshed.tags, original.tags)
+  const timing = albumDetailTiming(refreshed)
+  assert.ok(timing)
+  assert.equal(timing.source, 'api')
+  assert.ok(timing.requestedAt >= originalTiming.readyAt)
+  assert.ok(timing.readyAt >= timing.requestedAt)
 })
 
 test('closing a film detail aborts its request and reopening sends a new one', async (t) => {

@@ -81,7 +81,7 @@ describe('browser Browse timings', () => {
     }
   })
 
-  it('logs only consistent phase timings for slow Tracks filter changes with rows', async () => {
+  it('logs consistent phases for slow Tracks changes and Album details with rows', async () => {
     writeRequestLog.mockClear()
     getSession.mockResolvedValue(ownerSession)
     const phased = {
@@ -111,6 +111,22 @@ describe('browser Browse timings', () => {
     expect(writeRequestLog).toHaveBeenCalledExactlyOnceWith({
       event: 'browser.browse',
       ...phased,
+    })
+    const detail = { ...phased, screen: 'albums', action: 'detail' }
+    expect((await submit({ ...detail, screen: 'tracks' })).status).toBe(422)
+    expect(
+      (
+        await submit({
+          ...detail,
+          durationMs: 999,
+          phases: { ...detail.phases, waitMs: 714 },
+        })
+      ).status,
+    ).toBe(422)
+    expect((await submit(detail)).status).toBe(204)
+    expect(writeRequestLog).toHaveBeenLastCalledWith({
+      event: 'browser.browse',
+      ...detail,
     })
   })
 

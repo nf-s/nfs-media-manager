@@ -415,8 +415,7 @@ export function matchesValue(
       key === 'albumTag' ? ['album'] : tagLevels,
       sql`${libraryTrack.mediaItemId}`,
     )
-  // Albums at Auto keep the album Tags filter below.
-  if (mediaType === 'album' && key === 'genre' && tagLevels)
+  if (mediaType === 'album' && key === 'genre')
     return sql`coalesce(${mediaItem.id} in (${albumIdsWithTag(normalizeTagName(value), tagLevels)}), false)`
   if (key === 'genre' || key === 'keyword' || key === 'albumTag') {
     // Resolve merged names once for this library, not once per media/tag pair.

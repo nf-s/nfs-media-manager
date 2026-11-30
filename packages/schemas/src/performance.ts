@@ -1,10 +1,10 @@
 import { z } from 'zod'
 
-export const slowTracksChangeMs = 1_000
+export const slowBrowseResultMs = 1_000
 export const slowBrowseDocumentMs = 2_500
 const durationMs = z.number().int().min(0).max(300_000)
 const rowPhases = { commitMs: durationMs, paintMs: durationMs }
-const tracksChangePhases = z.discriminatedUnion('source', [
+const resultPhases = z.discriminatedUnion('source', [
   z.strictObject({ source: z.literal('cache'), ...rowPhases }),
   z.strictObject({
     source: z.literal('request'),
@@ -37,7 +37,7 @@ export const BrowserBrowseTimingSchema = z
     action: z.enum(['document', 'open', 'change', 'page', 'detail']),
     outcome: z.enum(['rows', 'empty', 'error']),
     durationMs,
-    phases: tracksChangePhases.optional(),
+    phases: resultPhases.optional(),
     documentPhases: documentPhases.optional(),
     /** Where the visible page's rows came from: the device store in the browser or the API. */
     rowSource: z.enum(['device', 'api']).optional(),
@@ -47,17 +47,19 @@ export const BrowserBrowseTimingSchema = z
       if (!phases) return true
       const requestMs =
         phases.source === 'request' ? phases.waitMs + phases.loadMs : 0
+      const supported =
+        (screen === 'tracks' && action === 'change') ||
+        (screen === 'albums' && action === 'detail')
       return (
-        screen === 'tracks' &&
-        action === 'change' &&
+        supported &&
         outcome === 'rows' &&
-        durationMs >= slowTracksChangeMs &&
+        durationMs >= slowBrowseResultMs &&
         requestMs + phases.commitMs + phases.paintMs === durationMs
       )
     },
     {
       path: ['phases'],
-      message: 'Phases must account for a slow Tracks filter change',
+      message: 'Phases must account for a slow Tracks change or Album detail',
     },
   )
   .refine(
