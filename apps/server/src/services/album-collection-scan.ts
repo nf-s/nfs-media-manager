@@ -288,6 +288,8 @@ export async function runAlbumCollectionScan(
   )
   const request = createProviderRequest(plugin, context.assertActive, {
     beginResponseCapture: capture('task'),
+    // A collection page can carry every edition of dozens of release groups.
+    timeoutMs: plugin.manifest.rateLimit.requestTimeoutMs ?? 30_000,
   })
   if (
     !(await withRunningJob(context.jobId, async (tx, job) => {
