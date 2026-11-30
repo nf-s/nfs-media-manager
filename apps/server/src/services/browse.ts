@@ -3168,18 +3168,20 @@ async function queryBrowseFacets(
         false,
         providerNames,
       )
-      // Broad Album counts compile many short aggregate branches. As in the
-      // vocabulary rebuild, the compilation costs more than it saves.
-      const result =
-        mediaType === 'album' && isBroadFacetQuery(query)
-          ? await db.transaction(
-              async (tx) => {
-                await tx.execute(sql`set local jit = off`)
-                return tx.execute(statement)
-              },
-              { accessMode: 'read only' },
-            )
-          : await db.execute(statement)
+      // Broad live suggestions compile many short aggregate branches. Match
+      // the vocabulary rebuild, where compilation costs more than it saves.
+      const skipCompilation =
+        isBroadFacetQuery(query) &&
+        (mediaType === 'album' || vocabulary === trackFacetVocabulary)
+      const result = skipCompilation
+        ? await db.transaction(
+            async (tx) => {
+              await tx.execute(sql`set local jit = off`)
+              return tx.execute(statement)
+            },
+            { accessMode: 'read only' },
+          )
+        : await db.execute(statement)
       return z.array(FacetRowSchema).parse(result.rows)
     }))
   // A tag with subtags is counted over all of them; say how many there are.

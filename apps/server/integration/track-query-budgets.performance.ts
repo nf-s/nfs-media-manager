@@ -394,7 +394,7 @@ it('bounds selective live and broad stored Track autocomplete', async () => {
     values (true, current_user, true)
     on conflict (singleton) do update set maintenance_only = true
   `)
-  await checkBudget('broad live Track autocomplete', 3_800, 8, async () => {
+  await checkBudget('broad live Track autocomplete', 3_800, 11, async () => {
     const facets = await listBrowseFacets('track', { q: 'f' })
     expect(facets.find(({ field }) => field === 'title')?.count).toBe(2)
   })
@@ -1140,7 +1140,7 @@ it('bounds Track autocomplete and grouped Browse on shared artist and album tags
   await checkBudget(
     'tag-rich broad live Track autocomplete',
     8_000,
-    9,
+    12,
     async () => {
       const facets = await listBrowseFacets('track', {
         q: 'e',

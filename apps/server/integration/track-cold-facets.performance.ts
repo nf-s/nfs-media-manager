@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest'
 import { createTrackPerformanceFixture } from './fixtures/track-performance'
 
-const { pool, database, checkBudget } = createTrackPerformanceFixture()
+const { pool, database, checkBudget, logQuery } =
+  createTrackPerformanceFixture()
 
 vi.mock('@/lib/db', () => ({
   get db() {
@@ -76,9 +77,15 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
   const cold = []
   for (const { q, blocks } of cases) {
     const label = q ? `cold facets for ${q}` : 'cold facets on focus'
-    const suggestions = await checkBudget(label, blocks, 10, () =>
+    const suggestions = await checkBudget(label, blocks, 13, () =>
       listBrowseFacets('track', { q, limitPerField: 50 }),
     )
+    const statements = logQuery.mock.calls.map(([sql]) => sql)
+    const setting = statements.indexOf('set local jit = off')
+    expect(setting).toBeGreaterThan(0)
+    expect(statements[setting - 1]).toBe('begin read only')
+    expect(statements[setting + 1]).toContain('browse_track_facet_counts')
+    expect(statements[setting + 2]).toBe('commit')
     expect(suggestions).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
