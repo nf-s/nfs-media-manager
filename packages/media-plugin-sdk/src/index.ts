@@ -193,6 +193,7 @@ export const PluginCreditSchema = z.object({
 export const PluginPlaylistSchema = z.object({
   name: z.string().min(1),
   kind: z.enum(['playlist', 'collection']).default('playlist'),
+  externalId: z.string().trim().min(1).max(200).optional(),
   position: z.number().int().nonnegative().default(0),
 })
 
@@ -330,6 +331,8 @@ const collectionYear = z.number().int().min(1).max(9999)
 
 export const AlbumCollectionGroupSchema = z.object({
   externalId: collectionId,
+  /** Explicit source position, including zero for an unnumbered series member. */
+  position: z.number().int().nonnegative().max(2147483647).optional(),
   title: collectionText,
   artists: z.array(collectionText),
   year: collectionYear.optional(),
@@ -364,6 +367,7 @@ export type AlbumCollectionGroup = z.infer<typeof AlbumCollectionGroupSchema>
 
 export const AlbumCollectionProviderPageSchema = z.object({
   externalId: collectionId,
+  sourceUrl: z.url().optional(),
   referenceType: collectionId,
   name: collectionText,
   page: z.number().int().positive(),

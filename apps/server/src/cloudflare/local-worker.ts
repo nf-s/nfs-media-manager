@@ -11,6 +11,7 @@ import {
 import {
   LocalWorkerResultSchema,
   LOCAL_RESPONSE_BYTES,
+  discogsListIdFromApiUrl,
   isLocalWorkerUrlAllowed,
 } from '@repo/media-plugin-sdk/local-worker'
 import { env } from '@/env'
@@ -171,6 +172,18 @@ export async function localProviderTransport(
   if (!policy) throw new Error('Local worker policy is missing')
   return {
     async execute(url, timing) {
+      if (
+        plugin.manifest.id === 'discogs' &&
+        !policy.discogsListRedaction &&
+        URL.canParse(url) &&
+        discogsListIdFromApiUrl(new URL(url))
+      )
+        throw new ProviderRequestError(
+          'Update and re-pair the Discogs local worker to read lists',
+          'request-failed',
+          null,
+          true,
+        )
       if (!isLocalWorkerUrlAllowed(url, policy))
         throw new ProviderRequestError(
           'Local worker URL is outside the provider policy',

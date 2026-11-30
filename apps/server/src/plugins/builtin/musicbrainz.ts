@@ -12,6 +12,7 @@ import {
   albumProviderDetailBrowseFields,
   albumProviderDetailsMetadata,
 } from '@/lib/album-provider-details'
+import { isJsonRecord } from '@/lib/provider-normalizers'
 import {
   AlbumMbidSchema,
   albumBarcode,
@@ -22,6 +23,10 @@ import {
   requestAlbumJson,
   requireAlbum,
 } from './album-provider-helpers'
+import {
+  readMusicBrainzSeriesMemberships,
+  readMusicBrainzSeriesPage,
+} from './musicbrainz-series'
 
 export async function musicBrainzRequest(
   context: MediaPluginTestContext,
@@ -178,6 +183,9 @@ export const musicbrainzPlugin: MediaProviderPlugin = {
     mediaTypes: ['album'],
     identifierTypes: ['release-group', 'upc'],
     supportsNameLookup: true,
+    sourceNavigation: {
+      collectionUrlTemplate: 'https://musicbrainz.org/series/{id}',
+    },
     rateLimit: { maxConcurrent: 1, minTimeMs: 1000 },
     browseFields: albumProviderDetailBrowseFields.musicbrainz,
     secrets: [
@@ -200,6 +208,21 @@ export const musicbrainzPlugin: MediaProviderPlugin = {
         envVars: ['MB_CONTACT'],
       },
     ],
+  },
+  readStoredCollections(payload) {
+    return readMusicBrainzSeriesMemberships(payload).map(({ id, name }) => ({
+      id,
+      name,
+    }))
+  },
+  async fetchAlbumCollectionPage(context) {
+    const id = AlbumMbidSchema.parse(context.externalId)
+    if (context.page !== 1)
+      throw new Error('MusicBrainz series only have one page.')
+    const payload = await musicBrainzRequest(context, `series/${id}`, {
+      inc: 'release-group-rels+artist-credits+url-rels',
+    })
+    return readMusicBrainzSeriesPage(id, payload)
   },
   async searchMatchCandidates(context) {
     if (context.mediaType !== 'album')
@@ -228,18 +251,26 @@ export const musicbrainzPlugin: MediaProviderPlugin = {
     requireAlbum(context, 'MusicBrainz')
     const id = await resolveReleaseGroup(context)
     const payload = await musicBrainzRequest(context, `release-group/${id}`, {
-      inc: 'artists+tags+genres+url-rels',
+      inc: 'artists+tags+genres+url-rels+series-rels',
     })
     const group = ReleaseGroupSchema.parse(payload)
+    const snapshot = { releaseGroup: payload }
+    const collections = readMusicBrainzSeriesMemberships(snapshot)
+    const metadata = albumProviderDetailsMetadata('musicbrainz', snapshot)
+    const details = metadata['plugin.musicbrainz.details']
+    if (isJsonRecord(details))
+      metadata['plugin.musicbrainz.details'] = { ...details, collections }
     // Merged MusicBrainz entities can legitimately resolve to a replacement MBID.
     return PluginResultSchema.parse({
-      payload: { releaseGroup: payload },
+      payload: snapshot,
       normalized: {
-        mediaPatch: {
-          metadata: albumProviderDetailsMetadata('musicbrainz', {
-            releaseGroup: payload,
-          }),
-        },
+        mediaPatch: { metadata },
+        playlists: collections.map(({ id, name, position }) => ({
+          externalId: id,
+          name,
+          kind: 'collection',
+          position,
+        })),
         references: [
           {
             referenceType: 'release-group',

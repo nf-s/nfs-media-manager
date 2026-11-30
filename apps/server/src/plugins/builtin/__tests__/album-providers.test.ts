@@ -214,7 +214,7 @@ describe('MusicBrainz album adapter', () => {
     const [url, init] = request.mock.calls[0] ?? []
     expect(String(url)).toContain(`/release-group/${mbid}?`)
     expect(new URL(String(url)).searchParams.get('inc')).toBe(
-      'artists+tags+genres+url-rels',
+      'artists+tags+genres+url-rels+series-rels',
     )
     expect(new Headers(init?.headers).get('user-agent')).toBe(
       'OfflineTest/1.0 (offline@example.test)',
@@ -1260,11 +1260,19 @@ it.each([
     const originalReferences = structuredClone(input.existingReferences)
     const result = await scrape(plugin, input)
     expect(result.payload).toEqual(stored)
+    const readDetails = readAlbumProviderDetails(
+      plugin.manifest.id,
+      result.payload,
+    )
     expect(
       result.normalized.mediaPatch?.metadata?.[
         `plugin.${plugin.manifest.id}.details`
       ],
-    ).toEqual(readAlbumProviderDetails(plugin.manifest.id, result.payload))
+    ).toEqual(
+      plugin === musicbrainzPlugin
+        ? { ...readDetails, collections: [] }
+        : readDetails,
+    )
     expect(result.normalized.mediaPatch).not.toHaveProperty('title')
     expect(result.normalized.mediaPatch).not.toHaveProperty('releaseDate')
     expect(result.normalized.mediaPatch).not.toHaveProperty('summary')

@@ -87,6 +87,7 @@ import {
   handleLocalWorkerRequest,
   localProviderTransport,
 } from '@/cloudflare/local-worker'
+import { discogsPlugin } from '@/plugins/builtin/discogs'
 
 const token = 'a'.repeat(43)
 const tokenHash = createHash('sha256').update(token).digest('hex')
@@ -940,6 +941,40 @@ describe('local worker transport RPC boundary', () => {
       }),
     ).rejects.toMatchObject({ code: 'request-failed', recorded: true })
     expect(mocks.enqueue).not.toHaveBeenCalled()
+  })
+
+  it('requires an updated pairing only for Discogs list URLs', async () => {
+    mocks.getPolicy.mockResolvedValue({
+      ...policy,
+      origin: 'https://api.discogs.com',
+      paths: ['/lists/{id}', '/masters/{id}'],
+    })
+    const selected = await transport(discogsPlugin)
+    if (!selected) throw new Error('Missing configured transport')
+    const timing = {
+      dispatchBefore: Date.now() + 4000,
+      expiresAt: Date.now() + 19000,
+    }
+    await expect(
+      selected.execute('https://api.discogs.com/lists/42', timing),
+    ).rejects.toMatchObject({
+      message: 'Update and re-pair the Discogs local worker to read lists',
+      recorded: true,
+    })
+    expect(mocks.enqueue).not.toHaveBeenCalled()
+    mocks.readResult.mockResolvedValue({ ...result, status: 200, body: '{}' })
+    await selected.execute('https://api.discogs.com/masters/42', timing)
+    expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ url: 'https://api.discogs.com/masters/42' }),
+    )
+
+    mocks.getPolicy.mockResolvedValue(discogsPlugin.manifest.localWorker)
+    const updated = await transport(discogsPlugin)
+    if (!updated) throw new Error('Missing configured transport')
+    await updated.execute('https://api.discogs.com/lists/42', timing)
+    expect(mocks.enqueue).toHaveBeenLastCalledWith(
+      expect.objectContaining({ url: 'https://api.discogs.com/lists/42' }),
+    )
   })
 
   it.each(['enqueue', 'readResult', 'consumeResult'])(

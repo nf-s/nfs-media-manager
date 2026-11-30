@@ -4,6 +4,15 @@ import {
   ProviderResponseContentTypeSchema,
 } from '@repo/schemas/provider-response-body'
 
+export {
+  DISCOGS_API_ORIGIN,
+  DiscogsListIdentitySchema,
+  DiscogsListSchema,
+  discogsListIdFromApiUrl,
+  discogsListWebUrl,
+  sanitizeDiscogsListBody,
+} from './discogs-list-response.js'
+
 export const LOCAL_RESPONSE_BYTES = 2 * 1024 * 1024
 const LiteralPathPattern = /^\/[a-zA-Z0-9/_-]+(?:\.[a-zA-Z0-9]+)?$/
 const NumericPathPattern = /^(\/[a-zA-Z0-9/_-]+)\/\{id\}$/
@@ -39,6 +48,8 @@ export const LocalWorkerPolicySchema = z
       .array(z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]*$/))
       .max(20)
       .default([]),
+    // Older workers reject the new policy before they can archive list data.
+    discogsListRedaction: z.literal(true).optional(),
   })
   .strict()
 export type LocalWorkerPolicy = z.infer<typeof LocalWorkerPolicySchema>

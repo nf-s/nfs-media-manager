@@ -16,6 +16,10 @@ All three views on album and film collection details scroll within the member vi
 
 On an album collection's **Sources** tab, **Scrape collection with [provider]** queues a scan of that verified source. **Open job** shows its progress. A scan reads the collection from that provider and reconciles membership against saved album data. It does not queue Spotify lookups. Browsing collections, opening Sources and selecting albums read saved data only.
 
+MusicBrainz album lookups include the release group's series relationships in the same request. Each linked series appears as a collection with the position supplied by MusicBrainz. The album lookup reads only that album's relationships. Use **Scrape collection with MusicBrainz** to fetch the complete series. Stored positions preserve gaps and ties. Zero represents an unnumbered entry.
+
+In **Albums → Collections**, **Import Discogs list** accepts a public Discogs list URL and queues a single list read. **Open job** shows the result and the retained provider response. The importer matches Discogs master and release IDs against saved library albums. A saved release can also match its verified parent master. Ambiguous and unmatched entries are counted in the scan result. Importing keeps source positions and creates no albums. A later Discogs album lookup checks already imported lists locally. Use the collection's **Sources** action to refresh a list explicitly.
+
 The scan accepts up to 10,000 release groups. Each group counts once regardless of how many torrents it contains. On long scans with a group manifest, the worker saves its progress and queues a continuation. It checks the provider's group order again before resuming. Collection membership updates after the final page passes validation.
 
 On **Overview**, open **Filters → Spotify link → No confirmed Spotify link** to see albums whose saved records lack a confirmed Spotify identity. Rejected and conflicting links can appear here even when Spotify carries the album. The filter respects the collection search and library scope. Use **Include outside library** to include albums discovered by a scan.

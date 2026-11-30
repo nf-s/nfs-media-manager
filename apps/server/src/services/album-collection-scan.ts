@@ -8,10 +8,11 @@ import {
 import {
   ALBUM_COLLECTION_SCAN_TASK,
   AlbumCollectionQuerySchema,
+  discogsListId,
 } from '@repo/schemas/album-collections'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
-import { createStableId } from '@/lib/media-utils'
+import { createStableId, nativeCollectionId } from '@/lib/media-utils'
 import { expandSourceTemplate } from '@/lib/source-navigation'
 import {
   createProviderResponseRecorder,
@@ -19,6 +20,7 @@ import {
 } from '@/lib/provider-response-history'
 import { resolveProviderSecrets } from '@/lib/provider-secrets'
 import { getScrapePlugin, listLoadedScrapePlugins } from '@/plugins/registry'
+import { discogsListCapturePolicy } from '@/plugins/builtin/discogs'
 import {
   albumCollectionScanPage,
   playlist,
@@ -136,22 +138,56 @@ export async function prepareAlbumCollectionScan(
   raw: Record<string, unknown>,
 ) {
   const input = inputSchema.parse(raw)
-  const target = (await collectionScanTargets(input.collectionId)).find(
-    (row) => row.id === input.provider,
-  )
-  if (!target)
+  const importId =
+    typeof raw.discogsListUrl === 'string'
+      ? discogsListId(raw.discogsListUrl)
+      : undefined
+  const isImport =
+    importId &&
+    input.provider === 'discogs' &&
+    input.collectionId === nativeCollectionId('discogs', importId)
+  const externalId = isImport
+    ? importId
+    : (await collectionScanTargets(input.collectionId)).find(
+        (row) => row.id === input.provider,
+      )?.externalId
+  if (!externalId)
     throw new ServerError({
       statusCode: 422,
       message: 'This collection has no verified ID for the selected provider.',
     })
   return {
     ...input,
-    externalId: target.externalId,
+    externalId,
+    ...(isImport
+      ? { discogsListUrl: `https://api.discogs.com/lists/${externalId}` }
+      : {}),
     groupKey: createStableId(
       ALBUM_COLLECTION_SCAN_TASK,
-      JSON.stringify([input.provider, target.externalId]),
+      JSON.stringify([input.provider, externalId]),
     ),
   }
+}
+
+export async function queueDiscogsListImport(
+  url: string,
+  userId: string | null,
+) {
+  const id = discogsListId(url)
+  if (!id)
+    throw new ServerError({
+      statusCode: 422,
+      message: 'Enter a Discogs list URL.',
+    })
+  const collectionId = nativeCollectionId('discogs', id)
+  const job = await createTaskJob(ALBUM_COLLECTION_SCAN_TASK, userId, {
+    taskOptions: {
+      provider: 'discogs',
+      collectionId,
+      discogsListUrl: `https://api.discogs.com/lists/${id}`,
+    },
+  })
+  return { jobId: job.id, collectionId }
 }
 
 export async function queueAlbumCollectionScan(
@@ -285,6 +321,7 @@ export async function runAlbumCollectionScan(
     providerResponseSecretValues(secrets),
     plugin.sanitizeResponseCapture,
     plugin.sanitizeNativeJsonResponseCapture,
+    provider === 'discogs' ? discogsListCapturePolicy : undefined,
   )
   const request = createProviderRequest(plugin, context.assertActive, {
     beginResponseCapture: capture('task'),
@@ -402,6 +439,7 @@ export async function runAlbumCollectionScan(
     message: 'Validated and saved the collection.',
     persist: async (tx) => {
       const counts = await publishAlbumCollectionScan(tx, {
+        scanId,
         collectionId,
         provider,
         externalId,

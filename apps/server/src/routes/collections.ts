@@ -8,6 +8,8 @@ import {
   AlbumCollectionScanProvidersSchema,
   AlbumCollectionScanJobSchema,
   AlbumCollectionScanInputSchema,
+  ImportDiscogsListInputSchema,
+  ImportDiscogsListResultSchema,
   QueueAlbumCollectionSpotifyJobsSchema,
 } from '@repo/schemas/album-collections'
 import { BrowseCountSchema } from '@repo/schemas/browse'
@@ -31,6 +33,7 @@ import { authMiddleware, mutationOriginMiddleware } from '@/middlewares/auth'
 import {
   albumCollectionScanProviders,
   queueAlbumCollectionScan,
+  queueDiscogsListImport,
 } from '@/services/album-collection-scan'
 import {
   countAlbumCollections,
@@ -161,6 +164,34 @@ export const filmCollections: OpenAPIHono<AppEnv> = createOpenAPIApp()
   )
 
 export const albumCollections: OpenAPIHono<AppEnv> = createOpenAPIApp()
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/discogs-import',
+      middleware: [authMiddleware(), mutationOriginMiddleware()],
+      request: {
+        body: {
+          required: true,
+          content: {
+            'application/json': { schema: ImportDiscogsListInputSchema },
+          },
+        },
+      },
+      responses: readResponses(
+        'Import a public Discogs list and match saved albums',
+        ImportDiscogsListResultSchema,
+      ),
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await queueDiscogsListImport(
+          c.req.valid('json').url,
+          c.get('user')?.id ?? null,
+        ),
+        200,
+      ),
+  )
   .openapi(
     createRoute({
       method: 'post',

@@ -123,7 +123,7 @@ variables in the same private file.
 | `LOCAL_WORKER_URL`              | Exact HTTPS origin of the hosted API                                          |
 | `LOCAL_WORKER_PROVIDER`         | `discogs`                                                                     |
 | `LOCAL_WORKER_ORIGIN`           | `https://api.discogs.com`                                                     |
-| `LOCAL_WORKER_PATHS`            | `/database/search,/masters/{id},/releases/{id},/artists/{id}`                 |
+| `LOCAL_WORKER_PATHS`            | `/database/search,/masters/{id},/releases/{id},/artists/{id},/lists/{id}`     |
 | `LOCAL_WORKER_QUERY_PARAMETERS` | `type,q,barcode,artist,release_title,per_page,page`                           |
 | `LOCAL_WORKER_CREDENTIALS`      | `{"authorization":"DISCOGS_AUTHORIZATION","user-agent":"DISCOGS_USER_AGENT"}` |
 | `LOCAL_WORKER_STATE_DIR`        | `.local-worker/discogs`                                                       |
@@ -137,6 +137,12 @@ containing the worker's `.env`, run
 Use a dedicated state directory for each paired provider. The worker supports
 only the listed metadata GET endpoints and sends requests through the shared
 provider gate. Both Local and Cloudflare honor the same cooldown and access halt.
+
+To read public Discogs lists in Local mode with an existing pairing, pause
+Discogs dispatch and let active requests finish. Rebuild the local worker, add
+`/lists/{id}` to `LOCAL_WORKER_PATHS`, replace the pairing and restart the worker
+before resuming dispatch. Existing pairings retain their original allowlist.
+The updated worker filters list responses before writing its local archive.
 
 ## Interrupted Jobs
 

@@ -1,12 +1,23 @@
 import { createHash } from 'node:crypto'
 
+export function nativeCollectionId(provider: string, externalId: string) {
+  return createStableId(
+    'catalog-collection',
+    JSON.stringify([provider, externalId]),
+  )
+}
+
 export function createStableId(prefix: string, seed: string): string {
   return `${prefix}_${createHash('sha1').update(seed).digest('hex').slice(0, 20)}`
 }
 
-export function slugifyParts(...parts: Array<string | null | undefined>): string {
+export function slugifyParts(
+  ...parts: Array<string | null | undefined>
+): string {
   const combined = parts
-    .filter((part): part is string => typeof part === 'string' && part.length > 0)
+    .filter(
+      (part): part is string => typeof part === 'string' && part.length > 0,
+    )
     .join(' ')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -16,7 +27,9 @@ export function slugifyParts(...parts: Array<string | null | undefined>): string
   return combined.length > 0 ? combined : 'untitled'
 }
 
-export function parseOptionalDate(value: string | null | undefined): Date | null {
+export function parseOptionalDate(
+  value: string | null | undefined,
+): Date | null {
   if (!value) {
     return null
   }

@@ -1,0 +1,80 @@
+import { expect, test } from '@playwright/test'
+
+test('imports a Discogs list on request and links to the job', async ({
+  page,
+}) => {
+  const listUrl = 'https://www.discogs.com/lists/Fixture-List/12345'
+  const jobId = 'fixture-discogs-list-job'
+  const requests: unknown[] = []
+  const providerRequests: string[] = []
+
+  await page.route(/^https:\/\/(?:[^/]+\.)?discogs\.com\//, (route) => {
+    providerRequests.push(new URL(route.request().url()).hostname)
+    return route.abort()
+  })
+  await page.route('**/api/v1/album-collections/discogs-import', (route) => {
+    if (route.request().method() === 'OPTIONS') return route.fallback()
+    expect(route.request().method()).toBe('POST')
+    requests.push(route.request().postDataJSON())
+    if (requests.length === 1) {
+      return route.fulfill({
+        status: 503,
+        json: { statusCode: 503, message: 'Fixture queue unavailable.' },
+      })
+    }
+    return route.fulfill({
+      status: 202,
+      json: {
+        statusCode: 202,
+        message: 'Queued',
+        data: { jobId, collectionId: 'fixture-discogs-list-collection' },
+      },
+    })
+  })
+
+  const trigger = page.getByRole('button', { name: 'Import Discogs list' })
+  await page.goto('/collections?mediaType=film')
+  await expect(
+    page.getByRole('table', { name: 'Film collections' }),
+  ).toBeVisible()
+  await expect(trigger).toHaveCount(0)
+
+  await page.goto('/collections?mediaType=album')
+  await expect(
+    page.getByRole('table', { name: 'Album collections' }),
+  ).toBeVisible()
+  await trigger.click()
+  const dialog = page.getByRole('dialog', { name: 'Import Discogs list' })
+  await expect(dialog).toBeInViewport({ ratio: 1 })
+  const url = dialog.getByLabel('Discogs list URL')
+  await expect(url).toBeFocused()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(trigger).toBeFocused()
+
+  await trigger.click()
+  await url.fill('https://fixture.invalid/lists/Fixture-List/12345')
+  const submit = dialog.getByRole('button', { name: 'Import list' })
+  await submit.click()
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'Enter a Discogs list URL.',
+  )
+  expect(requests).toEqual([])
+
+  await url.fill(listUrl)
+  await url.press('Enter')
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'Fixture queue unavailable.',
+  )
+  await expect(url).toHaveValue(listUrl)
+  await submit.click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByText('Discogs list import queued.')).toBeVisible()
+  const open = page.getByRole('link', { name: 'Open job', exact: true })
+  await expect(open).toHaveAttribute('data-workspace-href', `/jobs/${jobId}`)
+  await open.click()
+  await expect(page).toHaveURL(new RegExp(`inspect=.*${jobId}`))
+
+  expect(requests).toEqual([{ url: listUrl }, { url: listUrl }])
+  expect(providerRequests).toEqual([])
+})

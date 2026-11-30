@@ -16,7 +16,11 @@ import {
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { sanitizeProviderResponseBody } from '@repo/media-plugin-sdk'
-import { LOCAL_RESPONSE_BYTES } from '@repo/media-plugin-sdk/local-worker'
+import {
+  LOCAL_RESPONSE_BYTES,
+  discogsListIdFromApiUrl,
+  sanitizeDiscogsListBody,
+} from '@repo/media-plugin-sdk/local-worker'
 import { z } from 'zod'
 import { redact, WorkerError, type WorkerConfig } from './config.js'
 import {
@@ -209,10 +213,9 @@ export function createFilteredTransport(
   const secrets = [config.token, ...Object.values(config.credentials)]
   let archiveBlocked = false
   return async (url, options) => {
-    if (
-      options.method !== 'GET' ||
-      new URL(url).origin !== config.policy.origin
-    )
+    if (options.method !== 'GET') return transport(url, options)
+    const requestUrl = new URL(url)
+    if (requestUrl.origin !== config.policy.origin)
       return transport(url, options)
     if (archiveBlocked)
       throw new WorkerError('Cannot retain private provider response')
@@ -271,15 +274,27 @@ export function createFilteredTransport(
       )
     }
     if (!native) return unavailable('empty')
-    let clean
+    let clean: z.infer<typeof filteredSchema>
     try {
-      const result = filter({
-        contentType: response.headers.get('content-type'),
-        text: native,
-        sensitiveValues: secrets,
-      })
-      if (result === null) return unavailable('unsupported-format')
-      clean = filteredSchema.parse(result)
+      const discogsListId = discogsListIdFromApiUrl(requestUrl)
+      if (discogsListId) {
+        const capture = sanitizeDiscogsListBody(
+          { state: 'captured', text: native },
+          discogsListId,
+          secrets,
+        )
+        if (capture.state !== 'captured')
+          return unavailable('unsupported-format')
+        clean = { contentType: 'application/json', text: capture.text }
+      } else {
+        const result = filter({
+          contentType: response.headers.get('content-type'),
+          text: native,
+          sensitiveValues: secrets,
+        })
+        if (result === null) return unavailable('unsupported-format')
+        clean = filteredSchema.parse(result)
+      }
       clean.text = redact(clean.text, config)
     } catch {
       return unavailable('redact-failed')

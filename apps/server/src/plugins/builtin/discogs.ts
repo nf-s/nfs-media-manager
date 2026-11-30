@@ -2,11 +2,21 @@ import {
   PluginResultSchema,
   ProviderItemAmbiguousError,
   ProviderItemNotFoundError,
+  scrubText,
+  type AlbumCollectionGroup,
   type AlbumReleaseTrackEvidence,
   type MediaProviderPlugin,
   type MediaPluginScrapeContext,
   type MediaPluginTestContext,
 } from '@repo/media-plugin-sdk'
+import {
+  DISCOGS_API_ORIGIN,
+  DiscogsListIdentitySchema,
+  DiscogsListSchema,
+  discogsListIdFromApiUrl,
+  discogsListWebUrl,
+  sanitizeDiscogsListBody,
+} from '@repo/media-plugin-sdk/local-worker'
 import { z } from 'zod'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { albumTrackTitleKey } from '@/lib/lastfm-album-matching'
@@ -15,6 +25,7 @@ import {
   albumProviderDetailBrowseFields,
   albumProviderDetailsMetadata,
 } from '@/lib/album-provider-details'
+import type { PublicProviderCapturePolicy } from '@/lib/provider-response-history'
 import {
   DiscogsReferenceIdSchema,
   albumBarcode,
@@ -26,7 +37,6 @@ import {
 } from './album-provider-helpers'
 
 const IdSchema = z.number().int().positive().safe()
-const DISCOGS_API_ORIGIN = 'https://api.discogs.com'
 const SearchSchema = z.object({
   pagination: z.object({ items: z.number().int().nonnegative() }).optional(),
   results: z.array(
@@ -63,6 +73,19 @@ const DiscogsThumbSchema = z
   .url()
   .refine((value) => value.startsWith('https://'))
 
+export const discogsListCapturePolicy: PublicProviderCapturePolicy = (
+  url,
+  init,
+) => {
+  const id = discogsListIdFromApiUrl(url)
+  if (!id || (init?.method ?? 'GET').toUpperCase() !== 'GET' || init?.body)
+    return null
+  return {
+    sanitizeBody: (body, _contentType, secrets) =>
+      sanitizeDiscogsListBody(body, id, secrets),
+  }
+}
+
 export async function discogsRequest(
   context: MediaPluginTestContext,
   path: string,
@@ -90,6 +113,57 @@ export async function discogsRequest(
   if ('message' in payload || 'error' in payload)
     throw new Error('Discogs returned a service error.')
   return payload
+}
+
+const fetchDiscogsList: NonNullable<
+  MediaProviderPlugin['fetchAlbumCollectionPage']
+> = async ({ externalId, page, request, secrets }) => {
+  DiscogsReferenceIdSchema.parse(externalId)
+  if (page !== 1) throw new Error('Discogs lists have only one page.')
+  const payload = await discogsRequest(
+    { request, secrets },
+    `lists/${externalId}`,
+  ).catch((error: unknown) => {
+    if (error instanceof SyntaxError)
+      throw new Error('Discogs returned invalid list JSON.')
+    throw error
+  })
+  const identity = DiscogsListIdentitySchema.parse(payload)
+  if (String(identity.id) !== externalId)
+    throw new Error('Discogs returned a different list identifier.')
+  if (!identity.public) throw new Error('This Discogs list is private.')
+  const list = DiscogsListSchema.parse(payload)
+  const sensitiveValues = Object.values(secrets)
+    .map((value) => value.trim())
+    .filter(Boolean)
+  const groups = new Map<string, AlbumCollectionGroup>()
+  for (const [index, item] of list.items.entries()) {
+    if (item.type !== 'master' && item.type !== 'release') continue
+    const id = `${item.type}:${item.id}`
+    if (groups.has(id)) continue
+    const displayTitle = scrubText(item.display_title, sensitiveValues)
+    const separator = displayTitle.indexOf(' - ')
+    const artist = separator > 0 ? displayTitle.slice(0, separator).trim() : ''
+    const title = separator > 0 ? displayTitle.slice(separator + 3).trim() : ''
+    groups.set(id, {
+      externalId: id,
+      title: artist && title ? title : displayTitle,
+      artists: artist && title ? [artist] : [],
+      position: index + 1,
+      torrents: [],
+    })
+  }
+  return {
+    externalId,
+    referenceType: 'discogs-list-item',
+    name: scrubText(list.name, sensitiveValues),
+    sourceUrl: discogsListWebUrl(list.uri, externalId, sensitiveValues),
+    page,
+    pages: 1,
+    groupIds: [...groups.keys()],
+    totalGroups: groups.size,
+    groups: [...groups.values()],
+  }
 }
 
 function hasRejectedMaster(
@@ -378,6 +452,9 @@ export const discogsPlugin: MediaProviderPlugin = {
     description:
       'Album metadata and single-release community ratings (no versions fanout)',
     siteUrl: 'https://www.discogs.com',
+    sourceNavigation: {
+      collectionUrlTemplate: 'https://www.discogs.com/lists/{name}/{id}',
+    },
     mediaTypes: ['album'],
     identifierTypes: ['master', 'release', 'upc'],
     supportsNameLookup: true,
@@ -390,7 +467,9 @@ export const discogsPlugin: MediaProviderPlugin = {
         '/masters/{id}',
         '/releases/{id}',
         '/artists/{id}',
+        '/lists/{id}',
       ],
+      discogsListRedaction: true,
       credentialHeaders: ['authorization', 'user-agent'],
       queryParameters: [
         'type',
@@ -421,6 +500,7 @@ export const discogsPlugin: MediaProviderPlugin = {
       },
     ],
   },
+  fetchAlbumCollectionPage: fetchDiscogsList,
   async searchMatchCandidates(context) {
     if (context.mediaType !== 'album')
       throw new Error('Discogs scraping only supports albums.')

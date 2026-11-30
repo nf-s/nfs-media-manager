@@ -21,7 +21,7 @@ import {
   readFilteredCapture,
 } from '../dist/response-filter.js'
 
-function fixture(t) {
+function fixture(t, provider = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'local-worker-filter-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const config = loadConfig({
@@ -33,6 +33,7 @@ function fixture(t) {
     LOCAL_WORKER_STATE_DIR: directory,
     LOCAL_WORKER_CREDENTIALS: '{"authorization":"EXAMPLE_API_TOKEN"}',
     EXAMPLE_API_TOKEN: 'synthetic-provider-token',
+    ...provider,
   })
   const options = {
     method: 'GET',
@@ -169,4 +170,56 @@ test('default filter preserves native catalogue JSON and bodyless success withou
   assert.equal(empty.body, null)
   assert.equal(empty.capture.body.reason, 'empty')
   assert.equal(calls, 2)
+})
+
+test('Discogs list evidence is filtered before any local or adapter copy is written', async (t) => {
+  const { config, directory, options } = fixture(t, {
+    LOCAL_WORKER_PROVIDER: 'discogs',
+    LOCAL_WORKER_ORIGIN: 'https://api.discogs.com',
+    LOCAL_WORKER_PATHS: '/lists/{id},/releases/{id}',
+  })
+  const expected = {
+    id: 42,
+    name: 'Example Records',
+    public: true,
+    items: [{ type: 'release', id: 7, display_title: 'Sample Record' }],
+  }
+  const returns = [
+    {
+      ...expected,
+      description: 'Example notes',
+      user: { id: 99, username: 'example-list-account' },
+      items: [{ ...expected.items[0], comment: 'Example entry notes' }],
+    },
+    { ...expected, public: false },
+    { id: 7, title: 'Sample Record', notes: 'Catalog notes' },
+  ]
+  let customFilterCalls = 0
+  const filtered = createFilteredTransport(
+    config,
+    (input) => {
+      customFilterCalls++
+      return defaultResponseFilter(input)
+    },
+    async () => Response.json(returns.shift()),
+  )
+  for (const expectedBody of [expected, { id: 42, public: false }]) {
+    const reply = await filtered('https://api.discogs.com/lists/42', options)
+    const body = await readBody(reply, LOCAL_RESPONSE_BYTES, options.signal)
+    assert.deepEqual(JSON.parse(body), expectedBody)
+    assert.equal(reply.capture.body.text, body)
+  }
+  const archives = readdirSync(join(directory, 'capture')).map((file) =>
+    JSON.parse(readFilteredCapture(directory, file.slice(0, -5)).text),
+  )
+  assert.equal(archives.length, 2)
+  assert.deepEqual(
+    archives.sort((a, b) => Number(b.public) - Number(a.public)),
+    [expected, { id: 42, public: false }],
+  )
+  assert.equal(customFilterCalls, 0)
+  const release = await filtered('https://api.discogs.com/releases/7', options)
+  const body = await readBody(release, LOCAL_RESPONSE_BYTES, options.signal)
+  assert.equal(JSON.parse(body).notes, 'Catalog notes')
+  assert.equal(customFilterCalls, 1)
 })

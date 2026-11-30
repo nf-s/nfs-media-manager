@@ -18,6 +18,45 @@ export const AlbumCollectionScanInputSchema = z.object({
   provider: z.string().trim().min(1).max(100),
 })
 
+export function discogsListId(value: string) {
+  const url = URL.canParse(value) ? new URL(value) : undefined
+  if (
+    !url ||
+    url.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    url.port
+  )
+    return undefined
+  const pattern =
+    url.hostname === 'api.discogs.com'
+      ? /^\/lists\/([1-9]\d*)\/?$/
+      : /^(?:\/[a-z]{2}(?:-[A-Za-z]{2})?)?\/lists\/(?:[^/]+\/)?([1-9]\d*)\/?$/
+  if (
+    !['www.discogs.com', 'discogs.com', 'api.discogs.com'].includes(
+      url.hostname,
+    )
+  )
+    return undefined
+  const id = pattern.exec(url.pathname)?.[1]
+  return id && Number.isSafeInteger(Number(id)) ? id : undefined
+}
+
+export const ImportDiscogsListInputSchema = z.object({
+  url: z
+    .string()
+    .trim()
+    .max(2048)
+    .refine(
+      (value) => discogsListId(value) !== undefined,
+      'Enter a Discogs list URL.',
+    ),
+})
+export const ImportDiscogsListResultSchema =
+  AlbumCollectionScanJobSchema.extend({
+    collectionId: z.string().min(1),
+  })
+
 export const AlbumCollectionSummarySchema = CollectionSummarySchema.extend({
   albumCount: z.number().int().nonnegative(),
 })

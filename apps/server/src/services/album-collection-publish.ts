@@ -20,7 +20,7 @@ import { albumNameKey } from '@/lib/album-import-candidates'
 import { albumEvidenceTrackNames } from '@/lib/album-release-track-evidence'
 import type { db } from '@/lib/db'
 import { artistKeys, baseTitleKey, plainKey } from '@/lib/lastfm-album-matching'
-import { createStableId, parseOptionalDate } from '@/lib/media-utils'
+import { nativeCollectionId, parseOptionalDate } from '@/lib/media-utils'
 import { expandSourceTemplate } from '@/lib/source-navigation'
 import {
   album,
@@ -37,6 +37,7 @@ import {
   scrapeJob,
 } from '@/schemas/db'
 import { readAlbumMatchRejectionsForItems } from './album-match-rejections'
+import { matchDiscogsListItems } from './discogs-list-matches'
 import {
   matchesAlbumReleaseReference,
   readAlbumReleaseHint,
@@ -61,6 +62,7 @@ import {
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type PublishInput = {
   collectionId: string
+  scanId?: string
   provider: string
   externalId: string
   jobId: string
@@ -495,7 +497,13 @@ function decide(
       })
       return false
     }
-    const result = verify(plugin, group, candidate, exact)
+    const result =
+      provider === 'musicbrainz' && type === 'release-group' && exact
+        ? {
+            matched: true,
+            reason: 'The saved MusicBrainz release-group ID matches.',
+          }
+        : verify(plugin, group, candidate, exact)
     checked.push({ id: candidate.id, reason: result.reason })
     const knownDiscovery =
       exact &&
@@ -557,14 +565,25 @@ function sourceUrl(input: PublishInput, id: string, name: string) {
   )
 }
 
-function nativeCollectionId(provider: string, externalId: string) {
-  return createStableId(
-    'catalog-collection',
-    JSON.stringify([provider, externalId]),
-  )
-}
-
 async function claimCollection(tx: Transaction, input: PublishInput) {
+  const first = input.pages[0]?.page
+  if (
+    first &&
+    input.provider === 'discogs' &&
+    input.collectionId === nativeCollectionId('discogs', input.externalId)
+  ) {
+    await tx
+      .insert(playlist)
+      .values({
+        id: input.collectionId,
+        kind: 'collection',
+        name: first.name,
+        catalogProvider: 'discogs',
+        catalogExternalId: input.externalId,
+        addedToLibrary: true,
+      })
+      .onConflictDoNothing()
+  }
   const [row] = await tx
     .select()
     .from(playlist)
@@ -848,20 +867,25 @@ async function refreshMemberships(
         set: { position: sql`excluded.position` },
         setWhere: sql`not ${playlistItem.admitsToLibrary} and ${playlistItem.position} = 0 and excluded.position > 0`,
       })
+  const absent = sql`not exists (select 1 from jsonb_array_elements_text(${JSON.stringify(entries.map(({ id }) => id))}::jsonb) as active(id)
+      where active.id = ${playlistItem.mediaItemId})`
   await tx.delete(playlistItem).where(
     and(
       eq(playlistItem.playlistId, collectionId),
-      eq(playlistItem.admitsToLibrary, false),
-      sql`
-    not exists (select 1 from jsonb_array_elements_text(${JSON.stringify(entries.map(({ id }) => id))}::jsonb) as active(id)
-      where active.id = ${playlistItem.mediaItemId})
-    and exists (select 1 from catalog_observation o where o.subject_kind = 'collection'
+      absent,
+      provider === 'musicbrainz'
+        ? undefined
+        : and(
+            eq(playlistItem.admitsToLibrary, false),
+            sql`
+    exists (select 1 from catalog_observation o where o.subject_kind = 'collection'
       and o.subject_id = ${collectionId} and o.provider = ${provider} and o.operation = ${operation}
       and o.relationship_role = 'collection-member' and o.media_item_id = ${playlistItem.mediaItemId})
     and not exists (select 1 from catalog_observation o where o.target_kind = 'collection'
       and o.target_id = ${collectionId} and o.relationship_role = 'cross-listed-album'
       and coalesce((select media_item_id from catalog_media_alias where alias_id = o.details->>'albumId'), o.details->>'albumId') = ${playlistItem.mediaItemId})
   `,
+          ),
     ),
   )
 }
@@ -1071,7 +1095,7 @@ export async function publishAlbumCollectionScan(
     throw new Error('A release group was repeated in the completed scan.')
   const releases = groups.map((entry, index) => ({
     ...entry,
-    position: index + 1,
+    position: entry.group.position ?? index + 1,
   }))
 
   if (releases.some(({ group }) => group.tags?.length)) await lockTagWrites(tx)
@@ -1080,6 +1104,89 @@ export async function publishAlbumCollectionScan(
   if (prior) return prior
   await claimCollection(tx, input)
 
+  if (provider === 'discogs') {
+    if (first.referenceType !== 'discogs-list-item')
+      throw new Error('Invalid Discogs list entry type.')
+    const found = await matchDiscogsListItems(
+      tx,
+      releases.map(({ group }) => group.externalId),
+    )
+    const memberships = new Map<string, GroupEntry & { id: string }>()
+    const observations: CatalogOccurrence[] = []
+    let needsReview = 0
+    for (const entry of releases) {
+      const ids = found.get(entry.group.externalId)
+      const id = ids?.size === 1 ? ids.values().next().value : undefined
+      if (!id) {
+        needsReview++
+        continue
+      }
+      if (!memberships.has(id)) memberships.set(id, { ...entry, id })
+      observations.push({
+        target: { kind: 'album', id },
+        origin: {
+          provider,
+          operation,
+          jobId,
+          subjectKind: 'collection',
+          subjectId: collectionId,
+          relationshipRole: 'collection-member',
+          occurrenceKey: entry.group.externalId,
+          responseId: entry.responseId,
+          page: entry.page,
+          position: entry.position,
+          details: {
+            reason: 'Matched a saved Discogs identifier.',
+            sourceItem: entry.group.externalId,
+          },
+        },
+      })
+    }
+    const counts = {
+      groups: releases.length,
+      torrents: 0,
+      matchedLibrary: memberships.size,
+      newShadow: 0,
+      reusedShadow: 0,
+      needsReview,
+    }
+    await refreshMemberships(tx, input, [...memberships.values()], observations)
+    await tx
+      .update(playlist)
+      .set({
+        name: first.name,
+        snapshotId: input.scanId ?? jobId,
+        checkedAt: new Date(),
+      })
+      .where(eq(playlist.id, collectionId))
+    observations.push({
+      target: { kind: 'collection', id: collectionId },
+      origin: {
+        provider,
+        operation,
+        jobId,
+        subjectKind: 'collection',
+        subjectId: collectionId,
+        relationshipRole: 'published-scan',
+        occurrenceKey: externalId,
+        responseId: pages[0]?.responseId,
+        details: {
+          counts,
+          externalId,
+          name: first.name,
+          url: first.sourceUrl ?? sourceUrl(input, externalId, first.name),
+        },
+      },
+    })
+    await observeCatalogOccurrences(tx, observations)
+    return counts
+  }
+  if (provider === 'musicbrainz') {
+    await tx
+      .update(playlist)
+      .set({ name: first.name, checkedAt: new Date() })
+      .where(eq(playlist.id, collectionId))
+  }
   const applicable = await planAlbums(tx, input, first.referenceType, releases)
   const existing = await readExistingAlbums(
     tx,

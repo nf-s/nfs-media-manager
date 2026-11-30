@@ -7,6 +7,7 @@ import {
   gt,
   ilike,
   inArray,
+  isNotNull,
   or,
   sql,
   type SQL,
@@ -44,6 +45,7 @@ import { ServerError } from '@/lib/error'
 import { toIsoString } from '@/lib/media-utils'
 import {
   album,
+  albumCollectionScanPage,
   film,
   mediaItem,
   playlist,
@@ -113,6 +115,14 @@ function collectionMembership(
   return and(eq(playlistItem.playlistId, id), visibleMember(mediaType, query))
 }
 
+function importedAlbumCollection(mediaType: CollectionMediaType) {
+  if (mediaType !== 'album') return undefined
+  return and(
+    inArray(playlist.catalogProvider, ['discogs', 'musicbrainz']),
+    isNotNull(playlist.checkedAt),
+  )
+}
+
 function collectionExists(
   mediaType: CollectionMediaType,
   id: string,
@@ -121,9 +131,12 @@ function collectionExists(
   return and(
     eq(playlist.id, id),
     eq(playlist.kind, 'collection'),
-    exists(
-      collectionMembers(mediaType, {}, database).where(
-        collectionMembership(mediaType, id, { libraryScope: 'all' }),
+    or(
+      importedAlbumCollection(mediaType),
+      exists(
+        collectionMembers(mediaType, {}, database).where(
+          collectionMembership(mediaType, id, { libraryScope: 'all' }),
+        ),
       ),
     ),
   )
@@ -189,18 +202,42 @@ async function collectionLinks(
   )
   if (native.length) {
     const plugins = await listLoadedScrapePlugins()
+    const discogsIds = native
+      .filter((row) => row.catalogProvider === 'discogs')
+      .map((row) => row.id)
+    const discogsUrls = new Map(
+      discogsIds.length
+        ? (
+            await db
+              .select({
+                id: playlist.id,
+                url: sql<
+                  string | null
+                >`${albumCollectionScanPage.payload}->>'sourceUrl'`,
+              })
+              .from(playlist)
+              .innerJoin(
+                albumCollectionScanPage,
+                and(
+                  eq(albumCollectionScanPage.scanId, playlist.snapshotId),
+                  eq(albumCollectionScanPage.page, 1),
+                ),
+              )
+              .where(inArray(playlist.id, discogsIds))
+          ).map((row) => [row.id, row.url])
+        : [],
+    )
     for (const row of native) {
       const manifest = plugins.find(
         (plugin) => plugin.manifest.id === row.catalogProvider,
       )?.manifest
       if (!manifest || !row.catalogExternalId) continue
-      const url = expandSourceTemplate(
-        manifest.sourceNavigation?.collectionUrlTemplate,
-        {
+      const url =
+        discogsUrls.get(row.id) ??
+        expandSourceTemplate(manifest.sourceNavigation?.collectionUrlTemplate, {
           id: row.catalogExternalId,
           name: row.name,
-        },
-      )
+        })
       const link = sourceLink(manifest.id, manifest.displayName, row.name, url)
       if (link) links.set(row.id, [link])
     }
@@ -287,7 +324,7 @@ export function collectionMemberStatus(mediaType: CollectionMediaType) {
   const qualifying = collectionMembers(mediaType, {}).where(
     and(eq(playlistItem.playlistId, playlist.id), visibleMember(mediaType, {})),
   )
-  return sql<boolean>`(${playlist.addedToLibrary} or (${playlist.catalogProvider} is null and exists (${qualifying})))`
+  return sql<boolean>`(${playlist.addedToLibrary} or ((${playlist.catalogProvider} is null or ${playlist.catalogProvider} = 'musicbrainz') and exists (${qualifying})))`
 }
 
 export function matchingCollections(
@@ -303,7 +340,7 @@ export function matchingCollections(
   return and(
     eq(playlist.kind, 'collection'),
     query.q ? ilike(playlist.name, containsPattern(query.q)) : undefined,
-    exists(matchingMember),
+    or(exists(matchingMember), importedAlbumCollection(mediaType)),
     catalogScopeCondition(
       sql`${playlist.id}`,
       collectionMemberStatus(mediaType),
