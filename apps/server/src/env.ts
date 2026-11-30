@@ -83,6 +83,7 @@ export const env = createEnv({
       ),
     LEGACY_SERVER_DATA_DIR: z.string().default('apps/server/data'),
     SCAN_DIR: z.string().optional(),
+    MUSICBRAINZ_CATALOGUE_DIRECTORY: z.string().min(1).optional(),
   },
   runtimeEnv: {
     RUNTIME_KIND: process.env.RUNTIME_KIND,
@@ -111,5 +112,7 @@ export const env = createEnv({
     MEDIA_PLUGIN_PATHS: process.env.MEDIA_PLUGIN_PATHS,
     LEGACY_SERVER_DATA_DIR: process.env.LEGACY_SERVER_DATA_DIR,
     SCAN_DIR: process.env.SCAN_DIR,
+    MUSICBRAINZ_CATALOGUE_DIRECTORY:
+      process.env.MUSICBRAINZ_CATALOGUE_DIRECTORY,
   },
 })

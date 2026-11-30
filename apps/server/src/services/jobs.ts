@@ -93,6 +93,8 @@ import {
 import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { db } from '@/lib/db'
+import { isJsonRecord } from '@/lib/provider-normalizers'
+import { albumCatalogueContext } from './album-catalogue'
 import {
   confirmedSpotifyAlbumId,
   createAlbumMatchRejectionPredicate,
@@ -897,13 +899,28 @@ async function runClaimedJob(
     const storedReferences = await db.query.providerReference.findMany({
       where: (table, operators) => operators.eq(table.mediaItemId, mediaItemId),
     })
-    const storedOverrides = await db.query.providerReferenceOverride.findMany({
+    const useCatalogue =
+      mediaRecord.mediaType === 'album' &&
+      nextJob.options.force !== true &&
+      ['discogs', 'musicbrainz', 'spotify', 'tidal'].includes(
+        plugin.manifest.id,
+      )
+    const crossProviders = useCatalogue
+      ? ['musicbrainz', 'spotify', 'tidal'].filter(
+          (provider) => provider !== plugin.manifest.id,
+        )
+      : []
+    const overrideRows = await db.query.providerReferenceOverride.findMany({
       where: (table, operators) =>
         operators.and(
           operators.eq(table.mediaItemId, mediaItemId),
           operators.or(
             operators.eq(table.provider, plugin.manifest.id),
-            operators.inArray(table.provider, ['imdb', 'tmdb']),
+            operators.inArray(table.provider, [
+              'imdb',
+              'tmdb',
+              ...crossProviders,
+            ]),
           ),
         ),
       orderBy: (table, operators) => [
@@ -911,12 +928,16 @@ async function runClaimedJob(
         operators.asc(table.id),
       ],
     })
+    const storedOverrides = overrideRows.filter(
+      (row) => !crossProviders.includes(row.provider),
+    )
     let secrets: Record<string, string> = {}
     let diagnostics: ReturnType<typeof createJobDiagnostics> | undefined
     let storageError:
       | (() => ProviderResponseStorageError | undefined)
       | undefined
     let succeeded = false
+    const catalogueEvidence: JsonValue[] = []
     try {
       const rejections =
         mediaRecord.mediaType === 'album'
@@ -925,6 +946,19 @@ async function runClaimedJob(
       const storedRejection = createAlbumMatchRejectionPredicate(
         plugin.manifest.id,
         rejections,
+      )
+      const crossRejections = new Map(
+        crossProviders.map((provider) => [
+          provider,
+          createAlbumMatchRejectionPredicate(provider, rejections),
+        ]),
+      )
+      const crossOverrides = crossProviders.flatMap(
+        (provider) =>
+          effectiveReferenceOverrides(
+            overrideRows.filter((row) => row.provider === provider),
+            crossRejections.get(provider),
+          ).active,
       )
       const collectionSpotifyLookup =
         plugin.manifest.id === 'spotify' &&
@@ -1070,7 +1104,12 @@ async function runClaimedJob(
             )
           },
         })
-      const request = requestFor()
+      const liveRequest = requestFor()
+      let usedLiveRequest = false
+      const request: typeof liveRequest = (...args) => {
+        usedLiveRequest = true
+        return liveRequest(...args)
+      }
       const artists = mediaRecord.credits
         .filter((credit) => credit.role === 'artist')
         .sort((a, b) => a.billingOrder - b.billingOrder)
@@ -1148,6 +1187,20 @@ async function runClaimedJob(
           mediaItemId: mediaRecord.id,
           mediaType: mediaRecord.mediaType,
           options: nextJob.options,
+          ...(useCatalogue && {
+            ...albumCatalogueContext(
+              plugin.manifest.id,
+              mediaRecord.metadata,
+              mediaRecord.artworkUrl,
+            ),
+            recordCatalogueEvidence: (evidence: JsonValue) => {
+              catalogueEvidence.push(evidence)
+            },
+            isCatalogueMatchRejected: (provider, reference) =>
+              (provider === plugin.manifest.id
+                ? storedRejection
+                : crossRejections.get(provider))?.(reference) ?? false,
+          }),
           media: {
             title: mediaRecord.title,
             artists: artistNames,
@@ -1164,8 +1217,25 @@ async function runClaimedJob(
                 manualOverride: true,
               },
             })),
+            ...crossOverrides.map(
+              ({ provider, referenceType, externalId }) => ({
+                referenceType,
+                externalId,
+                isPrimary: true,
+                metadata: { sourceProvider: provider, manualOverride: true },
+              }),
+            ),
             ...references
-              .filter((reference) => !effectiveIds.has(reference.referenceType))
+              .filter(
+                (reference) =>
+                  !effectiveIds.has(reference.referenceType) &&
+                  !crossRejections.get(reference.provider)?.(reference) &&
+                  !crossOverrides.some(
+                    (override) =>
+                      override.provider === reference.provider &&
+                      override.referenceType === reference.referenceType,
+                  ),
+              )
               .sort(
                 (a, b) =>
                   Number(b.provider === plugin.manifest.id) -
@@ -1212,6 +1282,31 @@ async function runClaimedJob(
         mediaRecord.mediaType === 'album'
           ? sanitizeAlbumProviderResult(scraped.payload, scraped.normalized)
           : scraped
+      const catalogue =
+        isJsonRecord(result.payload) && isJsonRecord(result.payload.catalogue)
+          ? result.payload.catalogue
+          : undefined
+      if (
+        !catalogue &&
+        catalogueEvidence.length &&
+        isJsonRecord(result.payload)
+      )
+        result.payload = {
+          ...result.payload,
+          catalogueAttempts: catalogueEvidence,
+        }
+      const catalogueOnly =
+        useCatalogue && catalogue?.mode === 'snapshot' && !usedLiveRequest
+      const missingFields = Array.isArray(catalogue?.missingFields)
+        ? catalogue.missingFields
+            .filter((field) => typeof field === 'string')
+            .join(', ')
+        : ''
+      const completion = catalogueOnly
+        ? `Read the ${catalogue?.snapshotDate} catalogue snapshot.`
+        : catalogue?.mode === 'mixed' && missingFields
+          ? `Used the catalogue and requested ${missingFields} from the provider.`
+          : 'Completed successfully.'
 
       await activity('Saving provider metadata')
       const saved = await withRunningJob(nextJob.id, async (tx, job) => {
@@ -1224,6 +1319,15 @@ async function runClaimedJob(
             payload: result.payload,
             normalized: result.normalized,
             scrapeJobId: nextJob.id,
+            catalogueOnly,
+            ...(plugin.manifest.id === 'musicbrainz' && {
+              musicBrainzSelectionAtStart:
+                overrides.find(
+                  (ref) =>
+                    ref.provider === 'musicbrainz' &&
+                    ['release', 'release-group'].includes(ref.referenceType),
+                ) ?? null,
+            }),
           },
           tx,
         )
@@ -1232,7 +1336,7 @@ async function runClaimedJob(
           .update(scrapeJobItem)
           .set({
             status: 'succeeded',
-            message: 'Completed successfully.',
+            message: completion,
             payload: result.payload,
             finishedAt: new Date(),
             updatedAt: new Date(),
@@ -1249,8 +1353,10 @@ async function runClaimedJob(
           },
           tx,
         )
-        await recordProviderSuccess(plugin.manifest.id)
-        if (!execution.stopped) execution.failures = 0
+        if (!catalogueOnly) {
+          await recordProviderSuccess(plugin.manifest.id)
+          if (!execution.stopped) execution.failures = 0
+        }
       })
       if (!saved) return
       succeeded = true
@@ -1297,6 +1403,7 @@ async function runClaimedJob(
           .update(scrapeJobItem)
           .set({
             status: stoppedBeforeRequest ? 'cancelled' : 'failed',
+            ...(catalogueEvidence.length && { payload: { catalogueEvidence } }),
             message,
             finishedAt: new Date(),
             updatedAt: new Date(),
@@ -2898,7 +3005,7 @@ export async function createRescrapeJob(
         mediaType: scrapeMediaType(item.mediaType),
         limit: 1,
       },
-      options: {},
+      options: item.mediaType === 'album' ? { force: true } : {},
       confirmBroadRun: true,
     },
     userId,

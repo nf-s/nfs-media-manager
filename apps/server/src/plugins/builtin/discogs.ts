@@ -1,10 +1,12 @@
 import {
+  JsonValueSchema,
   PluginResultSchema,
   ProviderItemAmbiguousError,
   ProviderItemNotFoundError,
   scrubText,
   type AlbumCollectionGroup,
   type AlbumReleaseTrackEvidence,
+  type JsonValue,
   type MediaProviderPlugin,
   type MediaPluginScrapeContext,
   type MediaPluginTestContext,
@@ -27,6 +29,8 @@ import {
 } from '@/lib/album-provider-details'
 import type { PublicProviderCapturePolicy } from '@/lib/provider-response-history'
 import {
+  AlbumCountSchema,
+  AlbumHttpUrlSchema,
   DiscogsReferenceIdSchema,
   albumBarcode,
   albumNameMatches,
@@ -35,6 +39,13 @@ import {
   requestAlbumJson,
   requireAlbum,
 } from './album-provider-helpers'
+import {
+  discogsCatalogueSnapshot,
+  readDiscogsBarcodeCatalogue,
+  readDiscogsCatalogue,
+  type DiscogsCatalogueRecord,
+} from './discogs-catalogue'
+import { resolveMusicBrainzCatalogue } from './musicbrainz-catalogue'
 
 const IdSchema = z.number().int().positive().safe()
 const SearchSchema = z.object({
@@ -179,14 +190,152 @@ function hasRejectedMaster(
   )
 }
 
-async function resolveDiscogsReference(
-  context: MediaPluginScrapeContext,
-): Promise<{
+type DiscogsScrapeReference = {
   type: 'master' | 'release'
   id: string
   fromSearch: boolean
   previousSearchMatch?: boolean
-}> {
+  catalogueIdentity?: { snapshot: DiscogsCatalogueRecord; evidence: JsonValue }
+}
+
+const DiscogsMasterRelationSchema = z.object({
+  type: z.literal('discogs'),
+  'type-id': z.literal('99e550f3-5ab4-3110-b5b9-fe01d970b126'),
+  'target-type': z.literal('url'),
+  direction: z.literal('forward'),
+  ended: z.literal(false),
+  end: z.null().optional(),
+  url: z.object({ resource: AlbumHttpUrlSchema }),
+})
+const MusicBrainzRelationsSchema = z.object({ relations: z.array(z.unknown()) })
+const DiscogsBarcodeIdentifiersSchema = z.object({
+  identifiers: z.array(
+    z.object({ type: z.string().nullish(), value: z.string().nullish() }),
+  ),
+})
+
+function discogsNamesMatch(
+  context: MediaPluginScrapeContext,
+  record: DiscogsCatalogueRecord['record'],
+) {
+  const title = context.media?.title.trim()
+  const artist = context.media?.artists.find((name) => name.trim())?.trim()
+  return Boolean(
+    title &&
+    artist &&
+    albumNameMatches(record.title, title) &&
+    record.artists.some(({ name }) =>
+      albumNameMatches(name.replace(/ \(\d+\)$/, ''), artist),
+    ),
+  )
+}
+
+async function resolveDiscogsMasterFromGroup(
+  context: MediaPluginScrapeContext,
+  signal: AbortSignal,
+): Promise<DiscogsScrapeReference | undefined> {
+  const match = await resolveMusicBrainzCatalogue(context)
+  if (!match || signal.aborted) return undefined
+  const relations =
+    MusicBrainzRelationsSchema.safeParse(match.group).data?.relations ?? []
+  const masters = new Map<string, JsonValue>()
+  for (const relation of relations) {
+    const valid = DiscogsMasterRelationSchema.safeParse(relation).data
+    if (!valid) continue
+    const url = new URL(valid.url.resource)
+    if (
+      !['discogs.com', 'www.discogs.com'].includes(url.hostname) ||
+      url.port ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    )
+      continue
+    const id = DiscogsReferenceIdSchema.safeParse(
+      /^\/master\/([1-9]\d*)(?:-[^/]+)?\/?$/.exec(url.pathname)?.[1],
+    ).data
+    if (id) masters.set(id, JsonValueSchema.parse(relation))
+  }
+  if (masters.size !== 1) return undefined
+  const selected = masters.entries().next()
+  if (selected.done) return undefined
+  const [id, relation] = selected.value
+  if (context.isRejectedMatch?.({ referenceType: 'master', externalId: id }))
+    return undefined
+  const snapshot = await readDiscogsCatalogue('master', id, signal)
+  if (!snapshot || !discogsNamesMatch(context, snapshot.record))
+    return undefined
+  return {
+    type: 'master',
+    id,
+    fromSearch: true,
+    catalogueIdentity: {
+      snapshot,
+      evidence: {
+        provider: 'musicbrainz',
+        revision: match.revision,
+        snapshotDate: match.snapshotDate,
+        matchedBy: match.matchedBy,
+        releaseGroupId: match.groupId,
+        group: match.group,
+        relation,
+      },
+    },
+  }
+}
+
+async function resolveDiscogsReleaseFromBarcode(
+  context: MediaPluginScrapeContext,
+  barcode: string,
+  signal: AbortSignal,
+): Promise<DiscogsScrapeReference | undefined> {
+  const index = await readDiscogsBarcodeCatalogue(barcode, signal)
+  if (!index) return undefined
+  const ids = index.releaseIds.filter(
+    (id) =>
+      !context.isRejectedMatch?.({ referenceType: 'release', externalId: id }),
+  )
+  if (!ids.length || ids.length > 5) return undefined
+  const matches: DiscogsCatalogueRecord[] = []
+  for (const id of ids) {
+    const snapshot = await readDiscogsCatalogue('release', id, signal)
+    if (!snapshot) return undefined
+    const identifiers = DiscogsBarcodeIdentifiersSchema.safeParse(snapshot.raw)
+      .data?.identifiers
+    if (!identifiers) return undefined
+    const exactBarcode = identifiers.some(
+      ({ type, value }) =>
+        type?.toLowerCase() === 'barcode' &&
+        !!value &&
+        /^[\d\s.-]+$/.test(value) &&
+        value.replace(/\D/g, '') === barcode,
+    )
+    if (
+      exactBarcode &&
+      !hasRejectedMaster(context, snapshot.record.master_id) &&
+      discogsNamesMatch(context, snapshot.record)
+    )
+      matches.push(snapshot)
+    if (matches.length > 1) return undefined
+  }
+  const snapshot = matches[0]
+  if (!snapshot) return undefined
+  return {
+    type: 'release',
+    id: snapshot.id,
+    fromSearch: true,
+    catalogueIdentity: {
+      snapshot,
+      evidence: { ...index, matchedBy: 'barcode' },
+    },
+  }
+}
+
+async function resolveDiscogsReference(
+  context: MediaPluginScrapeContext,
+  signal: AbortSignal | undefined,
+): Promise<DiscogsScrapeReference> {
   const reference = albumReference(context, 'discogs', 'master', 'release')
   if (reference)
     return {
@@ -202,7 +351,22 @@ async function resolveDiscogsReference(
     }) ||
     (item.type === 'release' && hasRejectedMaster(context, item.master_id))
   const barcode = albumBarcode(context)
+  if (signal && !barcode) {
+    const catalogueReference = await resolveDiscogsMasterFromGroup(
+      context,
+      signal,
+    )
+    if (catalogueReference) return catalogueReference
+  }
   if (barcode) {
+    if (signal) {
+      const catalogueReference = await resolveDiscogsReleaseFromBarcode(
+        context,
+        barcode,
+        signal,
+      )
+      if (catalogueReference) return catalogueReference
+    }
     const payload = await discogsRequest(context, 'database/search', {
       type: 'release',
       barcode,
@@ -445,6 +609,211 @@ function conflictingExtendedMixProgram(
   })
 }
 
+const PreviousDiscogsDetailsSchema = z.object({
+  facts: z.array(z.object({ label: z.string(), value: z.string() })),
+})
+
+function retainedCommunity(
+  catalogue: MediaPluginScrapeContext['albumCatalogue'],
+  releaseId: string,
+) {
+  if (
+    !catalogue?.hasDiscogsCommunity ||
+    catalogue.communityReleaseId !== releaseId
+  )
+    return undefined
+  const details = PreviousDiscogsDetailsSchema.safeParse(
+    catalogue.previousDetails,
+  )
+  if (!details.success) return undefined
+  const count = (label: string) => {
+    const value = details.data.facts.find((fact) => fact.label === label)?.value
+    return AlbumCountSchema.safeParse(value).data
+  }
+  const have = count('Have (release)')
+  const want = count('Want (release)')
+  return {
+    ...(have === undefined ? {} : { have }),
+    ...(want === undefined ? {} : { want }),
+  }
+}
+
+function catalogueRecordEvidence({
+  kind,
+  id,
+  sourceUrl,
+  rowGroup,
+  raw,
+}: DiscogsCatalogueRecord) {
+  return { kind, id, sourceUrl, rowGroup, raw }
+}
+
+function discogsAlbumReader(
+  context: MediaPluginScrapeContext,
+  reference: DiscogsScrapeReference,
+  signal: AbortSignal | undefined,
+) {
+  const catalogue = context.albumCatalogue
+  const selected: ReturnType<typeof catalogueRecordEvidence>[] = []
+  const missingFields = new Set<string>(
+    reference.fromSearch && !reference.catalogueIdentity ? ['identity'] : [],
+  )
+  let community: ReturnType<typeof retainedCommunity>
+  let communityReleaseId: string | undefined
+
+  function noteCoverage(
+    kind: 'master' | 'release',
+    id: string,
+    fields: Iterable<string>,
+  ) {
+    const missing = [...fields]
+    for (const field of missing) missingFields.add(field)
+    context.recordCatalogueEvidence?.({
+      ...discogsCatalogueSnapshot,
+      kind,
+      id,
+      missingFields: missing,
+    })
+  }
+
+  async function live(
+    type: 'master' | 'release',
+    id: string,
+    mainRelease: boolean,
+  ) {
+    const payload = await discogsRequest(context, `${type}s/${id}`)
+    const record = DiscogsRecordSchema.parse(payload)
+    if (String(record.id) !== id)
+      throw new Error(
+        mainRelease
+          ? 'Discogs returned an unrelated main release.'
+          : 'Discogs returned a different identifier.',
+      )
+    return { payload, record }
+  }
+
+  async function read(
+    type: 'master' | 'release',
+    id: string,
+    options: { artwork?: boolean; masterId?: number } = {},
+  ) {
+    const mainRelease = options.masterId !== undefined
+    if (!catalogue || !signal) return live(type, id, mainRelease)
+    const foundIdentity = reference.catalogueIdentity
+    const supplied =
+      foundIdentity?.snapshot.kind === type && foundIdentity.snapshot.id === id
+        ? foundIdentity
+        : undefined
+    const snapshot =
+      supplied?.snapshot ?? (await readDiscogsCatalogue(type, id, signal))
+    if (snapshot) {
+      const record = catalogueRecordEvidence(snapshot)
+      selected.push(record)
+      context.recordCatalogueEvidence?.({
+        ...discogsCatalogueSnapshot,
+        record,
+        ...(supplied && { identity: supplied.evidence }),
+      })
+    }
+    const source = snapshot?.record
+    if (!source || (mainRelease && source.master_id !== options.masterId)) {
+      noteCoverage(type, id, [type])
+      return live(type, id, mainRelease)
+    }
+
+    const wanted = new Set<string>()
+    if (options.artwork && !catalogue.hasArtwork) wanted.add('artwork')
+    if (!source.genres?.length) wanted.add('genres')
+    if (type === 'release') {
+      if (!catalogue.hasDiscogsCommunity || catalogue.communityReleaseId !== id)
+        wanted.add('community')
+      if (
+        !source.tracklist?.some(
+          (track) => track.type_ === 'track' || track.type_ === 'index',
+        )
+      )
+        wanted.add('tracklist')
+      if (!source.country?.trim()) wanted.add('releaseCountry')
+      if (!source.year) wanted.add('releaseDate')
+      if (!source.formats?.length) wanted.add('formats')
+      if (!source.labels?.length) wanted.add('labels')
+    }
+    if (!wanted.size) {
+      if (type === 'release') {
+        community = retainedCommunity(catalogue, id)
+        communityReleaseId = community && id
+      }
+      return {
+        payload: cataloguePayload({
+          ...source,
+          ...(community ? { community } : {}),
+        }),
+        record: source,
+      }
+    }
+
+    noteCoverage(type, id, wanted)
+    const fetched = await live(type, id, mainRelease)
+    const latest = fetched.record
+    if (
+      (type === 'master' && source.main_release !== latest.main_release) ||
+      (type === 'release' &&
+        source.master_id !== latest.master_id &&
+        latest.master_id !== undefined)
+    ) {
+      noteCoverage(type, id, ['editionIdentity'])
+      return fetched
+    }
+    const record = DiscogsRecordSchema.parse({
+      ...fetched.payload,
+      ...source,
+      ...(wanted.has('genres') && { genres: latest.genres }),
+      ...(wanted.has('tracklist') && { tracklist: latest.tracklist }),
+      ...(wanted.has('releaseCountry') && { country: latest.country }),
+      ...(wanted.has('releaseDate') && {
+        released: latest.released,
+        year: latest.year,
+      }),
+      ...(wanted.has('formats') && { formats: latest.formats }),
+      ...(wanted.has('labels') && { labels: latest.labels }),
+    })
+    return {
+      payload: cataloguePayload({ ...fetched.payload, ...record }),
+      record,
+    }
+  }
+
+  function evidence() {
+    return (
+      catalogue && {
+        ...discogsCatalogueSnapshot,
+        mode: missingFields.size ? 'mixed' : 'snapshot',
+        missingFields: [...missingFields],
+        records: selected,
+        ...(reference.catalogueIdentity && {
+          identity: reference.catalogueIdentity.evidence,
+        }),
+        ...(community && communityReleaseId
+          ? {
+              retainedCommunity: {
+                releaseId: communityReleaseId,
+                ...community,
+              },
+            }
+          : {}),
+      }
+    )
+  }
+
+  return { read, evidence }
+}
+
+function cataloguePayload(data: unknown) {
+  return z
+    .record(z.string(), JsonValueSchema)
+    .parse(JSON.parse(JSON.stringify(data)))
+}
+
 export const discogsPlugin: MediaProviderPlugin = {
   manifest: {
     id: 'discogs',
@@ -541,14 +910,14 @@ export const discogsPlugin: MediaProviderPlugin = {
   },
   async scrapeMediaItem(context) {
     requireAlbum(context, 'Discogs')
-    const reference = await resolveDiscogsReference(context)
-    const payload = await discogsRequest(
-      context,
-      `${reference.type === 'master' ? 'masters' : 'releases'}/${reference.id}`,
+    const signal = context.albumCatalogue && AbortSignal.timeout(6500)
+    const reference = await resolveDiscogsReference(context, signal)
+    const reader = discogsAlbumReader(context, reference, signal)
+    const { payload, record } = await reader.read(
+      reference.type,
+      reference.id,
+      { artwork: true },
     )
-    const record = DiscogsRecordSchema.parse(payload)
-    if (String(record.id) !== reference.id)
-      throw new Error('Discogs returned a different identifier.')
     if (
       reference.fromSearch &&
       reference.type === 'release' &&
@@ -570,10 +939,11 @@ export const discogsPlugin: MediaProviderPlugin = {
         throw new ProviderItemAmbiguousError(
           'This Discogs master uses a main release already rejected for this album. Select a different edition.',
         )
-      releasePayload = await discogsRequest(
-        context,
-        `releases/${record.main_release}`,
-      )
+      releasePayload = (
+        await reader.read('release', String(record.main_release), {
+          masterId: record.id,
+        })
+      ).payload
     }
     const release = DiscogsRecordSchema.parse(releasePayload)
     if (
@@ -582,9 +952,14 @@ export const discogsPlugin: MediaProviderPlugin = {
         (release.master_id !== undefined && release.master_id !== record.id))
     )
       throw new Error('Discogs returned an unrelated main release.')
+    const albumTracks = record.tracklist ?? release.tracklist
+    const albumTrackRecord =
+      record.tracklist === undefined && context.albumCatalogue
+        ? { ...record, tracklist: albumTracks }
+        : record
     if (
       reference.fromSearch &&
-      isLargerLaterCompilation(context, record, release)
+      isLargerLaterCompilation(context, albumTrackRecord, release)
     )
       throw new ProviderItemAmbiguousError(
         'This later Discogs compilation has more than twice the tracks on the library album. Review its contents before selecting it.',
@@ -608,7 +983,7 @@ export const discogsPlugin: MediaProviderPlugin = {
             albumNameMatches(label, 'Album'),
           ),
         ) &&
-        albumIncludesSingle(record, single) &&
+        albumIncludesSingle(albumTrackRecord, single) &&
         (reference.type === 'release' || albumIncludesSingle(release, single))
       )
         throw new ProviderItemAmbiguousError(
@@ -622,14 +997,14 @@ export const discogsPlugin: MediaProviderPlugin = {
           'Every track on this separately dated physical release runs substantially longer than the matching library recording. Review the edition.',
         )
       if (
-        conflictingTrackList(tracks, record) &&
+        conflictingTrackList(tracks, albumTrackRecord) &&
         (reference.type === 'release' || conflictingTrackList(tracks, release))
       )
         throw new ProviderItemAmbiguousError(
           'The Discogs track titles and durations conflict with the verified library album. Review this match.',
         )
       if (
-        conflictingExtendedMixProgram(tracks, record) &&
+        conflictingExtendedMixProgram(tracks, albumTrackRecord) &&
         (reference.type === 'release' ||
           conflictingExtendedMixProgram(tracks, release))
       )
@@ -645,8 +1020,9 @@ export const discogsPlugin: MediaProviderPlugin = {
         ? { master: payload, mainRelease: releasePayload }
         : { release: payload }
     const metadata = albumProviderDetailsMetadata('discogs', storedPayload)
+    const catalogue = reader.evidence()
     return PluginResultSchema.parse({
-      payload: storedPayload,
+      payload: catalogue ? { ...storedPayload, catalogue } : storedPayload,
       normalized: {
         mediaPatch: {
           artworkUrl:
@@ -703,7 +1079,9 @@ export const discogsPlugin: MediaProviderPlugin = {
             rawName: name,
           })),
         ],
-        tracks: (record.tracklist ?? [])
+        tracks: (
+          (context.albumCatalogue ? albumTracks : record.tracklist) ?? []
+        )
           .filter((track) => track.type_ === 'track')
           .map((track, index) => ({
             title: track.title,

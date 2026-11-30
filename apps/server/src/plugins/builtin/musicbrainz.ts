@@ -18,11 +18,18 @@ import {
   albumBarcode,
   albumNameMatches,
   albumNames,
-  albumReference,
   albumSecret,
   requestAlbumJson,
   requireAlbum,
 } from './album-provider-helpers'
+import {
+  musicBrainzCatalogueEdition,
+  musicBrainzCatalogueEditionLinks,
+  musicBrainzGroupReference,
+  musicBrainzReleaseReference,
+  rejectedMusicBrainz,
+  resolveMusicBrainzCatalogue,
+} from './musicbrainz-catalogue'
 import {
   readMusicBrainzSeriesMemberships,
   readMusicBrainzSeriesPage,
@@ -99,10 +106,28 @@ async function searchReleaseGroups(
 async function resolveReleaseGroup(
   context: MediaPluginScrapeContext,
 ): Promise<string> {
-  const reference = albumReference(context, 'musicbrainz', 'release-group')
+  const reference = musicBrainzGroupReference(context)
   if (reference) return AlbumMbidSchema.parse(reference.externalId)
-  const isRejected = (externalId: string) =>
-    context.isRejectedMatch?.({ referenceType: 'release-group', externalId })
+  const release = musicBrainzReleaseReference(context)
+  if (release) {
+    const releaseId = AlbumMbidSchema.parse(release.externalId)
+    const payload = await musicBrainzRequest(context, `release/${releaseId}`, {
+      inc: 'release-groups',
+    })
+    const identity = z
+      .object({
+        id: AlbumMbidSchema,
+        'release-group': z.object({ id: AlbumMbidSchema }),
+      })
+      .parse(payload)
+    if (rejectedMusicBrainz(context, 'release', identity.id))
+      throw new ProviderItemNotFoundError(
+        'The MusicBrainz release match was rejected.',
+      )
+    return identity['release-group'].id
+  }
+  const isRejected = (id: string) =>
+    rejectedMusicBrainz(context, 'release-group', id)
   const barcode = albumBarcode(context)
   if (barcode) {
     const payload = await musicBrainzRequest(context, 'release/', {
@@ -174,6 +199,171 @@ async function resolveReleaseGroup(
   return matches[0].id
 }
 
+const PreviousTagsSchema = z.object({
+  releaseGroupId: AlbumMbidSchema,
+  tags: z.array(
+    z.object({
+      rawName: z.string().min(1),
+      sourceKind: z.enum(['genre', 'tag']),
+      count: z.number().int().safe().nullish(),
+      sourceId: AlbumMbidSchema.nullish(),
+    }),
+  ),
+  coverage: z
+    .object({
+      releaseGroupId: AlbumMbidSchema,
+      genres: z.boolean(),
+      tags: z.boolean(),
+    })
+    .optional()
+    .catch(undefined),
+})
+
+type PreviousTags = z.infer<typeof PreviousTagsSchema>
+
+function priorGroupTags(
+  previous: PreviousTags | undefined,
+  field: 'genres' | 'tags',
+) {
+  if (!previous) return undefined
+  const kind = field === 'genres' ? 'genre' : 'tag'
+  const tags = previous.tags.filter(({ sourceKind }) => sourceKind === kind)
+  const coverage = previous.coverage
+  const verified =
+    coverage?.releaseGroupId.toLowerCase() ===
+      previous.releaseGroupId.toLowerCase() && coverage[field]
+  if (!tags.length && !verified) return undefined
+  return tags.map((tag) => ({
+    name: tag.rawName,
+    ...(tag.sourceId ? { id: tag.sourceId } : {}),
+    ...(tag.count == null ? {} : { count: tag.count }),
+  }))
+}
+
+async function readReleaseGroup(context: MediaPluginScrapeContext, id: string) {
+  if (rejectedMusicBrainz(context, 'release-group', id))
+    throw new ProviderItemNotFoundError(
+      'The MusicBrainz release-group match was rejected.',
+    )
+  const payload = await musicBrainzRequest(context, `release-group/${id}`, {
+    inc: 'artists+tags+genres+url-rels+series-rels',
+  })
+  const group = ReleaseGroupSchema.parse(payload)
+  // Merged MusicBrainz entities can legitimately resolve to a replacement MBID.
+  if (rejectedMusicBrainz(context, 'release-group', group.id))
+    throw new ProviderItemNotFoundError(
+      'The MusicBrainz release-group match was rejected.',
+    )
+  return payload
+}
+
+async function readMusicBrainzAlbum(context: MediaPluginScrapeContext) {
+  const match = await resolveMusicBrainzCatalogue(context)
+  const ownedRelease = AlbumMbidSchema.safeParse(
+    musicBrainzReleaseReference(context)?.externalId,
+  ).data
+  if (!match) {
+    const releaseId = musicBrainzGroupReference(context)
+      ? undefined
+      : ownedRelease
+    return {
+      releaseGroup: await readReleaseGroup(
+        context,
+        await resolveReleaseGroup(context),
+      ),
+      releaseId,
+    }
+  }
+
+  const group = ReleaseGroupSchema.parse(match.group)
+  const previous = PreviousTagsSchema.safeParse(
+    context.albumCatalogue?.previousDetails,
+  ).data
+  const sameGroupPrevious =
+    previous?.releaseGroupId.toLowerCase() === match.groupId.toLowerCase()
+      ? previous
+      : undefined
+  const carriedGenres =
+    group.genres === undefined
+      ? priorGroupTags(sameGroupPrevious, 'genres')
+      : undefined
+  const carriedTags =
+    group.tags === undefined
+      ? priorGroupTags(sameGroupPrevious, 'tags')
+      : undefined
+  const firstReleaseDate = group['first-release-date']
+  const primaryType = group['primary-type']
+  const genres = group.genres ?? carriedGenres
+  const tags = group.tags ?? carriedTags
+  const missingFields = [
+    ...(!firstReleaseDate ? ['first-release-date'] : []),
+    ...(!primaryType ? ['primary-type'] : []),
+    ...(genres === undefined ? ['genres'] : []),
+    ...(tags === undefined ? ['tags'] : []),
+  ]
+  const carriedFields = [
+    ...(carriedGenres ? ['genres'] : []),
+    ...(carriedTags ? ['tags'] : []),
+  ]
+  const edition = musicBrainzCatalogueEdition(match)
+  const releaseId = edition ? ownedRelease : undefined
+  const catalogue = {
+    provider: 'musicbrainz',
+    snapshotDate: match.snapshotDate,
+    revision: match.revision,
+    mode: missingFields.length ? 'mixed' : 'snapshot',
+    missingFields,
+    matchedBy: match.matchedBy,
+    releaseGroup: match.group,
+    ...(edition
+      ? { releaseEdition: edition.release, editionMatchedBy: edition.matchedBy }
+      : {}),
+  }
+  context.recordCatalogueEvidence?.(catalogue)
+  const releaseGroup = {
+    ...(isJsonRecord(match.group) ? match.group : {}),
+    ...(genres === undefined ? {} : { genres }),
+    ...(tags === undefined ? {} : { tags }),
+  }
+  if (!missingFields.length)
+    return {
+      releaseGroup,
+      catalogue: { ...catalogue, carriedFields },
+      edition,
+      releaseId,
+    }
+  const liveReleaseGroup = await readReleaseGroup(context, match.groupId)
+  const live = ReleaseGroupSchema.parse(liveReleaseGroup)
+  if (live.id.toLowerCase() !== match.groupId.toLowerCase())
+    return {
+      releaseGroup: liveReleaseGroup,
+      catalogue: { ...catalogue, liveReleaseGroup, liveGroupChanged: true },
+    }
+  const liveFields = [
+    ...(!firstReleaseDate && live['first-release-date']
+      ? ['first-release-date']
+      : []),
+    ...(!primaryType && live['primary-type'] ? ['primary-type'] : []),
+    ...(genres === undefined && live.genres !== undefined ? ['genres'] : []),
+    ...(tags === undefined && live.tags !== undefined ? ['tags'] : []),
+  ]
+  return {
+    releaseGroup: {
+      ...liveReleaseGroup,
+      ...releaseGroup,
+      ...(!firstReleaseDate && live['first-release-date']
+        ? { 'first-release-date': live['first-release-date'] }
+        : {}),
+      ...(!primaryType && live['primary-type']
+        ? { 'primary-type': live['primary-type'] }
+        : {}),
+    },
+    catalogue: { ...catalogue, liveReleaseGroup, carriedFields, liveFields },
+    edition,
+    releaseId,
+  }
+}
+
 export const musicbrainzPlugin: MediaProviderPlugin = {
   manifest: {
     id: 'musicbrainz',
@@ -181,7 +371,7 @@ export const musicbrainzPlugin: MediaProviderPlugin = {
     description: 'Album release groups, genres and public relationships',
     siteUrl: 'https://musicbrainz.org',
     mediaTypes: ['album'],
-    identifierTypes: ['release-group', 'upc'],
+    identifierTypes: ['release-group', 'release', 'mbid', 'upc', 'ean'],
     supportsNameLookup: true,
     sourceNavigation: {
       collectionUrlTemplate: 'https://musicbrainz.org/series/{id}',
@@ -249,18 +439,37 @@ export const musicbrainzPlugin: MediaProviderPlugin = {
   },
   async scrapeMediaItem(context) {
     requireAlbum(context, 'MusicBrainz')
-    const id = await resolveReleaseGroup(context)
-    const payload = await musicBrainzRequest(context, `release-group/${id}`, {
-      inc: 'artists+tags+genres+url-rels+series-rels',
-    })
-    const group = ReleaseGroupSchema.parse(payload)
-    const snapshot = { releaseGroup: payload }
+    const { edition, releaseGroup, catalogue, releaseId } =
+      await readMusicBrainzAlbum(context)
+    const group = ReleaseGroupSchema.parse(releaseGroup)
+    const matchedEdition =
+      edition?.releaseGroupId.toLowerCase() === group.id.toLowerCase()
+        ? edition
+        : null
+    const editionLinks = matchedEdition
+      ? musicBrainzCatalogueEditionLinks(context, matchedEdition)
+      : []
+    const snapshot = {
+      releaseGroup,
+      ...(catalogue
+        ? {
+            catalogue: {
+              ...catalogue,
+              ...(editionLinks.length ? { editionLinks } : {}),
+            },
+          }
+        : {}),
+    }
     const collections = readMusicBrainzSeriesMemberships(snapshot)
     const metadata = albumProviderDetailsMetadata('musicbrainz', snapshot)
+    metadata['plugin.musicbrainz.groupCoverage'] = {
+      releaseGroupId: group.id,
+      genres: group.genres !== undefined,
+      tags: group.tags !== undefined,
+    }
     const details = metadata['plugin.musicbrainz.details']
     if (isJsonRecord(details))
       metadata['plugin.musicbrainz.details'] = { ...details, collections }
-    // Merged MusicBrainz entities can legitimately resolve to a replacement MBID.
     return PluginResultSchema.parse({
       payload: snapshot,
       normalized: {
@@ -276,7 +485,19 @@ export const musicbrainzPlugin: MediaProviderPlugin = {
             referenceType: 'release-group',
             externalId: group.id,
             isPrimary: true,
+            ...(matchedEdition
+              ? { metadata: { catalogueEdition: matchedEdition } }
+              : {}),
           },
+          ...(releaseId
+            ? [
+                {
+                  referenceType: 'release',
+                  externalId: releaseId,
+                  isPrimary: false,
+                },
+              ]
+            : []),
         ],
         links: [
           {

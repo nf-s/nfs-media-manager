@@ -112,6 +112,18 @@ export function hasProviderIdentifier(
   const types = provider.identifierTypes ?? []
   if (!types.length) return true
   return references.some((reference) => {
+    if (mediaType === 'album' && provider.id === 'tidal') {
+      if (
+        reference.provider === 'musicbrainz' &&
+        reference.referenceType === 'release'
+      )
+        return z.uuid().safeParse(reference.externalId).success
+      if (
+        reference.provider === 'spotify' &&
+        ['album', 'spotify', 'spotify_album'].includes(reference.referenceType)
+      )
+        return /^[A-Za-z0-9]{22}$/.test(reference.externalId)
+    }
     if (!types.includes(reference.referenceType)) return false
     if (
       mediaType === 'album' &&

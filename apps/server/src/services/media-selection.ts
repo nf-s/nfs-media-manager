@@ -428,11 +428,18 @@ export async function queueMediaSelection(
         'No matching, identified, unqueued provider work remains in this selection.',
       ],
     }
+  const liveProviders =
+    options.olderThanDays !== undefined
+      ? providers
+      : (options.freshness ?? [])
+          .filter((filter) => filter.mode === 'all' || filter.mode === 'older')
+          .map((filter) => filter.provider)
   const result = await queueMediaEnrichment(pairs, userId, {
     batchId: options.batchId,
     missingOnly: false,
     confirmBroadRun: options.confirmBroadRun,
     mediaType,
+    ...(mediaType === 'album' && liveProviders.length ? { liveProviders } : {}),
   })
   return {
     ...result,

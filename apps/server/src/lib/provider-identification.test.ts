@@ -3,6 +3,7 @@ import {
   canIdentifyMedia,
   hasProviderIdentifier,
 } from '@repo/schemas/provider-identification'
+import { tidalPlugin } from '@/plugins/builtin/tidal'
 
 describe('provider-specific album identification', () => {
   it('accepts shared validated RYM URLs for Serply, including corrected review URLs', () => {
@@ -119,6 +120,31 @@ describe('provider-specific album identification', () => {
         },
       ]),
     ).toBe(false)
+  })
+  it('allows TIDAL album lookup from an exact MusicBrainz edition alone', () => {
+    const reference = {
+      provider: 'musicbrainz',
+      referenceType: 'release',
+      externalId: '11111111-1111-4111-8111-111111111111',
+    }
+    const album = {
+      mediaType: 'album',
+      title: '',
+      artists: [],
+      providerReferences: [reference],
+    } satisfies Parameters<typeof canIdentifyMedia>[1]
+    expect(canIdentifyMedia(tidalPlugin.manifest, album)).toBe(true)
+    for (const invalid of [
+      { ...reference, referenceType: 'release-group' },
+      { ...reference, provider: 'discogs' },
+      { ...reference, externalId: 'not-a-mbid' },
+    ])
+      expect(
+        canIdentifyMedia(tidalPlugin.manifest, {
+          ...album,
+          providerReferences: [invalid],
+        }),
+      ).toBe(false)
   })
   it('retains shared film identity and validates supported identifiers', () => {
     const filmProvider = { id: 'omdb', identifierTypes: ['imdb'] }

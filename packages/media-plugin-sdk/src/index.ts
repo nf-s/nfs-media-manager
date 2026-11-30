@@ -397,6 +397,24 @@ export interface MediaPluginScrapeContext {
   mediaItemId: string
   mediaType: PluginMediaType
   options?: Readonly<Record<string, JsonValue>>
+  /** Available on ordinary existing-album jobs. Explicit refreshes use the live provider. */
+  albumCatalogue?: {
+    hasDiscogsCommunity: boolean
+    communityReleaseId?: string
+    hasArtwork: boolean
+    previousDetails?: JsonValue
+  }
+  lookupMusicBrainzCatalogue?: (key: string) => Promise<{
+    revision: string
+    snapshotDate: string
+    value: JsonValue
+  } | null>
+  /** Preserve selected reference records on the job item if a subsequent live read fails. */
+  recordCatalogueEvidence?: (evidence: JsonValue) => void
+  isCatalogueMatchRejected?: (
+    provider: string,
+    reference: Pick<PluginReference, 'referenceType' | 'externalId'>,
+  ) => boolean
   media?: MediaPluginMediaIdentity
   /** Current snapshots for this provider and the album's credited artists. */
   artistProfiles?: readonly {

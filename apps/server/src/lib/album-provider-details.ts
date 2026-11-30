@@ -510,6 +510,68 @@ function note(label: string, text: string | null | undefined) {
   return text?.trim() ? [{ label, text }] : []
 }
 
+const catalogueEvidenceSchema = z.object({
+  catalogue: z.object({
+    provider: z.enum(['musicbrainz', 'discogs']),
+    snapshotDate: z.iso.date(),
+    missingFields: z.array(z.string().max(100)).max(40),
+    mode: z.enum(['mixed', 'snapshot']),
+    editionLinks: z
+      .array(
+        z.object({
+          service: z.enum(['spotify', 'tidal']),
+          externalId: z.string(),
+          url: AlbumHttpUrlSchema,
+        }),
+      )
+      .max(2)
+      .optional(),
+  }),
+})
+
+export type CatalogueEditionLink = NonNullable<
+  z.infer<typeof catalogueEvidenceSchema>['catalogue']['editionLinks']
+>[number]
+
+function projectCatalogueEvidence(
+  result: AlbumProviderDetails,
+  payload: unknown,
+  allowLink?: (link: CatalogueEditionLink) => boolean,
+) {
+  const evidence = catalogueEvidenceSchema.safeParse(payload).data?.catalogue
+  if (!evidence || evidence.provider !== result.provider) return result
+  result.facts.push({
+    label: 'Catalogue snapshot',
+    value: evidence.snapshotDate,
+  })
+  if (evidence.mode === 'mixed' && evidence.missingFields.length)
+    result.facts.push({
+      label: 'Requested from API',
+      value: evidence.missingFields.join(', '),
+    })
+  for (const link of evidence.editionLinks ?? []) {
+    if (evidence.provider !== 'musicbrainz' || (allowLink && !allowLink(link)))
+      continue
+    const id =
+      link.service === 'spotify'
+        ? /^https:\/\/open\.spotify\.com\/album\/([a-z\d]{22})\/?$/i.exec(
+            link.url,
+          )?.[1]
+        : /^https:\/\/(?:listen\.)?tidal\.com\/(?:browse\/)?album\/([1-9]\d*)\/?$/.exec(
+            link.url,
+          )?.[1]
+    if (
+      id === link.externalId &&
+      !result.links.some((existing) => existing.url === link.url)
+    )
+      result.links.push({
+        label: link.service === 'spotify' ? 'Spotify edition' : 'TIDAL edition',
+        url: link.url,
+      })
+  }
+  return result
+}
+
 function projectAlbumDetails(
   details: NonNullable<ReturnType<typeof readNativeAlbumDetails>>,
 ): AlbumProviderDetails {
@@ -642,9 +704,12 @@ function projectAlbumDetails(
 export function readAlbumProviderDetails(
   provider: string,
   payload: unknown,
+  allowLink?: (link: CatalogueEditionLink) => boolean,
 ): AlbumProviderDetails | null {
   const details = readNativeAlbumDetails(provider, payload)
-  return details ? projectAlbumDetails(details) : null
+  return details
+    ? projectCatalogueEvidence(projectAlbumDetails(details), payload, allowLink)
+    : null
 }
 
 export const albumProviderDetailBrowseFields = {
@@ -740,7 +805,10 @@ export function albumProviderDetailsMetadata(
     if (details.want !== null) browse['plugin.discogs.want'] = details.want
   }
   return {
-    [`plugin.${details.provider}.details`]: projectAlbumDetails(details),
+    [`plugin.${details.provider}.details`]: projectCatalogueEvidence(
+      projectAlbumDetails(details),
+      payload,
+    ),
     [`plugin.${details.provider}.tagEvidence`]: details.tags,
     browse,
   }

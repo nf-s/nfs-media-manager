@@ -2,6 +2,8 @@
 
 The current album adapters validate responses at the provider boundary and return shared media contracts. Tests use synthetic responses through mocked requests. Private integrations are loaded separately through the plugin SDK.
 
+Existing-album jobs can use the [Discogs and MusicBrainz reference catalogues](album-catalogues.md) before making provider requests.
+
 MusicBrainz artist countries may be absent or null. Unknown countries do not
 prevent an otherwise valid release group from being matched or imported.
 

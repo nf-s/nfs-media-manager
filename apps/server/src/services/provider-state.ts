@@ -77,6 +77,11 @@ interface ApplyProviderResultInput {
   payload: JsonValue
   normalized: PluginNormalizedResult
   scrapeJobId?: string | null
+  catalogueOnly?: boolean
+  musicBrainzSelectionAtStart?: {
+    referenceType: string
+    externalId: string
+  } | null
   legacySpotifyAlbumId?: string
 }
 
@@ -94,6 +99,7 @@ async function replaceProviderReferences(
   references: PluginNormalizedResult['references'],
   isRejectedMatch?: ReturnType<typeof createAlbumMatchRejectionPredicate>,
   checkFilmReferenceStatus = false,
+  musicBrainzSelectionAtStart?: ApplyProviderResultInput['musicBrainzSelectionAtStart'],
 ): Promise<void> {
   const overrides = await database
     .select()
@@ -118,6 +124,23 @@ async function replaceProviderReferences(
     overrides,
     isRejectedMatch,
   )
+  if (
+    providerId === 'musicbrainz' &&
+    musicBrainzSelectionAtStart !== undefined
+  ) {
+    const current = active.find(
+      (ref) =>
+        ref.provider === 'musicbrainz' &&
+        ['release', 'release-group'].includes(ref.referenceType),
+    )
+    if (
+      current?.referenceType !== musicBrainzSelectionAtStart?.referenceType ||
+      current?.externalId !== musicBrainzSelectionAtStart?.externalId
+    )
+      throw new ProviderItemNotFoundError(
+        'The MusicBrainz selection changed during lookup. Refresh to use the current selection.',
+      )
+  }
   if (
     providerId === 'discogs' &&
     isRejectedMatch &&
@@ -955,8 +978,22 @@ export async function applyProviderResultInTransaction(
         ? sql`|| coalesce((select ${album.metadata}->'browse' from ${album}
             where ${album.mediaItemId} = ${input.mediaItemId}), '{}'::jsonb)`
         : sql``
+    const priorBrowse = sql`coalesce((${base})->'browse', '{}'::jsonb)`
+    // Ratings and counts identify one pressing, including a master's selected
+    // main release. A new scope cannot inherit observations from the old one.
+    const compatibleBrowse =
+      input.provider === 'discogs' &&
+      input.source === 'scrape-job' &&
+      column === mediaItem.metadata
+        ? sql`case when (${incoming} #>> '{browse,plugin.discogs.ratingScope}') is not null and
+          (${incoming} #>> '{browse,plugin.discogs.ratingScope}') is distinct from
+          (${base} #>> '{browse,plugin.discogs.ratingScope}')
+          then (${priorBrowse}) - array['ratingDiscogsValue','ratingDiscogsVotes','popularityDiscogs',
+           'plugin.discogs.have','plugin.discogs.want','plugin.discogs.labels','plugin.discogs.formats','plugin.discogs.releaseCountry']
+          else ${priorBrowse} end`
+        : priorBrowse
     return sql`${base} || ${preferred} || jsonb_build_object('browse',
-      coalesce((${base})->'browse', '{}'::jsonb) ||
+      (${compatibleBrowse}) ||
       coalesce((${preferred})->'browse', '{}'::jsonb) ${albumBrowse})`
   }
   if (mediaPatch) {
@@ -1082,6 +1119,7 @@ export async function applyProviderResultInTransaction(
       input.normalized.references,
       isRejectedMatch,
       filmReferences && input.source === 'scrape-job',
+      input.musicBrainzSelectionAtStart,
     )
   }
 
@@ -1168,7 +1206,9 @@ export async function applyProviderResultInTransaction(
         normalizedData: normalizedMetadata,
         status: 'ready',
         lastSuccessfulAt: new Date(),
-        ...(input.source === 'scrape-job' ? { lastScrapedAt: new Date() } : {}),
+        ...(input.source === 'scrape-job' && !input.catalogueOnly
+          ? { lastScrapedAt: new Date() }
+          : {}),
         updatedAt: new Date(),
       })
       .where(eq(providerCurrentState.id, currentState.id))
@@ -1183,7 +1223,10 @@ export async function applyProviderResultInTransaction(
       normalizedData: normalizedMetadata,
       status: 'ready',
       lastSuccessfulAt: new Date(),
-      lastScrapedAt: input.source === 'scrape-job' ? new Date() : null,
+      lastScrapedAt:
+        input.source === 'scrape-job' && !input.catalogueOnly
+          ? new Date()
+          : null,
     })
   }
   if (input.mediaType === 'album' && input.provider === 'discogs') {

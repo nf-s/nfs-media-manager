@@ -1,13 +1,17 @@
 import { and, eq, inArray } from 'drizzle-orm'
 import type { AlbumProviderDetails } from '@repo/schemas/album-provider-details'
 import { db } from '@/lib/db'
-import { readAlbumProviderDetails } from '@/lib/album-provider-details'
+import {
+  readAlbumProviderDetails,
+  type CatalogueEditionLink,
+} from '@/lib/album-provider-details'
 import { providerCurrentState } from '@/schemas/db'
 
 const providers = ['musicbrainz', 'discogs', 'lastfm']
 
 export async function getAlbumProviderDetails(
   mediaItemId: string,
+  allowLink?: (link: CatalogueEditionLink) => boolean,
 ): Promise<AlbumProviderDetails[]> {
   const states = await db
     .select({
@@ -23,7 +27,8 @@ export async function getAlbumProviderDetails(
     )
   return providers.flatMap((provider) => {
     const state = states.find((item) => item.provider === provider)
-    const details = state && readAlbumProviderDetails(provider, state.payload)
+    const details =
+      state && readAlbumProviderDetails(provider, state.payload, allowLink)
     return details ? [details] : []
   })
 }

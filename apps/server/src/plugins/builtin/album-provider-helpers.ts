@@ -181,12 +181,13 @@ export async function requestAlbumJson(
   return payload
 }
 
+export const albumNameSearchKey = (value: string) =>
+  value
+    .normalize('NFKC')
+    .toLocaleLowerCase('en')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+
 export function albumNameMatches(actual: string, expected: string) {
-  const normalize = (value: string) =>
-    value
-      .normalize('NFKC')
-      .toLocaleLowerCase('en')
-      .replace(/[^\p{L}\p{N}]+/gu, ' ')
-      .trim()
-  return normalize(actual) === normalize(expected)
+  return albumNameSearchKey(actual) === albumNameSearchKey(expected)
 }

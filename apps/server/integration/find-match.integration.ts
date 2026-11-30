@@ -247,6 +247,34 @@ function albumReferences() {
 }
 
 describe('find match', () => {
+  it('keeps community observations on their pressing when a master changes main release', async () => {
+    mockDiscogsLookup()
+    await selectDiscogs(discogsMaster)
+    await databaseClient
+      .update(schema.mediaItem)
+      .set({
+        metadata: {
+          browse: {
+            'plugin.discogs.ratingScope': 'Main release 21 only',
+            'plugin.discogs.have': 5,
+            'plugin.discogs.want': 1,
+            popularityDiscogs: 6,
+            ratingDiscogsValue: 4,
+            ratingDiscogsVotes: 2,
+          },
+        },
+      })
+      .where(eq(schema.mediaItem.id, albumId))
+    expect(await runDiscogs((await enqueueDiscogs()).id)).toMatchObject({
+      status: 'succeeded',
+    })
+    const item = await databaseClient.query.mediaItem.findFirst({
+      where: eq(schema.mediaItem.id, albumId),
+    })
+    expect(item?.metadata?.browse).toEqual({
+      'plugin.discogs.ratingScope': 'Main release 33 only',
+    })
+  })
   it('retains an alternate tracklist without changing the album or sending a username', async () => {
     const { previewAlbumCandidate } =
       await import('@/services/album-candidate-preview')

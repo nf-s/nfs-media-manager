@@ -36,11 +36,18 @@ export function effectiveReferenceOverrides<
 ) {
   const discogsHistory = overrides.filter(isDiscogsAlbumReference)
   const newestDiscogs = discogsHistory.at(-1)
+  const isMusicBrainzSelection = (reference: Reference) =>
+    reference.provider === 'musicbrainz' &&
+    ['release', 'release-group'].includes(reference.referenceType)
+  const newestMusicBrainz = overrides.filter(isMusicBrainzSelection).at(-1)
   const latest = new Map(
     overrides
       .filter(
         (reference) =>
-          !isDiscogsAlbumReference(reference) || reference === newestDiscogs,
+          (!isDiscogsAlbumReference(reference) ||
+            reference === newestDiscogs) &&
+          (!isMusicBrainzSelection(reference) ||
+            reference === newestMusicBrainz),
       )
       .map((reference) => [reference.referenceType, reference]),
   )

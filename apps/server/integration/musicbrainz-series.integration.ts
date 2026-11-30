@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { gzipSync } from 'node:zlib'
 import { and, asc, eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
@@ -7,6 +8,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { PluginNormalizedResultSchema } from '@repo/media-plugin-sdk'
 import { AlbumCollectionQuerySchema } from '@repo/schemas/album-collections'
 import { env } from '@/env'
+import { albumProviderDetailsMetadata } from '@/lib/album-provider-details'
 import { musicbrainzPlugin } from '@/plugins/builtin/musicbrainz'
 import * as schema from '@/schemas/db'
 import {
@@ -14,7 +16,15 @@ import {
   queueAlbumCollectionScan,
 } from '@/services/album-collection-scan'
 import { getAlbumCollection } from '@/services/collections'
-import { processQueuedJobById } from '@/services/jobs'
+import {
+  createJob,
+  createRescrapeJob,
+  processQueuedJobById,
+} from '@/services/jobs'
+import {
+  musicBrainzCatalogueLookup,
+  withAlbumCatalogue,
+} from '@/services/album-catalogue'
 import { readProviderResponseAttempt } from '@/services/provider-response-history'
 import { applyProviderResult } from '@/services/provider-state'
 
@@ -494,4 +504,169 @@ it('removes a scan-only membership when a newer album lookup omits that series',
   await saveAlbumLookup(albumId, groupId, [])
   expect(await memberships(albumId)).toEqual(unrelated)
   expect(await memberships(anchorId)).toEqual([collection])
+})
+
+it('reads catalogue evidence for an existing album, then uses live reads for gaps and a requested refresh', async () => {
+  const albumId = 'album-catalogue-job'
+  const groupId = '99990000-aaaa-4aaa-8aaa-000000000000'
+  const group = {
+    id: groupId,
+    title: 'Catalogue fixture',
+    'primary-type': 'Album',
+    'first-release-date': '2001-05-03',
+    'artist-credit': [{ artist: { id: artistId, name: 'Fixture Ensemble' } }],
+    relations: [],
+  }
+  const liveGroup = {
+    ...group,
+    tags: [{ name: 'test tag' }],
+    genres: [{ name: 'test genre' }],
+  }
+  await seedAlbum(albumId, group.title)
+  await fixture.insert(schema.mediaItem).values({
+    id: 'catalogue-shadow',
+    slug: 'catalogue-shadow',
+    title: 'Shadow fixture',
+    mediaType: 'album',
+    inLibrary: false,
+  })
+  await fixture.insert(schema.providerReference).values({
+    id: 'catalogue-ref',
+    mediaItemId: albumId,
+    provider,
+    referenceType: 'release-group',
+    externalId: groupId,
+  })
+  const albums = () =>
+    fixture
+      .select({
+        id: schema.mediaItem.id,
+        inLibrary: schema.mediaItem.inLibrary,
+      })
+      .from(schema.mediaItem)
+      .orderBy(asc(schema.mediaItem.id))
+  const before = await albums()
+  const key = `group:${groupId}`
+  const hash = createHash('sha256').update(key).digest('hex')
+  const member = gzipSync(JSON.stringify({ kind: 'group', group }))
+  const sidecar = Buffer.from(`${hash}\t0\t${member.length}\n`)
+  const pack = Buffer.concat([sidecar, member])
+  const digest = createHash('sha256').update(pack).digest('hex')
+  const pointer = Buffer.from(
+    JSON.stringify({
+      format: 1,
+      revision: 'fixture-revision',
+      snapshotDate: '2025-01-01',
+      shards: {
+        [hash.slice(0, 3)]: [
+          digest,
+          0,
+          sidecar.length,
+          sidecar.length,
+          member.length,
+        ],
+      },
+    }),
+  )
+  const read = vi.fn<Parameters<typeof withAlbumCatalogue>[0]>(
+    async (name, _limit, range) => {
+      if (name === 'current.json') return pointer
+      if (name === `packs/${digest}` && range)
+        return pack.subarray(range.offset, range.offset + range.length)
+      return null
+    },
+  )
+  await withAlbumCatalogue(read, async () => {
+    expect(await musicBrainzCatalogueLookup()?.(key)).toMatchObject({
+      value: { kind: 'group', group },
+    })
+    expect(await albums()).toEqual(before)
+    // A previous response on the same entity supplies the non-core fields.
+    await fixture
+      .update(schema.mediaItem)
+      .set({
+        metadata: albumProviderDetailsMetadata(provider, {
+          releaseGroup: liveGroup,
+        }),
+      })
+      .where(eq(schema.mediaItem.id, albumId))
+    const start = fakeFetch.mock.calls.length
+    for (const mode of ['snapshot', 'partial', 'rescrape']) {
+      if (mode === 'partial')
+        await fixture
+          .update(schema.mediaItem)
+          .set({ metadata: null })
+          .where(eq(schema.mediaItem.id, albumId))
+      if (mode !== 'snapshot')
+        fakeFetch.mockImplementationOnce(async (input) => {
+          const url = new URL(input instanceof Request ? input.url : input)
+          expect(url.pathname).toBe(`/ws/2/release-group/${groupId}`)
+          return Response.json(liveGroup)
+        })
+      const reads = read.mock.calls.length
+      const job =
+        mode === 'rescrape'
+          ? await createRescrapeJob(albumId, provider, null)
+          : await createJob(
+              {
+                provider,
+                scope: {
+                  mediaType: 'album',
+                  mediaItemIds: [albumId],
+                  limit: 1,
+                },
+                options: {},
+                confirmBroadRun: true,
+              },
+              null,
+            )
+      await processQueuedJobById(job.id, provider, {
+        canContinue: async () => true,
+        recordOutcome: async () => {},
+      })
+      const item = await fixture.query.scrapeJobItem.findFirst({
+        where: eq(schema.scrapeJobItem.jobId, job.id),
+      })
+      expect(item?.status, item?.message).toBe('succeeded')
+      const snapshot = await fixture.query.providerSnapshot.findFirst({
+        where: eq(schema.providerSnapshot.scrapeJobId, job.id),
+      })
+      expect(snapshot?.payload).toEqual(item?.payload)
+      const captures = await readProviderResponseAttempt({
+        jobId: job.id,
+        jobItemId: item?.id,
+        attempt: 1,
+        provider,
+      })
+      if (mode === 'snapshot') {
+        expect(fakeFetch).toHaveBeenCalledTimes(start)
+        expect(snapshot?.payload).toMatchObject({
+          catalogue: { mode: 'snapshot', snapshotDate: '2025-01-01' },
+        })
+        expect(captures).toHaveLength(0)
+        expect(
+          (
+            await fixture.query.providerCurrentState.findFirst({
+              where: eq(schema.providerCurrentState.mediaItemId, albumId),
+            })
+          )?.lastScrapedAt,
+        ).toBeNull()
+      } else {
+        expect(captures).toHaveLength(1)
+        expect(captures[0]?.capture.response.body).toMatchObject({
+          state: 'captured',
+        })
+        if (mode === 'partial')
+          expect(snapshot?.payload).toMatchObject({
+            catalogue: {
+              mode: 'mixed',
+              missingFields: expect.arrayContaining(['tags']),
+            },
+          })
+        else expect(read).toHaveBeenCalledTimes(reads)
+      }
+    }
+    expect(fakeFetch).toHaveBeenCalledTimes(start + 2)
+    expect(await albums()).toEqual(before)
+  })
 })

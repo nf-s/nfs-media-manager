@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import {
   ProviderItemNotFoundError,
+  isProviderItemNotFoundError,
+  type MediaPluginScrapeContext,
   type MediaProviderPlugin,
 } from '@repo/media-plugin-sdk'
 import {
@@ -15,6 +17,11 @@ import {
   type SpotifyRequest,
 } from '@/lib/spotify-api'
 import { isAcceptedAlbumReference } from '@/lib/album-match-identities'
+import { isJsonRecord } from '@/lib/provider-normalizers'
+import {
+  musicBrainzBarcode,
+  musicBrainzStreamingHint,
+} from './musicbrainz-catalogue'
 
 const nameKey = (value: string) =>
   value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
@@ -74,6 +81,40 @@ export async function spotifyClientToken(
       { clientId, clientSecret },
     )
   ).access_token
+}
+
+async function hintedSpotifyAlbum(
+  context: MediaPluginScrapeContext,
+  token: string,
+  params: Record<string, string>,
+  hint: NonNullable<Awaited<ReturnType<typeof musicBrainzStreamingHint>>>,
+  upc: string | undefined,
+) {
+  try {
+    const data = SpotifyAlbumSchema.parse(
+      await spotifyJson(context.request, token, `albums/${hint.id}`, params, {
+        notFoundOn404: true,
+      }),
+    )
+    const expectedBarcode = musicBrainzBarcode(upc) ?? hint.barcode
+    const artists = context.media?.artists ?? []
+    if (
+      data.id === hint.id &&
+      nameKey(data.name) === nameKey(hint.title) &&
+      (!artists.length ||
+        artistKey(data.artists.map((artist) => artist.name)) ===
+          artistKey(artists)) &&
+      (!expectedBarcode ||
+        musicBrainzBarcode(data.external_ids?.upc) === expectedBarcode) &&
+      (!hint.trackCount ||
+        !data.total_tracks ||
+        hint.trackCount === data.total_tracks)
+    )
+      return data
+  } catch (error) {
+    if (!isProviderItemNotFoundError(error)) throw error
+  }
+  return null
 }
 
 export const spotifyPlugin: MediaProviderPlugin = {
@@ -160,6 +201,7 @@ export const spotifyPlugin: MediaProviderPlugin = {
             (ref.referenceType === 'spotify' ||
               (ref.referenceType === 'album' &&
                 ref.metadata?.['sourceProvider'] === 'spotify')) &&
+            isAcceptedAlbumReference(ref) &&
             !context.isRejectedMatch?.(ref) &&
             (!exact || spotifyAlbumId(ref.externalId) === exact),
         )
@@ -186,10 +228,16 @@ export const spotifyPlugin: MediaProviderPlugin = {
     )?.externalId
     if (upc) UpcSchema.parse(upc)
     const media = context.media
-    if (!id && !upc && (!media?.title || !media.artists.length))
+    const hint = id ? null : await musicBrainzStreamingHint(context, 'spotify')
+    if (!id && !hint && !upc && (!media?.title || !media.artists.length))
       throw new Error('Spotify requires an album ID, UPC, or title and artist')
     const params: Record<string, string> = spotifyMarket(context.secrets)
+    if (hint) context.recordCatalogueEvidence?.(hint.evidence)
     const token = await spotifyClientToken(context.secrets, context.request)
+    const hinted = hint
+      ? await hintedSpotifyAlbum(context, token, params, hint, upc)
+      : null
+    if (hinted) id = hinted.id
     if (!id) {
       const q = upc
         ? `upc:${upc}`
@@ -223,11 +271,13 @@ export const spotifyPlugin: MediaProviderPlugin = {
       id = matches[0]?.id ?? null
     }
     if (!id) throw new ProviderItemNotFoundError('No exact Spotify album match')
-    const data = SpotifyAlbumSchema.parse(
-      await spotifyJson(context.request, token, `albums/${id}`, params, {
-        notFoundOn404: true,
-      }),
-    )
+    const data =
+      hinted ??
+      SpotifyAlbumSchema.parse(
+        await spotifyJson(context.request, token, `albums/${id}`, params, {
+          notFoundOn404: true,
+        }),
+      )
     if (
       data.id !== id ||
       (!spotifyRef &&
@@ -239,6 +289,7 @@ export const spotifyPlugin: MediaProviderPlugin = {
       )
     if (
       !spotifyRef &&
+      !hinted &&
       !upc &&
       (nameKey(data.name) !== nameKey(media?.title ?? '') ||
         artistKey(data.artists.map((artist) => artist.name)) !==
@@ -255,6 +306,8 @@ export const spotifyPlugin: MediaProviderPlugin = {
       }),
     )
     const result = normalizeSpotifyAlbum(complete)
+    if (hint && hinted && isJsonRecord(result.payload))
+      result.payload = { ...result.payload, catalogue: hint.evidence }
     if (!data.external_ids?.upc && upc) {
       result.normalized.references.push({
         referenceType: 'upc',

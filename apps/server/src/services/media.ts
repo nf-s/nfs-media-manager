@@ -37,10 +37,14 @@ import { nanoid } from 'nanoid'
 import { db } from '@/lib/db'
 import {
   createAlbumMatchRejectionPredicate,
+  effectiveReferenceOverrides,
+  isAcceptedAlbumReference,
+  isSpotifyAlbumReference,
   discogsAlbumReferenceTypes,
   isDiscogsAlbumReference,
   type RejectedAlbumIdentity,
 } from '@/lib/album-match-identities'
+import { spotifyAlbumId } from '@/lib/spotify-api'
 import { AlbumMetacriticUrlSchema } from '@repo/schemas/provider-identification'
 import { ServerError } from '@/lib/error'
 import { isJsonRecord } from '@/lib/provider-normalizers'
@@ -589,6 +593,15 @@ export async function getAlbumDetail(id: string): Promise<AlbumDetail | null> {
         },
       },
       ...commonMediaRelations,
+      referenceOverrides: {
+        columns: { provider: true, referenceType: true, externalId: true },
+        where: (table, operators) =>
+          operators.inArray(table.provider, ['spotify', 'tidal']),
+        orderBy: (table, operators) => [
+          operators.asc(table.createdAt),
+          operators.asc(table.id),
+        ],
+      },
     },
   })
 
@@ -611,7 +624,44 @@ export async function getAlbumDetail(id: string): Promise<AlbumDetail | null> {
   const [trackRows, artistTags, providerDetails] = await Promise.all([
     loadTracks(trackPositions.map((entry) => entry.trackMediaItemId)),
     loadArtistTags([id]),
-    getAlbumProviderDetails(id),
+    getAlbumProviderDetails(id, (link) => {
+      const reject = createAlbumMatchRejectionPredicate(
+        link.service,
+        rejections,
+      )
+      if (
+        reject({ referenceType: 'url', externalId: link.url }) ||
+        reject({ referenceType: 'album', externalId: link.externalId })
+      )
+        return false
+      const current = (ref: { provider: string; referenceType: string }) =>
+        link.service === 'spotify'
+          ? isSpotifyAlbumReference(ref)
+          : ref.provider === 'tidal' && ref.referenceType === 'album'
+      const { active } = effectiveReferenceOverrides(
+        record.referenceOverrides.filter(current),
+        reject,
+      )
+      const serviceId = (value: string) =>
+        link.service === 'spotify' ? spotifyAlbumId(value) : value
+      if (active.length)
+        return active.every(
+          (ref) => serviceId(ref.externalId) === link.externalId,
+        )
+      if (
+        link.service === 'spotify' &&
+        record.album?.spotifyUrl &&
+        spotifyAlbumId(record.album.spotifyUrl) !== link.externalId
+      )
+        return false
+      return record.providerReferences
+        .filter(current)
+        .every(
+          (ref) =>
+            isAcceptedAlbumReference(ref) &&
+            serviceId(ref.externalId) === link.externalId,
+        )
+    }),
   ])
   const [collectionSources, trackPlaylists] = await Promise.all([
     getCollectionSourceLinks(id, metadata, 'album'),

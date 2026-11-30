@@ -42,6 +42,7 @@ import {
   withWorkersAi,
 } from '@/lib/workers-ai'
 import { withCloudDatabase } from './db'
+import { withR2AlbumCatalogue } from './album-catalogue'
 import { withProviderTransport } from '@/services/provider-transport'
 import { withPlaybackSessions } from '@/services/playback-session-store'
 import {
@@ -102,18 +103,21 @@ function run<T>(
                 },
               },
               () =>
-                withDispatchStatusReader(async (provider) => {
-                  const plugin = await getScrapePlugin(provider)
-                  return {
-                    dispatch:
-                      await bindings.PROVIDER_COORDINATORS.getByName(
-                        provider,
-                      ).getStatus(provider),
-                    worker: plugin?.manifest.localWorker
-                      ? await getLocalWorkerStatus(bindings, plugin)
-                      : null,
-                  }
-                }, execute),
+                withDispatchStatusReader(
+                  async (provider) => {
+                    const plugin = await getScrapePlugin(provider)
+                    return {
+                      dispatch:
+                        await bindings.PROVIDER_COORDINATORS.getByName(
+                          provider,
+                        ).getStatus(provider),
+                      worker: plugin?.manifest.localWorker
+                        ? await getLocalWorkerStatus(bindings, plugin)
+                        : null,
+                    }
+                  },
+                  () => withR2AlbumCatalogue(bindings.ALBUM_CATALOGUE, execute),
+                ),
             ),
         ),
       ),

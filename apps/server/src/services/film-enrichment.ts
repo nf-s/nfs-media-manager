@@ -95,6 +95,7 @@ export async function queueMediaEnrichment(
     mediaType: 'album' | 'film'
     spotifySavedAlbumImport?: boolean
     deferPending?: boolean
+    liveProviders?: string[]
   },
   progress?: (
     queued: number,
@@ -179,7 +180,12 @@ export async function queueMediaEnrichment(
               mediaItemIds: [pair.mediaItemId],
               limit: 1,
             },
-            options: { batchId: options.batchId },
+            options: {
+              batchId: options.batchId,
+              ...(options.liveProviders?.includes(pair.provider) && {
+                force: true,
+              }),
+            },
             confirmBroadRun: false,
           },
           userId,
@@ -235,7 +241,13 @@ export async function previewMediaRefresh(
         mediaType === 'album' && provider.supportsNameLookup
           ? sql`(length(trim(m.title)) > 0 and exists (select 1 from media_credit c join artist a on a.id = c.artist_id where c.media_item_id = m.id and c.role = 'artist' and length(trim(a.name)) > 0))`
           : sql`false`
-      return sql`(p.id = ${provider.id} and (${hasIdentifier} or ${nameLookup}))`
+      const catalogueIdentifier =
+        mediaType === 'album' && provider.id === 'tidal'
+          ? sql`exists (select 1 from provider_reference r where r.media_item_id = m.id and
+          ((r.provider = 'musicbrainz' and r.reference_type = 'release' and r.external_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+           or (r.provider = 'spotify' and r.reference_type in ('album','spotify','spotify_album') and r.external_id ~ '^[A-Za-z0-9]{22}$')))`
+          : sql`false`
+      return sql`(p.id = ${provider.id} and (${hasIdentifier} or ${nameLookup} or ${catalogueIdentifier}))`
     }),
     sql` or `,
   )
