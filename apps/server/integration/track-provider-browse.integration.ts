@@ -548,5 +548,61 @@ describe('the Provider field on Tracks', () => {
     expect(
       ids(await page({ filters: providerFilter('musicbrainz', 'required') })),
     ).toEqual(['track-5'])
+
+    const oldId = '20000000-0000-0000-0000-000000000002'
+    await fixture.insert(schema.providerReference).values([
+      ...['track-1', 'track-2', 'track-5'].map((mediaItemId) => ({
+        id: `old-recording-${mediaItemId}`,
+        mediaItemId,
+        provider: 'fixture-catalog',
+        referenceType: 'musicbrainz-recording',
+        externalId: oldId,
+      })),
+      {
+        id: 'current-recording-track-2',
+        mediaItemId: 'track-2',
+        provider: 'musicbrainz',
+        referenceType: 'recording',
+        externalId: recordingId,
+      },
+    ])
+    await fixture.insert(schema.musicBrainzCoreMatch).values({
+      id: 'core-recording-track-1',
+      mediaItemId: 'track-1',
+      status: 'automatic',
+      evidence: {
+        identities: [
+          {
+            provider: 'musicbrainz',
+            referenceType: 'recording',
+            externalId: recordingId,
+          },
+        ],
+        redirects: [
+          {
+            referenceType: 'recording',
+            externalId: oldId,
+            canonicalId: recordingId,
+          },
+        ],
+      },
+    })
+    const withCore = await page({
+      filters: providerFilter('musicbrainz', 'required'),
+    })
+    // The redirect is evidence on track 1. Track 2 remains in conflict,
+    // while the override on track 5 still takes precedence.
+    expect(ids(withCore)).toEqual(['track-1', 'track-5'])
+    for (const { links } of withCore.items)
+      expect(links).toEqual([
+        {
+          provider: 'musicbrainz',
+          label: 'MusicBrainz',
+          url: `https://musicbrainz.org/recording/${recordingId}`,
+        },
+      ])
+    expect(await suggestions('musicbrainz')).toEqual([
+      { value: 'musicbrainz', count: 2, label: 'Provider: MusicBrainz API' },
+    ])
   })
 })

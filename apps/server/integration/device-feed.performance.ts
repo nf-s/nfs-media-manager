@@ -235,6 +235,10 @@ it('bounds the device state after many marks were rendered, before a vacuum', as
 it('bounds a maintenance run with nothing to do and one rendering 200 marks', async () => {
   const { refreshDeviceFeedForMaintenance } =
     await import('@/services/device-feed')
+  await pool.query(`insert into provider_reference
+    (id, media_item_id, provider, reference_type, external_id, metadata)
+    values ('maintenance-recording-id', 'track-1', 'sonovault', 'musicbrainz-recording',
+      '00000000-0000-4000-8000-000000000001', '{"verified":true}')`)
   // A built feed whose last sweep completed an hour ago.
   await pool.query(`delete from device_dirty;
     update device_feed_state set ready = true, sweep_entity = null,
@@ -268,6 +272,18 @@ it('bounds a maintenance run with nothing to do and one rendering 200 marks', as
       ).rows[0],
     ).count
   expect(rendered).toBe(400)
+  const { rows } =
+    await pool.query(`select id, payload->'text'->'provider' as providers,
+      payload->'sort'->>'provider' as provider_sort
+    from device_row where entity = 'track' and id in ('track-1', 'track-2') order by id`)
+  expect(rows).toEqual([
+    {
+      id: 'track-1',
+      providers: ['musicbrainz', 'sonovault', 'spotify'],
+      provider_sort: 'musicbrainz',
+    },
+    { id: 'track-2', providers: ['spotify'], provider_sort: 'spotify' },
+  ])
   await pool.query("delete from device_row where entity = 'track'")
 })
 

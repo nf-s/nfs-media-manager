@@ -12,7 +12,8 @@ export function isRecordingMbidReference(
   provider: SQLWrapper,
   type: SQLWrapper,
 ) {
-  return sql`((${provider} = 'musicbrainz' and ${type} = 'recording')
+  return sql`${type} in ('recording', 'recording-mbid', 'musicbrainz-recording')
+    and ((${provider} = 'musicbrainz' and ${type} = 'recording')
     or (${provider} = 'lastfm' and ${type} = 'recording-mbid')
     or (${provider} <> ${coreProvider} and ${type} = 'musicbrainz-recording'))`
 }
@@ -30,7 +31,7 @@ export function acceptedRecordingReference(
 
 /** A stored Core reference is evidence only while its recorded match is accepted. */
 export function recordingMbidCandidates(
-  mediaItemId: SQLWrapper,
+  mediaItemId: SQLWrapper | undefined,
   { includeCore = true }: RecordingOptions = {},
 ) {
   const provider = sql`r.provider`
@@ -38,32 +39,37 @@ export function recordingMbidCandidates(
   const externalId = sql`r.external_id`
   const metadata = sql`r.metadata`
   const coreId = sql`i.value->>'externalId'`
-  return sql`
-    select lower(btrim(o.external_id)) as external_id, 'musicbrainz' as provider,
-      true as manual, o.updated_at, 0 as precedence
-    from (
-      select external_id, updated_at from provider_reference_override
+  const scoped = (column: SQLWrapper) =>
+    mediaItemId ? sql`and ${column} = ${mediaItemId}` : sql``
+  const overrides = mediaItemId
+    ? sql`select media_item_id, external_id, updated_at from provider_reference_override
       where media_item_id = ${mediaItemId} and provider = 'musicbrainz' and reference_type = 'recording'
-      order by created_at desc, id desc limit 1
-    ) o
+      order by created_at desc, id desc limit 1`
+    : sql`select distinct on (media_item_id) media_item_id, external_id, updated_at
+      from provider_reference_override where provider = 'musicbrainz' and reference_type = 'recording'
+      order by media_item_id, created_at desc, id desc`
+  return sql`
+    select o.media_item_id, lower(btrim(o.external_id)) as external_id, 'musicbrainz' as provider,
+      true as manual, o.updated_at, 0 as precedence
+    from (${overrides}) o
     where ${validMbid(sql`o.external_id`)}
     union all
-    select lower(btrim(r.external_id)), r.provider,
+    select r.media_item_id, lower(btrim(r.external_id)), r.provider,
       r.provider = 'musicbrainz' and coalesce(r.metadata->>'manualOverride' = 'true', false),
       r.updated_at,
       case when r.provider = 'musicbrainz' and r.metadata->>'manualOverride' = 'true' then 0
         when r.provider = 'musicbrainz' then 2 else 3 end
     from provider_reference r
-    where r.media_item_id = ${mediaItemId} and ${isRecordingMbidReference(provider, referenceType)}
+    where ${isRecordingMbidReference(provider, referenceType)} ${scoped(sql`r.media_item_id`)}
       and ${validMbid(externalId)} and ${acceptedRecordingReference(metadata, provider)}
     ${
       includeCore
         ? sql`union all
-    select min(lower(btrim(${coreId}))), ${coreProvider}, c.status = 'manual', c.updated_at,
+    select c.media_item_id, min(lower(btrim(${coreId}))), ${coreProvider}, c.status = 'manual', c.updated_at,
       case when c.status = 'manual' then 1 else 4 end
     from musicbrainz_core_match c
     cross join lateral jsonb_array_elements(c.evidence->'identities') i(value)
-    where c.media_item_id = ${mediaItemId} and c.status in ('automatic', 'manual')
+    where c.media_item_id is not null and c.status in ('automatic', 'manual') ${scoped(sql`c.media_item_id`)}
       and i.value->>'provider' = 'musicbrainz' and i.value->>'referenceType' = 'recording'
       and ${validMbid(coreId)}
       and not exists (
@@ -72,56 +78,72 @@ export function recordingMbidCandidates(
           and r.reference_type = 'recording' and lower(btrim(r.external_id)) = lower(btrim(${coreId}))
           and not ${acceptedRecordingReference(metadata, provider)}
       )
-    group by c.status, c.updated_at
+    group by c.media_item_id, c.status, c.updated_at
     having count(distinct lower(btrim(${coreId}))) = 1`
         : sql``
     }
     union all
-    select s.external_id, 'lastfm', false, s.updated_at, 5
+    select s.media_item_id, s.external_id, 'lastfm', false, s.updated_at, 5
     from (
-      select min(lower(btrim(s.track_mbid))) as external_id, max(s.created_at) as updated_at
+      select l.track_media_item_id as media_item_id, min(lower(btrim(s.track_mbid))) as external_id,
+        max(s.created_at) as updated_at
       from lastfm_track_source l
       join lastfm_scrobble s using (username, artist_key, track_key)
-      where l.track_media_item_id = ${mediaItemId} and ${validMbid(sql`s.track_mbid`)}
+      where s.track_mbid is not null and ${validMbid(sql`s.track_mbid`)} ${scoped(sql`l.track_media_item_id`)}
+      group by l.track_media_item_id
       having count(distinct lower(btrim(s.track_mbid))) = 1
     ) s
     where not exists (
       select from provider_reference r
-      where r.media_item_id = ${mediaItemId} and r.provider = 'lastfm'
+      where r.media_item_id = s.media_item_id and r.provider = 'lastfm'
         and r.reference_type = 'recording-mbid' and lower(btrim(r.external_id)) = s.external_id
         and not ${acceptedRecordingReference(metadata, provider)}
     )`
 }
 
-/** A current explicit choice takes precedence; automatic evidence must agree. */
-export function effectiveRecordingIdentity(
-  mediaItemId: SQLWrapper,
-  { provider, ...options }: RecordingOptions & { provider?: string } = {},
+function effectiveRecordingEvidence(
+  mediaItemId: SQLWrapper | undefined,
+  { provider, ...options }: RecordingOptions & { provider?: string },
 ) {
   const candidates = recordingMbidCandidates(mediaItemId, options)
   const redirects =
     options.includeCore === false
       ? sql``
       : sql`, redirects as (
-      select distinct proof.value->>'externalId' as alias, proof.value->>'canonicalId' as canonical
+      select distinct c.media_item_id, proof.value->>'externalId' as alias, proof.value->>'canonicalId' as canonical
       from musicbrainz_core_match c
       cross join lateral jsonb_array_elements(c.evidence->'redirects') proof(value)
-      where c.media_item_id=${mediaItemId} and c.status in ('automatic','manual')
+      where c.status in ('automatic','manual')
+        ${mediaItemId ? sql`and c.media_item_id=${mediaItemId}` : sql``}
         and proof.value->>'referenceType'='recording'
         and exists (select from candidates known where known.provider=${coreProvider}
+          and known.media_item_id=c.media_item_id
           and known.external_id=proof.value->>'canonicalId')
     )`
   const canonical =
     options.includeCore === false
       ? sql`external_id`
       : sql`coalesce(redirects.canonical, evidence.external_id)`
-  return sql`(
-    with candidates as (${candidates})${redirects}, effective as (
-      select ${canonical} as external_id, evidence.provider, manual, updated_at, precedence
+  return sql`with candidates as (${candidates})${redirects}, effective as (
+      select evidence.media_item_id, ${canonical} as external_id, evidence.provider, manual, updated_at, precedence
       from candidates evidence
-      ${options.includeCore === false ? sql`` : sql`left join redirects on redirects.alias=evidence.external_id`}
+      ${
+        options.includeCore === false
+          ? sql``
+          : sql`left join redirects on redirects.media_item_id=evidence.media_item_id
+        and redirects.alias=evidence.external_id`
+      }
       ${provider ? sql`where evidence.provider=${provider}` : sql``}
-    )
+    )`
+}
+
+/** A current explicit choice takes precedence; automatic evidence must agree. */
+export function effectiveRecordingIdentity(
+  mediaItemId: SQLWrapper,
+  options: RecordingOptions & { provider?: string } = {},
+) {
+  return sql`(
+    ${effectiveRecordingEvidence(mediaItemId, options)}
     select external_id, provider, manual, updated_at from effective
     where manual or (select count(distinct external_id) from effective) = 1
     order by precedence, updated_at desc, provider, external_id
@@ -136,23 +158,10 @@ export function effectiveRecordingMbid(
   return sql`(select external_id from ${effectiveRecordingIdentity(mediaItemId, options)} recording)`
 }
 
-/** Prefilter for whole-library queries before checking per-track consensus. */
-export function recordingMbidCandidateMediaIds() {
-  return sql`
-    select r.media_item_id as id from provider_reference r
-    where ${isRecordingMbidReference(sql`r.provider`, sql`r.reference_type`)}
-      and ${acceptedRecordingReference(sql`r.metadata`, sql`r.provider`)} and ${validMbid(sql`r.external_id`)}
-    union
-    select media_item_id from provider_reference_override
-    where provider = 'musicbrainz' and reference_type = 'recording'
-    union
-    select media_item_id from musicbrainz_core_match
-    where media_item_id is not null and status in ('automatic', 'manual')
-    union
-    select l.track_media_item_id from lastfm_track_source l
-    where exists (
-      select from lastfm_scrobble s
-      where (s.username, s.artist_key, s.track_key) = (l.username, l.artist_key, l.track_key)
-        and ${validMbid(sql`s.track_mbid`)}
-    )`
+/** Evaluate whole-library membership together, using the same evidence as point lookups. */
+export function mediaIdsWithEffectiveRecording() {
+  return sql`${effectiveRecordingEvidence(undefined, {})}
+    select media_item_id as id from effective
+    group by media_item_id
+    having bool_or(manual) or min(external_id) = max(external_id)`
 }

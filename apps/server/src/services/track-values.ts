@@ -6,7 +6,7 @@ import {
 import { libraryTrack, mediaItem } from '@/schemas/db'
 import {
   effectiveRecordingMbid,
-  recordingMbidCandidateMediaIds,
+  mediaIdsWithEffectiveRecording,
 } from './effective-recording-mbid'
 
 export const isoTimestamp = (column: SQL) =>
@@ -241,12 +241,6 @@ const directTrackProvider = sql`r.reference_type <> 'isrc'
 const trackProviderReferences = sql`from provider_reference r
   where ${directTrackProvider}`
 
-function tracksWithMusicBrainz() {
-  return sql`select mb_candidate.id
-    from (${recordingMbidCandidateMediaIds()}) mb_candidate
-    where ${effectiveRecordingMbid(sql`mb_candidate.id`)} is not null`
-}
-
 /**
  * The providers that know a track: each provider with an ID for it, and
  * Spotify when the track has a Spotify track ID, which the track itself holds.
@@ -268,7 +262,7 @@ export function trackProviderRows(visible: SQL, batchIds?: SQL) {
     : visible
   const recordingTracks = batchIds
     ? sql`where ${scoped} and ${effectiveRecordingMbid(sql`media_item.id`)} is not null`
-    : sql`join (${tracksWithMusicBrainz()}) matched_mbid on matched_mbid.id = media_item.id
+    : sql`join (${mediaIdsWithEffectiveRecording()}) matched_mbid on matched_mbid.id = media_item.id
       where ${scoped}`
   return sql`select media_item.id, r.provider as value from media_item
       join provider_reference r on r.media_item_id = media_item.id
@@ -285,7 +279,7 @@ export function trackProviderRows(visible: SQL, batchIds?: SQL) {
 /** The tracks one provider knows, as one set of IDs. */
 export function trackIdsWithProvider(provider: string) {
   const name = provider.toLowerCase()
-  if (name === 'musicbrainz') return tracksWithMusicBrainz()
+  if (name === 'musicbrainz') return mediaIdsWithEffectiveRecording()
   const referenced = sql`select r.media_item_id ${trackProviderReferences}
     and lower(r.provider) = ${name}`
   return name === 'spotify'

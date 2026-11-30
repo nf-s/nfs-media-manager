@@ -250,14 +250,19 @@ function mediaProjection(
   for (const field of fields) {
     const { key } = field
     if (entity === 'track' && key === 'provider') {
-      const rows = trackProviderRows(sql`media_item.media_type = 'track'`, ids)
       parts.push(
-        { path: 'text.provider', rows: textValues(rows, ids) },
+        {
+          path: 'text.provider',
+          rows: textValues(
+            sql`select id, value from device_track_providers`,
+            ids,
+          ),
+        },
         {
           path: 'sort.provider',
           rows: orderValue(
             key,
-            sql`select id as media_item_id, min(value) as name from (${rows}) providers group by id`,
+            sql`select id as media_item_id, min(value) as name from device_track_providers group by id`,
             ids,
           ),
         },
@@ -365,7 +370,11 @@ function mediaProjection(
     parts.push(...storedBrowseParts(entity, ids, pluginKeys))
   return {
     with: music
-      ? sql`device_artist_tags as materialized (${artistTagLabels(creditedArtistProfiles(ids))})`
+      ? sql`device_artist_tags as materialized (${artistTagLabels(creditedArtistProfiles(ids))})${
+          entity === 'track'
+            ? sql`, device_track_providers as materialized (${trackProviderRows(sql`media_item.media_type = 'track'`, ids)})`
+            : sql``
+        }`
       : undefined,
     id: sql`${mediaItem.id}`,
     from: mediaFrom,
