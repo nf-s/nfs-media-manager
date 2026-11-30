@@ -148,6 +148,7 @@ export function TrackCard({
   artists,
   tags,
   compact,
+  status,
   sortedValue,
   selected,
   index,
@@ -159,6 +160,7 @@ export function TrackCard({
   artists: ReactNode
   tags: ReactNode
   compact: boolean
+  status?: ReactNode
   sortedValue?: string | null
   selected?: boolean
   index?: number
@@ -189,7 +191,10 @@ export function TrackCard({
       by={artists}
       meta={
         <>
-          <span>{track.releaseDate?.slice(0, 4) ?? EMPTY_VALUE}</span>
+          <span className={status ? 'ds-truncate' : undefined}>
+            {track.releaseDate?.slice(0, 4) ?? EMPTY_VALUE}
+          </span>
+          {status}
           {!compact && (
             <span>{sortedValue ?? formatTrackDuration(track.durationSec)}</span>
           )}

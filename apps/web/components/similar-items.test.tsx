@@ -163,14 +163,18 @@ test('a completed match request displays the actual match outcome', () => {
   )
 })
 
-test('albums offer Detail and tracks offer List, with tracks defaulting to Table', () => {
+test('tracks default to Table and offer List and Detail as separate views', () => {
   const albums = body()
   const tracks = body({ kind: 'track' })
-  for (const { html, middle, selected } of [
-    { html: albums, middle: 'Detail', selected: 'Detail' },
-    { html: tracks, middle: 'List', selected: 'Table' },
+  for (const { html, views, selected } of [
+    { html: albums, views: ['Grid', 'Detail', 'Table'], selected: 'Detail' },
+    {
+      html: tracks,
+      views: ['Grid', 'List', 'Table', 'Detail'],
+      selected: 'Table',
+    },
   ]) {
-    for (const view of ['Grid', middle, 'Table']) {
+    for (const view of views) {
       assert.match(
         html,
         new RegExp(
@@ -181,7 +185,6 @@ test('albums offer Detail and tracks offer List, with tracks defaulting to Table
     for (const item of items) assert.ok(html.includes(item.title))
   }
   assert.doesNotMatch(albums, /aria-label="List view"/)
-  assert.doesNotMatch(tracks, /aria-label="Detail view"/)
   assert.match(tracks, /<table\b/)
 })
 

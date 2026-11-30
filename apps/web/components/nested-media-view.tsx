@@ -27,26 +27,26 @@ type ArtworkType = 'album' | 'film' | 'subscription'
  * `fallback` is the list's default (see `defaultBrowseView`); a view stored
  * under the earlier defaults is discarded once (`readNestedView`).
  */
-export function useNestedMediaView(
+export function useNestedMediaView<Extra extends string = never>(
   scope: string,
   fallback: BrowseView = 'table',
+  extraView?: Extra,
 ) {
   const key = nestedViewKey(scope)
-  const [saved, setSaved] = useState<{ key: string; view: BrowseView } | null>(
-    null,
-  )
+  type View = BrowseView | Extra
+  const [saved, setSaved] = useState<{ key: string; view: View } | null>(null)
   useEffect(() => {
     try {
       setSaved({
         key,
-        view: readNestedView(window.localStorage, scope, fallback),
+        view: readNestedView(window.localStorage, scope, fallback, extraView),
       })
     } catch {
       // The view can still change when browser storage is unavailable.
     }
-  }, [key, scope, fallback])
+  }, [key, scope, fallback, extraView])
   const view = saved?.key === key ? saved.view : fallback
-  function changeView(view: BrowseView) {
+  function changeView(view: View) {
     setSaved({ key, view })
     try {
       window.localStorage.setItem(key, view)
@@ -54,7 +54,7 @@ export function useNestedMediaView(
       // Keep the choice for this mount.
     }
   }
-  return [view, changeView] satisfies [BrowseView, (view: BrowseView) => void]
+  return [view, changeView] satisfies [View, (view: View) => void]
 }
 
 export type NestedMediaWindow<Item> = {

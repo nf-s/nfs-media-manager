@@ -27,6 +27,8 @@ import {
 } from '@repo/schemas/tidal'
 import type { TrackDetail } from '@repo/schemas/tracks'
 import { Card, CardGrid, CardTitle } from '@repo/ui/components/ds/card'
+import { DetailActionsSpacer } from '@repo/ui/components/ds/detail-header'
+import { Section } from '@repo/ui/components/ds/facts'
 import { Notice, State } from '@repo/ui/components/ds/feedback'
 import { LibraryAction } from '@repo/ui/components/ds/library-action'
 import {
@@ -68,7 +70,6 @@ import {
 import {
   gridCardMin,
   fewestGridColumns,
-  type BrowseView,
   type GridDensity,
 } from '@/utils/media-grid'
 import { itemGridGeometry } from '@/utils/browse-items'
@@ -99,7 +100,9 @@ import {
   TrackListRow,
   TrackTableTitle,
 } from './track-browse-views'
-import { BrowseViewSwitch } from './browse-controls'
+import { SimilarViewSwitch, type SimilarView } from './browse-controls'
+import { TrackDetailHeader } from './track-detail-header'
+import { TrackSpotifyMatchAction } from './track-spotify-match-action'
 import { useNestedMediaView } from './nested-media-view'
 import { TrackArtistLinks } from './creator-links'
 import { serviceLinks } from './service-icon-links'
@@ -480,7 +483,7 @@ function SimilarTrack({
   compact,
   createPlaybackSource,
 }: {
-  view: BrowseView
+  view: SimilarView
   item: TidalSimilarItem
   detailId: string | undefined
   libraryAction: ReactNode
@@ -505,6 +508,19 @@ function SimilarTrack({
     track.album?.title ??
     (reference?.openBySpotify ? 'Album' : null)
   const playable = libraryTrackPlayable(track)
+  const unavailable = !playable && (
+    <span className="ds-cell-note">Unavailable</span>
+  )
+  const matchAction = inLibrary && detailId && (
+    <TrackSpotifyMatchAction
+      track={{
+        ...track,
+        id: detailId,
+        inLibrary,
+        spotifyMatch: stored?.spotifyMatch ?? 'unmatched',
+      }}
+    />
+  )
   const playbackSource = playable ? createPlaybackSource?.(playable) : undefined
   const album =
     albumName &&
@@ -531,32 +547,73 @@ function SimilarTrack({
   const genreSource = similarGenreLink(item)
   if (item.genres.length && genreSource)
     menuItems.push({ label: 'Genre source', detail: genreSource })
-  for (const link of serviceLinks([
+  const links = serviceLinks([
     ...trackServiceLinks(track, stored?.lastfmSource),
     { provider: 'tidal', label: 'TIDAL', url: item.url },
-  ])) {
+  ])
+  for (const link of links) {
     menuItems.push({
       label: `Open on ${link.label}`,
       href: link.url,
       external: true,
     })
   }
+  const more =
+    inLibrary && detailId ? (
+      <ItemMore
+        library="tracks"
+        item={{ id: detailId, title }}
+        extraItems={menuItems}
+        variant={view === 'detail' ? 'ghost' : undefined}
+      />
+    ) : (
+      <RowMoreMenu
+        title={title}
+        items={menuItems}
+        variant={view === 'detail' ? 'ghost' : undefined}
+      />
+    )
+  if (view === 'detail')
+    return (
+      <Section>
+        <div className="dtl-stack">
+          <TrackDetailHeader
+            track={track}
+            detailId={detailId}
+            titleAction={matchAction}
+            album={album}
+            links={links}
+            actions={
+              <>
+                {libraryAction}
+                <DetailActionsSpacer />
+                {more}
+              </>
+            }
+            playbackSource={playbackSource}
+          />
+          {(unavailable || item.genres.length > 0) && (
+            <div className="dtl-filters">
+              {unavailable}
+              <SimilarGenres item={item} title={title} />
+            </div>
+          )}
+        </div>
+      </Section>
+    )
+  const titleActions = (
+    <>
+      {matchAction}
+      {libraryAction}
+      {view === 'list' && unavailable}
+    </>
+  )
   const play = (
     <LibraryTrackPlayButton
       track={track}
       place={view === 'grid' ? 'tile' : 'row'}
       source={playbackSource}
-      more={
-        inLibrary && detailId ? (
-          <ItemMore
-            library="tracks"
-            item={{ id: detailId, title }}
-            extraItems={menuItems}
-          />
-        ) : (
-          <RowMoreMenu title={title} items={menuItems} />
-        )
-      }
+      more={more}
     />
   )
   const artists = <TrackArtistLinks track={track} />
@@ -571,7 +628,8 @@ function SimilarTrack({
         compact={compact}
         play={play}
         tags={tags}
-        titleActions={libraryAction}
+        titleActions={titleActions}
+        status={unavailable}
       />
     )
   if (view === 'list')
@@ -586,14 +644,21 @@ function SimilarTrack({
         }
         play={play}
         tags={tags}
-        titleActions={libraryAction}
+        titleActions={titleActions}
       />
     )
   const values: Record<string, ReactNode> = {
     title: (
-      <TrackTableTitle track={track} titleActions={libraryAction} play={play} />
+      <TrackTableTitle track={track} titleActions={titleActions} play={play} />
     ),
-    artist: artists,
+    artist: unavailable ? (
+      <span className="ds-cell-lines">
+        <span className="ds-truncate">{artists}</span>
+        {unavailable}
+      </span>
+    ) : (
+      artists
+    ),
     album: album ?? <EmptyValue />,
     durationSec: formatTrackDuration(track.durationSec),
     dateAdded: formatDate(track.dateAdded),
@@ -631,7 +696,7 @@ function SimilarTrackResults({
   label,
   children,
 }: {
-  view: BrowseView
+  view: SimilarView
   density: GridDensity
   label: string
   children: ReactNode
@@ -646,7 +711,11 @@ function SimilarTrackResults({
   })
   return (
     <div ref={scroller}>
-      {view === 'grid' ? (
+      {view === 'detail' ? (
+        <div className="dtl-stack" role="region" aria-label={label}>
+          {children}
+        </div>
+      ) : view === 'grid' ? (
         <CardGrid
           aria-label={label}
           style={{
@@ -708,7 +777,7 @@ export function SimilarRow({
   item: TidalSimilarItem
   awaitingSave?: boolean
   compact?: boolean
-  view?: BrowseView
+  view?: SimilarView
   createPlaybackSource?: (selected: PlayableItem) => PlaybackSource
 }) {
   const client = useQueryClient()
@@ -839,7 +908,7 @@ export function SimilarRow({
       {libraryAction}
     </span>
   )
-  if (view !== 'list')
+  if (view === 'table' || view === 'grid')
     return (
       <SimilarAlbumSummary
         view={view}
@@ -1028,6 +1097,7 @@ export function SimilarBody({
   const [view, changeView] = useNestedMediaView(
     `similar-${kind}`,
     kind === 'album' ? 'list' : 'table',
+    kind === 'track' ? 'detail' : undefined,
   )
   // A track's read also maps its similar tracks through Sonovault.
   const reading =
@@ -1175,11 +1245,7 @@ export function SimilarBody({
         </Notice>
       )}
       <FilterLine>
-        <BrowseViewSwitch
-          view={view}
-          onChange={changeView}
-          detail={kind === 'album'}
-        />
+        <SimilarViewSwitch view={view} onChange={changeView} kind={kind} />
         <ToolbarCount>
           {kind === 'track'
             ? `${formatCount(items.length)} from TIDAL`

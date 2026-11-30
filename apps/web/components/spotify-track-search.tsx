@@ -547,7 +547,7 @@ export function SpotifyTrackSearchJobCell(props: {
   )
 }
 
-type SearchTrack = Pick<
+export type SearchTrack = Pick<
   TrackListItem,
   'id' | 'title' | 'artists' | 'albumName' | 'durationSec'
 > & { isrc?: string | null }

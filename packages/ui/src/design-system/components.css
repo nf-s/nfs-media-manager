@@ -1192,6 +1192,16 @@ a:focus-visible > .ds-logo[data-none] {
   font-weight: 600;
   text-overflow: ellipsis;
 }
+.ds-cell-lines {
+  display: grid;
+  min-width: 0;
+}
+.ds-cell-note {
+  flex-shrink: 0;
+  color: var(--ds-ink-3);
+  font-size: var(--ds-text-xs);
+  line-height: 1;
+}
 .ds-cell-sub {
   color: var(--ds-ink-3);
 }

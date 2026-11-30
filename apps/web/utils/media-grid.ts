@@ -107,13 +107,16 @@ export function restoreSavedBrowse(
  * since the defaults changed; a value under the earlier key is removed, so
  * the list starts in its new default.
  */
-export function readNestedView(
+export function readNestedView<Extra extends string = never>(
   storage: BrowseStorage,
   scope: string,
   fallback: BrowseView,
-): BrowseView {
+  extraView?: Extra,
+): BrowseView | Extra {
   storage.removeItem(`nested-media-view:${scope}`)
-  return parseBrowseView(storage.getItem(nestedViewKey(scope)), fallback)
+  const saved = storage.getItem(nestedViewKey(scope))
+  if (extraView !== undefined && saved === extraView) return extraView
+  return parseBrowseView(saved, fallback)
 }
 
 export function nestedViewKey(scope: string) {

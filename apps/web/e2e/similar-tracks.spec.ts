@@ -6,7 +6,13 @@ import {
   type Route,
 } from '@playwright/test'
 import { z } from 'zod'
+import {
+  PlaybackReleaseInputSchema,
+  PlaybackSyncInputSchema,
+  type SavedPlayback,
+} from '@repo/schemas/playback'
 import { PlaybackDiagnosticsResultSchema } from '@repo/schemas/playback-diagnostics'
+import { SpotifyTrackSearchSchema } from '@repo/schemas/spotify-track-search'
 import { TidalSimilarSchema } from '@repo/schemas/tidal'
 import { TrackDetailSchema } from '@repo/schemas/tracks'
 import { webOrigin } from './preview'
@@ -34,6 +40,26 @@ async function trackIdentityLayout(row: Locator, titleClass: string) {
     const { fontSize, fontWeight, lineHeight } = getComputedStyle(title)
     return { width, height, fontSize, fontWeight, lineHeight }
   }, titleClass)
+}
+
+async function trackDetailLayout(header: Locator) {
+  return header.evaluate((element) => {
+    const origin = element.getBoundingClientRect()
+    return ['.ds-art', '.ds-detail-title', '.ds-detail-play'].map(
+      (selector) => {
+        const child = element.querySelector(selector)
+        if (!child) throw new Error(`Missing track header element ${selector}`)
+        const { x, y, width, height } = child.getBoundingClientRect()
+        return {
+          left: Math.round(x - origin.x),
+          top: Math.round(y - origin.y),
+          width: selector === '.ds-detail-title' ? null : Math.round(width),
+          height: Math.round(height),
+          font: getComputedStyle(child).fontSize,
+        }
+      },
+    )
+  })
 }
 
 async function expectGenreCountFits(container: Locator) {
@@ -227,6 +253,48 @@ test('playing a Similar track keeps the recommendations as the playback source',
       },
     }),
   )
+  // A reused preview signs both Playwright projects in as the same owner.
+  // Give each case its own persisted session so neither inherits another queue.
+  let revision = 0
+  let saved: SavedPlayback | null = null
+  const sessionPath = `${webOrigin}/api/v1/playback/session`
+  await page.route(sessionPath, async (route) => {
+    const input = PlaybackSyncInputSchema.parse(route.request().postDataJSON())
+    const changed = input.revision !== revision
+    if (!changed && input.state !== undefined) {
+      saved = input.state
+      revision++
+    }
+    await route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          revision,
+          role: 'driver',
+          driver: { clientId: input.clientId, name: input.clientName },
+          changed,
+          state: changed ? saved : null,
+        },
+      },
+    })
+  })
+  await page.route(`${sessionPath}/release`, async (route) => {
+    const input = PlaybackReleaseInputSchema.parse(
+      route.request().postDataJSON(),
+    )
+    if (input.revision === revision && input.state !== undefined) {
+      saved = input.state
+      revision++
+    }
+    await route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: { released: true, revision },
+      },
+    })
+  })
   const starts: string[][] = []
   async function reportDeviceTrack(uri: string, next: readonly string[]) {
     const recording = recordings.find(({ id }) => uri === `spotify:track:${id}`)
@@ -348,8 +416,14 @@ test('playing a Similar track keeps the recommendations as the playback source',
   await reportDeviceTrack(third, [])
   await playing('Third recommendation')
   expect(starts).toHaveLength(2)
-  if (!isMobile) await press(dock.getByRole('button', { name: /^Queue:/ }))
-  await press(player.getByRole('link', { name: /^Back to source:/ }))
+  const backToSimilar = player.getByRole('link', {
+    name: 'Back to source: Similar tracks',
+  })
+  if (isMobile) await backToSimilar.tap()
+  else {
+    await press(dock.getByRole('button', { name: /^Queue:/ }))
+    await backToSimilar.press('Enter')
+  }
   await expect(
     page.getByRole('tab', { name: 'Similar', exact: true }),
   ).toHaveAttribute('aria-selected', 'true')
@@ -779,7 +853,7 @@ test('a first read shows recommendations while the catalog save is pending', asy
   ).toBeEnabled()
 })
 
-test('Similar tracks use Browse layouts and open discovered track, artist and album inspectors', async ({
+test('Similar tracks use Browse layouts and the real track detail header', async ({
   page,
   isMobile,
 }) => {
@@ -829,6 +903,13 @@ test('Similar tracks use Browse layouts and open discovered track, artist and al
   await openTrackSimilar(page)
 
   const panel = page.getByRole('tabpanel', { name: 'Similar', exact: true })
+  const viewSwitch = panel.getByRole('group', { name: 'Browse views' })
+  await expect(viewSwitch.getByRole('button')).toHaveCount(4)
+  for (const [index, name] of ['Grid', 'List', 'Table', 'Detail'].entries()) {
+    await expect(
+      viewSwitch.getByRole('button').nth(index),
+    ).toHaveAccessibleName(`${name} view`)
+  }
   const tableView = panel.getByRole('button', { name: 'Table view' })
   await expect(tableView).toHaveAttribute('aria-pressed', 'true')
   const similarTable = panel.getByRole('table')
@@ -861,6 +942,10 @@ test('Similar tracks use Browse layouts and open discovered track, artist and al
   await expect(
     tableRow.getByLabel('Add track to library · Tidal Basin Edit'),
   ).toBeVisible()
+  await expect(tableRow.getByText('Unavailable', { exact: true })).toBeVisible()
+  await expect(
+    tableRow.getByRole('button', { name: 'Match Tidal Basin Edit to Spotify' }),
+  ).toHaveCount(0)
   const tableTags = tableRow.getByRole('cell').filter({
     has: page.getByRole('group', { name: 'Genres for Tidal Basin Edit' }),
   })
@@ -881,7 +966,8 @@ test('Similar tracks use Browse layouts and open discovered track, artist and al
   await expect(gridCard.locator('.ds-card-by')).toHaveText('Halden Row')
   const cardMeta = gridCard.locator('.ds-card-meta')
   if (isMobile) {
-    await expect(cardMeta).toHaveText('2025')
+    await expect(cardMeta).toContainText('2025')
+    await expect(cardMeta).not.toContainText('4:23')
     await expect(
       gridCard.getByRole('group', { name: 'Genres for Tidal Basin Edit' }),
     ).toHaveCount(0)
@@ -899,12 +985,33 @@ test('Similar tracks use Browse layouts and open discovered track, artist and al
   await expect(
     gridCard.getByLabel('Add track to library · Tidal Basin Edit'),
   ).toBeVisible()
+  await expect(gridCard.getByText('Unavailable', { exact: true })).toBeVisible()
   await gridTitle.click()
-  await expect(
-    page.getByRole('heading', { name: 'Tidal Basin Edit' }),
-  ).toBeVisible()
+  const openedTitle = page.getByRole('heading', {
+    name: 'Tidal Basin Edit',
+    exact: true,
+  })
+  await expect(openedTitle).toBeVisible()
+  const openedTrackHeader = page.locator('header.ds-detail-head').filter({
+    has: openedTitle,
+  })
+  const openedTrackLayout = await trackDetailLayout(openedTrackHeader)
   await page.goBack()
   await expect(gridView).toHaveAttribute('aria-pressed', 'true')
+
+  const detailView = panel.getByRole('button', { name: 'Detail view' })
+  await detailView.click()
+  await expect(detailView).toHaveAttribute('aria-pressed', 'true')
+  const detailHeaders = panel.locator('header.ds-detail-head')
+  const detailTitles = detailHeaders.getByRole('heading')
+  await expect(detailTitles).toHaveText(['Tidal Basin Edit', 'Northbound Echo'])
+  const detailHeader = detailHeaders.first()
+  await expect(detailHeader.getByText('4:23', { exact: true })).toBeVisible()
+  await expect(
+    detailHeader.getByRole('link', { name: /Open on Last.fm/ }),
+  ).toBeVisible()
+  await expect(panel.getByText('Unavailable', { exact: true })).toBeVisible()
+  expect(await trackDetailLayout(detailHeader)).toEqual(openedTrackLayout)
 
   const listView = panel.getByRole('button', { name: 'List view' })
   await listView.click()
@@ -929,6 +1036,7 @@ test('Similar tracks use Browse layouts and open discovered track, artist and al
   await expect(
     row.getByLabel('Add track to library · Tidal Basin Edit'),
   ).toBeVisible()
+  await expect(row.getByText('Unavailable', { exact: true })).toBeVisible()
   const more = row.getByRole('button', {
     name: 'More actions for Tidal Basin Edit',
   })
@@ -955,6 +1063,79 @@ test('Similar tracks use Browse layouts and open discovered track, artist and al
   await expect(
     page.getByRole('heading', { name: 'Tidal Basin Edit' }),
   ).toBeVisible()
+})
+
+test('Similar offers manual Spotify search beside unmatched saved track titles', async ({
+  page,
+}) => {
+  await page.route('**/api/v1/tidal/similar/tracks/*', async (route) => {
+    const response = await route.fetch()
+    const payload = z
+      .object({
+        statusCode: z.number(),
+        message: z.string(),
+        data: TidalSimilarSchema,
+      })
+      .parse(await response.json())
+    const items = payload.data.items.map((item) =>
+      item.track
+        ? {
+            ...item,
+            track: {
+              ...item.track,
+              inLibrary: true,
+              spotifyMatch: item.track.spotifyTrackId
+                ? item.track.spotifyMatch
+                : 'unmatched',
+            },
+          }
+        : item,
+    )
+    await route.fulfill({
+      response,
+      json: { ...payload, data: { ...payload.data, items } },
+    })
+  })
+  await page.route('**/api/v1/spotify/tracks/search/*', async (route) => {
+    expect(route.request().method()).toBe('GET')
+    await route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: SpotifyTrackSearchSchema.parse({
+          job: null,
+          query: '',
+          candidates: [],
+        }),
+      },
+    })
+  })
+  await openTrackSimilar(page)
+  const panel = page.getByRole('tabpanel', { name: 'Similar', exact: true })
+  const match = panel.getByRole('button', {
+    name: 'Match Tidal Basin Edit to Spotify',
+  })
+  for (const name of ['Table', 'List', 'Grid', 'Detail']) {
+    await panel.getByRole('button', { name: `${name} view` }).click()
+    const title = panel
+      .locator(name === 'Detail' ? '.ds-detail-title' : '.ds-cell-id')
+      .filter({ hasText: 'Tidal Basin Edit' })
+    await expect(
+      title.getByRole('button', { name: 'Match Tidal Basin Edit to Spotify' }),
+    ).toBeVisible()
+    await expect(
+      panel.getByRole('button', { name: 'Match Northbound Echo to Spotify' }),
+    ).toHaveCount(0)
+  }
+  await match.click()
+  const dialog = page.getByRole('dialog', { name: 'Spotify track search' })
+  await expect(
+    dialog.getByRole('searchbox', { name: 'Search Spotify' }),
+  ).toHaveValue(/Tidal Basin Edit/)
+  await dialog
+    .getByRole('button', { name: 'Close Spotify track search' })
+    .click()
+  await expect(dialog).toBeHidden()
 })
 
 test('a discovered artist opened from Similar shows the native Spotify ID in Sources', async ({
@@ -992,10 +1173,14 @@ test('Similar albums and tracks remember their views independently', async ({
   await openTrackSimilar(page)
   await list.click()
   await expect(list).toHaveAttribute('aria-pressed', 'true')
+  await detail.click()
+  await expect(detail).toHaveAttribute('aria-pressed', 'true')
+  await expect(list).toHaveAttribute('aria-pressed', 'false')
 
   await page.goto('/albums/pv-album-01')
   await similar.click()
   await expect(detail).toHaveAttribute('aria-pressed', 'true')
+  await expect(list).toHaveCount(0)
   await expect(albumTitle).toBeVisible()
   await grid.click()
   await expect(grid).toHaveAttribute('aria-pressed', 'true')
@@ -1010,7 +1195,17 @@ test('Similar albums and tracks remember their views independently', async ({
   await similar.click()
   await expect(table).toHaveAttribute('aria-pressed', 'true')
 
-  await openTrackSimilar(page)
+  await page.goto(similarSeedPath)
+  await similar.click()
+  await expect(detail).toHaveAttribute('aria-pressed', 'true')
+  await expect(
+    panel.getByRole('heading', { name: 'Tidal Basin Edit' }),
+  ).toBeVisible()
+  await list.click()
+  await expect(list).toHaveAttribute('aria-pressed', 'true')
+  await expect(detail).toHaveAttribute('aria-pressed', 'false')
+  await page.reload()
+  await similar.click()
   await expect(list).toHaveAttribute('aria-pressed', 'true')
   await expect(
     panel.getByRole('link', { name: 'Tidal Basin Edit', exact: true }),

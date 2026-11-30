@@ -41,6 +41,8 @@
       '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/>',
     grid: '<rect x="4" y="4" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1"/>',
     list: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
+    detail:
+      '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/>',
     table:
       '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 10h17M3.5 15h17M10 4.5v15"/>',
     columns:
@@ -819,7 +821,9 @@
     const art = o.linked
       ? `<a href="#" aria-label="Open details for ${name}">${cover}</a>`
       : cover
-    const title = o.linked ? `<a href="#">${name}</a>` : name
+    const title =
+      (o.linked ? `<a href="#">${name}</a>` : name) +
+      (o.titleAction ? ` ${o.titleAction}` : '')
     const lead =
       art && o.play
         ? `<div class="ds-detail-side">${art}<div class="ds-detail-play">${o.play}</div></div>`

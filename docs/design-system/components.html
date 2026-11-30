@@ -175,6 +175,7 @@
           playlists: [],
           tags: track.genres || [],
           hasDetail: index < 5,
+          needsMatch: index === 3,
           duration: ['3:45', '4:20', '5:13', '2:58', '4:31', '3:40', '5:02'][
             index
           ],
@@ -192,6 +193,20 @@
         `<div class="ds-filterline">${views}<span class="ds-toolbar-count">${simCounts(list)}</span>${btn('', { icon: 'refresh', size: 'xs', variant: 'ghost', aria: 'Read again from TIDAL', title: 'Read again from TIDAL · updated 2026-11-20' })}</div>`
       const simEmbedded = (html) =>
         `<div style="margin-inline:calc(var(--ds-gutter) * -1)">${html}</div>`
+      const simViews = [...D.VIEWS, { icon: 'detail', label: 'Detail' }]
+      const simMatch = (track) =>
+        track.needsMatch
+          ? btn('', {
+              icon: 'search',
+              size: 'xs',
+              variant: 'ghost',
+              aria: `Match ${track.title} to Spotify`,
+            })
+          : ''
+      const simUnavailable = (track) =>
+        track.needsMatch ||
+        track.state === 'none' ||
+        track.state === 'unsearched'
       const similar = (list, o = {}) => {
         if (list[0]?.kind !== 'track')
           return simEmbedded(simSummary(list) + simList(list, o))
@@ -213,10 +228,18 @@
             const title = r.hasDetail
               ? `<a class="ds-cell-title" href="#">${D.esc(r.title)}</a>`
               : `<span class="ds-cell-title">${D.esc(r.title)}</span>`
-            return `<span class="ds-cell-id">${D.thumb(r)}${title}${D.libraryAction('track', r.title, { saved: r.state === 'library', short: true })}${play('row', { disabled: r.state === 'none' || r.state === 'unsearched', more: true })}</span>`
+            return `<span class="ds-cell-id">${D.thumb(r)}${title}${simMatch(r)}${D.libraryAction('track', r.title, { saved: r.state === 'library', short: true })}${play('row', { disabled: simUnavailable(r), more: true })}</span>`
           },
         }
-        return `${simSummary(list, seg(D.VIEWS, 2, { label: 'Browse views' }))}<div class="ds-table-wrap">${table(columns, list, { layout: 'fixed' })}</div>`
+        const artists = columns[1]
+        columns[1] = {
+          ...artists,
+          c: (r) =>
+            simUnavailable(r)
+              ? `<span class="ds-cell-lines"><span class="ds-truncate">${artists.c(r)}</span><span class="ds-cell-note">Unavailable</span></span>`
+              : artists.c(r),
+        }
+        return `${simSummary(list, seg(simViews, 2, { label: 'Browse views' }))}<div class="ds-table-wrap">${table(columns, list, { layout: 'fixed' })}</div>`
       }
       const simAlbumHead = (o = {}) =>
         D.detailHead({
@@ -1420,9 +1443,10 @@
               `<div class="g-inspectors">${simFrame(simAlbumDrawer(similar(SIM_ALBUMS, { hover: 1 })), 800)}${simFrame(simTrackDrawer(similar(SIM_TRACKS)), 800)}</div>` +
               g.rules([
                 '<b>A Similar tab after Overview</b> in the album and track drawers. Album: Overview · Similar · Listening · Sources · Edit. Track: Overview · Similar · Sources.',
-                'Keep suggestions in TIDAL’s order. Similar tracks use Tracks Browse Table, List and Grid. Albums use compact rows in Detail.',
+                'Keep suggestions in TIDAL’s order. Similar tracks use Tracks Browse Table, List and Grid. Their fourth view, Detail, uses the track inspector header. Albums use compact rows in Detail.',
                 'Track artwork and titles open identified tracks. In List, artists and album share the second line. Show up to two tags and count the rest. Compact cards omit tags and the secondary value.',
                 'Keep Add beside the track title. Play, Queue and More use their Browse positions. More opens service links and library match evidence.',
+                'Show Unavailable when a track cannot play. The search icon beside an unmatched library track’s title opens manual Spotify search.',
                 'Album suggestions show their playback status, artists and year. <b>In library</b> (Pressure Systems) opens the library album from the title.',
                 '<b>On Spotify</b> (Night Shift Utopia): the title is text and the play pair plays or queues it on Spotify. The service link opens it on Spotify.',
                 '<b>Not on Spotify</b> (Concrete Bloom): reserve the play pair’s space so titles line up. The service link opens it on TIDAL.',
@@ -1430,6 +1454,20 @@
                 '<b>The line above the list</b> counts the suggestions. For albums it includes playback status counts. The refresh button reads from TIDAL again and gives the date of the last read in its title.',
                 '<b>Nothing plays</b> until Play or Add to queue is pressed.',
               ]) +
+              g.sub('Track Detail') +
+              g.spec(
+                D.detailHead({
+                  item: SIM_TRACKS[3],
+                  linked: true,
+                  kind: 'Track',
+                  titleAction: simMatch(SIM_TRACKS[3]),
+                  by: `by <a href="#">${SIM_TRACKS[3].by}</a> · on <a href="#">${SIM_TRACKS[3].album}</a>`,
+                  facts: [SIM_TRACKS[3].duration],
+                  play: play('header', { disabled: true }),
+                  links: D.logoLinks(['tidal']),
+                  actions: D.headActions(),
+                }) + '<span class="ds-cell-note">Unavailable</span>',
+              ) +
               g.sub('States') +
               `<div class="g-cols">${simStates.map(([html, caption]) => `<div>${g.spec(html)}<p class="ds-muted">${caption}</p></div>`).join('')}</div>` +
               g.rules([

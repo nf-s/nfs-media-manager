@@ -5,14 +5,18 @@ import { createPortal } from 'react-dom'
 import { Search } from 'lucide-react'
 import type { TrackListItem } from '@repo/schemas/tracks'
 import { Button } from '@repo/ui/components/ui/button'
-import { SpotifyTrackSearchReview } from './spotify-track-search'
+import {
+  SpotifyTrackSearchReview,
+  type SearchTrack,
+} from './spotify-track-search'
 
 export function TrackSpotifyMatchAction({
   track,
   hasAlternate,
   onMatched,
 }: {
-  track: TrackListItem
+  track: SearchTrack &
+    Pick<TrackListItem, 'inLibrary' | 'spotifyTrackId' | 'spotifyMatch'>
   hasAlternate?: boolean
   onMatched?: (id: string) => void
 }) {
