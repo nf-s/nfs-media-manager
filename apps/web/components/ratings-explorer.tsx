@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { useIsFetching, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, ListFilter, SlidersHorizontal } from 'lucide-react'
 import { normalizeTagName } from '@repo/schemas/tags'
 import {
@@ -19,6 +19,7 @@ import {
 } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatCount } from '@repo/ui/lib/format'
+import { useQueriesFetching } from '@/hooks/useQueryFetching'
 import { rankingKey, ratingSourcesKey } from '@/utils/ratings-explorer-api'
 import { ratingChartsKey } from '@/utils/ratings-explorer-charts-api'
 import {
@@ -119,7 +120,7 @@ function Explorer({ library }: { library: Library }) {
       : view === 'sources'
         ? ratingSourcesKey(shared)
         : ratingChartsKey(view, shared, axes)
-  const fetching = useIsFetching({ queryKey: activeKey })
+  const fetching = useQueriesFetching(activeKey)
   const first = client.getQueryState<{ total: number; libraryTotal: number }>(
     view === 'ranking' ? [...activeKey, 1] : activeKey,
   )

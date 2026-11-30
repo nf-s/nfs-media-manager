@@ -1,10 +1,11 @@
 'use client'
 
 import { ReadButton } from '@/components/read-button'
-import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { MouseEvent, ReactNode } from 'react'
 import { SpotifyAlbumReferenceResultSchema } from '@repo/schemas/spotify-album-reference'
 import { State } from '@repo/ui/components/ds/feedback'
+import { useQueryFetching } from '@/hooks/useQueryFetching'
 import { fetchApiData } from '@/utils/api'
 import { detailPageHref, type DetailTarget } from '@/utils/detail-inspector'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
@@ -106,11 +107,11 @@ export function SpotifyAlbumReferenceLink({
   onNavigate?: () => void
 }) {
   const inspector = useDetailInspector()
-  const opening =
-    useIsFetching({
-      queryKey: ['spotify-album-reference', trackId, spotifyAlbumId ?? null],
-      exact: true,
-    }) > 0
+  const opening = useQueryFetching([
+    'spotify-album-reference',
+    trackId,
+    spotifyAlbumId ?? null,
+  ])
   const target: DetailTarget = {
     kind: 'spotify-album-reference',
     id: trackId,

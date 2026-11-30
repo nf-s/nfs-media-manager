@@ -110,7 +110,7 @@ jobs:
         run: >-
           apps/server/node_modules/.bin/tsx
           --tsconfig apps/web/tsconfig.test.json
-          --test apps/web/components/*.test.ts apps/web/components/*.test.tsx apps/web/hooks/*.test.ts apps/web/utils/*.test.ts
+          --test apps/web/components/*.test.ts apps/web/components/*.test.tsx apps/web/hooks/*.test.ts apps/web/hooks/*.test.tsx apps/web/utils/*.test.ts
 
   checks:
     if: always()

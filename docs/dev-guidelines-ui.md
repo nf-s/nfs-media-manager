@@ -4,6 +4,7 @@
 
 - `apps/web` uses `Next.js App Router`.
 - Client-side data fetching goes through `TanStack Query`.
+- Do not use `useIsFetching`. It is called for every event of the query cache (each render, mount and unmount of a query hook emits one) and scans the whole cache each time, in the timer queue that delivers query results; one per list row delays every result by seconds. Use `useQueryFetching` for one query or `useQueriesFetching` for a key prefix, from [`apps/web/hooks/useQueryFetching.ts`](../apps/web/hooks/useQueryFetching.ts). A new subscriber to the query cache must do nothing for an event about a query it does not watch.
 - The [design system](design-system/README.md) is the only source of interface design. Build screens from the shared components in [`packages/ui/src/components/ds`](../packages/ui/src/components/ds) and [`packages/ui/src/components/ui`](../packages/ui/src/components/ui), styled only with the `--ds-*` tokens in [`tokens.css`](../packages/ui/src/design-system/tokens.css). The stylesheets in `packages/ui/src/styles` hold page layout only, and dates, times, counts and durations are formatted by [`packages/ui/src/lib/format.ts`](../packages/ui/src/lib/format.ts). A new visual element or variant follows the approval process in [AGENTS.md](../AGENTS.md).
 
 ## Page Pattern
