@@ -142,6 +142,7 @@ const libraryMatchLabels = {
   isrc: 'ISRC',
   upc: 'UPC',
   'spotify-id': 'Spotify ID',
+  'musicbrainz-core': 'MusicBrainz Core',
 }
 const TIDAL_TRACKS = { one: 'TIDAL track', other: 'TIDAL tracks' }
 

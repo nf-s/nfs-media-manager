@@ -7,8 +7,14 @@ import type { db } from '@/lib/db'
 import type { SpotifySavedPageSchema } from '@/lib/spotify-api'
 import { parseOptionalDate } from '@/lib/media-utils'
 import { spotifyReleaseObservation } from '@/lib/music-provider-discoveries'
-import { observeMusicDiscovery } from './music-provider-observations'
-import type { CatalogOrigin } from './catalog-discoveries'
+import {
+  observeCatalogMedia,
+  observeCatalogOccurrence,
+  type CatalogMedia,
+  type CatalogOrigin,
+  type resolveDiscoveryReferences,
+} from './catalog-discoveries'
+import { discoveryCoreBasis } from './catalog-core-discoveries'
 import type { z } from 'zod'
 import { observeSpotifyArtistAlbumPage } from './spotify-artist-album-discoveries'
 import { lockLibraryTrackWrites } from './album-library-tracks'
@@ -19,14 +25,9 @@ import {
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
-/** Retain permitted media facts from a preview, independent of saved dates and file names. */
-export async function observeAlbumImportCandidate(
-  tx: Transaction,
+export function albumImportDiscovery(
   candidate: z.infer<typeof AlbumImportCandidateSchema>,
-  origin: CatalogOrigin,
-  ordinal: number,
-  previewScope: string,
-) {
+): CatalogMedia {
   const { provider, result } = candidate
   const { normalized } = result
   const keys = albumCandidateKeys(candidate)
@@ -34,32 +35,89 @@ export async function observeAlbumImportCandidate(
     .find((key) => key.startsWith('spotify:'))
     ?.slice('spotify:'.length)
   const upc = normalized.references.find(
-    ({ referenceType }) => referenceType === 'upc',
+    ({ referenceType }) => referenceType === 'upc' || referenceType === 'ean',
   )?.externalId
-  return observeMusicDiscovery(
-    tx,
-    {
-      kind: 'album',
-      provider: spotifyId ? 'spotify' : provider,
-      referenceType: spotifyId ? 'spotify' : 'file-album',
-      externalId: spotifyId,
-      provisionalKey: JSON.stringify([
-        previewScope,
-        albumCandidateNameKey(candidate),
-        upc,
-      ]),
-      title: normalized.mediaPatch?.title ?? 'Untitled album',
-      ordinal,
-      relationship: 'preview_album',
-      url: spotifyId
-        ? `https://open.spotify.com/album/${spotifyId}`
+  const spotifyUrl = spotifyId
+    ? `https://open.spotify.com/album/${spotifyId}`
+    : undefined
+  return {
+    kind: 'album',
+    provider: spotifyId ? 'spotify' : provider,
+    referenceType: spotifyId ? 'spotify' : 'file-album',
+    externalId: spotifyId,
+    title: normalized.mediaPatch?.title ?? 'Untitled album',
+    releaseDate: parseOptionalDate(normalized.mediaPatch?.releaseDate),
+    spotifyUrl,
+    credits: normalized.credits
+      .filter(({ role }) => role === 'artist')
+      .map(({ name }) => ({ name })),
+    referenceMetadata:
+      upc || spotifyUrl
+        ? { ...(spotifyUrl && { url: spotifyUrl }), ...(upc && { upc }) }
         : undefined,
-      credits: normalized.credits
-        .filter(({ role }) => role === 'artist')
-        .map(({ name }) => ({ name })),
-      details: upc ? { upc } : undefined,
+  }
+}
+
+/** Retain permitted media facts from a preview, independent of saved dates and file names. */
+export async function observeAlbumImportCandidate(
+  tx: Transaction,
+  candidate: z.infer<typeof AlbumImportCandidateSchema>,
+  origin: CatalogOrigin,
+  ordinal: number,
+  previewScope: string,
+  media = albumImportDiscovery(candidate),
+  preloaded?: Awaited<ReturnType<typeof resolveDiscoveryReferences>>,
+  preloadedWithoutNative?: { id?: string },
+) {
+  const upc = media.referenceMetadata?.upc
+  const observation: CatalogOrigin = {
+    ...origin,
+    occurrenceKey: JSON.stringify([
+      origin.occurrenceKey,
+      origin.position,
+      media.provider,
+      media.referenceType,
+      media.externalId,
+      null,
+    ]),
+    relationshipRole: 'preview_album',
+    position: ordinal,
+    details: {
+      ...origin.details,
+      ...(upc ? { upc } : {}),
+      ...(media.spotifyUrl ? { url: media.spotifyUrl } : {}),
     },
-    origin,
+  }
+  media.provisionalKey = JSON.stringify([
+    previewScope,
+    albumCandidateNameKey(candidate),
+    upc,
+  ])
+  const refs = media.externalId
+    ? preloaded?.get(media.externalId)?.references
+    : undefined
+  const reusedId =
+    refs?.size === 1 ? refs.values().next().value : preloadedWithoutNative?.id
+  const core = reusedId && discoveryCoreBasis(media, reusedId)
+  if (reusedId && core) {
+    // A preview can show an existing candidate without accepting its new identity.
+    await observeCatalogOccurrence(
+      tx,
+      { kind: 'album', id: reusedId },
+      {
+        ...observation,
+        details: { ...observation.details, musicbrainzCore: core },
+      },
+    )
+    return reusedId
+  }
+  return observeCatalogMedia(
+    tx,
+    media,
+    observation,
+    undefined,
+    preloaded,
+    preloadedWithoutNative,
   )
 }
 
@@ -110,7 +168,11 @@ export async function observeSavedAlbumReleases(
       artworkUrl: release.artworkUrl,
       releaseDate: parseOptionalDate(release.date) ?? undefined,
       trackCount: release.trackCount,
-      upc: release.upc,
+      upc:
+        release.upc ??
+        (typeof release.details?.ean === 'string'
+          ? release.details.ean
+          : undefined),
       details: release.details,
       credits: (release.credits ?? []).flatMap(({ name, externalId }) =>
         externalId ? [{ name, externalId }] : [],

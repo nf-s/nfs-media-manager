@@ -59,7 +59,12 @@ export async function shareSimilarReferences(
       key && kind === 'album' ? upcVariants(key) : key ? [key] : []
     return [...new Set([item.catalogMediaItemId, item.library?.id])].flatMap(
       (id) =>
-        id
+        id &&
+        !(id === item.catalogMediaItemId && item.catalogCoreMatched) &&
+        !(
+          id === item.library?.id &&
+          item.libraryMatch?.basis === 'musicbrainz-core'
+        )
           ? [
               {
                 id,

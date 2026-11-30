@@ -40,7 +40,17 @@ import {
   spotifyTrackBilling,
   replaceSpotifyArtistCredits,
 } from './spotify-artist-credits'
-import { observeCatalogOccurrence } from './catalog-discoveries'
+import {
+  observeCatalogOccurrence,
+  resolveCatalogReferences,
+} from './catalog-discoveries'
+import {
+  discoveryCoreBasis,
+  discoveryCoreBlocked,
+  markCoreSpotifyProjections,
+  recordDiscoveryCoreMatch,
+  resolveSpotifyRecordingGaps,
+} from './catalog-core-discoveries'
 import { latestCatalogResponseId } from './music-catalog-observations'
 import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
 import { getLastfmAccount } from './lastfm-scrobbles'
@@ -596,10 +606,7 @@ const SpotifyTrackCandidateRowsSchema = z.array(
 /** Exact Spotify IDs win, then a uniquely corroborated album recording can gain an ID. */
 export async function resolveSpotifyTrackIds(
   tx: Pick<Transaction, 'execute'>,
-  tracks: Pick<
-    SpotifyLibraryTrack,
-    'spotifyTrackId' | 'spotifyAlbumId' | 'title' | 'artists' | 'albumName'
-  >[],
+  tracks: SpotifyTrackMatchInput[],
   {
     choosingOneCandidate = false,
     memberTargets = false,
@@ -607,11 +614,12 @@ export async function resolveSpotifyTrackIds(
 ) {
   if (!tracks.length) return new Map<string, string>()
   const incoming = tracks.map(
-    ({ spotifyTrackId, spotifyAlbumId, title, artists }) => ({
+    ({ spotifyTrackId, spotifyAlbumId, title, artists, durationSec }) => ({
       spotifyTrackId,
       spotifyAlbumId,
       title,
       artists,
+      durationSec,
     }),
   )
   const candidates = SpotifyTrackCandidateRowsSchema.parse(
@@ -620,7 +628,7 @@ export async function resolveSpotifyTrackIds(
       select r."spotifyTrackId" as spotify_track_id, existing.media_item_id as existing_id,
         possible.id as album_recording_id, possible.album_title, possible.known_album_id, possible.same_album_id
       from jsonb_to_recordset(${JSON.stringify(incoming)}::jsonb)
-        as r("spotifyTrackId" text, "spotifyAlbumId" text, title text, artists text[])
+        as r("spotifyTrackId" text, "spotifyAlbumId" text, title text, artists text[], "durationSec" integer)
       left join library_track existing on existing.spotify_track_id = r."spotifyTrackId"
         and (not ${memberTargets} or exists (
           select 1 from media_item m where m.id = existing.media_item_id and m.in_library))
@@ -629,13 +637,19 @@ export async function resolveSpotifyTrackIds(
           (
             al.spotify_url ~ '/album/[A-Za-z0-9]{22}([/?#]|$)'
             or exists (select 1 from provider_reference ref where ref.media_item_id = am.id
-              and (ref.reference_type = 'spotify' or (ref.provider = 'spotify' and ref.reference_type = 'album')))
+              and (ref.reference_type = 'spotify' or (ref.provider = 'spotify' and ref.reference_type = 'album'))
+              and ref.metadata->>'rejected' is distinct from 'true'
+              and ref.metadata->>'verified' is distinct from 'false'
+              and ref.metadata->>'superseded' is distinct from 'true')
           ) as known_album_id,
           (
             al.spotify_url ~ ('/album/' || r."spotifyAlbumId" || '([/?#]|$)')
             or exists (select 1 from provider_reference ref where ref.media_item_id = am.id
               and ref.external_id = r."spotifyAlbumId"
-              and (ref.reference_type = 'spotify' or (ref.provider = 'spotify' and ref.reference_type = 'album')))
+              and (ref.reference_type = 'spotify' or (ref.provider = 'spotify' and ref.reference_type = 'album'))
+              and ref.metadata->>'rejected' is distinct from 'true'
+              and ref.metadata->>'verified' is distinct from 'false'
+              and ref.metadata->>'superseded' is distinct from 'true')
           ) as same_album_id
         from media_item mi
         join library_track lt on lt.media_item_id = mi.id
@@ -645,7 +659,10 @@ export async function resolveSpotifyTrackIds(
         where mi.media_type = 'track' and mi.metadata->>'legacyHidden' is distinct from 'true'
           and (not ${memberTargets} or (mi.in_library and am.in_library))
           and lower(mi.title) = lower(r.title)
+          and (lt.duration_sec is null or r."durationSec" is null or abs(lt.duration_sec - r."durationSec") <= 2)
           and lt.spotify_track_id is null
+          and not exists (select 1 from musicbrainz_core_match core
+            where core.media_item_id = mi.id and core.status = 'dismissed')
           and not exists (select 1 from track other
             where other.album_media_item_id = t.album_media_item_id and other.position <> t.position
               and lower(regexp_replace(trim(other.title), '[[:space:]]+', ' ', 'g'))
@@ -696,6 +713,103 @@ export async function resolveSpotifyTrackIds(
     } else if (spotifyId && !other) ids.set(spotifyId, recording)
   }
   return ids
+}
+
+type SpotifyTrackMatchInput = Pick<
+  SpotifyLibraryTrack,
+  'spotifyTrackId' | 'spotifyAlbumId' | 'title' | 'artists' | 'albumName'
+> & { durationSec?: number | null }
+
+/** Resolve recording identities at the import boundary, under the library writer lock. */
+export async function resolveSpotifyImportRecordings(
+  tx: Transaction,
+  tracks: (SpotifyTrackMatchInput & {
+    durationSec: number | null
+    isrc: string | null
+  })[],
+) {
+  const ids = new Map<string, string>()
+  const blocked = new Set<string>()
+  const preserved = new Set<string>()
+  const candidates = new Map<string, string[]>()
+  for (let start = 0; start < tracks.length; start += WRITE_BATCH) {
+    const batch = tracks.slice(start, start + WRITE_BATCH)
+    const exact = await tx
+      .select({
+        id: libraryTrack.mediaItemId,
+        spotifyId: libraryTrack.spotifyTrackId,
+      })
+      .from(libraryTrack)
+      .where(
+        inArray(
+          libraryTrack.spotifyTrackId,
+          batch.map((track) => track.spotifyTrackId),
+        ),
+      )
+    for (const { id, spotifyId } of exact) if (spotifyId) ids.set(spotifyId, id)
+    const references = await resolveCatalogReferences(
+      tx,
+      batch
+        .filter((track) => !ids.has(track.spotifyTrackId))
+        .map((track) => ({
+          kind: 'track',
+          provider: 'spotify',
+          referenceType: 'track',
+          externalId: track.spotifyTrackId,
+          title: track.title,
+        })),
+    )
+    for (const [native, match] of references) {
+      if (match.references.size > 1 || match.blocked.size) blocked.add(native)
+      const id =
+        match.references.size === 1
+          ? match.references.values().next().value
+          : undefined
+      if (id && !blocked.has(native))
+        candidates.set(id, [...(candidates.get(id) ?? []), native])
+    }
+  }
+  if (candidates.size) {
+    const available = await tx
+      .select({ id: mediaItem.id })
+      .from(mediaItem)
+      .innerJoin(libraryTrack, eq(libraryTrack.mediaItemId, mediaItem.id))
+      .where(
+        and(
+          inArray(mediaItem.id, [...candidates.keys()]),
+          isNull(libraryTrack.spotifyTrackId),
+          sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
+        ),
+      )
+    for (const { id } of available) {
+      const [native, other] = candidates.get(id) ?? []
+      if (native && !other) {
+        ids.set(native, id)
+        preserved.add(id)
+      }
+    }
+    for (const natives of candidates.values())
+      for (const native of natives) if (!ids.has(native)) blocked.add(native)
+  }
+  const discoveries = await resolveSpotifyRecordingGaps(
+    tx,
+    tracks.filter((track) => !blocked.has(track.spotifyTrackId)),
+    ids,
+  )
+  for (const { externalId } of discoveries) {
+    const id = ids.get(externalId)
+    if (id) preserved.add(id)
+  }
+  for (const media of discoveries)
+    if (discoveryCoreBlocked(media)) blocked.add(media.externalId)
+  const claimed = new Set(ids.values())
+  const unclaimed = tracks.filter(
+    (track) =>
+      !blocked.has(track.spotifyTrackId) && !ids.has(track.spotifyTrackId),
+  )
+  for (const [native, id] of await resolveSpotifyTrackIds(tx, unclaimed))
+    if (!claimed.has(id)) ids.set(native, id)
+  return { ids, discoveries, preserved }
 }
 
 /** The earliest library addition across tracks, albums, playlists and scrobbles. */
@@ -779,7 +893,20 @@ async function storeImport(
     }
     const observeOnly =
       target.source === 'spotify' && target.observeOnly === true
-    const knownIds = await resolveSpotifyTrackIds(tx, tracks)
+    const {
+      ids: knownIds,
+      discoveries: coreInputs,
+      preserved,
+    } = await resolveSpotifyImportRecordings(tx, tracks)
+    await markCoreSpotifyProjections(
+      tx,
+      coreInputs.flatMap((media) => {
+        const id = knownIds.get(media.externalId)
+        return id && discoveryCoreBasis(media, id)
+          ? [{ kind: 'track', id, externalId: media.externalId }]
+          : []
+      }),
+    )
     const idForTrack = (id: string) =>
       knownIds.get(id) ?? spotifyTrackItemId(id)
     await context.activity('Saving track details', {
@@ -793,11 +920,16 @@ async function storeImport(
       const isConfirmed = sql<boolean>`
         ${mediaItem.metadata} #>> '{spotifyTrackSearch,spotifyTrackId}' = ${libraryTrack.spotifyTrackId}
       `
+      const hasCoreEvidence = sql<boolean>`(${mediaItem.sourceLabel} is distinct from 'spotify' and exists (
+        select 1 from musicbrainz_core_match core where core.media_item_id = ${mediaItem.id}
+      ))`
       const known = await tx
         .select({
           id: mediaItem.id,
           spotifyTrackId: libraryTrack.spotifyTrackId,
           confirmed: sql<boolean>`coalesce(${isConfirmed}, false)`,
+          hasCoreEvidence,
+          hasArtists: sql<boolean>`exists (select from media_credit c where c.media_item_id = ${mediaItem.id} and c.role = 'artist')`,
           artistCredits: sql<unknown>`${mediaItem.metadata}->'spotifyArtistCredits'`,
           artistBilling: sql<unknown>`${mediaItem.metadata}->'spotifyArtistBilling'`,
         })
@@ -806,11 +938,18 @@ async function storeImport(
         .where(
           and(
             inArray(
-              libraryTrack.spotifyTrackId,
-              batch.map(({ spotifyTrackId }) => spotifyTrackId),
+              mediaItem.id,
+              batch.map(({ spotifyTrackId }) => idForTrack(spotifyTrackId)),
             ),
             or(
               isConfirmed,
+              hasCoreEvidence,
+              inArray(
+                mediaItem.id,
+                batch
+                  .map((track) => idForTrack(track.spotifyTrackId))
+                  .filter((id) => preserved.has(id)),
+              ),
               inArray(
                 libraryTrack.spotifyTrackId,
                 batch
@@ -824,7 +963,19 @@ async function storeImport(
         known.filter(({ confirmed }) => confirmed).map(({ id }) => id),
       )
       const priorBilling = new Map(known.map((track) => [track.id, track]))
-      const preserveReviewed = inArray(mediaItem.id, [...confirmedIds])
+      const bridged = new Set(
+        batch.flatMap(({ spotifyTrackId }) => {
+          const id = idForTrack(spotifyTrackId)
+          return preserved.has(id) || priorBilling.get(id)?.hasCoreEvidence
+            ? [id]
+            : []
+        }),
+      )
+      const preserveReviewed = inArray(mediaItem.id, [
+        ...bridged,
+        ...confirmedIds,
+      ])
+      const preserveRecording = inArray(libraryTrack.mediaItemId, [...bridged])
       const items = batch.map((track): typeof mediaItem.$inferInsert => {
         const id = idForTrack(track.spotifyTrackId)
         return {
@@ -854,7 +1005,8 @@ async function storeImport(
             title: sql`case when ${preserveReviewed} then ${mediaItem.title} else excluded.title end`,
             artworkUrl: sql`case when ${preserveReviewed} then ${mediaItem.artworkUrl} else excluded.artwork_url end`,
             sourceLabel: sql`case when ${preserveReviewed} then ${mediaItem.sourceLabel} else excluded.source_label end`,
-            metadata: sql`coalesce(${mediaItem.metadata}, '{}'::jsonb) || excluded.metadata`,
+            metadata: sql`case when ${inArray(mediaItem.id, [...bridged])} then ${mediaItem.metadata}
+              else coalesce(${mediaItem.metadata}, '{}'::jsonb) || excluded.metadata end`,
             releaseDate: sql`case when ${preserveReviewed} then ${mediaItem.releaseDate} else excluded.release_date end`,
             updatedAt: new Date(),
             inLibrary: sql`${mediaItem.inLibrary} or excluded.in_library`,
@@ -893,39 +1045,46 @@ async function storeImport(
             set: {
               spotifyTrackId: sql`excluded.spotify_track_id`,
               spotifyUrl: sql`excluded.spotify_url`,
-              isrc: sql`coalesce(excluded.isrc, ${libraryTrack.isrc})`,
-              durationSec: sql`excluded.duration_sec`,
-              albumName: sql`excluded.album_name`,
-              spotifyAlbumId: sql`excluded.spotify_album_id`,
+              isrc: sql`case when ${preserveRecording} then coalesce(${libraryTrack.isrc}, excluded.isrc) else coalesce(excluded.isrc, ${libraryTrack.isrc}) end`,
+              durationSec: sql`case when ${preserveRecording} then coalesce(${libraryTrack.durationSec}, excluded.duration_sec) else excluded.duration_sec end`,
+              albumName: sql`case when ${preserveRecording} then coalesce(${libraryTrack.albumName}, excluded.album_name) else excluded.album_name end`,
+              spotifyAlbumId: sql`case when ${preserveRecording} then coalesce(${libraryTrack.spotifyAlbumId}, excluded.spotify_album_id) else excluded.spotify_album_id end`,
               updatedAt: new Date(),
             },
           })
         await replaceSpotifyTrackCredits(
           tx,
-          imports.map((track) => {
-            const id = idForTrack(track.spotifyTrackId)
-            const prior = priorBilling.get(id)
-            const stored = StoredSpotifyArtistCreditsSchema.safeParse(
-              prior?.artistCredits,
-            ).data
-            const billing = StoredSpotifyArtistBillingSchema.safeParse(
-              prior?.artistBilling,
-            ).data
-            const storedNames = [
-              ...new Set((billing ?? stored)?.map(({ name }) => name)),
-            ]
-            const useStored =
-              !track.artistCredits.length &&
-              prior?.spotifyTrackId === track.spotifyTrackId &&
-              storedNames.length === track.artists.length &&
-              storedNames.every((name, index) => name === track.artists[index])
-            return {
-              id,
-              artists: track.artists,
-              artistCredits: useStored ? stored : track.artistCredits,
-              artistBilling: useStored ? billing : track.artistBilling,
-            }
-          }),
+          imports
+            .filter((track) => {
+              const id = idForTrack(track.spotifyTrackId)
+              return !bridged.has(id) || !priorBilling.get(id)?.hasArtists
+            })
+            .map((track) => {
+              const id = idForTrack(track.spotifyTrackId)
+              const prior = priorBilling.get(id)
+              const stored = StoredSpotifyArtistCreditsSchema.safeParse(
+                prior?.artistCredits,
+              ).data
+              const billing = StoredSpotifyArtistBillingSchema.safeParse(
+                prior?.artistBilling,
+              ).data
+              const storedNames = [
+                ...new Set((billing ?? stored)?.map(({ name }) => name)),
+              ]
+              const useStored =
+                !track.artistCredits.length &&
+                prior?.spotifyTrackId === track.spotifyTrackId &&
+                storedNames.length === track.artists.length &&
+                storedNames.every(
+                  (name, index) => name === track.artists[index],
+                )
+              return {
+                id,
+                artists: track.artists,
+                artistCredits: useStored ? stored : track.artistCredits,
+                artistBilling: useStored ? billing : track.artistBilling,
+              }
+            }),
         )
       }
       await context.activity('Saving track details', {
@@ -1000,6 +1159,13 @@ async function storeImport(
         unit: 'pages',
       })
     }
+    for (const media of coreInputs)
+      await recordDiscoveryCoreMatch(
+        tx,
+        media,
+        idForTrack(media.externalId),
+        jobId,
+      )
     await context.activity('Checking tracks removed from playlists')
     const removed = await removeOrphanTracks(tx)
     await context.activity('Updating track added dates')

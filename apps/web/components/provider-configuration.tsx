@@ -242,36 +242,49 @@ export default function ProviderConfiguration({
   const capabilities = [
     provider.supportsScrape ? 'Scraping' : null,
     provider.supportsLegacyImport ? 'Legacy imports' : null,
+    provider.matchMediaTypes?.length ? 'Find match' : null,
   ].filter((value) => value !== null)
   return (
     <>
       {provider.rateLimit.configurableRequestBudget && (
         <RequestBudgetForm key={provider.id} provider={provider} />
       )}
-      <Section title="Request limits">
-        <KeyValues items={requestLimits} />
-        <p className="ds-help">
-          Five consecutive unexpected failures stop queued work. Serial metadata
-          GET requests can make up to three attempts total on HTTP 502, 503 or
-          504. Requests time out after 15 seconds by default and responses are
-          limited to 10 MiB.
-        </p>
-      </Section>
-      {provider.mediaTypes.length > 0 && (
-        <Section title="Lookup rules">
-          <p>
-            {provider.requireExplicitSelection
-              ? 'Exact-item lookups only. Select an item in the library to request an update.'
-              : 'More than five item/provider operations require confirmation.'}
-            {jobLimitText(provider)}
+      {!provider.matchMediaTypes?.length && (
+        <Section title="Request limits">
+          <KeyValues items={requestLimits} />
+          <p className="ds-help">
+            Five consecutive unexpected failures stop queued work. Serial
+            metadata GET requests can make up to three attempts total on HTTP
+            502, 503 or 504. Requests time out after 15 seconds by default and
+            responses are limited to 10 MiB.
           </p>
+        </Section>
+      )}
+      {(provider.mediaTypes.length > 0 ||
+        Boolean(provider.matchMediaTypes?.length)) && (
+        <Section title="Lookup rules">
+          {provider.matchMediaTypes?.length ? (
+            <p>
+              Look up a saved reference index by exact name or MusicBrainz ID.
+              No live MusicBrainz API requests are made.
+            </p>
+          ) : (
+            <p>
+              {provider.requireExplicitSelection
+                ? 'Exact-item lookups only. Select an item in the library to request an update.'
+                : 'More than five item/provider operations require confirmation.'}
+              {jobLimitText(provider)}
+            </p>
+          )}
           <p className="ds-help">
             Identifiers:{' '}
             {provider.identifierTypes.join(', ') || 'None declared'}.
             {provider.supportsNameLookup
               ? ' Name lookup is also supported.'
               : ''}
-            {!provider.supportsScrape ? ' No executable scraper loaded.' : ''}
+            {!provider.supportsScrape && !provider.matchMediaTypes?.length
+              ? ' No executable scraper loaded.'
+              : ''}
           </p>
         </Section>
       )}
@@ -282,7 +295,7 @@ export default function ProviderConfiguration({
             items={[
               {
                 label: 'Supports',
-                value: `${capabilities.join(', ') || 'No executable capabilities'} · ${provider.mediaTypes.join(', ') || 'Account level'}`,
+                value: `${capabilities.join(', ') || 'No executable capabilities'} · ${(provider.matchMediaTypes ?? provider.mediaTypes).join(', ') || 'Account level'}`,
               },
               { label: 'Provider ID', value: <code>{provider.id}</code> },
               ...(provider.pluginPath

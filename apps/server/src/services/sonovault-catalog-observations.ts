@@ -27,6 +27,17 @@ export async function observeSonovaultTrack(
       referenceType: 'sonovault-track',
       externalId: String(track.id),
       durationSec: track.duration,
+      reportedIdentities: links.flatMap((link) =>
+        link.source === 'spotify' || link.source === 'tidal'
+          ? [
+              {
+                provider: link.source,
+                referenceType: 'track',
+                externalId: link.external_id,
+              },
+            ]
+          : [],
+      ),
       credits: track.artists.map((artist) => ({
         name: artist.name,
         externalId: String(artist.id),

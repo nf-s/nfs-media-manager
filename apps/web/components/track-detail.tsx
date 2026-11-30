@@ -87,6 +87,8 @@ import { TrackTidalSource } from './tidal-track-match'
 import { TrackSonovaultSource } from './sonovault-track-lookup'
 import TrackAppearances from './track-appearances'
 import { SimilarItems } from './similar-items'
+import { ProviderSources } from './provider-sources'
+import { useMusicBrainzSourceRows } from './musicbrainz-source-rows'
 
 type OnFilter = (filter: BrowseFilter, keepOpen?: boolean) => void
 type TrackTab = 'overview' | 'similar' | 'sources'
@@ -177,6 +179,7 @@ function TrackSources({
   albumAddition: ReturnType<typeof useTrackAlbumAddition>
   onResolved?: (targetId: string) => void
 }) {
+  const musicBrainz = useMusicBrainzSourceRows({ kind: 'track', id: item.id })
   return (
     <>
       <TrackAlbumNotices item={item} addition={albumAddition} />
@@ -184,6 +187,17 @@ function TrackSources({
       <TrackTidalSource key={`tidal-${item.id}`} item={item} />
       <TrackSonovaultSource key={`sonovault-${item.id}`} item={item} />
       <TrackLastfmSources item={item} onResolved={onResolved} />
+      <ProviderSources
+        scope={{ kind: 'track', id: item.id }}
+        rows={musicBrainz.rows}
+        pending={musicBrainz.query.isPending}
+        unavailable={
+          musicBrainz.query.isError
+            ? 'Could not load MusicBrainz matches.'
+            : undefined
+        }
+        onRetry={() => musicBrainz.query.refetch()}
+      />
     </>
   )
 }

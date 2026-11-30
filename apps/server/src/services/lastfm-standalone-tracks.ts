@@ -15,6 +15,7 @@ export const ScrobbledRowsSchema = z.array(
     track_key: z.string(),
     artist_name: z.string(),
     track_name: z.string(),
+    recording_mbids: z.array(z.string()).optional(),
     album_names: z.array(z.string()),
     album_ids: z.array(z.string()),
     has_unlinked_album: z.boolean(),
@@ -26,6 +27,7 @@ export type ScrobbledName = z.infer<typeof ScrobbledRowsSchema>[number]
 /** The columns of `ScrobbledRowsSchema`, over `lastfm_scrobble s`. */
 export const scrobbledColumns = sql`
   max(s.artist_name) as artist_name, max(s.track_name) as track_name,
+  array_remove(array[min(nullif(s.track_mbid,'')), max(nullif(s.track_mbid,''))],null) as recording_mbids,
   coalesce(array_agg(distinct s.album_name order by s.album_name)
     filter (where nullif(trim(s.album_name), '') is not null), '{}') as album_names,
   bool_or(nullif(trim(s.album_name), '') is not null and s.album_media_item_id is null) as has_unlinked_album,

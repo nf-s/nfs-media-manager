@@ -287,6 +287,8 @@ export const TidalSuggestionSchema = z.object({
     .optional(),
   tidalId: TidalIdSchema,
   catalogMediaItemId: id.optional(),
+  /** A stored catalog pointer that depends on an accepted Core association. */
+  catalogCoreMatched: z.literal(true).optional(),
   catalogPosition: z.number().int().positive().optional(),
   title: name,
   /** A track's version label, such as a remix name. */
@@ -421,7 +423,13 @@ export const TidalSimilarItemSchema = TidalSuggestionSchema.extend({
   /** The reference that linked this suggestion to its library item. */
   libraryMatch: z
     .object({
-      basis: z.enum(['tidal-id', 'isrc', 'upc', 'spotify-id']),
+      basis: z.enum([
+        'tidal-id',
+        'isrc',
+        'upc',
+        'spotify-id',
+        'musicbrainz-core',
+      ]),
       value: z.string().min(1),
     })
     .nullable()

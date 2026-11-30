@@ -9,6 +9,7 @@ import {
   PluginNormalizedResultSchema,
   type AlbumCollectionGroup,
   type AlbumCollectionProviderPage,
+  type JsonValue,
   type MediaProviderPlugin,
 } from '@repo/media-plugin-sdk'
 import { env } from '@/env'
@@ -34,6 +35,11 @@ vi.mock('@/lib/db', () => ({
 
 import { publishAlbumCollectionScan } from '@/services/album-collection-publish'
 import { applyProviderResult } from '@/services/provider-state'
+import * as catalogue from '@/services/album-catalogue'
+import {
+  dismissCoreMatch,
+  readMusicBrainzCoreStates,
+} from '@/services/musicbrainz-core-state'
 
 const provider = 'fixture-source'
 const artist = 'Fixture Quartet'
@@ -131,7 +137,12 @@ async function scan(
   skippedGroupsByPage: NonNullable<
     AlbumCollectionProviderPage['skippedGroups']
   >[] = [],
+  source = {
+    plugin,
+    referenceType: 'group',
+  },
 ) {
+  const provider = source.plugin.manifest.id
   await databaseClient
     .insert(schema.scrapeJob)
     .values({ id: jobId, provider, scope: {}, options: {} })
@@ -140,7 +151,7 @@ async function scan(
     responseId: `${jobId}-receipt-${index + 1}`,
     page: {
       externalId,
-      referenceType: 'group',
+      referenceType: source.referenceType,
       totalGroups,
       name: 'Fixture collection',
       page: index + 1,
@@ -171,7 +182,7 @@ async function scan(
         externalId,
         jobId,
         pages,
-        plugin,
+        plugin: source.plugin,
       }),
     )
 }
@@ -196,6 +207,226 @@ const members = (id: string) =>
     .orderBy(asc(schema.playlistItem.position))
 
 describe('publish album collection scan', () => {
+  it('uses a typed Core group to resolve a MusicBrainz series member among same-name albums', async () => {
+    const id = 'core-series-list'
+    const owner = 'core-series-owner'
+    const other = 'core-series-same-name'
+    const groupId = randomUUID()
+    const title = 'Synthetic Series Album'
+    await databaseClient.insert(schema.playlist).values({
+      id,
+      name: 'Synthetic Series',
+      kind: 'collection',
+    })
+    await databaseClient
+      .insert(schema.artist)
+      .values({ id: artistId, name: artist })
+      .onConflictDoNothing()
+    await seedAlbum(owner, title, true)
+    await seedAlbum(other, title, true)
+    await databaseClient.insert(schema.providerReference).values({
+      id: 'core-series-group-id',
+      mediaItemId: owner,
+      provider: 'musicbrainz-core',
+      referenceType: 'release-group',
+      externalId: groupId,
+    })
+    const row = {
+      kind: 'group',
+      group: {
+        id: groupId,
+        title,
+        'first-release-date': '2010',
+        'artist-credit': [{ artist: { id: randomUUID(), name: artist } }],
+      },
+    } satisfies JsonValue
+    const read = vi.fn(
+      async (keys: readonly string[]) =>
+        new Map(
+          keys
+            .filter((key) => key === `group:${groupId}`)
+            .map((key) => [
+              key,
+              {
+                revision: 'fixture-core',
+                snapshotDate: '2026-11-28',
+                value: row,
+              },
+            ]),
+        ),
+    )
+    const core = vi
+      .spyOn(catalogue, 'musicBrainzCatalogueBatchLookup')
+      .mockImplementation((lane = 'albums') =>
+        lane === 'albums' ? read : undefined,
+      )
+    const providerRequest = vi
+      .fn<typeof fetch>()
+      .mockRejectedValue(new Error('Unexpected live provider request'))
+    vi.stubGlobal('fetch', providerRequest)
+    try {
+      const jobId = 'scan-core-series'
+      const source = {
+        referenceType: 'release-group',
+        plugin: { manifest: { ...plugin.manifest, id: 'musicbrainz' } },
+      }
+      const member = group(groupId, title, { torrents: [] })
+      const publish = await scan(
+        jobId,
+        [
+          [group(randomUUID(), 'Unresolved Series Album', { torrents: [] })],
+          [member],
+        ],
+        id,
+        id,
+        [],
+        source,
+      )
+      const expected = {
+        groups: 2,
+        torrents: 0,
+        matchedLibrary: 1,
+        newShadow: 1,
+        reusedShadow: 0,
+        needsReview: 1,
+      }
+      expect(await publish()).toEqual(expected)
+      expect(await publish()).toEqual(expected)
+      expect((await albumAudit(jobId))[1]).toMatchObject({
+        mediaItemId: owner,
+        page: 2,
+        position: 2,
+        responseId: 'scan-core-series-receipt-2',
+        details: {
+          musicbrainzCore: {
+            revision: 'fixture-core',
+            matchedBy: 'release-group',
+          },
+        },
+      })
+      expect((await members(id))[1]).toMatchObject({
+        mediaItemId: owner,
+        position: 2,
+        admitsToLibrary: false,
+      })
+      const state = (
+        await readMusicBrainzCoreStates(databaseClient, {
+          mediaItemIds: [owner, other],
+        })
+      ).media.get(owner)
+      expect(state?.evidence).toMatchObject({
+        revision: 'fixture-core',
+        matchedBy: 'release-group',
+      })
+      if (!state) throw new Error('Missing Core collection match')
+      await databaseClient.transaction((tx) =>
+        dismissCoreMatch(tx, { kind: 'album', id: owner }, state.updatedAt),
+      )
+      const refresh = await scan(
+        'refresh-core-series',
+        [[member]],
+        id,
+        id,
+        [],
+        source,
+      )
+      expect(await refresh()).toMatchObject({
+        matchedLibrary: 0,
+        needsReview: 1,
+      })
+      expect((await members(id)).map((row) => row.mediaItemId)).not.toContain(
+        owner,
+      )
+      expect(
+        (
+          await readMusicBrainzCoreStates(databaseClient, {
+            mediaItemIds: [owner],
+          })
+        ).media.get(owner)?.status,
+      ).toBe('dismissed')
+      expect(read).toHaveBeenCalledWith(
+        expect.arrayContaining([`group:${groupId}`]),
+      )
+      expect(providerRequest).not.toHaveBeenCalled()
+    } finally {
+      core.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps explicit Discogs list matching limited to saved Discogs identifiers', async () => {
+    const id = 'core-discogs-list'
+    const matched = 'core-discogs-matched'
+    const titleOnly = 'core-discogs-name-only'
+    await databaseClient.insert(schema.playlist).values({
+      id,
+      name: 'Synthetic Discogs List',
+      kind: 'collection',
+    })
+    await databaseClient
+      .insert(schema.artist)
+      .values({ id: artistId, name: artist })
+      .onConflictDoNothing()
+    await seedAlbum(matched, 'Synthetic Saved Discogs Release', true)
+    await seedAlbum(titleOnly, 'Synthetic Discogs Title Only', true)
+    await databaseClient.insert(schema.providerReference).values({
+      id: 'core-discogs-list-release-id',
+      mediaItemId: matched,
+      provider: 'discogs',
+      referenceType: 'release',
+      externalId: '7654321',
+    })
+    const core = vi.spyOn(catalogue, 'musicBrainzCatalogueBatchLookup')
+    try {
+      const originalMedia = await databaseClient.$count(schema.mediaItem)
+      const jobId = 'scan-core-discogs'
+      const publish = await scan(
+        jobId,
+        [
+          [
+            group('release:7654322', 'Synthetic Discogs Title Only', {
+              torrents: [],
+            }),
+            group('release:7654321', 'Synthetic Saved Discogs Release', {
+              torrents: [],
+            }),
+          ],
+        ],
+        id,
+        id,
+        [],
+        {
+          referenceType: 'discogs-list-item',
+          plugin: { manifest: { ...plugin.manifest, id: 'discogs' } },
+        },
+      )
+      const expected = {
+        groups: 2,
+        torrents: 0,
+        matchedLibrary: 1,
+        newShadow: 0,
+        reusedShadow: 0,
+        needsReview: 1,
+      }
+      expect(await publish()).toEqual(expected)
+      expect(await publish()).toEqual(expected)
+      expect(await members(id)).toMatchObject([
+        { mediaItemId: matched, position: 2, admitsToLibrary: false },
+      ])
+      expect(await albumAudit(jobId)).toMatchObject([
+        {
+          mediaItemId: matched,
+          position: 2,
+          details: { sourceItem: 'release:7654321' },
+        },
+      ])
+      expect(await databaseClient.$count(schema.mediaItem)).toBe(originalMedia)
+      expect(core).not.toHaveBeenCalled()
+    } finally {
+      core.mockRestore()
+    }
+  })
+
   it('reuses a cross-listed collection when an ordinary scrape verifies its provider ID', async () => {
     const albumId = 'ordinary-scrape-album'
     await databaseClient

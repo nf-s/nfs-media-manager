@@ -58,9 +58,15 @@ import {
 import { providerOperation } from './manual-add'
 import {
   latestCatalogResponseId,
-  observeTidalSuggestion,
+  observeTidalSuggestions,
   observeTidalSimilarLibraryMatches,
+  tidalSuggestionMedia,
 } from './music-catalog-observations'
+import {
+  discoveryCoreBasis,
+  discoveryCoreEvidence,
+} from './catalog-core-discoveries'
+import { resolveDiscoveryReferences } from './catalog-discoveries'
 import { artistGenresByBilledName } from './music-tags'
 import { createProviderRequest } from './provider-requests'
 import { saveProviderResponseCapture } from './provider-response-history'
@@ -161,6 +167,8 @@ function currentTidalReference(
     where r.media_item_id = ${mediaItem.id} and r.provider = 'tidal'
       and r.reference_type = ${kind}
       and r.metadata->>'selection' is distinct from 'alternate'
+      and r.metadata->>'verified' is distinct from 'false'
+      and r.metadata->>'rejected' is distinct from 'true'
     order by (r.metadata->>'source' = 'tidal-track-match') desc nulls last,
       r.metadata->>'recordedAt' desc nulls last, r.id
     limit 1)`
@@ -343,6 +351,26 @@ export async function suggestionsNeedingSpotify(
   suggestions: readonly TidalSuggestion[],
   now = new Date(),
 ) {
+  return uniqueSpotifyCodes(
+    await eligibleSpotifyLookups(database, kind, suggestions, now),
+  )
+}
+
+function uniqueSpotifyCodes<T extends { key: string }>(items: T[]) {
+  const seen = new Set<string>()
+  return items.filter(({ key }) => {
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+async function eligibleSpotifyLookups(
+  database: Reader,
+  kind: TidalSimilarKind,
+  suggestions: readonly TidalSuggestion[],
+  now = new Date(),
+) {
   const keyed = suggestions.flatMap((suggestion) => {
     const key = suggestion.code ? codeKey(kind, suggestion.code) : null
     return key && suggestion.code
@@ -363,15 +391,9 @@ export async function suggestionsNeedingSpotify(
     libraryItemsByCode(database, kind, keys),
     spotifyLookups(database, kind, keys),
   ])
-  const seen = new Set<string>()
   return keyed.filter(({ key, suggestion }) => {
-    if (
-      seen.has(key) ||
-      byCode.has(key) ||
-      byTidalId.visible.has(suggestion.tidalId)
-    )
+    if (byCode.has(key) || byTidalId.visible.has(suggestion.tidalId))
       return false
-    seen.add(key)
     const lookup = lookups.get(key)
     return (
       !lookup ||
@@ -405,6 +427,33 @@ async function queueSpotifySearch(
 type SpotifyMapping = {
   message: string | null
   options: Record<string, JsonValue>
+}
+
+/** Resolve reuse before lookups that enrich an unfamiliar suggestion. */
+async function similarCoreOwners(
+  kind: TidalSimilarKind,
+  suggestions: readonly TidalSuggestion[],
+) {
+  if (!suggestions.length) return new Set<string>()
+  return db.transaction(async (tx) => {
+    const entries = suggestions.map((item) => tidalSuggestionMedia(kind, item))
+    const resolved = await resolveDiscoveryReferences(tx, entries)
+    const owners = new Set<string>()
+    for (const entry of entries) {
+      if (!entry.externalId) continue
+      const refs = resolved.get(entry.externalId)?.references
+      const id = refs?.size === 1 ? refs.values().next().value : undefined
+      if (
+        (id && discoveryCoreBasis(entry, id)) ||
+        discoveryCoreEvidence(entry)?.identities.some(
+          (identity) =>
+            identity.provider === 'spotify' && identity.referenceType === kind,
+        )
+      )
+        owners.add(entry.externalId)
+    }
+    return owners
+  })
 }
 
 /**
@@ -587,16 +636,28 @@ export async function runTidalSimilar(
       }
     const noun = options.kind === 'album' ? 'albums' : 'tracks'
     const readAt = new Date()
-    const [items, codes] = await Promise.all([
+    const [items, coreOwners, pending] = await Promise.all([
       mapSuggestions(db, options.kind, suggestions),
-      suggestionsNeedingSpotify(db, options.kind, suggestions),
+      similarCoreOwners(options.kind, suggestions),
+      eligibleSpotifyLookups(db, options.kind, suggestions),
     ])
+    const unfamiliar = items.filter(
+      (item) =>
+        !coreOwners.has(item.tidalId) &&
+        !item.catalogCoreMatched &&
+        !item.coreSpotifyCorroborated,
+    )
+    const unfamiliarIds = new Set(unfamiliar.map((item) => item.tidalId))
+    const codes = uniqueSpotifyCodes(
+      pending.filter(({ suggestion }) => unfamiliarIds.has(suggestion.tidalId)),
+    )
+    await context.assertActive()
     await context.activity('Matching similar items to Spotify')
     const spotify = await mapToSpotify(context, {
       kind: options.kind,
       itemId: options.itemId,
       codes,
-      items,
+      items: unfamiliar,
       previousTrackResponses: target.sonovaultTrackResponses,
     })
     if (!spotify) return { outcome: 'stopped' }
@@ -606,7 +667,7 @@ export async function runTidalSimilar(
       options.kind === 'album'
         ? await lookupSimilarAlbumGenres(
             context,
-            items,
+            unfamiliar,
             target.sonovaultAlbumResponses,
           )
         : null
@@ -673,13 +734,12 @@ async function observeStoredTidalSuggestions(
   const responseId = input.jobId
     ? await latestCatalogResponseId(tx, input.jobId, PROVIDER)
     : undefined
-  const items: TidalSuggestion[] = []
-  for (const [index, item] of input.suggestions.entries()) {
-    const catalogMediaItemId = await observeTidalSuggestion(
-      tx,
-      input.kind,
+  const ids = await observeTidalSuggestions(
+    tx,
+    input.kind,
+    input.suggestions.map((item, index) => ({
       item,
-      {
+      origin: {
         operation: 'similar',
         key: input.jobId ?? input.itemId,
         subjectKind: input.kind,
@@ -690,10 +750,14 @@ async function observeStoredTidalSuggestions(
         position: item.catalogPosition ?? index + 1,
         observedAt: input.observedAt,
       },
-    )
-    items.push({ ...item, catalogMediaItemId })
-  }
-  await observeTidalSimilarLibraryMatches(
+    })),
+  )
+  const items = input.suggestions.map((item, index) => {
+    const id = ids[index]
+    if (!id) throw new Error('Missing observed TIDAL suggestion')
+    return { ...item, catalogCoreMatched: undefined, catalogMediaItemId: id }
+  })
+  const mapped = await observeTidalSimilarLibraryMatches(
     tx,
     items,
     {
@@ -708,7 +772,11 @@ async function observeStoredTidalSuggestions(
     if (input.jobId) await reconcileTidalJobArtists(tx, input.jobId)
     await reconcileSimilarArtistCredits(tx, items)
   }
-  return items
+  return items.map<TidalSuggestion>((item, index) =>
+    mapped[index]?.catalogCoreMatched
+      ? { ...item, catalogCoreMatched: true }
+      : item,
+  )
 }
 
 /** Projects a bounded batch of the Similar pages still cached by the app. */
@@ -1013,6 +1081,21 @@ async function mapSimilarGenres(
   })
 }
 
+async function readStoredTidalSuggestion(
+  database: Reader,
+  kind: TidalSimilarKind,
+  sourceId: string,
+  tidalId: string,
+) {
+  const target = await similarTarget(database, kind, sourceId)
+  if (!target) return undefined
+  const index = target.items.findIndex((item) => item.tidalId === tidalId)
+  const item = target.items[index]
+  return item
+    ? { target, item, position: item.catalogPosition ?? index + 1 }
+    : null
+}
+
 /** Find one suggestion from the source's saved read using current library matches. */
 export async function findStoredTidalSuggestion(
   database: Reader,
@@ -1020,11 +1103,54 @@ export async function findStoredTidalSuggestion(
   sourceId: string,
   tidalId: string,
 ): Promise<MappedSimilarItem | null | undefined> {
-  const target = await similarTarget(database, kind, sourceId)
-  if (!target) return undefined
-  const suggestion = target.items.find((item) => item.tidalId === tidalId)
-  if (!suggestion) return null
-  const [mapped] = await mapSuggestions(database, kind, [suggestion])
+  const found = await readStoredTidalSuggestion(
+    database,
+    kind,
+    sourceId,
+    tidalId,
+  )
+  if (!found) return found
+  const [mapped] = await mapSuggestions(database, kind, [found.item])
+  return mapped ?? null
+}
+
+/** A saved page can predate Core or the introduction of a matching local item. */
+export async function findStoredTidalSuggestionForAdd(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  kind: TidalSimilarKind,
+  sourceId: string,
+  tidalId: string,
+): Promise<MappedSimilarItem | null | undefined> {
+  const found = await readStoredTidalSuggestion(tx, kind, sourceId, tidalId)
+  if (!found) return found
+  const { target, item, position } = found
+  const jobId = target.savedJobId ?? undefined
+  const [id] = await observeTidalSuggestions(
+    tx,
+    kind,
+    [
+      {
+        item,
+        origin: {
+          operation: 'similar',
+          key: jobId ?? sourceId,
+          subjectKind: kind,
+          subjectId: sourceId,
+          jobId,
+          responseId: jobId
+            ? await latestCatalogResponseId(tx, jobId, PROVIDER)
+            : undefined,
+          observedAt: target.readAt ?? undefined,
+          page: 1,
+          position,
+        },
+      },
+    ],
+    { requireCoreDecision: true },
+  )
+  const [mapped] = await mapSuggestions(tx, kind, [
+    id ? { ...item, catalogMediaItemId: id } : item,
+  ])
   return mapped ?? null
 }
 

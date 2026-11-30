@@ -1299,6 +1299,10 @@ describe.each(plugins)('$manifest.displayName shared safety', (plugin) => {
       ),
     ).toMatchObject({
       ...plugin.manifest,
+      displayName:
+        plugin === musicbrainzPlugin
+          ? 'MusicBrainz API'
+          : plugin.manifest.displayName,
       supportsScrape: true,
       supportsLegacyImport: true,
     })

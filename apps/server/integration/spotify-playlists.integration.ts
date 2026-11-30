@@ -32,6 +32,13 @@ import { lastfmPlugin } from '@/plugins/builtin/lastfm'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { createStableId } from '@/lib/media-utils'
 import { normalizeSpotifyAlbum } from '@/lib/spotify-api'
+import type { JsonValue } from '@repo/media-plugin-sdk'
+import * as catalogue from '@/services/album-catalogue'
+import {
+  dismissCoreMatch,
+  readMusicBrainzCoreStates,
+  type MusicBrainzCoreScope,
+} from '@/services/musicbrainz-core-state'
 
 const database = `spotify_playlists_${randomUUID().replaceAll('-', '')}`
 const connection = {
@@ -503,6 +510,372 @@ afterAll(async () => {
 })
 
 describe('Spotify playlist imports', () => {
+  it('reuses one corroborated recording and separates a known duration conflict', async () => {
+    const title = 'Core playlist recording'
+    const otherTitle = 'Different length recording'
+    const artist = 'The Examples'
+    const rows = new Map<string, JsonValue>()
+    const recordings = [
+      { index: 1, name: title, durationSec: 200 },
+      { index: 2, name: otherTitle, durationSec: 256 },
+    ]
+    for (const { index, name, durationSec } of recordings) {
+      const id = `core-playlist-${index}`
+      const spotify = spotifyId(`coreplaylist${index}`)
+      const tidal = `85000${index}`
+      const recording = randomUUID()
+      const candidates = {
+        kind: 'identities',
+        ids: [recording],
+        truncated: false,
+      }
+      const isrc = 'AABB12000001'
+      rows.set(`spotify-track:${spotify}`, candidates)
+      const codes =
+        index === 1
+          ? [recording]
+          : [
+              recording,
+              ...z
+                .object({ ids: z.array(z.string()) })
+                .parse(rows.get(`isrc:${isrc}`)).ids,
+            ]
+      rows.set(`isrc:${isrc}`, { ...candidates, ids: codes })
+      rows.set(`recording:${recording}`, {
+        kind: 'recording',
+        id: recording,
+        name,
+        aliases: [],
+        artists: [artist],
+        durationMs: 200000,
+        isrcs: [isrc],
+        services: [
+          { provider: 'spotify', id: spotify },
+          { provider: 'tidal', id: tidal },
+        ],
+      })
+      await databaseClient.insert(schema.mediaItem).values({
+        id,
+        slug: id,
+        title: name,
+        mediaType: 'track',
+        sourceLabel: 'tidal',
+        artworkUrl: 'https://example.test/original.jpg',
+        inLibrary: false,
+      })
+      await databaseClient
+        .insert(schema.libraryTrack)
+        .values({ mediaItemId: id, durationSec })
+      await databaseClient.insert(schema.providerReference).values({
+        id: `core-playlist-ref-${index}`,
+        mediaItemId: id,
+        provider: 'tidal',
+        referenceType: 'track',
+        externalId: tidal,
+      })
+      await databaseClient.insert(schema.catalogObservation).values({
+        id: `core-playlist-observation-${index}`,
+        targetKind: 'track',
+        targetId: id,
+        mediaItemId: id,
+        provider: 'tidal',
+        operation: 'similar',
+      })
+    }
+    const lookup = vi
+      .spyOn(catalogue, 'musicBrainzCatalogueBatchLookup')
+      .mockImplementation((lane) =>
+        lane === 'core-entities'
+          ? async (keys) =>
+              new Map(
+                keys.flatMap((key) => {
+                  const value = rows.get(key)
+                  return value === undefined
+                    ? []
+                    : [
+                        [
+                          key,
+                          {
+                            revision: 'fixture-revision',
+                            snapshotDate: '2026-11-28',
+                            value,
+                          },
+                        ],
+                      ]
+                }),
+              )
+          : null,
+      )
+    try {
+      liked = [
+        track('coreplaylist1', { title }),
+        track('coreplaylist2', { title: otherTitle }),
+      ]
+      await importAll({ playlists: [], likedSongs: true })
+      const versions = () => databaseClient.query.libraryTrack.findMany()
+      const first = (await versions()).find(
+        (row) => row.spotifyTrackId === spotifyId('coreplaylist1'),
+      )
+      const second = (await versions()).find(
+        (row) => row.spotifyTrackId === spotifyId('coreplaylist2'),
+      )
+      expect(first).toMatchObject({
+        mediaItemId: 'core-playlist-1',
+        durationSec: 200,
+      })
+      expect(second?.mediaItemId).not.toBe('core-playlist-2')
+      expect(
+        (await versions()).find((row) => row.mediaItemId === 'core-playlist-2')
+          ?.spotifyTrackId,
+      ).toBeNull()
+      expect(
+        (
+          await readMusicBrainzCoreStates(databaseClient, {
+            mediaItemIds: ['core-playlist-1'],
+          })
+        ).media.get('core-playlist-1')?.evidence.revision,
+      ).toBe('fixture-revision')
+      await importAll({ playlists: [], likedSongs: true })
+      expect(
+        await databaseClient.query.mediaItem.findFirst({
+          where: eq(schema.mediaItem.id, 'core-playlist-1'),
+        }),
+      ).toMatchObject({
+        inLibrary: true,
+        sourceLabel: 'tidal',
+        artworkUrl: 'https://example.test/original.jpg',
+      })
+      expect(
+        await databaseClient.query.playlistItem.findFirst({
+          where: eq(schema.playlistItem.mediaItemId, 'core-playlist-1'),
+        }),
+      ).toMatchObject({ position: 1 })
+      const scope: MusicBrainzCoreScope = {
+        kind: 'track',
+        id: 'core-playlist-1',
+      }
+      const state = (
+        await readMusicBrainzCoreStates(databaseClient, {
+          mediaItemIds: [scope.id],
+        })
+      ).media.get(scope.id)
+      if (!state) throw new Error('Expected the recording match to be retained')
+      await databaseClient.transaction((tx) =>
+        dismissCoreMatch(tx, scope, state.updatedAt),
+      )
+      expect(
+        (await versions()).find((row) => row.mediaItemId === scope.id)
+          ?.spotifyTrackId,
+      ).toBeNull()
+      await importAll({ playlists: [], likedSongs: true })
+      expect(
+        (await versions()).find(
+          (row) => row.spotifyTrackId === spotifyId('coreplaylist1'),
+        )?.mediaItemId,
+      ).not.toBe(scope.id)
+      expect(
+        (
+          await readMusicBrainzCoreStates(databaseClient, {
+            mediaItemIds: [scope.id],
+          })
+        ).media.get(scope.id)?.status,
+      ).toBe('dismissed')
+    } finally {
+      lookup.mockRestore()
+    }
+  })
+
+  it.each(['tidal', 'spotify'])(
+    'matches a typed album track from %s before insertion',
+    async (provider) => {
+      await addAlbum('core-tracklist-album', 'Catalogue Example')
+      const id = 'core-tracklist-recording'
+      const title = 'Core tracklist recording'
+      const spotify = spotifyId('coretracklist')
+      const tidal = '870000'
+      const native = provider === 'spotify' ? spotify : tidal
+      const storedProvider = provider === 'spotify' ? 'tidal' : 'spotify'
+      const recording = randomUUID()
+      const rows = new Map<string, JsonValue>([
+        [
+          `${provider}-track:${native}`,
+          { kind: 'identities', ids: [recording], truncated: false },
+        ],
+        [
+          `recording:${recording}`,
+          {
+            kind: 'recording',
+            id: recording,
+            name: title,
+            aliases: [],
+            artists: ['The Examples'],
+            durationMs: 200000,
+            isrcs: [],
+            services: [
+              { provider: 'spotify', id: spotify },
+              { provider: 'tidal', id: tidal },
+            ],
+          },
+        ],
+      ])
+      await databaseClient.insert(schema.mediaItem).values({
+        id,
+        slug: id,
+        title,
+        mediaType: 'track',
+        sourceLabel: storedProvider,
+      })
+      await databaseClient.insert(schema.libraryTrack).values({
+        mediaItemId: id,
+        spotifyTrackId: storedProvider === 'spotify' ? spotify : null,
+        durationSec: 200,
+      })
+      if (storedProvider === 'tidal') {
+        await databaseClient.insert(schema.providerReference).values({
+          id: 'core-tracklist-tidal-ref',
+          mediaItemId: id,
+          provider: 'tidal',
+          referenceType: 'track',
+          externalId: tidal,
+        })
+        await databaseClient.insert(schema.catalogObservation).values({
+          id: 'core-tracklist-tidal-observation',
+          targetKind: 'track',
+          targetId: id,
+          mediaItemId: id,
+          provider: 'tidal',
+          operation: 'similar',
+        })
+      }
+      const lookup = vi
+        .spyOn(catalogue, 'musicBrainzCatalogueBatchLookup')
+        .mockImplementation((lane) =>
+          lane === 'core-entities'
+            ? async (keys) =>
+                new Map(
+                  keys.flatMap((key) => {
+                    const value = rows.get(key)
+                    return value === undefined
+                      ? []
+                      : [
+                          [
+                            key,
+                            {
+                              revision: 'fixture-revision',
+                              snapshotDate: '2026-11-28',
+                              value,
+                            },
+                          ],
+                        ]
+                  }),
+                )
+            : null,
+        )
+      try {
+        const input = [
+          {
+            title,
+            position: 1,
+            externalId: native,
+            durationSec: 200,
+            artists: ['The Examples'],
+          },
+          {
+            title: 'Opaque ID recording',
+            position: 2,
+            externalId: spotifyId('opaque'),
+            durationSec: 199,
+            artists: ['The Examples'],
+          },
+        ]
+        const project = () =>
+          databaseClient.transaction((tx) =>
+            replaceAlbumTracks(
+              tx,
+              'core-tracklist-album',
+              provider === 'tidal' ? input : input.slice(0, 1),
+              { provider },
+            ),
+          )
+        await project()
+        await project()
+        const positions = await databaseClient.query.track.findMany({
+          where: eq(schema.track.albumMediaItemId, 'core-tracklist-album'),
+          orderBy: schema.track.position,
+        })
+        expect(positions[0]).toMatchObject({
+          trackMediaItemId: id,
+          position: 1,
+          externalId: native,
+        })
+        if (provider === 'tidal') {
+          const opaque = positions[1]
+          if (!opaque) throw new Error('Expected second album position')
+          expect(opaque).toMatchObject({
+            position: 2,
+            externalId: spotifyId('opaque'),
+          })
+          expect(
+            await databaseClient.query.libraryTrack.findFirst({
+              where: eq(
+                schema.libraryTrack.mediaItemId,
+                opaque.trackMediaItemId,
+              ),
+            }),
+          ).toMatchObject({ spotifyTrackId: null })
+          const references =
+            await databaseClient.query.providerReference.findMany({
+              where: eq(schema.providerReference.mediaItemId, id),
+            })
+          expect(
+            references.find(
+              (ref) =>
+                ref.provider === 'tidal' && ref.referenceType === 'track',
+            ),
+          ).toMatchObject({
+            externalId: tidal,
+            metadata: { inferredByCore: true },
+          })
+        }
+        const core = (
+          await readMusicBrainzCoreStates(databaseClient, {
+            mediaItemIds: [id],
+          })
+        ).media.get(id)
+        if (!core)
+          throw new Error(
+            'Expected independent Spotify recording to have Core evidence',
+          )
+        expect(core.evidence.matchedBy).toBe(`${provider}-track`)
+        await databaseClient.transaction((tx) =>
+          dismissCoreMatch(tx, { kind: 'track', id }, core.updatedAt),
+        )
+        expect(
+          await databaseClient.query.libraryTrack.findFirst({
+            where: eq(schema.libraryTrack.mediaItemId, id),
+          }),
+        ).toMatchObject({
+          spotifyTrackId: storedProvider === 'spotify' ? spotify : null,
+        })
+        await project()
+        const first = await databaseClient.query.track.findFirst({
+          where: eq(schema.track.albumMediaItemId, 'core-tracklist-album'),
+          orderBy: schema.track.position,
+        })
+        expect(first?.trackMediaItemId).not.toBe(id)
+        expect(
+          (
+            await readMusicBrainzCoreStates(databaseClient, {
+              mediaItemIds: [id],
+            })
+          ).media.get(id)?.status,
+        ).toBe('dismissed')
+      } finally {
+        lookup.mockRestore()
+      }
+    },
+  )
+
   it('uses native album-track artists while preserving imported track credits', async () => {
     liked = [track('imported', { artists: ['Imported Artist'] })]
     await importAll({ playlists: [], likedSongs: true })

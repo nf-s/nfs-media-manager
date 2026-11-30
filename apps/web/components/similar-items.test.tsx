@@ -307,6 +307,23 @@ test('a saved track offers its match evidence in More without Add to Library', (
   assert.doesNotMatch(html, /aria-label="Add track to library · Library track"/)
 })
 
+test('a Core-matched Similar album opens the library album’s Sources', () => {
+  const item = suggestion('100006', 'library', 'Library album')
+  const html = body({
+    kind: 'album',
+    items: [
+      {
+        ...item,
+        libraryMatch: { basis: 'musicbrainz-core', value: 'fixture-release' },
+      },
+    ],
+  })
+  assert.match(
+    html,
+    /<a (?=[^>]*title="Matched by MusicBrainz Core fixture-release")(?=[^>]*href="[^"]*library-100006[^"]*tab=sources")[^>]*>In library<\/a>/,
+  )
+})
+
 test('the counts say which TIDAL ID the list was read with', () => {
   const sonovault = body({
     kind: 'track',

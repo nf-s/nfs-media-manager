@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, or, sql } from 'drizzle-orm'
 import type { JsonValue, PluginTrack } from '@repo/media-plugin-sdk'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { parseTrackNumberPrefix } from '@/lib/album-track-aliases'
@@ -9,6 +9,7 @@ import { providerReference, track } from '@/schemas/db'
 import { recordTrackIsrcs } from './track-isrcs'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+import { matchStoredCoreItems } from './musicbrainz-core-backfill'
 const WRITE_BATCH = 500
 /** Durations within this many seconds count as the same recording. */
 const DURATION_TOLERANCE_SEC = 3
@@ -220,18 +221,25 @@ export async function recordAlbumTrackProviderReferences(
           providerReference.externalId,
         ],
         set: {
-          metadata: sql`${providerReference.metadata} || jsonb_build_object(
+          metadata: sql`case when ${providerReference.metadata}->>'inferredByCore' = 'true'
+            then ${providerReference.metadata} || jsonb_build_object('albumAlignment',excluded.metadata)
+            else ${providerReference.metadata} || jsonb_build_object(
             'priorReference', jsonb_build_object(
               'metadata', excluded.metadata,
               'isPrimary', excluded.is_primary
             )
-          )`,
+          ) end`,
           updatedAt: recordedAt,
         },
         setWhere: and(
           eq(providerReference.provider, 'tidal'),
-          sql`${providerReference.metadata}->>'source' = 'tidal-track-match'`,
-          sql`not (${providerReference.metadata} ? 'priorReference')`,
+          or(
+            and(
+              sql`${providerReference.metadata}->>'source' = 'tidal-track-match'`,
+              sql`not (${providerReference.metadata} ? 'priorReference')`,
+            ),
+            sql`${providerReference.metadata}->>'inferredByCore' = 'true'`,
+          ),
         ),
       })
 
@@ -268,6 +276,15 @@ export async function recordAlbumTrackProviderReferences(
       )}::jsonb) as r(id text, isrc text)
       where lt.media_item_id = r.id and lt.isrc is null`)
 
+  for (let start = 0; start < aligned.length; start += 100)
+    await matchStoredCoreItems(
+      database,
+      'track',
+      aligned
+        .slice(start, start + 100)
+        .map(({ library }) => library.trackMediaItemId),
+      { apply: true, jobId: input.jobId ?? undefined },
+    )
   return {
     aligned: aligned.length,
     unaligned: library.length - aligned.length,

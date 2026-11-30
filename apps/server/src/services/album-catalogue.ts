@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
@@ -17,6 +18,9 @@ type ReadObject = (
 const catalogueStore = new AsyncLocalStorage<ReadObject>()
 const maxIndexBytes = 4 * 1024 * 1024
 const maxRecordBytes = 512 * 1024
+const maxRecordJsonBytes = 1024 * 1024
+const maxConcurrentReads = 4
+const keysPerWindow = 256
 const digest = z.string().regex(/^[0-9a-f]{64}$/)
 const offset = z.number().int().nonnegative().safe()
 const length = z.number().int().positive().safe()
@@ -24,6 +28,8 @@ const manifestSchema = z.object({
   format: z.literal(1),
   revision: z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),
   snapshotDate: z.iso.date(),
+  complete: z.boolean().optional(),
+  lane: z.enum(['albums', 'core-entities']).optional(),
   // A pack holds consecutive shards. Each tuple identifies that shard's
   // sidecar and compressed members within its immutable pack.
   shards: z.record(
@@ -32,6 +38,45 @@ const manifestSchema = z.object({
   ),
 })
 const decoder = new TextDecoder('utf-8', { fatal: true })
+type Manifest = z.infer<typeof manifestSchema>
+type CatalogueRecord = Pick<Manifest, 'revision' | 'snapshotDate'> & {
+  value: JsonValue
+}
+export type MusicBrainzCatalogueLane = 'albums' | 'core-entities'
+
+class CatalogueCache<T> {
+  private bytes = 0
+  private readonly entries = new Map<string, { bytes: number; value: T }>()
+
+  constructor(private readonly maxBytes: number) {}
+
+  get(key: string): T | undefined {
+    const entry = this.entries.get(key)
+    if (!entry) return undefined
+    this.entries.delete(key)
+    this.entries.set(key, entry)
+    return entry.value
+  }
+
+  delete(key: string) {
+    const entry = this.entries.get(key)
+    if (!entry) return
+    this.bytes -= entry.bytes
+    this.entries.delete(key)
+  }
+
+  set(key: string, value: T, bytes: number) {
+    if (bytes > this.maxBytes) return
+    this.delete(key)
+    for (const [oldestKey, entry] of this.entries) {
+      if (this.bytes + bytes <= this.maxBytes) break
+      this.bytes -= entry.bytes
+      this.entries.delete(oldestKey)
+    }
+    this.entries.set(key, { bytes, value })
+    this.bytes += bytes
+  }
+}
 
 export function withAlbumCatalogue<T>(reader: ReadObject, execute: () => T): T {
   return catalogueStore.run(reader, execute)
@@ -59,71 +104,219 @@ function directoryReader(directory: string): ReadObject {
   }
 }
 
-/** Keep one revision for the entire album lookup, including its candidate and edition reads. */
-export function musicBrainzCatalogueLookup(): MediaPluginScrapeContext['lookupMusicBrainzCatalogue'] {
+function findRecordRange(index: Buffer, hash: string, dataLength: number) {
+  // The packer sorts variable-length sidecar rows by their fixed-length hashes.
+  // Seek to the row containing the midpoint without decoding the whole sidecar.
+  let start = 0
+  let end = index.length
+  while (start < end) {
+    const midpoint = start + Math.floor((end - start) / 2)
+    const lineStart =
+      midpoint === start ? start : index.lastIndexOf(10, midpoint - 1) + 1
+    const lineEnd = index.indexOf(10, midpoint)
+    if (lineEnd < 0 || lineEnd - lineStart < 68)
+      throw new Error('Invalid MusicBrainz catalogue index row')
+    const rowHash = index.toString('ascii', lineStart, lineStart + 64)
+    if (rowHash < hash) start = lineEnd + 1
+    else if (rowHash > hash) end = lineStart
+    else {
+      const range = /^\t(\d+)\t(\d+)$/.exec(
+        index.toString('ascii', lineStart + 64, lineEnd),
+      )
+      const offset = Number(range?.[1])
+      const length = Number(range?.[2])
+      if (
+        !Number.isSafeInteger(offset) ||
+        length < 1 ||
+        length > maxRecordBytes ||
+        !Number.isSafeInteger(length) ||
+        offset + length > dataLength
+      )
+        throw new Error('Invalid MusicBrainz catalogue record range')
+      return { offset, length }
+    }
+  }
+  return null
+}
+
+async function sharedRead<T>(
+  pending: Map<string, Promise<T>>,
+  key: string,
+  load: () => Promise<T>,
+): Promise<T> {
+  const existing = pending.get(key)
+  if (existing) return existing
+  const reading = load()
+  pending.set(key, reading)
+  try {
+    return await reading
+  } finally {
+    pending.delete(key)
+  }
+}
+
+/** Pin one revision for a job and reuse immutable data across its batches. */
+export function musicBrainzCatalogueBatchLookup(
+  lane: MusicBrainzCatalogueLane = 'albums',
+  options: { allowIncompleteForBenchmark?: boolean } = {},
+):
+  | ((keys: readonly string[]) => Promise<Map<string, CatalogueRecord>>)
+  | undefined {
   const read =
     catalogueStore.getStore() ??
     (env.RUNTIME_KIND === 'node' && env.MUSICBRAINZ_CATALOGUE_DIRECTORY
       ? directoryReader(env.MUSICBRAINZ_CATALOGUE_DIRECTORY)
       : undefined)
   if (!read) return undefined
-  async function readManifest(reader: ReadObject) {
-    const bytes = await reader('current.json', 1024 * 1024)
-    return bytes
-      ? manifestSchema.parse(JSON.parse(decoder.decode(bytes)))
-      : null
+
+  const directory = lane === 'core-entities' ? 'core-entities/' : ''
+  const sidecars = new CatalogueCache<Buffer>(8 * 1024 * 1024)
+  const records = new CatalogueCache<CatalogueRecord | null>(2 * 1024 * 1024)
+  const pendingIndexes = new Map<string, Promise<Buffer>>()
+  const pendingRecords = new Map<string, Promise<CatalogueRecord | null>>()
+  const waitingReads: Array<() => void> = []
+  let activeReads = 0
+  let manifest: Promise<Manifest> | undefined
+
+  async function readManifest(reader: ReadObject): Promise<Manifest> {
+    const bytes = await reader(`${directory}current.json`, 1024 * 1024)
+    if (!bytes) throw new Error('MusicBrainz catalogue manifest is unavailable')
+    const loaded = manifestSchema.parse(JSON.parse(decoder.decode(bytes)))
+    if (loaded.complete === false && !options.allowIncompleteForBenchmark)
+      throw new Error(
+        'Incomplete MusicBrainz catalogues are ineligible for matching',
+      )
+    if (loaded.lane && loaded.lane !== lane)
+      throw new Error('Unexpected MusicBrainz catalogue lane')
+    return loaded
   }
-  let manifest: ReturnType<typeof readManifest> | undefined
-  return async (key) => {
+
+  async function readRange(
+    reader: ReadObject,
+    pack: string,
+    limit: number,
+    range: ByteRange,
+  ) {
+    if (activeReads >= maxConcurrentReads)
+      await new Promise<void>((resolve) => waitingReads.push(resolve))
+    else activeReads++
     try {
-      manifest ??= readManifest(read)
-      const current = await manifest
-      if (!current || key.length > 2048) return null
-      const hash = Buffer.from(
-        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)),
-      ).toString('hex')
-      const shard = current.shards[hash.slice(0, 3)]
+      const bytes = await reader(`${directory}packs/${pack}`, limit, range)
+      if (bytes?.length !== range.length)
+        throw new Error('MusicBrainz catalogue range is unavailable')
+      return bytes
+    } finally {
+      const next = waitingReads.shift()
+      if (next) next()
+      else activeReads--
+    }
+  }
+
+  async function readRecord(
+    reader: ReadObject,
+    current: Manifest,
+    hash: string,
+  ) {
+    const cached = records.get(hash)
+    if (cached !== undefined) return cached
+    return sharedRead(pendingRecords, hash, async () => {
+      const prefix = hash.slice(0, 3)
+      const shard = current.shards[prefix]
       if (!shard) return null
       const [pack, indexStart, indexLength, dataStart, dataLength] = shard
-      if (indexLength > maxIndexBytes) return null
-      const objectKey = `packs/${pack}`
-      const index = await read(objectKey, maxIndexBytes, {
-        offset: indexStart,
-        length: indexLength,
-      })
-      if (!index || index.length !== indexLength) return null
-      const row = decoder
-        .decode(index)
-        .split('\n')
-        .find((line) => line.startsWith(hash + '\t'))
-      if (!row) return null
-      const fields = row.split('\t')
-      if (fields.length !== 3 || !fields.slice(1).every((v) => /^\d+$/.test(v)))
-        return null
-      const start = Number(fields[1])
-      const bytes = Number(fields[2])
       if (
-        !Number.isSafeInteger(start) ||
-        bytes < 1 ||
-        bytes > maxRecordBytes ||
-        start + bytes > dataLength
+        indexLength > maxIndexBytes ||
+        !Number.isSafeInteger(indexStart + indexLength) ||
+        !Number.isSafeInteger(dataStart + dataLength)
       )
+        throw new Error('Invalid MusicBrainz catalogue shard range')
+      const index =
+        sidecars.get(prefix) ??
+        (await sharedRead(pendingIndexes, prefix, async () => {
+          const bytes = await readRange(reader, pack, maxIndexBytes, {
+            offset: indexStart,
+            length: indexLength,
+          })
+          const index = Buffer.from(
+            bytes.buffer,
+            bytes.byteOffset,
+            bytes.byteLength,
+          )
+          sidecars.set(prefix, index, index.length + 128)
+          return index
+        }))
+      let range: ByteRange | null
+      try {
+        range = findRecordRange(index, hash, dataLength)
+      } catch (error) {
+        sidecars.delete(prefix)
+        throw error
+      }
+      if (!range) {
+        records.set(hash, null, 128)
         return null
-      const compressed = await read(objectKey, maxRecordBytes, {
-        offset: dataStart + start,
-        length: bytes,
+      }
+      const compressed = await readRange(reader, pack, maxRecordBytes, {
+        offset: dataStart + range.offset,
+        length: range.length,
       })
-      if (!compressed || compressed.length !== bytes) return null
-      const json = decoder.decode(
-        gunzipSync(compressed, { maxOutputLength: 1024 * 1024 }),
-      )
-      return {
+      const json = gunzipSync(compressed, {
+        maxOutputLength: maxRecordJsonBytes,
+      })
+      const record = {
         revision: current.revision,
         snapshotDate: current.snapshotDate,
-        value: JsonValueSchema.parse(JSON.parse(json)),
+        value: JsonValueSchema.parse(JSON.parse(decoder.decode(json))),
       }
+      records.set(hash, record, json.length + 128)
+      return record
+    })
+  }
+
+  return async (keys) => {
+    const unique = [...new Set(keys.filter((key) => key.length <= 2048))]
+    const results = new Map<string, CatalogueRecord>()
+    if (unique.length === 0) return results
+    const pinned = (manifest ??= readManifest(read))
+    const current = await pinned.catch((error: unknown) => {
+      if (manifest === pinned) manifest = undefined
+      throw error
+    })
+    const groups = new Map<string, Array<{ key: string; hash: string }>>()
+    for (const key of unique) {
+      const hash = createHash('sha256').update(key).digest('hex')
+      const prefix = hash.slice(0, 3)
+      const group = groups.get(prefix)
+      if (group) group.push({ key, hash })
+      else groups.set(prefix, [{ key, hash }])
+    }
+    const grouped = [...groups.values()].flat()
+    for (let start = 0; start < grouped.length; start += keysPerWindow) {
+      const window = await Promise.allSettled(
+        grouped
+          .slice(start, start + keysPerWindow)
+          .map(async ({ key, hash }) => {
+            const record = await readRecord(read, current, hash)
+            if (record) results.set(key, structuredClone(record))
+          }),
+      )
+      const failed = window.find((result) => result.status === 'rejected')
+      if (failed) throw failed.reason
+    }
+    return results
+  }
+}
+
+/** An unavailable reference uses the ordinary provider path for an album job. */
+export function musicBrainzCatalogueLookup(
+  lane: MusicBrainzCatalogueLane = 'albums',
+): MediaPluginScrapeContext['lookupMusicBrainzCatalogue'] {
+  const lookup = musicBrainzCatalogueBatchLookup(lane)
+  if (!lookup) return undefined
+  return async (key) => {
+    try {
+      return (await lookup([key])).get(key) ?? null
     } catch {
-      // An unavailable or invalid catalogue entry uses the ordinary provider path.
       return null
     }
   }

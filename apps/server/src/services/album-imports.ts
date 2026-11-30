@@ -39,13 +39,27 @@ import {
   providerReference,
 } from '@/schemas/db'
 import { applyProviderResultInTransaction } from './provider-state'
-import { observeAlbumImportCandidate } from './album-import-observations'
+import {
+  albumImportDiscovery,
+  observeAlbumImportCandidate,
+} from './album-import-observations'
 import {
   listStoredSpotifySavedAlbums,
   promoteStoredSpotifySavedAlbum,
 } from './spotify-saved-album-store'
 import { lockLibraryTrackWrites } from './album-library-tracks'
-import { promoteCatalogMediaInTransaction } from './catalog-discoveries'
+import {
+  catalogReferenceValues,
+  promoteCatalogMediaInTransaction,
+  resolveDiscoveryReferences,
+} from './catalog-discoveries'
+import {
+  discoveryCoreBlocked,
+  discoveryCoreBasis,
+  markCoreSpotifyProjections,
+  recordDiscoveryCoreMatch,
+  resolveCoreDiscoveries,
+} from './catalog-core-discoveries'
 import {
   countEnrichmentJobs,
   queueMediaEnrichment,
@@ -61,6 +75,7 @@ import {
 const StoredCandidateSchema = AlbumImportCandidateSchema.extend({
   action: z.enum(['new', 'unchanged']),
   catalogMediaItemId: z.string().optional(),
+  catalogCoreInferred: z.boolean().optional(),
 })
 const SelectedSavedAlbumSchema = z.object({
   spotifyId: z.string().min(1),
@@ -122,6 +137,7 @@ async function findAlbumCandidates(
       .where(
         and(
           eq(mediaItem.mediaType, 'album'),
+          sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
           includeOutside
             ? or(
                 eq(mediaItem.inLibrary, true),
@@ -134,6 +150,7 @@ async function findAlbumCandidates(
             : eq(mediaItem.inLibrary, true),
           sql`${providerReference.metadata}->>'rejected' is distinct from 'true'`,
           sql`${providerReference.metadata}->>'verified' is distinct from 'false'`,
+          sql`${providerReference.metadata}->>'superseded' is distinct from 'true'`,
           sql`(
         case when ${providerReference.referenceType} = 'spotify' or (${providerReference.provider} = 'spotify' and ${providerReference.referenceType} = 'album') then 'spotify:' || ${providerReference.externalId}
         when ${providerReference.referenceType} in ('upc', 'ean') then 'barcode:' || lpad(${providerReference.externalId}, 14, '0') end
@@ -226,33 +243,30 @@ export async function matchAlbumCandidates(
  * EP of that name, which is added beside it.
  */
 async function matchAlbumRelease(
-  candidate: AlbumImportCandidate,
+  named: string[],
   database: Pick<typeof db, 'select'>,
 ) {
-  const [found] = await findAlbumCandidates([candidate], database, true)
-  if (!found?.named.length || found.identified.length)
-    return { ...albumMatch(found?.identified ?? []), besideRelease: false }
+  if (!named.length) return { ...albumMatch([]), besideRelease: false }
   const releases = new Set(
     (
       await database
-        .select({ id: providerReference.mediaItemId })
-        .from(providerReference)
+        .select({ id: mediaItem.id })
+        .from(mediaItem)
         .where(
           and(
-            inArray(providerReference.mediaItemId, found.named),
-            or(
-              eq(providerReference.referenceType, 'spotify'),
-              and(
-                eq(providerReference.provider, 'spotify'),
-                eq(providerReference.referenceType, 'album'),
-              ),
-            ),
+            inArray(mediaItem.id, named),
+            sql`(exists (select 1 from provider_reference r where r.media_item_id = ${mediaItem.id}
+              and (r.reference_type = 'spotify' or (r.provider = 'spotify' and r.reference_type = 'album')))
+              or exists (select 1 from album a where a.media_item_id = ${mediaItem.id}
+                and a.spotify_url ~ '/album/[A-Za-z0-9]{22}([/?#]|$)')
+              or exists (select 1 from musicbrainz_core_match core where core.media_item_id = ${mediaItem.id}
+                and core.status = 'dismissed'))`,
           ),
         )
     ).map((row) => row.id),
   )
   return {
-    ...albumMatch(found.named.filter((id) => !releases.has(id))),
+    ...albumMatch(named.filter((id) => !releases.has(id))),
     besideRelease: releases.size > 0,
   }
 }
@@ -277,7 +291,7 @@ export async function prepareAlbumCandidates(
       statusCode: 422,
       message: 'Preview exceeds 9,999 albums',
     })
-  const matches = await matchAlbumCandidates(collected.records)
+  const matches = await findAlbumCandidates(collected.records, db)
   const id = options.previewId ?? nanoid()
   const previewScope = createStableId(
     'album-preview',
@@ -291,12 +305,25 @@ export async function prepareAlbumCandidates(
   )
   const records: z.infer<typeof StoredCandidateSchema>[] = []
   const catalogIds = new Map<number, string>()
+  const corroboratedIds = new Map<number, string>()
+  const corroboratedMembers = new Set<string>()
   if (options.kind === 'csv')
     for (let start = 0; start < collected.records.length; start += 100) {
       await db.transaction(async (tx) => {
-        for (const [index, record] of collected.records
+        await lockLibraryTrackWrites(tx)
+        const batch = collected.records
           .slice(start, start + 100)
-          .entries()) {
+          .map((record) => ({ record, media: albumImportDiscovery(record) }))
+        const native = await resolveDiscoveryReferences(
+          tx,
+          batch.flatMap(({ media }) => (media.externalId ? [media] : [])),
+        )
+        const withoutNative = await resolveCoreDiscoveries(
+          tx,
+          batch.flatMap(({ media }) => (media.externalId ? [] : [media])),
+        )
+        const reused = new Set<string>()
+        for (const [index, { record, media }] of batch.entries()) {
           const catalogId = await observeAlbumImportCandidate(
             tx,
             record,
@@ -308,8 +335,27 @@ export async function prepareAlbumCandidates(
             },
             record.sourcePosition ?? start + index + 1,
             previewScope,
+            media,
+            native,
+            media.externalId ? undefined : { id: withoutNative.get(media)?.id },
           )
           catalogIds.set(start + index, catalogId)
+          if (discoveryCoreBasis(media, catalogId)) {
+            corroboratedIds.set(start + index, catalogId)
+            reused.add(catalogId)
+          }
+        }
+        if (reused.size) {
+          const members = await tx
+            .select({ id: mediaItem.id })
+            .from(mediaItem)
+            .where(
+              and(
+                inArray(mediaItem.id, [...reused]),
+                eq(mediaItem.inLibrary, true),
+              ),
+            )
+          for (const { id } of members) corroboratedMembers.add(id)
         }
       })
     }
@@ -318,7 +364,15 @@ export async function prepareAlbumCandidates(
   let skipped = collected.skipped
   let existing = 0
   for (const [index, record] of collected.records.entries()) {
-    const match = matches[index]
+    const found = matches[index]
+    const corroboratedId = corroboratedIds.get(index)
+    const match = albumMatch(
+      found?.identified.length
+        ? found.identified
+        : corroboratedId
+          ? [corroboratedId]
+          : (found?.named ?? []),
+    )
     const keys = [
       ...albumCandidateKeys(record),
       `name:${albumCandidateNameKey(record)}`,
@@ -333,7 +387,10 @@ export async function prepareAlbumCandidates(
       continue
     }
     keys.forEach((key) => seen.add(key))
-    const member = Boolean(match?.id)
+    const member = Boolean(
+      match.id &&
+      (match.id !== corroboratedId || corroboratedMembers.has(match.id)),
+    )
     if (member) existing++
     const spotifyId = albumCandidateKeys(record)
       .find((key) => key.startsWith('spotify:'))
@@ -344,6 +401,7 @@ export async function prepareAlbumCandidates(
       catalogMediaItemId:
         catalogIds.get(index) ??
         (spotifyId ? options.catalogIds?.get(spotifyId) : undefined),
+      catalogCoreInferred: corroboratedIds.has(index) || undefined,
     })
   }
   const expiresAt = new Date(Date.now() + 3600000)
@@ -411,21 +469,63 @@ export async function commitAlbumImportRecord(
   const commit = async (tx: ImportTransaction) => {
     await lockAlbumImportWrites(tx)
     await lockLibraryTrackWrites(tx)
-    const match = options.exactRelease
-      ? await matchAlbumRelease(candidate, tx)
-      : {
-          ...(await matchAlbumCandidates([candidate], tx))[0],
-          besideRelease: false,
-        }
+    const [found] = await findAlbumCandidates([candidate], tx, true)
+    const identified = found?.identified ?? []
+    const named = found?.named ?? []
+    const media = albumImportDiscovery(candidate)
+    const corroborated = identified.length
+      ? undefined
+      : (await resolveCoreDiscoveries(tx, [media])).get(media)
+    if (
+      candidate.catalogCoreInferred &&
+      !identified.length &&
+      corroborated?.id !== candidate.catalogMediaItemId
+    )
+      throw new Error(
+        'Album match changed since preview; preview again before importing',
+      )
+    const match =
+      identified.length || corroborated
+        ? {
+            ...albumMatch(corroborated ? [corroborated.id] : identified),
+            besideRelease: false,
+          }
+        : options.exactRelease
+          ? discoveryCoreBlocked(media)
+            ? { ...albumMatch([]), besideRelease: true }
+            : await matchAlbumRelease(named, tx)
+          : { ...albumMatch(named), besideRelease: false }
     if (match.error) throw new Error(match.error)
     const existingId = match.id ?? candidate.catalogMediaItemId
     if (existingId) {
       const previous = await tx.query.mediaItem.findFirst({
-        where: eq(mediaItem.id, existingId),
+        where: and(
+          eq(mediaItem.id, existingId),
+          sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
+        ),
         columns: { inLibrary: true },
       })
-      if (previous?.inLibrary) return { id: existingId, created: false }
+      if (previous?.inLibrary) {
+        if (corroborated) {
+          await recordDiscoveryCoreMatch(tx, media, existingId)
+          const reference = catalogReferenceValues(existingId, media)
+          if (reference)
+            await tx
+              .insert(providerReference)
+              .values(reference)
+              .onConflictDoNothing()
+        }
+        return { id: existingId, created: false }
+      }
       if (previous && candidate.action === 'new') {
+        const inferredSpotify =
+          corroborated && media.provider === 'spotify'
+            ? media.externalId
+            : undefined
+        if (inferredSpotify)
+          await markCoreSpotifyProjections(tx, [
+            { kind: 'album', id: existingId, externalId: inferredSpotify },
+          ])
         const added = await promoteCatalogMediaInTransaction(
           tx,
           existingId,
@@ -441,10 +541,30 @@ export async function commitAlbumImportRecord(
               source: candidate.source,
               data: candidate.result.payload,
             },
-            normalized: candidate.result.normalized,
+            normalized: inferredSpotify
+              ? {
+                  ...candidate.result.normalized,
+                  references: candidate.result.normalized.references.map(
+                    (reference) =>
+                      reference.externalId === inferredSpotify &&
+                      ['album', 'spotify', 'spotify_album'].includes(
+                        reference.referenceType,
+                      )
+                        ? {
+                            ...reference,
+                            metadata: {
+                              ...reference.metadata,
+                              inferredByCore: true,
+                            },
+                          }
+                        : reference,
+                  ),
+                }
+              : candidate.result.normalized,
           },
           tx,
         )
+        await recordDiscoveryCoreMatch(tx, media, existingId)
         return { id: existingId, created: added.created }
       }
     }
@@ -491,6 +611,7 @@ export async function commitAlbumImportRecord(
       },
       tx,
     )
+    await recordDiscoveryCoreMatch(tx, media, id)
     return { id, created: true }
   }
   return transaction ? commit(transaction) : db.transaction(commit)

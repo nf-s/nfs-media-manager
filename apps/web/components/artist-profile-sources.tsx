@@ -41,6 +41,10 @@ import {
 import ServiceIconLinks from './service-icon-links'
 import { ArtistIdentifierSources } from './artist-identifier-sources'
 import { relationshipSourceBlocks } from './relationship-source-blocks'
+import {
+  musicBrainzCoreProvider,
+  useMusicBrainzSourceRows,
+} from './musicbrainz-source-rows'
 
 function profileLinks(
   snapshots: ArtistProviderSnapshot[],
@@ -205,6 +209,9 @@ export function ArtistProfileSources({
   const client = useQueryClient()
   const catalog = useSourceCatalog()
   const providers = catalog.data?.filter(supportsArtistEnrichment) ?? []
+  const musicBrainz = useMusicBrainzSourceRows({ kind: 'artist', id }, () =>
+    client.invalidateQueries({ queryKey: ['artist', id] }),
+  )
   const sourceUnavailable = useSourceAvailability(providers)
   const view = useDetailView()
   const initialProvider = ArtistProviderIdSchema.safeParse(
@@ -216,6 +223,7 @@ export function ArtistProfileSources({
     ...snapshots.map(({ provider }) => provider),
     ...identifiers.map(({ provider }) => provider),
   ])
+  ids.delete(musicBrainzCoreProvider)
   const rows = [...ids].map((provider): ProviderSourceRow => {
     const configured = providers.find((entry) => entry.id === provider)
     const label = artistProviderLabel(provider, catalog.data)
@@ -339,7 +347,7 @@ export function ArtistProfileSources({
   })
   return (
     <ProviderSources
-      rows={rows}
+      rows={[...rows, ...musicBrainz.rows]}
       scope={{ kind: 'artist', id }}
       initialProvider={
         initialProvider.success ? initialProvider.data : undefined

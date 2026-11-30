@@ -113,7 +113,9 @@ def catalog_files(revision: str, table: str) -> list[File]:
     return result
 
 
-def fetch_source(cache: Path, revision: str) -> tuple[str, dict[str, list[str]]]:
+def fetch_source(
+    cache: Path, revision: str, table_names: tuple[str, ...] = TABLES
+) -> tuple[str, dict[str, list[str]]]:
     if not re.fullmatch(r"[a-f0-9]{40}", revision):
         raise ValueError("Use a full 40-character mirror commit")
     with urlopen(f"{MIRROR}/raw/{revision}/README.md", timeout=30) as response:
@@ -126,7 +128,7 @@ def fetch_source(cache: Path, revision: str) -> tuple[str, dict[str, list[str]]]
         files = [
             file
             for table_files in executor.map(
-                lambda table: catalog_files(revision, table), TABLES
+                lambda table: catalog_files(revision, table), table_names
             )
             for file in table_files
         ]

@@ -659,7 +659,19 @@ test('configured artist source exposes stored evidence and only opens resolved r
     assert.match(html, /href="https:\/\/example.test\/artists\/fixture"/)
     assert.match(html, /aria-label="Similar artists"/)
     assert.match(html, /Unresolved artist/)
-    assert.doesNotMatch(html, />Unresolved artist<\/a>|>Find match</)
+    assert.doesNotMatch(
+      html,
+      /<a[^>]*><span class="ds-pill-label">Unresolved artist<\//,
+    )
+    const fixtureSource =
+      /<details class="ds-source" open="">[\s\S]*?<\/details>/.exec(html)?.[0]
+    assert.ok(fixtureSource)
+    assert.match(fixtureSource, /data-workspace-label="Fixture provider"/)
+    assert.doesNotMatch(fixtureSource, />Find match</)
+    assert.match(
+      html,
+      /data-workspace-label="MusicBrainz Core"[^>]*>Find match</,
+    )
     const href =
       /<a[^>]* href="([^"]+)"[^>]*><span class="ds-pill-label">Resolved artist<\//.exec(
         html,

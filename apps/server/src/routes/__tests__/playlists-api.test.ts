@@ -29,10 +29,14 @@ vi.mock('@/services/tracks', () => ({
   updatePlaylistSyncSchedule: mocks.schedule,
   removeImportedPlaylist: mocks.remove,
 }))
-vi.mock('@/services/spotify-playlist-additions', () => ({
-  queueSpotifyPlaylistAddition: mocks.add,
-  listSpotifyPlaylistAdditions: mocks.additions,
-}))
+vi.mock(
+  import('@/services/spotify-playlist-additions'),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    queueSpotifyPlaylistAddition: mocks.add,
+    listSpotifyPlaylistAdditions: mocks.additions,
+  }),
+)
 import { ServerError } from '@/lib/error'
 import playlists from '../playlists'
 

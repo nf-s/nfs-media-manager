@@ -9,6 +9,7 @@ const logos: Readonly<Record<string, string>> = {
   tidal: '/icons/logos/tidal.svg',
   lastfm: '/icons/logos/lastfm.png',
   musicbrainz: '/img/mb.png',
+  'musicbrainz-core': '/img/mb.png',
   discogs: '/icons/ratings/discogs.png',
   rym: '/icons/logos/rym.png',
   // Serply reads Rate Your Music.

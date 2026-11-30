@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
-import { eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import {
@@ -13,6 +13,7 @@ import {
   vi,
 } from 'vitest'
 import { TrackQuerySchema, getTrackBrowseValues } from '@repo/schemas/tracks'
+import type { JsonValue } from '@repo/media-plugin-sdk'
 import { BrowseFacetQuerySchema } from '@repo/schemas/browse'
 import {
   MatchDiagnosticsQuerySchema,
@@ -46,6 +47,12 @@ vi.mock('@/plugins/registry', () => ({
 }))
 
 import { refreshTrackLinks } from '@/services/track-links'
+import * as catalogue from '@/services/album-catalogue'
+import { backfillPublicMusicResponses } from '@/services/music-provider-backfill'
+import {
+  dismissCoreMatch,
+  readMusicBrainzCoreStates,
+} from '@/services/musicbrainz-core-state'
 import { replaceAlbumTracks } from '@/services/album-library-tracks'
 import { reconcileLastfmAlbumTrackAliases } from '@/services/lastfm-library-tracks'
 import { acceptSpotifyTrackSearch } from '@/services/spotify-track-search-acceptance'
@@ -102,6 +109,7 @@ async function scrobble(
     album?: string
     albumId?: string
     at?: string
+    recordingMbid?: string
     username?: string
   } = {},
 ) {
@@ -113,6 +121,7 @@ async function scrobble(
     artistKey: albumNameKey(artist),
     trackName: title,
     trackKey: albumNameKey(title),
+    trackMbid: options.recordingMbid,
     albumName: options.album ?? null,
     albumKey: options.album ? albumNameKey(options.album) : null,
     albumMediaItemId: options.albumId ?? null,
@@ -146,6 +155,43 @@ async function spotifyTrack(
     durationSec: options.durationSec ?? 180,
   })
   await credit(id, options.artist)
+}
+
+function mockCoreRecording(
+  recording: string,
+  id: string,
+  title: string,
+  aliases: string[] = [],
+) {
+  const record = {
+    kind: 'recording',
+    id: recording,
+    name: title,
+    aliases,
+    artists: [ARTIST],
+    durationMs: 180000,
+    services: [{ provider: 'spotify', id: spotifyId(id) }],
+    isrcs: [],
+  } satisfies JsonValue
+  const read = vi.fn(
+    async (keys: readonly string[]) =>
+      new Map(
+        keys
+          .filter((key) => key === `recording:${recording}`)
+          .map((key) => [
+            key,
+            {
+              revision: 'fixture-core',
+              snapshotDate: '2026-11-28',
+              value: record,
+            },
+          ]),
+      ),
+  )
+  const core = vi
+    .spyOn(catalogue, 'musicBrainzCatalogueBatchLookup')
+    .mockImplementation((lane) => (lane === 'core-entities' ? read : undefined))
+  return { core, read }
 }
 
 async function playlist(
@@ -300,6 +346,193 @@ afterAll(async () => {
 })
 
 describe('Last.fm tracks library', () => {
+  it('reuses a corroborated recording for a scrobbled alias and respects conflicting IDs and dismissal', async () => {
+    const id = 'core-lastfm-local'
+    const recording = randomUUID()
+    const conflictingRecording = randomUUID()
+    const localTitle = 'Synthetic Signal'
+    const alias = 'Signal Transmission'
+    await spotifyTrack(id, localTitle)
+    await playlist('core-lastfm-playlist', [id])
+    const { core, read } = mockCoreRecording(recording, id, localTitle, [alias])
+    const source = () =>
+      databaseClient.query.lastfmTrackSource.findFirst({
+        where: eq(schema.lastfmTrackSource.trackKey, albumNameKey(alias)),
+      })
+    try {
+      await scrobble(alias, { recordingMbid: recording })
+      await scrobble(alias, {
+        recordingMbid: conflictingRecording,
+        at: LAST_LISTEN,
+      })
+      await refreshTrackLinks(LISTENER)
+      expect(await source()).toMatchObject({
+        trackMediaItemId: expect.any(String),
+      })
+      expect((await source())?.trackMediaItemId).not.toBe(id)
+      expect(read).not.toHaveBeenCalled()
+      await databaseClient
+        .delete(schema.lastfmScrobble)
+        .where(eq(schema.lastfmScrobble.trackMbid, conflictingRecording))
+      await scrobble(alias, { recordingMbid: recording, at: LAST_LISTEN })
+      await refreshTrackLinks(LISTENER)
+      expect(await source()).toMatchObject({ trackMediaItemId: id })
+      expect(await getTrackDetail(id)).toMatchObject({
+        title: localTitle,
+        scrobbles: 2,
+        lastfmSources: [
+          expect.objectContaining({ trackName: alias, manuallyMatched: false }),
+        ],
+      })
+      expect(
+        await databaseClient.query.playlistItem.findFirst({
+          where: eq(schema.playlistItem.playlistId, 'core-lastfm-playlist'),
+        }),
+      ).toMatchObject({ mediaItemId: id, position: 0 })
+      const state = (
+        await readMusicBrainzCoreStates(databaseClient, { mediaItemIds: [id] })
+      ).media.get(id)
+      expect(state?.evidence).toMatchObject({
+        revision: 'fixture-core',
+        matchedBy: 'recording',
+        identities: [
+          {
+            provider: 'musicbrainz',
+            referenceType: 'recording',
+            externalId: recording,
+          },
+          {
+            provider: 'spotify',
+            referenceType: 'track',
+            externalId: spotifyId(id),
+          },
+        ],
+      })
+      if (!state) throw new Error('Missing Core recording evidence')
+      await databaseClient.transaction((tx) =>
+        dismissCoreMatch(tx, { kind: 'track', id }, state.updatedAt),
+      )
+      await refreshTrackLinks(LISTENER)
+      const separated = (await source())?.trackMediaItemId
+      expect(separated).not.toBe(id)
+      if (!separated) throw new Error('Missing Last.fm source after dismissal')
+      await mergeLastfmTrack(separated, { targetId: id })
+      await refreshTrackLinks(LISTENER)
+      expect(await source()).toMatchObject({
+        trackMediaItemId: id,
+        manuallyMatched: true,
+      })
+      expect(
+        (
+          await readMusicBrainzCoreStates(databaseClient, {
+            mediaItemIds: [id],
+          })
+        ).media.get(id)?.status,
+      ).toBe('dismissed')
+      expect(request).not.toHaveBeenCalled()
+    } finally {
+      core.mockRestore()
+    }
+  })
+
+  it.each([
+    { method: 'album.getInfo', role: 'track_on_edition', queryRetained: true },
+    { method: 'track.getSimilar', role: 'similar', queryRetained: true },
+    { method: 'track.getSimilar', role: 'similar', queryRetained: false },
+  ])(
+    'replays a recorded $method response through the typed Core recording (query retained: $queryRetained)',
+    async ({ method, role, queryRetained }) => {
+      const id = 'core-lastfm-replay'
+      const recording = randomUUID()
+      const title = 'Synthetic Replay Recording'
+      const jobId = randomUUID()
+      const responseId = 'core-lastfm-replay-fixture'
+      await spotifyTrack(id, title)
+      await databaseClient.insert(schema.scrapeJob).values({
+        id: jobId,
+        provider: 'lastfm',
+        status: 'failed',
+        scope: {},
+        options: {},
+      })
+      const track = {
+        name: title,
+        mbid: recording,
+        artist: { name: ARTIST },
+        duration: 180,
+      }
+      const tracks = [{}, track]
+      const payload =
+        method === 'album.getInfo'
+          ? {
+              album: {
+                name: 'Synthetic Replay Album',
+                artist: ARTIST,
+                url: 'https://www.last.fm/music/Example+Artist/Synthetic+Replay+Album',
+                tracks: { track: tracks },
+              },
+            }
+          : { similartracks: { track: tracks } }
+      const text = JSON.stringify(payload)
+      await databaseClient.insert(schema.providerResponse).values({
+        id: responseId,
+        jobId,
+        provider: 'lastfm',
+        attempt: 1,
+        ordinal: 1,
+        phase: queryRetained ? 'task' : 'media',
+        method: 'GET',
+        status: 200,
+        requestUrl: queryRetained
+          ? `https://ws.audioscrobbler.com/2.0/?method=${method}`
+          : 'https://ws.audioscrobbler.com/2.0/',
+        bodyState: 'captured',
+        retainedBytes: Buffer.byteLength(text),
+        body: { state: 'captured', text },
+      })
+      const { core, read } = mockCoreRecording(recording, id, title)
+      const replay = () =>
+        backfillPublicMusicResponses({
+          apply: true,
+          limit: 1,
+          after: 'core-lastfm-replay-',
+        })
+      const observations = () =>
+        databaseClient.query.catalogObservation.findMany({
+          where: and(
+            eq(schema.catalogObservation.responseId, responseId),
+            eq(schema.catalogObservation.targetKind, 'track'),
+          ),
+        })
+      try {
+        expect(await replay()).toMatchObject({ next: responseId, skipped: 0 })
+        expect(await observations()).toMatchObject([
+          {
+            mediaItemId: id,
+            jobId,
+            position: 2,
+            relationshipRole: role,
+            details: {
+              musicbrainzCore: {
+                revision: 'fixture-core',
+                matchedBy: 'recording',
+              },
+            },
+          },
+        ])
+        expect(read).toHaveBeenCalledWith([`recording:${recording}`])
+        expect(await replay()).toMatchObject({ next: responseId, skipped: 0 })
+        expect(await observations()).toHaveLength(1)
+        expect(request).not.toHaveBeenCalled()
+      } finally {
+        core.mockRestore()
+        await databaseClient
+          .delete(schema.scrapeJob)
+          .where(eq(schema.scrapeJob.id, jobId))
+      }
+    },
+  )
+
   it('attributes Track detail statements and skips unnecessary phases', async () => {
     const id = 'track-detail-timing'
     await spotifyTrack(id, 'Timing fixture')

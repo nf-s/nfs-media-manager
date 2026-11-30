@@ -10,6 +10,12 @@ import {
 } from '@/schemas/db'
 import { observeNamedArtistIdentitiesWithoutMerging } from './catalog-artist-identities'
 import {
+  discoveryCoreBasis,
+  recordDiscoveryCoreMatch,
+  withDiscoveryDetails,
+  withCoreReferenceProvenance,
+} from './catalog-core-discoveries'
+import {
   catalogCreditOccurrence,
   catalogReferenceValues,
   newCatalogMediaId,
@@ -17,7 +23,7 @@ import {
   observeCatalogOccurrences,
   provisionalCatalogArtistId,
   reconcileSpotifyRecordingCredits,
-  resolveCatalogReferences,
+  resolveDiscoveryReferences,
   spotifyRecordingCredits,
   spotifyTrackCatalogCredits,
   writeOutsideCatalogMedia,
@@ -77,7 +83,7 @@ async function resolveUnimportedRecordings(
   tx: Transaction,
   recordings: Observation[],
 ) {
-  const matches = await resolveCatalogReferences(
+  const matches = await resolveDiscoveryReferences(
     tx,
     recordings.map(({ media }) => media),
   )
@@ -151,7 +157,7 @@ async function resolveObservations(
   if (!unimported) return
 
   const releases = entries.flatMap(({ album }) => (album ? [album] : []))
-  const matches = await resolveCatalogReferences(
+  const matches = await resolveDiscoveryReferences(
     tx,
     releases.map(({ media }) => media),
   )
@@ -237,11 +243,11 @@ async function resolveObservations(
       id,
       outside,
       isrc,
-      media: {
+      media: withDiscoveryDetails(media, {
         ...media,
         albumId: release?.id ?? media.albumId,
         credits: billing,
-      },
+      }),
       reconciliationCredits:
         source === 'playlist-import' ? media.credits : billing,
       writeReference: !track,
@@ -433,7 +439,7 @@ async function tryObserveBatch(
       outside.set(
         id,
         first
-          ? {
+          ? withDiscoveryDetails(first, {
               ...first,
               artworkUrl: first.artworkUrl ?? media.artworkUrl,
               releaseDate: first.releaseDate ?? media.releaseDate,
@@ -445,7 +451,7 @@ async function tryObserveBatch(
                 first.kind === 'album'
                   ? (first.spotifyUrl ?? media.spotifyUrl)
                   : first.spotifyUrl,
-            }
+            })
           : media,
       )
     }
@@ -453,7 +459,13 @@ async function tryObserveBatch(
       const reference = catalogReferenceValues(id, media)
       if (reference) references.push(reference)
     }
-    occurrences.push({ target: { id, kind: media.kind }, origin })
+    const basis = discoveryCoreBasis(media, id)
+    occurrences.push({
+      target: { id, kind: media.kind },
+      origin: basis
+        ? { ...origin, details: { ...origin.details, musicbrainzCore: basis } }
+        : origin,
+    })
     if (media.kind === 'track' && media.externalId)
       ids.set(media.externalId, id)
     if (source === 'search' && isrc)
@@ -464,6 +476,8 @@ async function tryObserveBatch(
     [...outside].map(([id, media]) => ({ id, media })),
   )
   const outsideCredits = credits.filter(({ outside }) => outside)
+  for (const { id, media, origin } of observations)
+    await recordDiscoveryCoreMatch(tx, media, id, origin.jobId)
   for (let start = 0; start < outsideCredits.length; start += 500)
     await tx
       .insert(mediaCredit)
@@ -472,7 +486,10 @@ async function tryObserveBatch(
       )
       .onConflictDoNothing()
   if (references.length)
-    await tx.insert(providerReference).values(references).onConflictDoNothing()
+    await tx
+      .insert(providerReference)
+      .values(references.map(withCoreReferenceProvenance))
+      .onConflictDoNothing()
   await observeCatalogOccurrences(tx, [
     ...credits.map(({ occurrence }) => occurrence),
     ...occurrences,

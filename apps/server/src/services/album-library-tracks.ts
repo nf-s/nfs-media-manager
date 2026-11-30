@@ -1,14 +1,35 @@
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import type { PluginNormalizedResult } from '@repo/media-plugin-sdk'
+import { TidalIdSchema } from '@repo/schemas/tidal'
 import { z } from 'zod'
 import { albumNameKey } from '@/lib/album-import-candidates'
-import { observeCatalogOccurrences } from './catalog-discoveries'
+import { isAcceptedAlbumReference } from '@/lib/album-match-identities'
+import {
+  catalogReferenceValues,
+  observeCatalogOccurrences,
+  resolveCatalogReferences,
+  type CatalogMedia,
+} from './catalog-discoveries'
+import {
+  discoveryCoreBasis,
+  markCoreSpotifyProjections,
+  recordDiscoveryCoreMatch,
+  resolveCoreDiscoveries,
+} from './catalog-core-discoveries'
 import type { db } from '@/lib/db'
 import { createStableId } from '@/lib/media-utils'
 import { measureCatalogWriteLock } from '@/lib/request-log'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
 import { isInteractiveSpotifyTrackSearchResponse } from '@/lib/spotify-interactive-search'
-import { album, libraryTrack, mediaItem, track } from '@/schemas/db'
+import {
+  album,
+  artist,
+  libraryTrack,
+  mediaCredit,
+  mediaItem,
+  providerReference,
+  track,
+} from '@/schemas/db'
 import {
   admitAlbumTrackMembers,
   hasStandaloneTrackAdmission,
@@ -116,6 +137,57 @@ export async function tryLockLibraryTrackWrites(database: Transaction) {
   return LibraryTrackWriteLockRowSchema.parse(result.rows[0]).acquired
 }
 
+async function resolveAlbumTracklistOwners(
+  database: Transaction,
+  entries: readonly CatalogMedia[],
+) {
+  const native = await resolveCatalogReferences(database, entries)
+  const spotifyIds = entries.flatMap((entry) =>
+    entry.provider === 'spotify' && entry.externalId ? [entry.externalId] : [],
+  )
+  const spotify = spotifyIds.length
+    ? await database
+        .select({
+          id: libraryTrack.mediaItemId,
+          externalId: libraryTrack.spotifyTrackId,
+        })
+        .from(libraryTrack)
+        .where(inArray(libraryTrack.spotifyTrackId, spotifyIds))
+    : []
+  const playable = new Map(
+    spotify.map(({ id, externalId }) => [externalId, id]),
+  )
+  const owners = new Map<CatalogMedia, string>()
+  const unresolved = entries.filter((entry) => {
+    const externalId = entry.externalId
+    if (!externalId) return true
+    const match = native.get(externalId)
+    const exact =
+      playable.get(externalId) ??
+      (match?.references.size === 1
+        ? match.references.values().next().value
+        : undefined)
+    if (exact) owners.set(entry, exact)
+    return !exact && !match?.references.size && !match?.blocked.size
+  })
+  const corroborated = await resolveCoreDiscoveries(database, unresolved)
+  if (!corroborated.size) return owners
+  const claims = new Map<string, Set<string | CatalogMedia>>()
+  for (const [entry, id] of owners) {
+    const claim = claims.get(id) ?? new Set()
+    claim.add(entry.externalId ?? entry)
+    claims.set(id, claim)
+  }
+  for (const [entry, { id }] of corroborated) {
+    const claim = claims.get(id) ?? new Set()
+    claim.add(entry.externalId ?? entry)
+    claims.set(id, claim)
+  }
+  for (const [entry, { id }] of corroborated)
+    if (claims.get(id)?.size === 1) owners.set(entry, id)
+  return owners
+}
+
 /**
  * Replaces a complete list while retaining any matching library recordings.
  * The merges it makes are recorded as one automatic run.
@@ -130,7 +202,75 @@ export async function replaceAlbumTracks(
   await lockLibraryTrackWrites(database)
   const batchId = await openChangeBatch(database, 'album-refresh')
 
-  const entries = tracks.map((item) => ({
+  const provider =
+    !evidence || evidence.provider === 'legacy-browser'
+      ? 'spotify'
+      : evidence.provider
+  const referenceType = provider === 'musicbrainz' ? 'recording' : 'track'
+  const albumCredits = tracks.some((item) => !item.artists?.length)
+    ? await database
+        .select({ name: artist.name })
+        .from(mediaCredit)
+        .innerJoin(artist, eq(artist.id, mediaCredit.artistId))
+        .where(
+          and(
+            eq(mediaCredit.mediaItemId, albumId),
+            eq(mediaCredit.role, 'artist'),
+          ),
+        )
+        .limit(2)
+    : []
+  const [onlyAlbumArtist] = albumCredits
+  const fallbackCredits =
+    albumCredits.length === 1 &&
+    onlyAlbumArtist &&
+    !isCompilationFallbackArtist(onlyAlbumArtist.name)
+      ? [onlyAlbumArtist]
+      : []
+  const discoveries = tracks.map((item): CatalogMedia => {
+    const references = (item.references ?? []).filter(isAcceptedAlbumReference)
+    const native = references.find(
+      (reference) => reference.referenceType === referenceType,
+    )
+    const externalId =
+      provider === 'spotify'
+        ? SpotifyIdSchema.safeParse(native?.externalId ?? item.externalId).data
+        : provider === 'tidal'
+          ? TidalIdSchema.safeParse(native?.externalId ?? item.externalId).data
+          : native?.externalId
+    const version = item.version ? ` (${item.version})` : ''
+    return {
+      kind: 'track',
+      title: item.title.endsWith(version) ? item.title : item.title + version,
+      provider,
+      referenceType,
+      externalId,
+      reportedIdentities: references.map((ref) => ({
+        provider,
+        referenceType: ref.referenceType,
+        externalId: ref.externalId,
+      })),
+      credits: item.artists?.length
+        ? item.artists.map((name) => ({ name }))
+        : fallbackCredits,
+      durationSec: item.durationSec,
+      referenceMetadata: item.isrc
+        ? { ...native?.metadata, isrc: item.isrc }
+        : native?.metadata,
+    }
+  })
+  const owners = await resolveAlbumTracklistOwners(database, discoveries)
+  if (provider === 'spotify')
+    await markCoreSpotifyProjections(
+      database,
+      discoveries.flatMap((media) => {
+        const id = owners.get(media)
+        return id && media.externalId && discoveryCoreBasis(media, id)
+          ? [{ kind: 'track', id, externalId: media.externalId }]
+          : []
+      }),
+    )
+  const entries = tracks.map((item, index) => ({
     id: createStableId(
       'track',
       `${albumId}:${item.position}:${item.title}:${item.externalId ?? ''}`,
@@ -138,8 +278,13 @@ export async function replaceAlbumTracks(
     title: item.title,
     position: item.position,
     external_id: item.externalId ?? null,
+    spotify_id:
+      provider === 'spotify' ? (discoveries[index]?.externalId ?? null) : null,
+    core_recording_id: discoveries[index]
+      ? owners.get(discoveries[index])
+      : undefined,
     observe_only: Boolean(evidence),
-    durationSec: item.durationSec ?? null,
+    duration_sec: item.durationSec ?? null,
     artists: item.artists ?? [],
     artistBilling: item.spotifyArtistBilling,
   }))
@@ -156,8 +301,10 @@ export async function replaceAlbumTracks(
   if (evidence) {
     await observeCatalogOccurrences(
       database,
-      entries.flatMap((entry) => {
+      entries.flatMap((entry, index) => {
         const id = recordings.get(entry.id)
+        const media = discoveries[index]
+        const core = id && media ? discoveryCoreBasis(media, id) : undefined
         return id
           ? [
               {
@@ -170,6 +317,7 @@ export async function replaceAlbumTracks(
                   subjectId: albumId,
                   position: entry.position,
                   relationshipRole: 'track-on-album',
+                  details: core ? { musicbrainzCore: core } : undefined,
                 },
               },
             ]
@@ -194,12 +342,29 @@ export async function replaceAlbumTracks(
         externalId: entry.external_id,
         title: entry.title,
         position: entry.position,
-        durationSec: entry.durationSec,
+        durationSec: entry.duration_sec,
         metadata: {},
       }
     }),
   )
   await admitAlbumTrackMembers(database, albumId)
+  const inferredReferences: (typeof providerReference.$inferInsert)[] = []
+  for (const [index, entry] of entries.entries()) {
+    const media = discoveries[index]
+    const id = recordings.get(entry.id)
+    if (media && id) {
+      await recordDiscoveryCoreMatch(database, media, id, evidence?.jobId)
+      if (provider !== 'spotify' && discoveryCoreBasis(media, id)) {
+        const reference = catalogReferenceValues(id, media)
+        if (reference) inferredReferences.push(reference)
+      }
+    }
+  }
+  for (let start = 0; start < inferredReferences.length; start += WRITE_BATCH)
+    await database
+      .insert(providerReference)
+      .values(inferredReferences.slice(start, start + WRITE_BATCH))
+      .onConflictDoNothing()
 
   const creditedRecordings = entries.flatMap((entry) => {
     const id = recordings.get(entry.id)
@@ -379,6 +544,7 @@ export async function mergeAlbumTrackHistory(
             = lower(regexp_replace(trim(source_item.title), '[[:space:]]+', ' ', 'g'))
         join media_item target_item on target_item.id = t.track_media_item_id
         where source.album_media_item_id = ${albumId} and source.spotify_track_id is null
+          and (source.duration_sec is null or t.duration_sec is null or abs(source.duration_sec - t.duration_sec) <= 2)
           and source_item.source_label = 'lastfm'
           and source_item.metadata->>'legacyHidden' is distinct from 'true'
           and not ${independentTrackData(sql`source_item.id`)}

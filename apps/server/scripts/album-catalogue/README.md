@@ -25,3 +25,49 @@ Each key hashes to a three-character shard prefix using SHA-256 over UTF-8. The 
 | `barcode:<digits>`                       | Candidate groups and editions for the 14-digit left-zero-padded barcode                                                                                                                                   |
 | `title:<title>\t<artist>`                | Candidate groups for a title and credited or canonical artist name. The separator is a tab. Both names use NFKC, lowercase, and one space for each run of characters outside Unicode letters and numbers. |
 | `spotify:<album-id>`, `tidal:<album-id>` | Candidate groups and editions with a matching unended, audio album relationship. Spotify album IDs are case-sensitive.                                                                                    |
+
+## Recording and artist index
+
+Use the same public source cache and the directory that holds the packed album index.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 uv run apps/server/scripts/album-catalogue/build_musicbrainz_entities.py \
+  --cache /path/to/musicbrainz-source \
+  --output /path/to/packed-musicbrainz
+```
+
+The builder adds `core-entities/packs/<sha256>` and `core-entities/current.json` below the output directory. It writes and validates the shards in temporary storage, converts them into packs one group at a time, and replaces the local pointer after the packs are ready. Previous packs stay available to readers pinned to an earlier pointer. The album manifest and album packs stay at the root. Building from cached inputs needs no provider credentials or library database. The source revision, date and licence are recorded in the manifest.
+
+For a repeatable public sample, use `--sample-every 128` with a separate output directory. This keeps artists and audio recordings whose source row ID is a multiple of 128, along with those rows' aliases and redirects. Candidate lists in a sample can omit valid matches elsewhere in the snapshot. The builder marks the sample incomplete and prevents it from replacing a complete local pointer.
+
+| Key                                        | JSON result                                                                                                                                                                                   |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `recording:<mbid>`                         | Canonical audio recording with its title, aliases, ordered credited artist names, duration in milliseconds, typed service IDs and valid ISRCs. A merged MBID returns its canonical recording. |
+| `artist:<mbid>`                            | Canonical artist with its name, aliases and typed service IDs. A merged MBID returns its canonical artist.                                                                                    |
+| `spotify-track:<id>`, `tidal-track:<id>`   | Audio recording candidates from typed MusicBrainz recording relationships.                                                                                                                    |
+| `spotify-artist:<id>`, `tidal-artist:<id>` | Artist candidates from typed MusicBrainz artist relationships.                                                                                                                                |
+| `isrc:<code>`                              | Audio recording candidates for the uppercase ISRC with separators removed.                                                                                                                    |
+| `recording-title:<title>\t<artist>`        | Audio recording candidates by normalized title or recording alias and the first credited artist name.                                                                                         |
+| `artist-name:<name>`                       | Artist candidates by normalized canonical name or alias.                                                                                                                                      |
+
+Candidate results contain up to 20 distinct canonical IDs, sorted by ID. The `truncated` flag marks keys with more candidates. The first credited artist is part of the lookup key. The record preserves the ordered credit for checking the other names. Name keys use Unicode NFKC, lowercase and a space between runs of letters and numbers. Matches use whole normalized keys.
+
+The source relationship type, destination host and native URL path must agree. Spotify IDs retain case. TIDAL IDs retain their string form. Ended relationships, links with an end-date component, video links and video recordings are excluded. A recording can appear on many releases. These keys identify recordings or artists independently of album editions and track positions. [Recording relationships](https://musicbrainz.org/relationships/recording-url) · [Artist relationships](https://musicbrainz.org/relationships/artist-url) · [Video attribute](https://musicbrainz.org/relationship-attribute/112054d5-e706-4dd8-99ea-09aabee36cd6)
+
+On a local Mac, the 28 November 2026 snapshot sample built in 60 seconds with 3.7 GiB of verified source Parquet cached. The output was 169 MB across 256 packs, with 23,951 artists, 318,534 audio recordings, 40,707 redirects and 422,244 candidate keys.
+
+The complete build from the same cached source took 23 minutes 32 seconds. Its 20.54 GB of packed data cover 3,054,886 artists, 40,779,443 audio recordings, 5,227,142 redirects and 45,618,530 candidate keys. Allow space for the packed output, candidate partitions and up to 6 GB of query spill. Packing consumes the temporary shards as it goes.
+
+For a hosted refresh, pass the complete packed entity directory itself to the catalogue publisher. The publisher checks the lane, shard set, byte ranges and all 256 pack checksums before sending data. It writes the immutable packs under `core-entities/packs/` before activating the entity manifest at `core-entities/current.json`.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 apps/server/scripts/pack-album-catalogue.py \
+  --lane core-entities --publish /path/to/packed-musicbrainz/core-entities
+```
+
+Run the synthetic projection and pack checks from the repository root.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 uv run --with duckdb==1.5.1 --with numpy==2.4.4 \
+  --with pyarrow==25.0.1 python -m unittest discover -s apps/server/scripts/album-catalogue -v
+```

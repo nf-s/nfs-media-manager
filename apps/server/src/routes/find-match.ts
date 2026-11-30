@@ -8,6 +8,11 @@ import {
   UnresolvedMatchQuerySchema,
 } from '@repo/schemas/find-match'
 import {
+  MusicBrainzCoreScopeSchema,
+  MusicBrainzSourceActionSchema,
+  MusicBrainzSourcesSchema,
+} from '@repo/schemas/musicbrainz-core'
+import {
   createOpenAPIApp,
   createResponseSchema,
   jsonErrorResponse,
@@ -22,9 +27,81 @@ import {
   listUnresolvedMatches,
   searchMatchCandidates,
 } from '@/services/find-match'
+import {
+  chooseCoreMatch,
+  chooseLiveRecording,
+  musicBrainzSourceMatches,
+  removeCoreMatch,
+} from '@/services/musicbrainz-source-matches'
 
 const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
 app.use('*', mutationOriginMiddleware())
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/musicbrainz',
+    middleware: [authMiddleware()],
+    request: { query: MusicBrainzCoreScopeSchema },
+    responses: {
+      200: {
+        description: 'Stored MusicBrainz match evidence',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(MusicBrainzSourcesSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Item not found'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await musicBrainzSourceMatches(c.req.valid('query')),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/musicbrainz',
+    middleware: [authMiddleware()],
+    request: {
+      body: {
+        required: true,
+        content: {
+          'application/json': { schema: MusicBrainzSourceActionSchema },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description: 'MusicBrainz match updated',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(MusicBrainzSourcesSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Item or identity not found'),
+      409: jsonErrorResponse('Match changed'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) => {
+    const input = c.req.valid('json')
+    const result =
+      input.action === 'choose-core'
+        ? await chooseCoreMatch(input, input.selection)
+        : input.action === 'dismiss-core'
+          ? await removeCoreMatch(input, input.updatedAt)
+          : await chooseLiveRecording(input, input.externalId)
+    return generateJsonResponse(c, result, 200)
+  },
+)
 app.openapi(
   createRoute({
     method: 'post',

@@ -3,6 +3,8 @@ import { z } from 'zod'
 import type { db } from '@/lib/db'
 import { createStableId } from '@/lib/media-utils'
 import { reconcileArtistPair } from './catalog-artist-reconciliation'
+import { resolveCoreArtistCredits } from './catalog-core-discoveries'
+import { persistAutomaticCoreMatch } from './musicbrainz-core-state'
 import {
   artist,
   artistProviderCurrentState,
@@ -99,6 +101,7 @@ export async function observeNamedArtistIdentities(
   provider: string,
   names: ReadonlyMap<string, string>,
   observedIds?: Map<string, string>,
+  coreEnabled = true,
 ) {
   const identities = await observeArtistIdentities(
     tx,
@@ -106,6 +109,7 @@ export async function observeNamedArtistIdentities(
     names,
     observedIds,
     true,
+    coreEnabled,
   )
   if (!identities)
     throw new Error('Catalog artist identities could not be resolved.')
@@ -128,6 +132,7 @@ async function observeArtistIdentities(
   names: ReadonlyMap<string, string>,
   observedIds: Map<string, string> | undefined,
   reconcile: boolean,
+  coreEnabled = true,
 ) {
   const identities = new Map<string, string>()
   if (!names.size) return identities
@@ -210,6 +215,16 @@ async function observeArtistIdentities(
     identities.set(externalId, artistId)
   }
 
+  const missing = new Map(
+    [...names].filter(([id]) => !identities.has(id) && !conflicts.has(id)),
+  )
+  const core = await resolveCoreArtistCredits(
+    tx,
+    provider,
+    coreEnabled ? missing : new Map(),
+  )
+  for (const [externalId, result] of core)
+    if (result.id) identities.set(externalId, result.id)
   const native = [...names].filter(([id]) => !identities.has(id))
   if (native.length) {
     const rows = native.map(([externalId, name]) => ({
@@ -225,6 +240,11 @@ async function observeArtistIdentities(
     await tx.insert(artist).values(rows).onConflictDoNothing()
     for (const { catalogExternalId, id } of rows)
       identities.set(catalogExternalId, id)
+  }
+  for (const [externalId, result] of core) {
+    const id = identities.get(externalId)
+    if (id)
+      await persistAutomaticCoreMatch(tx, { kind: 'artist', id }, result.match)
   }
   if (provider === 'spotify') {
     const candidates = new Map(names)

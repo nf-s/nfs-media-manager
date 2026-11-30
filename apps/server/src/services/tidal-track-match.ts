@@ -62,6 +62,8 @@ import {
 } from './tidal-track-lookup'
 import { recordTrackIsrcs } from './track-isrcs'
 
+import { matchStoredCoreItems } from './musicbrainz-core-backfill'
+
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type Reader = Pick<typeof db, 'select'>
 
@@ -355,6 +357,10 @@ async function writeTidalTrackMatch(
     ],
     recordedAt,
   )
+  await matchStoredCoreItems(tx, 'track', [input.trackId], {
+    apply: true,
+    jobId: input.jobId,
+  })
 }
 
 async function libraryTrackExists(tx: Transaction, trackId: string) {

@@ -135,7 +135,14 @@ export async function observeMusicDiscovery(
                 node.title,
               ])
             : undefined),
-        referenceMetadata: node.url ? { url: node.url } : undefined,
+        referenceMetadata:
+          node.url || node.upc || node.details?.upc || node.details?.isrc
+            ? {
+                ...(node.url && { url: node.url }),
+                code:
+                  node.upc ?? node.details?.upc ?? node.details?.isrc ?? null,
+              }
+            : undefined,
         releaseDate: parseOptionalDate(node.date),
         artworkUrl: node.artworkUrl,
         durationSec: node.durationSec,

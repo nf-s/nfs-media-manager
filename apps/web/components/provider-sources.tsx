@@ -60,8 +60,8 @@ import { providerLocalWorkerQuery } from './provider-local-worker'
 import { useConfig } from './providers'
 import { jobButtonFeedback } from './job-button-feedback'
 
-type SourceScope = { kind: 'album' | 'film' | 'artist'; id: string }
-type SnapshotScope = SourceScope | { kind: 'track'; id: string }
+type SourceScope = { kind: 'album' | 'film' | 'artist' | 'track'; id: string }
+type SnapshotScope = SourceScope
 export type ProviderSourceRow = {
   id: string
   label: string

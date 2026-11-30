@@ -17,14 +17,66 @@ import {
 import { SpotifyIdSchema, UpcSchema, spotifyAlbumId } from '@/lib/spotify-api'
 import {
   AlbumHttpUrlSchema,
+  DiscogsReferenceIdSchema,
   AlbumMbidSchema,
   albumNameSearchKey,
 } from './album-provider-helpers'
+
+const DiscogsMasterRelationSchema = z.object({
+  type: z.literal('discogs'),
+  'type-id': z.literal('99e550f3-5ab4-3110-b5b9-fe01d970b126'),
+  'target-type': z.literal('url'),
+  direction: z.literal('forward'),
+  ended: z.literal(false),
+  end: z.null().optional(),
+  url: z.object({ resource: AlbumHttpUrlSchema }),
+})
+const MusicBrainzRelationsSchema = z.object({ relations: z.array(z.unknown()) })
+
+export function musicBrainzDiscogsMaster(group: JsonValue) {
+  const relations =
+    MusicBrainzRelationsSchema.safeParse(group).data?.relations ?? []
+  const masters = new Map<string, JsonValue>()
+  for (const relation of relations) {
+    const valid = DiscogsMasterRelationSchema.safeParse(relation).data
+    if (!valid) continue
+    const url = new URL(valid.url.resource)
+    if (
+      !['discogs.com', 'www.discogs.com'].includes(url.hostname) ||
+      url.port ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    )
+      continue
+    const id = DiscogsReferenceIdSchema.safeParse(
+      /^\/master\/([1-9]\d*)(?:-[^/]+)?\/?$/.exec(url.pathname)?.[1],
+    ).data
+    if (id) masters.set(id, JsonValueSchema.parse(relation))
+  }
+  if (masters.size !== 1) return undefined
+  const selected = masters.entries().next()
+  if (selected.done) return undefined
+  const [id, relation] = selected.value
+  return { id, relation }
+}
+
+type CatalogueContext = Pick<
+  MediaPluginScrapeContext,
+  | 'media'
+  | 'existingReferences'
+  | 'lookupMusicBrainzCatalogue'
+  | 'isRejectedMatch'
+  | 'isCatalogueMatchRejected'
+  | 'albumCatalogue'
+>
 
 const candidateLimit = 20
 const identifierLimit = 6
 const mbid = AlbumMbidSchema.transform((id) => id.toLowerCase())
 const ReleaseSchema = MusicBrainzGroupIdentitySchema.extend({
+  date: z.string().nullish(),
   barcode: z.string().nullish(),
   'track-count': z.number().int().nonnegative().nullish(),
   relations: z.array(z.unknown()).optional(),
@@ -136,7 +188,7 @@ type CatalogueMatch = {
 }
 
 function musicBrainzNativeReference(
-  context: MediaPluginScrapeContext,
+  context: CatalogueContext,
   referenceType: 'release-group' | 'release',
 ) {
   const accepted = context.existingReferences.filter(
@@ -153,14 +205,14 @@ function musicBrainzNativeReference(
   return accepted.find((reference) => reference.referenceType === referenceType)
 }
 
-export function musicBrainzGroupReference(context: MediaPluginScrapeContext) {
+export function musicBrainzGroupReference(context: CatalogueContext) {
   return musicBrainzNativeReference(context, 'release-group')
 }
-export function musicBrainzReleaseReference(context: MediaPluginScrapeContext) {
+export function musicBrainzReleaseReference(context: CatalogueContext) {
   return musicBrainzNativeReference(context, 'release')
 }
 
-function legacyMbid(context: MediaPluginScrapeContext) {
+function legacyMbid(context: CatalogueContext) {
   return context.existingReferences.find(
     (reference) =>
       reference.referenceType === 'mbid' &&
@@ -171,7 +223,7 @@ function legacyMbid(context: MediaPluginScrapeContext) {
 }
 
 export function rejectedMusicBrainz(
-  context: MediaPluginScrapeContext,
+  context: CatalogueContext,
   referenceType: 'release' | 'release-group',
   id: string,
 ) {
@@ -188,7 +240,7 @@ export function rejectedMusicBrainz(
 }
 
 function rejectedCatalogueReference(
-  context: MediaPluginScrapeContext,
+  context: CatalogueContext,
   provider: string,
   reference: Pick<PluginReference, 'referenceType' | 'externalId'>,
 ) {
@@ -198,14 +250,11 @@ function rejectedCatalogueReference(
   )
 }
 
-function eligibleReference(
-  context: MediaPluginScrapeContext,
-  ref: PluginReference,
-) {
+function eligibleReference(context: CatalogueContext, ref: PluginReference) {
   return isAcceptedAlbumReference(ref) && !context.isRejectedMatch?.(ref)
 }
 
-function exactCandidate(
+export function matchesMusicBrainzAlbumCredit(
   names: MediaPluginScrapeContext['media'],
   candidate: z.infer<typeof MusicBrainzGroupIdentitySchema>,
 ) {
@@ -247,7 +296,7 @@ function streamingReference(ref: PluginReference) {
   }
 }
 
-function editionIdentifiers(context: MediaPluginScrapeContext) {
+function editionIdentifiers(context: CatalogueContext) {
   const identifiers = new Map<
     string,
     {
@@ -282,7 +331,7 @@ function editionIdentifiers(context: MediaPluginScrapeContext) {
   return identifiers
 }
 
-function catalogueReader(context: MediaPluginScrapeContext) {
+function catalogueReader(context: CatalogueContext) {
   const cache = new Map<string, Promise<Snapshot | null>>()
   let version: { revision: string; snapshotDate: string } | undefined
   let inconsistent = false
@@ -313,7 +362,7 @@ function catalogueReader(context: MediaPluginScrapeContext) {
   return { read, version: () => (inconsistent ? undefined : version) }
 }
 
-async function catalogueIdentity(context: MediaPluginScrapeContext) {
+async function catalogueIdentity(context: CatalogueContext) {
   const reader = catalogueReader(context)
   async function groupById(id: string) {
     if (rejectedMusicBrainz(context, 'release-group', id)) return null
@@ -333,7 +382,7 @@ async function catalogueIdentity(context: MediaPluginScrapeContext) {
     if (
       rejectedMusicBrainz(context, 'release', identity.id) ||
       rejectedMusicBrainz(context, 'release-group', row.groupId) ||
-      (!explicit && !exactCandidate(context.media, identity))
+      (!explicit && !matchesMusicBrainzAlbumCredit(context.media, identity))
     )
       return null
     return { row, identity }
@@ -387,7 +436,7 @@ async function catalogueIdentity(context: MediaPluginScrapeContext) {
   }
   if (legacyId && !selectedGroup) {
     const group = await groupById(legacyId)
-    if (group && exactCandidate(context.media, group.identity))
+    if (group && matchesMusicBrainzAlbumCredit(context.media, group.identity))
       return match(group.row, group.identity.id, 'release-group')
     const legacyEdition = await editionById(legacyId)
     if (legacyEdition) {
@@ -476,7 +525,8 @@ async function catalogueIdentity(context: MediaPluginScrapeContext) {
   const candidates = await Promise.all(record.value.groupIds.map(groupById))
   if (candidates.includes(undefined)) return null
   const matches = candidates.filter((entry) => {
-    if (!entry || !exactCandidate(context.media, entry.identity)) return false
+    if (!entry || !matchesMusicBrainzAlbumCredit(context.media, entry.identity))
+      return false
     const localYear = context.media?.releaseDate?.match(/^\d{4}/)?.[0]
     const groupYear = MusicBrainzReleaseGroupSchema.parse(entry.row.group)[
       'first-release-date'
@@ -487,9 +537,7 @@ async function catalogueIdentity(context: MediaPluginScrapeContext) {
   return group ? match(group.row, group.identity.id, 'title-and-artist') : null
 }
 
-export async function resolveMusicBrainzCatalogue(
-  context: MediaPluginScrapeContext,
-) {
+export async function resolveMusicBrainzCatalogue(context: CatalogueContext) {
   if (!context.albumCatalogue || !context.lookupMusicBrainzCatalogue)
     return null
   try {
@@ -514,7 +562,7 @@ export function musicBrainzCatalogueEdition(match: CatalogueMatch) {
 }
 
 export function musicBrainzCatalogueEditionLinks(
-  context: MediaPluginScrapeContext,
+  context: CatalogueContext,
   edition: NonNullable<ReturnType<typeof musicBrainzCatalogueEdition>>,
 ) {
   const links = []
@@ -532,7 +580,7 @@ export function musicBrainzCatalogueEditionLinks(
 }
 
 export async function musicBrainzStreamingHint(
-  context: MediaPluginScrapeContext,
+  context: CatalogueContext,
   service: StreamingService,
 ) {
   if (!context.albumCatalogue) return null
@@ -555,7 +603,7 @@ export async function musicBrainzStreamingHint(
     saved.releaseGroupId === savedGroup?.externalId.toLowerCase() &&
     !rejectedMusicBrainz(context, 'release-group', saved.releaseGroupId) &&
     !rejectedMusicBrainz(context, 'release', savedRelease.id) &&
-    exactCandidate(context.media, savedRelease) &&
+    matchesMusicBrainzAlbumCredit(context.media, savedRelease) &&
     identifiers.size > 0 &&
     [...identifiers.values()].every((identifier) =>
       identifier.matches(savedRelease),
@@ -576,7 +624,7 @@ export async function musicBrainzStreamingHint(
 }
 
 function streamingHint(
-  context: MediaPluginScrapeContext,
+  context: CatalogueContext,
   service: StreamingService,
   entry: {
     revision: string

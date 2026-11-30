@@ -3,7 +3,7 @@ import { ProviderSiteUrlSchema } from './provider'
 import { LastFmUrlSchema } from './provider-identification'
 
 /** The library items Find match serves. */
-export const MatchKindSchema = z.enum(['album', 'film', 'artist'])
+export const MatchKindSchema = z.enum(['album', 'film', 'artist', 'track'])
 export type MatchKind = z.infer<typeof MatchKindSchema>
 
 export const MatchSearchInputSchema = z
@@ -15,6 +15,15 @@ export const MatchSearchInputSchema = z
     q: z.string().trim().min(1).max(200).optional(),
   })
   .strict()
+  .refine(
+    ({ kind, provider }) =>
+      kind !== 'track' ||
+      ['musicbrainz', 'musicbrainz-core'].includes(provider),
+    {
+      path: ['provider'],
+      message: 'This provider does not offer track matching.',
+    },
+  )
 export type MatchSearchInput = z.input<typeof MatchSearchInputSchema>
 
 /** One provider record the item could be matched to. */

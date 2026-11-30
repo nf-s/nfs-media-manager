@@ -40,10 +40,14 @@ vi.mock('@/services/browse', () => ({
   queryBrowseCounts: mocks.browseCount,
   queryListeningHistogram: mocks.histogram,
 }))
-vi.mock('@/services/track-match-diagnostics', () => ({
-  listTrackMatchDiagnostics: mocks.diagnostics,
-  listTrackMatchDiagnosticsFacets: mocks.matchFacets,
-}))
+vi.mock(
+  import('@/services/track-match-diagnostics'),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    listTrackMatchDiagnostics: mocks.diagnostics,
+    listTrackMatchDiagnosticsFacets: mocks.matchFacets,
+  }),
+)
 vi.mock('@/services/track-merges', () => ({
   matchScrobbleTrack: mocks.matchScrobble,
   mergeLastfmTrack: mocks.merge,
@@ -53,10 +57,14 @@ vi.mock('@/services/track-tags', () => ({
   removeTrackTag: mocks.removeTag,
   resetTrackTags: mocks.resetTags,
 }))
-vi.mock('@/services/spotify-track-playlist-additions', () => ({
-  queueSpotifyTrackPlaylistAddition: mocks.addTrack,
-  listSpotifyTrackPlaylistAdditions: mocks.additions,
-}))
+vi.mock(
+  import('@/services/spotify-track-playlist-additions'),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    queueSpotifyTrackPlaylistAddition: mocks.addTrack,
+    listSpotifyTrackPlaylistAdditions: mocks.additions,
+  }),
+)
 import { ServerError } from '@/lib/error'
 import tracks from '../tracks'
 

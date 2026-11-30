@@ -220,6 +220,7 @@ export const ProviderSummarySchema = z.object({
   siteUrl: ProviderSiteUrlSchema.optional(),
   surface: z.enum(['provider', 'import']),
   mediaTypes: z.array(z.enum(['album', 'film'])),
+  matchMediaTypes: z.array(z.enum(['album', 'track', 'artist'])).optional(),
   /** The provider fills the Subscriptions library and is listed in its Providers. */
   subscriptions: z.boolean().default(false),
   /** The provider fills the Mixes library and is listed in its Providers. */

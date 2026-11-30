@@ -603,7 +603,6 @@ it('reads catalogue evidence for an existing album, then uses live reads for gap
           expect(url.pathname).toBe(`/ws/2/release-group/${groupId}`)
           return Response.json(liveGroup)
         })
-      const reads = read.mock.calls.length
       const job =
         mode === 'rescrape'
           ? await createRescrapeJob(albumId, provider, null)
@@ -629,7 +628,10 @@ it('reads catalogue evidence for an existing album, then uses live reads for gap
       })
       expect(item?.status, item?.message).toBe('succeeded')
       const snapshot = await fixture.query.providerSnapshot.findFirst({
-        where: eq(schema.providerSnapshot.scrapeJobId, job.id),
+        where: and(
+          eq(schema.providerSnapshot.scrapeJobId, job.id),
+          eq(schema.providerSnapshot.provider, provider),
+        ),
       })
       expect(snapshot?.payload).toEqual(item?.payload)
       const captures = await readProviderResponseAttempt({
@@ -647,7 +649,10 @@ it('reads catalogue evidence for an existing album, then uses live reads for gap
         expect(
           (
             await fixture.query.providerCurrentState.findFirst({
-              where: eq(schema.providerCurrentState.mediaItemId, albumId),
+              where: and(
+                eq(schema.providerCurrentState.mediaItemId, albumId),
+                eq(schema.providerCurrentState.provider, provider),
+              ),
             })
           )?.lastScrapedAt,
         ).toBeNull()
@@ -663,7 +668,16 @@ it('reads catalogue evidence for an existing album, then uses live reads for gap
               missingFields: expect.arrayContaining(['tags']),
             },
           })
-        else expect(read).toHaveBeenCalledTimes(reads)
+        else {
+          // A separate Core gap check may read the reference packs after the
+          // requested live scrape. The API snapshot must still be entirely live.
+          expect(snapshot?.payload).toEqual({ releaseGroup: liveGroup })
+          expect(
+            await fixture.query.musicBrainzCoreMatch.findFirst({
+              where: eq(schema.musicBrainzCoreMatch.mediaItemId, albumId),
+            }),
+          ).toMatchObject({ status: 'automatic' })
+        }
       }
     }
     expect(fakeFetch).toHaveBeenCalledTimes(start + 2)

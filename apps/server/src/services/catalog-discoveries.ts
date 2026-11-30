@@ -17,6 +17,14 @@ import { createAlbumMatchRejectionPredicate } from '@/lib/album-match-identities
 import { readAlbumMatchRejectionsForItems } from './album-match-rejections'
 import { admitAlbumTrackMembers } from './album-track-membership'
 import { currentArtistId } from './artist-names'
+import {
+  blockDiscoveryCore,
+  discoveryCoreBasis,
+  markCoreSpotifyProjections,
+  recordDiscoveryCoreMatch,
+  resolveCoreDiscoveries,
+  withCoreReferenceProvenance,
+} from './catalog-core-discoveries'
 import { observeNamedArtistIdentities } from './catalog-artist-identities'
 import { reconcileArtistPair } from './catalog-artist-reconciliation'
 import {
@@ -100,6 +108,11 @@ export type CatalogMedia = {
   referenceType: string
   provisionalKey?: string
   referenceMetadata?: Record<string, JsonValue>
+  reportedIdentities?: {
+    provider: string
+    referenceType: string
+    externalId: string
+  }[]
   externalId?: string | null
   artworkUrl?: string | null
   releaseDate?: Date | null
@@ -139,8 +152,20 @@ function nativeReference(media: CatalogMedia) {
   return { type: media.referenceType, aliases: [media.referenceType] }
 }
 
-async function existingMedia(tx: Transaction, media: CatalogMedia) {
-  if (!media.externalId) return
+async function existingMedia(
+  tx: Transaction,
+  media: CatalogMedia,
+  coreEnabled: boolean,
+  preloaded?: Awaited<ReturnType<typeof resolveDiscoveryReferences>>,
+  preloadedWithoutNative?: { id?: string },
+) {
+  if (!media.externalId) {
+    if (preloadedWithoutNative)
+      return { id: preloadedWithoutNative.id, blocked: new Set<string>() }
+    if (!coreEnabled) return
+    const match = (await resolveCoreDiscoveries(tx, [media])).get(media)
+    return match && { id: match.id, blocked: new Set<string>() }
+  }
   const externalId = media.externalId
   const spotifyTrack = media.provider === 'spotify' && media.kind === 'track'
   if (spotifyTrack) {
@@ -150,7 +175,10 @@ async function existingMedia(tx: Transaction, media: CatalogMedia) {
       .where(eq(libraryTrack.spotifyTrackId, media.externalId))
     if (match) return match.id
   }
-  const match = (await resolveCatalogReferences(tx, [media])).get(externalId)
+  const resolve = coreEnabled
+    ? resolveDiscoveryReferences
+    : resolveCatalogReferences
+  const match = (preloaded ?? (await resolve(tx, [media]))).get(externalId)
   return (
     match && {
       id:
@@ -160,6 +188,38 @@ async function existingMedia(tx: Transaction, media: CatalogMedia) {
       blocked: match.blocked,
     }
   )
+}
+
+/** Discovery callers may attach a new native ID. Identity-only callers, such as
+ * repairs and admission checks, still require an already owned native reference. */
+export async function resolveDiscoveryReferences(
+  tx: Transaction,
+  entries: readonly CatalogMedia[],
+) {
+  const native = await resolveCatalogReferences(tx, entries)
+  const unresolved = entries.filter((media) => {
+    if (!media.externalId) return false
+    const found = native.get(media.externalId)
+    return found && !found.references.size && !found.blocked.size
+  })
+  const corroborated = await resolveCoreDiscoveries(tx, unresolved)
+  const sourceGroups = new Map<string, CatalogMedia[]>()
+  for (const media of unresolved)
+    if (media.externalId) {
+      const items = sourceGroups.get(media.externalId)
+      if (items) items.push(media)
+      else sourceGroups.set(media.externalId, [media])
+    }
+  for (const [externalId, items] of sourceGroups) {
+    const owners = new Set(items.map((media) => corroborated.get(media)?.id))
+    if (owners.size > 1) {
+      for (const media of items) blockDiscoveryCore(media)
+      continue
+    }
+    const owner = owners.values().next().value
+    if (owner) native.get(externalId)?.references.add(owner)
+  }
+  return native
 }
 
 /** Resolve references of the same kind and provider. Spotify release URLs use their native IDs. */
@@ -588,6 +648,7 @@ async function observeCredits(
       ),
     ),
     observedNativeIds,
+    !listeningDiscoveryOperations.includes(origin.operation),
   )
   for (const [position, credit] of credits.entries()) {
     const role = credit.role ?? 'artist'
@@ -693,7 +754,9 @@ export function catalogReferenceValues(id: string, media: CatalogMedia) {
     provider: media.provider,
     referenceType: type,
     externalId,
-    metadata: media.referenceMetadata,
+    metadata: discoveryCoreBasis(media, id)
+      ? { ...media.referenceMetadata, inferredByCore: true }
+      : media.referenceMetadata,
   }
 }
 
@@ -702,6 +765,17 @@ export async function writeOutsideCatalogMedia(
   entries: { id: string; media: CatalogMedia }[],
 ) {
   if (!entries.length) return
+  await markCoreSpotifyProjections(
+    tx,
+    entries.flatMap(({ id, media }) =>
+      media.provider === 'spotify' &&
+      media.kind !== 'film' &&
+      media.externalId &&
+      discoveryCoreBasis(media, id)
+        ? [{ kind: media.kind, id, externalId: media.externalId }]
+        : [],
+    ),
+  )
   await tx
     .insert(mediaItem)
     .values(
@@ -822,12 +896,20 @@ export async function observeCatalogMedia(
   media: CatalogMedia,
   origin: CatalogOrigin,
   pendingSpotifyCredits?: SpotifyRecordingCredit[],
+  preloaded?: Awaited<ReturnType<typeof resolveDiscoveryReferences>>,
+  preloadedWithoutNative?: { id?: string },
 ): Promise<string> {
   // Share the lock used by existing Spotify recording, merge and track writers.
   await measureCatalogWriteLock(() =>
     tx.execute(sql`select pg_advisory_xact_lock(614106)`),
   )
-  const resolved = await existingMedia(tx, media)
+  const resolved = await existingMedia(
+    tx,
+    media,
+    !listeningDiscoveryOperations.includes(origin.operation),
+    preloaded,
+    preloadedWithoutNative,
+  )
   const existingId = typeof resolved === 'string' ? resolved : resolved?.id
   const spotifyTrack = media.provider === 'spotify' && media.kind === 'track'
   const id =
@@ -847,6 +929,7 @@ export async function observeCatalogMedia(
       ),
     )
   if (outside) await writeOutsideCatalogMedia(tx, [{ id, media }])
+  await recordDiscoveryCoreMatch(tx, media, id, origin.jobId)
   const creditMatches = await observeCredits(tx, id, media, origin, outside)
 
   const existingNativeTrack =
@@ -862,9 +945,19 @@ export async function observeCatalogMedia(
     ))
   const reference = catalogReferenceValues(id, media)
   if (reference && !existingNativeTrack)
-    await tx.insert(providerReference).values(reference).onConflictDoNothing()
+    await tx
+      .insert(providerReference)
+      .values(withCoreReferenceProvenance(reference))
+      .onConflictDoNothing()
 
-  await observeCatalogOccurrence(tx, { kind: media.kind, id }, origin)
+  const core = discoveryCoreBasis(media, id)
+  await observeCatalogOccurrence(
+    tx,
+    { kind: media.kind, id },
+    core
+      ? { ...origin, details: { ...origin.details, musicbrainzCore: core } }
+      : origin,
+  )
   if (pendingSpotifyCredits) pendingSpotifyCredits.push(...creditMatches)
   else await reconcileSpotifyRecordingCredits(tx, creditMatches)
   return id

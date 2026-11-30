@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => {
     where: vi.fn(),
     apply: vi.fn(),
     observe: vi.fn(),
+    resolveCore: vi.fn(),
+    recordCore: vi.fn(),
     start: vi.fn(),
     queued: vi.fn(),
     environment: { RUNTIME_KIND: 'node' },
@@ -33,8 +35,14 @@ vi.mock('@/lib/db', () => ({
 vi.mock('@/services/provider-state', () => ({
   applyProviderResultInTransaction: mocks.apply,
 }))
-vi.mock('@/services/album-import-observations', () => ({
+vi.mock(import('@/services/album-import-observations'), async (original) => ({
+  ...(await original()),
   observeAlbumImportCandidate: mocks.observe,
+}))
+vi.mock(import('@/services/catalog-core-discoveries'), async (original) => ({
+  ...(await original()),
+  resolveCoreDiscoveries: mocks.resolveCore,
+  recordDiscoveryCoreMatch: mocks.recordCore,
 }))
 vi.mock('@/env', () => ({ env: mocks.environment }))
 vi.mock('@/services/imports', () => ({
@@ -143,6 +151,7 @@ describe('album preview and commit policies (mock persistence only)', () => {
       inLibrary: true,
     })
     mocks.values.mockReturnValue(empty)
+    mocks.resolveCore.mockResolvedValue(new Map())
     mocks.enrichment.mockResolvedValue({ queued: 1, skipped: 0, warnings: [] })
   })
   afterEach(() => vi.unstubAllGlobals())
@@ -266,6 +275,51 @@ describe('album preview and commit policies (mock persistence only)', () => {
     expect(
       await commitAlbumImportRecord({ ...candidate('Album'), action: 'new' }),
     ).toEqual({ id: 'existing', created: false })
+    expect(mocks.database.insert).not.toHaveBeenCalled()
+    expect(mocks.apply).not.toHaveBeenCalled()
+  })
+
+  it('uses a corroborated existing edition ahead of the title fallback and records its identity', async () => {
+    const item = release('Album')
+    mocks.database.select
+      .mockReturnValueOnce(query([]))
+      .mockReturnValueOnce(
+        query([{ id: 'same-name', title: 'Album', artist: 'Artist' }]),
+      )
+    mocks.resolveCore.mockImplementationOnce(
+      async (_tx: unknown, entries: object[]) =>
+        new Map(
+          entries.map((entry) => [entry, { id: 'corroborated-edition' }]),
+        ),
+    )
+    expect(
+      await commitAlbumImportRecord({ ...item, action: 'new' }, undefined, {
+        exactRelease: true,
+      }),
+    ).toEqual({ id: 'corroborated-edition', created: false })
+    expect(mocks.recordCore).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        provider: 'spotify',
+        externalId: '1234567890abcdefghijkl',
+      }),
+      'corroborated-edition',
+    )
+    expect(mocks.values).toHaveBeenCalledWith(
+      expect.objectContaining({ mediaItemId: 'corroborated-edition' }),
+    )
+    expect(mocks.apply).not.toHaveBeenCalled()
+  })
+
+  it('requires another preview after its corroborated album stops matching', async () => {
+    await expect(
+      commitAlbumImportRecord({
+        ...candidate('Album'),
+        action: 'new',
+        catalogMediaItemId: 'previous-shadow',
+        catalogCoreInferred: true,
+      }),
+    ).rejects.toThrow('match changed since preview')
     expect(mocks.database.insert).not.toHaveBeenCalled()
     expect(mocks.apply).not.toHaveBeenCalled()
   })

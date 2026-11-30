@@ -55,6 +55,13 @@ import {
   type CatalogOccurrence,
 } from './catalog-discoveries'
 import {
+  discoveryCoreBasis,
+  discoveryCoreBlocked,
+  recordDiscoveryCoreMatch,
+  resolveCoreDiscoveries,
+  withDiscoveryDetails,
+} from './catalog-core-discoveries'
+import {
   lockTagWrites,
   providerTagOccurrence,
   resolveProviderTagNames,
@@ -935,6 +942,7 @@ function albumRepresentation(
     referenceType: type,
     externalId: group.externalId,
     title: group.title,
+    credits: group.artists.map((name) => ({ name })),
     artworkUrl: group.artworkUrl,
     releaseDate: group.year
       ? parseOptionalDate(String(group.year).padStart(4, '0'))
@@ -949,10 +957,20 @@ async function planAlbums(
   releases: GroupEntry[],
 ) {
   const { provider, collectionId, jobId, plugin } = input
-  const media = releases.map(({ group }) =>
-    albumRepresentation(provider, type, group),
+  const representations = new Map(
+    releases.map(({ group }) => [
+      group,
+      albumRepresentation(provider, type, group),
+    ]),
   )
-  const native = await resolveCatalogReferences(tx, media)
+  const native = await resolveCatalogReferences(tx, [
+    ...representations.values(),
+  ])
+  const unresolved = [...representations.values()].filter((media) => {
+    const owned = media.externalId && native.get(media.externalId)
+    return owned && !owned.references.size && !owned.blocked.size
+  })
+  const core = await resolveCoreDiscoveries(tx, unresolved)
   const exact = [
     ...new Set(
       [...native.values()].flatMap((match) => [
@@ -966,7 +984,7 @@ async function planAlbums(
     provider,
     type,
     releases.map(({ group }) => group),
-    exact,
+    [...exact, ...[...core.values()].map((match) => match.id)],
   )
   if (plugin.verifyAlbumCollectionMatch) await loadReleaseHints(tx, candidates)
   const named = new Map<string, Candidate[]>()
@@ -990,6 +1008,8 @@ async function planAlbums(
   const plans = releases.map((entry) => {
     const { group } = entry
     const saved = native.get(group.externalId)
+    const representation = representations.get(group)
+    const suggested = representation && core.get(representation)
     const ids = [
       ...new Set([
         ...(saved?.references ?? []),
@@ -1001,8 +1021,10 @@ async function planAlbums(
       provider,
       type,
       group,
-      ids,
-      !ids.length && Boolean(saved?.blocked.size),
+      !ids.length && suggested ? [suggested.id] : ids,
+      !ids.length &&
+        (Boolean(saved?.blocked.size) ||
+          Boolean(representation && discoveryCoreBlocked(representation))),
       [
         ...new Set(
           searchKeys(group.title, group.artists).flatMap(
@@ -1012,7 +1034,13 @@ async function planAlbums(
       ],
       candidates,
     )
-    return { ...entry, decision }
+    // A corroborated identity outranks unrelated same-name albums, but stays
+    // subject to the check against other rows of the same collection.
+    return {
+      ...entry,
+      decision:
+        !ids.length && suggested ? { ...decision, exact: false } : decision,
+    }
   })
   const competing = new Map<string, number>()
   for (const { decision } of plans)
@@ -1055,7 +1083,9 @@ async function planAlbums(
       page: entry.page,
       position: entry.position,
     }
-    const representation = albumRepresentation(provider, type, group)
+    const representation = representations.get(group)
+    if (!representation)
+      throw new Error('Missing collection entry representation.')
     const media = decision.useReference
       ? {
           ...representation,
@@ -1068,7 +1098,8 @@ async function planAlbums(
         }
     return {
       ...entry,
-      media,
+      media: withDiscoveryDetails(representation, media),
+      representation,
       origin,
       id: decision.candidate?.id ?? newCatalogMediaId(media, origin),
     }
@@ -1297,6 +1328,10 @@ export async function publishAlbumCollectionScan(
       tx,
       newShadows.slice(start, start + batchSize),
     )
+  for (const row of applicable) {
+    if (row.decision.useReference)
+      await recordDiscoveryCoreMatch(tx, row.representation, row.id, jobId)
+  }
   await writeArtistCredits(
     tx,
     newShadows.flatMap(({ id, group }) =>
@@ -1334,7 +1369,8 @@ export async function publishAlbumCollectionScan(
   for (let start = 0; start < applicable.length; start += batchSize) {
     const observations: CatalogOccurrence[] = applicable
       .slice(start, start + batchSize)
-      .map(({ id, origin, group, decision }) => {
+      .map(({ id, origin, group, decision, representation }) => {
+        const basis = discoveryCoreBasis(representation, id)
         const outcome = known.get(id)?.inLibrary
           ? 'matchedLibrary'
           : known.has(id)
@@ -1348,6 +1384,7 @@ export async function publishAlbumCollectionScan(
             ...origin,
             details: {
               decision: outcome,
+              ...(basis && { musicbrainzCore: basis }),
               reason: decision.reason,
               needsReview: decision.review,
               spotifyAlbumId: decision.candidate?.spotifyId ?? null,

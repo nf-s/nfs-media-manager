@@ -11,6 +11,14 @@ import {
   type CatalogOrigin,
 } from './catalog-discoveries'
 import { recordSpotifyCatalogCodes } from './spotify-catalog-codes'
+import {
+  discoveryCoreBasis,
+  markCoreSpotifyProjections,
+  recordDiscoveryCoreMatch,
+  resolveCoreDiscoveries,
+  withCoreReferenceProvenance,
+} from './catalog-core-discoveries'
+import type { CatalogMedia } from './catalog-discoveries'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type Release = ReturnType<
@@ -121,6 +129,29 @@ export async function observeSpotifyArtistAlbumPage(
     blocked.set(external_id, ids)
   }
   const matchedAlbums = uniqueAlbumMatches(albumIdentities)
+  const representations = new Map(
+    releases.map((release) => [
+      release,
+      {
+        kind: 'album',
+        title: release.title,
+        provider,
+        referenceType,
+        externalId: release.externalId,
+        releaseDate: release.releaseDate,
+        credits: release.credits,
+        referenceMetadata: { code: release.upc ?? null },
+      } satisfies CatalogMedia,
+    ]),
+  )
+  const unresolved = [...representations.values()].filter(
+    (m) =>
+      !matchedAlbums.get(m.externalId)?.size &&
+      !blocked.get(m.externalId)?.size,
+  )
+  const core = await resolveCoreDiscoveries(tx, unresolved)
+  for (const [media, { id }] of core)
+    if (media.externalId) matchedAlbums.set(media.externalId, new Set([id]))
   const targets = candidates.map(({ release, provisional, separate }) => {
     const matches = matchedAlbums.get(release.externalId)
     const existingId =
@@ -141,12 +172,32 @@ export async function observeSpotifyArtistAlbumPage(
       position: release.position,
       details: release.details,
     }
-    return { id, release, origin }
+    const representation = representations.get(release)
+    if (!representation)
+      throw new Error('Missing discography release evidence.')
+    return { id, release, origin, representation }
   })
   const members = new Set(
     albumIdentities.flatMap(({ id, in_library }) => (in_library ? [id] : [])),
   )
+  if (core.size) {
+    const ids = [...new Set([...core.values()].map((m) => m.id))]
+    const result = await tx.execute(
+      sql`select id from media_item where id=any(${sql.param(ids)}::text[]) and in_library`,
+    )
+    for (const row of z.array(z.object({ id: z.string() })).parse(result.rows))
+      members.add(row.id)
+  }
   const outside = targets.filter(({ id }) => !members.has(id))
+  if (provider === 'spotify')
+    await markCoreSpotifyProjections(
+      tx,
+      outside.flatMap(({ id, release, representation }) =>
+        core.get(representation)?.id === id
+          ? [{ kind: 'album', id, externalId: release.externalId }]
+          : [],
+      ),
+    )
   const summaries = new Map<string, Release>()
   for (const { id, release } of outside) {
     const first = summaries.get(id)
@@ -209,18 +260,30 @@ export async function observeSpotifyArtistAlbumPage(
   await tx
     .insert(providerReference)
     .values(
-      targets.map(({ id, release: { externalId } }) => ({
-        id: createStableId(
-          'catalog-ref',
-          JSON.stringify([id, provider, referenceType, externalId]),
-        ),
-        mediaItemId: id,
-        provider,
-        referenceType,
-        externalId,
-      })),
+      targets.map(({ id, release, representation }) =>
+        withCoreReferenceProvenance({
+          id: createStableId(
+            'catalog-ref',
+            JSON.stringify([id, provider, referenceType, release.externalId]),
+          ),
+          mediaItemId: id,
+          provider,
+          referenceType,
+          externalId: release.externalId,
+          metadata:
+            core.get(representation)?.id === id
+              ? { inferredByCore: true }
+              : undefined,
+        }),
+      ),
     )
     .onConflictDoNothing()
+
+  for (const { id, representation: media, origin } of targets) {
+    await recordDiscoveryCoreMatch(tx, media, id, origin.jobId)
+    const basis = discoveryCoreBasis(media, id)
+    if (basis) origin.details = { ...origin.details, musicbrainzCore: basis }
+  }
 
   await recordSpotifyCatalogCodes(
     tx,

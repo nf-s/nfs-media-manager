@@ -31,6 +31,10 @@ import {
   spotifyArtistCatalogIdentityList,
 } from './spotify-artist-identity'
 
+import { matchStoredCoreItems } from './musicbrainz-core-backfill'
+import { discoveryReader } from './catalog-core-discoveries'
+import { lockLibraryTrackWrites } from './album-library-tracks'
+
 type ArtistProfileTransaction = Parameters<
   Parameters<typeof db.transaction>[0]
 >[0]
@@ -213,6 +217,8 @@ export async function saveArtistProviderResult(
   const normalizedData = ArtistProfileSchema.parse(result.profile)
   const payload = JsonValueSchema.parse(result.payload)
   const save = async (database: ArtistProfileTransaction) => {
+    if (discoveryReader(database, 'artist'))
+      await lockLibraryTrackWrites(database)
     // Serialize the first album's write with explicit artist refreshes.
     await lockArtist(database, artistId)
     if (options?.onlyIfMissing) {
@@ -244,6 +250,10 @@ export async function saveArtistProviderResult(
         ],
         set: { latestSnapshotId: id, updatedAt: sql`now()` },
       })
+    await matchStoredCoreItems(database, 'artist', [artistId], {
+      apply: true,
+      jobId: result.scrapeJobId,
+    })
   }
   await (transaction ? save(transaction) : db.transaction(save))
 }

@@ -1966,6 +1966,37 @@ export const providerReferenceOverride = pgTable(
   ],
 )
 
+export const musicBrainzCoreMatch = pgTable(
+  'musicbrainz_core_match',
+  {
+    id: text('id').primaryKey(),
+    mediaItemId: text('media_item_id').references(() => mediaItem.id, {
+      onDelete: 'cascade',
+    }),
+    artistId: text('artist_id').references(() => artist.id, {
+      onDelete: 'cascade',
+    }),
+    status: text('status').notNull(),
+    evidence: jsonb('evidence').$type<JsonValue>().notNull(),
+    ...timestampColumns,
+  },
+  (table) => [
+    uniqueIndex('musicbrainz_core_match_media_item_uidx').on(table.mediaItemId),
+    uniqueIndex('musicbrainz_core_match_artist_uidx').on(table.artistId),
+    index('musicbrainz_core_match_evidence_idx')
+      .using('gin', table.evidence.op('jsonb_path_ops'))
+      .where(sql`${table.status} <> 'dismissed'`),
+    check(
+      'musicbrainz_core_match_one_target',
+      sql`num_nonnulls(${table.mediaItemId}, ${table.artistId}) = 1`,
+    ),
+    check(
+      'musicbrainz_core_match_status',
+      sql`${table.status} in ('automatic', 'manual', 'dismissed')`,
+    ),
+  ],
+)
+
 export const providerSecret = pgTable(
   'provider_secret',
   {

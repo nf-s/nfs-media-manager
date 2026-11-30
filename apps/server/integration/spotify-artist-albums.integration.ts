@@ -5,6 +5,7 @@ import { and, eq, isNotNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import type { JsonValue } from '@repo/media-plugin-sdk'
 import {
   DIRECT_PROVIDER_RESPONSE_SOURCE,
   ProviderResponseCaptureSchema,
@@ -84,6 +85,11 @@ vi.mock('@/lib/provider-secrets', () => ({
 }))
 
 import { processQueuedJobs } from '@/services/jobs'
+import * as catalogue from '@/services/album-catalogue'
+import {
+  dismissCoreMatch,
+  readMusicBrainzCoreStates,
+} from '@/services/musicbrainz-core-state'
 import {
   getMediaSourceSnapshot,
   getMediaSources,
@@ -1069,6 +1075,216 @@ it('preserves ambiguous album identities and duplicate response positions', asyn
         where: eq(schema.mediaItem.id, id),
       }),
     ).toMatchObject({ inLibrary: true, title: id })
+  }
+})
+
+it('uses Core service identities for discography releases and artist credits without additional requests', async () => {
+  const sourceId = 'core-discography-source'
+  const artistId = 'core-discography-artist'
+  const albumId = 'core-discography-album'
+  const name = 'Synthetic Discography Guest'
+  const title = 'Synthetic Discography Album'
+  const spotifyAlbum = 'coreDiscographyAlbum'.padEnd(22, '0')
+  const spotifyGuest = 'coreDiscographyArtist'.padEnd(22, '0')
+  const tidalAlbum = '9753101'
+  const tidalGuest = '9753102'
+  const group = randomUUID()
+  const edition = randomUUID()
+  const artist = randomUUID()
+  await fixture.insert(schema.artist).values([
+    { id: sourceId, name: 'Synthetic Listing Artist' },
+    {
+      id: artistId,
+      name,
+      catalogProvider: 'tidal',
+      catalogExternalId: tidalGuest,
+    },
+    { id: 'core-discography-homonym', name },
+  ])
+  await fixture.insert(schema.mediaItem).values({
+    id: albumId,
+    slug: albumId,
+    title,
+    mediaType: 'album',
+    inLibrary: true,
+  })
+  await fixture.insert(schema.album).values({ mediaItemId: albumId })
+  await fixture
+    .insert(schema.mediaCredit)
+    .values({ mediaItemId: albumId, artistId, role: 'artist' })
+  await fixture.insert(schema.providerReference).values({
+    id: 'core-discography-tidal-album',
+    mediaItemId: albumId,
+    provider: 'tidal',
+    referenceType: 'album',
+    externalId: tidalAlbum,
+  })
+  const release = { title, 'artist-credit': [{ artist: { id: artist, name } }] }
+  const records: Record<string, JsonValue> = {
+    [`spotify:${spotifyAlbum}`]: {
+      kind: 'candidates',
+      groupIds: [group],
+      editionIds: [edition],
+      truncated: false,
+    },
+    [`group:${group}`]: { kind: 'group', group: { ...release, id: group } },
+    [`edition:${edition}`]: {
+      kind: 'edition',
+      groupId: group,
+      edition: {
+        ...release,
+        id: edition,
+        relations: [
+          {
+            type: 'free streaming',
+            'type-id': '08445ccf-7b99-4438-9f9a-fb9ac18099ee',
+            'target-type': 'url',
+            direction: 'forward',
+            url: { resource: `https://open.spotify.com/album/${spotifyAlbum}` },
+          },
+          {
+            type: 'streaming',
+            'type-id': '320adf26-96fa-4183-9045-1f5f32f833cb',
+            'target-type': 'url',
+            direction: 'forward',
+            url: { resource: `https://tidal.com/browse/album/${tidalAlbum}` },
+          },
+        ],
+      },
+    },
+    [`spotify-artist:${spotifyGuest}`]: {
+      kind: 'identities',
+      ids: [artist],
+      truncated: false,
+    },
+    [`artist:${artist}`]: {
+      kind: 'artist',
+      id: artist,
+      name,
+      aliases: [],
+      artists: [],
+      durationMs: null,
+      isrcs: [],
+      services: [
+        { provider: 'spotify', id: spotifyGuest },
+        { provider: 'tidal', id: tidalGuest },
+      ],
+    },
+  }
+  const core = vi
+    .spyOn(catalogue, 'musicBrainzCatalogueBatchLookup')
+    .mockImplementation(
+      () => async (keys) =>
+        new Map(
+          keys.flatMap((key) => {
+            const value = records[key]
+            return value === undefined
+              ? []
+              : [
+                  [
+                    key,
+                    {
+                      revision: 'fixture-core',
+                      snapshotDate: '2026-11-28',
+                      value,
+                    },
+                  ],
+                ]
+          }),
+        ),
+    )
+  const response = parseSpotifyArtistAlbumPage(
+    {
+      offset: 4,
+      total: 5,
+      next: null,
+      items: [
+        {
+          ...appearanceAlbum,
+          id: spotifyAlbum,
+          name: title,
+          artists: [{ id: spotifyGuest, name }],
+        },
+      ],
+    },
+    spotifyArtistId,
+    4,
+  )
+  const save = () =>
+    fixture.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+      return observeSpotifyArtistAlbumPage(tx, response.releases, {
+        artistId: sourceId,
+        occurrencePrefix: sourceId,
+        page: 2,
+      })
+    })
+  request.mockClear()
+  try {
+    expect((await save()).get(spotifyAlbum)).toBe(albumId)
+    expect((await save()).get(spotifyAlbum)).toBe(albumId)
+    expect(
+      await fixture.query.catalogObservation.findMany({
+        where: and(
+          eq(schema.catalogObservation.subjectId, sourceId),
+          eq(schema.catalogObservation.targetKind, 'album'),
+        ),
+      }),
+    ).toMatchObject([
+      {
+        mediaItemId: albumId,
+        page: 2,
+        position: 5,
+        relationshipRole: 'appears_on',
+        details: {
+          musicbrainzCore: {
+            revision: 'fixture-core',
+            matchedBy: 'streaming-link',
+          },
+        },
+      },
+    ])
+    expect(
+      await fixture.query.catalogObservation.findMany({
+        where: and(
+          eq(schema.catalogObservation.subjectId, albumId),
+          eq(schema.catalogObservation.targetKind, 'artist'),
+        ),
+      }),
+    ).toMatchObject([{ targetId: artistId, position: 1 }])
+    const states = await readMusicBrainzCoreStates(fixture, {
+      mediaItemIds: [albumId],
+      artistIds: [artistId],
+    })
+    expect(states.media.get(albumId)?.evidence.identities).toContainEqual({
+      provider: 'musicbrainz',
+      referenceType: 'release',
+      externalId: edition,
+    })
+    const guest = states.artists.get(artistId)
+    expect(guest?.evidence).toMatchObject({
+      matchedBy: 'spotify-artist',
+      identities: expect.arrayContaining([
+        {
+          provider: 'musicbrainz',
+          referenceType: 'artist',
+          externalId: artist,
+        },
+      ]),
+    })
+    if (!guest) throw new Error('Missing Core artist evidence')
+    await fixture.transaction((tx) =>
+      dismissCoreMatch(tx, { kind: 'artist', id: artistId }, guest.updatedAt),
+    )
+    await save()
+    expect(
+      (
+        await readMusicBrainzCoreStates(fixture, { artistIds: [artistId] })
+      ).artists.get(artistId)?.status,
+    ).toBe('dismissed')
+    expect(request).not.toHaveBeenCalled()
+  } finally {
+    core.mockRestore()
   }
 })
 

@@ -1,102 +1,69 @@
 """Pack a checked MusicBrainz index for Node or the production Worker."""
 
 import argparse
-import hashlib
 import json
 import os
-import re
-import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().with_name("album-catalogue")))
+from catalogue_packs import CORE_ENTITY_LANE, pack_shards, verify_entity_packs
+
 
 def pack(source: Path, destination: Path) -> dict:
     manifest = json.loads((source / "manifest.json").read_text())
-    if manifest["format"] != 1 or not re.fullmatch(
-        r"[A-Za-z0-9_-]{1,96}", manifest["revision"]
-    ):
-        raise ValueError("Unsupported catalogue revision or format")
-    indexes = sorted(source.glob("*.idx"))
-    if not indexes or {p.stem for p in indexes} != {
-        p.stem for p in source.glob("*.gz")
-    }:
-        raise ValueError("Missing catalogue shard pairs")
-    packs = destination / "packs"
-    packs.mkdir(parents=True, exist_ok=True)
-    shards = {}
-    # Sixteen shards per object keeps uploads small and lookups range-readable.
-    for prefix in sorted({p.stem[:2] for p in indexes}):
-        positions = {}
-        with tempfile.NamedTemporaryFile(dir=packs, delete=False) as combined:
-            temporary = Path(combined.name)
-            try:
-                for index in (p for p in indexes if p.stem.startswith(prefix)):
-                    if not re.fullmatch(r"[0-9a-f]{3}", index.stem):
-                        raise ValueError("Invalid shard name")
-                    offsets = []
-                    for part in [index, index.with_suffix(".gz")]:
-                        start = combined.tell()
-                        with part.open("rb") as input_file:
-                            shutil.copyfileobj(input_file, combined)
-                        offsets.extend([start, combined.tell() - start])
-                    if offsets[1] > 4 * 1024 * 1024:
-                        raise ValueError("Sidecar exceeds the runtime read limit")
-                    positions[index.stem] = offsets
-                combined.flush()
-                with temporary.open("rb") as content:
-                    digest = hashlib.file_digest(content, "sha256").hexdigest()
-                os.replace(temporary, packs / digest)
-            finally:
-                temporary.unlink(missing_ok=True)
-        for shard, offsets in positions.items():
-            shards[shard] = [digest, *offsets]
-    return {
-        "format": 1,
-        "revision": manifest["revision"],
-        "snapshotDate": manifest["snapshotDate"],
-        "complete": manifest.get("complete") is True,
-        "shards": shards,
-    }
+    return pack_shards(source, destination, manifest)
 
 
-def publish(root: Path, manifest: dict, current: Path) -> None:
-    if not manifest["complete"] or len(manifest["shards"]) != 4096:
-        raise ValueError("Only complete catalogues can be published")
+def upload_object(key: str, path: Path) -> None:
+    command = [
+        "corepack",
+        "pnpm",
+        "exec",
+        "wrangler",
+        "r2",
+        "object",
+        "put",
+        f"nfs-media-reference/{key}",
+        "--remote",
+        "--file",
+        str(path.resolve()),
+        "--config",
+        str(Path(__file__).resolve().parents[1] / "wrangler.jsonc"),
+    ]
+    for attempt in range(3):
+        result = subprocess.run(
+            command,
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if result.returncode == 0:
+            return
+        if attempt < 2:
+            time.sleep(2**attempt)
+    raise RuntimeError(f"Could not confirm upload of {key}")
 
-    def upload(key: str, path: Path) -> None:
-        command = [
-            "corepack",
-            "pnpm",
-            "exec",
-            "wrangler",
-            "r2",
-            "object",
-            "put",
-            f"nfs-media-reference/{key}",
-            "--remote",
-            "--file",
-            str(path.resolve()),
-            "--config",
-            str(Path(__file__).resolve().parents[1] / "wrangler.jsonc"),
-        ]
-        for attempt in range(3):
-            result = subprocess.run(
-                command,
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            if result.returncode == 0:
-                return
-            if attempt < 2:
-                time.sleep(2**attempt)
-        raise RuntimeError(f"Could not confirm upload of {key}")
+
+def publish(
+    root: Path, manifest: dict, current: Path, *, lane="albums", upload=upload_object
+) -> None:
+    if lane == CORE_ENTITY_LANE:
+        verify_entity_packs(root, manifest)
+        prefix = f"{CORE_ENTITY_LANE}/"
+    elif lane == "albums" and manifest.get("lane") in (None, "albums"):
+        if not manifest["complete"] or len(manifest["shards"]) != 4096:
+            raise ValueError("Only complete catalogues can be published")
+        prefix = ""
+    else:
+        raise ValueError("Catalogue manifest does not match the requested publish lane")
 
     def upload_pack(digest: str) -> None:
-        upload(f"packs/{digest}", root / "packs" / digest)
+        upload(f"{prefix}packs/{digest}", root / "packs" / digest)
 
     digests = sorted({entry[0] for entry in manifest["shards"].values()})
     with ThreadPoolExecutor(max_workers=4) as workers:
@@ -107,16 +74,40 @@ def publish(root: Path, manifest: dict, current: Path) -> None:
                 )
     # Each lookup pins this pointer once. Readers already using the former
     # manifest can finish against its immutable packs.
-    upload("current.json", current)
+    upload(f"{prefix}current.json", current)
+
+
+def publish_packed_entities(root: Path, *, upload=upload_object) -> None:
+    with (root / "current.json").open("rb") as file:
+        pointer = file.read(1024 * 1024 + 1)
+    if len(pointer) > 1024 * 1024:
+        raise ValueError("Core entity manifest exceeds the runtime read limit")
+    manifest = json.loads(pointer)
+    if not isinstance(manifest, dict):
+        raise ValueError("Core entity manifest must be a JSON object")
+    # Pin these exact bytes so a concurrent local pointer refresh cannot change
+    # the published manifest after its packs have been verified.
+    with tempfile.TemporaryDirectory(prefix="core-entity-pointer-") as temporary:
+        current = Path(temporary) / "current.json"
+        current.write_bytes(pointer)
+        publish(root, manifest, current, lane=CORE_ENTITY_LANE, upload=upload)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "source", type=Path, help="Finished builder output containing manifest.json"
+        "source",
+        type=Path,
+        help="Unpacked album revision or the already packed core-entities directory",
     )
     parser.add_argument(
-        "destination", type=Path, help="Local directory for the packed index"
+        "destination", nargs="?", type=Path, help="Local directory for packed albums"
+    )
+    parser.add_argument(
+        "--lane",
+        choices=("albums", CORE_ENTITY_LANE),
+        default="albums",
+        help="Catalogue lane for publication",
     )
     parser.add_argument(
         "--publish",
@@ -124,6 +115,13 @@ def main() -> None:
         help="Upload to the private production reference bucket",
     )
     args = parser.parse_args()
+    if args.lane == CORE_ENTITY_LANE:
+        if not args.publish or args.destination:
+            parser.error("Core entities require --publish and one packed source directory")
+        publish_packed_entities(args.source)
+        return
+    if not args.destination:
+        parser.error("Albums require a destination directory")
     manifest = pack(args.source, args.destination)
     with tempfile.NamedTemporaryFile(
         mode="w", dir=args.destination, delete=False

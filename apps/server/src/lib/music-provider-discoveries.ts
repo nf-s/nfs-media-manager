@@ -804,6 +804,7 @@ function readLastfm(url: URL, row: Record<string, unknown>): MusicDiscovery[] {
   const results = object(row.results)
   const method =
     url.searchParams.get('method')?.toLowerCase() ??
+    (row.similartracks ? 'track.getsimilar' : undefined) ??
     (row.album
       ? 'album.getinfo'
       : row.artist
@@ -818,6 +819,10 @@ function readLastfm(url: URL, row: Record<string, unknown>): MusicDiscovery[] {
                 ? 'artist.search'
                 : undefined)
   switch (method) {
+    case 'track.getsimilar':
+      return objects(object(row.similartracks)?.track, LastFmTrack).map(
+        ({ item, ordinal }) => lastfmTrack(item, ordinal, 'similar'),
+      )
     case 'album.getinfo':
       return objects(row.album, LastFmAlbum).map(({ item, ordinal }) =>
         lastfmAlbum(item, ordinal, 'release_detail'),

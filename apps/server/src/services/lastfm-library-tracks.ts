@@ -17,6 +17,11 @@ import {
   removeOrphanTracks,
 } from './album-library-tracks'
 import { standaloneTracksEntry } from './automatic-match-effects'
+import {
+  recordDiscoveryCoreMatch,
+  resolveCoreDiscoveries,
+} from './catalog-core-discoveries'
+import type { CatalogMedia } from './catalog-discoveries'
 import { readKeptSeparateTest } from './keep-separate-effects'
 import {
   ScrobbledRowsSchema,
@@ -429,6 +434,7 @@ export async function reconcileLastfmAlbumTrackAliases(
 
 /** The automatic rule that chose a name's track, as History names it. */
 type ImportRule =
+  | 'musicbrainz-core-recording'
   | 'lastfm-accepted-search'
   | 'lastfm-exact-name'
   | 'lastfm-album-alias'
@@ -535,6 +541,28 @@ export async function importLastfmTrackSources(
           group.track_key === scope.name.trackKey,
       )
     : groups
+  const coreMedia = new Map(
+    selected.flatMap((group) => {
+      const ids = new Set(group.recording_mbids)
+      const externalId = ids.size === 1 ? [...ids][0] : undefined
+      if (
+        !externalId ||
+        scope?.separate ||
+        manual.has(JSON.stringify([group.artist_key, group.track_key]))
+      )
+        return []
+      const media: CatalogMedia = {
+        kind: 'track',
+        title: group.track_name,
+        provider: 'musicbrainz',
+        referenceType: 'recording',
+        externalId,
+        credits: [{ name: group.artist_name }],
+      }
+      return [[group, media] satisfies [typeof group, CatalogMedia]]
+    }),
+  )
+  const corroborated = await resolveCoreDiscoveries(tx, [...coreMedia.values()])
   const chosen = selected.map((group) => {
     const nameKey = JSON.stringify([group.artist_key, group.track_key])
     const allowed = (id: string | undefined) =>
@@ -550,6 +578,8 @@ export async function importLastfmTrackSources(
       : albumAlias(group)
     const manualId = manual.get(nameKey)
     const catalogId = previousCatalogMatches.get(nameKey)
+    const media = coreMedia.get(group)
+    const coreId = media && corroborated.get(media)?.id
     const standaloneId = standaloneLastfmTrackId(account, {
       artistKey: group.artist_key,
       trackKey: group.track_key,
@@ -559,14 +589,16 @@ export async function importLastfmTrackSources(
         ? undefined
         : allowed(catalogId) && catalogId !== undefined
           ? { id: catalogId, rule: 'lastfm-accepted-search' }
-          : allowed(matched?.id) && matched
-            ? {
-                id: matched.id,
-                rule: matches.length
-                  ? 'lastfm-exact-name'
-                  : 'lastfm-album-alias',
-              }
-            : undefined
+          : coreId && allowed(coreId)
+            ? { id: coreId, rule: 'musicbrainz-core-recording' }
+            : allowed(matched?.id) && matched
+              ? {
+                  id: matched.id,
+                  rule: matches.length
+                    ? 'lastfm-exact-name'
+                    : 'lastfm-album-alias',
+                }
+              : undefined
     return {
       group,
       standaloneId,
@@ -659,6 +691,11 @@ export async function importLastfmTrackSources(
       tx,
       batch.filter((record) => !record.matched),
     )
+    for (const { group, id, rule, matched } of batch) {
+      const media = coreMedia.get(group)
+      if (media && (rule === 'musicbrainz-core-recording' || !matched))
+        await recordDiscoveryCoreMatch(tx, media, id)
+    }
     await tx
       .insert(lastfmTrackSource)
       .values(
@@ -735,6 +772,7 @@ async function recordImportMoves(
   }
   for (const rule of [
     'lastfm-accepted-search',
+    'musicbrainz-core-recording',
     'lastfm-exact-name',
     'lastfm-album-alias',
   ] satisfies ImportRule[])

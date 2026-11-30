@@ -22,6 +22,8 @@ export interface ProviderCatalogEntry extends MediaPluginManifest {
   /** Fills the Mixes library; listed in its Providers. */
   mixes: boolean
   supportsScrape: boolean
+  supportsMatchSearch?: boolean
+  matchMediaTypes?: ('album' | 'artist' | 'track')[]
   supportsArtistEnrichment?: boolean
   supportsLegacyImport: boolean
   pluginPath: string | null
@@ -58,12 +60,32 @@ const builtinProviders = [
   },
   {
     ...musicbrainzPlugin.manifest,
+    displayName: 'MusicBrainz API',
     surface: 'provider',
     subscriptions: false,
     mixes: false,
     supportsScrape: true,
     supportsArtistEnrichment: true,
     supportsLegacyImport: true,
+    pluginPath: null,
+  },
+  {
+    id: 'musicbrainz-core',
+    displayName: 'MusicBrainz Core',
+    description:
+      'MusicBrainz reference index for albums, recordings and artists',
+    siteUrl: 'https://musicbrainz.org',
+    mediaTypes: ['album'],
+    identifierTypes: ['release-group', 'release', 'recording', 'artist'],
+    rateLimit: { maxConcurrent: 1, minTimeMs: 0 },
+    secrets: [],
+    surface: 'provider',
+    subscriptions: false,
+    mixes: false,
+    supportsMatchSearch: true,
+    matchMediaTypes: ['album', 'track', 'artist'],
+    supportsScrape: false,
+    supportsLegacyImport: false,
     pluginPath: null,
   },
   {

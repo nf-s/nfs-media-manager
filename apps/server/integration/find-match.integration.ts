@@ -12,13 +12,15 @@ import {
   vi,
 } from 'vitest'
 import { CreateJobSchema } from '@repo/schemas/job'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { env } from '@/env'
 import { ServerError } from '@/lib/error'
 import { discogsPlugin } from '@/plugins/builtin/discogs'
 import { lastfmPlugin } from '@/plugins/builtin/lastfm'
 import { musicbrainzPlugin } from '@/plugins/builtin/musicbrainz'
 import * as schema from '@/schemas/db'
+import type { CoreMatch } from '@/services/musicbrainz-core-match'
+import type { MusicBrainzCoreScope } from '@repo/schemas/musicbrainz-core'
 
 vi.mock('@/lib/load-workspace-env', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/load-workspace-env')>()),
@@ -120,6 +122,351 @@ afterAll(async () => {
   if (created) await admin.query('drop database ' + database)
   await admin.end()
   vi.unstubAllGlobals()
+})
+
+it('lets the owner choose a different album title and credit, retaining the edition and its parent', async () => {
+  const catalogue = await import('@/services/album-catalogue')
+  const { chooseCoreMatch } =
+    await import('@/services/musicbrainz-source-matches')
+  const { readMusicBrainzCoreStates } =
+    await import('@/services/musicbrainz-core-state')
+  const group = {
+    id: firstMbid,
+    title: 'Alternate published title',
+    'artist-credit': [
+      { artist: { id: randomUUID(), name: 'Alternate credited name' } },
+    ],
+  }
+  const edition = { ...group, id: secondMbid }
+  const { revision, snapshotDate } = {
+    revision: 'fixture-r1',
+    snapshotDate: '2026-11-28',
+  }
+  const lookup = vi
+    .spyOn(catalogue, 'musicBrainzCatalogueLookup')
+    .mockReturnValue(async (key) => {
+      if (key === 'edition:' + secondMbid)
+        return {
+          revision,
+          snapshotDate,
+          value: { kind: 'edition', groupId: firstMbid, edition },
+        }
+      if (key === 'group:' + firstMbid)
+        return { revision, snapshotDate, value: { kind: 'group', group } }
+      return null
+    })
+  try {
+    const scope = { kind: 'album', id: albumId } satisfies MusicBrainzCoreScope
+    await chooseCoreMatch(scope, {
+      referenceType: 'release',
+      externalId: secondMbid,
+    })
+    const chosen = (
+      await readMusicBrainzCoreStates(databaseClient, {
+        mediaItemIds: [albumId],
+      })
+    ).media.get(albumId)
+    expect(chosen).toMatchObject({
+      status: 'manual',
+      evidence: {
+        revision,
+        matchedBy: 'manual',
+        identities: [
+          {
+            provider: 'musicbrainz',
+            referenceType: 'release',
+            externalId: secondMbid,
+          },
+          {
+            provider: 'musicbrainz',
+            referenceType: 'release-group',
+            externalId: firstMbid,
+          },
+        ],
+        comparison: {
+          sourceTitle: group.title,
+          sourceArtists: ['Alternate credited name'],
+        },
+      },
+    })
+    expect(chosen?.evidence.comparison?.title).not.toBe(group.title)
+  } finally {
+    lookup.mockRestore()
+  }
+})
+
+it('keeps Core dismissals and manual decisions across newer automatic matches', async () => {
+  const {
+    dismissCoreMatch,
+    persistAutomaticCoreMatch,
+    persistManualCoreMatch,
+    readMusicBrainzCoreStates,
+  } = await import('@/services/musicbrainz-core-state')
+  const trackId = 'core-track-fixture'
+  await databaseClient.insert(schema.mediaItem).values({
+    id: trackId,
+    slug: trackId,
+    title: 'Track Fixture',
+    mediaType: 'track',
+  })
+  await databaseClient.insert(schema.libraryTrack).values({
+    mediaItemId: trackId,
+    spotifyTrackId: '1111111111111111111111',
+  })
+  const subjects: Array<{
+    scope: MusicBrainzCoreScope
+    referenceType: string
+  }> = [
+    { scope: { kind: 'album', id: albumId }, referenceType: 'release-group' },
+    { scope: { kind: 'track', id: trackId }, referenceType: 'recording' },
+    { scope: { kind: 'artist', id: artistId }, referenceType: 'artist' },
+  ]
+  for (const { scope, referenceType } of subjects) {
+    const match: CoreMatch = {
+      revision: 'fixture-1',
+      snapshotDate: '2026-11-28',
+      matchedBy: referenceType,
+      identities: [
+        { provider: 'musicbrainz', referenceType, externalId: firstMbid },
+      ],
+      comparison: {
+        title: 'Fixture input',
+        sourceTitle: 'Fixture source title',
+        artists: ['Fixture credit'],
+        sourceArtists: ['Source credit'],
+        durationSec: 196,
+        sourceDurationSec: 195,
+      },
+      record: { fixture: true },
+    }
+    const state = async () => {
+      const found = await readMusicBrainzCoreStates(databaseClient, {
+        mediaItemIds: [scope.id],
+        artistIds: [scope.id],
+      })
+      return found.media.get(scope.id) ?? found.artists.get(scope.id)
+    }
+    const repeated = { ...match, revision: 'fixture-2' }
+    if (scope.kind === 'track') {
+      const conflict = {
+        ...match,
+        identities: [
+          ...match.identities,
+          {
+            provider: 'spotify',
+            referenceType: 'track',
+            externalId: '2222222222222222222222',
+          },
+        ],
+      }
+      expect(
+        await databaseClient.transaction((tx) =>
+          persistAutomaticCoreMatch(tx, scope, conflict),
+        ),
+      ).toBe(false)
+      expect(await state()).toBeUndefined()
+    }
+    expect(
+      await databaseClient.transaction((tx) =>
+        persistAutomaticCoreMatch(tx, scope, match),
+      ),
+    ).toBe(true)
+    expect(
+      await databaseClient.transaction((tx) =>
+        persistAutomaticCoreMatch(tx, scope, match),
+      ),
+    ).toBe(false)
+    const automatic = await state()
+    if (!automatic) throw new Error('Missing automatic Core state.')
+    expect(automatic.evidence.comparison).toEqual(match.comparison)
+    expect(
+      await databaseClient.transaction((tx) =>
+        dismissCoreMatch(tx, scope, automatic.updatedAt),
+      ),
+    ).toMatchObject({ status: 'dismissed' })
+    expect(
+      await databaseClient.transaction((tx) =>
+        persistAutomaticCoreMatch(tx, scope, repeated),
+      ),
+    ).toBe(false)
+    expect(await state()).toMatchObject({
+      status: 'dismissed',
+      evidence: { revision: 'fixture-1' },
+    })
+    expect(
+      await databaseClient.transaction((tx) =>
+        persistManualCoreMatch(tx, scope, { ...repeated, matchedBy: 'manual' }),
+      ),
+    ).toBe(true)
+    expect(
+      await databaseClient.transaction((tx) =>
+        persistAutomaticCoreMatch(tx, scope, match),
+      ),
+    ).toBe(false)
+    expect(await state()).toMatchObject({
+      status: 'manual',
+      evidence: { revision: 'fixture-2' },
+    })
+  }
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('searches and confirms a live track recording with both responses retained', async () => {
+  const { searchMatchCandidates } = await import('@/services/find-match')
+  const { chooseLiveRecording, musicBrainzSourceMatches } =
+    await import('@/services/musicbrainz-source-matches')
+  const scope = {
+    kind: 'track',
+    id: 'live-track-fixture',
+  } satisfies MusicBrainzCoreScope
+  await databaseClient.insert(schema.mediaItem).values({
+    id: scope.id,
+    slug: scope.id,
+    title: 'Recording Fixture',
+    mediaType: 'track',
+  })
+  const recording = { id: firstMbid, title: 'Recording Fixture' }
+  await databaseClient.insert(schema.providerReference).values({
+    id: randomUUID(),
+    mediaItemId: scope.id,
+    provider: 'musicbrainz',
+    referenceType: 'recording',
+    externalId: secondMbid,
+  })
+  expect((await musicBrainzSourceMatches(scope)).liveRecording).toMatchObject({
+    externalId: secondMbid,
+    manual: false,
+  })
+  request.mockImplementation(async (url) => {
+    const path = new URL(String(url)).pathname
+    if (path === '/ws/2/recording')
+      return Response.json({ recordings: [recording] })
+    if (path === `/ws/2/recording/${firstMbid}`) return Response.json(recording)
+    throw new Error('Unexpected recording request.')
+  })
+  expect(
+    await searchMatchCandidates({ ...scope, provider: 'musicbrainz' }),
+  ).toMatchObject({
+    items: [{ referenceType: 'recording', externalId: firstMbid }],
+  })
+  expect(await chooseLiveRecording(scope, firstMbid)).toMatchObject({
+    core: null,
+    liveRecording: { externalId: firstMbid, manual: true },
+  })
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(
+    await databaseClient
+      .select()
+      .from(schema.providerSnapshot)
+      .where(eq(schema.providerSnapshot.mediaItemId, scope.id)),
+  ).toHaveLength(2)
+})
+
+it('gives a corroborated album-track identity priority over names and preserves the legacy input contract', async () => {
+  const spotifyId = '1111111111111111111111'
+  const conflictingId = '2222222222222222222222'
+  await databaseClient.insert(schema.mediaItem).values([
+    {
+      id: 'track-core',
+      slug: 'track-core',
+      title: 'Core matches',
+      mediaType: 'track',
+    },
+    {
+      id: 'track-native',
+      slug: 'track-native',
+      title: 'Native matches',
+      mediaType: 'track',
+    },
+    {
+      id: 'track-hidden',
+      slug: 'track-hidden',
+      title: 'Hidden',
+      mediaType: 'track',
+      metadata: { legacyHidden: true },
+    },
+    { id: 'track-old', slug: 'track-old', title: 'Repeat', mediaType: 'track' },
+  ])
+  await databaseClient
+    .insert(schema.libraryTrack)
+    .values([
+      { mediaItemId: 'track-core', spotifyTrackId: conflictingId },
+      { mediaItemId: 'track-native', spotifyTrackId: spotifyId },
+      { mediaItemId: 'track-hidden' },
+      { mediaItemId: 'track-old', albumMediaItemId: albumId, durationSec: 100 },
+    ])
+  await databaseClient.insert(schema.track).values({
+    id: 'old-position',
+    albumMediaItemId: albumId,
+    trackMediaItemId: 'track-old',
+    title: 'Repeat',
+    position: 1,
+    durationSec: 100,
+  })
+  const inputs = [
+    {
+      id: 'explicit-native',
+      title: 'Native',
+      position: 2,
+      spotify_id: spotifyId,
+      core_recording_id: 'track-core',
+    },
+    {
+      id: 'legacy-native',
+      title: 'Native',
+      position: 3,
+      external_id: spotifyId,
+    },
+    {
+      id: 'reuse-core',
+      title: 'Changed title',
+      position: 4,
+      external_id: spotifyId,
+      spotify_id: null,
+      core_recording_id: 'track-core',
+    },
+    {
+      id: 'hidden-core',
+      title: 'Fresh studio cut',
+      position: 5,
+      spotify_id: null,
+      core_recording_id: 'track-hidden',
+    },
+    {
+      id: 'conflicting-core',
+      title: 'Fresh edit',
+      position: 6,
+      spotify_id: '3333333333333333333333',
+      core_recording_id: 'track-core',
+    },
+    {
+      id: 'longer-recording',
+      title: 'Repeat',
+      position: 1,
+      spotify_id: null,
+      duration_sec: 200,
+    },
+  ]
+  const { rows } =
+    await databaseClient.execute(sql`select entry_id, recording_id
+    from resolve_album_library_tracks(${albumId}, ${JSON.stringify(inputs)}::jsonb)`)
+  expect(rows).toEqual([
+    {
+      entry_id: 'longer-recording',
+      recording_id: expect.stringMatching(/^library-track_/),
+    },
+    { entry_id: 'explicit-native', recording_id: 'track-native' },
+    { entry_id: 'legacy-native', recording_id: 'track-native' },
+    { entry_id: 'reuse-core', recording_id: 'track-core' },
+    {
+      entry_id: 'hidden-core',
+      recording_id: expect.stringMatching(/^library-track_/),
+    },
+    {
+      entry_id: 'conflicting-core',
+      recording_id: expect.stringMatching(/^library-track_/),
+    },
+  ])
 })
 
 async function runJob(id: string) {

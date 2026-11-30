@@ -1,5 +1,10 @@
 'use client'
 
+import {
+  musicBrainzCoreProvider,
+  useMusicBrainzSourceRows,
+} from './musicbrainz-source-rows'
+
 import { ReadButton } from '@/components/read-button'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -188,6 +193,10 @@ export default function MediaSources({
   const provenance = useMediaProvenance(item.id)
   const view = useDetailView()
   const isAlbum = item.mediaType === 'album'
+  const musicBrainz = useMusicBrainzSourceRows(
+    isAlbum ? { kind: 'album', id: item.id } : undefined,
+    onSaved,
+  )
   const focused =
     isAlbum && view.params.get('sourceField') === albumTagsSourceField
   const listening = useAlbumListening(item.id, '', isAlbum)
@@ -235,6 +244,7 @@ export default function MediaSources({
   ])
   // Sonovault has its own row, with its release lookup and match review.
   ids.delete('sonovault')
+  ids.delete(musicBrainzCoreProvider)
   async function queueRefresh(id: string) {
     const job = await fetchApiData(
       apiBaseUrl,
@@ -479,7 +489,7 @@ export default function MediaSources({
         rows={
           focused
             ? rows.filter((row) => row.capabilities?.includes(albumTags))
-            : rows
+            : [...rows, ...musicBrainz.rows]
         }
         scope={{ kind: item.mediaType, id: item.id }}
         pending={summary.isPending || catalog.isPending}

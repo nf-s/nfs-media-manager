@@ -131,7 +131,9 @@ export async function listProviders(): Promise<ProviderSummary[]> {
         requireExplicitSelection: provider.requireExplicitSelection,
         identifierTypes: provider.identifierTypes ?? [],
         supportsNameLookup: provider.supportsNameLookup ?? false,
-        supportsMatchSearch: !!plugin?.searchMatchCandidates,
+        supportsMatchSearch:
+          provider.supportsMatchSearch || !!plugin?.searchMatchCandidates,
+        matchMediaTypes: provider.matchMediaTypes,
         safety: await getProviderSafety(provider.id),
         budgetStatus,
         supportsScrape: provider.supportsScrape,

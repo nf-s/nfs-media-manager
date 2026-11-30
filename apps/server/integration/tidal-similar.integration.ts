@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import pg from 'pg'
+import type { JsonValue } from '@repo/schemas/common'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
@@ -19,7 +20,10 @@ import {
   TIDAL_TRACK_MATCH_TASK,
 } from '@repo/schemas/tidal'
 import { env } from '@/env'
-import { clearTidalTokenCache } from '@/lib/tidal-api'
+import {
+  clearTidalTokenCache,
+  TidalSimilarDocumentSchema,
+} from '@/lib/tidal-api'
 import { spotifyPlugin } from '@/plugins/builtin/spotify'
 import { spotifyTokenFixture } from '@/plugins/builtin/__tests__/fixtures/spotify'
 import { tidalPlugin } from '@/plugins/builtin/tidal'
@@ -62,6 +66,11 @@ vi.mock('@/lib/provider-secrets', () => ({
 }))
 
 import { getJob, processQueuedJobs } from '@/services/jobs'
+import * as albumCatalogue from '@/services/album-catalogue'
+import {
+  dismissCoreMatch,
+  readMusicBrainzCoreStates,
+} from '@/services/musicbrainz-core-state'
 import { repairTidalSimilarReferences } from '@/services/tidal-similar-reference-repair'
 import { observeCatalogMedia } from '@/services/catalog-discoveries'
 import { readProviderResponseAttempt } from '@/services/provider-response-history'
@@ -71,10 +80,13 @@ import {
   replayProviderTask,
 } from '@/services/provider-task-replay'
 import {
+  backfillTidalSimilarDiscoveries,
   getTidalSimilar,
   refreshTidalSimilar,
   suggestionsNeedingSpotify,
 } from '@/services/tidal-similar'
+import { addTidalSimilarToLibrary } from '@/services/tidal-similar-library'
+import { similarSuggestions } from '@/services/tidal-similar-lookup'
 import {
   acceptTidalTrackMatch,
   getTidalTrackMatch,
@@ -231,7 +243,7 @@ const albumSearches = new Map<string, unknown[]>([
   ['000000000055', []],
 ])
 
-function mockProviders() {
+function mockProviders(tracks = similarTracks) {
   request.mockImplementation(async (input) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
     if (url.href === 'https://auth.tidal.com/v1/oauth2/token')
@@ -251,7 +263,7 @@ function mockProviders() {
     if (url.pathname === '/v2/albums/800001/relationships/similarAlbums')
       return Response.json(similarAlbums)
     if (url.pathname === '/v2/tracks/800002/relationships/similarTracks')
-      return Response.json(similarTracks)
+      return Response.json(tracks)
     // A TIDAL ID that no longer exists.
     if (url.pathname === '/v2/tracks/899999/relationships/similarTracks')
       return Response.json(
@@ -334,6 +346,7 @@ beforeAll(async () => {
     .values({ id: userId, name: 'Fixture Owner', email: 'owner@example.test' })
 })
 beforeEach(async () => {
+  vi.restoreAllMocks()
   clearTidalTokenCache()
   spotifyMarket = 'AU'
   request.mockReset()
@@ -454,6 +467,422 @@ const searches = () =>
       ? [url.searchParams.get('q') ?? '']
       : []
   })
+
+function mockCore(records: Record<string, JsonValue>, lane = 'albums') {
+  const read = vi.fn(
+    async (keys: readonly string[]) =>
+      new Map(
+        keys.flatMap((key) => {
+          const value = records[key]
+          return value
+            ? [
+                [
+                  key,
+                  {
+                    revision: 'fixture-core',
+                    snapshotDate: '2026-11-28',
+                    value,
+                  },
+                ],
+              ]
+            : []
+        }),
+      ),
+  )
+  vi.spyOn(
+    albumCatalogue,
+    'musicBrainzCatalogueBatchLookup',
+  ).mockImplementation((requested = 'albums') =>
+    requested === lane ? read : undefined,
+  )
+  return read
+}
+
+const coreId = (n: number) =>
+  `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+
+function coreAlbum(input: {
+  tidalId: string
+  title: string
+  barcode?: string
+  spotify?: string
+}) {
+  const editionId = coreId(Number(input.tidalId))
+  const groupId = coreId(Number(input.tidalId) + 100)
+  const shared = {
+    title: input.title,
+    'artist-credit': [{ artist: { id: coreId(1), name: 'Halcyon Grid' } }],
+  }
+  const relation = (service: 'tidal' | 'spotify', id: string) => ({
+    type: service === 'tidal' ? 'streaming' : 'free streaming',
+    'type-id':
+      service === 'tidal'
+        ? '320adf26-96fa-4183-9045-1f5f32f833cb'
+        : '08445ccf-7b99-4438-9f9a-fb9ac18099ee',
+    'target-type': 'url',
+    direction: 'forward',
+    url: {
+      resource:
+        service === 'tidal'
+          ? `https://tidal.com/browse/album/${id}`
+          : `https://open.spotify.com/album/${id}`,
+    },
+  })
+  return {
+    editionId,
+    records: {
+      [`tidal:${input.tidalId}`]: {
+        kind: 'candidates',
+        groupIds: [groupId],
+        editionIds: [editionId],
+        truncated: false,
+      },
+      [`group:${groupId}`]: {
+        kind: 'group',
+        group: { ...shared, id: groupId },
+      },
+      [`edition:${editionId}`]: {
+        kind: 'edition',
+        groupId,
+        edition: {
+          ...shared,
+          id: editionId,
+          barcode: input.barcode ?? null,
+          relations: [
+            relation('tidal', input.tidalId),
+            ...(input.spotify ? [relation('spotify', input.spotify)] : []),
+          ],
+        },
+      },
+    } satisfies Record<string, JsonValue>,
+  }
+}
+
+describe('TIDAL Similar Core matching', () => {
+  it('reuses a corroborated album before Spotify, retains its position and respects dismissal on replay', async () => {
+    const input = { kind: 'albums', id: albumId } satisfies Parameters<
+      typeof getTidalSimilar
+    >[0]
+    const id = 'album-unmatched'
+    const { editionId, records } = coreAlbum({
+      tidalId: '810002',
+      title: 'Night Shift Utopia',
+      barcode: '0000000000048',
+      spotify: spotifyId(48),
+    })
+    const lookup = mockCore(records)
+    await databaseClient
+      .update(schema.mediaItem)
+      .set({ title: 'Night Shift Utopia' })
+      .where(eq(schema.mediaItem.id, id))
+    await databaseClient
+      .update(schema.album)
+      .set({ spotifyUrl: `https://open.spotify.com/album/${spotifyId(48)}` })
+      .where(eq(schema.album.mediaItemId, id))
+    await databaseClient
+      .insert(schema.providerReference)
+      .values(
+        reference(
+          'core-fixture-native',
+          'album-library',
+          'tidal',
+          'album',
+          '810001',
+        ),
+      )
+
+    const first = await refreshTidalSimilar(input, userId)
+    expect(first.job?.status).toBe('succeeded')
+    expect(first.items.map(({ tidalId }) => tidalId)).toEqual([
+      '810001',
+      '810002',
+      '810003',
+      '810004',
+    ])
+    expect(first.items[1]).toMatchObject({
+      catalogMediaItemId: id,
+      catalogCoreMatched: true,
+      library: { id },
+      libraryMatch: { basis: 'musicbrainz-core', value: editionId },
+    })
+    expect(lookup.mock.calls).toContainEqual([
+      expect.arrayContaining(['tidal:810002', 'tidal:810003']),
+    ])
+    expect(lookup.mock.calls.flat(2)).not.toContain('tidal:810001')
+    expect(
+      await databaseClient.query.catalogObservation.findFirst({
+        where: and(
+          eq(schema.catalogObservation.targetId, id),
+          eq(schema.catalogObservation.operation, 'similar'),
+        ),
+      }),
+    ).toMatchObject({
+      subjectId: albumId,
+      position: 2,
+      jobId: first.job?.jobId,
+      responseId: expect.any(String),
+      details: {
+        musicbrainzCore: {
+          revision: 'fixture-core',
+          matchedBy: 'streaming-link',
+        },
+      },
+    })
+    await runQueued()
+    expect(searches()).toEqual(['upc:000000000055'])
+    expect(
+      await addTidalSimilarToLibrary({ ...input, tidalId: '810002' }),
+    ).toEqual({ id })
+
+    await refreshTidalSimilar(input, userId)
+    expect(tidalPaths()).toEqual(
+      Array(2).fill('/v2/albums/800001/relationships/similarAlbums'),
+    )
+    const state = (
+      await readMusicBrainzCoreStates(databaseClient, { mediaItemIds: [id] })
+    ).media.get(id)
+    if (!state) throw new Error('Missing fixture Core match')
+    await databaseClient.transaction((tx) =>
+      dismissCoreMatch(tx, { kind: 'album', id }, state.updatedAt),
+    )
+    expect(
+      (await getTidalSimilar(input)).items[1]?.catalogMediaItemId,
+    ).toBeUndefined()
+    expect((await getTidalSimilar(input)).items[1]?.library).toBeNull()
+
+    const beforeReplay = request.mock.calls.length
+    await backfillTidalSimilarDiscoveries({ limit: 1, apply: true })
+    const replayed = (await getTidalSimilar(input)).items[1]
+    expect(replayed?.catalogMediaItemId).toEqual(expect.any(String))
+    expect(replayed?.catalogMediaItemId).not.toBe(id)
+    expect(replayed?.library).toBeNull()
+    await backfillTidalSimilarDiscoveries({ limit: 1, apply: true })
+    expect((await getTidalSimilar(input)).items[1]?.catalogMediaItemId).toBe(
+      replayed?.catalogMediaItemId,
+    )
+    expect(
+      (
+        await readMusicBrainzCoreStates(databaseClient, { mediaItemIds: [id] })
+      ).media.get(id)?.status,
+    ).toBe('dismissed')
+    expect(
+      await addTidalSimilarToLibrary({ ...input, tidalId: '810002' }),
+    ).toEqual({ id: replayed?.catalogMediaItemId })
+    expect(request.mock.calls).toHaveLength(beforeReplay)
+  }, 30000)
+
+  it('keeps conflicting Core owners unresolved and passes a miss through the existing lookup', async () => {
+    const { editionId, records } = coreAlbum({
+      tidalId: '810003',
+      title: 'Concrete Bloom',
+      barcode: '000000000055',
+      spotify: spotifyId(77),
+    })
+    mockCore(records)
+    await databaseClient
+      .update(schema.album)
+      .set({ spotifyUrl: `https://open.spotify.com/album/${spotifyId(77)}` })
+      .where(eq(schema.album.mediaItemId, 'album-unmatched'))
+    await databaseClient
+      .insert(schema.providerReference)
+      .values([
+        reference(
+          'fixture-mb-release',
+          'album-library',
+          'musicbrainz',
+          'release',
+          editionId,
+        ),
+        reference(
+          'fixture-shared-upc-a',
+          'album-library',
+          'spotify',
+          'upc',
+          '000000000055',
+        ),
+        reference(
+          'fixture-shared-upc-b',
+          'album-unmatched',
+          'spotify',
+          'upc',
+          '000000000055',
+        ),
+      ])
+    const input = { kind: 'albums', id: albumId } satisfies Parameters<
+      typeof getTidalSimilar
+    >[0]
+    const result = await refreshTidalSimilar(input, userId)
+    expect(result.items[2]).toMatchObject({
+      library: null,
+      libraryMatch: null,
+      catalogMediaItemId: expect.any(String),
+    })
+    expect(result.items[2]?.catalogCoreMatched).toBeUndefined()
+    expect(['album-library', 'album-unmatched']).not.toContain(
+      result.items[2]?.catalogMediaItemId,
+    )
+    await runQueued()
+    expect(searches()).toEqual(['upc:0000000000048'])
+    const refs = await databaseClient
+      .select({ id: schema.providerReference.mediaItemId })
+      .from(schema.providerReference)
+      .where(
+        and(
+          eq(schema.providerReference.provider, 'tidal'),
+          eq(schema.providerReference.referenceType, 'album'),
+          eq(schema.providerReference.externalId, '810003'),
+        ),
+      )
+    expect(refs).toEqual([{ id: result.items[2]?.catalogMediaItemId }])
+    const fresh = await refreshTidalSimilar(input, userId)
+    expect(fresh.items[2]).toMatchObject({
+      library: null,
+      catalogMediaItemId: result.items[2]?.catalogMediaItemId,
+    })
+  }, 30000)
+
+  it('retains an offline Spotify relationship on a new shadow without searching or upgrading it to a native match', async () => {
+    const { records } = coreAlbum({
+      tidalId: '810002',
+      title: 'Night Shift Utopia',
+      barcode: '0000000000048',
+      spotify: spotifyId(48),
+    })
+    mockCore(records)
+    const input = { kind: 'albums', id: albumId } satisfies Parameters<
+      typeof getTidalSimilar
+    >[0]
+    const result = await refreshTidalSimilar(input, userId)
+    const id = result.items[1]?.catalogMediaItemId
+    if (!id) throw new Error('Missing Core shadow album')
+    expect(result.items[1]).toMatchObject({ library: null, spotify: null })
+    expect(
+      await databaseClient.query.mediaItem.findFirst({
+        where: eq(schema.mediaItem.id, id),
+      }),
+    ).toMatchObject({ inLibrary: false })
+    const refs = await databaseClient
+      .select()
+      .from(schema.providerReference)
+      .where(eq(schema.providerReference.mediaItemId, id))
+    expect(refs).toContainEqual(
+      expect.objectContaining({
+        provider: 'musicbrainz-core',
+        referenceType: 'spotify-album',
+        externalId: spotifyId(48),
+      }),
+    )
+    expect(refs.some((ref) => ref.provider === 'spotify')).toBe(false)
+    await runQueued()
+    expect(searches()).toEqual(['upc:000000000055'])
+    const again = await refreshTidalSimilar(input, userId)
+    expect(again.items[1]?.catalogMediaItemId).toBe(id)
+    await runQueued()
+    expect(searches()).toEqual(['upc:000000000055'])
+  }, 30000)
+
+  it('adds an existing shadow album from a legacy saved page with no requests to providers', async () => {
+    const tidalId = '810004'
+    const id = 'fixture-existing-shadow'
+    const { editionId, records } = coreAlbum({
+      tidalId,
+      title: 'Tunnel Vision EP',
+    })
+    mockCore(records)
+    await databaseClient.insert(schema.mediaItem).values({
+      id,
+      slug: id,
+      title: 'Tunnel Vision EP',
+      mediaType: 'album',
+      inLibrary: false,
+    })
+    await databaseClient.insert(schema.album).values({ mediaItemId: id })
+    await databaseClient
+      .insert(schema.providerReference)
+      .values(
+        reference(
+          'fixture-shadow-release',
+          id,
+          'musicbrainz',
+          'release',
+          editionId,
+        ),
+      )
+    await databaseClient.insert(schema.tidalSimilar).values({
+      mediaItemId: albumId,
+      kind: 'album',
+      readAt: new Date('2026-11-28'),
+      items: similarSuggestions(
+        'album',
+        '800001',
+        TidalSimilarDocumentSchema.parse(similarAlbums),
+      ),
+    })
+    const input = { kind: 'albums', id: albumId, tidalId } satisfies Parameters<
+      typeof addTidalSimilarToLibrary
+    >[0]
+    expect(await addTidalSimilarToLibrary(input)).toEqual({ id })
+    expect(await addTidalSimilarToLibrary(input)).toEqual({ id })
+    expect((await getTidalSimilar(input)).items[3]).toMatchObject({
+      library: { id },
+      libraryMatch: { basis: 'musicbrainz-core', value: editionId },
+    })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('resolves a typed recording without Spotify or genre enrichment requests', async () => {
+    const id = 'track-spotify-library'
+    await databaseClient
+      .update(schema.mediaItem)
+      .set({ title: 'Afterhours Telex' })
+      .where(eq(schema.mediaItem.id, id))
+    const tidalId = '820002'
+    const recording = coreId(820002)
+    const code = isrc(2)
+    mockProviders(similar([tidalTrack(tidalId, 'Afterhours Telex', code)]))
+    mockCore(
+      {
+        ['tidal-track:' + tidalId]: {
+          kind: 'identities',
+          ids: [recording],
+          truncated: false,
+        },
+        ['isrc:' + code]: {
+          kind: 'identities',
+          ids: [recording],
+          truncated: false,
+        },
+        ['recording:' + recording]: {
+          kind: 'recording',
+          id: recording,
+          name: 'Afterhours Telex',
+          aliases: [],
+          artists: ['Halcyon Grid', 'Vela Rooms'],
+          durationMs: 348000,
+          isrcs: [code],
+          services: [
+            { provider: 'tidal', id: tidalId },
+            { provider: 'spotify', id: spotifyId(22) },
+          ],
+        },
+      },
+      'core-entities',
+    )
+    const input = { kind: 'tracks', id: trackId } satisfies Parameters<
+      typeof getTidalSimilar
+    >[0]
+    const result = await refreshTidalSimilar(input, userId)
+    expect(result.items[0]).toMatchObject({
+      catalogMediaItemId: id,
+      catalogCoreMatched: true,
+      library: { id },
+      libraryMatch: { basis: 'musicbrainz-core', value: recording },
+    })
+    expect(result.lookupJob).toBeNull()
+    expect(request.mock.calls).toHaveLength(2)
+    expect(searches()).toEqual([])
+  }, 30000)
+})
 
 describe('TIDAL similar items in the request, with offline HTTP', () => {
   it('shows the provider response while a playlist write holds the catalog lock', async () => {

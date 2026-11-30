@@ -30,7 +30,6 @@ import {
 import type { PublicProviderCapturePolicy } from '@/lib/provider-response-history'
 import {
   AlbumCountSchema,
-  AlbumHttpUrlSchema,
   DiscogsReferenceIdSchema,
   albumBarcode,
   albumNameMatches,
@@ -45,7 +44,10 @@ import {
   readDiscogsCatalogue,
   type DiscogsCatalogueRecord,
 } from './discogs-catalogue'
-import { resolveMusicBrainzCatalogue } from './musicbrainz-catalogue'
+import {
+  musicBrainzDiscogsMaster,
+  resolveMusicBrainzCatalogue,
+} from './musicbrainz-catalogue'
 
 const IdSchema = z.number().int().positive().safe()
 const SearchSchema = z.object({
@@ -198,16 +200,6 @@ type DiscogsScrapeReference = {
   catalogueIdentity?: { snapshot: DiscogsCatalogueRecord; evidence: JsonValue }
 }
 
-const DiscogsMasterRelationSchema = z.object({
-  type: z.literal('discogs'),
-  'type-id': z.literal('99e550f3-5ab4-3110-b5b9-fe01d970b126'),
-  'target-type': z.literal('url'),
-  direction: z.literal('forward'),
-  ended: z.literal(false),
-  end: z.null().optional(),
-  url: z.object({ resource: AlbumHttpUrlSchema }),
-})
-const MusicBrainzRelationsSchema = z.object({ relations: z.array(z.unknown()) })
 const DiscogsBarcodeIdentifiersSchema = z.object({
   identifiers: z.array(
     z.object({ type: z.string().nullish(), value: z.string().nullish() }),
@@ -236,31 +228,9 @@ async function resolveDiscogsMasterFromGroup(
 ): Promise<DiscogsScrapeReference | undefined> {
   const match = await resolveMusicBrainzCatalogue(context)
   if (!match || signal.aborted) return undefined
-  const relations =
-    MusicBrainzRelationsSchema.safeParse(match.group).data?.relations ?? []
-  const masters = new Map<string, JsonValue>()
-  for (const relation of relations) {
-    const valid = DiscogsMasterRelationSchema.safeParse(relation).data
-    if (!valid) continue
-    const url = new URL(valid.url.resource)
-    if (
-      !['discogs.com', 'www.discogs.com'].includes(url.hostname) ||
-      url.port ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash
-    )
-      continue
-    const id = DiscogsReferenceIdSchema.safeParse(
-      /^\/master\/([1-9]\d*)(?:-[^/]+)?\/?$/.exec(url.pathname)?.[1],
-    ).data
-    if (id) masters.set(id, JsonValueSchema.parse(relation))
-  }
-  if (masters.size !== 1) return undefined
-  const selected = masters.entries().next()
-  if (selected.done) return undefined
-  const [id, relation] = selected.value
+  const selected = musicBrainzDiscogsMaster(match.group)
+  if (!selected) return undefined
+  const { id, relation } = selected
   if (context.isRejectedMatch?.({ referenceType: 'master', externalId: id }))
     return undefined
   const snapshot = await readDiscogsCatalogue('master', id, signal)

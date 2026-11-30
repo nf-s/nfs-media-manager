@@ -25,7 +25,7 @@ import {
 } from './catalog-discoveries'
 import { applyProviderResultInTransaction } from './provider-state'
 import { storeManualTrackInTransaction } from './spotify-track-recordings'
-import { findStoredTidalSuggestion } from './tidal-similar'
+import { findStoredTidalSuggestionForAdd } from './tidal-similar'
 import { recordTrackIsrcs } from './track-isrcs'
 import {
   shareSimilarReferences,
@@ -209,7 +209,7 @@ export async function addTidalSimilarToLibrary(
     if (kind === 'album') await lockAlbumImportWrites(tx)
     else await lockLibraryTrackWrites(tx)
 
-    const item = await findStoredTidalSuggestion(
+    const item = await findStoredTidalSuggestionForAdd(
       tx,
       kind,
       sourceItemId,

@@ -32,7 +32,11 @@ function inLibrary(provider: ProviderCatalogEntry, library: Library) {
   if (library === undefined) return true
   if (library === 'subscription') return provider.subscriptions
   if (library === 'mix') return provider.mixes
-  if (library === 'artist') return Boolean(provider.supportsArtistEnrichment)
+  if (library === 'artist')
+    return Boolean(
+      provider.supportsArtistEnrichment ||
+      provider.matchMediaTypes?.includes('artist'),
+    )
   return (
     provider.mediaTypes.includes(library) ||
     (provider.mediaTypes.length === 0 &&
@@ -43,7 +47,11 @@ function inLibrary(provider: ProviderCatalogEntry, library: Library) {
 
 function roles(provider: ProviderCatalogEntry) {
   const result: ProviderOverviewItem['roles'] = [...provider.mediaTypes]
-  if (provider.supportsArtistEnrichment) result.push('artist')
+  if (
+    provider.supportsArtistEnrichment ||
+    provider.matchMediaTypes?.includes('artist')
+  )
+    result.push('artist')
   if (provider.subscriptions) result.push('subscription')
   if (provider.mixes) result.push('mix')
   if (provider.mediaTypes.length === 0) result.push('account')

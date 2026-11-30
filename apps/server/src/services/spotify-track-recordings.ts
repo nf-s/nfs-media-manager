@@ -12,11 +12,20 @@ import {
 } from './album-library-tracks'
 import {
   replaceSpotifyTrackCredits,
-  resolveSpotifyTrackIds,
+  resolveSpotifyImportRecordings,
   spotifyTrackItemId,
 } from './spotify-playlists'
 import { recordTrackIsrcs, sonovaultPrimaryIsrcSql } from './track-isrcs'
-import { promoteCatalogMediaInTransaction } from './catalog-discoveries'
+import {
+  promoteCatalogMediaInTransaction,
+  type CatalogMedia,
+} from './catalog-discoveries'
+import { matchStoredCoreItems } from './musicbrainz-core-backfill'
+import {
+  discoveryCoreBasis,
+  markCoreSpotifyProjections,
+  recordDiscoveryCoreMatch,
+} from './catalog-core-discoveries'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type SpotifyRecording = Omit<SpotifyTrackSearchCandidate, 'durationSec'> & {
@@ -50,6 +59,7 @@ export async function storeConfirmedRecording(
         albumFallbackArtistCreditCorrection?: AlbumFallbackArtistCreditCorrection
       } & ({ jobId: string } | { searchId: string }))
     | { addedAt: Date; releaseDate: string | null },
+  discovery?: CatalogMedia,
 ) {
   const existing = await libraryRecording(tx, targetId)
   if (existing?.hidden)
@@ -60,6 +70,8 @@ export async function storeConfirmedRecording(
   const addition = 'addedAt' in provenance ? provenance : null
   const matchMethod =
     'matchMethod' in provenance ? provenance.matchMethod : 'manual'
+  const explicitConfirmation =
+    'matchMethod' in provenance && matchMethod === 'manual'
   const albumFallbackArtistCreditCorrection =
     'albumFallbackArtistCreditCorrection' in provenance
       ? provenance.albumFallbackArtistCreditCorrection
@@ -91,6 +103,13 @@ export async function storeConfirmedRecording(
       ? { albumFallbackArtistCreditCorrection }
       : {}),
   }
+  if (
+    discovery?.externalId === candidate.spotifyTrackId &&
+    discoveryCoreBasis(discovery, targetId)
+  )
+    await markCoreSpotifyProjections(tx, [
+      { kind: 'track', id: targetId, externalId: candidate.spotifyTrackId },
+    ])
   await tx
     .insert(mediaItem)
     .values({
@@ -116,7 +135,8 @@ export async function storeConfirmedRecording(
               releaseDate: sql`coalesce(${mediaItem.releaseDate}, excluded.release_date)`,
             }
           : {}),
-        metadata: sql`coalesce(${mediaItem.metadata}, '{}'::jsonb) ||
+        metadata: sql`(case when ${explicitConfirmation}
+          then coalesce(${mediaItem.metadata}, '{}'::jsonb) - 'spotifyTrackIdInferredByCore' else coalesce(${mediaItem.metadata}, '{}'::jsonb) end) ||
           case when ${matchMethod} = 'automatic' and ${mediaItem.metadata} ? 'spotifyTrackSearch'
             then excluded.metadata - 'spotifyTrackSearch' else excluded.metadata end`,
         updatedAt: new Date(),
@@ -179,6 +199,10 @@ export async function storeConfirmedRecording(
         artistBilling: candidate.artistBilling,
       },
     ])
+  const jobId = 'jobId' in provenance ? provenance.jobId : undefined
+  if (discovery) await recordDiscoveryCoreMatch(tx, discovery, targetId, jobId)
+  else
+    await matchStoredCoreItems(tx, 'track', [targetId], { apply: true, jobId })
   if (candidate.spotifyAlbumId)
     await tx.execute(sql`
     update library_track set album_media_item_id = matched.id, album_link_strategy = 'spotify-album'
@@ -259,13 +283,19 @@ export async function storeManualTrackInTransaction(
       })
     return promoteCatalogMediaInTransaction(tx, match.id, ownerId)
   }
-  const resolved = (await resolveSpotifyTrackIds(tx, [candidate])).get(
-    spotifyId,
-  )
+  const { ids, discoveries } = await resolveSpotifyImportRecordings(tx, [
+    candidate,
+  ])
+  const resolved = ids.get(spotifyId)
   const id = resolved ?? spotifyTrackItemId(spotifyId)
-  await storeConfirmedRecording(tx, id, candidate, {
-    addedAt: new Date(),
-    releaseDate: candidate.releaseDate,
-  })
-  return { mediaItemId: id, created: resolved === undefined }
+  await storeConfirmedRecording(
+    tx,
+    id,
+    candidate,
+    { addedAt: new Date(), releaseDate: candidate.releaseDate },
+    discoveries[0],
+  )
+  return resolved
+    ? promoteCatalogMediaInTransaction(tx, resolved, ownerId)
+    : { mediaItemId: id, created: true }
 }

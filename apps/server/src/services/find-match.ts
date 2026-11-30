@@ -51,6 +51,10 @@ import { providerOperation } from './manual-add'
 import { recordSpotifyCatalogCodes } from './spotify-catalog-codes'
 import { sonovaultAlbumMatchCandidates } from './sonovault-album-lookup'
 import { observeFilmCandidate } from './film-catalog-observations'
+import {
+  searchCoreMatches,
+  searchLiveRecordings,
+} from './musicbrainz-source-matches'
 
 const SHARED_FILM_REFERENCES = ['imdb', 'tmdb']
 
@@ -60,7 +64,7 @@ const unavailable = () =>
     message: 'Find match is not available for this provider.',
   })
 
-async function loadMediaTarget(kind: 'album' | 'film', id: string) {
+async function loadMediaTarget(kind: 'album' | 'film' | 'track', id: string) {
   const record = await db.query.mediaItem.findFirst({
     where: (table, operators) => operators.eq(table.id, id),
     with: { credits: { with: { artist: true } } },
@@ -68,7 +72,12 @@ async function loadMediaTarget(kind: 'album' | 'film', id: string) {
   if (!record || record.mediaType !== kind)
     throw new ServerError({
       statusCode: 404,
-      message: kind === 'album' ? 'Album not found.' : 'Film not found.',
+      message:
+        kind === 'album'
+          ? 'Album not found.'
+          : kind === 'track'
+            ? 'Track not found.'
+            : 'Film not found.',
     })
   return {
     title: record.title,
@@ -405,6 +414,12 @@ export async function searchMatchCandidates(
   input: MatchSearchInput,
 ): Promise<MatchSearchResult> {
   const options = MatchSearchInputSchema.parse(input)
+  if (options.provider === 'musicbrainz-core' && options.kind !== 'film')
+    return searchCoreMatches({ ...options, kind: options.kind }, options.q)
+  if (options.kind === 'track') {
+    if (options.provider !== 'musicbrainz') throw unavailable()
+    return searchLiveRecordings({ ...options, kind: options.kind }, options.q)
+  }
   return options.kind === 'artist'
     ? searchArtist(options)
     : searchMedia(options.kind, options)

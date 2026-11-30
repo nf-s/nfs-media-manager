@@ -67,6 +67,9 @@ import {
   providerSnapshot,
 } from '@/schemas/db'
 
+import { matchStoredCoreItems } from './musicbrainz-core-backfill'
+import { discoveryReader } from './catalog-core-discoveries'
+
 type ProviderDatabase = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
 interface ApplyProviderResultInput {
@@ -779,7 +782,8 @@ export async function applyProviderResultInTransaction(
     (input.normalized.tracks.length > 0 ||
       collectionEvidence.length > 0 ||
       hasMusicBrainzSeries(input) ||
-      input.provider === 'discogs')
+      input.provider === 'discogs' ||
+      discoveryReader(database, 'album'))
   )
     await lockLibraryTrackWrites(database)
   await database.execute(
@@ -1254,4 +1258,9 @@ export async function applyProviderResultInTransaction(
       keys,
     )
   }
+  if (input.mediaType === 'album' && input.provider !== 'musicbrainz-core')
+    await matchStoredCoreItems(database, 'album', [input.mediaItemId], {
+      apply: true,
+      jobId: input.scrapeJobId ?? undefined,
+    })
 }

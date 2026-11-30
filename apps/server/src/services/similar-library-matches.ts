@@ -78,13 +78,32 @@ const LibraryMembershipRowSchema = LibraryRowSchema.extend({
   hidden: z.boolean(),
   in_library: z.boolean(),
   matched_by: z.unknown().optional(),
+  inferred: z.boolean().optional(),
+  core_conflict: z.boolean().optional(),
+  core_spotify: z.boolean().optional(),
 })
 
 function collectMembership(rows: unknown[]) {
   const visible = new Map<string, SimilarLibraryItem>()
   const hidden = new Set<string>()
   const evidence = new Map<string, TidalSimilarItem['libraryMatch']>()
+  type OwnerEvidence = {
+    inferred: boolean
+    conflict: boolean
+    coreSpotify: boolean
+  }
+  const ownersByCode = new Map<string, Map<string, OwnerEvidence>>()
   for (const row of z.array(LibraryMembershipRowSchema).parse(rows)) {
+    if (!row.hidden) {
+      const owners =
+        ownersByCode.get(row.code) ?? new Map<string, OwnerEvidence>()
+      owners.set(row.id, {
+        inferred: row.inferred ?? false,
+        conflict: row.core_conflict ?? false,
+        coreSpotify: row.core_spotify ?? false,
+      })
+      ownersByCode.set(row.code, owners)
+    }
     if (row.hidden) hidden.add(row.code)
     else if (row.in_library && !visible.has(row.code)) {
       visible.set(row.code, toItem(row))
@@ -94,7 +113,7 @@ function collectMembership(rows: unknown[]) {
       if (match) evidence.set(row.code, match)
     }
   }
-  return { visible, hidden, evidence }
+  return { visible, hidden, evidence, ownersByCode }
 }
 
 /**
@@ -189,10 +208,19 @@ export async function libraryMembershipByTidalId(
 ) {
   if (!tidalIds.length) return collectMembership([])
   const ids = sql.param([...tidalIds])
+  const coreSpotify = sql`exists (select 1 from musicbrainz_core_match c
+    where c.media_item_id=m.id and c.status <> 'dismissed'
+      and c.evidence @> jsonb_build_object('identities', jsonb_build_array(
+        jsonb_build_object('provider', 'spotify', 'referenceType', ${kind}::text),
+        jsonb_build_object('provider', 'tidal', 'referenceType', ${kind}::text, 'externalId', r.external_id)
+      )))`
   const result =
     kind === 'track'
       ? await database.execute(sql`
           select r.external_id as code, r.metadata->'libraryMatch' as matched_by, m.id, m.title,
+            r.metadata->>'inferredByCore' is not distinct from 'true' as inferred,
+            r.metadata->>'coreIdentityConflict' is not distinct from 'true' as core_conflict,
+            ${coreSpotify} as core_spotify,
             coalesce(m.artwork_url, am.artwork_url) as artwork_url,
             lt.spotify_track_id as spotify_id, am.id as album_id,
             am.title as album_title, lt.album_name,
@@ -203,9 +231,14 @@ export async function libraryMembershipByTidalId(
           left join media_item am on am.id = lt.album_media_item_id
           where r.provider = 'tidal' and r.reference_type = 'track'
             and r.external_id = any(${ids}::text[])
+            and r.metadata->>'verified' is distinct from 'false'
+            and r.metadata->>'rejected' is distinct from 'true'
           order by m.created_at, m.id`)
       : await database.execute(sql`
           select r.external_id as code, r.metadata->'libraryMatch' as matched_by, m.id, m.title, m.artwork_url,
+            r.metadata->>'inferredByCore' is not distinct from 'true' as inferred,
+            r.metadata->>'coreIdentityConflict' is not distinct from 'true' as core_conflict,
+            ${coreSpotify} as core_spotify,
             ${spotifyAlbumIdFromUrl} as spotify_id, null as album_id,
             null as album_title, null as album_name, a.track_count,
             ${legacyHidden('m')} as hidden, m.in_library
@@ -214,6 +247,8 @@ export async function libraryMembershipByTidalId(
           join album a on a.media_item_id = m.id
           where r.provider = 'tidal' and r.reference_type = 'album'
             and r.external_id = any(${ids}::text[])
+            and r.metadata->>'verified' is distinct from 'false'
+            and r.metadata->>'rejected' is distinct from 'true'
           order by m.created_at, m.id`)
   return collectMembership(result.rows)
 }
@@ -249,6 +284,7 @@ function stateOf(
 
 export type MappedSimilarItem = TidalSimilarItem & {
   missingLibraryTidalId: boolean
+  coreSpotifyCorroborated: boolean
   spotifySource: SpotifyCodeLookupSource | null
   sonovaultResponseId: string | null
 }
@@ -283,10 +319,31 @@ export async function mapSuggestions(
   )
   return suggestions.map((suggestion) => {
     const key = keyOf(suggestion)
-    const lookup = key ? lookups.get(key) : undefined
+    const owners = byTidalId.ownersByCode.get(suggestion.tidalId)
+    const exact =
+      suggestion.catalogMediaItemId &&
+      (!suggestion.catalogCoreMatched ||
+        owners?.has(suggestion.catalogMediaItemId))
+        ? suggestion.catalogMediaItemId
+        : undefined
+    const soleOwner =
+      owners?.size === 1 ? owners.entries().next().value : undefined
+    const catalogMediaItemId =
+      exact ?? (soleOwner?.[1].inferred ? soleOwner[0] : undefined)
+    const activeOwner =
+      (catalogMediaItemId ? owners?.get(catalogMediaItemId) : undefined) ??
+      soleOwner?.[1]
+    const catalogCoreMatched = Boolean(activeOwner?.inferred)
+    const coreSpotifyCorroborated = Boolean(activeOwner?.coreSpotify)
+    const preventFallbackMatch =
+      catalogCoreMatched ||
+      coreSpotifyCorroborated ||
+      activeOwner?.conflict ||
+      (suggestion.catalogCoreMatched && !exact)
+    const lookup = key && !preventFallbackMatch ? lookups.get(key) : undefined
     const spotify = SpotifyCodeMatchSchema.safeParse(lookup?.result)
     const tidal = byTidalId.visible.get(suggestion.tidalId)
-    const code = key ? byCode.get(key) : undefined
+    const code = key && !preventFallbackMatch ? byCode.get(key) : undefined
     const spotifyId = lookup?.spotifyId
     const spotifyLibrary = spotifyId
       ? bySpotifyId.visible.get(spotifyId)
@@ -312,6 +369,9 @@ export async function mapSuggestions(
           : null
     return {
       ...suggestion,
+      catalogMediaItemId,
+      catalogCoreMatched: catalogCoreMatched ? true : undefined,
+      coreSpotifyCorroborated,
       genres: suggestion.genres ?? [],
       genreSource: suggestion.genres?.length ? 'tidal' : null,
       genreArtist: null,

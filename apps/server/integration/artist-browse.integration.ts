@@ -214,14 +214,14 @@ it('hydrates saved artist links from selected profiles without additional reads'
     [
       {
         provider: 'musicbrainz',
-        label: 'MusicBrainz',
+        label: 'MusicBrainz API',
         url: 'https://musicbrainz.org/artist/00000000-0000-4000-8000-000000000001',
       },
     ],
     [
       {
         provider: 'musicbrainz',
-        label: 'MusicBrainz',
+        label: 'MusicBrainz API',
         url: 'https://musicbrainz.org/artist/00000000-0000-4000-8000-000000000002',
       },
     ],
@@ -244,7 +244,7 @@ it('names providers in suggestions and finds them by display name or ID', async 
       {
         field: 'provider',
         value: 'musicbrainz',
-        label: 'Provider: MusicBrainz',
+        label: 'Provider: MusicBrainz API',
         count: 3,
       },
     ])

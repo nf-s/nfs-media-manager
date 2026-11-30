@@ -9,9 +9,16 @@ import { db } from '@/lib/db'
 import { parseOptionalDate } from '@/lib/media-utils'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
 import { providerResponse } from '@/schemas/db'
+import { lockLibraryTrackWrites } from './album-library-tracks'
+import {
+  discoveryCoreBasis,
+  discoveryCoreBlocked,
+  discoveryCoreEvidence,
+} from './catalog-core-discoveries'
 import {
   observeCatalogMedia,
   observeCatalogOccurrences,
+  resolveDiscoveryReferences,
   type CatalogMedia,
   type CatalogOrigin,
 } from './catalog-discoveries'
@@ -222,64 +229,153 @@ export async function observeSpotifySearchResults(
   return observeSpotifyCatalogEntries(tx, entries, 'search')
 }
 
+export function tidalSuggestionMedia(
+  kind: TidalSimilarKind,
+  item: TidalSuggestion,
+): CatalogMedia {
+  return {
+    kind,
+    title: tidalSuggestionTitle(item),
+    provider: 'tidal',
+    referenceType: kind,
+    externalId: item.tidalId,
+    releaseDate: parseOptionalDate(item.releaseDate) ?? undefined,
+    durationSec: item.durationSec ?? undefined,
+    credits:
+      item.artistCredits?.map(({ id, name }) => ({ name, externalId: id })) ??
+      item.artists.map((name) => ({ name })),
+    referenceMetadata: {
+      url: item.url,
+      version: item.version,
+      durationSec: item.durationSec,
+      code: item.code,
+    },
+  }
+}
+
+function tidalLinkedAlbumMedia(
+  release: NonNullable<TidalSuggestion['linkedAlbums']>[number],
+): CatalogMedia {
+  return {
+    kind: 'album',
+    title: release.title,
+    provider: 'tidal',
+    referenceType: 'album',
+    externalId: release.id,
+    releaseDate: parseOptionalDate(release.releaseDate),
+    credits: release.artistCredits?.map(({ id, name }) => ({
+      name,
+      externalId: id,
+    })),
+  }
+}
+
+type TidalObservation = {
+  item: TidalSuggestion
+  origin: MusicObservationOrigin
+}
+
+/** Resolve a page of native IDs and Core candidates together under the catalog lock. */
+export async function observeTidalSuggestions(
+  tx: Transaction,
+  kind: TidalSimilarKind,
+  entries: readonly TidalObservation[],
+  { requireCoreDecision = false } = {},
+) {
+  if (!entries.length) return []
+  await lockLibraryTrackWrites(tx)
+  const suggestions = new Map(
+    entries.map(({ item }) => [item.tidalId, tidalSuggestionMedia(kind, item)]),
+  )
+  const albums = new Map(
+    entries.flatMap(({ item }) =>
+      (item.linkedAlbums ?? []).map((release) => [
+        release.id,
+        tidalLinkedAlbumMedia(release),
+      ]),
+    ),
+  )
+  const suggestionMatches = await resolveDiscoveryReferences(tx, [
+    ...suggestions.values(),
+  ])
+  const albumMatches = await resolveDiscoveryReferences(tx, [
+    ...albums.values(),
+  ])
+  const ids: (string | undefined)[] = []
+  for (const { item, origin } of entries) {
+    const media =
+      suggestions.get(item.tidalId) ?? tidalSuggestionMedia(kind, item)
+    const id = suggestionMatches
+      .get(item.tidalId)
+      ?.references.values()
+      .next().value
+    const core = id ? discoveryCoreBasis(media, id) : undefined
+    const conflict = discoveryCoreBlocked(media)
+    if (
+      requireCoreDecision &&
+      !core &&
+      !conflict &&
+      !discoveryCoreEvidence(media)
+    ) {
+      ids.push(undefined)
+      continue
+    }
+    if (conflict)
+      media.referenceMetadata = {
+        ...media.referenceMetadata,
+        coreIdentityConflict: true,
+      }
+    const corroboratingId = core?.identities.find(
+      (identity) =>
+        identity.provider === 'musicbrainz' &&
+        identity.referenceType !== 'release-group',
+    )?.externalId
+    if (corroboratingId)
+      media.referenceMetadata = {
+        ...media.referenceMetadata,
+        libraryMatch: { basis: 'musicbrainz-core', value: corroboratingId },
+      }
+    const observed = occurrence('tidal', origin)
+    const trackId = await observeCatalogMedia(
+      tx,
+      media,
+      observed,
+      undefined,
+      suggestionMatches,
+    )
+    ids.push(trackId)
+    for (const [index, release] of (item.linkedAlbums ?? []).entries())
+      await observeCatalogMedia(
+        tx,
+        albums.get(release.id) ?? tidalLinkedAlbumMedia(release),
+        {
+          ...observed,
+          subjectKind: 'track',
+          subjectId: trackId,
+          relationshipRole: 'release',
+          position: index + 1,
+          occurrenceKey: JSON.stringify([
+            observed.occurrenceKey,
+            'release',
+            index + 1,
+          ]),
+        },
+        undefined,
+        albumMatches,
+      )
+  }
+  return ids
+}
+
 export async function observeTidalSuggestion(
   tx: Transaction,
   kind: TidalSimilarKind,
   item: TidalSuggestion,
   origin: MusicObservationOrigin,
 ) {
-  const observed = occurrence('tidal', origin)
-  const trackId = await observeCatalogMedia(
-    tx,
-    {
-      kind,
-      title: tidalSuggestionTitle(item),
-      provider: 'tidal',
-      referenceType: kind,
-      externalId: item.tidalId,
-      releaseDate: parseOptionalDate(item.releaseDate) ?? undefined,
-      durationSec: item.durationSec ?? undefined,
-      credits:
-        item.artistCredits?.map(({ id, name }) => ({ name, externalId: id })) ??
-        item.artists.map((name) => ({ name })),
-      referenceMetadata: {
-        url: item.url,
-        version: item.version,
-        durationSec: item.durationSec,
-        code: item.code,
-      },
-    },
-    observed,
-  )
-  for (const [index, release] of (item.linkedAlbums ?? []).entries())
-    await observeCatalogMedia(
-      tx,
-      {
-        kind: 'album',
-        title: release.title,
-        provider: 'tidal',
-        referenceType: 'album',
-        externalId: release.id,
-        releaseDate: parseOptionalDate(release.releaseDate),
-        credits: release.artistCredits?.map(({ id, name }) => ({
-          name,
-          externalId: id,
-        })),
-      },
-      {
-        ...observed,
-        subjectKind: 'track',
-        subjectId: trackId,
-        relationshipRole: 'release',
-        position: index + 1,
-        occurrenceKey: JSON.stringify([
-          observed.occurrenceKey,
-          'release',
-          index + 1,
-        ]),
-      },
-    )
-  return trackId
+  const [id] = await observeTidalSuggestions(tx, kind, [{ item, origin }])
+  if (!id) throw new Error('Missing observed TIDAL suggestion')
+  return id
 }
 
 /** Preserve the identity and the evidence for the library item a Similar result opens. */
@@ -322,4 +418,5 @@ export async function observeTidalSimilarLibraryMatches(
     }),
   )
   await shareSimilarReferences(tx, kind, items, input)
+  return items
 }
