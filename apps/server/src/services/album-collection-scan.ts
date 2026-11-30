@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { and, asc, desc, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
@@ -45,7 +46,9 @@ const optionsSchema = inputSchema.extend({
   externalId: z.string().min(1).max(200),
   groupKey: z.string().min(1),
 })
-const torrentLimit = 10_000
+const groupLimit = 10_000
+// Leave room in a hosted invocation for the last request and its checkpoint.
+const chunkBudgetMs = 8 * 60 * 1000
 
 function idFromSource(template: string, url: string, name: string) {
   const parts = template.split('{id}')
@@ -212,8 +215,7 @@ export function checkCollectionPages(
     }
   }
   const complete = pages.length === Math.max(1, first.pages)
-  const oversized =
-    (declaredTotal ?? 0) > torrentLimit || torrents.size > torrentLimit
+  const oversized = first.totalGroups > groupLimit || ids.size > groupLimit
   if (
     !oversized &&
     complete &&
@@ -234,14 +236,16 @@ export async function runAlbumCollectionScan(
   const plugin = await getScrapePlugin(provider)
   if (!plugin?.fetchAlbumCollectionPage)
     throw new Error('Collection scanning is unavailable for this provider.')
-  // Only a verified retry of this target may resume a prior set of staged pages.
+  const deadline = Date.now() + chunkBudgetMs
+  // Only a linked job for this target may resume its staged pages.
   let scanId = context.jobId
-  if (typeof raw.retryOf === 'string') {
+  const previousJobId = raw.retryOf ?? raw.continues
+  if (typeof previousJobId === 'string') {
     const [prior] = await db
       .select({ id: scrapeJob.id, options: scrapeJob.options })
       .from(scrapeJob)
       .where(
-        and(eq(scrapeJob.id, raw.retryOf), eq(scrapeJob.provider, provider)),
+        and(eq(scrapeJob.id, previousJobId), eq(scrapeJob.provider, provider)),
       )
     if (
       prior &&
@@ -316,11 +320,13 @@ export async function runAlbumCollectionScan(
       if (
         !first.groupIds ||
         !page.groupIds ||
-        first.pages !== page.pages ||
-        first.totalGroups !== page.totalGroups ||
-        JSON.stringify(first.groupIds) !== JSON.stringify(page.groupIds) ||
-        JSON.stringify(first.groups) !== JSON.stringify(page.groups)
+        // JSONB reorders object keys and omits undefined optional fields.
+        !isDeepStrictEqual(first, JSON.parse(JSON.stringify(page)))
       ) {
+        if (raw.continues && !raw.retryOf)
+          throw new Error(
+            'Collection membership or page one changed before the scan could continue.',
+          )
         if (
           !(await withRunningJob(context.jobId, async (tx) => {
             await tx
@@ -369,16 +375,24 @@ export async function runAlbumCollectionScan(
     if (check.oversized)
       return {
         outcome: 'complete',
-        message: 'Collection exceeds the 10,000 torrent limit.',
+        message: 'Collection exceeds the 10,000 group limit.',
         options: {
           collectionScan: {
             status: 'oversized',
             pages: saved.length,
+            totalGroups: page.totalGroups,
+            observedGroups: check.groups,
             observedTorrents: check.torrents,
           },
         },
       }
     if (check.complete) break
+    if (saved[0]?.page.groupIds && pageNumber > 1 && Date.now() >= deadline)
+      return {
+        outcome: 'continue',
+        message: `Read through collection page ${saved.length} of ${page.pages}. The next job continues the scan.`,
+        nextOptions: { ...options, scanId },
+      }
     pageNumber = saved.length + 1
   }
   return {

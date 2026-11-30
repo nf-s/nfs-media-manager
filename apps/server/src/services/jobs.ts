@@ -1849,7 +1849,7 @@ export async function createTaskJob(
       : null
   const batchId = scheduling.taskOptions?.batchId
   const dispatchPriority = taskDispatchPriority.get(task)
-  const taskOptions = {
+  const taskOptions: Record<string, JsonValue> = {
     ...prepared,
     ...(typeof batchId === 'string' ? { batchId } : {}),
     ...(dispatchPriority ? { dispatchPriority } : {}),
@@ -2036,10 +2036,22 @@ export async function createTaskJob(
         prepared.autoImportSince,
         scheduling.scheduledAt ?? Date.now(),
       )
+    if (
+      task === ALBUM_COLLECTION_SCAN_TASK &&
+      original &&
+      original.options.collectionId === prepared.collectionId &&
+      original.options.externalId === prepared.externalId &&
+      typeof original.options.scanId === 'string'
+    )
+      taskOptions.scanId = original.options.scanId
     const id = await insertTaskJob(
       tx,
       provider,
-      { task, ...taskOptions, ...(original ? { retryOf: original.id } : {}) },
+      {
+        task,
+        ...taskOptions,
+        ...(original ? { retryOf: original.id } : {}),
+      },
       userId,
       inRequest
         ? `Running for ${provider} in the request`

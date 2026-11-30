@@ -16,6 +16,8 @@ All three views on album and film collection details scroll within the member vi
 
 On an album collection's **Sources** tab, **Scrape collection with [provider]** queues a scan of that verified source. **Open job** shows its progress. A scan reads the collection from that provider and reconciles membership against saved album data. It does not queue Spotify lookups. Browsing collections, opening Sources and selecting albums read saved data only.
 
+The scan accepts up to 10,000 release groups. Each group counts once regardless of how many torrents it contains. On long scans with a group manifest, the worker saves its progress and queues a continuation. It checks the provider's group order again before resuming. Collection membership updates after the final page passes validation.
+
 On **Overview**, open **Filters → Spotify link → No confirmed Spotify link** to see albums whose saved records lack a confirmed Spotify identity. Rejected and conflicting links can appear here even when Spotify carries the album. The filter respects the collection search and library scope. Use **Include outside library** to include albums discovered by a scan.
 
 Tick individual albums in Grid, List or Table, or use **Select all matching** to include matching albums on unloaded pages. Untick any albums to exclude them. The selection bar shows the count. **Look up on Spotify** queues a Spotify album job for each eligible selection. More than five requires confirmation. The receipt gives queued and skipped counts and links to the batch.

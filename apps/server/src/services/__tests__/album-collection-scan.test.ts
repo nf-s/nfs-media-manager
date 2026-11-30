@@ -27,24 +27,54 @@ function page(
 }
 
 describe('complete collection scans', () => {
-  it('allows exactly 10,000 individual torrents across two groups', () => {
+  it('allows two groups containing more than 10,000 torrents', () => {
     const firstPage = page(1, ['first'], 5000)
-    const pages = [firstPage, page(2, ['second'], 5000)]
+    const pages = [
+      firstPage,
+      { ...page(2, ['second'], 5001), totalTorrents: 10001 },
+    ]
     expect(checkCollectionPages(pages, 'example')).toEqual({
       complete: true,
       oversized: false,
-      torrents: 10000,
+      torrents: 10001,
       groups: 2,
     })
-    expect(
-      checkCollectionPages([firstPage, page(2, ['second'], 5001)], 'example')
-        .oversized,
-    ).toBe(true)
   })
-  it('stops on a declared total above the cutoff on the first page', () => {
+  it('allows exactly 10,000 distinct groups and stops if more are observed', () => {
+    const ids = Array.from({ length: 10_000 }, (_, i) => String(i))
+    const first = {
+      ...page(1, ids, 1),
+      pages: 1,
+      groupIds: ids,
+      totalGroups: ids.length,
+    }
+    expect(checkCollectionPages([first], 'example')).toMatchObject({
+      complete: true,
+      oversized: false,
+      groups: 10_000,
+    })
+    const second = {
+      ...page(2, ['extra'], 1),
+      groupIds: undefined,
+      totalGroups: ids.length,
+    }
     expect(
       checkCollectionPages(
-        [{ ...page(1, ['first'], 1), totalTorrents: 10001 }],
+        [{ ...first, pages: 2, groupIds: undefined }, second],
+        'example',
+      ),
+    ).toMatchObject({ oversized: true, groups: 10_001 })
+  })
+  it('stops on a declared group total above the cutoff on the first page', () => {
+    expect(
+      checkCollectionPages(
+        [
+          {
+            ...page(1, ['first'], 1),
+            groupIds: undefined,
+            totalGroups: 10_001,
+          },
+        ],
         'example',
       ),
     ).toMatchObject({ complete: false, oversized: true })
