@@ -376,8 +376,11 @@ export const TidalSimilarTrackSchema = TrackListItemSchema.pick({
   inLibrary: z.boolean(),
   spotifyAlbumId: z.string().nullable(),
   albumLinkStrategy: TrackListItemSchema.shape.albumLinkStrategy.optional(),
+  dateAdded: TrackListItemSchema.shape.dateAdded.optional(),
   durationSec: TrackListItemSchema.shape.durationSec.optional(),
+  playlists: TrackListItemSchema.shape.playlists.optional(),
   releaseDate: TrackListItemSchema.shape.releaseDate.optional(),
+  scrobbles: TrackListItemSchema.shape.scrobbles.optional(),
   spotifyMatch: TrackListItemSchema.shape.spotifyMatch.optional(),
   spotifyUrl: TrackListItemSchema.shape.spotifyUrl.optional(),
   lastfmSource: TrackLastfmSourceSchema.pick({

@@ -3,6 +3,7 @@ import {
   sameBrowseFilter,
   trackBrowseFields,
   type BrowseFilter,
+  type BrowseField,
 } from '@repo/schemas/browse'
 import { trackMatchDiagnosticFields } from '@repo/schemas/match-diagnostics'
 import {
@@ -75,6 +76,10 @@ export function loadTrackTitleMatches(
     TrackBrowsePageSchema,
     { signal },
   )
+}
+
+export function trackColumnWidth(field: BrowseField) {
+  return field.key === 'title' ? 280 : field.type === 'text' ? 180 : 110
 }
 
 export const defaultTrackColumns = [

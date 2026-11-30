@@ -1,0 +1,201 @@
+'use client'
+
+import type { ReactNode } from 'react'
+import { Card, CardTitle } from '@repo/ui/components/ds/card'
+import {
+  ListHead,
+  ListRow,
+  RowTitle,
+  RowValue,
+} from '@repo/ui/components/ds/list-row'
+import { EMPTY_VALUE, formatCount, formatDate } from '@repo/ui/lib/format'
+import { formatTrackDuration } from '@/utils/track-browse'
+import { ItemArt, ItemThumb } from './browse-items'
+import { DetailLink } from './detail-link'
+import { MediaArt, MediaThumb } from './media-artwork'
+
+type TrackIdentity = {
+  id?: string
+  title: string
+  artworkUrl: string | null
+}
+
+type TrackViewProps = {
+  track: TrackIdentity
+  titleActions: ReactNode
+  play: ReactNode
+}
+
+function trackTitle(track: TrackIdentity, className?: string) {
+  return track.id ? (
+    <DetailLink
+      kind="track"
+      id={track.id}
+      className={className}
+      title={track.title}
+    >
+      {track.title}
+    </DetailLink>
+  ) : (
+    // Focus reveals the row actions even when the provider has no local detail link.
+    <span className={className} title={track.title} tabIndex={0}>
+      {track.title}
+    </span>
+  )
+}
+
+function trackThumb(track: TrackIdentity) {
+  return track.id ? (
+    <ItemThumb
+      kind="track"
+      src={track.artworkUrl}
+      title={track.title}
+      target={{ kind: 'track', id: track.id }}
+    />
+  ) : (
+    <MediaThumb kind="track" src={track.artworkUrl} />
+  )
+}
+
+export function TrackTableTitle({
+  track,
+  titleActions,
+  play,
+  disclosure,
+}: TrackViewProps & { disclosure?: ReactNode }) {
+  return (
+    <span className="ds-cell-id">
+      {disclosure}
+      {trackThumb(track)}
+      {trackTitle(track, 'ds-cell-title')}
+      {titleActions}
+      {play}
+    </span>
+  )
+}
+
+export function TrackListHead() {
+  return (
+    <ListHead
+      title="Track"
+      tags="Tags"
+      action
+      meta={
+        <>
+          <RowValue kind="num">Duration</RowValue>
+          <RowValue kind="num">Scrobbles</RowValue>
+          <RowValue kind="date">Added</RowValue>
+        </>
+      }
+    />
+  )
+}
+
+export function TrackListRow({
+  track,
+  titleActions,
+  play,
+  by,
+  tags,
+  selected,
+  index,
+}: TrackViewProps & {
+  track: TrackIdentity & {
+    durationSec: number | null
+    scrobbles?: number
+    dateAdded?: string | null
+  }
+  by: ReactNode
+  tags: ReactNode
+  selected?: boolean
+  index?: number
+}) {
+  return (
+    <ListRow
+      data-item-index={index}
+      selected={selected}
+      thumb={trackThumb(track)}
+      title={
+        <span className="ds-cell-id gap-[var(--ds-1)]">
+          <RowTitle>{trackTitle(track)}</RowTitle>
+          {titleActions}
+        </span>
+      }
+      by={by}
+      play={play}
+      tags={tags}
+      meta={
+        <>
+          <RowValue kind="num">
+            {formatTrackDuration(track.durationSec)}
+          </RowValue>
+          <RowValue kind="num">
+            {track.scrobbles === undefined
+              ? EMPTY_VALUE
+              : formatCount(track.scrobbles)}
+          </RowValue>
+          <RowValue kind="date">{formatDate(track.dateAdded)}</RowValue>
+        </>
+      }
+    />
+  )
+}
+
+export function TrackCard({
+  track,
+  titleActions,
+  play,
+  artists,
+  tags,
+  compact,
+  sortedValue,
+  selected,
+  index,
+}: TrackViewProps & {
+  track: TrackIdentity & {
+    releaseDate: string | null
+    durationSec: number | null
+  }
+  artists: ReactNode
+  tags: ReactNode
+  compact: boolean
+  sortedValue?: string | null
+  selected?: boolean
+  index?: number
+}) {
+  return (
+    <Card
+      data-item-index={index}
+      selected={selected}
+      art={
+        track.id ? (
+          <ItemArt
+            kind="track"
+            src={track.artworkUrl}
+            title={track.title}
+            target={{ kind: 'track', id: track.id }}
+            overlay={play}
+          />
+        ) : (
+          <MediaArt kind="track" src={track.artworkUrl} overlay={play} />
+        )
+      }
+      title={
+        <span className="ds-cell-id gap-[var(--ds-1)]">
+          <CardTitle>{trackTitle(track)}</CardTitle>
+          {titleActions}
+        </span>
+      }
+      by={artists}
+      meta={
+        <>
+          <span>{track.releaseDate?.slice(0, 4) ?? EMPTY_VALUE}</span>
+          {!compact && (
+            <span>{sortedValue ?? formatTrackDuration(track.durationSec)}</span>
+          )}
+        </>
+      }
+      tags={compact ? undefined : tags}
+    />
+  )
+}

@@ -518,6 +518,7 @@ it('presents a discovered track with its recorded credits and release after alia
     inLibrary: false,
     title: 'Curtain Fold (Extended Mix)',
     durationSec: 300,
+    dateAdded: null,
     spotifyUrl: null,
     lastfmSource: null,
     artistCredits: [
@@ -548,13 +549,16 @@ it('presents a discovered track with its recorded credits and release after alia
     .where(eq(schema.mediaItem.id, release))
   expect(await addTidalSimilarToLibrary(input)).toEqual({ id: track })
   expect(await addTidalSimilarToLibrary(input)).toEqual({ id: track })
-  expect(await getTrackDetail(track)).toMatchObject({
+  const added = await getTrackDetail(track)
+  expect(added).toMatchObject({
     inLibrary: true,
     album: null,
+    dateAdded: expect.any(String),
   })
   expect((await getTidalSimilar(input)).items[0]?.track).toEqual({
     ...before,
     inLibrary: true,
+    dateAdded: added?.dateAdded,
   })
 })
 

@@ -24,25 +24,28 @@ async function openSimilarSeed(page: Page) {
     .click()
 }
 
-async function headerLayout(header: Locator) {
-  return header.evaluate((element) => {
-    const origin = element.getBoundingClientRect()
-    return ['.ds-art', '.ds-detail-title', '.ds-detail-play button'].map(
-      (selector) => {
-        const child = element.querySelector(selector)
-        if (!child) throw new Error(`Missing track header element ${selector}`)
-        const rect = child.getBoundingClientRect()
-        const style = getComputedStyle(child)
-        return {
-          left: Math.round(rect.x - origin.x),
-          top: Math.round(rect.y - origin.y),
-          width: Math.round(rect.width),
-          height: Math.round(rect.height),
-          font: style.fontSize,
-        }
-      },
-    )
-  })
+async function trackIdentityLayout(row: Locator, titleClass: string) {
+  await expect(row.locator(titleClass)).toBeVisible()
+  return row.evaluate((element, titleSelector) => {
+    const thumb = element.querySelector('.ds-thumb')
+    const title = element.querySelector(titleSelector)
+    if (!thumb || !title) throw new Error('Missing track thumbnail or title')
+    const { width, height } = thumb.getBoundingClientRect()
+    const { fontSize, fontWeight, lineHeight } = getComputedStyle(title)
+    return { width, height, fontSize, fontWeight, lineHeight }
+  }, titleClass)
+}
+
+async function expectGenreCountFits(container: Locator) {
+  const count = container.getByText('+2', { exact: true })
+  await count.scrollIntoViewIfNeeded()
+  await expect(count).toBeInViewport({ ratio: 0.95 })
+  const marker = await count.boundingBox()
+  const bounds = await container.boundingBox()
+  if (!marker || !bounds)
+    throw new Error('Missing genre overflow or its container')
+  expect(marker.x).toBeGreaterThanOrEqual(bounds.x)
+  expect(marker.x + marker.width).toBeLessThanOrEqual(bounds.x + bounds.width)
 }
 
 async function openTrackSimilar(page: Page) {
@@ -711,17 +714,22 @@ test('a failed Similar request displays the server explanation once', async ({
 test('a first read shows recommendations while the catalog save is pending', async ({
   page,
 }) => {
-  let reading = false
+  let phase: 'unread' | 'saving' | 'saved' = 'unread'
   let release = () => {}
   const saving = new Promise<void>((resolve) => {
     release = resolve
   })
   await page.route('**/api/v1/tidal/similar/tracks/*', async (route) => {
     if (route.request().method() === 'POST') {
-      reading = true
+      phase = 'saving'
       await saving
+      phase = 'saved'
     }
     const response = await route.fetch({ method: 'GET' })
+    if (phase === 'saved') {
+      await route.fulfill({ response })
+      return
+    }
     const payload = z
       .object({
         statusCode: z.number(),
@@ -730,10 +738,6 @@ test('a first read shows recommendations while the catalog save is pending', asy
       })
       .parse(await response.json())
     const saved = payload.data
-    if (route.request().method() === 'POST') {
-      await route.fulfill({ response })
-      return
-    }
     await route.fulfill({
       response,
       json: {
@@ -741,16 +745,17 @@ test('a first read shows recommendations while the catalog save is pending', asy
         data: {
           ...saved,
           readAt: null,
-          job: reading
-            ? {
-                jobId: 'example-read',
-                createdAt: new Date().toISOString(),
-                finishedAt: null,
-                errorMessage: null,
-                status: 'running',
-              }
-            : null,
-          items: reading ? saved.items : [],
+          job:
+            phase === 'saving'
+              ? {
+                  jobId: 'example-read',
+                  createdAt: new Date().toISOString(),
+                  finishedAt: null,
+                  errorMessage: null,
+                  status: 'running',
+                }
+              : null,
+          items: phase === 'saving' ? saved.items : [],
         },
       },
     })
@@ -774,14 +779,64 @@ test('a first read shows recommendations while the catalog save is pending', asy
   ).toBeEnabled()
 })
 
-test('Similar tracks open discovered track, artist and album inspectors', async ({
+test('Similar tracks use Browse layouts and open discovered track, artist and album inspectors', async ({
   page,
+  isMobile,
 }) => {
+  const firstTag = 'Deep House with Percussive Rhythms'
+  const secondTag = 'Dub with Layered Tape Echoes'
+  await page.route('**/api/v1/tidal/similar/tracks/*', async (route) => {
+    const response = await route.fetch()
+    const payload = z
+      .object({
+        statusCode: z.number(),
+        message: z.string(),
+        data: TidalSimilarSchema,
+      })
+      .parse(await response.json())
+    const items = payload.data.items.map((item) =>
+      item.title === 'Tidal Basin Edit'
+        ? {
+            ...item,
+            releaseDate: '2025-01-01',
+            genres: [firstTag, secondTag, 'Ambient', 'Techno'],
+          }
+        : item,
+    )
+    await route.fulfill({
+      response,
+      json: { ...payload, data: { ...payload.data, items } },
+    })
+  })
+  await page.goto('/tracks?view=table&q=Hidden+Letter')
+  const browseTable = page.getByRole('table', { name: 'Tracks', exact: true })
+  const browseHeadings = browseTable.getByRole('columnheader')
+  await expect(browseHeadings.filter({ hasText: 'Duration' })).toBeVisible()
+  const headings = (await browseHeadings.allTextContents())
+    .map((heading) => heading.trim())
+    .filter(Boolean)
+  const browseRow = browseTable.getByRole('row').filter({
+    has: page.locator(`a[data-workspace-href="${similarSeedPath}"]`),
+  })
+  const tableIdentity = await trackIdentityLayout(browseRow, '.ds-cell-title')
+
+  await page.goto('/tracks?view=list&q=Hidden+Letter')
+  const browseListRow = page.locator('.ds-row').filter({
+    has: page.locator(`a[data-workspace-href="${similarSeedPath}"]`),
+  })
+  const listIdentity = await trackIdentityLayout(browseListRow, '.ds-row-title')
+
   await openTrackSimilar(page)
 
   const panel = page.getByRole('tabpanel', { name: 'Similar', exact: true })
   const tableView = panel.getByRole('button', { name: 'Table view' })
   await expect(tableView).toHaveAttribute('aria-pressed', 'true')
+  const similarTable = panel.getByRole('table')
+  await expect(similarTable.getByRole('columnheader')).toHaveText(headings)
+  await expect(similarTable.getByRole('checkbox')).toHaveCount(0)
+  await expect(
+    similarTable.getByRole('columnheader').getByRole('button'),
+  ).toHaveCount(0)
   const tableRow = panel.getByRole('row', { name: /Tidal Basin Edit/ })
   const tableTitle = tableRow.getByRole('link', {
     name: 'Tidal Basin Edit',
@@ -790,7 +845,12 @@ test('Similar tracks open discovered track, artist and album inspectors', async 
   await expect(tableTitle).toBeVisible()
   const trackHref = await tableTitle.getAttribute('href')
   if (!trackHref) throw new Error('Missing recommended track link')
-  await expect(tableRow.getByText('4:23')).toBeVisible()
+  await expect(
+    tableRow.getByRole('cell', { name: '4:23', exact: true }),
+  ).toHaveAttribute('data-align', 'end')
+  expect(await trackIdentityLayout(tableRow, '.ds-cell-title')).toEqual(
+    tableIdentity,
+  )
   await tableTitle.focus()
   await expect(
     tableRow.getByRole('button', { name: /^Play Tidal Basin Edit/ }),
@@ -801,19 +861,43 @@ test('Similar tracks open discovered track, artist and album inspectors', async 
   await expect(
     tableRow.getByLabel('Add track to library · Tidal Basin Edit'),
   ).toBeVisible()
+  const tableTags = tableRow.getByRole('cell').filter({
+    has: page.getByRole('group', { name: 'Genres for Tidal Basin Edit' }),
+  })
+  await expectGenreCountFits(tableTags)
 
   const gridView = panel.getByRole('button', { name: 'Grid view' })
   await gridView.click()
   await expect(gridView).toHaveAttribute('aria-pressed', 'true')
   await expect(tableRow).toHaveCount(0)
-  const gridTitle = panel.getByRole('link', {
+  const gridCard = panel
+    .getByRole('article')
+    .filter({ hasText: 'Tidal Basin Edit' })
+  const gridTitle = gridCard.getByRole('link', {
     name: 'Tidal Basin Edit',
     exact: true,
   })
   await expect(gridTitle).toHaveAttribute('href', trackHref)
+  await expect(gridCard.locator('.ds-card-by')).toHaveText('Halden Row')
+  const cardMeta = gridCard.locator('.ds-card-meta')
+  if (isMobile) {
+    await expect(cardMeta).toHaveText('2025')
+    await expect(
+      gridCard.getByRole('group', { name: 'Genres for Tidal Basin Edit' }),
+    ).toHaveCount(0)
+  } else {
+    await expect(cardMeta).toContainText('2025')
+    await expect(cardMeta).toContainText('4:23')
+    await expect(gridCard.getByText(firstTag, { exact: true })).toBeVisible()
+    await expect(gridCard.getByText(secondTag, { exact: true })).toBeVisible()
+    await expectGenreCountFits(gridCard)
+  }
   await gridTitle.focus()
   await expect(
-    panel.getByRole('button', { name: /^Play Tidal Basin Edit/ }),
+    gridCard.getByRole('button', { name: /^Play Tidal Basin Edit/ }),
+  ).toBeVisible()
+  await expect(
+    gridCard.getByLabel('Add track to library · Tidal Basin Edit'),
   ).toBeVisible()
   await gridTitle.click()
   await expect(
@@ -822,22 +906,19 @@ test('Similar tracks open discovered track, artist and album inspectors', async 
   await page.goBack()
   await expect(gridView).toHaveAttribute('aria-pressed', 'true')
 
-  const detailView = panel.getByRole('button', { name: 'Detail view' })
-  await detailView.click()
-  await expect(detailView).toHaveAttribute('aria-pressed', 'true')
-
-  const row = panel
-    .getByLabel('Similar tracks', { exact: true })
-    .locator('section')
-    .filter({ hasText: 'Tidal Basin Edit' })
+  const listView = panel.getByRole('button', { name: 'List view' })
+  await listView.click()
+  await expect(listView).toHaveAttribute('aria-pressed', 'true')
+  const row = panel.locator('.ds-row').filter({
+    has: page.getByRole('link', { name: 'Tidal Basin Edit', exact: true }),
+  })
   const title = row.getByRole('link', { name: 'Tidal Basin Edit', exact: true })
-  await expect(title).toBeVisible()
-  const suggested = await headerLayout(row.locator('header'))
-  await expect(
-    row.getByRole('heading', { name: 'Tidal Basin Edit' }),
-  ).toBeVisible()
-  await expect(row.getByText('4:23')).toBeVisible()
-  await expect(row.getByRole('link', { name: /Open on Last.fm/ })).toBeVisible()
+  await expect(title).toHaveAttribute('href', trackHref)
+  expect(await trackIdentityLayout(row, '.ds-row-title')).toEqual(listIdentity)
+  await expect(row.locator('.ds-row-by')).toHaveText(
+    'Halden Row · Harbour Current',
+  )
+  await expect(row.locator('.ds-row-meta')).toContainText('4:23')
   await title.focus()
   await expect(
     row.getByRole('button', { name: /Play Tidal Basin Edit/ }),
@@ -848,7 +929,17 @@ test('Similar tracks open discovered track, artist and album inspectors', async 
   await expect(
     row.getByLabel('Add track to library · Tidal Basin Edit'),
   ).toBeVisible()
-  await expect(row.getByText('Unavailable')).toBeVisible()
+  const more = row.getByRole('button', {
+    name: 'More actions for Tidal Basin Edit',
+  })
+  await more.click()
+  await expect(
+    page.getByRole('menuitem', { name: 'Open on Last.fm' }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('menuitem', { name: 'Open on TIDAL' }),
+  ).toHaveAttribute('href', 'https://tidal.com/browse/track/930020')
+  await page.keyboard.press('Escape')
 
   await row.getByRole('link', { name: 'Halden Row', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Halden Row' })).toBeVisible()
@@ -860,15 +951,10 @@ test('Similar tracks open discovered track, artist and album inspectors', async 
   ).toBeVisible()
   await page.goBack()
 
-  await row
-    .getByRole('link', { name: 'Open details for Tidal Basin Edit' })
-    .click()
+  await title.click()
   await expect(
     page.getByRole('heading', { name: 'Tidal Basin Edit' }),
   ).toBeVisible()
-  expect(
-    await headerLayout(page.locator('.dtl-detail > header').last()),
-  ).toEqual(suggested)
 })
 
 test('a discovered artist opened from Similar shows the native Spotify ID in Sources', async ({
@@ -897,14 +983,15 @@ test('Similar albums and tracks remember their views independently', async ({
 }) => {
   const panel = page.getByRole('tabpanel', { name: 'Similar', exact: true })
   const detail = panel.getByRole('button', { name: 'Detail view' })
+  const list = panel.getByRole('button', { name: 'List view' })
   const grid = panel.getByRole('button', { name: 'Grid view' })
   const table = panel.getByRole('button', { name: 'Table view' })
   const similar = page.getByRole('tab', { name: 'Similar', exact: true })
   const albumTitle = panel.getByText('Evening Transmissions', { exact: true })
 
   await openTrackSimilar(page)
-  await grid.click()
-  await expect(grid).toHaveAttribute('aria-pressed', 'true')
+  await list.click()
+  await expect(list).toHaveAttribute('aria-pressed', 'true')
 
   await page.goto('/albums/pv-album-01')
   await similar.click()
@@ -924,7 +1011,7 @@ test('Similar albums and tracks remember their views independently', async ({
   await expect(table).toHaveAttribute('aria-pressed', 'true')
 
   await openTrackSimilar(page)
-  await expect(grid).toHaveAttribute('aria-pressed', 'true')
+  await expect(list).toHaveAttribute('aria-pressed', 'true')
   await expect(
     panel.getByRole('link', { name: 'Tidal Basin Edit', exact: true }),
   ).toBeVisible()

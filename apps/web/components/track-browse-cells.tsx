@@ -113,6 +113,30 @@ export function TrackBrowseTags({
   )
 }
 
+export function TrackBrowsePlaylists({
+  playlists,
+}: {
+  playlists: TrackListItem['playlists'] | undefined
+}) {
+  return playlists?.length ? (
+    <Pills max={2} label="Playlists">
+      {playlists.map((playlist) => (
+        <Pill asChild key={playlist.id}>
+          <DetailLink
+            kind="playlist"
+            id={playlist.id}
+            title={`Open ${playlist.name}`}
+          >
+            <PillLabel>{playlist.name}</PillLabel>
+          </DetailLink>
+        </Pill>
+      ))}
+    </Pills>
+  ) : (
+    <EmptyValue />
+  )
+}
+
 export function TrackBrowseValue({
   track,
   field,
@@ -140,23 +164,7 @@ export function TrackBrowseValue({
   if (field.key === 'album')
     return <TrackAlbumTableValue track={track} filterHref={filterHref} />
   if (field.key === 'playlist')
-    return track.playlists.length ? (
-      <Pills max={2} label="Playlists">
-        {track.playlists.map((playlist) => (
-          <Pill asChild key={playlist.id}>
-            <DetailLink
-              kind="playlist"
-              id={playlist.id}
-              title={`Open ${playlist.name}`}
-            >
-              <PillLabel>{playlist.name}</PillLabel>
-            </DetailLink>
-          </Pill>
-        ))}
-      </Pills>
-    ) : (
-      <EmptyValue />
-    )
+    return <TrackBrowsePlaylists playlists={track.playlists} />
   const value = getTrackBrowseValues(track)[field.key]
   if (['genre', 'trackTag', 'albumTag', 'artistTag'].includes(field.key))
     return textValues(value).length ? (

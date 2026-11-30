@@ -6,6 +6,7 @@ import {
   useId,
   useRef,
   useState,
+  type ComponentProps,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -14,6 +15,7 @@ import { Check } from 'lucide-react'
 import { BrowseActions, MoreButton } from '@repo/ui/components/ds/play'
 import { cn } from '@repo/ui/lib/utils'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
+import { DetailLink } from './detail-link'
 
 /**
  * A secondary action of an item: something to do, somewhere to go, or a
@@ -29,7 +31,21 @@ export type DetailMenuItem =
       workspaceHref?: string
       icon?: ReactNode
     }
-  | { label: string; href: string; workspaceLabel?: string; icon?: ReactNode }
+  | {
+      label: string
+      href: string
+      workspaceLabel?: string
+      icon?: ReactNode
+      external?: boolean
+    }
+  | {
+      label: string
+      detail: Pick<
+        ComponentProps<typeof DetailLink>,
+        'kind' | 'id' | 'tab' | 'view'
+      >
+      title?: string
+    }
   | {
       group: string
       choices: readonly {
@@ -157,6 +173,17 @@ export function ActionMenuItems({
           </button>
         ))}
       </div>
+    ) : 'detail' in item ? (
+      <DetailLink
+        key={item.label}
+        {...item.detail}
+        title={item.title}
+        role="menuitem"
+        className="ds-menu-item"
+        onClick={hide}
+      >
+        {item.label}
+      </DetailLink>
     ) : 'href' in item ? (
       <Link
         key={item.label}
@@ -164,6 +191,8 @@ export function ActionMenuItems({
           ? workspaceTabLinkProps(item.href, item.workspaceLabel)
           : undefined)}
         href={item.href}
+        target={item.external ? '_blank' : undefined}
+        rel={item.external ? 'noopener noreferrer' : undefined}
         prefetch={false}
         role="menuitem"
         className="ds-menu-item"

@@ -667,7 +667,7 @@
     return `<div class="g-search"><div class="ds-toolbar">${search('Search albums, tracks, artists, playlists, collections, films', { value: o.query })}${toolbarToggle('Include outside library', { icon: 'library', iconOnly: true, pressed: o.outside })}${toolbarToggle('Spotify', { lead: mark('spotify', { size: 'sm', hidden: true }), aria: 'Search Spotify', title: 'Search Spotify as well · plays on your Spotify devices', pressed: o.provider })}</div><div class="g-search-status"><span class="ds-toolbar-count">${esc(o.status || '')}</span></div>${o.notice || ''}${o.body || ''}</div>`
   }
 
-  /* Similar albums use a compact row. Tracks reuse the track detail header. */
+  /* Compact album recommendations. Track recommendations use Tracks Browse. */
   const SUGGESTION = {
     library: 'In library',
     spotify: 'On Spotify',
@@ -675,7 +675,6 @@
     unsearched: 'Not looked up on Spotify',
   }
   function suggestion(s, o = {}) {
-    const track = s.kind === 'track'
     const linked = s.state === 'library'
     const service = s.state === 'spotify' ? 'Spotify' : 'TIDAL'
     const title = linked
@@ -695,26 +694,6 @@
       ? `<span class="ds-pills" data-wrap role="group" aria-label="Genres">${s.genres.map((genre) => pill(genre, { static: true })).join('')}</span>`
       : ''
     const add = libraryAction(s.kind, s.title, { saved: linked })
-    if (track) {
-      const header = detailHead({
-        item: s,
-        kind: 'Track',
-        linked: s.hasDetail,
-        by: s.hasDetail
-          ? `by <a href="#">${esc(s.by)}</a>${s.meta ? ` · on <a href="#">${esc(s.meta)}</a>` : ''}`
-          : `by ${esc(s.by)}${s.meta ? ` · on ${esc(s.meta)}` : ''}`,
-        facts: s.duration ? [s.duration] : [],
-        play: play('header', { disabled: !playable }),
-        links: logoLinks([...(playable ? ['spotify'] : []), 'lastfm', 'tidal']),
-        actions: add,
-      })
-      const evidence = [
-        linked ? '<a href="#">Library match</a>' : '',
-        playable ? '' : 'Unavailable',
-        badges,
-      ].filter(Boolean)
-      return `<section class="ds-section">${header}${evidence.length ? `<div class="ds-actions">${evidence.join(' ')} </div>` : ''}</section>`
-    }
     const by = esc([SUGGESTION[s.state], s.by, s.meta].join(' · '))
     // Only a library item has More: nothing else can join a playlist.
     const controls = playable ? play('row', { more: linked }) : '<span></span>'

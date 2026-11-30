@@ -72,10 +72,12 @@ export function ItemMore({
   playlist,
   place,
   variant,
+  extraItems = [],
 }: {
   library: LibraryPlaylistLibrary
   item: { id: string; title: string }
   playlist?: ItemMorePlaylist
+  extraItems?: readonly DetailMenuItem[]
   place?: 'tile' | 'row'
   variant?: 'ghost'
 }) {
@@ -101,7 +103,7 @@ export function ItemMore({
     <>
       <RowMoreMenu
         title={item.title}
-        items={items}
+        items={[...items, ...extraItems]}
         place={place}
         expanded={pickerOpen}
         variant={variant}

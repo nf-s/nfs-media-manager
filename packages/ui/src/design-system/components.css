@@ -478,7 +478,7 @@ button.ds-pill:hover {
   line-height: var(--ds-leading);
   text-overflow: ellipsis;
 }
-.ds-pills:not([data-wrap]) > .ds-pill:first-child {
+.ds-pills:not([data-wrap]) > .ds-pill {
   flex: 0 1 auto;
   min-width: 0;
 }

@@ -169,6 +169,11 @@
         .map(suggestionOf('track'))
         .map((track, index) => ({
           ...track,
+          album: track.meta || D.EMPTY,
+          added: D.EMPTY,
+          plays: D.EMPTY,
+          playlists: [],
+          tags: track.genres || [],
           hasDetail: index < 5,
           duration: ['3:45', '4:20', '5:13', '2:58', '4:31', '3:40', '5:02'][
             index
@@ -183,13 +188,35 @@
       }
       const simList = (items, o = {}) =>
         `<div class="ds-list" data-compact>${items.map((s, i) => D.suggestion(s, { state: i === o.hover ? 'hover' : undefined })).join('')}</div>`
-      const simSummary = (list) =>
-        `<div class="ds-filterline"><span class="ds-toolbar-count">${simCounts(list)}</span>${btn('', { icon: 'refresh', size: 'xs', variant: 'ghost', aria: 'Read again from TIDAL', title: 'Read again from TIDAL · updated 2026-11-20' })}</div>`
+      const simSummary = (list, views = '') =>
+        `<div class="ds-filterline">${views}<span class="ds-toolbar-count">${simCounts(list)}</span>${btn('', { icon: 'refresh', size: 'xs', variant: 'ghost', aria: 'Read again from TIDAL', title: 'Read again from TIDAL · updated 2026-11-20' })}</div>`
       const simEmbedded = (html) =>
         `<div style="margin-inline:calc(var(--ds-gutter) * -1)">${html}</div>`
       const similar = (list, o = {}) => {
-        const content = simSummary(list) + simList(list, o)
-        return list[0]?.kind === 'track' ? content : simEmbedded(content)
+        if (list[0]?.kind !== 'track')
+          return simEmbedded(simSummary(list) + simList(list, o))
+        const columns = D.COLS.tracks.map((column) => ({
+          ...column,
+          sort: undefined,
+          w:
+            column.h === 'Title'
+              ? 280
+              : column.end || column.h === 'Added'
+                ? 110
+                : 180,
+          sticky: column.h === 'Title' ? 0 : undefined,
+          edge: column.h === 'Title',
+        }))
+        columns[0] = {
+          ...columns[0],
+          c: (r) => {
+            const title = r.hasDetail
+              ? `<a class="ds-cell-title" href="#">${D.esc(r.title)}</a>`
+              : `<span class="ds-cell-title">${D.esc(r.title)}</span>`
+            return `<span class="ds-cell-id">${D.thumb(r)}${title}${D.libraryAction('track', r.title, { saved: r.state === 'library', short: true })}${play('row', { disabled: r.state === 'none' || r.state === 'unsearched', more: true })}</span>`
+          },
+        }
+        return `${simSummary(list, seg(D.VIEWS, 2, { label: 'Browse views' }))}<div class="ds-table-wrap">${table(columns, list, { layout: 'fixed' })}</div>`
       }
       const simAlbumHead = (o = {}) =>
         D.detailHead({
@@ -1393,9 +1420,9 @@
               `<div class="g-inspectors">${simFrame(simAlbumDrawer(similar(SIM_ALBUMS, { hover: 1 })), 800)}${simFrame(simTrackDrawer(similar(SIM_TRACKS)), 800)}</div>` +
               g.rules([
                 '<b>A Similar tab after Overview</b> in the album and track drawers. Album: Overview · Similar · Listening · Sources · Edit. Track: Overview · Similar · Sources.',
-                'Keep suggestions in TIDAL’s order. Albums use compact list rows. Each track uses the shared Track detail header, including its artwork, title, credits, release and available facts.',
-                'Artwork and titles open identified tracks. Linked credits and releases open their own details. Play and Add to queue sit beneath the artwork. An unavailable recording keeps the disabled controls and an <b>Unavailable</b> label.',
-                'Track service icons sit beneath the facts, followed by <b>Add to Library</b> when available. Keep the match evidence and genre pills beneath the header.',
+                'Keep suggestions in TIDAL’s order. Similar tracks use Tracks Browse Table, List and Grid. Albums use compact rows in Detail.',
+                'Track artwork and titles open identified tracks. In List, artists and album share the second line. Show up to two tags and count the rest. Compact cards omit tags and the secondary value.',
+                'Keep Add beside the track title. Play, Queue and More use their Browse positions. More opens service links and library match evidence.',
                 'Album suggestions show their playback status, artists and year. <b>In library</b> (Pressure Systems) opens the library album from the title.',
                 '<b>On Spotify</b> (Night Shift Utopia): the title is text and the play pair plays or queues it on Spotify. The service link opens it on Spotify.',
                 '<b>Not on Spotify</b> (Concrete Bloom): reserve the play pair’s space so titles line up. The service link opens it on TIDAL.',

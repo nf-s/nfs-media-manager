@@ -17,6 +17,8 @@ import { spotifyAlbumReleaseIds } from './album-library-tracks'
 import { codeKey, upcVariants } from './spotify-code-search'
 import {
   albumTrackDurationExpression,
+  isoTimestamp,
+  trackPlaylistsExpression,
   trackSpotifyMatchExpression,
 } from './track-values'
 
@@ -334,7 +336,7 @@ const SimilarTrackRowsSchema = z.array(
   z.object({ requestedId: z.string(), track: TidalSimilarTrackSchema }),
 )
 
-/** Reads the track header fields in one statement for library tracks and discoveries. */
+/** Reads track metadata in one statement for library tracks and discoveries. */
 export async function similarTrackDetails(
   database: Reader,
   trackIds: readonly string[],
@@ -360,7 +362,10 @@ export async function similarTrackDetails(
       'artworkUrl', coalesce(m.artwork_url, am.artwork_url),
       'durationSec', coalesce(lt.duration_sec,
         ${albumTrackDurationExpression(sql`m.id`, sql`lt.album_media_item_id`)}),
-      'releaseDate', to_char(coalesce(m.release_date, am.release_date), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+      'releaseDate', ${isoTimestamp(sql`coalesce(m.release_date, am.release_date)`)},
+      'dateAdded', case when m.in_library then ${isoTimestamp(sql`lt.date_added`)} end,
+      'scrobbles', lt.scrobble_count,
+      'playlists', ${trackPlaylistsExpression(sql`m.id`)},
       'spotifyTrackId', lt.spotify_track_id,
       'spotifyAlbumId', lt.spotify_album_id,
       'spotifyMatch', ${trackSpotifyMatchExpression(sql`lt.spotify_track_id`, sql`m.source_label`)},

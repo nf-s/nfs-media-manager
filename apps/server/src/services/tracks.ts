@@ -37,6 +37,8 @@ import { spotifyAlbumId } from '@/lib/spotify-api'
 import { albumMatchRejectionField } from './album-match-rejections'
 import {
   albumTrackDurationExpression,
+  isoTimestamp,
+  trackPlaylistsExpression,
   trackProvidersExpression,
   trackSourcesExpression,
   trackSpotifyMatchExpression,
@@ -71,9 +73,6 @@ import {
 } from './track-facts'
 import { getPlaylistSummary, playlistAlbumMembers } from './playlist-directory'
 import { setPlaylistSyncSchedule } from './spotify-playlist-sync'
-
-const isoTimestamp = (column: SQL) =>
-  sql`to_char(${column}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
 
 /** The visible tags in Browse of the returned page's tracks, read once (TTAG-14). */
 function trackTagsForItems(ids: SQL) {
@@ -226,11 +225,7 @@ async function loadTrackItems(
             from media_item_tag mt join tag t on t.id = mt.tag_id
             where mt.media_item_id = lt.album_media_item_id
               and t.media_type = 'album' and not t.hidden), '{}') as album_tags,
-          coalesce((
-            select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name)
-              order by p.name)
-            from playlist_item pi join playlist p on p.id = pi.playlist_id
-            where pi.media_item_id = mi.id), '[]'::jsonb) as playlists,
+          ${trackPlaylistsExpression(sql`mi.id`)} as playlists,
           ${trackSourcesExpression(sql`mi.id`, sql`mi.metadata`)} as sources,
           coalesce(lt.duration_sec, ${albumTrackDurationExpression(sql`lt.media_item_id`, sql`lt.album_media_item_id`)}) as duration_sec,
           ${verifiedTrackBpm(sql`lt.media_item_id`)} as bpm,

@@ -39,18 +39,16 @@ import {
   TableScroll,
   columnWidth,
 } from '@repo/ui/components/ui/table'
-import { Card, CardTitle } from '@repo/ui/components/ds/card'
+import {
+  TrackCard,
+  TrackListHead,
+  TrackListRow,
+  TrackTableTitle,
+} from './track-browse-views'
 import { CatalogLibraryAction } from './catalog-detail'
 import { ProviderMark } from '@repo/ui/components/ds/pill'
-import {
-  List,
-  ListHead,
-  ListRow,
-  RowTitle,
-  RowValue,
-} from '@repo/ui/components/ds/list-row'
+import { List, ListRow } from '@repo/ui/components/ds/list-row'
 import { Skeleton } from '@repo/ui/components/ds/feedback'
-import { EMPTY_VALUE, formatCount, formatDate } from '@repo/ui/lib/format'
 import {
   BrowseRangesParamSchema,
   canonicalBrowseKey,
@@ -79,7 +77,7 @@ import { embeddedScrollClass } from '@/utils/embedded-browse'
 import {
   orderedTrackBrowseFields,
   defaultTrackColumns,
-  formatTrackDuration,
+  trackColumnWidth,
   parseTrackFilters,
   trackGroupingEnabled,
   withTrackFilter,
@@ -177,6 +175,7 @@ import {
   restoreSavedBrowse,
 } from '@/utils/media-grid'
 import { useGridDensity } from '@/hooks/useGridDensity'
+import { useBrowseViewport } from '@/hooks/useBrowseViewport'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { DetailLink } from './detail-link'
 import {
@@ -187,8 +186,6 @@ import {
   BrowseItemsStates,
   CardSkeleton,
   ColumnChoices,
-  ItemArt,
-  ItemThumb,
   PlacedFilters,
   RowSkeleton,
   VirtualCards,
@@ -330,13 +327,12 @@ function TrackBrowse({
   const [adding, setAdding] = useState(false)
   const [ready, setReady] = useState(embedded)
   const [scroll, setScroll] = useState({ identity: '', top: 0 })
-  const [viewport, setViewport] = useState({ width: 1000, height: 800 })
+  const { scroller, viewport } = useBrowseViewport()
   const [gridLayout, setGridLayout] = useState<{
     identity: string
     columns: number
     rowHeight: number
   } | null>(null)
-  const scroller = useRef<HTMLDivElement>(null)
   const detailList = useRef<HTMLDivElement>(null)
   const inspector = useDetailInspector()
   const pageRail = useRailSlot()
@@ -393,8 +389,7 @@ function TrackBrowse({
   )
   const widths = useColumnWidths(
     host.storage,
-    (field: BrowseField) =>
-      field.key === 'title' ? 280 : field.type === 'text' ? 180 : 110,
+    trackColumnWidth,
     // Leave room for the title, disclosure and playback controls on grouped rows.
     groupRecordings ? { title: 180 } : undefined,
   )
@@ -511,24 +506,11 @@ function TrackBrowse({
     setReady(true)
   }, [embedded, restoreBrowsePreferences])
   useEffect(() => {
-    const element = scroller.current
-    if (!element) return
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry)
-        setViewport({
-          width: entry.contentRect.width,
-          height: entry.contentRect.height,
-        })
-    })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [])
-  useEffect(() => {
     if (embedded && detailList.current) return fitDetailList(detailList.current)
   }, [embedded])
   useEffect(() => {
     scroller.current?.scrollTo({ top: 0 })
-  }, [scrollIdentity])
+  }, [scrollIdentity, scroller])
   useLayoutEffect(() => {
     if (
       gridLayout?.identity === scrollIdentity &&
@@ -553,6 +535,7 @@ function TrackBrowse({
     grid.columns,
     grid.rowHeight,
     scrollIdentity,
+    scroller,
     scrollTop,
     view,
   ])
@@ -562,7 +545,7 @@ function TrackBrowse({
       scroller.current
         ?.querySelector('tr[data-open], [aria-selected="true"]:not(tr)')
         ?.scrollIntoView({ block: 'nearest' })
-  }, [selectedId])
+  }, [selectedId, scroller])
 
   const params = new URLSearchParams({
     ...catalogParams,
@@ -758,27 +741,9 @@ function TrackBrowse({
     )
   }
 
-  function trackLink(item: TrackListItem, className?: string) {
+  function titleActions(item: TrackListItem, index: number | undefined) {
     return (
-      <DetailLink
-        kind="track"
-        id={item.id}
-        className={className}
-        title={item.title}
-      >
-        {item.title}
-      </DetailLink>
-    )
-  }
-
-  function titleWithActions(
-    item: TrackListItem,
-    index: number | undefined,
-    title: ReactNode,
-  ) {
-    return (
-      <span className="ds-cell-id gap-[var(--ds-1)]">
-        {title}
+      <>
         <TrackSpotifyMatchAction track={item} />
         <TrackBrowseLibraryAction track={item} />
         {item.recordingGroup && index !== undefined && (
@@ -788,7 +753,7 @@ function TrackBrowse({
             versions={versions}
           />
         )}
-      </span>
+      </>
     )
   }
 
@@ -827,19 +792,17 @@ function TrackBrowse({
       )
     if (field.key === 'title')
       return (
-        <span className="ds-cell-id">
-          {groupRecordings && versionsPartToggle(item, index)}
-          <ItemThumb
-            kind="track"
-            src={item.artworkUrl}
-            title={item.title}
-            target={{ kind: 'track', id: item.id }}
-          />
-          {trackLink(item, 'ds-cell-title')}
-          <TrackBrowseLibraryAction track={item} />
-          <TrackSpotifyMatchAction track={item} />
-          {playPair(item, index)}
-        </span>
+        <TrackTableTitle
+          track={item}
+          disclosure={groupRecordings && versionsPartToggle(item, index)}
+          titleActions={
+            <>
+              <TrackBrowseLibraryAction track={item} />
+              <TrackSpotifyMatchAction track={item} />
+            </>
+          }
+          play={playPair(item, index)}
+        />
       )
     return (
       <TrackBrowseValue
@@ -891,25 +854,14 @@ function TrackBrowse({
   function renderTrackListRow(item: TrackListItem, index?: number) {
     const child = index === undefined
     return (
-      <ListRow
+      <TrackListRow
         key={item.id}
-        data-item-index={index}
+        index={index}
         selected={
           item.id === selectedId && (!child || expanded?.id !== item.id)
         }
-        thumb={
-          <ItemThumb
-            kind="track"
-            src={item.artworkUrl}
-            title={item.title}
-            target={{ kind: 'track', id: item.id }}
-          />
-        }
-        title={titleWithActions(
-          item,
-          index,
-          <RowTitle>{trackLink(item)}</RowTitle>,
-        )}
+        track={item}
+        titleActions={titleActions(item, index)}
         by={
           child ? (
             item.album ||
@@ -953,15 +905,6 @@ function TrackBrowse({
             filterHref={filterHref}
           />
         }
-        meta={
-          <>
-            <RowValue kind="num">
-              {formatTrackDuration(item.durationSec)}
-            </RowValue>
-            <RowValue kind="num">{formatCount(item.scrobbles)}</RowValue>
-            <RowValue kind="date">{formatDate(item.dateAdded)}</RowValue>
-          </>
-        }
       />
     )
   }
@@ -983,22 +926,6 @@ function TrackBrowse({
         {versions.needsPager &&
           renderControls(<RecordingVersionsPager versions={versions} />)}
       </List>
-    )
-  }
-
-  function cardMeta(item: TrackListItem) {
-    const values = getTrackBrowseValues(item)
-    const sorted =
-      sortBy === 'releaseDate'
-        ? null
-        : sortedValueLabel(sortField, values[sortBy])
-    return (
-      <>
-        <span>{item.releaseDate?.slice(0, 4) ?? EMPTY_VALUE}</span>
-        {!compactCards && (
-          <span>{sorted ?? formatTrackDuration(item.durationSec)}</span>
-        )}
-      </>
     )
   }
 
@@ -1250,38 +1177,33 @@ function TrackBrowse({
                 {slots.map(({ item, index }) => (
                   <Fragment key={item?.id ?? `slot-${index}`}>
                     {item ? (
-                      <Card
-                        data-item-index={index}
+                      <TrackCard
+                        track={item}
+                        index={index}
                         selected={item.id === selectedId}
-                        art={
-                          <ItemArt
-                            kind="track"
-                            src={item.artworkUrl}
-                            title={item.title}
-                            target={{ kind: 'track', id: item.id }}
-                            overlay={playPair(item, index, 'tile')}
-                          />
-                        }
-                        title={titleWithActions(
-                          item,
-                          index,
-                          <CardTitle>{trackLink(item)}</CardTitle>,
-                        )}
-                        by={
+                        compact={compactCards}
+                        titleActions={titleActions(item, index)}
+                        artists={
                           <TrackArtistLinks
                             track={item}
                             fallbackHref={artistFilterHref}
                           />
                         }
-                        meta={cardMeta(item)}
+                        play={playPair(item, index, 'tile')}
+                        sortedValue={
+                          sortBy === 'releaseDate'
+                            ? null
+                            : sortedValueLabel(
+                                sortField,
+                                getTrackBrowseValues(item)[sortBy],
+                              )
+                        }
                         tags={
-                          compactCards ? undefined : (
-                            <TrackBrowseTags
-                              track={item}
-                              onFilter={addFilter}
-                              filterHref={filterHref}
-                            />
-                          )
+                          <TrackBrowseTags
+                            track={item}
+                            onFilter={addFilter}
+                            filterHref={filterHref}
+                          />
                         }
                       />
                     ) : (
@@ -1298,20 +1220,7 @@ function TrackBrowse({
                 height={query.height}
                 padTop={padTop}
                 compact={mobile}
-                head={
-                  <ListHead
-                    title="Track"
-                    tags="Tags"
-                    action
-                    meta={
-                      <>
-                        <RowValue kind="num">Duration</RowValue>
-                        <RowValue kind="num">Scrobbles</RowValue>
-                        <RowValue kind="date">Added</RowValue>
-                      </>
-                    }
-                  />
-                }
+                head={<TrackListHead />}
               >
                 {slots.map(({ item, index }) =>
                   item ? (

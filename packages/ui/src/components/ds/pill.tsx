@@ -60,12 +60,14 @@ export function PillLabel({
 export function Pills({
   children,
   max,
+  moreTitle,
   wrap = false,
   className,
   label,
 }: {
   children: ReactNode
   max?: number
+  moreTitle?: string
   wrap?: boolean
   className?: string
   label?: string
@@ -82,7 +84,7 @@ export function Pills({
     >
       {shown}
       {rest > 0 && (
-        <span className="ds-more" title={`${rest} more`}>
+        <span className="ds-more" title={moreTitle ?? `${rest} more`}>
           +{rest}
         </span>
       )}

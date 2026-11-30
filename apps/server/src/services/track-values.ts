@@ -5,6 +5,9 @@ import {
 } from '@repo/schemas/tracks'
 import { libraryTrack, mediaItem } from '@/schemas/db'
 
+export const isoTimestamp = (column: SQL) =>
+  sql`to_char(${column}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
+
 const lastfmPlaceholderSources = sql`from lastfm_track_source s
   join library_track placeholder on placeholder.media_item_id = s.track_media_item_id
   join media_item mi on mi.id = s.track_media_item_id`
@@ -177,6 +180,14 @@ export function belongsToLibraryAlbum(id: SQLWrapper) {
   return sql`exists (select 1 from track t
     join media_item release on release.id = t.album_media_item_id and release.in_library
     where t.track_media_item_id = ${id})`
+}
+
+export function trackPlaylistsExpression(id: SQL) {
+  return sql`coalesce((
+    select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name)
+      order by p.name)
+    from playlist_item pi join playlist p on p.id = pi.playlist_id
+    where pi.media_item_id = ${id}), '[]'::jsonb)`
 }
 
 /** Current library membership, independent of a recording's listening matches. */

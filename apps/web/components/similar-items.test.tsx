@@ -163,14 +163,14 @@ test('a completed match request displays the actual match outcome', () => {
   )
 })
 
-test('albums default to Detail and tracks default to Table', () => {
+test('albums offer Detail and tracks offer List, with tracks defaulting to Table', () => {
   const albums = body()
   const tracks = body({ kind: 'track' })
-  for (const { html, selected } of [
-    { html: albums, selected: 'Detail' },
-    { html: tracks, selected: 'Table' },
+  for (const { html, middle, selected } of [
+    { html: albums, middle: 'Detail', selected: 'Detail' },
+    { html: tracks, middle: 'List', selected: 'Table' },
   ]) {
-    for (const view of ['Grid', 'Detail', 'Table']) {
+    for (const view of ['Grid', middle, 'Table']) {
       assert.match(
         html,
         new RegExp(
@@ -180,6 +180,8 @@ test('albums default to Detail and tracks default to Table', () => {
     }
     for (const item of items) assert.ok(html.includes(item.title))
   }
+  assert.doesNotMatch(albums, /aria-label="List view"/)
+  assert.doesNotMatch(tracks, /aria-label="Detail view"/)
   assert.match(tracks, /<table\b/)
 })
 
@@ -212,36 +214,31 @@ test('each suggestion says where it plays and links where it opens', () => {
   )
 })
 
-test('every external album and track offers Add to Library beside its service link', () => {
-  const kinds: TidalSimilar['kind'][] = ['album', 'track']
-  for (const kind of kinds) {
-    const html = render(
-      items.map((item) => (
-        <React.Fragment key={item.tidalId}>
-          {detailRow(kind, item)}
-        </React.Fragment>
-      )),
-    )
-    assert.equal(html.match(/lucide-book-plus/g)?.length, 3)
-    assert.doesNotMatch(html, /lucide-book-check/)
-    for (const item of items) {
-      const action = `aria-label="Add ${kind} to library · ${item.title}"`
-      if (item.library) {
-        assert.ok(!html.includes(action))
-        assert.ok(
-          !html.includes(
-            `aria-label="${item.title} is in your library (${kind})"`,
-          ),
-        )
-      } else {
-        const url = item.spotify?.url ?? item.url
-        const link = html.indexOf(`href="${url}"`)
-        assert.ok(link >= 0)
-        assert.match(
-          html.slice(link, html.indexOf('</button>', link)),
-          new RegExp(action),
-        )
-      }
+test('external albums offer Add to Library beside their service link', () => {
+  const html = render(
+    items.map((item) => (
+      <React.Fragment key={item.tidalId}>
+        {detailRow('album', item)}
+      </React.Fragment>
+    )),
+  )
+  assert.equal(html.match(/lucide-book-plus/g)?.length, 3)
+  assert.doesNotMatch(html, /lucide-book-check/)
+  for (const item of items) {
+    const action = `aria-label="Add album to library · ${item.title}"`
+    if (item.library) {
+      assert.ok(!html.includes(action))
+      assert.ok(
+        !html.includes(`aria-label="${item.title} is in your library (album)"`),
+      )
+    } else {
+      const url = item.spotify?.url ?? item.url
+      const link = html.indexOf(`href="${url}"`)
+      assert.ok(link >= 0)
+      assert.match(
+        html.slice(link, html.indexOf('</button>', link)),
+        new RegExp(action),
+      )
     }
   }
 })
@@ -291,7 +288,7 @@ test('a hidden exact suggestion keeps its service link without an add control', 
   assert.doesNotMatch(html, /lucide-book-plus|lucide-book-check/)
 })
 
-test('the library match opens Sources and names the reference used', () => {
+test('a saved track offers its match evidence in More without Add to Library', () => {
   const item = suggestion('100006', 'library', 'Library track')
   const html = body({
     kind: 'track',
@@ -299,10 +296,12 @@ test('the library match opens Sources and names the reference used', () => {
       { ...item, libraryMatch: { basis: 'isrc', value: 'QZFX22800001' } },
     ],
   })
+  assert.match(html, /aria-label="More actions for Library track"/)
   assert.match(
     html,
-    /<a [^>]*title="Matched by ISRC QZFX22800001"[^>]*href="[^"]*library-100006[^"]*tab=sources"[^>]*>Library match<\/a>/,
+    /<a (?=[^>]*role="menuitem")(?=[^>]*title="Matched by ISRC QZFX22800001")(?=[^>]*href="[^"]*library-100006[^"]*tab=sources")[^>]*>Library match<\/a>/,
   )
+  assert.doesNotMatch(html, /aria-label="Add track to library · Library track"/)
 })
 
 test('the counts say which TIDAL ID the list was read with', () => {
@@ -576,7 +575,7 @@ test('a Spotify-only suggestion plays by its Spotify URI', () => {
   assert.equal(similarCounts([]), '0 from TIDAL · 0 in library · 0 on Spotify')
 })
 
-test('a discovered track uses the detail header with linked credits, album and artwork', () => {
+test('a discovered track uses the Browse list row with linked credits, album and artwork', () => {
   const html = render(
     detailRow('track', {
       ...suggestion('100008', 'unsearched', 'External title'),
@@ -597,17 +596,34 @@ test('a discovered track uses the detail header with linked credits, album and a
       },
     }),
   )
-  assert.match(html, /aria-label="Open details for Discovered track"/)
+  assert.match(html, /class="ds-row"/)
   assert.match(html, /src="https:\/\/example\.test\/cover\.jpg"/)
   assert.match(html, /href="[^"]*first-artist"[^>]*>Fixture Ensemble</)
   assert.match(html, /href="[^"]*second-artist"[^>]*>Fixture Orchestra</)
   assert.match(html, /href="[^"]*discovered-album"[^>]*>Recorded album</)
   assert.match(html, /href="[^"]*discovered-track"[^>]*>Discovered track</)
   assert.match(html, /aria-label="Add track to library · Discovered track"/)
-  assert.match(html, /aria-label="Play Discovered track/)
-  assert.match(html, /aria-label="Add Discovered track to queue/)
-  assert.match(html, />Unavailable</)
-  assert.doesNotMatch(html, /old-track-id|Outside library|looked up on Spotify/)
+  assert.match(html, /aria-label="Play Discovered track: [^"]+"/)
+  assert.match(html, /aria-label="Add Discovered track to queue: [^"]+"/)
+  assert.match(html, /aria-label="More actions for Discovered track"/)
+  assert.doesNotMatch(html, /old-track-id|ds-detail-title/)
+})
+
+test('track cards show two tags, the remaining count and their evidence', () => {
+  const item = TidalSimilarItemSchema.parse({
+    ...suggestion('100009', 'none', 'External recording'),
+    genres: ['Ambient', 'Dub', 'Techno', 'House'],
+    genreSource: 'sonovault',
+    genreEvidence: { jobId: 'example-job', responseId: 'example-response' },
+  })
+  const html = render(
+    <SimilarRow kind="track" itemId="example-track" item={item} view="grid" />,
+  )
+  assert.match(html, /class="ds-pill-label">Ambient</)
+  assert.match(html, /class="ds-pill-label">Dub</)
+  assert.match(html, /class="ds-more" title="Techno, House">\+2</)
+  assert.match(html, /example-job[^"]+example-response/)
+  assert.doesNotMatch(html, /class="ds-pill-label">(?:Techno|House)</)
 })
 
 test('cached provider-only tracks appear in the table without inventing catalog links', () => {
@@ -627,16 +643,26 @@ test('cached provider-only tracks appear in the table without inventing catalog 
   assert.match(html, />5:48</)
   assert.doesNotMatch(html, /<a [^>]*>Unlinked recording<\/a>/)
 
-  const detail = render(detailRow('track', item))
-  assert.match(detail, /<h2 class="ds-detail-title">Unlinked recording<\/h2>/)
-  assert.match(detail, /class="ds-detail-play"/)
-  assert.match(detail, /class="ds-detail-links"/)
-  assert.match(detail, /class="ds-detail-facts"><span>5:48<\/span>/)
-  assert.match(detail, />Unavailable</)
-  assert.doesNotMatch(detail, /Open details for Unlinked recording/)
+  for (const view of ['list', 'grid'] as const) {
+    const markup = render(
+      <SimilarRow
+        kind="track"
+        itemId="example-track"
+        item={item}
+        view={view}
+      />,
+    )
+    assert.match(
+      markup,
+      /class="ds-(?:row|card)-title"[^>]*>Unlinked recording</,
+    )
+    assert.match(markup, />5:48</)
+    assert.match(markup, /aria-label="More actions for Unlinked recording"/)
+    assert.doesNotMatch(markup, /<a [^>]*>Unlinked recording<\/a>/)
+  }
 })
 
-test('a connected player enables the detail play pair for a Spotify match without a local ID', () => {
+test('a connected player enables the play pair for a Spotify match without a local ID', () => {
   const item = suggestion('100011', 'spotify', 'Playable recording')
   const html = render(
     <PlaybackViewContext.Provider
@@ -655,5 +681,5 @@ test('a connected player enables the detail play pair for a Spotify match withou
     assert.ok(button)
     assert.doesNotMatch(button, /disabled/)
   }
-  assert.doesNotMatch(html, /Open details for Playable recording|>Unavailable</)
+  assert.doesNotMatch(html, /<a [^>]*>Playable recording<\/a>/)
 })

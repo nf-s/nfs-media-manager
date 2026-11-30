@@ -75,17 +75,19 @@ const cardTagsHeight = 20 + 2
 export function itemGridGeometry({
   width,
   min,
+  minColumns = 2,
   ratio = 1,
   tags = true,
 }: {
   width: number
   min: number
+  minColumns?: number
   ratio?: number
   tags?: boolean
 }) {
   const inner = Math.max(0, width - 2 * gridGutter)
   const columns = Math.max(
-    2,
+    minColumns,
     Math.floor((inner + columnGap) / (min + columnGap)),
   )
   const cardWidth = Math.max(0, (inner - (columns - 1) * columnGap) / columns)

@@ -65,6 +65,7 @@ import { getJob, processQueuedJobs } from '@/services/jobs'
 import { repairTidalSimilarReferences } from '@/services/tidal-similar-reference-repair'
 import { observeCatalogMedia } from '@/services/catalog-discoveries'
 import { readProviderResponseAttempt } from '@/services/provider-response-history'
+import { similarTrackDetails } from '@/services/similar-library-matches'
 import {
   ProviderTaskReplayStepsSchema,
   replayProviderTask,
@@ -78,6 +79,7 @@ import {
   acceptTidalTrackMatch,
   getTidalTrackMatch,
 } from '@/services/tidal-track-match'
+import { loadTracks } from '@/services/tracks'
 
 const userId = 'fixture-owner'
 const albumId = 'album-seed'
@@ -338,6 +340,7 @@ beforeEach(async () => {
   mockProviders()
   await databaseClient.delete(schema.scrapeJob)
   await databaseClient.delete(schema.mediaItem)
+  await databaseClient.delete(schema.playlist)
   await databaseClient.delete(schema.artist)
   await databaseClient.delete(schema.tag)
   await databaseClient.delete(schema.spotifyCodeLookup)
@@ -929,6 +932,64 @@ describe('TIDAL similar items in the request, with offline HTTP', () => {
       ),
     ).toEqual([])
   }, 30000)
+
+  it('reads Browse metadata for library tracks and discoveries in one batch', async () => {
+    const libraryId = 'track-library'
+    const discoveryId = 'track-unmatched'
+    const playlist = { id: 'fixture-playlist', name: 'Late Night' }
+    const dateAdded = '2024-02-03T04:05:06.789Z'
+    await databaseClient
+      .update(schema.mediaItem)
+      .set({ inLibrary: false })
+      .where(eq(schema.mediaItem.id, discoveryId))
+    await databaseClient
+      .update(schema.libraryTrack)
+      .set({ dateAdded: new Date(dateAdded), scrobbleCount: 3 })
+      .where(inArray(schema.libraryTrack.mediaItemId, [libraryId, discoveryId]))
+    await databaseClient
+      .insert(schema.playlist)
+      .values({ ...playlist, kind: 'playlist' })
+    await databaseClient.insert(schema.playlistItem).values([
+      { playlistId: playlist.id, mediaItemId: libraryId },
+      {
+        playlistId: playlist.id,
+        mediaItemId: discoveryId,
+        admitsToLibrary: false,
+      },
+    ])
+
+    const trackIds = [libraryId, discoveryId, trackId]
+    const browseTracks = await loadTracks(trackIds)
+    expect(browseTracks).toHaveLength(trackIds.length)
+    const reads = vi.spyOn(databaseClient, 'execute')
+    const similarTracks = await similarTrackDetails(databaseClient, trackIds)
+    const statementCount = reads.mock.calls.length
+    reads.mockRestore()
+    expect(statementCount).toBe(1)
+    expect(similarTracks.get(libraryId)).toMatchObject({
+      inLibrary: true,
+      dateAdded,
+      playlists: [playlist],
+      scrobbles: 3,
+    })
+    expect(similarTracks.get(discoveryId)).toMatchObject({
+      inLibrary: false,
+      dateAdded: null,
+      playlists: [playlist],
+      scrobbles: 3,
+    })
+    expect(similarTracks.get(trackId)).toMatchObject({
+      playlists: [],
+      scrobbles: 0,
+    })
+    for (const { id, dateAdded, playlists, scrobbles } of browseTracks) {
+      expect(similarTracks.get(id)).toMatchObject({
+        dateAdded,
+        playlists,
+        scrobbles,
+      })
+    }
+  })
 
   it('chooses Spotify tracks by library, then the earliest release that is not a compilation', async () => {
     const shadowTrack = await databaseClient.transaction((tx) =>
