@@ -32,7 +32,8 @@ const connection = {
 }
 const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
 const pool = new pg.Pool({ ...connection, database })
-const databaseClient = drizzle(pool, { schema })
+const logQuery = vi.fn<(query: string, params: unknown[]) => void>()
+const databaseClient = drizzle(pool, { schema, logger: { logQuery } })
 vi.mock('@/lib/db', () => ({
   get db() {
     return databaseClient
@@ -639,7 +640,7 @@ describe('film collections', () => {
     const items: Array<typeof schema.mediaItem.$inferInsert> = Array.from(
       { length: 205 },
       (_, index) => ({
-        id: `batch-film-${index}`,
+        id: `batch-film-${String(index).padStart(3, '0')}`,
         slug: `batch-film-${index}`,
         title: `Batch film ${index}`,
         mediaType: 'film',
@@ -664,7 +665,7 @@ describe('film collections', () => {
                   })),
                 },
               }
-            : {},
+            : { 'plugin.fixture.details': { collections: [] } },
       }),
     )
     try {
@@ -911,3 +912,249 @@ describe('album collection memberships', () => {
     }
   })
 })
+
+describe('album collection directory paging', () => {
+  const browseQuery = AlbumCollectionBrowseQuerySchema.parse
+  const search = { q: 'test directory', size: 2 }
+
+  beforeAll(async () => {
+    const imported: Omit<typeof schema.playlist.$inferInsert, 'id' | 'name'> = {
+      kind: 'collection',
+      addedToLibrary: true,
+      catalogProvider: 'discogs',
+      checkedAt: new Date('2026-01-01'),
+    }
+    const skipped = Array.from({ length: 128 }, (_, index) => {
+      const rank = String(index).padStart(3, '0')
+      return {
+        ...imported,
+        id: `directory-${rank}`,
+        name: `Test directory ${rank}`,
+        createdAt: new Date('2025-01-01'),
+      }
+    })
+    await databaseClient.insert(schema.playlist).values([
+      ...skipped,
+      {
+        ...imported,
+        id: 'directory-zero',
+        name: 'Test directory Anchor',
+        createdAt: new Date('2024-06-01'),
+      },
+      {
+        ...imported,
+        id: 'directory-tie-b',
+        name: 'Test directory ECHO',
+        createdAt: new Date('2024-01-01'),
+      },
+      {
+        ...imported,
+        id: 'directory-tie-a',
+        name: 'Test directory Echo',
+        createdAt: new Date('2024-01-01'),
+      },
+      {
+        ...imported,
+        id: 'directory-larger',
+        name: 'Test directory Foxtrot',
+        createdAt: new Date('2023-01-01'),
+      },
+      {
+        ...imported,
+        id: 'directory-discovered-match',
+        name: 'Test directory Discovery match',
+        addedToLibrary: false,
+      },
+      {
+        ...imported,
+        id: 'directory-discovered-other',
+        name: 'Test directory Discovery other',
+        addedToLibrary: false,
+      },
+    ])
+
+    const outside = ['directory-found-album', 'directory-other-album']
+    await databaseClient.insert(schema.mediaItem).values(
+      outside.map((id) => ({
+        id,
+        slug: id,
+        title: id,
+        mediaType: 'album',
+        inLibrary: false,
+      })),
+    )
+    await databaseClient
+      .insert(schema.album)
+      .values(outside.map((mediaItemId) => ({ mediaItemId })))
+    await databaseClient.insert(schema.playlistItem).values([
+      ...skipped.map(({ id }) => ({ playlistId: id, mediaItemId: 'album' })),
+      { playlistId: 'directory-tie-a', mediaItemId: 'album' },
+      { playlistId: 'directory-tie-b', mediaItemId: 'album' },
+      { playlistId: 'directory-larger', mediaItemId: 'album' },
+      { playlistId: 'directory-larger', mediaItemId: 'album-beta' },
+      { playlistId: 'directory-larger', mediaItemId: 'album-hidden' },
+      {
+        playlistId: 'directory-discovered-match',
+        mediaItemId: 'directory-found-album',
+      },
+      {
+        playlistId: 'directory-discovered-match',
+        mediaItemId: 'directory-other-album',
+      },
+      {
+        playlistId: 'directory-discovered-other',
+        mediaItemId: 'directory-other-album',
+      },
+    ])
+    const observations = [
+      { targetKind: 'collection', targetId: 'directory-discovered-match' },
+      {
+        targetKind: 'album',
+        targetId: 'directory-found-album',
+        mediaItemId: 'directory-found-album',
+      },
+    ]
+    await databaseClient.insert(schema.catalogObservation).values([
+      ...observations.flatMap((target) =>
+        ['provider-result', 'catalog-search'].map((operation) => ({
+          ...target,
+          id: `${target.targetId}-${operation}`,
+          provider: 'fixture',
+          operation,
+        })),
+      ),
+      ...[
+        { targetKind: 'collection', targetId: 'directory-discovered-other' },
+        {
+          targetKind: 'album',
+          targetId: 'directory-other-album',
+          mediaItemId: 'directory-other-album',
+        },
+      ].map((target) => ({
+        ...target,
+        id: `${target.targetId}-catalog-search`,
+        provider: 'fixture',
+        operation: 'catalog-search',
+      })),
+    ])
+    await pool.query('analyze playlist, playlist_item, media_item, album')
+  })
+
+  it.each([
+    ['name', 'asc'],
+    ['createdAt', 'desc'],
+    ['albumCount', 'asc'],
+  ])(
+    'preserves deep pages, ties and zero counts sorted by %s %s',
+    async (sortBy, direction) => {
+      const query = browseQuery({ ...search, sortBy, direction, page: 65 })
+      logQuery.mockClear()
+      const first = await listAlbumCollectionBrowsePage(query)
+      expect(logQuery).toHaveBeenCalledOnce()
+      expect(first).toMatchObject({
+        page: 65,
+        size: 2,
+        hasMore: true,
+        items: [
+          sortBy === 'albumCount'
+            ? { id: 'directory-127', albumCount: 1, inLibrary: true }
+            : { id: 'directory-zero', albumCount: 0, inLibrary: true },
+          { id: 'directory-tie-a', albumCount: 1 },
+        ],
+      })
+      expect(first).not.toHaveProperty('totalCount')
+      if (sortBy !== 'albumCount') {
+        const statement = logQuery.mock.calls[0]
+        if (!statement) throw new Error('Missing album collection page query')
+        await expectPageSizedCountWork(query.size, ...statement)
+      }
+      expect(
+        await listAlbumCollectionBrowsePage({ ...query, page: 66 }),
+      ).toMatchObject({
+        hasMore: false,
+        items: [
+          { id: 'directory-tie-b', albumCount: 1 },
+          { id: 'directory-larger', albumCount: 2 },
+        ],
+      })
+      const beyondEnd = { ...query, page: 67 }
+      expect(await listAlbumCollectionBrowsePage(beyondEnd)).toMatchObject({
+        page: 67,
+        hasMore: false,
+        items: [],
+      })
+      expect(await countAlbumCollections(beyondEnd)).toEqual({
+        totalCount: 132,
+      })
+    },
+  )
+
+  it('keeps scope, origin predicates and member counts consistent across the directory and totals', async () => {
+    const all = browseQuery({
+      q: 'DIRECTORY DISCOVERY',
+      libraryScope: 'all',
+      sortBy: 'albumCount',
+      direction: 'desc',
+    })
+    expect(await listAlbumCollectionBrowsePage(all)).toMatchObject({
+      hasMore: false,
+      items: [
+        { id: 'directory-discovered-match', albumCount: 2, inLibrary: false },
+        { id: 'directory-discovered-other', albumCount: 1, inLibrary: false },
+      ],
+    })
+    expect(await countAlbumCollections(all)).toEqual({ totalCount: 2 })
+    const outside = browseQuery({
+      ...all,
+      libraryScope: 'outside',
+      discoverySources: 'provider-result,catalog-search',
+      discoverySourceMode: 'all',
+      size: 1,
+    })
+    expect(await listAlbumCollectionBrowsePage(outside)).toMatchObject({
+      hasMore: false,
+      items: [{ id: 'directory-discovered-match', albumCount: 1 }],
+    })
+    expect(await countAlbumCollections(outside)).toEqual({ totalCount: 1 })
+  })
+})
+
+const collectionPlanRowsSchema = z.array(
+  z.object({
+    'QUERY PLAN': z.array(z.object({ Plan: z.unknown() })),
+  }),
+)
+const collectionPlanNodeSchema = z.object({
+  'Node Type': z.string(),
+  'Actual Rows': z.number(),
+  'Actual Loops': z.number(),
+  Output: z.array(z.string()).default([]),
+  Plans: z.array(z.unknown()).default([]),
+})
+
+function memberCountResults(plan: unknown): number[] {
+  const node = collectionPlanNodeSchema.parse(plan)
+  const counts =
+    node['Node Type'] === 'Aggregate' && node.Output.includes('count(*)')
+      ? [Math.max(node['Actual Rows'], node['Actual Loops'])]
+      : []
+  return [...counts, ...node.Plans.flatMap(memberCountResults)]
+}
+
+async function expectPageSizedCountWork(
+  size: number,
+  statement: string,
+  parameters: unknown[],
+) {
+  const result = await pool.query(
+    `explain (analyze, verbose, timing off, format json) ${statement}`,
+    parameters,
+  )
+  const plan = collectionPlanRowsSchema.parse(result.rows)[0]?.['QUERY PLAN'][0]
+    ?.Plan
+  const countResults = memberCountResults(plan)
+  expect(countResults).not.toHaveLength(0)
+  // An inner aggregate can replay its page-sized groups for each outer row.
+  // Neither the groups per pass nor the passes may grow with the skipped rows.
+  expect(Math.max(...countResults)).toBeLessThanOrEqual(size + 1)
+}

@@ -2,9 +2,11 @@ import {
   and,
   asc,
   eq,
+  exists,
   gt,
   inArray,
   notExists,
+  or,
   sql,
   type SQL,
   type SQLWrapper,
@@ -72,6 +74,43 @@ export async function getStoredDiscogsTagPayloads(mediaIds: string[]) {
 
 const COLLECTION_PAYLOAD_BATCH = 100
 const legacyCollectionProviders = ['legacy-record', 'legacy-browser']
+
+function collectionPayloadProviders(readers: readonly MediaProviderPlugin[]) {
+  return [
+    ...legacyCollectionProviders,
+    ...readers.map((plugin) => plugin.manifest.id),
+  ]
+}
+
+/** A cheap eligibility check before loading batches of optional source evidence. */
+export function possibleCollectionSource(
+  id: SQLWrapper,
+  metadata: SQLWrapper,
+  detailMetadata: SQLWrapper,
+  plugins: readonly MediaProviderPlugin[],
+) {
+  const readers = plugins.filter((plugin) => plugin.readStoredCollections)
+  const providers = collectionPayloadProviders(readers)
+  return or(
+    sql`${metadata} @? '$.*.collections'`,
+    sql`${detailMetadata} @? '$.*.collections'`,
+    ...[providerCurrentState, providerSnapshot].map((table) =>
+      readers.length
+        ? exists(
+            db
+              .select({ id: table.id })
+              .from(table)
+              .where(
+                and(
+                  eq(table.mediaItemId, id),
+                  inArray(table.provider, providers),
+                ),
+              ),
+          )
+        : undefined,
+    ),
+  )
+}
 
 export function matchingCollectionNames(field: SQL, names: readonly string[]) {
   // Membership keys use JavaScript lowercasing. Retain Unicode candidates for
@@ -218,10 +257,7 @@ export async function getCollectionSourceLinksForItems(
   if (readers.length) {
     // Read existing payloads only. Do not normalize/write media or request a scrape.
     const ids = [...linksByItem.keys()]
-    const providers = [
-      ...legacyCollectionProviders,
-      ...readers.map((plugin) => plugin.manifest.id),
-    ]
+    const providers = collectionPayloadProviders(readers)
     for (
       let offset = 0;
       offset < ids.length;

@@ -39,6 +39,7 @@ import { catalogScopeCondition } from './catalog-scope'
 import {
   getCollectionSourceLinksForItems,
   matchingCollectionNames,
+  possibleCollectionSource,
 } from './source-navigation'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
@@ -197,11 +198,11 @@ async function collectionLinks(
 ) {
   const links = new Map<string, SourceNavigationLink[]>()
   if (!collections.length) return links
+  const plugins = await listLoadedScrapePlugins()
   const native = collections.filter(
     (row) => row.catalogProvider && row.catalogExternalId,
   )
   if (native.length) {
-    const plugins = await listLoadedScrapePlugins()
     const discogsIds = native
       .filter((row) => row.catalogProvider === 'discogs')
       .map((row) => row.id)
@@ -251,6 +252,12 @@ async function collectionLinks(
   const detail = mediaType === 'album' ? album : film
   const collectionIds = [...names.keys()]
   const collectionNames = [...new Set(names.values())]
+  const possibleSource = possibleCollectionSource(
+    mediaItem.id,
+    mediaItem.metadata,
+    detail.metadata,
+    plugins.filter((plugin) => plugin.manifest.mediaTypes.includes(mediaType)),
+  )
   let after: string | undefined
   do {
     const members = await collectionMembers(mediaType, {
@@ -260,6 +267,7 @@ async function collectionLinks(
         and(
           inArray(playlistItem.playlistId, collectionIds),
           visibleMember(mediaType, scope),
+          possibleSource,
           after ? gt(mediaItem.id, after) : undefined,
         ),
       )
@@ -370,30 +378,72 @@ async function listCollectionBrowsePage(
   mediaType: CollectionMediaType,
   query: FilmCollectionBrowseQuery | AlbumCollectionBrowseQuery,
 ) {
-  const memberCount = collectionItemCount(mediaType, query)
-  const name = sql`lower(${playlist.name})`
-  const sortColumns = {
-    name,
-    albumCount: memberCount,
-    filmCount: memberCount,
-    createdAt: playlist.createdAt,
-  }
+  const countSort =
+    query.sortBy === 'albumCount' || query.sortBy === 'filmCount'
+  const offset = (query.page - 1) * query.size
+  const limit = query.size + 1
   const direction = query.direction === 'asc' ? sql`asc` : sql`desc`
-  const rows = await db
+  function order(
+    columns: { name: SQLWrapper; createdAt: SQLWrapper; id: SQLWrapper },
+    sortCount?: SQL,
+  ) {
+    const name = sql`lower(${columns.name})`
+    const primary =
+      sortCount ?? (query.sortBy === 'createdAt' ? columns.createdAt : name)
+    return [
+      sql`${primary} ${direction}`,
+      ...(query.sortBy === 'name' ? [] : [name]),
+      asc(columns.id),
+    ]
+  }
+  const matching = db
     .select({
       ...collectionColumns,
-      memberCount,
-      inLibrary: collectionMemberStatus(mediaType),
+      inLibrary: collectionMemberStatus(mediaType).as('in_library'),
     })
     .from(playlist)
     .where(matchingCollections(mediaType, query))
-    .orderBy(
-      sql`${sortColumns[query.sortBy]} ${direction}`,
-      ...(query.sortBy === 'name' ? [] : [name]),
-      asc(playlist.id),
-    )
-    .limit(query.size + 1)
-    .offset((query.page - 1) * query.size)
+  // Name and date pages need member counts only after their offset has been applied.
+  const candidates = db.$with('candidates').as(
+    countSort
+      ? matching
+      : matching
+          .orderBy(...order(playlist))
+          .limit(limit)
+          .offset(offset),
+  )
+  const members = collectionMembers(mediaType, {
+    collectionId: playlistItem.playlistId,
+  })
+    .where(visibleMember(mediaType, query))
+    .as('visible_members')
+  const counts = db
+    .select({
+      collectionId: members.collectionId,
+      memberCount: count().as('member_count'),
+    })
+    .from(members)
+    .innerJoin(candidates, eq(candidates.id, members.collectionId))
+    .groupBy(members.collectionId)
+    .as('member_counts')
+  const memberCount = sql<number>`coalesce(${counts.memberCount}, 0)`.mapWith(
+    Number,
+  )
+  const ordered = db
+    .with(candidates)
+    .select({
+      id: candidates.id,
+      name: candidates.name,
+      createdAt: candidates.createdAt,
+      catalogProvider: candidates.catalogProvider,
+      catalogExternalId: candidates.catalogExternalId,
+      inLibrary: candidates.inLibrary,
+      memberCount,
+    })
+    .from(candidates)
+    .leftJoin(counts, eq(counts.collectionId, candidates.id))
+    .orderBy(...order(candidates, countSort ? memberCount : undefined))
+  const rows = await (countSort ? ordered.limit(limit).offset(offset) : ordered)
   const page = rows.slice(0, query.size)
   const links =
     query.includeSources === 'true'
