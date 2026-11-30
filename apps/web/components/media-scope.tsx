@@ -3,6 +3,8 @@
 import {
   Fragment,
   useEffect,
+  useLayoutEffect,
+  useRef,
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
@@ -101,8 +103,20 @@ export function LibrarySelector() {
   const path = usePathname()
   const params = useSearchParams()
   const view = useRailLibraryView()
+  const select = useRef<HTMLSelectElement>(null)
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    if (mounted.current) return
+    mounted.current = true
+    // The browser can accept a choice on the server-rendered Search page
+    // before React attaches onChange. Honour the value it kept.
+    if (!isStartPath(path)) return
+    const picked = parseLibraryView(select.current?.value ?? null)
+    if (picked) router.push(switchLibraryHref(path, params.toString(), picked))
+  }, [path, params, router])
   return (
     <select
+      ref={select}
       aria-label="Library"
       className="ds-select ds-library"
       data-size="md"

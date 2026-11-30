@@ -1,6 +1,6 @@
 // Signed-in production check: opens Tracks Browse in the table view with a
 // dedicated owner session and measures the time from navigation start to the
-// first visible track row. Fails over the limit or when the session is refused.
+// first visible track row, then checks the start page's library selector.
 import { createRequire } from 'node:module'
 import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -50,6 +50,7 @@ try {
     },
   ])
   const page = await context.newPage()
+  page.setDefaultTimeout(limitMs * 3)
   await page.goto(`${origin}${path}`, {
     waitUntil: 'commit',
     timeout: limitMs * 3,
@@ -74,10 +75,23 @@ try {
     { polling: 'raf', timeout: limitMs * 3 },
   )
   result = await handle.jsonValue()
+  if (!result.signedOut && result.ms <= limitMs) {
+    failure =
+      'Choosing Tracks on the Search start page did not open Tracks Browse.'
+    await page.goto(`${origin}/search`, { waitUntil: 'commit' })
+    await page
+      .getByRole('combobox', { name: 'Library', exact: true })
+      .selectOption('track')
+    await page.waitForURL((url) => url.pathname === '/tracks')
+    await page
+      .getByRole('combobox', { name: 'Search and filter library' })
+      .waitFor()
+    failure = undefined
+  }
 } catch (error) {
   // Report only the error class: messages can echo request details.
   const name = error instanceof Error ? error.name : 'Error'
-  failure = `Tracks Browse showed no rows within ${(limitMs * 3) / 1000} s (${name}).`
+  failure ??= `Tracks Browse showed no rows within ${(limitMs * 3) / 1000} s (${name}).`
 } finally {
   await browser.close().catch(() => undefined)
 }
@@ -93,3 +107,4 @@ if (process.env.GITHUB_STEP_SUMMARY)
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`)
 if (result.ms > limitMs) fail(line)
 process.stdout.write(`${line}\n`)
+process.stdout.write('Choosing Tracks on Search opened Tracks Browse.\n')
