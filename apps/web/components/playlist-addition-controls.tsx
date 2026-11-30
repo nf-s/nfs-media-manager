@@ -53,6 +53,22 @@ type Addition = { playlistId: string; job: SpotifyPlaylistJob }
 type PlaylistMediaType = 'album' | 'track'
 type AdditionReceipt = { jobId: string; label: string }
 
+type SpotifyPlaylistActions = {
+  busy: (playlistId: string) => boolean
+  onChoose: (
+    playlist: PlaylistSummary,
+    onQueued?: (addition: Addition) => void,
+  ) => void
+}
+
+type SpotifyPlaylistControl = {
+  action: ReactNode
+  notice: ReactNode
+  receipt?: AdditionReceipt
+  destinations?: SpotifyPlaylistActions
+  pendingDestination?: string
+}
+
 /** Playlists with more entries than this get a filter in the picker. */
 const FILTER_THRESHOLD = 8
 const PICKER_PAGE_SIZE = 25
@@ -314,7 +330,7 @@ export function useAddToPlaylist(
   id: string,
   additions: Addition[],
   playlists: PlaylistSummary[] | undefined,
-): { action: ReactNode; notice: ReactNode; receipt?: AdditionReceipt } {
+): SpotifyPlaylistControl {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
   const account = useQuery({
@@ -477,7 +493,16 @@ export function useAddToPlaylist(
                     : addition?.job.status === 'succeeded'
                       ? { phase: 'done', label: 'Added on Spotify' }
                       : undefined
+  const destinations: SpotifyPlaylistActions = {
+    busy: (playlistId) => active.has(playlistId),
+    onChoose: (playlist, onQueued) => {
+      if (!active.has(playlist.id))
+        add.mutate(playlist, { onSuccess: onQueued })
+    },
+  }
   return {
+    destinations,
+    pendingDestination: add.isPending ? add.variables.id : undefined,
     receipt:
       addition && feedback && !add.isPending && !add.isError
         ? { jobId: addition.job.jobId, label: feedback.label }
@@ -485,10 +510,7 @@ export function useAddToPlaylist(
     action: (
       <PlaylistPicker
         mediaType={mediaType}
-        busy={(playlistId) => active.has(playlistId)}
-        onChoose={(playlist) => {
-          if (!active.has(playlist.id)) add.mutate(playlist)
-        }}
+        {...destinations}
         feedback={feedback}
         destination={add.variables?.name}
       />
@@ -517,8 +539,6 @@ function PlaylistPicker({
   feedback?: ButtonFeedback
   destination?: string
 }) {
-  const { apiBaseUrl } = useConfig()
-  const importHref = scopedHref('/imports/spotify-playlists', mediaType)
   const id = useId()
   const titleId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
@@ -526,54 +546,8 @@ function PlaylistPicker({
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const name = useDeferredValue(search.trim())
-  const scope = { acceptsAdditions: 'true', ...(name ? { name } : {}) }
-  const count = useQuery({
-    queryKey: ['playlists', 'picker-count', name],
-    enabled: open,
-    retry: false,
-    queryFn: ({ signal }) =>
-      fetchApiData(
-        apiBaseUrl,
-        `/api/v1/playlists/browse-count?${new URLSearchParams(scope)}`,
-        BrowseCountSchema,
-        { signal },
-      ),
-  })
-  const choices = useVirtualTable({
-    queryKey: ['playlists', 'picker', name],
-    enabled: open,
-    pageSize: PICKER_PAGE_SIZE,
-    rowHeight: 32,
-    headerHeight: 0,
-    totalCount: count.data?.totalCount,
-    loadPage: async (page, size, signal) => {
-      const params = new URLSearchParams({
-        ...scope,
-        page: String(page),
-        size: String(size),
-      })
-      const result = await fetchApiData(
-        apiBaseUrl,
-        `/api/v1/playlists/browse-page?${params}`,
-        PlaylistBrowsePageSchema,
-        { signal },
-      )
-      return {
-        ...result,
-        totalCount:
-          page === 1 && !result.hasMore ? result.items.length : undefined,
-      }
-    },
-  })
-  const conflict = choices.conflictingPage
-  const refetchCount = count.refetch
-  useEffect(() => {
-    if (open && conflict !== undefined)
-      void refetchCount({ cancelRefetch: false })
-  }, [open, conflict, refetchCount])
-  const countError =
-    count.isError && (!choices.hasTotal || conflict !== undefined)
-  const failed = choices.isError || countError
+  const matches = useSpotifyPlaylistMatches(open, name)
+  const { choices, failed } = matches
   useEffect(() => {
     if (!open) return
     panel.current?.focus({ preventScroll: true })
@@ -658,93 +632,216 @@ function PlaylistPicker({
             onChange={(event) => setSearch(event.target.value)}
           />
         )}
-        {failed && (
-          <Notice
-            tone="danger"
-            action={
-              <ReadButton
-                size="xs"
-                read={() =>
-                  Promise.all([choices.retry(), countError && count.refetch()])
-                }
-              >
-                Retry
-              </ReadButton>
-            }
-          >
-            Could not load playlists.
-          </Notice>
-        )}
-        {choices.hasTotal && choices.total === 0 && !failed ? (
-          name ? (
-            <p className="ds-help">No playlists match this filter.</p>
-          ) : (
-            <p className="ds-help">
-              No imported playlist accepts{' '}
-              {mediaType === 'album' ? 'albums' : 'tracks'}.{' '}
-              {mediaType === 'album' ? 'Albums' : 'Tracks'} can be added to
-              imported Spotify playlists the account owns or collaborates on.{' '}
-              <Link href={importHref}>Import playlists</Link>
-            </p>
-          )
-        ) : (
-          <div
-            className="dtl-pop-list"
-            ref={choices.scroller}
-            onScroll={choices.onScroll}
-            role="region"
-            aria-label="Available playlists"
-            aria-busy={!choices.hasTotal || choices.isFetching}
-            tabIndex={0}
-            data-inspector-scroll=""
-          >
-            <ul role="list">
-              {choices.padTop > 0 && (
-                <li aria-hidden="true" style={{ height: choices.padTop }} />
-              )}
-              {choices.slots.map(({ index, item: playlist }) =>
-                playlist ? (
-                  <li
-                    key={index}
-                    style={{ height: choices.rowHeight }}
-                    aria-posinset={index + 1}
-                    aria-setsize={choices.hasTotal ? choices.total : undefined}
-                  >
-                    <button
-                      type="button"
-                      className="ds-menu-item"
-                      disabled={busy(playlist.id)}
-                      title={playlist.name}
-                      onClick={() => {
-                        close()
-                        onChoose(playlist)
-                      }}
-                    >
-                      <span className="ds-truncate">{playlist.name}</span>
-                      <span className="ds-muted">
-                        {formatCount(playlist.trackCount)}{' '}
-                        {playlist.trackCount === 1 ? 'track' : 'tracks'}
-                      </span>
-                    </button>
-                  </li>
-                ) : (
-                  <li
-                    key={index}
-                    className="dtl-pop-placeholder"
-                    aria-hidden="true"
-                    style={{ height: choices.rowHeight }}
-                  >
-                    <Skeleton width="70%" height={12} />
-                  </li>
-                ),
-              )}
-              {choices.padBottom > 0 && (
-                <li aria-hidden="true" style={{ height: choices.padBottom }} />
-              )}
-            </ul>
-          </div>
-        )}
+        <SpotifyPlaylistResults
+          matches={matches}
+          mediaType={mediaType}
+          name={name}
+          busy={busy}
+          onChoose={(playlist) => {
+            close()
+            onChoose(playlist)
+          }}
+        />
       </div>
+    </>
+  )
+}
+
+function useSpotifyPlaylistMatches(
+  open: boolean,
+  name: string,
+  rowHeight = 32,
+) {
+  const { apiBaseUrl } = useConfig()
+  const scope = { acceptsAdditions: 'true', ...(name ? { name } : {}) }
+  const count = useQuery({
+    queryKey: ['playlists', 'picker-count', name],
+    enabled: open,
+    retry: false,
+    queryFn: ({ signal }) =>
+      fetchApiData(
+        apiBaseUrl,
+        `/api/v1/playlists/browse-count?${new URLSearchParams(scope)}`,
+        BrowseCountSchema,
+        { signal },
+      ),
+  })
+  const choices = useVirtualTable({
+    queryKey: ['playlists', 'picker', name],
+    enabled: open,
+    pageSize: PICKER_PAGE_SIZE,
+    rowHeight,
+    headerHeight: 0,
+    totalCount: count.data?.totalCount,
+    loadPage: async (page, size, signal) => {
+      const params = new URLSearchParams({
+        ...scope,
+        page: String(page),
+        size: String(size),
+      })
+      const result = await fetchApiData(
+        apiBaseUrl,
+        `/api/v1/playlists/browse-page?${params}`,
+        PlaylistBrowsePageSchema,
+        { signal },
+      )
+      return {
+        ...result,
+        totalCount:
+          page === 1 && !result.hasMore ? result.items.length : undefined,
+      }
+    },
+  })
+  const conflict = choices.conflictingPage
+  const refetchCount = count.refetch
+  useEffect(() => {
+    if (open && conflict !== undefined)
+      void refetchCount({ cancelRefetch: false })
+  }, [open, conflict, refetchCount])
+  const countError =
+    count.isError && (!choices.hasTotal || conflict !== undefined)
+  const failed = choices.isError || countError
+  return {
+    choices,
+    failed,
+    retry: () => Promise.all([choices.retry(), countError && count.refetch()]),
+  }
+}
+
+export function AlbumSpotifyPlaylistResults({
+  name,
+  rowHeight,
+  pendingDestination,
+  busy,
+  onChoose,
+}: SpotifyPlaylistActions & {
+  name: string
+  rowHeight: number
+  pendingDestination?: string
+}) {
+  const matches = useSpotifyPlaylistMatches(true, name, rowHeight)
+  return (
+    <SpotifyPlaylistResults
+      matches={matches}
+      mediaType="album"
+      name={name}
+      busy={busy}
+      onChoose={onChoose}
+      inAlbumPicker
+      pendingDestination={pendingDestination}
+    />
+  )
+}
+
+function SpotifyPlaylistResults({
+  matches: { choices, failed, retry },
+  mediaType,
+  name,
+  busy,
+  onChoose,
+  inAlbumPicker = false,
+  pendingDestination,
+}: SpotifyPlaylistActions & {
+  matches: ReturnType<typeof useSpotifyPlaylistMatches>
+  mediaType: PlaylistMediaType
+  name: string
+  inAlbumPicker?: boolean
+  pendingDestination?: string
+}) {
+  const importHref = scopedHref('/imports/spotify-playlists', mediaType)
+  return (
+    <>
+      {failed && (
+        <Notice
+          tone="danger"
+          action={
+            <ReadButton size="xs" read={retry}>
+              Retry
+            </ReadButton>
+          }
+        >
+          Could not load playlists.
+        </Notice>
+      )}
+      {choices.hasTotal && choices.total === 0 && !failed ? (
+        name ? (
+          <p className="ds-help">
+            {inAlbumPicker
+              ? 'No matching Spotify playlists.'
+              : 'No playlists match this filter.'}
+          </p>
+        ) : (
+          <p className="ds-help">
+            No imported playlist accepts{' '}
+            {mediaType === 'album' ? 'albums' : 'tracks'}.{' '}
+            {mediaType === 'album' ? 'Albums' : 'Tracks'} can be added to
+            imported Spotify playlists the account owns or collaborates on.{' '}
+            <Link href={importHref}>Import playlists</Link>
+          </p>
+        )
+      ) : (
+        <div
+          className="dtl-pop-list"
+          ref={choices.scroller}
+          onScroll={choices.onScroll}
+          role="region"
+          aria-label={
+            inAlbumPicker ? 'Spotify playlists' : 'Available playlists'
+          }
+          aria-busy={!choices.hasTotal || choices.isFetching}
+          tabIndex={0}
+          data-inspector-scroll=""
+        >
+          <ul role="list">
+            {choices.padTop > 0 && (
+              <li aria-hidden="true" style={{ height: choices.padTop }} />
+            )}
+            {choices.slots.map(({ index, item: playlist }) =>
+              playlist ? (
+                <li
+                  key={index}
+                  style={{ height: choices.rowHeight }}
+                  aria-posinset={index + 1}
+                  aria-setsize={choices.hasTotal ? choices.total : undefined}
+                >
+                  <button
+                    type="button"
+                    className="ds-menu-item"
+                    disabled={busy(playlist.id)}
+                    title={playlist.name}
+                    onClick={() => onChoose(playlist)}
+                  >
+                    <span className="ds-truncate">{playlist.name}</span>
+                    <span className="ds-muted">
+                      {pendingDestination === playlist.id ? (
+                        'Requesting addition…'
+                      ) : (
+                        <>
+                          {inAlbumPicker && 'Spotify · '}
+                          {formatCount(playlist.trackCount)}{' '}
+                          {playlist.trackCount === 1 ? 'track' : 'tracks'}
+                        </>
+                      )}
+                    </span>
+                  </button>
+                </li>
+              ) : (
+                <li
+                  key={index}
+                  className="dtl-pop-placeholder"
+                  aria-hidden="true"
+                  style={{ height: choices.rowHeight }}
+                >
+                  <Skeleton width="70%" height={12} />
+                </li>
+              ),
+            )}
+            {choices.padBottom > 0 && (
+              <li aria-hidden="true" style={{ height: choices.padBottom }} />
+            )}
+          </ul>
+        </div>
+      )}
     </>
   )
 }

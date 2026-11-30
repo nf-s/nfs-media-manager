@@ -31,6 +31,11 @@ import { ReadButton } from './read-button'
 import { useConfig } from './providers'
 import { useAnchoredPopover } from './action-menu'
 import { useReportResult } from './result-line'
+import {
+  AlbumSpotifyPlaylistResults,
+  useAddToPlaylist,
+  usePlaylistAdditions,
+} from './playlist-addition-controls'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import {
   addLibraryPlaylistEntries,
@@ -95,6 +100,7 @@ export function LibraryPlaylistPicker({
   showOnMount = false,
   suggestedName = '',
   excludePlaylistId,
+  spotifyAlbumId,
   onOpenChange,
   onAdded,
 }: {
@@ -107,6 +113,8 @@ export function LibraryPlaylistPicker({
   suggestedName?: string
   /** The playlist being viewed, which is left out. */
   excludePlaylistId?: string
+  /** Album details also offer writable imported Spotify playlists. */
+  spotifyAlbumId?: string
   onOpenChange?: (open: boolean) => void
   /** After the items were added, as when a selection is cleared. */
   onAdded?: () => void
@@ -135,6 +143,16 @@ export function LibraryPlaylistPicker({
     close()
   }
   if (!host) return null
+  const content = {
+    subject,
+    panel,
+    headingId,
+    touch: sheet,
+    suggestedName,
+    excludePlaylistId,
+    close,
+    onAdded,
+  }
   return createPortal(
     <div
       id={panelId}
@@ -153,18 +171,12 @@ export function LibraryPlaylistPicker({
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
     >
-      {open && (
-        <PickerContent
-          subject={subject}
-          panel={panel}
-          headingId={headingId}
-          touch={sheet}
-          suggestedName={suggestedName}
-          excludePlaylistId={excludePlaylistId}
-          close={close}
-          onAdded={onAdded}
-        />
-      )}
+      {open &&
+        (spotifyAlbumId ? (
+          <AlbumPickerContent {...content} albumId={spotifyAlbumId} />
+        ) : (
+          <PickerContent {...content} />
+        ))}
     </div>,
     host,
   )
@@ -223,6 +235,65 @@ export function AddToPlaylistButton({
   )
 }
 
+type PickerContentProps = {
+  subject: PlaylistSubject
+  panel: RefObject<HTMLDivElement | null>
+  headingId: string
+  touch: boolean
+  suggestedName: string
+  excludePlaylistId?: string
+  close: () => void
+  onAdded?: () => void
+}
+
+function AlbumPickerContent({
+  albumId,
+  ...content
+}: PickerContentProps & { albumId: string }) {
+  const report = useReportResult()
+  const { additionList, playlists } = usePlaylistAdditions('album', albumId)
+  const spotify = useAddToPlaylist(
+    'album',
+    albumId,
+    additionList,
+    playlists.data,
+  )
+  const destinations = spotify.destinations
+  return (
+    <PickerContent
+      {...content}
+      spotifyPending={Boolean(spotify.pendingDestination)}
+      spotifyResults={(name, rowHeight, busy) => (
+        <>
+          <div className="ds-pop-head">Spotify playlists</div>
+          {spotify.notice}
+          {!destinations && !spotify.notice && <Skeleton />}
+          {destinations && (
+            <AlbumSpotifyPlaylistResults
+              name={name}
+              rowHeight={rowHeight}
+              pendingDestination={spotify.pendingDestination}
+              busy={(id) => busy || destinations.busy(id)}
+              onChoose={(playlist) =>
+                destinations.onChoose(playlist, ({ job }) => {
+                  report({
+                    text: `${job.status === 'running' ? 'Adding' : 'Queued'} “${content.subject.title}” for “${playlist.name}” on Spotify.`,
+                    action: {
+                      label: 'Open job',
+                      href: `/jobs/${encodeURIComponent(job.jobId)}`,
+                    },
+                  })
+                  content.close()
+                })
+              }
+            />
+          )}
+        </>
+      )}
+    />
+  )
+}
+
 function PickerContent({
   subject,
   panel,
@@ -232,15 +303,11 @@ function PickerContent({
   excludePlaylistId,
   close,
   onAdded,
-}: {
-  subject: PlaylistSubject
-  panel: RefObject<HTMLDivElement | null>
-  headingId: string
-  touch: boolean
-  suggestedName: string
-  excludePlaylistId?: string
-  close: () => void
-  onAdded?: () => void
+  spotifyResults,
+  spotifyPending,
+}: PickerContentProps & {
+  spotifyResults?: (name: string, rowHeight: number, busy: boolean) => ReactNode
+  spotifyPending?: boolean
 }) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
@@ -351,7 +418,11 @@ function PickerContent({
       if (playlistNameTaken(error)) setTakenName(playlistName.toLowerCase())
     },
   })
-  const busy = add.isPending || check.isPending || create.isPending
+  const busy =
+    add.isPending ||
+    check.isPending ||
+    create.isPending ||
+    Boolean(spotifyPending)
 
   function choose(playlist: LibraryPlaylistSummary) {
     if (busy) return
@@ -452,6 +523,7 @@ function PickerContent({
       search={search}
       onSearch={setSearch}
     >
+      {spotifyResults && <div className="ds-pop-head">Library playlists</div>}
       {choices.isError ? (
         <Notice
           tone="danger"
@@ -508,9 +580,14 @@ function PickerContent({
           <div aria-hidden="true" style={{ height: choices.padBottom }} />
         )}
         {q && choices.hasTotal && choices.total === 0 && (
-          <p className="ds-sortpop-none">No playlist matches</p>
+          <p className="ds-sortpop-none">
+            {spotifyResults
+              ? 'No matching library playlists.'
+              : 'No playlist matches'}
+          </p>
         )}
       </div>
+      {spotifyResults?.(q, rowHeight, busy)}
     </PickerListStep>
   )
 }
