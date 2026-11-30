@@ -39,6 +39,7 @@ import {
 import { createProviderRequest } from './provider-requests'
 import { saveProviderResponseCapture } from './provider-response-history'
 import { publishAlbumCollectionScan } from './album-collection-publish'
+import { orderedCollectionMembers } from './album-collection-members'
 
 const inputSchema = z.object({
   collectionId: z.string().min(1).max(200),
@@ -212,6 +213,7 @@ export function checkCollectionPages(
   const torrents = new Set<string>()
   let declaredTotal: number | undefined
   for (const [index, page] of pages.entries()) {
+    const members = orderedCollectionMembers(page)
     if (
       page.externalId !== externalId ||
       page.page !== index + 1 ||
@@ -220,8 +222,8 @@ export function checkCollectionPages(
       page.referenceType !== first.referenceType ||
       page.name !== first.name ||
       page.page > Math.max(1, page.pages) ||
-      (!page.groups.length && page.pages > 1) ||
-      (!page.pages && page.groups.length)
+      (!members.length && page.pages > 1) ||
+      (!page.pages && members.length)
     )
       throw new Error('Collection pagination changed or is incomplete.')
     if (
@@ -236,7 +238,7 @@ export function checkCollectionPages(
         throw new Error('Collection torrent total changed during the scan.')
       declaredTotal = page.totalTorrents
     }
-    for (const group of page.groups) {
+    for (const group of members) {
       if (
         ids.has(group.externalId) ||
         (first.groupIds && first.groupIds[ids.size] !== group.externalId)

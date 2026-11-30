@@ -37,6 +37,7 @@ import {
   scrapeJob,
 } from '@/schemas/db'
 import { readAlbumMatchRejectionsForItems } from './album-match-rejections'
+import { orderedCollectionMembers } from './album-collection-members'
 import { matchDiscogsListItems } from './discogs-list-matches'
 import {
   matchesAlbumReleaseReference,
@@ -81,6 +82,7 @@ const releaseSource = z.enum(['spotify', 'musicbrainz', 'discogs'])
 const batchSize = 500
 const countsSchema = z.object({
   groups: z.number().int().nonnegative(),
+  skippedGroups: z.number().int().nonnegative().optional(),
   torrents: z.number().int().nonnegative(),
   matchedLibrary: z.number().int().nonnegative(),
   newShadow: z.number().int().nonnegative(),
@@ -1086,17 +1088,53 @@ export async function publishAlbumCollectionScan(
     throw new Error(
       'The scan pages no longer match the selected collection identity.',
     )
-  const groups = pages.flatMap(({ page, responseId }) =>
-    page.groups.map((group) => ({ group, responseId, page: page.page })),
-  )
-  if (
-    new Set(groups.map(({ group }) => group.externalId)).size !== groups.length
-  )
-    throw new Error('A release group was repeated in the completed scan.')
-  const releases = groups.map((entry, index) => ({
-    ...entry,
-    position: entry.group.position ?? index + 1,
-  }))
+  const releases: GroupEntry[] = []
+  const skipped: CatalogOccurrence[] = []
+  const groupIds = new Set<string>()
+  const torrentIds = new Set<string>()
+  for (const { page, responseId } of pages) {
+    for (const group of orderedCollectionMembers(page)) {
+      if (groupIds.has(group.externalId))
+        throw new Error('A release group was repeated in the completed scan.')
+      groupIds.add(group.externalId)
+      for (const torrent of group.torrents) torrentIds.add(torrent.externalId)
+      const position = groupIds.size
+      if ('pagePosition' in group) {
+        skipped.push({
+          target: { kind: 'collection', id: collectionId },
+          origin: {
+            provider,
+            operation,
+            jobId,
+            subjectKind: 'collection',
+            subjectId: collectionId,
+            relationshipRole: 'skipped-member',
+            occurrenceKey: group.externalId,
+            page: page.page,
+            position,
+            responseId,
+            details: {
+              groupId: group.externalId,
+              reason: group.reason,
+              categoryId: group.categoryId,
+            },
+          },
+        })
+      } else {
+        releases.push({
+          group,
+          page: page.page,
+          position: group.position ?? position,
+          responseId,
+        })
+      }
+    }
+  }
+  const sourceCounts = {
+    groups: groupIds.size,
+    torrents: torrentIds.size,
+    ...(skipped.length ? { skippedGroups: skipped.length } : {}),
+  }
 
   if (releases.some(({ group }) => group.tags?.length)) await lockTagWrites(tx)
   await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
@@ -1112,7 +1150,7 @@ export async function publishAlbumCollectionScan(
       releases.map(({ group }) => group.externalId),
     )
     const memberships = new Map<string, GroupEntry & { id: string }>()
-    const observations: CatalogOccurrence[] = []
+    const observations = skipped
     let needsReview = 0
     for (const entry of releases) {
       const ids = found.get(entry.group.externalId)
@@ -1143,8 +1181,7 @@ export async function publishAlbumCollectionScan(
       })
     }
     const counts = {
-      groups: releases.length,
-      torrents: 0,
+      ...sourceCounts,
       matchedLibrary: memberships.size,
       newShadow: 0,
       reusedShadow: 0,
@@ -1250,12 +1287,7 @@ export async function publishAlbumCollectionScan(
       .onConflictDoNothing()
 
   const counts = {
-    groups: applicable.length,
-    torrents: new Set(
-      applicable.flatMap(({ group }) =>
-        group.torrents.map(({ externalId }) => externalId),
-      ),
-    ).size,
+    ...sourceCounts,
     matchedLibrary: 0,
     newShadow: 0,
     reusedShadow: 0,
@@ -1298,6 +1330,7 @@ export async function publishAlbumCollectionScan(
     },
   )
   await refreshMemberships(tx, input, applicable, observations)
+  observations.push(...skipped)
   observations.push({
     target: { kind: 'collection', id: collectionId },
     origin: {

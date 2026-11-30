@@ -8,6 +8,7 @@ import {
   MediaPluginManifestSchema,
   PluginNormalizedResultSchema,
   type AlbumCollectionGroup,
+  type AlbumCollectionProviderPage,
   type MediaProviderPlugin,
 } from '@repo/media-plugin-sdk'
 import { env } from '@/env'
@@ -126,20 +127,25 @@ async function scan(
   groups: AlbumCollectionGroup[][],
   id = collectionId,
   externalId = 'fixture-list',
+  skippedGroupsByPage: NonNullable<
+    AlbumCollectionProviderPage['skippedGroups']
+  >[] = [],
 ) {
   await databaseClient
     .insert(schema.scrapeJob)
     .values({ id: jobId, provider, scope: {}, options: {} })
+  const totalGroups = groups.flat().length + skippedGroupsByPage.flat().length
   const pages = groups.map((items, index) => ({
     responseId: `${jobId}-receipt-${index + 1}`,
     page: {
       externalId,
       referenceType: 'group',
-      totalGroups: groups.flat().length,
+      totalGroups,
       name: 'Fixture collection',
       page: index + 1,
       pages: groups.length,
       groups: items,
+      skippedGroups: skippedGroupsByPage[index],
     },
   }))
   await databaseClient.insert(schema.providerResponse).values(
@@ -488,6 +494,144 @@ describe('publish album collection scan', () => {
     expect(await members('legacy-cross-list')).toMatchObject([
       { mediaItemId: checked, position: 1 },
     ])
+  })
+
+  it('publishes only albums from mixed and all-skipped collections and replays skip evidence', async () => {
+    const id = 'mixed-list'
+    const jobId = 'scan-mixed'
+    await databaseClient.insert(schema.playlist).values({
+      id,
+      name: 'Mixed source fixture',
+      kind: 'collection',
+    })
+    const originalMedia = await databaseClient.$count(schema.mediaItem)
+    const publish = await scan(
+      jobId,
+      [
+        [
+          group('mixed-a', 'Mixed Record A'),
+          group('mixed-b', 'Mixed Record B'),
+        ],
+        [group('mixed-c', 'Mixed Record C')],
+      ],
+      id,
+      id,
+      [
+        [
+          {
+            externalId: 'mixed-skip-a',
+            categoryId: '2',
+            reason: 'non-music',
+            pagePosition: 2,
+            torrents: [
+              { externalId: 'mixed-skip-a-first' },
+              { externalId: 'mixed-skip-a-second' },
+            ],
+          },
+        ],
+        [
+          {
+            externalId: 'mixed-skip-b',
+            categoryId: '3',
+            reason: 'non-music',
+            pagePosition: 1,
+            torrents: [{ externalId: 'mixed-skip-b-first' }],
+          },
+        ],
+      ],
+    )
+    const expected = {
+      groups: 5,
+      torrents: 6,
+      skippedGroups: 2,
+      matchedLibrary: 0,
+      newShadow: 3,
+      reusedShadow: 0,
+      needsReview: 3,
+    }
+    expect(await publish()).toEqual(expected)
+    const albumObservations = await albumAudit(jobId)
+    expect(albumObservations).toMatchObject([
+      { page: 1, position: 1, responseId: 'scan-mixed-receipt-1' },
+      { page: 1, position: 3, responseId: 'scan-mixed-receipt-1' },
+      { page: 2, position: 5, responseId: 'scan-mixed-receipt-2' },
+    ])
+    const memberships = await members(id)
+    expect(memberships).toMatchObject(
+      albumObservations.map(({ mediaItemId, position }) => ({
+        mediaItemId,
+        position,
+        admitsToLibrary: false,
+      })),
+    )
+    const skipAudit = () =>
+      databaseClient
+        .select()
+        .from(schema.catalogObservation)
+        .where(
+          and(
+            eq(schema.catalogObservation.jobId, jobId),
+            eq(schema.catalogObservation.relationshipRole, 'skipped-member'),
+          ),
+        )
+        .orderBy(asc(schema.catalogObservation.position))
+    const skips = await skipAudit()
+    expect(skips).toMatchObject([
+      {
+        targetKind: 'collection',
+        targetId: id,
+        mediaItemId: null,
+        page: 1,
+        position: 2,
+        responseId: 'scan-mixed-receipt-1',
+        details: {
+          groupId: 'mixed-skip-a',
+          categoryId: '2',
+          reason: 'non-music',
+        },
+      },
+      {
+        targetKind: 'collection',
+        targetId: id,
+        mediaItemId: null,
+        page: 2,
+        position: 4,
+        responseId: 'scan-mixed-receipt-2',
+        details: {
+          groupId: 'mixed-skip-b',
+          categoryId: '3',
+          reason: 'non-music',
+        },
+      },
+    ])
+    expect(await publish()).toEqual(expected)
+    expect(await skipAudit()).toEqual(skips)
+    expect(await members(id)).toEqual(memberships)
+
+    const publishAllSkipped = await scan('scan-mixed-refresh', [[]], id, id, [
+      [
+        {
+          externalId: 'mixed-skip-a',
+          categoryId: '2',
+          reason: 'non-music',
+          pagePosition: 1,
+          torrents: [{ externalId: 'mixed-skip-a-first' }],
+        },
+      ],
+    ])
+    expect(await publishAllSkipped()).toEqual({
+      groups: 1,
+      torrents: 1,
+      skippedGroups: 1,
+      matchedLibrary: 0,
+      newShadow: 0,
+      reusedShadow: 0,
+      needsReview: 0,
+    })
+    expect(await members(id)).toEqual([])
+    expect(await databaseClient.$count(schema.mediaItem)).toBe(
+      originalMedia + 3,
+    )
   })
 
   it('publishes a large collection and reuses the same group in a concurrent collection', async () => {

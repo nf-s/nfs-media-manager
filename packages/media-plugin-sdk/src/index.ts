@@ -376,6 +376,18 @@ export const AlbumCollectionProviderPageSchema = z.object({
   totalGroups: z.number().int().nonnegative(),
   totalTorrents: z.number().int().nonnegative().optional(),
   groups: z.array(AlbumCollectionGroupSchema),
+  skippedGroups: z
+    .array(
+      z.object({
+        externalId: collectionId,
+        categoryId: collectionId,
+        reason: z.literal('non-music'),
+        /** One-based slot within the original provider page, including albums. */
+        pagePosition: z.number().int().positive(),
+        torrents: z.array(z.object({ externalId: collectionId })),
+      }),
+    )
+    .optional(),
 })
 export type AlbumCollectionProviderPage = z.infer<
   typeof AlbumCollectionProviderPageSchema

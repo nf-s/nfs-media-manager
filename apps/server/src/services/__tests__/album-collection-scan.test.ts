@@ -27,6 +27,62 @@ function page(
 }
 
 describe('complete collection scans', () => {
+  it('counts skipped groups in manifest order, torrent totals and the group limit', () => {
+    const skipped = {
+      externalId: 'first',
+      categoryId: 'other',
+      reason: 'non-music',
+      pagePosition: 1,
+      torrents: [{ externalId: 'first-edition' }],
+    } satisfies NonNullable<
+      AlbumCollectionProviderPage['skippedGroups']
+    >[number]
+    const first = { ...page(1, [], 0), skippedGroups: [skipped] }
+    const second = { ...page(2, ['second'], 1), totalTorrents: 2 }
+    expect(checkCollectionPages([first, second], 'example')).toEqual({
+      complete: true,
+      oversized: false,
+      groups: 2,
+      torrents: 2,
+    })
+    expect(
+      checkCollectionPages([{ ...first, totalGroups: 10001 }], 'example')
+        .oversized,
+    ).toBe(true)
+    const mixed = { ...second, page: 1, pages: 1, skippedGroups: [skipped] }
+    expect(checkCollectionPages([mixed], 'example').groups).toBe(2)
+    expect(() =>
+      checkCollectionPages(
+        [{ ...mixed, skippedGroups: [{ ...skipped, pagePosition: 2 }] }],
+        'example',
+      ),
+    ).toThrow('out-of-order')
+    expect(() =>
+      checkCollectionPages(
+        [{ ...mixed, skippedGroups: [{ ...skipped, pagePosition: 3 }] }],
+        'example',
+      ),
+    ).toThrow('Invalid skipped group position')
+    expect(() =>
+      checkCollectionPages(
+        [{ ...mixed, skippedGroups: [skipped, skipped] }],
+        'example',
+      ),
+    ).toThrow('Repeated skipped group position')
+    expect(() =>
+      checkCollectionPages(
+        [
+          {
+            ...mixed,
+            skippedGroups: [
+              { ...skipped, torrents: [{ externalId: 'second-0' }] },
+            ],
+          },
+        ],
+        'example',
+      ),
+    ).toThrow('Duplicate torrent')
+  })
   it('allows two groups containing more than 10,000 torrents', () => {
     const firstPage = page(1, ['first'], 5000)
     const pages = [
