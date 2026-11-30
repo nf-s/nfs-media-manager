@@ -389,6 +389,59 @@ describe('dedicated local worker capability routes', () => {
     expect(mocks.getPolicy).toHaveBeenCalledOnce()
   })
 
+  it('records a rejected wait without exposing provider or error details', async () => {
+    vi.useFakeTimers()
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      const unavailable = Object.assign(new Error('synthetic private detail'), {
+        retryable: true,
+      })
+      mocks.waitForTask
+        .mockImplementationOnce(
+          () =>
+            new Promise<boolean>((resolve) =>
+              setTimeout(() => resolve(false), 10000),
+            ),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<boolean>((_, reject) =>
+              setTimeout(() => reject(unavailable), 10000),
+            ),
+        )
+      const bindings = bindingContext.getStore()
+      if (!bindings) throw new Error('Missing test worker bindings')
+      const pending = worker.fetch(
+        new Request('http://localhost/api/v1/local-worker/fixture/poll', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}` },
+          body: '{}',
+        }),
+        bindings,
+      )
+      await vi.advanceTimersByTimeAsync(20000)
+      const response = await pending
+      expect(response.status).toBe(503)
+      expect(await response.json()).toEqual({
+        message: 'Local worker operation temporarily unavailable',
+      })
+      expect(mocks.take).not.toHaveBeenCalled()
+      expect(info).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'api.request',
+          route: '/api/v1/local-worker/:provider/:action',
+          status: 503,
+          localWorkerPollFailure: { phase: 'wait', kind: 'retryable' },
+        }),
+      )
+      expect(JSON.stringify(info.mock.calls)).not.toMatch(
+        /synthetic private detail|fixture/,
+      )
+    } finally {
+      info.mockRestore()
+    }
+  })
+
   it('does not consume a task after the polling client disconnects', async () => {
     vi.useFakeTimers()
     mocks.waitForTask.mockImplementation(

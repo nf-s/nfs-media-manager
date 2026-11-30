@@ -16,6 +16,7 @@ import {
 } from '@repo/media-plugin-sdk/local-worker'
 import { env } from '@/env'
 import { ServerError } from '@/lib/error'
+import { recordLocalWorkerPollFailure } from '@/lib/request-log'
 import { getScrapePlugin } from '@/plugins/registry'
 import type { ProviderTransport } from '@/services/provider-transport'
 import type { LocalWorkerCoordinatorStatus } from '@/services/local-worker-coordinator'
@@ -323,6 +324,7 @@ export async function handleLocalWorkerRequest(
       : await worker.heartbeat(tokenHash))
   )
     return reply({ message: 'Unauthorized' }, 401)
+  let pollPhase: Parameters<typeof recordLocalWorkerPollFailure>[0] = 'body'
   try {
     if (action === 'poll' || action === 'offline') await readJson(request, 1024)
     if (action === 'offline')
@@ -359,18 +361,23 @@ export async function handleLocalWorkerRequest(
         ? reply(permit)
         : reply({ message: 'Request permit expired or already consumed' }, 409)
     }
-    if (before && !before.online && before.mode === 'local')
+    if (before && !before.online && before.mode === 'local') {
+      pollPhase = 'wake'
       await bindings.PROVIDER_COORDINATORS.getByName(provider).wake(provider)
+    }
+    pollPhase = 'policy'
     const policy = await worker.getPolicy()
     if (!policy) return reply({ message: 'Worker revoked' }, 401)
     const until = Date.now() + 20000
     for (;;) {
       if (request.signal.aborted) return reply({ message: 'Disconnected' }, 408)
+      pollPhase = 'wait'
       const available = await worker.waitForTask(
         tokenHash,
         Math.max(0, until - Date.now()),
       )
       if (request.signal.aborted) return reply({ message: 'Disconnected' }, 408)
+      pollPhase = 'take'
       const task = available ? await worker.take(tokenHash) : null
       if (task || Date.now() >= until)
         return reply({ serverTime: Date.now(), policy, task })
@@ -380,6 +387,8 @@ export async function handleLocalWorkerRequest(
       error instanceof z.ZodError ||
       error instanceof SyntaxError ||
       error instanceof RangeError
+    if (action === 'poll' && !invalid)
+      recordLocalWorkerPollFailure(pollPhase, error)
     return reply(
       {
         message: invalid

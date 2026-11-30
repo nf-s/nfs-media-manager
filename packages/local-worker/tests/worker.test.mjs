@@ -200,7 +200,7 @@ test('scrubs complete and bare Bearer credentials in plain response text', async
   await h.run()
   assert.equal(h.uploads[0].body, 'Refused [redacted] ([redacted])')
 })
-test('offline reconnect is bounded and successful empty polls reset its backoff', async (t) => {
+test('offline reconnect is bounded and empty polls reset the backoff before a 503', async (t) => {
   const h = fixture(t)
   let count = 0
   h.poll = () => {
@@ -208,7 +208,7 @@ test('offline reconnect is bounded and successful empty polls reset its backoff'
     if (count <= 7) throw new Error('Offline')
     if (count === 8)
       return json({ serverTime, policy: h.config.policy, task: null })
-    if (count === 9) throw new Error('Offline again')
+    if (count === 9) return new Response(null, { status: 503 })
     h.controller.abort()
     throw new Error('Finished')
   }

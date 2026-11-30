@@ -90,6 +90,7 @@ interface RequestLogContext {
   phases: Partial<Record<RequestPhase, PhaseMetrics>>
   browse?: RequestBrowseProfile
   catalogFailure?: CatalogFailure
+  localWorkerPollFailure?: LocalWorkerPollFailure
   recordingOrderRefreshDue?: boolean
   renderFailures?: DeviceRenderFailures
 }
@@ -102,6 +103,17 @@ type CatalogFailure =
   | 'provider-evidence'
   | 'data-validation'
   | 'other'
+
+interface LocalWorkerPollFailure {
+  phase: 'body' | 'wake' | 'policy' | 'wait' | 'take'
+  kind:
+    | 'code-update-reset'
+    | 'storage-timeout-reset'
+    | 'overloaded'
+    | 'retryable'
+    | 'remote'
+    | 'other'
+}
 
 interface SonosDispatch {
   attemptId: string
@@ -142,6 +154,7 @@ type RequestEvent =
         phases?: RequestLogContext['phases']
         browse?: RequestBrowseProfile
         catalogFailure?: CatalogFailure
+        localWorkerPollFailure?: LocalWorkerPollFailure
         renderFailures?: DeviceRenderFailures
       })
   | (SonosDispatch & { event: 'sonos.dispatch' })
@@ -193,6 +206,31 @@ const catalogLockRoutes = new Set([
   '/api/v1/tracks/:id/merge',
   '/api/v1/tidal/similar/:kind/:id',
 ])
+
+export function recordLocalWorkerPollFailure(
+  phase: LocalWorkerPollFailure['phase'],
+  error: unknown,
+) {
+  const current = context.getStore()
+  if (!current) return
+  let kind: LocalWorkerPollFailure['kind'] = 'other'
+  if (error instanceof Error) {
+    // Log only known Cloudflare categories. Error messages can contain private data.
+    if (error.message === 'Durable Object reset because its code was updated.')
+      kind = 'code-update-reset'
+    else if (
+      error.message ===
+      'Durable Object storage operation exceeded timeout which caused object to be reset.'
+    )
+      kind = 'storage-timeout-reset'
+    else if ('overloaded' in error && error.overloaded === true)
+      kind = 'overloaded'
+    else if ('retryable' in error && error.retryable === true)
+      kind = 'retryable'
+    else if ('remote' in error && error.remote === true) kind = 'remote'
+  }
+  current.localWorkerPollFailure = { phase, kind }
+}
 
 export function recordCatalogRequestFailure(error: unknown) {
   const current = context.getStore()
@@ -413,6 +451,10 @@ export async function logApiRequest(
         ...(current.browse && { browse: current.browse }),
         ...(status >= 500 &&
           current.catalogFailure && { catalogFailure: current.catalogFailure }),
+        ...(status === 503 &&
+          current.localWorkerPollFailure && {
+            localWorkerPollFailure: current.localWorkerPollFailure,
+          }),
         ...(current.renderFailures && {
           renderFailures: current.renderFailures,
         }),
