@@ -34,6 +34,7 @@ import {
   playlistItem,
   providerReference,
   providerReferenceOverride,
+  providerSnapshot,
   scrapeJob,
 } from '@/schemas/db'
 import { readAlbumMatchRejectionsForItems } from './album-match-rejections'
@@ -80,6 +81,7 @@ type GroupEntry = {
 const operation = 'album-collection-scan'
 const releaseSource = z.enum(['spotify', 'musicbrainz', 'discogs'])
 const batchSize = 500
+const snapshotBatchSize = 16
 const countsSchema = z.object({
   groups: z.number().int().nonnegative(),
   skippedGroups: z.number().int().nonnegative().optional(),
@@ -166,13 +168,12 @@ function hintReference(
   if (ids.size === 1) return [...ids][0]
 }
 
-const hintRows = z.array(
+const hintReferences = z.array(
   z.object({
     id: z.string(),
     source: releaseSource,
     external_id: z.string(),
-    provider: z.string(),
-    payload: z.unknown(),
+    snapshots: z.array(z.string()),
     tracks: z.array(z.string()),
   }),
 )
@@ -190,42 +191,66 @@ async function loadReleaseHints(
     }),
   )
   if (!input.length) return
-  const rows = hintRows.parse(
+  // Pin the newest eight IDs together. Later inserts must not shift the fallback order.
+  const pinned = hintReferences.parse(
     (
       await tx.execute(sql`
-    select r.id, r.source, r.external_id, evidence.provider, evidence.payload,
+    select r.id, r.source, r.external_id,
+      array(select s.id from provider_snapshot s
+        where s.media_item_id = r.id and s.provider in (r.source, 'legacy-record')
+          and case r.source
+            when 'discogs' then r.external_id in (s.payload #>> '{discogs,master,id}', s.payload #>> '{master,id}')
+            when 'musicbrainz' then r.external_id in (s.payload->>'id', s.payload #>> '{releaseGroup,id}', s.payload #>> '{mb,releaseGroup,id}')
+            else r.external_id in (s.payload->>'id', s.payload #>> '{data,id}', s.payload #>> '{spotify,id}')
+          end
+        order by s.created_at desc, s.id desc limit 8) as snapshots,
       array(select title from track where album_media_item_id = r.id order by position limit 501) as tracks
     from jsonb_to_recordset(${JSON.stringify(input)}::jsonb) as r(id text, source text, external_id text)
-    join lateral (
-      select id, created_at, provider, payload from provider_snapshot s
-      where s.media_item_id = r.id and s.provider in (r.source, 'legacy-record')
-        and case r.source
-          when 'discogs' then r.external_id in (s.payload #>> '{discogs,master,id}', s.payload #>> '{master,id}')
-          when 'musicbrainz' then r.external_id in (s.payload->>'id', s.payload #>> '{releaseGroup,id}', s.payload #>> '{mb,releaseGroup,id}')
-          else r.external_id in (s.payload->>'id', s.payload #>> '{data,id}', s.payload #>> '{spotify,id}')
-        end
-      order by created_at desc, id desc limit 8
-    ) evidence on true
-    order by r.id, r.source, evidence.created_at desc, evidence.id desc
   `)
     ).rows,
   )
-  for (const row of rows) {
-    const target = candidates.get(row.id)?.display
-    if (
-      !target ||
-      target.releaseHints?.some((hint) => hint.source === row.source)
+  // Preserve source order even when the usable snapshots have different ranks.
+  for (const source of [...releaseSource.options].sort()) {
+    let pending = pinned.filter(
+      (ref) => ref.source === source && ref.snapshots.length,
     )
-      continue
-    const hint = readAlbumReleaseHint(
-      row.source,
-      row.external_id,
-      row.provider,
-      row.payload,
-      albumEvidenceTrackNames(row.tracks),
-      true,
-    )
-    if (hint) target.releaseHints = [...(target.releaseHints ?? []), hint]
+    for (let rank = 0; pending.length; rank++) {
+      const older: typeof pending = []
+      for (let start = 0; start < pending.length; start += snapshotBatchSize) {
+        const batch = pending.slice(start, start + snapshotBatchSize)
+        const ids = batch.flatMap((ref) => ref.snapshots.slice(rank, rank + 1))
+        const snapshots = await tx
+          .select({
+            id: providerSnapshot.id,
+            provider: providerSnapshot.provider,
+            payload: providerSnapshot.payload,
+          })
+          .from(providerSnapshot)
+          .where(inArray(providerSnapshot.id, ids))
+        const byId = new Map(
+          snapshots.map((snapshot) => [snapshot.id, snapshot]),
+        )
+        for (const ref of batch) {
+          const target = candidates.get(ref.id)?.display
+          if (!target) continue
+          const snapshotId = ref.snapshots[rank]
+          const snapshot = snapshotId && byId.get(snapshotId)
+          const hint =
+            snapshot &&
+            readAlbumReleaseHint(
+              source,
+              ref.external_id,
+              snapshot.provider,
+              snapshot.payload,
+              albumEvidenceTrackNames(ref.tracks),
+              true,
+            )
+          if (hint) target.releaseHints = [...(target.releaseHints ?? []), hint]
+          else if (rank + 1 < ref.snapshots.length) older.push(ref)
+        }
+      }
+      pending = older
+    }
   }
 }
 
@@ -772,7 +797,6 @@ async function refreshMemberships(
   tx: Transaction,
   input: PublishInput,
   entries: (GroupEntry & { id: string })[],
-  observations: CatalogOccurrence[],
 ) {
   const { collectionId, provider, externalId, jobId } = input
   const crossLists = new Map<string, string>()
@@ -815,20 +839,45 @@ async function refreshMemberships(
     position,
     admitsToLibrary: false,
   }))
-  const crossRows = new Map<string, typeof playlistItem.$inferInsert>()
+  for (let offset = 0; offset < selected.length; offset += batchSize)
+    await tx
+      .insert(playlistItem)
+      .values(selected.slice(offset, offset + batchSize))
+      .onConflictDoUpdate({
+        target: [playlistItem.playlistId, playlistItem.mediaItemId],
+        set: { position: sql`excluded.position` },
+        setWhere: sql`${playlistItem.position} is distinct from excluded.position`,
+      })
+  const seen = new Set<string>()
+  const crossRows: (typeof playlistItem.$inferInsert)[] = []
+  const crossObservations: CatalogOccurrence[] = []
+  async function flushCrossMembers() {
+    await tx
+      .insert(playlistItem)
+      .values(crossRows)
+      .onConflictDoUpdate({
+        target: [playlistItem.playlistId, playlistItem.mediaItemId],
+        set: { position: sql`excluded.position` },
+        setWhere: sql`not ${playlistItem.admitsToLibrary} and ${playlistItem.position} = 0 and excluded.position > 0`,
+      })
+    await observeCatalogOccurrences(tx, crossObservations)
+    crossRows.length = 0
+    crossObservations.length = 0
+  }
   for (const entry of entries)
     for (const cross of entry.group.collections ?? []) {
       const target = crossIds.get(cross.externalId)
       if (!target) continue
       const key = JSON.stringify([target, entry.id])
-      if (crossRows.has(key)) continue
-      crossRows.set(key, {
+      if (seen.has(key)) continue
+      seen.add(key)
+      crossRows.push({
         playlistId: target,
         mediaItemId: entry.id,
         position: cross.position,
         admitsToLibrary: false,
       })
-      observations.push({
+      crossObservations.push({
         target: { kind: 'collection', id: target },
         origin: {
           provider,
@@ -849,26 +898,9 @@ async function refreshMemberships(
           },
         },
       })
+      if (crossRows.length === batchSize) await flushCrossMembers()
     }
-  for (let offset = 0; offset < selected.length; offset += batchSize)
-    await tx
-      .insert(playlistItem)
-      .values(selected.slice(offset, offset + batchSize))
-      .onConflictDoUpdate({
-        target: [playlistItem.playlistId, playlistItem.mediaItemId],
-        set: { position: sql`excluded.position` },
-        setWhere: sql`${playlistItem.position} is distinct from excluded.position`,
-      })
-  const crossMembers = [...crossRows.values()]
-  for (let offset = 0; offset < crossMembers.length; offset += batchSize)
-    await tx
-      .insert(playlistItem)
-      .values(crossMembers.slice(offset, offset + batchSize))
-      .onConflictDoUpdate({
-        target: [playlistItem.playlistId, playlistItem.mediaItemId],
-        set: { position: sql`excluded.position` },
-        setWhere: sql`not ${playlistItem.admitsToLibrary} and ${playlistItem.position} = 0 and excluded.position > 0`,
-      })
+  if (crossRows.length) await flushCrossMembers()
   const absent = sql`not exists (select 1 from jsonb_array_elements_text(${JSON.stringify(entries.map(({ id }) => id))}::jsonb) as active(id)
       where active.id = ${playlistItem.mediaItemId})`
   await tx.delete(playlistItem).where(
@@ -1187,7 +1219,7 @@ export async function publishAlbumCollectionScan(
       reusedShadow: 0,
       needsReview,
     }
-    await refreshMemberships(tx, input, [...memberships.values()], observations)
+    await refreshMemberships(tx, input, [...memberships.values()])
     await tx
       .update(playlist)
       .set({
@@ -1298,39 +1330,42 @@ export async function publishAlbumCollectionScan(
     name: first.name,
     url: sourceUrl(input, externalId, first.name),
   }
-  const observations: CatalogOccurrence[] = applicable.map(
-    ({ id, origin, group, decision }) => {
-      const outcome = known.get(id)?.inLibrary
-        ? 'matchedLibrary'
-        : known.has(id)
-          ? 'reusedShadow'
-          : 'newShadow'
-      counts[outcome]++
-      if (decision.review) counts.needsReview++
-      return {
-        target: { kind: 'album', id },
-        origin: {
-          ...origin,
-          details: {
-            decision: outcome,
-            reason: decision.reason,
-            needsReview: decision.review,
-            spotifyAlbumId: decision.candidate?.spotifyId ?? null,
-            candidates: decision.checked.slice(0, 20),
-            candidateCount: decision.checked.length,
-            source: {
-              ...source,
-              groupId: group.externalId,
-              referenceType: first.referenceType,
+  await refreshMemberships(tx, input, applicable)
+  for (let start = 0; start < applicable.length; start += batchSize) {
+    const observations: CatalogOccurrence[] = applicable
+      .slice(start, start + batchSize)
+      .map(({ id, origin, group, decision }) => {
+        const outcome = known.get(id)?.inLibrary
+          ? 'matchedLibrary'
+          : known.has(id)
+            ? 'reusedShadow'
+            : 'newShadow'
+        counts[outcome]++
+        if (decision.review) counts.needsReview++
+        return {
+          target: { kind: 'album', id },
+          origin: {
+            ...origin,
+            details: {
+              decision: outcome,
+              reason: decision.reason,
+              needsReview: decision.review,
+              spotifyAlbumId: decision.candidate?.spotifyId ?? null,
+              candidates: decision.checked.slice(0, 20),
+              candidateCount: decision.checked.length,
+              source: {
+                ...source,
+                groupId: group.externalId,
+                referenceType: first.referenceType,
+              },
+              ...groupEvidence(group),
             },
-            ...groupEvidence(group),
           },
-        },
-      }
-    },
-  )
-  await refreshMemberships(tx, input, applicable, observations)
-  observations.push(...skipped)
+        }
+      })
+    await observeCatalogOccurrences(tx, observations)
+  }
+  const observations = skipped
   observations.push({
     target: { kind: 'collection', id: collectionId },
     origin: {

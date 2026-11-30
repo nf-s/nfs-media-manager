@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
-import { and, asc, eq } from 'drizzle-orm'
+import { and, asc, eq, inArray } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -13,6 +13,7 @@ import {
 } from '@repo/media-plugin-sdk'
 import { env } from '@/env'
 import { baseTitleKey } from '@/lib/lastfm-album-matching'
+import { nativeCollectionId } from '@/lib/media-utils'
 import * as schema from '@/schemas/db'
 
 const database = `album_collection_publish_${randomUUID().replaceAll('-', '')}`
@@ -349,20 +350,32 @@ describe('publish album collection scan', () => {
         externalId: spotifyId,
       },
     ])
-    await databaseClient.insert(schema.providerSnapshot).values({
-      id: 'snapshot-spotify',
-      mediaItemId: 'library-edition',
-      provider: 'spotify',
-      checksum: 'fixture',
-      source: 'fixture',
-      payload: {
-        id: spotifyId,
-        name: 'Deluxe Record',
-        release_date: '2010',
-        album_type: 'album',
-        artists: [{ name: artist }],
+    await databaseClient.insert(schema.providerSnapshot).values([
+      {
+        id: 'snapshot-spotify',
+        mediaItemId: 'library-edition',
+        provider: 'spotify',
+        checksum: 'fixture',
+        source: 'fixture',
+        createdAt: new Date('2020-01-01'),
+        payload: {
+          id: spotifyId,
+          name: 'Deluxe Record',
+          release_date: '2010',
+          album_type: 'album',
+          artists: [{ name: artist }],
+        },
       },
-    })
+      {
+        id: 'snapshot-spotify-unusable',
+        mediaItemId: 'library-edition',
+        provider: 'spotify',
+        checksum: 'fixture-unusable',
+        source: 'fixture',
+        createdAt: new Date('2021-01-01'),
+        payload: { id: spotifyId },
+      },
+    ])
     const cross = group('g4', 'New Record', {
       tags: ['Fixture tag'],
       collections: [{ externalId: 'other-list', name: 'Cross-list fixture' }],
@@ -430,7 +443,7 @@ describe('publish album collection scan', () => {
       original.freshness,
     )
     expect(await databaseClient.$count(schema.providerSnapshot)).toBe(
-      original.snapshots + 1,
+      original.snapshots + 2,
     )
     expect(
       await databaseClient.$count(
@@ -639,9 +652,15 @@ describe('publish album collection scan', () => {
       { id: 'large-list', name: 'Large list', kind: 'collection' },
       { id: 'large-overlap', name: 'Overlap', kind: 'collection' },
     ])
+    const crossLists = Array.from({ length: 501 }, (_, index) => ({
+      externalId: `bulk-cross-${index}`,
+      name: `Fixture cross-list ${index}`,
+      position: 2,
+    }))
     const groups = Array.from({ length: 1077 }, (_, index) =>
       group(`bulk-${index}`, `Fixture release ${index}`, {
         artists: [],
+        collections: crossLists.slice(index, index + 1),
         torrents: Array.from(
           { length: index < 307 ? 10 : 9 },
           (_, edition) => ({ externalId: `bulk-${index}-${edition}` }),
@@ -675,9 +694,44 @@ describe('publish album collection scan', () => {
     })
     expect(large.newShadow + overlap.newShadow).toBe(1077)
     expect(large.reusedShadow + overlap.reusedShadow).toBe(1)
-    const [first] = await albumAudit('scan-large')
+    const largeAudit = await albumAudit('scan-large')
     const [other] = await albumAudit('scan-overlap')
-    expect(first?.mediaItemId).toBe(other?.mediaItemId)
+    expect(largeAudit[0]?.mediaItemId).toBe(other?.mediaItemId)
     expect(await members('large-list')).toHaveLength(1077)
+    const crossIds = crossLists.map(({ externalId }) =>
+      nativeCollectionId(provider, externalId),
+    )
+    expect(
+      await databaseClient.$count(
+        schema.playlistItem,
+        inArray(schema.playlistItem.playlistId, crossIds),
+      ),
+    ).toBe(crossLists.length)
+    const crossAudit = and(
+      eq(schema.catalogObservation.jobId, 'scan-large'),
+      eq(schema.catalogObservation.relationshipRole, 'cross-listed-album'),
+    )
+    expect(
+      await databaseClient.$count(schema.catalogObservation, crossAudit),
+    ).toBe(crossLists.length)
+    const lastCrossId = nativeCollectionId(provider, 'bulk-cross-500')
+    const [lastCross] = await databaseClient
+      .select()
+      .from(schema.catalogObservation)
+      .where(
+        and(crossAudit, eq(schema.catalogObservation.targetId, lastCrossId)),
+      )
+    expect(lastCross).toMatchObject({
+      page: 11,
+      position: 2,
+      responseId: 'scan-large-receipt-11',
+      details: {
+        externalId: 'bulk-cross-500',
+        albumId: largeAudit[500]?.mediaItemId,
+      },
+    })
+    expect(await members(lastCrossId)).toMatchObject([
+      { mediaItemId: largeAudit[500]?.mediaItemId, position: 2 },
+    ])
   })
 })
