@@ -7,6 +7,7 @@ import { z } from 'zod'
 import type { MediaProviderPlugin } from '@repo/media-plugin-sdk'
 import { AlbumSelectionQuerySchema } from '@repo/schemas/album-selection'
 import { AlbumMergeRequestSchema } from '@repo/schemas/album-merges'
+import { coreSeriesCreditsMetadataKey } from '@repo/schemas/album-artist-credits'
 import { AlbumQuerySchema } from '@repo/schemas/media'
 import { TrackQuerySchema } from '@repo/schemas/tracks'
 import { env } from '@/env'
@@ -327,11 +328,34 @@ it('keeps Album suggestions exact and bounded across playlist fan-out, editions 
       ('facet-playlist', 'facet-edition', 3), ('facet-playlist', 'facet-archived', 4);
     insert into track (id, track_media_item_id, album_media_item_id, title, position)
     values ('facet-linked-track', 'track-1', 'facet-primary', 'Facet track fixture', 1);
+    insert into media_credit (media_item_id, artist_id, role, billing_order)
+    values ('facet-primary', 'artist-1', 'artist', 0);
     analyze playlist_item;
     analyze media_item;
     analyze album;
     analyze track;
   `)
+  await pool.query(
+    `update media_item set metadata = metadata || jsonb_build_object($1::text, $2::jsonb)
+      where id in ('facet-primary', 'facet-edition', 'facet-archived')`,
+    [
+      coreSeriesCreditsMetadataKey,
+      JSON.stringify({
+        credits: [
+          { name: 'Retained First', billingOrder: 0 },
+          { name: 'Retained Guest', billingOrder: 1 },
+          { name: 'Retained Guest', billingOrder: 1 },
+          { name: 'Retained String', billingOrder: 'not-a-number' },
+          { name: 'Retained Fraction', billingOrder: 1.5 },
+          { name: 'Retained Negative', billingOrder: -1 },
+        ].map((credit) => ({
+          ...credit,
+          musicbrainzId: '10000000-0000-4000-8000-000000000001',
+        })),
+      }),
+    ],
+  )
+  await pool.query('analyze media_item')
   const { listAlbumFilterOptions, patchAlbum } =
     await import('@/services/media')
   const {
@@ -349,6 +373,21 @@ it('keeps Album suggestions exact and bounded across playlist fan-out, editions 
       sql.includes('insert into album_facet_value'),
     ),
   ).toBe(true)
+  const retainedSearch = { q: 'Retained', limitPerField: 25 }
+  const retained = await listAlbumFilterOptions(retainedSearch)
+  expect(retained).toMatchObject([
+    { field: 'artist', value: 'Retained Guest', count: 2 },
+    { field: 'artist', value: 'Retained First', count: 1 },
+  ])
+  expect(
+    await listAlbumFilterOptions({
+      ...retainedSearch,
+      includeArchived: 'true',
+    }),
+  ).toMatchObject([
+    { field: 'artist', value: 'Retained Guest', count: 3 },
+    { field: 'artist', value: 'Retained First', count: 2 },
+  ])
   const queries = [
     { q: '' },
     { q: 'a' },
@@ -469,10 +508,49 @@ it('keeps Album suggestions exact and bounded across playlist fan-out, editions 
   await pool.query(`
     update album set edition_of_id = null where media_item_id = 'facet-edition';
     update playlist set name = 'Facet revised playlist' where id = 'facet-playlist';
+    insert into media_credit (media_item_id, artist_id, role, billing_order)
+    values ('facet-primary', 'artist-2', 'artist', 1);
     update artist_provider_snapshot set normalized_data = '{"tags":[]}'
     where artist_id = 'artist-500';
   `)
   const renamed = { q: 'Facet revised', limitPerField: 25 }
+  logQuery.mockClear()
+  const liveRetained = await listAlbumFilterOptions(retainedSearch)
+  expect(liveRetained).toMatchObject([
+    { field: 'artist', value: 'Retained First', count: 1 },
+    { field: 'artist', value: 'Retained Guest', count: 1 },
+  ])
+  const [typedSql, typedParams] = loggedQuery(
+    (query) =>
+      query.includes('values_for_field') &&
+      !query.includes('ready_album_facet_vocabulary'),
+  )
+  const typedExplain = await pool.query(
+    'explain (analyze, buffers, timing off, format json) ' + typedSql,
+    typedParams,
+  )
+  const [typedPlan] = z
+    .tuple([
+      z.object({
+        'QUERY PLAN': z.tuple([
+          z.object({
+            Plan: z.object({
+              'Total Cost': z.number(),
+              'Shared Hit Blocks': z.number(),
+              'Shared Read Blocks': z.number(),
+            }),
+          }),
+        ]),
+      }),
+    ])
+    .parse(typedExplain.rows)
+  const typedBuffers = typedPlan['QUERY PLAN'][0].Plan
+  // The correlated subplan previously drove cost above 4 million, causing
+  // PostgreSQL to inline and optimize hundreds of short-lived expressions.
+  expect(typedBuffers['Total Cost']).toBeLessThan(500_000)
+  expect(
+    typedBuffers['Shared Hit Blocks'] + typedBuffers['Shared Read Blocks'],
+  ).toBeLessThan(2500)
   const broad = { q: 'a', limitPerField: 25 }
   logQuery.mockClear()
   const stale = await listAlbumFilterOptions(broad)
@@ -529,12 +607,14 @@ it('keeps Album suggestions exact and bounded across playlist fan-out, editions 
     "update album_facet_state set retry_after = now() - interval '1 second'",
   )
   expect(await refreshAlbumFacetVocabularyForMaintenance()).toBe(true)
+  expect(await listAlbumFilterOptions(retainedSearch)).toEqual(liveRetained)
   expect(await listAlbumFilterOptions(broad)).toEqual(stale)
   await pool.query(
     "update media_item set title = title where id = 'facet-edition'",
   )
   logQuery.mockClear()
   expect(await listAlbumFilterOptions(renamed)).toEqual(fresh)
+  expect(await listAlbumFilterOptions(retainedSearch)).toEqual(liveRetained)
   expect(
     logQuery.mock.calls.some(([sql]) =>
       sql.includes('ready_album_facet_vocabulary'),
@@ -563,6 +643,60 @@ it('keeps Album suggestions exact and bounded across playlist fan-out, editions 
     logQuery.mock.calls.some(([sql]) => sql.includes('set local jit = off')),
   ).toBe(true)
   expect(await listAlbumFilterOptions(renamed)).toEqual(fresh)
+  expect(await listAlbumFilterOptions(retainedSearch)).toEqual(liveRetained)
+}, 120000)
+
+it('avoids compiling stale typed Album suggestions on a dense library', async () => {
+  await pool.query(`
+    insert into artist (id, name)
+      select 'dense-facet-artist-' || n, 'Dense facet artist ' || n from generate_series(1, 15000) n;
+    insert into media_item (id, slug, media_type, title)
+      select 'dense-facet-album-' || n, 'dense-facet-album-' || n, 'album', 'Dense facet album ' || n from generate_series(1, 15000) n;
+    insert into album (media_item_id)
+      select 'dense-facet-album-' || n from generate_series(1, 15000) n;
+    insert into media_credit (media_item_id, artist_id, role)
+      select 'dense-facet-album-' || n, 'dense-facet-artist-' || n, 'artist' from generate_series(1, 15000) n;
+    insert into artist_provider_snapshot (id, artist_id, provider, payload, normalized_data)
+      select 'dense-facet-profile-' || n || '-' || provider, 'dense-facet-artist-' || n, provider, '{}',
+        jsonb_build_object('tags', jsonb_build_array('Common tag', 'Fixture tag ' || (n % 1500 + 1),
+          'Dense artist label ' || n, case when n % 1000 = 0 then 'Needle current' else 'Ambient' end))
+      from generate_series(1, 15000) n cross join unnest(array['spotify','lastfm','discogs']) provider;
+    insert into artist_provider_current_state (artist_id, provider, latest_snapshot_id)
+      select artist_id, provider, id from artist_provider_snapshot where id like 'dense-facet-profile-%';
+    analyze media_item;
+    analyze album;
+    analyze media_credit;
+    analyze artist;
+    analyze artist_provider_snapshot;
+    analyze artist_provider_current_state;
+  `)
+  const { listAlbumFilterOptions } = await import('@/services/media')
+  const queries = [
+    { q: 'Needle current' },
+    { q: 'Needle current', tagLevels: ['artist'] },
+  ] satisfies Parameters<typeof listAlbumFilterOptions>[0][]
+  for (const query of queries) {
+    logQuery.mockClear()
+    expect(
+      await listAlbumFilterOptions({ ...query, limitPerField: 25 }),
+    ).toMatchObject([
+      { field: 'artistTag', value: 'needle current', count: 15 },
+      { field: 'genre', value: 'needle current', count: 15 },
+    ])
+    const statements = logQuery.mock.calls.map(([statement]) => statement)
+    const reads = statements.filter((statement) =>
+      statement.includes('ready_album_facet_vocabulary'),
+    )
+    const live = statements.filter((statement) =>
+      statement.trimStart().startsWith('with browse_artist_facet_keys'),
+    )
+    expect(reads).toHaveLength(1)
+    expect(live).toHaveLength(1)
+    // A selected location also embeds a live tag branch in the vocabulary read.
+    expect(
+      statements.filter((statement) => statement === 'set local jit = off'),
+    ).toHaveLength(query.tagLevels ? 2 : 1)
+  }
 }, 120000)
 
 it('keeps Album Tags counts exact with broad artist-credit fan-out', async () => {

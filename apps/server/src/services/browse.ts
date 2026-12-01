@@ -3100,6 +3100,17 @@ export async function refreshAlbumFacetVocabularyForMaintenance(): Promise<boole
   return refreshFacetVocabulary(albumFacetVocabulary(fields), true)
 }
 
+async function executeFacetQuery(statement: SQL, skipCompilation: boolean) {
+  if (!skipCompilation) return db.execute(statement)
+  return db.transaction(
+    async (tx) => {
+      await tx.execute(sql`set local jit = off`)
+      return tx.execute(statement)
+    },
+    { accessMode: 'read only' },
+  )
+}
+
 async function readFacetsFromVocabulary(
   vocabulary: FacetVocabulary,
   fields: BrowseField[],
@@ -3113,8 +3124,14 @@ async function readFacetsFromVocabulary(
     providerNames,
   )
   const broad = isBroadFacetQuery(query)
+  // The vocabulary read embeds live Tags SQL when an Album location is set.
+  // Its plan can compile even when the snapshot check skips that branch.
+  const liveAlbumTags =
+    vocabulary.library === 'album' && Boolean(query.tagLevels)
   const read = async () =>
-    CachedFacetsSchema.parse((await db.execute(statement)).rows[0])
+    CachedFacetsSchema.parse(
+      (await executeFacetQuery(statement, liveAlbumTags)).rows[0],
+    )
   try {
     const result = await measureRequestPhase('facetRead', read)
     if (result.ready) return result.rows
@@ -3170,20 +3187,13 @@ async function queryBrowseFacets(
         false,
         providerNames,
       )
-      // Broad live suggestions compile many short aggregate branches. Match
-      // the vocabulary rebuild, where compilation costs more than it saves.
+      // Album requests across the standard fields can compile costly tag and
+      // playlist branches even when some fields have selective terms.
+      const broad = isBroadFacetQuery(query)
       const skipCompilation =
-        isBroadFacetQuery(query) &&
-        (mediaType === 'album' || vocabulary === trackFacetVocabulary)
-      const result = skipCompilation
-        ? await db.transaction(
-            async (tx) => {
-              await tx.execute(sql`set local jit = off`)
-              return tx.execute(statement)
-            },
-            { accessMode: 'read only' },
-          )
-        : await db.execute(statement)
+        (mediaType === 'album' && (broad || !options.fields)) ||
+        (broad && vocabulary === trackFacetVocabulary)
+      const result = await executeFacetQuery(statement, skipCompilation)
       return z.array(FacetRowSchema).parse(result.rows)
     }))
   // A tag with subtags is counted over all of them; say how many there are.

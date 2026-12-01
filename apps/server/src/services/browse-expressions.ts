@@ -17,7 +17,7 @@ import {
 import { catalogScopeCondition } from './catalog-scope'
 import {
   albumArtistRows,
-  coreSeriesArtistCreditEvidence,
+  hasCoreSeriesArtistCreditEvidence,
   firstAlbumArtist,
   unlinkedAlbumArtistRows,
 } from './album-artist-credits'
@@ -524,7 +524,7 @@ export function textRows(
     if (mediaType !== 'album' || key !== 'artist') return linked
     return sql`${linked} union all select media_item.id, core_credit.name as value
       from media_item cross join lateral (${unlinkedAlbumArtistRows()}) core_credit
-      where ${visible} and ${coreSeriesArtistCreditEvidence} is not null`
+      where ${visible} and ${hasCoreSeriesArtistCreditEvidence}`
   }
   if (mediaType === 'track' && key === 'album')
     return sql`select media_item.id, lt.album_name as value from media_item join library_track lt on lt.media_item_id = media_item.id where ${visible} and lt.album_name is not null
