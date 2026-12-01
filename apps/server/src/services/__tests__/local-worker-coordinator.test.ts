@@ -651,9 +651,9 @@ describe('local worker coordinator', () => {
     expect(await worker.readResult(id)).toEqual(response())
     expect(await worker.consumeResult(id)).toBe(true)
     expect(await f.recreate().result(hash, completed)).toBe(true)
-    expect(await f.recreate().result(hash, { ...completed, status: 429 })).toBe(
-      false,
-    )
+    expect(
+      await f.recreate().result(hash, { ...response(429), id: reclaimed.id }),
+    ).toBe(false)
   })
 
   it('requires take and matching identity before issuing a single-use start permit', async () => {
