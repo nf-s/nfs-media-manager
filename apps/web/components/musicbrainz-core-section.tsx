@@ -1,10 +1,14 @@
+import type { ReactNode } from 'react'
 import { z } from 'zod'
+import { AlbumProviderDetailUrlSchema } from '@repo/schemas/album-provider-details'
+import { JsonValueSchema, type JsonValue } from '@repo/schemas/common'
+import { KeyValues } from '@repo/ui/components/ds/facts'
 import { formatTrackLength } from '@repo/ui/lib/format'
 
 export const CoreSectionPageSchema = z.object({
   index: z.object({ sections: z.record(z.string(), z.int().nonnegative()) }),
   section: z.string(),
-  items: z.array(z.unknown()),
+  items: z.array(JsonValueSchema),
 })
 
 const sectionLabels: Record<string, string> = {
@@ -27,140 +31,202 @@ const sectionLabels: Record<string, string> = {
 }
 
 export function coreSectionLabel(section: string) {
+  const label = Object.hasOwn(sectionLabels, section)
+    ? sectionLabels[section]
+    : undefined
+  return label ?? fieldLabel(section)
+}
+
+const fieldLabels: Record<string, string> = {
+  asin: 'ASIN',
+  cdtoc: 'CD table of contents',
+  discid: 'Disc ID',
+  entity0: 'First relationship entity',
+  entity1: 'Second relationship entity',
+  gid: 'MusicBrainz ID',
+  id: 'ID',
+  info_url: 'Information URL',
+  isrc: 'ISRC',
+  joinphrase: 'Join phrase',
+  raw: 'Source row',
+  resource: 'URL',
+  table: 'Source table',
+  url: 'URL',
+}
+
+function fieldLabel(key: string) {
+  const label = Object.hasOwn(fieldLabels, key) ? fieldLabels[key] : undefined
+  if (label) return label
+  const words = key
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\bid(s)?\b/gi, (_, plural) => (plural ? 'IDs' : 'ID'))
+    .trim()
+  return words
+    ? words.charAt(0).toUpperCase() + words.slice(1)
+    : 'Unnamed field'
+}
+
+function field(value: JsonValue | undefined, key: string) {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value[key]
+    : undefined
+}
+
+function text(value: JsonValue | undefined) {
+  return typeof value === 'string' && value ? value : undefined
+}
+
+function named(item: JsonValue, key: string) {
+  return text(field(field(item, key), 'name'))
+}
+
+function sourceTitle(section: string, item: JsonValue) {
+  const raw = field(item, 'raw')
+  const name = text(field(raw, 'name'))
+  switch (section) {
+    case 'identity':
+    case 'aliases':
+      return name
+    case 'editions':
+      return text(field(item, 'title')) ?? name
+    case 'types':
+      return named(item, 'type')
+    case 'credits':
+      return name ?? named(item, 'artist')
+    case 'labels':
+      return named(item, 'label')
+    case 'media':
+      return [named(item, 'format'), name].filter(Boolean).join(' · ')
+    case 'tracks': {
+      const length = field(raw, 'length')
+      return [
+        name,
+        typeof length === 'number' ? formatTrackLength(length) : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    }
+    case 'dates': {
+      const date = ['date_year', 'date_month', 'date_day'].map((key) =>
+        field(raw, key),
+      )
+      const [year, month, day] = date
+      return typeof year === 'number'
+        ? [year, month, ...(month == null ? [] : [day])]
+            .flatMap((part, index) =>
+              typeof part === 'number'
+                ? [String(part).padStart(index === 0 ? 4 : 2, '0')]
+                : [],
+            )
+            .join('-')
+        : undefined
+    }
+    case 'relationships': {
+      const endpoint =
+        field(item, 'direction') === 'backward' ? 'entity0' : 'entity1'
+      return [named(item, 'type'), named(item, endpoint)]
+        .filter(Boolean)
+        .join(' · ')
+    }
+    case 'tags':
+      return named(item, 'tag')
+  }
+}
+
+type SourceFact = { label: string; value: ReactNode }
+
+function sourceFacts(
+  value: JsonValue,
+  path: string[] = [],
+  key?: string,
+): SourceFact[] {
+  const label = path.join(' · ') || 'Value'
+  if (value !== null && typeof value === 'object') {
+    const facts = Array.isArray(value)
+      ? value.flatMap((entry, index) =>
+          sourceFacts(entry, [...path, String(index + 1)], key),
+        )
+      : Object.entries(value).flatMap(([child, entry]) =>
+          sourceFacts(entry, [...path, fieldLabel(child)], child),
+        )
+    if (facts.length) return facts
+    return [{ label, value: Array.isArray(value) ? 'None' : '–' }]
+  }
+  const url =
+    key === 'url' || key === 'resource' || key === 'info_url'
+      ? AlbumProviderDetailUrlSchema.safeParse(value).data
+      : undefined
+  const display =
+    typeof value === 'boolean'
+      ? value
+        ? 'Yes'
+        : 'No'
+      : value === null || value === ''
+        ? '–'
+        : String(value)
+  return [
+    {
+      label,
+      value: url ? (
+        <a
+          className="data-wrap"
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {url}
+        </a>
+      ) : (
+        <span className="data-prose">{display}</span>
+      ),
+    },
+  ]
+}
+
+function CoreSourceRecord({
+  title,
+  value,
+}: {
+  title?: string
+  value: JsonValue
+}) {
+  const fragment = field(value, 'fragment')
+  const row = field(fragment, 'item')
+  const part = field(fragment, 'part')
+  const parts = field(fragment, 'parts')
+  const fragmentText = text(field(value, 'text'))
+  if (
+    typeof row === 'number' &&
+    typeof part === 'number' &&
+    typeof parts === 'number' &&
+    fragmentText
+  ) {
+    return (
+      <div className="data-stack">
+        <strong>
+          Source row {row} · Part {part} of {parts}
+        </strong>
+        <p className="data-prose">{fragmentText}</p>
+      </div>
+    )
+  }
   return (
-    sectionLabels[section] ?? section.charAt(0).toUpperCase() + section.slice(1)
+    <div className="data-stack">
+      {title && <strong className="data-wrap">{title}</strong>}
+      <div className="data-wrap">
+        <KeyValues items={sourceFacts(value)} />
+      </div>
+    </div>
   )
 }
 
-const named = z.object({ name: z.string().nullish() }).nullish()
-const entrySchema = z.object({
-  table: z.string().optional(),
-  tag: named,
-  genres: z.array(z.object({ genre: named })).optional(),
-  cdtoc: z.object({ discid: z.string().nullish() }).nullish(),
-  raw: z
-    .object({
-      name: z.string().nullish(),
-      number: z.string().nullish(),
-      length: z.number().nonnegative().nullish(),
-      position: z.int().positive().nullish(),
-      date_year: z.int().positive().nullish(),
-      date_month: z.int().min(1).max(12).nullish(),
-      date_day: z.int().min(1).max(31).nullish(),
-      catalog_number: z.string().nullish(),
-      gid: z.string().nullish(),
-      isrc: z.string().nullish(),
-      count: z.number().int().nullish(),
-    })
-    .optional(),
-  text: z.string().nullish(),
-  annotation: z.object({ text: z.string().nullish() }).nullish(),
-  mediumPosition: z.int().positive().optional(),
-  direction: z.enum(['forward', 'backward']).optional(),
-  type: named,
-  artist: named,
-  area: named,
-  label: named,
-  format: named,
-  entity0: named,
-  entity1: named,
-  country: z.string().nullish(),
-})
-
-function sectionFact(section: string, item: unknown) {
-  const entry = entrySchema.safeParse(item).data
-  if (!entry) return
-  const { raw } = entry
-  switch (section) {
-    case 'tags': {
-      const genre = entry.genres
-        ?.flatMap((row) => (row.genre?.name ? [row.genre.name] : []))
-        .join(', ')
-      const name = entry.tag?.name
-      if (!name) return
-      return {
-        label: genre ? 'Genre' : 'Tag',
-        value: [
-          name,
-          genre && genre !== name ? genre : null,
-          raw?.count == null ? null : `votes: ${raw.count}`,
-        ]
-          .filter(Boolean)
-          .join(' · '),
-      }
-    }
-    case 'discs':
-      return {
-        label: entry.cdtoc ? 'Disc ID' : 'Medium',
-        value: entry.cdtoc?.discid || raw?.gid,
-      }
-    case 'redirects':
-      return { label: 'Merged MBID', value: raw?.gid }
-    case 'identifiers':
-      return {
-        label: raw?.isrc ? 'ISRC' : 'Merged track MBID',
-        value: raw?.isrc || raw?.gid,
-      }
-    case 'tracks': {
-      const number = raw?.number || raw?.position
-      const medium = entry.mediumPosition
-      const position = [medium, number].filter(Boolean).join('.')
-      return {
-        label: position ? `Track ${position}` : 'Track',
-        value: [
-          raw?.name,
-          raw?.length == null ? null : formatTrackLength(raw.length),
-        ]
-          .filter(Boolean)
-          .join(' · '),
-      }
-    }
-    case 'credits':
-      return { label: 'Artist', value: raw?.name || entry.artist?.name }
-    case 'aliases':
-      return { label: entry.type?.name || 'Alias', value: raw?.name }
-    case 'types':
-      return { label: 'Release type', value: entry.type?.name }
-    case 'media':
-      return {
-        label: raw?.position ? `Medium ${raw.position}` : 'Medium',
-        value: [entry.format?.name, raw?.name].filter(Boolean).join(' · '),
-      }
-    case 'labels':
-      return {
-        label: 'Label',
-        value: [entry.label?.name, raw?.catalog_number]
-          .filter(Boolean)
-          .join(' · '),
-      }
-    case 'dates': {
-      if (!raw?.date_year) return
-      const date = [
-        raw.date_year,
-        raw.date_month,
-        ...(raw.date_month ? [raw.date_day] : []),
-      ]
-        .flatMap((part, index) =>
-          part == null ? [] : [String(part).padStart(index === 0 ? 4 : 2, '0')],
-        )
-        .join('-')
-      return {
-        label: entry.area?.name || entry.country || 'Release date',
-        value: date,
-      }
-    }
-    case 'relationships':
-      return {
-        label: entry.type?.name || 'Relationship',
-        value: (entry.direction === 'backward' ? entry.entity0 : entry.entity1)
-          ?.name,
-      }
-    case 'annotations':
-      return {
-        label: 'Annotation',
-        value: entry.annotation?.text || entry.text,
-      }
-  }
+export function CoreReferenceFacts({ record }: { record: JsonValue }) {
+  return (
+    <div className="data-stack" aria-label="Reference record" role="region">
+      <CoreSourceRecord value={record} />
+    </div>
+  )
 }
 
 export function CoreSectionFacts({
@@ -168,34 +234,22 @@ export function CoreSectionFacts({
   items,
 }: {
   section: string
-  items: unknown[]
+  items: JsonValue[]
 }) {
-  const facts = items.flatMap((item) => {
-    if (section === 'metadata') {
-      const metadata = z
-        .object({ raw: z.record(z.string(), z.unknown()) })
-        .safeParse(item).data
-      return Object.entries(metadata?.raw ?? {}).flatMap(([key, value]) =>
-        key !== 'id' &&
-        (typeof value === 'string' ||
-          typeof value === 'number' ||
-          typeof value === 'boolean')
-          ? [{ label: key.replaceAll('_', ' '), value: String(value) }]
-          : [],
-      )
-    }
-    const fact = sectionFact(section, item)
-    return fact?.value ? [fact] : []
-  })
-  if (!facts.length) return null
+  if (!items.length) return null
   return (
-    <ul className="data-picker" aria-label={coreSectionLabel(section)}>
-      {facts.map(({ label, value }, index) => (
-        <li key={index}>
-          <span className="ds-muted">{label}</span>
-          <span className="data-prose data-wrap">{value}</span>
-        </li>
+    <div
+      className="data-stack"
+      aria-label={coreSectionLabel(section)}
+      role="region"
+    >
+      {items.map((item, index) => (
+        <CoreSourceRecord
+          key={index}
+          title={sourceTitle(section, item)}
+          value={item}
+        />
       ))}
-    </ul>
+    </div>
   )
 }

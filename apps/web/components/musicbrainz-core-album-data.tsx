@@ -14,6 +14,7 @@ import { fetchApiData } from '@/utils/api'
 import AlbumProviderDetails from './album-provider-details'
 import JsonTree from './json-tree'
 import {
+  CoreReferenceFacts,
   CoreSectionFacts,
   CoreSectionPageSchema,
   coreSectionLabel,
@@ -118,9 +119,12 @@ export function MusicBrainzCoreAlbumData({
             <AlbumProviderDetails details={[record.details]} initiallyOpen />
           )}
           {record.detailCoverage === 'reference-record' && (
-            <p className="ds-muted">
-              Expanded source data is unavailable for this snapshot.
-            </p>
+            <>
+              <p className="ds-muted">
+                Expanded source data is unavailable for this snapshot.
+              </p>
+              <CoreReferenceFacts record={record.record} />
+            </>
           )}
           {sections.length > 1 && section && (
             <label className="ds-actions">

@@ -31,10 +31,14 @@ it.each([true, false])(
       type: 'discography entry',
       url: { resource: 'https://www.last.fm/music/Fixture/Group' },
     }
-    const credit = [
+    const credit = (name: string): JsonValue[] => [
       {
-        name: 'Fixture',
+        name,
+        joinphrase: ' & ',
         artist: { id: 'abcdef01-3333-4333-8333-333333333333', name: 'Fixture' },
+      },
+      {
+        artist: { id: 'abcdef01-4444-4444-8444-444444444444', name: 'Guest' },
       },
     ]
     stores.identity.set('group:' + group, {
@@ -42,14 +46,29 @@ it.each([true, false])(
       group: {
         id: group,
         title: 'Group title',
-        'artist-credit': credit,
+        'artist-credit': expanded
+          ? [
+              {
+                name: ' ',
+                artist: {
+                  id: 'abcdef01-3333-4333-8333-333333333333',
+                  name: 'Fixture',
+                },
+              },
+            ]
+          : credit('Group artist'),
+        'primary-type': 'Album',
         relations: [relation],
       },
     })
     stores.identity.set('edition:' + edition, {
       kind: 'edition',
       groupId: group,
-      edition: { id: edition, title: 'Edition title', 'artist-credit': credit },
+      edition: {
+        id: edition,
+        title: 'Edition title',
+        'artist-credit': credit('Edition artist'),
+      },
     })
     stores.details.clear()
     if (expanded) {
@@ -57,13 +76,16 @@ it.each([true, false])(
         kind: 'group',
         id: group,
         title: 'Group title',
-        sections: { identity: 1 },
+        artist: 'Pinned group artist & Guest',
+        editionCount: 0,
+        sections: {},
       })
       stores.details.set('edition:' + edition, {
         kind: 'edition',
         id: edition,
         groupId: group,
         title: 'Edition title',
+        artist: 'Edition artist & Guest',
         sections: { identity: 1 },
       })
       stores.details.set('edition:' + edition + ':identity:1', {
@@ -88,6 +110,10 @@ it.each([true, false])(
       label: 'Source title',
       value: 'Edition title',
     })
+    expect(result.details?.facts).toContainEqual({
+      label: 'Source artists',
+      value: 'Edition artist & Guest',
+    })
     expect(result.details?.links).toContainEqual(
       expect.objectContaining({
         url: relation.url.resource,
@@ -97,5 +123,24 @@ it.each([true, false])(
     expect(result.detailCoverage).toBe(
       expanded ? 'expanded' : 'reference-record',
     )
+    const groupResult = await readPinnedCoreAlbumDetails(group, {
+      page: 1,
+      revision,
+      snapshotDate,
+    })
+    expect(groupResult.details?.facts).toContainEqual({
+      label: 'Source artists',
+      value: expanded ? 'Pinned group artist & Guest' : 'Group artist & Guest',
+    })
+    expect(groupResult.details?.facts).toContainEqual({
+      label: 'Primary type',
+      value: 'Album',
+    })
+    if (expanded) {
+      expect(groupResult.details?.facts).toContainEqual({
+        label: 'Edition count',
+        value: '0',
+      })
+    }
   },
 )

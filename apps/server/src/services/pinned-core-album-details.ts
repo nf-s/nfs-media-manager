@@ -19,6 +19,7 @@ const indexSchema = z.object({
   groupId: z.uuid().optional(),
   title: z.string(),
   artist: z.string().nullable().optional(),
+  editionCount: z.int().nonnegative().optional(),
   sections: z.record(
     z.string().regex(/^[a-z]+$/),
     z.number().int().nonnegative(),
@@ -89,8 +90,32 @@ function detailLinks(items: JsonValue[]) {
 type DetailIdentity = {
   kind: 'group' | 'edition'
   id: string
+  groupId?: string
   title?: string
   artist?: string | null
+  editionCount?: number
+}
+
+const referenceCreditSchema = z.array(
+  z.object({
+    name: z.string().nullish(),
+    joinphrase: z.string().nullish(),
+    artist: z.object({ name: z.string().nullish() }).nullish(),
+  }),
+)
+
+function referenceArtist(row: Record<string, JsonValue> | undefined) {
+  const credits = referenceCreditSchema.safeParse(row?.['artist-credit']).data
+  return credits
+    ?.map(({ name, joinphrase, artist }, index) => {
+      const creditedName = name?.trim() ? name : artist?.name
+      if (!creditedName) return ''
+      return (
+        creditedName + (joinphrase ?? (index < credits.length - 1 ? ', ' : ''))
+      )
+    })
+    .join('')
+    .trim()
 }
 
 function displayDetails(
@@ -101,6 +126,16 @@ function displayDetails(
   const native = readAlbumProviderDetails('musicbrainz', group)
   const merged = new Map<string, { label: string; url: string }>()
   const edition = identity.kind === 'edition'
+  const facts = edition ? [] : (native?.facts ?? [])
+  const title =
+    identity.title?.trim() ||
+    facts.find(({ label }) => label === 'Source title')?.value
+  const artist =
+    identity.artist?.trim() ||
+    (!edition
+      ? referenceArtist(isJsonRecord(group) ? group : undefined)
+      : undefined) ||
+    facts.find(({ label }) => label === 'Source artists')?.value
   const inherited = (native?.links ?? []).map((link) =>
     edition ? { ...link, label: 'Release group · ' + link.label } : link,
   )
@@ -118,12 +153,16 @@ function displayDetails(
       (edition ? 'release/' : 'release-group/') +
       identity.id,
     links: [...merged.values()],
-    facts: (!edition && native?.facts) || [
-      ...(identity.title
-        ? [{ label: 'Source title', value: identity.title }]
-        : []),
-      ...(identity.artist
-        ? [{ label: 'Source artists', value: identity.artist }]
+    facts: [
+      ...(title ? [{ label: 'Source title', value: title }] : []),
+      ...(artist ? [{ label: 'Source artists', value: artist }] : []),
+      ...facts.filter(
+        ({ label }) => label !== 'Source title' && label !== 'Source artists',
+      ),
+      ...(edition ? [{ label: 'Edition ID', value: identity.id }] : []),
+      { label: 'Release group ID', value: identity.groupId ?? identity.id },
+      ...(identity.editionCount !== undefined
+        ? [{ label: 'Edition count', value: String(identity.editionCount) }]
         : []),
     ],
   })
@@ -191,10 +230,12 @@ export async function readPinnedCoreAlbumDetails(
         ? {
             kind: 'edition',
             id: typeof editionRow.id === 'string' ? editionRow.id : releaseId,
+            groupId: typeof groupRow.id === 'string' ? groupRow.id : groupId,
             title:
               typeof editionRow.title === 'string'
                 ? editionRow.title
                 : undefined,
+            artist: referenceArtist(editionRow),
           }
         : {
             kind: 'group',
