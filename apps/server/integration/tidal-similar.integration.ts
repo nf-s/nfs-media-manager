@@ -358,6 +358,8 @@ beforeEach(async () => {
   await databaseClient.delete(schema.mediaItem)
   await databaseClient.delete(schema.playlist)
   await databaseClient.delete(schema.artist)
+  await databaseClient.delete(schema.tagAlias)
+  await databaseClient.delete(schema.tagAncestor)
   await databaseClient.delete(schema.tag)
   await databaseClient.delete(schema.spotifyCodeLookup)
   await databaseClient.delete(schema.providerRequestState)
@@ -1370,13 +1372,23 @@ describe('TIDAL similar items in the request, with offline HTTP', () => {
     const discoveryId = 'track-unmatched'
     const playlist = { id: 'fixture-playlist', name: 'Late Night' }
     const dateAdded = '2024-02-03T04:05:06.789Z'
+    const listenedAt = new Date('2023-10-05T11:21:34.000Z')
+    const scrobbleName = {
+      username: 'fixture-listener',
+      artistKey: 'fixture-artist',
+      trackKey: 'fixture-track',
+    }
     await databaseClient
       .update(schema.mediaItem)
       .set({ inLibrary: false })
       .where(eq(schema.mediaItem.id, discoveryId))
     await databaseClient
       .update(schema.libraryTrack)
-      .set({ dateAdded: new Date(dateAdded), scrobbleCount: 3 })
+      .set({
+        dateAdded: new Date(dateAdded),
+        scrobbleCount: 3,
+        lastListenedAt: listenedAt,
+      })
       .where(inArray(schema.libraryTrack.mediaItemId, [libraryId, discoveryId]))
     await databaseClient
       .insert(schema.playlist)
@@ -1389,20 +1401,81 @@ describe('TIDAL similar items in the request, with offline HTTP', () => {
         admitsToLibrary: false,
       },
     ])
+    await databaseClient.insert(schema.trackFact).values({
+      mediaItemId: libraryId,
+      provider: 'sonovault',
+      bpm: 113.5,
+      keyCamelot: '7B',
+      verified: true,
+      fetchedAt: new Date(dateAdded),
+    })
+    await databaseClient.insert(schema.tag).values([
+      { id: 'fixture-child', mediaType: 'album', name: 'Deep House' },
+      { id: 'fixture-ancestor', mediaType: 'album', name: 'House' },
+      { id: 'fixture-alias', mediaType: 'album', name: 'Former House' },
+    ])
+    await databaseClient.insert(schema.tagAlias).values({
+      sourceTagId: 'fixture-alias',
+      targetTagId: 'fixture-ancestor',
+    })
+    await databaseClient.insert(schema.tagAncestor).values({
+      mediaType: 'album',
+      descendantKey: 'deep house',
+      ancestorKey: 'house',
+    })
+    await databaseClient.insert(schema.trackTag).values({
+      mediaItemId: libraryId,
+      tagId: 'fixture-child',
+      owner: 'added',
+    })
+    await databaseClient.insert(schema.lastfmScrobble).values({
+      ...scrobbleName,
+      id: 'fixture-listen',
+      artistName: 'Fixture artist',
+      trackName: 'Fixture track',
+      listenedAt,
+    })
+    await databaseClient.insert(schema.lastfmTrackLink).values({
+      ...scrobbleName,
+      trackMediaItemId: libraryId,
+      strategy: 'exact',
+    })
 
     const trackIds = [libraryId, discoveryId, trackId]
     const browseTracks = await loadTracks(trackIds)
     expect(browseTracks).toHaveLength(trackIds.length)
+    const headers = await similarTrackDetails(databaseClient, trackIds)
+    expect(headers.get(libraryId)?.browseMetadata).toBeUndefined()
+    expect(headers.get(libraryId)).toMatchObject({
+      dateAdded,
+      playlists: [playlist],
+      scrobbles: 3,
+    })
     const reads = vi.spyOn(databaseClient, 'execute')
-    const similarTracks = await similarTrackDetails(databaseClient, trackIds)
+    const similarTracks = await similarTrackDetails(
+      databaseClient,
+      trackIds,
+      true,
+    )
     const statementCount = reads.mock.calls.length
     reads.mockRestore()
     expect(statementCount).toBe(1)
     expect(similarTracks.get(libraryId)).toMatchObject({
+      browseMetadata: true,
       inLibrary: true,
       dateAdded,
       playlists: [playlist],
       scrobbles: 3,
+      bpm: 113.5,
+      musicalKey: '7B',
+      lastListenedAt: listenedAt.toISOString(),
+      listeningTimes: [listenedAt.getTime()],
+      tagFilterNames: {
+        'deep house': {
+          matches: ['deep house', 'former house', 'house'],
+          suggestedParents: ['house'],
+        },
+      },
     })
     expect(similarTracks.get(discoveryId)).toMatchObject({
       inLibrary: false,
@@ -1411,14 +1484,38 @@ describe('TIDAL similar items in the request, with offline HTTP', () => {
       scrobbles: 3,
     })
     expect(similarTracks.get(trackId)).toMatchObject({
+      browseMetadata: true,
       playlists: [],
       scrobbles: 0,
+      listeningTimes: [],
+      tagFilterNames: {},
     })
-    for (const { id, dateAdded, playlists, scrobbles } of browseTracks) {
+    for (const {
+      id,
+      dateAdded,
+      playlists,
+      scrobbles,
+      bpm,
+      musicalKey,
+      lastListenedAt,
+      sources,
+      providers,
+      trackTags,
+      albumTags,
+      artistTags,
+    } of browseTracks) {
       expect(similarTracks.get(id)).toMatchObject({
         dateAdded,
         playlists,
         scrobbles,
+        bpm,
+        musicalKey,
+        lastListenedAt,
+        sources,
+        providers,
+        trackTags,
+        albumTags,
+        artistTags,
       })
     }
   })
@@ -1545,6 +1642,18 @@ describe('TIDAL similar items in the request, with offline HTTP', () => {
       'spotify',
       'none',
     ])
+    expect(again.items[0]?.track?.browseMetadata).toBeUndefined()
+    request.mockClear()
+    const browse = await getTidalSimilar({
+      kind: 'tracks',
+      id: trackId,
+      browse: true,
+    })
+    expect(browse.items.map(({ tidalId }) => tidalId)).toEqual(
+      again.items.map(({ tidalId }) => tidalId),
+    )
+    expect(browse.items[0]?.track?.browseMetadata).toBe(true)
+    expect(request).not.toHaveBeenCalled()
   }, 30000)
 
   it('leaves suggestions unsearched when Spotify cannot search', async () => {

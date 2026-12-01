@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { before, test } from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -13,14 +13,23 @@ import {
 import { TrackDetailSchema } from '@repo/schemas/tracks'
 import { ConfigContext } from './providers'
 import { PlaybackViewContext } from './playback-provider'
+import { type BrowseView } from '@/utils/media-grid'
 import { idlePlaybackState } from '@/utils/playback-engine'
+import { createSimilarTracksPlaybackSource } from '@/utils/playback-source'
+import { similarBrowseRows } from '@/utils/similar-track-browse'
 import {
-  SimilarBody,
-  SimilarItems,
-  SimilarRow,
-  similarCounts,
-  spotifyAlbumPlayable,
-} from './similar-items'
+  defaultTrackColumns,
+  orderedTrackBrowseFields,
+} from '@/utils/track-browse'
+let components: typeof import('./similar-items')
+
+require.extensions['.css'] = (module) => {
+  module.exports = {}
+}
+
+before(async () => {
+  components = await import('./similar-items')
+})
 
 const createdAt = '2026-01-01T00:00:00.000Z'
 const job = (status: NonNullable<TidalSimilar['job']>['status']) => ({
@@ -114,7 +123,7 @@ function render(element: React.ReactNode, client = new QueryClient()) {
 
 const body = (values: Partial<TidalSimilar> = {}, requestFailed = false) =>
   render(
-    <SimilarBody
+    <components.SimilarBody
       similar={similar(values)}
       requesting={false}
       requestFailed={requestFailed}
@@ -125,7 +134,42 @@ const body = (values: Partial<TidalSimilar> = {}, requestFailed = false) =>
 const detailRow = (
   kind: TidalSimilar['kind'],
   item: TidalSimilar['items'][number],
-) => <SimilarRow kind={kind} itemId="example-item" item={item} />
+) =>
+  kind === 'album' ? (
+    <components.SimilarRow kind="album" itemId="example-item" item={item} />
+  ) : (
+    trackRow(item)
+  )
+
+function trackRow(
+  item: TidalSimilar['items'][number],
+  view: BrowseView = 'list',
+) {
+  const [row] = similarBrowseRows([item])
+  assert.ok(row)
+  return (
+    <components.SimilarRow
+      kind="track"
+      itemId="example-track"
+      options={{
+        row,
+        view,
+        compact: false,
+        columns: orderedTrackBrowseFields.filter((field) =>
+          defaultTrackColumns.includes(field.key),
+        ),
+        select: null,
+        index: 0,
+        selected: false,
+        sortedValue: null,
+        onFilter: () => assert.fail('Rendering must not filter'),
+        filterHref: () => '/tracks',
+        createPlaybackSource: (selected) =>
+          createSimilarTracksPlaybackSource('example-track', [selected], 0),
+      }}
+    />
+  )
+}
 
 test('a completed match request displays the actual match outcome', () => {
   function outcome(
@@ -133,7 +177,7 @@ test('a completed match request displays the actual match outcome', () => {
     unmatched: TidalSimilar['unmatched'] = null,
   ) {
     return render(
-      <SimilarBody
+      <components.SimilarBody
         similar={similar({
           kind: 'track',
           matched: false,
@@ -163,14 +207,14 @@ test('a completed match request displays the actual match outcome', () => {
   )
 })
 
-test('tracks default to Table and offer List and Detail as separate views', () => {
+test('tracks default to Table and offer the same three views as Browse', () => {
   const albums = body()
   const tracks = body({ kind: 'track' })
   for (const { html, views, selected } of [
     { html: albums, views: ['Grid', 'Detail', 'Table'], selected: 'Detail' },
     {
       html: tracks,
-      views: ['Grid', 'List', 'Table', 'Detail'],
+      views: ['Grid', 'List', 'Table'],
       selected: 'Table',
     },
   ]) {
@@ -185,6 +229,7 @@ test('tracks default to Table and offer List and Detail as separate views', () =
     for (const item of items) assert.ok(html.includes(item.title))
   }
   assert.doesNotMatch(albums, /aria-label="List view"/)
+  assert.doesNotMatch(tracks, /aria-label="Detail view"/)
   assert.match(tracks, /<table\b/)
 })
 
@@ -383,7 +428,7 @@ test('a pending refresh preserves saved rows, and a failed first save preserves 
 test("a track's read names Sonovault, which maps it in the same request", () => {
   const reading = (kind: TidalSimilar['kind'], items?: []) =>
     render(
-      <SimilarBody
+      <components.SimilarBody
         similar={similar({ kind, ...(items ? { items } : {}) })}
         requesting
         onRequest={() => assert.fail('Rendering must not request')}
@@ -427,7 +472,7 @@ test('the tab says what TIDAL is doing and what is missing', () => {
   assert.match(empty, /TIDAL has no similar albums/)
   assert.match(empty, /Read 2026-01-01/)
   const tracks = render(
-    <SimilarBody
+    <components.SimilarBody
       similar={similar({ kind: 'track', items: [] })}
       requesting={false}
       onRequest={() => undefined}
@@ -439,7 +484,7 @@ test('the tab says what TIDAL is doing and what is missing', () => {
 test('an unmatched track says why, and what can be done', () => {
   const unmatched = (values: Partial<TidalSimilar>, onReview?: () => void) =>
     render(
-      <SimilarBody
+      <components.SimilarBody
         similar={similar({
           kind: 'track',
           itemId: 'example-track',
@@ -551,7 +596,7 @@ test("the review opens from the track's loaded detail", () => {
   globalThis.fetch = () => assert.fail('Rendering must not fetch')
   try {
     const html = render(
-      <SimilarItems kind="track" id="example-track" />,
+      <components.SimilarItems kind="track" id="example-track" />,
       client,
     )
     assert.match(html, /2 TIDAL tracks to review/)
@@ -569,7 +614,7 @@ test('the tab shows the stored result without fetching again', () => {
   globalThis.fetch = () => assert.fail('Rendering must not fetch')
   try {
     const html = render(
-      <SimilarItems kind="album" id="example-album" />,
+      <components.SimilarItems kind="album" id="example-album" />,
       client,
     )
     assert.match(html, /4 from TIDAL/)
@@ -581,7 +626,7 @@ test('the tab shows the stored result without fetching again', () => {
 test('a Spotify-only suggestion plays by its Spotify URI', () => {
   const [, spotify] = items
   assert.ok(spotify)
-  assert.deepEqual(spotifyAlbumPlayable(spotify), {
+  assert.deepEqual(components.spotifyAlbumPlayable(spotify), {
     kind: 'album',
     uri: 'spotify:album:0000000000000000000017',
     title: 'Spotify album',
@@ -592,7 +637,10 @@ test('a Spotify-only suggestion plays by its Spotify URI', () => {
     trackCount: 9,
     credits: [{ id: null, name: 'Example artist' }],
   })
-  assert.equal(similarCounts([]), '0 from TIDAL · 0 in library · 0 on Spotify')
+  assert.equal(
+    components.similarCounts([]),
+    '0 from TIDAL · 0 in library · 0 on Spotify',
+  )
 })
 
 test('a discovered track uses the Browse list row with linked credits, album and artwork', () => {
@@ -636,9 +684,7 @@ test('track cards show two tags, the remaining count and their evidence', () => 
     genreSource: 'sonovault',
     genreEvidence: { jobId: 'example-job', responseId: 'example-response' },
   })
-  const html = render(
-    <SimilarRow kind="track" itemId="example-track" item={item} view="grid" />,
-  )
+  const html = render(trackRow(item, 'grid'))
   assert.match(html, /class="ds-pill-label">Ambient</)
   assert.match(html, /class="ds-pill-label">Dub</)
   assert.match(html, /class="ds-more" title="Techno, House">\+2</)
@@ -657,21 +703,17 @@ test('cached provider-only tracks appear in the table without inventing catalog 
       items: [item],
     }),
   )
-  const html = render(<SimilarItems kind="track" id="example-track" />, client)
+  const html = render(
+    <components.SimilarItems kind="track" id="example-track" />,
+    client,
+  )
   assert.match(html, /<table\b/)
   assert.match(html, />Unlinked recording</)
   assert.match(html, />5:48</)
   assert.doesNotMatch(html, /<a [^>]*>Unlinked recording<\/a>/)
 
   for (const view of ['list', 'grid'] as const) {
-    const markup = render(
-      <SimilarRow
-        kind="track"
-        itemId="example-track"
-        item={item}
-        view={view}
-      />,
-    )
+    const markup = render(trackRow(item, view))
     assert.match(
       markup,
       /class="ds-(?:row|card)-title"[^>]*>Unlinked recording</,

@@ -1178,6 +1178,7 @@ async function presentSimilarItems(
   database: Reader,
   kind: TidalSimilarKind,
   target: NonNullable<Awaited<ReturnType<typeof similarTarget>>>,
+  browse: boolean,
 ) {
   const mapped = await mapSuggestions(database, kind, target.items)
   // Imports can identify a library release after this Similar page was saved.
@@ -1188,7 +1189,7 @@ async function presentSimilarItems(
       (item.libraryMatch?.basis !== 'spotify-id' ||
         (kind === 'track' && item.spotifySource === 'spotify')),
   )
-  if (target.readAt && newlyLinked.length) {
+  if (!browse && target.readAt && newlyLinked.length) {
     const origin = {
       seedId: target.id,
       jobId: target.savedJobId ?? undefined,
@@ -1217,7 +1218,7 @@ async function presentSimilarItems(
   const ids = [...new Set(mapped.flatMap((item) => idOf(item) ?? []))]
   const [items, tracks] = await Promise.all([
     mapSimilarGenres(database, kind, mapped, target),
-    similarTrackDetails(database, ids),
+    similarTrackDetails(database, ids, browse),
   ])
   return items.map((item) => {
     const id = idOf(item)
@@ -1257,6 +1258,7 @@ async function capturedTrackSuggestions(jobId: string, tidalId: string) {
 async function readTidalSimilar(
   kind: TidalSimilarKind,
   id: string,
+  browse = false,
 ): Promise<TidalSimilar> {
   const target = await similarTarget(db, kind, id)
   if (!target) notFound(kind)
@@ -1268,7 +1270,7 @@ async function readTidalSimilar(
       [SPOTIFY_SIMILAR_LOOKUP_TASK, SONOVAULT_SIMILAR_LOOKUP_TASK],
       id,
     ),
-    target.items.length ? presentSimilarItems(db, kind, target) : [],
+    target.items.length ? presentSimilarItems(db, kind, target, browse) : [],
   ])
   let visibleItems = items
   if (
@@ -1283,10 +1285,15 @@ async function readTidalSimilar(
       target.tidalId,
     )
     if (suggestions.length)
-      visibleItems = await presentSimilarItems(db, kind, {
-        ...target,
-        items: suggestions,
-      })
+      visibleItems = await presentSimilarItems(
+        db,
+        kind,
+        {
+          ...target,
+          items: suggestions,
+        },
+        browse,
+      )
   }
   const unmatched =
     kind === 'track' && target.tidalId === null
@@ -1309,8 +1316,14 @@ async function readTidalSimilar(
 export async function getTidalSimilar(input: {
   kind: 'albums' | 'tracks'
   id: string
+  browse?: boolean
 }) {
-  return readTidalSimilar(kindOf(input.kind), itemId.parse(input.id))
+  const kind = kindOf(input.kind)
+  return readTidalSimilar(
+    kind,
+    itemId.parse(input.id),
+    kind === 'track' && input.browse,
+  )
 }
 
 async function albumHasSpotifyUpc(id: string) {

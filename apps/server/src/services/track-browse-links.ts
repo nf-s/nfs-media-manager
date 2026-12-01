@@ -33,13 +33,17 @@ export const TrackBrowseLinkTargetsSchema = z
   .nullable()
 
 /** Read at most one usable track identity per selected service during page hydration. */
-export function trackBrowseLinkTargets(id: SQL, providers: readonly string[]) {
+export function trackBrowseLinkTargets(
+  id: SQL,
+  providers: readonly string[],
+  recordingMbid?: SQL,
+) {
   const selected = providers.filter(
     (provider) => LinkProviderSchema.safeParse(provider).success,
   )
   if (!selected.length) return sql`null::jsonb`
   const musicBrainz = selected.includes('musicbrainz')
-    ? sql`union all select 'musicbrainz'::text, ${effectiveRecordingMbid(id)}`
+    ? sql`union all select 'musicbrainz'::text, ${recordingMbid ?? effectiveRecordingMbid(id)}`
     : sql``
   const nativeProviders = selected.filter(
     (provider) => provider !== 'musicbrainz',

@@ -76,7 +76,7 @@ import { getPlaylistSummary, playlistAlbumMembers } from './playlist-directory'
 import { setPlaylistSyncSchedule } from './spotify-playlist-sync'
 
 /** The visible tags in Browse of the returned page's tracks, read once (TTAG-14). */
-function trackTagsForItems(ids: SQL) {
+export function trackTagsForItems(ids: SQL) {
   return sql`select tt.media_item_id, array_agg(t.name order by t.name) as tags
     from track_tag tt join tag t on t.id = tt.tag_id
     where tt.media_item_id = ${ids} and tt.in_browse and not t.hidden

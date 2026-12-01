@@ -13,20 +13,22 @@ import ManualMediaAdd from './manual-media-add'
 import { DetailInspector } from './detail-inspector'
 import { DetailListFrame } from './detail-list-frame'
 import { useDetailInspector } from './detail-inspector-context'
-import { sameDetail } from '@/utils/detail-inspector'
+import { detailPageHref, sameDetail } from '@/utils/detail-inspector'
 import { fitDetailList } from '@/utils/detail-list-space'
 
 import {
   Fragment,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from 'react'
 import Link from 'next/link'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@repo/ui/components/ui/button'
+import { CardGrid } from '@repo/ui/components/ds/card'
 import {
   TableBody,
   TableCell,
@@ -59,9 +61,18 @@ import {
 } from '@repo/schemas/browse'
 import {
   TrackListItemSchema,
+  TrackQuerySchema,
   getTrackBrowseValues,
   type TrackListItem,
 } from '@repo/schemas/tracks'
+import {
+  TidalSimilarBrowseMetadataSchema,
+  TidalSimilarSchema,
+  type TidalSimilarItem,
+} from '@repo/schemas/tidal'
+import { fetchApiData } from '@/utils/api'
+import { similarKey, similarPath } from '@/utils/tidal-similar'
+import { clientCacheStaleTime } from '@/utils/query-cache'
 import { useConfig } from './providers'
 import {
   useInLibraryBrowseCount,
@@ -89,12 +100,14 @@ import {
   hasCustomColumnOrder,
   formatFieldValue,
   gridRowGap,
+  initialSortDirection,
   itemGridGeometry,
   nextSortDirection,
   orderColumns,
   parseColumnOrder,
   parseTagLevelsParam,
   sortedValueLabel,
+  type BrowseFilterHref,
 } from '@/utils/browse-items'
 import { playlistFilter } from '@/utils/playlist-links'
 import {
@@ -165,14 +178,27 @@ import { providerLogoUrl } from '@/utils/provider-logos'
 import {
   createBrowsePlaybackSource,
   createPendingTrackBrowseSource,
+  createSimilarTracksPlaybackSource,
   type TrackBrowsePage,
 } from '@/utils/playback-source'
+import {
+  libraryTrackPlayable,
+  type PlayableItem,
+  type PlaybackSource,
+} from '@/utils/playback'
+import {
+  filterSimilarBrowseRows,
+  similarBrowseListeningCounts,
+  similarBrowseRows,
+  type SimilarBrowseRow,
+} from '@/utils/similar-track-browse'
 import {
   defaultBrowseView,
   gridCardMin,
   parseBrowseView,
   preserveGridScroll,
   restoreSavedBrowse,
+  type BrowseView,
 } from '@/utils/media-grid'
 import { useGridDensity } from '@/hooks/useGridDensity'
 import { useBrowseViewport } from '@/hooks/useBrowseViewport'
@@ -198,6 +224,10 @@ const headerHeight = 28
 const listRowHeight = 48
 const tableRowHeight = 32
 const noun = { one: 'track', other: 'tracks' }
+const recommendationOrder = {
+  key: 'recommendation',
+  label: 'Recommendation order',
+}
 
 /** The provider whose mark stands before a version's title. */
 function versionMark(item: TrackListItem) {
@@ -310,18 +340,165 @@ export function EmbeddedTrackBrowser({
   return <TrackBrowse host={host} scope={creator} />
 }
 
+export type SimilarTrackRowOptions = {
+  row: SimilarBrowseRow
+  view: BrowseView
+  compact: boolean
+  columns: readonly BrowseField[]
+  select: ReactNode
+  index: number
+  selected: boolean
+  sortedValue: string | null
+  onFilter: (filter: BrowseFilter, keepOpen?: boolean) => void
+  filterHref: BrowseFilterHref
+  createPlaybackSource: (selected: PlayableItem) => PlaybackSource
+}
+
+type TrackRecommendations = {
+  seedId: string
+  rows: readonly SimilarBrowseRow[]
+  activateMetadata: () => void
+  metadataState: {
+    isFetching: boolean
+    isError: boolean
+    hasTotal: boolean
+    retry: () => Promise<unknown>
+  }
+  count: (visible: number) => ReactNode
+  end: ReactNode
+  renderRow: (options: SimilarTrackRowOptions) => ReactNode
+}
+
+/** The Tracks browser over the bounded set returned by the recommendation provider. */
+export function SimilarTrackBrowser({
+  items,
+  readAt,
+  seedId,
+  count,
+  end,
+  children,
+}: {
+  items: readonly TidalSimilarItem[]
+  readAt: string | null
+  seedId: string
+  count: TrackRecommendations['count']
+  end: ReactNode
+  children: TrackRecommendations['renderRow']
+}) {
+  const host = useEmbeddedBrowse(
+    collection,
+    {
+      scope: {},
+      storage: 'similar-track',
+      mediaType: 'album',
+      sort: { key: recommendationOrder.key, direction: 'asc' },
+    },
+    defaultBrowseView('track'),
+  )
+  const { apiBaseUrl } = useConfig()
+  const [activeSeed, setActiveSeed] = useState<string | null>(null)
+  const customLayout =
+    [
+      'columns',
+      'q',
+      'filters',
+      'ranges',
+      'tagLevels',
+      'listening',
+      'listeningSort',
+    ].some((key) => host.params.has(key)) ||
+    host.params.get('sortBy') !== recommendationOrder.key
+  const catalogIds = items.map(
+    (item) => item.track?.id ?? item.library?.id ?? item.catalogMediaItemId,
+  )
+  const needsMetadata =
+    Boolean(readAt && catalogIds.some(Boolean)) &&
+    (activeSeed === seedId || customLayout)
+  // The first rows use the saved headers. Load optional Browse values when a control or a remembered layout needs them.
+  const metadata = useQuery({
+    queryKey: [...similarKey('track', seedId), 'browse', readAt, catalogIds],
+    enabled: needsMetadata,
+    staleTime: clientCacheStaleTime,
+    queryFn: ({ signal }) =>
+      fetchApiData(
+        apiBaseUrl,
+        `${similarPath('track', seedId)}?browse=true`,
+        TidalSimilarSchema,
+        { signal },
+      ),
+  })
+  const rows = useMemo(() => {
+    const saved = metadata.data
+    if (!saved || saved.itemId !== seedId || saved.readAt !== readAt)
+      return similarBrowseRows(items)
+    const tracks = new Map(
+      saved.items.map((item) => [item.tidalId, item.track]),
+    )
+    // Only supplement the same recording. Membership, matches and provider order belong to the current read.
+    return similarBrowseRows(
+      items.map((item) => {
+        const track = tracks.get(item.tidalId)
+        const id = item.track?.id ?? item.library?.id ?? item.catalogMediaItemId
+        return track?.browseMetadata &&
+          track.id === id &&
+          !item.hiddenLibraryMatch
+          ? {
+              ...item,
+              track: item.track
+                ? {
+                    ...item.track,
+                    ...TidalSimilarBrowseMetadataSchema.parse(track),
+                  }
+                : track,
+            }
+          : item
+      }),
+    )
+  }, [items, metadata.data, seedId, readAt])
+  const metadataState = {
+    isFetching: metadata.isFetching,
+    hasTotal: !customLayout || !needsMetadata || !metadata.isPending,
+    isError: needsMetadata && metadata.isError,
+    retry: metadata.refetch,
+  }
+  return (
+    <TrackBrowse
+      host={host}
+      recommendations={{
+        seedId,
+        rows,
+        count,
+        end,
+        renderRow: children,
+        activateMetadata: () => setActiveSeed(seedId),
+        metadataState,
+      }}
+    />
+  )
+}
+
 function TrackBrowse({
   host,
   scope,
+  recommendations,
 }: {
   host: BrowseHost
   /** The creator a list inside a detail is held to. */
   scope?: CreatorBrowseScope
+  recommendations?: TrackRecommendations
 }) {
   const { apiBaseUrl } = useConfig()
   const { embedded } = host
+  const fitResults = embedded && !recommendations
   const searchParams = host.params
-  const libraryScope = readLibraryScope(searchParams, 'track')
+  const libraryScope = readLibraryScope(
+    recommendations
+      ? new URLSearchParams({
+          libraryScope: searchParams.get('libraryScope') ?? 'all',
+        })
+      : searchParams,
+    'track',
+  )
   const catalogParams = libraryScopeQuery(libraryScope)
   const restoreBrowsePreferences = useRestoreBrowsePreferences()
   const [adding, setAdding] = useState(false)
@@ -345,20 +522,26 @@ function TrackBrowse({
   const density = useGridDensity(searchParams.get('density'))
   const filters = parseTrackFilters(searchParams.get('filters'))
   const providers = selectedBrowseProviders(filters)
-  const creator = scope ?? parseCreatorBrowseScope(searchParams, 'track')
+  const creator = recommendations
+    ? undefined
+    : (scope ?? parseCreatorBrowseScope(searchParams, 'track'))
   const rangesResult = BrowseRangesParamSchema.safeParse(
     searchParams.get('ranges'),
   )
   const ranges = rangesResult.success ? rangesResult.data : []
+  const limitResult = TrackQuerySchema.shape.limitResults.safeParse(
+    (recommendations && searchParams.get('limitResults')) || undefined,
+  )
+  const limitResults = limitResult.success ? limitResult.data : undefined
   const tagLevels = parseTagLevelsParam(searchParams.get('tagLevels'))
   const tagLevelsParam = formatTagLevelsParam(tagLevels)
   const q = searchParams.get('q') ?? ''
-  const sortBy = canonicalBrowseKey(searchParams.get('sortBy') ?? 'dateAdded')
-  const direction = searchParams.get('direction') === 'asc' ? 'asc' : 'desc'
-  const groupRecordings = trackGroupingEnabled(
-    sortBy,
-    searchParams.get('groupRecordings'),
+  const requestedSort = canonicalBrowseKey(
+    searchParams.get('sortBy') ?? 'dateAdded',
   )
+  const groupRecordings =
+    !recommendations &&
+    trackGroupingEnabled(requestedSort, searchParams.get('groupRecordings'))
   // One drawer at a time: the playlist drawer covers the track drawer.
   const selectedId =
     !embedded && inspector?.root?.kind === 'track' ? inspector.root.id : null
@@ -367,7 +550,23 @@ function TrackBrowse({
     ...orderedTrackBrowseFields,
     listeningScrobblesField(listeningSort),
   ]
+  const sortOptions = recommendations
+    ? [recommendationOrder, ...fields]
+    : fields
+  const sortBy =
+    recommendations && !sortOptions.some(({ key }) => key === requestedSort)
+      ? recommendationOrder.key
+      : requestedSort
   const sortField = fields.find((field) => field.key === sortBy)
+  const requestedDirection = searchParams.get('direction')
+  const direction =
+    requestedDirection === 'asc' || requestedDirection === 'desc'
+      ? requestedDirection
+      : recommendations
+        ? sortBy === recommendationOrder.key
+          ? 'asc'
+          : initialSortDirection(sortField)
+        : 'desc'
   const smart = useSmartPlaylistBrowse({
     library: 'tracks',
     host,
@@ -408,6 +607,9 @@ function TrackBrowse({
       ? (listeningSort ?? defaultListeningPeriod)
       : undefined
   const queryKey = JSON.stringify({
+    ...(recommendations
+      ? { similarTo: recommendations.seedId, limitResults }
+      : {}),
     ...catalogParams,
     q,
     filters,
@@ -458,7 +660,12 @@ function TrackBrowse({
     const next = withTrackFilter(filters, filter)
     setParams({ filters: JSON.stringify(next) }, !keepOpen)
   }
-  const browseHref = host.browseHref ?? `/${collection}?${searchParams}`
+  const browseHref = recommendations
+    ? detailPageHref(
+        { kind: 'track', id: recommendations.seedId },
+        new URLSearchParams([...searchParams, ['tab', 'similar']]),
+      )
+    : (host.browseHref ?? `/${collection}?${searchParams}`)
   function filterHref(filter: BrowseFilter) {
     return browseFilterHref(browseHref, withTrackFilter(filters, filter))
   }
@@ -471,12 +678,20 @@ function TrackBrowse({
       q: null,
       filters: null,
       ranges: null,
+      ...(recommendations ? { limitResults: null, tagLevels: null } : {}),
       listening: null,
       ...(scope ? {} : clearCreatorScope),
     })
   }
   function changeLibraryScope(next: LibraryScopeState) {
-    setParams(libraryScopeUpdates(next))
+    setParams(
+      recommendations
+        ? {
+            ...clearLibraryScope,
+            libraryScope: next.scope === 'all' ? null : next.scope,
+          }
+        : libraryScopeUpdates(next),
+    )
   }
   function changeListening(next: ListeningFilter | undefined) {
     setParams({ listening: next ? JSON.stringify(next) : null })
@@ -490,7 +705,10 @@ function TrackBrowse({
   function sort(key: string) {
     setParams({
       sortBy: key,
-      direction: nextSortDirection(fields, key, { sortBy, direction }),
+      direction:
+        recommendations && key === recommendationOrder.key && key !== sortBy
+          ? 'asc'
+          : nextSortDirection(fields, key, { sortBy, direction }),
     })
   }
 
@@ -506,16 +724,18 @@ function TrackBrowse({
     setReady(true)
   }, [embedded, restoreBrowsePreferences])
   useEffect(() => {
-    if (embedded && detailList.current) return fitDetailList(detailList.current)
-  }, [embedded])
+    if (fitResults && detailList.current)
+      return fitDetailList(detailList.current)
+  }, [fitResults])
   useEffect(() => {
-    scroller.current?.scrollTo({ top: 0 })
-  }, [scrollIdentity, scroller])
+    if (!recommendations) scroller.current?.scrollTo({ top: 0 })
+  }, [scrollIdentity, scroller, recommendations])
   useLayoutEffect(() => {
     if (
-      gridLayout?.identity === scrollIdentity &&
-      gridLayout.columns === grid.columns &&
-      gridLayout.rowHeight === grid.rowHeight
+      recommendations ||
+      (gridLayout?.identity === scrollIdentity &&
+        gridLayout.columns === grid.columns &&
+        gridLayout.rowHeight === grid.rowHeight)
     )
       return
     setGridLayout({
@@ -534,6 +754,7 @@ function TrackBrowse({
     gridLayout,
     grid.columns,
     grid.rowHeight,
+    recommendations,
     scrollIdentity,
     scroller,
     scrollTop,
@@ -581,7 +802,7 @@ function TrackBrowse({
     collection,
     identity: queryKey,
     params,
-    enabled: ready,
+    enabled: ready && !recommendations,
     columns: view === 'grid' ? grid.columns : 1,
     rowHeight,
     scrollTop,
@@ -591,7 +812,30 @@ function TrackBrowse({
       view === 'table' || (view === 'list' && !mobile) ? headerHeight : 0,
     itemSchema: TrackListItemSchema,
   })
-  const { total, slots, padTop, padBottom } = query
+  const similarParams = recommendations
+    ? new URLSearchParams(searchParams)
+    : undefined
+  if (similarParams) {
+    similarParams.set('sortBy', sortBy)
+    similarParams.set('direction', direction)
+    if (requestedListeningPeriod)
+      similarParams.set(
+        'listeningSort',
+        JSON.stringify(requestedListeningPeriod),
+      )
+  }
+  const similarSlots =
+    recommendations && similarParams
+      ? filterSimilarBrowseRows(recommendations.rows, similarParams).map(
+          (row, index) => ({ row, index }),
+        )
+      : undefined
+  const similarPlayback = similarSlots?.map(({ row }) =>
+    libraryTrackPlayable({ ...row.track, id: row.detailId }),
+  )
+  const { slots, padTop, padBottom } = query
+  const total = similarSlots?.length ?? query.total
+  const hasTotal = Boolean(similarSlots) || query.hasTotal
   const expandedSlot = slots.find(
     ({ index }) => index === expanded?.index,
   )?.item
@@ -604,27 +848,32 @@ function TrackBrowse({
   // The loaded table rows in order, with open release versions under their track.
   const loadedIds = [
     ...new Set(
-      slots.flatMap(({ item }) =>
-        item
-          ? [
-              item.id,
-              ...(expanded?.id === item.id
-                ? versions.items.map((version) => version.id)
-                : []),
-            ]
-          : [],
-      ),
+      similarSlots
+        ? similarSlots.flatMap(({ row }) =>
+            row.detailId ? [row.detailId] : [],
+          )
+        : slots.flatMap(({ item }) =>
+            item
+              ? [
+                  item.id,
+                  ...(expanded?.id === item.id
+                    ? versions.items.map((version) => version.id)
+                    : []),
+                ]
+              : [],
+          ),
     ),
   ]
-  const loadedRows = [
-    ...slots.flatMap(({ item }) => (item ? [item] : [])),
-    ...versions.items,
-  ]
+  const loadedRows = similarSlots
+    ? similarSlots.flatMap(({ row }) => (row.detailId ? [row.track] : []))
+    : [...slots.flatMap(({ item }) => (item ? [item] : [])), ...versions.items]
   // Another search, filter, sort, scope or view lists other tracks.
   const selection = useRowSelection(loadedIds, {
-    identity: scrollIdentity,
+    identity: similarSlots
+      ? `${scrollIdentity}:${JSON.stringify(loadedIds)}`
+      : scrollIdentity,
     result:
-      view === 'table'
+      view === 'table' && !similarSlots
         ? {
             ids: slots.flatMap(({ item }) => (item ? [item.id] : [])),
             total: query.hasTotal ? total : undefined,
@@ -638,7 +887,7 @@ function TrackBrowse({
     apiBaseUrl,
     collection,
     params,
-    enabled: selection.matching,
+    enabled: !recommendations && selection.matching,
     total: selection.total,
   })
   const playlistSubject = selection.matching
@@ -653,6 +902,60 @@ function TrackBrowse({
   const gridRowTemplate = expandedVisible
     ? `repeat(${gridRow - query.start / grid.columns + 1}, ${grid.cardHeight}px) ${versionsHeight}px`
     : undefined
+
+  function gridSortValue(track: TrackListItem) {
+    return sortBy === 'releaseDate'
+      ? null
+      : sortedValueLabel(sortField, getTrackBrowseValues(track)[sortBy])
+  }
+
+  function renderSimilarRow({
+    row,
+    index,
+  }: {
+    row: SimilarBrowseRow
+    index: number
+  }) {
+    if (!recommendations || !similarPlayback) return null
+    const { detailId, item, track } = row
+    const selected = detailId !== undefined && selection.has(detailId)
+    return (
+      <Fragment key={item.tidalId}>
+        {recommendations.renderRow({
+          row,
+          view,
+          compact: compactCards,
+          columns,
+          select:
+            view === 'table' ? (
+              <TableCell sticky={0}>
+                {detailId && (
+                  <RowSelectRow
+                    selection={selection}
+                    id={detailId}
+                    title={track.title}
+                  />
+                )}
+              </TableCell>
+            ) : null,
+          selected,
+          index,
+          sortedValue: gridSortValue(track),
+          onFilter: addFilter,
+          filterHref,
+          createPlaybackSource(selected) {
+            const tracks = [...similarPlayback]
+            tracks[index] = selected
+            return createSimilarTracksPlaybackSource(
+              recommendations.seedId,
+              tracks,
+              index,
+            )
+          },
+        })}
+      </Fragment>
+    )
+  }
   useEffect(() => {
     // Arrow keys step through the page's own list, not one inside a detail.
     if (embedded) return
@@ -934,20 +1237,31 @@ function TrackBrowse({
   const activeFilterCount =
     Number(Boolean(q)) +
     Number(Boolean(creatorFilter)) +
+    Number(limitResults !== undefined) +
     filters.length +
     ranges.length +
     (listening?.rules.length ?? 0)
-  const filterCount = activeFilterCount + libraryScopeFilterCount(libraryScope)
+  const boundedLibraryFilter =
+    recommendations && libraryScope.scope === 'library' ? 1 : 0
+  const filterCount =
+    activeFilterCount +
+    libraryScopeFilterCount(libraryScope) +
+    boundedLibraryFilter
   const filterPills =
     filterCount > 0 ? (
       <>
-        <LibraryScopePills value={libraryScope} onChange={changeLibraryScope} />
+        <LibraryScopePills
+          value={libraryScope}
+          onChange={changeLibraryScope}
+          defaultScope={recommendations ? 'all' : undefined}
+        />
         <TrackBrowseFilterChips
           q={q}
           creator={creatorFilter}
           filters={filters}
           ranges={ranges}
           fields={fields}
+          limitResults={limitResults}
           setParams={setParams}
           filterHref={(filter) => browseFilterHref(browseHref, [filter])}
         />
@@ -958,13 +1272,22 @@ function TrackBrowse({
         />
       </>
     ) : null
+  const state = recommendations?.metadataState ?? query
+  const similarEntries = similarSlots?.map(renderSimilarRow)
 
   return (
     <ResultSection
       identity={queryKey}
-      result={query}
+      result={state}
+      onFocusCapture={
+        recommendations &&
+        ((event) => {
+          if (event.target.closest('.ds-toolbar'))
+            recommendations.activateMetadata()
+        })
+      }
       className={embedded ? undefined : 'media-browser'}
-      aria-label={collection}
+      aria-label={recommendations ? 'Similar tracks' : collection}
     >
       <div className={embedded ? undefined : 'browse-main'}>
         <BrowseToolbar
@@ -972,6 +1295,7 @@ function TrackBrowse({
             kind: 'track',
             value: libraryScope,
             onChange: changeLibraryScope,
+            showDiscovery: !recommendations,
           }}
           addActions={
             !embedded && (
@@ -995,30 +1319,34 @@ function TrackBrowse({
               ready={ready}
               tagLevels={tagLevels}
               smart={smart}
+              recommendations={recommendations?.rows}
+              recommendationParams={similarParams}
             />
           }
           sort={{
             key: sortBy,
             direction,
-            options: fields,
+            options: sortOptions,
             onChange: sort,
             onDirectionChange: (direction) => setParams({ direction }),
           }}
-          filterCount={activeFilterCount}
+          filterCount={activeFilterCount + boundedLibraryFilter}
           viewOptions={
-            <label className="ds-checkrow">
-              <input
-                type="checkbox"
-                className="ds-check"
-                checked={groupRecordings}
-                onChange={(event) =>
-                  setParams({
-                    groupRecordings: String(event.currentTarget.checked),
-                  })
-                }
-              />
-              Group recordings
-            </label>
+            !recommendations && (
+              <label className="ds-checkrow">
+                <input
+                  type="checkbox"
+                  className="ds-check"
+                  checked={groupRecordings}
+                  onChange={(event) =>
+                    setParams({
+                      groupRecordings: String(event.currentTarget.checked),
+                    })
+                  }
+                />
+                Group recordings
+              </label>
+            )
           }
           filters={
             <>
@@ -1043,7 +1371,7 @@ function TrackBrowse({
               )}
               {filterPills && (
                 <ActiveFiltersSection
-                  count={activeFilterCount}
+                  count={activeFilterCount + boundedLibraryFilter}
                   onClear={clearFilters}
                 >
                   {filterPills}
@@ -1072,9 +1400,12 @@ function TrackBrowse({
                 params={params}
                 filter={listening}
                 sortPeriod={listeningSort}
-                total={query.hasTotal ? total : undefined}
-                examples={slots
-                  .flatMap(({ item }) => (item ? [item] : []))
+                total={hasTotal ? total : undefined}
+                examples={(
+                  similarSlots?.flatMap(({ row }) =>
+                    row.detailId ? [row.track] : [],
+                  ) ?? slots.flatMap(({ item }) => (item ? [item] : []))
+                )
                   .slice(0, 3)
                   .map((item) => ({
                     id: item.id,
@@ -1086,6 +1417,27 @@ function TrackBrowse({
                 onSortPeriodChange={(period) =>
                   setParams({ listeningSort: JSON.stringify(period) })
                 }
+                getLocalCounts={
+                  recommendations &&
+                  ((period) => {
+                    const histogramParams = new URLSearchParams(searchParams)
+                    for (const key of [
+                      'listening',
+                      'listeningSort',
+                      'sortBy',
+                      'direction',
+                      'limitResults',
+                    ])
+                      histogramParams.delete(key)
+                    return similarBrowseListeningCounts(
+                      filterSimilarBrowseRows(
+                        recommendations.rows,
+                        histogramParams,
+                      ),
+                      period,
+                    )
+                  })
+                }
               />
             </>
           }
@@ -1096,24 +1448,31 @@ function TrackBrowse({
             onChange: (next) => setParams({ density: next }),
           }}
           count={
-            <BrowseItemsCount
-              query={query}
-              total={total}
-              unfiltered={embedded ? undefined : query.unfilteredTotal}
-              noun={noun}
-            />
+            recommendations ? (
+              recommendations.count(total)
+            ) : (
+              <BrowseItemsCount
+                query={query}
+                total={total}
+                unfiltered={embedded ? undefined : query.unfilteredTotal}
+                noun={noun}
+              />
+            )
           }
           countAction={
+            !recommendations &&
             view === 'table' && (
               <SelectAllMatching selection={selection} noun={noun} />
             )
           }
           end={
-            host.browseHref && (
-              <Button variant="link" asChild>
-                <Link href={host.browseHref}>Show in Tracks</Link>
-              </Button>
-            )
+            recommendations
+              ? recommendations.end
+              : host.browseHref && (
+                  <Button variant="link" asChild>
+                    <Link href={host.browseHref}>Show in Tracks</Link>
+                  </Button>
+                )
           }
           compact={embedded}
           activeFilters={
@@ -1145,28 +1504,43 @@ function TrackBrowse({
           </PlacedFilters>
         )}
         <BrowseItemsStates
-          query={query}
+          query={state}
           total={total}
           noun="tracks"
           filtered={filterCount > 0}
           onClear={clearFilters}
         />
-        <DetailListFrame framed={embedded} frame={detailList}>
+        <DetailListFrame framed={fitResults} frame={detailList}>
           <TableScroll
-            className={`browse-scroll bi-scroll${embedded ? ` ${embeddedScrollClass}` : ''}`}
+            className={
+              recommendations
+                ? 'bi-scroll'
+                : `browse-scroll bi-scroll${fitResults ? ` ${embeddedScrollClass}` : ''}`
+            }
             data-view={view}
-            data-inspector-scroll={embedded ? '' : undefined}
+            data-inspector-scroll={
+              fitResults || (recommendations && view === 'table')
+                ? ''
+                : undefined
+            }
             ref={scroller}
-            role="region"
-            aria-label={`${collection} ${view}`}
-            onScroll={(event) =>
-              setScroll({
-                identity: scrollIdentity,
-                top: event.currentTarget.scrollTop,
-              })
+            role={recommendations ? undefined : 'region'}
+            aria-label={recommendations ? undefined : `${collection} ${view}`}
+            onScroll={
+              recommendations
+                ? undefined
+                : (event) =>
+                    setScroll({
+                      identity: scrollIdentity,
+                      top: event.currentTarget.scrollTop,
+                    })
             }
           >
-            {view === 'grid' ? (
+            {view === 'grid' && similarEntries ? (
+              <CardGrid min={gridCardMin('track', density)}>
+                {similarEntries}
+              </CardGrid>
+            ) : view === 'grid' ? (
               <VirtualCards
                 height={query.height}
                 padTop={padTop}
@@ -1190,14 +1564,7 @@ function TrackBrowse({
                           />
                         }
                         play={playPair(item, index, 'tile')}
-                        sortedValue={
-                          sortBy === 'releaseDate'
-                            ? null
-                            : sortedValueLabel(
-                                sortField,
-                                getTrackBrowseValues(item)[sortBy],
-                              )
-                        }
+                        sortedValue={gridSortValue(item)}
                         tags={
                           <TrackBrowseTags
                             track={item}
@@ -1215,6 +1582,15 @@ function TrackBrowse({
                   </Fragment>
                 ))}
               </VirtualCards>
+            ) : view === 'list' && similarEntries ? (
+              <>
+                {!mobile && (
+                  <div className="bi-listhead">
+                    <TrackListHead />
+                  </div>
+                )}
+                <List compact={mobile}>{similarEntries}</List>
+              </>
             ) : view === 'list' ? (
               <VirtualRows
                 height={query.height}
@@ -1239,7 +1615,7 @@ function TrackBrowse({
                 data-layout="fixed"
                 aria-label="Tracks"
                 aria-rowcount={
-                  query.hasTotal
+                  hasTotal
                     ? total + 1 + (expanded ? versions.rowCount : 0)
                     : undefined
                 }
@@ -1259,7 +1635,11 @@ function TrackBrowse({
                     <TableHead sticky={0}>
                       <RowSelectAll
                         selection={selection}
-                        label="Select loaded tracks"
+                        label={
+                          recommendations
+                            ? 'Select similar tracks'
+                            : 'Select loaded tracks'
+                        }
                         matchingLabel="Select all matching tracks"
                         disabled={!loadedIds.length}
                       />
@@ -1279,7 +1659,7 @@ function TrackBrowse({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {padTop > 0 && (
+                  {!similarSlots && padTop > 0 && (
                     <tr className="bi-spacer" aria-hidden="true">
                       <td
                         colSpan={tableWidths.length}
@@ -1287,65 +1667,69 @@ function TrackBrowse({
                       />
                     </tr>
                   )}
-                  {slots.map(({ item, index }) => {
-                    if (!item)
+                  {similarEntries}
+                  {!similarEntries &&
+                    slots.map(({ item, index }) => {
+                      if (!item)
+                        return (
+                          <TableRow
+                            key={`slot-${index}`}
+                            aria-hidden="true"
+                            data-placeholder=""
+                          >
+                            <TableCell />
+                            {columns.map((field) => (
+                              <TableCell key={field.key}>
+                                <Skeleton height={10} width="70%" />
+                              </TableCell>
+                            ))}
+                          </TableRow>
+                        )
+                      const rowIndex =
+                        index +
+                        2 +
+                        (expanded && index > expanded.index
+                          ? versions.rowCount
+                          : 0)
                       return (
-                        <TableRow
-                          key={`slot-${index}`}
-                          aria-hidden="true"
-                          data-placeholder=""
-                        >
-                          <TableCell />
-                          {columns.map((field) => (
-                            <TableCell key={field.key}>
-                              <Skeleton height={10} width="70%" />
-                            </TableCell>
-                          ))}
-                        </TableRow>
-                      )
-                    const rowIndex =
-                      index +
-                      2 +
-                      (expanded && index > expanded.index
-                        ? versions.rowCount
-                        : 0)
-                    return (
-                      <Fragment key={item.id}>
-                        {renderTrackTableRow(item, index, rowIndex)}
-                        {expanded?.id === item.id &&
-                          (versions.items.length ? (
-                            versions.items.map((version, offset) =>
-                              renderTrackTableRow(
-                                version,
-                                index,
-                                rowIndex + offset + 1,
-                                true,
-                              ),
-                            )
-                          ) : (
-                            <TableRow child aria-rowindex={rowIndex + 1}>
-                              <TableCell
-                                colSpan={tableWidths.length}
-                                className="ds-muted"
-                              >
-                                <RecordingVersionsStatus versions={versions} />
+                        <Fragment key={item.id}>
+                          {renderTrackTableRow(item, index, rowIndex)}
+                          {expanded?.id === item.id &&
+                            (versions.items.length ? (
+                              versions.items.map((version, offset) =>
+                                renderTrackTableRow(
+                                  version,
+                                  index,
+                                  rowIndex + offset + 1,
+                                  true,
+                                ),
+                              )
+                            ) : (
+                              <TableRow child aria-rowindex={rowIndex + 1}>
+                                <TableCell
+                                  colSpan={tableWidths.length}
+                                  className="ds-muted"
+                                >
+                                  <RecordingVersionsStatus
+                                    versions={versions}
+                                  />
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          {expanded?.id === item.id && versions.needsPager && (
+                            <TableRow
+                              child
+                              aria-rowindex={rowIndex + versions.rowCount}
+                            >
+                              <TableCell colSpan={tableWidths.length}>
+                                <RecordingVersionsPager versions={versions} />
                               </TableCell>
                             </TableRow>
-                          ))}
-                        {expanded?.id === item.id && versions.needsPager && (
-                          <TableRow
-                            child
-                            aria-rowindex={rowIndex + versions.rowCount}
-                          >
-                            <TableCell colSpan={tableWidths.length}>
-                              <RecordingVersionsPager versions={versions} />
-                            </TableCell>
-                          </TableRow>
-                        )}
-                      </Fragment>
-                    )
-                  })}
-                  {padBottom > 0 && (
+                          )}
+                        </Fragment>
+                      )
+                    })}
+                  {!similarSlots && padBottom > 0 && (
                     <tr className="bi-spacer" aria-hidden="true">
                       <td
                         colSpan={tableWidths.length}
@@ -1366,7 +1750,7 @@ function TrackBrowse({
           {view === 'table' && (
             <TrackMergeBar
               selection={selection}
-              total={query.hasTotal ? total : undefined}
+              total={hasTotal ? total : undefined}
               actions={
                 <AddToPlaylistButton
                   subject={playlistSubject}

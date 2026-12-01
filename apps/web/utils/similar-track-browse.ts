@@ -1,0 +1,466 @@
+import {
+  canonicalBrowseKey,
+  compareBrowseFacets,
+  formatBrowseFilterValue,
+  isTagBrowseField,
+  LIBRARY_PLAYLIST_FILTER_FIELD,
+  trackBrowseFields,
+  type BrowseFilter,
+  type BrowseValues,
+  type TagLevels,
+} from '@repo/schemas/browse'
+import {
+  defaultListeningPeriod,
+  listeningPeriodBounds,
+  type ListeningPeriod,
+} from '@repo/schemas/listening'
+import { parseMusicalKey } from '@repo/schemas/musical-keys'
+import { normalizeTagName } from '@repo/schemas/tags'
+import {
+  tidalSuggestionTitle,
+  type TidalSimilarItem,
+} from '@repo/schemas/tidal'
+import {
+  getTrackBrowseValues,
+  TrackQuerySchema,
+  type TrackListItem,
+} from '@repo/schemas/tracks'
+import { initialSortDirection, textValues } from './browse-items'
+import type { FilterSuggestion } from './browse-suggestions'
+import { readLibraryScope } from './library-scope'
+import { sortTableRows } from './secondary-table'
+import { parseTrackFilters } from './track-browse'
+
+export type SimilarBrowseRow = {
+  item: TidalSimilarItem
+  track: TrackListItem
+  detailId?: string
+}
+
+function similarBrowseRow(item: TidalSimilarItem): SimilarBrowseRow {
+  const { track: stored, library, spotify } = item
+  const detailId =
+    stored?.id ??
+    library?.id ??
+    (item.hiddenLibraryMatch ? undefined : item.catalogMediaItemId)
+  const artistCredits = stored?.artistCredits ?? []
+  const spotifyTrackId =
+    stored?.spotifyTrackId ?? library?.spotifyId ?? spotify?.spotifyId ?? null
+  const links = new Map(
+    (stored?.links ?? []).map((link) => [link.provider, link]),
+  )
+  links.set('tidal', { provider: 'tidal', label: 'TIDAL', url: item.url })
+  if (spotify && !links.has('spotify'))
+    links.set('spotify', {
+      provider: 'spotify',
+      label: 'Spotify',
+      url: spotify.url,
+    })
+
+  return {
+    item,
+    detailId,
+    track: {
+      id: detailId ?? `similar:tidal:${item.tidalId}`,
+      mediaType: 'track',
+      inLibrary: stored?.inLibrary ?? Boolean(library),
+      title: stored?.title ?? library?.title ?? tidalSuggestionTitle(item),
+      artists: artistCredits.length
+        ? artistCredits.map(({ name }) => name)
+        : item.artists,
+      artistCredits,
+      artworkUrl:
+        stored?.artworkUrl ??
+        library?.artworkUrl ??
+        spotify?.artworkUrl ??
+        null,
+      album: stored?.album ?? library?.album ?? null,
+      albumName:
+        stored?.albumName ??
+        library?.albumName ??
+        spotify?.albumName ??
+        item.linkedAlbums?.[0]?.title ??
+        null,
+      albumLinkStrategy: stored?.albumLinkStrategy ?? null,
+      albumTags: stored?.albumTags?.length
+        ? stored.albumTags
+        : item.genreSource === 'track-album'
+          ? item.genres
+          : [],
+      artistTags: stored?.artistTags?.length
+        ? stored.artistTags
+        : item.genreSource === 'artist'
+          ? item.genres
+          : [],
+      trackTags: stored?.trackTags?.length
+        ? stored.trackTags
+        : item.genreSource === 'library'
+          ? item.genres
+          : [],
+      bpm: stored?.bpm ?? null,
+      musicalKey: stored?.musicalKey ?? null,
+      dateAdded: stored?.dateAdded ?? null,
+      releaseDate:
+        stored?.releaseDate ??
+        item.releaseDate ??
+        item.linkedAlbums?.[0]?.releaseDate ??
+        null,
+      durationSec:
+        stored?.durationSec ?? item.durationSec ?? spotify?.durationSec ?? null,
+      scrobbles: stored?.scrobbles ?? 0,
+      lastListenedAt: stored?.lastListenedAt ?? null,
+      playlists: stored?.playlists ?? [],
+      sources: stored?.sources ?? [],
+      spotifyTrackId,
+      spotifyAlbumId: stored?.spotifyAlbumId ?? spotify?.spotifyAlbumId ?? null,
+      spotifyMatch: stored?.spotifyMatch ?? 'unmatched',
+      spotifyUrl:
+        stored?.spotifyUrl ??
+        (spotifyTrackId === spotify?.spotifyId
+          ? spotify.url
+          : spotifyTrackId
+            ? `https://open.spotify.com/track/${spotifyTrackId}`
+            : null),
+      providers: [
+        ...new Set([
+          ...(stored?.providers ?? []),
+          ...links.keys(),
+          ...(spotifyTrackId ? ['spotify'] : []),
+        ]),
+      ],
+      links: [...links.values()],
+      isrc: stored?.isrc ?? item.code,
+    },
+  }
+}
+
+export function similarBrowseRows(items: readonly TidalSimilarItem[]) {
+  return items.map(similarBrowseRow)
+}
+
+function tagLevelValues(values: BrowseValues, levels: TagLevels) {
+  return levels.flatMap((level) => textValues(values[`${level}Tag`]))
+}
+
+/** Browse values include provider genres when the recording has no display tags. */
+export function getSimilarBrowseValues(
+  row: SimilarBrowseRow,
+  tagLevels?: TagLevels,
+): BrowseValues {
+  const values = getTrackBrowseValues(row.track)
+  const tags = textValues(values.genre)
+  return {
+    ...values,
+    genre: tagLevels
+      ? tagLevelValues(values, tagLevels)
+      : tags.length
+        ? tags
+        : row.item.genres,
+    [LIBRARY_PLAYLIST_FILTER_FIELD]: row.item.track?.libraryPlaylistIds ?? [],
+  }
+}
+
+const fields = new Map(trackBrowseFields.map((field) => [field.key, field]))
+const searchFields = trackBrowseFields.filter(
+  ({ type, key }) =>
+    type === 'text' &&
+    !['musicalKey', 'provider', 'hasTrackTags'].includes(key),
+)
+
+function tagNames(row: SimilarBrowseRow, name: string) {
+  const names = row.item.track?.tagFilterNames
+  const key = normalizeTagName(name)
+  return names && Object.hasOwn(names, key) ? names[key] : undefined
+}
+
+function matchesFilter(
+  filter: BrowseFilter,
+  values: BrowseValues,
+  row: SimilarBrowseRow,
+) {
+  if (filter.field === LIBRARY_PLAYLIST_FILTER_FIELD)
+    return textValues(values[filter.field]).includes(filter.value)
+  const names = textValues(values[filter.field])
+  if (isTagBrowseField(filter.field)) {
+    const expected = normalizeTagName(filter.value)
+    return names.some(
+      (name) =>
+        normalizeTagName(name) === expected ||
+        tagNames(row, name)?.matches.includes(expected),
+    )
+  }
+  const expected =
+    filter.field === 'musicalKey'
+      ? parseMusicalKey(filter.value)?.toLowerCase()
+      : filter.value.toLowerCase()
+  return names.some((value) => value.toLowerCase() === expected)
+}
+
+function withinLibraryScope(
+  rows: readonly SimilarBrowseRow[],
+  params: URLSearchParams,
+) {
+  const { sources, scope, mode, selection } = readLibraryScope(params, 'track')
+  const selectedScope = params.has('libraryScope') ? scope : 'all'
+  return rows.filter(({ track, item }) => {
+    const member = Boolean(track.inLibrary)
+    if (selectedScope === 'library' && !member) return false
+    if (selectedScope === 'outside' && member) return false
+    if (
+      !sources.length ||
+      (!selection && (member || selectedScope === 'library'))
+    )
+      return true
+    const operations = new Set([
+      'similar',
+      ...(item.track?.discoverySources ?? []),
+    ])
+    return mode === 'all'
+      ? sources.every((source) => operations.has(source))
+      : sources.some((source) => operations.has(source)) ===
+          (mode !== 'exclude')
+  })
+}
+
+function boundNumber(value: BrowseValues[string] | undefined) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function sortValue(
+  key: string,
+  values: BrowseValues,
+  track: TrackListItem,
+  tagLevels?: TagLevels,
+) {
+  const value = values[key]
+  if (key === 'album')
+    return (
+      (track.album?.title.trim() || track.albumName?.trim())?.toLowerCase() ||
+      null
+    )
+  if (typeof value === 'number') return boundNumber(value)
+  if (typeof value === 'string') return value.toLowerCase()
+  if (key === 'artist') return textValues(value)[0]?.toLowerCase() ?? null
+  // Auto sorts by the first own tag, then inherited tags if it has none.
+  const tags = key === 'genre' && !tagLevels ? textValues(values.trackTag) : []
+  return (
+    (tags.length ? tags : textValues(value))
+      .map((name) => name.toLowerCase())
+      .sort()[0] ?? null
+  )
+}
+
+function searchWords(text: string) {
+  return text.toLowerCase().split(/\s+/u).filter(Boolean)
+}
+
+function listeningCount(
+  rows: readonly SimilarBrowseRow[],
+  period: ListeningPeriod,
+  now: Date,
+) {
+  if (period.kind === 'all') return rows.map(({ track }) => track.scrobbles)
+  const bounds = listeningPeriodBounds(period, now)
+  const from = bounds.from?.getTime() ?? Number.NEGATIVE_INFINITY
+  const to = bounds.to?.getTime() ?? Number.POSITIVE_INFINITY
+  return rows.map(
+    ({ item }) =>
+      (item.track?.listeningTimes ?? []).filter(
+        (time) => time >= from && (bounds.inclusiveTo ? time <= to : time < to),
+      ).length,
+  )
+}
+
+export function similarBrowseListeningCounts(
+  rows: readonly SimilarBrowseRow[],
+  period: ListeningPeriod,
+) {
+  return listeningCount(rows, period, new Date())
+}
+
+export function filterSimilarBrowseRows(
+  rows: readonly SimilarBrowseRow[],
+  params: URLSearchParams,
+) {
+  const tagLevels = TrackQuerySchema.shape.tagLevels.safeParse(
+    params.get('tagLevels') ?? undefined,
+  ).data
+  const ranges =
+    TrackQuerySchema.shape.ranges.safeParse(params.get('ranges')).data ?? []
+  const filters = parseTrackFilters(params.get('filters')).filter(
+    ({ field }) =>
+      field === LIBRARY_PLAYLIST_FILTER_FIELD ||
+      fields.get(field)?.type === 'text',
+  )
+  const any = filters.filter(({ mode }) => mode === 'any' || mode === undefined)
+  const required = filters.filter(({ mode }) => mode === 'required')
+  const excluded = filters.filter(({ mode }) => mode === 'exclude')
+  const listening = TrackQuerySchema.shape.listening.safeParse(
+    params.get('listening'),
+  ).data
+  const words = searchWords(params.get('q') ?? '')
+  const sortBy = canonicalBrowseKey(params.get('sortBy') ?? 'recommendation')
+  const listeningSort =
+    TrackQuerySchema.shape.listeningSort.safeParse(params.get('listeningSort'))
+      .data ??
+    (sortBy === 'listeningScrobbles' ? defaultListeningPeriod : undefined)
+  const direction =
+    TrackQuerySchema.shape.direction.safeParse(params.get('direction')).data ??
+    (sortBy === 'recommendation'
+      ? 'asc'
+      : initialSortDirection(fields.get(sortBy)))
+  const scoped = withinLibraryScope(rows, params)
+  const now = new Date()
+  const rules =
+    listening?.rules.map(({ period, min, max }) => ({
+      counts: listeningCount(scoped, period, now),
+      min,
+      max,
+    })) ?? []
+  const sortedCounts = listeningSort
+    ? listeningCount(scoped, listeningSort, now)
+    : undefined
+  const result = scoped.flatMap((entry, index) => {
+    const listeningScrobbles = sortedCounts?.[index]
+    const row =
+      listeningScrobbles === undefined
+        ? entry
+        : {
+            ...entry,
+            track: { ...entry.track, listeningScrobbles },
+          }
+    const values = getSimilarBrowseValues(row, tagLevels)
+    const searchable = words.length
+      ? searchFields
+          .flatMap(({ key }) => textValues(values[key]))
+          .map((value) => value.toLowerCase())
+      : []
+    if (
+      !words.every((word) => searchable.some((value) => value.includes(word)))
+    )
+      return []
+    if (any.length && !any.some((filter) => matchesFilter(filter, values, row)))
+      return []
+    if (!required.every((filter) => matchesFilter(filter, values, row)))
+      return []
+    if (excluded.some((filter) => matchesFilter(filter, values, row))) return []
+    if (
+      !ranges.every(({ field, min, max, includeMissing }) => {
+        if (!fields.has(field) || fields.get(field)?.type === 'text')
+          return true
+        const value = boundNumber(values[field])
+        return value === null
+          ? includeMissing
+          : (min === undefined || value >= min) &&
+              (max === undefined || value <= max)
+      })
+    )
+      return []
+    if (rules.length) {
+      const matches = rules.map(({ counts, min, max }) => {
+        const count = counts[index] ?? 0
+        return (
+          (min === undefined || count >= min) &&
+          (max === undefined || count <= max)
+        )
+      })
+      if (
+        listening?.match === 'any'
+          ? !matches.some(Boolean)
+          : !matches.every(Boolean)
+      )
+        return []
+    }
+    return [{ row, value: sortValue(sortBy, values, row.track, tagLevels) }]
+  })
+  const sorted =
+    fields.has(sortBy) || sortBy === 'listeningScrobbles'
+      ? sortTableRows(
+          result,
+          { key: sortBy, direction },
+          (entry) => entry.value,
+        )
+      : sortBy === 'recommendation' && direction === 'desc'
+        ? result.reverse()
+        : result
+  const limit = TrackQuerySchema.shape.limitResults.safeParse(
+    params.get('limitResults') ?? undefined,
+  ).data
+  return sorted.slice(0, limit ?? sorted.length).map(({ row }) => row)
+}
+
+export function similarBrowseTitleMatches(
+  rows: readonly SimilarBrowseRow[],
+  filters: readonly BrowseFilter[],
+  params: URLSearchParams,
+) {
+  const titles = new Set(filters.map((filter) => filter.value))
+  return withinLibraryScope(rows, params).flatMap(({ detailId, track }) =>
+    detailId && titles.has(track.title) ? [track] : [],
+  )
+}
+
+export function similarBrowseFacets(
+  rows: readonly SimilarBrowseRow[],
+  draft: string,
+  params: URLSearchParams,
+): FilterSuggestion[] {
+  const tagLevels = TrackQuerySchema.shape.tagLevels.safeParse(
+    params.get('tagLevels') ?? undefined,
+  ).data
+  const values = withinLibraryScope(rows, params).map((row) => ({
+    row,
+    values: getSimilarBrowseValues(row, tagLevels),
+  }))
+  const words = searchWords(draft)
+  return trackBrowseFields
+    .flatMap((field) => {
+      if (field.type !== 'text' || !field.filterable) return []
+      const key = field.key === 'musicalKey' ? parseMusicalKey(draft) : null
+      const matches = words.filter(
+        (word) =>
+          field.key === 'title' || !field.label.toLowerCase().includes(word),
+      )
+      const counts = new Map<string, number>()
+      const subtags = new Map<string, Set<string>>()
+      for (const entry of values) {
+        const names = new Set<string>()
+        for (const name of textValues(entry.values[field.key])) {
+          if (!isTagBrowseField(field.key)) {
+            names.add(name)
+            continue
+          }
+          const tag = normalizeTagName(name)
+          names.add(tag)
+          for (const parent of tagNames(entry.row, name)?.suggestedParents ??
+            []) {
+            names.add(parent)
+            const children = subtags.get(parent) ?? new Set<string>()
+            children.add(tag)
+            subtags.set(parent, children)
+          }
+        }
+        for (const name of names) {
+          if (
+            !name ||
+            (key
+              ? key !== name
+              : !matches.every((word) => name.toLowerCase().includes(word)))
+          )
+            continue
+          counts.set(name, (counts.get(name) ?? 0) + 1)
+        }
+      }
+      return [...counts]
+        .map(([value, count]) => ({
+          field: field.key,
+          value,
+          count,
+          ...(subtags.has(value) ? { subtags: subtags.get(value)?.size } : {}),
+          label: `${field.label}: ${formatBrowseFilterValue(field.key, value)}`,
+        }))
+        .sort(compareBrowseFacets)
+        .slice(0, 25)
+    })
+    .sort(compareBrowseFacets)
+}

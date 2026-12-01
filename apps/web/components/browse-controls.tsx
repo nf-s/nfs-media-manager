@@ -65,51 +65,35 @@ const views = [
   },
 ] satisfies Array<{ value: BrowseView; label: string; icon: ReactNode }>
 
-type BrowseViewSwitchProps = {
-  view: BrowseView
-  onChange: (view: BrowseView) => void
-}
-
-export function BrowseViewSwitch({ view, onChange }: BrowseViewSwitchProps) {
-  return (
-    <Segmented
-      label="Browse views"
-      value={view}
-      options={views}
-      onChange={onChange}
-    />
-  )
-}
-
-export type SimilarView = BrowseView | 'detail'
-const detailOption = {
-  value: 'detail',
-  label: 'Detail view',
-  icon: <PanelsTopLeft className="ds-i" data-size="sm" aria-hidden />,
-} satisfies { value: SimilarView; label: string; icon: ReactNode }
-const similarTrackViews = [...views, detailOption]
-const similarAlbumViews = views.map((option) =>
-  option.value === 'list' ? { ...detailOption, value: option.value } : option,
-)
-
-export function SimilarViewSwitch({
+export function BrowseViewSwitch({
   view,
   onChange,
-  kind,
+  detail = false,
 }: {
-  view: SimilarView
-  onChange: (view: SimilarView) => void
-  kind: 'album' | 'track'
+  view: BrowseView
+  onChange: (view: BrowseView) => void
+  /** The middle view shows a recommendation's detail layout. */
+  detail?: boolean
 }) {
   return (
     <Segmented
       label="Browse views"
       value={view}
-      options={kind === 'track' ? similarTrackViews : similarAlbumViews}
+      options={detail ? detailViews : views}
       onChange={onChange}
     />
   )
 }
+
+const detailViews = views.map((option) =>
+  option.value === 'list'
+    ? {
+        ...option,
+        label: 'Detail view',
+        icon: <PanelsTopLeft className="ds-i" data-size="sm" aria-hidden />,
+      }
+    : option,
+)
 
 const densityLabels: Record<GridDensity, string> = {
   compact: 'Compact',

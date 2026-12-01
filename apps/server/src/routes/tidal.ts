@@ -3,6 +3,7 @@ import {
   TidalSimilarAddParamsSchema,
   TidalSimilarAddResultSchema,
   TidalSimilarParamsSchema,
+  TidalSimilarQuerySchema,
   TidalSimilarSchema,
   TidalTrackMatchAcceptInputSchema,
   TidalTrackMatchInputSchema,
@@ -183,7 +184,10 @@ app.openapi(
     method: 'get',
     path: '/similar/{kind}/{id}',
     middleware: [authMiddleware()],
-    request: { params: TidalSimilarParamsSchema },
+    request: {
+      params: TidalSimilarParamsSchema,
+      query: TidalSimilarQuerySchema,
+    },
     responses: {
       200: {
         description:
@@ -202,7 +206,10 @@ app.openapi(
     requireOwnerUser(c)
     return generateJsonResponse(
       c,
-      await getTidalSimilar(c.req.valid('param')),
+      await getTidalSimilar({
+        ...c.req.valid('param'),
+        ...c.req.valid('query'),
+      }),
       200,
     )
   },

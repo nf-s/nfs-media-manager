@@ -6,6 +6,7 @@ import { Select, ToolbarToggle } from '@repo/ui/components/ds/toolbar'
 import {
   discoverySourceLabels,
   libraryScopeLabels,
+  type LibraryScope,
   type LibraryScopeState,
 } from '@/utils/library-scope'
 import { BrowseFilterPill } from './browse-controls'
@@ -15,6 +16,8 @@ export type LibraryScopeControl = {
   kind?: 'track'
   value: LibraryScopeState
   onChange: (value: LibraryScopeState) => void
+  /** The collection's discovery metadata is available for filtering. */
+  showDiscovery?: boolean
 }
 
 export function LibraryScopeToggle({ value, onChange }: LibraryScopeControl) {
@@ -42,6 +45,7 @@ export function LibraryScopeSections({
   kind,
   value,
   onChange,
+  showDiscovery = true,
 }: LibraryScopeControl) {
   const sources = new Set([
     ...(kind === 'track'
@@ -74,78 +78,92 @@ export function LibraryScopeSections({
           </Select>
         </label>
       </FilterPanelSection>
-      <FilterPanelSection
-        title="Discovery sources"
-        icon={<Filter className="ds-i" data-size="sm" aria-hidden />}
-        count={value.sources.length}
-      >
-        <div className="browse-form">
-          <div className="browse-check-list">
-            {[...sources].map((source) => (
-              <label key={source} className="ds-checkrow">
-                <input
-                  type="checkbox"
-                  className="ds-check"
-                  checked={value.sources.includes(source)}
-                  onChange={({ target }) =>
-                    onChange({
-                      ...value,
-                      scope:
-                        target.checked &&
-                        !value.selection &&
-                        value.scope === 'library'
+      {showDiscovery && (
+        <FilterPanelSection
+          title="Discovery sources"
+          icon={<Filter className="ds-i" data-size="sm" aria-hidden />}
+          count={value.sources.length}
+        >
+          <div className="browse-form">
+            <div className="browse-check-list">
+              {[...sources].map((source) => (
+                <label key={source} className="ds-checkrow">
+                  <input
+                    type="checkbox"
+                    className="ds-check"
+                    checked={value.sources.includes(source)}
+                    onChange={({ target }) =>
+                      onChange({
+                        ...value,
+                        scope:
+                          target.checked &&
+                          !value.selection &&
+                          value.scope === 'library'
+                            ? 'all'
+                            : value.scope,
+                        sources: target.checked
+                          ? [...value.sources, source]
+                          : value.sources.filter((item) => item !== source),
+                      })
+                    }
+                  />
+                  {discoverySourceLabels.get(source) ?? source}
+                </label>
+              ))}
+            </div>
+            <label className="ds-field">
+              <span className="ds-label">Match sources</span>
+              <Select
+                value={value.mode}
+                onChange={({ target }) =>
+                  onChange({
+                    ...value,
+                    mode:
+                      target.value === 'exclude'
+                        ? 'exclude'
+                        : target.value === 'all'
                           ? 'all'
-                          : value.scope,
-                      sources: target.checked
-                        ? [...value.sources, source]
-                        : value.sources.filter((item) => item !== source),
-                    })
-                  }
-                />
-                {discoverySourceLabels.get(source) ?? source}
-              </label>
-            ))}
+                          : 'any',
+                  })
+                }
+              >
+                <option value="any">Any selected</option>
+                <option value="all">All selected</option>
+                <option value="exclude">Exclude selected</option>
+              </Select>
+            </label>
+            <label className="ds-checkrow">
+              <input
+                type="checkbox"
+                className="ds-check"
+                checked={Boolean(value.selection)}
+                onChange={({ target }) =>
+                  onChange({ ...value, selection: target.checked })
+                }
+              />
+              Apply source filters to library items
+            </label>
           </div>
-          <label className="ds-field">
-            <span className="ds-label">Match sources</span>
-            <Select
-              value={value.mode}
-              onChange={({ target }) =>
-                onChange({
-                  ...value,
-                  mode:
-                    target.value === 'exclude'
-                      ? 'exclude'
-                      : target.value === 'all'
-                        ? 'all'
-                        : 'any',
-                })
-              }
-            >
-              <option value="any">Any selected</option>
-              <option value="all">All selected</option>
-              <option value="exclude">Exclude selected</option>
-            </Select>
-          </label>
-          <label className="ds-checkrow">
-            <input
-              type="checkbox"
-              className="ds-check"
-              checked={Boolean(value.selection)}
-              onChange={({ target }) =>
-                onChange({ ...value, selection: target.checked })
-              }
-            />
-            Apply source filters to library items
-          </label>
-        </div>
-      </FilterPanelSection>
+        </FilterPanelSection>
+      )}
     </>
   )
 }
 
-export function LibraryScopePills({ value, onChange }: LibraryScopeControl) {
-  if (value.scope === 'library' && !value.selection) return null
+export function LibraryScopePills({
+  value,
+  onChange,
+  defaultScope = 'library',
+}: LibraryScopeControl & { defaultScope?: LibraryScope }) {
+  if (value.scope === 'library' && !value.selection)
+    return defaultScope === 'all' ? (
+      <BrowseFilterPill
+        removeLabel="Remove In library scope"
+        onRemove={() => onChange({ ...value, scope: 'all' })}
+      >
+        In library
+      </BrowseFilterPill>
+    ) : null
   return (
     <>
       {value.scope === 'outside' && (

@@ -1,4 +1,5 @@
 import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
+import { normalizedTagSql } from '@/lib/tag-sql'
 import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
@@ -20,8 +21,22 @@ import {
   albumTrackDurationExpression,
   isoTimestamp,
   trackPlaylistsExpression,
+  trackProvidersExpression,
+  trackSourcesExpression,
   trackSpotifyMatchExpression,
 } from './track-values'
+import { artistTagsForItems } from './music-tags'
+import { linkedTrackScrobbles } from './browse-listening'
+import { listedEntry } from './library-playlist-entries'
+import { effectiveRecordingMbid } from './effective-recording-mbid'
+import { tagAncestorKeys } from './tag-hierarchy'
+import { trackTagsForItems } from './tracks'
+import { verifiedTrackBpm, verifiedTrackKey } from './track-facts'
+import {
+  TrackBrowseLinkTargetsSchema,
+  trackBrowseLinks,
+  trackBrowseLinkTargets,
+} from './track-browse-links'
 
 type Reader = Pick<typeof db, 'execute'>
 
@@ -428,17 +443,121 @@ export async function mapSuggestions(
 }
 
 const SimilarTrackRowsSchema = z.array(
-  z.object({ requestedId: z.string(), track: TidalSimilarTrackSchema }),
+  z.object({
+    requestedId: z.string(),
+    track: TidalSimilarTrackSchema,
+    linkTargets: TrackBrowseLinkTargetsSchema,
+  }),
 )
+const similarBrowseLinkProviders = ['spotify', 'tidal', 'musicbrainz', 'lastfm']
+
+/** Resolve only the names already carried by the returned tracks. */
+function similarTagFilterNames() {
+  return sql`tag_keys as materialized (
+    select distinct metadata."requestedId", ${normalizedTagSql(sql`labels.name`)} as name
+    from metadata cross join lateral jsonb_array_elements_text(
+      (metadata.track->'trackTags') || (metadata.track->'albumTags') || (metadata.track->'artistTags')
+    ) labels(name)
+  ), distinct_tags as materialized (select distinct name from tag_keys),
+  ancestors as materialized (
+    select distinct_tags.name, a.ancestor_key as parent
+    from distinct_tags join tag_ancestor a on a.media_type = 'album' and a.descendant_key = distinct_tags.name
+  ), names as materialized (
+    select name, name as target from distinct_tags
+    union select name, parent from ancestors
+  ), filter_names as (
+    select name, target as value from names
+    union
+    select names.name, i.normalized_name from names
+    join tag t on t.media_type = 'album' and ${normalizedTagSql(sql`t.name`)} = names.target
+    join tag_identity i on i.tag_id = t.id and i.media_type = 'album'
+    union
+    select names.name, ${normalizedTagSql(sql`original.name`)} from names
+    join tag t on t.media_type = 'album' and ${normalizedTagSql(sql`t.name`)} = names.target
+    join tag_alias alias on alias.target_tag_id = t.id
+    join tag original on original.id = alias.source_tag_id and original.media_type = 'album'
+  ), tag_choices as (
+    select name, jsonb_build_object(
+      'matches', array_agg(value order by value),
+      'suggestedParents', coalesce((
+        select array_agg(a.parent order by a.parent) from ancestors a
+        join (${tagAncestorKeys('album')}) visible on visible.descendant_key = a.name and visible.ancestor_key = a.parent
+        where a.name = filter_names.name), '{}')
+    ) as choices
+    from filter_names group by name
+  )`
+}
+
+/** The additional Browse values, read only after the first recommendation rows. */
+function similarBrowseTrackValues() {
+  return sql`jsonb_build_object(
+    'browseMetadata', true,
+    'albumTags', coalesce((
+      select array_agg(distinct t.name order by t.name)
+      from media_item_tag mt join tag t on t.id = mt.tag_id
+      where mt.media_item_id = lt.album_media_item_id
+        and t.media_type = 'album' and not t.hidden), '{}'),
+    'artistTags', coalesce(page_artist_tags.tags, '[]'::jsonb),
+    'trackTags', coalesce(page_track_tags.tags, '{}'),
+    'bpm', ${verifiedTrackBpm(sql`m.id`)},
+    'musicalKey', ${verifiedTrackKey(sql`m.id`)},
+    'lastListenedAt', ${isoTimestamp(sql`lt.last_listened_at`)},
+    'listeningTimes', coalesce((
+      select jsonb_agg(floor(extract(epoch from listened_at) * 1000)::bigint)
+      from ${linkedTrackScrobbles} where listening_link.track_media_item_id = m.id), '[]'::jsonb),
+    'libraryPlaylistIds', coalesce((
+      select array_agg(distinct e.playlist_id)
+      from library_playlist_entry e join library_playlist lp on lp.id = e.playlist_id
+      where e.media_item_id = m.id and ${listedEntry(sql`lp.id`)}
+        and lp.library = 'tracks' and lp.deleted_at is null), '{}'),
+    'sources', ${trackSourcesExpression(sql`m.id`, sql`m.metadata`)},
+    'providers', ${trackProvidersExpression(sql`m.id`, sql`lt.spotify_track_id`, sql`m.recording_mbid`)},
+    'discoverySources', coalesce((
+      select array_agg(distinct o.operation order by o.operation)
+      from catalog_observation o where o.media_item_id = m.id), '{}'),
+    'isrc', lt.isrc
+  )`
+}
 
 /** Reads track metadata in one statement for library tracks and discoveries. */
 export async function similarTrackDetails(
   database: Reader,
   trackIds: readonly string[],
+  browse = false,
 ): Promise<Map<string, z.infer<typeof TidalSimilarTrackSchema>>> {
   if (!trackIds.length) return new Map()
+  const ids = sql`any(array(select id from resolved))`
+  const mbid = browse
+    ? sql`, ${effectiveRecordingMbid(sql`m.id`)} as recording_mbid`
+    : sql``
+  const linkTargets = browse
+    ? trackBrowseLinkTargets(
+        sql`m.id`,
+        similarBrowseLinkProviders,
+        sql`m.recording_mbid`,
+      )
+    : sql`null::jsonb`
+  const tagJoins = browse
+    ? sql`
+    left join (${artistTagsForItems(ids)}) page_artist_tags on page_artist_tags.media_item_id = m.id
+    left join (${trackTagsForItems(ids)}) page_track_tags on page_track_tags.media_item_id = m.id`
+    : sql``
+  const tagFilterColumns = browse
+    ? sql` || jsonb_build_object('tagFilterNames', coalesce((
+    select jsonb_object_agg(tag_keys.name, tag_choices.choices)
+    from tag_keys join tag_choices using (name)
+    where tag_keys."requestedId" = metadata."requestedId"), '{}'::jsonb))`
+    : sql``
   const result = await database.execute(sql`
-    select requested.id as "requestedId", jsonb_build_object(
+    with resolved as materialized (
+      select requested.id as requested_id, m.id, m.title, m.in_library,
+        m.artwork_url, m.release_date, m.source_label, m.metadata ${mbid}
+      from unnest(${sql.param([...trackIds])}::text[]) requested(id)
+      left join catalog_media_alias alias on alias.alias_id = requested.id
+      join media_item m on m.id = coalesce(alias.media_item_id, requested.id)
+      where m.media_type = 'track' and not (${legacyHidden('m')})
+    ), metadata as materialized (
+    select m.requested_id as "requestedId", jsonb_build_object(
       'id', m.id,
       'title', m.title,
       'inLibrary', m.in_library,
@@ -475,16 +594,16 @@ export async function similarTrackDetails(
         order by count(*) desc, s.artist_name, s.track_name, l.username
         limit 1
       )
-    ) as track
-    from unnest(${sql.param([...trackIds])}::text[]) requested(id)
-    left join catalog_media_alias alias on alias.alias_id = requested.id
-    join media_item m on m.id = coalesce(alias.media_item_id, requested.id)
+    ) ${browse ? sql`|| ${similarBrowseTrackValues()}` : sql``} as track,
+      ${linkTargets} as "linkTargets"
+    from resolved m
     join library_track lt on lt.media_item_id = m.id
+    ${tagJoins}
     left join lateral (
       select o.media_item_id
       from catalog_observation o
       where lt.album_media_item_id is null
-        and o.subject_kind = 'track' and o.subject_id in (m.id, requested.id)
+        and o.subject_kind = 'track' and o.subject_id in (m.id, m.requested_id)
         and o.provider = 'tidal' and o.operation = 'similar'
         and o.target_kind = 'album' and o.relationship_role = 'release'
         and o.media_item_id is not null
@@ -492,17 +611,27 @@ export async function similarTrackDetails(
       limit 1
     ) observed_album on true
     left join media_item am on am.id = coalesce(lt.album_media_item_id, observed_album.media_item_id)
-    where not (${legacyHidden('m')})`)
+    ) ${browse ? sql`, ${similarTagFilterNames()}` : sql``}
+    select metadata."requestedId", metadata."linkTargets",
+      metadata.track ${tagFilterColumns} as track
+    from metadata`)
   return new Map(
-    SimilarTrackRowsSchema.parse(result.rows).map(({ requestedId, track }) => [
-      requestedId,
-      {
-        ...track,
-        spotifyAlbumId: track.spotifyAlbumId
-          ? spotifyAlbumId(track.spotifyAlbumId)
-          : null,
-      },
-    ]),
+    SimilarTrackRowsSchema.parse(result.rows).map(
+      ({ requestedId, track, linkTargets }) => [
+        requestedId,
+        {
+          ...track,
+          links: trackBrowseLinks(
+            similarBrowseLinkProviders,
+            linkTargets,
+            track.spotifyTrackId,
+          ),
+          spotifyAlbumId: track.spotifyAlbumId
+            ? spotifyAlbumId(track.spotifyAlbumId)
+            : null,
+        },
+      ],
+    ),
   )
 }
 

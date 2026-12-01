@@ -308,12 +308,9 @@ it('bounds Track pages, counts and history when most recordings are outside the 
 
   const memberIds = Array.from({ length: 10 }, (_, i) => `track-${i + 1}`)
   const outsideTrackIds = outsideIds(1).slice(1, 10)
+  const similarIds = ['origin-track-alias', ...memberIds, ...outsideTrackIds]
   const headers = await checkBudget('Similar track headers', 900, 1, () =>
-    similarTrackDetails(database, [
-      'origin-track-alias',
-      ...memberIds,
-      ...outsideTrackIds,
-    ]),
+    similarTrackDetails(database, similarIds),
   )
   expect(headers.size).toBe(20)
   expect(headers.get('origin-track-alias')).toMatchObject({
@@ -324,6 +321,20 @@ it('bounds Track pages, counts and history when most recordings are outside the 
     trackName: 'Recording 1',
   })
   expect(headers.get('origin-track-2')?.lastfmSource).toBeNull()
+  expect(headers.get('track-1')?.browseMetadata).toBeUndefined()
+  // Browse is a deferred read. Its budget covers the extra indexed metadata
+  // while the first results continue to use the original header budget.
+  const browseTracks = await checkBudget(
+    'Similar track Browse metadata',
+    1_350,
+    1,
+    () => similarTrackDetails(database, similarIds, true),
+  )
+  expect(browseTracks.size).toBe(headers.size)
+  expect(browseTracks.get('origin-track-alias')).toMatchObject({
+    id: 'origin-track-1',
+    browseMetadata: true,
+  })
 })
 
 it('reads distinct track appearances through canonical addresses in one statement', async () => {

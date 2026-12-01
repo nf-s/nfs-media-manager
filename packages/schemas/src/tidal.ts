@@ -254,6 +254,12 @@ export const TidalSimilarParamsSchema = z.object({
   kind: z.enum(['albums', 'tracks']),
   id: trackId,
 })
+export const TidalSimilarQuerySchema = z.object({
+  browse: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
+})
 
 const SIMILAR_GENRE_LIMIT = 100
 export const SimilarGenreNamesSchema = z.array(name).max(SIMILAR_GENRE_LIMIT)
@@ -366,6 +372,35 @@ export const SimilarGenreSourceSchema = z.enum([
 ])
 export type SimilarGenreSource = z.infer<typeof SimilarGenreSourceSchema>
 
+/** Fields supplied by the opt-in Browse read for an existing recommendation. */
+export const TidalSimilarBrowseMetadataSchema = z.object({
+  browseMetadata: z.literal(true).optional(),
+  albumTags: TrackListItemSchema.shape.albumTags.optional(),
+  artistTags: TrackListItemSchema.shape.artistTags.optional(),
+  trackTags: TrackListItemSchema.shape.trackTags.optional(),
+  bpm: TrackListItemSchema.shape.bpm.optional(),
+  discoverySources: z.array(z.string()).optional(),
+  isrc: TrackListItemSchema.shape.isrc.optional(),
+  lastListenedAt: TrackListItemSchema.shape.lastListenedAt.optional(),
+  libraryPlaylistIds: z.array(z.string()).optional(),
+  links: TrackListItemSchema.shape.links,
+  /** Linked scrobble times in Unix milliseconds for listening periods in this list. */
+  listeningTimes: z.array(z.number().finite()).optional(),
+  musicalKey: TrackListItemSchema.shape.musicalKey.optional(),
+  providers: TrackListItemSchema.shape.providers.optional(),
+  sources: TrackListItemSchema.shape.sources.optional(),
+  /** Parent and alias names for the tags carried by this recommendation. */
+  tagFilterNames: z
+    .record(
+      z.string(),
+      z.object({
+        matches: z.array(z.string()),
+        suggestedParents: z.array(z.string()),
+      }),
+    )
+    .optional(),
+})
+
 export const TidalSimilarTrackSchema = TrackListItemSchema.pick({
   id: true,
   title: true,
@@ -375,6 +410,7 @@ export const TidalSimilarTrackSchema = TrackListItemSchema.pick({
   artworkUrl: true,
   spotifyTrackId: true,
 }).extend({
+  ...TidalSimilarBrowseMetadataSchema.shape,
   inLibrary: z.boolean(),
   spotifyAlbumId: z.string().nullable(),
   albumLinkStrategy: TrackListItemSchema.shape.albumLinkStrategy.optional(),

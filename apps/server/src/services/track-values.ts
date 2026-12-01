@@ -245,11 +245,15 @@ const trackProviderReferences = sql`from provider_reference r
  * The providers that know a track: each provider with an ID for it, and
  * Spotify when the track has a Spotify track ID, which the track itself holds.
  */
-export function trackProvidersExpression(id: SQL, spotifyTrackId: SQL) {
+export function trackProvidersExpression(
+  id: SQL,
+  spotifyTrackId: SQL,
+  recordingMbid?: SQL,
+) {
   return sql`coalesce((select jsonb_agg(p.value order by p.value) from (
     select r.provider as value ${trackProviderReferences} and r.media_item_id = ${id}
     union
-    select 'musicbrainz'::text where ${effectiveRecordingMbid(id)} is not null
+    select 'musicbrainz'::text where ${recordingMbid ?? effectiveRecordingMbid(id)} is not null
     union
     select 'spotify'::text where ${spotifyTrackId} is not null
   ) p), '[]'::jsonb)`

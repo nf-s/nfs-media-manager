@@ -75,6 +75,8 @@ type ListeningControlsProps = {
   /** How many items the browse query returns, listening filter included. */
   total: number | undefined
   examples: readonly ListeningExample[]
+  /** Plays per result before listening filters, for a list already in memory. */
+  getLocalCounts?: (period: ListeningPeriod) => readonly number[]
   onFilterChange: (filter: ListeningFilter | undefined) => void
   onSortPeriodChange: (period: ListeningPeriod) => void
 }
@@ -429,6 +431,7 @@ export function ListeningControls({
   sortPeriod,
   total,
   examples,
+  getLocalCounts,
   onFilterChange,
   onSortPeriodChange,
 }: ListeningControlsProps) {
@@ -505,7 +508,7 @@ export function ListeningControls({
   histogramParams.set('period', serializeListeningPeriod(histogramPeriod))
   const histogram = useQuery({
     queryKey: ['listening-histogram', collection, histogramParams.toString()],
-    enabled: visible && open,
+    enabled: !getLocalCounts && visible && open,
     placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       fetchApiData(
@@ -515,8 +518,19 @@ export function ListeningControls({
         { signal },
       ),
   })
-  const counts =
-    histogram.data?.counts.length === bars.length
+  const localCounts =
+    getLocalCounts && visible && open
+      ? getLocalCounts(histogramPeriod)
+      : undefined
+  const counts = getLocalCounts
+    ? localCounts &&
+      bars.map(
+        ({ min, max }) =>
+          localCounts.filter(
+            (count) => count >= min && (max === undefined || count <= max),
+          ).length,
+      )
+    : histogram.data?.counts.length === bars.length
       ? histogram.data.counts
       : undefined
   const libraryTotal = counts?.reduce((sum, count) => sum + count, 0)
@@ -534,12 +548,16 @@ export function ListeningControls({
       count={filter?.rules.length}
       defaultOpen={open}
       onToggle={setOpen}
-      feedback={openReadFeedback(
-        visible && open,
-        histogram.isFetching,
-        histogram.isError,
-        'Histogram loaded',
-      )}
+      feedback={
+        !getLocalCounts
+          ? openReadFeedback(
+              visible && open,
+              histogram.isFetching,
+              histogram.isError,
+              'Histogram loaded',
+            )
+          : undefined
+      }
     >
       <Section
         title={`Show ${item.other} with`}
@@ -772,7 +790,7 @@ export function ListeningControls({
             })}
           </div>
         )}
-        {histogram.isError && view === 'histogram' && (
+        {!getLocalCounts && histogram.isError && view === 'histogram' && (
           <Notice
             tone="danger"
             action={

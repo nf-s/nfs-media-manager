@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   type BrowseField,
@@ -21,6 +21,11 @@ import {
   loadTrackTitleMatches,
   trackTitleSuggestions,
 } from '@/utils/track-browse'
+import {
+  similarBrowseFacets,
+  similarBrowseTitleMatches,
+  type SimilarBrowseRow,
+} from '@/utils/similar-track-browse'
 import AiSearch from './ai-search'
 import { BrowseFilterChips, BrowseFilterPill } from './browse-controls'
 import { CreatorScopeChip } from './creator-scope-chip'
@@ -46,6 +51,8 @@ export function TrackBrowseSearch({
   tagLevels,
   catalogParams,
   smart = null,
+  recommendations,
+  recommendationParams,
 }: {
   fields: BrowseField[]
   filters: BrowseFilter[]
@@ -64,6 +71,8 @@ export function TrackBrowseSearch({
   catalogParams?: Readonly<Record<string, string>>
   /** Tracks Browse: the search box also offers its playlists (PL-44). */
   smart?: SmartPlaylistBrowse | null
+  recommendations?: readonly SimilarBrowseRow[]
+  recommendationParams?: URLSearchParams
 }) {
   const { apiBaseUrl } = useConfig()
   const [draft, setDraft] = useState('')
@@ -71,13 +80,27 @@ export function TrackBrowseSearch({
     apiBaseUrl,
     'tracks',
     draft,
-    ready && !disabled,
+    ready && !disabled && !recommendations,
     matches,
     tagLevels,
     false,
     catalogParams,
   )
-  const titleFilters = matchingTitleFilters(facets.data ?? [], facets.search)
+  const boundedFacets = useMemo(
+    () =>
+      recommendations &&
+      similarBrowseFacets(
+        recommendations,
+        draft,
+        recommendationParams ?? new URLSearchParams(),
+      ),
+    [recommendations, draft, recommendationParams],
+  )
+  const suggestions = boundedFacets ?? facets.data ?? []
+  const titleFilters = matchingTitleFilters(
+    suggestions,
+    recommendations ? draft : facets.search,
+  )
   const titleMatches = useQuery({
     queryKey: [
       'tracks',
@@ -86,7 +109,7 @@ export function TrackBrowseSearch({
       ...(creator ? [creator] : []),
       ...(catalogParams ? [catalogParams] : []),
     ],
-    enabled: ready && !disabled && titleFilters.length > 0,
+    enabled: ready && !disabled && !recommendations && titleFilters.length > 0,
     queryFn: async ({ signal }) => {
       if (matches) {
         const result = await loadTrackMatchDiagnosticsPage(
@@ -120,21 +143,27 @@ export function TrackBrowseSearch({
     },
   })
   const titlesLoading =
-    facets.isDebouncing ||
-    facets.isPending ||
-    (titleFilters.length > 0 && titleMatches.isPending)
+    !recommendations &&
+    (facets.isDebouncing ||
+      facets.isPending ||
+      (titleFilters.length > 0 && titleMatches.isPending))
   const items =
     !titlesLoading && draft.trim() && titleFilters.length > 0
-      ? trackTitleSuggestions(titleMatches.data?.items ?? [])
+      ? trackTitleSuggestions(
+          recommendations
+            ? similarBrowseTitleMatches(
+                recommendations,
+                titleFilters,
+                recommendationParams ?? new URLSearchParams(),
+              )
+            : (titleMatches.data?.items ?? []),
+        )
       : []
   const playlistSuggestions = useLibraryPlaylistSuggestions(
-    smart,
+    recommendations ? null : smart,
     facets.isDebouncing ? '' : facets.search,
   )
-  const options = [
-    ...(facets.data ?? []),
-    ...playlistSuggestions.options,
-  ].filter(
+  const options = [...suggestions, ...playlistSuggestions.options].filter(
     (option) =>
       !filters.some(
         (filter) =>
@@ -161,9 +190,10 @@ export function TrackBrowseSearch({
           : undefined,
         titlesLoading,
         titlesError:
-          facets.isError ||
-          playlistSuggestions.isError ||
-          (titleFilters.length > 0 && titleMatches.isError),
+          !recommendations &&
+          (facets.isError ||
+            playlistSuggestions.isError ||
+            (titleFilters.length > 0 && titleMatches.isError)),
         onOpenItem,
         options,
         placeholder: 'Search titles, artists, albums, playlists...',
