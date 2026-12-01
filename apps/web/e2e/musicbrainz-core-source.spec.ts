@@ -52,8 +52,13 @@ const editionSections: Record<string, JsonValue[][]> = {
 test('shows the pinned series import and opens its source data and editions', async ({
   page,
 }) => {
-  await page.route('**/api/v1/find-match/musicbrainz?**', (route) =>
-    route.fulfill({
+  let releaseMatch = () => {}
+  const heldMatch = new Promise<void>((resolve) => {
+    releaseMatch = resolve
+  })
+  await page.route('**/api/v1/find-match/musicbrainz?**', async (route) => {
+    await heldMatch
+    await route.fulfill({
       json: {
         statusCode: 200,
         message: 'OK',
@@ -64,8 +69,8 @@ test('shows the pinned series import and opens its source data and editions', as
           liveRecording: null,
         },
       },
-    }),
-  )
+    })
+  })
   const calls: { page: string | null; releaseId: string | null }[] = []
   await page.route(
     `**/api/v1/musicbrainz-core/albums/${groupId}/data?**`,
@@ -133,6 +138,12 @@ test('shows the pinned series import and opens its source data and editions', as
   const core = sources
     .getByRole('listitem')
     .filter({ has: page.getByText('MusicBrainz Core', { exact: true }) })
+  try {
+    await expect(core.getByText('Loading match', { exact: true })).toBeVisible()
+    await expect(core.getByText('Needs ID', { exact: true })).toHaveCount(0)
+  } finally {
+    releaseMatch()
+  }
   await expect(core.getByText('Imported', { exact: true })).toBeVisible()
   expect(calls).toEqual([])
   await core.locator('summary').first().click()

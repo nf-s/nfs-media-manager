@@ -649,6 +649,10 @@ test('configured artist source exposes stored evidence and only opens resolved r
       ),
       cache: [
         [['artist', artist.id], profile(relationships)],
+        [
+          ['history', artist.id, 'artist', 'musicbrainz-matches'],
+          { core: null, liveRecording: null },
+        ],
         [['providers'], [provider]],
       ],
     })

@@ -15,6 +15,7 @@ import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
 import { formatDate, formatTrackLength } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import { providerLabel } from '@/utils/field-provenance'
+import type { SourceMatch } from '@/utils/source-rows'
 import { FindMatch } from './find-match'
 import { errorMessage } from './lastfm-sync'
 import { MusicBrainzCoreAlbumData } from './musicbrainz-core-album-data'
@@ -180,6 +181,11 @@ export function useMusicBrainzSourceRows(
   }
   const rows: ProviderSourceRow[] = []
   if (!scope) return { rows, query }
+  const missingMatch: SourceMatch = query.data
+    ? { state: 'attention', label: 'Needs ID' }
+    : query.isError
+      ? { state: 'attention', label: 'Could not load match' }
+      : { state: 'running', label: 'Loading match' }
   const core = query.data?.core
   const coreImport = query.data?.coreImport
   const coreAlbum = query.data?.coreAlbum
@@ -260,7 +266,7 @@ export function useMusicBrainzSourceRows(
           ? { state: 'done', label: 'Imported' }
           : recording
             ? { state: 'never', label: 'ID known' }
-            : { state: 'attention', label: 'Needs ID' },
+            : missingMatch,
     blocks: [
       ...(core
         ? [
@@ -379,7 +385,7 @@ export function useMusicBrainzSourceRows(
           ? { state: 'done', label: 'Manually matched' }
           : recording
             ? { state: 'never', label: 'ID known' }
-            : { state: 'attention', label: 'Needs ID' },
+            : missingMatch,
       findMatch: (context) => (
         <FindMatch
           scope={scope}
