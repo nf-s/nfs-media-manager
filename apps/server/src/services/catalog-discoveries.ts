@@ -1,4 +1,7 @@
-import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
+import {
+  spotifyAlbumIdSql,
+  spotifyAlbumReferenceSql,
+} from '@/lib/spotify-album-id-sql'
 import {
   and,
   desc,
@@ -224,10 +227,12 @@ async function existingMedia(
 export function spotifyAlbumUrlAgreesWithReferences(
   mediaItemId: SQLWrapper,
   externalId: SQLWrapper,
+  includeLegacySpotifyAlbumReferences = false,
 ) {
   return sql`not exists (
     select from provider_reference r
-    where r.media_item_id=${mediaItemId} and r.provider='spotify' and r.reference_type in ('spotify','album','spotify_album')
+    where r.media_item_id=${mediaItemId}
+      and ${spotifyAlbumReferenceSql(sql`r.provider`, sql`r.reference_type`, includeLegacySpotifyAlbumReferences)}
       and ${spotifyAlbumIdSql(sql`r.external_id`)}<>${externalId}
       and r.metadata->>'verified' is distinct from 'false' and r.metadata->>'rejected' is distinct from 'true'
       and r.metadata->>'superseded' is distinct from 'true'
@@ -270,6 +275,7 @@ export async function resolveDiscoveryReferences(
 export async function resolveCatalogReferences(
   tx: Transaction,
   entries: readonly CatalogMedia[],
+  { includeLegacySpotifyAlbumReferences = false } = {},
 ) {
   const [media] = entries
   const identities = new Map(
@@ -313,6 +319,10 @@ export async function resolveCatalogReferences(
       id: mediaItem.id,
       externalId: nativeId,
       metadata: providerReference.metadata,
+      legacyConflict:
+        spotifyAlbum && includeLegacySpotifyAlbumReferences
+          ? sql<boolean>`(${providerReference.provider} <> 'spotify' and not (${spotifyAlbumUrlAgreesWithReferences(mediaItem.id, nativeId, true)}))`
+          : sql<boolean>`false`,
     })
     .from(providerReference)
     .innerJoin(mediaItem, eq(mediaItem.id, providerReference.mediaItemId))
@@ -320,7 +330,11 @@ export async function resolveCatalogReferences(
       and(
         sql`${nativeId} = any(${sql.param([...requestedIds.keys()])}::text[])`,
         spotifyAlbum
-          ? sql`${providerReference.provider}='spotify' and ${providerReference.referenceType} in ('spotify','album','spotify_album')`
+          ? spotifyAlbumReferenceSql(
+              providerReference.provider,
+              providerReference.referenceType,
+              includeLegacySpotifyAlbumReferences,
+            )
           : musicBrainzAlbum
             ? and(
                 eq(providerReference.provider, 'musicbrainz'),
@@ -337,7 +351,7 @@ export async function resolveCatalogReferences(
         eq(mediaItem.mediaType, media.kind),
       ),
     )
-  for (const { id, externalId, metadata } of nativeReferences) {
+  for (const { id, externalId, metadata, legacyConflict } of nativeReferences) {
     if (!externalId) continue
     for (const raw of requestedIds.get(externalId) ?? []) {
       const match = matches.get(raw)
@@ -347,7 +361,7 @@ export async function resolveCatalogReferences(
         String(metadata?.superseded) === 'true'
       )
         match?.blocked.add(id)
-      else match?.references.add(id)
+      else if (!legacyConflict) match?.references.add(id)
     }
   }
   for (const { references, blocked } of matches.values())
@@ -366,7 +380,11 @@ export async function resolveCatalogReferences(
           and(
             sql`${album.spotifyUrl} is not null`,
             inArray(externalId, withoutReferences),
-            spotifyAlbumUrlAgreesWithReferences(album.mediaItemId, externalId),
+            spotifyAlbumUrlAgreesWithReferences(
+              album.mediaItemId,
+              externalId,
+              includeLegacySpotifyAlbumReferences,
+            ),
           ),
         )
       for (const { id, externalId } of byUrl) {

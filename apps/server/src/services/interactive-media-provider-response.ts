@@ -21,6 +21,7 @@ type Evidence = {
   snapshotId: string
   requestUrl: string | null
   status: number | null
+  bodyCaptured: boolean
   observedAt: Date
 }
 
@@ -68,6 +69,7 @@ export async function readMediaProviderWithEvidence<T>(
         snapshotId,
         requestUrl: capture.request.url,
         status: capture.response.status,
+        bodyCaptured: capture.response.body.state === 'captured',
         observedAt,
       })
     },

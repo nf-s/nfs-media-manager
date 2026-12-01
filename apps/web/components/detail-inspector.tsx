@@ -31,6 +31,7 @@ import {
   SpotifyAlbumReferenceState,
   useSpotifyAlbumReference,
 } from './spotify-album-reference-link'
+import { SpotifySearchReference } from './spotify-search-detail-link'
 import { ArtistDetail } from './artist-detail'
 import { PersonDetail } from './person-detail'
 import { ChannelDetail } from './channel-detail'
@@ -45,6 +46,7 @@ import {
   detailKindNames,
   detailPageHref,
   parseTagDetailId,
+  spotifySearchDetailReference,
   withoutDetailEntries,
   type DetailCrumb,
   type DetailEntry,
@@ -67,6 +69,8 @@ function followsLink(event: MouseEvent<HTMLAnchorElement>) {
 const labels = {
   album: 'Album details',
   'spotify-album-reference': 'Album details',
+  'spotify-search-album': 'Album details',
+  'spotify-search-artist': 'Artist details',
   film: 'Film details',
   track: 'Track details',
   playlist: 'Playlist details',
@@ -113,6 +117,7 @@ export function DetailInspector(options: InspectorOptions) {
   const target = nav?.active
   const kind = target?.kind
   const id = target?.id
+  const snapshotId = target?.snapshotId
   const entryKey = nav?.entryKey
   const [crumbs, setCrumbs] = useState<ReadonlyMap<string, DetailCrumb>>(
     () => new Map(),
@@ -132,7 +137,7 @@ export function DetailInspector(options: InspectorOptions) {
 
   useEffect(() => {
     if (id) inspector.current?.focus({ preventScroll: true })
-  }, [kind, id])
+  }, [kind, id, snapshotId])
 
   useEffect(() => {
     if (!entryKey || !id) return
@@ -380,6 +385,9 @@ function InspectorContent({
         <TrackDetail id={target.id} {...options.track} onMerged={onMerged} />
       ) : target.kind === 'spotify-album-reference' ? (
         <SpotifyAlbumReferenceDetail target={target} />
+      ) : target.kind === 'spotify-search-album' ||
+        target.kind === 'spotify-search-artist' ? (
+        <SpotifySearchReferenceDetail target={target} />
       ) : target.kind === 'subscription' ? (
         <SubscriptionItemDetails id={target.id} {...options.subscription} />
       ) : target.kind === 'mix' ? (
@@ -407,6 +415,19 @@ function SpotifyAlbumReferenceDetail({ target }: { target: DetailEntry }) {
     if (id) nav?.replace({ kind: 'album', id }, target)
   }, [id, nav, target])
   return <SpotifyAlbumReferenceState album={album} />
+}
+
+function SpotifySearchReferenceDetail({ target }: { target: DetailEntry }) {
+  const nav = useDetailInspector()
+  const reference = spotifySearchDetailReference(target)
+  return (
+    reference && (
+      <SpotifySearchReference
+        reference={reference}
+        onResolved={(detail) => nav?.replace(detail, target)}
+      />
+    )
+  )
 }
 
 export function PlaylistInspectorContent({

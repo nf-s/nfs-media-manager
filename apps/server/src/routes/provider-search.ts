@@ -1,5 +1,7 @@
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import {
+  ProviderSearchOpenInputSchema,
+  ProviderSearchOpenResultSchema,
   ProviderSearchRequestSchema,
   ProviderSearchResponseSchema,
 } from '@repo/schemas/provider-search'
@@ -17,6 +19,7 @@ import {
   requireOwnerUser,
 } from '@/middlewares/auth'
 import { searchProviderCatalog } from '@/services/provider-search'
+import { openProviderSearchResult } from '@/services/provider-search-open'
 
 /** Mounted at `/search`. A live provider read, so a POST with the origin check. */
 const app: OpenAPIHono<AppEnv> = createOpenAPIApp().openapi(
@@ -51,6 +54,50 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp().openapi(
     generateJsonResponse(
       c,
       await searchProviderCatalog(c.req.valid('json'), requireOwnerUser(c).id),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/provider/open',
+    middleware: [
+      authMiddleware({ sessionOnly: true }),
+      mutationOriginMiddleware(),
+    ],
+    request: {
+      body: {
+        required: true,
+        content: {
+          'application/json': { schema: ProviderSearchOpenInputSchema },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description:
+          'The catalog artist or album for the retained Spotify result',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(ProviderSearchOpenResultSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      403: jsonErrorResponse('Request origin is not allowed'),
+      404: jsonErrorResponse('The retained result was not found'),
+      409: jsonErrorResponse('The retained result has a conflicting identity'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await openProviderSearchResult(
+        c.req.valid('json'),
+        requireOwnerUser(c).id,
+      ),
       200,
     ),
 )

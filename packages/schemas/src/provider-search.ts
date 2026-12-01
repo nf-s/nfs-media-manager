@@ -36,9 +36,15 @@ export const ProviderSearchKindSchema = z.enum([
 ])
 export type ProviderSearchKind = z.infer<typeof ProviderSearchKindSchema>
 
+const spotifyId = z.string().regex(spotifyIdPattern)
+const snapshotId = z.string().min(1).max(500)
+const artistCredits = z
+  .array(z.object({ id: spotifyId.nullable(), name: z.string() }))
+  .optional()
+
 const resultShape = {
   /** The provider's own id for the item. */
-  id: z.string().regex(spotifyIdPattern),
+  id: spotifyId,
   title: z.string(),
   /** The item's page on the provider. */
   url: z.string().url(),
@@ -50,6 +56,7 @@ export const ProviderSearchResultSchema = z.discriminatedUnion('kind', [
     ...resultShape,
     kind: z.literal('album'),
     artists: z.array(z.string()),
+    artistCredits,
     /** As the provider gives it: a year, a month or a day. */
     releaseDate: z.string().nullable(),
     trackCount: z.number().int().nonnegative().nullable(),
@@ -58,7 +65,8 @@ export const ProviderSearchResultSchema = z.discriminatedUnion('kind', [
     ...resultShape,
     kind: z.literal('track'),
     artists: z.array(z.string()),
-    albumId: z.string().regex(spotifyIdPattern).nullable(),
+    artistCredits,
+    albumId: spotifyId.nullable(),
     albumName: z.string().nullable(),
   }),
   z.object({ ...resultShape, kind: z.literal('artist') }),
@@ -94,8 +102,28 @@ export const ProviderSearchResponseSchema = z.object({
   retryAt: z.string().datetime().nullable(),
   /** The answer came from a saved response, with no request to the provider. */
   cached: z.boolean(),
+  /** The retained successful Spotify response that supports links in the app. */
+  snapshotId: snapshotId.optional(),
   results: z.array(ProviderSearchResultSchema),
 })
 export type ProviderSearchResponse = z.infer<
   typeof ProviderSearchResponseSchema
+>
+
+const openKind = z.enum(['album', 'artist'])
+export const ProviderSearchOpenInputSchema = z.strictObject({
+  snapshotId,
+  kind: openKind,
+  spotifyId,
+})
+export type ProviderSearchOpenInput = z.infer<
+  typeof ProviderSearchOpenInputSchema
+>
+
+export const ProviderSearchOpenResultSchema = z.object({
+  kind: openKind,
+  id: z.string().min(1),
+})
+export type ProviderSearchOpenResult = z.infer<
+  typeof ProviderSearchOpenResultSchema
 >

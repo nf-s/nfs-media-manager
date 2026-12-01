@@ -653,7 +653,10 @@ async function storeExactAlbum(
   )
 }
 
-async function loadAlbum(mediaItemId: string, releaseId: string) {
+export async function loadSpotifyAlbumDetails(
+  mediaItemId: string,
+  releaseId: string,
+) {
   return withLookupLock(`albums/${releaseId}`, async (tx) => {
     if (await albumIsCached(tx, mediaItemId, releaseId)) return
     const details = await readExactSpotifyResource(
@@ -927,7 +930,7 @@ export async function openSpotifyAlbumReference(
   if (parent.releaseId) {
     if (input.add)
       await addStoredSpotifyAlbum(parent.mediaItemId, parent.releaseId, userId)
-    else await loadAlbum(parent.mediaItemId, parent.releaseId)
+    else await loadSpotifyAlbumDetails(parent.mediaItemId, parent.releaseId)
   }
   return { mediaItemId: parent.mediaItemId }
 }

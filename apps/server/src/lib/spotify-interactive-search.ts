@@ -20,6 +20,10 @@ export const isInteractiveSpotifyTrackSearchResponse = sql`
 /** A search of Spotify's catalog from the Search page, saved with no item. */
 export const SPOTIFY_CATALOG_SEARCH = 'spotify-catalog-search'
 
+export function spotifyCatalogSearchOwnerKey(userId: string) {
+  return createStableId(SPOTIFY_CATALOG_SEARCH, userId)
+}
+
 /**
  * Tags a saved catalog search with its owner and with the text and market it
  * answers. Text that differs only in case or spacing is the same search.
@@ -32,7 +36,7 @@ export function spotifyCatalogSearchMetadata(
   const text = query.trim().toLowerCase().replace(/\s+/g, ' ')
   return {
     kind: SPOTIFY_CATALOG_SEARCH,
-    ownerKey: createStableId(SPOTIFY_CATALOG_SEARCH, userId),
+    ownerKey: spotifyCatalogSearchOwnerKey(userId),
     searchKey: createStableId(
       SPOTIFY_CATALOG_SEARCH,
       JSON.stringify([text, market ?? null]),

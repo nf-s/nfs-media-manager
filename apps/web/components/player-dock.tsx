@@ -103,7 +103,7 @@ import {
   type SelectableTarget,
 } from '@/utils/playback-engine'
 import { spotifyAuthorizationUrl } from '@/utils/spotify-authorize'
-import { browseFilterHref } from '@/utils/browse-items'
+import { allArtistsNamedHref } from '@/utils/browse-items'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 
 const phoneQuery = '(max-width: 700px)'
@@ -298,9 +298,7 @@ function PlayerArtists({
       ? [{ name: fallback, id: null }]
       : []
   return entries.map(({ name, id }, index) => {
-    const href = browseFilterHref('/artists?libraryScope=all', [
-      { field: 'name', value: name, mode: 'required' },
-    ])
+    const href = allArtistsNamedHref(name)
     return (
       <Fragment key={`${id ?? name}:${index}`}>
         {index > 0 && ', '}

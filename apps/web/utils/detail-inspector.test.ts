@@ -8,11 +8,15 @@ import {
   detailPageHref,
   detailTab,
   parseTagDetailId,
+  sameDetail,
+  spotifySearchDetailReference,
+  spotifySearchDetailTarget,
   tagDetailId,
   userDetailId,
   withoutDetailEntries,
   type DetailEntry,
 } from './detail-inspector'
+import { isWorkspaceHref } from './workspace-tab-destination'
 
 test('cross-kind stacks preserve workspace parameters and each view when copied or reloaded', () => {
   const workspace = new URLSearchParams({
@@ -35,6 +39,54 @@ test('cross-kind stacks preserve workspace parameters and each view when copied 
   const back = detailEntryParams('/albums', linked, stack.slice(0, -1))
   assert.deepEqual(detailEntries('/albums', back), stack.slice(0, -1))
   assert.equal(back.get('tab'), 'existing workspace tab')
+})
+
+test('Spotify search details retain the saved response identity in drawer and standalone links', () => {
+  const spotifyId = 'A'.repeat(22)
+  const workspace = new URLSearchParams({ q: 'Fixture' })
+  const kinds: readonly ('album' | 'artist')[] = ['album', 'artist']
+  for (const kind of kinds) {
+    const request = { kind, spotifyId, snapshotId: 'fixture-snapshot-1' }
+    const target = spotifySearchDetailTarget(request)
+    const otherSnapshot = spotifySearchDetailTarget({
+      ...request,
+      snapshotId: 'fixture-snapshot-2',
+    })
+    const query = detailEntryParams('/search', workspace, [target])
+    const [reloaded] = detailEntries('/search', new URLSearchParams(query))
+    assert.ok(reloaded)
+    assert.deepEqual(spotifySearchDetailReference(reloaded), request)
+    assert.equal(sameDetail(target, reloaded), true)
+    assert.equal(sameDetail(target, otherSnapshot), false)
+    assert.equal(sameDetail(target, { kind, id: spotifyId }), false)
+    assert.notEqual(detailCrumbKey(target), detailCrumbKey(otherSnapshot))
+    assert.deepEqual(withoutDetailEntries('/search', query), workspace)
+
+    const href = detailPageHref(reloaded)
+    assert.equal(isWorkspaceHref(href), true)
+    const page = new URL(href, 'https://example.invalid')
+    assert.equal(page.pathname, `/${kind}s/from-spotify`)
+    assert.equal(page.searchParams.get('spotifyId'), spotifyId)
+    assert.equal(page.searchParams.get('snapshotId'), request.snapshotId)
+  }
+})
+
+test('malformed Spotify search details do not reach the drawer resolver', () => {
+  const target = spotifySearchDetailTarget({
+    kind: 'artist',
+    spotifyId: 'A'.repeat(22),
+    snapshotId: 'fixture-snapshot',
+  })
+  const invalidTargets = [
+    { ...target, id: 'not-a-spotify-id' },
+    { ...target, snapshotId: undefined },
+    { ...target, snapshotId: '' },
+    { kind: 'artist', id: target.id, snapshotId: target.snapshotId },
+  ]
+  for (const invalid of invalidTargets) {
+    const params = new URLSearchParams({ inspect: JSON.stringify([invalid]) })
+    assert.deepEqual(detailEntries('/search', params), [])
+  }
 })
 
 test('User uses one inspector entry and keeps a standalone scoped page', () => {

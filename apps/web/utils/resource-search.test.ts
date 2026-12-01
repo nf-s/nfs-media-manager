@@ -20,7 +20,7 @@ import {
   forgetRecentlyOpened,
   moveSearchHighlight,
   playableSearchProviders,
-  providerResultLine,
+  providerResultParts,
   providerSearchCounts,
   providerSearchDelayMs,
   providerSearchOptions,
@@ -468,6 +468,10 @@ function spotifyAnswer(
 }
 
 test("a Spotify row's line names its kind, then what its kind shows", () => {
+  const providerResultLine = (result: ReturnType<typeof onSpotify>) =>
+    providerResultParts(result)
+      .map((part) => (typeof part === 'string' ? part : part.name))
+      .join('')
   assert.equal(
     providerResultLine(
       onSpotify(1, 'album', {
@@ -516,6 +520,26 @@ test("a Spotify row's line names its kind, then what its kind shows", () => {
 })
 
 const spotify: PlayableSearchProviderEntry = { id: 'spotify', name: 'Spotify' }
+
+test('separate artist credits keep their Spotify IDs when their names match', () => {
+  const sameName = 'Paper Orchard'
+  const credits = [spotifyId(6), spotifyId(7)].map((id) => ({
+    name: sameName,
+    id,
+  }))
+  const parts = providerResultParts(
+    onSpotify(2, 'track', {
+      artists: [sameName],
+      artistCredits: credits,
+      albumId: null,
+      albumName: null,
+    }),
+  )
+  assert.deepEqual(
+    parts.filter((part) => typeof part !== 'string'),
+    credits.map(({ name, id }) => ({ kind: 'artist', name, spotifyId: id })),
+  )
+})
 
 test('a provider section shows six rows, every row with Show all, and is busy until the current answer', () => {
   const view = (o: Partial<Parameters<typeof providerSearchView>[0]> = {}) =>

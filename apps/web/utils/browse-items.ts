@@ -38,6 +38,12 @@ export function browseFilterHref(href: string, filters: BrowseFilter[]) {
   })
 }
 
+export function allArtistsNamedHref(name: string) {
+  return browseFilterHref('/artists?libraryScope=all', [
+    { field: 'name', value: name, mode: 'required' },
+  ])
+}
+
 export type BrowseFilterHref = (filter: BrowseFilter) => string
 
 export const tagLevelLabels: Record<TagLevel, string> = {

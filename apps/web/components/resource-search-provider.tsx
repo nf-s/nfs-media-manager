@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import type { ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type {
   ProviderSearchResponse,
@@ -15,6 +16,7 @@ import { BrowseActions } from '@repo/ui/components/ds/play'
 import { ToolbarToggle } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatCount, formatUntil } from '@repo/ui/lib/format'
+import { allArtistsNamedHref, browseSearchHref } from '@/utils/browse-items'
 import {
   libraryAdditionUnavailable,
   saveLibraryAddition,
@@ -29,17 +31,20 @@ import type { PlayableItem } from '@/utils/playback'
 import { providerHref } from '@/utils/provider-overview'
 import { providerLogoUrl } from '@/utils/provider-logos'
 import {
-  providerResultLine,
+  providerResultParts,
   providerSearchPreview,
   type PlayableSearchProviderEntry,
   type ProviderSearchView,
+  type SpotifySearchReference,
 } from '@/utils/resource-search'
+import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { RetryButton, RowSkeleton } from './browse-items'
 import { MediaThumb } from './media-artwork'
 import { LibraryTrackPlayButton } from './play-controls'
 import { useAnnounceLibraryAddition, useConfig } from './providers'
 import { ServiceAnchor } from './service-icon-links'
 import { SpotifyPlayButton } from './similar-items'
+import { SpotifySearchDetailLink } from './spotify-search-detail-link'
 
 type Result<Kind extends ProviderSearchResult['kind']> = Extract<
   ProviderSearchResult,
@@ -211,15 +216,106 @@ function ProviderResultControls({
   }
 }
 
-/** One provider match: artwork and title open it on the provider in a new tab. */
+function SearchReferenceLink({
+  reference: { kind, name, spotifyId },
+  snapshotId,
+  children,
+  ...props
+}: {
+  reference: SpotifySearchReference
+  snapshotId?: string
+  children: ReactNode
+  className?: string
+  title?: string
+  'aria-label'?: string
+  tabIndex?: number
+}) {
+  if (spotifyId && snapshotId)
+    return (
+      <SpotifySearchDetailLink
+        kind={kind}
+        spotifyId={spotifyId}
+        snapshotId={snapshotId}
+        workspaceLabel={name}
+        {...props}
+      >
+        {children}
+      </SpotifySearchDetailLink>
+    )
+  const href =
+    kind === 'artist'
+      ? allArtistsNamedHref(name)
+      : browseSearchHref('/albums?libraryScope=all', { q: name })
+  return (
+    <Link
+      {...workspaceTabLinkProps(href, name)}
+      href={href}
+      prefetch={false}
+      {...props}
+    >
+      {children}
+    </Link>
+  )
+}
+
+function ProviderRowLink({
+  result,
+  snapshotId,
+  thumbnail,
+  className,
+}: {
+  result: ProviderSearchResult
+  snapshotId?: string
+  thumbnail?: boolean
+  className?: string
+}) {
+  const local = result.kind === 'album' || result.kind === 'artist'
+  const content = thumbnail ? (
+    <MediaThumb kind={result.kind} src={result.artworkUrl} />
+  ) : (
+    result.title
+  )
+  const props = {
+    className: thumbnail ? 'bi-thumb-link' : className,
+    tabIndex: thumbnail ? -1 : undefined,
+    title: thumbnail ? undefined : result.title,
+    'aria-label': thumbnail
+      ? local
+        ? `Open ${result.title}`
+        : `Open ${result.title} on Spotify (opens in a new tab)`
+      : undefined,
+  }
+  if (local)
+    return (
+      <SearchReferenceLink
+        reference={{
+          kind: result.kind,
+          name: result.title,
+          spotifyId: result.id,
+        }}
+        snapshotId={snapshotId}
+        {...props}
+      >
+        {content}
+      </SearchReferenceLink>
+    )
+  return (
+    <a href={result.url} target="_blank" rel="noopener noreferrer" {...props}>
+      {content}
+    </a>
+  )
+}
+
 function ProviderResultRow({
   result,
   provider,
+  snapshotId,
   id,
   selected,
 }: {
   result: ProviderSearchResult
   provider: PlayableSearchProviderEntry
+  snapshotId?: string
   id: string
   selected: boolean
 }) {
@@ -228,30 +324,26 @@ function ProviderResultRow({
       id={id}
       selected={selected}
       thumb={
-        <a
-          href={result.url}
-          className="bi-thumb-link"
-          tabIndex={-1}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={`Open ${result.title} on ${provider.name} (opens in a new tab)`}
-        >
-          <MediaThumb kind={result.kind} src={result.artworkUrl} />
-        </a>
+        <ProviderRowLink result={result} snapshotId={snapshotId} thumbnail />
       }
       title={
         <RowTitle>
-          <a
-            href={result.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={result.title}
-          >
-            {result.title}
-          </a>
+          <ProviderRowLink result={result} snapshotId={snapshotId} />
         </RowTitle>
       }
-      by={providerResultLine(result)}
+      by={providerResultParts(result).map((part, index) =>
+        typeof part === 'string' ? (
+          part
+        ) : (
+          <SearchReferenceLink
+            key={`${part.kind}:${part.spotifyId ?? part.name}:${index}`}
+            reference={part}
+            snapshotId={snapshotId}
+          >
+            {part.name}
+          </SearchReferenceLink>
+        ),
+      )}
       play={
         <span className="ds-actions">
           <ProviderResultControls result={result} provider={provider} />
@@ -375,6 +467,7 @@ export function ProviderSearchSection({
               key={`${result.kind}:${result.id}`}
               result={result}
               provider={provider}
+              snapshotId={response?.snapshotId}
               id={rowId(position)}
               selected={position === highlighted}
             />

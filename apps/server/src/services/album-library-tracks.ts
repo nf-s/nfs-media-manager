@@ -1,4 +1,7 @@
-import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
+import {
+  spotifyAlbumIdSql,
+  spotifyAlbumReferenceSql,
+} from '@/lib/spotify-album-id-sql'
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import type { PluginNormalizedResult } from '@repo/media-plugin-sdk'
 import { TidalIdSchema } from '@repo/schemas/tidal'
@@ -642,7 +645,7 @@ export function spotifyAlbumReleaseIds(albumId?: string | SQL) {
   return sql`
     select release.media_item_id as album_id, ${spotifyAlbumIdSql(sql`release.external_id`)} as spotify_id
     from provider_reference release join album a on a.media_item_id = release.media_item_id
-    where (release.reference_type = 'spotify' or (release.provider = 'spotify' and release.reference_type in ('album','spotify_album')))
+    where ${spotifyAlbumReferenceSql(sql`release.provider`, sql`release.reference_type`, true)}
       and ${spotifyAlbumIdSql(sql`release.external_id`)} is not null
       and release.metadata->>'rejected' is distinct from 'true' and release.metadata->>'verified' is distinct from 'false'
       and release.metadata->>'superseded' is distinct from 'true'

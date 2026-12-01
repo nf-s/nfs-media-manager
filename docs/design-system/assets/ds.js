@@ -659,7 +659,14 @@
     const add = (o.provider ? providerPlayable : o.outside)
       ? libraryAction(item.kind, item.title, { short: true })
       : ''
-    return `<div class="ds-row"${attrs({ 'aria-selected': o.selected ? 'true' : undefined })}>${thumb(item)}<div class="ds-row-main"><a class="ds-row-title" href="#">${esc(item.title)}</a><span class="ds-row-by">${esc(o.line || '')}</span></div><span class="ds-actions">${controls}${add}</span><div class="ds-row-tags"></div><div class="ds-row-meta"></div></div>`
+    const by = Array.isArray(o.line)
+      ? o.line
+          .map((part) =>
+            typeof part === 'string' ? esc(part) : link(part.link),
+          )
+          .join(' · ')
+      : esc(o.line || '')
+    return `<div class="ds-row"${attrs({ 'aria-selected': o.selected ? 'true' : undefined })}>${thumb(item)}<div class="ds-row-main"><a class="ds-row-title" href="#">${esc(item.title)}</a><span class="ds-row-by">${by}</span></div><span class="ds-actions">${controls}${add}</span><div class="ds-row-tags"></div><div class="ds-row-meta"></div></div>`
   }
 
   /* The Search page's column: the field, Include outside library and the

@@ -1,5 +1,9 @@
 import { z } from 'zod'
 import { spotifyIdPattern } from '@repo/schemas/playback'
+import {
+  ProviderSearchOpenInputSchema,
+  type ProviderSearchOpenInput,
+} from '@repo/schemas/provider-search'
 import { mediaScope, scopedHref } from './media-scope'
 
 const inspectorParam = 'inspect'
@@ -16,6 +20,8 @@ const DetailTargetSchema = z.object({
   kind: z.enum([
     'album',
     'spotify-album-reference',
+    'spotify-search-album',
+    'spotify-search-artist',
     'film',
     'track',
     'playlist',
@@ -34,6 +40,7 @@ const DetailTargetSchema = z.object({
   id: z.string().min(1).max(500),
   mediaType: z.enum(['album', 'film']).optional(),
   spotifyAlbumId: z.string().regex(spotifyIdPattern).optional(),
+  snapshotId: z.string().optional(),
 })
 export type DetailTarget = z.infer<typeof DetailTargetSchema>
 
@@ -47,7 +54,39 @@ const DetailEntrySchema = DetailTargetSchema.extend({
     ({ kind, spotifyAlbumId }) =>
       kind === 'spotify-album-reference' || !spotifyAlbumId,
   )
+  .refine((target) =>
+    spotifySearchTargetKind(target.kind)
+      ? spotifySearchDetailReference(target) !== null
+      : target.snapshotId === undefined,
+  )
 export type DetailEntry = z.infer<typeof DetailEntrySchema>
+
+function spotifySearchTargetKind(kind: DetailTarget['kind']) {
+  if (kind === 'spotify-search-album') return 'album'
+  if (kind === 'spotify-search-artist') return 'artist'
+  return null
+}
+
+export function spotifySearchDetailTarget({
+  kind,
+  spotifyId,
+  snapshotId,
+}: ProviderSearchOpenInput): DetailTarget {
+  return {
+    kind: kind === 'album' ? 'spotify-search-album' : 'spotify-search-artist',
+    id: spotifyId,
+    snapshotId,
+  }
+}
+
+export function spotifySearchDetailReference(target: DetailTarget) {
+  const parsed = ProviderSearchOpenInputSchema.safeParse({
+    kind: spotifySearchTargetKind(target.kind),
+    spotifyId: target.id,
+    snapshotId: target.snapshotId,
+  })
+  return parsed.success ? parsed.data : null
+}
 
 /** A tag's drawer entry carries its library, because tag IDs are per library. */
 export function tagDetailId(mediaType: 'album' | 'film', id: string) {
@@ -86,6 +125,7 @@ export function sameDetail(
     a?.kind === b?.kind &&
     a?.id === b?.id &&
     a?.spotifyAlbumId === b?.spotifyAlbumId &&
+    a?.snapshotId === b?.snapshotId &&
     (a?.kind !== 'collection' ||
       (a.mediaType ?? 'film') === (b?.mediaType ?? 'film'))
   )
@@ -132,6 +172,8 @@ function legacyDetail(pathname: string, params: URLSearchParams) {
   const keys = {
     album: ['item', 'tab', 'albumTrackView'],
     'spotify-album-reference': [],
+    'spotify-search-album': [],
+    'spotify-search-artist': [],
     film: ['item', 'tab'],
     track: ['item'],
     subscription: ['item'],
@@ -213,6 +255,8 @@ export function detailEntryParams(
 export const detailKindNames: Record<DetailTarget['kind'], string> = {
   album: 'Album',
   'spotify-album-reference': 'Album',
+  'spotify-search-album': 'Album',
+  'spotify-search-artist': 'Artist',
   film: 'Film',
   track: 'Track',
   playlist: 'Playlist',
@@ -258,6 +302,8 @@ const pathLibraries: readonly LibraryPage[] = Object.values(libraries)
 const kindLibraries: Record<DetailTarget['kind'], LibraryPage> = {
   album: libraries.albums,
   'spotify-album-reference': libraries.albums,
+  'spotify-search-album': libraries.albums,
+  'spotify-search-artist': libraries.artists,
   film: libraries.films,
   track: libraries.tracks,
   playlist: libraries.playlists,
@@ -290,6 +336,8 @@ export type DetailCrumbStep =
 export function detailCrumbKey(target: DetailTarget) {
   if (target.kind === 'spotify-album-reference')
     return JSON.stringify([target.kind, target.id, target.spotifyAlbumId])
+  if (spotifySearchTargetKind(target.kind))
+    return JSON.stringify([target.kind, target.id, target.snapshotId])
   return target.kind === 'collection' && target.mediaType === 'album'
     ? `album-collection:${target.id}`
     : `${target.kind}:${target.id}`
@@ -347,6 +395,12 @@ export function detailPageHref(target: DetailTarget, view?: URLSearchParams) {
     if (target.spotifyAlbumId)
       params.set('spotifyAlbumId', target.spotifyAlbumId)
     return detailLocation('/albums/from-track', params)
+  }
+  const spotifySearchKind = spotifySearchTargetKind(target.kind)
+  if (spotifySearchKind) {
+    const params = new URLSearchParams({ spotifyId: target.id })
+    if (target.snapshotId) params.set('snapshotId', target.snapshotId)
+    return detailLocation(`/${spotifySearchKind}s/from-spotify`, params)
   }
   if (target.kind === 'user')
     return detailLocation('/user', new URLSearchParams(view))

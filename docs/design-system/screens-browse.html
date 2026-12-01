@@ -585,11 +585,15 @@
               const spotifyRows = list([
                 onSpotify({
                   item: it('album', 'Paper Satellites', 11),
-                  line: 'Album · Juno Halvorsen · 2022',
+                  line: ['Album', { link: 'Juno Halvorsen' }, '2022'],
                 }),
                 onSpotify({
                   item: it('track', 'Paperweight Summer', 12),
-                  line: 'Track · Tamsin Rook · Lowland Hours',
+                  line: [
+                    'Track',
+                    { link: 'Tamsin Rook' },
+                    { link: 'Lowland Hours' },
+                  ],
                 }),
                 onSpotify({
                   item: it('artist', 'Paper Orchard', 13),
@@ -597,7 +601,7 @@
                 }),
                 onSpotify({
                   item: it('album', 'Paper Coastline', 14),
-                  line: 'Album · Ines Moravec · 2019',
+                  line: ['Album', { link: 'Ines Moravec' }, '2019'],
                 }),
                 onSpotify({
                   item: it('playlist', 'Paper Trail Sundays', 15),
@@ -605,7 +609,11 @@
                 }),
                 onSpotify({
                   item: it('track', 'Paper Lantern Waltz', 16),
-                  line: 'Track · Odo Brecht · Small Hours',
+                  line: [
+                    'Track',
+                    { link: 'Odo Brecht' },
+                    { link: 'Small Hours' },
+                  ],
                 }),
               ])
               const spotifyResults = spotify('14', spotifyRows, 'Show all 14')
@@ -722,7 +730,11 @@
                               list([
                                 onSpotify({
                                   item: it('album', 'Paper Satellites', 11),
-                                  line: 'Album · Juno Halvorsen · 2022',
+                                  line: [
+                                    'Album',
+                                    { link: 'Juno Halvorsen' },
+                                    '2022',
+                                  ],
                                   selected: true,
                                 }),
                               ]),
@@ -762,7 +774,7 @@
                   '<b>The rail</b> names no library on Search: the Library selector shows All libraries, which is also how the rail opens Search, and only Jobs and Providers are listed under it.',
                   '<b>One toggle and one section per provider the app plays from.</b> Spotify is the only one: its toggle follows Include outside library and leads with the Spotify mark. While it is off nothing is asked of Spotify; its state is in the URL as <code>providers=spotify</code>.',
                   '<b>The provider section is always under the library groups</b>, never above or between them, so a slower answer never moves a library row. It leaves out what the library results already show, ranks by title match across kinds, shows six rows and Show all lists the rest in place. Its note says the count, <code>Searching…</code> or why it cannot search. The status line adds <code>· N on Spotify</code>.',
-                  '<b>A provider row</b> starts its line with the kind and shows only the controls the app has for that kind: Play, Add to queue, the Spotify link and Add on albums and tracks, the Spotify link alone on artists and playlists. Add appears only for an item not in the library, and no row has More until it is. Artwork and title open the item on Spotify in a new tab.',
+                  '<b>A provider row</b> starts its line with the kind and shows only the controls the app has for that kind: Play, Add to queue, the Spotify link and Add on albums and tracks, the Spotify link alone on artists and playlists. Add appears only for an item not in the library, and no row has More until it is. Album and artist titles and artwork open in the app. Artist credits and a track’s album are separate links. The Spotify icon, track titles and playlist titles open Spotify.',
                   '<b>No results:</b> with Spotify off the page offers both Include outside library and Spotify; with it on it says <code>No results in the library</code> above the Spotify section. Up, Down and Enter continue into the Spotify rows.',
                 ])
               )

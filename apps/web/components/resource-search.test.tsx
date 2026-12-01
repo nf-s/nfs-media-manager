@@ -460,11 +460,16 @@ const onSpotify = (n: number, kind: string, title: string, extra = {}) => ({
 })
 const spotifyAlbum = onSpotify(1, 'album', 'Paper Satellites', {
   artists: ['Juno Halvorsen'],
+  artistCredits: [{ id: spotifyId(5), name: 'Juno Halvorsen' }],
   releaseDate: '2022-03-04',
   trackCount: 11,
 })
 const spotifyTrack = onSpotify(2, 'track', 'Paperweight Summer', {
   artists: ['Tamsin Rook', 'Ines Moravec'],
+  artistCredits: [
+    { id: spotifyId(6), name: 'Tamsin Rook' },
+    { id: null, name: 'Ines Moravec' },
+  ],
   albumId: spotifyId(9),
   albumName: 'Lowland Hours',
 })
@@ -485,6 +490,7 @@ function spotifyResponse(
   return ProviderSearchResponseSchema.parse({
     provider: 'spotify',
     query: 'paper',
+    snapshotId: 'fixture-search-snapshot',
     status: 'ok',
     retryAt: null,
     cached: false,
@@ -660,26 +666,31 @@ test('each Spotify kind has the controls the app has for it, and no More', () =>
     )
     assert.doesNotMatch(row, /aria-label="(Play|Add )/)
   }
-  // Artwork and title open the item on Spotify in a new tab.
+  // Artwork and title point into the app; the service icon still opens Spotify.
   const album = spotifyRow(section, 'Paper Satellites')
-  assert.match(
-    album,
-    new RegExp(
-      `<a href="https://open.spotify.com/album/${spotifyId(1)}" class="bi-thumb-link" tabindex="-1" target="_blank" rel="noopener noreferrer" aria-label="Open Paper Satellites on Spotify \\(opens in a new tab\\)">`,
-    ),
-  )
-  assert.match(
-    album,
-    new RegExp(
-      `<a href="https://open.spotify.com/album/${spotifyId(1)}" target="_blank" rel="noopener noreferrer" title="Paper Satellites" class="ds-row-title">Paper Satellites</a>`,
-    ),
-  )
+  const artworkAndTitle = [
+    ...album.matchAll(/<a\b[^>]*class="(?:bi-thumb-link|ds-row-title)"[^>]*>/g),
+  ]
+  assert.equal(artworkAndTitle.length, 2)
+  for (const [link] of artworkAndTitle) {
+    assert.match(link, /href="\//)
+    assert.ok(link.includes(spotifyId(1)))
+    assert.doesNotMatch(link, /target="_blank"/)
+  }
+  const track = spotifyRow(section, 'Paperweight Summer')
+  assert.match(track, /<a[^>]+>Tamsin Rook<\/a>/)
+  assert.ok(track.includes(spotifyId(6)))
+  assert.match(track, /<a[^>]+href="\/artists\?[^"]+"[^>]*>Ines Moravec<\/a>/)
+  assert.match(track, /<a[^>]+>Lowland Hours<\/a>/)
+  assert.ok(track.includes(spotifyId(9)))
 })
 
 test("a Spotify row's line starts with its kind", () => {
   const section = spotifySection(results({ providers: [spotifyView()] }))
   assert.deepEqual(
-    [...section.matchAll(/class="ds-row-by">([^<]*)</g)].map((m) => m[1]),
+    [...section.matchAll(/class="ds-row-by">([\s\S]*?)<\/span>/g)].map(
+      ([, contents]) => contents?.replace(/<[^>]*>/g, ''),
+    ),
     [
       'Album · Juno Halvorsen · 2022',
       'Track · Tamsin Rook, Ines Moravec · Lowland Hours',

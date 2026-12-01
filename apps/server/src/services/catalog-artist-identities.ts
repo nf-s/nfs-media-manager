@@ -126,18 +126,13 @@ export function observeNamedArtistIdentitiesWithoutMerging(
   return observeArtistIdentities(tx, provider, names, observedIds, false)
 }
 
-async function observeArtistIdentities(
+function storedArtistIdentityClaims(
   tx: Transaction,
   provider: string,
-  names: ReadonlyMap<string, string>,
-  observedIds: Map<string, string> | undefined,
-  reconcile: boolean,
-  coreEnabled = true,
+  externalIds: string[],
 ) {
-  const identities = new Map<string, string>()
-  if (!names.size) return identities
   const externalId = sql<string>`${artistProviderSnapshot.normalizedData}->>'externalId'`
-  const stored = await tx
+  return tx
     .selectDistinct({
       externalId,
       artistId: sql<string>`coalesce(${artist.mergedIntoId}, ${artist.id})`,
@@ -167,7 +162,7 @@ async function observeArtistIdentities(
     .where(
       and(
         eq(artistProviderCurrentState.provider, provider),
-        inArray(externalId, [...names.keys()]),
+        inArray(externalId, externalIds),
       ),
     )
     .unionAll(
@@ -183,10 +178,35 @@ async function observeArtistIdentities(
         .where(
           and(
             eq(artist.catalogProvider, provider),
-            inArray(artist.catalogExternalId, [...names.keys()]),
+            inArray(artist.catalogExternalId, externalIds),
           ),
         ),
     )
+}
+
+/** A profile and a native artist may agree on the same kept name. */
+export async function exactCatalogArtistOwners(
+  tx: Transaction,
+  provider: string,
+  externalId: string,
+) {
+  const claims = await storedArtistIdentityClaims(tx, provider, [externalId])
+  return [...new Set(claims.map(({ artistId }) => artistId))]
+}
+
+async function observeArtistIdentities(
+  tx: Transaction,
+  provider: string,
+  names: ReadonlyMap<string, string>,
+  observedIds: Map<string, string> | undefined,
+  reconcile: boolean,
+  coreEnabled = true,
+) {
+  const identities = new Map<string, string>()
+  if (!names.size) return identities
+  const stored = await storedArtistIdentityClaims(tx, provider, [
+    ...names.keys(),
+  ])
   const conflicts = new Set<string>()
   for (const { externalId, artistId, verified } of stored) {
     if (!verified) continue

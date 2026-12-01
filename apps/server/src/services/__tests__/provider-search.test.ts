@@ -143,7 +143,11 @@ const search = (q: string, libraryScope?: 'library' | 'all') =>
 function savedRow(index = 0) {
   const row = mocks.inserted[index]
   if (!row) throw new Error('Expected a saved response')
-  return { payload: row['payload'], createdAt: row['createdAt'] }
+  return {
+    snapshotId: row['id'],
+    payload: row['payload'],
+    createdAt: row['createdAt'],
+  }
 }
 
 describe('provider catalog search', () => {
@@ -216,6 +220,7 @@ describe('provider catalog search', () => {
       status: 'ok',
       retryAt: null,
       cached: false,
+      snapshotId: expect.any(String),
       results: [
         {
           kind: 'album',
@@ -224,6 +229,7 @@ describe('provider catalog search', () => {
           url: `https://open.spotify.com/album/${id('Album', 0)}`,
           artworkUrl: 'https://i.scdn.co/image/album0-large',
           artists: ['Fixture Performer'],
+          artistCredits: [performer],
           releaseDate: '2021-04',
           trackCount: 9,
         },
@@ -234,6 +240,7 @@ describe('provider catalog search', () => {
           url: `https://open.spotify.com/track/${id('Track', 0)}`,
           artworkUrl: null,
           artists: ['Fixture Performer'],
+          artistCredits: [performer],
           albumId: id('Album', 9),
           albumName: 'Fixture Release',
         },

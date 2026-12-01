@@ -1,4 +1,4 @@
-import { and, desc, gt, isNull, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { ProviderRequestError } from '@repo/media-plugin-sdk'
 import { ProviderResponseCaptureSchema } from '@repo/schemas/provider-response'
@@ -31,6 +31,7 @@ import {
 import {
   isSpotifyCatalogSearchResponse,
   spotifyCatalogSearchMetadata,
+  spotifyCatalogSearchOwnerKey,
 } from '@/lib/spotify-interactive-search'
 import { spotifyClientToken } from '@/plugins/builtin/spotify'
 import { providerSnapshot } from '@/schemas/db'
@@ -70,12 +71,15 @@ type Candidate = {
   position: number
   /** The provider IDs that identify it in the library. */
   ids: string[]
+  /** A track can be the only occurrence of its release in the response. */
+  parentAlbum?: SearchAlbumResult
 }
 
 type ProviderAnswer = {
   status: ProviderSearchStatus
   retryAt: string | null
   cached: boolean
+  snapshotId?: string
   candidates: Candidate[]
 }
 
@@ -95,11 +99,24 @@ const SpotifySearchSchema = z.object({
   playlists: SearchSectionSchema.optional().catch(undefined),
 })
 const images = LooseImagesSchema.catch(null)
+const SearchCreditSchema = z.object({
+  id: SpotifyIdSchema.nullable().catch(null),
+  name: z.string().min(1),
+})
+const searchCredits = z
+  .array(z.unknown())
+  .catch([])
+  .transform((credits) =>
+    credits.flatMap((credit) => {
+      const result = SearchCreditSchema.safeParse(credit).data
+      return result ? [result] : []
+    }),
+  )
 const SearchAlbumSchema = SpotifyAlbumSchema.pick({
   id: true,
   name: true,
 }).extend({
-  artists: SpotifyAlbumSchema.shape.artists.catch([]),
+  artists: searchCredits,
   images,
   release_date: AlbumReleaseDateSchema.nullable().optional().catch(null),
   total_tracks: z
@@ -109,6 +126,12 @@ const SearchAlbumSchema = SpotifyAlbumSchema.pick({
     .nullable()
     .optional()
     .catch(null),
+})
+type SearchAlbum = z.infer<typeof SearchAlbumSchema>
+type SearchAlbumResult = Extract<ProviderSearchResult, { kind: 'album' }>
+const SearchTrackDetailsSchema = z.object({
+  artists: searchCredits,
+  album: SearchAlbumSchema.optional().catch(undefined),
 })
 const SearchArtistSchema = z.object({
   id: SpotifyIdSchema,
@@ -127,13 +150,31 @@ const SearchPlaylistSchema = SpotifyPlaylistSchema.pick({
 const spotifyUrl = (kind: ProviderSearchKind, id: string) =>
   `https://open.spotify.com/${kind}/${id}`
 
+function spotifySearchAlbumResult(album: SearchAlbum): SearchAlbumResult {
+  return {
+    kind: 'album',
+    id: album.id,
+    title: album.name,
+    url: spotifyUrl('album', album.id),
+    artworkUrl: spotifyArtworkUrl(album.images),
+    artists: [...new Set(album.artists.map(({ name }) => name))],
+    artistCredits: album.artists,
+    // Spotify reports year 0000 when it has no release date.
+    releaseDate: album.release_date?.startsWith('0000')
+      ? null
+      : (album.release_date ?? null),
+    trackCount: album.total_tracks ?? null,
+  }
+}
+
 function spotifyCandidate(
   kind: ProviderSearchKind,
   item: unknown,
-): { result: unknown; ids: string[] } | null {
+): (Omit<Candidate, 'position' | 'result'> & { result: unknown }) | null {
   if (kind === 'track') {
     const track = normalizeSpotifyCatalogTrack(item)
     if (!track) return null
+    const details = SearchTrackDetailsSchema.safeParse(item).data
     return {
       result: {
         kind,
@@ -142,31 +183,21 @@ function spotifyCandidate(
         url: track.spotifyUrl,
         artworkUrl: track.artworkUrl,
         artists: track.artists,
+        artistCredits: details?.artists,
         albumId: track.spotifyAlbumId,
         albumName: track.albumName,
       },
       ids: track.linkedFromId
         ? [track.spotifyTrackId, track.linkedFromId]
         : [track.spotifyTrackId],
+      parentAlbum: details?.album && spotifySearchAlbumResult(details.album),
     }
   }
   if (kind === 'album') {
     const album = SearchAlbumSchema.safeParse(item).data
     if (!album) return null
     return {
-      result: {
-        kind,
-        id: album.id,
-        title: album.name,
-        url: spotifyUrl(kind, album.id),
-        artworkUrl: spotifyArtworkUrl(album.images),
-        artists: [...new Set(album.artists.map(({ name }) => name))],
-        // Spotify reports year 0000 when it has no release date.
-        releaseDate: album.release_date?.startsWith('0000')
-          ? null
-          : (album.release_date ?? null),
-        trackCount: album.total_tracks ?? null,
-      },
+      result: spotifySearchAlbumResult(album),
       ids: [album.id],
     }
   }
@@ -219,7 +250,7 @@ export function normalizeSpotifySearch(value: unknown): Candidate[] {
       const result = ProviderSearchResultSchema.safeParse(candidate?.result)
       if (!candidate || !result.success || seen.has(result.data.id)) return []
       seen.add(result.data.id)
-      return [{ result: result.data, position, ids: candidate.ids }]
+      return [{ ...candidate, result: result.data, position }]
     })
   })
 }
@@ -259,18 +290,18 @@ function rankCandidates(candidates: Candidate[], query: string) {
     .map(({ candidate }) => candidate.result)
 }
 
-/**
- * The newest successful saved answer of this owner to the same search that is
- * younger than the cache lifetime, as Spotify's JSON.
- */
-async function savedSpotifySearch(
-  metadata: ReturnType<typeof spotifyCatalogSearchMetadata>,
+type SpotifySearchAnswer = { snapshotId?: string; value: unknown }
+
+/** Read retained Spotify JSON by an owned reference or by a fresh cache key. */
+async function readSavedSpotifySearch(
+  ownerKey: string,
+  lookup: { snapshotId: string } | { searchKey: string; cutoff: Date },
 ) {
-  const cutoff = new Date(Date.now() - PROVIDER_SEARCH_CACHE_MS)
   // `media_item_id is null` and the creation time are a range of
   // provider_snapshot_media_time_idx; the rest filters that range.
   const [row] = await db
     .select({
+      snapshotId: providerSnapshot.id,
       payload: providerSnapshot.payload,
       createdAt: providerSnapshot.createdAt,
     })
@@ -278,21 +309,26 @@ async function savedSpotifySearch(
     .where(
       and(
         isNull(providerSnapshot.mediaItemId),
-        gt(providerSnapshot.createdAt, cutoff),
         isSpotifyCatalogSearchResponse,
-        sql`${providerSnapshot.normalizedData}->>'ownerKey' = ${metadata.ownerKey}`,
-        sql`${providerSnapshot.normalizedData}->>'searchKey' = ${metadata.searchKey}`,
+        sql`${providerSnapshot.normalizedData}->>'ownerKey' = ${ownerKey}`,
+        'snapshotId' in lookup
+          ? eq(providerSnapshot.id, lookup.snapshotId)
+          : and(
+              gt(providerSnapshot.createdAt, lookup.cutoff),
+              sql`${providerSnapshot.normalizedData}->>'searchKey' = ${lookup.searchKey}`,
+            ),
         sql`${providerSnapshot.payload} #>> '{response,status}' ~ '^2[0-9]{2}$'`,
         sql`${providerSnapshot.payload} #>> '{response,body,state}' = 'captured'`,
       ),
     )
     .orderBy(desc(providerSnapshot.createdAt), desc(providerSnapshot.id))
     .limit(1)
-  const response = ProviderResponseCaptureSchema.safeParse(row?.payload).data
-    ?.response
+  const capture = ProviderResponseCaptureSchema.safeParse(row?.payload).data
+  const response = capture?.response
   if (
     !row ||
-    row.createdAt <= cutoff ||
+    ('cutoff' in lookup && row.createdAt <= lookup.cutoff) ||
+    capture?.request.url !== SPOTIFY_SEARCH_URL ||
     !response ||
     response.status === null ||
     response.status < 200 ||
@@ -302,10 +338,16 @@ async function savedSpotifySearch(
     return null
   try {
     const value: unknown = JSON.parse(response.body.text)
-    return value
+    return { snapshotId: row.snapshotId, observedAt: row.createdAt, value }
   } catch {
     return null
   }
+}
+
+export function readOwnedSpotifySearch(userId: string, snapshotId: string) {
+  return readSavedSpotifySearch(spotifyCatalogSearchOwnerKey(userId), {
+    snapshotId,
+  })
 }
 
 /** When Spotify accepts requests again, for a refusal caused by its limits. */
@@ -352,17 +394,18 @@ async function liveSpotifySearch(
             limit: String(SPOTIFY_SEARCH_LIMIT),
           }),
       )
-      if (
-        !responses.some(
-          ({ requestUrl, status }) =>
-            requestUrl === SPOTIFY_SEARCH_URL &&
-            status !== null &&
-            status >= 200 &&
-            status < 300,
-        )
+      const evidence = responses.find(
+        ({ requestUrl, status }) =>
+          requestUrl === SPOTIFY_SEARCH_URL &&
+          status !== null &&
+          status >= 200 &&
+          status < 300,
       )
-        throw new ProviderResponseStorageError()
-      return result
+      if (!evidence) throw new ProviderResponseStorageError()
+      return {
+        snapshotId: evidence.bodyCaptured ? evidence.snapshotId : undefined,
+        value: result,
+      }
     },
     undefined,
     IN_REQUEST_SLOT_WAIT_MS,
@@ -421,8 +464,11 @@ async function searchSpotifyCatalog(
     query,
     access.params.market,
   )
-  const saved = await savedSpotifySearch(metadata)
-  let answer = saved
+  const saved = await readSavedSpotifySearch(metadata.ownerKey, {
+    searchKey: metadata.searchKey,
+    cutoff: new Date(Date.now() - PROVIDER_SEARCH_CACHE_MS),
+  })
+  let answer: SpotifySearchAnswer | null = saved
   if (answer === null) {
     try {
       answer = await liveSpotifySearch(access, query, metadata)
@@ -432,12 +478,13 @@ async function searchSpotifyCatalog(
       throw error
     }
   }
-  const candidates = normalizeSpotifySearch(answer)
+  const candidates = normalizeSpotifySearch(answer.value)
   const listed = await listedSpotifyItems(candidates, libraryScope)
   return {
     status: 'ok',
     retryAt: null,
     cached: saved !== null,
+    snapshotId: answer.snapshotId,
     candidates: candidates.filter((candidate) => !listed(candidate)),
   }
 }
@@ -468,6 +515,7 @@ export async function searchProviderCatalog(
     status: answer.status,
     retryAt: answer.retryAt,
     cached: answer.cached,
+    ...(answer.snapshotId ? { snapshotId: answer.snapshotId } : {}),
     results: rankCandidates(answer.candidates, q),
   })
 }

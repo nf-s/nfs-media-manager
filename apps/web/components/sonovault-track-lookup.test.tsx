@@ -172,7 +172,8 @@ test('a Sonovault cell shows the job, the result opening Sources and its age', (
   )
 })
 
-test('the Sonovault source lists verified references with their service pages', () => {
+test('the Sonovault source lists verified references with their service pages', (t) => {
+  t.mock.method(Date, 'now', () => now)
   const html = renderSource(state({ job, lookup: matched, references }))
   assert.match(html, /Sonovault/)
   assert.match(html, /data-status="done"[^>]*>Matched</)

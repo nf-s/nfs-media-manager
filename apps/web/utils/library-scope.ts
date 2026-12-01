@@ -15,6 +15,7 @@ export const libraryScopeLabels = {
 export const discoverySourceLabels = new Map([
   ['artist-albums', 'Artist albums'],
   ['spotify-match', 'Spotify matching'],
+  ['spotify-catalog-search', 'Spotify search'],
   ['spotify-code-search', 'Spotify recording code search'],
   ['similar', 'Similar results'],
   ['catalog-search', 'Catalogue search'],

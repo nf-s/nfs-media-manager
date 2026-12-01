@@ -316,32 +316,40 @@ export function searchStatusText(
     .join(' · ')
 }
 
-/** What a provider row's second line says after its kind. */
-function providerResultFacts(result: ProviderSearchResult): string[] {
-  switch (result.kind) {
-    case 'album':
-      return [result.artists.join(', '), year(result.releaseDate)]
-    case 'track':
-      return [result.artists.join(', '), result.albumName ?? '']
-    case 'artist':
-      return []
-    case 'playlist':
-      return [
-        result.trackCount === null
-          ? ''
-          : formatItemCount(result.trackCount, nouns.track),
-      ]
-  }
+export type SpotifySearchReference = {
+  kind: 'artist' | 'album'
+  name: string
+  spotifyId: string | null
 }
 
-/**
- * A provider row's second line: its kind, then artists and year of an
- * album, artists and album of a track, or the track count of a playlist.
- */
-export function providerResultLine(result: ProviderSearchResult) {
-  return [kindLabels[result.kind].one, ...providerResultFacts(result)]
-    .filter(Boolean)
-    .join(' · ')
+/** Keep the visible credit order, with each link tied to its own native ID. */
+export function providerResultParts(result: ProviderSearchResult) {
+  const parts: (string | SpotifySearchReference)[] = [
+    kindLabels[result.kind].one,
+  ]
+  if (result.kind === 'playlist' && result.trackCount !== null)
+    parts.push(' · ', formatItemCount(result.trackCount, nouns.track))
+  if (result.kind !== 'album' && result.kind !== 'track') return parts
+
+  const credits = result.artistCredits?.length
+    ? result.artistCredits
+    : result.artists.map((name) => ({ name, id: null }))
+  credits.forEach(({ name, id }, index) => {
+    parts.push(index ? ', ' : ' · ', {
+      kind: 'artist',
+      name,
+      spotifyId: id,
+    })
+  })
+  if (result.kind === 'track' && result.albumName)
+    parts.push(' · ', {
+      kind: 'album',
+      name: result.albumName,
+      spotifyId: result.albumId,
+    })
+  if (result.kind === 'album' && result.releaseDate)
+    parts.push(' · ', year(result.releaseDate))
+  return parts
 }
 
 /** Every match of a response, over all of its groups. */
