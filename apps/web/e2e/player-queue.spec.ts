@@ -2,10 +2,12 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { PlayableItem, SavedPlayback } from '@repo/schemas/playback'
 import {
   PlaybackCatalogInputSchema,
+  PlaybackCatalogResultSchema,
   PlaybackSyncInputSchema,
 } from '@repo/schemas/playback'
 import { CatalogMembershipInputSchema } from '@repo/schemas/manual-add'
 import { AlbumDetailSchema } from '@repo/schemas/media'
+import { playerParentTracks } from '../../server/scripts/preview/player-parent-fixtures'
 import { webOrigin } from './preview'
 
 const externalId = (entry: PlayableItem) => entry.uri.split(':').at(-1) ?? ''
@@ -117,6 +119,7 @@ async function mockPlayback(
         })),
       }
     } else if (path.endsWith('/manual-add/membership')) {
+      if (useCatalogServer) return route.fallback()
       await membershipReady
       const { items } = CatalogMembershipInputSchema.parse(
         request.postDataJSON(),
@@ -577,6 +580,196 @@ test('playback opens the shadow recording with its album, artwork and artist', a
     page.getByRole('heading', { name: playing.artist }),
   ).toBeVisible()
 })
+
+for (const fixture of playerParentTracks) {
+  test(`retained Spotify release evidence in the player for ${fixture.title}`, async ({
+    page,
+    isMobile,
+  }) => {
+    const initialParent = fixture.learnOnOpen ? null : fixture.expected
+    const playing = {
+      ...item('track', 91, fixture.title),
+      uri: `spotify:track:${fixture.spotifyId}`,
+      title: fixture.title,
+      artist: fixture.artist,
+      trackId: fixture.id,
+      albumTitle: fixture.albumName,
+    }
+    const release = {
+      ...item('album', 92, fixture.albumName),
+      title: fixture.albumName,
+    }
+    const { writes } = await mockPlayback(
+      page,
+      {
+        ...playback(playing),
+        snapshot: {
+          ...snapshot(playing, release),
+          albumUri: null,
+          contextUri: null,
+          artistLinks: [{ name: playing.artist, uri: null }],
+        },
+      },
+      new Set(),
+      { useCatalogServer: true },
+    )
+    if (fixture.learnOnOpen) {
+      // Simulate an initially unknown release while letting the real open resolve it.
+      let opened = false
+      await page.route(
+        `${webOrigin}/api/v1/playback/catalog`,
+        async (route) => {
+          if (opened) return route.fallback()
+          const response = await route.fetch()
+          const { data, ...envelope } = await response.json()
+          const { items } = PlaybackCatalogResultSchema.parse(data)
+          await route.fulfill({
+            response,
+            json: {
+              ...envelope,
+              data: { items: items.map((row) => ({ ...row, parent: null })) },
+            },
+          })
+        },
+      )
+      await page.route(
+        `${webOrigin}/api/v1/catalog/spotify-album-reference`,
+        async (route) => {
+          const response = await route.fetch()
+          opened = response.ok()
+          await route.fulfill({ response })
+        },
+      )
+    }
+    const spotifyCatalogReads: string[] = []
+    const albumOpens: string[] = []
+    const deviceCommands: string[] = []
+    await page.route(
+      '**/api/v1/{playback/connect,sonos/groups}/**',
+      (route) => {
+        if (route.request().method() === 'GET') return route.fallback()
+        deviceCommands.push(new URL(route.request().url()).pathname)
+        return route.abort()
+      },
+    )
+    page.on('request', (request) => {
+      const { hostname, pathname } = new URL(request.url())
+      if (
+        hostname === 'api.spotify.com' &&
+        /^\/v1\/(albums|tracks|search|artists)(?:\/|$)/.test(pathname)
+      )
+        spotifyCatalogReads.push(pathname)
+      if (pathname === '/api/v1/catalog/spotify-album-reference')
+        albumOpens.push(pathname)
+    })
+    const catalog = page.waitForResponse((response) => {
+      if (!response.url().endsWith('/api/v1/playback/catalog')) return false
+      return PlaybackCatalogInputSchema.parse(
+        response.request().postDataJSON(),
+      ).items.some(({ spotifyId }) => spotifyId === fixture.spotifyId)
+    })
+    await page.goto('/tracks')
+    const response = await catalog
+    expect(response.ok()).toBe(true)
+    const observed = PlaybackCatalogResultSchema.parse(
+      (await response.json()).data,
+    ).items.find(
+      ({ kind, spotifyId }) =>
+        kind === 'track' && spotifyId === fixture.spotifyId,
+    )
+    if (initialParent)
+      expect(observed?.parent).toMatchObject({
+        id: initialParent.id,
+        title: initialParent.title,
+        inLibrary: initialParent.inLibrary,
+        spotifyAlbumId: initialParent.spotifyId,
+      })
+    else expect(observed?.parent).toBeNull()
+    if (isMobile)
+      await page
+        .getByRole('button', { name: `Open player: ${playing.title}` })
+        .click()
+    const now = page.locator(
+      isMobile ? '.player-sheet-body > .player-text' : '.player-now',
+    )
+    const trackLink = now.getByRole('link', {
+      name: playing.title,
+      exact: true,
+    })
+    await expect(trackLink).toBeVisible()
+    await expect(trackLink).toHaveAttribute(
+      'data-workspace-href',
+      `/tracks/${fixture.id}`,
+    )
+    const label = initialParent?.title ?? fixture.albumName
+    const link = now.getByRole('link', { name: label, exact: true })
+    const addName = `Add album to library · ${label}`
+    const add = now.getByRole('button', { name: addName })
+    await expect(link).toBeVisible()
+    await expect(link).toHaveAttribute(
+      'data-workspace-href',
+      initialParent
+        ? `/albums/${initialParent.id}`
+        : `/albums/from-track?trackId=${fixture.id}`,
+    )
+    if (initialParent?.inLibrary === false) await expect(add).toBeEnabled()
+    else await expect(add).toHaveCount(0)
+    expect(spotifyCatalogReads).toEqual([])
+    expect(albumOpens).toEqual([])
+
+    const badge = page.getByRole('button', { name: 'Collapse issues badge' })
+    if (await badge.isVisible()) await badge.click()
+    await link.click()
+    if (fixture.expected) {
+      const details = page.getByRole('complementary', { name: 'Album details' })
+      const albumId = fixture.expected.id
+      await expect(page).toHaveURL((url) =>
+        Boolean(url.searchParams.get('inspect')?.includes(albumId)),
+      )
+      await expect(
+        details.getByRole('heading', {
+          name: fixture.expected.title,
+          exact: true,
+        }),
+      ).toBeVisible()
+      const detailAdd = details.getByRole('button', {
+        name: `Add album to library · ${fixture.expected.title}`,
+      })
+      if (fixture.expected.inLibrary) await expect(detailAdd).toHaveCount(0)
+      else {
+        await expect(detailAdd).toBeVisible()
+        expect(albumOpens).toHaveLength(1)
+      }
+      if (fixture.learnOnOpen) {
+        expect(albumOpens).toHaveLength(1)
+        await details.getByRole('button', { name: 'Close details' }).click()
+        if (isMobile)
+          await page
+            .getByRole('button', { name: `Open player: ${playing.title}` })
+            .click()
+        const learned = now.getByRole('link', {
+          name: fixture.expected.title,
+          exact: true,
+        })
+        await expect(learned).toBeVisible()
+        await expect(learned).toHaveAttribute(
+          'data-workspace-href',
+          `/albums/${albumId}`,
+        )
+      }
+    } else {
+      await expect(
+        page.getByText('The track does not identify one Spotify release.', {
+          exact: true,
+        }),
+      ).toBeVisible()
+      expect(albumOpens).toHaveLength(1)
+    }
+    expect(writes).toEqual([])
+    expect(deviceCommands).toEqual([])
+    expect(spotifyCatalogReads).toEqual([])
+  })
+}
 
 test('queue titles leave room for controls and saving clears the library action', async ({
   page,

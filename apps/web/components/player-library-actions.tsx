@@ -89,6 +89,10 @@ export function PlayerLibraryActions({ children }: { children: ReactNode }) {
                 ...row,
                 item: row.item.id === catalogId ? saved : row.item,
                 album: row.album?.id === catalogId ? saved : row.album,
+                parent:
+                  row.parent?.id === catalogId
+                    ? { ...row.parent, ...saved }
+                    : row.parent,
               })),
             },
         )
@@ -178,6 +182,21 @@ export function playerItemIdentity(
   item: PlaybackLibraryItem,
   membership: PlayerLibraryMembership,
 ) {
+  if (item.parent !== undefined) {
+    const parent = item.parent
+    return {
+      mediaItemId: parent?.id ?? null,
+      add:
+        parent && !parent.inLibrary && parent.spotifyAlbumId
+          ? {
+              mediaType: item.kind,
+              externalId: parent.spotifyAlbumId,
+              catalogId: parent.id,
+              title: parent.title,
+            }
+          : null,
+    }
+  }
   const [exact] = item.catalog
   const observation =
     exact &&
@@ -207,9 +226,10 @@ export function playerItemIdentity(
     ? stored.id
     : (libraryTrackId ?? item.mediaItemId ?? stored?.id ?? null)
   const mediaItemId =
-    match.status === 'saved'
+    observation?.originatingTrackId ??
+    (match.status === 'saved'
       ? match.mediaItemId
-      : (originatingTrackId ?? catalogId)
+      : (originatingTrackId ?? catalogId))
   const awaitingObservation = (observation || albumTrack) && !stored
   const consistent = !item.mediaItemId || item.mediaItemId === stored?.id
   const add: PlayerAddition | null =
@@ -254,7 +274,10 @@ export function PlayerLibraryAction({
     (match.status !== 'saved' && match.status !== 'missing')
       ? undefined
       : match.status === 'saved'
-  const receipt = useLibraryAddition(target, confirmed)
+  const receipt = useLibraryAddition(
+    target,
+    item.parent?.inLibrary ?? confirmed,
+  )
   return (
     <LibraryAction
       kind={item.kind}

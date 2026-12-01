@@ -279,7 +279,10 @@ export async function resolveDiscoveryReferences(
 export async function resolveCatalogReferences(
   tx: Transaction,
   entries: readonly CatalogMedia[],
-  { includeLegacySpotifyAlbumReferences = false } = {},
+  {
+    includeLegacySpotifyAlbumReferences = false,
+    includeSpotifyAlbumUrlOwners = false,
+  } = {},
 ) {
   const [media] = entries
   const identities = new Map(
@@ -372,10 +375,12 @@ export async function resolveCatalogReferences(
     for (const id of blocked) references.delete(id)
 
   if (spotifyAlbum) {
-    const withoutReferences = [...matches]
-      .filter(([, match]) => !match.references.size)
+    const albumUrls = [...matches]
+      .filter(
+        ([, match]) => includeSpotifyAlbumUrlOwners || !match.references.size,
+      )
       .map(([id]) => id)
-    if (withoutReferences.length) {
+    if (albumUrls.length) {
       const externalId = spotifyAlbumIdSql(album.spotifyUrl)
       const byUrl = await tx
         .select({ id: album.mediaItemId, externalId })
@@ -383,7 +388,7 @@ export async function resolveCatalogReferences(
         .where(
           and(
             sql`${album.spotifyUrl} is not null`,
-            inArray(externalId, withoutReferences),
+            inArray(externalId, albumUrls),
             spotifyAlbumUrlAgreesWithReferences(
               album.mediaItemId,
               externalId,
@@ -864,6 +869,7 @@ export function catalogReferenceValues(id: string, media: CatalogMedia) {
 export async function writeOutsideCatalogMedia(
   tx: Transaction,
   entries: { id: string; media: CatalogMedia }[],
+  { requirePlaybackParentIdentity = false } = {},
 ) {
   if (!entries.length) return
   await markCoreSpotifyProjections(
@@ -955,6 +961,9 @@ export async function writeOutsideCatalogMedia(
       and ${libraryTrack.spotifyAlbumId} is null and ${libraryTrack.albumLinkStrategy} is null
       and ${inArray(libraryTrack.albumMediaItemId, provisional)}`
       : sql`false`
+    const canStoreParent = requirePlaybackParentIdentity
+      ? sql`(${libraryTrack.spotifyTrackId} is null or ${libraryTrack.spotifyTrackId} = excluded.spotify_track_id)`
+      : sql`true`
     await tx
       .insert(libraryTrack)
       .values(
@@ -978,15 +987,18 @@ export async function writeOutsideCatalogMedia(
         set: {
           spotifyTrackId: sql`coalesce(${libraryTrack.spotifyTrackId}, excluded.spotify_track_id)`,
           durationSec: sql`coalesce(${libraryTrack.durationSec}, excluded.duration_sec)`,
-          albumMediaItemId: sql`case when ${upgradeParent} then excluded.album_media_item_id else coalesce(${libraryTrack.albumMediaItemId}, excluded.album_media_item_id) end`,
-          albumLinkStrategy: sql`case when ${upgradeParent} or ${libraryTrack.albumMediaItemId} is null then coalesce(excluded.album_link_strategy, ${libraryTrack.albumLinkStrategy}) else ${libraryTrack.albumLinkStrategy} end`,
-          albumName: sql`coalesce(${libraryTrack.albumName}, excluded.album_name)`,
-          spotifyAlbumId: sql`coalesce(${libraryTrack.spotifyAlbumId}, excluded.spotify_album_id)`,
+          albumMediaItemId: sql`case when ${canStoreParent} and ${upgradeParent} then excluded.album_media_item_id
+            when ${canStoreParent} then coalesce(${libraryTrack.albumMediaItemId}, excluded.album_media_item_id)
+            else ${libraryTrack.albumMediaItemId} end`,
+          albumLinkStrategy: sql`case when ${canStoreParent} and (${upgradeParent} or ${libraryTrack.albumMediaItemId} is null) then coalesce(excluded.album_link_strategy, ${libraryTrack.albumLinkStrategy}) else ${libraryTrack.albumLinkStrategy} end`,
+          albumName: sql`case when ${canStoreParent} then coalesce(${libraryTrack.albumName}, excluded.album_name) else ${libraryTrack.albumName} end`,
+          spotifyAlbumId: sql`case when ${canStoreParent} then coalesce(${libraryTrack.spotifyAlbumId}, excluded.spotify_album_id) else ${libraryTrack.spotifyAlbumId} end`,
         },
         setWhere: sql`(${libraryTrack.spotifyTrackId} is null and excluded.spotify_track_id is not null) or (${libraryTrack.durationSec} is null and excluded.duration_sec is not null)
-        or (${libraryTrack.albumMediaItemId} is null and excluded.album_media_item_id is not null)
-        or (${libraryTrack.albumName} is null and excluded.album_name is not null)
-        or (${libraryTrack.spotifyAlbumId} is null and excluded.spotify_album_id is not null)`,
+        or (${canStoreParent} and (
+          (${libraryTrack.albumMediaItemId} is null and excluded.album_media_item_id is not null)
+          or (${libraryTrack.albumName} is null and excluded.album_name is not null)
+          or (${libraryTrack.spotifyAlbumId} is null and excluded.spotify_album_id is not null)))`,
       })
   }
 }
@@ -1032,9 +1044,16 @@ export async function observeCatalogMedia(
   if (outside) {
     const blockedProjection =
       typeof resolved === 'object' && resolved.blockedSpotifyTrack
-    await writeOutsideCatalogMedia(tx, [
-      { id, media: blockedProjection ? { ...media, playable: false } : media },
-    ])
+    await writeOutsideCatalogMedia(
+      tx,
+      [
+        {
+          id,
+          media: blockedProjection ? { ...media, playable: false } : media,
+        },
+      ],
+      { requirePlaybackParentIdentity: origin.operation === 'playback' },
+    )
   }
   await recordDiscoveryCoreMatch(tx, media, id, origin.jobId)
   const creditMatches = await observeCredits(tx, id, media, origin, outside)

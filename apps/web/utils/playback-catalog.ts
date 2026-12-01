@@ -8,7 +8,11 @@ import {
   type PlaybackCatalogItem,
 } from '@repo/schemas/playback'
 import { fetchApiData } from './api'
-import type { PlayableItem, PlaybackSnapshot } from './playback'
+import {
+  playbackReportsTrack,
+  type PlayableItem,
+  type PlaybackSnapshot,
+} from './playback'
 
 export function playbackSpotifyId(
   kind: 'track' | 'album' | 'artist',
@@ -45,16 +49,33 @@ export function currentPlaybackCatalog(
   snapshot: PlaybackSnapshot | null,
   current: PlayableItem | null,
 ) {
-  if (!snapshot) return current ? queuedPlaybackCatalog(current) : null
+  if (!snapshot) {
+    const observation = current && queuedPlaybackCatalog(current)
+    return observation && current?.kind === 'track' && current.trackId
+      ? {
+          ...observation,
+          album: current.albumTitle ? { title: current.albumTitle } : undefined,
+          originatingTrackId: current.trackId,
+        }
+      : observation
+  }
   if (snapshot.isLocal || snapshot.trackUri?.startsWith('spotify:local:'))
     return null
-  const albumUri = playbackAlbumUri(snapshot, current)
+  const originatingTrackId =
+    current?.kind === 'track' && playbackReportsTrack(snapshot, current.uri)
+      ? current.trackId
+      : undefined
+  // An album guessed by the queued library track must not become device evidence.
+  const albumUri = originatingTrackId
+    ? snapshot.albumUri
+    : playbackAlbumUri(snapshot, current)
   const trackUri = snapshot.relinkedTrackUri ?? snapshot.trackUri
   const sameItem =
     current?.uri === (current?.kind === 'album' ? albumUri : trackUri)
   const parsed = PlaybackCatalogItemSchema.safeParse({
     kind: 'track',
     spotifyId: playbackSpotifyId('track', trackUri),
+    originatingTrackId,
     title: snapshot.trackName,
     ...(snapshot.isrc ? { isrc: snapshot.isrc } : {}),
     artworkUrl: playbackCatalogArtwork(

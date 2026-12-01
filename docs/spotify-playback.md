@@ -4,6 +4,8 @@ Optional in-app playback of library albums and tracks through a connected Spotif
 
 When Spotify substitutes a market edition for a saved track, the player keeps the library link when Spotify confirms the substitution. For playback started elsewhere, the player can also open a saved edition when Spotify's recording code, album title, track title, duration and ordered artist credits identify a single library track. Artist names in the player open the artist inspector. A name without a resolved artist ID opens an in-app artist search.
 
+When stored evidence identifies the playing track’s release, the player shows its catalog title and links to its album page. An album outside the library keeps its Add action. This lookup uses local data, including retained Spotify track-search responses. Opening the album can request missing details from Spotify. If the evidence identifies multiple releases, the player leaves the album unresolved.
+
 ## Turning it on
 
 1. Configure Spotify and its redirect URI as described in [Spotify albums and CSV imports](spotify-album-imports.md#account-setup).

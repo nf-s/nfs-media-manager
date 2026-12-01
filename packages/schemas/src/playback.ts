@@ -100,6 +100,8 @@ const CatalogNameSchema = z
 export const PlaybackCatalogItemSchema = z.object({
   kind: z.enum(['track', 'album']),
   spotifyId: CatalogIdSchema,
+  /** The queued local track, checked against the playing Spotify identity. */
+  originatingTrackId: z.string().min(1).max(200).optional(),
   title: CatalogNameSchema,
   artworkUrl: PlaybackCatalogArtworkSchema.optional(),
   isrc: PlaybackIsrcSchema.optional(),
@@ -139,6 +141,15 @@ export const PlaybackCatalogResultSchema = z.object({
       item: PlaybackCatalogReferenceSchema,
       libraryTrackId: z.string().optional(),
       album: PlaybackCatalogReferenceSchema.nullable(),
+      /** The verified local parent and current album membership for playback. */
+      parent: PlaybackCatalogReferenceSchema.extend({
+        spotifyAlbumId: CatalogIdSchema.optional(),
+        title: z.string(),
+      })
+        .nullable()
+        .optional(),
+      /** The exact local recording safe to use for an explicit parent lookup. */
+      parentTrackId: z.string().nullable().optional(),
       artists: z.array(
         z.object({
           name: z.string(),

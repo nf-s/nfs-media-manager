@@ -411,6 +411,84 @@ test('an observed outside album uses the exact resolver from the player', () => 
   assert.match(html, /aria-label="Add album to library · Fixture album"/)
 })
 
+test('the player uses the stored parent for its label, destination and membership', () => {
+  const view = {
+    ...on,
+    current: {
+      ...item,
+      kind: 'track',
+      uri: `spotify:track:${trackId}`,
+      title: snapshot.trackName,
+      trackId: 'queued-track',
+      albumId: 'name-match',
+      albumUri: 'spotify:album:AAAAAAAAAAAAAAAAAAAAAA',
+    },
+    snapshot,
+  } satisfies PlaybackView
+  const observed = currentPlaybackCatalog(snapshot, view.current)
+  assert.equal(observed?.originatingTrackId, 'queued-track')
+  assert.equal(observed?.album?.spotifyId, undefined)
+  for (const inLibrary of [true, false]) {
+    for (const parentTrackId of ['queued-track', null]) {
+      const html = render(view, '', undefined, {
+        items: [
+          {
+            kind: 'track',
+            spotifyId: trackId,
+            item: { id: 'queued-track', inLibrary: true },
+            album: null,
+            parentTrackId,
+            parent: {
+              id: 'verified-release',
+              inLibrary,
+              title: 'Verified edition',
+              spotifyAlbumId: 'BBBBBBBBBBBBBBBBBBBBBB',
+            },
+            artists: [],
+          },
+        ],
+      })
+      assert.match(
+        html,
+        /href="\/albums\/verified-release"[^>]*>Verified edition<\/a>/,
+      )
+      assert.equal(
+        html.includes('Add album to library · Verified edition'),
+        !inLibrary,
+      )
+      assert.doesNotMatch(html, /Fixture album|name-match|from-track/)
+    }
+  }
+
+  const switched = currentPlaybackCatalog(
+    { ...snapshot, trackUri: 'spotify:track:CCCCCCCCCCCCCCCCCCCCCC' },
+    view.current,
+  )
+  assert.equal(switched?.originatingTrackId, undefined)
+  assert.equal(switched?.album?.spotifyId, undefined)
+})
+
+test('a different Spotify edition cannot open an album through the local track', () => {
+  const html = render({ ...on, snapshot }, '', undefined, {
+    items: [
+      {
+        kind: 'track',
+        spotifyId: trackId,
+        item: { id: 'canonical-recording', inLibrary: true },
+        album: { id: 'unverified-release', inLibrary: false },
+        parent: null,
+        parentTrackId: null,
+        artists: [],
+      },
+    ],
+  })
+  assert.match(html, /Fixture album/)
+  assert.doesNotMatch(
+    html,
+    /from-track|unverified-release|Add album to library/,
+  )
+})
+
 test('the device relink finds the saved track independently of its actual release and a stale queue reference', () => {
   const original = 'AAAAAAAAAAAAAAAAAAAAAA'
   const release = 'BBBBBBBBBBBBBBBBBBBBBB'

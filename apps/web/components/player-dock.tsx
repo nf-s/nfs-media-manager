@@ -198,7 +198,19 @@ function references(
     exactTrack?.item.id === trackId &&
     exactTrack?.album?.id === album.detail?.id &&
     Boolean(spotifyAlbumId)
-  if (playing.album && trackId && (fromObservation || fromCurrentTrack)) {
+  const parent = playing.album?.parent
+  if (playing.album && exactTrack?.parentTrackId) {
+    album.albumReference = {
+      trackId: exactTrack.parentTrackId,
+      spotifyAlbumId,
+      catalogId: parent?.id,
+    }
+  } else if (
+    playing.album &&
+    parent === undefined &&
+    trackId &&
+    (fromObservation || fromCurrentTrack)
+  ) {
     album.albumReference = {
       trackId,
       spotifyAlbumId,
@@ -1975,13 +1987,32 @@ function Dock({ view }: { view: PlaybackView }) {
   })
   const shown = describe(view)
   const { failure } = view
-  const items = playingLibraryItems(view.snapshot, view.current)
+  const reported = playingLibraryItems(view.snapshot, view.current)
   const observed = currentPlaybackCatalog(view.snapshot, view.current)
   const membership = usePlayerLibraryMembership(
-    [items.track, items.album],
+    [reported.track, reported.album],
     'playback',
     [observed],
   )
+  const parent = reported.track
+    ? observedPlaybackItem(reported.track, membership.references)?.parent
+    : undefined
+  const albumTitle = parent?.title ?? reported.album?.title
+  const releaseId = parent?.spotifyAlbumId ?? observed?.album?.spotifyId
+  const items: PlayingIdentity['items'] = {
+    track: reported.track,
+    album:
+      parent !== undefined && albumTitle
+        ? {
+            kind: 'album',
+            title: albumTitle,
+            uri: releaseId ? `spotify:album:${releaseId}` : null,
+            mediaItemId: parent?.id ?? null,
+            catalog: [],
+            parent,
+          }
+        : reported.album,
+  }
   const playing = {
     items,
     links: references(view, items, membership),
@@ -2056,7 +2087,13 @@ function Dock({ view }: { view: PlaybackView }) {
                 {artwork}
                 <span className="player-text">
                   <strong>{shown.title}</strong>
-                  <span>{shown.detail}</span>
+                  <span>
+                    {parent
+                      ? [playing.links.artistLabel, parent.title]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : shown.detail}
+                  </span>
                 </span>
               </button>
               {miniTitle && (

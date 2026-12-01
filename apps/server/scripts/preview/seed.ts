@@ -10,14 +10,20 @@ import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { PluginResultSchema, type JsonValue } from '@repo/media-plugin-sdk'
 import { ArtistProfileSchema } from '@repo/schemas/artist-profiles'
+import { DIRECT_PROVIDER_RESPONSE_SOURCE } from '@repo/schemas/provider-response'
+import { SPOTIFY_TRACK_SEARCH_TASK } from '@repo/schemas/spotify-track-search'
 import {
   TidalSuggestionSchema,
   type TidalSuggestion,
 } from '@repo/schemas/tidal'
 import { env } from '@/env'
 import { db } from '@/lib/db'
-import { createStableId } from '@/lib/media-utils'
+import { checksumJson, createStableId } from '@/lib/media-utils'
 import * as schema from '@/schemas/db'
+import {
+  playerParentReleases,
+  playerParentTracks,
+} from './player-parent-fixtures'
 import { assertPreviewDatabase } from './preview-database'
 import { wipePreviewTables } from './wipe'
 
@@ -3245,6 +3251,118 @@ async function main() {
   }
   await db.execute(sql`update library_playlist_entry
     set added_at = now() - ((position * 7 + length(id)) % 300 || ' hours')::interval`)
+
+  // Playback can recover a parent from the selected track's old search job.
+  async function retainPlaybackResponse(
+    mediaItemId: string,
+    path: string,
+    data: JsonValue,
+  ) {
+    const payload = {
+      phase: 'media',
+      ordinal: 1,
+      request: { method: 'GET', url: `https://api.spotify.com/v1/${path}` },
+      response: {
+        status: 200,
+        contentType: 'application/json',
+        receivedAt: daysAgo(1).toISOString(),
+        body: { state: 'captured', text: JSON.stringify(data), relayed: false },
+      },
+    }
+    await db.insert(schema.providerSnapshot).values({
+      id: `${mediaItemId}-response`,
+      mediaItemId,
+      provider: 'spotify',
+      source: DIRECT_PROVIDER_RESPONSE_SOURCE,
+      checksum: checksumJson(payload),
+      payload,
+    })
+  }
+  for (const release of playerParentReleases) {
+    await db.insert(schema.mediaItem).values({
+      id: release.id,
+      slug: release.id,
+      mediaType: 'album',
+      title: release.title,
+      inLibrary: release.inLibrary,
+    })
+    await db.insert(schema.album).values({
+      mediaItemId: release.id,
+      spotifyUrl: `https://open.spotify.com/album/${release.spotifyId}`,
+    })
+  }
+  for (const item of playerParentTracks) {
+    await db.insert(schema.mediaItem).values({
+      id: item.id,
+      slug: item.id,
+      mediaType: 'track',
+      title: item.title,
+      inLibrary: item.inLibrary,
+    })
+    await db.insert(schema.libraryTrack).values({
+      mediaItemId: item.id,
+      spotifyTrackId: item.spotifyId,
+      albumName: item.albumName,
+    })
+    await credit(item.id, [item.artist])
+    const release = item.expected
+    const { id: jobId } = await addJob({
+      provider: 'spotify',
+      status: 'succeeded',
+      mediaType: null,
+      createdAt: daysAgo(1),
+      options: {
+        task: SPOTIFY_TRACK_SEARCH_TASK,
+        trackId: item.id,
+        acceptedSpotifyTrackId: item.spotifyId,
+      },
+    })
+    const text = JSON.stringify({
+      tracks: {
+        items: item.candidates.map((release) => ({
+          id: item.spotifyId,
+          album: { id: release.spotifyId, name: release.title },
+        })),
+      },
+    })
+    await db.insert(schema.providerResponse).values({
+      id: `${jobId}-response`,
+      jobId,
+      provider: 'spotify',
+      attempt: 1,
+      ordinal: 1,
+      status: 200,
+      phase: 'task',
+      method: 'GET',
+      requestUrl: 'https://api.spotify.com/v1/search',
+      bodyState: 'captured',
+      retainedBytes: Buffer.byteLength(text),
+      body: { state: 'captured', text },
+    })
+    if (!release || release.inLibrary) continue
+    // Opening the shadow uses the retained album page before requesting Spotify.
+    await retainPlaybackResponse(release.id, `albums/${release.spotifyId}`, {
+      id: release.spotifyId,
+      name: release.title,
+      artists: [{ name: item.artist }],
+      total_tracks: 1,
+      tracks: {
+        items: [
+          {
+            id: item.spotifyId,
+            name: item.title,
+            disc_number: 1,
+            track_number: 1,
+            duration_ms: 200_000,
+            artists: [{ name: item.artist }],
+          },
+        ],
+        total: 1,
+        offset: 0,
+        next: null,
+      },
+    })
+  }
 
   console.log('jobs:', jobCount)
   await db.$client.end()

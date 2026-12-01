@@ -2,6 +2,7 @@ import type {
   CatalogMembershipInput,
   CatalogMembershipResult,
 } from '@repo/schemas/manual-add'
+import type { PlaybackCatalogResult } from '@repo/schemas/playback'
 import {
   playbackReportsTrack,
   type PlayableItem,
@@ -21,6 +22,7 @@ export type PlaybackLibraryItem = {
   uri: string | null
   mediaItemId: string | null
   catalog: CatalogItem[]
+  parent?: PlaybackCatalogResult['items'][number]['parent']
 }
 
 type PlaybackItemMembership =

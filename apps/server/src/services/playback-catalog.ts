@@ -10,6 +10,7 @@ import { observeNamedArtistIdentities } from './catalog-artist-identities'
 import { observeCatalogMedia } from './catalog-discoveries'
 import { observeSpotifyTrackAndAlbum } from './music-catalog-observations'
 import { playbackRecordingMembers } from './playback-recording-membership'
+import { readPlaybackAlbumParent } from './spotify-album-reference'
 
 /** Store the public catalog item only. No player commands or listening events. */
 export async function observePlaybackCatalog({
@@ -31,6 +32,8 @@ export async function observePlaybackCatalog({
             artworkUrl: item.artworkUrl ?? earlier.artworkUrl,
             durationSec: item.durationSec ?? earlier.durationSec,
             isrc: item.isrc ?? earlier.isrc,
+            originatingTrackId:
+              item.originatingTrackId ?? earlier.originatingTrackId,
             artists: item.artists.some(({ spotifyId }) => spotifyId)
               ? item.artists
               : earlier.artists,
@@ -93,6 +96,7 @@ export async function observePlaybackCatalog({
           .where(
             and(
               eq(libraryTrack.mediaItemId, trackId),
+              eq(libraryTrack.spotifyTrackId, spotifyId),
               isNull(libraryTrack.spotifyAlbumId),
             ),
           )
@@ -101,6 +105,7 @@ export async function observePlaybackCatalog({
         spotifyId,
         id: trackId,
         isrc: item.isrc,
+        playbackTrack: item,
         albumId: albumId ?? null,
         credits,
       })
@@ -161,23 +166,35 @@ export async function observePlaybackCatalog({
       id,
       inLibrary: library.get(id) ?? false,
     })
-    return {
-      items: identities.map(({ kind, spotifyId, id, albumId, credits }) => {
-        const observedArtists = credits.flatMap(({ id: spotifyId, name }) => {
-          const id = artistIds.get(spotifyId)
-          return id ? [{ id, name, spotifyId }] : []
-        })
-        return {
-          kind,
-          spotifyId,
-          item: reference(id),
-          libraryTrackId: savedRecordings.get(id),
-          album: albumId ? reference(albumId) : null,
-          artists: observedArtists.length
-            ? observedArtists
-            : (byMedia.get(id) ?? []),
-        }
-      }),
+    const result: PlaybackCatalogResult['items'] = []
+    for (const {
+      kind,
+      spotifyId,
+      id,
+      albumId,
+      credits,
+      playbackTrack,
+    } of identities) {
+      const observedArtists = credits.flatMap(({ id: spotifyId, name }) => {
+        const id = artistIds.get(spotifyId)
+        return id ? [{ id, name, spotifyId }] : []
+      })
+      const parent =
+        operation === 'playback' && playbackTrack
+          ? await readPlaybackAlbumParent(tx, id, playbackTrack)
+          : undefined
+      result.push({
+        kind,
+        spotifyId,
+        item: reference(id),
+        libraryTrackId: savedRecordings.get(id),
+        album: albumId ? reference(albumId) : null,
+        ...parent,
+        artists: observedArtists.length
+          ? observedArtists
+          : (byMedia.get(id) ?? []),
+      })
     }
+    return { items: result }
   })
 }

@@ -57,6 +57,12 @@ import {
   type CatalogMedia,
 } from './catalog-discoveries'
 import { IN_REQUEST_SLOT_WAIT_MS } from '@/lib/request-policy'
+import {
+  createAlbumMatchRejectionPredicate,
+  spotifyAlbumReferenceTypes,
+} from '@/lib/album-match-identities'
+import { spotifyTrackReferenceTypes } from '@/lib/musicbrainz-reference-identities'
+import { readAlbumMatchRejectionsForItems } from './album-match-rejections'
 import type { TaskJobContext, TaskJobResult } from './jobs'
 import { assertProviderConfigured, providerOperation } from './manual-add'
 import { latestCatalogResponseId } from './music-catalog-observations'
@@ -95,6 +101,24 @@ type StoredParent =
   | { mediaItemId: string; releaseId?: string }
   | { trackId: string; spotifyTrackId: string }
 
+type StoredTrack = NonNullable<Awaited<ReturnType<typeof trackReference>>>
+type StoredParentReference =
+  | {
+      kind: 'release'
+      track: StoredTrack
+      spotifyTrackId?: string
+      releaseId: string
+      saved?: ReleaseEvidence
+      storedId: string | null
+      retainedIsrc?: string
+    }
+  | {
+      kind: 'linked'
+      track: StoredTrack
+      linkedAlbum: z.infer<typeof LinkedAlbumSchema>
+    }
+  | { kind: 'lookup'; track: StoredTrack; spotifyTrackId: string }
+
 async function trackReference(database: Pick<typeof db, 'select'>, id: string) {
   const [track] = await database
     .select({
@@ -104,6 +128,12 @@ async function trackReference(database: Pick<typeof db, 'select'>, id: string) {
       albumLinkStrategy: libraryTrack.albumLinkStrategy,
       spotifyTrackId: libraryTrack.spotifyTrackId,
       spotifyAlbumId: libraryTrack.spotifyAlbumId,
+      spotifyTrackRejected: sql<boolean>`exists (
+        select from provider_reference r where r.media_item_id = ${libraryTrack.mediaItemId}
+        and r.provider = 'spotify' and r.reference_type = any(${sql.param(spotifyTrackReferenceTypes)}::text[])
+        and r.external_id = ${libraryTrack.spotifyTrackId}
+        and (r.metadata->>'verified' = 'false' or r.metadata->>'rejected' = 'true' or r.metadata->>'superseded' = 'true')
+      )`,
     })
     .from(libraryTrack)
     .innerJoin(mediaItem, eq(mediaItem.id, libraryTrack.mediaItemId))
@@ -129,10 +159,15 @@ async function storedReleaseEvidence(
 ) {
   const task = sql.raw(`'${SPOTIFY_TRACK_SEARCH_TASK}'`)
   const { rows } = await tx.execute(sql`
-    with related_jobs as materialized (
-      select id from scrape_job where provider = 'spotify' and status = 'succeeded'
-        and options->>'task' = ${task}
-        and (options->>'trackId' = ${trackId} or ${spotifySearchRecordingId(sql`options`)} = ${trackId})
+    with track_addresses as materialized (
+      select ${trackId}::text as id
+      union all select alias_id from catalog_media_alias where media_item_id = ${trackId}
+    ), related_jobs as materialized (
+      select j.id from track_addresses a join scrape_job j on j.options->>'trackId' = a.id
+      where j.provider = 'spotify' and j.status = 'succeeded' and j.options->>'task' = ${task}
+      union
+      select j.id from track_addresses a join scrape_job j on ${spotifySearchRecordingId(sql`j.options`)} = a.id
+      where j.provider = 'spotify' and j.status = 'succeeded' and j.options->>'task' = ${task}
     ), raw_responses as (
       select r.id, r.job_id, case when pg_input_is_valid(r.body->>'text', 'jsonb')
         then (r.body->>'text')::jsonb end as data
@@ -166,8 +201,91 @@ const releaseUnavailable = () =>
     message: 'The track does not identify one Spotify release.',
   })
 
+async function readStoredParentReference(
+  tx: Transaction,
+  {
+    spotifyAlbumId: expectedId,
+    add,
+  }: Omit<SpotifyAlbumReferenceInput, 'trackId'>,
+  track: StoredTrack | undefined,
+): Promise<StoredParentReference> {
+  if (!track)
+    throw new ServerError({ statusCode: 404, message: 'Track not found.' })
+  if (track.spotifyTrackRejected) throw releaseUnavailable()
+  const spotifyTrackId = SpotifyIdSchema.safeParse(track.spotifyTrackId).data
+  const storedId = track.spotifyAlbumId
+    ? spotifyAlbumId(track.spotifyAlbumId)
+    : null
+  const stored =
+    !storedId && spotifyTrackId
+      ? await storedReleaseEvidence(tx, track.id, spotifyTrackId)
+      : []
+  const releaseIds = new Set(stored.map(({ id }) => id))
+  if (releaseIds.size > 1) throw releaseUnavailable()
+  const direct =
+    !storedId && spotifyTrackId
+      ? await storedTrackParentResponse(tx, track.id, spotifyTrackId)
+      : undefined
+  const [prior] = stored
+  if (prior && direct && prior.id !== direct.data.album.id)
+    throw releaseUnavailable()
+  const saved = prior
+    ? { ...prior, snapshotId: direct?.snapshotId }
+    : direct && {
+        id: direct.data.album.id,
+        title: direct.data.album.name,
+        snapshotId: direct.snapshotId,
+        jobId: null,
+        responseId: null,
+      }
+  const trustedLink =
+    track.albumLinkStrategy === 'album-track-list' ||
+    track.albumLinkStrategy === 'spotify-track' ||
+    track.albumLinkStrategy === 'spotify-album'
+  const linkedAlbum =
+    !storedId && !saved && track.albumId && (trustedLink || !spotifyTrackId)
+      ? await readLinkedAlbum(
+          tx,
+          await resolveCatalogMediaId(tx, track.albumId),
+        )
+      : undefined
+  if (
+    trustedLink &&
+    linkedAlbum &&
+    linkedAlbum.spotifyIds.length > 1 &&
+    !linkedAlbum.inLibrary
+  )
+    throw releaseUnavailable()
+  const linkedReleaseId =
+    trustedLink && linkedAlbum?.spotifyIds.length === 1
+      ? linkedAlbum.spotifyIds[0]
+      : undefined
+  const releaseId = storedId ?? saved?.id ?? linkedReleaseId
+  // An expected release can precede the exact track's explicit lookup.
+  const needsTrackLookup = !releaseId && Boolean(spotifyTrackId)
+  if (expectedId && expectedId !== releaseId && !needsTrackLookup)
+    throw new ServerError({
+      statusCode: 404,
+      message: 'This Spotify album reference is no longer on the track.',
+    })
+  if (releaseId)
+    return {
+      kind: 'release',
+      track,
+      spotifyTrackId,
+      releaseId,
+      saved,
+      storedId,
+      retainedIsrc: direct?.data.external_ids?.isrc,
+    }
+  if (!expectedId && linkedAlbum?.inLibrary && !add)
+    return { kind: 'linked', track, linkedAlbum }
+  if (!spotifyTrackId) throw releaseUnavailable()
+  return { kind: 'lookup', track, spotifyTrackId }
+}
+
 async function resolveStoredParent(
-  { trackId, spotifyAlbumId: expectedId, add }: SpotifyAlbumReferenceInput,
+  input: SpotifyAlbumReferenceInput,
   lookup?: {
     trackId: string
     spotifyTrackId: string
@@ -176,58 +294,29 @@ async function resolveStoredParent(
 ): Promise<StoredParent> {
   return db.transaction(async (tx) => {
     await lockLibraryTrackWrites(tx)
-    const track = await trackReference(tx, trackId)
-    if (!track)
-      throw new ServerError({ statusCode: 404, message: 'Track not found.' })
-    const spotifyTrackId = SpotifyIdSchema.safeParse(track.spotifyTrackId).data
-    const storedId = track.spotifyAlbumId
-      ? spotifyAlbumId(track.spotifyAlbumId)
-      : null
-    const stored =
-      !storedId && spotifyTrackId
-        ? await storedReleaseEvidence(tx, track.id, spotifyTrackId)
-        : []
-    const releaseIds = new Set(stored.map(({ id }) => id))
-    if (releaseIds.size > 1) throw releaseUnavailable()
-    const trustedLink =
-      track.albumLinkStrategy === 'album-track-list' ||
-      track.albumLinkStrategy === 'spotify-track' ||
-      track.albumLinkStrategy === 'spotify-album'
-    const linkedAlbum =
-      !storedId &&
-      !stored.length &&
-      track.albumId &&
-      (trustedLink || !spotifyTrackId)
-        ? await readLinkedAlbum(tx, track.albumId)
-        : undefined
-    if (
-      trustedLink &&
-      linkedAlbum &&
-      linkedAlbum.spotifyIds.length > 1 &&
-      !linkedAlbum.inLibrary
+    const parent = await readStoredParentReference(
+      tx,
+      input,
+      await trackReference(tx, input.trackId),
     )
-      throw releaseUnavailable()
-    const linkedReleaseId =
-      trustedLink && linkedAlbum?.spotifyIds.length === 1
-        ? linkedAlbum.spotifyIds[0]
-        : undefined
-    const releaseId = storedId ?? stored[0]?.id ?? linkedReleaseId
-    // The player can supply an expected release before the track has one saved.
-    const needsTrackLookup = !releaseId && Boolean(spotifyTrackId)
-    if (expectedId && expectedId !== releaseId && !needsTrackLookup)
-      throw new ServerError({
-        statusCode: 404,
-        message: 'This Spotify album reference is no longer on the track.',
-      })
-    if (!releaseId) {
-      if (!expectedId && linkedAlbum?.inLibrary && !add)
-        return { mediaItemId: linkedAlbum.id }
-      if (!spotifyTrackId) throw releaseUnavailable()
-      return { trackId: track.id, spotifyTrackId }
-    }
-
-    const [saved] = stored
+    if (parent.kind === 'linked') return { mediaItemId: parent.linkedAlbum.id }
+    if (parent.kind === 'lookup')
+      return { trackId: parent.track.id, spotifyTrackId: parent.spotifyTrackId }
+    const { track, spotifyTrackId, releaseId, saved, storedId, retainedIsrc } =
+      parent
     if (saved) await cacheTrackAlbum(tx, track.id, saved)
+    if (retainedIsrc && saved?.snapshotId)
+      await recordSpotifyCatalogCodes(tx, [
+        {
+          mediaItemId: track.id,
+          kind: 'track',
+          value: retainedIsrc,
+          origin: {
+            operation: SPOTIFY_TRACK_ALBUM_LOOKUP_TASK,
+            snapshotId: saved.snapshotId,
+          },
+        },
+      ])
     let evidence =
       saved ??
       (lookup?.trackId === track.id &&
@@ -238,12 +327,10 @@ async function resolveStoredParent(
     // A stale player link can reject navigation after the legacy lookup has
     // already confirmed and saved the actual parent. Keep that source on reopen.
     if (!evidence && spotifyTrackId && storedId) {
-      const direct = await storedExactResponse(
-        track.id,
-        `https://api.spotify.com/v1/tracks/${spotifyTrackId}`,
-        spotifyTrackId,
-        SpotifyTrackParentSchema,
+      const direct = await storedTrackParentResponse(
         tx,
+        track.id,
+        spotifyTrackId,
       )
       if (direct?.data.album.id === releaseId)
         evidence = {
@@ -261,7 +348,7 @@ async function resolveStoredParent(
       evidence?.title || track.albumName?.trim(),
       evidence,
     )
-    if (add || !(await albumIsCached(tx, mediaItemId, releaseId)))
+    if (input.add || !(await albumIsCached(tx, mediaItemId, releaseId)))
       return { mediaItemId, releaseId }
     return { mediaItemId }
   })
@@ -270,6 +357,7 @@ async function resolveStoredParent(
 const LinkedAlbumSchema = z.object({
   id: z.string(),
   inLibrary: z.boolean(),
+  title: z.string(),
   spotifyIds: SpotifyIdSchema.array(),
 })
 
@@ -278,12 +366,142 @@ async function readLinkedAlbum(
   albumId: string,
 ) {
   const { rows } = await tx.execute(sql`
-    select id, in_library as "inLibrary", array(
+    select id, title, in_library as "inLibrary", array(
       select distinct spotify_id from (${spotifyAlbumReleaseIds(albumId)}) release where spotify_id is not null
     ) as "spotifyIds"
     from media_item where id = ${albumId} and media_type = 'album'
       and metadata->>'legacyHidden' is distinct from 'true'`)
   return LinkedAlbumSchema.array().parse(rows)[0]
+}
+
+function spotifyReleaseMedia(releaseId: string, title: string): CatalogMedia {
+  return {
+    kind: 'album',
+    provider: 'spotify',
+    referenceType: 'spotify',
+    externalId: releaseId,
+    title,
+    spotifyUrl: `https://open.spotify.com/album/${releaseId}`,
+  }
+}
+
+async function readExactParentOwners(tx: Transaction, releaseId: string) {
+  const media = spotifyReleaseMedia(releaseId, 'Spotify release')
+  const matches = await resolveCatalogReferences(tx, [media], {
+    includeLegacySpotifyAlbumReferences: true,
+    includeSpotifyAlbumUrlOwners: true,
+  })
+  const found = matches.get(releaseId)
+  if (!found?.references.size) return { matches }
+  const { rows } = await tx.execute(sql`
+    select requested.id as address, item.id, item.title, item.in_library as "inLibrary"
+    from unnest(${sql.param([...found.references])}::text[]) requested(id)
+    left join catalog_media_alias alias on alias.alias_id = requested.id
+    join media_item item on item.id = coalesce(alias.media_item_id, requested.id)
+    where item.media_type = 'album' and item.metadata->>'legacyHidden' is distinct from 'true'`)
+  const canonical = z
+    .array(
+      LinkedAlbumSchema.omit({ spotifyIds: true }).extend({
+        address: z.string(),
+      }),
+    )
+    .parse(rows)
+  const redirectedIds = [
+    ...new Set(
+      canonical.flatMap(({ address, id }) => (address === id ? [] : [id])),
+    ),
+  ]
+  const rejections = await readAlbumMatchRejectionsForItems(tx, redirectedIds)
+  found.references.clear()
+  for (const { address, id } of canonical) {
+    const rejected = createAlbumMatchRejectionPredicate(
+      'spotify',
+      rejections.get(id) ?? [],
+    )
+    if (
+      found.blocked.has(id) ||
+      spotifyAlbumReferenceTypes.some((referenceType) =>
+        rejected({ referenceType, externalId: releaseId }),
+      ) ||
+      (media.spotifyUrl &&
+        rejected({ referenceType: 'url', externalId: media.spotifyUrl }))
+    ) {
+      found.blocked.add(address)
+      found.blocked.add(id)
+    } else {
+      found.references.add(id)
+    }
+  }
+  if (found.references.size > 1)
+    throw new ServerError({
+      statusCode: 409,
+      message: 'This Spotify release matches more than one saved album.',
+    })
+  const album = canonical.find(({ id }) => found.references.has(id))
+  return { album, matches }
+}
+
+/** Resolve the same parent as an explicit open without writing or fetching it. */
+export async function readPlaybackAlbumParent(
+  tx: Transaction,
+  observedTrackId: string,
+  input: {
+    spotifyId: string
+    originatingTrackId?: string
+    album?: { spotifyId?: string }
+  },
+) {
+  const { spotifyId, originatingTrackId } = input
+  const origin =
+    originatingTrackId && originatingTrackId !== observedTrackId
+      ? await trackReference(tx, originatingTrackId)
+      : undefined
+  const track =
+    origin?.spotifyTrackId === spotifyId
+      ? origin
+      : await trackReference(tx, observedTrackId)
+  const parentTrackId =
+    track?.spotifyTrackId === spotifyId && !track.spotifyTrackRejected
+      ? track.id
+      : null
+  try {
+    // A substituted recording can identify its own exact release even when
+    // the primary edition on the local track cannot be used to open it.
+    let releaseId = input.album?.spotifyId
+    if (parentTrackId) {
+      const parent = await readStoredParentReference(
+        tx,
+        { spotifyAlbumId: releaseId },
+        track,
+      )
+      if (parent.kind === 'lookup') return { parent: null, parentTrackId }
+      if (parent.kind === 'linked') {
+        const { id, inLibrary, title } = parent.linkedAlbum
+        return { parent: { id, inLibrary, title }, parentTrackId }
+      }
+      releaseId = parent.releaseId
+    }
+    const album =
+      releaseId && (await readExactParentOwners(tx, releaseId)).album
+    if (!album) return { parent: null, parentTrackId }
+    const { id, inLibrary, title } = album
+    return {
+      parent: {
+        id,
+        inLibrary,
+        title,
+        spotifyAlbumId: releaseId,
+      },
+      parentTrackId,
+    }
+  } catch (error) {
+    if (
+      error instanceof ServerError &&
+      [404, 409].includes(error.response.statusCode)
+    )
+      return { parent: null, parentTrackId }
+    throw error
+  }
 }
 
 async function observeTrackParent(
@@ -293,28 +511,11 @@ async function observeTrackParent(
   title?: string | null,
   evidence?: ReleaseEvidence,
 ) {
-  const { rows } = await tx.execute(sql`
-    select distinct coalesce(alias.media_item_id, item.id) as id
-    from (${spotifyAlbumReleaseIds()}) release join media_item item on item.id = release.album_id
-    left join catalog_media_alias alias on alias.alias_id = release.album_id
-    join media_item canonical on canonical.id = coalesce(alias.media_item_id, item.id)
-    where release.spotify_id = ${releaseId} and canonical.metadata->>'legacyHidden' is distinct from 'true'
-    limit 2`)
-  if (rows.length > 1)
-    throw new ServerError({
-      statusCode: 409,
-      message: 'This Spotify release matches more than one saved album.',
-    })
+  const { matches } = await readExactParentOwners(tx, releaseId)
+  const owners = matches.get(releaseId)
   const id = await observeCatalogMedia(
     tx,
-    {
-      kind: 'album',
-      provider: 'spotify',
-      referenceType: 'spotify',
-      externalId: releaseId,
-      title: title || 'Spotify release',
-      spotifyUrl: `https://open.spotify.com/album/${releaseId}`,
-    },
+    spotifyReleaseMedia(releaseId, title || 'Spotify release'),
     {
       provider: 'spotify',
       operation: 'parent-reference',
@@ -326,6 +527,10 @@ async function observeTrackParent(
       responseId: evidence?.responseId ?? undefined,
       snapshotId: evidence?.snapshotId,
     },
+    undefined,
+    owners && (owners.references.size || owners.blocked.size)
+      ? matches
+      : undefined,
   )
   const [visible] = await tx
     .select({ id: mediaItem.id })
@@ -497,6 +702,20 @@ async function storedExactResponse<T extends { id: string }>(
   } catch {
     // An invalid retained body remains available in Sources for diagnosis.
   }
+}
+
+function storedTrackParentResponse(
+  tx: Transaction,
+  trackId: string,
+  spotifyTrackId: string,
+) {
+  return storedExactResponse(
+    trackId,
+    `https://api.spotify.com/v1/tracks/${spotifyTrackId}`,
+    spotifyTrackId,
+    SpotifyTrackParentSchema,
+    tx,
+  )
 }
 
 async function loadTrackParent(trackId: string, spotifyTrackId: string) {

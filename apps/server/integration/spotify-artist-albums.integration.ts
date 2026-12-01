@@ -16,6 +16,7 @@ import { logApiRequest, requestQueryLogger } from '@/lib/request-log'
 import { parseSpotifyArtistAlbumPage } from '@/lib/spotify-artist-albums'
 import { spotifyTokenFixture } from '@/plugins/builtin/__tests__/fixtures/spotify'
 import { spotifyPlugin } from '@/plugins/builtin/spotify'
+import { observePlaybackCatalog } from '@/services/playback-catalog'
 import * as spotifyOAuth from '@/services/spotify-oauth'
 import { resolveConnectAlbumTracks } from '@/services/spotify-connect-transport'
 import * as schema from '@/schemas/db'
@@ -1580,6 +1581,17 @@ it('uses retained raw evidence for the selected track without reading it from Sp
     spotifyAlbumId,
   ])
   request.mockClear()
+  expect(await playbackAlbumParent(spotifyTrackId, trackId)).toMatchObject({
+    parentTrackId: trackId,
+    parent: {
+      id: albumId,
+      inLibrary: true,
+      title: albumId,
+      spotifyAlbumId,
+    },
+  })
+  expect(await loadTracks([trackId])).toMatchObject([{ spotifyAlbumId: null }])
+  expect(request).not.toHaveBeenCalled()
   expect(await openSpotifyAlbumReference({ trackId }, ownerId)).toEqual({
     mediaItemId: albumId,
   })
@@ -1589,6 +1601,277 @@ it('uses retained raw evidence for the selected track without reading it from Sp
       where: eq(schema.catalogObservation.responseId, evidence.responseId),
     }),
   ).toMatchObject({ mediaItemId: albumId, subjectId: trackId, ...evidence })
+  expect(request).not.toHaveBeenCalled()
+})
+
+async function playbackAlbumParent(
+  spotifyId: string,
+  originatingTrackId?: string,
+  spotifyAlbumId?: string,
+) {
+  const result = await observePlaybackCatalog({
+    operation: 'playback',
+    items: [
+      {
+        kind: 'track',
+        spotifyId,
+        originatingTrackId,
+        title: 'Playing fixture',
+        artists: [],
+        album: spotifyAlbumId
+          ? { title: 'Device album fixture', spotifyId: spotifyAlbumId }
+          : undefined,
+      },
+    ],
+  })
+  return result.items[0]
+}
+
+it('reads an existing shadow parent through merged album and track addresses, without hydrating it before open', async () => {
+  await fixture.delete(schema.providerRequestState)
+  const spotifyTrackId = 'aliasparenttrack'.padEnd(22, '0')
+  const spotifyAlbumId = 'aliasparentalbum'.padEnd(22, '0')
+  const trackId = await seedParentTrack('parent-track-survivor', {
+    spotifyTrackId,
+  })
+  const trackAlias = 'parent-track-old-address'
+  const albumId = await seedParentAlbum(
+    'parent-album-survivor',
+    undefined,
+    false,
+  )
+  const albumAlias = await seedParentAlbum(
+    'parent-album-old-address',
+    spotifyAlbumId,
+    false,
+  )
+  await fixture.insert(schema.catalogMediaAlias).values([
+    { aliasId: trackAlias, mediaItemId: trackId },
+    { aliasId: albumAlias, mediaItemId: albumId },
+  ])
+  const evidence = await seedParentEvidence(trackAlias, spotifyTrackId, [
+    spotifyAlbumId,
+  ])
+  request.mockClear()
+  request.mockImplementation(albumRequest(spotifyAlbumId, albumId))
+  expect(await playbackAlbumParent(spotifyTrackId, trackAlias)).toMatchObject({
+    parentTrackId: trackId,
+    parent: {
+      id: albumId,
+      title: albumId,
+      inLibrary: false,
+      spotifyAlbumId,
+    },
+  })
+  expect(request).not.toHaveBeenCalled()
+  expect(
+    await openSpotifyAlbumReference({ trackId, spotifyAlbumId }, ownerId),
+  ).toEqual({ mediaItemId: albumId })
+  expect(
+    request.mock.calls.map(([input]) => new URL(String(input)).pathname),
+  ).toEqual(['/api/token', `/v1/albums/${spotifyAlbumId}`])
+  expect(
+    await fixture.query.catalogObservation.findFirst({
+      where: eq(schema.catalogObservation.responseId, evidence.responseId),
+    }),
+  ).toMatchObject({ mediaItemId: albumId, subjectId: trackId, ...evidence })
+  await expect(
+    fixture.query.mediaItem.findFirst({
+      where: eq(schema.mediaItem.id, albumId),
+    }),
+  ).resolves.toMatchObject({ inLibrary: false })
+}, 20_000)
+
+it('reuses a retained exact track response and attaches its provenance on open', async () => {
+  const spotifyTrackId = 'snapshotparenttrack'.padEnd(22, '0')
+  const spotifyAlbumId = 'snapshotparentalbum'.padEnd(22, '0')
+  const trackId = await seedParentTrack('parent-exact-snapshot-track', {
+    spotifyTrackId,
+  })
+  const albumId = await seedParentAlbum(
+    'parent-exact-snapshot-album',
+    spotifyAlbumId,
+  )
+  const snapshotId = 'parent-exact-track-snapshot'
+  const isrc = 'GBABC2400765'
+  const payload = ProviderResponseCaptureSchema.parse({
+    phase: 'media',
+    ordinal: 1,
+    request: {
+      method: 'GET',
+      url: `https://api.spotify.com/v1/tracks/${spotifyTrackId}`,
+    },
+    response: {
+      status: 200,
+      receivedAt: null,
+      contentType: 'application/json',
+      body: {
+        state: 'captured',
+        text: JSON.stringify({
+          id: spotifyTrackId,
+          album: { id: spotifyAlbumId, name: albumId },
+          external_ids: { isrc },
+        }),
+      },
+    },
+  })
+  await fixture.insert(schema.providerSnapshot).values({
+    id: snapshotId,
+    mediaItemId: trackId,
+    provider: 'spotify',
+    source: DIRECT_PROVIDER_RESPONSE_SOURCE,
+    checksum: snapshotId,
+    payload,
+  })
+  request.mockClear()
+  expect(await playbackAlbumParent(spotifyTrackId, trackId)).toMatchObject({
+    parent: { id: albumId, inLibrary: true, spotifyAlbumId },
+  })
+  expect(await loadTracks([trackId])).toMatchObject([{ spotifyAlbumId: null }])
+  const conflicting = await seedParentEvidence(trackId, spotifyTrackId, [
+    'snapshotdifferent'.padEnd(22, '0'),
+  ])
+  expect(await playbackAlbumParent(spotifyTrackId, trackId)).toMatchObject({
+    parent: null,
+    parentTrackId: trackId,
+  })
+  await expect(
+    openSpotifyAlbumReference({ trackId }, ownerId),
+  ).rejects.toMatchObject({
+    response: { statusCode: 409 },
+  })
+  await fixture
+    .delete(schema.scrapeJob)
+    .where(eq(schema.scrapeJob.id, conflicting.jobId))
+  const matching = await seedParentEvidence(trackId, spotifyTrackId, [
+    spotifyAlbumId,
+  ])
+  expect(
+    await openSpotifyAlbumReference({ trackId, spotifyAlbumId }, ownerId),
+  ).toEqual({ mediaItemId: albumId })
+  expect(
+    await fixture.query.catalogObservation.findFirst({
+      where: eq(schema.catalogObservation.snapshotId, snapshotId),
+    }),
+  ).toMatchObject({ mediaItemId: albumId, subjectId: trackId, ...matching })
+  expect(
+    await fixture.query.providerReference.findFirst({
+      where: and(
+        eq(schema.providerReference.mediaItemId, trackId),
+        eq(schema.providerReference.externalId, isrc),
+      ),
+    }),
+  ).toMatchObject({ metadata: { snapshotId } })
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('withholds ambiguous and rejected parents without an automatic Spotify lookup', async () => {
+  const spotifyTrackId = 'ambiguousplayertrack'.padEnd(22, '0')
+  const spotifyAlbumId = 'ambiguousplayeralbum'.padEnd(22, '0')
+  const trackId = await seedParentTrack('parent-ambiguous-track', {
+    spotifyTrackId,
+  })
+  const albumId = await seedParentAlbum(
+    'parent-ambiguous-album',
+    spotifyAlbumId,
+  )
+  const otherAlbumId = await seedParentAlbum(
+    'parent-ambiguous-other-album',
+    spotifyAlbumId,
+    false,
+  )
+  await fixture.insert(schema.providerReference).values({
+    id: 'parent-competing-album-ref',
+    mediaItemId: otherAlbumId,
+    provider: 'spotify',
+    referenceType: 'spotify',
+    externalId: spotifyAlbumId,
+  })
+  await seedParentEvidence(trackId, spotifyTrackId, [spotifyAlbumId])
+  request.mockClear()
+  expect(await playbackAlbumParent(spotifyTrackId, trackId)).toMatchObject({
+    parent: null,
+    parentTrackId: trackId,
+  })
+  await expect(
+    openSpotifyAlbumReference({ trackId }, ownerId),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  await fixture
+    .delete(schema.mediaItem)
+    .where(eq(schema.mediaItem.id, otherAlbumId))
+  await fixture.insert(schema.providerReference).values({
+    id: 'parent-rejected-album-ref',
+    mediaItemId: albumId,
+    provider: 'spotify',
+    referenceType: 'spotify',
+    externalId: spotifyAlbumId,
+    metadata: { rejected: true },
+  })
+  expect(await playbackAlbumParent(spotifyTrackId, trackId)).toMatchObject({
+    parent: null,
+  })
+  await fixture.insert(schema.providerReference).values({
+    id: 'parent-rejected-track-ref',
+    mediaItemId: trackId,
+    provider: 'spotify',
+    referenceType: 'track',
+    externalId: spotifyTrackId,
+    metadata: { rejected: true },
+  })
+  expect(await playbackAlbumParent(spotifyTrackId, trackId)).toMatchObject({
+    parent: null,
+    parentTrackId: null,
+  })
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('keeps the album of a typed track alias separate from the canonical track’s native edition', async () => {
+  const observedSpotifyId = 'playerregionalalias'.padEnd(22, '0')
+  const observedAlbum = 'playerregionalalbum'.padEnd(22, '0')
+  const nativeSpotifyId = 'playernativetrack'.padEnd(22, '0')
+  const nativeAlbum = 'playernativealbum'.padEnd(22, '0')
+  const trackId = await seedParentTrack('parent-native-track', {
+    spotifyTrackId: nativeSpotifyId,
+  })
+  await fixture
+    .update(schema.mediaItem)
+    .set({ inLibrary: false })
+    .where(eq(schema.mediaItem.id, trackId))
+  await fixture.insert(schema.providerReference).values({
+    id: 'parent-alternate-track-ref',
+    mediaItemId: trackId,
+    provider: 'spotify',
+    referenceType: 'track',
+    externalId: observedSpotifyId,
+  })
+  const albumId = await seedParentAlbum('parent-native-album', nativeAlbum)
+  const regionalId = await seedParentAlbum(
+    'parent-regional-album',
+    observedAlbum,
+    false,
+  )
+  await seedParentEvidence(trackId, nativeSpotifyId, [nativeAlbum])
+  request.mockClear()
+  expect(
+    await playbackAlbumParent(observedSpotifyId, trackId, observedAlbum),
+  ).toMatchObject({
+    item: { id: trackId },
+    parent: { id: regionalId, inLibrary: false, spotifyAlbumId: observedAlbum },
+    parentTrackId: null,
+  })
+  expect(
+    await fixture.query.libraryTrack.findFirst({
+      where: eq(schema.libraryTrack.mediaItemId, trackId),
+    }),
+  ).toMatchObject({
+    spotifyAlbumId: null,
+    albumMediaItemId: null,
+    albumName: null,
+  })
+  expect(await playbackAlbumParent(nativeSpotifyId, trackId)).toMatchObject({
+    parent: { id: albumId, spotifyAlbumId: nativeAlbum, inLibrary: true },
+    parentTrackId: trackId,
+  })
   expect(request).not.toHaveBeenCalled()
 })
 
@@ -1680,6 +1963,11 @@ it('reports a legacy track failure, then reads and caches one exact track and al
         : Response.json({ error: 'Not found' }, { status: 404 })
     return readAlbum(input)
   })
+  expect(await playbackAlbumParent(spotifyTrackId, trackId)).toMatchObject({
+    parent: null,
+    parentTrackId: trackId,
+  })
+  expect(request).not.toHaveBeenCalled()
   await expect(
     openSpotifyAlbumReference(reference, ownerId),
   ).rejects.toMatchObject({ response: { statusCode: 404 } })
@@ -1691,6 +1979,11 @@ it('reports a legacy track failure, then reads and caches one exact track and al
   available = true
   const opened = await openSpotifyAlbumReference(reference, ownerId)
   expect(opened).toEqual({ mediaItemId: expect.any(String) })
+  expect(spotifyApiPaths()).toEqual([trackPath, trackPath, albumPath])
+  expect(await playbackAlbumParent(spotifyTrackId, trackId)).toMatchObject({
+    parent: { id: opened.mediaItemId, inLibrary: false, spotifyAlbumId },
+    parentTrackId: trackId,
+  })
   expect(spotifyApiPaths()).toEqual([trackPath, trackPath, albumPath])
   expect(await loadTracks([trackId])).toMatchObject([{ spotifyAlbumId }])
   expect(

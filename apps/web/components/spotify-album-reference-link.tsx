@@ -36,6 +36,9 @@ export function useSpotifyAlbumReference(
         },
       ).finally(() => {
         void client.invalidateQueries({ queryKey: ['history', trackId] })
+        void client.invalidateQueries({
+          queryKey: ['playback-catalog', 'playback'],
+        })
       })
       if (!spotifyAlbumId)
         void client.invalidateQueries({
