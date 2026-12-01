@@ -19,6 +19,11 @@ const sectionLabels: Record<string, string> = {
   labels: 'Labels',
   media: 'Formats',
   tracks: 'Tracks',
+  tags: 'Tags and genres',
+  metadata: 'Catalogue metadata',
+  discs: 'Disc IDs and indexes',
+  identifiers: 'Recording and track identifiers',
+  redirects: 'Merged IDs',
 }
 
 export function coreSectionLabel(section: string) {
@@ -29,6 +34,10 @@ export function coreSectionLabel(section: string) {
 
 const named = z.object({ name: z.string().nullish() }).nullish()
 const entrySchema = z.object({
+  table: z.string().optional(),
+  tag: named,
+  genres: z.array(z.object({ genre: named })).optional(),
+  cdtoc: z.object({ discid: z.string().nullish() }).nullish(),
   raw: z
     .object({
       name: z.string().nullish(),
@@ -39,6 +48,9 @@ const entrySchema = z.object({
       date_month: z.int().min(1).max(12).nullish(),
       date_day: z.int().min(1).max(31).nullish(),
       catalog_number: z.string().nullish(),
+      gid: z.string().nullish(),
+      isrc: z.string().nullish(),
+      count: z.number().int().nullish(),
     })
     .optional(),
   text: z.string().nullish(),
@@ -60,6 +72,35 @@ function sectionFact(section: string, item: unknown) {
   if (!entry) return
   const { raw } = entry
   switch (section) {
+    case 'tags': {
+      const genre = entry.genres
+        ?.flatMap((row) => (row.genre?.name ? [row.genre.name] : []))
+        .join(', ')
+      const name = entry.tag?.name
+      if (!name) return
+      return {
+        label: genre ? 'Genre' : 'Tag',
+        value: [
+          name,
+          genre && genre !== name ? genre : null,
+          raw?.count == null ? null : `votes: ${raw.count}`,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      }
+    }
+    case 'discs':
+      return {
+        label: entry.cdtoc ? 'Disc ID' : 'Medium',
+        value: entry.cdtoc?.discid || raw?.gid,
+      }
+    case 'redirects':
+      return { label: 'Merged MBID', value: raw?.gid }
+    case 'identifiers':
+      return {
+        label: raw?.isrc ? 'ISRC' : 'Merged track MBID',
+        value: raw?.isrc || raw?.gid,
+      }
     case 'tracks': {
       const number = raw?.number || raw?.position
       const medium = entry.mediumPosition

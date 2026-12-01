@@ -165,12 +165,15 @@ export function MusicBrainzCoreAlbumData({
             )}
           </details>
           {(rawOpen ||
-            sectionPage?.section === 'annotations' ||
+            (sectionPage &&
+              ['annotations', 'tags', 'metadata'].includes(
+                sectionPage.section,
+              )) ||
             record.details?.notes.some(({ label }) =>
               /annotation/i.test(label),
             )) && (
             <p className="ds-muted">
-              MusicBrainz annotation text is licensed under{' '}
+              MusicBrainz annotations, tags and ratings are licensed under{' '}
               <a
                 href="https://creativecommons.org/licenses/by-nc-sa/3.0/"
                 target="_blank"
