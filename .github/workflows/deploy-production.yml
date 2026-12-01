@@ -85,6 +85,7 @@ jobs:
       - name: Build Worker bundles
         if: steps.order.outputs.publish == 'true'
         env:
+          NODE_OPTIONS: --max-old-space-size=6144
           PROVIDER_ONE_ENTRYPOINT: ${{ secrets.PROVIDER_ONE_ENTRYPOINT }}
           PROVIDER_TWO_ENTRYPOINT: ${{ secrets.PROVIDER_TWO_ENTRYPOINT }}
           CLOUDFLARE_APP_URL: ${{ secrets.CLOUDFLARE_APP_URL }}
