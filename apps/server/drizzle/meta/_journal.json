@@ -645,6 +645,13 @@
       "when": 1796040690585,
       "tag": "0091_musicbrainz_core_series_membership",
       "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1796093812121,
+      "tag": "0092_musicbrainz_series_directory",
+      "breakpoints": true
     }
   ]
 }
