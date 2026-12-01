@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { CatalogScopeQuerySchema } from './catalog'
 import type { AlbumListItem, FilmListItem } from './media'
+import { albumDisplayArtists } from './album-artist-credits'
 import { isSpotifyAudioFeatureKey } from './audio-features'
 import { musicDisplayTags } from './music-tags'
 import { formatTagName } from './tags'
@@ -456,7 +457,10 @@ export function getBrowseValues(
     updatedAt: Date.parse(item.updatedAt),
     source:
       item.sourceLabel ?? (item.mediaType === 'film' ? item.sourceKind : null),
-    artist: item.credits.filter((c) => c.role === 'artist').map((c) => c.name),
+    artist: (item.mediaType === 'album'
+      ? albumDisplayArtists(item)
+      : item.credits.filter((credit) => credit.role === 'artist')
+    ).map((credit) => credit.name),
     director: item.credits
       .filter((c) => c.role === 'director')
       .map((c) => c.name),

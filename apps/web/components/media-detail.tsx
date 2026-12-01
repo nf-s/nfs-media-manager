@@ -10,6 +10,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Disc3, Film } from 'lucide-react'
 import { z } from 'zod'
 import { musicDisplayTags } from '@repo/schemas/music-tags'
+import { albumDisplayArtists } from '@repo/schemas/album-artist-credits'
 import {
   AlbumPatchSchema,
   FilmPatchSchema,
@@ -733,9 +734,10 @@ export default function MediaDetail({
     item.mediaType === 'album' ? albumHeadlineRatings : undefined,
   )
   const links = serviceLinks(providers.links)
-  const creators = item.credits.filter(
-    (credit) => credit.role === (mediaType === 'album' ? 'artist' : 'director'),
-  )
+  const creators =
+    item.mediaType === 'album'
+      ? albumDisplayArtists(item)
+      : item.credits.filter((credit) => credit.role === 'director')
   const needsId =
     record?.mediaType === 'film' &&
     filmIdentificationStatus(record.providerReferences) === 'Needs ID'

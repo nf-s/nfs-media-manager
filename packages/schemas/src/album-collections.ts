@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { MusicBrainzCoreSeriesCreditsSchema } from './album-artist-credits'
 import { BrowsePageSliceSchema } from './browse'
 import { PaginatedDataSchema } from './common'
 import {
@@ -108,6 +109,7 @@ export type AlbumCollectionQuery = z.infer<typeof AlbumCollectionQuerySchema>
 
 export const AlbumCollectionItemSchema = CollectionItemSchema.extend({
   artists: z.array(z.string()),
+  sourceArtistCredits: MusicBrainzCoreSeriesCreditsSchema.optional(),
   durationSec: z.number().int().nonnegative().nullable(),
 })
 export type AlbumCollectionItem = z.infer<typeof AlbumCollectionItemSchema>

@@ -24,6 +24,10 @@ import { observeCatalogOccurrence } from './catalog-discoveries'
 import { and, eq, inArray, ne, sql, type SQL } from 'drizzle-orm'
 import type { JsonValue } from '@repo/media-plugin-sdk'
 import {
+  coreSeriesCreditsMetadataKey,
+  readCoreSeriesArtistCredits,
+} from '@repo/schemas/album-artist-credits'
+import {
   type AlbumDetail,
   type AlbumListItem,
   type AlbumPatchInput,
@@ -484,6 +488,9 @@ export async function loadAlbums(
     )
     const item: AlbumListItem = {
       ...common,
+      sourceArtistCredits: readCoreSeriesArtistCredits(
+        record.metadata?.[coreSeriesCreditsMetadataKey],
+      ),
       artistTags: artistTags.get(record.id) ?? [],
       playlists: withTrackPlaylists(
         common.playlists,
@@ -691,6 +698,9 @@ export async function getAlbumDetail(id: string): Promise<AlbumDetail | null> {
   })
   const albumDetail: AlbumDetail = {
     artistTags: artistTags.get(id) ?? [],
+    sourceArtistCredits: readCoreSeriesArtistCredits(
+      record.metadata?.[coreSeriesCreditsMetadataKey],
+    ),
     providerDetails,
     relationshipSources,
     collectionSources,

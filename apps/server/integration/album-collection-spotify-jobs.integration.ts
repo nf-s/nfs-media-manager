@@ -9,6 +9,9 @@ import {
   QueueAlbumCollectionSpotifyJobsSchema,
 } from '@repo/schemas/album-collections'
 import { env } from '@/env'
+import { AlbumQuerySchema } from '@repo/schemas/media'
+import { coreSeriesCreditsMetadataKey } from '@repo/schemas/album-artist-credits'
+import { getBrowseValues } from '@repo/schemas/browse'
 import { spotifyPlugin } from '@/plugins/builtin/spotify'
 import {
   spotifyAlbumFixture,
@@ -26,6 +29,11 @@ import {
   retryJob,
 } from '@/services/jobs'
 import { readProviderResponseAttempt } from '@/services/provider-response-history'
+import {
+  getAlbumDetail,
+  listAlbumBrowsePage,
+  listAlbumFilterOptions,
+} from '@/services/media'
 
 const database = `collection_spotify_${randomUUID().replaceAll('-', '')}`
 const connection = {
@@ -625,6 +633,179 @@ it('keeps a 4,000-album filtered collection and its matching queue usable across
     process.stdout.write(
       `Collection detail ${unfilteredMs.toFixed(1)} ms, missing-link page ${filteredMs.toFixed(1)} ms, queue 2,000 albums ${queueMs.toFixed(1)} ms\n`,
     )
+})
+
+it('shows retained Core artist credits in albums and collection members while preserving local positions', async () => {
+  const id = 'retained-core-collection'
+  const partial = 'core-partially-linked'
+  const unlinked = 'core-unlinked'
+  const invalid = 'core-invalid'
+  const credits = [
+    {
+      name: 'Retained Zither',
+      musicbrainzId: '00000000-0000-4000-8000-000000000001',
+      billingOrder: 0,
+    },
+    {
+      name: 'Retained Violist',
+      musicbrainzId: '00000000-0000-4000-8000-000000000002',
+      billingOrder: 1,
+    },
+  ]
+  const pin = {
+    revision: 'synthetic',
+    snapshotDate: '2026-01-01',
+    mirrorCommit: 'a'.repeat(40),
+  }
+  await fixture.insert(schema.playlist).values({
+    id,
+    name: 'Synthetic credit collection',
+    kind: 'collection',
+    catalogProvider: 'musicbrainz',
+    checkedAt: new Date(),
+  })
+  await fixture.insert(schema.mediaItem).values([
+    {
+      id: partial,
+      slug: partial,
+      title: 'Synthetic partial record',
+      mediaType: 'album',
+      inLibrary: false,
+      metadata: {
+        [coreSeriesCreditsMetadataKey]: {
+          ...pin,
+          credits: [...credits].reverse(),
+        },
+      },
+    },
+    {
+      id: unlinked,
+      slug: unlinked,
+      title: 'Synthetic unlinked record',
+      mediaType: 'album',
+      inLibrary: false,
+      metadata: {
+        [coreSeriesCreditsMetadataKey]: {
+          ...pin,
+          credits: [credits[0] ?? null],
+        },
+      },
+    },
+    {
+      id: invalid,
+      slug: invalid,
+      title: 'Synthetic invalid record',
+      mediaType: 'album',
+      inLibrary: false,
+      metadata: {
+        [coreSeriesCreditsMetadataKey]: {
+          ...pin,
+          credits: { name: 'Invalid credit' },
+        },
+      },
+    },
+  ])
+  await fixture
+    .insert(schema.album)
+    .values(
+      [partial, unlinked, invalid].map((mediaItemId) => ({ mediaItemId })),
+    )
+  await fixture.insert(schema.mediaCredit).values({
+    mediaItemId: partial,
+    artistId: artist,
+    role: 'artist',
+    billingOrder: 0,
+  })
+  await fixture.insert(schema.playlistItem).values(
+    [unlinked, partial, invalid].map((mediaItemId, position) => ({
+      playlistId: id,
+      mediaItemId,
+      position,
+      admitsToLibrary: false,
+    })),
+  )
+
+  const partialDetail = await getAlbumDetail(partial)
+  expect(partialDetail?.credits).toEqual([
+    { id: artist, name: 'Fixture Ensemble', role: 'artist', billingOrder: 0 },
+  ])
+  expect(partialDetail?.sourceArtistCredits).toEqual({
+    ...pin,
+    credits: [...credits].reverse(),
+  })
+  expect(partialDetail && getBrowseValues(partialDetail).artist).toEqual([
+    'Fixture Ensemble',
+    'Retained Violist',
+  ])
+  const unlinkedDetail = await getAlbumDetail(unlinked)
+  expect(unlinkedDetail?.credits).toEqual([])
+  expect(unlinkedDetail && getBrowseValues(unlinkedDetail).artist).toEqual([
+    'Retained Zither',
+  ])
+
+  const browse = await listAlbumBrowsePage(
+    AlbumQuerySchema.parse({
+      libraryScope: 'all',
+      q: 'Retained',
+      sortBy: 'artist',
+      direction: 'asc',
+    }),
+  )
+  expect(
+    browse.items.map((row) => [row.id, getBrowseValues(row).artist]),
+  ).toEqual([
+    [partial, ['Fixture Ensemble', 'Retained Violist']],
+    [unlinked, ['Retained Zither']],
+  ])
+  const filtered = await listAlbumBrowsePage(
+    AlbumQuerySchema.parse({
+      libraryScope: 'all',
+      filters: JSON.stringify([
+        { field: 'artist', value: 'Retained Zither', mode: 'required' },
+      ]),
+    }),
+  )
+  expect(filtered.items.map((row) => row.id)).toEqual([unlinked])
+  const suggestions = await listAlbumFilterOptions({
+    libraryScope: 'all',
+    q: 'Retained',
+    fields: ['artist'],
+  })
+  expect(suggestions).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        field: 'artist',
+        value: 'Retained Zither',
+        count: 1,
+      }),
+      expect.objectContaining({
+        field: 'artist',
+        value: 'Retained Violist',
+        count: 1,
+      }),
+    ]),
+  )
+
+  const collection = AlbumCollectionQuerySchema.parse({
+    libraryScope: 'all',
+    includeSources: 'false',
+    sortBy: 'artists',
+    direction: 'asc',
+  })
+  const page = await getAlbumCollection(id, collection)
+  expect(page.items.items.map(({ id, artists }) => [id, artists])).toEqual([
+    [partial, ['Fixture Ensemble', 'Retained Violist']],
+    [unlinked, ['Retained Zither']],
+    [invalid, []],
+  ])
+  const matches = await getAlbumCollection(id, { ...collection, q: 'Violist' })
+  expect(matches.items.items).toMatchObject([
+    {
+      id: partial,
+      sourceArtistCredits: { ...pin, credits: [...credits].reverse() },
+    },
+  ])
+  expect(matches.items.totalCount).toBe(1)
 })
 
 it('uses a legacy Spotify album URL for an ordinary scrape only while its ID is eligible', async () => {

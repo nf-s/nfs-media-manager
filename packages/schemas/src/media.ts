@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { CatalogScopeQuerySchema } from './catalog'
 import { SourceNavigationLinkSchema } from './tags'
 import { AlbumProviderDetailsSchema } from './album-provider-details'
+import { MusicBrainzCoreSeriesCreditsSchema } from './album-artist-credits'
 import { EntityRelationshipSourceSchema } from './entity-relationships'
 import { TrackListItemSchema } from './tracks'
 import { JobStatusSchema } from './job'
@@ -158,6 +159,7 @@ export const AlbumTrackEntrySchema = z.object({
 
 export const AlbumListItemSchema = MediaBaseSchema.extend({
   mediaType: z.literal('album'),
+  sourceArtistCredits: MusicBrainzCoreSeriesCreditsSchema.optional(),
   artistTags: z.array(z.string()).default([]),
   listeningScrobbles: z.number().int().nonnegative().optional(),
   dateAdded: z.string().nullable(),

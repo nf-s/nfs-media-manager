@@ -15,6 +15,12 @@ import {
   mediaOverride,
 } from '@/schemas/db'
 import { catalogScopeCondition } from './catalog-scope'
+import {
+  albumArtistRows,
+  coreSeriesArtistCreditEvidence,
+  firstAlbumArtist,
+  unlinkedAlbumArtistRows,
+} from './album-artist-credits'
 import { albumMatchRejectionField } from './album-match-rejections'
 import { normalizedTagSql } from './tag-state'
 import { tagAncestorRows } from './tag-hierarchy'
@@ -163,6 +169,8 @@ export function valueExpression(key: string, mediaType: MediaType): SQL {
     return sql`to_jsonb(case when ${albumIsEdition} then ${albumEditionLabels.edition}::text else ${albumEditionLabels.notEdition}::text end)`
   if (mediaType === 'album' && key === 'playlist')
     return sql`(select jsonb_agg(p.name order by p.name) from playlist p where p.kind = 'playlist' and p.id in ${albumPlaylistIds})`
+  if (mediaType === 'album' && key === 'artist')
+    return sql`(select jsonb_agg(name order by billing_order, name) from (${albumArtistRows()}) album_credit)`
   switch (key) {
     case 'title':
       return sql`to_jsonb(${mediaItem.title})`
@@ -368,6 +376,8 @@ export function directSortExpression(
 ): SQL | null {
   if (mediaType === 'album' && key === 'dateAdded')
     return albumAddedDateExpression
+  if (mediaType === 'album' && key === 'artist')
+    return sql`lower(${firstAlbumArtist()})`
   if (mediaType === 'track') {
     const id = sql`${mediaItem.id}`
     if (key === 'genre') {
@@ -509,8 +519,13 @@ export function textRows(
     return sql`select media_item.id, media_item.title as value from media_item where ${visible}`
   if (key === 'summary')
     return sql`select media_item.id, media_item.summary as value from media_item where ${visible}`
-  if (['artist', 'director', 'actor', 'writer'].includes(key))
-    return sql`select media_item.id, a.name as value from media_item join media_credit c on c.media_item_id = media_item.id join artist a on a.id = c.artist_id where ${visible} and c.role = ${key}`
+  if (['artist', 'director', 'actor', 'writer'].includes(key)) {
+    const linked = sql`select media_item.id, a.name as value from media_item join media_credit c on c.media_item_id = media_item.id join artist a on a.id = c.artist_id where ${visible} and c.role = ${key}`
+    if (mediaType !== 'album' || key !== 'artist') return linked
+    return sql`${linked} union all select media_item.id, core_credit.name as value
+      from media_item cross join lateral (${unlinkedAlbumArtistRows()}) core_credit
+      where ${visible} and ${coreSeriesArtistCreditEvidence} is not null`
+  }
   if (mediaType === 'track' && key === 'album')
     return sql`select media_item.id, lt.album_name as value from media_item join library_track lt on lt.media_item_id = media_item.id where ${visible} and lt.album_name is not null
       union all

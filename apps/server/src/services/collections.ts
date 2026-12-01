@@ -39,6 +39,12 @@ import {
 } from '@repo/schemas/film-collections'
 import type { SourceNavigationLink } from '@repo/schemas/tags'
 import { albumAddedDateExpression } from './album-added-dates'
+import {
+  albumArtistRows,
+  coreSeriesArtistCreditEvidence,
+  firstAlbumArtist,
+} from './album-artist-credits'
+import { readCoreSeriesArtistCredits } from '@repo/schemas/album-artist-credits'
 import { expandSourceTemplate, sourceLink } from '@/lib/source-navigation'
 import { listLoadedScrapePlugins } from '@/plugins/registry'
 import { catalogScopeCondition } from './catalog-scope'
@@ -950,14 +956,14 @@ export async function getAlbumCollection(
 ) {
   const artists = sql<
     string[]
-  >`coalesce((select array_agg(a.name order by c.billing_order, a.name) ${artistCredits}), '{}')`
+  >`coalesce((select array_agg(name order by billing_order, name) from (${albumArtistRows()}) album_credit), '{}')`
   const dateAdded =
     sql<Date | null>`case when ${mediaItem.inLibrary} then ${albumAddedDateExpression} end`.mapWith(
       album.dateAdded,
     )
   const sortColumns = {
     ...memberSortColumns,
-    artists: sql`(select lower(a.name) ${artistCredits} order by c.billing_order, a.name limit 1)`,
+    artists: sql`lower(${firstAlbumArtist()})`,
     durationSec: album.durationSec,
     dateAdded,
   }
@@ -969,7 +975,13 @@ export async function getAlbumCollection(
     'album',
     id,
     query,
-    { ...memberColumns, artists, durationSec: album.durationSec, dateAdded },
+    {
+      ...memberColumns,
+      artists,
+      coreCredits: coreSeriesArtistCreditEvidence,
+      durationSec: album.durationSec,
+      dateAdded,
+    },
     sortColumns[query.sortBy],
     filter,
   )
@@ -980,6 +992,7 @@ export async function getAlbumCollection(
       ...collection.items,
       items: collection.items.items.map((row) => ({
         ...row,
+        sourceArtistCredits: readCoreSeriesArtistCredits(row.coreCredits),
         releaseDate: toIsoString(row.releaseDate),
         dateAdded: toIsoString(row.dateAdded),
       })),
@@ -987,15 +1000,12 @@ export async function getAlbumCollection(
   })
 }
 
-const artistCredits = sql`from media_credit c join artist a on a.id = c.artist_id
-    where c.media_item_id = ${mediaItem.id} and c.role = 'artist'`
-
 function albumCollectionSearch(query: AlbumCollectionSpotifyJobQuery) {
   if (!query.q) return
   const pattern = containsPattern(query.q)
   return or(
     ilike(mediaItem.title, pattern),
-    sql`exists (select 1 ${artistCredits} and a.name ilike ${pattern})`,
+    sql`exists (select 1 from (${albumArtistRows()}) album_credit where name ilike ${pattern})`,
   )
 }
 

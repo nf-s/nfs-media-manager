@@ -2,6 +2,7 @@ import type { AlbumListItem, FilmListItem } from '@repo/schemas/media'
 import type { BrowseFilter } from '@repo/schemas/browse'
 import type { LibraryPlaylistView } from '@repo/schemas/library-playlists'
 import { formatCount, formatItemCount } from '@repo/ui/lib/format'
+import { albumDisplayArtists } from '@repo/schemas/album-artist-credits'
 
 export type FilterSuggestion = BrowseFilter & {
   label: string
@@ -49,18 +50,19 @@ export function matchingTitleFilters(
 }
 
 export function titleSuggestions(
-  items: Pick<
+  items: (Pick<
     AlbumListItem | FilmListItem,
     'id' | 'title' | 'mediaType' | 'credits' | 'releaseDate'
-  >[],
+  > &
+    Pick<AlbumListItem, 'sourceArtistCredits'>)[],
 ): TitleSuggestion[] {
   return items
     .map((item) => {
-      const role = item.mediaType === 'album' ? 'artist' : 'director'
-      const creators = item.credits
-        .filter((credit) => credit.role === role)
-        .map((credit) => credit.name)
-        .join(', ')
+      const credits =
+        item.mediaType === 'album'
+          ? albumDisplayArtists(item)
+          : item.credits.filter((credit) => credit.role === 'director')
+      const creators = credits.map((credit) => credit.name).join(', ')
       const context = [item.releaseDate?.slice(0, 4), creators]
         .filter(Boolean)
         .join(' · ')

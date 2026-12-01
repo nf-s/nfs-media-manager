@@ -67,6 +67,7 @@ import {
   type ListeningFilter,
 } from '@repo/schemas/listening'
 import { PaginatedDataSchema } from '@repo/schemas/common'
+import { albumDisplayArtists } from '@repo/schemas/album-artist-credits'
 import {
   AlbumListItemSchema,
   FilmListItemSchema,
@@ -1064,16 +1065,18 @@ function MediaBrowse({
       )
     const values = getBrowseValues(item)
     const value = values[field.key]
-    if (['artist', 'director', 'actor', 'writer'].includes(field.key))
-      return item.credits.some((credit) => credit.role === field.key) ? (
+    if (['artist', 'director', 'actor', 'writer'].includes(field.key)) {
+      const credits = creatorCredits(item, field.key)
+      return credits.length ? (
         <CreatorLinks
-          creators={item.credits.filter((credit) => credit.role === field.key)}
+          creators={credits}
           kind={field.key === 'artist' ? 'artist' : 'person'}
           fallbackHref={(value) => filterHref({ field: field.key, value })}
         />
       ) : (
         <EmptyValue />
       )
+    }
     if (['genre', 'albumTag', 'artistTag'].includes(field.key)) {
       const tags =
         field.key === 'genre'
@@ -1221,15 +1224,23 @@ function MediaBrowse({
       />
     )
   }
-  function creators(item: MediaItem) {
+  function creatorCredits(item: MediaItem, role: string) {
+    return item.mediaType === 'album' && role === 'artist'
+      ? albumDisplayArtists(item)
+      : item.credits.filter((credit) => credit.role === role)
+  }
+  function creators(item: MediaItem, showYear = false) {
     const role = item.mediaType === 'album' ? 'artist' : 'director'
-    const credits = item.credits.filter((credit) => credit.role === role)
+    const credits = creatorCredits(item, role)
     return credits.length ? (
-      <CreatorLinks
-        creators={credits}
-        kind={item.mediaType === 'album' ? 'artist' : 'person'}
-        fallbackHref={(value) => filterHref({ field: role, value })}
-      />
+      <>
+        <CreatorLinks
+          creators={credits}
+          kind={item.mediaType === 'album' ? 'artist' : 'person'}
+          fallbackHref={(value) => filterHref({ field: role, value })}
+        />
+        {showYear && item.releaseDate ? ' · ' : null}
+      </>
     ) : null
   }
   function needsId(item: MediaItem) {
@@ -1882,16 +1893,7 @@ function MediaBrowse({
                           title={<RowTitle>{titleLink(item)}</RowTitle>}
                           by={
                             <>
-                              {creators(item)}
-                              {item.credits.some(
-                                (credit) =>
-                                  credit.role ===
-                                  (mediaType === 'album'
-                                    ? 'artist'
-                                    : 'director'),
-                              ) && item.releaseDate
-                                ? ' · '
-                                : ''}
+                              {creators(item, true)}
                               {item.releaseDate?.slice(0, 4)}
                               {sortField?.type === 'text' &&
                                 !sortsShownOnCard.has(sortBy) && (

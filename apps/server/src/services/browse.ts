@@ -2,6 +2,7 @@ import { and, eq, inArray, lte, or, sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
 import { catalogScopeCondition } from './catalog-scope'
+import { albumArtistRows } from './album-artist-credits'
 import { memberScope, type CatalogScopeQuery } from '@repo/schemas/catalog'
 import {
   albumBrowseFields,
@@ -400,6 +401,8 @@ export function matchesValue(
     const ids = verifiedTrackKeyIds(value)
     return ids ? sql`${mediaItem.id} in (${ids})` : sql`false`
   }
+  if (mediaType === 'album' && key === 'artist')
+    return sql`exists (select 1 from (${albumArtistRows()}) album_credit where lower(name) = ${match})`
   if (['artist', 'director', 'actor', 'writer'].includes(key)) {
     return sql`exists (select 1 from media_credit c join artist a on a.id = c.artist_id where c.media_item_id = ${mediaItem.id} and c.role = ${key} and lower(a.name) = ${match})`
   }
