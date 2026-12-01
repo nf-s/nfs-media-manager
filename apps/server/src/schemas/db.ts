@@ -80,6 +80,25 @@ export const musicBrainzSeriesRelationship = pgTable(
     index('musicbrainz_series_relationship_target_idx').on(t.target),
   ],
 )
+
+/** Only explicit undos are stored. Keep them when the source dump is replaced. */
+export const musicBrainzSeriesMatchVeto = pgTable(
+  'musicbrainz_series_match_veto',
+  {
+    seriesId: text('series_id').notNull(),
+    relationId: integer('relation_id').notNull(),
+    groupId: text('group_id').notNull(),
+    albumId: text('album_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.seriesId, table.relationId, table.groupId, table.albumId],
+    }),
+  ],
+)
 const playlistKindEnum = pgEnum('playlist_kind', ['playlist', 'collection'])
 const jobStatusEnum = pgEnum('job_status', [
   'queued',
@@ -2027,6 +2046,11 @@ export const providerReferenceOverride = pgTable(
   },
   (table) => [
     index('provider_reference_override_media_item_idx').on(table.mediaItemId),
+    index('provider_reference_override_musicbrainz_group_idx')
+      .on(sql`lower(btrim(${table.externalId}))`)
+      .where(
+        sql`${table.provider} = 'musicbrainz' and ${table.referenceType} = 'release-group'`,
+      ),
   ],
 )
 
@@ -2050,6 +2074,9 @@ export const musicBrainzCoreMatch = pgTable(
     index('musicbrainz_core_match_evidence_idx')
       .using('gin', table.evidence.op('jsonb_path_ops'))
       .where(sql`${table.status} <> 'dismissed'`),
+    index('musicbrainz_core_match_dismissed_evidence_idx')
+      .using('gin', table.evidence.op('jsonb_path_ops'))
+      .where(sql`${table.status} = 'dismissed'`),
     check(
       'musicbrainz_core_match_one_target',
       sql`num_nonnulls(${table.mediaItemId}, ${table.artistId}) = 1`,
