@@ -365,11 +365,16 @@ it('counts artist listening periods in one grouped read of the scrobbles', async
 })
 
 it('bounds broad search and playlist sorting work with repeated playlist memberships', async () => {
-  await pool.query(`
-    insert into playlist_item (playlist_id, media_item_id, position)
-    select 'playlist-' || ((n + shift - 1) % 100 + 1), 'track-' || n, n
-    from generate_series(1, 20000) n cross join generate_series(1, 15) shift
-  `)
+  for (let shift = 1; shift <= 15; shift++) {
+    await pool.query(
+      `
+      insert into playlist_item (playlist_id, media_item_id, position)
+      select 'playlist-' || ((n + $1::int - 1) % 100 + 1), 'track-' || n, n
+      from generate_series(1, 20000) n
+      `,
+      [shift],
+    )
+  }
   await pool.query('vacuum analyze playlist_item')
   const { listArtistMetadataBrowsePage, countArtistBrowse } =
     await import('@/services/artist-browse')
