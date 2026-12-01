@@ -170,7 +170,7 @@ function rosterPack(
       snapshotDate,
       revision:
         options.revision ??
-        `core-series-members-${snapshotDate}-${directoryRevision.slice(0, 12)}-v1`,
+        `core-series-members-${snapshotDate}-${directoryRevision.slice(0, 12)}-v2`,
       shards: options.missing
         ? {}
         : {
@@ -313,6 +313,40 @@ it('returns the pinned source ranks, credits and entities even when their app ma
   expect(await client.select().from(schema.mediaItem)).toHaveLength(
     albums.length,
   )
+  await client.insert(schema.providerCurrentState).values({
+    id: 'conflicting-album-source',
+    mediaItemId: 'correct-album',
+    provider: 'musicbrainz',
+    status: 'ready',
+    checksum: 'conflicting-album-source',
+    payload: { releaseGroup: { id: outsideGroup } },
+  })
+  expect(
+    (await withAlbumCatalogue(read, () => readPinnedSeriesMembers(child, 1)))
+      .members[0]?.savedAlbumId,
+  ).toBeNull()
+  await client.delete(schema.providerCurrentState)
+  await client.insert(schema.musicBrainzCoreMatch).values({
+    id: 'conflicting-manual-core',
+    mediaItemId: 'correct-album',
+    status: 'manual',
+    evidence: {
+      revision: directoryRevision,
+      snapshotDate,
+      matchedBy: 'manual',
+      identities: [
+        {
+          provider: 'musicbrainz',
+          referenceType: 'release-group',
+          externalId: outsideGroup,
+        },
+      ],
+    },
+  })
+  expect(
+    (await withAlbumCatalogue(read, () => readPinnedSeriesMembers(child, 1)))
+      .members[0]?.savedAlbumId,
+  ).toBeNull()
 })
 
 it('distinguishes a published empty roster from an unavailable or mismatched pack', async () => {

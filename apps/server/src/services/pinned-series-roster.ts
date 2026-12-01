@@ -20,7 +20,7 @@ export async function readPinnedSeriesRosterPage(
   if (
     record.snapshotDate !== series.snapshotDate ||
     record.revision !==
-      `core-series-members-${series.snapshotDate}-${series.revision.slice(0, 12)}-v1`
+      `core-series-members-${series.snapshotDate}-${series.revision.slice(0, 12)}-v2`
   )
     throw new HTTPException(409, {
       message: 'The roster and directory MusicBrainz snapshots differ',

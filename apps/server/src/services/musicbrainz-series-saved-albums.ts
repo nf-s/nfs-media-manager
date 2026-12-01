@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import {
   MusicBrainzCoreAlbumImportSchema,
+  MusicBrainzCoreEvidenceSchema,
   MusicBrainzIdSchema,
 } from '@repo/schemas/musicbrainz-core'
 import { createAlbumMatchRejectionPredicate } from '@/lib/album-match-identities'
@@ -151,6 +152,23 @@ export async function readVerifiedCollectionAlbums(
     const groups = candidates.get(row.albumId) ?? {
       groups: new Set(),
       rejected: new Set(),
+    }
+    const liveGroup = MusicBrainzIdSchema.safeParse(
+      row.liveGroupId?.trim(),
+    ).data
+    if (liveGroup) groups.groups.add(liveGroup)
+    for (const identity of MusicBrainzCoreEvidenceSchema.safeParse(
+      row.coreMatch,
+    ).data?.identities ?? []) {
+      if (
+        identity.provider === live &&
+        identity.referenceType === 'release-group'
+      ) {
+        const coreGroupId = MusicBrainzIdSchema.safeParse(
+          identity.externalId.trim(),
+        ).data
+        if (coreGroupId) groups.groups.add(coreGroupId)
+      }
     }
     const acceptedGroup = coreSeriesMemberships(
       row.coreRecord,

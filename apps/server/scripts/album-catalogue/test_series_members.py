@@ -28,9 +28,9 @@ class SeriesMemberProjectionTest(unittest.TestCase):
               INSERT INTO series_type VALUES (1,'release_group'),(2,'work'),(3,'series');
               INSERT INTO series VALUES (1,'album-list','Album list',1),(2,'empty','Empty',1),
                 (3,'works','Works',2),(4,'lists','Lists',3);
-              INSERT INTO artist_credit VALUES (1,'Singer feat. Guest');
+              INSERT INTO artist_credit VALUES (1,'Singer feat. Guest'),(2,' singer & GUEST  ');
               INSERT INTO release_group VALUES (1,'album-a','One',1),(2,'album-b','Two',1),
-                (3,'other','Two',1);
+                (3,'other','  TWO  ',2);
               INSERT INTO work VALUES (9,'work','Composition',NULL);
               INSERT INTO link VALUES (1,1,false),(2,1,true),(3,2,false),(4,3,false),(5,4,false);
               INSERT INTO l_release_group_series VALUES (7,1,1,1,2),(8,2,1,2,1);

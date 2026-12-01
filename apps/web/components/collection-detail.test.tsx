@@ -47,7 +47,7 @@ const listRow = {
 }
 /** The detail's first page of members, as `CollectionEntries` caches it. */
 const pageKey = ['film-collection', record.id, 'position', 'asc', '', [], {}, 1]
-const sourcesKey = ['film-collection', record.id, 'sources']
+const sourcesKey = ['film-collection', record.id, 'sources', {}]
 
 /** Later than any write settled so far. */
 function fresh() {

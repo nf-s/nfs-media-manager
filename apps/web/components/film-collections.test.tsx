@@ -155,7 +155,7 @@ async function render(
     { ...details.items, summary: { ...details, sourceLinks: [] } },
   )
   client.setQueryData(
-    [`${mediaType}-collection`, fixture.id, 'sources'],
+    [`${mediaType}-collection`, fixture.id, 'sources', {}],
     details,
   )
   try {

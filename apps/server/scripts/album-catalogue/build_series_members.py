@@ -63,13 +63,22 @@ def project(db):
             [kind, type_id, kind],
         ).fetchone()[0]
         print(f"{kind}: {rows:,} source members", flush=True)
-    db.execute("""
+    # Local credit matching accepts different join phrases between ordered names.
+    # Fold these phrases even inside artist names: overcounting possible owners
+    # keeps a rank open, whereas undercounting can assign it to the wrong album.
+    db.execute(r"""
+      CREATE TEMP MACRO folded_title(t) AS
+        trim(regexp_replace(lower(t), '[[:space:]\p{Z}\x{FEFF}]+', ' ', 'g'));
+      CREATE TEMP MACRO credit_key(t) AS
+        regexp_replace(regexp_replace(folded_title(t),
+          '\b(and|feat|featuring|ft|vs|with|x)\b\.?', '', 'g'),
+          '[ ,;&+/×]+', '', 'g');
       CREATE TEMP TABLE group_credit_title AS
-      SELECT lower(g.name) title, lower(c.name) artist, count(*)=1 AS unambiguous
+      SELECT folded_title(g.name) title, credit_key(c.name) artist, count(*)=1 AS unambiguous
       FROM release_group g JOIN artist_credit c ON c.id=g.artist_credit
-      SEMI JOIN (SELECT DISTINCT lower(title) title FROM roster WHERE kind='release_group') wanted
-        ON lower(g.name)=wanted.title
-      GROUP BY lower(g.name), lower(c.name)
+      SEMI JOIN (SELECT DISTINCT folded_title(title) title FROM roster WHERE kind='release_group') wanted
+        ON folded_title(g.name)=wanted.title
+      GROUP BY folded_title(g.name), credit_key(c.name)
     """)
 
 
@@ -80,7 +89,7 @@ def pages(db):
              coalesce(g.unambiguous, false)
       FROM series s LEFT JOIN roster r ON r.owner=s.id
       LEFT JOIN group_credit_title g ON
-        (CASE WHEN r.kind='release_group' THEN lower(r.title) END)=g.title AND lower(r.artist)=g.artist
+        (CASE WHEN r.kind='release_group' THEN folded_title(r.title) END)=g.title AND credit_key(r.artist)=g.artist
       ORDER BY s.gid,r.source_order,r.title,r.relation_id
     """)
     fields = (
@@ -127,7 +136,7 @@ def build(cache, output, source_revision):
         "link_attribute_text_value",
     )
     snapshot, files = fetch_source(cache, source_revision, tables)
-    revision = f"core-series-members-{snapshot}-{source_revision[:12]}-v1"
+    revision = f"core-series-members-{snapshot}-{source_revision[:12]}-v2"
     lane = output / LANE
     lane.mkdir(parents=True, exist_ok=True)
     with (

@@ -332,6 +332,25 @@ flowchart LR
 
 ### MusicBrainz series for an album
 
+Open **View complete source list** on a MusicBrainz collection to see the source entries in order, including their supplied ranks and artist credits. The same list opens directly from the series directory. A source row can exist before the corresponding album has a local match.
+
+```mermaid
+flowchart TD
+    A["Pinned release-group membership"] --> B{"Verified member of this saved collection?"}
+    B -->|Yes| C["Open the linked album"]
+    B -->|No| D{"Who claims the typed release-group ID?"}
+    D -->|One compatible album| E["Show reversible link and its ID evidence"]
+    D -->|Conflicting claims| F["Show the source row with Match open"]
+    D -->|No known owner| G{"Title and complete ordered artist credit unique in Core and locally?"}
+    G -->|Yes, compatible with saved decisions| H["Show reversible link and its credit evidence"]
+    G -->|No| F
+    E --> I["Undo match suppresses this rank and album pairing"]
+    H --> I
+    I --> F
+```
+
+The reversible lookup covers library and shadow albums and permits differences in release year. A dismissal, incompatible identifier or previous Undo can keep the match open. Undo applies to the selected source membership and album. The album, its provider identities and the other ranks retain their existing data. Reading the roster uses the pinned snapshot. [Roster reader](../apps/server/src/services/pinned-series-members.ts) · [Matching and Undo](../apps/server/src/services/musicbrainz-series-rank-matches.ts)
+
 Open **Collections → MusicBrainz series catalogue** to search the full series table from the pinned Core dump. Search by name, alias, disambiguation or MBID. **Series type** uses MusicBrainz’s published classification, including release groups, individual releases, recordings, podcasts, tours and awards. An **Open collection** link indicates that a corresponding collection exists in the app. Loading or browsing the reference catalogue creates no library or shadow items. MusicBrainz also maintains a separate feature for users’ personal collections. [MusicBrainz series](https://musicbrainz.org/doc/Series) · [MusicBrainz user collections](https://musicbrainz.org/doc/Collections)
 
 Open a series to follow its relationships in either direction. MusicBrainz records a “subseries” relationship from parent to child and a “part of” relationship from child to parent. The directory retains each edge, including multiple parents and ended relationships. Award ceremonies and other relationship types keep their own labels. Select the relationship label to open its definition on MusicBrainz. [Series relationship definitions](https://musicbrainz.org/relationships/series-series)
