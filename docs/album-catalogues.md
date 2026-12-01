@@ -41,7 +41,9 @@ An independent 1,000-entry synthetic album-key workload used 1,579 reads and 321
 
 ## Core series membership
 
-A saved MusicBrainz release or release-group series opens with its full pinned roster in the collection. Grid, List and Table show the source title, credit and rank. Search and sorting apply across the roster. **In library** restricts it to linked library albums. **Outside library** includes open matches and linked albums outside the library. The **No confirmed Spotify link** filter and its bulk lookup operate on saved collection albums. The series directory retains its own roster for any series.
+A MusicBrainz release or release-group series opens with its full pinned roster in Collections. Grid, List and Table show the source title, credit and series position. **Source number** preserves the literal MusicBrainz value, including a year, decimal, tie or text label. It may be absent. **Series position** counts occurrences in source order. The same album can occur more than once. The album badge’s evidence shows each source relationship, its link order and its original number alongside any stored collection position.
+
+Search and sorting apply across the roster. **In library** restricts it to linked library albums. **Outside library** includes open matches and linked albums outside the library. The **No confirmed Spotify link** filter and its bulk lookup operate on saved collection albums. The series catalogue retains its own roster for each entity type.
 
 Select a linked title to open the local album. **Linked album** opens its matching evidence and Undo action when available. Selecting an open match opens the source album inside Media Manager with its original rank, credit and pinned Core data. Its MusicBrainz link is a separate source action. Reading the collection leaves library membership and match decisions unchanged.
 
@@ -50,3 +52,35 @@ The album's **Collections** badges combine saved memberships with typed release 
 Collection rows prefer the local album's stored artwork and date. The pinned record supplies its original partial release date and may identify an edition with artwork in the Cover Art Archive. A positive availability flag provides a thumbnail reference. The image is served by the archive and a front image can be unavailable.
 
 The `series-members/` pack uses one key per 50-entry page, `series:<MBID>:<page>`. Its complete manifest must agree with the MusicBrainz directory's snapshot date and source revision. An empty series has an explicit first-page record. If the reader cannot find the requested page in the pinned pack, it reports the source list as unavailable. The collection's source count uses the first page without running album matching. Browsing and counting make no live MusicBrainz requests.
+
+### Bulk album-series import
+
+`apps/server/scripts/import-core-album-series.ts` runs the normal Core collection scan for an approved set of release-group and exact-release series. Configure the app database and `MUSICBRAINZ_CATALOGUE_DIRECTORY` through the usual runtime configuration. For queued work, the deployed worker must support pinned series imports. With `--process-now`, the CLI uses the current checkout and processes one job at a time under a direct database connection's lease. It checks the complete album identity pack and series roster pack before claiming a job.
+
+1. Run `plan` with `--eligibility`, `--plan`, `--revision`, `--mirror-commit` and `--snapshot-date`. The eligibility NDJSON contains one record per directory series with `seriesId`, `entityType`, `eligible` and `reason`. The command checks its coverage against the directory, reads the first pinned page for each eligible album series and writes a new plan file. It reports eligible, existing and empty series plus source rank and receipt counts.
+2. Run `canary` with the same `--eligibility` and `--plan` paths, `--group-canary <series ID>` and `--release-canary <series ID>`. Choose small, nonempty examples. After the worker finishes, run the command again to verify both stored source receipts, matching decisions and collection memberships. This reuses an existing successful publication from the same pin when the complete receipt set is present.
+3. Run `apply` with the same plan, eligibility and canary arguments. Use the returned `nextOffset` for the next window. `--limit` controls each queue window. Use `status` with the same plan and eligibility to verify the published windows. Rechecking a completed window leaves the same-pin publication intact. Inspect failed jobs before using `--retry` with their window.
+
+Pass `--process-now` with both `canary` and `apply` to publish and verify locally. `--parallel 4` overlaps job setup and source receipt staging while keeping album publication serial. Add `--all` to `apply --process-now` to continue through verified windows automatically. Resume at the last unfinished offset if the process is interrupted. The next local lease can recover its interrupted jobs and resume their retained scans. Create a fresh plan and verify both canaries again when changing the roster revision.
+
+Use `apply --process-now --batch-empty --empty-only --all` for the empty roster subset of the same plan. In this mode the offset counts only planned empty series. Use the same `--empty-only` flag with `status` when checking those offsets. Both ordinary canaries still come from the complete plan.
+
+`--batch-new-shadows` enables grouped publication for a bounded prefix of single-page series. The common matcher must prove that each member can create a new outside-library album. Series with protected decisions, possible local owners, repeated source identities or overlapping match keys continue through the normal jobs. Each published series keeps its own job and raw page receipt.
+
+After the normal group and release canaries pass, use a small window to exercise grouped publication.
+
+```sh
+pnpm --filter @repo/server exec tsx scripts/import-core-album-series.ts apply \
+  --eligibility "$eligibility" --plan "$plan" \
+  --group-canary "$group_canary" --release-canary "$release_canary" \
+  --process-now --parallel 4 --batch-new-shadows --offset "$offset" --limit 4
+
+pnpm --filter @repo/server exec tsx scripts/import-core-album-series.ts status \
+  --eligibility "$eligibility" --plan "$plan" --offset "$offset" --limit 4
+```
+
+`batchedShadows` counts series published through the grouped path. `verified` counts series with a completed job, publication and complete pinned receipt set. Use `nextOffset` to resume after the verified window. The edition address archive for the plan's snapshot is required when a window contains nonempty exact-release series.
+
+A grouped window defers while another transaction is writing to its identity inputs. Foreground imports retry such contention and resume staged pages when a regular publication detects that another writer claimed a proposed MusicBrainz identity. If the contention persists, `nextOffset` points to the unfinished window.
+
+Each queued job checks the pin before reading additional pages or publishing. The collection and membership decisions are saved together, with a retained raw Core response for each page. An empty eligible series saves a collection with a first-page receipt. Existing library identities, rank decisions and protected fields follow the same matching rules as the individual scan.

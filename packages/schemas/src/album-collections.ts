@@ -82,6 +82,7 @@ export type AlbumCollectionBrowseSort = z.infer<
 
 export const AlbumCollectionBrowseQuerySchema = CollectionQuerySchema.extend({
   ...CollectionBrowseFiltersSchema.shape,
+  includeLibraryMembership: z.enum(['true', 'false']).optional(),
   sortBy: AlbumCollectionBrowseSortSchema.default('name'),
 })
 export type AlbumCollectionBrowseQuery = z.infer<
@@ -97,6 +98,7 @@ export type AlbumCollectionBrowsePage = z.infer<
 
 export const AlbumCollectionSortSchema = z.enum([
   'position',
+  'sourceNumber',
   'title',
   'artists',
   'releaseDate',

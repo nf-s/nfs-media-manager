@@ -171,10 +171,41 @@ export async function readCollectionImportClaims(
   groupIds: string[],
 ) {
   const claims = new Map<string, Map<string, boolean>>()
-  if (!collectionId || !groupIds.length) return claims
+  if (!collectionId) return claims
+  return (
+    (
+      await readCollectionImportClaimsForScopes([
+        { collectionId, seriesId, groupIds },
+      ])
+    ).get(collectionId) ?? claims
+  )
+}
+
+export async function readCollectionImportClaimsForScopes(
+  scopes: readonly {
+    collectionId: string
+    seriesId: string
+    groupIds: readonly string[]
+  }[],
+) {
+  const requested = new Map<string, { seriesId: string; groups: Set<string> }>()
+  for (const { collectionId, seriesId, groupIds } of scopes) {
+    const entry = requested.get(collectionId) ?? {
+      seriesId,
+      groups: new Set<string>(),
+    }
+    for (const groupId of groupIds) entry.groups.add(groupId)
+    requested.set(collectionId, entry)
+  }
+  const claims = new Map<string, Map<string, Map<string, boolean>>>()
+  const groupIds = [
+    ...new Set([...requested.values()].flatMap(({ groups }) => [...groups])),
+  ]
+  if (!groupIds.length) return claims
   const rows = await db
     .select({
       member: playlistItem.mediaItemId,
+      collectionId: playlist.id,
       ...observationColumns,
     })
     .from(catalogObservation)
@@ -183,7 +214,9 @@ export async function readCollectionImportClaims(
       playlist,
       and(
         musicBrainzObservationCollection(),
-        eq(playlist.catalogExternalId, seriesId),
+        inArray(playlist.catalogExternalId, [
+          ...new Set(scopes.map(({ seriesId }) => seriesId)),
+        ]),
       ),
     )
     .leftJoin(
@@ -195,7 +228,7 @@ export async function readCollectionImportClaims(
     )
     .where(
       and(
-        eq(catalogObservation.subjectId, collectionId),
+        inArray(catalogObservation.subjectId, [...requested.keys()]),
         eq(catalogObservation.mediaItemId, catalogObservation.targetId),
         collectionMemberObservation(),
         inArray(
@@ -206,10 +239,19 @@ export async function readCollectionImportClaims(
     )
   for (const row of rows) {
     const proof = acceptedObservation(row)
-    if (!proof) continue
-    const owners = claims.get(proof.groupId) ?? new Map<string, boolean>()
+    const wanted = requested.get(row.collectionId)
+    if (
+      !proof ||
+      wanted?.seriesId !== row.seriesId ||
+      !wanted.groups.has(proof.groupId)
+    )
+      continue
+    const collection =
+      claims.get(row.collectionId) ?? new Map<string, Map<string, boolean>>()
+    const owners = collection.get(proof.groupId) ?? new Map<string, boolean>()
     owners.set(row.targetId, row.member !== null)
-    claims.set(proof.groupId, owners)
+    collection.set(proof.groupId, owners)
+    claims.set(row.collectionId, collection)
   }
   return claims
 }

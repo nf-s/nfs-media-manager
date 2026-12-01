@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type {
   AlbumCollectionGroup,
@@ -9,6 +9,7 @@ import type {
   PluginNormalizedResult,
 } from '@repo/media-plugin-sdk'
 import { coreSeriesCreditsMetadataKey } from '@repo/schemas/album-artist-credits'
+import { JsonValueSchema } from '@repo/schemas/common'
 import {
   coreSeriesAlbumMetadataKey,
   coreSeriesMemberDate,
@@ -24,9 +25,11 @@ import {
 } from '@/lib/album-match-identities'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { albumEvidenceTrackNames } from '@/lib/album-release-track-evidence'
+import { albumSeriesCreditKey } from '@/lib/album-series-candidate-keys'
 import type { db } from '@/lib/db'
 import { artistKeys, baseTitleKey, plainKey } from '@/lib/lastfm-album-matching'
 import { nativeCollectionId, parseOptionalDate } from '@/lib/media-utils'
+import { PinnedSeriesWriteConflict } from '@/lib/pinned-series-write-conflict'
 import { expandSourceTemplate } from '@/lib/source-navigation'
 import {
   album,
@@ -36,6 +39,7 @@ import {
   mediaCredit,
   mediaItem,
   mediaItemTag,
+  musicBrainzSeriesMatchVeto,
   playlist,
   playlistItem,
   providerReference,
@@ -61,8 +65,10 @@ import {
   type CatalogOccurrence,
 } from './catalog-discoveries'
 import {
+  coreReadFailed,
   discoveryCoreBasis,
   discoveryCoreBlocked,
+  discoveryCoreEvidence,
   recordDiscoveryCoreMatch,
   resolveCoreDiscoveries,
   withDiscoveryDetails,
@@ -75,6 +81,10 @@ import {
   readSeriesGroupMatchGuard,
   readSeriesRankVetoes,
 } from './musicbrainz-series-rank-matches'
+import {
+  readPinnedSeriesAddressOwners,
+  type PinnedSeriesAddressEvidence,
+} from './pinned-series-address-owners'
 import {
   lockTagWrites,
   providerTagOccurrence,
@@ -89,6 +99,7 @@ type PublishInput = {
   provider: string
   externalId: string
   jobId: string
+  pinnedImportRevision?: string
   pages: { page: CollectionScanPage; responseId: string }[]
   plugin: MediaProviderPlugin
 }
@@ -144,6 +155,27 @@ type Decision = {
   exact: boolean
   checked: { id: string; reason: string }[]
 }
+type SeriesAddressOwner = {
+  id: string
+  evidence: readonly PinnedSeriesAddressEvidence[]
+}
+
+const candidateReferenceSchema = z.object({
+  mediaItemId: z.string(),
+  provider: z.string(),
+  referenceType: z.string(),
+  externalId: z.string(),
+})
+const candidateEvidenceSchema = z.object({
+  credits: z.array(z.object({ id: z.string(), name: z.string() })),
+  references: z.array(
+    candidateReferenceSchema.extend({
+      metadata: z.record(z.string(), JsonValueSchema).nullable(),
+      isPrimary: z.boolean(),
+    }),
+  ),
+  overrides: z.array(candidateReferenceSchema),
+})
 
 function matchKey(title: string, names: readonly string[]) {
   return JSON.stringify([
@@ -287,6 +319,7 @@ async function readCandidates(
   groups: AlbumCollectionGroup[],
   exactIds: string[],
   pinned?: boolean,
+  readOnly = false,
 ) {
   const candidates = new Map<string, Candidate>()
   if (!groups.length) return candidates
@@ -300,14 +333,12 @@ async function readCandidates(
       ),
     ),
   ]
-  // SQL scopes the candidate read to the credited artists. The shared JS title
-  // key handles edition text and diacritics before any album rows are locked.
-  const nameKey = (
-    name: typeof artist.name | typeof mediaCredit.creditedAs,
-  ) => sql`
-    regexp_replace(trim(regexp_replace(replace(regexp_replace(
-      lower(regexp_replace(normalize(${name}, NFKD), ${'[\u0300-\u036f]+'}, '', 'g')),
-      ${"['’‘´\u0060]"}, '', 'g'), '&', ' and '), '[^[:alnum:]]+', ' ', 'g')), '^the ', '')`
+  const albumCredit = and(
+    eq(mediaItem.mediaType, 'album'),
+    sql`${mediaCredit.role} = 'artist'`,
+    selectable,
+  )
+  // Separate indexed credit branches before applying the shared edition title key.
   const plausible = names.length
     ? await tx
         .selectDistinct({ id: mediaItem.id, title: mediaItem.title })
@@ -316,14 +347,22 @@ async function readCandidates(
         .innerJoin(mediaItem, eq(mediaItem.id, mediaCredit.mediaItemId))
         .where(
           and(
-            eq(mediaItem.mediaType, 'album'),
-            eq(mediaCredit.role, 'artist'),
-            selectable,
-            or(
-              sql`${nameKey(artist.name)} = any(${sql.param(names)}::text[])`,
-              sql`${nameKey(mediaCredit.creditedAs)} = any(${sql.param(names)}::text[])`,
-            ),
+            albumCredit,
+            sql`${albumSeriesCreditKey(artist.name)} = any(${sql.param(names)}::text[])`,
           ),
+        )
+        .union(
+          tx
+            .select({ id: mediaItem.id, title: mediaItem.title })
+            .from(mediaCredit)
+            .innerJoin(mediaItem, eq(mediaItem.id, mediaCredit.mediaItemId))
+            .where(
+              and(
+                albumCredit,
+                sql`${mediaCredit.creditedAs} is not null`,
+                sql`${albumSeriesCreditKey(mediaCredit.creditedAs)} = any(${sql.param(names)}::text[])`,
+              ),
+            ),
         )
     : []
   const plausibleIds = plausible
@@ -344,7 +383,31 @@ async function readCandidates(
         ),
       ),
     )
-  const rows = await tx
+  const byTitle = tx
+    .select({ id: mediaItem.id })
+    .from(mediaItem)
+    .where(
+      and(
+        eq(mediaItem.mediaType, 'album'),
+        selectable,
+        inArray(
+          sql`lower(trim(regexp_replace(${mediaItem.title}, '[[:space:]]+', ' ', 'g')))`,
+          titles,
+        ),
+      ),
+    )
+  const candidateIds = tx.$with('collection_scan_candidates').as(
+    tx
+      .select({ id: mediaItem.id })
+      .from(mediaItem)
+      .where(
+        inArray(mediaItem.id, [...new Set([...exactIds, ...plausibleIds])]),
+      )
+      .union(explicit)
+      .union(byTitle),
+  )
+  const scopedCandidates = tx
+    .with(candidateIds)
     .select({
       id: mediaItem.id,
       title: mediaItem.title,
@@ -354,74 +417,46 @@ async function readCandidates(
       editionOfId: album.editionOfId,
       visible: sql<boolean>`${selectable}`,
     })
-    .from(mediaItem)
+    .from(candidateIds)
+    .innerJoin(mediaItem, eq(mediaItem.id, candidateIds.id))
     .innerJoin(album, eq(album.mediaItemId, mediaItem.id))
     .leftJoin(catalogMediaAlias, eq(catalogMediaAlias.aliasId, mediaItem.id))
     .where(
       and(
         eq(mediaItem.mediaType, 'album'),
         sql`${catalogMediaAlias.aliasId} is null`,
-        or(
-          inArray(mediaItem.id, [...new Set([...exactIds, ...plausibleIds])]),
-          inArray(mediaItem.id, explicit),
-          and(
-            selectable,
-            inArray(
-              sql`lower(trim(regexp_replace(${mediaItem.title}, '[[:space:]]+', ' ', 'g')))`,
-              titles,
-            ),
-          ),
-        ),
       ),
     )
     .orderBy(asc(mediaItem.id))
-    .for('update', { of: mediaItem })
+  const rows = await (readOnly
+    ? scopedCandidates
+    : scopedCandidates.for('update', { of: mediaItem }))
   const ids = rows.map(({ id }) => id)
   if (!ids.length) return candidates
-  const credits = await tx
-    .select({
-      id: mediaCredit.mediaItemId,
-      name: sql<string>`coalesce(${mediaCredit.creditedAs}, ${artist.name})`,
-    })
-    .from(mediaCredit)
-    .innerJoin(artist, eq(artist.id, mediaCredit.artistId))
-    .where(
-      and(
-        inArray(mediaCredit.mediaItemId, ids),
-        eq(mediaCredit.role, 'artist'),
-      ),
-    )
-    .orderBy(asc(mediaCredit.billingOrder), asc(artist.name))
   const providers = [
     provider,
     ...releaseSource.options,
     ...(pinned ? ['musicbrainz-core'] : []),
   ]
-  const references = await tx
-    .select()
-    .from(providerReference)
-    .where(
-      and(
-        inArray(providerReference.mediaItemId, ids),
-        or(
-          inArray(providerReference.provider, providers),
-          eq(providerReference.referenceType, 'spotify'),
-        ),
-      ),
-    )
-  const overrides = await tx
-    .select()
-    .from(providerReferenceOverride)
-    .where(
-      and(
-        inArray(providerReferenceOverride.mediaItemId, ids),
-        inArray(providerReferenceOverride.provider, providers),
-      ),
-    )
-    .orderBy(
-      asc(providerReferenceOverride.createdAt),
-      asc(providerReferenceOverride.id),
-    )
+  const evidence = await tx.execute(sql`
+    with requested as (select unnest(${sql.param(ids)}::text[]) as id)
+    select
+      coalesce((select jsonb_agg(jsonb_build_object('id', c.media_item_id, 'name', coalesce(c.credited_as, a.name))
+        order by c.billing_order, a.name)
+        from requested join media_credit c on c.media_item_id = requested.id and c.role = 'artist'
+        join artist a on a.id = c.artist_id), '[]'::jsonb) as credits,
+      coalesce((select jsonb_agg(jsonb_build_object('mediaItemId', r.media_item_id, 'provider', r.provider,
+        'referenceType', r.reference_type, 'externalId', r.external_id, 'metadata', r.metadata, 'isPrimary', r.is_primary))
+        from requested join provider_reference r on r.media_item_id = requested.id
+        where r.provider = any(${sql.param(providers)}::text[]) or r.reference_type = 'spotify'), '[]'::jsonb) as references,
+      coalesce((select jsonb_agg(jsonb_build_object('mediaItemId', o.media_item_id, 'provider', o.provider,
+        'referenceType', o.reference_type, 'externalId', o.external_id) order by o.created_at, o.id)
+        from requested join provider_reference_override o on o.media_item_id = requested.id
+        where o.provider = any(${sql.param(providers)}::text[])), '[]'::jsonb) as overrides
+  `)
+  const { credits, references, overrides } = candidateEvidenceSchema.parse(
+    evidence.rows[0],
+  )
   const rejections = await readAlbumMatchRejectionsForItems(tx, ids)
   for (const row of rows)
     candidates.set(row.id, {
@@ -502,6 +537,20 @@ function verify(
   }
 }
 
+function verifyPinnedAddressOwner(
+  plugin: MediaProviderPlugin,
+  group: AlbumCollectionGroup,
+  candidate: Candidate,
+) {
+  const result = verify(plugin, group, candidate, true)
+  return result.matched
+    ? {
+        matched: true,
+        reason: 'The source address, title and credited artists agree.',
+      }
+    : result
+}
+
 function decide(
   plugin: MediaProviderPlugin,
   provider: string,
@@ -512,6 +561,7 @@ function decide(
   named: readonly Candidate[],
   candidates: Map<string, Candidate>,
   core?: GroupEntry['core'],
+  addressOwner?: SeriesAddressOwner,
 ): Decision {
   const checked: Decision['checked'] = []
   const review = (reason: string, useReference: boolean): Decision => ({
@@ -627,12 +677,16 @@ function decide(
       return false
     }
     const result =
-      provider === 'musicbrainz' && exact && (type === 'release-group' || core)
-        ? {
-            matched: true,
-            reason: `The saved MusicBrainz ${type} ID matches.`,
-          }
-        : verify(plugin, group, candidate, exact)
+      addressOwner?.id === candidate.id
+        ? verifyPinnedAddressOwner(plugin, group, candidate)
+        : provider === 'musicbrainz' &&
+            exact &&
+            (type === 'release-group' || core)
+          ? {
+              matched: true,
+              reason: `The saved MusicBrainz ${type} ID matches.`,
+            }
+          : verify(plugin, group, candidate, exact)
     checked.push({ id: candidate.id, reason: result.reason })
     const knownDiscovery =
       exact &&
@@ -696,10 +750,50 @@ function sourceUrl(input: PublishInput, id: string, name: string) {
 
 async function claimCollection(tx: Transaction, input: PublishInput) {
   const first = input.pages[0]?.page
+  if (first && input.pinnedImportRevision) {
+    const identity = and(
+      eq(playlist.kind, 'collection'),
+      eq(playlist.catalogProvider, input.provider),
+      eq(playlist.catalogExternalId, input.externalId),
+    )
+    const values = {
+      checkedAt: new Date(),
+      snapshotId: input.scanId ?? input.jobId,
+    }
+    const [claimed] =
+      input.collectionId ===
+      nativeCollectionId(input.provider, input.externalId)
+        ? await tx
+            .insert(playlist)
+            .values({
+              id: input.collectionId,
+              kind: 'collection',
+              name: first.name,
+              catalogProvider: input.provider,
+              catalogExternalId: input.externalId,
+              ...values,
+            })
+            .onConflictDoUpdate({
+              target: playlist.id,
+              set: values,
+              setWhere: identity,
+            })
+            .returning({ id: playlist.id })
+        : await tx
+            .update(playlist)
+            .set(values)
+            .where(and(eq(playlist.id, input.collectionId), identity))
+            .returning({ id: playlist.id })
+    if (!claimed)
+      throw new Error(
+        'The selected collection no longer has the verified source identity.',
+      )
+    return
+  }
   if (
     first &&
     input.provider === 'discogs' &&
-    input.collectionId === nativeCollectionId('discogs', input.externalId)
+    input.collectionId === nativeCollectionId(input.provider, input.externalId)
   ) {
     await tx
       .insert(playlist)
@@ -707,7 +801,7 @@ async function claimCollection(tx: Transaction, input: PublishInput) {
         id: input.collectionId,
         kind: 'collection',
         name: first.name,
-        catalogProvider: 'discogs',
+        catalogProvider: input.provider,
         catalogExternalId: input.externalId,
         addedToLibrary: true,
       })
@@ -803,31 +897,25 @@ async function replayCounts(tx: Transaction, input: PublishInput) {
     inArray(catalogObservation.provider, [input.provider, 'musicbrainz-core']),
     eq(catalogObservation.relationshipRole, 'published-scan'),
   )
-  const [prior] = await tx
-    .select({ details: catalogObservation.details })
-    .from(catalogObservation)
-    .where(
-      and(
-        publication,
-        eq(catalogObservation.jobId, input.jobId),
-        eq(catalogObservation.operation, sourceOperation),
-      ),
-    )
-    .limit(1)
-  if (prior) return countsSchema.parse(prior.details?.counts)
-  const [later] = await tx
-    .select({ id: catalogObservation.id })
+  const sameJob = sql<boolean>`${catalogObservation.jobId} = ${input.jobId}`
+  const [previous] = await tx
+    .select({ details: catalogObservation.details, sameJob })
     .from(catalogObservation)
     .innerJoin(scrapeJob, eq(scrapeJob.id, catalogObservation.jobId))
     .where(
       and(
         publication,
-        sql`(${scrapeJob.createdAt}, ${scrapeJob.id}) > (
-      select j.created_at, j.id from scrape_job j where j.id = ${input.jobId})`,
+        or(
+          and(sameJob, eq(catalogObservation.operation, sourceOperation)),
+          sql`(${scrapeJob.createdAt}, ${scrapeJob.id}) > (
+            select j.created_at, j.id from scrape_job j where j.id = ${input.jobId})`,
+        ),
       ),
     )
+    .orderBy(desc(sameJob))
     .limit(1)
-  if (later)
+  if (previous?.sameJob) return countsSchema.parse(previous.details?.counts)
+  if (previous)
     throw new Error(
       'A newer scan for this collection has already been published.',
     )
@@ -1121,47 +1209,28 @@ function pinnedObservation(
   }
 }
 
-async function retainPinnedShadowEvidence(
-  tx: Transaction,
-  entries: (GroupEntry & { id: string })[],
-) {
-  const evidence = entries.flatMap(({ id, core }) => {
-    if (!core) return []
-    const { member, revision, snapshotDate, mirrorCommit } = core
-    const groupId =
-      member.entityType === 'release_group' ? member.id : member.groupId
-    if (!groupId || !member.artistCredits?.length) return []
-    const pin = { revision, snapshotDate, mirrorCommit }
-    return [
-      {
-        id,
-        data: {
-          [coreSeriesCreditsMetadataKey]: {
-            ...pin,
-            credits: member.artistCredits,
-          },
-          [coreSeriesAlbumMetadataKey]: {
-            ...pin,
-            groupId,
-            ...(member.entityType === 'release'
-              ? { releaseId: member.id }
-              : {}),
-            releaseDate: member.releaseDate,
-            coverArtReleaseId: member.coverArtReleaseId,
-            appliedReleaseDate: Boolean(coreSeriesMemberDate(member)),
-          },
-        },
-      },
-    ]
-  })
-  for (let start = 0; start < evidence.length; start += batchSize)
-    await tx.execute(sql`
-      update media_item as item
-      set metadata = coalesce(item.metadata, '{}'::jsonb) || source.data
-      from jsonb_to_recordset(${JSON.stringify(evidence.slice(start, start + batchSize))}::jsonb)
-        as source(id text, data jsonb)
-      where source.id = item.id and not item.in_library
-    `)
+function pinnedShadowEvidence(
+  core: GroupEntry['core'],
+): Record<string, JsonValue> | undefined {
+  if (!core) return
+  const { member, revision, snapshotDate, mirrorCommit } = core
+  const groupId =
+    member.entityType === 'release_group' ? member.id : member.groupId
+  if (!groupId || !member.artistCredits?.length) return
+  const pin = { revision, snapshotDate, mirrorCommit }
+  return {
+    [coreSeriesCreditsMetadataKey]: { ...pin, credits: member.artistCredits },
+    [coreSeriesAlbumMetadataKey]: {
+      ...pin,
+      groupId,
+      ...(member.entityType === 'release' ? { releaseId: member.id } : {}),
+      ...(member.releaseDate ? { releaseDate: member.releaseDate } : {}),
+      ...(member.coverArtReleaseId
+        ? { coverArtReleaseId: member.coverArtReleaseId }
+        : {}),
+      appliedReleaseDate: Boolean(coreSeriesMemberDate(member)),
+    },
+  }
 }
 
 async function planAlbums(
@@ -1169,6 +1238,7 @@ async function planAlbums(
   input: PublishInput,
   type: string,
   releases: GroupEntry[],
+  readOnly = false,
 ) {
   const { provider, collectionId, jobId, plugin } = input
   const representations = new Map(
@@ -1200,6 +1270,15 @@ async function planAlbums(
     return owned && !owned.references.size && !owned.blocked.size
   })
   const core = await resolveCoreDiscoveries(tx, unresolved)
+  if (input.pinnedImportRevision && coreReadFailed(tx))
+    throw new Error('The pinned album identity catalogue could not be read.')
+  const pinnedEntries = releases.flatMap(({ core }) => (core ? [core] : []))
+  const addresses = pinnedEntries.length
+    ? await readPinnedSeriesAddressOwners(tx, pinnedEntries)
+    : new Map<
+        number,
+        { owners: readonly SeriesAddressOwner[]; blocked: boolean }
+      >()
   const exact = [
     ...new Set(
       [...native.values()].flatMap((match) => [
@@ -1213,8 +1292,15 @@ async function planAlbums(
     provider,
     type,
     releases.map(({ group }) => group),
-    [...exact, ...[...core.values()].map((match) => match.id)],
+    [
+      ...exact,
+      ...[...core.values()].map((match) => match.id),
+      ...[...addresses.values()].flatMap(({ owners }) =>
+        owners.map(({ id }) => id),
+      ),
+    ],
     Boolean(input.pages[0]?.page.core),
+    readOnly,
   )
   if (plugin.verifyAlbumCollectionMatch) await loadReleaseHints(tx, candidates)
   const named = new Map<string, Candidate[]>()
@@ -1253,6 +1339,20 @@ async function planAlbums(
         ...(explicit.get(group.externalId) ?? []),
       ]),
     ]
+    const scopedAddresses = entry.core
+      ? addresses.get(entry.core.member.relationId)
+      : undefined
+    const addressOwner =
+      !ids.length && scopedAddresses?.owners.length === 1
+        ? scopedAddresses.owners[0]
+        : undefined
+    const addressConflict =
+      !ids.length &&
+      Boolean(
+        scopedAddresses?.blocked ||
+        (scopedAddresses?.owners.length ?? 0) > 1 ||
+        (addressOwner && suggested && addressOwner.id !== suggested.id),
+      )
     const namedCandidates = [
       ...new Set(
         searchKeys(group.title, group.artists).flatMap(
@@ -1280,32 +1380,53 @@ async function planAlbums(
         JSON.stringify(
           namedCandidates[0]?.display.artists.map(albumNameKey),
         ) === JSON.stringify(group.artists.map(albumNameKey)))
-    const decision = decide(
-      plugin,
-      provider,
-      type,
-      group,
-      !ids.length && suggested && allowCoreInference ? [suggested.id] : ids,
-      blocked,
-      allowText ? namedCandidates : [],
-      candidates,
-      entry.core,
-    )
+    const decision = addressConflict
+      ? {
+          review: true,
+          exact: false,
+          useReference: false,
+          reason: 'The pinned source addresses have conflicting local owners.',
+          checked:
+            scopedAddresses?.owners.slice(0, 20).map(({ id }) => ({
+              id,
+              reason: 'The scoped source address needs a decision.',
+            })) ?? [],
+        }
+      : decide(
+          plugin,
+          provider,
+          type,
+          group,
+          addressOwner
+            ? [addressOwner.id]
+            : !ids.length && suggested && allowCoreInference
+              ? [suggested.id]
+              : ids,
+          blocked,
+          allowText ? namedCandidates : [],
+          candidates,
+          entry.core,
+          addressOwner,
+        )
     // A corroborated identity outranks unrelated same-name albums, but stays
     // subject to the check against other rows of the same collection.
     return {
       ...entry,
+      addressOwner,
       newPinnedShadow:
         Boolean(entry.core?.member.artistCredits?.length) &&
         (type === 'release-group' || Boolean(entry.core?.member.groupId)) &&
         ids.length === 0 &&
         !suggested &&
+        !addressOwner &&
+        !addressConflict &&
         !blocked &&
         !hasPlausibleParent &&
         namedCandidates.length === 0 &&
         unknownCredits.length === 0,
-      decision:
-        hasPlausibleParent && !decision.candidate
+      decision: addressConflict
+        ? decision
+        : hasPlausibleParent && !decision.candidate
           ? {
               ...decision,
               reason: 'The saved release group needs an exact edition match.',
@@ -1333,7 +1454,7 @@ async function planAlbums(
                     })),
                 ],
               }
-            : !ids.length && suggested && allowCoreInference
+            : !addressOwner && !ids.length && suggested && allowCoreInference
               ? { ...decision, exact: false }
               : decision,
     }
@@ -1418,6 +1539,58 @@ const existingAlbumRows = z.array(
   }),
 )
 
+/** Keep a newly claimed native identity vacant through the insert. An ordinary
+ * Album edit can assign this identity without taking the catalogue lock. */
+async function assertUnclaimedPinnedShadowIdentities(
+  tx: Transaction,
+  rows: readonly GroupEntry[],
+  type: string,
+) {
+  if (!rows.length) return
+  try {
+    await tx.execute(
+      sql`lock table provider_reference, provider_reference_override in share row exclusive mode nowait`,
+    )
+  } catch (cause) {
+    const unavailable = z.object({ code: z.literal('55P03') })
+    if (
+      !(cause instanceof Error && unavailable.safeParse(cause.cause).success) &&
+      !unavailable.safeParse(cause).success
+    )
+      throw cause
+    throw new PinnedSeriesWriteConflict(
+      'An album identity was being updated. Retry the pinned scan.',
+      { cause },
+    )
+  }
+  const targets = rows.flatMap(({ group, core }) => [
+    { type, id: group.externalId },
+    ...(type === 'release' && core?.member.groupId
+      ? [{ type: 'release-group', id: core.member.groupId }]
+      : []),
+  ])
+  const result = await tx.execute(sql`
+    with requested as (select distinct * from jsonb_to_recordset(${JSON.stringify(targets)}::jsonb) as x(type text, id text))
+    select exists (
+      select from requested k join provider_reference r
+        on r.provider = 'musicbrainz' and r.reference_type = k.type and lower(btrim(r.external_id)) = k.id
+      join media_item m on m.id = r.media_item_id and m.media_type = 'album'
+      union all
+      select from requested k join provider_reference_override r
+        on r.provider = 'musicbrainz' and r.reference_type = k.type and lower(btrim(r.external_id)) = k.id
+      join media_item m on m.id = r.media_item_id and m.media_type = 'album'
+      where not exists (select from provider_reference_override newer
+        where newer.media_item_id = r.media_item_id and newer.provider = r.provider
+          and newer.reference_type in ('release', 'release-group')
+          and (newer.created_at, newer.id) > (r.created_at, r.id))
+    ) as owned
+  `)
+  if (z.object({ owned: z.boolean() }).parse(result.rows[0]).owned)
+    throw new PinnedSeriesWriteConflict(
+      'The catalogue acquired this native album identity. Retry the pinned scan.',
+    )
+}
+
 async function readExistingAlbums(tx: Transaction, ids: string[]) {
   if (!ids.length) return []
   return existingAlbumRows.parse(
@@ -1463,6 +1636,283 @@ async function pinnedImportVetoes(
   )
 }
 
+export function pinnedAlbumSeriesPublications(input: {
+  collectionId: string
+  jobId: string
+  responseId: string
+  source: { externalId: string; name: string; url: string | null }
+  pinned: CoreCollectionPage
+  counts: z.infer<typeof countsSchema>
+}): CatalogOccurrence[] {
+  const { collectionId, pinned, jobId, responseId, source, counts } = input
+  return ['published-scan', 'series-import'].map((relationshipRole) => ({
+    target: { kind: 'collection', id: collectionId },
+    origin: {
+      provider: 'musicbrainz-core',
+      operation: coreOperation,
+      jobId,
+      importId: jobId,
+      responseId,
+      subjectKind: 'collection',
+      subjectId: collectionId,
+      relationshipRole,
+      occurrenceKey: source.externalId,
+      details: {
+        counts,
+        ...source,
+        source: coreSource,
+        revision: pinned.revision,
+        snapshotDate: pinned.snapshotDate,
+        mirrorCommit: pinned.mirrorCommit,
+      },
+    },
+  }))
+}
+
+export type PinnedSeriesBatchClaim = {
+  collectionId: string
+  jobId: string
+  page: CollectionScanPage
+  responseId: string
+}
+
+type NewSeriesShadow = {
+  media: CatalogMedia
+  id: string
+  initialMetadata: Record<string, JsonValue> | undefined
+  membership: typeof playlistItem.$inferInsert
+  reference: NonNullable<ReturnType<typeof catalogReferenceValues>>
+  occurrence: CatalogOccurrence
+}
+
+/** Use the normal matcher with conservative union evidence. Only the prefix
+ * whose albums are all independent and genuinely new may publish in this batch. */
+export async function planIndependentPinnedSeriesShadows(
+  tx: Transaction,
+  claims: readonly PinnedSeriesBatchClaim[],
+  plugin: MediaProviderPlugin,
+  readOnly = false,
+) {
+  const output = new Map<string, NewSeriesShadow[]>()
+  const scopes = new Map<string, PinnedSeriesBatchClaim>()
+  const nativeMedia = new Map<string, PinnedSeriesBatchClaim>()
+  const entries = new Map<string, GroupEntry[]>()
+  const sources = new Map<AlbumCollectionGroup, PinnedSeriesBatchClaim>()
+  const accepted: PinnedSeriesBatchClaim[] = []
+  let ranks = 0
+  for (const claim of claims) {
+    const { core, groups, referenceType } = claim.page
+    if (
+      !core ||
+      claim.page.pages !== 1 ||
+      ranks + groups.length > 60 ||
+      !groups.length ||
+      new Set(groups.map((group) => group.externalId)).size !== groups.length
+    )
+      break
+    const rowEntries: GroupEntry[] = []
+    const members = new Set<string>()
+    const keys = new Set<string>()
+    const native = new Set<string>()
+    for (const [index, group] of groups.entries()) {
+      const member = core.roster.members[index]
+      if (!member || member.id !== group.externalId || !group.title) break
+      members.add(`${referenceType}:${member.relationId}`)
+      const own = `${referenceType}:${member.id}`
+      native.add(own)
+      keys.add(own)
+      keys.add(`rank:${referenceType}:${member.relationId}`)
+      if (member.groupId) keys.add(`release-group:${member.groupId}`)
+      keys.add(`title:${albumNameKey(group.title)}`)
+      keys.add(`base:${baseTitleKey(group.title)}`)
+      rowEntries.push({
+        group,
+        page: 1,
+        position: group.position ?? index + 1,
+        responseId: claim.responseId,
+        core: {
+          member,
+          revision: core.revision,
+          snapshotDate: core.snapshotDate,
+          mirrorCommit: core.mirrorCommit,
+        },
+      })
+    }
+    if (
+      members.size !== groups.length ||
+      rowEntries.length !== groups.length ||
+      [...keys].some((key) => scopes.has(key))
+    )
+      break
+    for (const key of keys) scopes.set(key, claim)
+    for (const key of native) nativeMedia.set(key, claim)
+    const pool = entries.get(referenceType) ?? []
+    pool.push(...rowEntries)
+    entries.set(referenceType, pool)
+    for (const row of rowEntries) sources.set(row.group, claim)
+    accepted.push(claim)
+    ranks += groups.length
+  }
+  if (!accepted.length) return output
+  const vetoed = await tx
+    .selectDistinct({ id: musicBrainzSeriesMatchVeto.seriesId })
+    .from(musicBrainzSeriesMatchVeto)
+    .where(
+      inArray(
+        musicBrainzSeriesMatchVeto.seriesId,
+        accepted.map(({ page }) => page.externalId),
+      ),
+    )
+  const fallback = new Set(vetoed.map(({ id }) => id))
+  const shadowOwners = new Map<string, string>()
+  for (const [type, members] of entries) {
+    const first = accepted.find(({ page }) => page.referenceType === type)
+    if (!first) continue
+    const rows = await planAlbums(
+      tx,
+      {
+        ...first,
+        externalId: first.page.externalId,
+        provider: 'musicbrainz',
+        plugin,
+        pinnedImportRevision: first.page.core?.revision,
+        pages: [{ page: first.page, responseId: first.responseId }],
+      },
+      type,
+      members,
+      readOnly,
+    )
+    const existing = new Set(
+      (
+        await readExistingAlbums(
+          tx,
+          rows.map(({ id }) => id),
+        )
+      ).map(({ id }) => id),
+    )
+    for (const row of rows) {
+      const source = sources.get(row.group)
+      if (!source || !row.core)
+        throw new Error('A batch album has no source scope.')
+      const externalId = source.page.externalId
+      const proof = discoveryCoreEvidence(row.representation)
+      const closure = [
+        ...(proof?.identities
+          .filter((identity) => identity.provider === 'musicbrainz')
+          .map(
+            ({ referenceType, externalId }) => `${referenceType}:${externalId}`,
+          ) ?? []),
+        ...(proof?.redirects?.flatMap(
+          ({ referenceType, externalId, canonicalId }) => [
+            `${referenceType}:${externalId}`,
+            `${referenceType}:${canonicalId}`,
+          ],
+        ) ?? []),
+      ]
+      const related = closure.flatMap((key) => {
+        const other = nativeMedia.get(key)
+        return other && other !== source ? [other.page.externalId] : []
+      })
+      if (related.length) {
+        fallback.add(externalId)
+        for (const id of related) fallback.add(id)
+      }
+      if (
+        !row.newPinnedShadow ||
+        row.decision.candidate ||
+        row.addressOwner ||
+        existing.has(row.id) ||
+        !row.media.externalId
+      ) {
+        fallback.add(externalId)
+        continue
+      }
+      const reference = catalogReferenceValues(row.id, row.media)
+      if (!reference) {
+        fallback.add(externalId)
+        continue
+      }
+      const previous = shadowOwners.get(row.id)
+      if (previous) {
+        fallback.add(previous)
+        fallback.add(externalId)
+        continue
+      }
+      shadowOwners.set(row.id, externalId)
+      const series = output.get(externalId) ?? []
+      series.push({
+        id: row.id,
+        media: row.media,
+        initialMetadata: pinnedShadowEvidence(row.core),
+        reference,
+        membership: {
+          playlistId: source.collectionId,
+          mediaItemId: row.id,
+          position: row.position,
+          admitsToLibrary: false,
+        },
+        occurrence: {
+          target: { kind: 'album', id: row.id },
+          origin: {
+            ...row.origin,
+            jobId: source.jobId,
+            importId: source.jobId,
+            subjectId: source.collectionId,
+            details: {
+              decision: 'newShadow',
+              reason:
+                'No plausible saved album owns the pinned MusicBrainz identity.',
+              needsReview: false,
+              spotifyAlbumId: null,
+              candidates: row.decision.checked.slice(0, 20),
+              candidateCount: row.decision.checked.length,
+              ...pinnedObservation(row.core, externalId, 'newShadow', row.id),
+              createdMembership: true,
+              ...groupEvidence(row.group),
+            },
+          },
+        },
+      })
+      output.set(externalId, series)
+    }
+  }
+  let stop = false
+  for (const { page } of accepted) {
+    if (
+      fallback.has(page.externalId) ||
+      output.get(page.externalId)?.length !== page.groups.length
+    )
+      stop = true
+    if (stop) output.delete(page.externalId)
+  }
+  return output
+}
+
+export async function saveIndependentPinnedSeriesShadows(
+  tx: Transaction,
+  rows: NewSeriesShadow[],
+) {
+  if (!rows.length) return
+  await writeOutsideCatalogMedia(tx, rows)
+  await tx
+    .insert(providerReference)
+    .values(rows.map(({ reference }) => reference))
+    .onConflictDoNothing()
+  const inserted = await tx
+    .insert(playlistItem)
+    .values(rows.map(({ membership }) => membership))
+    .onConflictDoNothing()
+    .returning({ id: playlistItem.mediaItemId })
+  if (inserted.length !== rows.length)
+    throw new Error(
+      'A preplanned source album already has a collection membership.',
+    )
+  await observeCatalogOccurrences(
+    tx,
+    rows.map(({ occurrence }) => occurrence),
+  )
+}
+
 /** Publish a complete scan in the same transaction as its task result. */
 export async function publishAlbumCollectionScan(
   tx: Transaction,
@@ -1476,6 +1926,11 @@ export async function publishAlbumCollectionScan(
   if (
     !first ||
     provider !== plugin.manifest.id ||
+    (input.pinnedImportRevision &&
+      (provider !== 'musicbrainz' ||
+        pages.some(
+          ({ page }) => page.core?.revision !== input.pinnedImportRevision,
+        ))) ||
     pages.some(
       ({ page }) =>
         page.externalId !== externalId ||
@@ -1633,7 +2088,7 @@ export async function publishAlbumCollectionScan(
     await observeCatalogOccurrences(tx, observations)
     return counts
   }
-  if (provider === 'musicbrainz') {
+  if (provider === 'musicbrainz' && !input.pinnedImportRevision) {
     await tx
       .update(playlist)
       .set(
@@ -1686,12 +2141,15 @@ export async function publishAlbumCollectionScan(
               ? row.group.externalId
               : row.core?.member.groupId
           const tier =
-            first.referenceType === 'release'
+            first.referenceType === 'release' || row.addressOwner
               ? 'import'
               : row.decision.exact
                 ? 'exact'
                 : 'credit'
-          if (groupId && mayAttach?.(row.id, groupId, tier)) return true
+          const releaseId =
+            first.referenceType === 'release' ? row.group.externalId : undefined
+          if (groupId && mayAttach?.(row.id, groupId, tier, releaseId))
+            return true
           row.decision = {
             ...row.decision,
             review: true,
@@ -1744,13 +2202,22 @@ export async function publishAlbumCollectionScan(
       known.set(row.id, row)
     }
   const newShadows = applicable.filter(({ id }) => !known.has(id))
+  if (pinned)
+    await assertUnclaimedPinnedShadowIdentities(
+      tx,
+      newShadows,
+      first.referenceType,
+    )
   for (let start = 0; start < newShadows.length; start += batchSize)
     await writeOutsideCatalogMedia(
       tx,
-      newShadows.slice(start, start + batchSize),
+      newShadows.slice(start, start + batchSize).map(({ id, media, core }) => ({
+        id,
+        media,
+        initialMetadata: pinnedShadowEvidence(core),
+      })),
     )
-  if (pinned) await retainPinnedShadowEvidence(tx, newShadows)
-  else {
+  if (!pinned) {
     for (const row of applicable)
       if (row.decision.useReference)
         await recordDiscoveryCoreMatch(tx, row.representation, row.id, jobId)
@@ -1802,102 +2269,98 @@ export async function publishAlbumCollectionScan(
     url: sourceUrl(input, externalId, first.name),
   }
   const createdMemberships = await refreshMemberships(tx, input, applicable)
-  for (let start = 0; start < applicable.length; start += batchSize) {
-    const observations: CatalogOccurrence[] = applicable
-      .slice(start, start + batchSize)
-      .map(({ id, origin, group, decision, representation, core }) => {
-        const basis = discoveryCoreBasis(representation, id)
-        const relationIds = [...(ranks?.get(group.externalId) ?? [])]
-        const outcome = known.get(id)?.inLibrary
-          ? 'matchedLibrary'
-          : known.has(id)
-            ? 'reusedShadow'
-            : 'newShadow'
-        counts[outcome]++
-        if (decision.review) counts.needsReview++
-        return {
-          target: { kind: 'album', id },
-          origin: {
-            ...origin,
-            details: {
-              decision: outcome,
-              ...(basis && { musicbrainzCore: basis }),
-              reason: decision.reason,
-              needsReview: decision.review,
-              spotifyAlbumId: decision.candidate?.spotifyId ?? null,
-              candidates: decision.checked.slice(0, 20),
-              candidateCount: decision.checked.length,
-              ...(core
-                ? {
-                    ...pinnedObservation(core, externalId, outcome, id),
-                    createdMembership: createdMemberships?.has(id) ?? false,
-                    ...(relationIds.length > 1 ? { relationIds } : {}),
-                  }
-                : {
-                    source: {
-                      ...source,
-                      groupId: group.externalId,
-                      referenceType: first.referenceType,
-                    },
-                  }),
-              ...groupEvidence(group),
-            },
-          },
-        }
-      })
-    await observeCatalogOccurrences(tx, observations)
-  }
-  for (let start = 0; start < held.length; start += batchSize)
-    await observeCatalogOccurrences(
-      tx,
-      held.slice(start, start + batchSize).map((row) => ({
-        target: { kind: 'collection', id: collectionId },
+  const observations: CatalogOccurrence[] = applicable.map(
+    ({ id, origin, group, decision, representation, core, addressOwner }) => {
+      const basis = discoveryCoreBasis(representation, id)
+      const relationIds = [...(ranks?.get(group.externalId) ?? [])]
+      const outcome = known.get(id)?.inLibrary
+        ? 'matchedLibrary'
+        : known.has(id)
+          ? 'reusedShadow'
+          : 'newShadow'
+      counts[outcome]++
+      if (decision.review) counts.needsReview++
+      return {
+        target: { kind: 'album', id },
         origin: {
-          ...row.origin,
-          relationshipRole: 'held-member',
+          ...origin,
           details: {
-            ...(row.core
-              ? pinnedObservation(row.core, externalId, 'held')
+            decision: outcome,
+            ...(basis && { musicbrainzCore: basis }),
+            ...(addressOwner
+              ? { pinnedAddressEvidence: [...addressOwner.evidence] }
               : {}),
-            ...groupEvidence(row.group),
-            reason: row.decision.reason,
-            candidateCount: row.decision.checked.length,
-            candidates: row.decision.checked.slice(0, 20),
+            reason: decision.reason,
+            needsReview: decision.review,
+            spotifyAlbumId: decision.candidate?.spotifyId ?? null,
+            candidates: decision.checked.slice(0, 20),
+            candidateCount: decision.checked.length,
+            ...(core
+              ? {
+                  ...pinnedObservation(core, externalId, outcome, id),
+                  createdMembership: createdMemberships?.has(id) ?? false,
+                  ...(relationIds.length > 1 ? { relationIds } : {}),
+                }
+              : {
+                  source: {
+                    ...source,
+                    groupId: group.externalId,
+                    referenceType: first.referenceType,
+                  },
+                }),
+            ...groupEvidence(group),
           },
         },
-      })),
-    )
-  const observations = skipped
-  const publication: CatalogOccurrence = {
-    target: { kind: 'collection', id: collectionId },
-    origin: {
-      provider: pinned ? 'musicbrainz-core' : provider,
-      operation: pinned ? coreOperation : operation,
-      jobId,
-      ...(pinned ? { importId: jobId, responseId: pages[0]?.responseId } : {}),
-      subjectKind: 'collection',
-      subjectId: collectionId,
-      relationshipRole: 'published-scan',
-      occurrenceKey: externalId,
-      details: {
-        counts,
-        ...source,
-        ...(pinned
-          ? {
-              source: coreSource,
-              revision: pinned.revision,
-              snapshotDate: pinned.snapshotDate,
-              mirrorCommit: pinned.mirrorCommit,
-            }
-          : {}),
-      },
+      }
     },
-  }
-  observations.push(publication)
-  if (pinned)
+  )
+  for (const row of held)
     observations.push({
-      ...publication,
-      origin: { ...publication.origin, relationshipRole: 'series-import' },
+      target: { kind: 'collection', id: collectionId },
+      origin: {
+        ...row.origin,
+        relationshipRole: 'held-member',
+        details: {
+          ...(row.core ? pinnedObservation(row.core, externalId, 'held') : {}),
+          ...(row.addressOwner
+            ? { pinnedAddressEvidence: [...row.addressOwner.evidence] }
+            : {}),
+          ...groupEvidence(row.group),
+          reason: row.decision.reason,
+          candidateCount: row.decision.checked.length,
+          candidates: row.decision.checked.slice(0, 20),
+        },
+      },
+    })
+  for (const observation of skipped) observations.push(observation)
+  const firstReceipt = pages[0]?.responseId
+  if (pinned && firstReceipt)
+    observations.push(
+      ...pinnedAlbumSeriesPublications({
+        collectionId,
+        jobId,
+        responseId: firstReceipt,
+        source,
+        counts,
+        pinned,
+      }),
+    )
+  else
+    observations.push({
+      target: { kind: 'collection', id: collectionId },
+      origin: {
+        provider,
+        operation,
+        jobId,
+        subjectKind: 'collection',
+        subjectId: collectionId,
+        relationshipRole: 'published-scan',
+        occurrenceKey: externalId,
+        details: {
+          counts,
+          ...source,
+        },
+      },
     })
   await observeCatalogOccurrences(tx, observations)
   return counts

@@ -33,6 +33,7 @@ import type { SpotifyCodeLookupSource } from '@repo/schemas/tidal'
 export * from './auth'
 import { user } from './auth'
 import { normalizedTagSql } from '../lib/tag-sql'
+import { albumSeriesCreditKey } from '../lib/album-series-candidate-keys'
 
 const mediaTypeEnum = pgEnum('media_type', ['album', 'film', 'track'])
 
@@ -649,6 +650,9 @@ export const artist = pgTable(
     ),
     index('artist_merged_into_idx').on(table.mergedIntoId),
     index('artist_name_search_idx').using('gin', table.name.op('gin_trgm_ops')),
+    index('artist_album_series_credit_key_idx').on(
+      albumSeriesCreditKey(table.name),
+    ),
     index('artist_browse_name_idx').on(
       sql`lower(coalesce(${table.sortName}, ${table.name}))`,
       table.id,
@@ -684,6 +688,9 @@ export const mediaCredit = pgTable(
       table.role,
       table.mediaItemId,
     ),
+    index('media_credit_album_series_credit_key_idx')
+      .on(albumSeriesCreditKey(table.creditedAs), table.mediaItemId)
+      .where(sql`${table.role} = 'artist' and ${table.creditedAs} is not null`),
   ],
 )
 
@@ -2991,3 +2998,93 @@ export const providerSecretRelations = relations(providerSecret, ({ one }) => ({
     references: [user.id],
   }),
 }))
+
+/** An explicitly selected series can be browsed while its member import is pending. */
+export const seriesCollectionScope = pgTable('series_collection_scope', {
+  seriesId: text('series_id').primaryKey(),
+  entityType: text('entity_type').notNull(),
+  eligible: boolean('eligible').notNull(),
+  reason: text('reason').notNull(),
+  mirrorCommit: text('mirror_commit').notNull(),
+  sourceCount: integer('source_count').notNull(),
+  registeredAt: timestamp('registered_at', { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  importedRevision: text('imported_revision'),
+  importedAt: timestamp('imported_at', { withTimezone: true }),
+  occurrenceRevision: text('occurrence_revision'),
+})
+
+/** Compact matching evidence shared by every occurrence of a typed album. */
+export const seriesAlbumIdentity = pgTable(
+  'series_album_identity',
+  {
+    mirrorCommit: text('mirror_commit').notNull(),
+    entityType: text('entity_type').notNull(),
+    entityId: text('entity_id').notNull(),
+    groupId: text('group_id'),
+    nativeAlbumId: text('native_album_id').notNull(),
+    matchTitle: text('match_title'),
+    matchArtist: text('match_artist'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.mirrorCommit, t.entityType, t.entityId] }),
+    index('series_album_identity_native_idx').on(t.nativeAlbumId),
+    index('series_album_identity_match_title_idx')
+      .on(
+        sql`lower(trim(regexp_replace(${t.matchTitle}, '[[:space:]]+', ' ', 'g')))`,
+      )
+      .where(sql`${t.matchTitle} is not null`),
+  ],
+)
+
+/** The same album identity can appear at more than one source position. */
+export const seriesAlbumOccurrence = pgTable(
+  'series_album_occurrence',
+  {
+    seriesId: text('series_id')
+      .notNull()
+      .references(() => seriesCollectionScope.seriesId, {
+        onDelete: 'cascade',
+      }),
+    relationId: integer('relation_id').notNull(),
+    ordinal: integer('ordinal').notNull(),
+    entityId: text('entity_id').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.seriesId, t.relationId] }),
+    index('series_album_occurrence_entity_idx').on(t.entityId, t.seriesId),
+  ],
+)
+
+/** Source-only and matched non-album entries, including nonnumeric and missing numbers. */
+export const typedSeriesMember = pgTable(
+  'typed_series_member',
+  {
+    seriesId: text('series_id')
+      .notNull()
+      .references(() => seriesCollectionScope.seriesId, {
+        onDelete: 'cascade',
+      }),
+    relationId: integer('relation_id').notNull(),
+    ordinal: integer('ordinal').notNull(),
+    entityType: text('entity_type').notNull(),
+    entityId: text('entity_id').notNull(),
+    title: text('title').notNull(),
+    artistCredit: text('artist_credit'),
+    number: text('number'),
+    linkOrder: integer('link_order').notNull(),
+    ended: boolean('ended').notNull(),
+    localTrackId: text('local_track_id').references(
+      () => libraryTrack.mediaItemId,
+      { onDelete: 'set null' },
+    ),
+    localArtistId: text('local_artist_id').references(() => artist.id, {
+      onDelete: 'set null',
+    }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.seriesId, t.relationId] }),
+    uniqueIndex('typed_series_member_ordinal_idx').on(t.seriesId, t.ordinal),
+  ],
+)

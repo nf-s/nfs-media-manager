@@ -1,4 +1,9 @@
 import type { z } from 'zod'
+import { SeriesMemberMatchSchema } from '@repo/schemas/musicbrainz-series-directory'
+import { and, asc, eq } from 'drizzle-orm'
+import { db } from '@/lib/db'
+import { seriesCollectionScope, typedSeriesMember } from '@/schemas/db'
+import { requireMusicBrainzSeries } from './musicbrainz-series-directory'
 import { HTTPException } from 'hono/http-exception'
 import { coreSeriesCoverArtUrl } from '@repo/schemas/musicbrainz-series-directory'
 import { MusicBrainzCoreAlbumPinSchema } from '@repo/schemas/musicbrainz-core'
@@ -8,15 +13,21 @@ import type {
   SeriesMembersPageSchema,
 } from '@repo/schemas/musicbrainz-series-directory'
 import {
+  readScopedSeriesRankMatches,
   readSeriesRankMatches,
-  readSeriesRankVetoes,
+  readSeriesRankVetoesForScopes,
+  type SeriesExactOwners,
   seriesRankMemberKey,
 } from './musicbrainz-series-rank-matches'
-import { readVerifiedCollectionAlbums } from './musicbrainz-series-saved-albums'
-import { readPinnedSeriesRosterPage } from './pinned-series-roster'
+import { readVerifiedCollectionAlbumScopes } from './musicbrainz-series-saved-albums'
+import {
+  pinnedSeriesRosterReader,
+  readPinnedSeriesRosterPage,
+} from './pinned-series-roster'
 import { musicBrainzCatalogueLookup } from './album-catalogue'
 import { isJsonRecord } from '@/lib/provider-normalizers'
 import { exactEditionAlbums } from './album-series-identities'
+import { currentTypedSeriesLinks } from './typed-series-import'
 
 export async function readPinnedSeriesAlbum(
   seriesId: string,
@@ -85,8 +96,64 @@ export async function readPinnedSeriesMembers(
   seriesId: string,
   page: number,
 ): Promise<z.infer<typeof SeriesMembersPageSchema>> {
-  const { series, roster, revision, snapshotDate } =
-    await readPinnedSeriesRosterPage(seriesId, page)
+  const series = await requireMusicBrainzSeries(seriesId)
+  if (!['release_group', 'release'].includes(series.entityType)) {
+    const [header] = await db
+      .select()
+      .from(seriesCollectionScope)
+      .where(
+        and(
+          eq(seriesCollectionScope.seriesId, series.id),
+          eq(seriesCollectionScope.mirrorCommit, series.revision),
+          eq(seriesCollectionScope.eligible, true),
+        ),
+      )
+    if (header?.importedRevision && header.importedAt) {
+      const start = (page - 1) * 50
+      if (page > 1 && start >= header.sourceCount)
+        throw new HTTPException(404, { message: 'Series page unavailable' })
+      const stored = await db
+        .select()
+        .from(typedSeriesMember)
+        .where(eq(typedSeriesMember.seriesId, series.id))
+        .orderBy(asc(typedSeriesMember.ordinal))
+        .limit(50)
+        .offset(start)
+      if (stored.length !== Math.min(50, header.sourceCount - start))
+        throw new HTTPException(503, {
+          message: 'Imported series page is incomplete',
+        })
+      const current = await currentTypedSeriesLinks(db, stored)
+      const members = SeriesMemberMatchSchema.array().parse(
+        current.map((m) => ({
+          id: m.entityId,
+          relationId: m.relationId,
+          entityType: m.entityType,
+          title: m.title,
+          artist: m.artistCredit,
+          number: m.number,
+          sourceOrder: m.linkOrder,
+          sourcePosition: m.ordinal,
+          ended: m.ended,
+          savedAlbumId: null,
+          matchId: null,
+          localTrackId: m.localTrackId ?? undefined,
+          localArtistId: m.localArtistId ?? undefined,
+        })),
+      )
+      return {
+        seriesId,
+        page,
+        pageSize: 50,
+        total: header.sourceCount,
+        revision: header.importedRevision,
+        snapshotDate: series.snapshotDate,
+        members,
+      }
+    }
+  }
+  const { roster, revision, snapshotDate } =
+    await pinnedSeriesRosterReader(series)(page)
   return {
     ...roster,
     revision,
@@ -100,54 +167,118 @@ export async function resolvePinnedSeriesMembers(
   members: SeriesMemberRosterPage['members'],
   page: number,
 ): Promise<SeriesMember[]> {
-  const groups = members.filter(
-    (member) => member.entityType === 'release_group',
+  const [resolved] = await resolvePinnedSeriesScopes(
+    [{ ...series, members, page }],
+    true,
   )
-  const groupIds = [...new Set(groups.map((member) => member.id))]
-  const [saved, editions] = await Promise.all([
-    readVerifiedCollectionAlbums(series.collectionId, groupIds),
-    exactEditionAlbums(
-      members.filter((member) => member.entityType === 'release'),
+  return resolved ?? []
+}
+
+export async function resolvePinnedSeriesScopes(
+  scopes: readonly {
+    id: string
+    collectionId: string | null
+    members: SeriesMemberRosterPage['members']
+    page: number
+  }[],
+  singlePage = false,
+  exactOwners?: SeriesExactOwners,
+) {
+  const requests = scopes.map((scope) => ({
+    ...scope,
+    groups: scope.members.filter(
+      (member) => member.entityType === 'release_group',
     ),
+  }))
+  const wantedEditions = new Map<
+    string,
+    SeriesMemberRosterPage['members'][number]
+  >()
+  for (const { members } of scopes) {
+    for (const member of members)
+      if (member.entityType === 'release') wantedEditions.set(member.id, member)
+  }
+  const [saved, editions] = await Promise.all([
+    readVerifiedCollectionAlbumScopes(
+      requests.flatMap(({ collectionId, groups }) =>
+        collectionId
+          ? [{ collectionId, groupIds: groups.map(({ id }) => id) }]
+          : [],
+      ),
+    ),
+    exactEditionAlbums([...wantedEditions.values()]),
   ])
-  const unmatched = groups.filter((member) => !saved.has(member.id))
+  const rankRequests = requests.map(({ id, collectionId, page, groups }) => ({
+    seriesId: id,
+    collectionId,
+    page,
+    members: groups.filter(
+      (member) => !(collectionId && saved.get(collectionId)?.has(member.id)),
+    ),
+  }))
+  const first = rankRequests[0]
   const [vetoes, rankMatches] = await Promise.all([
-    readSeriesRankVetoes(series.id, [...saved.keys()]),
-    unmatched.length
-      ? readSeriesRankMatches(series.id, unmatched, page, series.collectionId)
-      : undefined,
+    readSeriesRankVetoesForScopes(
+      requests.map(({ id }) => id),
+      [
+        ...new Set(
+          [...saved.values()].flatMap((byGroup) => [...byGroup.keys()]),
+        ),
+      ],
+    ),
+    singlePage && first
+      ? first.members.length
+        ? readSeriesRankMatches(
+            first.seriesId,
+            first.members,
+            first.page,
+            first.collectionId,
+          ).then((rank) => [rank])
+        : []
+      : readScopedSeriesRankMatches(rankRequests, exactOwners),
   ])
-  return members.map((member) => {
-    const group = member.entityType === 'release_group' ? member.id : null
-    const rank =
-      group && !saved.has(group)
-        ? rankMatches?.get(seriesRankMemberKey(member))
-        : undefined
-    const { uniqueCreditTitle: _uniqueCreditTitle, ...source } = member
-    const savedGroup = group ? saved.get(group) : undefined
-    const directVeto =
-      savedGroup &&
-      vetoes.some(
-        (veto) =>
-          veto.albumId === savedGroup &&
-          veto.groupId === group &&
-          (member.relationId === undefined ||
-            veto.relationId === member.relationId),
-      )
-    return {
-      ...source,
-      savedAlbumId:
-        (group
-          ? directVeto
-            ? null
-            : savedGroup
-          : member.entityType === 'release'
-            ? editions.get(member.id)
-            : null) ??
-        rank?.albumId ??
-        null,
-      matchId: rank?.matchId ?? null,
-      matchReason: rank?.reason,
-    }
+  const vetoBySeries = new Map<string, typeof vetoes>()
+  for (const veto of vetoes) {
+    const rows = vetoBySeries.get(veto.seriesId) ?? []
+    rows.push(veto)
+    vetoBySeries.set(veto.seriesId, rows)
+  }
+  return requests.map(({ id, collectionId, members }, index) => {
+    const local = collectionId ? saved.get(collectionId) : undefined
+    return members.map((member) => {
+      const group = member.entityType === 'release_group' ? member.id : null
+      const rank =
+        group && !local?.has(group)
+          ? rankMatches[index]?.get(seriesRankMemberKey(member))
+          : undefined
+      const { uniqueCreditTitle: _uniqueCreditTitle, ...source } = member
+      const savedGroup = group ? local?.get(group) : undefined
+      const directVeto =
+        savedGroup &&
+        vetoBySeries
+          .get(id)
+          ?.some(
+            (veto) =>
+              veto.albumId === savedGroup &&
+              veto.groupId === group &&
+              (member.relationId === undefined ||
+                veto.relationId === member.relationId),
+          )
+      return {
+        ...source,
+        savedAlbumId:
+          (group
+            ? directVeto
+              ? null
+              : savedGroup
+            : member.entityType === 'release'
+              ? editions.get(member.id)
+              : null) ??
+          rank?.albumId ??
+          null,
+        matchId: rank?.matchId ?? null,
+        matchReason: rank?.reason,
+      }
+    })
   })
 }

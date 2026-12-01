@@ -13,6 +13,16 @@ const pageSize = 50
 const pageFor = (ordinal: number) => Math.ceil(ordinal / pageSize)
 const collator = new Intl.Collator('en', { sensitivity: 'base', numeric: true })
 
+function compareSourceNumbers(a: string, b: string) {
+  const numeric = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/
+  const an = numeric.test(a) ? Number(a) : null
+  const bn = numeric.test(b) ? Number(b) : null
+  if (an !== null && bn !== null) return an - bn
+  if (an !== null) return -1
+  if (bn !== null) return 1
+  return collator.compare(a, b)
+}
+
 function sortValue(
   entry: Candidate,
   key: AlbumCollectionRosterQuery['sortBy'],
@@ -20,6 +30,8 @@ function sortValue(
   switch (key) {
     case 'position':
       return entry.ordinal
+    case 'sourceNumber':
+      return entry.member.number
     case 'title':
       return entry.member.title
     case 'artists':
@@ -86,16 +98,21 @@ export async function readCollectionRosterWindow({
   }
 
   const needsLocal =
-    scoped || !['position', 'title', 'artists'].includes(query.sortBy)
+    scoped ||
+    !['position', 'sourceNumber', 'title', 'artists'].includes(query.sortBy)
   function compare(a: Candidate, b: Candidate) {
     const av = sortValue(a, query.sortBy)
     const bv = sortValue(b, query.sortBy)
     if (av === null && bv !== null) return 1
     if (bv === null && av !== null) return -1
     const diff =
-      typeof av === 'number' && typeof bv === 'number'
-        ? av - bv
-        : collator.compare(String(av ?? ''), String(bv ?? ''))
+      query.sortBy === 'sourceNumber' &&
+      typeof av === 'string' &&
+      typeof bv === 'string'
+        ? compareSourceNumbers(av, bv)
+        : typeof av === 'number' && typeof bv === 'number'
+          ? av - bv
+          : collator.compare(String(av ?? ''), String(bv ?? ''))
     return (forward ? diff : -diff) || a.ordinal - b.ordinal
   }
   const kept: Candidate[] = []

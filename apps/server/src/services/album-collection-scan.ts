@@ -23,6 +23,7 @@ import { getScrapePlugin, listLoadedScrapePlugins } from '@/plugins/registry'
 import { discogsListCapturePolicy } from '@/plugins/builtin/discogs'
 import {
   albumCollectionScanPage,
+  musicBrainzSeries,
   playlist,
   providerResponse,
   providerSecret,
@@ -52,10 +53,17 @@ const inputSchema = z.object({
   collectionId: z.string().min(1).max(200),
   provider: z.string().min(1).max(100),
 })
+const pinnedImportSchema = z.object({
+  id: z.uuid(),
+  revision: z
+    .string()
+    .regex(/^core-series-members-\d{4}-\d{2}-\d{2}-[a-f0-9]{12}-v[3-9]\d*$/),
+})
 const optionsSchema = inputSchema.extend({
   externalId: z.string().min(1).max(200),
   groupKey: z.string().min(1),
   pinnedSeries: z.boolean().optional(),
+  pinnedSeriesImport: pinnedImportSchema.optional(),
 })
 const groupLimit = 10_000
 // Leave room in a hosted invocation for the last request and its checkpoint.
@@ -151,6 +159,48 @@ export async function prepareAlbumCollectionScan(
   raw: Record<string, unknown>,
 ) {
   const input = inputSchema.parse(raw)
+  if (raw.pinnedSeriesImport !== undefined) {
+    const { id, revision } = pinnedImportSchema.parse(raw.pinnedSeriesImport)
+    const [series] = await db
+      .select({
+        revision: musicBrainzSeries.revision,
+        snapshotDate: musicBrainzSeries.snapshotDate,
+        entityType: musicBrainzSeries.entityType,
+        savedCollectionId: playlist.id,
+      })
+      .from(musicBrainzSeries)
+      .leftJoin(
+        playlist,
+        and(
+          eq(playlist.kind, 'collection'),
+          eq(playlist.catalogProvider, 'musicbrainz'),
+          eq(playlist.catalogExternalId, musicBrainzSeries.id),
+        ),
+      )
+      .where(eq(musicBrainzSeries.id, id))
+    if (
+      input.provider !== 'musicbrainz' ||
+      !series ||
+      (series.entityType !== 'release' &&
+        series.entityType !== 'release_group') ||
+      input.collectionId !==
+        (series.savedCollectionId ?? nativeCollectionId('musicbrainz', id)) ||
+      !revision.startsWith(
+        `core-series-members-${series.snapshotDate}-${series.revision.slice(0, 12)}-v`,
+      )
+    )
+      throw new ServerError({
+        statusCode: 422,
+        message: 'The collection does not match the pinned Album series.',
+      })
+    return {
+      ...input,
+      externalId: id,
+      pinnedSeries: true,
+      pinnedSeriesImport: { id, revision },
+      groupKey: collectionScanGroupKey(input.provider, id),
+    }
+  }
   const importId =
     typeof raw.discogsListUrl === 'string'
       ? discogsListId(raw.discogsListUrl)
@@ -179,11 +229,36 @@ export async function prepareAlbumCollectionScan(
     ...(isImport
       ? { discogsListUrl: `https://api.discogs.com/lists/${externalId}` }
       : {}),
-    groupKey: createStableId(
-      ALBUM_COLLECTION_SCAN_TASK,
-      JSON.stringify([input.provider, externalId]),
-    ),
+    groupKey: collectionScanGroupKey(input.provider, externalId),
   }
+}
+
+function collectionScanGroupKey(provider: string, externalId: string) {
+  return createStableId(
+    ALBUM_COLLECTION_SCAN_TASK,
+    JSON.stringify([provider, externalId]),
+  )
+}
+
+export async function queuePinnedAlbumSeriesImport(input: {
+  seriesId: string
+  collectionId: string
+  revision: string
+  batchId: string
+  localLease?: () => Promise<boolean>
+  retryOf?: string
+}) {
+  return createTaskJob(ALBUM_COLLECTION_SCAN_TASK, null, {
+    scheduled: true,
+    localPinnedSeriesLease: input.localLease,
+    retryOf: input.retryOf,
+    taskOptions: {
+      provider: 'musicbrainz',
+      collectionId: input.collectionId,
+      pinnedSeriesImport: { id: input.seriesId, revision: input.revision },
+      batchId: input.batchId,
+    },
+  })
 }
 
 export async function queueDiscogsListImport(
@@ -353,7 +428,8 @@ export async function runAlbumCollectionScan(
   const pinned =
     provider === 'musicbrainz' &&
     (options.pinnedSeries || (await isPinnedAlbumSeries(externalId)))
-  const deadline = Date.now() + chunkBudgetMs
+  const local = raw.localPinnedSeriesImport === true
+  const deadline = local ? Infinity : Date.now() + chunkBudgetMs
   // Only a linked job for this target may resume its staged pages.
   let scanId = context.jobId
   const previousJobId = raw.retryOf ?? raw.continues
@@ -387,10 +463,17 @@ export async function runAlbumCollectionScan(
     page: PinnedCollectionScanPageSchema.parse(page),
     responseId,
   }))
+  const expectedRevision = options.pinnedSeriesImport?.revision
+  if (
+    expectedRevision &&
+    saved.some(({ page }) => page.core?.revision !== expectedRevision)
+  )
+    throw new Error('Staged pages have a different MusicBrainz revision.')
   const readPage = pinned
     ? (page: number) => readCoreCollectionScanPage(externalId, page)
     : await remoteCollectionReader(plugin, context, provider, externalId)
   if (
+    (!local || saved.length > 0) &&
     !(await withRunningJob(context.jobId, async (tx, job) => {
       await tx
         .update(scrapeJob)
@@ -407,6 +490,8 @@ export async function runAlbumCollectionScan(
     const page: CollectionScanPage = await readPage(pageNumber)
     if (page.page !== pageNumber || page.externalId !== externalId)
       throw new Error('The provider returned a different collection or page.')
+    if (expectedRevision && page.core?.revision !== expectedRevision)
+      throw new Error('The pinned MusicBrainz series import revision changed.')
     // A retry confirms the full membership manifest before using staged data.
     const first = saved[0]?.page
     if (pageNumber === 1 && first) {
@@ -453,7 +538,12 @@ export async function runAlbumCollectionScan(
       if (receipt) lastReceiptOrdinal = receipt.ordinal
       let stagedId: string | undefined
       if (
-        !(await withRunningJob(context.jobId, async (tx) => {
+        !(await withRunningJob(context.jobId, async (tx, job) => {
+          if (local && job.options.scanId !== scanId)
+            await tx
+              .update(scrapeJob)
+              .set({ options: { ...job.options, scanId } })
+              .where(eq(scrapeJob.id, context.jobId))
           const responseId = page.core
             ? await saveCoreSeriesScanReceipt(context.jobId, page, tx)
             : receipt?.id
@@ -478,10 +568,15 @@ export async function runAlbumCollectionScan(
       saved.map((row) => row.page),
       externalId,
     )
-    await context.progress({ pagesRead: saved.length, totalPages: page.pages })
+    if (!local)
+      await context.progress({
+        pagesRead: saved.length,
+        totalPages: page.pages,
+      })
     if (check.oversized)
       return {
         outcome: 'complete',
+        noProviderRequests: pinned,
         message: 'Collection exceeds the 10,000 group limit.',
         options: {
           collectionScan: {
@@ -501,13 +596,19 @@ export async function runAlbumCollectionScan(
     )
       return {
         outcome: 'continue',
+        noProviderRequests: pinned,
         message: `Read through collection page ${saved.length} of ${page.pages}. The next job continues the scan.`,
-        nextOptions: { ...options, scanId },
+        nextOptions: {
+          ...options,
+          scanId,
+          ...(typeof raw.batchId === 'string' ? { batchId: raw.batchId } : {}),
+        },
       }
     pageNumber = saved.length + 1
   }
   return {
     outcome: 'complete',
+    noProviderRequests: pinned,
     message: 'Validated and saved the collection.',
     persist: async (tx) => {
       const counts = await publishAlbumCollectionScan(tx, {
@@ -516,6 +617,7 @@ export async function runAlbumCollectionScan(
         provider,
         externalId,
         jobId: context.jobId,
+        pinnedImportRevision: expectedRevision,
         pages: saved,
         plugin,
       })
@@ -523,7 +625,7 @@ export async function runAlbumCollectionScan(
       await tx
         .update(scrapeJob)
         .set({
-          options: sql`${scrapeJob.options} || ${JSON.stringify({ collectionScan: { status: 'complete', pages: saved.length, ...counts } })}::jsonb`,
+          options: sql`${scrapeJob.options} || ${JSON.stringify({ ...(local ? { scanId, progress: { pagesRead: saved.length, totalPages: saved[0]?.page.pages ?? 0 } } : {}), collectionScan: { status: 'complete', pages: saved.length, ...counts } })}::jsonb`,
         })
         .where(eq(scrapeJob.id, context.jobId))
     },

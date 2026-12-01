@@ -126,7 +126,10 @@ async function render(
     directory.page === undefined
       ? { items: [fixture], page: 1, size: 100, hasMore: false }
       : directory.page
-  const matchParams = { q: '' }
+  const matchParams = {
+    q: '',
+    ...(mediaType === 'album' ? { libraryScope: 'all' } : {}),
+  }
   if (page)
     client.setQueryData(
       [
@@ -416,8 +419,8 @@ test('album and track navigation retain Playlists and only Albums gains Collecti
 
 test('the album collection directory opens a scoped collection with album actions', async () => {
   const html = await render('mediaType=album')
-  assert.match(html, /aria-label="Album collections"/)
-  assert.match(html, /title="Sort by Albums"/)
+  assert.match(html, /aria-label="Music collections"/)
+  assert.match(html, /title="Sort by Members"/)
   assert.match(html, /title="Filter albums by Synthetic album collection"/)
   const href =
     /<a[^>]* href="([^"]+)"[^>]*>Synthetic album collection<\/a>/.exec(

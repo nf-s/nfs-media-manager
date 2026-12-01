@@ -4,6 +4,7 @@ import argparse
 import json
 from itertools import groupby
 from pathlib import Path
+from subprocess import run
 from tempfile import TemporaryDirectory
 
 import duckdb
@@ -25,6 +26,18 @@ MEMBERSHIP_TYPES = {
 LANE = "series-members"
 PAGE_SIZE = 50
 MAX_PAGE_BYTES = 1024 * 1024
+# Match the number attribute and title collation used by MusicBrainz's series views.
+NUMBER_ATTRIBUTE_ID = 788
+
+# Node's ICU implements the ordering of the upstream PostgreSQL collation,
+# including the collation alongside typographic apostrophes.
+COLLATE_TITLES = """
+const {readFileSync} = require('node:fs');
+const collator = new Intl.Collator('en', {caseFirst: 'lower', numeric: true});
+const titles = JSON.parse(readFileSync(0, 'utf8'));
+titles.sort((a,b) => collator.compare(a,b) || Buffer.compare(Buffer.from(a), Buffer.from(b)));
+process.stdout.write(JSON.stringify(titles));
+"""
 
 
 def relationship_table(kind):
@@ -38,10 +51,10 @@ def project(db):
         owner INTEGER, relation_id INTEGER, kind VARCHAR, mbid VARCHAR,
         title VARCHAR, artist VARCHAR, number VARCHAR, source_order INTEGER, ended BOOLEAN
       );
-      CREATE TEMP TABLE numbers AS SELECT v.link, v.text_value
-        FROM link_attribute_text_value v JOIN link_attribute_type t ON t.id=v.attribute_type
-        WHERE t.name='number'
-    """
+      CREATE TEMP TABLE numbers AS SELECT link, text_value
+        FROM link_attribute_text_value WHERE attribute_type=?
+    """,
+        [NUMBER_ATTRIBUTE_ID],
     )
     for kind, type_id in MEMBERSHIP_TYPES.items():
         owner, member = (
@@ -82,13 +95,46 @@ def project(db):
       FROM release_group g JOIN artist_credit c ON c.id=g.artist_credit
       SEMI JOIN (SELECT DISTINCT folded_title(title) title FROM roster WHERE kind='release_group') wanted
         ON folded_title(g.name)=wanted.title
-      GROUP BY folded_title(g.name), credit_key(c.name);
-      CREATE TEMP VIEW ordered_roster AS
-      SELECT *, row_number() OVER (PARTITION BY owner ORDER BY source_order, title, relation_id) AS position
-      FROM roster
+      GROUP BY folded_title(g.name), credit_key(c.name)
     """
     )
+    project_order(db)
     project_albums(db)
+
+
+def project_order(db):
+    # Both series modes use persisted link order. Only tied titles need a sort key.
+    titles = db.execute(
+        """
+      SELECT DISTINCT title FROM roster
+      JOIN (SELECT owner, source_order FROM roster GROUP BY ALL HAVING count(*)>1) ties
+      USING (owner, source_order)
+    """
+    ).fetchall()
+    ordered = run(
+        ["node", "-e", COLLATE_TITLES],
+        input=json.dumps([title for (title,) in titles], ensure_ascii=False),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    db.execute(
+        """
+      CREATE TEMP TABLE title_ties AS
+      SELECT title, ordinal FROM UNNEST(?::VARCHAR[]) WITH ORDINALITY as sorted(title, ordinal);
+    """,
+        [json.loads(ordered.stdout)],
+    )
+    db.execute(
+        """
+      CREATE TEMP VIEW ordered_roster AS
+      SELECT roster.*, row_number() OVER (
+        PARTITION BY owner ORDER BY source_order, title_ties.ordinal, relation_id
+      ) AS position
+      FROM roster LEFT JOIN title_ties USING (title)
+    """
+    )
 
 
 def project_albums(db):
@@ -168,11 +214,10 @@ def record_pages(total):
 
 
 def pages(db):
-    # The dump already contains the maintained order for both automatic and manual series.
     cursor = db.execute(
         """
       SELECT s.gid, r.relation_id, r.kind, r.mbid, r.title, r.artist, r.number, r.source_order, r.ended,
-             coalesce(g.unambiguous, false), a.date, a.group_id, a.cover_release, c.credits
+             coalesce(g.unambiguous, false), r.position, a.date, a.group_id, a.cover_release, c.credits
       FROM series s LEFT JOIN ordered_roster r ON r.owner=s.id
       LEFT JOIN group_credit_title g ON
         (CASE WHEN r.kind='release_group' THEN folded_title(r.title) END)=g.title AND credit_key(r.artist)=g.artist
@@ -191,6 +236,7 @@ def pages(db):
         "sourceOrder",
         "ended",
         "uniqueCreditTitle",
+        "sourcePosition",
     )
 
     album_fields = ("releaseDate", "groupId", "coverArtReleaseId", "artistCredits")
@@ -222,7 +268,7 @@ def album_membership_pages(db):
     cursor = db.execute(
         """
       SELECT k.kind, k.mbid, k.group_id, s.gid, s.name, r.relation_id, r.number,
-             r.source_order, r.ended, 1 + (r.position-1) // ? AS roster_page
+             r.source_order, r.ended, 1 + (r.position-1) // ? AS roster_page, r.position
       FROM album_lookup_keys k
       LEFT JOIN ordered_roster r ON r.kind=k.kind AND r.mbid=k.mbid
       LEFT JOIN series s ON s.id=r.owner
@@ -238,6 +284,7 @@ def album_membership_pages(db):
         "sourceOrder",
         "ended",
         "rosterPage",
+        "sourcePosition",
     )
     for (kind, mbid, group_id), entries in groupby(
         cursor_rows(cursor), lambda row: row[:3]
@@ -277,7 +324,6 @@ def build(cache, output, source_revision):
         "artist_credit_name",
         "link",
         "link_type",
-        "link_attribute_type",
         "link_attribute_text_value",
         "release_country",
         "release_unknown_country",
@@ -285,7 +331,7 @@ def build(cache, output, source_revision):
         "release_meta",
     )
     snapshot, files = fetch_source(cache, source_revision, tables)
-    revision = f"core-series-members-{snapshot}-{source_revision[:12]}-v3"
+    revision = f"core-series-members-{snapshot}-{source_revision[:12]}-v4"
     lane = output / LANE
     lane.mkdir(parents=True, exist_ok=True)
     with (

@@ -868,7 +868,11 @@ export function catalogReferenceValues(id: string, media: CatalogMedia) {
 
 export async function writeOutsideCatalogMedia(
   tx: Transaction,
-  entries: { id: string; media: CatalogMedia }[],
+  entries: {
+    id: string
+    media: CatalogMedia
+    initialMetadata?: Record<string, JsonValue>
+  }[],
   { requirePlaybackParentIdentity = false } = {},
 ) {
   if (!entries.length) return
@@ -886,7 +890,7 @@ export async function writeOutsideCatalogMedia(
   await tx
     .insert(mediaItem)
     .values(
-      entries.map(({ id, media }) => ({
+      entries.map(({ id, media, initialMetadata }) => ({
         id,
         mediaType: media.kind,
         title: media.title,
@@ -895,6 +899,7 @@ export async function writeOutsideCatalogMedia(
         releaseDate: media.releaseDate,
         sourceLabel: media.provider,
         inLibrary: false,
+        metadata: initialMetadata,
       })),
     )
     .onConflictDoUpdate({

@@ -63,6 +63,8 @@ export const CollectionSummarySchema = z.object({
     })
     .optional(),
   createdAt: z.string().datetime(),
+  seriesImportState: z.enum(['available', 'saved', 'imported']).optional(),
+  sourceMemberCount: z.int().nonnegative().optional(),
 })
 
 export const CollectionQuerySchema = PaginationQuerySchema.extend({

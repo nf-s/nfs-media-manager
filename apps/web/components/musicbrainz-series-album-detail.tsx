@@ -100,7 +100,22 @@ export function MusicBrainzSeriesAlbumDetail({
                 </Link>
               ),
             },
-            { label: 'Rank', value: entry.member.number ?? EMPTY_VALUE },
+            {
+              label: 'Source number',
+              value: entry.member.number ?? EMPTY_VALUE,
+            },
+            ...(entry.member.sourcePosition
+              ? [
+                  {
+                    label: 'Series position',
+                    value: String(entry.member.sourcePosition),
+                  },
+                ]
+              : []),
+            {
+              label: 'MusicBrainz link order',
+              value: String(entry.member.sourceOrder),
+            },
             ...(entry.member.releaseDate
               ? [{ label: 'Release date', value: entry.member.releaseDate }]
               : []),

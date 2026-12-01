@@ -136,6 +136,7 @@ import { createDatabaseReadCache } from '@/lib/database-read-cache'
 import { writeRequestLog } from '@/lib/request-log'
 import { jobActivityEnding } from '@/lib/job-stage-history'
 import { env } from '@/env'
+import { PinnedSeriesWriteConflict } from '@/lib/pinned-series-write-conflict'
 import { dispatchPriorityOrder } from '@/lib/job-dispatch-order'
 import { getScrapePlugin, listLoadedScrapePlugins } from '@/plugins/registry'
 import {
@@ -1980,6 +1981,7 @@ export async function createTaskJob(
     scheduledAt?: number
     taskOptions?: Record<string, JsonValue>
     skipActive?: boolean
+    localPinnedSeriesLease?: () => Promise<boolean>
   } = {},
 ): Promise<Job> {
   const definition = taskJobs.get(task)
@@ -2008,12 +2010,29 @@ export async function createTaskJob(
   if (!provider)
     throw new ServerError({ statusCode: 422, message: 'Invalid task provider' })
   const plugin = await getScrapePlugin(provider)
-  const inRequest =
-    definition.runsInRequest === true || plugin?.manifest.runsInRequest === true
   const safety = await getProviderSafety(provider)
   if (safety.halted || safety.cooldownUntil)
     throw providerSafetyRefusal(plugin, safety)
   const prepared = await definition.prepare(userId, input)
+  const localLease = scheduling.localPinnedSeriesLease
+  if (
+    localLease &&
+    (env.RUNTIME_KIND !== 'node' ||
+      task !== ALBUM_COLLECTION_SCAN_TASK ||
+      provider !== 'musicbrainz' ||
+      !plugin ||
+      !prepared.pinnedSeriesImport ||
+      !prepared.pinnedSeries ||
+      !(await localLease()))
+  )
+    throw new ServerError({
+      statusCode: 422,
+      message: 'An active local lease and pinned Album series are required.',
+    })
+  const inRequest =
+    localLease !== undefined ||
+    definition.runsInRequest === true ||
+    plugin?.manifest.runsInRequest === true
   const trackSearch =
     task === SPOTIFY_TRACK_SEARCH_TASK
       ? SpotifyTrackSearchParamsSchema.parse(prepared)
@@ -2028,6 +2047,7 @@ export async function createTaskJob(
     ...prepared,
     ...(typeof batchId === 'string' ? { batchId } : {}),
     ...(dispatchPriority ? { dispatchPriority } : {}),
+    ...(localLease ? { localPinnedSeriesImport: true } : {}),
   }
 
   let created = false
@@ -2244,8 +2264,26 @@ export async function createTaskJob(
     created = true
     return id
   })
-  if (inRequest && plugin) return runJobInRequest(jobId, plugin, created)
-  if (!scheduling.scheduled) await resumeJobProvider(provider)
+  if (localLease) {
+    if (created) {
+      const scheduled = await db.query.scrapeJob.findFirst({
+        where: (table, operators) => operators.eq(table.id, jobId),
+        with: { items: true },
+      })
+      if (!scheduled || !plugin)
+        throw new Error('The claimed pinned series job cannot run.')
+      await runClaimedJob(
+        scheduled,
+        plugin,
+        { failures: 0, stopped: false },
+        {
+          canContinue: localLease,
+          recordOutcome: async () => {},
+        },
+      )
+    }
+  } else if (inRequest && plugin) return runJobInRequest(jobId, plugin, created)
+  else if (!scheduling.scheduled) await resumeJobProvider(provider)
   else if (created) await wakeJobProvider(provider)
   const job = await getJobRecord(jobId)
   if (!job)
@@ -2555,7 +2593,9 @@ async function processTaskJob(
   ).catch(async (error: unknown) => {
     if (!result.persist) throw error
     await fail(
-      new Error('Could not save the job result.', { cause: error }),
+      error instanceof PinnedSeriesWriteConflict
+        ? error
+        : new Error('Could not save the job result.', { cause: error }),
       {},
       undefined,
       true,

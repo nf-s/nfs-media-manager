@@ -41,7 +41,7 @@ test('imports a Discogs list on request and links to the job', async ({
 
   await page.goto('/collections?mediaType=album')
   await expect(
-    page.getByRole('table', { name: 'Album collections' }),
+    page.getByRole('table', { name: 'Music collections' }),
   ).toBeVisible()
   await trigger.click()
   const dialog = page.getByRole('dialog', { name: 'Import Discogs list' })

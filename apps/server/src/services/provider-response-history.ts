@@ -51,6 +51,45 @@ type CaptureInput = {
   capture: ProviderResponseCapture
 }
 
+export function providerResponseCaptureValues(
+  input: CaptureInput,
+  capture = ProviderResponseCaptureSchema.parse(input.capture),
+) {
+  const { request, response } = capture
+  const size =
+    response.body.state === 'captured'
+      ? Buffer.byteLength(response.body.text)
+      : response.body.state === 'local'
+        ? response.body.retainedBytes
+        : 0
+  const body: ProviderResponseBody =
+    response.body.state === 'captured' && size > MAX_PROVIDER_RESPONSE_BYTES
+      ? { state: 'unavailable', reason: 'byte-limit' }
+      : response.body
+  return {
+    id: nanoid(),
+    jobId: input.jobId,
+    jobItemId: input.jobItemId ?? null,
+    artistId: input.artistId ?? null,
+    provider: input.provider,
+    attempt: input.attempt,
+    ordinal: capture.ordinal,
+    phase: capture.phase,
+    method: request.method,
+    requestUrl: request.url,
+    requestKey: request.key ?? null,
+    status: response.status,
+    receivedAt:
+      response.receivedAt === null ? null : new Date(response.receivedAt),
+    contentType: response.contentType,
+    retry: response.retry ?? null,
+    notFound: response.notFound ?? false,
+    bodyState: body.state,
+    retainedBytes: body.state === 'unavailable' ? 0 : size,
+    body,
+  } satisfies typeof providerResponse.$inferInsert
+}
+
 type AccountSyncJob = {
   jobId?: string
   log(level: 'info' | 'warn', message: string): Promise<void>
@@ -149,42 +188,9 @@ export async function saveProviderResponseCapture(
       'Provider response capture scope does not match the job attempt.',
     )
 
-  const { request, response } = capture
-  const size =
-    response.body.state === 'captured'
-      ? Buffer.byteLength(response.body.text)
-      : response.body.state === 'local'
-        ? response.body.retainedBytes
-        : 0
-  const body: ProviderResponseBody =
-    response.body.state === 'captured' && size > MAX_PROVIDER_RESPONSE_BYTES
-      ? { state: 'unavailable', reason: 'byte-limit' }
-      : response.body
-
   const [stored] = await database
     .insert(providerResponse)
-    .values({
-      id: nanoid(),
-      jobId: scope.id,
-      jobItemId,
-      artistId: input.artistId ?? null,
-      provider: input.provider,
-      attempt: input.attempt,
-      ordinal: capture.ordinal,
-      phase: capture.phase,
-      method: request.method,
-      requestUrl: request.url,
-      requestKey: request.key ?? null,
-      status: response.status,
-      receivedAt:
-        response.receivedAt === null ? null : new Date(response.receivedAt),
-      contentType: response.contentType,
-      retry: response.retry ?? null,
-      notFound: response.notFound ?? false,
-      bodyState: body.state,
-      retainedBytes: body.state === 'unavailable' ? 0 : size,
-      body,
-    })
+    .values(providerResponseCaptureValues(input, capture))
     .onConflictDoNothing()
     .returning()
 

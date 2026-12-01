@@ -30,8 +30,31 @@ export async function readVerifiedCollectionAlbums(
   collectionId: string | null,
   groupIds: string[],
 ) {
-  const albums = new Map<string, string | null>()
-  if (!collectionId || !groupIds.length) return albums
+  if (!collectionId) return new Map<string, string | null>()
+  return (
+    (await readVerifiedCollectionAlbumScopes([{ collectionId, groupIds }])).get(
+      collectionId,
+    ) ?? new Map<string, string | null>()
+  )
+}
+
+export async function readVerifiedCollectionAlbumScopes(
+  scopes: readonly {
+    collectionId: string
+    groupIds: readonly string[]
+  }[],
+) {
+  const albums = new Map<string, Map<string, string | null>>()
+  const wanted = new Map<string, Set<string>>()
+  for (const { collectionId, groupIds } of scopes) {
+    const groups = wanted.get(collectionId) ?? new Set<string>()
+    for (const id of groupIds) groups.add(id)
+    wanted.set(collectionId, groups)
+  }
+  const groupIds = [
+    ...new Set([...wanted.values()].flatMap((groups) => [...groups])),
+  ]
+  if (!groupIds.length) return albums
   const liveState = alias(providerCurrentState, 'live_state')
   const candidate = alias(providerReference, 'candidate_group')
   const coreRecord = sql<unknown>`${providerCurrentState.payload}->'record'`
@@ -68,6 +91,7 @@ export async function readVerifiedCollectionAlbums(
     .as('latest_musicbrainz_override')
   const proof = db
     .select({
+      collectionId: playlistItem.playlistId,
       albumId: mediaItem.id,
       coreRecord,
       coreMatch: musicBrainzCoreMatch.evidence,
@@ -123,7 +147,7 @@ export async function readVerifiedCollectionAlbums(
     .leftJoinLateral(latestOverride, sql`true`)
     .where(
       and(
-        eq(playlistItem.playlistId, collectionId),
+        inArray(playlistItem.playlistId, [...wanted.keys()]),
         eq(mediaItem.mediaType, 'album'),
         sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
         or(
@@ -137,10 +161,9 @@ export async function readVerifiedCollectionAlbums(
       ),
     )
   const rows = await proof
-  const wanted = new Set(groupIds)
   const candidates = new Map<
     string,
-    { groups: Set<string>; rejected: Set<string> }
+    { groups: Set<string>; rejected: Set<string>; collections: Set<string> }
   >()
 
   for (const row of rows) {
@@ -152,7 +175,9 @@ export async function readVerifiedCollectionAlbums(
     const groups = candidates.get(row.albumId) ?? {
       groups: new Set(),
       rejected: new Set(),
+      collections: new Set(),
     }
+    groups.collections.add(row.collectionId)
     const liveGroup = MusicBrainzIdSchema.safeParse(
       row.liveGroupId?.trim(),
     ).data
@@ -210,20 +235,19 @@ export async function readVerifiedCollectionAlbums(
     }
     candidates.set(row.albumId, groups)
   }
-  const verified = [...candidates].flatMap(([id, { groups, rejected }]) => {
-    const [group] = groups
-    return groups.size === 1 &&
-      group &&
-      wanted.has(group) &&
-      !rejected.has(group)
-      ? [{ id, group }]
-      : []
-  })
+  const verified = [...candidates].flatMap(
+    ([id, { groups, rejected, collections }]) => {
+      const [group] = groups
+      return groups.size === 1 && group && !rejected.has(group)
+        ? [{ id, group, collections }]
+        : []
+    },
+  )
   const explicitRejections = await readAlbumMatchRejectionsForItems(
     db,
     verified.map(({ id }) => id),
   )
-  for (const { id, group } of verified) {
+  for (const { id, group, collections } of verified) {
     const rejections = explicitRejections.get(id) ?? []
     if (
       [live, coreProvider].some((provider) => {
@@ -241,7 +265,12 @@ export async function readVerifiedCollectionAlbums(
       })
     )
       continue
-    albums.set(group, albums.has(group) ? null : id)
+    for (const collection of collections) {
+      if (!wanted.get(collection)?.has(group)) continue
+      const local = albums.get(collection) ?? new Map<string, string | null>()
+      local.set(group, local.has(group) ? null : id)
+      albums.set(collection, local)
+    }
   }
   return albums
 }

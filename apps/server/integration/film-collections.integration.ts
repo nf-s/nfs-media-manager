@@ -860,7 +860,13 @@ describe('album collection memberships', () => {
       )
       expect(detail.items.items).toHaveLength(1)
       expect(detail.items.items[0]?.id, sortBy).toBe(
-        ['position', 'releaseDate', 'durationSec', 'dateAdded'].includes(sortBy)
+        [
+          'position',
+          'sourceNumber',
+          'releaseDate',
+          'durationSec',
+          'dateAdded',
+        ].includes(sortBy)
           ? 'album-beta'
           : 'album-gamma',
       )

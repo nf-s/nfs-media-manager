@@ -165,7 +165,15 @@ export default function CollectionsWorkspace() {
 function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
   const { apiBaseUrl } = useConfig()
   const view = useDetailView()
-  const scope = readLibraryScope(view.params)
+  const selectedScope = readLibraryScope(view.params)
+  const album = mediaType === 'album'
+  const scope: LibraryScopeState =
+    album &&
+    !view.params.has('libraryScope') &&
+    !selectedScope.selection &&
+    !selectedScope.sources.length
+      ? { ...selectedScope, scope: 'all' }
+      : selectedScope
   const scopeParams = libraryScopeQuery(scope)
   function updateView(changes: Record<string, string | null | undefined>) {
     const params = new URLSearchParams(window.location.search)
@@ -176,11 +184,13 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
     view.replace(params)
   }
   function changeScope(next: LibraryScopeState) {
-    updateView(libraryScopeUpdates(next))
+    updateView({
+      ...libraryScopeUpdates(next),
+      ...(album ? { libraryScope: next.scope } : {}),
+    })
   }
-  const album = mediaType === 'album'
   const endpoint = album ? '/api/v1/album-collections' : '/api/v1/collections'
-  const collectionLabel = album ? 'Album collections' : 'Film collections'
+  const collectionLabel = album ? 'Music collections' : 'Film collections'
   const countKey = album ? 'albumCount' : 'filmCount'
   const columns: Array<{
     key: CollectionBrowseSort | 'source' | 'seriesType'
@@ -197,7 +207,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
       required: true,
       fill: true,
     },
-    { key: countKey, label: album ? 'Albums' : 'Films', width: 90 },
+    { key: countKey, label: album ? 'Members' : 'Films', width: 90 },
     { key: 'source', label: 'Source', width: 220, defaultVisible: false },
     { key: 'createdAt', label: 'Added', width: 110, defaultVisible: false },
   ]
@@ -279,6 +289,9 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
         page: String(page),
         size: String(size),
         includeSources: String(includeSources),
+        ...(album && scope.scope === 'all' && !scope.sources.length
+          ? { includeLibraryMembership: 'false' }
+          : {}),
       })
       return fetchApiData(
         apiBaseUrl,
@@ -498,27 +511,58 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
                   {table.visible('name') && (
                     <TableCell sticky={0} stickyEdge>
                       <SecondaryCell text={row.name}>
-                        <DetailLink
-                          kind="collection"
-                          mediaType={mediaType}
-                          id={row.id}
-                          className="ds-cell-title"
-                        >
-                          {row.name}
-                        </DetailLink>
+                        {row.series?.entityType &&
+                        !['release', 'release_group'].includes(
+                          row.series.entityType,
+                        ) ? (
+                          <Link
+                            className="ds-cell-title"
+                            href={
+                              '/collections/musicbrainz-series/' + row.series.id
+                            }
+                          >
+                            {row.name}
+                          </Link>
+                        ) : (
+                          <DetailLink
+                            kind="collection"
+                            mediaType={mediaType}
+                            id={row.id}
+                            className="ds-cell-title"
+                          >
+                            {row.name}
+                          </DetailLink>
+                        )}
+                        {row.seriesImportState && (
+                          <span className="ds-row-by">
+                            {row.seriesImportState === 'imported'
+                              ? 'Imported'
+                              : row.seriesImportState === 'saved'
+                                ? 'Saved'
+                                : 'Available in Core'}
+                          </span>
+                        )}
                       </SecondaryCell>
                     </TableCell>
                   )}
                   {table.visible(countKey) && (
                     <TableCell align="end">
-                      <Link
-                        href={collectionItemsHref(mediaType, row.name)}
-                        title={`Filter ${mediaType}s by ${row.name}`}
-                      >
-                        {formatCount(
+                      {row.sourceMemberCount !== undefined ? (
+                        formatCount(
                           'albumCount' in row ? row.albumCount : row.filmCount,
-                        )}
-                      </Link>
+                        )
+                      ) : (
+                        <Link
+                          href={collectionItemsHref(mediaType, row.name)}
+                          title={`Filter ${mediaType}s by ${row.name}`}
+                        >
+                          {formatCount(
+                            'albumCount' in row
+                              ? row.albumCount
+                              : row.filmCount,
+                          )}
+                        </Link>
+                      )}
                     </TableCell>
                   )}
                   {includeSources && (

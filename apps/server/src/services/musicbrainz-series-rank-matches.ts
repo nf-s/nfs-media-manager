@@ -37,7 +37,7 @@ import { coreSeriesArtistCreditEvidence } from './album-artist-credits'
 import {
   acceptedCoreSeriesImportReference,
   agreedCoreSeriesImportPin,
-  readCollectionImportClaims,
+  readCollectionImportClaimsForScopes,
   readCoreSeriesImportObservations,
 } from './musicbrainz-core-import-evidence'
 import { readMusicBrainzCoreStates } from './musicbrainz-core-state'
@@ -54,6 +54,10 @@ type SeriesRankMember = {
 }
 
 type RankMatch = { albumId: string; matchId: string; reason: string }
+export type SeriesExactOwners = ReadonlyMap<
+  string,
+  readonly { albumId: string }[]
+>
 
 const liveProvider = 'musicbrainz'
 const groupType = 'release-group'
@@ -126,6 +130,20 @@ async function exactOwners(groupIds: string[]) {
       ],
     },
   }))
+  // A roster page can use indexed point lookups. A broad directory cohort
+  // can contain thousands of groups, so collect Core claims in a single pass.
+  const coreClaims =
+    groupIds.length <= 100
+      ? sql`select w.group_id,c.media_item_id from wanted w join musicbrainz_core_match c
+          on c.status <> 'dismissed' and c.evidence @> w.identity
+        union
+        select w.group_id,c.media_item_id from wanted w join musicbrainz_core_match c
+          on c.status = 'dismissed' and c.evidence @> w.identity`
+      : sql`select w.group_id,c.media_item_id from musicbrainz_core_match c
+        cross join lateral jsonb_array_elements(case when jsonb_typeof(c.evidence->'identities')='array'
+          then c.evidence->'identities' else '[]'::jsonb end) i
+        join wanted w on i->>'externalId'=w.group_id
+        where c.media_item_id is not null and i->>'provider'='musicbrainz' and i->>'referenceType'='release-group'`
   const { rows } = await db.execute(sql`
     with wanted as (
       select * from jsonb_to_recordset(${JSON.stringify(input)}::jsonb)
@@ -148,11 +166,7 @@ async function exactOwners(groupIds: string[]) {
             and (newer.created_at, newer.id) > (o.created_at, o.id)
         )
       union
-      select w.group_id, c.media_item_id from wanted w join musicbrainz_core_match c
-        on c.status <> 'dismissed' and c.evidence @> w.identity
-      union
-      select w.group_id, c.media_item_id from wanted w join musicbrainz_core_match c
-        on c.status = 'dismissed' and c.evidence @> w.identity
+      ${coreClaims}
       union
       select w.group_id, w.native_id from wanted w
       join media_item m on m.id = w.native_id
@@ -378,6 +392,7 @@ function permits(
   candidate: Candidate,
   groupId: string,
   tier: 'exact' | 'import' | 'credit',
+  releaseId?: string,
 ) {
   const { core, live, references, selection, rejections } = candidate
   if (
@@ -440,6 +455,13 @@ function permits(
       .filter((id) => id.referenceType === 'release')
       .map((id) => id.externalId),
   )
+  if (
+    releaseId &&
+    (rejected('release', releaseId) ||
+      (liveRelease && liveRelease !== releaseId) ||
+      [...coreReleases].some((id) => id !== releaseId))
+  )
+    return false
   let hasEdition = !!liveRelease || coreReleases.size > 0
   const explicit = address(selection?.externalId)
   if (selection) {
@@ -456,6 +478,7 @@ function permits(
         referenceType: 'release',
         externalId: explicit,
       })
+      if (releaseId && release !== releaseId) return false
       if (
         !(liveGroup === groupId && liveRelease === release) &&
         !(coreGroups.has(groupId) && coreReleases.has(release))
@@ -514,9 +537,12 @@ export async function readSeriesGroupMatchGuard(
     albumId: string,
     groupId: string,
     tier: Parameters<typeof permits>[2],
+    releaseId?: string,
   ) => {
     const candidate = candidates?.get(albumId)
-    return candidate !== undefined && permits(candidate, groupId, tier)
+    return (
+      candidate !== undefined && permits(candidate, groupId, tier, releaseId)
+    )
   }
 }
 
@@ -527,39 +553,72 @@ export async function readSeriesRankMatches(
   page: number,
   collectionId?: string | null,
 ): Promise<Map<string, RankMatch>> {
-  const ranks = members.filter(
-    (member) =>
-      member.entityType === 'release_group' && address(member.id) === member.id,
-  )
-  const result = new Map<string, RankMatch>()
-  if (!ranks.length) return result
-  const groupIds = [...new Set(ranks.map(({ id }) => id))]
+  const [result] = await readScopedSeriesRankMatches([
+    { seriesId, members, page, collectionId },
+  ])
+  return result ?? new Map()
+}
+
+type SeriesRankScope = {
+  seriesId: string
+  members: readonly SeriesRankMember[]
+  page: number
+  collectionId?: string | null
+}
+
+export async function readScopedSeriesRankMatches(
+  scopes: readonly SeriesRankScope[],
+  knownExactOwners?: SeriesExactOwners,
+) {
+  const inputs = scopes.map((scope) => {
+    const ranks = scope.members.filter(
+      (member) =>
+        member.entityType === 'release_group' &&
+        address(member.id) === member.id,
+    )
+    return {
+      ...scope,
+      ranks,
+      groupIds: [...new Set(ranks.map(({ id }) => id))],
+    }
+  })
+  const groupIds = [...new Set(inputs.flatMap(({ groupIds }) => groupIds))]
+  if (!groupIds.length) return inputs.map(() => new Map<string, RankMatch>())
   const [exact, imported] = await Promise.all([
-    exactOwners(groupIds),
-    readCollectionImportClaims(collectionId ?? null, seriesId, groupIds),
+    knownExactOwners ?? exactOwners(groupIds),
+    readCollectionImportClaimsForScopes(
+      inputs.flatMap(({ collectionId, seriesId, groupIds }) =>
+        collectionId ? [{ collectionId, seriesId, groupIds }] : [],
+      ),
+    ),
   ])
   const text = await textOwners(
-    ranks.filter(
-      (member) =>
-        !exact.has(member.id) &&
-        !imported.has(member.id) &&
-        member.uniqueCreditTitle === true &&
-        member.artist?.trim(),
+    inputs.flatMap(({ ranks, collectionId }) =>
+      ranks.filter(
+        (member) =>
+          !exact.has(member.id) &&
+          !(collectionId && imported.get(collectionId)?.has(member.id)) &&
+          member.uniqueCreditTitle === true &&
+          member.artist?.trim(),
+      ),
     ),
   )
-  const importOwners = new Map<string, string>()
-  for (const groupId of groupIds) {
-    const claims = imported.get(groupId)
-    if (claims?.size !== 1) continue
-    const [owner] = claims.keys()
-    const exactClaims = exact.get(groupId)
-    if (
-      owner &&
-      claims.get(owner) &&
-      (!exactClaims ||
-        (exactClaims.length === 1 && exactClaims[0]?.albumId === owner))
-    )
-      importOwners.set(groupId, owner)
+  const importOwners = new Map<string, Map<string, string>>()
+  for (const [collection, byGroup] of imported) {
+    const owners = new Map<string, string>()
+    for (const [groupId, claims] of byGroup) {
+      if (claims.size !== 1) continue
+      const [owner] = claims.keys()
+      const exactClaims = exact.get(groupId)
+      if (
+        owner &&
+        claims.get(owner) &&
+        (!exactClaims ||
+          (exactClaims.length === 1 && exactClaims[0]?.albumId === owner))
+      )
+        owners.set(groupId, owner)
+    }
+    importOwners.set(collection, owners)
   }
   const candidateIds = new Set<string>()
   for (const rows of exact.values())
@@ -567,83 +626,106 @@ export async function readSeriesRankMatches(
   for (const rows of text.values())
     if (rows.length <= candidateLimit)
       for (const row of rows) candidateIds.add(row.albumId)
-  for (const id of importOwners.values()) candidateIds.add(id)
-  if (!candidateIds.size) return result
+  const importIds = [
+    ...new Set(
+      [...importOwners.values()].flatMap((owners) => [...owners.values()]),
+    ),
+  ]
+  for (const id of importIds) candidateIds.add(id)
+  if (!candidateIds.size) return inputs.map(() => new Map<string, RankMatch>())
+  const ids = [...candidateIds]
   const [candidates, vetoes, observations] = await Promise.all([
-    candidateEvidence([...candidateIds]),
-    readSeriesRankVetoes(seriesId, groupIds),
-    readCoreSeriesImportObservations([...new Set(importOwners.values())]),
+    (async () => {
+      const rows = new Map<string, Candidate>()
+      for (let start = 0; start < ids.length; start += 4_000) {
+        const batch = await candidateEvidence(ids.slice(start, start + 4_000))
+        for (const [id, candidate] of batch) rows.set(id, candidate)
+      }
+      return rows
+    })(),
+    readSeriesRankVetoesForScopes(
+      inputs.map(({ seriesId }) => seriesId),
+      groupIds,
+    ),
+    readCoreSeriesImportObservations(importIds),
   ])
-  const vetoByGroup = groupRows(vetoes, (row) => row.groupId)
+  const vetoByGroup = groupRows(
+    vetoes,
+    (row) => `${row.seriesId}:${row.groupId}`,
+  )
   const observationByAlbum = groupRows(
     observations.flatMap((row) =>
       row.albumId === null ? [] : [{ ...row, albumId: row.albumId }],
     ),
     (row) => row.albumId,
   )
-  for (const member of ranks) {
-    const key = seriesRankMemberKey(member)
-    const exactClaims = exact.get(member.id)
-    const named = text.get(key) ?? []
-    if ((exactClaims?.length ?? 0) > 1 || named.length > candidateLimit)
-      continue
-    const namedMatches = named.filter((row) => {
-      const candidate = candidates.get(row.albumId)
-      return !!(
-        candidate &&
-        member.artist &&
-        orderedCreditMatches(candidate, member.artist)
-      )
-    })
-    const exactId = exactClaims?.[0]?.albumId
-    const exactCandidate =
-      exactId === undefined ? undefined : candidates.get(exactId)
-    const importId = importOwners.get(member.id)
-    const importCandidate =
-      importId === undefined ? undefined : candidates.get(importId)
-    const creditId =
-      namedMatches.length === 1 ? namedMatches[0]?.albumId : undefined
-    const creditCandidate =
-      creditId === undefined ? undefined : candidates.get(creditId)
-    const importPin =
-      importCandidate &&
-      agreedCoreSeriesImportPin(
-        importCandidate.references.filter(
-          ({ provider }) =>
-            provider === liveProvider || provider === coreProvider,
-        ),
-        observationByAlbum.get(importCandidate.id) ?? [],
-      )
-    const match =
-      exactCandidate && permits(exactCandidate, member.id, 'exact')
-        ? { candidate: exactCandidate, reason: exactReason }
-        : importCandidate &&
-            importPin?.groupId === member.id &&
-            permits(importCandidate, member.id, 'import')
-          ? { candidate: importCandidate, reason: importReason }
-          : creditCandidate && permits(creditCandidate, member.id, 'credit')
-            ? { candidate: creditCandidate, reason: creditReason }
-            : undefined
-    if (!match) continue
-    const { candidate, reason } = match
-    if (
-      vetoByGroup
-        .get(member.id)
-        ?.some(
-          (veto) =>
-            veto.albumId === candidate.id &&
-            (member.relationId === undefined ||
-              veto.relationId === member.relationId),
+  return inputs.map(({ seriesId, page, ranks, collectionId }) => {
+    const result = new Map<string, RankMatch>()
+    const owners = collectionId ? importOwners.get(collectionId) : undefined
+    for (const member of ranks) {
+      const key = seriesRankMemberKey(member)
+      const exactClaims = exact.get(member.id)
+      const named = text.get(key) ?? []
+      if ((exactClaims?.length ?? 0) > 1 || named.length > candidateLimit)
+        continue
+      const namedMatches = named.filter((row) => {
+        const candidate = candidates.get(row.albumId)
+        return !!(
+          candidate &&
+          member.artist &&
+          orderedCreditMatches(candidate, member.artist)
         )
-    )
-      continue
-    result.set(key, {
-      albumId: candidate.id,
-      matchId: matchId(seriesId, page, member, candidate.id),
-      reason,
-    })
-  }
-  return result
+      })
+      const exactId = exactClaims?.[0]?.albumId
+      const exactCandidate =
+        exactId === undefined ? undefined : candidates.get(exactId)
+      const importId = owners?.get(member.id)
+      const importCandidate =
+        importId === undefined ? undefined : candidates.get(importId)
+      const creditId =
+        namedMatches.length === 1 ? namedMatches[0]?.albumId : undefined
+      const creditCandidate =
+        creditId === undefined ? undefined : candidates.get(creditId)
+      const importPin =
+        importCandidate &&
+        agreedCoreSeriesImportPin(
+          importCandidate.references.filter(
+            ({ provider }) =>
+              provider === liveProvider || provider === coreProvider,
+          ),
+          observationByAlbum.get(importCandidate.id) ?? [],
+        )
+      const match =
+        exactCandidate && permits(exactCandidate, member.id, 'exact')
+          ? { candidate: exactCandidate, reason: exactReason }
+          : importCandidate &&
+              importPin?.groupId === member.id &&
+              permits(importCandidate, member.id, 'import')
+            ? { candidate: importCandidate, reason: importReason }
+            : creditCandidate && permits(creditCandidate, member.id, 'credit')
+              ? { candidate: creditCandidate, reason: creditReason }
+              : undefined
+      if (!match) continue
+      const { candidate, reason } = match
+      if (
+        vetoByGroup
+          .get(`${seriesId}:${member.id}`)
+          ?.some(
+            (veto) =>
+              veto.albumId === candidate.id &&
+              (member.relationId === undefined ||
+                veto.relationId === member.relationId),
+          )
+      )
+        continue
+      result.set(key, {
+        albumId: candidate.id,
+        matchId: matchId(seriesId, page, member, candidate.id),
+        reason,
+      })
+    }
+    return result
+  })
 }
 
 export async function readSeriesRankVetoes(
@@ -651,13 +733,23 @@ export async function readSeriesRankVetoes(
   groupIds: string[],
   database: MatchDatabase = db,
 ) {
-  return groupIds.length
+  return readSeriesRankVetoesForScopes([seriesId], groupIds, database)
+}
+
+export async function readSeriesRankVetoesForScopes(
+  seriesIds: readonly string[],
+  groupIds: readonly string[],
+  database: MatchDatabase = db,
+) {
+  return groupIds.length && seriesIds.length
     ? database
         .select()
         .from(musicBrainzSeriesMatchVeto)
         .where(
           and(
-            eq(musicBrainzSeriesMatchVeto.seriesId, seriesId),
+            inArray(musicBrainzSeriesMatchVeto.seriesId, [
+              ...new Set(seriesIds),
+            ]),
             sql`${musicBrainzSeriesMatchVeto.groupId} = any(${sql.param(groupIds)}::text[])`,
           ),
         )

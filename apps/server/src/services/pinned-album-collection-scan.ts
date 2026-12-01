@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { and, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
 import { AlbumCollectionProviderPageSchema } from '@repo/media-plugin-sdk'
+import { ProviderResponseCaptureSchema } from '@repo/schemas/provider-response'
 import {
   coreSeriesCoverArtUrl,
   SeriesMemberRosterPageSchema,
@@ -41,9 +42,24 @@ export async function isPinnedAlbumSeries(id: string) {
 }
 
 export async function readCoreCollectionScanPage(id: string, page: number) {
-  const { series, roster, revision, snapshotDate } =
-    await readPinnedSeriesRosterPage(id, page)
-  if (!revision.endsWith('-v3'))
+  return coreCollectionScanPageFromRoster(
+    await readPinnedSeriesRosterPage(id, page),
+  )
+}
+
+export function coreCollectionScanPageFromRoster({
+  series,
+  roster,
+  revision,
+  snapshotDate,
+}: {
+  series: { id: string; entityType: string; name: string; revision: string }
+  roster: z.infer<typeof SeriesMemberRosterPageSchema>
+  revision: string
+  snapshotDate: string
+}) {
+  const { id } = series
+  if (!/-v[34]$/.test(revision))
     throw new Error('The pinned MusicBrainz series lacks import metadata.')
   const entityType = series.entityType
   if (
@@ -56,7 +72,7 @@ export async function readCoreCollectionScanPage(id: string, page: number) {
     sourceUrl: `https://musicbrainz.org/series/${id}`,
     referenceType: entityType === 'release' ? 'release' : 'release-group',
     name: series.name,
-    page,
+    page: roster.page,
     pages: Math.ceil(roster.total / roster.pageSize),
     totalGroups: roster.total,
     groups: roster.members.map((member) => ({
@@ -76,41 +92,45 @@ export async function readCoreCollectionScanPage(id: string, page: number) {
   })
 }
 
+export function coreSeriesScanReceiptInput(
+  jobId: string,
+  page: CollectionScanPage,
+) {
+  const { core } = page
+  if (!core) throw new Error('The collection page has no pinned source proof.')
+  return {
+    jobId,
+    jobProvider: 'musicbrainz',
+    provider: 'musicbrainz-core',
+    attempt: 1,
+    capture: ProviderResponseCaptureSchema.parse({
+      ordinal: page.page,
+      phase: 'task',
+      request: {
+        method: 'GET',
+        url: null,
+        key: createHash('sha256')
+          .update(
+            JSON.stringify([core.revision, core.roster.seriesId, page.page]),
+          )
+          .digest('hex'),
+      },
+      response: {
+        status: 200,
+        receivedAt: new Date().toISOString(),
+        contentType: 'application/json',
+        body: { state: 'captured', text: JSON.stringify(core) },
+      },
+    }),
+  }
+}
+
 export async function saveCoreSeriesScanReceipt(
   jobId: string,
   page: CollectionScanPage,
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
 ) {
-  const { core } = page
-  if (!core) throw new Error('The collection page has no pinned source proof.')
-  await saveProviderResponseCapture(
-    {
-      jobId,
-      jobProvider: 'musicbrainz',
-      provider: 'musicbrainz-core',
-      attempt: 1,
-      capture: {
-        ordinal: page.page,
-        phase: 'task',
-        request: {
-          method: 'GET',
-          url: null,
-          key: createHash('sha256')
-            .update(
-              JSON.stringify([core.revision, core.roster.seriesId, page.page]),
-            )
-            .digest('hex'),
-        },
-        response: {
-          status: 200,
-          receivedAt: new Date().toISOString(),
-          contentType: 'application/json',
-          body: { state: 'captured', text: JSON.stringify(core) },
-        },
-      },
-    },
-    tx,
-  )
+  await saveProviderResponseCapture(coreSeriesScanReceiptInput(jobId, page), tx)
   const [receipt] = await tx
     .select({ id: providerResponse.id })
     .from(providerResponse)

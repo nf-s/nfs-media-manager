@@ -659,6 +659,27 @@
       "when": 1796100159428,
       "tag": "0093_musicbrainz_series_match_undo",
       "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1796123783875,
+      "tag": "0094_typed_series_collections",
+      "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1796124790681,
+      "tag": "0095_album_series_match_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1796125388752,
+      "tag": "0096_album_series_occurrences",
+      "breakpoints": true
     }
   ]
 }

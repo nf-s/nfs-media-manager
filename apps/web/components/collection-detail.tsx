@@ -235,7 +235,6 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
   const label = album ? 'Albums' : 'Films'
   const countNoun = { one: mediaType, other: members }
   const ratio = album ? undefined : 'poster'
-  const dataColumns = album ? albumColumns : filmColumns
   const querySchema = album
     ? AlbumCollectionQuerySchema
     : FilmCollectionQuerySchema
@@ -247,7 +246,9 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
   const search = view.q ?? ''
   const q = useDeferredValue(search.trim())
   const watchedStates = view.watchedStates ?? []
-  const missingSpotify = album && view.spotifyLink === 'missing'
+  const sourceOnlyCollection = album && id.startsWith('core-series:')
+  const missingSpotify =
+    album && !sourceOnlyCollection && view.spotifyLink === 'missing'
   const { tab, setTab } = useDetailTab(collectionTabs, {
     aliases: { albums: 'overview', films: 'overview' },
   })
@@ -373,6 +374,20 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
   const catalogParams = libraryScopeQuery(libraryScope)
   const filterParams = filtersFor(catalogParams)
   const roster = missingSpotify ? undefined : albumSeries
+  const dataColumns: CollectionColumn[] = roster
+    ? [
+        { key: 'position', label: 'Series position', width: 80, align: 'end' },
+        {
+          key: 'sourceNumber',
+          label: 'Source number',
+          width: 100,
+          align: 'end',
+        },
+        ...albumColumns.filter((c) => c.key !== 'position'),
+      ]
+    : album
+      ? albumColumns
+      : filmColumns
   // The cold identity read may fill the local cache before it finishes identifying
   // the collection. Do not show that page until we know it is the right reader.
   const rowsReady = !album || roster !== undefined || record !== undefined
@@ -503,7 +518,8 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
   const scanPath = `${path}/scan`
   const scanProviders = useQuery({
     queryKey: [...queryKey, 'scan-providers'],
-    enabled: album && showSources && summary !== undefined,
+    enabled:
+      album && !sourceOnlyCollection && showSources && summary !== undefined,
     queryFn: ({ signal }) =>
       fetchApiData(apiBaseUrl, scanPath, AlbumCollectionScanProvidersSchema, {
         signal,
@@ -641,7 +657,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
             {presentation === 'table' && (
               <BrowseColumnsSection>{table.options}</BrowseColumnsSection>
             )}
-            {album ? (
+            {album && !sourceOnlyCollection ? (
               <BrowseColumnFilterSection<'missing'>
                 label="Spotify link"
                 options={[
@@ -650,9 +666,9 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
                 value={missingSpotify ? ['missing'] : []}
                 onChange={(values) => changeView({ spotifyLink: values[0] })}
               />
-            ) : (
+            ) : !album ? (
               <BrowseColumnFilterSection {...watchedFilter} />
-            )}
+            ) : null}
           </>
         }
         count={
@@ -750,7 +766,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
                       sortKey={column.key}
                       label={
                         roster && column.key === 'position'
-                          ? 'Rank'
+                          ? 'Series position'
                           : column.label
                       }
                       sortBy={sortBy}
@@ -813,9 +829,12 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
                         )}
                         {table.visible('position') && (
                           <TableCell align="end" className="ds-muted">
-                            {member
-                              ? (member.number ?? EMPTY_VALUE)
-                              : formatCount(row.position)}
+                            {formatCount(row.position)}
+                          </TableCell>
+                        )}
+                        {roster && table.visible('sourceNumber') && (
+                          <TableCell align="end">
+                            {member?.number ?? EMPTY_VALUE}
                           </TableCell>
                         )}
                         {table.visible('title') && (
@@ -923,7 +942,8 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
                   }
                   subtitle={(member
                     ? [
-                        member.number && `Rank ${member.number}`,
+                        member.number && `No. ${member.number}`,
+                        `Series position ${formatCount(row.position)}`,
                         member.artist,
                         row.releaseDate?.slice(0, 4),
                       ]
@@ -1005,7 +1025,9 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
           displayedTotal !== undefined
             ? formatItemCount(
                 displayedTotal,
-                summary?.series && sourceTotal === undefined
+                summary?.series &&
+                  !sourceOnlyCollection &&
+                  sourceTotal === undefined
                   ? { one: 'saved album', other: 'saved albums' }
                   : countNoun,
               )
@@ -1032,7 +1054,8 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
           )
         }
         actions={
-          summary && (
+          summary &&
+          !sourceOnlyCollection && (
             <>
               <CatalogLibraryAction
                 key={summary.id}

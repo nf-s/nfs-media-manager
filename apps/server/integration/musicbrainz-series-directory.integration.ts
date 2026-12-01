@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import pg from 'pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
+import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import app from '@/app'
@@ -12,6 +13,15 @@ import {
   getMusicBrainzSeries,
 } from '@/services/musicbrainz-series-directory'
 import { withAlbumCatalogue } from '@/services/album-catalogue'
+import {
+  AlbumCollectionBrowseQuerySchema,
+  AlbumCollectionQuerySchema,
+} from '@repo/schemas/album-collections'
+import {
+  listAlbumCollectionBrowsePage,
+  countAlbumCollections,
+  getAlbumCollection,
+} from '@/services/collections'
 import {
   readPinnedSeriesMemberCount,
   readPinnedSeriesMembers,
@@ -608,6 +618,8 @@ it('serves the pinned album roster in the saved collection without changing libr
         ],
         ['?q=feat.%20guest', [1]],
         ['?sortBy=title', [2, 3, 1]],
+        ['?sortBy=sourceNumber&direction=asc', [3, 1, 2]],
+        ['?sortBy=sourceNumber&direction=desc', [1, 3, 2]],
         ['?page=2', []],
       ] satisfies [string, number[]][]
       for (const [query, positions] of scopes)
@@ -651,12 +663,13 @@ it('reads a pinned edition in both directions without creating a match or changi
   const albumId = 'exact-edition-owner'
   const edition = randomUUID()
   const group = randomUUID()
-  const revision = `core-series-members-${snapshotDate}-${directoryRevision.slice(0, 12)}-v3`
+  const revision = `core-series-members-${snapshotDate}-${directoryRevision.slice(0, 12)}-v4`
   const member = {
     entityType: 'release',
     groupId: group,
     id: edition,
-    number: '2a',
+    number: '11.5',
+    sourcePosition: 1,
     title: 'Fixture edition',
     artist: 'Fixture credit',
     relationId: 411,
@@ -668,7 +681,8 @@ it('reads a pinned edition in both directions without creating a match or changi
   const relation = {
     seriesId: child,
     seriesName: 'Harbour',
-    number: '2a',
+    number: '11.5',
+    sourcePosition: 1,
     sourceOrder: 9,
     ended: false,
     relationId: 411,
@@ -680,14 +694,36 @@ it('reads a pinned edition in both directions without creating a match or changi
     groupId: group,
     page: 1,
     pageSize: 50,
-    total: 1,
-    memberships: [relation],
+    total: 2,
+    memberships: [
+      relation,
+      {
+        ...relation,
+        relationId: 413,
+        number: '2013 winner',
+        sourcePosition: 2,
+      },
+    ],
   }
   const read = seriesRecords(
     [
       [
         `series:${child}:1`,
-        { seriesId: child, page: 1, pageSize: 50, total: 1, members: [member] },
+        {
+          seriesId: child,
+          page: 1,
+          pageSize: 50,
+          total: 2,
+          members: [
+            member,
+            {
+              ...member,
+              relationId: 413,
+              number: '2013 winner',
+              sourcePosition: 2,
+            },
+          ],
+        },
       ],
       [`album-series:release:${edition}:1`, inverse],
       [
@@ -695,6 +731,7 @@ it('reads a pinned edition in both directions without creating a match or changi
         {
           ...inverse,
           entityType: 'release_group',
+          total: 1,
           id: group,
           memberships: [
             {
@@ -760,9 +797,16 @@ it('reads a pinned edition in both directions without creating a match or changi
             {
               entityType: 'release',
               entityId: edition,
-              rank: '2a',
+              rank: '11.5',
+              sourcePosition: 1,
               relationId: 411,
               revision,
+            },
+            {
+              relationId: 413,
+              rank: '2013 winner',
+              sourcePosition: 2,
+              sourceOrder: 9,
             },
           ],
         },
@@ -860,4 +904,439 @@ it('includes individual release series in the saved collection roster', async ()
       ],
     },
   })
+})
+
+it('pages approved source series and native collections together and opens typed members without importing', async () => {
+  const prefix = 'Scoped catalogue fixture '
+  const ids = Array.from({ length: 5 }, () => randomUUID())
+  const kinds = ['release', 'release_group', 'work', 'artist', 'release_group']
+  for (const [i, id] of ids.entries()) {
+    const entityType = kinds[i] ?? 'release'
+    await client.insert(schema.musicBrainzSeries).values({
+      id,
+      name: prefix + i,
+      type: entityType + ' series',
+      typeId: randomUUID(),
+      entityType,
+      ordering: 'Manual',
+      disambiguation: '',
+      aliases: [],
+      revision: directoryRevision,
+      snapshotDate,
+    })
+    await client.insert(schema.seriesCollectionScope).values({
+      seriesId: id,
+      entityType,
+      eligible: i !== 3,
+      reason: i === 3 ? 'Personal list' : 'Published series',
+      mirrorCommit: directoryRevision,
+      sourceCount: i + 1,
+      ...(i === 2
+        ? { importedAt: new Date(), importedRevision: 'fixture-v4' }
+        : {}),
+    })
+  }
+  const [release, group, work, excluded, saved] = ids
+  if (!release || !group || !work || !excluded || !saved)
+    throw Error('Incomplete fixture')
+  const savedId = randomUUID()
+  await client.insert(schema.playlist).values([
+    {
+      id: savedId,
+      name: prefix + 4,
+      kind: 'collection',
+      catalogProvider: 'musicbrainz',
+      catalogExternalId: saved,
+      checkedAt: new Date(),
+    },
+    {
+      id: randomUUID(),
+      name: prefix + 3,
+      kind: 'collection',
+      catalogProvider: 'musicbrainz',
+      catalogExternalId: excluded,
+      checkedAt: new Date(),
+      addedToLibrary: true,
+    },
+  ])
+  const list = (params: Record<string, unknown>) =>
+    AlbumCollectionBrowseQuerySchema.parse({
+      libraryScope: 'all',
+      q: prefix,
+      ...params,
+    })
+  const first = await listAlbumCollectionBrowsePage(
+    list({ sources: 'musicbrainz-core', size: 2 }),
+  )
+  expect(first).toMatchObject({
+    totalCount: 4,
+    hasMore: true,
+    items: [
+      {
+        id: 'core-series:' + release,
+        albumCount: 1,
+        seriesImportState: 'available',
+      },
+      { id: 'core-series:' + group, albumCount: 2 },
+    ],
+  })
+  expect(
+    await listAlbumCollectionBrowsePage(list({ page: 2, size: 2 })),
+  ).toMatchObject({
+    items: [
+      {
+        id: 'core-series:' + work,
+        series: { entityType: 'work' },
+        seriesImportState: 'imported',
+      },
+      { id: savedId, albumCount: 5, seriesImportState: 'imported' },
+    ],
+  })
+  expect(await countAlbumCollections(list({}))).toEqual({ totalCount: 4 })
+  expect(
+    (await listAlbumCollectionBrowsePage(list({ libraryScope: 'library' })))
+      .items,
+  ).toHaveLength(0)
+  expect(
+    (
+      await listAlbumCollectionBrowsePage(
+        list({
+          libraryScope: 'outside',
+          sortBy: 'albumCount',
+          direction: 'desc',
+        }),
+      )
+    ).items[0]?.id,
+  ).toBe(savedId)
+  expect(
+    (await listAlbumCollectionBrowsePage(list({ sources: 'musicbrainz' })))
+      .items,
+  ).toHaveLength(0)
+  expect(
+    await getAlbumCollection(
+      'core-series:' + release,
+      AlbumCollectionQuerySchema.parse({}),
+    ),
+  ).toMatchObject({
+    albumCount: 1,
+    series: { id: release, entityType: 'release' },
+    seriesImportState: 'available',
+  })
+  const records = Array.from({ length: 3 }, (_, i) => ({
+    seriesId: work,
+    relationId: 123 + i,
+    ordinal: i + 1,
+    entityType: 'work',
+    entityId: randomUUID(),
+    title: 'Work ' + i,
+    linkOrder: 0,
+    number: i === 2 ? null : '2024',
+    ended: false,
+  }))
+  await client.insert(schema.typedSeriesMember).values(records)
+  const typed = await readPinnedSeriesMembers(work, 1)
+  expect(
+    typed.members.map((m) => [m.number, m.sourcePosition, m.entityType]),
+  ).toEqual([
+    ['2024', 1, 'work'],
+    ['2024', 2, 'work'],
+    [null, 3, 'work'],
+  ])
+})
+
+it('removes a typed series from Library when its stored artist gains a competing current owner', async () => {
+  const seriesId = randomUUID()
+  const externalId = randomUUID()
+  const artistId = randomUUID()
+  const albumId = randomUUID()
+  const name = 'Typed artist ownership fixture'
+  await client.insert(schema.musicBrainzSeries).values({
+    id: seriesId,
+    name,
+    type: 'Artist series',
+    typeId: randomUUID(),
+    entityType: 'artist',
+    ordering: 'Manual',
+    disambiguation: '',
+    aliases: [],
+    revision: directoryRevision,
+    snapshotDate,
+  })
+  await client.insert(schema.seriesCollectionScope).values({
+    seriesId,
+    entityType: 'artist',
+    eligible: true,
+    reason: 'Published series',
+    mirrorCommit: directoryRevision,
+    sourceCount: 1,
+    importedAt: new Date(),
+    importedRevision: 'typed-fixture-v4',
+  })
+  await client.insert(schema.artist).values({
+    id: artistId,
+    name: 'Fixture musician',
+    catalogProvider: 'musicbrainz',
+    catalogExternalId: externalId,
+  })
+  await client.insert(schema.mediaItem).values({
+    id: albumId,
+    slug: albumId,
+    title: 'Owned album for artist fixture',
+    mediaType: 'album',
+    inLibrary: true,
+  })
+  await client.insert(schema.album).values({ mediaItemId: albumId })
+  await client.insert(schema.mediaCredit).values({
+    mediaItemId: albumId,
+    artistId,
+    role: 'artist',
+  })
+  await client.insert(schema.typedSeriesMember).values({
+    seriesId,
+    relationId: 437,
+    ordinal: 1,
+    entityType: 'artist',
+    entityId: externalId,
+    title: 'Fixture musician',
+    linkOrder: 0,
+    ended: false,
+    localArtistId: artistId,
+  })
+  const collectionId = 'core-series:' + seriesId
+  const browse = (libraryScope: 'library' | 'all' | 'outside') =>
+    AlbumCollectionBrowseQuerySchema.parse({ q: name, libraryScope })
+  expect(
+    (await readPinnedSeriesMembers(seriesId, 1)).members[0]?.localArtistId,
+  ).toBe(artistId)
+  expect(
+    (await listAlbumCollectionBrowsePage(browse('library'))).items,
+  ).toMatchObject([{ id: collectionId, inLibrary: true, albumCount: 1 }])
+  await client.insert(schema.artist).values({
+    id: randomUUID(),
+    name: 'Competing fixture musician',
+    catalogProvider: 'lastfm',
+    catalogExternalId: externalId,
+  })
+  expect(
+    (await readPinnedSeriesMembers(seriesId, 1)).members[0]?.localArtistId,
+  ).toBeUndefined()
+  expect(await countAlbumCollections(browse('library'))).toEqual({
+    totalCount: 0,
+  })
+  expect(
+    (await listAlbumCollectionBrowsePage(browse('library'))).items,
+  ).toEqual([])
+  const scopes: ('all' | 'outside')[] = ['all', 'outside']
+  for (const scope of scopes) {
+    expect(
+      (await listAlbumCollectionBrowsePage(browse(scope))).items,
+    ).toMatchObject([{ id: collectionId, inLibrary: false, albumCount: 1 }])
+  }
+})
+
+it('counts owned source occurrences, pending exact matches and occurrence-specific vetoes', async () => {
+  const prefix = 'Scoped occurrence fixture '
+  const packsRevision = `core-series-members-${snapshotDate}-${directoryRevision.slice(0, 12)}-v4`
+  const repeated = randomUUID(),
+    pending = randomUUID(),
+    unrelated = randomUUID(),
+    empty = randomUUID()
+  const repeatedGroup = randomUUID(),
+    pendingGroup = randomUUID(),
+    unrelatedGroup = randomUUID()
+  const repeatedAlbum = randomUUID(),
+    pendingAlbum = randomUUID()
+  const directCollection = randomUUID(),
+    wrongCollection = randomUUID()
+  const entries = [
+    { id: repeated, group: repeatedGroup, count: 2 },
+    { id: pending, group: pendingGroup, count: 1 },
+    { id: unrelated, group: unrelatedGroup, count: 1 },
+    { id: empty, group: null, count: 0 },
+  ]
+  await client.insert(schema.musicBrainzSeries).values(
+    entries.map(({ id }, i) => ({
+      id,
+      name: prefix + i,
+      type: 'Release group series',
+      typeId: randomUUID(),
+      entityType: 'release_group',
+      ordering: 'Manual',
+      disambiguation: '',
+      aliases: [],
+      revision: directoryRevision,
+      snapshotDate,
+    })),
+  )
+  await client.insert(schema.seriesCollectionScope).values(
+    entries.map(({ id, count }) => ({
+      seriesId: id,
+      entityType: 'release_group',
+      eligible: true,
+      reason: 'Published series',
+      mirrorCommit: directoryRevision,
+      sourceCount: count,
+      occurrenceRevision: packsRevision,
+    })),
+  )
+  await client.insert(schema.seriesAlbumIdentity).values(
+    [repeatedGroup, pendingGroup, unrelatedGroup].map((group) => ({
+      mirrorCommit: directoryRevision,
+      entityType: 'release_group',
+      entityId: group,
+      nativeAlbumId: 'native-' + group,
+    })),
+  )
+  await client.insert(schema.seriesAlbumOccurrence).values(
+    entries.flatMap(({ id, group, count }, i) =>
+      group
+        ? Array.from({ length: count }, (_, j) => ({
+            seriesId: id,
+            entityId: group,
+            relationId: 100 + i * 10 + j,
+            ordinal: j + 1,
+          }))
+        : [],
+    ),
+  )
+  await client.insert(schema.mediaItem).values(
+    [repeatedAlbum, pendingAlbum].map((id) => ({
+      id,
+      slug: id,
+      title: 'A local album',
+      mediaType: 'album',
+      inLibrary: true,
+    })),
+  )
+  await client
+    .insert(schema.album)
+    .values(
+      [repeatedAlbum, pendingAlbum].map((mediaItemId) => ({ mediaItemId })),
+    )
+  await client.insert(schema.providerReference).values(
+    [
+      { mediaItemId: repeatedAlbum, externalId: repeatedGroup },
+      { mediaItemId: pendingAlbum, externalId: pendingGroup },
+    ].map((source) => ({
+      id: randomUUID(),
+      ...source,
+      provider: 'musicbrainz',
+      referenceType: 'release-group',
+      metadata: { verified: true },
+    })),
+  )
+  await client.insert(schema.playlist).values(
+    [
+      { id: directCollection, series: repeated, index: 0 },
+      { id: wrongCollection, series: unrelated, index: 2 },
+    ].map(({ id, series, index }) => ({
+      id,
+      name: prefix + index,
+      kind: 'collection',
+      catalogProvider: 'musicbrainz',
+      catalogExternalId: series,
+      checkedAt: new Date(),
+    })),
+  )
+  await client.insert(schema.playlistItem).values([
+    { playlistId: directCollection, mediaItemId: repeatedAlbum, position: 1 },
+    { playlistId: wrongCollection, mediaItemId: pendingAlbum, position: 1 },
+  ])
+  const storedMembers = await client.$count(schema.playlistItem)
+  const listing = (libraryScope: 'library' | 'outside' | 'all') =>
+    AlbumCollectionBrowseQuerySchema.parse({
+      q: prefix,
+      libraryScope,
+      sortBy: 'albumCount',
+      direction: 'desc',
+    })
+  expect(
+    (await listAlbumCollectionBrowsePage(listing('library'))).items.map(
+      ({ id, albumCount, seriesImportState }) => [
+        id,
+        albumCount,
+        seriesImportState,
+      ],
+    ),
+  ).toEqual([
+    [directCollection, 2, 'imported'],
+    [`core-series:${pending}`, 1, 'available'],
+  ])
+  expect(await countAlbumCollections(listing('library'))).toEqual({
+    totalCount: 2,
+  })
+  expect(
+    (await listAlbumCollectionBrowsePage(listing('all'))).items.map(
+      ({ id, inLibrary, albumCount }) => [id, inLibrary, albumCount],
+    ),
+  ).toEqual([
+    [directCollection, true, 2],
+    [`core-series:${pending}`, true, 1],
+    [wrongCollection, false, 1],
+    [`core-series:${empty}`, false, 0],
+  ])
+  const compact = await listAlbumCollectionBrowsePage({
+    ...listing('all'),
+    includeLibraryMembership: 'false',
+    includeSources: 'true',
+  })
+  expect(
+    compact.items.map(({ inLibrary, albumCount }) => [inLibrary, albumCount]),
+  ).toEqual([
+    [undefined, 2],
+    [undefined, 1],
+    [undefined, 1],
+    [undefined, 0],
+  ])
+  expect(compact.items[0]?.sources).toContainEqual({
+    id: 'musicbrainz-core',
+    label: 'MusicBrainz Core',
+  })
+  for (const relationId of [100, 101]) {
+    await client.insert(schema.musicBrainzSeriesMatchVeto).values({
+      seriesId: repeated,
+      relationId,
+      groupId: repeatedGroup,
+      albumId: repeatedAlbum,
+    })
+    const owned = await listAlbumCollectionBrowsePage(listing('library'))
+    if (relationId === 100)
+      expect(
+        owned.items.find(({ id }) => id === directCollection)?.albumCount,
+      ).toBe(1)
+    else
+      expect(owned.items.some(({ id }) => id === directCollection)).toBe(false)
+  }
+  expect(
+    (await listAlbumCollectionBrowsePage(listing('outside'))).items[0],
+  ).toMatchObject({ id: directCollection, albumCount: 2, inLibrary: false })
+  const competitor = randomUUID()
+  await client.insert(schema.providerReference).values({
+    id: competitor,
+    mediaItemId: repeatedAlbum,
+    provider: 'musicbrainz',
+    referenceType: 'release-group',
+    externalId: pendingGroup,
+    metadata: { verified: true },
+  })
+  expect(await countAlbumCollections(listing('library'))).toEqual({
+    totalCount: 0,
+  })
+  await client
+    .delete(schema.providerReference)
+    .where(eq(schema.providerReference.id, competitor))
+  expect(await countAlbumCollections(listing('library'))).toEqual({
+    totalCount: 1,
+  })
+  await client.insert(schema.providerReferenceOverride).values({
+    id: randomUUID(),
+    mediaItemId: pendingAlbum,
+    provider: 'musicbrainz',
+    referenceType: 'release-group',
+    externalId: unrelatedGroup,
+  })
+  expect(
+    (await listAlbumCollectionBrowsePage(listing('library'))).items,
+  ).toEqual([])
+  expect(await client.$count(schema.playlistItem)).toBe(storedMembers)
 })

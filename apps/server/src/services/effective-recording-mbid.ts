@@ -158,6 +158,17 @@ export function effectiveRecordingMbid(
   return sql`(select external_id from ${effectiveRecordingIdentity(mediaItemId, options)} recording)`
 }
 
+/** Resolve the same effective recording identity for each item in one pass. */
+export function mediaIdsByEffectiveRecording() {
+  return sql`${effectiveRecordingEvidence(undefined, {})}, agreeing as (
+    select media_item_id from effective group by media_item_id
+    having min(external_id) = max(external_id)
+  ) select distinct on (e.media_item_id) e.media_item_id as id, e.external_id, e.manual
+  from effective e left join agreeing a using (media_item_id)
+  where e.manual or a.media_item_id is not null
+  order by e.media_item_id,e.precedence,e.updated_at desc,e.provider,e.external_id`
+}
+
 /** Evaluate whole-library membership together, using the same evidence as point lookups. */
 export function mediaIdsWithEffectiveRecording() {
   return sql`${effectiveRecordingEvidence(undefined, {})}

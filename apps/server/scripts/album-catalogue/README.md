@@ -132,8 +132,36 @@ Publish a verified expanded album pack using `python3 apps/server/scripts/pack-a
 
 Build the complete source lists with `uv run --with duckdb==1.5.1 python apps/server/scripts/album-catalogue/build_series_members.py --cache <source-cache> --output <packed-root>`. Publish the verified result with `python3 apps/server/scripts/pack-album-catalogue.py <packed-root>/series-members --lane series-members --publish`. Use the same pinned source revision for the series directory and member lists.
 
-Each series has a first page, including empty series. A page holds up to 50 members with their source order, displayed number, title, entity MBID and credited artist when the member entity has an artist credit. The builder follows MusicBrainz’s seven entity–series membership views and preserves nonnumeric numbers. Subseries and other series relationships are available in Related series. Local album matches are evaluated separately when a source list opens. [MusicBrainz membership views](https://github.com/metabrainz/musicbrainz-server/blob/master/admin/sql/CreateViews.sql)
+Use a current supported Node.js runtime for the series build. Node provides the ICU ordering for titles that share a saved `link_order`. The release snapshot was checked using Node.js 22.22.1 with ICU 78.2 and the matching PostgreSQL collation.
+
+Each series has a first page, including empty series. A page holds up to 50 members with their source order, displayed number, title, entity MBID and credited artist when the member entity has an artist credit. The builder reads the original number from the series relationship’s number attribute, including nonnumeric values. Both ordering modes use MusicBrainz’s saved `link_order`, followed by MusicBrainz’s numeric, lower-case-first title collation. Identical titles use the relation ID for stable pagination. `sourcePosition` is the one-based position in that order. `sourceOrder` preserves the stored `link_order`, which can have gaps or ties. Subseries and other series relationships are available in Related series. Local album matches are evaluated separately when a source list opens. [MusicBrainz membership views](https://github.com/metabrainz/musicbrainz-server/blob/master/admin/sql/CreateViews.sql) · [Series query](https://github.com/metabrainz/musicbrainz-server/blob/master/lib/MusicBrainz/Server/Data/Series.pm#L224) · [Title collation](https://github.com/metabrainz/musicbrainz-server/blob/master/admin/sql/CreateCollations.sql)
 
 Album members also retain their ordered artist credit, any available date at its original precision, and the parent release-group ID for an edition. The group date comes from `release_group_meta`. The edition date is its earliest known release date. `coverArtReleaseId` identifies an edition whose `release_meta` records available art. For release groups, the builder selects the earliest dated member edition with this evidence. The Cover Art Archive serves the front when it has a designated image for that edition. The manifest names the supplementary tables and their separate licence. [MusicBrainz data licences](https://musicbrainz.org/doc/MusicBrainz_Database/Download#Licenses) · [Cover Art Archive API](https://musicbrainz.org/doc/Cover_Art_Archive/API)
 
 The same pack indexes `album-series:<release|release_group>:<id>:<page>`. A page holds up to 50 exact memberships, with the series name and ID, source relation, rank, order and original roster page. Each edition in a release-group series has a release lookup that points to the group. An edition lookup lists its own memberships and allows the reader to follow the group separately. Reads use the pinned files and the edition and group IDs already available to the app.
+
+### Register an approved series scope
+
+`export_series_collection_scope.py` verifies the complete v4 pack and generates a header for every series in the directory, including excluded entries and the source count. The approval file is newline-delimited JSON with `seriesId`, `entityType`, `eligible` and `reason` on each row. Use the approved file's SHA-256, the exact mirror commit and the pinned snapshot date.
+
+```sh
+uv run --with duckdb==1.5.1 python apps/server/scripts/album-catalogue/export_series_collection_scope.py \
+  --directory <directory.json> --eligibility <eligibility.ndjson> \
+  --eligibility-sha256 <approved-sha256> --mirror-commit <commit> \
+  --snapshot-date <date> --pack <packed-root>/series-members \
+  --headers <headers.json> --members <non-album-members.ndjson>
+```
+
+Omit `--members` and `--album-occurrences` to prepare only the header export. When supplied, the members file contains validated recording, artist, event, work and series memberships in pinned source order. `--album-occurrences <album-occurrences.ndjson>` exports the release-group and edition relations used by Collections Browse to count matching source rows. The header export records the checksums of the supplied exports.
+
+Run `corepack pnpm --dir apps/server exec tsx scripts/import-series-collection-scope.ts` with `--headers`, `--eligibility`, `--eligibility-sha256`, `--mirror-commit` and `--snapshot-date`. Run `--dry-run` first, then `--apply` to register the whole scope. `--verify` reads it back. The registration checks the installed directory and preserves completed import records.
+
+Run `corepack pnpm --dir apps/server exec tsx scripts/import-typed-series-members.ts` with the same arguments and `--members`. Run `--dry-run --series <non-album-mbid>`, `--apply --series <non-album-mbid>` and `--verify --series <non-album-mbid>` for the first series. The canary must have source members. To continue in bounded batches, run `--apply --canary <non-album-mbid> --offset 0 --limit 350`. Each batch verifies the saved canary and reads the new records back. Continue from the returned `nextOffset`. `--verify` can also check a batch with the same offset and limit. A retry skips rows that already match the pinned source and current typed links.
+
+The typed import only writes scope state and typed membership records. It attaches an existing track or artist when its accepted typed ID is unique. Event, work and nested series members retain their source identities. The roster rechecks saved local links against current evidence, so a later merge, rejection, dismissal or manual identity change can leave a member visible with its source link.
+
+### Install album-series occurrence counts
+
+After registering the approved scope and applying the album-series occurrence migration, run `corepack pnpm --dir apps/server exec tsx scripts/import-album-series-occurrences.ts` with the same scope arguments and `--occurrences <album-occurrences.ndjson>`. Check a nonempty album series with `--dry-run --series <series-mbid>`, `--apply --series <series-mbid>` and `--verify --series <series-mbid>` before installing the complete projection. Continue with `--apply --canary <series-mbid> --offset 0 --limit 750` and use the returned `nextOffset` for each batch. Use `--verify --offset <offset> --limit <limit>` to read back an installed batch independently.
+
+The projection stores each distinct series relation in source order. Collections Browse uses current local matching evidence to count repeated source occurrences independently, including for registered series awaiting an import. Until the projection is installed, the directory reads that series from the pinned roster. Registration and occurrence installation preserve the series' existing import status.

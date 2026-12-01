@@ -18,13 +18,26 @@ import {
 import { coreSeriesCreditsMetadataKey } from '@repo/schemas/album-artist-credits'
 import { env } from '@/env'
 import { albumProviderDetailsMetadata } from '@/lib/album-provider-details'
+import { nativeCollectionId } from '@/lib/media-utils'
 import { musicbrainzPlugin } from '@/plugins/builtin/musicbrainz'
 import * as schema from '@/schemas/db'
 import {
   albumCollectionScanProviders,
   queueAlbumCollectionScan,
+  queuePinnedAlbumSeriesImport,
 } from '@/services/album-collection-scan'
+import {
+  queueBulkAlbumSeriesWindow,
+  readBulkAlbumSeriesState,
+  verifyBulkAlbumSeriesCanary,
+  withLocalAlbumSeriesImport,
+} from '@/services/bulk-album-series-import'
+import type {
+  BulkSeriesEntry,
+  BulkSeriesPlan,
+} from '@/services/bulk-album-series-plan'
 import { getAlbumCollection } from '@/services/collections'
+import { patchAlbum } from '@/services/media'
 import {
   createJob,
   createRescrapeJob,
@@ -48,6 +61,7 @@ import { musicBrainzSourceMatches } from '@/services/musicbrainz-source-matches'
 import { backfillCoreSeriesPage } from '@/services/musicbrainz-core-series'
 import { readPinnedSeriesMembers } from '@/services/pinned-series-members'
 import { undoSeriesRankMatch } from '@/services/musicbrainz-series-rank-matches'
+import * as seriesMatchGuards from '@/services/musicbrainz-series-rank-matches'
 
 const database = `musicbrainz_series_${randomUUID().replaceAll('-', '')}`
 const connection = {
@@ -181,6 +195,65 @@ function acceptedCoreMatch(
   }
 }
 
+function compactAlbumFixture(
+  roster: SeriesMemberRosterPage,
+  revision: string,
+  snapshotDate: string,
+) {
+  const byShard = new Map<string, Map<string, Buffer>>()
+  for (const member of roster.members) {
+    if (member.entityType !== 'release_group') continue
+    const key = createHash('sha256').update(`group:${member.id}`).digest('hex')
+    const prefix = key.slice(0, 3)
+    const records = byShard.get(prefix) ?? new Map<string, Buffer>()
+    records.set(
+      key,
+      gzipSync(
+        JSON.stringify({
+          kind: 'group',
+          group: { id: member.id, title: member.title, relations: [] },
+        }),
+      ),
+    )
+    byShard.set(prefix, records)
+  }
+  const shards: Record<string, unknown> = {}
+  const packs = new Map<string, Buffer>()
+  for (const [prefix, records] of byShard) {
+    const bodies: Buffer[] = []
+    const lines: string[] = []
+    let bytes = 0
+    for (const [key, body] of [...records].sort(([left], [right]) =>
+      left.localeCompare(right),
+    )) {
+      lines.push(`${key}\t${bytes}\t${body.length}\n`)
+      bodies.push(body)
+      bytes += body.length
+    }
+    const index = Buffer.from(lines.join(''))
+    const packed = Buffer.concat([index, ...bodies])
+    const digest = createHash('sha256').update(packed).digest('hex')
+    shards[prefix] = [digest, 0, index.length, index.length, bytes]
+    packs.set(`packs/${digest}`, packed)
+  }
+  const manifest = Buffer.from(
+    JSON.stringify({
+      format: 1,
+      complete: true,
+      revision,
+      snapshotDate,
+      shards,
+    }),
+  )
+  return (path: string, range?: { offset: number; length: number }) => {
+    if (path === 'current.json') return manifest
+    const packed = packs.get(path)
+    return packed && range
+      ? packed.subarray(range.offset, range.offset + range.length)
+      : null
+  }
+}
+
 function pinnedCollectionFixture(
   roster: SeriesMemberRosterPage,
   mirrorCommit: string,
@@ -194,6 +267,12 @@ function pinnedCollectionFixture(
   const identity = createHash('sha256').update(payload).digest('hex')
   const packed = Buffer.concat([sidecar, payload])
   const revision = `core-series-members-${snapshotDate}-${mirrorCommit.slice(0, 12)}-v3`
+  const archive = `${snapshotDate}-${mirrorCommit.slice(0, 12)}`
+  const compact = compactAlbumFixture(
+    roster,
+    `musicbrainz-${archive}-v1`,
+    snapshotDate,
+  )
   return {
     revision,
     read: vi.fn<Parameters<typeof withAlbumCatalogue>[0]>(
@@ -217,16 +296,125 @@ function pinnedCollectionFixture(
                 },
               }),
             )
-          : path === `series-members/packs/${identity}` && range
-            ? packed.subarray(range.offset, range.offset + range.length)
-            : null,
+          : path === `album-edition-urls/snapshots/${archive}.json`
+            ? Buffer.from(
+                JSON.stringify({
+                  format: 1,
+                  complete: true,
+                  snapshotDate,
+                  lane: 'album-edition-urls',
+                  revision: `core-edition-urls-${archive}-v2`,
+                  shards: {},
+                }),
+              )
+            : path === `series-members/packs/${identity}` && range
+              ? packed.subarray(range.offset, range.offset + range.length)
+              : compact(path, range),
     ),
   }
 }
 
-async function seedPinnedCollection(entityType: 'release_group' | 'release') {
-  const id = randomUUID()
-  const collectionId = `pinned:${id}`
+function pinnedEditionSourceFixture(input: {
+  releaseId: string
+  groupId: string
+  snapshotDate: string
+  mirrorCommit: string
+  discogsId: string
+}) {
+  const archive = `${input.snapshotDate}-${input.mirrorCommit.slice(0, 12)}`
+  const revision = `core-edition-urls-${archive}-v2`
+  const key = createHash('sha256')
+    .update(`edition:${input.releaseId}`)
+    .digest('hex')
+  const body = gzipSync(
+    JSON.stringify({
+      kind: 'edition-urls',
+      id: input.releaseId,
+      canonicalId: input.releaseId,
+      groupId: input.groupId,
+      addresses: [
+        {
+          service: 'discogs',
+          referenceType: 'release',
+          externalId: input.discogsId,
+          url: `https://www.discogs.com/release/${input.discogsId}`,
+          relationship: 'discogs',
+        },
+      ],
+    }),
+  )
+  const sidecar = Buffer.from(`${key}\t0\t${body.length}\n`)
+  const packed = Buffer.concat([sidecar, body])
+  const digest = createHash('sha256').update(packed).digest('hex')
+  return async (
+    path: string,
+    _limit: number,
+    range?: { offset: number; length: number },
+  ) => {
+    if (path === `album-edition-urls/snapshots/${archive}.json`)
+      return Buffer.from(
+        JSON.stringify({
+          format: 1,
+          complete: true,
+          revision,
+          snapshotDate: input.snapshotDate,
+          lane: 'album-edition-urls',
+          shards: {
+            [key.slice(0, 3)]: [
+              digest,
+              0,
+              sidecar.length,
+              sidecar.length,
+              body.length,
+            ],
+          },
+        }),
+      )
+    if (path === `album-edition-urls/packs/${digest}` && range)
+      return packed.subarray(range.offset, range.offset + range.length)
+    return null
+  }
+}
+
+async function combinePinnedCollectionFixtures(
+  cores: ReturnType<typeof pinnedCollectionFixture>[],
+  revision: string,
+  snapshotDate: string,
+): Promise<Parameters<typeof withAlbumCatalogue>[0]> {
+  const shards: Record<string, unknown> = {}
+  for (const core of cores) {
+    const bytes = await core.read('series-members/current.json', 1024 * 1024)
+    if (!bytes) throw new Error('The test catalogue has no manifest')
+    Object.assign(shards, JSON.parse(Buffer.from(bytes).toString()).shards)
+  }
+  if (Object.keys(shards).length !== cores.length)
+    throw new Error('Fixture entries must use distinct shards')
+  return async (key, limit, range) => {
+    if (key === 'series-members/current.json')
+      return Buffer.from(
+        JSON.stringify({
+          format: 1,
+          complete: true,
+          revision,
+          snapshotDate,
+          lane: 'series-members',
+          shards,
+        }),
+      )
+    for (const core of cores) {
+      const bytes = await core.read(key, limit, range)
+      if (bytes) return bytes
+    }
+    return null
+  }
+}
+
+async function seedPinnedCollection(
+  entityType: 'release_group' | 'release' | 'work',
+  saved = true,
+  id = randomUUID(),
+) {
+  const collectionId = saved ? `pinned:${id}` : nativeCollectionId(provider, id)
   const revision = 'e'.repeat(40)
   const snapshotDate = '2026-11-28'
   await fixture.insert(schema.musicBrainzSeries).values({
@@ -241,13 +429,14 @@ async function seedPinnedCollection(entityType: 'release_group' | 'release') {
     revision,
     snapshotDate,
   })
-  await fixture.insert(schema.playlist).values({
-    id: collectionId,
-    name: 'Fixture pinned series',
-    kind: 'collection',
-    catalogProvider: 'musicbrainz',
-    catalogExternalId: id,
-  })
+  if (saved)
+    await fixture.insert(schema.playlist).values({
+      id: collectionId,
+      name: 'Fixture pinned series',
+      kind: 'collection',
+      catalogProvider: 'musicbrainz',
+      catalogExternalId: id,
+    })
   return { id, collectionId, revision, snapshotDate }
 }
 
@@ -264,6 +453,762 @@ async function importPinnedFixture(
   )
   return jobId
 }
+
+it('queues an eligible empty series without a shell, retains its receipt and resumes without a second job', async () => {
+  const series = await seedPinnedCollection('release_group', false)
+  const roster: SeriesMemberRosterPage = {
+    seriesId: series.id,
+    total: 0,
+    page: 1,
+    pageSize: 50,
+    members: [],
+  }
+  const core = pinnedCollectionFixture(
+    roster,
+    series.revision,
+    series.snapshotDate,
+  )
+  const batchId = randomUUID()
+  const entry = {
+    seriesId: series.id,
+    entityType: 'release_group',
+    members: 0,
+    saved: false,
+  } satisfies import('@/services/bulk-album-series-plan').BulkSeriesEntry
+  const plan = {
+    pin: {
+      revision: core.revision,
+      mirrorCommit: series.revision,
+      snapshotDate: series.snapshotDate,
+    },
+    eligibilityDigest: 'f'.repeat(64),
+    entries: [entry],
+  }
+  expect(
+    await queueBulkAlbumSeriesWindow(plan, plan.entries, batchId, false),
+  ).toMatchObject({ queued: 1 })
+  const [before] = await readBulkAlbumSeriesState(plan, plan.entries, batchId)
+  if (!before?.lastJob) throw new Error('No bulk import job was queued')
+  expect(before).toMatchObject({ complete: false, lastStatus: 'queued' })
+  expect(
+    await fixture.query.playlist.findFirst({
+      where: eq(schema.playlist.id, series.collectionId),
+    }),
+  ).toBeUndefined()
+  expect(
+    await queueBulkAlbumSeriesWindow(plan, plan.entries, batchId, false),
+  ).toMatchObject({ queued: 0, active: 1 })
+  await withAlbumCatalogue(core.read, () =>
+    processQueuedJobById(before.lastJob ?? '', provider, {
+      canContinue: async () => true,
+      recordOutcome: async () => {},
+    }),
+  )
+  const [published] = await readBulkAlbumSeriesState(
+    plan,
+    plan.entries,
+    batchId,
+  )
+  if (!published?.scanId || !published.completeJob)
+    throw new Error('The completed import has no scan ID')
+  expect(published).toMatchObject({ complete: true, lastStatus: 'succeeded' })
+  const { scanId, completeJob, collectionId } = published
+  await withAlbumCatalogue(core.read, () =>
+    verifyBulkAlbumSeriesCanary(plan, entry, {
+      scanId,
+      completeJob,
+      collectionId,
+    }),
+  )
+  expect(
+    await queueBulkAlbumSeriesWindow(plan, plan.entries, batchId, false),
+  ).toMatchObject({ queued: 0, complete: 1 })
+  expect(
+    await fixture.query.playlist.findFirst({
+      where: eq(schema.playlist.id, series.collectionId),
+    }),
+  ).toMatchObject({
+    kind: 'collection',
+    catalogExternalId: series.id,
+    addedToLibrary: false,
+    snapshotId: scanId,
+  })
+  expect(fakeFetch).not.toHaveBeenCalled()
+})
+
+it('publishes a group and release empty wave with independent exact receipts', async () => {
+  const [group, release] = await Promise.all([
+    seedPinnedCollection(
+      'release_group',
+      false,
+      'b0000000-0000-4000-8000-000000000001',
+    ),
+    seedPinnedCollection(
+      'release',
+      false,
+      'b0000000-0000-4000-8000-000000000002',
+    ),
+  ])
+  const inputs = [group, release].map((series) =>
+    pinnedCollectionFixture(
+      {
+        seriesId: series.id,
+        total: 0,
+        page: 1,
+        pageSize: 50,
+        members: [],
+      },
+      series.revision,
+      series.snapshotDate,
+    ),
+  )
+  const revision = `core-series-members-${group.snapshotDate}-${group.revision.slice(0, 12)}-v3`
+  const read = await combinePinnedCollectionFixtures(
+    inputs,
+    revision,
+    group.snapshotDate,
+  )
+  const plan: BulkSeriesPlan = {
+    pin: {
+      revision,
+      mirrorCommit: group.revision,
+      snapshotDate: group.snapshotDate,
+    },
+    eligibilityDigest: 'f'.repeat(64),
+    entries: [
+      {
+        seriesId: group.id,
+        entityType: 'release_group',
+        members: 0,
+        saved: false,
+      },
+      { seriesId: release.id, entityType: 'release', members: 0, saved: false },
+    ],
+  }
+  const batch = randomUUID()
+  const run = () =>
+    withAlbumCatalogue(read, () =>
+      withLocalAlbumSeriesImport((canContinue) =>
+        queueBulkAlbumSeriesWindow(plan, plan.entries, batch, false, {
+          canContinue,
+          concurrency: 2,
+          batchEmpty: true,
+        }),
+      ),
+    )
+  expect(await run()).toMatchObject({ processed: 2, active: 0 })
+  const state = await readBulkAlbumSeriesState(plan, plan.entries, batch)
+  expect(new Set(state.map((row) => row.completeJob)).size).toBe(2)
+  for (const { entry, complete, collectionId, completeJob, scanId } of state) {
+    if (!complete || !completeJob || !scanId)
+      throw new Error('The empty series was not published with a receipt')
+    await withAlbumCatalogue(read, () =>
+      verifyBulkAlbumSeriesCanary(plan, entry, {
+        collectionId,
+        completeJob,
+        scanId,
+      }),
+    )
+  }
+  expect(await run()).toMatchObject({ processed: 0, complete: 2 })
+})
+
+it('refuses non-Album bulk imports and a crossed roster revision without leaving a playlist shell', async () => {
+  const [series, work] = await Promise.all([
+    seedPinnedCollection('release', false),
+    seedPinnedCollection('work', false),
+  ])
+  const revision = `core-series-members-${series.snapshotDate}-${series.revision.slice(0, 12)}-v4`
+  const batchId = randomUUID()
+  await expect(
+    queuePinnedAlbumSeriesImport({
+      seriesId: work.id,
+      collectionId: work.collectionId,
+      revision,
+      batchId,
+    }),
+  ).rejects.toThrow('pinned Album series')
+  const { id: jobId } = await queuePinnedAlbumSeriesImport({
+    seriesId: series.id,
+    collectionId: series.collectionId,
+    revision,
+    batchId,
+  })
+  const core = pinnedCollectionFixture(
+    { seriesId: series.id, total: 0, page: 1, pageSize: 50, members: [] },
+    series.revision,
+    series.snapshotDate,
+  )
+  await withAlbumCatalogue(core.read, () =>
+    processQueuedJobById(jobId, provider, {
+      canContinue: async () => true,
+      recordOutcome: async () => {},
+    }),
+  )
+  expect(
+    await fixture.query.scrapeJob.findFirst({
+      where: eq(schema.scrapeJob.id, jobId),
+    }),
+  ).toMatchObject({
+    status: 'failed',
+    errorMessage: expect.stringContaining(
+      'The pinned MusicBrainz series import revision changed.',
+    ),
+  })
+  expect(
+    await fixture.query.playlist.findFirst({
+      where: eq(schema.playlist.id, series.collectionId),
+    }),
+  ).toBeUndefined()
+  expect(
+    await fixture.query.providerResponse.findFirst({
+      where: eq(schema.providerResponse.jobId, jobId),
+    }),
+  ).toBeUndefined()
+})
+
+it('claims an interrupted local import on a new lease and resumes the staged job', async () => {
+  const series = await seedPinnedCollection('release_group', false)
+  const core = pinnedCollectionFixture(
+    { seriesId: series.id, total: 0, page: 1, pageSize: 50, members: [] },
+    series.revision,
+    series.snapshotDate,
+  )
+  const target = {
+    seriesId: series.id,
+    collectionId: series.collectionId,
+    revision: core.revision,
+    batchId: randomUUID(),
+  }
+  const realLease = vi.fn<() => Promise<boolean>>()
+  await expect(
+    withAlbumCatalogue(core.read, () =>
+      withLocalAlbumSeriesImport(async (canContinue) => {
+        realLease
+          .mockImplementationOnce(canContinue)
+          .mockRejectedValue(new Error('Fixture disconnected runner'))
+        return queuePinnedAlbumSeriesImport({
+          ...target,
+          localLease: realLease,
+        })
+      }),
+    ),
+  ).rejects.toThrow('ownership check failed')
+  const [abandoned] = await fixture
+    .select()
+    .from(schema.scrapeJob)
+    .where(
+      and(
+        eq(schema.scrapeJob.status, 'running'),
+        eq(schema.scrapeJob.provider, provider),
+      ),
+    )
+  if (!abandoned) throw new Error('The interrupted job should still be running')
+  const finished = await withAlbumCatalogue(core.read, () =>
+    withLocalAlbumSeriesImport((localLease) =>
+      queuePinnedAlbumSeriesImport({
+        ...target,
+        localLease,
+        retryOf: abandoned.id,
+      }),
+    ),
+  )
+  expect(finished.status).toBe('succeeded')
+  expect(
+    await fixture.query.scrapeJob.findFirst({
+      where: eq(schema.scrapeJob.id, abandoned.id),
+    }),
+  ).toMatchObject({
+    status: 'failed',
+    options: { retryJobId: finished.id, localSeriesInterrupted: true },
+  })
+  expect(
+    await fixture.query.playlist.findFirst({
+      where: eq(schema.playlist.id, series.collectionId),
+    }),
+  ).toMatchObject({
+    catalogExternalId: series.id,
+    snapshotId: abandoned.id,
+  })
+})
+
+it('falls back on a source overlap without creating duplicate album shadows', async () => {
+  const [left, right] = await Promise.all([
+    seedPinnedCollection(
+      'release_group',
+      false,
+      'a0000000-0000-4000-8000-000000000001',
+    ),
+    seedPinnedCollection(
+      'release_group',
+      false,
+      'a0000000-0000-4000-8000-000000000002',
+    ),
+  ])
+  const group = randomUUID()
+  const artistCredit = {
+    name: 'Fixture parallel credit',
+    musicbrainzId: artistId,
+    billingOrder: 0,
+    joinPhrase: '',
+  }
+  const cores = [left, right].map((series, index) =>
+    pinnedCollectionFixture(
+      {
+        seriesId: series.id,
+        total: 1,
+        page: 1,
+        pageSize: 50,
+        members: [
+          {
+            id: group,
+            number: 'A',
+            entityType: 'release_group',
+            relationId: index + 1,
+            title: 'Fixture parallel album',
+            artist: artistCredit.name,
+            artistCredits: [artistCredit],
+            sourceOrder: 0,
+            ended: false,
+          },
+        ],
+      },
+      series.revision,
+      series.snapshotDate,
+    ),
+  )
+  const shards: Record<string, unknown> = {}
+  for (const core of cores) {
+    const bytes = await core.read('series-members/current.json', 1024 * 1024)
+    if (!bytes) throw new Error('The test catalogue has no manifest')
+    Object.assign(shards, JSON.parse(Buffer.from(bytes).toString()).shards)
+  }
+  const revision = `core-series-members-${left.snapshotDate}-${left.revision.slice(0, 12)}-v3`
+  const read: Parameters<typeof withAlbumCatalogue>[0] = async (
+    key,
+    limit,
+    range,
+  ) => {
+    if (key === 'series-members/current.json')
+      return Buffer.from(
+        JSON.stringify({
+          format: 1,
+          complete: true,
+          revision,
+          snapshotDate: left.snapshotDate,
+          lane: 'series-members',
+          shards,
+        }),
+      )
+    for (const core of cores) {
+      const bytes = await core.read(key, limit, range)
+      if (bytes) return bytes
+    }
+    return null
+  }
+  const batchId = randomUUID()
+  const plan: BulkSeriesPlan = {
+    pin: {
+      revision,
+      mirrorCommit: left.revision,
+      snapshotDate: left.snapshotDate,
+    },
+    eligibilityDigest: 'f'.repeat(64),
+    entries: [left, right].map(
+      (series): BulkSeriesEntry => ({
+        seriesId: series.id,
+        entityType: 'release_group',
+        members: 1,
+        saved: false,
+      }),
+    ),
+  }
+  const outcomes = await withAlbumCatalogue(read, () =>
+    withLocalAlbumSeriesImport((canContinue) =>
+      queueBulkAlbumSeriesWindow(plan, plan.entries, batchId, false, {
+        canContinue,
+        concurrency: 2,
+        batchNewShadows: true,
+      }),
+    ),
+  )
+  expect(outcomes).toMatchObject({
+    processed: 2,
+    batchedShadows: 1,
+    needsRetry: 0,
+  })
+  const ownership = await fixture.query.providerReference.findMany({
+    where: eq(schema.providerReference.externalId, group),
+  })
+  expect(ownership).toHaveLength(1)
+  const [owner] = ownership
+  if (!owner) throw new Error('The shared source identity has no owner')
+  const linked = await fixture.query.playlistItem.findMany({
+    where: eq(schema.playlistItem.mediaItemId, owner.mediaItemId),
+  })
+  expect(new Set(linked.map((row) => row.playlistId))).toEqual(
+    new Set([left.collectionId, right.collectionId]),
+  )
+  expect(
+    (await readBulkAlbumSeriesState(plan, plan.entries, batchId)).every(
+      (row) => row.complete,
+    ),
+  ).toBe(true)
+})
+
+it('batches an independent new shadow prefix and retains the regular held and native decisions', async () => {
+  const batchId = randomUUID()
+  const series = await Promise.all(
+    [1, 2, 3, 4].map((number) =>
+      seedPinnedCollection(
+        'release_group',
+        false,
+        `c0000000-0000-4000-8000-00000000000${number}`,
+      ),
+    ),
+  )
+  const sourceGroups = series.map(() => randomUUID())
+  const titles = [
+    'Fixture independent first',
+    'Fixture independent second',
+    'Fixture batch held',
+    'Fixture batch native',
+  ]
+  await seedAlbum('fixture-batch-held-one', titles[2] ?? '')
+  await seedAlbum('fixture-batch-held-two', titles[2] ?? '')
+  await seedAlbum('fixture-batch-native', titles[3] ?? '')
+  await fixture.insert(schema.providerReference).values({
+    id: randomUUID(),
+    mediaItemId: 'fixture-batch-native',
+    provider,
+    referenceType: 'release-group',
+    externalId: sourceGroups[3] ?? '',
+  })
+  const cores = series.map((item, index) =>
+    pinnedCollectionFixture(
+      {
+        seriesId: item.id,
+        page: 1,
+        pageSize: 50,
+        total: 1,
+        members: [
+          {
+            id: sourceGroups[index] ?? '',
+            entityType: 'release_group',
+            relationId: 500 + index,
+            title: titles[index] ?? '',
+            artist: 'Fixture Ensemble',
+            number: index === 0 ? 'Side One' : '4',
+            sourceOrder: index,
+            ended: false,
+            uniqueCreditTitle: true,
+            releaseDate: '1983-04',
+            artistCredits: [
+              {
+                name: 'Fixture Ensemble',
+                musicbrainzId: artistId,
+                billingOrder: 0,
+                joinPhrase: '',
+              },
+            ],
+          },
+        ],
+      },
+      item.revision,
+      item.snapshotDate,
+    ),
+  )
+  const [first] = series
+  if (!first) throw new Error('The batch fixture needs a series')
+  const revision = `core-series-members-${first.snapshotDate}-${first.revision.slice(0, 12)}-v3`
+  const read = await combinePinnedCollectionFixtures(
+    cores,
+    revision,
+    first.snapshotDate,
+  )
+  const plan: BulkSeriesPlan = {
+    pin: {
+      revision,
+      mirrorCommit: first.revision,
+      snapshotDate: first.snapshotDate,
+    },
+    eligibilityDigest: 'f'.repeat(64),
+    entries: series.map((item) => ({
+      seriesId: item.id,
+      entityType: 'release_group',
+      members: 1,
+      saved: false,
+    })),
+  }
+  const result = await withAlbumCatalogue(read, () =>
+    withLocalAlbumSeriesImport((canContinue) =>
+      queueBulkAlbumSeriesWindow(plan, plan.entries, batchId, false, {
+        canContinue,
+        concurrency: 2,
+        batchNewShadows: true,
+      }),
+    ),
+  )
+  expect(result).toMatchObject({
+    processed: 4,
+    batchedShadows: 2,
+    needsRetry: 0,
+  })
+  const published = await readBulkAlbumSeriesState(plan, plan.entries, batchId)
+  expect(new Set(published.map((row) => row.completeJob)).size).toBe(4)
+  for (const row of published) {
+    if (!row.complete || !row.scanId || !row.completeJob)
+      throw new Error('A batch publication has no receipt')
+    const { scanId, completeJob, collectionId } = row
+    await withAlbumCatalogue(read, () =>
+      verifyBulkAlbumSeriesCanary(plan, row.entry, {
+        scanId,
+        completeJob,
+        collectionId,
+      }),
+    )
+  }
+  const [firstJob, secondJob, held, native] = published
+  for (const row of [firstJob, secondJob]) {
+    const evidence = await fixture.query.catalogObservation.findFirst({
+      where: and(
+        eq(schema.catalogObservation.jobId, row?.completeJob ?? ''),
+        eq(schema.catalogObservation.relationshipRole, 'collection-member'),
+      ),
+    })
+    expect(evidence).toMatchObject({
+      details: {
+        decision: 'newShadow',
+        createdMembership: true,
+        releaseDate: '1983-04',
+      },
+    })
+  }
+  expect(
+    await fixture.query.playlistItem.findMany({
+      where: eq(schema.playlistItem.playlistId, held?.collectionId ?? ''),
+    }),
+  ).toHaveLength(0)
+  expect(
+    await fixture.query.playlistItem.findMany({
+      where: eq(schema.playlistItem.playlistId, native?.collectionId ?? ''),
+    }),
+  ).toMatchObject([{ mediaItemId: 'fixture-batch-native' }])
+})
+
+async function concurrentSeriesFixture(name: string) {
+  const series = await seedPinnedCollection('release_group', false)
+  const groupId = randomUUID()
+  const albumId = `fixture-concurrent-${randomUUID()}`
+  await seedAlbum(albumId, `${name} existing owner`)
+  const core = pinnedCollectionFixture(
+    {
+      seriesId: series.id,
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      members: [
+        {
+          id: groupId,
+          entityType: 'release_group',
+          relationId: 900,
+          title: `${name} source title`,
+          artist: 'Fixture Ensemble',
+          number: '2',
+          sourceOrder: 0,
+          ended: false,
+          artistCredits: [
+            {
+              name: 'Fixture Ensemble',
+              musicbrainzId: artistId,
+              billingOrder: 0,
+              joinPhrase: '',
+            },
+          ],
+        },
+      ],
+    },
+    series.revision,
+    series.snapshotDate,
+  )
+  const plan: BulkSeriesPlan = {
+    pin: {
+      revision: core.revision,
+      mirrorCommit: series.revision,
+      snapshotDate: series.snapshotDate,
+    },
+    eligibilityDigest: 'f'.repeat(64),
+    entries: [
+      {
+        seriesId: series.id,
+        entityType: 'release_group',
+        members: 1,
+        saved: false,
+      },
+    ],
+  }
+  return { series, albumId, groupId, core, plan, batchId: randomUUID() }
+}
+
+it('defers a grouped claim while a separate unreserved writer is assigning the native identity', async () => {
+  const { series, albumId, groupId, core, plan, batchId } =
+    await concurrentSeriesFixture('Fixture grouped contention')
+  const writer = await pool.connect()
+  const run = () =>
+    withAlbumCatalogue(core.read, () =>
+      withLocalAlbumSeriesImport((canContinue) =>
+        queueBulkAlbumSeriesWindow(plan, plan.entries, batchId, false, {
+          canContinue,
+          concurrency: 1,
+          batchNewShadows: true,
+        }),
+      ),
+    )
+  try {
+    await writer.query('begin')
+    await writer.query(
+      'insert into provider_reference (id, media_item_id, provider, reference_type, external_id) values ($1,$2,$3,$4,$5)',
+      [randomUUID(), albumId, provider, 'release-group', groupId],
+    )
+    expect(await run()).toMatchObject({
+      deferred: true,
+      advanced: 0,
+      processed: 0,
+    })
+    expect(
+      await fixture.query.playlist.findFirst({
+        where: eq(schema.playlist.id, series.collectionId),
+      }),
+    ).toBeUndefined()
+    await writer.query('commit')
+  } finally {
+    await writer.query('rollback')
+    writer.release()
+  }
+  expect(await run()).toMatchObject({
+    deferred: false,
+    batchedShadows: 0,
+    processed: 1,
+  })
+  expect(
+    await fixture.query.playlistItem.findMany({
+      where: eq(schema.playlistItem.playlistId, series.collectionId),
+    }),
+  ).toMatchObject([{ mediaItemId: albumId }])
+  expect(
+    await fixture.query.providerReference.findMany({
+      where: eq(schema.providerReference.externalId, groupId),
+    }),
+  ).toHaveLength(1)
+})
+
+it('keeps a separate writer from changing identity inputs during a grouped decision', async () => {
+  const { albumId, groupId, core, plan, batchId } =
+    await concurrentSeriesFixture('Fixture grouped reservation')
+  const writer = await pool.connect()
+  try {
+    let checks = 0
+    const result = await withAlbumCatalogue(core.read, () =>
+      withLocalAlbumSeriesImport((canContinue) =>
+        queueBulkAlbumSeriesWindow(plan, plan.entries, batchId, false, {
+          concurrency: 1,
+          batchNewShadows: true,
+          canContinue: async () => {
+            if (++checks === 2) {
+              await writer.query('begin')
+              await writer.query("set local lock_timeout = '100ms'")
+              await expect(
+                writer.query(
+                  'insert into provider_reference (id, media_item_id, provider, reference_type, external_id) values ($1,$2,$3,$4,$5)',
+                  [randomUUID(), albumId, provider, 'release-group', groupId],
+                ),
+              ).rejects.toMatchObject({ code: '55P03' })
+              await writer.query('rollback')
+            }
+            return canContinue()
+          },
+        }),
+      ),
+    )
+    expect(checks).toBe(2)
+    expect(result).toMatchObject({
+      deferred: false,
+      batchedShadows: 1,
+      processed: 1,
+    })
+    expect(
+      await fixture.query.providerReference.findMany({
+        where: eq(schema.providerReference.externalId, groupId),
+      }),
+    ).toHaveLength(1)
+  } finally {
+    await writer.query('rollback')
+    writer.release()
+  }
+})
+
+it('retries a regular pinned publication if an ordinary Album edit claims its planned native identity', async () => {
+  const { series, albumId, groupId, core, plan, batchId } =
+    await concurrentSeriesFixture('Fixture regular ownership race')
+  const readGuard = seriesMatchGuards.readSeriesGroupMatchGuard
+  const race = vi
+    .spyOn(seriesMatchGuards, 'readSeriesGroupMatchGuard')
+    .mockImplementationOnce(async (...args) => {
+      await patchAlbum(
+        albumId,
+        {
+          referenceOverrides: [
+            { provider, referenceType: 'release-group', externalId: groupId },
+          ],
+        },
+        null,
+      )
+      return readGuard(...args)
+    })
+  try {
+    const result = await withAlbumCatalogue(core.read, () =>
+      withLocalAlbumSeriesImport((canContinue) =>
+        queueBulkAlbumSeriesWindow(plan, plan.entries, batchId, false, {
+          canContinue,
+          concurrency: 1,
+        }),
+      ),
+    )
+    expect(result).toMatchObject({
+      processed: 1,
+      batchedShadows: 0,
+      needsRetry: 0,
+    })
+  } finally {
+    race.mockRestore()
+  }
+  const [state] = await readBulkAlbumSeriesState(plan, plan.entries, batchId)
+  expect(state).toMatchObject({ complete: true })
+  const completed = await fixture.query.scrapeJob.findFirst({
+    where: eq(schema.scrapeJob.id, state?.completeJob ?? ''),
+  })
+  const originalId = completed?.options.retryOf
+  if (typeof originalId !== 'string')
+    throw new Error('The regular publication did not retry its staged scan')
+  expect(
+    await fixture.query.scrapeJob.findFirst({
+      where: eq(schema.scrapeJob.id, originalId),
+    }),
+  ).toMatchObject({
+    status: 'failed',
+    errorMessage: expect.stringContaining('PinnedSeriesWriteConflict'),
+  })
+  expect(
+    await fixture.query.playlistItem.findMany({
+      where: eq(schema.playlistItem.playlistId, series.collectionId),
+    }),
+  ).toMatchObject([{ mediaItemId: albumId }])
+  expect(
+    await fixture.query.providerReference.findMany({
+      where: eq(schema.providerReference.externalId, groupId),
+    }),
+  ).toHaveLength(1)
+})
 
 it('imports registered series from pinned pages, holds plausible owners and retains the source receipt', async () => {
   const series = await seedPinnedCollection('release_group')
@@ -466,7 +1411,7 @@ it('imports registered series from pinned pages, holds plausible owners and reta
 })
 
 it('requires a specific release identity before linking an edition series', async () => {
-  const series = await seedPinnedCollection('release')
+  const series = await seedPinnedCollection('release', false)
   const groupId = randomUUID()
   const exactId = randomUUID()
   const differentEditionId = randomUUID()
@@ -526,7 +1471,18 @@ it('requires a specific release identity before linking an edition series', asyn
     series.revision,
     series.snapshotDate,
   )
-  const jobId = await importPinnedFixture(series.collectionId, core.read)
+  const batchId = randomUUID()
+  const { id: jobId } = await withAlbumCatalogue(core.read, () =>
+    withLocalAlbumSeriesImport((localLease) =>
+      queuePinnedAlbumSeriesImport({
+        seriesId: series.id,
+        collectionId: series.collectionId,
+        revision: core.revision,
+        batchId,
+        localLease,
+      }),
+    ),
+  )
   expect(
     await fixture.query.scrapeJob.findFirst({
       where: eq(schema.scrapeJob.id, jobId),
@@ -537,6 +1493,27 @@ it('requires a specific release identity before linking an edition series', asyn
       collectionScan: { matchedLibrary: 1, newShadow: 2, needsReview: 1 },
     },
   })
+  const entry = {
+    seriesId: series.id,
+    entityType: 'release',
+    members: roster.total,
+    saved: false,
+  } satisfies import('@/services/bulk-album-series-plan').BulkSeriesEntry
+  await withAlbumCatalogue(core.read, () =>
+    verifyBulkAlbumSeriesCanary(
+      {
+        pin: {
+          revision: core.revision,
+          mirrorCommit: series.revision,
+          snapshotDate: series.snapshotDate,
+        },
+        eligibilityDigest: 'f'.repeat(64),
+        entries: [entry],
+      },
+      entry,
+      { scanId: jobId, completeJob: jobId, collectionId: series.collectionId },
+    ),
+  )
   const members = await fixture.query.playlistItem.findMany({
     where: eq(schema.playlistItem.playlistId, series.collectionId),
     orderBy: [asc(schema.playlistItem.position)],
@@ -594,18 +1571,191 @@ it('requires a specific release identity before linking an edition series', asyn
   })
 })
 
+it.each([
+  ['typed', '59847123'],
+  ['reference', '59847124'],
+  ['override', '59847125'],
+  ['link', '59847126'],
+])(
+  'uses a pinned Discogs pressing with a %s claim and preserves a conflicting saved edition',
+  async (kind, discogsId) => {
+    const groupId = randomUUID()
+    const releases = [randomUUID(), randomUUID()]
+    const albumId = `fixture-discogs-pressing-${kind}`
+    const title = `Fixture Discogs Pressing ${kind}`
+    await seedAlbum(albumId, title)
+    const source = {
+      id: randomUUID(),
+      mediaItemId: albumId,
+      provider: 'discogs',
+    }
+    const url = `https://www.discogs.com/release/${discogsId}-Fixture-Pressing`
+    const claim =
+      kind === 'typed'
+        ? { referenceType: 'release', externalId: discogsId }
+        : { referenceType: 'url', externalId: url }
+    if (kind === 'link') {
+      await fixture
+        .insert(schema.externalLink)
+        .values({ ...source, label: 'Discogs', url })
+    } else if (kind === 'override') {
+      await fixture
+        .insert(schema.providerReferenceOverride)
+        .values({ ...source, ...claim })
+    } else {
+      await fixture
+        .insert(schema.providerReference)
+        .values({ ...source, ...claim, metadata: { verified: true } })
+    }
+    for (const [index, releaseId] of releases.entries()) {
+      const series = await seedPinnedCollection('release')
+      const core = pinnedCollectionFixture(
+        {
+          seriesId: series.id,
+          total: 1,
+          page: 1,
+          pageSize: 50,
+          members: [
+            {
+              id: releaseId,
+              groupId,
+              entityType: 'release',
+              relationId: index + 1,
+              title,
+              artist: 'Fixture Ensemble',
+              sourceOrder: 0,
+              number: 'Side A',
+              ended: false,
+              artistCredits: [
+                {
+                  name: 'Fixture Ensemble',
+                  musicbrainzId: artistId,
+                  billingOrder: 0,
+                  joinPhrase: '',
+                },
+              ],
+            },
+          ],
+        },
+        series.revision,
+        series.snapshotDate,
+      )
+      const edition = pinnedEditionSourceFixture({
+        releaseId,
+        groupId,
+        snapshotDate: series.snapshotDate,
+        mirrorCommit: series.revision,
+        discogsId,
+      })
+      const jobId = await importPinnedFixture(
+        series.collectionId,
+        async (key, limit, range) =>
+          (await edition(key, limit, range)) ?? core.read(key, limit, range),
+      )
+      const saved = await fixture.query.playlistItem.findMany({
+        where: eq(schema.playlistItem.playlistId, series.collectionId),
+      })
+      if (index === 0) {
+        expect(saved).toMatchObject([{ mediaItemId: albumId }])
+        await expect(
+          fixture.query.catalogObservation.findFirst({
+            where: and(
+              eq(schema.catalogObservation.jobId, jobId),
+              eq(
+                schema.catalogObservation.relationshipRole,
+                'collection-member',
+              ),
+            ),
+          }),
+        ).resolves.toMatchObject({
+          targetId: albumId,
+          details: {
+            releaseId,
+            pinnedAddressEvidence: [
+              {
+                provider: 'discogs',
+                referenceType: 'release',
+                externalId: discogsId,
+                scope: 'release',
+                musicBrainzId: releaseId,
+              },
+            ],
+          },
+        })
+        await fixture.insert(schema.providerCurrentState).values({
+          id: randomUUID(),
+          mediaItemId: albumId,
+          provider,
+          status: 'ready',
+          checksum: randomUUID(),
+          payload: {
+            releaseGroup: { id: groupId },
+            release: { id: releaseId },
+          },
+        })
+      } else {
+        expect(saved).toHaveLength(0)
+        await expect(
+          fixture.query.catalogObservation.findFirst({
+            where: and(
+              eq(schema.catalogObservation.jobId, jobId),
+              eq(schema.catalogObservation.relationshipRole, 'held-member'),
+            ),
+          }),
+        ).resolves.toMatchObject({
+          details: {
+            releaseId,
+            reason:
+              'An existing MusicBrainz identity or decision requires review.',
+          },
+        })
+      }
+    }
+    expect(
+      await fixture.query.providerReference.findMany({
+        where: eq(schema.providerReference.mediaItemId, albumId),
+      }),
+    ).toMatchObject(
+      kind === 'typed' || kind === 'reference'
+        ? [{ provider: 'discogs', ...claim }]
+        : [],
+    )
+  },
+)
+
 it('preserves a rank-specific Undo across a pinned import, including repeated source groups', async () => {
   const series = await seedPinnedCollection('release_group')
   const unlinked = randomUUID()
   const allowed = randomUUID()
   const members: SeriesMemberRosterPage['members'] = [
-    { id: unlinked, relationId: 81, title: 'Fixture repeated candidate' },
-    { id: unlinked, relationId: 82, title: 'Fixture repeated candidate' },
-    { id: allowed, relationId: 83, title: 'Fixture allowed candidate' },
+    {
+      id: unlinked,
+      relationId: 81,
+      title: 'Fixture repeated candidate',
+      number: 'Side A',
+    },
+    {
+      id: unlinked,
+      relationId: 82,
+      title: 'Fixture repeated candidate',
+      number: 'Side B',
+    },
+    {
+      id: allowed,
+      relationId: 83,
+      title: 'Fixture allowed candidate',
+      number: '1.5',
+    },
+    {
+      id: allowed,
+      relationId: 85,
+      title: 'Fixture allowed candidate',
+      number: null,
+    },
   ].map((member, index) => ({
     ...member,
     entityType: 'release_group',
-    number: String(index + 1),
+    sourcePosition: index + 1,
     artist: 'Fixture Ensemble',
     releaseDate: '1982',
     uniqueCreditTitle: true,
@@ -658,6 +1808,15 @@ it('preserves a rank-specific Undo across a pinned import, including repeated so
   })
 
   const jobId = await importPinnedFixture(series.collectionId, core.read)
+  const [receipt] = await readProviderResponseAttempt({
+    jobId,
+    provider: 'musicbrainz-core',
+    attempt: 1,
+  })
+  const response = receipt?.capture.response.body
+  if (response?.state !== 'captured')
+    throw new Error('The repeated-rank source receipt was not retained')
+  expect(JSON.parse(response.text).roster.members).toEqual(members)
   await expect(
     fixture.query.playlistItem.findMany({
       where: eq(schema.playlistItem.playlistId, series.collectionId),
@@ -665,7 +1824,12 @@ it('preserves a rank-specific Undo across a pinned import, including repeated so
   ).resolves.toMatchObject([{ mediaItemId: 'fixture-allowed-candidate' }])
   expect(
     (await roster()).members.map(({ savedAlbumId }) => savedAlbumId),
-  ).toEqual(['fixture-unlinked-candidate', null, 'fixture-allowed-candidate'])
+  ).toEqual([
+    'fixture-unlinked-candidate',
+    null,
+    'fixture-allowed-candidate',
+    'fixture-allowed-candidate',
+  ])
   await expect(
     fixture.query.catalogObservation.findFirst({
       where: and(

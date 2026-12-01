@@ -174,6 +174,7 @@ export function musicBrainzCatalogueBatchLookup(
   options: {
     allowIncompleteForBenchmark?: boolean
     snapshot?: string
+    expectedSnapshot?: string
   } = {},
 ):
   | ((keys: readonly string[]) => Promise<Map<string, CatalogueRecord>>)
@@ -206,6 +207,14 @@ export function musicBrainzCatalogueBatchLookup(
     const bytes = await reader(`${directory}${pointer}`, 1024 * 1024)
     if (!bytes) throw new Error('MusicBrainz catalogue manifest is unavailable')
     const loaded = manifestSchema.parse(JSON.parse(decoder.decode(bytes)))
+    if (
+      options.expectedSnapshot &&
+      (loaded.complete !== true ||
+        /\d{4}-\d{2}-\d{2}-[a-f0-9]{12}(?=-|$)/.exec(loaded.revision)?.[0] !==
+          options.expectedSnapshot ||
+        !options.expectedSnapshot.startsWith(`${loaded.snapshotDate}-`))
+    )
+      throw new Error('Complete matching MusicBrainz catalogue required')
     if (lane === 'series-members' && (loaded.lane !== lane || !loaded.complete))
       throw new Error('Complete MusicBrainz series catalogue required')
     if (

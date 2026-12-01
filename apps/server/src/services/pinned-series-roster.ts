@@ -21,7 +21,9 @@ export function pinnedSeriesRosterReader(series: {
     const prefix = `core-series-members-${series.snapshotDate}-${series.revision.slice(0, 12)}`
     if (
       record.snapshotDate !== series.snapshotDate ||
-      ![`${prefix}-v2`, `${prefix}-v3`].includes(record.revision)
+      ![`${prefix}-v2`, `${prefix}-v3`, `${prefix}-v4`].includes(
+        record.revision,
+      )
     )
       throw new HTTPException(409, {
         message: 'The roster and directory MusicBrainz snapshots differ',

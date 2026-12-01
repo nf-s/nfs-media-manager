@@ -15,6 +15,9 @@ import {
   type SQLWrapper,
 } from 'drizzle-orm'
 import { createHash } from 'node:crypto'
+import { z } from 'zod'
+import { selectedAlbumSeries } from './musicbrainz-series-directory'
+import { scopedArtists } from './artist-browse'
 import type { SelectedFields } from 'drizzle-orm/pg-core'
 import {
   AlbumCollectionBrowsePageSchema,
@@ -48,6 +51,8 @@ import { readCoreSeriesArtistCredits } from '@repo/schemas/album-artist-credits'
 import { expandSourceTemplate, sourceLink } from '@/lib/source-navigation'
 import { listLoadedScrapePlugins } from '@/plugins/registry'
 import { catalogScopeCondition } from './catalog-scope'
+import { readSeriesAlbumDirectoryCounts } from './series-album-directory-counts'
+import { currentTypedSeriesLinks } from './typed-series-import'
 import { memberCollectionSource } from './collection-source-filters'
 import {
   getCollectionSourceLinksForItems,
@@ -66,6 +71,7 @@ import {
   musicBrainzSeries,
   playlist,
   playlistItem,
+  seriesCollectionScope,
   providerReference,
   providerReferenceOverride,
 } from '@/schemas/db'
@@ -723,8 +729,282 @@ async function countCollections(
 
 export const countFilmCollections = (query: FilmCollectionBrowseQuery) =>
   countCollections('film', query)
-export const countAlbumCollections = (query: AlbumCollectionBrowseQuery) =>
-  countCollections('album', query)
+export async function countAlbumCollections(query: AlbumCollectionBrowseQuery) {
+  const search = unfilteredMemberships(query)
+    ? []
+    : await searchCollectionSources('album', query.q)
+  const guard = sql`not exists(select from series_collection_scope)`
+  const { counts, eligible } = directoryMemberships('album', query)
+  const legacy = unfilteredMemberships(query)
+    ? db
+        .select({ total: count().as('total') })
+        .from(playlist)
+        .leftJoin(counts, eq(counts.collectionId, playlist.id))
+        .where(and(eligible, guard))
+    : db
+        .select({ total: count().as('total') })
+        .from(playlist)
+        .where(and(matchingCollections('album', query, search), guard))
+  const { rows } = await db.execute(
+    sql`select total,(not ${guard}) registered from (${legacy}) legacy`,
+  )
+  const result = z
+    .object({ total: z.coerce.number(), registered: z.boolean() })
+    .parse(rows[0])
+  return {
+    totalCount: result.registered
+      ? ((await expandedSeriesDirectory(query, true, search)).totalCount ?? 0)
+      : result.total,
+  }
+}
+
+const seriesDirectoryRow = z.object({
+  id: z.string(),
+  name: z.string(),
+  created: z.coerce.date(),
+  owned: z.boolean(),
+  members: z.coerce.number().int().nonnegative(),
+  series_id: z.string().nullable(),
+  series_type: z.string().nullable(),
+  entity_type: z.string().nullable(),
+  imported: z.boolean().nullable(),
+  source_count: z.coerce.number().int().nonnegative().nullable(),
+  provider: z.string().nullable(),
+  external_id: z.string().nullable(),
+  manually_owned: z.boolean(),
+})
+
+async function readOwnedTypedSeriesCounts(selected: SQL) {
+  const { rows } = await db.execute(sql`
+    with requested as materialized (${selected})
+    select t.series_id "seriesId",t.entity_id "entityId",m.id "localTrackId",a.id "localArtistId"
+    from requested q join typed_series_member t on t.series_id=q.series_id
+    left join media_item m on m.id=t.local_track_id and m.in_library
+    left join artist a on a.id=t.local_artist_id and ${scopedArtists({ libraryScope: 'library' })}
+    where m.id is not null or a.id is not null
+  `)
+  const candidates = z
+    .array(
+      z.object({
+        seriesId: z.string(),
+        entityId: z.string(),
+        localTrackId: z.string().nullable(),
+        localArtistId: z.string().nullable(),
+      }),
+    )
+    .parse(rows)
+  const current = await currentTypedSeriesLinks(db, candidates)
+  const counts = new Map<string, number>()
+  for (const { seriesId, localTrackId, localArtistId } of current)
+    if (localTrackId || localArtistId)
+      counts.set(seriesId, (counts.get(seriesId) ?? 0) + 1)
+  return [...counts].map(([seriesId, owned]) => ({
+    seriesId,
+    owned,
+    adjustment: 0,
+  }))
+}
+
+/** Sort and page saved collections and approved typed series in one stable order.
+ * A native playlist and its source series contribute one row. */
+async function expandedSeriesDirectory(
+  query: AlbumCollectionBrowseQuery,
+  countOnly = false,
+  search: CollectionSource[] = [],
+) {
+  const scope = query.libraryScope ?? 'library'
+  const isAll = scope === 'all'
+  const sourceFilter = (ids: string[], selected: boolean) =>
+    or(
+      ...ids.map((id) =>
+        selected && id === 'musicbrainz-core'
+          ? sql`true`
+          : collectionSourceCondition('album', id),
+      ),
+    )
+  const q = query.q ? containsPattern(query.q) : undefined
+  const sourceIds = query.sources?.split(',') ?? []
+  const savedWhere = and(
+    eq(playlist.kind, 'collection'),
+    sql`not exists(select from selected s where ${playlist.catalogProvider}='musicbrainz' and s.id=${playlist.catalogExternalId})`,
+    or(sql`a.n > 0`, importedAlbumCollection('album')),
+    q
+      ? or(
+          ilike(playlist.name, q),
+          sourceFilter(
+            search.map((s) => s.id),
+            false,
+          ),
+        )
+      : undefined,
+    sourceFilter(sourceIds, false),
+    query.seriesType ? sql`s.type=${query.seriesType}` : undefined,
+  )
+  const selectedWhere = and(
+    sql`s.eligible`,
+    q
+      ? or(
+          sql`(s.name ilike ${q} or playlist.name ilike ${q} or s.disambiguation ilike ${q} or s.id=${query.q?.toLowerCase()} or exists(select from unnest(s.aliases) alias where alias ilike ${q}))`,
+          sourceFilter(
+            search.map((s) => s.id),
+            true,
+          ),
+        )
+      : undefined,
+    sourceFilter(sourceIds, true),
+    query.seriesType ? sql`s.type=${query.seriesType}` : undefined,
+  )
+  const owned = sql`coalesce(a.owned,0)`
+  const scoped = catalogScopeCondition(
+    sql`collections.id`,
+    sql`collections.owned`,
+    query,
+    'collection',
+  )
+  const memberScope = catalogScopeCondition(sql`m.id`, sql`m.in_library`, query)
+  const selection = sql`select s.*, h.eligible, h.registered_at, h.imported_at, h.imported_revision, h.source_count,h.occurrence_revision from musicbrainz_series s
+      join series_collection_scope h on h.series_id=s.id and h.mirror_commit=s.revision
+    `
+  const projected = (
+    ids?: string[],
+  ) => sql`select s.id series_id, playlist.id collection_id,s.entity_type,s.revision,s.snapshot_date,s.source_count,s.occurrence_revision
+      from (${selection}) s
+      left join playlist on playlist.kind='collection' and playlist.catalog_provider='musicbrainz' and playlist.catalog_external_id=s.id
+      where ${selectedWhere} and s.entity_type in ('release','release_group')
+        ${ids ? sql`and s.id=any(${sql.param(ids)}::text[])` : sql``}`
+  const selectedTyped = (ids?: string[]) => sql`select s.id series_id
+    from (${selection}) s
+    left join playlist on playlist.kind='collection' and playlist.catalog_provider='musicbrainz' and playlist.catalog_external_id=s.id
+    where ${selectedWhere} and s.entity_type in ('artist','recording')
+      and s.imported_at is not null and s.imported_revision is not null
+      ${ids ? sql`and s.id=any(${sql.param(ids)}::text[])` : sql``}`
+  const simpleAll = isAll && !query.discoverySources
+  const [exact, typedCounts] = simpleAll
+    ? [undefined, []]
+    : await Promise.all([
+        readSeriesAlbumDirectoryCounts(projected(), query),
+        readOwnedTypedSeriesCounts(selectedTyped()),
+      ])
+  const projectedAlbum = sql`s.entity_type in ('release','release_group')`
+  const seriesOwned = sql`coalesce(c.owned,0)`
+  const seriesCount = exact
+    ? sql`case when ${projectedAlbum} then
+      (case when ${exact.sourceVisible} then s.source_count else 0 end)+coalesce(c.adjustment,0)
+      when ${Boolean(query.discoverySources)} then coalesce(a.visible,0)
+      when ${isAll} then s.source_count
+      when ${scope === 'outside'} then greatest(s.source_count-${seriesOwned},0)
+      else ${seriesOwned} end`
+    : sql`s.source_count`
+  const combined = sql`with selected as materialized (${selection}), albums as materialized (
+      select pi.playlist_id, count(*) n,count(*) filter(where m.in_library) owned,count(*) filter(where ${memberScope}) visible
+      from playlist_item pi join media_item m on m.id=pi.media_item_id and m.media_type='album'
+      join album a on a.media_item_id=m.id where m.metadata->>'legacyHidden' is distinct from 'true' group by pi.playlist_id
+    ), projected_counts as (
+      select * from jsonb_to_recordset(${JSON.stringify([...(exact?.counts ?? []), ...typedCounts])}::jsonb)
+        as changes("seriesId" text,owned integer,adjustment integer)
+    ), collections as (
+      select playlist.id, playlist.name, playlist.created_at created,
+        (playlist.added_to_library or ((playlist.catalog_provider is null or playlist.catalog_provider='musicbrainz') and ${owned}>0)) owned,
+        coalesce(a.visible,0)::int members,
+        s.id series_id,s.type series_type,s.entity_type, null::boolean imported,null::int source_count,
+        playlist.catalog_provider provider,playlist.catalog_external_id external_id,playlist.added_to_library manually_owned
+      from playlist left join albums a on a.playlist_id=playlist.id left join musicbrainz_series s
+        on playlist.catalog_provider='musicbrainz' and s.id=playlist.catalog_external_id where ${savedWhere}
+      union all
+      select coalesce(case when playlist.checked_at is not null or a.n>0 then playlist.id end,'core-series:'||s.id),coalesce(playlist.name,s.name),coalesce(playlist.created_at,s.registered_at),
+        (coalesce(playlist.added_to_library,false) or (${seriesOwned})>0),
+        ${seriesCount},
+        s.id,s.type,s.entity_type,(s.imported_at is not null or playlist.checked_at is not null),s.source_count,
+        'musicbrainz',s.id,coalesce(playlist.added_to_library,false)
+      from selected s left join playlist on playlist.kind='collection' and playlist.catalog_provider='musicbrainz' and playlist.catalog_external_id=s.id
+      left join albums a on a.playlist_id=playlist.id
+      left join projected_counts c on c."seriesId"=s.id where ${selectedWhere}
+    )`
+  const execute = (statement: SQL) =>
+    query.discoverySources
+      ? db.transaction(
+          async (tx) => {
+            await tx.execute(sql`set local jit = off`)
+            return tx.execute(statement)
+          },
+          { accessMode: 'read only' },
+        )
+      : db.execute(statement)
+  if (countOnly) {
+    const { rows } = await execute(
+      sql`${combined} select count(*)::int total from collections where ${scoped}`,
+    )
+    return {
+      rows: [],
+      totalCount: z.object({ total: z.number() }).parse(rows[0]).total,
+    }
+  }
+  const order =
+    query.sortBy === 'albumCount'
+      ? sql`members`
+      : query.sortBy === 'createdAt'
+        ? sql`created`
+        : sql`lower(name)`
+  const direction = query.direction === 'asc' ? sql`asc` : sql`desc`
+  const { rows } =
+    await execute(sql`${combined} select *,count(*) over()::int total from collections where ${scoped}
+    order by ${order} ${direction},lower(name),id limit ${query.size + 1} offset ${(query.page - 1) * query.size}`)
+  const page = z.array(seriesDirectoryRow).parse(rows)
+  const shown = page.flatMap((row) =>
+    row.imported !== null &&
+    row.series_id &&
+    (row.entity_type === 'release' || row.entity_type === 'release_group')
+      ? [row.series_id]
+      : [],
+  )
+  const shownTyped = page.flatMap((row) =>
+    row.imported &&
+    row.series_id &&
+    (row.entity_type === 'artist' || row.entity_type === 'recording')
+      ? [row.series_id]
+      : [],
+  )
+  if (
+    simpleAll &&
+    query.includeLibraryMembership !== 'false' &&
+    (shown.length || shownTyped.length)
+  ) {
+    const selected = new Set([...shown, ...shownTyped])
+    const sourceCount = page.reduce(
+      (count, row) =>
+        count +
+        (row.series_id &&
+        selected.has(row.series_id) &&
+        (row.entity_type === 'release' || row.entity_type === 'release_group')
+          ? (row.source_count ?? 0)
+          : 0),
+      0,
+    )
+    const [owned, typed] = await Promise.all([
+      shown.length
+        ? readSeriesAlbumDirectoryCounts(projected(shown), query, sourceCount)
+        : undefined,
+      shownTyped.length
+        ? readOwnedTypedSeriesCounts(selectedTyped(shownTyped))
+        : [],
+    ])
+    const counts = new Map(
+      [...(owned?.counts ?? []), ...typed].map((row) => [
+        row.seriesId,
+        row.owned,
+      ]),
+    )
+    for (const row of page)
+      if (row.series_id && selected.has(row.series_id))
+        row.owned = row.manually_owned || (counts.get(row.series_id) ?? 0) > 0
+  }
+  return {
+    rows: page,
+    totalCount: rows.length
+      ? z.object({ total: z.number() }).parse(rows[0]).total
+      : undefined,
+  }
+}
 
 function directoryOrder(
   query: CollectionDirectoryQuery,
@@ -745,28 +1025,36 @@ function directoryOrder(
 async function collectionDirectoryRows(
   mediaType: CollectionMediaType,
   query: CollectionDirectoryQuery,
+  includeRegistry = false,
 ) {
   const countSort =
     query.sortBy === 'albumCount' || query.sortBy === 'filmCount'
   const offset = (query.page - 1) * query.size
   const limit = query.size + 1
   const seriesInfo = {
-    seriesId: musicBrainzSeries.id,
-    seriesType: musicBrainzSeries.type,
-    seriesEntityType: musicBrainzSeries.entityType,
+    seriesId: sql<string | null>`${musicBrainzSeries.id}`.as('series_id'),
+    seriesType: sql<string | null>`${musicBrainzSeries.type}`.as('series_type'),
+    seriesEntityType: sql<string | null>`${musicBrainzSeries.entityType}`.as(
+      'series_entity_type',
+    ),
   }
+  const isLegacy = includeRegistry
+    ? sql`not exists(select from series_collection_scope)`
+    : undefined
   if (unfilteredMemberships(query)) {
     const { counts, inLibrary, memberCount, eligible } = directoryMemberships(
       mediaType,
       query,
     )
-    const rows = await db
+    const statement = db
       .select({
         ...collectionColumns,
-        inLibrary,
-        memberCount,
+        inLibrary: inLibrary.as('in_library'),
+        memberCount: memberCount.as('member_count'),
         ...seriesInfo,
-        totalCount: sql<number>`count(*) over ()`.mapWith(Number),
+        totalCount: sql<number>`count(*) over ()`
+          .mapWith(Number)
+          .as('total_count'),
       })
       .from(playlist)
       .leftJoin(counts, eq(counts.collectionId, playlist.id))
@@ -774,15 +1062,20 @@ async function collectionDirectoryRows(
         musicBrainzSeries,
         mediaType === 'album' ? seriesIdentity(playlist) : sql`false`,
       )
-      .where(eligible)
+      .where(and(eligible, isLegacy))
       .orderBy(
         ...directoryOrder(query, playlist, countSort ? memberCount : undefined),
       )
       .limit(limit)
       .offset(offset)
+    if (includeRegistry)
+      return readAlbumLegacyPage(statement, offset === 0 ? 0 : undefined, [])
+    const rows = await statement
     return {
       rows,
       totalCount: rows[0]?.totalCount ?? (offset === 0 ? 0 : undefined),
+      registered: false,
+      searchedSources: [],
     }
   }
   const searchedSources = await searchCollectionSources(mediaType, query.q)
@@ -792,7 +1085,9 @@ async function collectionDirectoryRows(
       inLibrary: collectionMemberStatus(mediaType).as('in_library'),
     })
     .from(playlist)
-    .where(matchingCollections(mediaType, query, searchedSources))
+    .where(
+      and(matchingCollections(mediaType, query, searchedSources), isLegacy),
+    )
   // Name and date pages need member counts only after their offset has been applied.
   const candidates = db.$with('candidates').as(
     countSort
@@ -828,7 +1123,7 @@ async function collectionDirectoryRows(
       catalogProvider: candidates.catalogProvider,
       catalogExternalId: candidates.catalogExternalId,
       inLibrary: candidates.inLibrary,
-      memberCount,
+      memberCount: memberCount.as('member_count'),
       ...seriesInfo,
     })
     .from(candidates)
@@ -840,8 +1135,69 @@ async function collectionDirectoryRows(
     .orderBy(
       ...directoryOrder(query, candidates, countSort ? memberCount : undefined),
     )
-  const rows = await (countSort ? ordered.limit(limit).offset(offset) : ordered)
-  return { rows, totalCount: undefined }
+  const statement = countSort ? ordered.limit(limit).offset(offset) : ordered
+  if (includeRegistry)
+    return readAlbumLegacyPage(statement, undefined, searchedSources)
+  const rows = await statement
+  return { rows, totalCount: undefined, registered: false, searchedSources }
+}
+
+async function readAlbumLegacyPage(
+  statement: SQLWrapper,
+  emptyTotal: number | undefined,
+  searchedSources: CollectionSource[],
+) {
+  const { rows } = await db.execute(sql`
+    select false registered,to_jsonb(legacy) row from (${statement}) legacy
+    union all select true,null::jsonb where exists(select from series_collection_scope)
+  `)
+  const parsed = z
+    .array(
+      z.object({
+        registered: z.boolean(),
+        row: z
+          .object({
+            id: z.string(),
+            name: z.string(),
+            created_at: z.coerce.date(),
+            catalog_provider: z.string().nullable(),
+            catalog_external_id: z.string().nullable(),
+            in_library: z.boolean(),
+            member_count: z.coerce.number(),
+            series_id: z.string().nullable(),
+            series_type: z.string().nullable(),
+            series_entity_type: z.string().nullable(),
+            total_count: z.coerce.number().optional(),
+          })
+          .nullable(),
+      }),
+    )
+    .parse(rows)
+  const items = parsed.flatMap(({ row }) =>
+    row
+      ? [
+          {
+            id: row.id,
+            name: row.name,
+            createdAt: row.created_at,
+            catalogProvider: row.catalog_provider,
+            catalogExternalId: row.catalog_external_id,
+            inLibrary: row.in_library,
+            memberCount: row.member_count,
+            seriesId: row.series_id,
+            seriesType: row.series_type,
+            seriesEntityType: row.series_entity_type,
+            totalCount: row.total_count,
+          },
+        ]
+      : [],
+  )
+  return {
+    rows: items,
+    totalCount: items[0]?.totalCount ?? emptyTotal,
+    registered: parsed.some((row) => row.registered),
+    searchedSources,
+  }
 }
 
 async function listCollectionBrowsePage(
@@ -882,10 +1238,96 @@ export async function listFilmCollectionBrowsePage(
 export async function listAlbumCollectionBrowsePage(
   query: AlbumCollectionBrowseQuery,
 ) {
-  const page = await listCollectionBrowsePage('album', query)
+  const omitMembership =
+    query.libraryScope === 'all' &&
+    !query.discoverySources &&
+    query.includeLibraryMembership === 'false'
+  const legacy = await collectionDirectoryRows('album', query, true)
+  if (legacy.registered) {
+    const { rows, totalCount } = await expandedSeriesDirectory(
+      query,
+      false,
+      legacy.searchedSources,
+    )
+    const visible = rows.slice(0, query.size)
+    const sources =
+      query.includeSources === 'true'
+        ? await collectionSourceDetails(
+            'album',
+            visible
+              .filter((row) => !row.id.startsWith('core-series:'))
+              .map((row) => ({
+                id: row.id,
+                name: row.name,
+                catalogProvider: row.provider,
+                catalogExternalId: row.external_id,
+              })),
+            query,
+          )
+        : undefined
+    return AlbumCollectionBrowsePageSchema.parse({
+      page: query.page,
+      size: query.size,
+      hasMore: rows.length > query.size,
+      totalCount,
+      items: visible.map((row) => {
+        const details = sources?.get(row.id)
+        const withCore =
+          row.imported !== null && query.includeSources === 'true'
+        return {
+          id: row.id,
+          name: row.name,
+          createdAt: row.created.toISOString(),
+          inLibrary: omitMembership ? undefined : row.owned,
+          albumCount: row.members,
+          sourceMemberCount: row.source_count ?? undefined,
+          seriesImportState:
+            row.imported === null
+              ? undefined
+              : row.imported
+                ? 'imported'
+                : row.id.startsWith('core-series:')
+                  ? 'available'
+                  : 'saved',
+          series: seriesDetails({
+            seriesId: row.series_id,
+            seriesType: row.series_type,
+            seriesEntityType: row.entity_type,
+          }),
+          sourceLinks: details?.sourceLinks ?? [],
+          sources: withCore
+            ? [
+                ...(details?.sources ?? []).filter(
+                  (s) => s.id !== 'musicbrainz-core',
+                ),
+                { id: 'musicbrainz-core', label: 'MusicBrainz Core' },
+              ]
+            : details?.sources,
+        }
+      }),
+    })
+  }
+  const page = legacy.rows.slice(0, query.size)
+  const sources =
+    query.includeSources === 'true'
+      ? await collectionSourceDetails('album', page, query)
+      : undefined
   return AlbumCollectionBrowsePageSchema.parse({
-    ...page,
-    items: page.items.map((row) => ({ ...row, albumCount: row.memberCount })),
+    page: query.page,
+    size: query.size,
+    hasMore: legacy.rows.length > query.size,
+    ...(legacy.totalCount === undefined
+      ? {}
+      : { totalCount: legacy.totalCount }),
+    items: page.map((row) => ({
+      ...row,
+      inLibrary: omitMembership ? undefined : row.inLibrary,
+      albumCount: row.memberCount,
+      sourceLinks: [],
+      ...sources?.get(row.id),
+      series: seriesDetails(row),
+      createdAt: row.createdAt.toISOString(),
+    })),
   })
 }
 
@@ -1010,6 +1452,43 @@ export async function getAlbumCollection(
   id: string,
   query: AlbumCollectionQuery,
 ) {
+  if (id.startsWith('core-series:')) {
+    const s = await selectedAlbumSeries(id)
+    const [header] = await db
+      .select()
+      .from(seriesCollectionScope)
+      .where(eq(seriesCollectionScope.seriesId, s.id))
+    if (!header)
+      throw new ServerError({
+        statusCode: 404,
+        message: 'Album series not found',
+      })
+    return AlbumCollectionDetailSchema.parse({
+      id,
+      name: s.name,
+      albumCount: header.sourceCount,
+      createdAt: header.registeredAt.toISOString(),
+      series: { id: s.id, type: s.type, entityType: s.entityType },
+      seriesImportState: 'available',
+      sourceMemberCount: header.sourceCount,
+      sources: [{ id: 'musicbrainz-core', label: 'MusicBrainz Core' }],
+      sourceLinks: [
+        {
+          provider: 'musicbrainz-core',
+          providerLabel: 'MusicBrainz Core',
+          name: s.name,
+          url: 'https://musicbrainz.org/series/' + s.id,
+        },
+      ],
+      items: {
+        items: [],
+        page: query.page,
+        size: query.size,
+        totalCount: 0,
+        pageCount: 0,
+      },
+    })
+  }
   const artists = sql<
     string[]
   >`coalesce((select array_agg(name order by billing_order, name) from (${albumArtistRows()}) album_credit), '{}')`
@@ -1020,6 +1499,7 @@ export async function getAlbumCollection(
   const sortColumns = {
     ...memberSortColumns,
     artists: sql`lower(${firstAlbumArtist()})`,
+    sourceNumber: memberSortColumns.position,
     durationSec: album.durationSec,
     dateAdded,
   }

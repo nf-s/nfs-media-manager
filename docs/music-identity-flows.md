@@ -332,7 +332,7 @@ flowchart LR
 
 ### MusicBrainz series for an album
 
-Open a saved MusicBrainz album series to see the pinned ranks, titles and artist credits in its collection. Grid, List and Table include entries whose match is still open. A linked title opens its album in the app. **Linked album** shows the match evidence, MusicBrainz source and any available Undo action. A title marked **Match open** opens the original MusicBrainz entry. The series directory also has a roster for unsaved series and other entity types.
+Open a release-group or release series from **Collections** to see its pinned titles, artist credits and series positions. Grid, List and Table include entries whose match is still open. A linked title opens its album in the app. **Linked album** shows the match evidence, MusicBrainz source and any available Undo action. **Match open** opens the source album inside the app. The series catalogue also has a roster for each entity type.
 
 ```mermaid
 flowchart TD
@@ -359,7 +359,9 @@ Open **Collections → MusicBrainz series catalogue** to search the full series 
 
 Open a series to follow its relationships in either direction. MusicBrainz records a “subseries” relationship from parent to child and a “part of” relationship from child to parent. The directory retains each edge, including multiple parents and ended relationships. Award ceremonies and other relationship types keep their own labels. Select the relationship label to open its definition on MusicBrainz. [Series relationship definitions](https://musicbrainz.org/relationships/series-series)
 
-On **Album collections**, the source and series-type filters apply to saved collections. A Core series import appears under **MusicBrainz Core** on the album’s Sources tab. Open the row to inspect its pinned release group, source URLs and available edition data. The album matching record retains release-group series memberships. An edition’s separate source relationships are available in its expanded data when that edition is covered by the snapshot.
+The music **Collections** screen includes saved collections and eligible series from the pinned directory. The source and series-type filters apply across both. The **Members** count in **All** uses source occurrences, including repeated entries. The import state distinguishes available source records from published imports. Open **Album → Sources → MusicBrainz Core** to inspect the pinned release group, source URLs, series membership evidence and available edition data.
+
+**Provider identifiers** shows the album links supplied by the pinned release group and the exact selected edition. The app reads them for existing matches and retained series imports without updating the album or calling the destination provider. A usable identifier also appears on the destination's Sources row, with a link back to the supplying MusicBrainz entity. Provider requests use the verified address before a name lookup. Explicit choices, accepted provider IDs and rejected addresses keep precedence. A Core link supplies an address and leaves the provider's fetch history unchanged.
 
 In **Album data**, **More album info** shows the selected release group or edition's title, artist credit and MusicBrainz IDs. Use **Source section** and the page controls to read the stored fields, including relationship attributes, recording details and per-track credits. When the expanded pack has no entry, the fields in the pinned reference record appear directly below the summary. Opening these views reads the stored snapshot.
 

@@ -150,7 +150,11 @@ function AlbumMatch({
 }) {
   const { matchId, matchReason, savedAlbumId } = member
   if (member.entityType !== 'release_group' && member.entityType !== 'release')
-    return EMPTY_VALUE
+    return member.localArtistId
+      ? 'Linked artist'
+      : member.localTrackId
+        ? 'Linked track'
+        : EMPTY_VALUE
   return (
     <>
       <span>{savedAlbumId ? 'Linked album' : 'Match open'}</span>
@@ -251,13 +255,14 @@ export function MusicBrainzSeriesMembers({ id }: { id: string }) {
             <TableHeader>
               <TableRow>
                 <TableHead>Title and artist</TableHead>
-                <TableHead>Rank</TableHead>
+                <TableHead>Series position</TableHead>
+                <TableHead>Source number</TableHead>
                 <TableHead>Type</TableHead>
-                <TableHead>Album match</TableHead>
+                <TableHead>Local match</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {list.members.map((member) => {
+              {list.members.map((member, index) => {
                 const album =
                   member.entityType === 'release_group' ||
                   member.entityType === 'release'
@@ -276,6 +281,19 @@ export function MusicBrainzSeriesMembers({ id }: { id: string }) {
                         >
                           {member.title}
                         </DetailLink>
+                      ) : member.localTrackId || member.localArtistId ? (
+                        <DetailLink
+                          kind={member.localTrackId ? 'track' : 'artist'}
+                          id={member.localTrackId ?? member.localArtistId ?? ''}
+                        >
+                          {member.title}
+                        </DetailLink>
+                      ) : member.entityType === 'series' ? (
+                        <a
+                          href={'/collections/musicbrainz-series/' + member.id}
+                        >
+                          {member.title}
+                        </a>
                       ) : (
                         <a href={seriesMemberHref(member)}>{member.title}</a>
                       )}
@@ -283,6 +301,12 @@ export function MusicBrainzSeriesMembers({ id }: { id: string }) {
                         <div className="ds-muted" title={member.artist}>
                           {member.artist}
                         </div>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      {formatCount(
+                        member.sourcePosition ??
+                          (list.page - 1) * list.pageSize + index + 1,
                       )}
                     </TableCell>
                     <TableCell>{member.number ?? EMPTY_VALUE}</TableCell>

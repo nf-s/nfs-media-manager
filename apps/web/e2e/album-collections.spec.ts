@@ -40,7 +40,7 @@ test('saved collection sources and series types work across the directory and de
   page,
 }) => {
   await page.goto('/collections?mediaType=album')
-  const table = page.getByRole('table', { name: 'Album collections' })
+  const table = page.getByRole('table', { name: 'Music collections' })
   const core = table.getByRole('link', { name: 'Harbour Sessions Series' })
   const live = table.getByRole('link', { name: 'Lantern Sessions Series' })
   const filters = page.getByRole('button', {
@@ -146,12 +146,17 @@ function seriesMember(index: number, linked: boolean): SeriesMember {
   }
 }
 
-async function savedSeriesFixture(page: Page) {
+async function savedSeriesFixture(page: Page, available = false) {
   const requestedPages = new Set<number>()
   const directoryReads: string[] = []
   const sourcePages: string[] = []
   const summary = {
     ...collection(0),
+    ...(available && {
+      id: `core-series:${seriesId}`,
+      seriesImportState: 'available',
+      sourceMemberCount: seriesCount,
+    }),
     name: 'Synthetic Ranked Series',
     albumCount: 1,
     series: {
@@ -160,16 +165,31 @@ async function savedSeriesFixture(page: Page) {
       entityType: 'release_group',
     },
   }
+  const directory = available
+    ? [
+        summary,
+        {
+          ...summary,
+          id: `core-series:${archiveSeriesId}`,
+          name: 'Synthetic Work Series',
+          series: {
+            id: archiveSeriesId,
+            type: 'Work series',
+            entityType: 'work',
+          },
+        },
+      ]
+    : [summary]
   let undone = false
   await page.route('**/api/v1/album-collections/**', (route) => {
     const url = new URL(route.request().url())
-    const last = url.pathname.split('/').at(-1)
+    const last = decodeURIComponent(url.pathname.split('/').at(-1) ?? '')
     if (last === 'browse-count')
-      return route.fulfill({ json: response({ totalCount: 1 }) })
+      return route.fulfill({ json: response({ totalCount: directory.length }) })
     if (last === 'browse-page')
       return route.fulfill({
         json: response({
-          items: [summary],
+          items: directory,
           page: 1,
           size: 100,
           hasMore: false,
@@ -323,6 +343,40 @@ async function savedSeriesFixture(page: Page) {
   return { directoryReads, requestedPages, sourcePages, summary }
 }
 
+test('available albums open in Collections and work series keep their typed destination', async ({
+  page,
+}) => {
+  const { summary } = await savedSeriesFixture(page, true)
+  await page.goto('/collections?mediaType=album&libraryScope=all')
+  const directory = page.getByRole('table', { name: 'Music collections' })
+  const albumSeries = directory
+    .getByRole('row')
+    .filter({ hasText: summary.name })
+  await expect(albumSeries.getByText('Available in Core')).toBeVisible()
+  await expect(
+    directory.getByRole('link', { name: 'Synthetic Work Series' }),
+  ).toHaveAttribute(
+    'href',
+    `/collections/musicbrainz-series/${archiveSeriesId}`,
+  )
+  await albumSeries.getByRole('link', { name: summary.name }).click()
+  await expect(page).toHaveURL(/inspect=/)
+  const members = page.getByRole('region', {
+    name: 'Collection albums',
+    exact: true,
+  })
+  await expect(
+    members.getByRole('link', { name: firstSeriesTitle }),
+  ).toBeVisible()
+  await jumpToEnd(members)
+  await expect(
+    members.getByRole('link', { name: lastSeriesTitle }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: 'Select all matching' }),
+  ).toHaveCount(0)
+})
+
 test('the stacked saved series shows the ranked roster and can undo an inferred match', async ({
   page,
 }) => {
@@ -445,9 +499,11 @@ test('the standalone saved series reaches the end and keeps search, sort and sco
   await expect(
     members.getByRole('link', { name: firstSeriesTitle }),
   ).toBeVisible()
-  const rank = 'Rank 2a'
+  const rank = 'No. 2a'
   async function expectRankVisible() {
-    const subtitle = members.getByText(`${rank} · ${firstSeriesArtist}`)
+    const subtitle = members.getByText(
+      `${rank} · Series position 1 · ${firstSeriesArtist}`,
+    )
     await expect(subtitle).toBeVisible()
     const fits = await subtitle.evaluate((element, rank) => {
       const text = element.firstChild
@@ -469,7 +525,7 @@ test('the standalone saved series reaches the end and keeps search, sort and sco
   await jumpToEnd(members)
   const finalEntry = members.getByRole('link', { name: lastSeriesTitle })
   await expect(finalEntry).toBeVisible()
-  await expect(members.getByText(/Rank 500\b/)).toBeVisible()
+  await expect(members.getByText(/No\. 500\b/)).toBeVisible()
   expect(requestedPages.has(10)).toBe(true)
 
   await page.getByRole('button', { name: 'List view', exact: true }).click()
@@ -868,7 +924,7 @@ test('the collection directory and drawer scroll within their own viewports', as
   const { requestedPages } = await collectionFixture(page)
   await page.goto('/collections?mediaType=album')
   const directory = page.getByRole('region', {
-    name: 'Album collections',
+    name: 'Music collections',
     exact: true,
   })
   const first = directory.getByRole('link', { name: 'Collection 001' })
