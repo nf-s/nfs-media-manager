@@ -72,6 +72,16 @@ export function recordingMbidCandidates(
       from recordings s join lastfm_track_source l using (username, artist_key, track_key)
       group by l.track_media_item_id
       having min(s.external_id) filter (where s.valid) = max(s.external_id) filter (where s.valid)`
+  const rejectedListening = sql`select r.media_item_id, lower(btrim(r.external_id)) as external_id
+    from provider_reference r where r.provider = 'lastfm' and r.reference_type = 'recording-mbid'
+      and not ${acceptedRecordingReference(metadata, provider)} ${scoped(sql`r.media_item_id`)}`
+  const acceptedListening = sql`
+    ${mediaItemId ? sql`` : sql`with rejected_listening as materialized (${rejectedListening})`}
+    select s.media_item_id, s.external_id, s.updated_at from (${listening}) s
+    where not exists (
+      select from ${mediaItemId ? sql`(${rejectedListening})` : sql`rejected_listening`} r
+      where r.media_item_id = s.media_item_id and r.external_id = s.external_id
+    )`
   return sql`
     select o.media_item_id, lower(btrim(o.external_id)) as external_id, 'musicbrainz' as provider,
       true as manual, o.updated_at, 0 as precedence
@@ -108,13 +118,7 @@ export function recordingMbidCandidates(
     }
     union all
     select s.media_item_id, s.external_id, 'lastfm', false, s.updated_at, 5
-    from (${listening}) s
-    where not exists (
-      select from provider_reference r
-      where r.media_item_id = s.media_item_id and r.provider = 'lastfm'
-        and r.reference_type = 'recording-mbid' and lower(btrim(r.external_id)) = s.external_id
-        and not ${acceptedRecordingReference(metadata, provider)}
-    )`
+    from (${acceptedListening}) s`
 }
 
 function effectiveRecordingEvidence(

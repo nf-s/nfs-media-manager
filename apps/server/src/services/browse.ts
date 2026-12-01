@@ -2965,6 +2965,10 @@ function readFacetVocabularyQuery(
 }
 
 const foregroundFacetBudget = 5_000
+const trackMaintenanceFacetBudget = 180_000
+// A failed Tracks rebuild keeps its lease past the next five-minute tick.
+// Publishing a generation releases the lease on the ordinary short retry.
+const trackMaintenanceFacetLeaseSeconds = 900
 const FacetClaimSchema = z.object({ lease: z.string() })
 const FacetRefreshErrorSchema = z.object({
   code: z.string(),
@@ -2978,7 +2982,7 @@ function facetRefreshError(error: unknown) {
 }
 
 async function claimFacetRefresh(
-  { state, dirty, builder }: FacetVocabulary,
+  { library, state, dirty, builder }: FacetVocabulary,
   maintenance: boolean,
 ) {
   const stale = sql`(not ${state}.ready or ${state}.builder <> ${builder}
@@ -2988,7 +2992,8 @@ async function claimFacetRefresh(
     const result = await tx.execute(
       maintenance
         ? sql`update ${state}
-          set retry_after = statement_timestamp() + interval '120 seconds'
+          set retry_after = statement_timestamp() + make_interval(secs =>
+            ${library === 'track' ? trackMaintenanceFacetLeaseSeconds : 120})
           where singleton and retry_after <= statement_timestamp() and ${stale}
           returning retry_after::text as lease, maintenance_only`
         : sql`insert into ${state} (singleton, builder, retry_after)
@@ -3023,7 +3028,7 @@ async function refreshFacetVocabulary(
   vocabulary: FacetVocabulary,
   maintenance = false,
 ): Promise<boolean> {
-  const { state, dirty, value, build, builder, lock } = vocabulary
+  const { library, state, dirty, value, build, builder, lock } = vocabulary
   const expired = new Error('Facet refresh exceeded its budget')
   let lease: string | undefined
   try {
@@ -3031,7 +3036,12 @@ async function refreshFacetVocabulary(
     if (!lease) return false
     const claimed = sql`singleton and retry_after = ${lease}::timestamptz`
     const started = performance.now()
-    const deadline = started + (maintenance ? 60_000 : foregroundFacetBudget)
+    const budget = maintenance
+      ? library === 'track'
+        ? trackMaintenanceFacetBudget
+        : 60_000
+      : foregroundFacetBudget
+    const deadline = started + budget
     return await db.transaction(
       async (tx) => {
         const guard =

@@ -264,16 +264,18 @@ export function trackProviderRows(visible: SQL, batchIds?: SQL) {
   const scoped = batchIds
     ? sql`${visible} and media_item.id = ${batchIds}`
     : visible
+  // The recording evidence aggregate can estimate very few matches. Intersect
+  // the full sets so a dense result does not probe the track table for each ID.
   const recordingTracks = batchIds
-    ? sql`where ${scoped} and ${effectiveRecordingMbid(sql`media_item.id`)} is not null`
-    : sql`join (${mediaIdsWithEffectiveRecording()}) matched_mbid on matched_mbid.id = media_item.id
-      where ${scoped}`
+    ? sql`select media_item.id from media_item
+        where ${scoped} and ${effectiveRecordingMbid(sql`media_item.id`)} is not null`
+    : sql`select media_item.id from media_item where ${scoped}
+        intersect (${mediaIdsWithEffectiveRecording()})`
   return sql`select media_item.id, r.provider as value from media_item
       join provider_reference r on r.media_item_id = media_item.id
       where ${scoped} and ${directTrackProvider}
     union all
-    select media_item.id, 'musicbrainz'::text as value from media_item
-      ${recordingTracks}
+    select recording.id, 'musicbrainz'::text as value from (${recordingTracks}) recording
     union all
     select media_item.id, 'spotify'::text as value from media_item
       join library_track lt on lt.media_item_id = media_item.id

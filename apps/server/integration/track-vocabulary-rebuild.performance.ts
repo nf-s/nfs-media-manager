@@ -19,6 +19,7 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
     await import('@/services/browse')
   const { recordingMbidCandidates } =
     await import('@/services/effective-recording-mbid')
+  const { trackProviderRows } = await import('@/services/track-values')
 
   await pool.query(`
     insert into lastfm_track_source (username, artist_key, track_key, track_media_item_id)
@@ -35,6 +36,12 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
       timestamp '2024-01-01' + play * interval '1 minute'
     from generate_series(1, 6000) n cross join generate_series(1, 2) alias
     cross join generate_series(1, 30) play;
+    insert into provider_reference (id, media_item_id, provider, reference_type, external_id, metadata)
+    values
+      ('rejected-recording', 'track-4', 'lastfm', 'recording-mbid',
+       ' ABCDEF00-0000-4000-8000-000000000004 ', '{"rejected":true}'),
+      ('unrelated-rejection', 'track-5', 'lastfm', 'recording-mbid',
+       'abcdef00-0000-4000-8000-000000000004', '{"rejected":true}');
     insert into track_facet_state (singleton, builder, ready, maintenance_only)
     values (true, current_user || ':obsolete-fixture', true, true)
     on conflict (singleton) do update set builder = excluded.builder, ready = true,
@@ -43,6 +50,7 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
   `)
   await pool.query('vacuum analyze lastfm_scrobble')
   await pool.query('vacuum analyze lastfm_track_source')
+  await pool.query('vacuum analyze provider_reference')
 
   const evidence = await checkBudget(
     'batched Track recording evidence',
@@ -50,7 +58,7 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
     1,
     () => database.execute(recordingMbidCandidates(undefined)),
   )
-  expect(evidence.rows).toHaveLength(5999)
+  expect(evidence.rows).toHaveLength(5998)
   const bulkTrack = evidence.rows.find((row) => row.media_item_id === 'track-3')
   expect(bulkTrack).toMatchObject({
     external_id: 'abcdef00-0000-4000-8000-000000000003',
@@ -58,6 +66,21 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
   expect(
     (await database.execute(recordingMbidCandidates(sql`'track-3'`))).rows,
   ).toEqual([bulkTrack])
+  expect(
+    (await database.execute(recordingMbidCandidates(sql`'track-4'`))).rows,
+  ).toEqual([])
+  const providers = await checkBudget(
+    'dense Track provider membership',
+    22_000,
+    1,
+    () =>
+      database.execute(sql`select id from
+      (${trackProviderRows(sql`media_item.media_type = 'track'`)}) provider
+      where value = 'musicbrainz' order by id`),
+  )
+  expect(providers.rows).toHaveLength(5998)
+  expect(providers.rows).not.toContainEqual({ id: 'track-4' })
+  expect(providers.rows).toContainEqual({ id: 'track-5' })
 
   const expireLease = () =>
     pool.query(
@@ -82,6 +105,14 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
     guard.release()
   }
 
+  // An unsuccessful claim remains reserved at the following scheduled tick.
+  await pool.query(
+    "update track_facet_state set retry_after = retry_after - interval '5 minutes'",
+  )
+  logQuery.mockClear()
+  expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(false)
+  expect(sawBuild()).toBe(false)
+
   await expireLease()
   expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(true)
   const read = async (published: boolean) => {
@@ -96,7 +127,7 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
       (row) => row.field === 'provider' && row.value === 'musicbrainz',
     )
   }
-  expect(await read(true)).toMatchObject({ count: 5999 })
+  expect(await read(true)).toMatchObject({ count: 5998 })
   await expireLease()
   logQuery.mockClear()
   expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(false)
@@ -147,8 +178,8 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
     (await pool.query('select count(*)::int as markers from track_facet_dirty'))
       .rows,
   ).toEqual([{ markers: 1 }])
-  expect(await read(false)).toMatchObject({ count: 5998 })
+  expect(await read(false)).toMatchObject({ count: 5997 })
   await expireLease()
   expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(true)
-  expect(await read(true)).toMatchObject({ count: 5998 })
+  expect(await read(true)).toMatchObject({ count: 5997 })
 })
