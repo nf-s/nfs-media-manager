@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
 import {
+  coreAlbumAddressServiceNames,
   MusicBrainzCoreSelectionSchema,
   MusicBrainzSourcesSchema,
   type MusicBrainzCoreScope,
@@ -18,6 +19,7 @@ import { providerLabel } from '@/utils/field-provenance'
 import type { SourceMatch } from '@/utils/source-rows'
 import { FindMatch } from './find-match'
 import { errorMessage } from './lastfm-sync'
+import { CoreAlbumSeriesMemberships } from './media-collection-memberships'
 import { MusicBrainzCoreAlbumData } from './musicbrainz-core-album-data'
 import { providerHref, type ProviderSourceRow } from './provider-sources'
 import { useConfig } from './providers'
@@ -189,6 +191,7 @@ export function useMusicBrainzSourceRows(
   const core = query.data?.core
   const coreImport = query.data?.coreImport
   const coreAlbum = query.data?.coreAlbum
+  const albumAddresses = query.data?.coreAlbumAddresses ?? []
   const accepted = core?.status === 'automatic' || core?.status === 'manual'
   const series = accepted ? (query.data?.coreSeries ?? []) : []
   const recording = scope.kind === 'track' ? query.data?.recording : null
@@ -314,22 +317,36 @@ export function useMusicBrainzSourceRows(
               },
             ]
           : []),
-      ...(series.length
+      ...(albumAddresses.length
         ? [
             {
-              title: 'Collections',
+              title: 'Provider identifiers',
               content: (
                 <ul className="data-picker">
-                  {series.map(({ id, name, position }) => (
-                    <li key={id}>
+                  {albumAddresses.map((address) => (
+                    <li
+                      key={JSON.stringify([
+                        address.service,
+                        address.referenceType,
+                        address.externalId,
+                        address.scope,
+                      ])}
+                    >
+                      <span>
+                        {coreAlbumAddressServiceNames[address.service]} ·{' '}
+                        {address.scope === 'release'
+                          ? 'Edition'
+                          : 'Release group'}{' '}
+                        · {address.referenceType}
+                      </span>
                       <a
-                        href={`https://musicbrainz.org/series/${id}`}
+                        className="data-wrap"
+                        href={address.url}
                         target="_blank"
                         rel="noopener noreferrer"
                       >
-                        {name}
+                        {address.externalId}
                       </a>
-                      {position > 0 && <> · #{position}</>}
                     </li>
                   ))}
                 </ul>
@@ -351,6 +368,9 @@ export function useMusicBrainzSourceRows(
           ]
         : []),
     ],
+    sections: scope.kind === 'album' && (
+      <CoreAlbumSeriesMemberships id={scope.id} series={series} />
+    ),
     findMatch: (context) => (
       <FindMatch
         scope={scope}

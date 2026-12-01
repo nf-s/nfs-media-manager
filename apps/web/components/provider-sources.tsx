@@ -2,7 +2,7 @@
 
 import { ReadButton } from './read-button'
 import Link from 'next/link'
-import { useRef, useState, type ReactNode } from 'react'
+import { Fragment, useRef, useState, type ReactNode } from 'react'
 import {
   useInfiniteQuery,
   useMutation,
@@ -85,6 +85,8 @@ export type ProviderSourceRow = {
   latestAttempt?: MediaSourceAttempt
   /** Further blocks shown in the open row, such as scrobble names. */
   blocks?: { title: string; content: ReactNode }[]
+  /** Sections that supply their own headings when evidence is available. */
+  sections?: ReactNode
   /** Searches the provider for candidates: Find match, or Choose. */
   findMatch?: (context: FindMatchContext) => ReactNode
 }
@@ -909,6 +911,8 @@ export function ProviderSources({
                     {block.content}
                   </SourceBlock>,
                 )
+              if (row.sections)
+                body.push(<Fragment key="sections">{row.sections}</Fragment>)
               if (row.details)
                 body.push(
                   <SourceBlock key="details" title="Stored data">

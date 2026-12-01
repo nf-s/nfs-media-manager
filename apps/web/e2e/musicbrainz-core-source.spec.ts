@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { JsonValue } from '@repo/schemas/common'
 import { MusicBrainzCoreAlbumDataSchema } from '@repo/schemas/musicbrainz-core-album-data'
+import { AlbumDetailSchema, MediaSourcesSchema } from '@repo/schemas/media'
 
 const groupId = '11111111-1111-4111-8111-111111111111'
 const releaseId = '22222222-2222-4222-8222-222222222222'
@@ -10,6 +11,14 @@ const pin = {
   snapshotDate: '2026-11-28',
 }
 const lastFmUrl = 'https://www.last.fm/music/Fixture+Artist/Fixture+Album'
+const discogsAddress = {
+  service: 'discogs',
+  referenceType: 'master',
+  externalId: '12345',
+  url: 'https://www.discogs.com/master/12345-fixture',
+  scope: 'release-group',
+  musicBrainzId: groupId,
+}
 
 const groupSections: Record<string, JsonValue[][]> = {
   identity: [
@@ -84,6 +93,39 @@ const editionSections: Record<string, JsonValue[][]> = {
 test('shows the pinned series import and opens its source data and editions', async ({
   page,
 }) => {
+  await page.route('**/api/v1/albums/pv-album-01', async (route) => {
+    const response = await route.fetch()
+    const album = AlbumDetailSchema.parse((await response.json()).data)
+    await route.fulfill({
+      response,
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          ...album,
+          providerReferences: album.providerReferences.filter(
+            ({ provider }) => provider !== 'discogs',
+          ),
+          links: album.links.filter(({ provider }) => provider !== 'discogs'),
+        },
+      },
+    })
+  })
+  await page.route('**/api/v1/media/pv-album-01/sources', async (route) => {
+    const response = await route.fetch()
+    const sources = MediaSourcesSchema.parse((await response.json()).data)
+    await route.fulfill({
+      response,
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          ...sources,
+          providers: sources.providers.filter(({ id }) => id !== 'discogs'),
+        },
+      },
+    })
+  })
   let releaseMatch = () => {}
   const heldMatch = new Promise<void>((resolve) => {
     releaseMatch = resolve
@@ -98,6 +140,8 @@ test('shows the pinned series import and opens its source data and editions', as
           core: null,
           coreAlbum: pin,
           coreImport: { ...pin, updatedAt: '2026-11-29T00:00:00.000Z' },
+          coreAlbumAddresses: [discogsAddress],
+          coreProviderAddresses: [{ ...discogsAddress, provider: 'discogs' }],
           liveRecording: null,
         },
       },
@@ -183,8 +227,19 @@ test('shows the pinned series import and opens its source data and editions', as
     releaseMatch()
   }
   await expect(core.getByText('Imported', { exact: true })).toBeVisible()
+  const discogs = sources
+    .getByRole('listitem')
+    .filter({ has: page.getByText('Discogs', { exact: true }) })
+  await expect(discogs.getByText('ID known', { exact: true })).toBeVisible()
+  await discogs.locator('summary').first().click()
+  await expect(
+    discogs.getByRole('link', { name: 'MusicBrainz Core · Release group' }),
+  ).toHaveAttribute('href', `https://musicbrainz.org/release-group/${groupId}`)
   expect(calls).toEqual([])
   await core.locator('summary').first().click()
+  await expect(
+    core.getByRole('link', { name: discogsAddress.externalId }),
+  ).toHaveAttribute('href', discogsAddress.url)
   await expect(core.getByText(pin.revision, { exact: true })).toBeVisible()
   await expect(
     core

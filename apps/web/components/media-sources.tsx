@@ -197,6 +197,7 @@ export default function MediaSources({
     isAlbum ? { kind: 'album', id: item.id } : undefined,
     onSaved,
   )
+  const coreAddresses = musicBrainz.query.data?.coreProviderAddresses ?? []
   const focused =
     isAlbum && view.params.get('sourceField') === albumTagsSourceField
   const listening = useAlbumListening(item.id, '', isAlbum)
@@ -214,7 +215,7 @@ export default function MediaSources({
     artists: item.credits
       .filter((credit) => credit.role === 'artist')
       .map((credit) => credit.name),
-    providerReferences: item.providerReferences,
+    providerReferences: [...item.providerReferences, ...coreAddresses],
   }
   const details = item.mediaType === 'album' ? (item.providerDetails ?? []) : []
   const collectionSources = isAlbum ? (item.collectionSources ?? []) : []
@@ -233,6 +234,7 @@ export default function MediaSources({
   const ids = new Set([
     ...supported.map((provider) => provider.id),
     ...item.providerReferences.map((reference) => reference.provider),
+    ...coreAddresses.map((address) => address.provider),
     ...serviceLinks.map((link) => link.provider),
     ...(summary.data?.providers.map((provider) => provider.id) ?? []),
     ...details.map((detail) => detail.provider),
@@ -282,10 +284,12 @@ export default function MediaSources({
             ? 'Last.fm'
             : serviceLinks.find((link) => link.provider === id)?.label || id)
     const identifiers = mediaProviderIdentifiers(item, id, provider)
+    const coreAddress = coreAddresses.find((address) => address.provider === id)
     const changes =
       summary.data?.changes.filter((change) => change.provider === id) ?? []
     const links = [
       ...serviceLinks.filter((link) => link.provider === id),
+      ...(coreAddress ? [{ provider: id, label, url: coreAddress.url }] : []),
       ...providerDetails.flatMap((detail) =>
         detail.url ? [{ provider: id, label, url: detail.url }] : [],
       ),
@@ -362,6 +366,7 @@ export default function MediaSources({
         : undefined
     const identifier =
       stored ||
+      coreAddress?.externalId ||
       importGroup ||
       (scrobbles
         ? scrobbleNamesSummary(
@@ -387,8 +392,30 @@ export default function MediaSources({
       label,
       href: provider ? providerHref(id) : undefined,
       identifier,
-      identifierDetails:
-        importGroup && !source?.latestSnapshot
+      identifierDetails: coreAddress
+        ? () => (
+            <KeyValues
+              items={[
+                { label: 'Identifier type', value: coreAddress.referenceType },
+                {
+                  label: 'Source',
+                  value: (
+                    <a
+                      href={`https://musicbrainz.org/${coreAddress.scope}/${coreAddress.musicBrainzId}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      MusicBrainz Core ·{' '}
+                      {coreAddress.scope === 'release'
+                        ? 'Edition'
+                        : 'Release group'}
+                    </a>
+                  ),
+                },
+              ]}
+            />
+          )
+        : importGroup && !source?.latestSnapshot
           ? () => (
               <KeyValues
                 items={[
@@ -401,7 +428,7 @@ export default function MediaSources({
             )
           : undefined,
       match:
-        importGroup && !source?.latestSnapshot
+        (coreAddress || importGroup) && !source?.latestSnapshot
           ? { state: 'never', label: 'ID known' }
           : scrobbles && !stored
             ? scrobbles.sources.length

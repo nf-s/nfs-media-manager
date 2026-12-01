@@ -14,6 +14,11 @@ const mocks = vi.hoisted(() => ({
   artist: vi.fn(),
   releaseHints: vi.fn(),
   rejections: vi.fn(),
+  coreAddresses: vi.fn(),
+}))
+vi.mock('../musicbrainz-core-album-addresses', async (load) => ({
+  ...(await load<typeof import('../musicbrainz-core-album-addresses')>()),
+  readCoreAlbumAddresses: mocks.coreAddresses,
 }))
 vi.mock('@/lib/db', () => ({
   db: {
@@ -128,6 +133,47 @@ describe('find match', () => {
     mocks.rejections.mockResolvedValue([])
   })
   afterEach(() => vi.unstubAllGlobals())
+
+  it('offers a known Core edition address before a provider search', async () => {
+    mocks.coreAddresses.mockResolvedValue({
+      addresses: [
+        {
+          service: 'discogs',
+          scope: 'release',
+          referenceType: 'release',
+          externalId: '321',
+          musicBrainzId: '11111111-1111-4111-8111-111111111111',
+          url: 'https://www.discogs.com/release/321',
+        },
+      ],
+      references: [],
+      overrides: [],
+      rejected: [],
+    })
+    const search = vi.fn()
+    mocks.plugin.mockResolvedValue({
+      ...discogsPlugin,
+      searchMatchCandidates: search,
+    })
+    expect(
+      await searchMatchCandidates({
+        kind: 'album',
+        id: 'album-1',
+        provider: 'discogs',
+      }),
+    ).toMatchObject({
+      items: [
+        {
+          referenceType: 'release',
+          externalId: '321',
+          url: 'https://www.discogs.com/release/321',
+          subtitle: 'MusicBrainz Core · Edition',
+        },
+      ],
+    })
+    expect(search).not.toHaveBeenCalled()
+    expect(mocks.request).not.toHaveBeenCalled()
+  })
 
   it('supplies stored release evidence to an opted-in album match search', async () => {
     const releaseHints = [

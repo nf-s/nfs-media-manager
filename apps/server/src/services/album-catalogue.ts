@@ -30,7 +30,13 @@ const manifestSchema = z.object({
   snapshotDate: z.iso.date(),
   complete: z.boolean().optional(),
   lane: z
-    .enum(['albums', 'core-entities', 'album-details', 'series-members'])
+    .enum([
+      'albums',
+      'core-entities',
+      'album-details',
+      'album-edition-urls',
+      'series-members',
+    ])
     .optional(),
   // A pack holds consecutive shards. Each tuple identifies that shard's
   // sidecar and compressed members within its immutable pack.
@@ -48,6 +54,7 @@ export type MusicBrainzCatalogueLane =
   | 'albums'
   | 'core-entities'
   | 'album-details'
+  | 'album-edition-urls'
   | 'series-members'
 
 class CatalogueCache<T> {
@@ -166,7 +173,7 @@ export function musicBrainzCatalogueBatchLookup(
   lane: MusicBrainzCatalogueLane = 'albums',
   options: {
     allowIncompleteForBenchmark?: boolean
-    detailSnapshot?: string
+    snapshot?: string
   } = {},
 ):
   | ((keys: readonly string[]) => Promise<Map<string, CatalogueRecord>>)
@@ -188,19 +195,29 @@ export function musicBrainzCatalogueBatchLookup(
   let manifest: Promise<Manifest> | undefined
 
   async function readManifest(reader: ReadObject): Promise<Manifest> {
-    const archive = options.detailSnapshot
+    const archive = options.snapshot
     if (
       archive &&
-      (lane !== 'album-details' ||
+      ((lane !== 'album-details' && lane !== 'album-edition-urls') ||
         !/^\d{4}-\d{2}-\d{2}-[a-f0-9]{12}$/.test(archive))
     )
-      throw new Error('Invalid album details snapshot')
+      throw new Error('Invalid MusicBrainz catalogue snapshot')
     const pointer = archive ? `snapshots/${archive}.json` : 'current.json'
     const bytes = await reader(`${directory}${pointer}`, 1024 * 1024)
     if (!bytes) throw new Error('MusicBrainz catalogue manifest is unavailable')
     const loaded = manifestSchema.parse(JSON.parse(decoder.decode(bytes)))
     if (lane === 'series-members' && (loaded.lane !== lane || !loaded.complete))
       throw new Error('Complete MusicBrainz series catalogue required')
+    if (
+      lane === 'album-edition-urls' &&
+      (loaded.lane !== lane ||
+        !loaded.complete ||
+        (archive &&
+          !loaded.revision.startsWith(`core-edition-urls-${archive}-v`)))
+    )
+      throw new Error(
+        'Complete matching MusicBrainz edition URL catalogue required',
+      )
     if (
       loaded.complete === false &&
       lane !== 'album-details' &&

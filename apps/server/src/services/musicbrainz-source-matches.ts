@@ -47,6 +47,11 @@ import {
 } from './effective-recording-mbid'
 import { providerOperation } from './manual-add'
 import { readMediaProviderWithEvidence } from './interactive-media-provider-response'
+import { listProviderCatalog } from '@/plugins/registry'
+import {
+  effectiveCoreAlbumAddress,
+  readCoreAlbumAddresses,
+} from './musicbrainz-core-album-addresses'
 import {
   coreProvider,
   matchCoreIdentity,
@@ -195,10 +200,25 @@ export async function musicBrainzSourceMatches(scope: MusicBrainzCoreScope) {
       : null
   const coreAlbum =
     scope.kind === 'album' && core ? savedCoreAlbumPin(core) : coreImport
+  const addresses = coreAlbum
+    ? await readCoreAlbumAddresses(scope.id, { core, pin: coreAlbum })
+    : undefined
+  const providers = addresses?.addresses.length
+    ? await listProviderCatalog()
+    : []
   return {
     core,
     coreImport,
     coreAlbum,
+    ...(addresses && {
+      coreAlbumAddresses: addresses.addresses,
+      coreProviderAddresses: providers.flatMap((provider) => {
+        if (!provider.mediaTypes.includes('album') || !provider.supportsScrape)
+          return []
+        const address = effectiveCoreAlbumAddress(provider, addresses)
+        return address ? [address] : []
+      }),
+    }),
     ...(core &&
     core.status !== 'dismissed' &&
     coreSeries?.updatedAt === core.updatedAt &&

@@ -112,6 +112,14 @@ Items name their source table and preserve the source columns in `raw`. Enriched
 
 MetaBrainz Foundation publishes Core under CC0 1.0. The manifest separately lists the supplementary tables licensed under CC BY-NC-SA 3.0, including annotations, tag counts, aggregate ratings and derived metadata. [MusicBrainz data licence](https://musicbrainz.org/doc/MusicBrainz_Database/Download#Licenses) · [MusicBrainz export table lists](https://github.com/metabrainz/musicbrainz-server/blob/master/lib/MusicBrainz/Server/Constants.pm)
 
+## Edition URL packs
+
+Build the complete, separate edition URL projection with `uv run apps/server/scripts/album-catalogue/build_album_edition_urls.py --cache <source-cache> --output <packed-root>`. The builder verifies the pinned mirror files and keeps active, direct Discogs release, Last.fm album and Rate Your Music release links for each exact edition and its redirect aliases. It refuses an output with more than 100 eligible addresses for one edition. The album matching pack supplies Spotify and TIDAL addresses.
+
+Publish with `python3 apps/server/scripts/pack-album-catalogue.py <packed-root>/album-edition-urls --lane album-edition-urls --publish`. Publication verifies checksums and record coverage, uploads immutable packs, then writes an archived snapshot pointer and activates `current.json`. Readers check the edition, release group and mirror snapshot before using an address.
+
+The 28 November 2026 mirror produced 617 MB across 256 packs from 1.89 GB of verified inputs in 62 seconds on the build machine. The full index has 1,940,944 editions and 99,684 redirect records. The largest edition has 54 distinct addresses.
+
 ## Series directory
 
 Build the directory with `uv run --with duckdb==1.5.1 python apps/server/scripts/album-catalogue/build_series_directory.py --cache <source-cache> --output <directory.json>`. After applying the database migrations, run `corepack pnpm --dir apps/server exec tsx scripts/import-series-directory.ts <absolute-path-to-directory.json>`. This transaction replaces the series and series-relationship reference tables together. Library records, collections and memberships are stored separately.

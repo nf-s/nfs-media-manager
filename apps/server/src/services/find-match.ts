@@ -41,6 +41,11 @@ import { scrapeJob, scrapeJobItem, scrapeJobLog } from '@/schemas/db'
 import { getAlbumReleaseHints } from './album-release-hints'
 import { readAlbumMatchRejections } from './album-match-rejections'
 import { identifierUrl } from './artist-provider-evidence'
+import {
+  effectiveCoreAlbumAddress,
+  readCoreAlbumAddresses,
+  supportsCoreAlbumAddress,
+} from './musicbrainz-core-album-addresses'
 import { loadArtistProviderTarget } from './artist-profiles'
 import { observeNamedArtistIdentities } from './catalog-artist-identities'
 import {
@@ -175,6 +180,31 @@ async function searchMedia(
   )
     throw unavailable()
   const media = await loadMediaTarget(kind, input.id)
+  if (
+    kind === 'album' &&
+    !input.q &&
+    supportsCoreAlbumAddress(plugin.manifest)
+  ) {
+    const read = await readCoreAlbumAddresses(input.id)
+    const address = read && effectiveCoreAlbumAddress(plugin.manifest, read)
+    if (address)
+      return MatchSearchResultSchema.parse({
+        provider: input.provider,
+        query: mediaQuery(media),
+        items: [
+          {
+            referenceType: address.referenceType,
+            externalId: address.externalId,
+            title: media.title,
+            subtitle: `MusicBrainz Core · ${address.scope === 'release' ? 'Edition' : 'Release group'}`,
+            releaseDate: null,
+            artworkUrl: null,
+            url: address.url,
+            current: false,
+          },
+        ],
+      })
+  }
   const rejections =
     kind === 'album' ? await readAlbumMatchRejections(db, input.id) : []
   const isRejectedMatch = createAlbumMatchRejectionPredicate(

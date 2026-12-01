@@ -4,6 +4,8 @@ The current album adapters validate responses at the provider boundary and retur
 
 Existing-album jobs can use the [Discogs and MusicBrainz reference catalogues](album-catalogues.md) before making provider requests.
 
+In **Album → Sources**, open **MusicBrainz Core** to see which release group or exact edition supplied each provider identifier. Discogs master and release IDs remain distinct. Last.fm and Rate Your Music can be identified by a URL. The destination’s Sources row shows the accepted address and its provenance even before the first fetch. Refresh uses that address when applicable and retains the evidence that supplied it. A manual choice or dismissal takes precedence.
+
 MusicBrainz artist countries may be absent or null. Unknown countries do not
 prevent an otherwise valid release group from being matched or imported.
 

@@ -99,10 +99,37 @@ export const MusicBrainzCoreSeriesMembershipSchema = z.object({
   position: z.number().int().nonnegative(),
 })
 
+export const CoreAlbumAddressSchema = z.object({
+  service: z.enum(['discogs', 'lastfm', 'rym', 'spotify', 'tidal']),
+  referenceType: z.enum(['master', 'release', 'url', 'rym-url', 'album']),
+  externalId: z.string().min(1),
+  url: z.url(),
+  scope: z.enum(['release-group', 'release']),
+  musicBrainzId: MusicBrainzIdSchema,
+})
+export type CoreAlbumAddress = z.infer<typeof CoreAlbumAddressSchema>
+
+export const coreAlbumAddressServiceNames: Record<
+  CoreAlbumAddress['service'],
+  string
+> = {
+  discogs: 'Discogs',
+  lastfm: 'Last.fm',
+  rym: 'Rate Your Music',
+  spotify: 'Spotify',
+  tidal: 'TIDAL',
+}
+
+const CoreAlbumProviderAddressSchema = CoreAlbumAddressSchema.extend({
+  provider: z.string(),
+})
+
 export const MusicBrainzSourcesSchema = z.object({
   core: MusicBrainzCoreStateSchema.nullable(),
   coreImport: MusicBrainzCoreAlbumImportSchema.nullable().optional(),
   coreAlbum: MusicBrainzCoreAlbumPinSchema.nullable().optional(),
+  coreAlbumAddresses: z.array(CoreAlbumAddressSchema).optional(),
+  coreProviderAddresses: z.array(CoreAlbumProviderAddressSchema).optional(),
   coreSeries: z.array(MusicBrainzCoreSeriesMembershipSchema).optional(),
   liveRecording: MusicBrainzRecordingChoiceSchema.nullable(),
   recording: MusicBrainzRecordingIdentitySchema.nullable().optional(),

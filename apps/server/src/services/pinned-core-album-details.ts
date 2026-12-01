@@ -7,11 +7,17 @@ import {
 } from '@repo/schemas/album-provider-details'
 import type { MusicBrainzCoreAlbumData } from '@repo/schemas/musicbrainz-core-album-data'
 import {
+  CoreAlbumAddressSchema,
+  type MusicBrainzCoreAlbumPin,
+} from '@repo/schemas/musicbrainz-core'
+import {
   musicBrainzCatalogueBatchLookup,
   musicBrainzCatalogueLookup,
 } from './album-catalogue'
 import { readAlbumProviderDetails } from '@/lib/album-provider-details'
+import { albumLink } from '@/lib/music-provider-discoveries'
 import { isJsonRecord } from '@/lib/provider-normalizers'
+import { DiscogsReferenceIdSchema } from '@/plugins/builtin/album-provider-helpers'
 
 const indexSchema = z.object({
   kind: z.enum(['edition', 'group']),
@@ -67,14 +73,15 @@ function matchesPin(
   return !!original && original === sourcePin(row.revision)
 }
 
-function detailLinks(items: JsonValue[]) {
+function detailLinks(items: JsonValue[], activeOnly = false) {
   return items.flatMap((item) => {
     if (!isJsonRecord(item)) return []
     const target = item.direction === 'backward' ? item.entity0 : item.entity1
     if (
       !isJsonRecord(target) ||
       target.kind !== 'url' ||
-      !isJsonRecord(target.raw)
+      !isJsonRecord(target.raw) ||
+      (activeOnly && isJsonRecord(item.link) && item.link.ended === true)
     )
       return []
     const checked = AlbumProviderDetailUrlSchema.safeParse(target.raw.url)
@@ -85,6 +92,192 @@ function detailLinks(items: JsonValue[]) {
         : 'Source'
     return [{ label: relation, url: checked.data }]
   })
+}
+
+const compactRelations = z.object({
+  id: z.uuid(),
+  relations: z.array(z.unknown()).optional(),
+})
+const compactUrl = z.object({
+  type: z.string(),
+  'target-type': z.literal('url'),
+  ended: z.literal(false).optional(),
+  url: z.object({ resource: AlbumProviderDetailUrlSchema }),
+})
+
+/** Normalize active URL relationships from an already verified compact entity. */
+export function compactAlbumAddressRelationships(relations: unknown) {
+  if (!Array.isArray(relations)) return []
+  return relations.flatMap((raw) => {
+    const relation = compactUrl.safeParse(raw).data
+    return relation
+      ? [{ label: relation.type, url: relation.url.resource }]
+      : []
+  })
+}
+const pinnedEditionUrls = z.object({
+  kind: z.literal('edition-urls'),
+  id: z.uuid(),
+  canonicalId: z.uuid(),
+  groupId: z.uuid(),
+  addresses: z
+    .array(
+      CoreAlbumAddressSchema.omit({ scope: true, musicBrainzId: true }).extend({
+        service: z.enum(['discogs', 'lastfm', 'rym']),
+        url: AlbumProviderDetailUrlSchema,
+        relationship: z.string().min(1),
+      }),
+    )
+    .min(1)
+    .max(100),
+})
+
+function editionStreamingLink({ label, url }: { label: string; url: string }) {
+  const host = new URL(url).hostname
+  return (
+    (label === 'free streaming' && host === 'open.spotify.com') ||
+    (label === 'streaming' && ['tidal.com', 'listen.tidal.com'].includes(host))
+  )
+}
+
+function albumProjectionSnapshot(pin: MusicBrainzCoreAlbumPin) {
+  const revision = sourcePin(pin.revision)
+  const mirror = pin.mirrorCommit
+    ? `${pin.snapshotDate}-${pin.mirrorCommit.slice(0, 12).toLowerCase()}`
+    : undefined
+  return revision && mirror && revision !== mirror ? null : (revision ?? mirror)
+}
+
+/** Validate an edition URL record from a pin-aligned lookup or batch. */
+export function pinnedEditionUrlAddresses(
+  pin: MusicBrainzCoreAlbumPin,
+  row?: { value: unknown; revision: string; snapshotDate: string },
+) {
+  const snapshot = albumProjectionSnapshot(pin)
+  if (
+    !pin.releaseId ||
+    !snapshot ||
+    row?.snapshotDate !== pin.snapshotDate ||
+    sourcePin(row.revision) !== snapshot
+  )
+    return
+  const projection = pinnedEditionUrls.safeParse(row.value).data
+  if (projection?.id !== pin.releaseId || projection.groupId !== pin.groupId)
+    return
+  if (
+    projection.addresses.some((address) => {
+      const native = albumLink(address.url, 0, address.relationship)
+      return (
+        native?.provider !== address.service ||
+        native.referenceType !== address.referenceType ||
+        native.externalId !== address.externalId ||
+        (address.service === 'discogs' &&
+          (address.referenceType !== 'release' ||
+            address.relationship !== 'discogs' ||
+            !DiscogsReferenceIdSchema.safeParse(address.externalId).success))
+      )
+    })
+  )
+    return
+  return projection.addresses
+}
+
+/** Only use the selected edition. Group data is addressed separately. */
+export async function readPinnedAlbumRelationships(
+  pin: MusicBrainzCoreAlbumPin,
+) {
+  const lookup = musicBrainzCatalogueLookup()
+  const snapshot = albumProjectionSnapshot(pin)
+  if (snapshot === null) return { group: [], edition: [] }
+  const options = { ...pin, revision: snapshot ?? pin.revision, page: 1 }
+  const editionLinks = snapshot
+    ? musicBrainzCatalogueBatchLookup('album-edition-urls', { snapshot })
+    : undefined
+  const expanded = musicBrainzCatalogueBatchLookup(
+    'album-details',
+    snapshot ? { snapshot } : {},
+  )
+  async function read(kind: 'group' | 'edition', id: string) {
+    const key = `${kind}:${id}`
+    const [row, savedRows] = await Promise.all([
+      lookup?.(key).catch(() => undefined),
+      kind === 'edition'
+        ? editionLinks?.([key]).catch(() => undefined)
+        : undefined,
+    ])
+    const projected = pinnedEditionUrlAddresses(pin, savedRows?.get(key))?.map(
+      ({ relationship, url }) => ({ label: relationship, url }),
+    )
+    const pack =
+      row &&
+      matchesPin(row, options) &&
+      isJsonRecord(row.value) &&
+      row.value.kind === kind
+        ? row.value
+        : undefined
+    const compact =
+      pack && (kind === 'group' || pack.groupId === pin.groupId)
+        ? compactRelations.safeParse(pack[kind]).data
+        : undefined
+    const compactLinks =
+      compact?.id === id
+        ? compactAlbumAddressRelationships(compact.relations)
+        : []
+    const links = projected
+      ? [...projected, ...compactLinks.filter(editionStreamingLink)]
+      : compactLinks
+    // The compact release-group record includes all its URL relationships.
+    // The edition URL lane supplies the other services, so the compact edition completes it.
+    if (!expanded || (compact?.id === id && (kind === 'group' || projected)))
+      return links
+    const entry = (await expanded([key]).catch(() => undefined))?.get(key)
+    const index = indexSchema.safeParse(entry?.value).data
+    const count = index?.sections.relationships ?? 0
+    if (
+      !entry ||
+      !matchesPin(entry, options) ||
+      index?.kind !== kind ||
+      index.id !== id ||
+      (kind === 'edition' && index.groupId !== pin.groupId) ||
+      count < 1 ||
+      count > 8
+    )
+      return links
+    const keys = Array.from(
+      { length: count },
+      (_, i) => `${key}:relationships:${i + 1}`,
+    )
+    const pages = await expanded(keys).catch(() => undefined)
+    const items: JsonValue[] = []
+    for (const [i, pageKey] of keys.entries()) {
+      const source = pages?.get(pageKey)
+      const parsed = pageSchema.safeParse(source?.value).data
+      if (
+        !source ||
+        !matchesPin(source, options) ||
+        !parsed ||
+        parsed.id !== id ||
+        parsed.kind !== kind ||
+        parsed.section !== 'relationships' ||
+        parsed.page !== i + 1 ||
+        parsed.pages !== count
+      )
+        return links
+      items.push(...parsed.items)
+    }
+    const expandedLinks = detailLinks(items, true)
+    return [
+      ...links,
+      ...(projected
+        ? expandedLinks.filter(editionStreamingLink)
+        : expandedLinks),
+    ]
+  }
+  const [group, edition] = await Promise.all([
+    read('group', pin.groupId),
+    pin.releaseId ? read('edition', pin.releaseId) : [],
+  ])
+  return { group, edition }
 }
 
 type DetailIdentity = {
@@ -177,7 +370,7 @@ export async function readPinnedCoreAlbumDetails(
   const pin = options.revision && sourcePin(options.revision)
   const read = musicBrainzCatalogueBatchLookup(
     'album-details',
-    pin ? { detailSnapshot: pin } : {},
+    pin ? { snapshot: pin } : {},
   )
   const groupKey = 'group:' + groupId,
     selectedKey = releaseId ? 'edition:' + releaseId : groupKey

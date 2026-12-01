@@ -21,7 +21,6 @@ import {
 import { AlbumListeningSchema } from '@repo/schemas/lastfm'
 import { MediaProvenanceSchema } from '@repo/schemas/provenance'
 import { InspectorEntryContext } from './detail-inspector-context'
-import MediaSources from './media-sources'
 import { ConfigContext } from './providers'
 
 // The detail page imports a CSS module, which Node cannot load; class names are not under test.
@@ -29,8 +28,14 @@ require.extensions['.css'] = (module) => {
   module.exports = {}
 }
 let MediaDetail: typeof import('./media-detail').default
+let MediaSources: typeof import('./media-sources').default
 before(async () => {
-  MediaDetail = (await import('./media-detail')).default
+  const [detail, sources] = await Promise.all([
+    import('./media-detail'),
+    import('./media-sources'),
+  ])
+  MediaDetail = detail.default
+  MediaSources = sources.default
 })
 
 const network = mock.method(globalThis, 'fetch', async () => {
@@ -476,14 +481,64 @@ test('album Core Sources show matched series and reported ranks without a live c
       ],
     ],
   )
-  assert.match(html, /<h4>Collections<\/h4>/)
-  assert.match(
-    html,
-    new RegExp(
-      `https://musicbrainz.org/series/${seriesId}"[^>]*>Stored series fixture</a> · #17`,
-    ),
-  )
+  assert.match(html, /aria-label="Series memberships"/)
+  assert.ok(html.includes('/collections/musicbrainz-series/' + seriesId))
+  assert.match(html, /Sources for Stored series fixture/)
   assert.match(html, /fixture-core-revision/)
+})
+
+test('pinned album identifiers show provenance in Core and the provider row without a fetch receipt', () => {
+  const groupId = '11111111-1111-4111-8111-111111111111'
+  const address = {
+    service: 'discogs',
+    referenceType: 'master',
+    externalId: '12345',
+    url: 'https://www.discogs.com/master/12345-fixture',
+    scope: 'release-group',
+    musicBrainzId: groupId,
+  }
+  const discogs = ProviderSummarySchema.parse({
+    ...provider,
+    id: 'discogs',
+    displayName: 'Discogs',
+    mediaTypes: ['album'],
+    identifierTypes: ['master', 'release'],
+  })
+  const seed: Array<[unknown[], unknown]> = [
+    [
+      ['history', albumWithCollections.id, 'album', 'musicbrainz-matches'],
+      {
+        core: null,
+        coreAlbumAddresses: [address],
+        coreProviderAddresses: [{ ...address, provider: 'discogs' }],
+        liveRecording: null,
+      },
+    ],
+  ]
+  const core = renderSources(
+    discogs,
+    undefined,
+    albumWithCollections,
+    'sourceProvider=musicbrainz-core',
+    seed,
+  )
+  assert.match(core, /Provider identifiers/)
+  assert.match(core, /Discogs · Release group · master/)
+  assert.match(core, /https:\/\/www\.discogs\.com\/master\/12345-fixture/)
+  const providerHtml = renderSources(
+    discogs,
+    undefined,
+    albumWithCollections,
+    'sourceProvider=discogs',
+    seed,
+  )
+  assert.match(providerHtml, /ID known/)
+  assert.match(providerHtml, /Identifier type/)
+  assert.match(providerHtml, /MusicBrainz Core · Release group/)
+  assert.match(
+    providerHtml,
+    new RegExp(`https://musicbrainz.org/release-group/${groupId}`),
+  )
 })
 
 test('album Sources link resolved catalog items and original provider releases', () => {

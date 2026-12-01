@@ -158,7 +158,7 @@ function duration(value: unknown) {
   return (minutes ?? 0) * 60 + (seconds ?? 0)
 }
 
-function albumLink(
+export function albumLink(
   value: unknown,
   ordinal: number,
   relationship: string,

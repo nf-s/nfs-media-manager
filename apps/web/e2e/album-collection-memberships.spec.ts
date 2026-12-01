@@ -81,13 +81,28 @@ test('album badges retain collection links and open stored series membership evi
                     {
                       provider: 'musicbrainz-core',
                       source: 'Pinned MusicBrainz series roster',
-                      rank: '53a',
+                      rank: '11.5',
                       entityType: 'release_group',
                       entityId: groupId,
                       seriesId,
                       relationId,
                       rosterPage: sourcePage,
                       sourceOrder: 52,
+                      sourcePosition: 53,
+                      revision,
+                      snapshotDate,
+                    },
+                    {
+                      provider: 'musicbrainz-core',
+                      source: 'Pinned MusicBrainz series roster',
+                      rank: '2013 winner',
+                      entityType: 'release_group',
+                      entityId: groupId,
+                      seriesId,
+                      relationId: relationId + 1,
+                      rosterPage: sourcePage,
+                      sourceOrder: 52,
+                      sourcePosition: 54,
                       revision,
                       snapshotDate,
                     },
@@ -142,7 +157,7 @@ test('album badges retain collection links and open stored series membership evi
           entityType: 'release_group',
           title: sourceTitle,
           artist: 'Harbour Studio Trio',
-          number: '53a',
+          number: '11.5',
           sourceOrder: 52,
           ended: false,
           savedAlbumId: albumId,
@@ -208,14 +223,22 @@ test('album badges retain collection links and open stored series membership evi
   const evidence = page.getByRole('region', { name: seriesName })
   for (const value of [
     'MusicBrainz Core',
-    '53a',
+    '11.5',
+    '2013 winner',
     groupId,
     revision,
     snapshotDate,
   ])
-    await expect(evidence.getByText(value, { exact: true })).toBeVisible()
+    await expect(
+      evidence.getByText(value, { exact: true }).first(),
+    ).toBeVisible()
+  await expect(
+    evidence.getByText('Series position', { exact: true }),
+  ).toHaveCount(2)
   expect([...requestedSourcePages]).toEqual([])
-  await evidence.getByRole('link', { name: 'View source album' }).click()
+  const occurrences = evidence.getByRole('link', { name: 'View source album' })
+  await expect(occurrences).toHaveCount(2)
+  await occurrences.first().click()
   await expect(page.getByRole('heading', { name: sourceTitle })).toBeVisible()
   expect([...requestedSourcePages]).toEqual([String(sourcePage)])
 

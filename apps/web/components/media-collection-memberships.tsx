@@ -36,7 +36,7 @@ function MembershipEvidence({ item }: { item: AlbumCollectionMembership }) {
               },
               { label: 'Evidence', value: e.source },
               ...(e.rank !== null
-                ? [{ label: 'Source rank', value: e.rank }]
+                ? [{ label: 'Source number', value: e.rank }]
                 : []),
               ...(e.entityId
                 ? [
@@ -53,7 +53,28 @@ function MembershipEvidence({ item }: { item: AlbumCollectionMembership }) {
                 ? [{ label: 'Relationship ID', value: String(e.relationId) }]
                 : []),
               ...(e.sourceOrder !== undefined
-                ? [{ label: 'Source order', value: String(e.sourceOrder) }]
+                ? [
+                    {
+                      label: 'MusicBrainz link order',
+                      value: String(e.sourceOrder),
+                    },
+                  ]
+                : []),
+              ...(e.sourcePosition !== undefined
+                ? [
+                    {
+                      label: 'Series position',
+                      value: String(e.sourcePosition),
+                    },
+                  ]
+                : []),
+              ...(e.storedPosition !== undefined
+                ? [
+                    {
+                      label: 'Stored collection position',
+                      value: String(e.storedPosition),
+                    },
+                  ]
                 : []),
               ...(e.ended ? [{ label: 'Relationship', value: 'Ended' }] : []),
               ...(e.snapshotDate
@@ -83,14 +104,47 @@ function MembershipEvidence({ item }: { item: AlbumCollectionMembership }) {
   )
 }
 
+export function CoreAlbumSeriesMemberships({
+  id,
+  series,
+}: {
+  id: string
+  series: readonly { id: string; name: string; position: number }[]
+}) {
+  return (
+    <MediaCollectionMemberships
+      item={{ id, mediaType: 'album', playlists: [] }}
+      activeFilters={[]}
+      filterHref={() => '/collections?mediaType=album'}
+      coreOnly
+      initialMemberships={series.map((s) => ({
+        name: s.name,
+        seriesId: s.id,
+        collectionId: null,
+        evidence: [
+          {
+            provider: 'musicbrainz-core',
+            source: 'Saved release group relationship',
+            rank: s.position > 0 ? String(s.position) : null,
+          },
+        ],
+      }))}
+    />
+  )
+}
+
 export function MediaCollectionMemberships({
   item,
   activeFilters,
   filterHref,
+  coreOnly = false,
+  initialMemberships = [],
 }: {
   item: Pick<AlbumDetail | FilmDetail, 'id' | 'mediaType' | 'playlists'>
   activeFilters: BrowseFilter[]
   filterHref: (filter: BrowseFilter) => string
+  coreOnly?: boolean
+  initialMemberships?: AlbumCollectionMembership[]
 }) {
   const { apiBaseUrl } = useConfig()
   const detail = useDetailView()
@@ -121,8 +175,11 @@ export function MediaCollectionMemberships({
     getNextPageParam: (page) => page.nextPage ?? undefined,
   })
   const rows = new Map<string, AlbumCollectionMembership>()
+  if (!query.data)
+    for (const membership of initialMemberships)
+      if (membership.seriesId) rows.set(membership.seriesId, membership)
   for (const collection of item.playlists.filter(
-    (p) => p.kind === 'collection' && (!query.data || !p.id),
+    (p) => p.kind === 'collection',
   ))
     rows.set(collection.id ?? collection.name, {
       name: collection.name,
@@ -132,7 +189,8 @@ export function MediaCollectionMemberships({
         {
           provider: 'library',
           source: 'Saved collection membership',
-          rank: collection.position ? String(collection.position) : null,
+          rank: null,
+          storedPosition: collection.position ?? undefined,
           sourceId: collection.id,
         },
       ],
@@ -140,6 +198,12 @@ export function MediaCollectionMemberships({
   const serverRows = new Map<string, AlbumCollectionMembership>()
   for (const page of query.data?.pages ?? [])
     for (const row of page.items) {
+      if (
+        coreOnly &&
+        (!row.seriesId ||
+          !row.evidence.some((e) => e.provider === 'musicbrainz-core'))
+      )
+        continue
       const key = row.collectionId ?? row.seriesId ?? row.name
       const previous = serverRows.get(key)
       serverRows.set(
@@ -149,11 +213,13 @@ export function MediaCollectionMemberships({
           : row,
       )
     }
+  for (const [key, row] of rows)
+    if (query.data && row.collectionId && !serverRows.has(key)) rows.delete(key)
   for (const [key, row] of serverRows) rows.set(key, row)
   if (!rows.size && !query.isError && !query.hasNextPage) return null
   return (
-    <Section title="Collections">
-      <Pills wrap label="Collections">
+    <Section title={coreOnly ? 'Series memberships' : 'Collections'}>
+      <Pills wrap label={coreOnly ? 'Series memberships' : 'Collections'}>
         {[...rows.values()].map((row) => {
           const key = row.collectionId ?? row.seriesId ?? row.name
           const browseHref = row.seriesId
@@ -204,7 +270,11 @@ export function MediaCollectionMemberships({
                     }
                   }}
                 >
-                  <MembershipEvidence item={row} />
+                  {query.isPending && row.collectionId ? (
+                    <span role="status">Loading membership evidence…</span>
+                  ) : (
+                    <MembershipEvidence item={row} />
+                  )}
                 </SourcePopover>
               </span>
             </Pill>

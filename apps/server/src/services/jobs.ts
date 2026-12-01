@@ -152,6 +152,7 @@ import { hasBlockedFilmReference } from '@/services/film-reference-state'
 import { readAlbumMatchRejections } from '@/services/album-match-rejections'
 import {
   albumRequestAddressHints,
+  coreAlbumAddressReceipt,
   getProviderReferenceHints,
 } from '@/services/provider-reference-hints'
 import { getAlbumReleaseHints } from '@/services/album-release-hints'
@@ -1066,8 +1067,14 @@ async function runClaimedJob(
         mediaType: mediaRecord.mediaType,
         mediaItemId,
         existingReferences: [...references, ...overrides],
+        identifierTypes: plugin.manifest.identifierTypes,
       })
-      if (mediaRecord.mediaType === 'album') {
+      if (
+        mediaRecord.mediaType === 'album' &&
+        !referenceHints.some(
+          (hint) => hint.metadata?.pinnedCoreAlbumAddress === true,
+        )
+      ) {
         referenceHints.push(
           ...albumRequestAddressHints(
             plugin.manifest.id,
@@ -1145,6 +1152,12 @@ async function runClaimedJob(
       const availableHints = referenceHints.filter(
         (reference) => !isRejectedMatch(reference),
       )
+      const coreAddress = availableHints.find(
+        (hint) => hint.metadata?.pinnedCoreAlbumAddress === true,
+      )
+      const coreAddressReceipt =
+        coreAddress && coreAlbumAddressReceipt(coreAddress)
+      if (coreAddressReceipt) catalogueEvidence.push(coreAddressReceipt)
       const artistNames = artists.map(({ name }) => name)
       if (
         (references.length < storedReferences.length ||
@@ -1341,7 +1354,7 @@ async function runClaimedJob(
           ? result.payload.catalogue
           : undefined
       if (
-        !catalogue &&
+        (!catalogue || coreAddressReceipt) &&
         catalogueEvidence.length &&
         isJsonRecord(result.payload)
       )

@@ -83,9 +83,10 @@ export async function storedCollectionMemberships(
         rank:
           typeof o.details?.rank === 'string'
             ? o.details.rank
-            : o.position
+            : !row.seriesId && o.position
               ? String(o.position)
               : null,
+        storedPosition: row.position,
         snapshotDate:
           typeof o.details?.snapshotDate === 'string'
             ? o.details.snapshotDate
@@ -104,7 +105,8 @@ export async function storedCollectionMemberships(
           ? 'Saved Core snapshot'
           : 'Saved collection membership',
         sourceId: row.snapshotId ?? row.collectionId,
-        rank: row.position ? String(row.position) : null,
+        rank: !row.seriesId && row.position ? String(row.position) : null,
+        storedPosition: row.position,
       })
     return {
       name: row.name,
@@ -223,8 +225,11 @@ async function indexedMemberships(albumId: string, page: number) {
         if (
           !target ||
           target.snapshotDate !== snapshotDate ||
-          revision !==
-            `core-series-members-${snapshotDate}-${target.revision.slice(0, 12)}-v3`
+          !['v3', 'v4'].some(
+            (version) =>
+              revision ===
+              `core-series-members-${snapshotDate}-${target.revision.slice(0, 12)}-${version}`,
+          )
         )
           throw new HTTPException(409, {
             message:
@@ -255,6 +260,7 @@ async function indexedMemberships(albumId: string, page: number) {
                 rosterPage: m.rosterPage,
                 rank: m.number,
                 sourceOrder: m.sourceOrder,
+                sourcePosition: m.sourcePosition,
                 ended: m.ended,
                 revision,
                 snapshotDate,
@@ -307,6 +313,7 @@ async function originatingMembership(
           source: 'Pinned series relationship',
           rank: member.number,
           sourceOrder: member.sourceOrder,
+          sourcePosition: member.sourcePosition,
           ended: member.ended,
           seriesId: series.id,
           relationId: member.relationId,

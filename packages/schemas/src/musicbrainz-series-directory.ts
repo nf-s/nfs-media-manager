@@ -78,6 +78,7 @@ export const SeriesMemberSchema = z.object({
   artist: z.string().nullable(),
   number: z.string().nullable(),
   sourceOrder: z.number().int(),
+  sourcePosition: z.int().positive().optional(),
   ended: z.boolean(),
   uniqueCreditTitle: z.boolean().optional(),
   groupId: z.uuid().optional(),
@@ -108,6 +109,8 @@ export const SeriesMemberMatchSchema = SeriesMemberSchema.omit({
   uniqueCreditTitle: true,
 }).extend({
   savedAlbumId: z.string().nullable(),
+  localArtistId: z.string().optional(),
+  localTrackId: z.string().optional(),
   matchId: z.string().nullable(),
   matchReason: z.string().optional(),
 })
@@ -188,6 +191,7 @@ export const CoreAlbumSeriesPageSchema = z.object({
         relationId: z.int().positive(),
         number: z.string().nullable(),
         sourceOrder: z.int(),
+        sourcePosition: z.int().positive().optional(),
         ended: z.boolean(),
         rosterPage: z.int().positive(),
       }),
@@ -204,6 +208,8 @@ export const AlbumCollectionEvidenceSchema = z.object({
   relationId: z.int().positive().optional(),
   rosterPage: z.int().positive().optional(),
   sourceOrder: z.int().optional(),
+  sourcePosition: z.int().positive().optional(),
+  storedPosition: z.int().nonnegative().optional(),
   ended: z.boolean().optional(),
   revision: z.string().optional(),
   snapshotDate: z.string().optional(),

@@ -51,6 +51,33 @@ def write_core_fixture(lane: Path) -> dict:
 
 
 class CataloguePublisherTest(unittest.TestCase):
+    def test_edition_url_publication_checks_counts_and_publishes_the_snapshot_first(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture = write_core_fixture(root)
+            lane = "album-edition-urls"
+            revision = "core-edition-urls-2026-11-28-aaaaaaaaaaaa-v2"
+            coverage = {"records": 16, "editions": 14, "redirects": 2}
+            pointer = fixture | {
+                "lane": lane, "revision": revision, "coverage": coverage,
+                "source": {"mirrorCommit": "a" * 40},
+                "shards": {key: value for key, value in fixture["shards"].items() if key.startswith("00")},
+            }
+            current = root / "current.json"
+            current.write_text(json.dumps(pointer))
+            upload = Mock()
+            with patch("builtins.print"):
+                publisher.publish_packed_entities(root, lane=lane, upload=upload)
+            self.assertEqual([call.args[0] for call in upload.call_args_list[-3:]], [
+                f"{lane}/manifests/{revision}.json", f"{lane}/snapshots/2026-11-28-aaaaaaaaaaaa.json",
+                f"{lane}/current.json",
+            ])
+            current.write_text(json.dumps(pointer | {"coverage": coverage | {"records": 15, "editions": 13}}))
+            upload.reset_mock()
+            with self.assertRaisesRegex(ValueError, "Packed records differ"):
+                publisher.publish_packed_entities(root, lane=lane, upload=upload)
+            upload.assert_not_called()
+
     def test_series_member_count_is_checked_before_pointer_activation(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

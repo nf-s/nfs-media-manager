@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().with_name("album-catalogue")))
-from catalogue_packs import CORE_ENTITY_LANE, pack_shards, verify_entity_packs
+from catalogue_packs import CORE_ENTITY_LANE, EDITION_URL_LANE, pack_shards, verify_entity_packs
 
 
 def pack(source: Path, destination: Path) -> dict:
@@ -54,8 +54,12 @@ def upload_object(key: str, path: Path) -> None:
 def publish(
     root: Path, manifest: dict, current: Path, *, lane="albums", upload=upload_object
 ) -> None:
-    if lane in (CORE_ENTITY_LANE, "series-members"):
+    if lane in (CORE_ENTITY_LANE, "series-members", EDITION_URL_LANE):
         verify_entity_packs(root, manifest, lane=lane)
+        if lane == EDITION_URL_LANE:
+            revision = manifest["revision"]
+            snapshot = manifest["snapshotDate"]
+            source = manifest["source"]["mirrorCommit"]
         if lane == "series-members":
             coverage = manifest.get("coverage", {})
             commit = manifest.get("source", {}).get("mirrorCommit", "")
@@ -108,7 +112,7 @@ def publish(
                 )
     # Each lookup pins this pointer once. Readers already using the former
     # manifest can finish against its immutable packs.
-    if lane == "album-details":
+    if lane in ("album-details", EDITION_URL_LANE):
         upload(f"{prefix}manifests/{revision}.json", current)
         upload(f"{prefix}snapshots/{snapshot}-{source[:12]}.json", current)
     upload(f"{prefix}current.json", current)
@@ -142,7 +146,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--lane",
-        choices=("albums", CORE_ENTITY_LANE, "album-details", "series-members"),
+        choices=("albums", CORE_ENTITY_LANE, "album-details", "series-members", EDITION_URL_LANE),
         default="albums",
         help="Catalogue lane for publication",
     )

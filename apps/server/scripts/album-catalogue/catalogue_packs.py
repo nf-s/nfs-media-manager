@@ -12,6 +12,7 @@ from datetime import date
 from pathlib import Path
 
 CORE_ENTITY_LANE = "core-entities"
+EDITION_URL_LANE = "album-edition-urls"
 MAX_SIDECAR_BYTES = 4 * 1024 * 1024
 
 
@@ -33,7 +34,7 @@ def pack_shards(
             raise ValueError("Invalid shard name")
         prefixes[index.stem[:2]].append(index)
     complete = manifest.get("complete") is True
-    if complete and manifest.get("lane") != "series-members" and len(indexes) != 4096:
+    if complete and manifest.get("lane") not in ("series-members", EDITION_URL_LANE) and len(indexes) != 4096:
         raise ValueError("Incomplete catalogue shard set")
 
     packs = destination / "packs"
@@ -97,7 +98,7 @@ def verify_entity_packs(root: Path, manifest: dict, *, lane=CORE_ENTITY_LANE) ->
     revision = manifest.get("revision")
     snapshot = manifest.get("snapshotDate")
     if (
-        lane not in (CORE_ENTITY_LANE, "series-members")
+        lane not in (CORE_ENTITY_LANE, "series-members", EDITION_URL_LANE)
         or manifest.get("lane") != lane
         or type(manifest.get("format")) is not int
         or manifest["format"] != 1
@@ -140,6 +141,16 @@ def verify_entity_packs(root: Path, manifest: dict, *, lane=CORE_ENTITY_LANE) ->
 
     if lane == CORE_ENTITY_LANE and len(ranges) != 256:
         raise ValueError("Core entities require 256 complete packs")
+    if lane == EDITION_URL_LANE:
+        source = manifest.get("source", {}).get("mirrorCommit", "")
+        coverage = manifest.get("coverage", {})
+        if (not re.fullmatch(r"[a-f0-9]{40}", source)
+                or not re.fullmatch(rf"core-edition-urls-{snapshot}-{source[:12]}-v[1-9]\d*", revision)
+                or any(type(coverage.get(key)) is not int or coverage[key] < 0
+                       for key in ("records", "editions", "redirects"))
+                or not coverage["editions"]
+                or coverage["records"] != coverage["editions"] + coverage["redirects"]):
+            raise ValueError("Invalid pinned edition URL coverage")
 
     def verify_pack(item):
         digest, entries = item
@@ -159,7 +170,7 @@ def verify_entity_packs(root: Path, manifest: dict, *, lane=CORE_ENTITY_LANE) ->
                 if hashlib.file_digest(source, "sha256").hexdigest() != digest:
                     raise ValueError(f"Checksum mismatch for Core entity pack {digest}")
                 pages = 0
-                if lane == "series-members":
+                if lane in ("series-members", EDITION_URL_LANE):
                     for shard, start, _ in entries:
                         source.seek(start)
                         pages += source.read(shards[shard][2]).count(b"\n")
@@ -171,3 +182,5 @@ def verify_entity_packs(root: Path, manifest: dict, *, lane=CORE_ENTITY_LANE) ->
         pages = sum(workers.map(verify_pack, ranges.items()))
     if lane == "series-members" and pages != manifest.get("coverage", {}).get("pages"):
         raise ValueError("Packed pages differ from source series coverage")
+    if lane == EDITION_URL_LANE and pages != manifest["coverage"]["records"]:
+        raise ValueError("Packed records differ from source edition URL coverage")

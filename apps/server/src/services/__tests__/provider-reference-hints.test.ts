@@ -4,6 +4,10 @@ import { sql, type SQL } from 'drizzle-orm'
 import { PgDialect, type PgTable } from 'drizzle-orm/pg-core'
 
 const mocks = vi.hoisted(() => ({
+  coreRead:
+    vi.fn<
+      typeof import('../musicbrainz-core-album-addresses').readCoreAlbumAddresses
+    >(),
   rows: vi.fn<() => Promise<Array<{ provider: string; url: string }>>>(),
   read: vi.fn<
     (
@@ -14,6 +18,10 @@ const mocks = vi.hoisted(() => ({
       limit: number,
     ) => void
   >(),
+}))
+vi.mock('../musicbrainz-core-album-addresses', async (original) => ({
+  ...(await original<typeof import('../musicbrainz-core-album-addresses')>()),
+  readCoreAlbumAddresses: mocks.coreRead,
 }))
 vi.mock('@/lib/db', () => ({
   db: {
@@ -47,8 +55,39 @@ vi.mock('@/lib/db', () => ({
 
 import {
   albumRequestAddressHints,
+  coreAlbumAddressReceipt,
   getProviderReferenceHints,
+  savedCoreAlbumAddressHint,
 } from '../provider-reference-hints'
+
+it('retains the exact pinned address from a provider attempt for offline replay', () => {
+  const exact = {
+    referenceType: 'url',
+    externalId: 'https://www.last.fm/music/Fixture/Album',
+    isPrimary: false,
+    metadata: {
+      sourceProvider: 'lastfm',
+      identifiedBy: 'musicbrainz-core',
+      pinnedCoreAlbumAddress: true,
+      sourceReferenceType: 'release',
+    },
+  }
+  const stored = { catalogueAttempts: [coreAlbumAddressReceipt(exact)] }
+  expect(savedCoreAlbumAddressHint(stored, 'lastfm')).toEqual(exact)
+  expect(savedCoreAlbumAddressHint(stored, 'discogs')).toBeUndefined()
+  expect(
+    savedCoreAlbumAddressHint(
+      { catalogueEvidence: stored.catalogueAttempts },
+      'lastfm',
+    ),
+  ).toEqual(exact)
+  expect(
+    coreAlbumAddressReceipt({
+      ...exact,
+      metadata: { identifiedBy: 'musicbrainz-core' },
+    }),
+  ).toBeUndefined()
+})
 
 it('uses a corrected MusicBrainz release for Last.fm and excludes a superseded edition after a group correction', () => {
   const old = {
@@ -99,6 +138,56 @@ const input = {
 beforeEach(() => {
   vi.resetAllMocks()
   mocks.rows.mockResolvedValue([])
+})
+
+it('offers the pinned address before legacy hints and skips the pin for a native choice', async () => {
+  const groupId = '11111111-1111-4111-8111-111111111111'
+  const address = 'https://www.last.fm/music/Fixture/Album'
+  mocks.coreRead.mockResolvedValue({
+    pin: { groupId, revision: 'fixture-v1', snapshotDate: '2026-01-01' },
+    addresses: [
+      {
+        service: 'lastfm',
+        referenceType: 'url',
+        externalId: address,
+        url: address,
+        scope: 'release-group',
+        musicBrainzId: groupId,
+      },
+    ],
+    references: [],
+    overrides: [],
+    rejected: [],
+  })
+  const lastfm = {
+    ...input,
+    provider: 'lastfm',
+    identifierTypes: ['url', 'mbid'],
+  }
+  expect(await getProviderReferenceHints(lastfm)).toEqual([
+    {
+      referenceType: 'url',
+      externalId: address,
+      isPrimary: false,
+      metadata: {
+        sourceProvider: 'lastfm',
+        identifiedBy: 'musicbrainz-core',
+        pinnedCoreAlbumAddress: true,
+        sourceReferenceType: 'release-group',
+        musicBrainzId: groupId,
+        revision: 'fixture-v1',
+        snapshotDate: '2026-01-01',
+      },
+    },
+  ])
+  expect(mocks.coreRead).toHaveBeenCalledOnce()
+  expect(
+    await getProviderReferenceHints({
+      ...lastfm,
+      existingReferences: [{ provider: 'lastfm', referenceType: 'mbid' }],
+    }),
+  ).toEqual([])
+  expect(mocks.coreRead).toHaveBeenCalledOnce()
 })
 
 describe('legacy RYM context hints', () => {

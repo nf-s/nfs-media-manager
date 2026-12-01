@@ -31,6 +31,7 @@ import { isProviderReplayTask } from '@/lib/provider-task-scope'
 import {
   albumRequestAddressHints,
   getProviderReferenceHints,
+  savedCoreAlbumAddressHint,
 } from './provider-reference-hints'
 
 const id = z.string().min(1).max(200)
@@ -176,8 +177,11 @@ export async function readProviderReplayJobScope(
       )
     if (!item) return null
     const albumAddress =
-      item.attemptCount === scope.attempt && job.options?.force === true
-        ? savedForcedAlbumAddress(item.payload, job.provider)
+      item.attemptCount === scope.attempt
+        ? (savedCoreAlbumAddressHint(item.payload, job.provider) ??
+          (job.options?.force === true
+            ? savedForcedAlbumAddress(item.payload, job.provider)
+            : undefined))
         : undefined
     return {
       ...job,
@@ -332,6 +336,9 @@ export async function reconstructProviderReplayContext(
         mediaItemId,
         mediaType: record.mediaType,
         existingReferences,
+        identifierTypes: job.albumAddress
+          ? undefined
+          : plugin?.manifest.identifierTypes,
       }),
       record.mediaType === 'album' && plugin?.manifest.albumReleaseHints
         ? getAlbumReleaseHints(
@@ -347,7 +354,13 @@ export async function reconstructProviderReplayContext(
           )
         : undefined,
     ])
-    if (record.mediaType === 'album') {
+    if (
+      record.mediaType === 'album' &&
+      !job.albumAddress &&
+      !referenceHints.some(
+        (hint) => hint.metadata?.pinnedCoreAlbumAddress === true,
+      )
+    ) {
       const supportsCatalogue =
         job.options?.force !== true &&
         ['discogs', 'musicbrainz', 'spotify', 'tidal'].includes(job.provider)
@@ -386,7 +399,12 @@ export async function reconstructProviderReplayContext(
           ? [
               job.albumAddress,
               ...requestReferences.filter(
-                (ref) => !isDirectForcedAlbumAddress(job.provider, ref),
+                (ref) =>
+                  !(
+                    isDirectForcedAlbumAddress(job.provider, ref) ||
+                    (ref.metadata?.sourceProvider === job.provider &&
+                      ref.referenceType === job.albumAddress?.referenceType)
+                  ),
               ),
             ]
           : requestReferences,

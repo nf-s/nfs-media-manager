@@ -1,4 +1,8 @@
-import type { PluginMediaType, PluginReference } from '@repo/media-plugin-sdk'
+import {
+  PluginReferenceSchema,
+  type PluginMediaType,
+  type PluginReference,
+} from '@repo/media-plugin-sdk'
 import { and, asc, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/lib/db'
@@ -16,6 +20,42 @@ import {
   effectiveReferenceOverrides,
   legacySpotifyAlbumReference,
 } from '@/lib/album-match-identities'
+import {
+  effectiveCoreAlbumAddress,
+  ownsCoreAlbumAddress,
+  readCoreAlbumAddresses,
+  supportsCoreAlbumAddress,
+} from './musicbrainz-core-album-addresses'
+
+const coreAddressReceipt = z.object({
+  purpose: z.literal('core-album-address'),
+  reference: PluginReferenceSchema,
+})
+
+export function coreAlbumAddressReceipt(reference: PluginReference) {
+  if (reference.metadata?.pinnedCoreAlbumAddress === true)
+    return { purpose: 'core-album-address', reference }
+}
+
+export function savedCoreAlbumAddressHint(payload: unknown, provider: string) {
+  const evidence = z
+    .object({
+      catalogueAttempts: z.array(z.unknown()).optional(),
+      catalogueEvidence: z.array(z.unknown()).optional(),
+    })
+    .safeParse(payload).data
+  for (const raw of evidence?.catalogueAttempts ??
+    evidence?.catalogueEvidence ??
+    []) {
+    const receipt = coreAddressReceipt.safeParse(raw).data
+    const reference = receipt?.reference
+    if (
+      reference?.metadata?.sourceProvider === provider &&
+      reference.metadata.pinnedCoreAlbumAddress === true
+    )
+      return reference
+  }
+}
 
 /** Reconstruct the same typed lookup addresses for a job and its offline replay. */
 export function albumRequestAddressHints(
@@ -108,8 +148,45 @@ export async function getProviderReferenceHints(input: {
   provider: string
   mediaType: PluginMediaType
   mediaItemId: string
-  existingReferences: readonly Pick<PluginReference, 'referenceType'>[]
+  existingReferences: readonly (Pick<PluginReference, 'referenceType'> & {
+    provider?: string
+    metadata?: PluginReference['metadata'] | null
+  })[]
+  identifierTypes?: string[]
 }): Promise<PluginReference[]> {
+  const provider = {
+    id: input.provider,
+    identifierTypes: input.identifierTypes,
+  }
+  if (
+    input.mediaType === 'album' &&
+    input.identifierTypes &&
+    supportsCoreAlbumAddress(provider) &&
+    !input.existingReferences.some(
+      (ref) =>
+        isAcceptedAlbumReference(ref) && ownsCoreAlbumAddress(provider, ref),
+    )
+  ) {
+    const read = await readCoreAlbumAddresses(input.mediaItemId)
+    const selected = read && effectiveCoreAlbumAddress(provider, read)
+    if (read && selected)
+      return [
+        {
+          referenceType: selected.referenceType,
+          externalId: selected.externalId,
+          isPrimary: false,
+          metadata: {
+            sourceProvider: input.provider,
+            identifiedBy: 'musicbrainz-core',
+            pinnedCoreAlbumAddress: true,
+            sourceReferenceType: selected.scope,
+            musicBrainzId: selected.musicBrainzId,
+            revision: read.pin.revision,
+            snapshotDate: read.pin.snapshotDate,
+          },
+        },
+      ]
+  }
   if (
     input.provider !== 'serply' ||
     input.mediaType !== 'album' ||
