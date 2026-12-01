@@ -62,6 +62,7 @@ import { artistMerges } from '@/routes/artist-merges'
 import { albumMerges, albumNames } from '@/routes/album-merges'
 import manualAdd from '@/routes/manual-add'
 import findMatch from '@/routes/find-match'
+import musicbrainzCore from '@/routes/musicbrainz-core'
 import ai from '@/routes/ai'
 import user from '@/routes/user'
 import device from '@/routes/device'
@@ -194,6 +195,7 @@ v1ApiBase.route('/library-changes/album-names', albumNames)
 v1ApiBase.route('/library-changes', libraryChanges)
 v1ApiBase.route('/manual-add', manualAdd)
 v1ApiBase.route('/find-match', findMatch)
+v1ApiBase.route('/musicbrainz-core', musicbrainzCore)
 v1ApiBase.route('/ai', ai)
 v1ApiBase.route('/user', user)
 v1ApiBase.route('/device', device)

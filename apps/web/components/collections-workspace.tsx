@@ -318,7 +318,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
         actions={
           album && (
             <>
-              <Button variant="outline" asChild>
+              <Button asChild>
                 <Link href="/collections/musicbrainz-series">
                   MusicBrainz series catalogue
                 </Link>

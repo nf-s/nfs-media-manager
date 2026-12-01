@@ -29,7 +29,7 @@ const manifestSchema = z.object({
   revision: z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),
   snapshotDate: z.iso.date(),
   complete: z.boolean().optional(),
-  lane: z.enum(['albums', 'core-entities']).optional(),
+  lane: z.enum(['albums', 'core-entities', 'album-details']).optional(),
   // A pack holds consecutive shards. Each tuple identifies that shard's
   // sidecar and compressed members within its immutable pack.
   shards: z.record(
@@ -42,7 +42,10 @@ type Manifest = z.infer<typeof manifestSchema>
 type CatalogueRecord = Pick<Manifest, 'revision' | 'snapshotDate'> & {
   value: JsonValue
 }
-export type MusicBrainzCatalogueLane = 'albums' | 'core-entities'
+export type MusicBrainzCatalogueLane =
+  | 'albums'
+  | 'core-entities'
+  | 'album-details'
 
 class CatalogueCache<T> {
   private bytes = 0
@@ -158,7 +161,10 @@ async function sharedRead<T>(
 /** Pin one revision for a job and reuse immutable data across its batches. */
 export function musicBrainzCatalogueBatchLookup(
   lane: MusicBrainzCatalogueLane = 'albums',
-  options: { allowIncompleteForBenchmark?: boolean } = {},
+  options: {
+    allowIncompleteForBenchmark?: boolean
+    detailSnapshot?: string
+  } = {},
 ):
   | ((keys: readonly string[]) => Promise<Map<string, CatalogueRecord>>)
   | undefined {
@@ -169,7 +175,7 @@ export function musicBrainzCatalogueBatchLookup(
       : undefined)
   if (!read) return undefined
 
-  const directory = lane === 'core-entities' ? 'core-entities/' : ''
+  const directory = lane === 'albums' ? '' : `${lane}/`
   const sidecars = new CatalogueCache<Buffer>(8 * 1024 * 1024)
   const records = new CatalogueCache<CatalogueRecord | null>(2 * 1024 * 1024)
   const pendingIndexes = new Map<string, Promise<Buffer>>()
@@ -179,14 +185,26 @@ export function musicBrainzCatalogueBatchLookup(
   let manifest: Promise<Manifest> | undefined
 
   async function readManifest(reader: ReadObject): Promise<Manifest> {
-    const bytes = await reader(`${directory}current.json`, 1024 * 1024)
+    const archive = options.detailSnapshot
+    if (
+      archive &&
+      (lane !== 'album-details' ||
+        !/^\d{4}-\d{2}-\d{2}-[a-f0-9]{12}$/.test(archive))
+    )
+      throw new Error('Invalid album details snapshot')
+    const pointer = archive ? `snapshots/${archive}.json` : 'current.json'
+    const bytes = await reader(`${directory}${pointer}`, 1024 * 1024)
     if (!bytes) throw new Error('MusicBrainz catalogue manifest is unavailable')
     const loaded = manifestSchema.parse(JSON.parse(decoder.decode(bytes)))
-    if (loaded.complete === false && !options.allowIncompleteForBenchmark)
+    if (
+      loaded.complete === false &&
+      lane !== 'album-details' &&
+      !options.allowIncompleteForBenchmark
+    )
       throw new Error(
         'Incomplete MusicBrainz catalogues are ineligible for matching',
       )
-    if (loaded.lane && loaded.lane !== lane)
+    if ((loaded.lane || lane === 'album-details') && loaded.lane !== lane)
       throw new Error('Unexpected MusicBrainz catalogue lane')
     return loaded
   }

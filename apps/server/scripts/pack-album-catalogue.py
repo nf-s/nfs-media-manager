@@ -1,8 +1,10 @@
 """Pack a checked MusicBrainz index for Node or the production Worker."""
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -55,6 +57,30 @@ def publish(
     if lane == CORE_ENTITY_LANE:
         verify_entity_packs(root, manifest)
         prefix = f"{CORE_ENTITY_LANE}/"
+    elif lane == "album-details" and manifest.get("lane") == lane:
+        source = manifest.get("source", {}).get("mirrorCommit", "")
+        coverage = manifest.get("coverage", {})
+        revision = manifest["revision"]
+        snapshot = manifest["snapshotDate"]
+        if (not re.fullmatch(r"[a-f0-9]{40}", source)
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{1,96}", revision)
+            or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", snapshot)
+            or manifest.get("format") != 1
+            or coverage.get("kind") not in ("selection", "snapshot")
+            or not coverage.get("canonicalGroups")
+            or not manifest.get("shards")):
+            raise ValueError("Invalid album detail coverage or source")
+        immutable = root / "manifests" / (revision + ".json")
+        if immutable.read_bytes() != current.read_bytes():
+            raise ValueError("Album detail pointer differs from its verified manifest")
+        packs = {row[0] for row in manifest["shards"].values()}
+        for digest in packs:
+            if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError("Invalid detail pack name")
+            with (root / "packs" / digest).open("rb") as handle:
+                if hashlib.file_digest(handle, "sha256").hexdigest() != digest:
+                    raise ValueError("Album detail pack checksum mismatch")
+        prefix = "album-details/"
     elif lane == "albums" and manifest.get("lane") in (None, "albums"):
         if not manifest["complete"] or len(manifest["shards"]) != 4096:
             raise ValueError("Only complete catalogues can be published")
@@ -74,10 +100,13 @@ def publish(
                 )
     # Each lookup pins this pointer once. Readers already using the former
     # manifest can finish against its immutable packs.
+    if lane == "album-details":
+        upload(f"{prefix}manifests/{revision}.json", current)
+        upload(f"{prefix}snapshots/{snapshot}-{source[:12]}.json", current)
     upload(f"{prefix}current.json", current)
 
 
-def publish_packed_entities(root: Path, *, upload=upload_object) -> None:
+def publish_packed_entities(root: Path, *, lane=CORE_ENTITY_LANE, upload=upload_object) -> None:
     with (root / "current.json").open("rb") as file:
         pointer = file.read(1024 * 1024 + 1)
     if len(pointer) > 1024 * 1024:
@@ -90,7 +119,7 @@ def publish_packed_entities(root: Path, *, upload=upload_object) -> None:
     with tempfile.TemporaryDirectory(prefix="core-entity-pointer-") as temporary:
         current = Path(temporary) / "current.json"
         current.write_bytes(pointer)
-        publish(root, manifest, current, lane=CORE_ENTITY_LANE, upload=upload)
+        publish(root, manifest, current, lane=lane, upload=upload)
 
 
 def main() -> None:
@@ -105,7 +134,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--lane",
-        choices=("albums", CORE_ENTITY_LANE),
+        choices=("albums", CORE_ENTITY_LANE, "album-details"),
         default="albums",
         help="Catalogue lane for publication",
     )
@@ -115,10 +144,10 @@ def main() -> None:
         help="Upload to the private production reference bucket",
     )
     args = parser.parse_args()
-    if args.lane == CORE_ENTITY_LANE:
+    if args.lane != "albums":
         if not args.publish or args.destination:
             parser.error("Core entities require --publish and one packed source directory")
-        publish_packed_entities(args.source)
+        publish_packed_entities(args.source, lane=args.lane)
         return
     if not args.destination:
         parser.error("Albums require a destination directory")

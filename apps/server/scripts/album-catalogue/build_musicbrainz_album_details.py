@@ -440,6 +440,10 @@ def build(source_caches, output, workspace, source_revision, revision_tag, wante
         immutable.parent.mkdir(parents=True, exist_ok=True)
         write_pointer(stage, pointer)
         (stage / "current.json").replace(immutable)
+        snapshots = lane / "snapshots"
+        snapshots.mkdir(exist_ok=True)
+        write_pointer(stage, pointer)
+        (stage / "current.json").replace(snapshots / f"{snapshot}-{source_revision[:12]}.json")
         write_pointer(lane, pointer)
     return manifest | {"counts": dict(counts), "sizes": sizes | verified}
 

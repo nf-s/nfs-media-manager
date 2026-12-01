@@ -1,0 +1,122 @@
+import { createRoute, type OpenAPIHono, z } from '@hono/zod-openapi'
+import { MusicBrainzCoreAlbumDataSchema } from '@repo/schemas/musicbrainz-core-album-data'
+import {
+  SeriesDirectoryDetailSchema,
+  SeriesDirectoryPageSchema,
+  SeriesDirectoryQuerySchema,
+} from '@repo/schemas/musicbrainz-series-directory'
+import {
+  createOpenAPIApp,
+  createResponseSchema,
+  jsonErrorResponse,
+  validationErrorResponse,
+  type AppEnv,
+} from '@/lib/openapi'
+import { generateJsonResponse } from '@/lib/response'
+import { authMiddleware } from '@/middlewares/auth'
+import {
+  browseMusicBrainzSeries,
+  getMusicBrainzSeries,
+} from '@/services/musicbrainz-series-directory'
+import { readPinnedCoreAlbumDetails } from '@/services/pinned-core-album-details'
+
+const core: OpenAPIHono<AppEnv> = createOpenAPIApp()
+const errors = {
+  401: jsonErrorResponse('Unauthorized'),
+  422: validationErrorResponse,
+}
+core.openapi(
+  createRoute({
+    method: 'get',
+    path: '/series',
+    middleware: [authMiddleware()],
+    request: { query: SeriesDirectoryQuerySchema },
+    responses: {
+      ...errors,
+      200: {
+        description: 'Pinned MusicBrainz series directory',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SeriesDirectoryPageSchema),
+          },
+        },
+      },
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await browseMusicBrainzSeries(c.req.valid('query')),
+      200,
+    ),
+)
+core.openapi(
+  createRoute({
+    method: 'get',
+    path: '/series/{id}',
+    middleware: [authMiddleware()],
+    request: { params: z.object({ id: z.uuid() }) },
+    responses: {
+      ...errors,
+      404: jsonErrorResponse('Series unavailable'),
+      200: {
+        description: 'Series with directed relationships',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SeriesDirectoryDetailSchema),
+          },
+        },
+      },
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await getMusicBrainzSeries(c.req.valid('param').id),
+      200,
+    ),
+)
+core.openapi(
+  createRoute({
+    method: 'get',
+    path: '/albums/{groupId}/data',
+    middleware: [authMiddleware()],
+    request: {
+      params: z.object({ groupId: z.uuid() }),
+      query: z.object({
+        releaseId: z.uuid().optional(),
+        revision: z
+          .string()
+          .regex(/^[A-Za-z0-9_-]{1,96}$/)
+          .optional(),
+        snapshotDate: z.iso.date().optional(),
+        page: z.coerce.number().int().min(1).max(10000000).default(1),
+      }),
+    },
+    responses: {
+      ...errors,
+      404: jsonErrorResponse('Release unavailable'),
+      409: jsonErrorResponse('Snapshot unavailable'),
+      503: jsonErrorResponse('Page unavailable'),
+      200: {
+        description:
+          'Release-group and edition evidence from the pinned reference',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(MusicBrainzCoreAlbumDataSchema),
+          },
+        },
+      },
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await readPinnedCoreAlbumDetails(
+        c.req.valid('param').groupId,
+        c.req.valid('query'),
+      ),
+      200,
+    ),
+)
+export default core

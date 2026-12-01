@@ -37,37 +37,49 @@ import { normalizedTagSql } from '../lib/tag-sql'
 const mediaTypeEnum = pgEnum('media_type', ['album', 'film', 'track'])
 
 /** Dump reference data, independent of imported collections and library items. */
-export const musicBrainzSeries = pgTable('musicbrainz_series', {
-  id: text('id').primaryKey(),
-  name: text('name').notNull(),
-  type: text('type').notNull(),
-  typeId: text('type_id').notNull(),
-  entityType: text('entity_type').notNull(),
-  ordering: text('ordering').notNull(),
-  disambiguation: text('disambiguation').notNull(),
-  aliases: text('aliases').array().notNull(),
-  revision: text('revision').notNull(),
-  snapshotDate: text('snapshot_date').notNull(),
-}, (t) => [
-  index('musicbrainz_series_type_name_idx').on(t.type, t.name, t.id),
-  index('musicbrainz_series_name_idx').on(t.name, t.id),
-])
+export const musicBrainzSeries = pgTable(
+  'musicbrainz_series',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    type: text('type').notNull(),
+    typeId: text('type_id').notNull(),
+    entityType: text('entity_type').notNull(),
+    ordering: text('ordering').notNull(),
+    disambiguation: text('disambiguation').notNull(),
+    aliases: text('aliases').array().notNull(),
+    revision: text('revision').notNull(),
+    snapshotDate: text('snapshot_date').notNull(),
+  },
+  (t) => [
+    index('musicbrainz_series_type_name_idx').on(t.type, t.name, t.id),
+    index('musicbrainz_series_name_idx').on(t.name, t.id),
+  ],
+)
 
-export const musicBrainzSeriesRelationship = pgTable('musicbrainz_series_relationship', {
-  id: integer('id').primaryKey(),
-  source: text('source').notNull().references(() => musicBrainzSeries.id, { onDelete: 'cascade' }),
-  target: text('target').notNull().references(() => musicBrainzSeries.id, { onDelete: 'cascade' }),
-  type: text('type').notNull(),
-  typeId: text('type_id').notNull(),
-  forward: text('forward').notNull(),
-  reverse: text('reverse').notNull(),
-  ended: boolean('ended').notNull(),
-  linkOrder: integer('link_order').notNull(),
-  number: text('number'),
-}, (t) => [
-  index('musicbrainz_series_relationship_source_idx').on(t.source),
-  index('musicbrainz_series_relationship_target_idx').on(t.target),
-])
+export const musicBrainzSeriesRelationship = pgTable(
+  'musicbrainz_series_relationship',
+  {
+    id: integer('id').primaryKey(),
+    source: text('source')
+      .notNull()
+      .references(() => musicBrainzSeries.id, { onDelete: 'cascade' }),
+    target: text('target')
+      .notNull()
+      .references(() => musicBrainzSeries.id, { onDelete: 'cascade' }),
+    type: text('type').notNull(),
+    typeId: text('type_id').notNull(),
+    forward: text('forward').notNull(),
+    reverse: text('reverse').notNull(),
+    ended: boolean('ended').notNull(),
+    linkOrder: integer('link_order').notNull(),
+    number: text('number'),
+  },
+  (t) => [
+    index('musicbrainz_series_relationship_source_idx').on(t.source),
+    index('musicbrainz_series_relationship_target_idx').on(t.target),
+  ],
+)
 const playlistKindEnum = pgEnum('playlist_kind', ['playlist', 'collection'])
 const jobStatusEnum = pgEnum('job_status', [
   'queued',

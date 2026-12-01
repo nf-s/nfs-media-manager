@@ -97,3 +97,11 @@ The lane uses the same hash and gzip pack format as the album identity catalogue
 Page numbers are one-based. Each page contains up to 64 items and 96 KiB of JSON. An individual oversized item spans single-item pages containing ordered base64 fragments of its original UTF-8 JSON. The builder checks projected section counts against the filtered source and reads back the packed records before activation.
 
 Items name their source table and preserve the source columns in `raw`. Enriched fields include typed relationship endpoints, link dates, ordering and attribute values, full release date rows, media formats, per-track recording IDs and ordered artist credits. Annotations from the pinned mirror are MusicBrainz supplementary data under CC BY-NC-SA 3.0, with a separate source licence in the manifest. The builder excludes annotation editor identifiers and suppresses URL values containing user information or credential parameters. [MusicBrainz data licence](https://musicbrainz.org/doc/MusicBrainz_Database/Download#Licenses) · [MusicBrainz schema](https://musicbrainz.org/doc/MusicBrainz_Database/Schema)
+
+## Series directory
+
+Build the directory with `uv run --with duckdb==1.5.1 python apps/server/scripts/album-catalogue/build_series_directory.py --cache <source-cache> --output <directory.json>`. After applying the database migrations, run `corepack pnpm --dir apps/server exec tsx scripts/import-series-directory.ts <absolute-path-to-directory.json>`. This transaction replaces the series and series-relationship reference tables together. Library records, collections and memberships are stored separately.
+
+The exporter verifies source shard checksums and reconciles both output row counts against the pinned tables. It retains each exact series type, aliases, order, both relationship endpoints and MusicBrainz’s forward and reverse phrases. The API joins a series to an existing collection through its typed MusicBrainz ID.
+
+Publish a verified expanded album pack using `python3 apps/server/scripts/pack-album-catalogue.py <output>/album-details --lane album-details --publish`. The publisher uploads immutable packs before activating the snapshot and current pointers. The matching index and its completeness checks are independent of the album detail selection.
