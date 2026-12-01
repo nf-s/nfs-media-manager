@@ -254,9 +254,38 @@ report_served() {
   fi
 }
 
+publish_api() (
+  local output category code
+  output="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release-api.XXXXXX")" ||
+    fail 'API Worker deployment could not start.'
+  trap 'rm -f "$output"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if NO_COLOR=1 wrangler @repo/server deploy --keep-vars --tag "$GITHUB_SHA" >"$output" 2>&1; then
+    return
+  fi
+
+  # Wrangler can include private source in an error. Emit only fixed labels.
+  category=unclassified
+  if grep -qiF 'Script startup exceeded CPU time limit' "$output"; then
+    category='startup CPU limit'
+  elif grep -qiF 'Script startup exceeded memory limit' "$output"; then
+    category='startup memory limit'
+  else
+    for code in 10000 10006 10007 10015 10016 10021 10026 10027 10035 10037 10052 10054 10055 10056 10057 10068 10069; do
+      if grep -qF "[code: $code]" "$output"; then
+        category="Cloudflare error $code"
+        break
+      fi
+    done
+  fi
+  fail "API Worker deployment failed ($category). Private output withheld."
+)
+
 publish() {
   require_workers_access
-  quiet_private 'API Worker deployment' wrangler @repo/server deploy --keep-vars --tag "$GITHUB_SHA"
+  publish_api
   verify_version @repo/server API
   quiet 'Web Worker deployment' wrangler web deploy --keep-vars --tag "$GITHUB_SHA" \
     --var "APP_URL:$app_origin"

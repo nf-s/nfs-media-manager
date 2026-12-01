@@ -30,6 +30,10 @@ case "$5 $6" in
       jq -n --arg tag "$tag" '{annotations: {"workers/tag": $tag}}'
     fi
     ;;
+  'deploy --keep-vars')
+    cat "$STATE/deploy-error" >&2
+    exit 1
+    ;;
   *) exit 2 ;;
 esac
 STUB
@@ -120,6 +124,25 @@ expect error 'an unreadable Worker deployment fails' \
   "$second" ahead "$first 100" unreadable
 expect error 'an unreadable main comparison fails' \
   "$second" unreadable "$first 100" "$first 100"
+
+expect_private_failure() {
+  local fixture="$1" category="$2" output
+  printf '%s\n%s\n' "$fixture" 'synthetic private source detail' > "$state/deploy-error"
+  if output="$(cd "$work/repo" && PATH="$work/bin:$PATH" STATE="$state" \
+      GITHUB_SHA="$third" CLOUDFLARE_APP_URL=https://app.example.invalid \
+      CLOUDFLARE_API_TOKEN=test CLOUDFLARE_ACCOUNT_ID=00000000000000000000000000000000 \
+      bash "$script" publish 2>&1)" ||
+      [[ "$output" != *"$category"* || "$output" == *'synthetic private source detail'* ]]; then
+    printf 'FAIL  private deployment error classification\n'
+    failures=$((failures + 1))
+  else
+    printf 'ok    private deployment emits only a diagnostic category\n'
+  fi
+}
+
+expect_private_failure 'Script startup exceeded CPU time limit [code: 10021]' 'startup CPU limit'
+expect_private_failure 'A resource could not be resolved [code: 10056]' 'Cloudflare error 10056'
+expect_private_failure 'An unexpected exception occurred' 'unclassified'
 
 if ((failures > 0)); then
   printf '%d release order case(s) failed.\n' "$failures"
