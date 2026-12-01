@@ -60,6 +60,9 @@ export class LocalRequestWorker extends DurableObject<CloudflareBindings> {
   getReviewResult() {
     return this.worker.getReviewResult()
   }
+  authorize(hash: string) {
+    return this.worker.authorize(hash)
+  }
   authorizeResult(hash: string) {
     return this.worker.authorizeResult(hash)
   }

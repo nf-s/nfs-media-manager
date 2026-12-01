@@ -95,6 +95,20 @@ every dispatch. An exhausted request counts as one provider
 failure. Access denials, quota responses and writes retain their existing
 safeguards.
 
+## Hosted local worker delivery
+
+The polling endpoint waits for a task for up to 20 seconds. A code-update reset
+or retryable coordinator error during that wait gets one attempt on a fresh
+connection. The endpoint returns a successful poll after the coordinator
+confirms whether a task is available.
+
+A delivered offer has a three-second lease before it can be offered again
+under a fresh ID. Each offer keeps the original dispatch and execution
+deadlines. The current offer can request a single start permit. A replaced
+offer cannot start or change the active result. Once a permit is issued, the
+dispatcher keeps the request reserved through its existing completion and
+expiry rules.
+
 ## Discogs execution
 
 On the hosted runtime, Discogs starts in Local mode. Queued jobs wait until its

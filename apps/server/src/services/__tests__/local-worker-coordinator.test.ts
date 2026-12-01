@@ -112,6 +112,22 @@ describe('local worker coordinator', () => {
     beforeEach(() => vi.useFakeTimers())
     afterEach(() => vi.useRealTimers())
 
+    it('wakes a recovery poll when its previous delivery lease expires', async () => {
+      const f = fixture()
+      await f.ready()
+      await f.coordinator.enqueue(f.task)
+      await f.coordinator.take(hash)
+      const completed = vi.fn()
+      const pending = f.recreate().waitForTask(hash).then(completed)
+      await vi.advanceTimersByTimeAsync(2999)
+      expect(completed).not.toHaveBeenCalled()
+      f.setNow(4000)
+      await vi.advanceTimersByTimeAsync(1)
+      await pending
+      expect(completed).toHaveBeenCalledExactlyOnceWith(true)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
     it('waits ten seconds while idle without repeatedly reading storage', async () => {
       const f = fixture()
       await f.ready()
@@ -573,7 +589,7 @@ describe('local worker coordinator', () => {
     expect(await f.coordinator.confirmStart(hash, id)).toBeNull()
   })
 
-  it('persists take before returning and never redelivers after restart', async () => {
+  it('persists take before returning and keeps a live lease across a restart', async () => {
     const f = fixture()
     await f.ready()
     await f.coordinator.enqueue(f.task)
@@ -584,6 +600,60 @@ describe('local worker coordinator', () => {
     expect(f.stored()).toMatchObject({ active: { phase: 'consumed' } })
     expect(await f.recreate().take(hash)).toBeNull()
     expect(await f.recreate().readResult(id)).toBeNull()
+  })
+
+  it('preserves the start and result capability of a legacy consumed claim', async () => {
+    const f = fixture()
+    await f.ready()
+    const state = await f.dependencies.storage.load()
+    if (!state || typeof state !== 'object')
+      throw new Error('Expected configured state')
+    f.replaceStored({
+      ...state,
+      active: {
+        task: f.task,
+        tokenHash: hash,
+        phase: 'consumed',
+        result: null,
+      },
+    })
+    f.setNow(4500)
+    const worker = f.recreate()
+    expect(await worker.take(hash)).toBeNull()
+    expect(await worker.confirmStart(hash, id)).not.toBeNull()
+    expect(await worker.result(hash, response())).toBe(true)
+    expect(await worker.readResult(id)).toEqual(response())
+  })
+
+  it('reoffers an undelivered claim after restart without granting the stale claim a permit', async () => {
+    const f = fixture()
+    await f.ready()
+    await f.coordinator.enqueue(f.task)
+    expect(await f.coordinator.take(hash)).toEqual(f.task)
+    f.setNow(3999)
+    expect(await f.recreate().take(hash)).toBeNull()
+    f.setNow(4000)
+    const worker = f.recreate()
+    const reclaimed = await worker.take(hash)
+    if (!reclaimed) throw new Error('Expected the lease to become reclaimable')
+    expect(reclaimed).toEqual({ ...f.task, id: expect.any(String) })
+    expect(reclaimed.id).not.toBe(id)
+    expect(await worker.confirmStart(hash, id)).toBeNull()
+    expect(
+      await worker.result(hash, { kind: 'error', id, error: 'expired' }),
+    ).toBe(true)
+    expect(await worker.readResult(id)).toBeNull()
+    expect(await worker.confirmStart(hash, reclaimed.id)).not.toBeNull()
+    expect(await worker.confirmStart(hash, reclaimed.id)).toBeNull()
+    expect(await worker.result(hash, response(429))).toBe(false)
+    const completed = { ...response(), id: reclaimed.id }
+    expect(await worker.result(hash, completed)).toBe(true)
+    expect(await worker.readResult(id)).toEqual(response())
+    expect(await worker.consumeResult(id)).toBe(true)
+    expect(await f.recreate().result(hash, completed)).toBe(true)
+    expect(await f.recreate().result(hash, { ...completed, status: 429 })).toBe(
+      false,
+    )
   })
 
   it('requires take and matching identity before issuing a single-use start permit', async () => {

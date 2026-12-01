@@ -16,7 +16,11 @@ import {
 } from '@repo/media-plugin-sdk/local-worker'
 import { env } from '@/env'
 import { ServerError } from '@/lib/error'
-import { recordLocalWorkerPollFailure } from '@/lib/request-log'
+import {
+  localWorkerPollFailureKind,
+  recordLocalWorkerPollFailure,
+  recordLocalWorkerPollRecovery,
+} from '@/lib/request-log'
 import { getScrapePlugin } from '@/plugins/registry'
 import type { ProviderTransport } from '@/services/provider-transport'
 import type { LocalWorkerCoordinatorStatus } from '@/services/local-worker-coordinator'
@@ -313,7 +317,7 @@ export async function handleLocalWorkerRequest(
     .get('authorization')
     ?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1]
   if (!token) return reply({ message: 'Unauthorized' }, 401)
-  const worker = bindings.LOCAL_WORKERS.getByName(provider)
+  let worker = bindings.LOCAL_WORKERS.getByName(provider)
   const tokenHash = hash(token)
   // Authenticate before reading bodies or waking any dispatcher.
   const before =
@@ -366,16 +370,43 @@ export async function handleLocalWorkerRequest(
       await bindings.PROVIDER_COORDINATORS.getByName(provider).wake(provider)
     }
     pollPhase = 'policy'
-    const policy = await worker.getPolicy()
+    let policy = await worker.getPolicy()
     if (!policy) return reply({ message: 'Worker revoked' }, 401)
     const until = Date.now() + 20000
+    let recovered = false
     for (;;) {
       if (request.signal.aborted) return reply({ message: 'Disconnected' }, 408)
       pollPhase = 'wait'
-      const available = await worker.waitForTask(
-        tokenHash,
-        Math.max(0, until - Date.now()),
-      )
+      const wait = () =>
+        worker.waitForTask(tokenHash, Math.max(0, until - Date.now()))
+      let available
+      try {
+        available = await wait()
+      } catch (error) {
+        const kind = localWorkerPollFailureKind(error)
+        if (recovered || (kind !== 'code-update-reset' && kind !== 'retryable'))
+          throw error
+        if (request.signal.aborted)
+          return reply({ message: 'Disconnected' }, 408)
+        recovered = true
+        const retryDelay = Math.min(100, Math.max(0, until - Date.now()))
+        if (retryDelay > 0) await pause(retryDelay)
+        if (request.signal.aborted)
+          return reply({ message: 'Disconnected' }, 408)
+        worker = bindings.LOCAL_WORKERS.getByName(provider)
+        if (!(await worker.authorize(tokenHash)))
+          return reply({ message: 'Unauthorized' }, 401)
+        const current = await worker.status()
+        if (current.blocked)
+          return reply(
+            { message: 'Local request outcome requires owner review' },
+            409,
+          )
+        policy = await worker.getPolicy()
+        if (!policy) return reply({ message: 'Worker revoked' }, 401)
+        available = await wait()
+        recordLocalWorkerPollRecovery(kind)
+      }
       if (request.signal.aborted) return reply({ message: 'Disconnected' }, 408)
       pollPhase = 'take'
       const task = available ? await worker.take(tokenHash) : null

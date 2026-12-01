@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto'
+import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
 import {
   ProviderLocalWorkerModeSchema,
@@ -17,6 +17,7 @@ import {
 import { LOCAL_WORKER_DISPATCH_WINDOW_MS } from './provider-transport'
 
 export const LOCAL_WORKER_HEARTBEAT_MS = 35000
+const deliveryLeaseMs = 3000
 const TokenHashSchema = z.string().regex(/^[a-f0-9]{64}$/)
 const TaskStateSchema = z
   .object({
@@ -25,9 +26,25 @@ const TaskStateSchema = z
     ),
     tokenHash: TokenHashSchema,
     phase: z.enum(['offered', 'consumed', 'started']),
+    delivery: z
+      .object({
+        id: z.string().uuid(),
+        retryAt: z.number().int().positive(),
+        superseded: z
+          .array(z.string().uuid())
+          .max(
+            Math.ceil(LOCAL_WORKER_DISPATCH_WINDOW_MS / deliveryLeaseMs) - 1,
+          ),
+      })
+      .optional(),
     result: LocalWorkerResultSchema.nullable(),
   })
   .strict()
+  .refine(
+    ({ delivery, phase }) =>
+      !delivery ||
+      (phase !== 'offered' && !delivery.superseded.includes(delivery.id)),
+  )
   .refine(
     (entry) =>
       entry.result === null ||
@@ -154,7 +171,7 @@ export class LocalWorkerCoordinator {
     )
   }
 
-  private availableTask(state: LocalWorkerCoordinatorState, hash: string) {
+  private taskAvailability(state: LocalWorkerCoordinatorState, hash: string) {
     const active = state.active
     if (
       state.mode === 'cloud' ||
@@ -162,11 +179,14 @@ export class LocalWorkerCoordinator {
       !this.online(state) ||
       state.blocked ||
       !active ||
-      active.phase !== 'offered' ||
+      active.result !== null ||
       active.task.dispatchBefore <= this.now()
     )
       return null
-    return active
+    if (active.phase === 'offered') return { active, availableAt: 0 }
+    if (active.phase === 'consumed' && active.delivery)
+      return { active, availableAt: active.delivery.retryAt }
+    return null
   }
 
   configure(
@@ -319,38 +339,58 @@ export class LocalWorkerCoordinator {
       10000,
       z.number().int().nonnegative().parse(maxWaitMs),
     )
-    let cleanup: (() => void) | undefined
+    const deadline = this.now() + waitMs
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let wake: (() => void) | undefined
     // Register before checking state so an enqueue cannot miss this waiter.
     const changed = new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, waitMs)
+      timer = setTimeout(resolve, waitMs)
       this.taskWaiters.add(resolve)
-      cleanup = () => {
-        clearTimeout(timer)
-        this.taskWaiters.delete(resolve)
-      }
+      wake = resolve
     })
-    const available = () =>
+    const availableAt = () =>
       this.exclusive(
-        async () => this.availableTask(await this.state(), hash) !== null,
+        async () =>
+          this.taskAvailability(await this.state(), hash)?.availableAt,
       )
     try {
-      if (await available()) return true
+      const next = await availableAt()
+      if (next !== undefined && next <= this.now()) return true
+      if (next !== undefined && next < deadline && wake) {
+        clearTimeout(timer)
+        timer = setTimeout(wake, Math.max(0, next - this.now()))
+      }
       // Never hold the serialization queue while waiting for another operation.
       await changed
-      return await available()
+      const available = await availableAt()
+      return available !== undefined && available <= this.now()
     } finally {
-      cleanup?.()
+      clearTimeout(timer)
+      if (wake) this.taskWaiters.delete(wake)
     }
   }
 
   take(hash: string): Promise<LocalWorkerTask | null> {
     return this.exclusive(async () => {
       const state = await this.state()
-      const active = this.availableTask(state, hash)
-      if (!active) return null
+      const availability = this.taskAvailability(state, hash)
+      const now = this.now()
+      if (!availability || availability.availableAt > now) return null
+      const { active } = availability
+      const previous = active.delivery
+      // A lost poll response can only be reoffered before a permit is issued.
+      // Rotate its wire ID so a late client cannot start or fail the new delivery.
+      const id = previous ? randomUUID() : active.task.id
+      active.delivery = {
+        id,
+        retryAt: Math.min(now + deliveryLeaseMs, active.task.dispatchBefore),
+        superseded: previous ? [...previous.superseded, previous.id] : [],
+      }
       active.phase = 'consumed'
       await this.dependencies.storage.save(state)
-      return active.task.dispatchBefore > this.now() ? active.task : null
+      return active.task.dispatchBefore > this.now()
+        ? { ...active.task, id }
+        : null
     })
   }
 
@@ -371,7 +411,7 @@ export class LocalWorkerCoordinator {
         !this.online(state) ||
         state.blocked ||
         !active ||
-        active.task.id !== id ||
+        (active.delivery?.id ?? active.task.id) !== id ||
         active.phase !== 'consumed' ||
         active.result !== null ||
         active.task.dispatchBefore <= this.now()
@@ -391,14 +431,14 @@ export class LocalWorkerCoordinator {
 
   result(hash: string, input: LocalWorkerResult): Promise<boolean> {
     return this.exclusive(async () => {
-      const result = LocalWorkerResultSchema.parse(input)
+      const received = LocalWorkerResultSchema.parse(input)
       const state = await this.state()
-      const entry =
-        state.active?.task.id === result.id
-          ? state.active
-          : state.retired?.task.id === result.id
-            ? state.retired
-            : null
+      const entry = [state.active, state.retired].find(
+        (entry) =>
+          entry &&
+          ((entry.delivery?.id ?? entry.task.id) === received.id ||
+            entry.delivery?.superseded.includes(received.id)),
+      )
       // Revocation removes dispatch authority, not this task's result-only capability.
       if (
         !entry ||
@@ -406,6 +446,9 @@ export class LocalWorkerCoordinator {
         entry.phase === 'offered'
       )
         return false
+      if (entry.delivery?.superseded.includes(received.id))
+        return received.kind === 'error'
+      const result = { ...received, id: entry.task.id }
       if (entry.result) return identicalResult(entry.result, result)
       if (result.kind === 'response' && entry.phase !== 'started') return false
       entry.result = result

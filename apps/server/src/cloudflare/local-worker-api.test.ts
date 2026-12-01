@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   plugin: vi.fn(),
   status: vi.fn(),
   heartbeat: vi.fn(),
+  authorize: vi.fn(),
   authorizeResult: vi.fn(),
   getPolicy: vi.fn(),
   waitForTask: vi.fn(),
@@ -188,6 +189,7 @@ beforeEach(() => {
   mocks.plugin.mockResolvedValue(plugin)
   mocks.status.mockResolvedValue(status)
   mocks.heartbeat.mockResolvedValue(true)
+  mocks.authorize.mockResolvedValue(true)
   mocks.authorizeResult.mockResolvedValue(true)
   mocks.getPolicy.mockResolvedValue(policy)
   mocks.waitForTask.mockResolvedValue(true)
@@ -212,6 +214,7 @@ beforeEach(() => {
   mocks.getWorker.mockReturnValue({
     status: mocks.status,
     heartbeat: mocks.heartbeat,
+    authorize: mocks.authorize,
     authorizeResult: mocks.authorizeResult,
     getPolicy: mocks.getPolicy,
     waitForTask: mocks.waitForTask,
@@ -389,11 +392,12 @@ describe('dedicated local worker capability routes', () => {
     expect(mocks.getPolicy).toHaveBeenCalledOnce()
   })
 
-  it('records a rejected wait without exposing provider or error details', async () => {
+  it('records overload without retrying or exposing provider or error details', async () => {
     vi.useFakeTimers()
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     try {
       const unavailable = Object.assign(new Error('synthetic private detail'), {
+        overloaded: true,
         retryable: true,
       })
       mocks.waitForTask
@@ -426,12 +430,13 @@ describe('dedicated local worker capability routes', () => {
         message: 'Local worker operation temporarily unavailable',
       })
       expect(mocks.take).not.toHaveBeenCalled()
+      expect(mocks.getWorker).toHaveBeenCalledOnce()
       expect(info).toHaveBeenCalledWith(
         expect.objectContaining({
           event: 'api.request',
           route: '/api/v1/local-worker/:provider/:action',
           status: 503,
-          localWorkerPollFailure: { phase: 'wait', kind: 'retryable' },
+          localWorkerPollFailure: { phase: 'wait', kind: 'overloaded' },
         }),
       )
       expect(JSON.stringify(info.mock.calls)).not.toMatch(
@@ -440,6 +445,118 @@ describe('dedicated local worker capability routes', () => {
     } finally {
       info.mockRestore()
     }
+  })
+
+  it('checks availability on a fresh stub after a code-update reset at the deadline', async () => {
+    vi.useFakeTimers()
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const freshWait = vi.fn().mockResolvedValue(false)
+    mocks.getWorker.mockReturnValueOnce({
+      status: mocks.status,
+      heartbeat: mocks.heartbeat,
+      getPolicy: mocks.getPolicy,
+      waitForTask: mocks.waitForTask,
+    })
+    mocks.getWorker.mockReturnValueOnce({
+      status: mocks.status,
+      authorize: mocks.authorize,
+      getPolicy: mocks.getPolicy,
+      waitForTask: freshWait,
+    })
+    mocks.waitForTask
+      .mockImplementationOnce(
+        () => new Promise((resolve) => setTimeout(() => resolve(false), 10000)),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) =>
+            setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    'Durable Object reset because its code was updated.',
+                  ),
+                ),
+              10000,
+            ),
+          ),
+      )
+    const bindings = bindingContext.getStore()
+    if (!bindings) throw new Error('Missing test worker bindings')
+    const pending = worker.fetch(
+      new Request('http://localhost/api/v1/local-worker/fixture/poll', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+        body: '{}',
+      }),
+      bindings,
+    )
+    await vi.advanceTimersByTimeAsync(20000)
+    const response = await pending
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ policy, task: null })
+    expect(freshWait).toHaveBeenCalledExactlyOnceWith(tokenHash, 0)
+    expect(mocks.heartbeat).toHaveBeenCalledOnce()
+    expect(mocks.authorize).toHaveBeenCalledExactlyOnceWith(tokenHash)
+    expect(mocks.take).not.toHaveBeenCalled()
+    expect(info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        route: '/api/v1/local-worker/:provider/:action',
+        status: 200,
+        localWorkerPollRecovery: 'code-update-reset',
+      }),
+    )
+  })
+
+  it('returns 503 when a retryable wait still fails on a fresh stub', async () => {
+    vi.useFakeTimers()
+    const failure = Object.assign(new Error('Synthetic I/O error'), {
+      retryable: true,
+    })
+    mocks.waitForTask.mockRejectedValue(failure)
+    const pending = operation('poll')
+    await vi.advanceTimersByTimeAsync(100)
+    expect((await pending).status).toBe(503)
+    expect(mocks.getWorker).toHaveBeenCalledTimes(2)
+    expect(mocks.waitForTask).toHaveBeenCalledTimes(2)
+    expect(mocks.take).not.toHaveBeenCalled()
+  })
+
+  it('does not refresh the heartbeat when a worker went offline during the wait', async () => {
+    vi.useFakeTimers()
+    mocks.status.mockResolvedValueOnce(status).mockResolvedValue({
+      ...status,
+      online: false,
+      lastSeenAt: null,
+    })
+    mocks.waitForTask
+      .mockImplementationOnce(
+        () => new Promise((resolve) => setTimeout(() => resolve(false), 10000)),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) =>
+            setTimeout(
+              () =>
+                reject(
+                  Object.assign(new Error('Synthetic I/O error'), {
+                    retryable: true,
+                  }),
+                ),
+              10000,
+            ),
+          ),
+      )
+      .mockResolvedValue(false)
+    const pending = operation('poll')
+    await vi.advanceTimersByTimeAsync(20000)
+    const response = await pending
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ policy, task: null })
+    expect(mocks.status).toHaveBeenCalledTimes(2)
+    expect(mocks.heartbeat).toHaveBeenCalledExactlyOnceWith(tokenHash)
+    expect(mocks.authorize).toHaveBeenCalledExactlyOnceWith(tokenHash)
+    expect(mocks.take).not.toHaveBeenCalled()
   })
 
   it('does not consume a task after the polling client disconnects', async () => {

@@ -91,6 +91,7 @@ interface RequestLogContext {
   browse?: RequestBrowseProfile
   catalogFailure?: CatalogFailure
   localWorkerPollFailure?: LocalWorkerPollFailure
+  localWorkerPollRecovery?: LocalWorkerPollRecovery
   recordingOrderRefreshDue?: boolean
   renderFailures?: DeviceRenderFailures
 }
@@ -114,6 +115,11 @@ interface LocalWorkerPollFailure {
     | 'remote'
     | 'other'
 }
+
+type LocalWorkerPollRecovery = Extract<
+  LocalWorkerPollFailure['kind'],
+  'code-update-reset' | 'retryable'
+>
 
 interface SonosDispatch {
   attemptId: string
@@ -155,6 +161,7 @@ type RequestEvent =
         browse?: RequestBrowseProfile
         catalogFailure?: CatalogFailure
         localWorkerPollFailure?: LocalWorkerPollFailure
+        localWorkerPollRecovery?: LocalWorkerPollRecovery
         renderFailures?: DeviceRenderFailures
       })
   | (SonosDispatch & { event: 'sonos.dispatch' })
@@ -207,29 +214,40 @@ const catalogLockRoutes = new Set([
   '/api/v1/tidal/similar/:kind/:id',
 ])
 
+export function localWorkerPollFailureKind(
+  error: unknown,
+): LocalWorkerPollFailure['kind'] {
+  if (error instanceof Error) {
+    // Log only known Cloudflare categories. Error messages can contain private data.
+    if ('overloaded' in error && error.overloaded === true) return 'overloaded'
+    if (error.message === 'Durable Object reset because its code was updated.')
+      return 'code-update-reset'
+    if (
+      error.message ===
+      'Durable Object storage operation exceeded timeout which caused object to be reset.'
+    )
+      return 'storage-timeout-reset'
+    if ('retryable' in error && error.retryable === true) return 'retryable'
+    if ('remote' in error && error.remote === true) return 'remote'
+  }
+  return 'other'
+}
+
 export function recordLocalWorkerPollFailure(
   phase: LocalWorkerPollFailure['phase'],
   error: unknown,
 ) {
   const current = context.getStore()
-  if (!current) return
-  let kind: LocalWorkerPollFailure['kind'] = 'other'
-  if (error instanceof Error) {
-    // Log only known Cloudflare categories. Error messages can contain private data.
-    if (error.message === 'Durable Object reset because its code was updated.')
-      kind = 'code-update-reset'
-    else if (
-      error.message ===
-      'Durable Object storage operation exceeded timeout which caused object to be reset.'
-    )
-      kind = 'storage-timeout-reset'
-    else if ('overloaded' in error && error.overloaded === true)
-      kind = 'overloaded'
-    else if ('retryable' in error && error.retryable === true)
-      kind = 'retryable'
-    else if ('remote' in error && error.remote === true) kind = 'remote'
-  }
-  current.localWorkerPollFailure = { phase, kind }
+  if (current)
+    current.localWorkerPollFailure = {
+      phase,
+      kind: localWorkerPollFailureKind(error),
+    }
+}
+
+export function recordLocalWorkerPollRecovery(kind: LocalWorkerPollRecovery) {
+  const current = context.getStore()
+  if (current) current.localWorkerPollRecovery = kind
 }
 
 export function recordCatalogRequestFailure(error: unknown) {
@@ -454,6 +472,10 @@ export async function logApiRequest(
         ...(status === 503 &&
           current.localWorkerPollFailure && {
             localWorkerPollFailure: current.localWorkerPollFailure,
+          }),
+        ...(status === 200 &&
+          current.localWorkerPollRecovery && {
+            localWorkerPollRecovery: current.localWorkerPollRecovery,
           }),
         ...(current.renderFailures && {
           renderFailures: current.renderFailures,
