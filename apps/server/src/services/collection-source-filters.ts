@@ -38,6 +38,13 @@ export function memberCollectionSource(
     collectionIds
       ? sql`inner join selected_media on selected_media.media_item_id = ${owner}`
       : sql``
+  const memberships =
+    mediaType === 'film'
+      ? sql`inner join lateral (
+          select playlist_id from ${playlistItem}
+          where media_item_id = claims.media_item_id offset 0
+        ) membership on true`
+      : sql`inner join ${playlistItem} membership on membership.media_item_id = claims.media_item_id`
   const savedClaims = [providerCurrentState, providerSnapshot].map(
     (table) => sql`
       select stored.media_item_id, lower(entry.value->>'name'),
@@ -61,7 +68,7 @@ export function memberCollectionSource(
     )
     select membership.playlist_id
     from claims
-    inner join ${playlistItem} membership on membership.media_item_id = claims.media_item_id
+    ${memberships}
     inner join ${playlist} target on target.id = membership.playlist_id
     inner join ${mediaItem} item on item.id = claims.media_item_id
     inner join ${detail} detail on detail.media_item_id = item.id

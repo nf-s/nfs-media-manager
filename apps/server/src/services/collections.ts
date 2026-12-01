@@ -510,19 +510,13 @@ export function collectionMemberStatus(mediaType: CollectionMediaType) {
   return collectionInLibrary(exists(qualifying))
 }
 
-export function matchingCollections(
+function directoryCollectionFilters(
   mediaType: CollectionMediaType,
   query: Pick<CollectionQuery, 'q'> &
     CatalogScopeQuery &
     CollectionBrowseFilters,
   searchedSources: CollectionSource[] = [],
 ) {
-  const matchingMember = collectionMembers(mediaType, {}).where(
-    and(
-      eq(playlistItem.playlistId, playlist.id),
-      visibleMember(mediaType, { libraryScope: 'all' }),
-    ),
-  )
   return and(
     eq(playlist.kind, 'collection'),
     query.q
@@ -555,6 +549,24 @@ export function matchingCollections(
           )
         : sql`false`
       : undefined,
+  )
+}
+
+export function matchingCollections(
+  mediaType: CollectionMediaType,
+  query: Pick<CollectionQuery, 'q'> &
+    CatalogScopeQuery &
+    CollectionBrowseFilters,
+  searchedSources: CollectionSource[] = [],
+) {
+  const matchingMember = collectionMembers(mediaType, {}).where(
+    and(
+      eq(playlistItem.playlistId, playlist.id),
+      visibleMember(mediaType, { libraryScope: 'all' }),
+    ),
+  )
+  return and(
+    directoryCollectionFilters(mediaType, query, searchedSources),
     or(exists(matchingMember), importedAlbumCollection(mediaType)),
     catalogScopeCondition(
       sql`${playlist.id}`,
@@ -706,29 +718,74 @@ function directoryMemberships(
   return { counts, inLibrary, memberCount, eligible }
 }
 
-async function countCollections(
-  mediaType: CollectionMediaType,
-  query: CollectionQuery & CollectionBrowseFilters,
-) {
-  if (unfilteredMemberships(query)) {
-    const { counts, eligible } = directoryMemberships(mediaType, query)
-    const [row] = await db
-      .select({ totalCount: count() })
-      .from(playlist)
-      .leftJoin(counts, eq(counts.collectionId, playlist.id))
-      .where(eligible)
-    return { totalCount: row?.totalCount ?? 0 }
-  }
-  const searchedSources = await searchCollectionSources(mediaType, query.q)
-  const [result] = await db
-    .select({ totalCount: count() })
-    .from(playlist)
-    .where(matchingCollections(mediaType, query, searchedSources))
-  return { totalCount: result?.totalCount ?? 0 }
+async function filmDirectory(query: FilmCollectionBrowseQuery) {
+  const searchedSources = await searchCollectionSources('film', query.q)
+  const sourceFiltered = Boolean(
+    query.sources || searchedSources.length || query.discoverySources,
+  )
+  // Source predicates can push the planner toward several broad membership
+  // scans. Use the media-item index there, and keep the ordinary join adaptive.
+  const membership = sourceFiltered
+    ? sql`lateral (
+    select ${playlistItem.playlistId}
+    from ${playlistItem}
+    where ${playlistItem.mediaItemId} = ${mediaItem.id}
+    offset 0
+  ) film_membership`
+    : sql`${playlistItem} film_membership`
+  const membershipCondition = sourceFiltered
+    ? sql`true`
+    : sql`film_membership.media_item_id = ${mediaItem.id}`
+  const collectionId = sql<string>`film_membership.playlist_id`
+  const counts = db
+    .select({
+      collectionId: collectionId.as('collection_id'),
+      owned: sql<number>`count(*) filter (where ${mediaItem.inLibrary})`.as(
+        'library_members',
+      ),
+      displayed: sql<number>`count(*) filter (where ${catalogScopeCondition(
+        sql`${mediaItem.id}`,
+        sql`${mediaItem.inLibrary}`,
+        query,
+      )})`.as('displayed_members'),
+    })
+    .from(mediaItem)
+    .innerJoin(film, eq(film.mediaItemId, mediaItem.id))
+    .innerJoin(membership, membershipCondition)
+    .where(visibleMember('film', { libraryScope: 'all' }))
+    .groupBy(collectionId)
+    .as('film_directory_members')
+  const inLibrary = collectionInLibrary(sql`${counts.owned} > 0`)
+  const eligible = and(
+    directoryCollectionFilters('film', query, searchedSources),
+    catalogScopeCondition(sql`${playlist.id}`, inLibrary, query, 'collection'),
+  )
+  const read = <T>(run: (database: CollectionDatabase) => Promise<T>) =>
+    sourceFiltered
+      ? db.transaction(
+          async (tx) => {
+            // JSON source predicates can have high estimates even when they
+            // match very few films. Compiling the plan dominates these reads.
+            await tx.execute(sql`set local jit = off`)
+            return run(tx)
+          },
+          { accessMode: 'read only' },
+        )
+      : run(db)
+  return { counts, inLibrary, eligible, read }
 }
 
-export const countFilmCollections = (query: FilmCollectionBrowseQuery) =>
-  countCollections('film', query)
+export async function countFilmCollections(query: FilmCollectionBrowseQuery) {
+  const { counts, eligible, read } = await filmDirectory(query)
+  const [row] = await read((database) =>
+    database
+      .select({ totalCount: count() })
+      .from(playlist)
+      .innerJoin(counts, eq(counts.collectionId, playlist.id))
+      .where(eligible),
+  )
+  return { totalCount: row?.totalCount ?? 0 }
+}
 export async function countAlbumCollections(query: AlbumCollectionBrowseQuery) {
   const search = unfilteredMemberships(query)
     ? []
@@ -1022,13 +1079,8 @@ function directoryOrder(
   ]
 }
 
-async function collectionDirectoryRows(
-  mediaType: CollectionMediaType,
-  query: CollectionDirectoryQuery,
-  includeRegistry = false,
-) {
-  const countSort =
-    query.sortBy === 'albumCount' || query.sortBy === 'filmCount'
+async function legacyAlbumDirectoryRows(query: AlbumCollectionBrowseQuery) {
+  const countSort = query.sortBy === 'albumCount'
   const offset = (query.page - 1) * query.size
   const limit = query.size + 1
   const seriesInfo = {
@@ -1038,12 +1090,10 @@ async function collectionDirectoryRows(
       'series_entity_type',
     ),
   }
-  const isLegacy = includeRegistry
-    ? sql`not exists(select from series_collection_scope)`
-    : undefined
+  const isLegacy = sql`not exists(select from series_collection_scope)`
   if (unfilteredMemberships(query)) {
     const { counts, inLibrary, memberCount, eligible } = directoryMemberships(
-      mediaType,
+      'album',
       query,
     )
     const statement = db
@@ -1058,36 +1108,23 @@ async function collectionDirectoryRows(
       })
       .from(playlist)
       .leftJoin(counts, eq(counts.collectionId, playlist.id))
-      .leftJoin(
-        musicBrainzSeries,
-        mediaType === 'album' ? seriesIdentity(playlist) : sql`false`,
-      )
+      .leftJoin(musicBrainzSeries, seriesIdentity(playlist))
       .where(and(eligible, isLegacy))
       .orderBy(
         ...directoryOrder(query, playlist, countSort ? memberCount : undefined),
       )
       .limit(limit)
       .offset(offset)
-    if (includeRegistry)
-      return readAlbumLegacyPage(statement, offset === 0 ? 0 : undefined, [])
-    const rows = await statement
-    return {
-      rows,
-      totalCount: rows[0]?.totalCount ?? (offset === 0 ? 0 : undefined),
-      registered: false,
-      searchedSources: [],
-    }
+    return readAlbumLegacyPage(statement, offset === 0 ? 0 : undefined, [])
   }
-  const searchedSources = await searchCollectionSources(mediaType, query.q)
+  const searchedSources = await searchCollectionSources('album', query.q)
   const matching = db
     .select({
       ...collectionColumns,
-      inLibrary: collectionMemberStatus(mediaType).as('in_library'),
+      inLibrary: collectionMemberStatus('album').as('in_library'),
     })
     .from(playlist)
-    .where(
-      and(matchingCollections(mediaType, query, searchedSources), isLegacy),
-    )
+    .where(and(matchingCollections('album', query, searchedSources), isLegacy))
   // Name and date pages need member counts only after their offset has been applied.
   const candidates = db.$with('candidates').as(
     countSort
@@ -1097,10 +1134,10 @@ async function collectionDirectoryRows(
           .limit(limit)
           .offset(offset),
   )
-  const members = collectionMembers(mediaType, {
+  const members = collectionMembers('album', {
     collectionId: playlistItem.playlistId,
   })
-    .where(visibleMember(mediaType, query))
+    .where(visibleMember('album', query))
     .as('visible_members')
   const counts = db
     .select({
@@ -1128,18 +1165,12 @@ async function collectionDirectoryRows(
     })
     .from(candidates)
     .leftJoin(counts, eq(counts.collectionId, candidates.id))
-    .leftJoin(
-      musicBrainzSeries,
-      mediaType === 'album' ? seriesIdentity(candidates) : sql`false`,
-    )
+    .leftJoin(musicBrainzSeries, seriesIdentity(candidates))
     .orderBy(
       ...directoryOrder(query, candidates, countSort ? memberCount : undefined),
     )
   const statement = countSort ? ordered.limit(limit).offset(offset) : ordered
-  if (includeRegistry)
-    return readAlbumLegacyPage(statement, undefined, searchedSources)
-  const rows = await statement
-  return { rows, totalCount: undefined, registered: false, searchedSources }
+  return readAlbumLegacyPage(statement, undefined, searchedSources)
 }
 
 async function readAlbumLegacyPage(
@@ -1200,38 +1231,57 @@ async function readAlbumLegacyPage(
   }
 }
 
-async function listCollectionBrowsePage(
-  mediaType: CollectionMediaType,
-  query: CollectionDirectoryQuery,
+export async function listFilmCollectionBrowsePage(
+  query: FilmCollectionBrowseQuery,
 ) {
-  const { rows, totalCount } = await collectionDirectoryRows(mediaType, query)
+  const { counts, inLibrary, eligible, read } = await filmDirectory(query)
+  const offset = (query.page - 1) * query.size
+  const matching = db
+    .select({
+      ...collectionColumns,
+      inLibrary: inLibrary.as('in_library'),
+      filmCount: sql<number>`${counts.displayed}`
+        .mapWith(Number)
+        .as('film_count'),
+      totalCount: sql<number>`count(*) over ()`
+        .mapWith(Number)
+        .as('total_count'),
+    })
+    .from(playlist)
+    .innerJoin(counts, eq(counts.collectionId, playlist.id))
+    .where(eligible)
+    .as('matching_film_collections')
+  const rows = await read((database) =>
+    database
+      .select()
+      .from(matching)
+      .orderBy(
+        ...directoryOrder(
+          query,
+          matching,
+          query.sortBy === 'filmCount' ? sql`${matching.filmCount}` : undefined,
+        ),
+      )
+      .limit(query.size + 1)
+      .offset(offset),
+  )
+  const totalCount = rows[0]?.totalCount ?? (offset === 0 ? 0 : undefined)
   const page = rows.slice(0, query.size)
   const sources =
     query.includeSources === 'true'
-      ? await collectionSourceDetails(mediaType, page, query)
+      ? await collectionSourceDetails('film', page, query)
       : undefined
-  return {
+  return FilmCollectionBrowsePageSchema.parse({
     page: query.page,
     size: query.size,
     hasMore: rows.length > query.size,
     ...(totalCount === undefined ? {} : { totalCount }),
-    items: page.map((row) => ({
+    items: page.map(({ totalCount: _, ...row }) => ({
       ...row,
       sourceLinks: [],
       ...sources?.get(row.id),
-      series: seriesDetails(row),
       createdAt: row.createdAt.toISOString(),
     })),
-  }
-}
-
-export async function listFilmCollectionBrowsePage(
-  query: FilmCollectionBrowseQuery,
-) {
-  const page = await listCollectionBrowsePage('film', query)
-  return FilmCollectionBrowsePageSchema.parse({
-    ...page,
-    items: page.items.map((row) => ({ ...row, filmCount: row.memberCount })),
   })
 }
 
@@ -1242,7 +1292,7 @@ export async function listAlbumCollectionBrowsePage(
     query.libraryScope === 'all' &&
     !query.discoverySources &&
     query.includeLibraryMembership === 'false'
-  const legacy = await collectionDirectoryRows('album', query, true)
+  const legacy = await legacyAlbumDirectoryRows(query)
   if (legacy.registered) {
     const { rows, totalCount } = await expandedSeriesDirectory(
       query,

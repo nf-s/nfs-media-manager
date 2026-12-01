@@ -501,6 +501,69 @@ describe('film collections', () => {
     })
   })
 
+  it('uses film-indexed memberships and returns exact totals with filtered pages', async () => {
+    const query = browseQuery({
+      libraryScope: 'all',
+      sources: 'fixture,fixture-second',
+      size: 1,
+      sortBy: 'filmCount',
+      direction: 'desc',
+    })
+    logQuery.mockClear()
+    const page = await listFilmCollectionBrowsePage(query)
+    expect(page).toMatchObject({
+      totalCount: 1,
+      hasMore: false,
+      items: [{ id: 'collection', filmCount: 5, inLibrary: true }],
+    })
+    expect(await countFilmCollections(query)).toEqual({ totalCount: 1 })
+    const statements = logQuery.mock.calls.map(([statement]) => statement)
+    expect(
+      statements.filter(
+        (statement) =>
+          statement === 'set local jit = off' ||
+          statement.includes('film_directory_members'),
+      ),
+    ).toEqual([
+      'set local jit = off',
+      expect.stringContaining('film_directory_members'),
+      'set local jit = off',
+      expect.stringContaining('film_directory_members'),
+    ])
+    const filmReads = logQuery.mock.calls.filter(([statement]) =>
+      statement.includes('film_directory_members'),
+    )
+    expect(filmReads).toHaveLength(2)
+    for (const [statement, parameters] of filmReads) {
+      const client = await pool.connect()
+      try {
+        await client.query('begin read only')
+        await client.query('set local jit = off')
+        const result = await client.query(
+          `explain (analyze, timing off, format json) ${statement}`,
+          parameters,
+        )
+        const plan = collectionPlanRowsSchema.parse(result.rows)[0]?.[
+          'QUERY PLAN'
+        ][0]?.Plan
+        const membershipNodes = [...collectionPlanNodes(plan)].filter(
+          (node) => node['Relation Name'] === 'playlist_item',
+        )
+        expect(membershipNodes.length).toBeGreaterThan(0)
+        expect(
+          membershipNodes.every((node) =>
+            ['Index Scan', 'Index Only Scan', 'Bitmap Heap Scan'].includes(
+              node['Node Type'],
+            ),
+          ),
+        ).toBe(true)
+      } finally {
+        await client.query('rollback')
+        client.release()
+      }
+    }
+  })
+
   it('loads source payloads only for returned rows when requested', async () => {
     const id = 'a-collection'
     await databaseClient.insert(schema.playlist).values({
@@ -1338,11 +1401,20 @@ const collectionPlanRowsSchema = z.array(
 )
 const collectionPlanNodeSchema = z.object({
   'Node Type': z.string(),
+  'Relation Name': z.string().optional(),
   'Actual Rows': z.number(),
   'Actual Loops': z.number(),
   Output: z.array(z.string()).default([]),
   Plans: z.array(z.unknown()).default([]),
 })
+
+function* collectionPlanNodes(
+  plan: unknown,
+): Generator<z.infer<typeof collectionPlanNodeSchema>> {
+  const node = collectionPlanNodeSchema.parse(plan)
+  yield node
+  for (const child of node.Plans) yield* collectionPlanNodes(child)
+}
 
 function memberCountResults(plan: unknown): number[] {
   const node = collectionPlanNodeSchema.parse(plan)
