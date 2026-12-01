@@ -15,6 +15,8 @@ import {
   FilmQuerySchema,
 } from '@repo/schemas/media'
 import { PaginatedDataSchema } from '@repo/schemas/common'
+import { AlbumCollectionMembershipPageSchema } from '@repo/schemas/musicbrainz-series-directory'
+import { storedCollectionMemberships } from '@/services/album-collection-memberships'
 import { authMiddleware } from '@/middlewares/auth'
 import {
   createOpenAPIApp,
@@ -44,6 +46,36 @@ import {
 import { listMediaMatchDiagnostics } from '@/services/media-match-diagnostics'
 
 const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/{id}/collection-memberships',
+    middleware: [authMiddleware()],
+    request: { params: z.object({ id: z.string().min(1).max(500) }) },
+    responses: {
+      200: {
+        description: 'Saved film collection membership evidence',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(AlbumCollectionMembershipPageSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      {
+        items: await storedCollectionMemberships(c.req.valid('param').id),
+        nextPage: null,
+      },
+      200,
+    ),
+)
 
 app.openapi(
   createRoute({

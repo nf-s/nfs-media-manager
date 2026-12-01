@@ -1,0 +1,159 @@
+'use client'
+
+import Link from 'next/link'
+import { useQuery } from '@tanstack/react-query'
+import {
+  SeriesAlbumMemberDetailSchema,
+  SeriesMembersQuerySchema,
+} from '@repo/schemas/musicbrainz-series-directory'
+import { DetailHeader } from '@repo/ui/components/ds/detail-header'
+import { KeyValues, Section } from '@repo/ui/components/ds/facts'
+import { EMPTY_VALUE, formatDate } from '@repo/ui/lib/format'
+import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
+import { fetchApiData } from '@/utils/api'
+import { detailNetwork, detailRequestSignal } from '@/utils/detail-request'
+import {
+  seriesMemberHref,
+  type SeriesAlbumReference,
+} from '@/utils/musicbrainz-series'
+import { clientQueryDefaults } from '@/utils/query-cache'
+import { CreatorDetailState } from './creator-detail-state'
+import { DetailPage } from './detail-frame'
+import { useDetailView } from './detail-inspector-context'
+import { DetailLink } from './detail-link'
+import { MediaArt } from './media-artwork'
+import { MusicBrainzCoreAlbumData } from './musicbrainz-core-album-data'
+import { useConfig } from './providers'
+import { ServiceAnchor } from './service-icon-links'
+
+export function MusicBrainzSeriesAlbumDetail({
+  reference: { seriesId, relationId },
+  standalone = false,
+}: {
+  reference: SeriesAlbumReference
+  standalone?: boolean
+}) {
+  const { apiBaseUrl } = useConfig()
+  const view = useDetailView()
+  const page =
+    SeriesMembersQuerySchema.safeParse({
+      page: view.params.get('page') ?? undefined,
+    }).data?.page ?? 1
+  const seriesHref = `/collections/musicbrainz-series/${seriesId}${page > 1 ? `?page=${page}` : ''}`
+  const query = useQuery({
+    queryKey: ['musicbrainz-series-album', seriesId, relationId, page],
+    queryFn: ({ signal }) =>
+      fetchApiData(
+        apiBaseUrl,
+        `/api/v1/musicbrainz-core/series/${seriesId}/members/${relationId}?page=${page}`,
+        SeriesAlbumMemberDetailSchema,
+        { signal: detailRequestSignal(signal) },
+      ),
+    ...clientQueryDefaults,
+    ...detailNetwork,
+    retry: false,
+  })
+  const entry = query.data
+  usePlaceholderCrumb({ title: entry?.member.title ?? '' })
+  const content = entry ? (
+    <article className="dtl-detail">
+      <DetailHeader
+        kind="Album"
+        title={entry.member.title}
+        by={entry.member.artist}
+        art={<MediaArt kind="album" src={entry.artworkUrl} />}
+        facts={[entry.member.savedAlbumId ? 'Linked album' : 'Match open']}
+        links={
+          <ServiceAnchor
+            itemTitle={entry.member.title}
+            link={{
+              provider: 'musicbrainz',
+              label: 'MusicBrainz',
+              url: seriesMemberHref(entry.member),
+            }}
+          />
+        }
+        actions={
+          entry.member.savedAlbumId && (
+            <DetailLink kind="album" id={entry.member.savedAlbumId}>
+              Open linked album
+            </DetailLink>
+          )
+        }
+      />
+      <Section title="Series entry">
+        <KeyValues
+          items={[
+            {
+              label: 'Series',
+              value: entry.series.collectionId ? (
+                <DetailLink
+                  kind="collection"
+                  id={entry.series.collectionId}
+                  mediaType="album"
+                >
+                  {entry.series.name}
+                </DetailLink>
+              ) : (
+                <Link href={seriesHref} prefetch={false}>
+                  {entry.series.name}
+                </Link>
+              ),
+            },
+            { label: 'Rank', value: entry.member.number ?? EMPTY_VALUE },
+            ...(entry.member.releaseDate
+              ? [{ label: 'Release date', value: entry.member.releaseDate }]
+              : []),
+            {
+              label: 'Cover art',
+              value: entry.artworkUrl ? (
+                <a
+                  href={entry.artworkUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Cover Art Archive thumbnail
+                </a>
+              ) : (
+                'No cover reference in this snapshot'
+              ),
+            },
+            {
+              label: 'Snapshot date',
+              value: formatDate(entry.snapshotDate, 'UTC'),
+            },
+            {
+              label: 'Revision',
+              value: <span className="data-wrap">{entry.revision}</span>,
+            },
+          ]}
+        />
+      </Section>
+      <Section title="MusicBrainz Core">
+        {entry.albumPin ? (
+          <MusicBrainzCoreAlbumData
+            key={`${entry.albumPin.groupId}:${entry.albumPin.releaseId ?? ''}`}
+            pin={entry.albumPin}
+          />
+        ) : (
+          <p className="ds-muted">
+            No Core album data is available for this entry.
+          </p>
+        )}
+      </Section>
+    </article>
+  ) : (
+    <CreatorDetailState
+      pending={query.isPending}
+      retry={() => query.refetch()}
+      subject="series album"
+    />
+  )
+  return standalone ? (
+    <DetailPage back={{ href: seriesHref, label: 'Back to series' }}>
+      {content}
+    </DetailPage>
+  ) : (
+    content
+  )
+}

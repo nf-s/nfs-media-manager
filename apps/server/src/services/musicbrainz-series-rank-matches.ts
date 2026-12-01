@@ -23,9 +23,11 @@ import {
 import {
   album,
   artist,
+  catalogObservation,
   mediaCredit,
   mediaItem,
   musicBrainzSeriesMatchVeto,
+  playlistItem,
   providerCurrentState,
   providerReference,
   providerReferenceOverride,
@@ -60,6 +62,9 @@ const importReason =
   'The saved MusicBrainz collection import identifies this album.'
 const creditReason = 'The title and complete artist credit match uniquely.'
 const candidateLimit = 100
+type MatchDatabase =
+  | typeof db
+  | Parameters<Parameters<typeof db.transaction>[0]>[0]
 const nativeAlbumId = (groupId: string) =>
   createStableId(
     'catalog-album',
@@ -201,95 +206,113 @@ function groupRows<Row>(rows: Row[], key: (row: Row) => string) {
   return grouped
 }
 
-async function candidateEvidence(ids: string[]) {
+async function candidateEvidence(ids: string[], database: MatchDatabase = db) {
+  // A transaction uses one PostgreSQL connection. Ordinary reads use the pool.
+  let pending: Promise<unknown> = Promise.resolve()
+  const read = <Result>(query: () => PromiseLike<Result>) => {
+    if (database === db) return Promise.resolve(query())
+    const result = pending.then(query)
+    pending = result
+    return result
+  }
   const [albums, credits, references, overrides, live, core, rejections] =
     await Promise.all([
-      db
-        .select({
-          id: mediaItem.id,
-          editionOfId: album.editionOfId,
-          sourceCredit: coreSeriesArtistCreditEvidence,
-        })
-        .from(mediaItem)
-        .innerJoin(album, eq(album.mediaItemId, mediaItem.id))
-        .where(
-          and(
-            inArray(mediaItem.id, ids),
-            eq(mediaItem.mediaType, 'album'),
-            sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
-            sql`not exists (select 1 from catalog_media_alias r where r.alias_id = ${mediaItem.id})`,
+      read(() =>
+        database
+          .select({
+            id: mediaItem.id,
+            editionOfId: album.editionOfId,
+            sourceCredit: coreSeriesArtistCreditEvidence,
+          })
+          .from(mediaItem)
+          .innerJoin(album, eq(album.mediaItemId, mediaItem.id))
+          .where(
+            and(
+              inArray(mediaItem.id, ids),
+              eq(mediaItem.mediaType, 'album'),
+              sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
+              sql`not exists (select 1 from catalog_media_alias r where r.alias_id = ${mediaItem.id})`,
+            ),
           ),
-        ),
-      db
-        .select({
-          id: mediaCredit.mediaItemId,
-          artistId: mediaCredit.artistId,
-          name: sql<string>`coalesce(${mediaCredit.creditedAs}, ${artist.name})`,
-          billingOrder: mediaCredit.billingOrder,
-        })
-        .from(mediaCredit)
-        .innerJoin(artist, eq(artist.id, mediaCredit.artistId))
-        .where(
-          and(
-            inArray(mediaCredit.mediaItemId, ids),
-            eq(mediaCredit.role, 'artist'),
+      ),
+      read(() =>
+        database
+          .select({
+            id: mediaCredit.mediaItemId,
+            artistId: mediaCredit.artistId,
+            name: sql<string>`coalesce(${mediaCredit.creditedAs}, ${artist.name})`,
+            billingOrder: mediaCredit.billingOrder,
+          })
+          .from(mediaCredit)
+          .innerJoin(artist, eq(artist.id, mediaCredit.artistId))
+          .where(
+            and(
+              inArray(mediaCredit.mediaItemId, ids),
+              eq(mediaCredit.role, 'artist'),
+            ),
           ),
-        ),
-      db
-        .select()
-        .from(providerReference)
-        .where(
-          and(
-            inArray(providerReference.mediaItemId, ids),
-            inArray(providerReference.provider, [
-              liveProvider,
-              coreProvider,
-              'sonovault',
-            ]),
-            inArray(providerReference.referenceType, [
-              groupType,
-              'release',
-              'musicbrainz-release-group',
-              'musicbrainz-release',
-            ]),
+      ),
+      read(() =>
+        database
+          .select()
+          .from(providerReference)
+          .where(
+            and(
+              inArray(providerReference.mediaItemId, ids),
+              inArray(providerReference.provider, [
+                liveProvider,
+                coreProvider,
+                'sonovault',
+              ]),
+              inArray(providerReference.referenceType, [
+                groupType,
+                'release',
+                'musicbrainz-release-group',
+                'musicbrainz-release',
+              ]),
+            ),
           ),
-        ),
-      db
-        .select()
-        .from(providerReferenceOverride)
-        .where(
-          and(
-            inArray(providerReferenceOverride.mediaItemId, ids),
-            eq(providerReferenceOverride.provider, liveProvider),
-            inArray(providerReferenceOverride.referenceType, [
-              groupType,
-              'release',
-            ]),
+      ),
+      read(() =>
+        database
+          .select()
+          .from(providerReferenceOverride)
+          .where(
+            and(
+              inArray(providerReferenceOverride.mediaItemId, ids),
+              eq(providerReferenceOverride.provider, liveProvider),
+              inArray(providerReferenceOverride.referenceType, [
+                groupType,
+                'release',
+              ]),
+            ),
+          )
+          .orderBy(
+            asc(providerReferenceOverride.createdAt),
+            asc(providerReferenceOverride.id),
           ),
-        )
-        .orderBy(
-          asc(providerReferenceOverride.createdAt),
-          asc(providerReferenceOverride.id),
-        ),
-      db
-        .select({
-          id: providerCurrentState.mediaItemId,
-          groupId: sql<unknown>`${providerCurrentState.payload} #>> '{releaseGroup,id}'`,
-          releaseId: sql<unknown>`coalesce(
+      ),
+      read(() =>
+        database
+          .select({
+            id: providerCurrentState.mediaItemId,
+            groupId: sql<unknown>`${providerCurrentState.payload} #>> '{releaseGroup,id}'`,
+            releaseId: sql<unknown>`coalesce(
             ${providerCurrentState.payload} #>> '{catalogue,releaseEdition,id}',
             ${providerCurrentState.payload} #>> '{release,id}'
           )`,
-        })
-        .from(providerCurrentState)
-        .where(
-          and(
-            inArray(providerCurrentState.mediaItemId, ids),
-            eq(providerCurrentState.provider, liveProvider),
-            eq(providerCurrentState.status, 'ready'),
+          })
+          .from(providerCurrentState)
+          .where(
+            and(
+              inArray(providerCurrentState.mediaItemId, ids),
+              eq(providerCurrentState.provider, liveProvider),
+              eq(providerCurrentState.status, 'ready'),
+            ),
           ),
-        ),
-      readMusicBrainzCoreStates(db, { mediaItemIds: ids }),
-      readAlbumMatchRejectionsForItems(db, ids),
+      ),
+      read(() => readMusicBrainzCoreStates(database, { mediaItemIds: ids })),
+      read(() => readAlbumMatchRejectionsForItems(database, ids)),
     ])
   const byId = groupRows(credits, (row) => row.id)
   const refsById = groupRows(references, (row) => row.mediaItemId)
@@ -479,6 +502,24 @@ function permits(
   return true
 }
 
+/** Apply the same saved identity decisions to a caller's proposed association. */
+export async function readSeriesGroupMatchGuard(
+  ids: string[],
+  database: MatchDatabase = db,
+) {
+  const candidates = ids.length
+    ? await candidateEvidence(ids, database)
+    : undefined
+  return (
+    albumId: string,
+    groupId: string,
+    tier: Parameters<typeof permits>[2],
+  ) => {
+    const candidate = candidates?.get(albumId)
+    return candidate !== undefined && permits(candidate, groupId, tier)
+  }
+}
+
 /** Infer an association for the page. Keep the roster and the library unchanged on reads. */
 export async function readSeriesRankMatches(
   seriesId: string,
@@ -530,15 +571,7 @@ export async function readSeriesRankMatches(
   if (!candidateIds.size) return result
   const [candidates, vetoes, observations] = await Promise.all([
     candidateEvidence([...candidateIds]),
-    db
-      .select()
-      .from(musicBrainzSeriesMatchVeto)
-      .where(
-        and(
-          eq(musicBrainzSeriesMatchVeto.seriesId, seriesId),
-          inArray(musicBrainzSeriesMatchVeto.groupId, groupIds),
-        ),
-      ),
+    readSeriesRankVetoes(seriesId, groupIds),
     readCoreSeriesImportObservations([...new Set(importOwners.values())]),
   ])
   const vetoByGroup = groupRows(vetoes, (row) => row.groupId)
@@ -613,6 +646,24 @@ export async function readSeriesRankMatches(
   return result
 }
 
+export async function readSeriesRankVetoes(
+  seriesId: string,
+  groupIds: string[],
+  database: MatchDatabase = db,
+) {
+  return groupIds.length
+    ? database
+        .select()
+        .from(musicBrainzSeriesMatchVeto)
+        .where(
+          and(
+            eq(musicBrainzSeriesMatchVeto.seriesId, seriesId),
+            sql`${musicBrainzSeriesMatchVeto.groupId} = any(${sql.param(groupIds)}::text[])`,
+          ),
+        )
+    : []
+}
+
 type ReadCurrentRank = (
   seriesId: string,
   page: number,
@@ -678,10 +729,103 @@ export async function undoSeriesRankMatch(
   )
   if (current.get(seriesRankMemberKey(row))?.albumId !== albumId)
     return { undone: false }
-  const inserted = await db
-    .insert(musicBrainzSeriesMatchVeto)
-    .values({ seriesId, relationId: row.relationId, groupId, albumId })
-    .onConflictDoNothing()
-    .returning({ albumId: musicBrainzSeriesMatchVeto.albumId })
-  return { undone: inserted.length > 0 }
+  const relation = row.relationId
+  return db.transaction(async (tx) => {
+    // Serialize with collection imports and explicit Core choices.
+    await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+    const inserted = await tx
+      .insert(musicBrainzSeriesMatchVeto)
+      .values({ seriesId, relationId: relation, groupId, albumId })
+      .onConflictDoNothing()
+      .returning({ albumId: musicBrainzSeriesMatchVeto.albumId })
+    if (inserted.length && collectionId)
+      await removeInferredMembership(tx, {
+        seriesId,
+        collectionId,
+        groupId,
+        albumId,
+      })
+    return { undone: inserted.length > 0 }
+  })
+}
+
+const importEdgeProof = z.object({
+  seriesId: MusicBrainzIdSchema,
+  groupId: MusicBrainzIdSchema,
+  relationId: z.int().positive(),
+  relationIds: z.array(z.int().positive()).min(1).optional(),
+  createdMembership: z.boolean(),
+})
+
+async function removeInferredMembership(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  {
+    seriesId,
+    collectionId,
+    groupId,
+    albumId,
+  }: {
+    seriesId: string
+    collectionId: string
+    groupId: string
+    albumId: string
+  },
+) {
+  const receipts = await tx
+    .select({
+      provider: catalogObservation.provider,
+      operation: catalogObservation.operation,
+      details: catalogObservation.details,
+    })
+    .from(catalogObservation)
+    .where(
+      and(
+        eq(catalogObservation.subjectKind, 'collection'),
+        eq(catalogObservation.subjectId, collectionId),
+        eq(catalogObservation.relationshipRole, 'collection-member'),
+        eq(catalogObservation.targetKind, 'album'),
+        eq(catalogObservation.targetId, albumId),
+        eq(catalogObservation.mediaItemId, albumId),
+      ),
+    )
+  const proofs = receipts.map((receipt) =>
+    receipt.provider === coreProvider &&
+    receipt.operation === 'musicbrainz-core-series-import'
+      ? importEdgeProof.safeParse(receipt.details).data
+      : undefined,
+  )
+  if (
+    !proofs.some((p) => p?.createdMembership) ||
+    proofs.some((p) => !p || p.seriesId !== seriesId || p.groupId !== groupId)
+  )
+    return
+  const vetoes = await tx
+    .select({ relation: musicBrainzSeriesMatchVeto.relationId })
+    .from(musicBrainzSeriesMatchVeto)
+    .where(
+      and(
+        eq(musicBrainzSeriesMatchVeto.albumId, albumId),
+        eq(musicBrainzSeriesMatchVeto.seriesId, seriesId),
+        eq(musicBrainzSeriesMatchVeto.groupId, groupId),
+      ),
+    )
+  const removed = new Set(vetoes.map((v) => v.relation))
+  if (
+    proofs.some(
+      (p) =>
+        p && (p.relationIds ?? [p.relationId]).some((id) => !removed.has(id)),
+    )
+  )
+    return
+  await tx
+    .delete(playlistItem)
+    .where(
+      and(
+        eq(playlistItem.playlistId, collectionId),
+        eq(playlistItem.mediaItemId, albumId),
+        eq(playlistItem.admitsToLibrary, false),
+        sql`${playlistItem.musicBrainzCoreSnapshotId} is null`,
+        sql`not exists(select from catalog_observation o where o.target_kind='collection' and o.target_id=${collectionId} and o.relationship_role='cross-listed-album' and o.details->>'albumId'=${albumId})`,
+      ),
+    )
 }

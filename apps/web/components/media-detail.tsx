@@ -12,6 +12,10 @@ import { z } from 'zod'
 import { musicDisplayTags } from '@repo/schemas/music-tags'
 import { albumDisplayArtists } from '@repo/schemas/album-artist-credits'
 import {
+  coreSeriesAlbumMetadataKey,
+  partialCoreAlbumDate,
+} from '@repo/schemas/musicbrainz-series-directory'
+import {
   AlbumPatchSchema,
   FilmPatchSchema,
   parseAlbumBrowseFiltersParam,
@@ -93,6 +97,7 @@ import { BrowseFilterChips } from './browse-controls'
 import { FilterIndicator } from './filter-affordance'
 import { CreatorLinks } from './creator-links'
 import { CreatorDetailState } from './creator-detail-state'
+import { MediaCollectionMemberships } from './media-collection-memberships'
 import { CollectionLinks } from './collection-links'
 import AlbumListening from './album-listening'
 import { ListeningStats } from './listening-stats'
@@ -751,6 +756,30 @@ export default function MediaDetail({
   }
   const [country] = textValues('country')
   const playlistActions = item.inLibrary !== false
+  const collectionsSection = record ? (
+    <MediaCollectionMemberships
+      item={record}
+      activeFilters={selectedFilters}
+      filterHref={filterHref}
+    />
+  ) : item.playlists.some((row) => row.kind === 'collection') ? (
+    <Section title="Collections">
+      <CollectionLinks
+        mediaType={item.mediaType}
+        item={item}
+        activeFilters={selectedFilters}
+        filterHref={filterHref}
+        pills
+      />
+    </Section>
+  ) : null
+  const releaseDisplay =
+    (record?.mediaType === 'album' &&
+      partialCoreAlbumDate(
+        record.releaseDate,
+        record.metadata?.[coreSeriesAlbumMetadataKey],
+      )) ||
+    releaseDay(item.releaseDate)
 
   const header = (
     <DetailHeader
@@ -790,7 +819,7 @@ export default function MediaDetail({
         item.originalTitle && item.originalTitle !== item.title
           ? item.originalTitle
           : null,
-        releaseDay(item.releaseDate),
+        releaseDisplay,
         item.mediaType === 'album'
           ? item.trackCount
             ? `${formatCount(item.trackCount)} ${item.trackCount === 1 ? 'track' : 'tracks'}`
@@ -962,7 +991,7 @@ export default function MediaDetail({
         {
           key: 'releaseDate',
           label: 'Released',
-          value: releaseDay(item.releaseDate) ?? EMPTY_VALUE,
+          value: releaseDisplay ?? EMPTY_VALUE,
         },
         {
           key: 'dateAdded',
@@ -1067,17 +1096,7 @@ export default function MediaDetail({
             </DetailLink>
           )}
           {album && <AlbumPlaylists key={album.id} albumId={album.id} />}
-          {item.playlists.some(({ kind }) => kind === 'collection') && (
-            <Section title="Collections">
-              <CollectionLinks
-                mediaType="album"
-                item={item}
-                activeFilters={selectedFilters}
-                filterHref={filterHref}
-                pills
-              />
-            </Section>
-          )}
+          {collectionsSection}
           <DetailsSection
             mediaItemId={item.id}
             facts={facts}
@@ -1210,17 +1229,7 @@ export default function MediaDetail({
             facts={facts}
             allFields={record !== undefined}
           />
-          {collections.length > 0 && (
-            <Section title="Collections">
-              <CollectionLinks
-                mediaType="film"
-                item={item}
-                activeFilters={selectedFilters}
-                filterHref={filterHref}
-                pills
-              />
-            </Section>
-          )}
+          {collections.length > 0 && collectionsSection}
         </div>
       </div>
     )

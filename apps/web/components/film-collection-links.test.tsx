@@ -146,10 +146,10 @@ test('film details open the stored collection on top of the current inspector en
     html,
     /<a[^>]* data-workspace-href="\/collections\/stored-collection-17"[^>]*><span class="ds-pill-label">Synthetic collection/,
   )
-  // Where a collection comes from is answered in Sources, not beside the pill.
+  assert.match(html, /aria-label="Sources for Synthetic collection"/)
   assert.ok(!html.includes(`href="${sourceUrl}"`))
   const fallback =
-    /<span class="ds-pill" data-size="md" data-workspace-href="([^"]+)"[^>]*tabindex="0"><span class="ds-pill-label">Name-only collection<\/span><\/span>/.exec(
+    /<a[^>]* data-workspace-href="([^"]+)"[^>]*><span class="ds-pill-label">Name-only collection<\/span><\/a>/.exec(
       html,
     )?.[1]
   assert.ok(fallback)

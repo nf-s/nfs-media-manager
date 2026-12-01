@@ -220,6 +220,7 @@ export function NestedMediaCard({
   href,
   title,
   artworkUrl,
+  detailView,
   titleAction,
   mediaType = kind === 'film' || kind === 'subscription' ? kind : 'album',
   subtitle,
@@ -231,6 +232,7 @@ export function NestedMediaCard({
   title: string
   titleAction?: ReactNode
   artworkUrl?: string | null
+  detailView?: Record<string, string>
   mediaType?: ArtworkType
   subtitle?: ReactNode
   metadata?: ReactNode
@@ -246,7 +248,13 @@ export function NestedMediaCard({
         {children}
       </a>
     ) : (
-      <DetailLink {...props} kind={kind} id={id} workspaceLabel={title}>
+      <DetailLink
+        {...props}
+        kind={kind}
+        id={id}
+        view={detailView}
+        workspaceLabel={title}
+      >
         {children}
       </DetailLink>
     )

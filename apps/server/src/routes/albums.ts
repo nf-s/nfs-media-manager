@@ -53,6 +53,11 @@ import { getAlbumListeningSeries } from '@/services/listening-series'
 import { AlbumPlaylistsSchema } from '@repo/schemas/tracks'
 import { getAlbumPlaylists } from '@/services/album-playlists'
 import {
+  AlbumCollectionMembershipPageSchema,
+  AlbumCollectionMembershipQuerySchema,
+} from '@repo/schemas/musicbrainz-series-directory'
+import { listAlbumCollectionMemberships } from '@/services/album-collection-memberships'
+import {
   AlbumMatchDiagnosticsQuerySchema,
   AlbumMatchRejectionHistoryQuerySchema,
   AlbumMatchRejectionInputSchema,
@@ -76,6 +81,41 @@ import {
 
 const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
 const AlbumMatchRejectionParams = z.object({ id: z.string().min(1).max(500) })
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/{id}/collection-memberships',
+    middleware: [authMiddleware()],
+    request: {
+      params: AlbumMatchRejectionParams,
+      query: AlbumCollectionMembershipQuerySchema,
+    },
+    responses: {
+      200: {
+        description: 'Stored and pinned album collection membership evidence',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(AlbumCollectionMembershipPageSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+      409: jsonErrorResponse('Snapshot conflict'),
+      503: jsonErrorResponse('Pinned membership unavailable'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await listAlbumCollectionMemberships(
+        c.req.valid('param').id,
+        c.req.valid('query'),
+      ),
+      200,
+    ),
+)
 
 app.openapi(
   createRoute({

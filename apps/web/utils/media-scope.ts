@@ -77,6 +77,7 @@ function pathMediaScope(path: string): MediaScope | null {
   if (
     isUnder(path, '/albums') ||
     isUnder(path, '/artists') ||
+    isUnder(path, '/collections/musicbrainz-series') ||
     trackViewPaths.some((root) => isUnder(path, root)) ||
     path === '/imports/albums' ||
     path === '/imports/spotify' ||
@@ -99,7 +100,7 @@ export function workspaceScopeForPath(
   path: string,
   value: string | null,
 ): WorkspaceScope {
-  if (isUnder(path, '/collections')) return mediaScope(value)
+  if (isUnder(path, '/collections')) return mediaScopeForPath(path, value)
   if (isUnder(path, '/artists')) return 'artist'
   if (subscriptionPaths.some((root) => isUnder(path, root)))
     return 'subscription'

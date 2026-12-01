@@ -18,10 +18,10 @@ export function pinnedSeriesRosterReader(series: {
     const key = `series:${series.id}:${page}`
     const record = (await lookup?.([key]).catch(() => undefined))?.get(key)
     if (!record) throw unavailable()
+    const prefix = `core-series-members-${series.snapshotDate}-${series.revision.slice(0, 12)}`
     if (
       record.snapshotDate !== series.snapshotDate ||
-      record.revision !==
-        `core-series-members-${series.snapshotDate}-${series.revision.slice(0, 12)}-v2`
+      ![`${prefix}-v2`, `${prefix}-v3`].includes(record.revision)
     )
       throw new HTTPException(409, {
         message: 'The roster and directory MusicBrainz snapshots differ',

@@ -4,7 +4,8 @@ import {
   ProviderSearchOpenInputSchema,
   type ProviderSearchOpenInput,
 } from '@repo/schemas/provider-search'
-import { mediaScope, scopedHref } from './media-scope'
+import { mediaScopeForPath, scopedHref } from './media-scope'
+import { parseSeriesAlbumDetailId } from './musicbrainz-series'
 
 const inspectorParam = 'inspect'
 export const userDetailId = 'account'
@@ -19,6 +20,7 @@ const browseDetailKinds = {
 const DetailTargetSchema = z.object({
   kind: z.enum([
     'album',
+    'musicbrainz-series-album',
     'spotify-album-reference',
     'spotify-search-album',
     'spotify-search-artist',
@@ -49,6 +51,11 @@ const DetailEntrySchema = DetailTargetSchema.extend({
 })
   .refine(({ kind, id }) => kind !== 'user' || id === userDetailId)
   .refine(({ kind, id }) => kind !== 'tag' || parseTagDetailId(id) !== null)
+  .refine(
+    ({ kind, id }) =>
+      kind !== 'musicbrainz-series-album' ||
+      parseSeriesAlbumDetailId(id) !== null,
+  )
   .refine(({ kind, mediaType }) => kind === 'collection' || !mediaType)
   .refine(
     ({ kind, spotifyAlbumId }) =>
@@ -171,6 +178,7 @@ function legacyDetail(pathname: string, params: URLSearchParams) {
   if (!parsed.success) return null
   const keys = {
     album: ['item', 'tab', 'albumTrackView'],
+    'musicbrainz-series-album': [],
     'spotify-album-reference': [],
     'spotify-search-album': [],
     'spotify-search-artist': [],
@@ -254,6 +262,7 @@ export function detailEntryParams(
 
 export const detailKindNames: Record<DetailTarget['kind'], string> = {
   album: 'Album',
+  'musicbrainz-series-album': 'Album',
   'spotify-album-reference': 'Album',
   'spotify-search-album': 'Album',
   'spotify-search-artist': 'Artist',
@@ -301,6 +310,7 @@ const pathLibraries: readonly LibraryPage[] = Object.values(libraries)
 /** The library page each kind belongs to. */
 const kindLibraries: Record<DetailTarget['kind'], LibraryPage> = {
   album: libraries.albums,
+  'musicbrainz-series-album': libraries.collections,
   'spotify-album-reference': libraries.albums,
   'spotify-search-album': libraries.albums,
   'spotify-search-artist': libraries.artists,
@@ -366,7 +376,7 @@ export function detailCrumbTrail(
   const libraryHref =
     library === libraries.collections &&
     (pathname.startsWith('/collections/')
-      ? mediaScope(workspaceMediaType)
+      ? mediaScopeForPath(pathname, workspaceMediaType)
       : root.mediaType) === 'album'
       ? scopedHref(library.path, 'album')
       : library.path
@@ -390,6 +400,14 @@ export function detailCrumbTrail(
 }
 
 export function detailPageHref(target: DetailTarget, view?: URLSearchParams) {
+  if (target.kind === 'musicbrainz-series-album') {
+    const reference = parseSeriesAlbumDetailId(target.id)
+    if (reference)
+      return detailLocation(
+        `/collections/musicbrainz-series/${reference.seriesId}/albums/${reference.relationId}`,
+        new URLSearchParams(view),
+      )
+  }
   if (target.kind === 'spotify-album-reference') {
     const params = new URLSearchParams({ trackId: target.id })
     if (target.spotifyAlbumId)

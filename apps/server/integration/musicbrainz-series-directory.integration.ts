@@ -170,11 +170,41 @@ function rosterPack(
   options: { complete?: boolean; revision?: string; missing?: boolean } = {},
 ) {
   const key = `series:${roster.seriesId}:${roster.page}`
-  const hash = createHash('sha256').update(key).digest('hex')
-  const compressed = gzipSync(JSON.stringify(roster))
-  const index = Buffer.from(`${hash}\t0\t${compressed.length}\n`)
-  const packHash = 'a'.repeat(64)
-  const pack = Buffer.concat([index, compressed])
+  return seriesRecords([[key, roster]], options)
+}
+
+function seriesRecords(
+  records: [string, unknown][],
+  options: { complete?: boolean; revision?: string; missing?: boolean } = {},
+) {
+  const shards: Record<string, (string | number)[]> = {}
+  const packs = new Map<string, Buffer>()
+  const buckets = new Map<string, { hash: string; bytes: Buffer }[]>()
+  for (const [key, value] of records) {
+    const hash = createHash('sha256').update(key).digest('hex')
+    const shard = hash.slice(0, 3)
+    buckets.set(shard, [
+      ...(buckets.get(shard) ?? []),
+      { hash, bytes: gzipSync(JSON.stringify(value)) },
+    ])
+  }
+  for (const [shard, entries] of buckets) {
+    const rows = entries.sort((a, b) => a.hash.localeCompare(b.hash))
+    let offset = 0
+    const index = Buffer.from(
+      rows
+        .map(({ hash, bytes }) => {
+          const line = `${hash}\t${offset}\t${bytes.length}\n`
+          offset += bytes.length
+          return line
+        })
+        .join(''),
+    )
+    const pack = Buffer.concat([index, ...rows.map((entry) => entry.bytes)])
+    const digest = createHash('sha256').update(pack).digest('hex')
+    packs.set('series-members/packs/' + digest, pack)
+    shards[shard] = [digest, 0, index.length, index.length, offset]
+  }
   const manifest = Buffer.from(
     JSON.stringify({
       format: 1,
@@ -184,24 +214,17 @@ function rosterPack(
       revision:
         options.revision ??
         `core-series-members-${snapshotDate}-${directoryRevision.slice(0, 12)}-v2`,
-      shards: options.missing
-        ? {}
-        : {
-            [hash.slice(0, 3)]: [
-              packHash,
-              0,
-              index.length,
-              index.length,
-              compressed.length,
-            ],
-          },
+      shards: options.missing ? {} : shards,
     }),
   )
   return vi.fn<Parameters<typeof withAlbumCatalogue>[0]>(
     async (key, _limit, range) => {
       if (key === 'series-members/current.json') return manifest
-      if (key !== `series-members/packs/${packHash}` || !range) return null
-      return pack.subarray(range.offset, range.offset + range.length)
+      if (!range) return null
+      return (
+        packs.get(key)?.subarray(range.offset, range.offset + range.length) ??
+        null
+      )
     },
   )
 }
@@ -624,6 +647,159 @@ it('serves the pinned album roster in the saved collection without changing libr
     ).toBe(status)
 })
 
+it('reads a pinned edition in both directions without creating a match or changing library membership', async () => {
+  const albumId = 'exact-edition-owner'
+  const edition = randomUUID()
+  const group = randomUUID()
+  const revision = `core-series-members-${snapshotDate}-${directoryRevision.slice(0, 12)}-v3`
+  const member = {
+    entityType: 'release',
+    groupId: group,
+    id: edition,
+    number: '2a',
+    title: 'Fixture edition',
+    artist: 'Fixture credit',
+    relationId: 411,
+    sourceOrder: 9,
+    ended: false,
+    releaseDate: '1998-04',
+    coverArtReleaseId: edition,
+  }
+  const relation = {
+    seriesId: child,
+    seriesName: 'Harbour',
+    number: '2a',
+    sourceOrder: 9,
+    ended: false,
+    relationId: 411,
+    rosterPage: 1,
+  }
+  const inverse = {
+    entityType: 'release',
+    id: edition,
+    groupId: group,
+    page: 1,
+    pageSize: 50,
+    total: 1,
+    memberships: [relation],
+  }
+  const read = seriesRecords(
+    [
+      [
+        `series:${child}:1`,
+        { seriesId: child, page: 1, pageSize: 50, total: 1, members: [member] },
+      ],
+      [`album-series:release:${edition}:1`, inverse],
+      [
+        `album-series:release_group:${group}:1`,
+        {
+          ...inverse,
+          entityType: 'release_group',
+          id: group,
+          memberships: [
+            {
+              ...relation,
+              seriesId: award,
+              seriesName: 'Lunar',
+              relationId: 412,
+            },
+          ],
+        },
+      ],
+    ],
+    { revision },
+  )
+  session.mockResolvedValue({
+    user: { id: 'owner', email: 'fixture@example.invalid', role: 'admin' },
+    session: { id: 'session', userId: 'owner' },
+  })
+  const readAlbum = () =>
+    withAlbumCatalogue(read, () =>
+      app.request(
+        `/api/v1/musicbrainz-core/series/${child}/members/411?page=1`,
+      ),
+    )
+  const source = await readAlbum()
+  expect(source.status).toBe(200)
+  expect(await source.json()).toMatchObject({
+    data: {
+      member: { ...member, savedAlbumId: null },
+      albumPin: { groupId: group, releaseId: edition, revision },
+      artworkUrl: `https://coverartarchive.org/release/${edition}/front-500`,
+    },
+  })
+  await client.insert(schema.mediaItem).values({
+    id: albumId,
+    slug: albumId,
+    mediaType: 'album',
+    title: 'Fixture edition',
+    inLibrary: false,
+  })
+  await client.insert(schema.album).values({ mediaItemId: albumId })
+  await client.insert(schema.providerReference).values({
+    id: randomUUID(),
+    mediaItemId: albumId,
+    provider: 'musicbrainz',
+    referenceType: 'release',
+    externalId: edition,
+    isPrimary: true,
+  })
+  expect(await (await readAlbum()).json()).toMatchObject({
+    data: { member: { savedAlbumId: albumId } },
+  })
+  const badges = () =>
+    withAlbumCatalogue(read, () =>
+      app.request(`/api/v1/albums/${albumId}/collection-memberships`),
+    )
+  expect(await (await badges()).json()).toMatchObject({
+    data: {
+      items: [
+        {
+          seriesId: child,
+          evidence: [
+            {
+              entityType: 'release',
+              entityId: edition,
+              rank: '2a',
+              relationId: 411,
+              revision,
+            },
+          ],
+        },
+        {
+          seriesId: award,
+          evidence: [
+            { entityType: 'release_group', entityId: group, relationId: 412 },
+          ],
+        },
+      ],
+      nextPage: null,
+    },
+  })
+  await client.insert(schema.providerReferenceOverride).values({
+    id: randomUUID(),
+    mediaItemId: albumId,
+    provider: 'musicbrainz',
+    referenceType: 'release',
+    externalId: randomUUID(),
+  })
+  expect(await (await badges()).json()).toMatchObject({ data: { items: [] } })
+  expect(await (await readAlbum()).json()).toMatchObject({
+    data: { member: { savedAlbumId: null } },
+  })
+  expect(
+    await client.query.mediaItem.findFirst({
+      where: (m, { eq }) => eq(m.id, albumId),
+      columns: { inLibrary: true },
+    }),
+  ).toEqual({ inLibrary: false })
+  expect(
+    await client.query.playlistItem.findMany({
+      where: (m, { eq }) => eq(m.mediaItemId, albumId),
+    }),
+  ).toEqual([])
+})
+
 it('includes individual release series in the saved collection roster', async () => {
   const seriesId = randomUUID()
   const collectionId = 'saved-release-series-fixture'
@@ -650,6 +826,7 @@ it('includes individual release series in the saved collection roster', async ()
   const member = {
     id: randomUUID(),
     title: 'Harbor Bells',
+    releaseDate: '1981-03',
     artist: 'Dusk Choir',
     number: '5b',
     entityType: 'release',
@@ -677,6 +854,7 @@ it('includes individual release series in the saved collection roster', async ()
       items: [
         {
           title: member.title,
+          partialReleaseDate: member.releaseDate,
           seriesMember: { ...member, savedAlbumId: null, matchId: null },
         },
       ],

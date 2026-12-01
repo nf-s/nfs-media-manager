@@ -25,7 +25,6 @@ import {
   type FilmCollectionSort,
   type FilmCollectionQuery,
 } from '@repo/schemas/film-collections'
-import { Thumb } from '@repo/ui/components/ds/artwork'
 import {
   DetailActionsSpacer,
   DetailHeader,
@@ -66,6 +65,10 @@ import type { MediaScope } from '@/utils/media-scope'
 import { defaultBrowseView, parseBrowseView } from '@/utils/media-grid'
 import { clientCacheStaleTime, clientQueryDefaults } from '@/utils/query-cache'
 import { fetchApiData } from '@/utils/api'
+import {
+  seriesAlbumMemberDestination,
+  seriesRosterPage,
+} from '@/utils/musicbrainz-series'
 import { browsePageSize, virtualPageOptions } from '@/utils/virtual-browse'
 import {
   libraryScopeFilterCount,
@@ -86,10 +89,8 @@ import BrowseToolbar, {
 import { useDetailView } from './detail-inspector-context'
 import { CatalogLibraryAction, CatalogDiscoveries } from './catalog-detail'
 import { LibraryScopePills } from './library-scope-controls'
-import {
-  CollectionSeriesMatch,
-  seriesMemberHref,
-} from './musicbrainz-series-members'
+import { MediaThumb } from './media-artwork'
+import { CollectionSeriesMatch } from './musicbrainz-series-members'
 import {
   NestedMediaCard,
   NestedMediaCards,
@@ -167,7 +168,14 @@ const collectionTabs: readonly [CollectionTab, ...CollectionTab[]] = [
   'sources',
 ]
 
-function DateValue({ value }: { value: string | null }) {
+function DateValue({
+  value,
+  partial,
+}: {
+  value: string | null
+  partial?: string
+}) {
+  if (partial) return <time dateTime={partial}>{partial}</time>
   return value ? <time dateTime={value}>{formatDate(value)}</time> : EMPTY_VALUE
 }
 
@@ -193,12 +201,17 @@ function albumDuration(durationSec: number | null) {
 
 function memberDestination(
   row: AlbumCollectionItem | FilmCollectionItem,
-): { id: string; href?: never } | { href: string; id?: never } {
+  kind: MediaScope,
+  seriesId?: string,
+) {
   const member = 'seriesMember' in row ? row.seriesMember : undefined
-  if (!member) return { id: row.id }
-  return member.savedAlbumId
-    ? { id: member.savedAlbumId }
-    : { href: seriesMemberHref(member) }
+  return member && seriesId
+    ? seriesAlbumMemberDestination(
+        seriesId,
+        member,
+        seriesRosterPage(row.position),
+      )
+    : { kind, id: row.id, detailView: undefined }
 }
 
 type CollectionEntriesProps = { id: string; mediaType: MediaScope }
@@ -223,10 +236,6 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
   const countNoun = { one: mediaType, other: members }
   const ratio = album ? undefined : 'poster'
   const dataColumns = album ? albumColumns : filmColumns
-  const columns = [
-    { key: 'artwork', label: 'Artwork', defaultVisible: false },
-    ...dataColumns,
-  ]
   const querySchema = album
     ? AlbumCollectionQuerySchema
     : FilmCollectionQuerySchema
@@ -411,6 +420,10 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
     if (albumSeries) params.set('libraryScope', scope.scope)
     detail.replace(params)
   }
+  const columns = [
+    { key: 'artwork', label: 'Artwork', defaultVisible: Boolean(roster) },
+    ...dataColumns,
+  ]
   const table = useTableColumns(`${mediaType}-collection-items`, columns)
   const shownColumns = dataColumns.filter((column) => table.visible(column.key))
   const layout = table.layout([
@@ -771,7 +784,11 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
                     table.count + Number(missingSpotify) + Number(!!roster)
                   }
                   renderRow={(row, index) => {
-                    const destination = memberDestination(row)
+                    const destination = memberDestination(
+                      row,
+                      mediaType,
+                      roster?.id,
+                    )
                     const member =
                       'seriesMember' in row ? row.seriesMember : undefined
                     return (
@@ -791,16 +808,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
                         )}
                         {table.visible('artwork') && (
                           <TableCell>
-                            <Thumb ratio={ratio}>
-                              {row.artworkUrl && (
-                                <img
-                                  className="ds-artimg"
-                                  src={row.artworkUrl}
-                                  alt=""
-                                  loading="lazy"
-                                />
-                              )}
-                            </Thumb>
+                            <MediaThumb kind={mediaType} src={row.artworkUrl} />
                           </TableCell>
                         )}
                         {table.visible('position') && (
@@ -813,22 +821,15 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
                         {table.visible('title') && (
                           <TableCell>
                             <SecondaryCell text={row.title}>
-                              {destination.href !== undefined ? (
-                                <a
-                                  className="ds-cell-title"
-                                  href={destination.href}
-                                >
-                                  {row.title}
-                                </a>
-                              ) : (
-                                <DetailLink
-                                  className="ds-cell-title"
-                                  kind={mediaType}
-                                  id={destination.id}
-                                >
-                                  {row.title}
-                                </DetailLink>
-                              )}
+                              <DetailLink
+                                className="ds-cell-title"
+                                kind={destination.kind}
+                                id={destination.id}
+                                view={destination.detailView}
+                                workspaceLabel={row.title}
+                              >
+                                {row.title}
+                              </DetailLink>
                             </SecondaryCell>
                           </TableCell>
                         )}
@@ -841,7 +842,14 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
                         )}
                         {table.visible('releaseDate') && (
                           <TableCell className="whitespace-nowrap">
-                            <DateValue value={row.releaseDate} />
+                            <DateValue
+                              value={row.releaseDate}
+                              partial={
+                                'partialReleaseDate' in row
+                                  ? row.partialReleaseDate
+                                  : undefined
+                              }
+                            />
                           </TableCell>
                         )}
                         {'durationSec' in row &&
@@ -901,8 +909,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
               return (
                 <NestedMediaCard
                   view={presentation}
-                  kind={mediaType}
-                  {...memberDestination(row)}
+                  {...memberDestination(row, mediaType, roster?.id)}
                   title={row.title}
                   artworkUrl={row.artworkUrl}
                   titleAction={

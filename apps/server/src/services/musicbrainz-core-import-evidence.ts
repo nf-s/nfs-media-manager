@@ -85,6 +85,7 @@ function acceptedObservation(row: ImportObservation) {
     return
   return MusicBrainzCoreAlbumImportSchema.safeParse({
     groupId: row.details?.groupId,
+    releaseId: row.details?.releaseId ?? undefined,
     revision: row.details?.revision,
     snapshotDate: row.details?.snapshotDate,
     mirrorCommit: row.details?.mirrorCommit,
@@ -121,9 +122,13 @@ export function agreedCoreSeriesImportPin(
       b.snapshotDate.localeCompare(a.snapshotDate) ||
       b.updatedAt.localeCompare(a.updatedAt),
   )[0]
-  return proof && proofs.every(({ groupId }) => groupId === proof.groupId)
-    ? proof
-    : null
+  if (!proof || proofs.some(({ groupId }) => groupId !== proof.groupId))
+    return null
+  const releases = new Set(proofs.flatMap(({ releaseId }) => releaseId ?? []))
+  return {
+    ...proof,
+    releaseId: releases.size === 1 ? [...releases][0] : undefined,
+  }
 }
 
 function collectionMemberObservation() {
@@ -265,26 +270,54 @@ export async function readCoreSeriesImport(id: string) {
     }),
     readAlbumMatchRejections(db, id),
   ])
-  const identity = { referenceType: 'release-group', externalId: proof.groupId }
-  const url = {
-    referenceType: 'url',
-    externalId: `https://musicbrainz.org/release-group/${proof.groupId}`,
-  }
-  if (
-    seriesProviders.some((provider) => {
+  function rejected(
+    referenceType: 'release' | 'release-group',
+    externalId: string,
+  ) {
+    return seriesProviders.some((provider) => {
       const rejects = createAlbumMatchRejectionPredicate(provider, rejections)
-      return rejects(identity) || rejects(url)
+      return (
+        rejects({ referenceType, externalId }) ||
+        rejects({
+          referenceType: 'url',
+          externalId: `https://musicbrainz.org/${referenceType}/${externalId}`,
+        })
+      )
     })
-  )
-    return null
+  }
+  if (rejected('release-group', proof.groupId)) return null
 
   const groupIdFor = (externalId: string) =>
     MusicBrainzIdSchema.safeParse(externalId.trim()).data
-  if (override)
-    return override.referenceType === 'release-group' &&
-      groupIdFor(override.externalId) === proof.groupId
+  if (
+    proof.releaseId &&
+    (rejected('release', proof.releaseId) ||
+      references.some((ref) => {
+        if (
+          ref.referenceType !== 'release' ||
+          ref.metadata?.superseded === true
+        )
+          return false
+        const release = groupIdFor(ref.externalId)
+        return (
+          release &&
+          (isAcceptedAlbumReference(ref)
+            ? release !== proof.releaseId
+            : release === proof.releaseId)
+        )
+      }))
+  )
+    proof.releaseId = undefined
+  if (override) {
+    const selected = groupIdFor(override.externalId)
+    return selected &&
+      selected ===
+        (override.referenceType === 'release-group'
+          ? proof.groupId
+          : proof.releaseId)
       ? proof
       : null
+  }
   if (
     references.some((ref) => {
       if (

@@ -125,6 +125,10 @@ export type AlbumCollectionRosterQuery = z.infer<
 
 export const AlbumCollectionItemSchema = CollectionItemSchema.extend({
   artists: z.array(z.string()),
+  partialReleaseDate: z
+    .string()
+    .regex(/^\d{4}(?:-\d{2})?$/)
+    .optional(),
   sourceArtistCredits: MusicBrainzCoreSeriesCreditsSchema.optional(),
   seriesMember: SeriesMemberMatchSchema.optional(),
   durationSec: z.number().int().nonnegative().nullable(),

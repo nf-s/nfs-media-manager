@@ -26,6 +26,7 @@ import TrackDetail from './track-detail'
 import PlaylistDetail from './playlist-detail'
 import { LibraryPlaylistDetail } from './library-playlist-detail'
 import { CollectionEntries } from './collection-detail'
+import { MusicBrainzSeriesAlbumDetail } from './musicbrainz-series-album-detail'
 import { SubscriptionItemDetails } from './subscription-item-details'
 import {
   SpotifyAlbumReferenceState,
@@ -39,6 +40,7 @@ import { JobDetail } from './job-detail'
 import { TagDetail } from './tag-detail-modal'
 import UserPageClient from './pages/user-page-client'
 import { libraryViewForPath } from '@/utils/media-scope'
+import { parseSeriesAlbumDetailId } from '@/utils/musicbrainz-series'
 import {
   detailBrowseKind,
   detailCrumbKey,
@@ -68,6 +70,7 @@ function followsLink(event: MouseEvent<HTMLAnchorElement>) {
 
 const labels = {
   album: 'Album details',
+  'musicbrainz-series-album': 'Album details',
   'spotify-album-reference': 'Album details',
   'spotify-search-album': 'Album details',
   'spotify-search-artist': 'Artist details',
@@ -356,6 +359,10 @@ function InspectorContent({
   onMerged: (id: string, tab?: 'sources') => void
 }) {
   const tag = target.kind === 'tag' ? parseTagDetailId(target.id) : null
+  const seriesAlbum =
+    target.kind === 'musicbrainz-series-album'
+      ? parseSeriesAlbumDetailId(target.id)
+      : null
   return (
     <div className="inspector-scroll dtl-body">
       {target.kind === 'user' ? (
@@ -373,6 +380,8 @@ function InspectorContent({
           id={target.id}
           mediaType={target.mediaType ?? 'film'}
         />
+      ) : target.kind === 'musicbrainz-series-album' ? (
+        seriesAlbum && <MusicBrainzSeriesAlbumDetail reference={seriesAlbum} />
       ) : target.kind === 'artist' ? (
         <ArtistDetail id={target.id} />
       ) : target.kind === 'person' ? (

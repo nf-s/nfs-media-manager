@@ -3,7 +3,7 @@ import { and, asc, desc, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
   AlbumCollectionProviderPageSchema,
-  type AlbumCollectionProviderPage,
+  type MediaProviderPlugin,
 } from '@repo/media-plugin-sdk'
 import {
   ALBUM_COLLECTION_SCAN_TASK,
@@ -40,6 +40,13 @@ import { createProviderRequest } from './provider-requests'
 import { saveProviderResponseCapture } from './provider-response-history'
 import { publishAlbumCollectionScan } from './album-collection-publish'
 import { orderedCollectionMembers } from './album-collection-members'
+import {
+  isPinnedAlbumSeries,
+  PinnedCollectionScanPageSchema,
+  readCoreCollectionScanPage,
+  saveCoreSeriesScanReceipt,
+  type CollectionScanPage,
+} from './pinned-album-collection-scan'
 
 const inputSchema = z.object({
   collectionId: z.string().min(1).max(200),
@@ -48,6 +55,7 @@ const inputSchema = z.object({
 const optionsSchema = inputSchema.extend({
   externalId: z.string().min(1).max(200),
   groupKey: z.string().min(1),
+  pinnedSeries: z.boolean().optional(),
 })
 const groupLimit = 10_000
 // Leave room in a hosted invocation for the last request and its checkpoint.
@@ -95,7 +103,11 @@ async function collectionScanTargets(collectionId: string) {
       ? [
           {
             id: provider.manifest.id,
-            label: provider.manifest.displayName,
+            label:
+              collection.provider === 'musicbrainz' &&
+              (await isPinnedAlbumSeries(collection.externalId))
+                ? 'MusicBrainz Core'
+                : provider.manifest.displayName,
             externalId: collection.externalId,
           },
         ]
@@ -160,6 +172,10 @@ export async function prepareAlbumCollectionScan(
   return {
     ...input,
     externalId,
+    ...(input.provider === 'musicbrainz' &&
+    (await isPinnedAlbumSeries(externalId))
+      ? { pinnedSeries: true }
+      : {}),
     ...(isImport
       ? { discogsListUrl: `https://api.discogs.com/lists/${externalId}` }
       : {}),
@@ -204,13 +220,14 @@ export async function queueAlbumCollectionScan(
 
 /** A published scan must account for every advertised group and each unique torrent. */
 export function checkCollectionPages(
-  pages: readonly AlbumCollectionProviderPage[],
+  pages: readonly CollectionScanPage[],
   externalId: string,
 ) {
   const [first] = pages
   if (!first) throw new Error('Collection page one is missing.')
   const ids = new Set<string>()
   const torrents = new Set<string>()
+  let occurrences = 0
   let declaredTotal: number | undefined
   for (const [index, page] of pages.entries()) {
     const members = orderedCollectionMembers(page)
@@ -227,6 +244,19 @@ export function checkCollectionPages(
     )
       throw new Error('Collection pagination changed or is incomplete.')
     if (
+      Boolean(page.core) !== Boolean(first.core) ||
+      (page.core &&
+        first.core &&
+        (page.core.revision !== first.core.revision ||
+          page.core.snapshotDate !== first.core.snapshotDate ||
+          page.core.mirrorCommit !== first.core.mirrorCommit ||
+          page.core.roster.seriesId !== externalId ||
+          page.core.roster.page !== page.page ||
+          page.core.roster.total !== page.totalGroups ||
+          page.core.roster.members.length !== members.length))
+    )
+      throw new Error('The pinned series snapshot changed during the scan.')
+    if (
       page.groupIds &&
       (!first.groupIds ||
         page.groupIds.length !== first.groupIds.length ||
@@ -240,11 +270,12 @@ export function checkCollectionPages(
     }
     for (const group of members) {
       if (
-        ids.has(group.externalId) ||
+        (!page.core && ids.has(group.externalId)) ||
         (first.groupIds && first.groupIds[ids.size] !== group.externalId)
       )
         throw new Error('Duplicate or out-of-order collection group.')
       ids.add(group.externalId)
+      occurrences++
       for (const torrent of group.torrents) {
         if (torrents.has(torrent.externalId))
           throw new Error('Duplicate torrent identity in the collection.')
@@ -253,57 +284,28 @@ export function checkCollectionPages(
     }
   }
   const complete = pages.length === Math.max(1, first.pages)
-  const oversized = first.totalGroups > groupLimit || ids.size > groupLimit
+  const groups = first.core ? occurrences : ids.size
+  const oversized = first.totalGroups > groupLimit || groups > groupLimit
   if (
     !oversized &&
     complete &&
-    (ids.size !== first.totalGroups ||
+    (groups !== first.totalGroups ||
       (first.groupIds && ids.size !== first.groupIds.length) ||
       (declaredTotal !== undefined && declaredTotal !== torrents.size))
   )
     throw new Error('The final collection totals do not match its pages.')
-  return { complete, oversized, torrents: torrents.size, groups: ids.size }
+  return { complete, oversized, torrents: torrents.size, groups }
 }
 
-export async function runAlbumCollectionScan(
+async function remoteCollectionReader(
+  plugin: MediaProviderPlugin,
   context: TaskJobContext,
-  raw: Record<string, unknown>,
-): Promise<TaskJobResult> {
-  const options = optionsSchema.parse(raw)
-  const { provider, externalId, collectionId } = options
-  const plugin = await getScrapePlugin(provider)
-  if (!plugin?.fetchAlbumCollectionPage)
+  provider: string,
+  externalId: string,
+) {
+  const fetchPage = plugin.fetchAlbumCollectionPage
+  if (!fetchPage)
     throw new Error('Collection scanning is unavailable for this provider.')
-  const deadline = Date.now() + chunkBudgetMs
-  // Only a linked job for this target may resume its staged pages.
-  let scanId = context.jobId
-  const previousJobId = raw.retryOf ?? raw.continues
-  if (typeof previousJobId === 'string') {
-    const [prior] = await db
-      .select({ id: scrapeJob.id, options: scrapeJob.options })
-      .from(scrapeJob)
-      .where(
-        and(eq(scrapeJob.id, previousJobId), eq(scrapeJob.provider, provider)),
-      )
-    if (
-      prior &&
-      prior.options.task === ALBUM_COLLECTION_SCAN_TASK &&
-      prior.options.collectionId === collectionId &&
-      prior.options.externalId === externalId
-    )
-      scanId =
-        typeof prior.options.scanId === 'string'
-          ? prior.options.scanId
-          : prior.id
-  }
-  const saved = await db
-    .select({
-      page: albumCollectionScanPage.payload,
-      responseId: albumCollectionScanPage.responseId,
-    })
-    .from(albumCollectionScanPage)
-    .where(eq(albumCollectionScanPage.scanId, scanId))
-    .orderBy(asc(albumCollectionScanPage.page))
   const secrets = resolveProviderSecrets(
     provider,
     await db
@@ -330,6 +332,64 @@ export async function runAlbumCollectionScan(
     // A collection page can carry every edition of dozens of release groups.
     timeoutMs: plugin.manifest.rateLimit.requestTimeoutMs ?? 30_000,
   })
+  return async (page: number) => {
+    const result = AlbumCollectionProviderPageSchema.parse(
+      await fetchPage({ externalId, page, request, secrets }),
+    )
+    capture.assertStored()
+    return result
+  }
+}
+
+export async function runAlbumCollectionScan(
+  context: TaskJobContext,
+  raw: Record<string, unknown>,
+): Promise<TaskJobResult> {
+  const options = optionsSchema.parse(raw)
+  const { provider, externalId, collectionId } = options
+  const plugin = await getScrapePlugin(provider)
+  if (!plugin)
+    throw new Error('Collection scanning is unavailable for this provider.')
+  const pinned =
+    provider === 'musicbrainz' &&
+    (options.pinnedSeries || (await isPinnedAlbumSeries(externalId)))
+  const deadline = Date.now() + chunkBudgetMs
+  // Only a linked job for this target may resume its staged pages.
+  let scanId = context.jobId
+  const previousJobId = raw.retryOf ?? raw.continues
+  if (typeof previousJobId === 'string') {
+    const [prior] = await db
+      .select({ id: scrapeJob.id, options: scrapeJob.options })
+      .from(scrapeJob)
+      .where(
+        and(eq(scrapeJob.id, previousJobId), eq(scrapeJob.provider, provider)),
+      )
+    if (
+      prior &&
+      prior.options.task === ALBUM_COLLECTION_SCAN_TASK &&
+      prior.options.collectionId === collectionId &&
+      prior.options.externalId === externalId
+    )
+      scanId =
+        typeof prior.options.scanId === 'string'
+          ? prior.options.scanId
+          : prior.id
+  }
+  const staged = await db
+    .select({
+      page: albumCollectionScanPage.payload,
+      responseId: albumCollectionScanPage.responseId,
+    })
+    .from(albumCollectionScanPage)
+    .where(eq(albumCollectionScanPage.scanId, scanId))
+    .orderBy(asc(albumCollectionScanPage.page))
+  const saved = staged.map(({ page, responseId }) => ({
+    page: PinnedCollectionScanPageSchema.parse(page),
+    responseId,
+  }))
+  const readPage = pinned
+    ? (page: number) => readCoreCollectionScanPage(externalId, page)
+    : await remoteCollectionReader(plugin, context, provider, externalId)
   if (
     !(await withRunningJob(context.jobId, async (tx, job) => {
       await tx
@@ -344,23 +404,14 @@ export async function runAlbumCollectionScan(
   let lastReceiptOrdinal = 0
   while (true) {
     await context.assertActive()
-    const page = AlbumCollectionProviderPageSchema.parse(
-      await plugin.fetchAlbumCollectionPage({
-        externalId,
-        page: pageNumber,
-        request,
-        secrets,
-      }),
-    )
-    capture.assertStored()
+    const page: CollectionScanPage = await readPage(pageNumber)
     if (page.page !== pageNumber || page.externalId !== externalId)
       throw new Error('The provider returned a different collection or page.')
     // A retry confirms the full membership manifest before using staged data.
     const first = saved[0]?.page
     if (pageNumber === 1 && first) {
       if (
-        !first.groupIds ||
-        !page.groupIds ||
+        (!page.core && (!first.groupIds || !page.groupIds)) ||
         // JSONB reorders object keys and omits undefined optional fields.
         !isDeepStrictEqual(first, JSON.parse(JSON.stringify(page)))
       ) {
@@ -380,33 +431,48 @@ export async function runAlbumCollectionScan(
       }
     }
     if (pageNumber > saved.length) {
-      const [receipt] = await db
-        .select({ id: providerResponse.id, ordinal: providerResponse.ordinal })
-        .from(providerResponse)
-        .where(
-          and(
-            eq(providerResponse.jobId, context.jobId),
-            eq(providerResponse.provider, provider),
-            eq(providerResponse.status, 200),
-          ),
-        )
-        .orderBy(desc(providerResponse.ordinal))
-        .limit(1)
-      if (!receipt || receipt.ordinal <= lastReceiptOrdinal)
+      const [receipt] = page.core
+        ? []
+        : await db
+            .select({
+              id: providerResponse.id,
+              ordinal: providerResponse.ordinal,
+            })
+            .from(providerResponse)
+            .where(
+              and(
+                eq(providerResponse.jobId, context.jobId),
+                eq(providerResponse.provider, provider),
+                eq(providerResponse.status, 200),
+              ),
+            )
+            .orderBy(desc(providerResponse.ordinal))
+            .limit(1)
+      if (!page.core && (!receipt || receipt.ordinal <= lastReceiptOrdinal))
         throw new Error('The collection page has no saved provider receipt.')
-      lastReceiptOrdinal = receipt.ordinal
+      if (receipt) lastReceiptOrdinal = receipt.ordinal
+      let stagedId: string | undefined
       if (
         !(await withRunningJob(context.jobId, async (tx) => {
+          const responseId = page.core
+            ? await saveCoreSeriesScanReceipt(context.jobId, page, tx)
+            : receipt?.id
+          if (!responseId)
+            throw new Error(
+              'The collection page has no saved provider receipt.',
+            )
           await tx.insert(albumCollectionScanPage).values({
             scanId,
             page: pageNumber,
-            responseId: receipt.id,
+            responseId,
             payload: page,
           })
+          stagedId = responseId
         }))
       )
         return { outcome: 'stopped' }
-      saved.push({ page, responseId: receipt.id })
+      if (!stagedId) throw new Error('The collection page was not staged.')
+      saved.push({ page, responseId: stagedId })
     }
     const check = checkCollectionPages(
       saved.map((row) => row.page),
@@ -428,7 +494,11 @@ export async function runAlbumCollectionScan(
         },
       }
     if (check.complete) break
-    if (saved[0]?.page.groupIds && pageNumber > 1 && Date.now() >= deadline)
+    if (
+      (page.core || saved[0]?.page.groupIds) &&
+      pageNumber > 1 &&
+      Date.now() >= deadline
+    )
       return {
         outcome: 'continue',
         message: `Read through collection page ${saved.length} of ${page.pages}. The next job continues the scan.`,

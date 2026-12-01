@@ -1,6 +1,5 @@
 'use client'
 
-import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import {
   keepPreviousData,
@@ -27,7 +26,11 @@ import {
 } from '@repo/ui/components/ui/table'
 import { EMPTY_VALUE, formatItemCount, formatCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
-import { albumHref } from '@/utils/track-browse'
+import {
+  seriesAlbumMemberDestination,
+  seriesMemberHref,
+} from '@/utils/musicbrainz-series'
+import { DetailLink } from './detail-link'
 import { useConfig } from './providers'
 import { SecondaryCellDetails, SecondaryTableToolbar } from './secondary-table'
 
@@ -44,9 +47,6 @@ const undoResponse = z.object({ undone: z.boolean() })
 const membersEndpoint = (id: string) =>
   `/api/v1/musicbrainz-core/series/${encodeURIComponent(id)}/members`
 const queryKey = (id: string) => ['musicbrainz-series-members', id]
-
-export const seriesMemberHref = (member: SeriesMember) =>
-  `https://musicbrainz.org/${member.entityType.replace('_', '-')}/${member.id}`
 
 export function CollectionSeriesMatch({
   seriesId,
@@ -66,11 +66,17 @@ export function CollectionSeriesMatch({
           {member.savedAlbumId && (
             <p>
               {member.matchReason ??
-                'The saved MusicBrainz release-group ID matches.'}
+                (member.entityType === 'release'
+                  ? 'The saved MusicBrainz release ID matches.'
+                  : 'The saved MusicBrainz release-group ID matches.')}
             </p>
           )}
           {member.matchId && (
-            <UndoSeriesMatch seriesId={seriesId} matchId={member.matchId} />
+            <UndoSeriesMatch
+              seriesId={seriesId}
+              matchId={member.matchId}
+              albumId={member.savedAlbumId}
+            />
           )}
         </>
       )}
@@ -81,9 +87,11 @@ export function CollectionSeriesMatch({
 function UndoSeriesMatch({
   seriesId,
   matchId,
+  albumId,
 }: {
   seriesId: string
   matchId: string
+  albumId: string | null
 }) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
@@ -100,6 +108,16 @@ function UndoSeriesMatch({
     onSuccess: () =>
       Promise.all([
         client.invalidateQueries({ queryKey: queryKey(seriesId) }),
+        client.invalidateQueries({
+          queryKey: ['musicbrainz-series-album', seriesId],
+        }),
+        ...(albumId
+          ? [
+              client.invalidateQueries({
+                queryKey: ['album-collection-memberships', albumId],
+              }),
+            ]
+          : []),
         client.invalidateQueries({
           queryKey: ['album-collection'],
           predicate: ({ queryKey: key }) =>
@@ -123,7 +141,7 @@ function UndoSeriesMatch({
   )
 }
 
-function SavedAlbum({
+function AlbumMatch({
   seriesId,
   member,
 }: {
@@ -133,14 +151,20 @@ function SavedAlbum({
   const { matchId, matchReason, savedAlbumId } = member
   if (member.entityType !== 'release_group' && member.entityType !== 'release')
     return EMPTY_VALUE
-  if (!savedAlbumId) return 'Match open'
   return (
     <>
-      <Link prefetch={false} href={albumHref(savedAlbumId)}>
-        Open linked album
-      </Link>
+      <span>{savedAlbumId ? 'Linked album' : 'Match open'}</span>
       {matchReason && <div>{matchReason}</div>}
-      {matchId && <UndoSeriesMatch seriesId={seriesId} matchId={matchId} />}
+      {matchId && (
+        <UndoSeriesMatch
+          seriesId={seriesId}
+          matchId={matchId}
+          albumId={savedAlbumId}
+        />
+      )}
+      <div>
+        <a href={seriesMemberHref(member)}>MusicBrainz source</a>
+      </div>
     </>
   )
 }
@@ -233,26 +257,45 @@ export function MusicBrainzSeriesMembers({ id }: { id: string }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {list.members.map((member) => (
-                <TableRow key={`${member.entityType}:${member.relationId}`}>
-                  <TableCell>
-                    <a href={seriesMemberHref(member)}>{member.title}</a>
-                    {member.artist && (
-                      <div className="ds-muted" title={member.artist}>
-                        {member.artist}
-                      </div>
-                    )}
-                  </TableCell>
-                  <TableCell>{member.number ?? EMPTY_VALUE}</TableCell>
-                  <TableCell>
-                    {entityLabels[member.entityType]}
-                    {member.ended && ' · Ended'}
-                  </TableCell>
-                  <TableCell>
-                    <SavedAlbum seriesId={id} member={member} />
-                  </TableCell>
-                </TableRow>
-              ))}
+              {list.members.map((member) => {
+                const album =
+                  member.entityType === 'release_group' ||
+                  member.entityType === 'release'
+                const destination = album
+                  ? seriesAlbumMemberDestination(id, member, list.page)
+                  : undefined
+                return (
+                  <TableRow key={`${member.entityType}:${member.relationId}`}>
+                    <TableCell>
+                      {destination ? (
+                        <DetailLink
+                          kind={destination.kind}
+                          id={destination.id}
+                          view={destination.detailView}
+                          workspaceLabel={member.title}
+                        >
+                          {member.title}
+                        </DetailLink>
+                      ) : (
+                        <a href={seriesMemberHref(member)}>{member.title}</a>
+                      )}
+                      {member.artist && (
+                        <div className="ds-muted" title={member.artist}>
+                          {member.artist}
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell>{member.number ?? EMPTY_VALUE}</TableCell>
+                    <TableCell>
+                      {entityLabels[member.entityType]}
+                      {member.ended && ' · Ended'}
+                    </TableCell>
+                    <TableCell>
+                      <AlbumMatch seriesId={id} member={member} />
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
             </TableBody>
           </Table>
         </>

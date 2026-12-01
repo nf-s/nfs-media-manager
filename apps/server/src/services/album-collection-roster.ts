@@ -9,7 +9,13 @@ import {
   discoveryOperations,
   type CatalogScopeQuery,
 } from '@repo/schemas/catalog'
-import type { SeriesMemberRosterPage } from '@repo/schemas/musicbrainz-series-directory'
+import {
+  coreSeriesAlbumMetadataKey,
+  coreSeriesCoverArtUrl,
+  coreSeriesMemberDate,
+  partialCoreAlbumDate,
+  type SeriesMemberRosterPage,
+} from '@repo/schemas/musicbrainz-series-directory'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { toIsoString } from '@/lib/media-utils'
@@ -31,6 +37,7 @@ async function rosterLocalAlbums(ids: string[], scope: CatalogScopeQuery) {
       id: mediaItem.id,
       artworkUrl: mediaItem.artworkUrl,
       releaseDate: mediaItem.releaseDate,
+      coreAlbum: sql<unknown>`${mediaItem.metadata}->${coreSeriesAlbumMetadataKey}`,
       durationSec: album.durationSec,
       source: mediaItem.sourceLabel,
       dateAdded:
@@ -81,16 +88,23 @@ async function resolveRosterRows(
       ? local?.get(member.savedAlbumId)
       : undefined
     if (!entry || !(details?.inScope ?? sourceOnlyInScope)) return []
+    const localDate = toIsoString(details?.releaseDate)
+    const partialReleaseDate = localDate
+      ? partialCoreAlbumDate(localDate, details?.coreAlbum)
+      : member.releaseDate && member.releaseDate.length < 10
+        ? member.releaseDate
+        : undefined
     return [
       {
         id: `${member.entityType}:${seriesRankMemberKey(member)}`,
         position: entry.ordinal,
         title: member.title,
         artists: member.artist ? [member.artist] : [],
-        artworkUrl: details?.artworkUrl ?? null,
-        releaseDate: toIsoString(details?.releaseDate),
+        artworkUrl: details?.artworkUrl ?? coreSeriesCoverArtUrl(member),
+        releaseDate: localDate ?? coreSeriesMemberDate(member),
+        partialReleaseDate,
         durationSec: details?.durationSec ?? null,
-        source: details?.source ?? null,
+        source: details?.source ?? 'MusicBrainz Core',
         dateAdded: toIsoString(details?.dateAdded),
         seriesMember: details
           ? member

@@ -1,4 +1,4 @@
-"""Build paginated MusicBrainz series membership from the published entity-series views."""
+"""Build paginated MusicBrainz series rosters and album membership lookups."""
 
 import argparse
 import json
@@ -24,6 +24,7 @@ MEMBERSHIP_TYPES = {
 }
 LANE = "series-members"
 PAGE_SIZE = 50
+MAX_PAGE_BYTES = 1024 * 1024
 
 
 def relationship_table(kind):
@@ -31,7 +32,8 @@ def relationship_table(kind):
 
 
 def project(db):
-    db.execute("""
+    db.execute(
+        """
       CREATE TEMP TABLE roster(
         owner INTEGER, relation_id INTEGER, kind VARCHAR, mbid VARCHAR,
         title VARCHAR, artist VARCHAR, number VARCHAR, source_order INTEGER, ended BOOLEAN
@@ -39,7 +41,8 @@ def project(db):
       CREATE TEMP TABLE numbers AS SELECT v.link, v.text_value
         FROM link_attribute_text_value v JOIN link_attribute_type t ON t.id=v.attribute_type
         WHERE t.name='number'
-    """)
+    """
+    )
     for kind, type_id in MEMBERSHIP_TYPES.items():
         owner, member = (
             ("entity0", "entity1") if kind == "work" else ("entity1", "entity0")
@@ -66,7 +69,8 @@ def project(db):
     # Local credit matching accepts different join phrases between ordered names.
     # Fold these phrases even inside artist names: overcounting possible owners
     # keeps a rank open, whereas undercounting can assign it to the wrong album.
-    db.execute(r"""
+    db.execute(
+        r"""
       CREATE TEMP MACRO folded_title(t) AS
         trim(regexp_replace(lower(t), '[[:space:]\p{Z}\x{FEFF}]+', ' ', 'g'));
       CREATE TEMP MACRO credit_key(t) AS
@@ -78,20 +82,105 @@ def project(db):
       FROM release_group g JOIN artist_credit c ON c.id=g.artist_credit
       SEMI JOIN (SELECT DISTINCT folded_title(title) title FROM roster WHERE kind='release_group') wanted
         ON folded_title(g.name)=wanted.title
-      GROUP BY folded_title(g.name), credit_key(c.name)
-    """)
+      GROUP BY folded_title(g.name), credit_key(c.name);
+      CREATE TEMP VIEW ordered_roster AS
+      SELECT *, row_number() OVER (PARTITION BY owner ORDER BY source_order, title, relation_id) AS position
+      FROM roster
+    """
+    )
+    project_albums(db)
+
+
+def project_albums(db):
+    db.execute(
+        """
+      CREATE TEMP MACRO partial_date(y, m, d) AS
+        CASE WHEN y BETWEEN 1 AND 9999 THEN printf('%04d', y) ||
+          CASE WHEN m BETWEEN 1 AND 12 THEN printf('-%02d', m) ELSE '' END ||
+          CASE WHEN m BETWEEN 1 AND 12 AND d BETWEEN 1 AND 31 THEN printf('-%02d', d) ELSE '' END
+        END;
+
+      CREATE TEMP TABLE roster_groups AS
+      SELECT DISTINCT g.id, g.gid, g.artist_credit
+      FROM release_group g SEMI JOIN roster r ON r.kind='release_group' AND r.mbid=g.gid;
+
+      CREATE TEMP TABLE roster_editions AS
+      SELECT e.id, e.gid, e.artist_credit, g.gid AS group_id, g.id AS group_key,
+             groups.id IS NOT NULL AS group_member, members.mbid IS NOT NULL AS edition_member
+      FROM release e JOIN release_group g ON g.id=e.release_group
+      LEFT JOIN roster_groups groups ON groups.id=g.id
+      LEFT JOIN (SELECT DISTINCT mbid FROM roster WHERE kind='release') members ON members.mbid=e.gid
+      WHERE groups.id IS NOT NULL OR members.mbid IS NOT NULL;
+
+      CREATE TEMP TABLE roster_edition_dates AS
+      WITH dates AS (
+        SELECT release, date_year, date_month, date_day FROM release_country
+        UNION ALL
+        SELECT release, date_year, date_month, date_day FROM release_unknown_country
+      )
+      SELECT d.release, min(struct_pack(y := d.date_year, m := d.date_month, day := d.date_day)) AS first
+      FROM dates d SEMI JOIN roster_editions e ON e.id=d.release
+      WHERE d.date_year BETWEEN 1 AND 9999
+      GROUP BY d.release;
+
+      CREATE TEMP TABLE roster_album_data AS
+      WITH editions AS (
+        SELECT e.*, d.first,
+               CASE WHEN m.cover_art_presence='present' THEN e.gid END AS cover_release
+        FROM roster_editions e LEFT JOIN roster_edition_dates d ON d.release=e.id
+        LEFT JOIN release_meta m ON m.id=e.id
+      ), group_covers AS (
+        SELECT group_key, arg_min(cover_release, struct_pack(date := first, gid := gid)) AS cover_release
+        FROM editions WHERE group_member AND cover_release IS NOT NULL GROUP BY group_key
+      )
+      SELECT 'release_group' AS kind, g.gid, g.artist_credit, NULL AS group_id,
+             partial_date(m.first_release_date_year, m.first_release_date_month, m.first_release_date_day) AS date,
+             c.cover_release
+      FROM roster_groups g LEFT JOIN release_group_meta m ON m.id=g.id
+      LEFT JOIN group_covers c ON c.group_key=g.id
+      UNION ALL
+      SELECT 'release', gid, artist_credit, group_id, partial_date(first.y, first.m, first.day), cover_release
+      FROM editions WHERE edition_member;
+
+      CREATE TEMP TABLE roster_album_credits AS
+      SELECT c.artist_credit, list(struct_pack(name := c.name, musicbrainzId := a.gid,
+                billingOrder := c.position, joinPhrase := coalesce(c.join_phrase, '')) ORDER BY c.position) AS credits
+      FROM artist_credit_name c JOIN artist a ON a.id=c.artist
+      SEMI JOIN roster_album_data r ON r.artist_credit=c.artist_credit
+      GROUP BY c.artist_credit;
+
+      CREATE TEMP VIEW album_lookup_keys AS
+      SELECT 'release_group' AS kind, gid AS mbid, NULL AS group_id FROM roster_groups
+      UNION ALL
+      SELECT 'release', gid, group_id FROM roster_editions;
+    """
+    )
+
+
+def cursor_rows(cursor):
+    while batch := cursor.fetchmany(8192):
+        yield from batch
+
+
+def record_pages(total):
+    for start in range(0, max(1, total), PAGE_SIZE):
+        yield 1 + start // PAGE_SIZE, slice(start, start + PAGE_SIZE)
 
 
 def pages(db):
     # The dump already contains the maintained order for both automatic and manual series.
-    cursor = db.execute("""
+    cursor = db.execute(
+        """
       SELECT s.gid, r.relation_id, r.kind, r.mbid, r.title, r.artist, r.number, r.source_order, r.ended,
-             coalesce(g.unambiguous, false)
-      FROM series s LEFT JOIN roster r ON r.owner=s.id
+             coalesce(g.unambiguous, false), a.date, a.group_id, a.cover_release, c.credits
+      FROM series s LEFT JOIN ordered_roster r ON r.owner=s.id
       LEFT JOIN group_credit_title g ON
         (CASE WHEN r.kind='release_group' THEN folded_title(r.title) END)=g.title AND credit_key(r.artist)=g.artist
-      ORDER BY s.gid,r.source_order,r.title,r.relation_id
-    """)
+      LEFT JOIN roster_album_data a ON a.kind=r.kind AND a.gid=r.mbid
+      LEFT JOIN roster_album_credits c ON c.artist_credit=a.artist_credit
+      ORDER BY s.gid,r.position
+    """
+    )
     fields = (
         "relationId",
         "entityType",
@@ -104,24 +193,79 @@ def pages(db):
         "uniqueCreditTitle",
     )
 
-    def rows():
-        while batch := cursor.fetchmany(8192):
-            yield from batch
-
-    for series_id, entries in groupby(rows(), lambda row: row[0]):
-        members = [
-            dict(zip(fields, row[1:], strict=True))
-            for row in entries
-            if row[1] is not None
-        ]
-        for start in range(0, max(1, len(members)), PAGE_SIZE):
+    album_fields = ("releaseDate", "groupId", "coverArtReleaseId", "artistCredits")
+    for series_id, entries in groupby(cursor_rows(cursor), lambda row: row[0]):
+        members = []
+        for row in entries:
+            if row[1] is None:
+                continue
+            member = dict(zip(fields, row[1 : 1 + len(fields)], strict=True))
+            member.update(
+                (field, value)
+                for field, value in zip(
+                    album_fields, row[1 + len(fields) :], strict=True
+                )
+                if value is not None
+            )
+            members.append(member)
+        for page, members_slice in record_pages(len(members)):
             yield dict(
                 seriesId=series_id,
                 total=len(members),
-                page=1 + start // PAGE_SIZE,
+                page=page,
                 pageSize=PAGE_SIZE,
-                members=members[start : start + PAGE_SIZE],
+                members=members[members_slice],
             )
+
+
+def album_membership_pages(db):
+    cursor = db.execute(
+        """
+      SELECT k.kind, k.mbid, k.group_id, s.gid, s.name, r.relation_id, r.number,
+             r.source_order, r.ended, 1 + (r.position-1) // ? AS roster_page
+      FROM album_lookup_keys k
+      LEFT JOIN ordered_roster r ON r.kind=k.kind AND r.mbid=k.mbid
+      LEFT JOIN series s ON s.id=r.owner
+      ORDER BY k.kind, k.mbid, s.name, s.gid, r.source_order, r.relation_id
+      """,
+        [PAGE_SIZE],
+    )
+    fields = (
+        "seriesId",
+        "seriesName",
+        "relationId",
+        "number",
+        "sourceOrder",
+        "ended",
+        "rosterPage",
+    )
+    for (kind, mbid, group_id), entries in groupby(
+        cursor_rows(cursor), lambda row: row[:3]
+    ):
+        memberships = [
+            dict(zip(fields, row[3:], strict=True))
+            for row in entries
+            if row[5] is not None
+        ]
+        for page, membership_slice in record_pages(len(memberships)):
+            value = dict(
+                entityType=kind,
+                id=mbid,
+                total=len(memberships),
+                page=page,
+                pageSize=PAGE_SIZE,
+                memberships=memberships[membership_slice],
+            )
+            if group_id is not None:
+                value["groupId"] = group_id
+            yield value
+
+
+def write_page(writer, key, page):
+    value = json.dumps(page, ensure_ascii=False, separators=(",", ":"))
+    if len(value.encode()) > MAX_PAGE_BYTES:
+        raise ValueError("Series page exceeds runtime read limit")
+    writer.add(key, value)
 
 
 def build(cache, output, source_revision):
@@ -130,13 +274,18 @@ def build(cache, output, source_revision):
         *(relationship_table(k) for k in MEMBERSHIP_TYPES),
         "series_type",
         "artist_credit",
+        "artist_credit_name",
         "link",
         "link_type",
         "link_attribute_type",
         "link_attribute_text_value",
+        "release_country",
+        "release_unknown_country",
+        "release_group_meta",
+        "release_meta",
     )
     snapshot, files = fetch_source(cache, source_revision, tables)
-    revision = f"core-series-members-{snapshot}-{source_revision[:12]}-v2"
+    revision = f"core-series-members-{snapshot}-{source_revision[:12]}-v3"
     lane = output / LANE
     lane.mkdir(parents=True, exist_ok=True)
     with (
@@ -153,22 +302,39 @@ def build(cache, output, source_revision):
             db.read_parquet(paths).create_view(table)
         project(db)
         expected = db.execute(
-            "SELECT (SELECT count(*) FROM series), count(*), count(DISTINCT (kind, relation_id)) FROM roster"
+            """
+            SELECT (SELECT count(*) FROM series), count(*), count(DISTINCT (kind, relation_id)),
+                   count(*) FILTER (WHERE kind IN ('release', 'release_group'))
+            FROM roster
+            """
         ).fetchone()
+        expected_lookups = db.execute(
+            "SELECT count(*) FROM album_lookup_keys"
+        ).fetchone()[0]
         stage = Path(temp)
         source = stage / "shards"
         source.mkdir()
         writer = ShardIndex(source)
-        series_count = member_count = 0
+        series_count = member_count = roster_pages = 0
         for page in pages(db):
-            value = json.dumps(page, ensure_ascii=False, separators=(",", ":"))
-            if len(value.encode()) > 1024 * 1024:
-                raise ValueError("Series page exceeds runtime read limit")
-            writer.add(f"series:{page['seriesId']}:{page['page']}", value)
+            write_page(writer, f"series:{page['seriesId']}:{page['page']}", page)
             series_count += page["page"] == 1
             member_count += len(page["members"])
-        if expected != (series_count, member_count, member_count):
+            roster_pages += 1
+        album_lookups = album_members = album_lookup_pages = 0
+        for page in album_membership_pages(db):
+            write_page(
+                writer,
+                f"album-series:{page['entityType']}:{page['id']}:{page['page']}",
+                page,
+            )
+            album_lookups += page["page"] == 1
+            album_members += len(page["memberships"])
+            album_lookup_pages += 1
+        if expected != (series_count, member_count, member_count, album_members):
             raise ValueError("Source counts differ from projected series memberships")
+        if album_lookups != expected_lookups:
+            raise ValueError("Source album lookup counts differ from projected albums")
         sizes = writer.finish()
         manifest = dict(
             format=1,
@@ -176,11 +342,22 @@ def build(cache, output, source_revision):
             complete=True,
             revision=revision,
             snapshotDate=snapshot,
-            source=dict(mirrorCommit=source_revision, license="CC0-1.0"),
+            source=dict(
+                mirrorCommit=source_revision,
+                license="CC0-1.0",
+                supplementaryLicense="CC-BY-NC-SA-3.0",
+                supplementaryTables=["release_group_meta", "release_meta"],
+            ),
         )
         pointer = pack_shards(source, lane, manifest, consume=True)
         pointer["coverage"] = dict(
-            series=series_count, members=member_count, pages=sizes["records"]
+            series=series_count,
+            members=member_count,
+            pages=sizes["records"],
+            rosterPages=roster_pages,
+            albumLookups=album_lookups,
+            albumMembers=album_members,
+            albumLookupPages=album_lookup_pages,
         )
         verify_entity_packs(lane, pointer, lane=LANE)
         write_pointer(lane, pointer)

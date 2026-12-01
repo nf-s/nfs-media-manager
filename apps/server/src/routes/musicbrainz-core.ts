@@ -4,6 +4,7 @@ import {
   SeriesDirectoryDetailSchema,
   SeriesDirectoryPageSchema,
   SeriesDirectoryQuerySchema,
+  SeriesAlbumMemberDetailSchema,
   SeriesMemberCountSchema,
   SeriesMembersPageSchema,
   SeriesMembersQuerySchema,
@@ -23,6 +24,7 @@ import {
 } from '@/services/musicbrainz-series-directory'
 import { readPinnedCoreAlbumDetails } from '@/services/pinned-core-album-details'
 import {
+  readPinnedSeriesAlbum,
   readPinnedSeriesMemberCount,
   readPinnedSeriesMembers,
 } from '@/services/pinned-series-members'
@@ -89,6 +91,41 @@ core.openapi(
       c,
       await readPinnedSeriesMembers(
         c.req.valid('param').id.toLowerCase(),
+        c.req.valid('query').page,
+      ),
+      200,
+    ),
+)
+core.openapi(
+  createRoute({
+    method: 'get',
+    path: '/series/{id}/members/{relationId}',
+    middleware: [authMiddleware()],
+    request: {
+      params: z.object({
+        id: z.uuid(),
+        relationId: z.coerce.number().int().positive(),
+      }),
+      query: SeriesMembersQuerySchema,
+    },
+    responses: {
+      ...rosterErrors,
+      200: {
+        description: 'Pinned album and original series relationship',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SeriesAlbumMemberDetailSchema),
+          },
+        },
+      },
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await readPinnedSeriesAlbum(
+        c.req.valid('param').id.toLowerCase(),
+        c.req.valid('param').relationId,
         c.req.valid('query').page,
       ),
       200,

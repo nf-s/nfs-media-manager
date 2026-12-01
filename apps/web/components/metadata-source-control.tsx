@@ -172,7 +172,7 @@ function TagSources({
   )
 }
 
-function SourcePopover({
+export function SourcePopover({
   name,
   inPill = false,
   workspaceHref,
