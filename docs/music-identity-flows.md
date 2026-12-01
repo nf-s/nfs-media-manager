@@ -332,7 +332,7 @@ flowchart LR
 
 ### MusicBrainz series for an album
 
-Open **View complete source list** on a MusicBrainz collection to see the source entries in order, including their supplied ranks and artist credits. The same list opens directly from the series directory. A source row can exist before the corresponding album has a local match.
+Open a saved MusicBrainz album series to see the pinned ranks, titles and artist credits in its collection. Grid, List and Table include entries whose match is still open. A linked title opens its album in the app. **Linked album** shows the match evidence, MusicBrainz source and any available Undo action. A title marked **Match open** opens the original MusicBrainz entry. The series directory also has a roster for unsaved series and other entity types.
 
 ```mermaid
 flowchart TD

@@ -55,7 +55,13 @@ export const CollectionSummarySchema = z.object({
   name: z.string(),
   sourceLinks: z.array(SourceNavigationLinkSchema).default([]),
   sources: z.array(collectionSource).optional(),
-  series: z.object({ id: z.string(), type: seriesType }).optional(),
+  series: z
+    .object({
+      id: z.string(),
+      type: seriesType,
+      entityType: z.string().optional(),
+    })
+    .optional(),
   createdAt: z.string().datetime(),
 })
 

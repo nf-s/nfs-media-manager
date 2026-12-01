@@ -86,22 +86,24 @@ export const SeriesMemberRosterPageSchema = z.object({
   pageSize: z.literal(50),
   members: z.array(SeriesMemberSchema).max(50),
 })
+export type SeriesMemberRosterPage = z.infer<
+  typeof SeriesMemberRosterPageSchema
+>
+export const SeriesMemberMatchSchema = SeriesMemberSchema.omit({
+  uniqueCreditTitle: true,
+}).extend({
+  savedAlbumId: z.string().nullable(),
+  matchId: z.string().nullable(),
+  matchReason: z.string().optional(),
+})
 export const SeriesMembersPageSchema = SeriesMemberRosterPageSchema.extend({
   revision: z.string(),
   snapshotDate: z.iso.date(),
-  members: z.array(
-    SeriesMemberSchema.omit({ uniqueCreditTitle: true }).extend({
-      savedAlbumId: z.string().nullable(),
-      matchId: z.string().nullable(),
-      matchReason: z.string().optional(),
-    }),
-  ),
+  members: z.array(SeriesMemberMatchSchema),
 })
 export const SeriesMemberCountSchema = SeriesMemberRosterPageSchema.pick({
   total: true,
 })
 export type SeriesDirectoryQuery = z.infer<typeof SeriesDirectoryQuerySchema>
 export type SeriesDirectoryDump = z.infer<typeof SeriesDirectoryDumpSchema>
-export type SeriesMember = z.infer<
-  typeof SeriesMembersPageSchema
->['members'][number]
+export type SeriesMember = z.infer<typeof SeriesMemberMatchSchema>

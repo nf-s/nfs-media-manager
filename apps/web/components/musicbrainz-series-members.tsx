@@ -10,7 +10,6 @@ import {
 } from '@tanstack/react-query'
 import { z } from 'zod'
 import {
-  SeriesMemberCountSchema,
   SeriesMembersPageSchema,
   SeriesMembersQuerySchema,
   type SeriesMember,
@@ -30,7 +29,7 @@ import { EMPTY_VALUE, formatItemCount, formatCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import { albumHref } from '@/utils/track-browse'
 import { useConfig } from './providers'
-import { SecondaryTableToolbar } from './secondary-table'
+import { SecondaryCellDetails, SecondaryTableToolbar } from './secondary-table'
 
 const entityLabels: Record<SeriesMember['entityType'], string> = {
   release_group: 'Release group',
@@ -46,29 +45,36 @@ const membersEndpoint = (id: string) =>
   `/api/v1/musicbrainz-core/series/${encodeURIComponent(id)}/members`
 const queryKey = (id: string) => ['musicbrainz-series-members', id]
 
-export function MusicBrainzSourceListLink({ id }: { id: string }) {
-  const { apiBaseUrl } = useConfig()
-  const { data } = useQuery({
-    queryKey: ['musicbrainz-series-member-count', id],
-    staleTime: 60_000,
-    retry: false,
-    queryFn: ({ signal }) =>
-      fetchApiData(
-        apiBaseUrl,
-        membersEndpoint(id) + '/count',
-        SeriesMemberCountSchema,
-        { signal },
-      ),
-  })
+export const seriesMemberHref = (member: SeriesMember) =>
+  `https://musicbrainz.org/${member.entityType.replace('_', '-')}/${member.id}`
+
+export function CollectionSeriesMatch({
+  seriesId,
+  member,
+}: {
+  seriesId: string
+  member: SeriesMember
+}) {
+  const state = member.savedAlbumId ? 'Linked album' : 'Match open'
   return (
-    <Button asChild size="md">
-      <Link href={`/collections/musicbrainz-series/${encodeURIComponent(id)}`}>
-        View complete source list
-        {data
-          ? ` (${formatItemCount(data.total, { one: 'entry', other: 'entries' })})`
-          : ''}
-      </Link>
-    </Button>
+    <SecondaryCellDetails buttonText={state} label={state}>
+      {() => (
+        <>
+          <p>{member.title}</p>
+          {member.artist && <p>{member.artist}</p>}
+          <a href={seriesMemberHref(member)}>MusicBrainz source</a>
+          {member.savedAlbumId && (
+            <p>
+              {member.matchReason ??
+                'The saved MusicBrainz release-group ID matches.'}
+            </p>
+          )}
+          {member.matchId && (
+            <UndoSeriesMatch seriesId={seriesId} matchId={member.matchId} />
+          )}
+        </>
+      )}
+    </SecondaryCellDetails>
   )
 }
 
@@ -91,7 +97,15 @@ function UndoSeriesMatch({
       )
       if (!result.undone) throw new Error('Undo was not confirmed')
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: queryKey(seriesId) }),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: queryKey(seriesId) }),
+        client.invalidateQueries({
+          queryKey: ['album-collection'],
+          predicate: ({ queryKey: key }) =>
+            key[2] === 'series-roster' && key[3] === seriesId,
+        }),
+      ]),
   })
   return (
     <Button
@@ -222,11 +236,7 @@ export function MusicBrainzSeriesMembers({ id }: { id: string }) {
               {list.members.map((member) => (
                 <TableRow key={`${member.entityType}:${member.relationId}`}>
                   <TableCell>
-                    <a
-                      href={`https://musicbrainz.org/${member.entityType.replace('_', '-')}/${member.id}`}
-                    >
-                      {member.title}
-                    </a>
+                    <a href={seriesMemberHref(member)}>{member.title}</a>
                     {member.artist && (
                       <div className="ds-muted" title={member.artist}>
                         {member.artist}

@@ -5,6 +5,7 @@ import {
   eq,
   getTableColumns,
   ilike,
+  inArray,
   or,
   sql,
 } from 'drizzle-orm'
@@ -12,6 +13,7 @@ import { alias } from 'drizzle-orm/pg-core'
 import type { SeriesDirectoryQuery } from '@repo/schemas/musicbrainz-series-directory'
 import { HTTPException } from 'hono/http-exception'
 import { db } from '@/lib/db'
+import { ServerError } from '@/lib/error'
 import {
   musicBrainzSeries as series,
   musicBrainzSeriesRelationship as edge,
@@ -69,6 +71,21 @@ export async function requireMusicBrainzSeries(id: string) {
   if (!item)
     throw new HTTPException(404, {
       message: 'Series absent from the pinned MusicBrainz catalogue',
+    })
+  return item
+}
+
+export async function requireSavedAlbumSeries(collectionId: string) {
+  const [item] = await rows().where(
+    and(
+      eq(playlist.id, collectionId),
+      inArray(series.entityType, ['release_group', 'release']),
+    ),
+  )
+  if (!item)
+    throw new ServerError({
+      statusCode: 404,
+      message: 'MusicBrainz album series collection not found',
     })
   return item
 }

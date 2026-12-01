@@ -4,6 +4,7 @@ import pg from 'pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import app from '@/app'
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
 import {
@@ -28,6 +29,18 @@ const connection = {
 const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
 const pool = new pg.Pool({ ...connection, database })
 const client = drizzle(pool, { schema })
+const session = vi.hoisted(() => vi.fn())
+vi.mock('@/env', async (load) => {
+  const { env } = await load<typeof import('@/env')>()
+  return {
+    env: {
+      ...env,
+      OWNER_EMAIL: 'fixture@example.invalid',
+      OWNER_USER_ID: undefined,
+    },
+  }
+})
+vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: session } } }))
 vi.mock('@/lib/db', () => ({
   get db() {
     return client
@@ -374,4 +387,299 @@ it('distinguishes a published empty roster from an unavailable or mismatched pac
       readPinnedSeriesMembers(award, 1),
     ),
   ).rejects.toMatchObject({ status: 409 })
+})
+
+it('serves the pinned album roster in the saved collection without changing library records', async () => {
+  const collectionId = 'saved-series-fixture'
+  const seriesId = randomUUID()
+  const verifiedAlbum = 'roster-owned-fixture'
+  const shadowAlbum = 'roster-shadow-fixture'
+  const releaseDate = new Date('2022-04-05T00:00:00.000Z')
+  const members: Roster['members'] = [
+    {
+      title: 'White Harbor',
+      artist: 'Chamber Choir feat. Guest',
+      number: '2a',
+    },
+    { title: 'A Quiet Room', artist: 'Glass Quartet', number: null },
+    { title: 'Paper Moon', artist: 'North Quartet', number: '40' },
+  ].map((row, index) => ({
+    ...row,
+    id: randomUUID(),
+    entityType: 'release_group',
+    relationId: index + 1,
+    sourceOrder: index,
+    ended: false,
+  }))
+  await client.insert(schema.musicBrainzSeries).values({
+    id: seriesId,
+    name: 'Fixture album series',
+    type: 'Release group series',
+    typeId: randomUUID(),
+    entityType: 'release_group',
+    ordering: 'Manual',
+    disambiguation: '',
+    aliases: [],
+    revision: directoryRevision,
+    snapshotDate,
+  })
+  await client.insert(schema.playlist).values([
+    {
+      id: collectionId,
+      name: 'Fixture album series',
+      kind: 'collection',
+      catalogProvider: 'musicbrainz',
+      catalogExternalId: seriesId,
+      checkedAt: new Date(),
+    },
+    {
+      id: 'wrong-provider-fixture',
+      name: 'Fixture list',
+      kind: 'collection',
+      catalogProvider: 'discogs',
+      catalogExternalId: seriesId,
+    },
+    {
+      id: 'not-album-fixture',
+      name: 'Fixture series collection',
+      kind: 'collection',
+      catalogProvider: 'musicbrainz',
+      catalogExternalId: award,
+      checkedAt: new Date(),
+    },
+  ])
+  await client.insert(schema.mediaItem).values(
+    [verifiedAlbum, shadowAlbum].map((id) => ({
+      id,
+      slug: id,
+      title: `Local title for ${id}`,
+      mediaType: 'album',
+      inLibrary: id === verifiedAlbum,
+      artworkUrl: 'https://example.invalid/artwork.jpg',
+      releaseDate,
+      sourceLabel: 'Fixture import',
+    })),
+  )
+  await client.insert(schema.album).values(
+    [verifiedAlbum, shadowAlbum].map((mediaItemId) => ({
+      mediaItemId,
+      durationSec: 2400,
+    })),
+  )
+  await client.insert(schema.playlistItem).values({
+    playlistId: collectionId,
+    mediaItemId: verifiedAlbum,
+    position: 10,
+  })
+  const first = members[0]
+  const shadow = members[2]
+  if (!first || !shadow) throw new Error('Expected fixture ranks')
+  await client.insert(schema.providerReference).values(
+    [
+      { albumId: verifiedAlbum, groupId: first.id },
+      { albumId: shadowAlbum, groupId: shadow.id },
+    ].map(({ albumId, groupId }) => ({
+      id: randomUUID(),
+      mediaItemId: albumId,
+      provider: 'musicbrainz',
+      referenceType: 'release-group',
+      externalId: groupId,
+      metadata: { verified: true },
+    })),
+  )
+  await client.insert(schema.catalogObservation).values({
+    id: randomUUID(),
+    mediaItemId: shadowAlbum,
+    targetKind: 'album',
+    targetId: shadowAlbum,
+    provider: 'musicbrainz-core',
+    operation: 'musicbrainz-core-series-import',
+  })
+
+  const roster: Roster = {
+    seriesId,
+    total: members.length,
+    page: 1,
+    pageSize: 50,
+    members,
+  }
+  const read = rosterPack(roster)
+  const get = (query = '', id = collectionId) =>
+    withAlbumCatalogue(read, () =>
+      app.request(`/api/v1/album-collections/${id}/series-members${query}`),
+    )
+  session.mockResolvedValue(null)
+  expect((await get()).status).toBe(401)
+  expect(read).not.toHaveBeenCalled()
+  session.mockResolvedValue({
+    user: { id: 'owner', email: 'fixture@example.invalid', role: 'admin' },
+    session: { id: 'session', userId: 'owner' },
+  })
+  for (const id of ['missing', 'wrong-provider-fixture', 'not-album-fixture'])
+    expect((await get('', id)).status).toBe(404)
+  expect((await get('?page=0')).status).toBe(422)
+  expect(read).not.toHaveBeenCalled()
+
+  const { readSeriesRankMatches: resolve } = await vi.importActual<
+    typeof import('@/services/musicbrainz-series-rank-matches')
+  >('@/services/musicbrainz-series-rank-matches')
+  const currentAlbums = await client.$count(schema.mediaItem)
+  const currentMemberships = await client.$count(schema.playlistItem)
+  const currentReferences = await client.$count(schema.providerReference)
+  const currentObservations = await client.$count(schema.catalogObservation)
+  await vi
+    .mocked(readSeriesRankMatches)
+    .withImplementation(resolve, async () => {
+      const response = await get()
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({
+        data: {
+          page: 1,
+          pageSize: 50,
+          total: 3,
+          sourceTotal: 3,
+          items: [
+            {
+              position: 1,
+              title: first.title,
+              artists: [first.artist],
+              artworkUrl: 'https://example.invalid/artwork.jpg',
+              releaseDate: releaseDate.toISOString(),
+              durationSec: 2400,
+              source: 'Fixture import',
+              seriesMember: {
+                ...first,
+                savedAlbumId: verifiedAlbum,
+                matchId: null,
+              },
+            },
+            {
+              position: 2,
+              title: 'A Quiet Room',
+              artists: ['Glass Quartet'],
+              durationSec: null,
+              seriesMember: { number: null, savedAlbumId: null, matchId: null },
+            },
+            {
+              position: 3,
+              seriesMember: {
+                ...shadow,
+                savedAlbumId: shadowAlbum,
+                matchId: expect.any(String),
+                matchReason: expect.stringContaining('release-group ID'),
+              },
+            },
+          ],
+        },
+      })
+      const scopes = [
+        ['?libraryScope=library', [1]],
+        ['?libraryScope=outside', [2, 3]],
+        [
+          '?libraryScope=outside&discoverySources=musicbrainz-core-series-import&discoverySourceScope=selection',
+          [3],
+        ],
+        [
+          '?libraryScope=outside&discoverySources=musicbrainz-core-series-import&discoverySourceScope=selection&discoverySourceMode=exclude',
+          [2],
+        ],
+        ['?q=feat.%20guest', [1]],
+        ['?sortBy=title', [2, 3, 1]],
+        ['?page=2', []],
+      ] satisfies [string, number[]][]
+      for (const [query, positions] of scopes)
+        expect(await (await get(query)).json()).toMatchObject({
+          data: {
+            total: query === '?page=2' ? 3 : positions.length,
+            sourceTotal: 3,
+            items: positions.map((position) => ({ position })),
+          },
+        })
+    })
+  expect(await client.$count(schema.mediaItem)).toBe(currentAlbums)
+  expect(await client.$count(schema.playlistItem)).toBe(currentMemberships)
+  expect(await client.$count(schema.providerReference)).toBe(currentReferences)
+  expect(await client.$count(schema.catalogObservation)).toBe(
+    currentObservations,
+  )
+
+  const detail = await app.request(
+    `/api/v1/album-collections/${collectionId}?includeSources=false`,
+  )
+  expect(await detail.json()).toMatchObject({
+    data: { series: { id: seriesId, entityType: 'release_group' } },
+  })
+  for (const [options, status] of [
+    [{ complete: false }, 503],
+    [{ revision: 'fixture-drift' }, 409],
+  ] satisfies [Parameters<typeof rosterPack>[1], number][])
+    expect(
+      (
+        await withAlbumCatalogue(rosterPack(roster, options), () =>
+          app.request(
+            `/api/v1/album-collections/${collectionId}/series-members`,
+          ),
+        )
+      ).status,
+    ).toBe(status)
+})
+
+it('includes individual release series in the saved collection roster', async () => {
+  const seriesId = randomUUID()
+  const collectionId = 'saved-release-series-fixture'
+  await client.insert(schema.musicBrainzSeries).values({
+    id: seriesId,
+    name: 'Fixture release series',
+    type: 'Release series',
+    typeId: randomUUID(),
+    entityType: 'release',
+    ordering: 'Manual',
+    disambiguation: '',
+    aliases: [],
+    revision: directoryRevision,
+    snapshotDate,
+  })
+  await client.insert(schema.playlist).values({
+    id: collectionId,
+    name: 'Fixture release series',
+    kind: 'collection',
+    catalogProvider: 'musicbrainz',
+    catalogExternalId: seriesId,
+    checkedAt: new Date(),
+  })
+  const member = {
+    id: randomUUID(),
+    title: 'Harbor Bells',
+    artist: 'Dusk Choir',
+    number: '5b',
+    entityType: 'release',
+    relationId: 1,
+    sourceOrder: 1,
+    ended: false,
+  } satisfies Roster['members'][number]
+  const read = rosterPack({
+    seriesId,
+    total: 1,
+    page: 1,
+    pageSize: 50,
+    members: [member],
+  })
+  session.mockResolvedValue({
+    user: { id: 'owner', email: 'fixture@example.invalid', role: 'admin' },
+    session: { id: 'session', userId: 'owner' },
+  })
+  const response = await withAlbumCatalogue(read, () =>
+    app.request(`/api/v1/album-collections/${collectionId}/series-members`),
+  )
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({
+    data: {
+      items: [
+        {
+          title: member.title,
+          seriesMember: { ...member, savedAlbumId: null, matchId: null },
+        },
+      ],
+    },
+  })
 })

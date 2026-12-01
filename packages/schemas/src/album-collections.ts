@@ -8,6 +8,11 @@ import {
   CollectionQuerySchema,
   CollectionSummarySchema,
 } from './collections'
+import {
+  SeriesMemberMatchSchema,
+  SeriesMemberRosterPageSchema,
+  SeriesMembersQuerySchema,
+} from './musicbrainz-series-directory'
 
 export const ALBUM_COLLECTION_SCAN_TASK = 'album-collection-scan'
 export const AlbumCollectionScanProvidersSchema = z.object({
@@ -107,12 +112,43 @@ export const AlbumCollectionQuerySchema = CollectionQuerySchema.extend({
 })
 export type AlbumCollectionQuery = z.infer<typeof AlbumCollectionQuerySchema>
 
+export const AlbumCollectionRosterQuerySchema = AlbumCollectionQuerySchema.omit(
+  {
+    size: true,
+    includeSources: true,
+    spotifyLink: true,
+  },
+).extend(SeriesMembersQuerySchema.shape)
+export type AlbumCollectionRosterQuery = z.infer<
+  typeof AlbumCollectionRosterQuerySchema
+>
+
 export const AlbumCollectionItemSchema = CollectionItemSchema.extend({
   artists: z.array(z.string()),
   sourceArtistCredits: MusicBrainzCoreSeriesCreditsSchema.optional(),
+  seriesMember: SeriesMemberMatchSchema.optional(),
   durationSec: z.number().int().nonnegative().nullable(),
 })
 export type AlbumCollectionItem = z.infer<typeof AlbumCollectionItemSchema>
+
+export const AlbumCollectionRosterPageSchema =
+  SeriesMemberRosterPageSchema.pick({
+    page: true,
+    pageSize: true,
+    total: true,
+  }).extend({
+    sourceTotal: SeriesMemberRosterPageSchema.shape.total,
+    items: z
+      .array(
+        AlbumCollectionItemSchema.extend({
+          seriesMember: SeriesMemberMatchSchema,
+        }),
+      )
+      .max(50),
+  })
+export type AlbumCollectionRosterPage = z.infer<
+  typeof AlbumCollectionRosterPageSchema
+>
 
 export const AlbumCollectionDetailSchema = AlbumCollectionSummarySchema.extend({
   items: PaginatedDataSchema(AlbumCollectionItemSchema),

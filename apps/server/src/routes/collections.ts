@@ -5,6 +5,8 @@ import {
   AlbumCollectionBrowseQuerySchema,
   AlbumCollectionDetailSchema,
   AlbumCollectionQuerySchema,
+  AlbumCollectionRosterPageSchema,
+  AlbumCollectionRosterQuerySchema,
   AlbumCollectionScanProvidersSchema,
   AlbumCollectionScanJobSchema,
   AlbumCollectionScanInputSchema,
@@ -36,6 +38,7 @@ import {
   queueAlbumCollectionScan,
   queueDiscogsListImport,
 } from '@/services/album-collection-scan'
+import { getAlbumCollectionRoster } from '@/services/album-collection-roster'
 import {
   countAlbumCollections,
   countFilmCollections,
@@ -178,6 +181,35 @@ export const filmCollections: OpenAPIHono<AppEnv> = createOpenAPIApp()
   )
 
 export const albumCollections: OpenAPIHono<AppEnv> = createOpenAPIApp()
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/{id}/series-members',
+      middleware: [authMiddleware()],
+      request: {
+        params: z.object({ id: z.string().min(1).max(200) }),
+        query: AlbumCollectionRosterQuerySchema,
+      },
+      responses: {
+        ...readResponses(
+          'Pinned album series members with existing local matches',
+          AlbumCollectionRosterPageSchema,
+        ),
+        404: jsonErrorResponse('MusicBrainz album series collection not found'),
+        409: jsonErrorResponse('Snapshot unavailable'),
+        503: jsonErrorResponse('Source roster unavailable'),
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await getAlbumCollectionRoster(
+          c.req.valid('param').id,
+          c.req.valid('query'),
+        ),
+        200,
+      ),
+  )
   .openapi(
     createRoute({
       method: 'post',

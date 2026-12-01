@@ -217,6 +217,7 @@ export function NestedMediaCard({
   view,
   kind,
   id,
+  href,
   title,
   artworkUrl,
   titleAction,
@@ -224,7 +225,8 @@ export function NestedMediaCard({
   subtitle,
   metadata,
   actions,
-}: Pick<DetailTarget, 'kind' | 'id'> & {
+}: ({ id: string; href?: never } | { href: string; id?: never }) & {
+  kind: DetailTarget['kind']
   view: CardView
   title: string
   titleAction?: ReactNode
@@ -235,11 +237,21 @@ export function NestedMediaCard({
   actions?: ReactNode
 }) {
   const artwork = artworkKind(kind, mediaType)
-  const titleLink = (
-    <DetailLink kind={kind} id={id} title={title}>
-      {title}
-    </DetailLink>
-  )
+  function link(children: ReactNode, artworkClass?: string) {
+    const props = artworkClass
+      ? { className: artworkClass, tabIndex: -1, 'aria-hidden': true }
+      : { title }
+    return href !== undefined ? (
+      <a {...props} href={href}>
+        {children}
+      </a>
+    ) : (
+      <DetailLink {...props} kind={kind} id={id} workspaceLabel={title}>
+        {children}
+      </DetailLink>
+    )
+  }
+  const titleLink = link(title)
   const label =
     view === 'list' ? (
       <RowTitle>{titleLink}</RowTitle>
@@ -257,18 +269,10 @@ export function NestedMediaCard({
   if (view === 'list')
     return (
       <ListRow
-        thumb={
-          <DetailLink
-            className="browse-thumb-link"
-            kind={kind}
-            id={id}
-            workspaceLabel={title}
-            tabIndex={-1}
-            aria-hidden="true"
-          >
-            <MediaThumb kind={artwork} src={artworkUrl} size={40} />
-          </DetailLink>
-        }
+        thumb={link(
+          <MediaThumb kind={artwork} src={artworkUrl} size={40} />,
+          'browse-thumb-link',
+        )}
         title={heading}
         by={subtitle}
         play={
@@ -283,18 +287,7 @@ export function NestedMediaCard({
     <Card
       art={
         <MediaArt kind={artwork} src={artworkUrl}>
-          {(image) => (
-            <DetailLink
-              className="browse-art-link"
-              kind={kind}
-              id={id}
-              workspaceLabel={title}
-              tabIndex={-1}
-              aria-hidden="true"
-            >
-              {image}
-            </DetailLink>
-          )}
+          {(image) => link(image, 'browse-art-link')}
         </MediaArt>
       }
       title={heading}

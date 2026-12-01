@@ -39,6 +39,8 @@ An independent 1,000-entry synthetic album-key workload used 1,579 reads and 321
 
 ## Core series membership
 
-Open **View complete source list** from a saved MusicBrainz album collection, or open any series from the directory. The source list shows the pinned MusicBrainz entries, including the stored rank and credit wherever supplied. Its total is independent of the linked album count and library scope. Each title links to its MusicBrainz entity. An exact verified group can link to the app album, and the app shows the evidence and Undo action for a reversible match. Opening the source list does not create albums.
+A saved MusicBrainz release or release-group series opens with its full pinned roster in the collection. Grid, List and Table show the source title, credit and rank. Search and sorting apply across the roster. **In library** restricts it to linked library albums. **Outside library** includes open matches and linked albums outside the library. The **No confirmed Spotify link** filter and its bulk lookup operate on saved collection albums. The series directory retains its own roster for any series.
+
+Select a linked title to open the local album. **Linked album** opens its matching evidence, source link and Undo action when available. An open match links directly to its MusicBrainz entity. Reading the collection uses existing matches and creates no catalogue items.
 
 The `series-members/` pack uses one key per 50-entry page, `series:<MBID>:<page>`. Its complete manifest must agree with the MusicBrainz directory's snapshot date and source revision. An empty series has an explicit first-page record. If the reader cannot find the requested page in the pinned pack, it reports the source list as unavailable. The collection's source count uses the first page without running album matching. Browsing and counting make no live MusicBrainz requests.

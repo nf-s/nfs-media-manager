@@ -695,9 +695,14 @@ async function collectionSourceDetails(
 function seriesDetails(row: {
   seriesId: string | null
   seriesType: string | null
+  seriesEntityType: string | null
 }) {
   return row.seriesId && row.seriesType
-    ? { id: row.seriesId, type: row.seriesType }
+    ? {
+        id: row.seriesId,
+        type: row.seriesType,
+        entityType: row.seriesEntityType ?? undefined,
+      }
     : undefined
 }
 
@@ -786,6 +791,7 @@ async function listCollectionBrowsePage(
       memberCount,
       seriesId: musicBrainzSeries.id,
       seriesType: musicBrainzSeries.type,
+      seriesEntityType: musicBrainzSeries.entityType,
     })
     .from(candidates)
     .leftJoin(counts, eq(counts.collectionId, candidates.id))
@@ -851,6 +857,7 @@ async function getCollectionPage<T extends SelectedFields>(
       memberCount: sql<number>`(${memberCountQuery})`.mapWith(Number),
       seriesId: musicBrainzSeries.id,
       seriesType: musicBrainzSeries.type,
+      seriesEntityType: musicBrainzSeries.entityType,
     })
     .from(playlist)
     .leftJoin(

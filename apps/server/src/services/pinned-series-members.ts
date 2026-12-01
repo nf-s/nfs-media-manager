@@ -1,5 +1,9 @@
 import type { z } from 'zod'
-import type { SeriesMembersPageSchema } from '@repo/schemas/musicbrainz-series-directory'
+import type {
+  SeriesMember,
+  SeriesMemberRosterPage,
+  SeriesMembersPageSchema,
+} from '@repo/schemas/musicbrainz-series-directory'
 import {
   readSeriesRankMatches,
   seriesRankMemberKey,
@@ -18,7 +22,20 @@ export async function readPinnedSeriesMembers(
 ): Promise<z.infer<typeof SeriesMembersPageSchema>> {
   const { series, roster, revision, snapshotDate } =
     await readPinnedSeriesRosterPage(seriesId, page)
-  const groups = roster.members.filter(
+  return {
+    ...roster,
+    revision,
+    snapshotDate,
+    members: await resolvePinnedSeriesMembers(series, roster.members, page),
+  }
+}
+
+export async function resolvePinnedSeriesMembers(
+  series: { id: string; collectionId: string | null },
+  members: SeriesMemberRosterPage['members'],
+  page: number,
+): Promise<SeriesMember[]> {
+  const groups = members.filter(
     (member) => member.entityType === 'release_group',
   )
   const groupIds = [...new Set(groups.map((member) => member.id))]
@@ -35,24 +52,18 @@ export async function readPinnedSeriesMembers(
         series.collectionId,
       )
     : undefined
-  return {
-    ...roster,
-    revision,
-    snapshotDate,
-    members: roster.members.map((member) => {
-      const group = member.entityType === 'release_group' ? member.id : null
-      const rank =
-        group && !saved.has(group)
-          ? rankMatches?.get(seriesRankMemberKey(member))
-          : undefined
-      const { uniqueCreditTitle: _uniqueCreditTitle, ...source } = member
-      return {
-        ...source,
-        savedAlbumId:
-          (group ? saved.get(group) : null) ?? rank?.albumId ?? null,
-        matchId: rank?.matchId ?? null,
-        matchReason: rank?.reason,
-      }
-    }),
-  }
+  return members.map((member) => {
+    const group = member.entityType === 'release_group' ? member.id : null
+    const rank =
+      group && !saved.has(group)
+        ? rankMatches?.get(seriesRankMemberKey(member))
+        : undefined
+    const { uniqueCreditTitle: _uniqueCreditTitle, ...source } = member
+    return {
+      ...source,
+      savedAlbumId: (group ? saved.get(group) : null) ?? rank?.albumId ?? null,
+      matchId: rank?.matchId ?? null,
+      matchReason: rank?.reason,
+    }
+  })
 }

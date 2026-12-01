@@ -3,10 +3,19 @@ import {
   QueueAlbumCollectionSpotifyJobsSchema,
   type QueueAlbumCollectionSpotifyJobs,
 } from '@repo/schemas/album-collections'
+import type { SeriesMember } from '@repo/schemas/musicbrainz-series-directory'
 
 const fixtureId = 'synthetic-album-collection'
 const jobId = 'synthetic-collection-scan'
 const count = 600
+const seriesId = '11111111-1111-4111-8111-111111111101'
+const archiveSeriesId = '11111111-1111-4111-8111-111111111103'
+const sourceAlbum = '11111111-1111-4111-8111-111111111110'
+const seriesCount = 500
+const firstSeriesTitle = 'Synthetic Source Album'
+const lastSeriesTitle = 'Last Source Album'
+const firstSeriesArtist = 'The Lantern Choir feat. Studio Quartet'
+const linkedPreviewAlbumId = 'pv-album-01'
 const date = '2025-01-01T00:00:00.000Z'
 const sources = [
   {
@@ -109,72 +118,121 @@ test('Film Collections can be filtered by their saved sources', async ({
   await expect(table.getByRole('row').nth(1)).toBeVisible()
 })
 
-test('a saved collection opens the complete ranked source roster and can undo an inferred match', async ({
-  page,
-}) => {
-  const series = '11111111-1111-4111-8111-111111111101'
-  const sourceAlbum = '11111111-1111-4111-8111-111111111110'
-  const requestedPages: number[] = []
+function seriesMember(index: number, linked: boolean): SeriesMember {
+  return {
+    relationId: index + 1,
+    entityType: 'release_group',
+    id:
+      index === 0
+        ? sourceAlbum
+        : `22222222-2222-4222-8222-${String(index).padStart(12, '0')}`,
+    title:
+      index === 0
+        ? firstSeriesTitle
+        : index === seriesCount - 1
+          ? lastSeriesTitle
+          : `Source Album ${String(index + 1).padStart(3, '0')}`,
+    artist: index === 0 ? firstSeriesArtist : 'The Studio Quartet',
+    number: index === 0 ? '2a' : String(index + 1),
+    sourceOrder: index,
+    ended: false,
+    savedAlbumId: linked ? linkedPreviewAlbumId : null,
+    matchId: linked ? 'fixture-match' : null,
+    ...(linked && { matchReason: 'Unique title and credited artist.' }),
+  }
+}
+
+async function savedSeriesFixture(page: Page) {
+  const requestedPages = new Set<number>()
+  const directoryReads: string[] = []
+  const summary = {
+    ...collection(0),
+    name: 'Synthetic Ranked Series',
+    albumCount: 1,
+    series: {
+      id: seriesId,
+      type: 'Release group series',
+      entityType: 'release_group',
+    },
+  }
   let undone = false
-  await page.route(
-    `**/api/v1/musicbrainz-core/series/${series}/members/count`,
-    (route) => route.fulfill({ json: response({ total: 51 }) }),
-  )
-  await page.route(
-    `**/api/v1/musicbrainz-core/series/${series}/members?page=*`,
-    (route) => {
-      const number = Number(
-        new URL(route.request().url()).searchParams.get('page'),
-      )
-      requestedPages.push(number)
-      const member = {
-        relationId: 1,
-        entityType: 'release_group',
-        id: sourceAlbum,
-        title: 'Synthetic Source Album',
-        artist: 'The Lantern Choir feat. Studio Quartet',
-        number: '2a',
-        sourceOrder: 1,
-        ended: false,
-        savedAlbumId: undone ? null : 'synthetic-saved-album',
-        matchId: undone ? null : 'fixture-match',
-        ...(!undone && { matchReason: 'Unique title and credited artist.' }),
-      }
+  await page.route('**/api/v1/album-collections/**', (route) => {
+    const url = new URL(route.request().url())
+    const last = url.pathname.split('/').at(-1)
+    if (last === 'browse-count')
+      return route.fulfill({ json: response({ totalCount: 1 }) })
+    if (last === 'browse-page')
       return route.fulfill({
         json: response({
-          seriesId: series,
-          total: 51,
-          page: number,
-          pageSize: 50,
-          revision: 'fixture',
-          snapshotDate: '2026-01-01',
-          members:
-            number === 1
-              ? [
-                  member,
-                  ...Array.from({ length: 49 }, (_, index) => ({
-                    ...member,
-                    relationId: index + 2,
-                    title: `Source album ${index + 2}`,
-                    savedAlbumId: null,
-                    matchId: null,
-                    matchReason: undefined,
-                  })),
-                ]
-              : [
-                  {
-                    ...member,
-                    relationId: 51,
-                    entityType: 'recording',
-                    title: 'Final source recording',
-                    number: '51',
-                    savedAlbumId: null,
-                    matchId: null,
-                    matchReason: undefined,
-                  },
-                ],
+          items: [summary],
+          page: 1,
+          size: 100,
+          hasMore: false,
         }),
       })
+    if (last === summary.id)
+      return route.fulfill({
+        json: response({
+          ...summary,
+          items: {
+            items: undone
+              ? []
+              : [
+                  {
+                    ...album(0),
+                    id: linkedPreviewAlbumId,
+                    title: 'Harbour Lights',
+                  },
+                ],
+            page: 1,
+            size: 1,
+            pageCount: undone ? 0 : 1,
+            totalCount: undone ? 0 : 1,
+          },
+        }),
+      })
+    if (last !== 'series-members') return route.fallback()
+
+    const pageNumber = Number(url.searchParams.get('page') ?? 1)
+    const pageSize = 50
+    const start = (pageNumber - 1) * pageSize
+    const query = url.searchParams.get('q')?.toLowerCase() ?? ''
+    const libraryOnly = url.searchParams.get('libraryScope') === 'library'
+    const matches = Array.from({ length: seriesCount }, (_, index) =>
+      seriesMember(index, index === 0 && !undone),
+    )
+      .filter((member) => !libraryOnly || member.savedAlbumId !== null)
+      .filter((member) =>
+        [member.title, member.artist].some((value) =>
+          value?.toLowerCase().includes(query),
+        ),
+      )
+    if (url.searchParams.get('sortBy') === 'title')
+      matches.sort((left, right) => left.title.localeCompare(right.title))
+    if (url.searchParams.get('direction') === 'desc') matches.reverse()
+
+    requestedPages.add(pageNumber)
+    return route.fulfill({
+      json: response({
+        page: pageNumber,
+        pageSize,
+        total: matches.length,
+        sourceTotal: seriesCount,
+        items: matches.slice(start, start + pageSize).map((member) => ({
+          ...album(member.sourceOrder),
+          id: `series-row-${member.relationId}`,
+          title: member.title,
+          artists: member.artist ? [member.artist] : [],
+          seriesMember: member,
+        })),
+      }),
+    })
+  })
+  await page.route(
+    `**/api/v1/musicbrainz-core/series/${seriesId}/members**`,
+    (route) => {
+      directoryReads.push(new URL(route.request().url()).pathname)
+      return route.abort()
     },
   )
   await page.route(
@@ -185,51 +243,174 @@ test('a saved collection opens the complete ranked source roster and can undo an
       return route.fulfill({ json: response({ undone: true }) })
     },
   )
+  return { directoryReads, requestedPages, summary }
+}
 
-  await page.goto('/collections?mediaType=album&libraryScope=all')
-  await page
-    .getByRole('link', { name: 'Harbour Sessions Series', exact: true })
-    .click()
-  const sourceList = page.getByRole('link', {
-    name: 'View complete source list (51 entries)',
-  })
-  await expect(page.getByText('1 linked album', { exact: true })).toBeVisible()
-  await expect(sourceList).toBeVisible()
-  expect(requestedPages).toEqual([])
-  await sourceList.click()
-  await expect(page.getByText('51 entries', { exact: true })).toBeVisible()
-  const table = page.getByRole('table', { name: 'MusicBrainz source entries' })
-  const row = table
-    .getByRole('row')
-    .filter({ hasText: 'Synthetic Source Album' })
+test('the stacked saved series shows the ranked roster and can undo an inferred match', async ({
+  page,
+}) => {
+  const { directoryReads, requestedPages, summary } =
+    await savedSeriesFixture(page)
+  await page.goto('/collections?mediaType=album')
+  await page.getByRole('link', { name: summary.name, exact: true }).click()
+  await expect(page).toHaveURL(/inspect=/)
+  await page.getByRole('button', { name: 'Table view', exact: true }).click()
+
+  const table = page.getByRole('table', { name: 'Collection albums' })
+  const row = table.getByRole('row').filter({ hasText: firstSeriesTitle })
   await expect(row.getByText('2a', { exact: true })).toBeVisible()
+  await expect(row.getByTitle(firstSeriesArtist, { exact: true })).toBeVisible()
+  const linkedAlbum = row.getByRole('link', { name: firstSeriesTitle })
+  await expect(linkedAlbum).toHaveAttribute(
+    'data-workspace-href',
+    `/albums/${linkedPreviewAlbumId}`,
+  )
+  await linkedAlbum.click()
   await expect(
-    row.getByText('The Lantern Choir feat. Studio Quartet'),
+    page.getByRole('heading', { name: 'Harbour Lights', exact: true }),
   ).toBeVisible()
+  await page.getByRole('button', { name: 'Back', exact: true }).click()
+  await expect(row).toBeVisible()
   await expect(
-    row.getByRole('link', { name: 'Synthetic Source Album' }),
+    page.getByRole('link', { name: /View complete source list/ }),
+  ).toHaveCount(0)
+  await row.getByRole('button', { name: 'Linked album', exact: true }).click()
+  await expect(
+    page.getByText('Unique title and credited artist.'),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Undo match' }).click()
+  await expect(row.getByText('Match open')).toBeVisible()
+  await expect(
+    row.getByRole('link', { name: firstSeriesTitle }),
   ).toHaveAttribute(
     'href',
     `https://musicbrainz.org/release-group/${sourceAlbum}`,
   )
+  expect(requestedPages.has(1)).toBe(true)
+  expect(directoryReads).toEqual([])
+})
+
+test('the standalone saved series reaches the end and keeps search, sort and scope', async ({
+  page,
+}) => {
+  const { directoryReads, requestedPages } = await savedSeriesFixture(page)
+  await page.goto(`/collections/${fixtureId}?mediaType=album&view=grid`)
+  const members = page.getByRole('region', {
+    name: 'Collection albums',
+    exact: true,
+  })
   await expect(
-    row.getByRole('link', { name: 'Open linked album' }),
-  ).toHaveAttribute('href', '/albums/synthetic-saved-album')
-  await expect(row.getByText('Unique title and credited artist.')).toBeVisible()
-  await row.getByRole('button', { name: 'Undo match' }).click()
-  await expect(row.getByText('Match open')).toBeVisible()
-  await expect(
-    row.getByRole('link', { name: 'Synthetic Source Album' }),
+    members.getByRole('link', { name: firstSeriesTitle }),
   ).toBeVisible()
-  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  const rank = 'Rank 2a'
+  async function expectRankVisible() {
+    const subtitle = members.getByText(`${rank} · ${firstSeriesArtist}`)
+    await expect(subtitle).toBeVisible()
+    const fits = await subtitle.evaluate((element, rank) => {
+      const text = element.firstChild
+      if (!text?.textContent?.startsWith(rank)) return false
+      const range = document.createRange()
+      range.setStart(text, 0)
+      range.setEnd(text, rank.length)
+      const bounds = range.getBoundingClientRect()
+      const clip = element.getBoundingClientRect()
+      return (
+        bounds.width > 0 &&
+        bounds.left >= clip.left &&
+        bounds.right <= clip.right
+      )
+    }, rank)
+    expect(fits).toBe(true)
+  }
+  await expectRankVisible()
+  await jumpToEnd(members)
+  const finalEntry = members.getByRole('link', { name: lastSeriesTitle })
+  await expect(finalEntry).toBeVisible()
+  await expect(members.getByText(/Rank 500\b/)).toBeVisible()
+  expect(requestedPages.has(10)).toBe(true)
+
+  await page.getByRole('button', { name: 'List view', exact: true }).click()
+  await members.evaluate((element) => element.scrollTo({ top: 0 }))
+  await expectRankVisible()
+  const search = page.getByRole('searchbox', {
+    name: 'Search collection albums',
+  })
+  await search.fill(lastSeriesTitle)
+  await expect(finalEntry).toBeVisible()
   await expect(
-    table.getByRole('link', { name: 'Final source recording' }),
-  ).toHaveAttribute('href', `https://musicbrainz.org/recording/${sourceAlbum}`)
-  await expect(page.getByText('Page 2 of 2')).toBeVisible()
+    members.getByRole('link', { name: firstSeriesTitle }),
+  ).toHaveCount(0)
   await page.reload()
-  await expect(page.getByText('Page 2 of 2')).toBeVisible()
-  await page.getByRole('button', { name: 'Previous', exact: true }).click()
-  await expect(row.getByText('Match open')).toBeVisible()
+  await expect(search).toHaveValue(lastSeriesTitle)
+  await expect(finalEntry).toBeVisible()
+  await search.clear()
+
+  await page.getByRole('button', { name: 'Table view', exact: true }).click()
+  const table = members.getByRole('table', { name: 'Collection albums' })
+  const albumSort = table.getByRole('button', { name: 'Album', exact: true })
+  await albumSort.click()
+  await expect(page).toHaveURL(/sortBy=title/)
+  await expect(table.getByRole('row').nth(1)).toContainText(lastSeriesTitle)
+
+  const filters = page.getByRole('button', { name: /^Filters(?:,|$)/ })
+  await filters.click()
+  const drawer = page.getByRole('dialog', { name: 'Filters and view' })
+  await drawer.getByRole('combobox', { name: 'Show' }).selectOption('library')
+  await drawer.getByRole('button', { name: 'Close filters' }).click()
+  await expect(page).toHaveURL(/libraryScope=library/)
+  await expect(table.getByRole('row').nth(1)).toContainText(firstSeriesTitle)
+  await expect(finalEntry).toHaveCount(0)
+  await page.reload()
+  await expect(table.getByRole('row').nth(1)).toContainText(firstSeriesTitle)
+  await expect(finalEntry).toHaveCount(0)
+
+  await filters.click()
+  await drawer.getByRole('combobox', { name: 'Show' }).selectOption('all')
+  await drawer.getByText('Spotify link', { exact: true }).click()
+  await drawer
+    .getByRole('checkbox', { name: 'No confirmed Spotify link' })
+    .check()
+  await drawer.getByRole('button', { name: 'Close filters' }).click()
+  await expect(page).toHaveURL(/spotifyLink=missing/)
+  const eligible = table.getByRole('checkbox', {
+    name: 'Select Harbour Lights',
+  })
+  await expect(eligible).toBeVisible()
+  await expect(finalEntry).toHaveCount(0)
+  await eligible.check()
+  await expect(page.getByText(/^1 selected of 1\b/)).toBeVisible()
+  expect(directoryReads).toEqual([])
+})
+
+test('the independent series directory still shows non-album source entries', async ({
+  page,
+}) => {
+  await page.route(
+    `**/api/v1/musicbrainz-core/series/${archiveSeriesId}/members?page=*`,
+    (route) =>
+      route.fulfill({
+        json: response({
+          seriesId: archiveSeriesId,
+          total: 1,
+          page: 1,
+          pageSize: 50,
+          revision: 'fixture',
+          snapshotDate: '2026-01-01',
+          members: [
+            {
+              ...seriesMember(0, false),
+              entityType: 'recording',
+              title: 'Synthetic Source Recording',
+            },
+          ],
+        }),
+      }),
+  )
+  await page.goto(`/collections/musicbrainz-series/${archiveSeriesId}`)
+  const table = page.getByRole('table', { name: 'MusicBrainz source entries' })
+  await expect(
+    table.getByRole('link', { name: 'Synthetic Source Recording' }),
+  ).toHaveAttribute('href', `https://musicbrainz.org/recording/${sourceAlbum}`)
 })
 
 const collection = (index: number) => ({
