@@ -171,6 +171,19 @@ export function CoreSectionFacts({
   items: unknown[]
 }) {
   const facts = items.flatMap((item) => {
+    if (section === 'metadata') {
+      const metadata = z
+        .object({ raw: z.record(z.string(), z.unknown()) })
+        .safeParse(item).data
+      return Object.entries(metadata?.raw ?? {}).flatMap(([key, value]) =>
+        key !== 'id' &&
+        (typeof value === 'string' ||
+          typeof value === 'number' ||
+          typeof value === 'boolean')
+          ? [{ label: key.replaceAll('_', ' '), value: String(value) }]
+          : [],
+      )
+    }
     const fact = sectionFact(section, item)
     return fact?.value ? [fact] : []
   })
