@@ -32,7 +32,10 @@ import {
   isMusicBrainzAlbumReference,
   spotifyAlbumReferenceTypes,
 } from '@/lib/album-match-identities'
-import { spotifyTrackReferenceTypes } from '@/lib/musicbrainz-reference-identities'
+import {
+  coreProvider,
+  spotifyTrackReferenceTypes,
+} from '@/lib/musicbrainz-reference-identities'
 import { readAlbumMatchRejectionsForItems } from './album-match-rejections'
 import { admitAlbumTrackMembers } from './album-track-membership'
 import { currentArtistId } from './artist-names'
@@ -44,6 +47,7 @@ import {
   resolveCoreDiscoveries,
   withCoreReferenceProvenance,
 } from './catalog-core-discoveries'
+import { coreSeriesObservation } from './musicbrainz-core-import-evidence'
 import { observeNamedArtistIdentities } from './catalog-artist-identities'
 import { reconcileArtistPair } from './catalog-artist-reconciliation'
 import {
@@ -1256,6 +1260,9 @@ export async function listCatalogObservations(
         snapshotMediaType,
       }) => ({
         ...item,
+        provider: coreSeriesObservation({ ...item, details })
+          ? coreProvider
+          : item.provider,
         ...(snapshotMediaId && snapshotMediaType
           ? {
               directResponse: {

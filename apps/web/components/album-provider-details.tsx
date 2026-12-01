@@ -4,6 +4,7 @@ import { formatCount } from '@repo/ui/lib/format'
 
 const names = {
   musicbrainz: 'MusicBrainz',
+  'musicbrainz-core': 'MusicBrainz Core',
   discogs: 'Discogs',
   lastfm: 'Last.fm',
 }
@@ -24,12 +25,14 @@ function ProviderLink({ url, children }: { url: string; children: string }) {
 /** Album information a provider returned that has no field of its own. */
 export default function AlbumProviderDetails({
   details,
+  initiallyOpen,
 }: {
   details: ProviderDetails[]
+  initiallyOpen?: boolean
 }) {
   if (!details.length) return null
   return (
-    <details className="data-disclosure">
+    <details className="data-disclosure" open={initiallyOpen}>
       <summary>More album info</summary>
       <div className="data-stack">
         {details.map((source) => (
@@ -41,7 +44,9 @@ export default function AlbumProviderDetails({
             {source.url && (
               <span>
                 <ProviderLink url={source.url}>
-                  {`Open on ${names[source.provider]}`}
+                  {source.provider === 'musicbrainz-core'
+                    ? 'Open on MusicBrainz'
+                    : `Open on ${names[source.provider]}`}
                 </ProviderLink>
               </span>
             )}

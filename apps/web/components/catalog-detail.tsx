@@ -24,6 +24,7 @@ import { addCatalogMedia, catalogDiscoveries } from '@/utils/catalog-api'
 import { invalidateManualMediaAddition } from '@/utils/manual-media-add'
 import { providerLogoUrl } from '@/utils/provider-logos'
 import { discoverySourceLabels } from '@/utils/library-scope'
+import { providerLabel } from '@/utils/field-provenance'
 import { useAnnounceLibraryAddition, useConfig } from './providers'
 import { DetailLink } from './detail-link'
 import { errorMessage } from './lastfm-sync'
@@ -164,7 +165,10 @@ function discoverySubject(
     return undefined
   const label = kind === 'artist' ? 'Open artist' : `Open ${kind}`
   const mediaType =
-    kind === 'collection' && operation === ALBUM_COLLECTION_SCAN_TASK
+    kind === 'collection' &&
+    (operation === ALBUM_COLLECTION_SCAN_TASK ||
+      operation === 'musicbrainz-core-series-import' ||
+      operation === 'musicbrainz-core-series-credit-recovery')
       ? 'album'
       : undefined
   return (
@@ -195,14 +199,14 @@ export function CatalogDiscoveries({
   return (
     <Section title="Discoveries">
       {rows.map((item) => {
-        const provider =
-          item.provider === 'lastfm'
-            ? 'Last.fm'
-            : item.provider === 'spotify'
-              ? 'Spotify'
-              : item.provider === 'tidal'
-                ? 'TIDAL'
-                : item.provider
+        const provider = [
+          'lastfm',
+          'spotify',
+          'tidal',
+          'musicbrainz-core',
+        ].includes(item.provider)
+          ? providerLabel(item.provider)
+          : item.provider
         return (
           <SourceRow
             key={item.id}
@@ -264,6 +268,20 @@ export function CatalogDiscoveries({
                         }
                       >
                         {item.responseId ? 'Open response' : 'Open job data'}
+                      </DetailLink>
+                    ) : item.provider === 'musicbrainz-core' &&
+                      item.targetKind === 'album' &&
+                      kind === 'media' ? (
+                      <DetailLink
+                        kind="album"
+                        id={id}
+                        tab="sources"
+                        view={{
+                          sourceProvider: item.provider,
+                          sourceMode: 'history',
+                        }}
+                      >
+                        Open MusicBrainz Core
                       </DetailLink>
                     ) : (
                       'Catalogue summary'

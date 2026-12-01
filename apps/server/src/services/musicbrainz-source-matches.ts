@@ -59,6 +59,10 @@ import {
   readMusicBrainzCoreStates,
 } from './musicbrainz-core-state'
 import { listStoredCoreSeries } from './musicbrainz-core-series'
+import {
+  readCoreSeriesImport,
+  savedCoreAlbumPin,
+} from './musicbrainz-core-import-evidence'
 
 const liveProvider = 'musicbrainz'
 type Lookup = NonNullable<ReturnType<typeof musicBrainzCatalogueLookup>>
@@ -185,8 +189,16 @@ export async function musicBrainzSourceMatches(scope: MusicBrainzCoreScope) {
     scope.kind === 'track' ? liveReadDate(scope.id) : null,
     scope.kind === 'album' ? listStoredCoreSeries(scope.id) : undefined,
   ])
+  const coreImport =
+    scope.kind === 'album' && !core
+      ? await readCoreSeriesImport(scope.id)
+      : null
+  const coreAlbum =
+    scope.kind === 'album' && core ? savedCoreAlbumPin(core) : coreImport
   return {
     core,
+    coreImport,
+    coreAlbum,
     ...(core &&
     core.status !== 'dismissed' &&
     coreSeries?.updatedAt === core.updatedAt &&

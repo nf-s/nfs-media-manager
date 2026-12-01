@@ -17,6 +17,7 @@ import { fetchApiData } from '@/utils/api'
 import { providerLabel } from '@/utils/field-provenance'
 import { FindMatch } from './find-match'
 import { errorMessage } from './lastfm-sync'
+import { MusicBrainzCoreAlbumData } from './musicbrainz-core-album-data'
 import { providerHref, type ProviderSourceRow } from './provider-sources'
 import { useConfig } from './providers'
 
@@ -180,6 +181,8 @@ export function useMusicBrainzSourceRows(
   const rows: ProviderSourceRow[] = []
   if (!scope) return { rows, query }
   const core = query.data?.core
+  const coreImport = query.data?.coreImport
+  const coreAlbum = query.data?.coreAlbum
   const accepted = core?.status === 'automatic' || core?.status === 'manual'
   const series = accepted ? (query.data?.coreSeries ?? []) : []
   const recording = scope.kind === 'track' ? query.data?.recording : null
@@ -223,18 +226,28 @@ export function useMusicBrainzSourceRows(
                   : coreLabel,
             url: `https://musicbrainz.org/${identity.referenceType}/${identity.externalId}`,
           }))
-      : []
+      : coreImport
+        ? [
+            {
+              provider: musicBrainzCoreProvider,
+              label: 'Release group',
+              url: `https://musicbrainz.org/release-group/${coreImport.groupId}`,
+            },
+          ]
+        : []
   rows.push({
     id: musicBrainzCoreProvider,
     label: coreLabel,
     href: providerHref(musicBrainzCoreProvider),
     identifier: accepted
       ? primary?.externalId
-      : !core
-        ? recording?.externalId
-        : undefined,
-    updatedAt: core?.updatedAt,
-    links: !core && recordingLink ? [recordingLink] : coreLinks,
+      : (coreImport?.groupId ?? (!core ? recording?.externalId : undefined)),
+    updatedAt: core?.updatedAt ?? coreImport?.updatedAt,
+    links: coreLinks.length
+      ? coreLinks
+      : !core && recordingLink
+        ? [recordingLink]
+        : [],
     identifierDetails: !core ? recordingDetails : undefined,
     match: accepted
       ? {
@@ -243,52 +256,95 @@ export function useMusicBrainzSourceRows(
         }
       : core?.status === 'dismissed'
         ? { state: 'attention', label: 'Dismissed' }
-        : recording
-          ? { state: 'never', label: 'ID known' }
-          : { state: 'attention', label: 'Needs ID' },
-    blocks: core
-      ? [
-          {
-            title: 'Match evidence',
-            content: (
-              <MatchEvidence
-                key={core.updatedAt}
-                state={core}
-                onDismiss={() =>
-                  write({
-                    ...scope,
-                    action: 'dismiss-core',
-                    updatedAt: core.updatedAt,
-                  })
-                }
-              />
-            ),
-          },
-          ...(series.length
-            ? [
-                {
-                  title: 'Collections',
-                  content: (
-                    <ul className="data-picker">
-                      {series.map(({ id, name, position }) => (
-                        <li key={id}>
-                          <a
-                            href={`https://musicbrainz.org/series/${id}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            {name}
-                          </a>
-                          {position > 0 && <> · #{position}</>}
-                        </li>
-                      ))}
-                    </ul>
-                  ),
-                },
-              ]
-            : []),
-        ]
-      : [],
+        : coreImport
+          ? { state: 'done', label: 'Imported' }
+          : recording
+            ? { state: 'never', label: 'ID known' }
+            : { state: 'attention', label: 'Needs ID' },
+    blocks: [
+      ...(core
+        ? [
+            {
+              title: 'Match evidence',
+              content: (
+                <MatchEvidence
+                  key={core.updatedAt}
+                  state={core}
+                  onDismiss={() =>
+                    write({
+                      ...scope,
+                      action: 'dismiss-core',
+                      updatedAt: core.updatedAt,
+                    })
+                  }
+                />
+              ),
+            },
+          ]
+        : coreImport
+          ? [
+              {
+                title: 'Import evidence',
+                content: (
+                  <KeyValues
+                    items={[
+                      {
+                        label: 'Source',
+                        value: 'MusicBrainz Core series import',
+                      },
+                      { label: 'Release group ID', value: coreImport.groupId },
+                      {
+                        label: 'Snapshot date',
+                        value: formatDate(coreImport.snapshotDate),
+                      },
+                      { label: 'Revision', value: coreImport.revision },
+                      {
+                        label: 'Mirror commit',
+                        value: coreImport.mirrorCommit,
+                      },
+                    ]}
+                  />
+                ),
+              },
+            ]
+          : []),
+      ...(series.length
+        ? [
+            {
+              title: 'Collections',
+              content: (
+                <ul className="data-picker">
+                  {series.map(({ id, name, position }) => (
+                    <li key={id}>
+                      <a
+                        href={`https://musicbrainz.org/series/${id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {name}
+                      </a>
+                      {position > 0 && <> · #{position}</>}
+                    </li>
+                  ))}
+                </ul>
+              ),
+            },
+          ]
+        : []),
+      ...(coreAlbum
+        ? [
+            {
+              title: 'Album data',
+              content: (
+                <MusicBrainzCoreAlbumData
+                  key={`${coreAlbum.revision}:${coreAlbum.groupId}:${coreAlbum.releaseId ?? ''}`}
+                  pin={coreAlbum}
+                />
+              ),
+            },
+          ]
+        : []),
+    ],
     findMatch: (context) => (
       <FindMatch
         scope={scope}

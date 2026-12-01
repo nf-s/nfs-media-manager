@@ -68,6 +68,22 @@ export const MusicBrainzCoreStateSchema = z.object({
 })
 export type MusicBrainzCoreState = z.infer<typeof MusicBrainzCoreStateSchema>
 
+export const MusicBrainzCoreAlbumPinSchema = z.object({
+  groupId: MusicBrainzIdSchema,
+  releaseId: MusicBrainzIdSchema.optional(),
+  revision: z.string().min(1),
+  snapshotDate: z.iso.date(),
+  mirrorCommit: z
+    .string()
+    .regex(/^[0-9a-f]{40}$/i)
+    .optional(),
+})
+export const MusicBrainzCoreAlbumImportSchema =
+  MusicBrainzCoreAlbumPinSchema.extend({ updatedAt: z.iso.datetime() })
+export type MusicBrainzCoreAlbumPin = z.infer<
+  typeof MusicBrainzCoreAlbumPinSchema
+>
+
 const MusicBrainzRecordingChoiceSchema = z.object({
   externalId: MusicBrainzIdSchema,
   manual: z.boolean().default(false),
@@ -85,6 +101,8 @@ export const MusicBrainzCoreSeriesMembershipSchema = z.object({
 
 export const MusicBrainzSourcesSchema = z.object({
   core: MusicBrainzCoreStateSchema.nullable(),
+  coreImport: MusicBrainzCoreAlbumImportSchema.nullable().optional(),
+  coreAlbum: MusicBrainzCoreAlbumPinSchema.nullable().optional(),
   coreSeries: z.array(MusicBrainzCoreSeriesMembershipSchema).optional(),
   liveRecording: MusicBrainzRecordingChoiceSchema.nullable(),
   recording: MusicBrainzRecordingIdentitySchema.nullable().optional(),

@@ -270,7 +270,9 @@ export default function MediaSources({
       (source) => source.provider === id,
     )
     const label =
-      provider?.displayName ??
+      (isAlbum && id === 'musicbrainz'
+        ? 'MusicBrainz API'
+        : provider?.displayName) ??
       collections[0]?.providerLabel ??
       (id === 'google-custom-search'
         ? 'Google Custom Search (legacy)'
@@ -354,8 +356,13 @@ export default function MediaSources({
       .map(({ current }) => current)
       .filter(Boolean)
       .join(' · ')
+    const importGroup =
+      isAlbum && id === 'musicbrainz'
+        ? musicBrainz.query.data?.coreImport?.groupId
+        : undefined
     const identifier =
       stored ||
+      importGroup ||
       (scrobbles
         ? scrobbleNamesSummary(
             scrobbles.sources.length,
@@ -380,12 +387,27 @@ export default function MediaSources({
       label,
       href: provider ? providerHref(id) : undefined,
       identifier,
-      match:
-        scrobbles && !stored
-          ? scrobbles.sources.length
-            ? { state: 'done', label: 'Matched by name' }
-            : { state: 'attention', label: 'No names linked' }
+      identifierDetails:
+        importGroup && !source?.latestSnapshot
+          ? () => (
+              <KeyValues
+                items={[
+                  {
+                    label: 'Release group ID supplied by',
+                    value: 'MusicBrainz Core',
+                  },
+                ]}
+              />
+            )
           : undefined,
+      match:
+        importGroup && !source?.latestSnapshot
+          ? { state: 'never', label: 'ID known' }
+          : scrobbles && !stored
+            ? scrobbles.sources.length
+              ? { state: 'done', label: 'Matched by name' }
+              : { state: 'attention', label: 'No names linked' }
+            : undefined,
       updatedAt:
         source?.latestSnapshot?.createdAt ?? relationshipSource?.createdAt,
       latestAttempt: source?.latestAttempt,

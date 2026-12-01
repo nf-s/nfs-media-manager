@@ -83,6 +83,10 @@ const albumId = 'album-fixture'
 const firstMbid = '11111111-1111-4111-8111-111111111111'
 const secondMbid = '22222222-2222-4222-8222-222222222222'
 const groupMbid = '33333333-3333-4333-8333-333333333333'
+const importRevision = 'core-2026-11-28-fixture-v1'
+const importSnapshotDate = '2026-11-28'
+const importMirrorCommit = '1111111111111111111111111111111111111111'
+const seriesImportSource = 'MusicBrainz Core dump'
 
 let created = false
 beforeAll(async () => {
@@ -122,6 +126,198 @@ afterAll(async () => {
   if (created) await admin.query('drop database ' + database)
   await admin.end()
   vi.unstubAllGlobals()
+})
+
+describe('MusicBrainz Core series import evidence', () => {
+  const scope = { kind: 'album', id: albumId } satisfies MusicBrainzCoreScope
+
+  async function addImportReference() {
+    await databaseClient.insert(schema.providerReference).values({
+      id: 'core-series-reference',
+      mediaItemId: albumId,
+      provider: 'musicbrainz',
+      referenceType: 'release-group',
+      externalId: groupMbid,
+      isPrimary: true,
+      metadata: {
+        verified: true,
+        source: seriesImportSource,
+        sourceRevision: importRevision,
+        snapshotDate: importSnapshotDate,
+        mirrorCommit: importMirrorCommit,
+      },
+    })
+  }
+
+  async function addImportObservation(
+    operation: string,
+    groupId = groupMbid,
+    provider = 'musicbrainz',
+  ) {
+    await databaseClient.insert(schema.catalogObservation).values({
+      id: `fixture-${operation}`,
+      mediaItemId: albumId,
+      targetKind: 'album',
+      targetId: albumId,
+      operation,
+      provider,
+      subjectKind: 'collection',
+      subjectId: 'fixture-series',
+      relationshipRole: 'collection-member',
+      importId: importRevision,
+      details: {
+        source: seriesImportSource,
+        revision: importRevision,
+        snapshotDate: importSnapshotDate,
+        mirrorCommit: importMirrorCommit,
+        groupId,
+        seriesId: firstMbid,
+        outcome: 'reuse',
+      },
+    })
+  }
+
+  const importedEvidence = {
+    groupId: groupMbid,
+    revision: importRevision,
+    snapshotDate: importSnapshotDate,
+    mirrorCommit: importMirrorCommit,
+  }
+
+  it('attributes a verified import reference to Core without making a request', async () => {
+    const { musicBrainzSourceMatches } =
+      await import('@/services/musicbrainz-source-matches')
+    await addImportReference()
+    await expect(musicBrainzSourceMatches(scope)).resolves.toMatchObject({
+      core: null,
+      coreImport: importedEvidence,
+      coreAlbum: importedEvidence,
+    })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['musicbrainz-core-series-import', 'musicbrainz'],
+    ['musicbrainz-core-series-credit-recovery', 'musicbrainz-core'],
+  ])(
+    'uses a qualifying %s observation from %s and attributes its discovery',
+    async (operation, provider) => {
+      const { musicBrainzSourceMatches } =
+        await import('@/services/musicbrainz-source-matches')
+      const { listCatalogObservations } =
+        await import('@/services/catalog-discoveries')
+      await addImportObservation(operation, groupMbid, provider)
+      await expect(musicBrainzSourceMatches(scope)).resolves.toMatchObject({
+        core: null,
+        coreImport: importedEvidence,
+        coreAlbum: importedEvidence,
+      })
+      await expect(
+        listCatalogObservations(albumId, { page: 1, size: 10 }),
+      ).resolves.toMatchObject({
+        items: [{ operation, provider: 'musicbrainz-core' }],
+      })
+      expect(request).not.toHaveBeenCalled()
+    },
+  )
+
+  it('keeps a conflicting explicit release-group choice and dismissed Core match in force', async () => {
+    const { musicBrainzSourceMatches } =
+      await import('@/services/musicbrainz-source-matches')
+    await addImportReference()
+    await databaseClient.insert(schema.providerReferenceOverride).values({
+      id: 'other-group',
+      mediaItemId: albumId,
+      provider: 'musicbrainz',
+      referenceType: 'release-group',
+      externalId: secondMbid,
+    })
+    await expect(musicBrainzSourceMatches(scope)).resolves.toMatchObject({
+      core: null,
+      coreImport: null,
+      coreAlbum: null,
+    })
+    await databaseClient.delete(schema.providerReferenceOverride)
+    await databaseClient.insert(schema.musicBrainzCoreMatch).values({
+      id: 'dismissed-import',
+      mediaItemId: albumId,
+      status: 'dismissed',
+      evidence: {
+        revision: importRevision,
+        snapshotDate: importSnapshotDate,
+        matchedBy: 'release-group',
+        identities: [
+          {
+            provider: 'musicbrainz',
+            referenceType: 'release-group',
+            externalId: groupMbid,
+          },
+        ],
+      },
+    })
+    await expect(musicBrainzSourceMatches(scope)).resolves.toMatchObject({
+      core: { status: 'dismissed' },
+      coreImport: null,
+      coreAlbum: null,
+    })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('keeps ambiguous imports and an ordinary MusicBrainz observation out of Core status', async () => {
+    const { musicBrainzSourceMatches } =
+      await import('@/services/musicbrainz-source-matches')
+    await addImportObservation('album-collection-scan', groupMbid)
+    await expect(musicBrainzSourceMatches(scope)).resolves.toMatchObject({
+      coreImport: null,
+      coreAlbum: null,
+    })
+    await addImportReference()
+    await addImportObservation('musicbrainz-core-series-import', secondMbid)
+    await expect(musicBrainzSourceMatches(scope)).resolves.toMatchObject({
+      coreImport: null,
+      coreAlbum: null,
+    })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('uses a saved manual edition and its parent instead of an older import', async () => {
+    const { musicBrainzSourceMatches } =
+      await import('@/services/musicbrainz-source-matches')
+    await addImportReference()
+    await databaseClient.insert(schema.musicBrainzCoreMatch).values({
+      id: 'manual-edition',
+      mediaItemId: albumId,
+      status: 'manual',
+      evidence: {
+        revision: 'core-manual-fixture-v2',
+        snapshotDate: '2026-11-30',
+        matchedBy: 'manual',
+        identities: [
+          {
+            provider: 'musicbrainz',
+            referenceType: 'release',
+            externalId: firstMbid,
+          },
+          {
+            provider: 'musicbrainz',
+            referenceType: 'release-group',
+            externalId: secondMbid,
+          },
+        ],
+      },
+    })
+    await expect(musicBrainzSourceMatches(scope)).resolves.toMatchObject({
+      core: { status: 'manual' },
+      coreImport: null,
+      coreAlbum: {
+        groupId: secondMbid,
+        releaseId: firstMbid,
+        revision: 'core-manual-fixture-v2',
+        snapshotDate: '2026-11-30',
+      },
+    })
+    expect(request).not.toHaveBeenCalled()
+  })
 })
 
 it('lets the owner choose a different album title and credit, retaining the edition and its parent', async () => {

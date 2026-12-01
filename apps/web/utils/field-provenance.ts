@@ -69,6 +69,7 @@ const knownProviders: Record<string, string> = {
   spotify: 'Spotify',
   lastfm: 'Last.fm',
   musicbrainz: 'MusicBrainz',
+  'musicbrainz-core': 'MusicBrainz Core',
   discogs: 'Discogs',
   rym: 'Rate Your Music',
   tmdb: 'TMDb',

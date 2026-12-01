@@ -4,7 +4,7 @@ import { SourceNavigationLinkSchema } from './tags'
 export const AlbumProviderDetailUrlSchema = SourceNavigationLinkSchema.shape.url
 
 export const AlbumProviderDetailsSchema = z.object({
-  provider: z.enum(['musicbrainz', 'discogs', 'lastfm']),
+  provider: z.enum(['musicbrainz', 'musicbrainz-core', 'discogs', 'lastfm']),
   url: AlbumProviderDetailUrlSchema.optional(),
   facts: z
     .array(z.object({ label: z.string(), value: z.string() }))

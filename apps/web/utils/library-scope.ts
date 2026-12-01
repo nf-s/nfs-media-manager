@@ -26,6 +26,8 @@ export const discoverySourceLabels = new Map([
   ['playback-recovery', 'Recently played'],
   ['album-preview', 'Album preview'],
   [ALBUM_COLLECTION_SCAN_TASK, 'Album collection scan'],
+  ['musicbrainz-core-series-import', 'Series import'],
+  ['musicbrainz-core-series-credit-recovery', 'Series import credit recovery'],
   ['match-search', 'Find match'],
   ['tidal-track-match', 'TIDAL track matching'],
   ['sonovault-track-match', 'Sonovault track matching'],
