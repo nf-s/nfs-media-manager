@@ -66,6 +66,8 @@ jobs:
     name: Unit tests and typechecks
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -86,8 +88,6 @@ jobs:
           pnpm --filter @repo/media-plugin-sdk build
           pnpm --filter @repo/server build:types
       - name: Typecheck
-        env:
-          NODE_OPTIONS: --max-old-space-size=6144
         run: |
           pnpm --filter @repo/server typecheck
           pnpm --filter web typecheck
