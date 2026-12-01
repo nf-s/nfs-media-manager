@@ -341,11 +341,15 @@ flowchart TD
     B -->|No| D{"Who claims the typed release-group ID?"}
     D -->|One compatible album| E["Show reversible link and its ID evidence"]
     D -->|Conflicting claims| F["Show the source row with Match open"]
-    D -->|No known owner| G{"Title and complete ordered artist credit unique in Core and locally?"}
+    D -->|No known owner| J{"Did this collection's pinned import identify one compatible saved album?"}
+    J -->|Yes| K["Show reversible link and its import evidence"]
+    J -->|Conflicting observations| F
+    J -->|No retained association| G{"Title and complete ordered artist credit unique in Core and locally?"}
     G -->|Yes, compatible with saved decisions| H["Show reversible link and its credit evidence"]
     G -->|No| F
     E --> I["Undo match suppresses this rank and album pairing"]
     H --> I
+    K --> I
     I --> F
 ```
 
