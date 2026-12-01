@@ -103,7 +103,7 @@ export async function getMusicBrainzSeries(id: string) {
 export function relatedSeriesRole(
   typeId: string,
   direction: 'forward' | 'reverse',
-) {
+): 'child' | 'parent' | null {
   if (typeId === 'a3af4c16-de83-4d63-b9b8-77e074c9babe')
     return direction === 'forward' ? 'child' : 'parent'
   if (typeId === '8fe04b66-fe39-40ce-a28f-76b816d3f55a')

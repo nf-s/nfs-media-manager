@@ -18,6 +18,7 @@ const indexSchema = z.object({
   id: z.uuid(),
   groupId: z.uuid().optional(),
   title: z.string(),
+  artist: z.string().nullable().optional(),
   sections: z.record(
     z.string().regex(/^[a-z]+$/),
     z.number().int().nonnegative(),
@@ -85,24 +86,46 @@ function detailLinks(items: JsonValue[]) {
   })
 }
 
+type DetailIdentity = {
+  kind: 'group' | 'edition'
+  id: string
+  title?: string
+  artist?: string | null
+}
+
 function displayDetails(
   group: JsonValue | undefined,
   links: { label: string; url: string }[],
-  title?: string,
+  identity: DetailIdentity,
 ) {
   const native = readAlbumProviderDetails('musicbrainz', group)
   const merged = new Map<string, { label: string; url: string }>()
-  for (const link of [...(native?.links ?? []), ...links]) {
+  const edition = identity.kind === 'edition'
+  const inherited = (native?.links ?? []).map((link) =>
+    edition ? { ...link, label: 'Release group · ' + link.label } : link,
+  )
+  for (const link of [...inherited, ...links]) {
     merged.set(JSON.stringify([link.label, link.url]), {
       ...link,
       label: link.label + ' · ' + new URL(link.url).hostname,
     })
   }
   return AlbumProviderDetailsSchema.parse({
-    ...native,
+    ...(edition ? {} : native),
     provider: 'musicbrainz-core',
+    url:
+      'https://musicbrainz.org/' +
+      (edition ? 'release/' : 'release-group/') +
+      identity.id,
     links: [...merged.values()],
-    facts: native?.facts ?? (title ? [{ label: 'Title', value: title }] : []),
+    facts: (!edition && native?.facts) || [
+      ...(identity.title
+        ? [{ label: 'Source title', value: identity.title }]
+        : []),
+      ...(identity.artist
+        ? [{ label: 'Source artists', value: identity.artist }]
+        : []),
+    ],
   })
 }
 
@@ -157,13 +180,35 @@ export async function readPinnedCoreAlbumDetails(
     )
       throw absent()
     if (page !== 1) throw absent()
+    const editionRow =
+      edition &&
+      isJsonRecord(edition.value) &&
+      isJsonRecord(edition.value.edition)
+        ? edition.value.edition
+        : undefined
+    const identity: DetailIdentity =
+      releaseId && editionRow
+        ? {
+            kind: 'edition',
+            id: typeof editionRow.id === 'string' ? editionRow.id : releaseId,
+            title:
+              typeof editionRow.title === 'string'
+                ? editionRow.title
+                : undefined,
+          }
+        : {
+            kind: 'group',
+            id: typeof groupRow.id === 'string' ? groupRow.id : groupId,
+            title:
+              typeof groupRow.title === 'string' ? groupRow.title : undefined,
+          }
     return {
       groupId,
       releaseId,
       revision: native.revision,
       snapshotDate: native.snapshotDate,
       record: edition ? { group: groupRow, edition: edition.value } : groupRow,
-      details: displayDetails(groupRow, []),
+      details: displayDetails(groupRow, [], identity),
       editions: [],
       nextPage: null,
       detailCoverage: 'reference-record',
@@ -276,7 +321,7 @@ export async function readPinnedCoreAlbumDetails(
     releaseId: releaseId ? selected.id : undefined,
     revision: raw.revision,
     snapshotDate: raw.snapshotDate,
-    details: displayDetails(aligned, links, selected.title),
+    details: displayDetails(aligned, links, selected),
     record: {
       index: raw.value,
       ...(current && items
