@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { gzipSync } from 'node:zlib'
 import pg from 'pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
@@ -9,6 +10,14 @@ import {
   browseMusicBrainzSeries,
   getMusicBrainzSeries,
 } from '@/services/musicbrainz-series-directory'
+import { withAlbumCatalogue } from '@/services/album-catalogue'
+import {
+  readPinnedSeriesMemberCount,
+  readPinnedSeriesMembers,
+} from '@/services/pinned-series-members'
+import { readSeriesRankMatches } from '@/services/musicbrainz-series-rank-matches'
+import type { z } from 'zod'
+import type { SeriesMemberRosterPageSchema } from '@repo/schemas/musicbrainz-series-directory'
 const database = 'series_directory_' + randomUUID().replaceAll('-', '')
 const connection = {
   host: env.DATABASE_HOST,
@@ -24,6 +33,14 @@ vi.mock('@/lib/db', () => ({
     return client
   },
 }))
+vi.mock('@/services/musicbrainz-series-rank-matches', async (load) => ({
+  ...(await load<
+    typeof import('@/services/musicbrainz-series-rank-matches')
+  >()),
+  readSeriesRankMatches: vi.fn(async () => new Map()),
+}))
+const directoryRevision = 'f'.repeat(40)
+const snapshotDate = '2026-01-01'
 const parent = randomUUID(),
   child = randomUUID(),
   award = randomUUID()
@@ -47,8 +64,8 @@ beforeAll(async () => {
       entityType: 'series',
       ordering: 'Manual',
       disambiguation: '',
-      revision: 'fixture',
-      snapshotDate: '2026-01-01',
+      revision: directoryRevision,
+      snapshotDate,
     })),
   )
   await client.insert(schema.musicBrainzSeriesRelationship).values(
@@ -132,4 +149,194 @@ it('reads both structural directions and preserves unrelated typed links indepen
       }),
     ]),
   )
+})
+
+type Roster = z.infer<typeof SeriesMemberRosterPageSchema>
+function rosterPack(
+  roster: Roster,
+  options: { complete?: boolean; revision?: string; missing?: boolean } = {},
+) {
+  const key = `series:${roster.seriesId}:${roster.page}`
+  const hash = createHash('sha256').update(key).digest('hex')
+  const compressed = gzipSync(JSON.stringify(roster))
+  const index = Buffer.from(`${hash}\t0\t${compressed.length}\n`)
+  const packHash = 'a'.repeat(64)
+  const pack = Buffer.concat([index, compressed])
+  const manifest = Buffer.from(
+    JSON.stringify({
+      format: 1,
+      complete: options.complete ?? true,
+      lane: 'series-members',
+      snapshotDate,
+      revision:
+        options.revision ??
+        `core-series-members-${snapshotDate}-${directoryRevision.slice(0, 12)}-v1`,
+      shards: options.missing
+        ? {}
+        : {
+            [hash.slice(0, 3)]: [
+              packHash,
+              0,
+              index.length,
+              index.length,
+              compressed.length,
+            ],
+          },
+    }),
+  )
+  return vi.fn<Parameters<typeof withAlbumCatalogue>[0]>(
+    async (key, _limit, range) => {
+      if (key === 'series-members/current.json') return manifest
+      if (key !== `series-members/packs/${packHash}` || !range) return null
+      return pack.subarray(range.offset, range.offset + range.length)
+    },
+  )
+}
+
+it('returns the pinned source ranks, credits and entities even when their app matches are open', async () => {
+  const collectionId = 'fixture-roster-collection'
+  const existingGroup = randomUUID()
+  const rejectedGroup = randomUUID()
+  const outsideGroup = randomUUID()
+  const releaseId = randomUUID()
+  const members: Pick<
+    Roster['members'][number],
+    'entityType' | 'id' | 'number'
+  >[] = [
+    { entityType: 'release_group', id: existingGroup, number: '2a' },
+    { entityType: 'release_group', id: rejectedGroup, number: '3' },
+    { entityType: 'release_group', id: outsideGroup, number: '04' },
+    { entityType: 'release', id: releaseId, number: null },
+    { entityType: 'recording', id: randomUUID(), number: null },
+    { entityType: 'artist', id: randomUUID(), number: null },
+    { entityType: 'work', id: randomUUID(), number: null },
+    { entityType: 'event', id: randomUUID(), number: null },
+    { entityType: 'series', id: child, number: null },
+  ]
+  const rows: Roster['members'] = members.map((row, index) => ({
+    ...row,
+    relationId: index + 1,
+    sourceOrder: index + 1,
+    title: `Synthetic title ${index + 1}`,
+    artist: index < 5 ? 'Original credit feat. Guest' : null,
+    ended: index === 8,
+  }))
+  await client.insert(schema.playlist).values({
+    id: collectionId,
+    name: 'Roster collection',
+    kind: 'collection',
+    catalogProvider: 'musicbrainz',
+    catalogExternalId: child,
+  })
+  const albums = [
+    {
+      id: 'correct-album',
+      groupId: existingGroup,
+      saved: true,
+      verified: true,
+    },
+    {
+      id: 'rejected-album',
+      groupId: rejectedGroup,
+      saved: true,
+      verified: false,
+    },
+    {
+      id: 'nonmember-album',
+      groupId: outsideGroup,
+      saved: false,
+      verified: true,
+    },
+    {
+      id: 'wrong-namespace-album',
+      groupId: outsideGroup,
+      saved: true,
+      verified: true,
+    },
+  ]
+  await client
+    .insert(schema.mediaItem)
+    .values(
+      albums.map(({ id }) => ({ id, title: id, slug: id, mediaType: 'album' })),
+    )
+  await client
+    .insert(schema.album)
+    .values(albums.map(({ id }) => ({ mediaItemId: id })))
+  await client
+    .insert(schema.playlistItem)
+    .values(
+      albums
+        .filter(({ saved }) => saved)
+        .map(({ id }) => ({ playlistId: collectionId, mediaItemId: id })),
+    )
+  await client.insert(schema.providerReference).values(
+    albums.map(({ id, groupId, verified }) => ({
+      id: 'ref-' + id,
+      mediaItemId: id,
+      provider: 'musicbrainz',
+      referenceType:
+        id === 'wrong-namespace-album' ? 'release' : 'release-group',
+      externalId: ' ' + groupId.toUpperCase() + ' ',
+      metadata: { verified },
+    })),
+  )
+  const roster = {
+    seriesId: child,
+    total: rows.length,
+    page: 1,
+    pageSize: 50,
+    members: rows,
+  } satisfies Roster
+  const read = rosterPack(roster)
+  await expect(
+    withAlbumCatalogue(read, () => readPinnedSeriesMemberCount(child)),
+  ).resolves.toEqual({ total: rows.length })
+  expect(readSeriesRankMatches).not.toHaveBeenCalled()
+  read.mockClear()
+  const result = await withAlbumCatalogue(read, () =>
+    readPinnedSeriesMembers(child, 1),
+  )
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(result.total).toBe(9)
+  expect(result.members).toEqual(
+    rows.map((row, index) => ({
+      ...row,
+      matchId: null,
+      savedAlbumId: index === 0 ? 'correct-album' : null,
+    })),
+  )
+  expect(vi.mocked(readSeriesRankMatches).mock.lastCall).toEqual([
+    child,
+    [rows[1], rows[2]],
+    1,
+  ])
+  expect(await client.select().from(schema.mediaItem)).toHaveLength(
+    albums.length,
+  )
+})
+
+it('distinguishes a published empty roster from an unavailable or mismatched pack', async () => {
+  const empty = {
+    seriesId: award,
+    total: 0,
+    page: 1,
+    pageSize: 50,
+    members: [],
+  } satisfies Roster
+  await expect(
+    withAlbumCatalogue(rosterPack(empty), () =>
+      readPinnedSeriesMembers(award, 1),
+    ),
+  ).resolves.toMatchObject({ total: 0, members: [] })
+  for (const options of [{ complete: false }, { missing: true }])
+    await expect(
+      withAlbumCatalogue(rosterPack(empty, options), () =>
+        readPinnedSeriesMembers(award, 1),
+      ),
+    ).rejects.toMatchObject({ status: 503 })
+  await expect(
+    withAlbumCatalogue(rosterPack(empty, { revision: 'fixture-drift' }), () =>
+      readPinnedSeriesMembers(award, 1),
+    ),
+  ).rejects.toMatchObject({ status: 409 })
 })

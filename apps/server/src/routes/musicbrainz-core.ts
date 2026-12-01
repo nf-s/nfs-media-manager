@@ -4,6 +4,9 @@ import {
   SeriesDirectoryDetailSchema,
   SeriesDirectoryPageSchema,
   SeriesDirectoryQuerySchema,
+  SeriesMemberCountSchema,
+  SeriesMembersPageSchema,
+  SeriesMembersQuerySchema,
 } from '@repo/schemas/musicbrainz-series-directory'
 import {
   createOpenAPIApp,
@@ -19,12 +22,78 @@ import {
   getMusicBrainzSeries,
 } from '@/services/musicbrainz-series-directory'
 import { readPinnedCoreAlbumDetails } from '@/services/pinned-core-album-details'
+import {
+  readPinnedSeriesMemberCount,
+  readPinnedSeriesMembers,
+} from '@/services/pinned-series-members'
 
 const core: OpenAPIHono<AppEnv> = createOpenAPIApp()
 const errors = {
   401: jsonErrorResponse('Unauthorized'),
   422: validationErrorResponse,
 }
+const rosterErrors = {
+  ...errors,
+  404: jsonErrorResponse('Series or page unavailable'),
+  409: jsonErrorResponse('Snapshot unavailable'),
+  503: jsonErrorResponse('Source roster unavailable'),
+}
+core.openapi(
+  createRoute({
+    method: 'get',
+    path: '/series/{id}/members/count',
+    middleware: [authMiddleware()],
+    request: { params: z.object({ id: z.uuid() }) },
+    responses: {
+      ...rosterErrors,
+      200: {
+        description: 'Count of complete MusicBrainz series membership',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SeriesMemberCountSchema),
+          },
+        },
+      },
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await readPinnedSeriesMemberCount(c.req.valid('param').id.toLowerCase()),
+      200,
+    ),
+)
+core.openapi(
+  createRoute({
+    method: 'get',
+    path: '/series/{id}/members',
+    middleware: [authMiddleware()],
+    request: {
+      params: z.object({ id: z.uuid() }),
+      query: SeriesMembersQuerySchema,
+    },
+    responses: {
+      ...rosterErrors,
+      200: {
+        description: 'Complete MusicBrainz series membership in source order',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SeriesMembersPageSchema),
+          },
+        },
+      },
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await readPinnedSeriesMembers(
+        c.req.valid('param').id.toLowerCase(),
+        c.req.valid('query').page,
+      ),
+      200,
+    ),
+)
 core.openapi(
   createRoute({
     method: 'get',

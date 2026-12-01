@@ -23,11 +23,12 @@ import { formatCount } from '@repo/ui/lib/format'
 import { useConfig } from './providers'
 import { fetchApiData } from '@/utils/api'
 import { SecondaryTableSearch, SecondaryTableToolbar } from './secondary-table'
+import { MusicBrainzSeriesMembers } from './musicbrainz-series-members'
 
 const directory = '/collections/musicbrainz-series'
 const endpoint = '/api/v1/musicbrainz-core/series'
 const collectionHref = (id: string) =>
-  '/collections/' + encodeURIComponent(id) + '?mediaType=album'
+  '/collections/' + encodeURIComponent(id) + '?mediaType=album&libraryScope=all'
 export function MusicBrainzSeriesDirectory() {
   const { apiBaseUrl } = useConfig()
   const params = useSearchParams()
@@ -236,6 +237,7 @@ export function MusicBrainzSeriesDetail({ id }: { id: string }) {
             : []),
         ]}
       />
+      <MusicBrainzSeriesMembers key={item.id} id={item.id} />
       {item.relationships.length ? (
         <Table aria-label="Related series">
           <TableHeader>

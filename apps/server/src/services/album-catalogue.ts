@@ -29,7 +29,9 @@ const manifestSchema = z.object({
   revision: z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),
   snapshotDate: z.iso.date(),
   complete: z.boolean().optional(),
-  lane: z.enum(['albums', 'core-entities', 'album-details']).optional(),
+  lane: z
+    .enum(['albums', 'core-entities', 'album-details', 'series-members'])
+    .optional(),
   // A pack holds consecutive shards. Each tuple identifies that shard's
   // sidecar and compressed members within its immutable pack.
   shards: z.record(
@@ -46,6 +48,7 @@ export type MusicBrainzCatalogueLane =
   | 'albums'
   | 'core-entities'
   | 'album-details'
+  | 'series-members'
 
 class CatalogueCache<T> {
   private bytes = 0
@@ -196,6 +199,8 @@ export function musicBrainzCatalogueBatchLookup(
     const bytes = await reader(`${directory}${pointer}`, 1024 * 1024)
     if (!bytes) throw new Error('MusicBrainz catalogue manifest is unavailable')
     const loaded = manifestSchema.parse(JSON.parse(decoder.decode(bytes)))
+    if (lane === 'series-members' && (loaded.lane !== lane || !loaded.complete))
+      throw new Error('Complete MusicBrainz series catalogue required')
     if (
       loaded.complete === false &&
       lane !== 'album-details' &&

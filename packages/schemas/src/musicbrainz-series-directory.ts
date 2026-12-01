@@ -57,5 +57,51 @@ export const SeriesDirectoryDetailSchema = SeriesDirectoryItemSchema.extend({
     }),
   ),
 })
+export const SeriesMembersQuerySchema = z.object({
+  page: SeriesDirectoryQuerySchema.shape.page,
+})
+export const SeriesMemberSchema = z.object({
+  relationId: z.number().int().positive(),
+  entityType: z.enum([
+    'release_group',
+    'release',
+    'recording',
+    'artist',
+    'work',
+    'event',
+    'series',
+  ]),
+  id: z.uuid(),
+  title: z.string(),
+  artist: z.string().nullable(),
+  number: z.string().nullable(),
+  sourceOrder: z.number().int(),
+  ended: z.boolean(),
+  uniqueCreditTitle: z.boolean().optional(),
+})
+export const SeriesMemberRosterPageSchema = z.object({
+  seriesId: z.uuid(),
+  total: z.number().int().nonnegative(),
+  page: z.number().int().positive(),
+  pageSize: z.literal(50),
+  members: z.array(SeriesMemberSchema).max(50),
+})
+export const SeriesMembersPageSchema = SeriesMemberRosterPageSchema.extend({
+  revision: z.string(),
+  snapshotDate: z.iso.date(),
+  members: z.array(
+    SeriesMemberSchema.omit({ uniqueCreditTitle: true }).extend({
+      savedAlbumId: z.string().nullable(),
+      matchId: z.string().nullable(),
+      matchReason: z.string().optional(),
+    }),
+  ),
+})
+export const SeriesMemberCountSchema = SeriesMemberRosterPageSchema.pick({
+  total: true,
+})
 export type SeriesDirectoryQuery = z.infer<typeof SeriesDirectoryQuerySchema>
 export type SeriesDirectoryDump = z.infer<typeof SeriesDirectoryDumpSchema>
+export type SeriesMember = z.infer<
+  typeof SeriesMembersPageSchema
+>['members'][number]

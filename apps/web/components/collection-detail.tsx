@@ -81,6 +81,7 @@ import BrowseToolbar, {
 import { useDetailView } from './detail-inspector-context'
 import { CatalogLibraryAction, CatalogDiscoveries } from './catalog-detail'
 import { LibraryScopePills } from './library-scope-controls'
+import { MusicBrainzSourceListLink } from './musicbrainz-series-members'
 import {
   NestedMediaCard,
   NestedMediaCards,
@@ -272,11 +273,14 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
     : FilmCollectionDetailSchema
   const queryKey = [`${mediaType}-collection`, id]
   const sources = useQuery({
-    queryKey: [...queryKey, 'sources'],
+    queryKey: [...queryKey, 'sources', catalogParams],
     queryFn: ({ signal }) =>
-      fetchApiData(apiBaseUrl, `${path}?size=1&includeSources=true`, schema, {
-        signal: detailRequestSignal(signal),
-      }),
+      fetchApiData(
+        apiBaseUrl,
+        `${path}?${new URLSearchParams({ ...catalogParams, size: '1', includeSources: 'true' })}`,
+        schema,
+        { signal: detailRequestSignal(signal) },
+      ),
     ...clientQueryDefaults,
     ...detailNetwork,
     retry: false,
@@ -766,7 +770,14 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
         kind="Collection"
         title={summary?.name ?? placeholder?.name ?? 'Collection'}
         facts={[
-          summary ? formatItemCount(collectionCount(summary), countNoun) : null,
+          summary
+            ? formatItemCount(
+                collectionCount(summary),
+                summary.series
+                  ? { one: 'linked album', other: 'linked albums' }
+                  : countNoun,
+              )
+            : null,
           summary?.series ? (
             <Link href={`/collections/musicbrainz-series/${summary.series.id}`}>
               {summary.series.type}
@@ -798,6 +809,9 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
                 kind="collection"
                 inLibrary={summary.inLibrary ?? true}
               />
+              {summary.series && (
+                <MusicBrainzSourceListLink id={summary.series.id} />
+              )}
               <DetailActionsSpacer />
               <DetailMore
                 crumb={{ title: summary.name }}

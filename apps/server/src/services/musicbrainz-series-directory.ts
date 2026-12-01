@@ -64,12 +64,17 @@ export async function browseMusicBrainzSeries({
   return { items, total: total?.n ?? 0, types, page }
 }
 
-export async function getMusicBrainzSeries(id: string) {
+export async function requireMusicBrainzSeries(id: string) {
   const [item] = await rows().where(eq(series.id, id))
   if (!item)
     throw new HTTPException(404, {
       message: 'Series absent from the pinned MusicBrainz catalogue',
     })
+  return item
+}
+
+export async function getMusicBrainzSeries(id: string) {
+  const item = await requireMusicBrainzSeries(id)
   const other = alias(series, 'related_series')
   const edges = await db
     .select({
