@@ -309,6 +309,7 @@ it('returns the pinned source ranks, credits and entities even when their app ma
     child,
     [rows[1], rows[2]],
     1,
+    collectionId,
   ])
   expect(await client.select().from(schema.mediaItem)).toHaveLength(
     albums.length,

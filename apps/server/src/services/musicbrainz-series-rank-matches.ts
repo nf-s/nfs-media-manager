@@ -4,7 +4,6 @@ import {
   readCoreSeriesArtistCredits,
 } from '@repo/schemas/album-artist-credits'
 import {
-  MusicBrainzCoreAlbumImportSchema,
   MusicBrainzIdSchema,
   type MusicBrainzCoreSelection,
 } from '@repo/schemas/musicbrainz-core'
@@ -33,6 +32,12 @@ import {
 } from '@/schemas/db'
 import { readAlbumMatchRejectionsForItems } from './album-match-rejections'
 import { coreSeriesArtistCreditEvidence } from './album-artist-credits'
+import {
+  acceptedCoreSeriesImportReference,
+  agreedCoreSeriesImportPin,
+  readCollectionImportClaims,
+  readCoreSeriesImportObservations,
+} from './musicbrainz-core-import-evidence'
 import { readMusicBrainzCoreStates } from './musicbrainz-core-state'
 import { readVerifiedCollectionAlbums } from './musicbrainz-series-saved-albums'
 import { readPinnedSeriesRosterPage } from './pinned-series-roster'
@@ -51,6 +56,8 @@ type RankMatch = { albumId: string; matchId: string; reason: string }
 const liveProvider = 'musicbrainz'
 const groupType = 'release-group'
 const exactReason = 'The saved MusicBrainz release-group ID matches.'
+const importReason =
+  'The saved MusicBrainz collection import identifies this album.'
 const creditReason = 'The title and complete artist credit match uniquely.'
 const candidateLimit = 100
 const nativeAlbumId = (groupId: string) =>
@@ -210,6 +217,7 @@ async function candidateEvidence(ids: string[]) {
             inArray(mediaItem.id, ids),
             eq(mediaItem.mediaType, 'album'),
             sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
+            sql`not exists (select 1 from catalog_media_alias r where r.alias_id = ${mediaItem.id})`,
           ),
         ),
       db
@@ -343,9 +351,16 @@ function orderedCreditMatches(candidate: Candidate, source: string) {
   return false
 }
 
-function permits(candidate: Candidate, groupId: string, exact: boolean) {
+function permits(
+  candidate: Candidate,
+  groupId: string,
+  tier: 'exact' | 'import' | 'credit',
+) {
   const { core, live, references, selection, rejections } = candidate
-  if (core?.status === 'dismissed' || (!exact && candidate.editionOfId))
+  if (
+    core?.status === 'dismissed' ||
+    (tier === 'credit' && candidate.editionOfId)
+  )
     return false
 
   const canonical = (identity: MusicBrainzCoreSelection) =>
@@ -396,6 +411,7 @@ function permits(candidate: Candidate, groupId: string, exact: boolean) {
   if (liveGroup && liveGroup !== groupId) return false
   const liveRelease = effective('release', live?.releaseId)
   const groupIds = new Set([...coreGroups, ...(liveGroup ? [liveGroup] : [])])
+  if (tier === 'import') groupIds.add(groupId)
   const coreReleases = new Set(
     coreIds
       .filter((id) => id.referenceType === 'release')
@@ -438,16 +454,7 @@ function permits(candidate: Candidate, groupId: string, exact: boolean) {
         ref.provider === coreProvider &&
         !core &&
         ref.metadata?.verified !== true &&
-        !(
-          ref.metadata?.source === 'MusicBrainz Core dump' &&
-          MusicBrainzCoreAlbumImportSchema.safeParse({
-            groupId: s.referenceType === groupType ? id : undefined,
-            revision: ref.metadata.sourceRevision ?? ref.metadata.revision,
-            snapshotDate: ref.metadata.snapshotDate,
-            mirrorCommit: ref.metadata.mirrorCommit,
-            updatedAt: ref.updatedAt.toISOString(),
-          }).success
-        )
+        !acceptedCoreSeriesImportReference(ref)
       )
         continue
       if (
@@ -467,7 +474,8 @@ function permits(candidate: Candidate, groupId: string, exact: boolean) {
   }
   if ([...groupIds].some((id) => id !== groupId)) return false
   if (!groupIds.size && (provisional || hasEdition)) return false
-  if (exact && !groupIds.size) return candidate.id === nativeAlbumId(groupId)
+  if (tier === 'exact' && !groupIds.size)
+    return candidate.id === nativeAlbumId(groupId)
   return true
 }
 
@@ -476,6 +484,7 @@ export async function readSeriesRankMatches(
   seriesId: string,
   members: readonly SeriesRankMember[],
   page: number,
+  collectionId?: string | null,
 ): Promise<Map<string, RankMatch>> {
   const ranks = members.filter(
     (member) =>
@@ -484,23 +493,42 @@ export async function readSeriesRankMatches(
   const result = new Map<string, RankMatch>()
   if (!ranks.length) return result
   const groupIds = [...new Set(ranks.map(({ id }) => id))]
-  const exact = await exactOwners(groupIds)
+  const [exact, imported] = await Promise.all([
+    exactOwners(groupIds),
+    readCollectionImportClaims(collectionId ?? null, seriesId, groupIds),
+  ])
   const text = await textOwners(
     ranks.filter(
       (member) =>
         !exact.has(member.id) &&
+        !imported.has(member.id) &&
         member.uniqueCreditTitle === true &&
         member.artist?.trim(),
     ),
   )
+  const importOwners = new Map<string, string>()
+  for (const groupId of groupIds) {
+    const claims = imported.get(groupId)
+    if (claims?.size !== 1) continue
+    const [owner] = claims.keys()
+    const exactClaims = exact.get(groupId)
+    if (
+      owner &&
+      claims.get(owner) &&
+      (!exactClaims ||
+        (exactClaims.length === 1 && exactClaims[0]?.albumId === owner))
+    )
+      importOwners.set(groupId, owner)
+  }
   const candidateIds = new Set<string>()
   for (const rows of exact.values())
     if (rows.length === 1 && rows[0]) candidateIds.add(rows[0].albumId)
   for (const rows of text.values())
     if (rows.length <= candidateLimit)
       for (const row of rows) candidateIds.add(row.albumId)
+  for (const id of importOwners.values()) candidateIds.add(id)
   if (!candidateIds.size) return result
-  const [candidates, vetoes] = await Promise.all([
+  const [candidates, vetoes, observations] = await Promise.all([
     candidateEvidence([...candidateIds]),
     db
       .select()
@@ -511,8 +539,15 @@ export async function readSeriesRankMatches(
           inArray(musicBrainzSeriesMatchVeto.groupId, groupIds),
         ),
       ),
+    readCoreSeriesImportObservations([...new Set(importOwners.values())]),
   ])
   const vetoByGroup = groupRows(vetoes, (row) => row.groupId)
+  const observationByAlbum = groupRows(
+    observations.flatMap((row) =>
+      row.albumId === null ? [] : [{ ...row, albumId: row.albumId }],
+    ),
+    (row) => row.albumId,
+  )
   for (const member of ranks) {
     const key = seriesRankMemberKey(member)
     const exactClaims = exact.get(member.id)
@@ -527,11 +562,37 @@ export async function readSeriesRankMatches(
         orderedCreditMatches(candidate, member.artist)
       )
     })
+    const exactId = exactClaims?.[0]?.albumId
+    const exactCandidate =
+      exactId === undefined ? undefined : candidates.get(exactId)
+    const importId = importOwners.get(member.id)
+    const importCandidate =
+      importId === undefined ? undefined : candidates.get(importId)
+    const creditId =
+      namedMatches.length === 1 ? namedMatches[0]?.albumId : undefined
+    const creditCandidate =
+      creditId === undefined ? undefined : candidates.get(creditId)
+    const importPin =
+      importCandidate &&
+      agreedCoreSeriesImportPin(
+        importCandidate.references.filter(
+          ({ provider }) =>
+            provider === liveProvider || provider === coreProvider,
+        ),
+        observationByAlbum.get(importCandidate.id) ?? [],
+      )
     const match =
-      exactClaims?.[0] ??
-      (namedMatches.length === 1 ? namedMatches[0] : undefined)
-    const candidate = match && candidates.get(match.albumId)
-    if (!candidate || !permits(candidate, member.id, !!exactClaims)) continue
+      exactCandidate && permits(exactCandidate, member.id, 'exact')
+        ? { candidate: exactCandidate, reason: exactReason }
+        : importCandidate &&
+            importPin?.groupId === member.id &&
+            permits(importCandidate, member.id, 'import')
+          ? { candidate: importCandidate, reason: importReason }
+          : creditCandidate && permits(creditCandidate, member.id, 'credit')
+            ? { candidate: creditCandidate, reason: creditReason }
+            : undefined
+    if (!match) continue
+    const { candidate, reason } = match
     if (
       vetoByGroup
         .get(member.id)
@@ -546,7 +607,7 @@ export async function readSeriesRankMatches(
     result.set(key, {
       albumId: candidate.id,
       matchId: matchId(seriesId, page, member, candidate.id),
-      reason: exactClaims ? exactReason : creditReason,
+      reason,
     })
   }
   return result
@@ -559,6 +620,7 @@ type ReadCurrentRank = (
 ) => Promise<{
   members: readonly SeriesRankMember[]
   verified: boolean
+  collectionId?: string | null
 }>
 
 const readCurrentRank: ReadCurrentRank = async (seriesId, page, groupId) => {
@@ -567,7 +629,11 @@ const readCurrentRank: ReadCurrentRank = async (seriesId, page, groupId) => {
     const saved = await readVerifiedCollectionAlbums(series.collectionId, [
       groupId,
     ])
-    return { members: roster.members, verified: saved.has(groupId) }
+    return {
+      members: roster.members,
+      verified: saved.has(groupId),
+      collectionId: series.collectionId,
+    }
   } catch (error) {
     if (!(error instanceof HTTPException)) throw error
     if (error.status === 404) return { members: [], verified: false }
@@ -589,7 +655,11 @@ export async function undoSeriesRankMatch(
   const parsed = token.safeParse(value)
   if (!parsed.success) return { undone: false }
   const [seriesId, page, groupId, relationId, albumId] = parsed.data
-  const { members, verified } = await readRank(seriesId, page, groupId)
+  const { members, verified, collectionId } = await readRank(
+    seriesId,
+    page,
+    groupId,
+  )
   if (verified) return { undone: false }
   const rows = members.filter(
     (member) =>
@@ -600,7 +670,12 @@ export async function undoSeriesRankMatch(
   const [row] = rows
   if (rows.length !== 1 || !row || row.relationId === undefined)
     return { undone: false }
-  const current = await readSeriesRankMatches(seriesId, [row], page)
+  const current = await readSeriesRankMatches(
+    seriesId,
+    [row],
+    page,
+    collectionId,
+  )
   if (current.get(seriesRankMemberKey(row))?.albumId !== albumId)
     return { undone: false }
   const inserted = await db

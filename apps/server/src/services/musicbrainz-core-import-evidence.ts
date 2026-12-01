@@ -1,10 +1,11 @@
-import { and, desc, eq, inArray } from 'drizzle-orm'
+import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import {
   MusicBrainzCoreAlbumImportSchema,
   MusicBrainzCoreAlbumPinSchema,
   MusicBrainzIdSchema,
   type MusicBrainzCoreState,
 } from '@repo/schemas/musicbrainz-core'
+import { z } from 'zod'
 import {
   createAlbumMatchRejectionPredicate,
   isAcceptedAlbumReference,
@@ -15,7 +16,10 @@ import {
   trustedCoreReference,
 } from '@/lib/musicbrainz-reference-identities'
 import {
+  album,
   catalogObservation,
+  playlist,
+  playlistItem,
   providerReference,
   providerReferenceOverride,
 } from '@/schemas/db'
@@ -28,6 +32,27 @@ const operations = [
   'musicbrainz-core-series-credit-recovery',
 ]
 const albumReferenceTypes = ['release-group', 'release']
+const seriesProviders = [liveProvider, coreProvider]
+const acceptedOutcome = z.enum(['reuse', 'existing', 'shadow']).optional()
+
+const observationColumns = {
+  albumId: catalogObservation.mediaItemId,
+  targetId: catalogObservation.targetId,
+  seriesId: playlist.catalogExternalId,
+  operation: catalogObservation.operation,
+  provider: catalogObservation.provider,
+  details: catalogObservation.details,
+  observedAt: catalogObservation.observedAt,
+}
+
+type ImportObservation = Pick<
+  typeof catalogObservation.$inferSelect,
+  'targetId' | 'operation' | 'provider' | 'details' | 'observedAt'
+> & { albumId: string | null; seriesId: string | null }
+type ImportReference = Pick<
+  typeof providerReference.$inferSelect,
+  'externalId' | 'referenceType' | 'isPrimary' | 'metadata' | 'updatedAt'
+>
 
 export function coreSeriesObservation(
   observation: Pick<
@@ -37,9 +62,151 @@ export function coreSeriesObservation(
 ) {
   return (
     operations.includes(observation.operation) &&
-    [liveProvider, coreProvider].includes(observation.provider) &&
+    seriesProviders.includes(observation.provider) &&
     observation.details?.source === source
   )
+}
+
+function acceptedObservation(row: ImportObservation) {
+  const { details } = row
+  const recordedSeries =
+    details?.seriesId === undefined
+      ? undefined
+      : MusicBrainzIdSchema.safeParse(details.seriesId)
+  if (
+    !coreSeriesObservation(row) ||
+    row.albumId !== row.targetId ||
+    !acceptedOutcome.safeParse(details?.outcome).success ||
+    (details?.albumId !== undefined && details.albumId !== row.albumId) ||
+    (recordedSeries &&
+      (!recordedSeries.success ||
+        (row.seriesId && recordedSeries.data !== row.seriesId)))
+  )
+    return
+  return MusicBrainzCoreAlbumImportSchema.safeParse({
+    groupId: row.details?.groupId,
+    revision: row.details?.revision,
+    snapshotDate: row.details?.snapshotDate,
+    mirrorCommit: row.details?.mirrorCommit,
+    updatedAt: row.observedAt.toISOString(),
+  }).data
+}
+
+export function acceptedCoreSeriesImportReference(ref: ImportReference) {
+  if (
+    ref.referenceType !== 'release-group' ||
+    ref.metadata?.source !== source ||
+    !trustedCoreReference({ ...ref, metadata: ref.metadata })
+  )
+    return
+  return MusicBrainzCoreAlbumImportSchema.safeParse({
+    groupId: ref.externalId.trim(),
+    revision: ref.metadata.sourceRevision ?? ref.metadata.revision,
+    snapshotDate: ref.metadata.snapshotDate,
+    mirrorCommit: ref.metadata.mirrorCommit,
+    updatedAt: ref.updatedAt.toISOString(),
+  }).data
+}
+
+export function agreedCoreSeriesImportPin(
+  references: readonly ImportReference[],
+  observations: readonly ImportObservation[],
+) {
+  const proofs = [
+    ...references.map(acceptedCoreSeriesImportReference),
+    ...observations.map(acceptedObservation),
+  ].filter((proof) => proof !== undefined)
+  const proof = proofs.sort(
+    (a, b) =>
+      b.snapshotDate.localeCompare(a.snapshotDate) ||
+      b.updatedAt.localeCompare(a.updatedAt),
+  )[0]
+  return proof && proofs.every(({ groupId }) => groupId === proof.groupId)
+    ? proof
+    : null
+}
+
+function collectionMemberObservation() {
+  return and(
+    eq(catalogObservation.targetKind, 'album'),
+    eq(catalogObservation.subjectKind, 'collection'),
+    eq(catalogObservation.relationshipRole, 'collection-member'),
+    inArray(catalogObservation.operation, operations),
+    inArray(catalogObservation.provider, seriesProviders),
+  )
+}
+
+function musicBrainzObservationCollection() {
+  return and(
+    eq(playlist.id, catalogObservation.subjectId),
+    eq(playlist.kind, 'collection'),
+    eq(playlist.catalogProvider, liveProvider),
+  )
+}
+
+export async function readCoreSeriesImportObservations(albumIds: string[]) {
+  return albumIds.length
+    ? db
+        .select(observationColumns)
+        .from(catalogObservation)
+        .leftJoin(playlist, musicBrainzObservationCollection())
+        .where(
+          and(
+            inArray(catalogObservation.mediaItemId, albumIds),
+            collectionMemberObservation(),
+          ),
+        )
+    : []
+}
+
+/** Count retained claims when detecting ambiguity. Only current members can match. */
+export async function readCollectionImportClaims(
+  collectionId: string | null,
+  seriesId: string,
+  groupIds: string[],
+) {
+  const claims = new Map<string, Map<string, boolean>>()
+  if (!collectionId || !groupIds.length) return claims
+  const rows = await db
+    .select({
+      member: playlistItem.mediaItemId,
+      ...observationColumns,
+    })
+    .from(catalogObservation)
+    .innerJoin(album, eq(album.mediaItemId, catalogObservation.targetId))
+    .innerJoin(
+      playlist,
+      and(
+        musicBrainzObservationCollection(),
+        eq(playlist.catalogExternalId, seriesId),
+      ),
+    )
+    .leftJoin(
+      playlistItem,
+      and(
+        eq(playlistItem.playlistId, playlist.id),
+        eq(playlistItem.mediaItemId, catalogObservation.targetId),
+      ),
+    )
+    .where(
+      and(
+        eq(catalogObservation.subjectId, collectionId),
+        eq(catalogObservation.mediaItemId, catalogObservation.targetId),
+        collectionMemberObservation(),
+        inArray(
+          sql`lower(btrim(${catalogObservation.details}->>'groupId'))`,
+          groupIds,
+        ),
+      ),
+    )
+  for (const row of rows) {
+    const proof = acceptedObservation(row)
+    if (!proof) continue
+    const owners = claims.get(proof.groupId) ?? new Map<string, boolean>()
+    owners.set(row.targetId, row.member !== null)
+    claims.set(proof.groupId, owners)
+  }
+  return claims
 }
 
 export function savedCoreAlbumPin(core: MusicBrainzCoreState) {
@@ -74,63 +241,14 @@ export async function readCoreSeriesImport(id: string) {
       },
       where: and(
         eq(providerReference.mediaItemId, id),
-        inArray(providerReference.provider, [liveProvider, coreProvider]),
+        inArray(providerReference.provider, seriesProviders),
         inArray(providerReference.referenceType, albumReferenceTypes),
       ),
     }),
-    db.query.catalogObservation.findMany({
-      columns: {
-        operation: true,
-        provider: true,
-        details: true,
-        observedAt: true,
-      },
-      where: and(
-        eq(catalogObservation.mediaItemId, id),
-        eq(catalogObservation.targetKind, 'album'),
-        eq(catalogObservation.subjectKind, 'collection'),
-        eq(catalogObservation.relationshipRole, 'collection-member'),
-        inArray(catalogObservation.operation, operations),
-      ),
-    }),
+    readCoreSeriesImportObservations([id]),
   ])
-  const proofs = [
-    ...references.flatMap((ref) => {
-      if (
-        ref.referenceType !== 'release-group' ||
-        ref.metadata?.source !== source ||
-        !trustedCoreReference({ ...ref, metadata: ref.metadata ?? undefined })
-      )
-        return []
-      const proof = MusicBrainzCoreAlbumImportSchema.safeParse({
-        groupId: ref.externalId.trim(),
-        revision: ref.metadata.sourceRevision ?? ref.metadata.revision,
-        snapshotDate: ref.metadata.snapshotDate,
-        mirrorCommit: ref.metadata.mirrorCommit,
-        updatedAt: ref.updatedAt.toISOString(),
-      }).data
-      return proof ? [proof] : []
-    }),
-    ...observations.flatMap((row) => {
-      if (!coreSeriesObservation(row) || row.details?.outcome === 'held')
-        return []
-      const proof = MusicBrainzCoreAlbumImportSchema.safeParse({
-        groupId: row.details?.groupId,
-        revision: row.details?.revision,
-        snapshotDate: row.details?.snapshotDate,
-        mirrorCommit: row.details?.mirrorCommit,
-        updatedAt: row.observedAt.toISOString(),
-      }).data
-      return proof ? [proof] : []
-    }),
-  ]
-  const proof = proofs.sort(
-    (a, b) =>
-      b.snapshotDate.localeCompare(a.snapshotDate) ||
-      b.updatedAt.localeCompare(a.updatedAt),
-  )[0]
-  if (!proof || proofs.some(({ groupId }) => groupId !== proof.groupId))
-    return null
+  const proof = agreedCoreSeriesImportPin(references, observations)
+  if (!proof) return null
 
   const [override, rejections] = await Promise.all([
     db.query.providerReferenceOverride.findFirst({
@@ -153,7 +271,7 @@ export async function readCoreSeriesImport(id: string) {
     externalId: `https://musicbrainz.org/release-group/${proof.groupId}`,
   }
   if (
-    [liveProvider, coreProvider].some((provider) => {
+    seriesProviders.some((provider) => {
       const rejects = createAlbumMatchRejectionPredicate(provider, rejections)
       return rejects(identity) || rejects(url)
     })

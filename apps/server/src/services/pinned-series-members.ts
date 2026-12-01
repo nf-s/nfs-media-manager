@@ -28,7 +28,12 @@ export async function readPinnedSeriesMembers(
   )
   const unmatched = groups.filter((member) => !saved.has(member.id))
   const rankMatches = unmatched.length
-    ? await readSeriesRankMatches(series.id, unmatched, page)
+    ? await readSeriesRankMatches(
+        series.id,
+        unmatched,
+        page,
+        series.collectionId,
+      )
     : undefined
   return {
     ...roster,

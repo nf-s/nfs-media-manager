@@ -404,3 +404,219 @@ it('requires a signed-in owner to undo the current rank from the API', async () 
   expect(await (await post()).json()).toMatchObject({ data: { undone: false } })
   expect(mocks.roster).toHaveBeenCalledWith(series, 1)
 })
+
+async function importCollection(seriesId: string) {
+  const id = `imported:${seriesId}`
+  await client.insert(schema.playlist).values({
+    id,
+    name: 'Fixture source collection',
+    kind: 'collection',
+    catalogProvider: 'musicbrainz',
+    catalogExternalId: seriesId,
+  })
+  return id
+}
+
+function importObservation(
+  collectionId: string,
+  albumId: string,
+  groupId: string,
+  overrides: Partial<typeof schema.catalogObservation.$inferInsert> = {},
+) {
+  return client.insert(schema.catalogObservation).values({
+    id: randomUUID(),
+    mediaItemId: albumId,
+    targetKind: 'album',
+    targetId: albumId,
+    subjectKind: 'collection',
+    subjectId: collectionId,
+    provider: 'musicbrainz-core',
+    relationshipRole: 'collection-member',
+    operation: 'musicbrainz-core-series-import',
+    importId: 'fixture',
+    ...overrides,
+    details: {
+      source: 'MusicBrainz Core dump',
+      revision: 'fixture',
+      snapshotDate: '2026-01-01',
+      mirrorCommit: '0'.repeat(40),
+      groupId,
+      ...overrides.details,
+    },
+  })
+}
+
+it('uses the scoped collection import before considering the displayed name and undoes only the rank link', async () => {
+  const member = rank('Salt Air Source Title', 'Dusk Choir', 700)
+  const seriesId = randomUUID()
+  const collectionId = await importCollection(seriesId)
+  const albumId = 'import-observation-only'
+  await putAlbum({ id: albumId, title: 'Salt Air Expanded', inLibrary: false })
+  await putAlbum({ id: 'import-name-decoy', title: member.title }, [
+    'Dusk Choir',
+  ])
+  await client
+    .insert(schema.playlistItem)
+    .values({ playlistId: collectionId, mediaItemId: albumId })
+  for (const outcome of ['reuse', 'existing', 'shadow'])
+    await importObservation(collectionId, albumId, member.id, {
+      details: { albumId, seriesId, outcome },
+    })
+  await importObservation(collectionId, albumId, randomUUID(), {
+    targetId: 'another-album',
+  })
+  const candidates = () =>
+    readSeriesRankMatches(seriesId, [member], 2, collectionId)
+  const match = (await candidates()).get(seriesRankMemberKey(member))
+  expect(match).toMatchObject({
+    albumId,
+    reason: expect.stringContaining('collection import'),
+  })
+  if (!match) throw new Error('Expected the saved collection import')
+
+  const read = async () => ({
+    members: [member],
+    verified: false,
+    collectionId,
+  })
+  await client
+    .delete(schema.playlistItem)
+    .where(eq(schema.playlistItem.playlistId, collectionId))
+  expect(await undoSeriesRankMatch(match.matchId, read)).toEqual({
+    undone: false,
+  })
+  await client
+    .insert(schema.playlistItem)
+    .values({ playlistId: collectionId, mediaItemId: albumId })
+
+  const before = await client
+    .select()
+    .from(schema.mediaItem)
+    .where(eq(schema.mediaItem.id, albumId))
+  const evidence = await client
+    .select()
+    .from(schema.catalogObservation)
+    .where(eq(schema.catalogObservation.mediaItemId, albumId))
+  const memberships = await client
+    .select()
+    .from(schema.playlistItem)
+    .where(eq(schema.playlistItem.playlistId, collectionId))
+  expect(await undoSeriesRankMatch(match.matchId, read)).toEqual({
+    undone: true,
+  })
+  expect(await undoSeriesRankMatch(match.matchId, read)).toEqual({
+    undone: false,
+  })
+  expect(await candidates()).toEqual(new Map())
+  expect(
+    await client
+      .select()
+      .from(schema.mediaItem)
+      .where(eq(schema.mediaItem.id, albumId)),
+  ).toEqual(before)
+  expect(
+    await client
+      .select()
+      .from(schema.catalogObservation)
+      .where(eq(schema.catalogObservation.mediaItemId, albumId)),
+  ).toEqual(evidence)
+  expect(
+    await client
+      .select()
+      .from(schema.playlistItem)
+      .where(eq(schema.playlistItem.playlistId, collectionId)),
+  ).toEqual(memberships)
+})
+
+it('keeps an import link open when owners, pinned identities or current decisions conflict', async () => {
+  const seriesId = randomUUID()
+  const collectionId = await importCollection(seriesId)
+  const otherCollection = await importCollection(randomUUID())
+  const competitors = rank('Import competitors', null)
+  const inconsistent = rank('Inconsistent group pins', null)
+  const wrongId = rank('Current group differs', null)
+  const rejected = rank('Rejected import group', null)
+  const manual = rank('Manual release differs', null)
+  const wrongScope = rank('Evidence from another collection', null)
+  const wrongTarget = rank('Observation has a different target', null)
+  const invalidPin = rank('Observation has an invalid pin', null)
+  const wrongDetailsAlbum = rank(
+    'Observation details name a different album',
+    null,
+  )
+  const wrongDetailsSeries = rank(
+    'Observation details name a different series',
+    null,
+  )
+  const unknownOutcome = rank('Observation has an unsupported outcome', null)
+  const held = rank('Held collection import', null)
+  const cases = [
+    competitors,
+    inconsistent,
+    wrongId,
+    rejected,
+    manual,
+    wrongScope,
+    wrongTarget,
+    invalidPin,
+    wrongDetailsAlbum,
+    wrongDetailsSeries,
+    unknownOutcome,
+    held,
+  ]
+  const overrides = new Map<
+    string,
+    Partial<typeof schema.catalogObservation.$inferInsert>
+  >([
+    [wrongScope.id, { subjectId: otherCollection }],
+    [wrongTarget.id, { targetId: 'different-target' }],
+    [invalidPin.id, { details: { snapshotDate: 'not-a-date' } }],
+    [wrongDetailsAlbum.id, { details: { albumId: 'different-target' } }],
+    [wrongDetailsSeries.id, { details: { seriesId: randomUUID() } }],
+    [unknownOutcome.id, { details: { outcome: 'unsupported' } }],
+    [held.id, { details: { outcome: 'held' } }],
+  ])
+  for (const member of cases) {
+    const albumId = member.title
+    await putAlbum({ id: albumId, title: member.title })
+    await client
+      .insert(schema.playlistItem)
+      .values({ playlistId: collectionId, mediaItemId: albumId })
+    await importObservation(
+      collectionId,
+      albumId,
+      member.id,
+      overrides.get(member.id),
+    )
+  }
+  await putAlbum({ id: 'historical-import-owner', title: 'Historical member' })
+  await importObservation(
+    collectionId,
+    'historical-import-owner',
+    competitors.id,
+  )
+  await importObservation(otherCollection, inconsistent.title, randomUUID())
+  await groupRef(wrongId.title, randomUUID())
+  await client.insert(schema.providerReferenceOverride).values({
+    id: randomUUID(),
+    mediaItemId: manual.title,
+    provider: 'musicbrainz',
+    referenceType: 'release',
+    externalId: randomUUID(),
+  })
+  await client.insert(schema.mediaOverride).values({
+    id: randomUUID(),
+    mediaItemId: rejected.title,
+    field: 'albumMatchRejection',
+    value: {
+      provider: 'musicbrainz',
+      sourceProvider: 'musicbrainz',
+      referenceType: 'release-group',
+      snapshotId: 'fixture',
+      identifier: rejected.id,
+    },
+  })
+  expect(await readSeriesRankMatches(seriesId, cases, 1, collectionId)).toEqual(
+    new Map(),
+  )
+})
