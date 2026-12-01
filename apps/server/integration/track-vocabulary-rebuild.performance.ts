@@ -1,0 +1,154 @@
+import { sql } from 'drizzle-orm'
+import { expect, it, vi } from 'vitest'
+import { createTrackPerformanceFixture } from './fixtures/track-performance'
+
+const { pool, database, logQuery, checkBudget } =
+  createTrackPerformanceFixture()
+
+vi.mock('@/lib/db', () => ({
+  get db() {
+    return database
+  },
+}))
+vi.mock('@/plugins/registry', () => ({
+  listLoadedScrapePlugins: async () => [],
+}))
+
+it('publishes Tracks suggestions from repeated recording evidence and retains a concurrent invalidation', async () => {
+  const { listBrowseFacets, refreshTrackFacetVocabularyForMaintenance } =
+    await import('@/services/browse')
+  const { recordingMbidCandidates } =
+    await import('@/services/effective-recording-mbid')
+
+  await pool.query(`
+    insert into lastfm_track_source (username, artist_key, track_key, track_media_item_id)
+    select 'fixture-listener', 'credit-' || (n % 970), 'name-' || n || '-' || alias, 'track-' || n
+    from generate_series(1, 6000) n cross join generate_series(1, 2) alias;
+    insert into lastfm_scrobble
+      (id, username, listened_at, artist_name, track_name, artist_key, track_key, track_mbid, created_at)
+    select concat('play-', n, '-', alias, '-', play), 'fixture-listener',
+      timestamp '2024-01-01' + play * interval '1 minute', 'Fixture credit',
+      'Fixture recording', 'credit-' || (n % 970), 'name-' || n || '-' || alias,
+      case when n = 2 and alias = 2 then 'fedcba00-0000-4000-8000-000000000002'
+           when n = 3 and play = 30 then 'invalid'
+           else ' ABCDEF00-0000-4000-8000-' || lpad(n::text, 12, '0') || ' ' end,
+      timestamp '2024-01-01' + play * interval '1 minute'
+    from generate_series(1, 6000) n cross join generate_series(1, 2) alias
+    cross join generate_series(1, 30) play;
+    insert into track_facet_state (singleton, builder, ready, maintenance_only)
+    values (true, current_user || ':obsolete-fixture', true, true)
+    on conflict (singleton) do update set builder = excluded.builder, ready = true,
+      maintenance_only = true, retry_after = clock_timestamp();
+    delete from track_facet_dirty;
+  `)
+  await pool.query('vacuum analyze lastfm_scrobble')
+  await pool.query('vacuum analyze lastfm_track_source')
+
+  const evidence = await checkBudget(
+    'batched Track recording evidence',
+    80_000,
+    1,
+    () => database.execute(recordingMbidCandidates(undefined)),
+  )
+  expect(evidence.rows).toHaveLength(5999)
+  const bulkTrack = evidence.rows.find((row) => row.media_item_id === 'track-3')
+  expect(bulkTrack).toMatchObject({
+    external_id: 'abcdef00-0000-4000-8000-000000000003',
+  })
+  expect(
+    (await database.execute(recordingMbidCandidates(sql`'track-3'`))).rows,
+  ).toEqual([bulkTrack])
+
+  const expireLease = () =>
+    pool.query(
+      "update track_facet_state set retry_after = clock_timestamp() - interval '1 second'",
+    )
+  const sawBuild = () =>
+    logQuery.mock.calls.some(([statement]) =>
+      statement.includes('insert into track_facet_value'),
+    )
+  const guard = await pool.connect()
+  try {
+    await guard.query(
+      "select pg_advisory_lock(hashtextextended(current_schema() || ':track_facet_vocabulary', 0))",
+    )
+    logQuery.mockClear()
+    expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(false)
+    expect(sawBuild()).toBe(false)
+  } finally {
+    await guard.query(
+      "select pg_advisory_unlock(hashtextextended(current_schema() || ':track_facet_vocabulary', 0))",
+    )
+    guard.release()
+  }
+
+  await expireLease()
+  expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(true)
+  const read = async (published: boolean) => {
+    logQuery.mockClear()
+    const rows = await listBrowseFacets('track', { q: 'musicbrainz' })
+    expect(
+      logQuery.mock.calls.some(([statement]) =>
+        statement.includes('browse_track_facet_counts'),
+      ),
+    ).toBe(!published)
+    return rows.find(
+      (row) => row.field === 'provider' && row.value === 'musicbrainz',
+    )
+  }
+  expect(await read(true)).toMatchObject({ count: 5999 })
+  await expireLease()
+  logQuery.mockClear()
+  expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(false)
+  expect(sawBuild()).toBe(false)
+
+  // Pause the publisher after its snapshot and marker delete. The bounded
+  // test-only lock lets the writer commit before the published rows are built.
+  await pool.query(`
+    insert into track_facet_dirty (transaction_id) values (txid_current());
+    create function fixture_pause_track_vocabulary() returns trigger language plpgsql
+    set lock_timeout = '10s' as $$
+    begin
+      perform pg_advisory_xact_lock(891370);
+      return null;
+    end;
+    $$;
+    create trigger fixture_pause_track_vocabulary before insert on track_facet_value
+    for each statement execute function fixture_pause_track_vocabulary();
+  `)
+  const writer = await pool.connect()
+  await writer.query('select pg_advisory_lock(891370)')
+  const publication = refreshTrackFacetVocabularyForMaintenance()
+  try {
+    await expect
+      .poll(
+        async () => {
+          const { rows } = await writer.query(`
+        select exists (select 1 from pg_stat_activity where datname = current_database()
+          and query like 'insert into track_facet_value%'
+          and pg_backend_pid() = any(pg_blocking_pids(pid))) as blocked
+      `)
+          return rows[0]?.blocked
+        },
+        { timeout: 5000 },
+      )
+      .toBe(true)
+    await writer.query(`
+      update lastfm_scrobble set track_mbid = 'fedcba00-0000-4000-8000-000000000001'
+      where id = 'play-1-1-1'
+    `)
+  } finally {
+    await writer.query('select pg_advisory_unlock(891370)')
+    writer.release()
+    await publication
+  }
+  expect(await publication).toBe(true)
+  expect(
+    (await pool.query('select count(*)::int as markers from track_facet_dirty'))
+      .rows,
+  ).toEqual([{ markers: 1 }])
+  expect(await read(false)).toMatchObject({ count: 5998 })
+  await expireLease()
+  expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(true)
+  expect(await read(true)).toMatchObject({ count: 5998 })
+})

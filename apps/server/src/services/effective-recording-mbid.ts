@@ -48,6 +48,30 @@ export function recordingMbidCandidates(
     : sql`select distinct on (media_item_id) media_item_id, external_id, updated_at
       from provider_reference_override where provider = 'musicbrainz' and reference_type = 'recording'
       order by media_item_id, created_at desc, id desc`
+  // Collapse repeated plays before the whole-library join. Keep each distinct
+  // MBID for a name so conflicting scrobble evidence still reaches the track.
+  const listening = mediaItemId
+    ? sql`select l.track_media_item_id as media_item_id, min(lower(btrim(s.track_mbid))) as external_id,
+        max(s.created_at) as updated_at
+      from lastfm_track_source l
+      join lastfm_scrobble s using (username, artist_key, track_key)
+      where s.track_mbid is not null and ${validMbid(sql`s.track_mbid`)}
+        and l.track_media_item_id = ${mediaItemId}
+      group by l.track_media_item_id
+      having count(distinct lower(btrim(s.track_mbid))) = 1`
+    : sql`with recordings as materialized (
+        select username, artist_key, track_key, lower(btrim(track_mbid)) as external_id,
+          max(created_at) as updated_at, ${validMbid(sql`track_mbid`)} as valid
+        from lastfm_scrobble
+        where track_mbid is not null
+        group by username, artist_key, track_key, track_mbid
+      )
+      select l.track_media_item_id as media_item_id,
+        min(s.external_id) filter (where s.valid) as external_id,
+        max(s.updated_at) filter (where s.valid) as updated_at
+      from recordings s join lastfm_track_source l using (username, artist_key, track_key)
+      group by l.track_media_item_id
+      having min(s.external_id) filter (where s.valid) = max(s.external_id) filter (where s.valid)`
   return sql`
     select o.media_item_id, lower(btrim(o.external_id)) as external_id, 'musicbrainz' as provider,
       true as manual, o.updated_at, 0 as precedence
@@ -84,15 +108,7 @@ export function recordingMbidCandidates(
     }
     union all
     select s.media_item_id, s.external_id, 'lastfm', false, s.updated_at, 5
-    from (
-      select l.track_media_item_id as media_item_id, min(lower(btrim(s.track_mbid))) as external_id,
-        max(s.created_at) as updated_at
-      from lastfm_track_source l
-      join lastfm_scrobble s using (username, artist_key, track_key)
-      where s.track_mbid is not null and ${validMbid(sql`s.track_mbid`)} ${scoped(sql`l.track_media_item_id`)}
-      group by l.track_media_item_id
-      having count(distinct lower(btrim(s.track_mbid))) = 1
-    ) s
+    from (${listening}) s
     where not exists (
       select from provider_reference r
       where r.media_item_id = s.media_item_id and r.provider = 'lastfm'
