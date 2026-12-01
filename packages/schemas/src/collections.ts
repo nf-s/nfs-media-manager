@@ -3,11 +3,59 @@ import { DirectionSchema, PaginationQuerySchema } from './common'
 import { SourceNavigationLinkSchema } from './tags'
 import { CatalogScopeQuerySchema } from './catalog'
 
+const sourceId = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]*$/)
+  .max(100)
+const seriesType = z.string().trim().min(1).max(100)
+
+export const CollectionBrowseFiltersSchema = z.object({
+  sources: z
+    .string()
+    .max(500)
+    .refine((value) =>
+      value.split(',').every((id) => sourceId.safeParse(id).success),
+    )
+    .optional(),
+  seriesType: seriesType.optional(),
+})
+export type CollectionBrowseFilters = z.infer<
+  typeof CollectionBrowseFiltersSchema
+>
+
+const collectionSource = z.object({
+  id: sourceId,
+  label: z.string(),
+})
+
+export const CollectionBrowseOptionsSchema = z.object({
+  sources: z.array(collectionSource),
+  seriesTypes: z.array(seriesType),
+})
+export type CollectionSource = z.infer<typeof collectionSource>
+
+export const collectionSourcesByMedia: Record<
+  'album' | 'film',
+  CollectionSource[]
+> = {
+  album: [
+    { id: 'musicbrainz-core', label: 'MusicBrainz Core' },
+    { id: 'musicbrainz', label: 'MusicBrainz live' },
+    { id: 'discogs', label: 'Discogs' },
+  ],
+  film: [
+    { id: 'tmdb', label: 'TMDb' },
+    { id: 'nfo', label: 'NFO' },
+  ],
+}
+
 export const CollectionSummarySchema = z.object({
   inLibrary: z.boolean().optional(),
   id: z.string(),
   name: z.string(),
   sourceLinks: z.array(SourceNavigationLinkSchema).default([]),
+  sources: z.array(collectionSource).optional(),
+  series: z.object({ id: z.string(), type: seriesType }).optional(),
   createdAt: z.string().datetime(),
 })
 

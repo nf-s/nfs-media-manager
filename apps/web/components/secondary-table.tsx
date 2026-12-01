@@ -356,11 +356,13 @@ export function SecondaryHeaderFilter({
   label,
   active = false,
   disabled = false,
+  onOpenChange,
   children,
 }: {
   label: string
   active?: boolean
   disabled?: boolean
+  onOpenChange?: (open: boolean) => void
   children: ReactNode
 }) {
   const id = useId()
@@ -425,7 +427,11 @@ export function SecondaryHeaderFilter({
         role="dialog"
         aria-label={`Filter ${label}`}
         className="secondary-header-filter-popover"
-        onToggle={(event) => setOpen(event.newState === 'open')}
+        onToggle={(event) => {
+          const next = event.newState === 'open'
+          setOpen(next)
+          onOpenChange?.(next)
+        }}
       >
         {children}
       </div>
@@ -500,12 +506,14 @@ export function SecondaryColumnFilter<Value extends string>(
 export function SecondaryTableToolbar({
   search,
   filters,
+  filterPanel,
   count,
   columns,
   libraryScope,
 }: {
   search?: ReactNode
   filters?: ReactNode
+  filterPanel?: { count: number; controls: ReactNode }
   count?: ReactNode
   columns?: ReactNode
   libraryScope?: LibraryScopeControl
@@ -542,21 +550,30 @@ export function SecondaryTableToolbar({
       document.removeEventListener('keydown', onKeyDown)
     }
   }, [])
-  if (!search && !filters && count == null && !columns && !libraryScope)
+  if (
+    !search &&
+    !filters &&
+    !filterPanel &&
+    count == null &&
+    !columns &&
+    !libraryScope
+  )
     return null
   return (
     <Toolbar ref={toolbar}>
       {search}
       {filters}
-      {libraryScope && (
-        <>
-          <LibraryScopeToggle {...libraryScope} />
-          <BrowseFilterPanel
-            count={libraryScopeFilterCount(libraryScope.value)}
-          >
-            <LibraryScopeSections {...libraryScope} />
-          </BrowseFilterPanel>
-        </>
+      {libraryScope && <LibraryScopeToggle {...libraryScope} />}
+      {(libraryScope || filterPanel) && (
+        <BrowseFilterPanel
+          count={
+            (libraryScope ? libraryScopeFilterCount(libraryScope.value) : 0) +
+            (filterPanel?.count ?? 0)
+          }
+        >
+          {libraryScope && <LibraryScopeSections {...libraryScope} />}
+          {filterPanel?.controls}
+        </BrowseFilterPanel>
       )}
       {count != null && <ToolbarCount>{count}</ToolbarCount>}
       {columns && <ToolbarEnd>{columns}</ToolbarEnd>}

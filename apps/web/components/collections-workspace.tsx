@@ -6,6 +6,8 @@ import { ReadButton } from '@/components/read-button'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { useDeferredValue, useState } from 'react'
+import { queryOptions, useQuery } from '@tanstack/react-query'
+import { Filter } from 'lucide-react'
 import { BrowseCountSchema } from '@repo/schemas/browse'
 import {
   AlbumCollectionBrowsePageSchema,
@@ -15,10 +17,16 @@ import {
   FilmCollectionBrowsePageSchema,
   type FilmCollectionBrowseSort,
 } from '@repo/schemas/film-collections'
+import {
+  CollectionBrowseFiltersSchema,
+  CollectionBrowseOptionsSchema,
+  collectionSourcesByMedia,
+} from '@repo/schemas/collections'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { EmptyValue } from '@repo/ui/components/ds/pill'
-import { PageHead } from '@repo/ui/components/ds/toolbar'
+import { FilterLine, PageHead, Select } from '@repo/ui/components/ds/toolbar'
 import { formatCount, formatDate, formatItemCount } from '@repo/ui/lib/format'
+import { Button } from '@repo/ui/components/ui/button'
 import {
   TableBody,
   TableCell,
@@ -41,18 +49,113 @@ import { fetchApiData } from '@/utils/api'
 import { useConfig } from './providers'
 import {
   SecondaryCell,
+  SecondaryColumnFilter,
+  SecondaryHeaderFilter,
   SecondaryTableHead,
   SecondaryTableScroll,
   SecondaryTableSearch,
   SecondaryTableToolbar,
   SecondaryVirtualRows,
   useTableColumns,
+  type ColumnFilterProps,
 } from './secondary-table'
-import ServiceIconLinks from './service-icon-links'
+import { ServiceAnchor } from './service-icon-links'
+import { BrowseFilterPill } from './browse-controls'
+import { BrowseColumnFilterSection } from './browse-toolbar'
+import {
+  FilterPanelSection,
+  useFilterPanelVisible,
+} from './browse-filter-panel'
 import { collectionItemsHref } from '@/utils/playlist-links'
 import { mediaScope, type MediaScope } from '@/utils/media-scope'
 
 type CollectionBrowseSort = FilmCollectionBrowseSort | AlbumCollectionBrowseSort
+type SourceFilter = ColumnFilterProps<string>
+type SeriesTypeFilter = {
+  value: string
+  options: string[]
+  onChange: (value: string) => void
+}
+
+function collectionOptions(
+  apiBaseUrl: string,
+  mediaType: MediaScope,
+  endpoint: string,
+) {
+  return queryOptions({
+    queryKey: [`${mediaType}-collections`, 'browse-options'],
+    queryFn: ({ signal }) =>
+      fetchApiData(
+        apiBaseUrl,
+        `${endpoint}/browse-options`,
+        CollectionBrowseOptionsSchema,
+        { signal },
+      ),
+  })
+}
+
+function SeriesTypeSelect({ value, options, onChange }: SeriesTypeFilter) {
+  const choices =
+    value && !options.includes(value) ? [value, ...options] : options
+  return (
+    <Select
+      aria-label="Series type"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    >
+      <option value="">All types</option>
+      {choices.map((type) => (
+        <option key={type} value={type}>
+          {type}
+        </option>
+      ))}
+    </Select>
+  )
+}
+
+function CollectionFilterSections({
+  apiBaseUrl,
+  mediaType,
+  endpoint,
+  source,
+  type,
+}: {
+  apiBaseUrl: string
+  mediaType: MediaScope
+  endpoint: string
+  source: SourceFilter
+  type: SeriesTypeFilter
+}) {
+  const visible = useFilterPanelVisible()
+  const options = useQuery({
+    ...collectionOptions(apiBaseUrl, mediaType, endpoint),
+    enabled: visible,
+  })
+  return (
+    <>
+      <BrowseColumnFilterSection
+        {...source}
+        options={
+          options.data?.sources.map(({ id, label }) => ({
+            value: id,
+            label,
+          })) ?? source.options
+        }
+      />
+      {mediaType === 'album' && (
+        <FilterPanelSection
+          title="Series type"
+          icon={<Filter className="ds-i" data-size="sm" aria-hidden />}
+        >
+          <SeriesTypeSelect
+            {...type}
+            options={options.data?.seriesTypes ?? []}
+          />
+        </FilterPanelSection>
+      )}
+    </>
+  )
+}
 
 export default function CollectionsWorkspace() {
   const mediaType = mediaScope(useSearchParams().get('mediaType'))
@@ -64,20 +167,23 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
   const view = useDetailView()
   const scope = readLibraryScope(view.params)
   const scopeParams = libraryScopeQuery(scope)
-  function changeScope(next: LibraryScopeState) {
-    const params = new URLSearchParams(view.params)
-    for (const [key, value] of Object.entries(libraryScopeUpdates(next))) {
+  function updateView(changes: Record<string, string | null | undefined>) {
+    const params = new URLSearchParams(window.location.search)
+    for (const [key, value] of Object.entries(changes)) {
       if (value) params.set(key, value)
       else params.delete(key)
     }
     view.replace(params)
+  }
+  function changeScope(next: LibraryScopeState) {
+    updateView(libraryScopeUpdates(next))
   }
   const album = mediaType === 'album'
   const endpoint = album ? '/api/v1/album-collections' : '/api/v1/collections'
   const collectionLabel = album ? 'Album collections' : 'Film collections'
   const countKey = album ? 'albumCount' : 'filmCount'
   const columns: Array<{
-    key: CollectionBrowseSort | 'source'
+    key: CollectionBrowseSort | 'source' | 'seriesType'
     label: string
     width: number
     required?: boolean
@@ -92,10 +198,16 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
       fill: true,
     },
     { key: countKey, label: album ? 'Albums' : 'Films', width: 90 },
-    { key: 'source', label: 'Source', width: 140, defaultVisible: false },
+    { key: 'source', label: 'Source', width: 220, defaultVisible: false },
     { key: 'createdAt', label: 'Added', width: 110, defaultVisible: false },
   ]
-  const [search, setSearch] = useState('')
+  if (album)
+    columns.splice(3, 0, {
+      key: 'seriesType',
+      label: 'Series type',
+      width: 160,
+    })
+  const search = view.params.get('q') ?? ''
   const [importJobId, setImportJobId] = useState<string | null>(null)
   const q = useDeferredValue(search.trim())
   const [sortBy, setSortBy] = useState<CollectionBrowseSort>('name')
@@ -103,6 +215,35 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
   const directoryKey = `${mediaType}-collections`
   const table = useTableColumns(directoryKey, columns)
   const includeSources = table.visible('source')
+  const filters =
+    CollectionBrowseFiltersSchema.safeParse(Object.fromEntries(view.params))
+      .data ?? {}
+  const activeSources = filters.sources?.split(',') ?? []
+  const seriesType = album ? filters.seriesType : undefined
+  const [typeFilterOpen, setTypeFilterOpen] = useState(false)
+  const options = useQuery({
+    ...collectionOptions(apiBaseUrl, mediaType, endpoint),
+    enabled: includeSources || activeSources.length > 0 || typeFilterOpen,
+  })
+  const sourceFilter: SourceFilter = {
+    label: 'Source',
+    options: (options.data?.sources ?? collectionSourcesByMedia[mediaType]).map(
+      ({ id, label }) => ({ value: id, label }),
+    ),
+    value: activeSources,
+    onChange: (next) => updateView({ sources: next.sort().join(',') }),
+  }
+  const typeFilter: SeriesTypeFilter = {
+    value: seriesType ?? '',
+    options: options.data?.seriesTypes ?? [],
+    onChange: (value) => updateView({ seriesType: value }),
+  }
+  const matchParams = {
+    q,
+    ...scopeParams,
+    ...(filters.sources ? { sources: filters.sources } : {}),
+    ...(seriesType ? { seriesType } : {}),
+  }
   const shown = columns.filter((column) => table.visible(column.key))
   const layout = table.layout(shown.map((column) => column.key))
   const inspector = useDetailInspector()
@@ -111,14 +252,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
     (inspector.root.mediaType ?? 'film') === mediaType
       ? inspector.root.id
       : null
-  const viewportKey = [
-    directoryKey,
-    'browse',
-    q,
-    sortBy,
-    direction,
-    scopeParams,
-  ]
+  const viewportKey = [directoryKey, 'browse', sortBy, direction, matchParams]
   const {
     window: query,
     isCounting,
@@ -128,23 +262,22 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
     performanceScreen: 'collections',
     viewportKey,
     queryKey: [...viewportKey, includeSources],
-    countKey: [directoryKey, 'browse-count', q, scopeParams],
+    countKey: [directoryKey, 'browse-count', matchParams],
     loadCount: (signal) =>
       fetchApiData(
         apiBaseUrl,
-        `${endpoint}/browse-count?${new URLSearchParams({ q, ...scopeParams })}`,
+        `${endpoint}/browse-count?${new URLSearchParams(matchParams)}`,
         BrowseCountSchema,
         { signal },
       ),
     loadPage: (page, size, signal) => {
       const params = new URLSearchParams({
-        q,
+        ...matchParams,
         sortBy,
         direction,
         page: String(page),
         size: String(size),
         includeSources: String(includeSources),
-        ...scopeParams,
       })
       return fetchApiData(
         apiBaseUrl,
@@ -182,7 +315,18 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
     >
       <PageHead
         title="Collections"
-        actions={album && <DiscogsListImport onQueued={setImportJobId} />}
+        actions={
+          album && (
+            <>
+              <Button variant="outline" asChild>
+                <Link href="/collections/musicbrainz-series">
+                  MusicBrainz series catalogue
+                </Link>
+              </Button>
+              <DiscogsListImport onQueued={setImportJobId} />
+            </>
+          )
+        }
       />
       <SecondaryTableToolbar
         libraryScope={{ value: scope, onChange: changeScope }}
@@ -191,9 +335,21 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
             label="Search collections"
             value={search}
             maxLength={200}
-            onChange={setSearch}
+            onChange={(value) => updateView({ q: value })}
           />
         }
+        filterPanel={{
+          count: Number(activeSources.length > 0) + Number(Boolean(seriesType)),
+          controls: (
+            <CollectionFilterSections
+              apiBaseUrl={apiBaseUrl}
+              endpoint={endpoint}
+              mediaType={mediaType}
+              source={sourceFilter}
+              type={typeFilter}
+            />
+          ),
+        }}
         count={
           countError ? (
             <ReadButton
@@ -217,6 +373,32 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
         }
         columns={table.controls}
       />
+      {(activeSources.length > 0 || seriesType) && (
+        <FilterLine>
+          {activeSources.map((id) => (
+            <BrowseFilterPill
+              key={id}
+              removeLabel={`Remove ${sourceFilter.options.find(({ value }) => value === id)?.label ?? id} source filter`}
+              onRemove={() =>
+                sourceFilter.onChange(
+                  activeSources.filter((source) => source !== id),
+                )
+              }
+            >
+              {sourceFilter.options.find(({ value }) => value === id)?.label ??
+                id}
+            </BrowseFilterPill>
+          ))}
+          {seriesType && (
+            <BrowseFilterPill
+              removeLabel="Remove Series type filter"
+              onRemove={() => typeFilter.onChange('')}
+            >
+              {seriesType}
+            </BrowseFilterPill>
+          )}
+        </FilterLine>
+      )}
       {importJobId && (
         <Notice
           action={
@@ -257,12 +439,25 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
           <TableHeader>
             <TableRow>
               {shown.map((column) =>
-                column.key === 'source' ? (
+                column.key === 'source' || column.key === 'seriesType' ? (
                   <TableHead
                     key={column.key}
                     resizer={table.resizer(column.key)}
                   >
-                    {column.label}
+                    <div className="secondary-table-heading">
+                      {column.label}
+                      {column.key === 'source' ? (
+                        <SecondaryColumnFilter {...sourceFilter} />
+                      ) : (
+                        <SecondaryHeaderFilter
+                          label={column.label}
+                          active={Boolean(seriesType)}
+                          onOpenChange={setTypeFilterOpen}
+                        >
+                          <SeriesTypeSelect {...typeFilter} />
+                        </SecondaryHeaderFilter>
+                      )}
+                    </div>
                   </TableHead>
                 ) : (
                   <SecondaryTableHead
@@ -284,7 +479,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
           <TableBody>
             {query.hasTotal && !query.total && (
               <TableState colSpan={table.count}>
-                {q
+                {q || filters.sources || seriesType
                   ? 'No matching collections.'
                   : `No stored ${mediaType} collections.`}
               </TableState>
@@ -327,14 +522,43 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
                   )}
                   {includeSources && (
                     <TableCell>
-                      {row.sourceLinks.length ? (
-                        <ServiceIconLinks
-                          links={row.sourceLinks.map((link) => ({
-                            provider: link.provider,
-                            label: link.providerLabel,
-                            url: link.url,
-                          }))}
-                        />
+                      {row.sources?.length || row.sourceLinks.length ? (
+                        <SecondaryCell
+                          text={row.sources
+                            ?.map(({ label }) => label)
+                            .join(', ')}
+                        >
+                          <span className="service-links">
+                            {row.sourceLinks.map(
+                              ({ provider, providerLabel, url }) => (
+                                <ServiceAnchor
+                                  key={`${provider}:${url}`}
+                                  link={{ provider, label: providerLabel, url }}
+                                />
+                              ),
+                            )}
+                            <span>
+                              {row.sources
+                                ?.map(({ label }) => label)
+                                .join(', ')}
+                            </span>
+                          </span>
+                        </SecondaryCell>
+                      ) : (
+                        <EmptyValue />
+                      )}
+                    </TableCell>
+                  )}
+                  {album && table.visible('seriesType') && (
+                    <TableCell>
+                      {row.series ? (
+                        <SecondaryCell>
+                          <Link
+                            href={`/collections/musicbrainz-series/${row.series.id}`}
+                          >
+                            {row.series.type}
+                          </Link>
+                        </SecondaryCell>
                       ) : (
                         <EmptyValue />
                       )}

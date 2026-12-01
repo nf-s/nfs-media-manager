@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   albumPage: vi.fn(),
   albumCount: vi.fn(),
   albumDetail: vi.fn(),
+  options: vi.fn(),
   spotifyJobs: vi.fn(),
 }))
 vi.mock('@/env', () => ({
@@ -23,6 +24,7 @@ vi.mock('@/services/collections', () => ({
   listAlbumCollectionBrowsePage: mocks.albumPage,
   countAlbumCollections: mocks.albumCount,
   getAlbumCollection: mocks.albumDetail,
+  getCollectionBrowseOptions: mocks.options,
   queueAlbumCollectionSpotifyJobs: mocks.spotifyJobs,
 }))
 import { ServerError } from '@/lib/error'
@@ -47,11 +49,18 @@ describe('film collections API', () => {
   })
   it('requires authentication before reading lists or members', async () => {
     mocks.session.mockResolvedValue(null)
-    for (const path of ['/', '/browse-page', '/browse-count', '/example'])
+    for (const path of [
+      '/',
+      '/browse-page',
+      '/browse-count',
+      '/browse-options',
+      '/example',
+    ])
       expect((await app.request(path)).status).toBe(401)
     expect(mocks.page).not.toHaveBeenCalled()
     expect(mocks.count).not.toHaveBeenCalled()
     expect(mocks.detail).not.toHaveBeenCalled()
+    expect(mocks.options).not.toHaveBeenCalled()
   })
   it('validates the directory query before invoking a service', async () => {
     for (const path of ['/', '/browse-page', '/browse-count'])
@@ -61,11 +70,23 @@ describe('film collections API', () => {
         'page=0',
         'size=101',
         'includeSources=unknown',
+        'sources=invalid%2C%3F',
         `q=${'x'.repeat(201)}`,
       ])
         expect((await app.request(`${path}?${query}`)).status).toBe(422)
     expect(mocks.page).not.toHaveBeenCalled()
     expect(mocks.count).not.toHaveBeenCalled()
+  })
+  it('lists source choices through the corresponding authenticated endpoint', async () => {
+    const options = {
+      sources: [{ id: 'tmdb', label: 'TMDb' }],
+      seriesTypes: [],
+    }
+    mocks.options.mockResolvedValue(options)
+    const response = await app.request('/browse-options')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ data: options })
+    expect(mocks.options).toHaveBeenCalledExactlyOnceWith('film')
   })
   it('keeps the legacy directory response as a bounded array', async () => {
     mocks.page.mockResolvedValue({
@@ -90,13 +111,15 @@ describe('film collections API', () => {
     const count = { totalCount: 90 }
     mocks.page.mockResolvedValue(page)
     mocks.count.mockResolvedValue(count)
-    const query = '?q=+Fixture+&page=2&size=15&sortBy=filmCount&direction=desc'
+    const query =
+      '?q=+Fixture+&page=2&size=15&sortBy=filmCount&direction=desc&sources=tmdb'
     const parsed = {
       q: 'Fixture',
       page: 2,
       size: 15,
       sortBy: 'filmCount',
       direction: 'desc',
+      sources: 'tmdb',
     }
     const rowsResponse = await app.request(`/browse-page${query}`)
     expect(rowsResponse.status).toBe(200)

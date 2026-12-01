@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { BrowsePageSliceSchema } from './browse'
 import { PaginatedDataSchema } from './common'
 import {
+  CollectionBrowseFiltersSchema,
   CollectionItemSchema,
   CollectionQuerySchema,
   CollectionSummarySchema,
@@ -22,6 +23,7 @@ export type FilmCollectionBrowseSort = z.infer<
 >
 
 export const FilmCollectionBrowseQuerySchema = CollectionQuerySchema.extend({
+  ...CollectionBrowseFiltersSchema.shape,
   sortBy: FilmCollectionBrowseSortSchema.default('name'),
 })
 export type FilmCollectionBrowseQuery = z.infer<

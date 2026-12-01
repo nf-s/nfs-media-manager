@@ -22,6 +22,93 @@ const sources = [
     url: 'https://fixture.invalid/other-collection',
   },
 ]
+
+test('saved collection sources and series types work across the directory and detail', async ({
+  page,
+}) => {
+  await page.goto('/collections?mediaType=album')
+  const table = page.getByRole('table', { name: 'Album collections' })
+  const core = table.getByRole('link', { name: 'Harbour Sessions Series' })
+  const live = table.getByRole('link', { name: 'Lantern Sessions Series' })
+  const filters = page.getByRole('button', {
+    name: /^Filters, columns and grid size/,
+  })
+  const drawer = page.getByRole('dialog', { name: 'Filters and view' })
+  await expect(core).toBeVisible()
+  await expect(live).toBeVisible()
+  await expect(
+    page.getByRole('link', { name: 'MusicBrainz series catalogue' }),
+  ).toHaveAttribute('href', '/collections/musicbrainz-series')
+
+  await filters.click()
+  await drawer.getByText('Source', { exact: true }).click()
+  await drawer.getByRole('checkbox', { name: 'MusicBrainz Core' }).check()
+  await drawer.getByText('Series type', { exact: true }).click()
+  await drawer
+    .getByRole('combobox', { name: 'Series type' })
+    .selectOption('Release group series')
+  await drawer.getByRole('button', { name: 'Close filters' }).click()
+  await expect(core).toBeVisible()
+  await expect(live).toHaveCount(0)
+  await expect(page.getByText('1 collection', { exact: true })).toBeVisible()
+  await page.reload()
+  await expect(core).toBeVisible()
+  await expect(live).toHaveCount(0)
+  await expect(
+    page.getByRole('button', { name: 'Remove MusicBrainz Core source filter' }),
+  ).toBeVisible()
+
+  await core.click()
+  await expect(
+    page.getByRole('link', {
+      name: 'Open on MusicBrainz Core: Harbour Sessions Series (opens in a new tab)',
+    }),
+  ).toBeVisible()
+  await expect(
+    page
+      .getByRole('link', { name: 'Release group series', exact: true })
+      .last(),
+  ).toHaveAttribute(
+    'href',
+    '/collections/musicbrainz-series/11111111-1111-4111-8111-111111111101',
+  )
+
+  await page.goto('/collections?mediaType=album')
+  const search = page.getByRole('searchbox', { name: 'Search collections' })
+  await search.fill('MusicBrainz live')
+  await expect(live).toBeVisible()
+  await expect(core).toHaveCount(0)
+  await expect(page.getByText('1 collection', { exact: true })).toBeVisible()
+  await page.reload()
+  await expect(search).toHaveValue('MusicBrainz live')
+  await expect(live).toBeVisible()
+  await expect(core).toHaveCount(0)
+})
+
+test('Film Collections can be filtered by their saved sources', async ({
+  page,
+}) => {
+  await page.goto('/collections?mediaType=film&libraryScope=all')
+  const table = page.getByRole('table', { name: 'Film collections' })
+  await expect(table.getByRole('row').nth(1)).toBeVisible()
+  await page
+    .getByRole('button', { name: /^Filters, columns and grid size/ })
+    .click()
+  const drawer = page.getByRole('dialog', { name: 'Filters and view' })
+  await drawer.getByText('Source', { exact: true }).click()
+  await drawer.getByRole('checkbox', { name: 'TMDb' }).check()
+  await drawer.getByRole('button', { name: 'Close filters' }).click()
+  await expect(table.getByRole('row').nth(1)).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: 'Remove TMDb source filter' }),
+  ).toBeVisible()
+  await page.reload()
+  await expect(
+    page.getByRole('button', { name: 'Remove TMDb source filter' }),
+  ).toBeVisible()
+  await expect(table.getByRole('row').nth(1)).toBeVisible()
+})
+
 const collection = (index: number) => ({
   id: index === 0 ? fixtureId : `collection-${index}`,
   name: `Collection ${String(index + 1).padStart(3, '0')}`,

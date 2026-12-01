@@ -917,6 +917,184 @@ describe('album collection directory paging', () => {
   const browseQuery = AlbumCollectionBrowseQuerySchema.parse
   const search = { q: 'test directory', size: 2 }
 
+  it('filters and searches by the saved collection source before pagination', async () => {
+    const collections: Array<typeof schema.playlist.$inferInsert> = [
+      {
+        id: 'directory-source-core',
+        name: 'Source fixture A',
+        catalogProvider: 'musicbrainz',
+        catalogExternalId: '11111111-1111-4111-8111-111111111101',
+      },
+      {
+        id: 'directory-source-live',
+        name: 'Source fixture B',
+        catalogProvider: 'musicbrainz',
+        catalogExternalId: '11111111-1111-4111-8111-111111111102',
+      },
+      {
+        id: 'directory-source-both',
+        name: 'Source fixture C',
+        catalogProvider: 'musicbrainz',
+        catalogExternalId: '11111111-1111-4111-8111-111111111103',
+      },
+      {
+        id: 'directory-source-discogs',
+        name: 'Source fixture D',
+        catalogProvider: 'discogs',
+        catalogExternalId: '12345',
+      },
+    ]
+    const ids = collections.map(({ id }) => id)
+    const references = collections.flatMap((row, index) =>
+      row.catalogProvider === 'musicbrainz' && row.catalogExternalId
+        ? [
+            {
+              id: row.catalogExternalId,
+              name: row.name,
+              type:
+                index === 0 ? 'Release group series' : 'Release group award',
+              typeId: '11111111-1111-4111-8111-111111111100',
+              entityType: 'release_group',
+              ordering: 'Automatic',
+              disambiguation: '',
+              aliases: [],
+              revision: 'fixture',
+              snapshotDate: '2026-01-01',
+            },
+          ]
+        : [],
+    )
+    const observations: Array<typeof schema.catalogObservation.$inferInsert> = [
+      {
+        id: 'core-source-import',
+        targetKind: 'collection',
+        targetId: 'directory-source-core',
+        subjectKind: 'collection',
+        subjectId: 'directory-source-core',
+        provider: 'musicbrainz',
+        operation: 'musicbrainz-core-series-import',
+        relationshipRole: 'series-import',
+        importId: 'test-pinned-revision',
+      },
+      {
+        id: 'core-source-recovery',
+        targetKind: 'album',
+        targetId: 'album',
+        subjectKind: 'collection',
+        subjectId: 'directory-source-both',
+        provider: 'musicbrainz',
+        operation: 'musicbrainz-core-series-credit-recovery',
+        relationshipRole: 'collection-member',
+        importId: 'test-pinned-revision',
+      },
+      ...['directory-source-live', 'directory-source-both'].map((id) => ({
+        id: `${id}-scan`,
+        targetKind: 'collection',
+        targetId: id,
+        provider: 'musicbrainz',
+        operation: 'album-collection-scan',
+        relationshipRole: 'published-scan',
+      })),
+    ]
+    try {
+      await databaseClient.insert(schema.playlist).values(
+        collections.map((row) => ({
+          ...row,
+          kind: 'collection',
+          checkedAt: new Date('2026-01-01'),
+          addedToLibrary: row.id !== 'directory-source-core',
+        })),
+      )
+      await databaseClient.insert(schema.musicBrainzSeries).values(references)
+      await databaseClient
+        .insert(schema.catalogObservation)
+        .values(observations)
+      const core = browseQuery({
+        sources: 'musicbrainz-core',
+        libraryScope: 'all',
+        size: 1,
+      })
+      await expect(countAlbumCollections(core)).resolves.toEqual({
+        totalCount: 2,
+      })
+      await expect(
+        listAlbumCollectionBrowsePage({ ...core, page: 2 }),
+      ).resolves.toMatchObject({
+        items: [{ id: 'directory-source-both' }],
+        hasMore: false,
+      })
+      await expect(
+        listAlbumCollectionBrowsePage({
+          ...core,
+          seriesType: 'Release group award',
+        }),
+      ).resolves.toMatchObject({
+        items: [
+          {
+            id: 'directory-source-both',
+            series: {
+              id: '11111111-1111-4111-8111-111111111103',
+              type: 'Release group award',
+            },
+          },
+        ],
+        hasMore: false,
+      })
+      await expect(
+        countAlbumCollections({ ...core, seriesType: 'Release group award' }),
+      ).resolves.toEqual({ totalCount: 1 })
+      await expect(
+        getAlbumCollection(
+          'directory-source-both',
+          AlbumCollectionQuerySchema.parse({}),
+        ),
+      ).resolves.toMatchObject({
+        series: { type: 'Release group award' },
+        sources: [
+          { id: 'musicbrainz-core', label: 'MusicBrainz Core' },
+          { id: 'musicbrainz', label: 'MusicBrainz live' },
+        ],
+      })
+      await expect(
+        listAlbumCollectionBrowsePage({
+          ...core,
+          libraryScope: 'outside',
+        }),
+      ).resolves.toMatchObject({ items: [{ id: 'directory-source-core' }] })
+      await expect(
+        listAlbumCollectionBrowsePage(
+          browseQuery({ q: 'MusicBrainz live', libraryScope: 'all' }),
+        ),
+      ).resolves.toMatchObject({
+        items: [
+          { id: 'directory-source-live' },
+          { id: 'directory-source-both' },
+        ],
+      })
+      await expect(
+        listAlbumCollectionBrowsePage(
+          browseQuery({ q: 'Source fixture', sources: 'discogs' }),
+        ),
+      ).resolves.toMatchObject({ items: [{ id: 'directory-source-discogs' }] })
+    } finally {
+      await databaseClient.delete(schema.catalogObservation).where(
+        inArray(
+          schema.catalogObservation.id,
+          observations.map(({ id }) => id),
+        ),
+      )
+      await databaseClient
+        .delete(schema.playlist)
+        .where(inArray(schema.playlist.id, ids))
+      await databaseClient.delete(schema.musicBrainzSeries).where(
+        inArray(
+          schema.musicBrainzSeries.id,
+          references.map(({ id }) => id),
+        ),
+      )
+    }
+  })
+
   beforeAll(async () => {
     const imported: Omit<typeof schema.playlist.$inferInsert, 'id' | 'name'> = {
       kind: 'collection',

@@ -13,6 +13,7 @@ import {
   QueueAlbumCollectionSpotifyJobsSchema,
 } from '@repo/schemas/album-collections'
 import { BrowseCountSchema } from '@repo/schemas/browse'
+import { CollectionBrowseOptionsSchema } from '@repo/schemas/collections'
 import { EnrichmentResultSchema } from '@repo/schemas/job'
 import {
   FilmCollectionBrowsePageSchema,
@@ -39,6 +40,7 @@ import {
   countAlbumCollections,
   countFilmCollections,
   getAlbumCollection,
+  getCollectionBrowseOptions,
   getFilmCollection,
   listAlbumCollectionBrowsePage,
   listFilmCollectionBrowsePage,
@@ -68,6 +70,15 @@ function collectionRoutes<
   detail: Detail,
 ) {
   return {
+    browseOptions: createRoute({
+      method: 'get',
+      path: '/browse-options',
+      middleware: [authMiddleware()],
+      responses: readResponses(
+        'Collection filter choices',
+        CollectionBrowseOptionsSchema,
+      ),
+    }),
     browsePage: createRoute({
       method: 'get',
       path: '/browse-page',
@@ -140,6 +151,9 @@ export const filmCollections: OpenAPIHono<AppEnv> = createOpenAPIApp()
       })
       return generateJsonResponse(c, page.items, 200)
     },
+  )
+  .openapi(films.browseOptions, async (c) =>
+    generateJsonResponse(c, await getCollectionBrowseOptions('film'), 200),
   )
   .openapi(films.browsePage, async (c) =>
     generateJsonResponse(
@@ -284,6 +298,9 @@ export const albumCollections: OpenAPIHono<AppEnv> = createOpenAPIApp()
         ),
         200,
       ),
+  )
+  .openapi(albums.browseOptions, async (c) =>
+    generateJsonResponse(c, await getCollectionBrowseOptions('album'), 200),
   )
   .openapi(albums.browsePage, async (c) =>
     generateJsonResponse(

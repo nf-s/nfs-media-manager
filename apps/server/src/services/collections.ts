@@ -8,6 +8,7 @@ import {
   ilike,
   inArray,
   isNotNull,
+  isNull,
   or,
   sql,
   type SQL,
@@ -23,7 +24,12 @@ import {
   type AlbumCollectionSpotifyJobQuery,
   type QueueAlbumCollectionSpotifyJobs,
 } from '@repo/schemas/album-collections'
-import type { CollectionQuery } from '@repo/schemas/collections'
+import {
+  collectionSourcesByMedia,
+  type CollectionBrowseFilters,
+  type CollectionQuery,
+  type CollectionSource,
+} from '@repo/schemas/collections'
 import type { CatalogScopeQuery } from '@repo/schemas/catalog'
 import {
   FilmCollectionBrowsePageSchema,
@@ -47,12 +53,16 @@ import { toIsoString } from '@/lib/media-utils'
 import {
   album,
   albumCollectionScanPage,
+  catalogObservation,
   film,
   mediaItem,
+  musicBrainzSeries,
   playlist,
   playlistItem,
+  providerCurrentState,
   providerReference,
   providerReferenceOverride,
+  providerSnapshot,
 } from '@/schemas/db'
 import {
   confirmedSpotifyAlbumId,
@@ -187,6 +197,207 @@ function visibleMember(
 }
 
 const COLLECTION_LINK_BATCH = 100
+const collectionSourceRoles = ['collection', 'published-scan']
+
+async function collectionSourceOptions(mediaType: CollectionMediaType) {
+  const sources = [...collectionSourcesByMedia[mediaType]]
+  const plugins = await listLoadedScrapePlugins()
+  for (const {
+    manifest,
+    readStoredCollections,
+    fetchAlbumCollectionPage,
+  } of plugins) {
+    if (
+      manifest.mediaTypes.includes(mediaType) &&
+      (manifest.sourceNavigation?.collectionUrlTemplate ||
+        readStoredCollections ||
+        (mediaType === 'album' && fetchAlbumCollectionPage)) &&
+      !sources.some(({ id }) => id === manifest.id)
+    )
+      sources.push({ id: manifest.id, label: manifest.displayName })
+  }
+  return sources
+}
+
+export async function getCollectionBrowseOptions(
+  mediaType: CollectionMediaType,
+) {
+  const [sources, types] = await Promise.all([
+    collectionSourceOptions(mediaType),
+    mediaType === 'album'
+      ? db
+          .selectDistinct({ type: musicBrainzSeries.type })
+          .from(musicBrainzSeries)
+          .orderBy(asc(musicBrainzSeries.type))
+      : [],
+  ])
+  return { sources, seriesTypes: types.map(({ type }) => type) }
+}
+
+function seriesIdentity(collection: {
+  catalogProvider: SQLWrapper
+  catalogExternalId: SQLWrapper
+}) {
+  return sql`${collection.catalogProvider} = 'musicbrainz'
+    and ${collection.catalogExternalId} = ${musicBrainzSeries.id}`
+}
+
+function observedCollectionSource(provider: string) {
+  return exists(
+    db
+      .select({ id: catalogObservation.id })
+      .from(catalogObservation)
+      .where(
+        and(
+          eq(catalogObservation.targetKind, 'collection'),
+          eq(catalogObservation.targetId, playlist.id),
+          eq(catalogObservation.provider, provider),
+          provider === 'musicbrainz'
+            ? and(
+                eq(catalogObservation.operation, 'album-collection-scan'),
+                eq(catalogObservation.relationshipRole, 'published-scan'),
+              )
+            : inArray(
+                catalogObservation.relationshipRole,
+                collectionSourceRoles,
+              ),
+        ),
+      ),
+  )
+}
+
+function coreSeriesSource() {
+  const imports = exists(
+    db
+      .select({ id: catalogObservation.id })
+      .from(catalogObservation)
+      .where(
+        and(
+          inArray(catalogObservation.provider, [
+            'musicbrainz',
+            'musicbrainz-core',
+          ]),
+          inArray(catalogObservation.operation, [
+            'musicbrainz-core-series-import',
+            'musicbrainz-core-series-credit-recovery',
+          ]),
+          isNotNull(catalogObservation.importId),
+          or(
+            and(
+              eq(catalogObservation.targetKind, 'collection'),
+              eq(catalogObservation.targetId, playlist.id),
+              eq(catalogObservation.relationshipRole, 'series-import'),
+            ),
+            and(
+              eq(catalogObservation.subjectKind, 'collection'),
+              eq(catalogObservation.subjectId, playlist.id),
+              eq(catalogObservation.targetKind, 'album'),
+              eq(catalogObservation.relationshipRole, 'collection-member'),
+            ),
+          ),
+        ),
+      ),
+  )
+  const discovered = exists(
+    collectionMembers('album', {}).where(
+      and(
+        eq(playlistItem.playlistId, playlist.id),
+        isNotNull(playlistItem.musicBrainzCoreSnapshotId),
+        visibleMember('album', { libraryScope: 'all' }),
+      ),
+    ),
+  )
+  return and(
+    eq(playlist.catalogProvider, 'musicbrainz'),
+    or(imports, discovered),
+  )
+}
+
+function memberCollectionSource(
+  mediaType: CollectionMediaType,
+  provider: string,
+) {
+  const detail = mediaType === 'album' ? album : film
+  const key = `plugin.${provider}.details`
+  const metadata = sql`coalesce(${mediaItem.metadata}->${key}, ${detail.metadata}->${key})->'collections'`
+  const names = sql`exists (
+    select 1 from jsonb_array_elements(case when jsonb_typeof(${metadata}) = 'array'
+      then ${metadata} else '[]'::jsonb end) entry
+    where lower(entry->>'name') = lower(${playlist.name})
+      and (${playlist.catalogProvider} is distinct from ${provider}
+        or ${playlist.catalogExternalId} is null
+        or entry->>'id' = ${playlist.catalogExternalId})
+  )`
+  // Prior reads can establish membership without a native collection row or current metadata.
+  const savedMemberships = [providerCurrentState, providerSnapshot].map(
+    (table) =>
+      exists(
+        db
+          .select({ id: table.id })
+          .from(table)
+          .where(
+            and(
+              eq(table.mediaItemId, mediaItem.id),
+              eq(table.provider, provider),
+              sql`exists (
+              select 1 from jsonb_array_elements(
+                case when jsonb_typeof(${table.normalizedData}->'playlists') = 'array'
+                  then ${table.normalizedData}->'playlists' else '[]'::jsonb end
+              ) entry
+              where entry->>'kind' = 'collection'
+                and (lower(entry->>'name') = lower(${playlist.name})
+                  or (entry->>'externalId' = ${playlist.catalogExternalId}
+                    and ${playlist.catalogProvider} = ${provider}))
+                and (${playlist.catalogProvider} is distinct from ${provider}
+                  or ${playlist.catalogExternalId} is null
+                  or entry->>'externalId' is null
+                  or entry->>'externalId' = ${playlist.catalogExternalId})
+            )`,
+            ),
+          ),
+      ),
+  )
+  return exists(
+    collectionMembers(mediaType, {}).where(
+      and(
+        eq(playlistItem.playlistId, playlist.id),
+        visibleMember(mediaType, { libraryScope: 'all' }),
+        or(names, ...savedMemberships),
+      ),
+    ),
+  )
+}
+
+function collectionSourceCondition(
+  mediaType: CollectionMediaType,
+  provider: string,
+) {
+  if (provider === 'musicbrainz-core')
+    return mediaType === 'album' ? coreSeriesSource() : sql`false`
+  // A native MusicBrainz ID is shared by live and Core series. Live writes
+  // admit members, while Core-only discoveries and imports do not.
+  const native =
+    provider === 'musicbrainz'
+      ? and(
+          eq(playlist.catalogProvider, provider),
+          exists(
+            collectionMembers(mediaType, {}).where(
+              and(
+                eq(playlistItem.playlistId, playlist.id),
+                eq(playlistItem.admitsToLibrary, true),
+                isNull(playlistItem.musicBrainzCoreSnapshotId),
+                visibleMember(mediaType, { libraryScope: 'all' }),
+              ),
+            ),
+          ),
+        )
+      : eq(playlist.catalogProvider, provider)
+  return or(
+    native,
+    observedCollectionSource(provider),
+    memberCollectionSource(mediaType, provider),
+  )
+}
 
 async function collectionLinks(
   mediaType: CollectionMediaType,
@@ -315,7 +526,10 @@ async function collectionLinks(
         for (const link of byItem.get(member.id) ?? [])
           if (
             link.name.toLowerCase() === names.get(collectionId) &&
-            !existing.some((source) => source.url === link.url)
+            !existing.some(
+              (source) =>
+                source.provider === link.provider && source.url === link.url,
+            )
           )
             existing.push(link)
         links.set(collectionId, existing)
@@ -337,7 +551,10 @@ export function collectionMemberStatus(mediaType: CollectionMediaType) {
 
 export function matchingCollections(
   mediaType: CollectionMediaType,
-  query: Pick<CollectionQuery, 'q'> & CatalogScopeQuery,
+  query: Pick<CollectionQuery, 'q'> &
+    CatalogScopeQuery &
+    CollectionBrowseFilters,
+  searchedSources: CollectionSource[] = [],
 ) {
   const matchingMember = collectionMembers(mediaType, {}).where(
     and(
@@ -347,7 +564,36 @@ export function matchingCollections(
   )
   return and(
     eq(playlist.kind, 'collection'),
-    query.q ? ilike(playlist.name, containsPattern(query.q)) : undefined,
+    query.q
+      ? or(
+          ilike(playlist.name, containsPattern(query.q)),
+          ...searchedSources.map(({ id }) =>
+            collectionSourceCondition(mediaType, id),
+          ),
+        )
+      : undefined,
+    query.sources
+      ? or(
+          ...[...new Set(query.sources.split(','))].map((id) =>
+            collectionSourceCondition(mediaType, id),
+          ),
+        )
+      : undefined,
+    query.seriesType
+      ? mediaType === 'album'
+        ? exists(
+            db
+              .select({ id: musicBrainzSeries.id })
+              .from(musicBrainzSeries)
+              .where(
+                and(
+                  seriesIdentity(playlist),
+                  eq(musicBrainzSeries.type, query.seriesType),
+                ),
+              ),
+          )
+        : sql`false`
+      : undefined,
     or(exists(matchingMember), importedAlbumCollection(mediaType)),
     catalogScopeCondition(
       sql`${playlist.id}`,
@@ -358,14 +604,106 @@ export function matchingCollections(
   )
 }
 
+async function searchCollectionSources(
+  mediaType: CollectionMediaType,
+  q: string | undefined,
+) {
+  if (!q) return []
+  const search = q.toLowerCase()
+  return (await collectionSourceOptions(mediaType)).filter(
+    ({ id, label }) => label.toLowerCase().includes(search) || id === search,
+  )
+}
+
+async function collectionSourceDetails(
+  mediaType: CollectionMediaType,
+  collections: Parameters<typeof collectionLinks>[1],
+  scope: CatalogScopeQuery,
+) {
+  const result = new Map<
+    string,
+    { sources: CollectionSource[]; sourceLinks: SourceNavigationLink[] }
+  >()
+  if (!collections.length) return result
+  const options = await collectionSourceOptions(mediaType)
+  const sourceIds = sql<string[]>`array_remove(array[${sql.join(
+    options.map(
+      ({ id }) =>
+        sql`case when ${collectionSourceCondition(mediaType, id)} then ${id}::text end`,
+    ),
+    sql`, `,
+  )}], null)`
+  const [matching, links] = await Promise.all([
+    db
+      .select({ id: playlist.id, sourceIds })
+      .from(playlist)
+      .where(
+        inArray(
+          playlist.id,
+          collections.map(({ id }) => id),
+        ),
+      ),
+    collectionLinks(mediaType, collections, scope),
+  ])
+  const nativeSeries = new Map(
+    collections
+      .filter(({ catalogProvider }) => catalogProvider === 'musicbrainz')
+      .map(({ id, catalogExternalId }) => [id, catalogExternalId]),
+  )
+  for (const row of matching) {
+    const sources = new Map(
+      options
+        .filter(({ id }) => row.sourceIds.includes(id))
+        .map((source) => [source.id, source]),
+    )
+    const sourceLinks = (links.get(row.id) ?? []).flatMap((link) => {
+      if (link.provider === 'musicbrainz') {
+        const externalId = nativeSeries.get(row.id)
+        if (
+          externalId &&
+          new URL(link.url).pathname !== `/series/${externalId}`
+        )
+          return []
+        const variants = [...sources.values()].filter(
+          ({ id }) => id === 'musicbrainz' || id === 'musicbrainz-core',
+        )
+        if (variants.length)
+          return variants.map(({ id, label }) => ({
+            ...link,
+            provider: id,
+            providerLabel: label,
+          }))
+      }
+      if (!sources.has(link.provider))
+        sources.set(link.provider, {
+          id: link.provider,
+          label: link.providerLabel,
+        })
+      return [link]
+    })
+    result.set(row.id, { sources: [...sources.values()], sourceLinks })
+  }
+  return result
+}
+
+function seriesDetails(row: {
+  seriesId: string | null
+  seriesType: string | null
+}) {
+  return row.seriesId && row.seriesType
+    ? { id: row.seriesId, type: row.seriesType }
+    : undefined
+}
+
 async function countCollections(
   mediaType: CollectionMediaType,
-  query: CollectionQuery,
+  query: CollectionQuery & CollectionBrowseFilters,
 ) {
+  const searchedSources = await searchCollectionSources(mediaType, query.q)
   const [result] = await db
     .select({ totalCount: count() })
     .from(playlist)
-    .where(matchingCollections(mediaType, query))
+    .where(matchingCollections(mediaType, query, searchedSources))
   return { totalCount: result?.totalCount ?? 0 }
 }
 
@@ -383,6 +721,7 @@ async function listCollectionBrowsePage(
   const offset = (query.page - 1) * query.size
   const limit = query.size + 1
   const direction = query.direction === 'asc' ? sql`asc` : sql`desc`
+  const searchedSources = await searchCollectionSources(mediaType, query.q)
   function order(
     columns: { name: SQLWrapper; createdAt: SQLWrapper; id: SQLWrapper },
     sortCount?: SQL,
@@ -402,7 +741,7 @@ async function listCollectionBrowsePage(
       inLibrary: collectionMemberStatus(mediaType).as('in_library'),
     })
     .from(playlist)
-    .where(matchingCollections(mediaType, query))
+    .where(matchingCollections(mediaType, query, searchedSources))
   // Name and date pages need member counts only after their offset has been applied.
   const candidates = db.$with('candidates').as(
     countSort
@@ -439,15 +778,21 @@ async function listCollectionBrowsePage(
       catalogExternalId: candidates.catalogExternalId,
       inLibrary: candidates.inLibrary,
       memberCount,
+      seriesId: musicBrainzSeries.id,
+      seriesType: musicBrainzSeries.type,
     })
     .from(candidates)
     .leftJoin(counts, eq(counts.collectionId, candidates.id))
+    .leftJoin(
+      musicBrainzSeries,
+      mediaType === 'album' ? seriesIdentity(candidates) : sql`false`,
+    )
     .orderBy(...order(candidates, countSort ? memberCount : undefined))
   const rows = await (countSort ? ordered.limit(limit).offset(offset) : ordered)
   const page = rows.slice(0, query.size)
-  const links =
+  const sources =
     query.includeSources === 'true'
-      ? await collectionLinks(mediaType, page, query)
+      ? await collectionSourceDetails(mediaType, page, query)
       : undefined
   return {
     page: query.page,
@@ -455,7 +800,9 @@ async function listCollectionBrowsePage(
     hasMore: rows.length > query.size,
     items: page.map((row) => ({
       ...row,
-      sourceLinks: links?.get(row.id) ?? [],
+      sourceLinks: [],
+      ...sources?.get(row.id),
+      series: seriesDetails(row),
       createdAt: row.createdAt.toISOString(),
     })),
   }
@@ -496,8 +843,14 @@ async function getCollectionPage<T extends SelectedFields>(
       ...collectionColumns,
       inLibrary: collectionMemberStatus(mediaType),
       memberCount: sql<number>`(${memberCountQuery})`.mapWith(Number),
+      seriesId: musicBrainzSeries.id,
+      seriesType: musicBrainzSeries.type,
     })
     .from(playlist)
+    .leftJoin(
+      musicBrainzSeries,
+      mediaType === 'album' ? seriesIdentity(playlist) : sql`false`,
+    )
     .where(collectionExists(mediaType, id))
   if (!summary)
     throw new ServerError({ statusCode: 404, message: 'Collection not found' })
@@ -517,13 +870,17 @@ async function getCollectionPage<T extends SelectedFields>(
     )
     .limit(query.size)
     .offset((query.page - 1) * query.size)
-  const links =
+  const sources =
     query.includeSources === 'false'
       ? undefined
-      : await collectionLinks(mediaType, [summary], { libraryScope: 'all' })
+      : await collectionSourceDetails(mediaType, [summary], {
+          libraryScope: 'all',
+        })
   return {
     ...summary,
-    sourceLinks: links?.get(summary.id) ?? [],
+    sourceLinks: [],
+    ...sources?.get(summary.id),
+    series: seriesDetails(summary),
     createdAt: summary.createdAt.toISOString(),
     items: {
       page: query.page,

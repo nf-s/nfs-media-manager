@@ -94,7 +94,7 @@ import {
   SecondaryVirtualRows,
   useTableColumns,
 } from './secondary-table'
-import ServiceIconLinks from './service-icon-links'
+import { ServiceAnchor } from './service-icon-links'
 import { BrowseFilterPill } from './browse-controls'
 import {
   RowSelectAll,
@@ -767,18 +767,26 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
         title={summary?.name ?? placeholder?.name ?? 'Collection'}
         facts={[
           summary ? formatItemCount(collectionCount(summary), countNoun) : null,
+          summary?.series ? (
+            <Link href={`/collections/musicbrainz-series/${summary.series.id}`}>
+              {summary.series.type}
+            </Link>
+          ) : null,
+          sources.data?.sources?.map(({ label }) => label).join(', '),
         ]}
         links={
           summary &&
-          destinations.length > 0 &&
-          // One group per saved destination: two on the same site stay apart.
-          destinations.map(({ provider, url, label }) => (
-            <ServiceIconLinks
-              key={`${provider}:${url}`}
-              links={[{ provider, label, url }]}
-              itemTitle={summary.name}
-            />
-          ))
+          destinations.length > 0 && (
+            <span className="service-links">
+              {destinations.map(({ provider, url, label }) => (
+                <ServiceAnchor
+                  key={`${provider}:${url}`}
+                  link={{ provider, label, url }}
+                  itemTitle={summary.name}
+                />
+              ))}
+            </span>
+          )
         }
         actions={
           summary && (

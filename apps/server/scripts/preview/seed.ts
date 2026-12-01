@@ -2680,6 +2680,101 @@ async function main() {
         .onConflictDoNothing()
   }
 
+  // -------------------------------------------------- MusicBrainz series
+  const series = [
+    {
+      id: '11111111-1111-4111-8111-111111111101',
+      name: 'Harbour Sessions Series',
+      type: 'Release group series',
+      entityType: 'release_group',
+    },
+    {
+      id: '11111111-1111-4111-8111-111111111102',
+      name: 'Lantern Sessions Series',
+      type: 'Release group award',
+      entityType: 'release_group',
+    },
+    {
+      id: '11111111-1111-4111-8111-111111111103',
+      name: 'Lantern Sessions Archive',
+      type: 'Series series',
+      entityType: 'series',
+    },
+  ]
+  const revision = hash('preview musicbrainz series').slice(0, 40)
+  await db.insert(schema.musicBrainzSeries).values(
+    series.map((entry) => ({
+      ...entry,
+      typeId: uuidFor(entry.type),
+      ordering: 'Automatic',
+      disambiguation: '',
+      aliases: [],
+      revision,
+      snapshotDate: '2026-01-01',
+    })),
+  )
+  const harbourSeries = pick(series, 0)
+  const lanternSeries = pick(series, 1)
+  const archiveSeries = pick(series, 2)
+  await db.insert(schema.musicBrainzSeriesRelationship).values([
+    {
+      id: 1,
+      source: archiveSeries.id,
+      target: harbourSeries.id,
+      type: 'subseries',
+      typeId: uuidFor('preview subseries'),
+      forward: 'has subseries',
+      reverse: 'subseries of',
+      ended: false,
+      linkOrder: 0,
+      number: null,
+    },
+    {
+      id: 2,
+      source: lanternSeries.id,
+      target: archiveSeries.id,
+      type: 'part of',
+      typeId: uuidFor('preview part of'),
+      forward: 'part of',
+      reverse: 'has parts',
+      ended: false,
+      linkOrder: 0,
+      number: null,
+    },
+  ])
+  for (const [index, entry] of [harbourSeries, lanternSeries].entries()) {
+    const id = createStableId('collection', `preview:series:${entry.id}`)
+    const mediaItemId = pick([...visibleAlbumIds], index)
+    const core = entry.id === harbourSeries.id
+    await db.insert(schema.playlist).values({
+      id,
+      kind: 'collection',
+      name: entry.name,
+      catalogProvider: 'musicbrainz',
+      catalogExternalId: entry.id,
+      checkedAt: daysAgo(7),
+      addedToLibrary: true,
+    })
+    await db.insert(schema.playlistItem).values({
+      playlistId: id,
+      mediaItemId,
+      admitsToLibrary: !core,
+    })
+    await db.insert(schema.catalogObservation).values({
+      id: createStableId('observation', id),
+      targetKind: 'collection',
+      targetId: id,
+      subjectKind: 'collection',
+      subjectId: id,
+      provider: 'musicbrainz',
+      operation: core
+        ? 'musicbrainz-core-series-import'
+        : 'album-collection-scan',
+      relationshipRole: core ? 'series-import' : 'published-scan',
+      importId: core ? revision : undefined,
+    })
+  }
+
   // ----------------------------------------------------------- scrobbles
   // About 15,000 over seven years: uneven months, a gap year and a burst in
   // the last 30 days. Sessions play runs of consecutive album tracks.

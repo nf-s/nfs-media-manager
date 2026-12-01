@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { BrowsePageSliceSchema } from './browse'
 import { PaginatedDataSchema } from './common'
 import {
+  CollectionBrowseFiltersSchema,
   CollectionItemSchema,
   CollectionQuerySchema,
   CollectionSummarySchema,
@@ -74,6 +75,7 @@ export type AlbumCollectionBrowseSort = z.infer<
 >
 
 export const AlbumCollectionBrowseQuerySchema = CollectionQuerySchema.extend({
+  ...CollectionBrowseFiltersSchema.shape,
   sortBy: AlbumCollectionBrowseSortSchema.default('name'),
 })
 export type AlbumCollectionBrowseQuery = z.infer<
