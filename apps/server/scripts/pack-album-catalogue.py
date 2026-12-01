@@ -54,9 +54,17 @@ def upload_object(key: str, path: Path) -> None:
 def publish(
     root: Path, manifest: dict, current: Path, *, lane="albums", upload=upload_object
 ) -> None:
-    if lane == CORE_ENTITY_LANE:
-        verify_entity_packs(root, manifest)
-        prefix = f"{CORE_ENTITY_LANE}/"
+    if lane in (CORE_ENTITY_LANE, "series-members"):
+        verify_entity_packs(root, manifest, lane=lane)
+        if lane == "series-members":
+            coverage = manifest.get("coverage", {})
+            commit = manifest.get("source", {}).get("mirrorCommit", "")
+            if (not re.fullmatch(r"[a-f0-9]{40}", commit)
+                or any(type(coverage.get(k)) is not int or coverage[k] < 1
+                       for k in ("series", "members", "pages"))
+                or coverage["pages"] < coverage["series"]):
+                raise ValueError("Invalid source series coverage")
+        prefix = f"{lane}/"
     elif lane == "album-details" and manifest.get("lane") == lane:
         source = manifest.get("source", {}).get("mirrorCommit", "")
         coverage = manifest.get("coverage", {})
@@ -134,7 +142,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--lane",
-        choices=("albums", CORE_ENTITY_LANE, "album-details"),
+        choices=("albums", CORE_ENTITY_LANE, "album-details", "series-members"),
         default="albums",
         help="Catalogue lane for publication",
     )

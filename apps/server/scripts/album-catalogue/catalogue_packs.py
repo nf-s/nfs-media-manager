@@ -33,7 +33,7 @@ def pack_shards(
             raise ValueError("Invalid shard name")
         prefixes[index.stem[:2]].append(index)
     complete = manifest.get("complete") is True
-    if complete and len(indexes) != 4096:
+    if complete and manifest.get("lane") != "series-members" and len(indexes) != 4096:
         raise ValueError("Incomplete catalogue shard set")
 
     packs = destination / "packs"
@@ -93,11 +93,12 @@ def write_pointer(destination: Path, manifest: dict) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def verify_entity_packs(root: Path, manifest: dict) -> None:
+def verify_entity_packs(root: Path, manifest: dict, *, lane=CORE_ENTITY_LANE) -> None:
     revision = manifest.get("revision")
     snapshot = manifest.get("snapshotDate")
     if (
-        manifest.get("lane") != CORE_ENTITY_LANE
+        lane not in (CORE_ENTITY_LANE, "series-members")
+        or manifest.get("lane") != lane
         or type(manifest.get("format")) is not int
         or manifest["format"] != 1
         or not isinstance(revision, str)
@@ -111,7 +112,9 @@ def verify_entity_packs(root: Path, manifest: dict) -> None:
     if (
         manifest.get("complete") is not True
         or not isinstance(shards, dict)
-        or set(shards) != {f"{index:03x}" for index in range(4096)}
+        or not shards
+        or any(not re.fullmatch(r"[a-f0-9]{3}", shard) for shard in shards)
+        or (lane == CORE_ENTITY_LANE and len(shards) != 4096)
     ):
         raise ValueError("Only a complete Core entity shard set can be published")
 
@@ -135,14 +138,14 @@ def verify_entity_packs(root: Path, manifest: dict) -> None:
             raise ValueError(f"Invalid Core entity shard range for {shard}")
         ranges[digest].append((shard, index_start, payload_start + payload_size))
 
-    if len(ranges) != 256:
+    if lane == CORE_ENTITY_LANE and len(ranges) != 256:
         raise ValueError("Core entities require 256 complete packs")
 
     def verify_pack(item):
         digest, entries = item
         prefix = entries[0][0][:2]
         expected_shards = [prefix + char for char in "0123456789abcdef"]
-        if [shard for shard, _, _ in entries] != expected_shards:
+        if [shard for shard, _, _ in entries] != [s for s in expected_shards if s in shards]:
             raise ValueError(f"Invalid shard set for Core entity pack {digest}")
         offset = 0
         for _, start, end in entries:
@@ -155,9 +158,16 @@ def verify_entity_packs(root: Path, manifest: dict) -> None:
                     raise ValueError(f"Wrong byte length for Core entity pack {digest}")
                 if hashlib.file_digest(source, "sha256").hexdigest() != digest:
                     raise ValueError(f"Checksum mismatch for Core entity pack {digest}")
+                pages = 0
+                if lane == "series-members":
+                    for shard, start, _ in entries:
+                        source.seek(start)
+                        pages += source.read(shards[shard][2]).count(b"\n")
+                return pages
         except FileNotFoundError as error:
             raise ValueError(f"Missing Core entity pack {digest}") from error
 
     with ThreadPoolExecutor(max_workers=3) as workers:
-        for _ in workers.map(verify_pack, ranges.items()):
-            pass
+        pages = sum(workers.map(verify_pack, ranges.items()))
+    if lane == "series-members" and pages != manifest.get("coverage", {}).get("pages"):
+        raise ValueError("Packed pages differ from source series coverage")

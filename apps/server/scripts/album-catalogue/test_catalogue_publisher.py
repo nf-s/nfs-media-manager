@@ -51,6 +51,27 @@ def write_core_fixture(lane: Path) -> dict:
 
 
 class CataloguePublisherTest(unittest.TestCase):
+    def test_series_member_count_is_checked_before_pointer_activation(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture = write_core_fixture(root)
+            entries = {k: v for k, v in fixture["shards"].items() if k.startswith("00")}
+            source = {"mirrorCommit": "a" * 40}
+            coverage = {"pages": 16, "members": 18, "series": 16}
+            pointer = fixture | {"lane": "series-members", "shards": entries,
+                                 "source": source, "coverage": coverage}
+            current = root / "current.json"
+            current.write_text(json.dumps(pointer))
+            upload = Mock()
+            with patch("builtins.print"):
+                publisher.publish_packed_entities(root, lane="series-members", upload=upload)
+            self.assertEqual(upload.call_args_list[-1].args[0], "series-members/current.json")
+            current.write_text(json.dumps(pointer | {"coverage": coverage | {"pages": 17}}))
+            upload.reset_mock()
+            with self.assertRaisesRegex(ValueError, "Packed pages differ"):
+                publisher.publish_packed_entities(root, lane="series-members", upload=upload)
+            upload.assert_not_called()
+
     def test_core_pack_refresh_writes_only_its_own_lane_and_pointer_last(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

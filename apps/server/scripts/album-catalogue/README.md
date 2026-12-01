@@ -119,3 +119,9 @@ Build the directory with `uv run --with duckdb==1.5.1 python apps/server/scripts
 The exporter verifies source shard checksums and reconciles both output row counts against the pinned tables. It retains each exact series type, aliases, order, both relationship endpoints and MusicBrainz’s forward and reverse phrases. The API joins a series to an existing collection through its typed MusicBrainz ID.
 
 Publish a verified expanded album pack using `python3 apps/server/scripts/pack-album-catalogue.py <output>/album-details --lane album-details --publish`. The publisher uploads immutable packs before activating the snapshot and current pointers. The matching index and its completeness checks are independent of the album detail selection.
+
+### Series members
+
+Build the complete source lists with `uv run --with duckdb==1.5.1 python apps/server/scripts/album-catalogue/build_series_members.py --cache <source-cache> --output <packed-root>`. Publish the verified result with `python3 apps/server/scripts/pack-album-catalogue.py <packed-root>/series-members --lane series-members --publish`. Use the same pinned source revision for the series directory and member lists.
+
+Each series has a first page, including empty series. A page holds up to 50 members with their source order, displayed number, title, entity MBID and credited artist when the member entity has an artist credit. The builder follows MusicBrainz’s seven entity–series membership views and preserves nonnumeric numbers. Subseries and other series relationships are available in Related series. Local album matches are evaluated separately when a source list opens. [MusicBrainz membership views](https://github.com/metabrainz/musicbrainz-server/blob/master/admin/sql/CreateViews.sql)
