@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import type { JsonValue } from '@repo/schemas/common'
 import { MusicBrainzCoreAlbumDataSchema } from '@repo/schemas/musicbrainz-core-album-data'
 
 const groupId = '11111111-1111-4111-8111-111111111111'
@@ -9,6 +10,44 @@ const pin = {
   snapshotDate: '2026-11-28',
 }
 const lastFmUrl = 'https://www.last.fm/music/Fixture+Artist/Fixture+Album'
+
+const groupSections: Record<string, JsonValue[][]> = {
+  identity: [[{ raw: { name: 'Fixture Album' } }]],
+  editions: [[{ id: releaseId, title: 'Fixture Edition' }]],
+  relationships: [
+    [
+      {
+        direction: 'forward',
+        type: { name: 'DJ mix' },
+        entity1: { name: 'Fixture Mix' },
+      },
+    ],
+    [
+      {
+        direction: 'backward',
+        type: { name: 'Part of series' },
+        entity0: { name: 'Fixture Series' },
+      },
+    ],
+  ],
+  annotations: [[{ annotation: { text: 'Fixture annotation' } }]],
+}
+const editionSections: Record<string, JsonValue[][]> = {
+  identity: [[{ raw: { name: 'Fixture Edition' } }]],
+  dates: [
+    [{ raw: { date_year: 2005 }, country: 'US' }],
+    [{ raw: { date_year: 2006, date_month: 9 }, area: { name: 'Australia' } }],
+  ],
+  tracks: [
+    [
+      {
+        raw: { number: 'A1', name: 'Fixture Opening Track', length: 84000 },
+        mediumPosition: 1,
+      },
+    ],
+  ],
+  credits: [[{ raw: { name: 'Fixture Artist' } }]],
+}
 
 test('shows the pinned series import and opens its source data and editions', async ({
   page,
@@ -39,7 +78,17 @@ test('shows the pinned series import and opens its source data and editions', as
         releaseId: params.get('releaseId'),
       })
       const edition = params.get('releaseId') === releaseId
-      const first = params.get('page') === '1'
+      const page = Number(params.get('page'))
+      const sections = Object.entries(edition ? editionSections : groupSections)
+      const pages = sections.flatMap(([section, items]) =>
+        items.map((entries, index) => ({
+          section,
+          page: index + 1,
+          pages: items.length,
+          items: entries,
+        })),
+      )
+      expect(pages[page - 1]).toBeDefined()
       return route.fulfill({
         json: {
           statusCode: 200,
@@ -57,17 +106,21 @@ test('shows the pinned series import and opens its source data and editions', as
               ],
               links: [{ label: 'Last.fm', url: lastFmUrl }],
             },
-            record: edition
-              ? { packaging: 'Fixture sleeve' }
-              : {
-                  aliases: ['Fixture alias'],
-                  annotations: ['Fixture annotation'],
-                },
-            editions:
-              edition || !first
-                ? []
-                : [{ id: releaseId, title: 'Fixture Edition' }],
-            nextPage: !edition && first ? 2 : null,
+            record: {
+              index: {
+                kind: edition ? 'edition' : 'group',
+                id: edition ? releaseId : groupId,
+                title: edition ? 'Fixture Edition' : 'Fixture Album',
+                sections: Object.fromEntries(
+                  sections.map(([name, items]) => [name, items.length]),
+                ),
+              },
+              ...pages[page - 1],
+            },
+            editions: edition
+              ? []
+              : [{ id: releaseId, title: 'Fixture Edition' }],
+            nextPage: page < pages.length ? page + 1 : null,
             detailCoverage: 'expanded',
           }),
         },
@@ -94,7 +147,7 @@ test('shows the pinned series import and opens its source data and editions', as
     calls.every(({ page, releaseId }) => page === '1' && releaseId === null),
   ).toBe(true)
   await core.getByText('Open source data', { exact: true }).click()
-  await expect(core.getByText(/"annotations"/)).toBeVisible()
+  await expect(core.getByText(/"identity"/)).toBeVisible()
   await expect(
     core.getByRole('link', { name: 'CC BY-NC-SA 3.0' }),
   ).toBeVisible()
@@ -102,11 +155,32 @@ test('shows the pinned series import and opens its source data and editions', as
   await core.getByRole('button', { name: 'Next page' }).click()
   await expect(core.getByText('Page 2', { exact: true })).toBeVisible()
   expect(calls.at(-1)).toEqual({ page: '2', releaseId: null })
+  const section = core.getByRole('combobox', { name: 'Source section' })
+  await expect(section).toHaveValue('editions')
+  await section.selectOption({ label: 'Annotations' })
+  await expect(
+    core.getByText('Fixture annotation', { exact: true }),
+  ).toBeVisible()
+  expect(calls.at(-1)).toEqual({ page: '5', releaseId: null })
   await core.getByRole('button', { name: 'Previous page' }).click()
-  await core.getByText('Editions', { exact: true }).click()
+  await expect(core.getByText('Fixture Series', { exact: true })).toBeVisible()
+  await expect(section).toHaveValue('relationships')
+  expect(calls.at(-1)).toEqual({ page: '4', releaseId: null })
+  await core
+    .locator('summary')
+    .filter({ hasText: /^Editions$/ })
+    .click()
   await core.getByRole('button', { name: 'Fixture Edition' }).click()
-  await expect(core.getByText('Fixture sleeve', { exact: false })).toBeVisible()
+  await expect(section).toHaveValue('identity')
   expect(calls.at(-1)).toEqual({ page: '1', releaseId })
+  await section.selectOption({ label: 'Tracks' })
+  await expect(core.getByText('Fixture Opening Track · 1:24')).toBeVisible()
+  expect(calls.at(-1)).toEqual({ page: '4', releaseId })
+  await core.getByRole('button', { name: 'Previous page' }).click()
+  await expect(core.getByText('2006-09', { exact: true })).toBeVisible()
+  await expect(section).toHaveValue('dates')
+  expect(calls.at(-1)).toEqual({ page: '3', releaseId })
   await core.getByRole('button', { name: 'Back to release group' }).click()
-  await expect(core.getByText('Fixture Album', { exact: true })).toBeVisible()
+  await expect(core.getByText('Fixture Series', { exact: true })).toBeVisible()
+  await expect(section).toHaveValue('relationships')
 })
