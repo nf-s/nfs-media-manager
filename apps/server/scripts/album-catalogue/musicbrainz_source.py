@@ -113,9 +113,7 @@ def catalog_files(revision: str, table: str) -> list[File]:
     return result
 
 
-def fetch_source(
-    cache: Path, revision: str, table_names: tuple[str, ...] = TABLES
-) -> tuple[str, dict[str, list[str]]]:
+def source_snapshot(revision: str) -> str:
     if not re.fullmatch(r"[a-f0-9]{40}", revision):
         raise ValueError("Use a full 40-character mirror commit")
     with urlopen(f"{MIRROR}/raw/{revision}/README.md", timeout=30) as response:
@@ -123,7 +121,13 @@ def fetch_source(
     stamp = re.search(r'^musicbrainz_dump: "(\d{8}-\d{6})"$', card, flags=re.MULTILINE)
     if stamp is None:
         raise ValueError("Source has no official MusicBrainz dump timestamp")
-    snapshot = datetime.strptime(stamp[1], "%Y%m%d-%H%M%S").date().isoformat()
+    return datetime.strptime(stamp[1], "%Y%m%d-%H%M%S").date().isoformat()
+
+
+def fetch_source(
+    cache: Path, revision: str, table_names: tuple[str, ...] = TABLES
+) -> tuple[str, dict[str, list[str]]]:
+    snapshot = source_snapshot(revision)
     with ThreadPoolExecutor(max_workers=5) as executor:
         files = [
             file

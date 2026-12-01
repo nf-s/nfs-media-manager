@@ -71,3 +71,29 @@ Run the synthetic projection and pack checks from the repository root.
 PYTHONDONTWRITEBYTECODE=1 uv run --with duckdb==1.5.1 --with numpy==2.4.4 \
   --with pyarrow==25.0.1 python -m unittest discover -s apps/server/scripts/album-catalogue -v
 ```
+
+## Album detail packs
+
+Use the separate detail lane to read the source rows for release groups and individual editions without adding tracklists or relationship detail to identity matching. The builder verifies each public Parquet file against the pinned mirror. It keeps only relevant rows in the projection workspace and deletes temporary source files as they are processed. It can also reuse one or more verified input caches.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 uv run apps/server/scripts/album-catalogue/build_musicbrainz_album_details.py \
+  --cache /path/to/musicbrainz-source \
+  --output /path/to/packed-musicbrainz \
+  --groups-file /path/to/group-mbids.txt
+```
+
+The optional group file contains one release-group MusicBrainz ID per line. A selection includes the matched canonical groups and all their editions, including when an input group ID was merged. Omit the file to build the full snapshot, which needs enough space for the unfiltered projection and output. Pass `--workspace /path/to/detail-workspace` to retain the filtered projection for retrying the same source revision and selection. Each build reads from local Parquet and has no dependency on Media Manager settings or provider services.
+
+The lane uses the same hash and gzip pack format as the album identity catalogue. The builder writes immutable `album-details/packs/<sha256>` and `album-details/manifests/<revision>.json` files, then activates the verified revision in `album-details/current.json`. The manifest records the source date, commit and coverage. A selection has `complete: false` and records the requested and matched group counts. Missing keys in a selection can resolve in the album identity catalogue.
+
+| Key                                         | Result                                                                                         |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `group:<mbid>`                              | Canonical group ID, title, artist, edition count and detail section page counts                |
+| `edition:<mbid>`                            | Canonical edition ID, group ID, title, artist and detail section page counts                   |
+| `group:<canonical-mbid>:<section>:<page>`   | Group identity, editions, types, credits, aliases, annotations or relationships                |
+| `edition:<canonical-mbid>:<section>:<page>` | Edition identity, credits, dates, labels, media, tracks, aliases, annotations or relationships |
+
+Page numbers are one-based. Each page contains up to 64 items and 96 KiB of JSON. An individual oversized item spans single-item pages containing ordered base64 fragments of its original UTF-8 JSON. The builder checks projected section counts against the filtered source and reads back the packed records before activation.
+
+Items name their source table and preserve the source columns in `raw`. Enriched fields include typed relationship endpoints, link dates, ordering and attribute values, full release date rows, media formats, per-track recording IDs and ordered artist credits. Annotations from the pinned mirror are MusicBrainz supplementary data under CC BY-NC-SA 3.0, with a separate source licence in the manifest. The builder excludes annotation editor identifiers and suppresses URL values containing user information or credential parameters. [MusicBrainz data licence](https://musicbrainz.org/doc/MusicBrainz_Database/Download#Licenses) · [MusicBrainz schema](https://musicbrainz.org/doc/MusicBrainz_Database/Schema)
