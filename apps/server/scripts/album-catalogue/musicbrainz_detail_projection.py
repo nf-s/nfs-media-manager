@@ -160,6 +160,108 @@ def section_queries(source_tables: set[str], kind: str):
         """,
         )
     yield "relationships", relationship_query(source_tables, table)
+    yield from additional_section_queries(kind)
+
+
+def additional_section_queries(kind: str):
+    table = "release_group" if kind == "group" else "release"
+    metadata = (
+        "to_json(m)"
+        if kind == "group"
+        else """
+        to_json(struct_update(m, info_url := public_url_value(m.info_url)))
+    """
+    )
+    yield (
+        "metadata",
+        f"""
+        SELECT m.id, json_object('table', '{table}_meta', 'raw', {metadata})
+        FROM {table}_meta m ORDER BY m.id
+    """,
+    )
+    yield (
+        "tags",
+        f"""
+        WITH genre_matches AS (
+            SELECT t.id, to_json(list(json_object('genre', to_json(g), 'alias',
+                                      CASE WHEN a.id IS NOT NULL THEN to_json(a) END)
+                                      ORDER BY g.id, a.id)) AS genres
+            FROM tag t
+            LEFT JOIN genre canonical ON canonical.name = t.name
+            LEFT JOIN genre_alias a ON a.name = t.name AND canonical.id IS NULL
+            JOIN genre g ON g.id = coalesce(canonical.id, a.genre)
+            GROUP BY t.id
+        )
+        SELECT r.{table}, json_object('table', '{table}_tag', 'raw', to_json(r),
+                                      'tag', to_json(t), 'genres', coalesce(g.genres, '[]'::JSON))
+        FROM {table}_tag r JOIN tag t ON t.id = r.tag
+        LEFT JOIN genre_matches g ON g.id = r.tag
+        ORDER BY r.{table}, r.count DESC, t.name, t.id
+    """,
+    )
+    yield (
+        "redirects",
+        f"""
+        SELECT r.new_id, json_object('table', '{table}_gid_redirect', 'raw', to_json(r))
+        FROM {table}_gid_redirect r
+        JOIN {table} t ON t.id = r.new_id
+        ORDER BY r.new_id, r.gid
+    """,
+    )
+    if kind == "edition":
+        yield from disc_and_identifier_queries()
+
+
+def disc_and_identifier_queries():
+    yield (
+        "discs",
+        """
+        SELECT owner, item FROM (
+            SELECT m.release AS owner, m.position, m.id AS medium_order, 0 AS kind_order,
+                   l.id::VARCHAR AS row_order,
+                   json_object('table', 'medium_cdtoc', 'raw', to_json(l),
+                               'mediumId', m.gid, 'mediumPosition', m.position,
+                               'cdtoc', to_json(c)) AS item
+            FROM medium_cdtoc l JOIN medium m ON m.id = l.medium
+            JOIN cdtoc c ON c.id = l.cdtoc
+            UNION ALL
+            SELECT m.release, m.position, m.id, 1, '',
+                   json_object('table', 'medium_index', 'raw', to_json(i),
+                               'mediumId', m.gid, 'mediumPosition', m.position)
+            FROM medium_index i JOIN medium m ON m.id = i.medium
+            UNION ALL
+            SELECT m.release, m.position, m.id, 2, r.gid,
+                   json_object('table', 'medium_gid_redirect', 'raw', to_json(r),
+                               'mediumId', m.gid, 'mediumPosition', m.position)
+            FROM medium_gid_redirect r JOIN medium m ON m.id = r.new_id
+        ) ORDER BY owner, position, medium_order, kind_order, row_order
+    """,
+    )
+    yield (
+        "identifiers",
+        """
+        WITH recording_appearances AS (
+            SELECT m.release, t.recording,
+                   list(t.gid ORDER BY m.position, m.id, t.position, t.id) AS track_ids
+            FROM track t JOIN medium m ON m.id = t.medium
+            WHERE t.recording IN (SELECT recording FROM isrc)
+            GROUP BY m.release, t.recording
+        )
+        SELECT owner, item FROM (
+            SELECT a.release AS owner, 0 AS kind_order, r.gid AS entity_order, i.id::VARCHAR AS row_order,
+                   json_object('table', 'isrc', 'raw', to_json(i),
+                               'recordingId', r.gid, 'trackIds', to_json(a.track_ids)) AS item
+            FROM recording_appearances a JOIN isrc i ON i.recording = a.recording
+            JOIN recording_detail_endpoint r ON r.id = a.recording
+            UNION ALL
+            SELECT m.release, 1, t.gid, r.gid,
+                   json_object('table', 'track_gid_redirect', 'raw', to_json(r),
+                               'trackId', t.gid)
+            FROM track_gid_redirect r JOIN track t ON t.id = r.new_id
+            JOIN medium m ON m.id = t.medium
+        ) ORDER BY owner, kind_order, entity_order, row_order
+    """,
+    )
 
 
 def edition_queries():

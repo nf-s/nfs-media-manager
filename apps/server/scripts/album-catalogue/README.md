@@ -87,16 +87,30 @@ The optional group file contains one release-group MusicBrainz ID per line. A se
 
 The lane uses the same hash and gzip pack format as the album identity catalogue. The builder writes immutable `album-details/packs/<sha256>` and `album-details/manifests/<revision>.json` files, then activates the verified revision in `album-details/current.json`. The manifest records the source date, commit and coverage. A selection has `complete: false` and records the requested and matched group counts. Missing keys in a selection can resolve in the album identity catalogue.
 
-| Key                                         | Result                                                                                         |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `group:<mbid>`                              | Canonical group ID, title, artist, edition count and detail section page counts                |
-| `edition:<mbid>`                            | Canonical edition ID, group ID, title, artist and detail section page counts                   |
-| `group:<canonical-mbid>:<section>:<page>`   | Group identity, editions, types, credits, aliases, annotations or relationships                |
-| `edition:<canonical-mbid>:<section>:<page>` | Edition identity, credits, dates, labels, media, tracks, aliases, annotations or relationships |
+| Key                                         | Result                                                                                                                                        |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `group:<mbid>`                              | Canonical group ID, title, artist, edition count and detail section page counts                                                               |
+| `edition:<mbid>`                            | Canonical edition ID, group ID, title, artist and detail section page counts                                                                  |
+| `group:<canonical-mbid>:<section>:<page>`   | Group identity, editions, types, credits, aliases, annotations, relationships, metadata, tags or redirects                                    |
+| `edition:<canonical-mbid>:<section>:<page>` | Edition identity, credits, dates, labels, media, tracks, aliases, annotations, relationships, metadata, tags, redirects, discs or identifiers |
 
 Page numbers are one-based. Each page contains up to 64 items and 96 KiB of JSON. An individual oversized item spans single-item pages containing ordered base64 fragments of its original UTF-8 JSON. The builder checks projected section counts against the filtered source and reads back the packed records before activation.
 
-Items name their source table and preserve the source columns in `raw`. Enriched fields include typed relationship endpoints, link dates, ordering and attribute values, full release date rows, media formats, per-track recording IDs and ordered artist credits. Annotations from the pinned mirror are MusicBrainz supplementary data under CC BY-NC-SA 3.0, with a separate source licence in the manifest. The builder excludes annotation editor identifiers and suppresses URL values containing user information or credential parameters. [MusicBrainz data licence](https://musicbrainz.org/doc/MusicBrainz_Database/Download#Licenses) · [MusicBrainz schema](https://musicbrainz.org/doc/MusicBrainz_Database/Schema)
+Items name their source table and preserve the source columns in `raw`. Enriched fields include typed relationship endpoints, link dates, ordering and attribute values, full release date rows, media formats, per-track recording IDs and ordered artist credits.
+
+### Pinned snapshot coverage
+
+| Scope                             | Public source rows                                                                                                                                                                  |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Release group                     | `release_group`, `release_group_alias`, `release_group_annotation`, `release_group_gid_redirect`, `release_group_meta`, `release_group_secondary_type_join` and `release_group_tag` |
+| Edition                           | `release`, `release_alias`, `release_annotation`, `release_country`, `release_gid_redirect`, `release_label`, `release_meta`, `release_tag` and `release_unknown_country`           |
+| Medium and disc                   | `medium`, `medium_cdtoc`, `cdtoc`, `medium_gid_redirect` and `medium_index`                                                                                                         |
+| Track and recording identity      | `track`, `track_gid_redirect`, the exact `recording` row and its `isrc` rows                                                                                                        |
+| Relationships and referenced rows | Present direct group and edition relationship tables, their typed endpoints, link records, attribute values and the annotation, credits, tag, genre and type lookup rows used above |
+
+`release_group_meta` includes aggregate ratings and the cached first release date. `release_meta` includes cover-art presence, ASIN and an information URL when supplied. Each public tag includes its aggregate count and any genre classifications from MusicBrainz's canonical name or alias lookup. The mirror has the alternative release-type dictionary without any alternative edition assignment tables. Cover-art archive images and medium attributes are absent. User-level votes, private records, edit history and annotation editor identifiers are excluded. The builder suppresses URL values containing user information or credential parameters. [MusicBrainz tag lookup](https://github.com/metabrainz/musicbrainz-server/blob/master/lib/MusicBrainz/Server/Data/Tag.pm) · [MusicBrainz schema](https://musicbrainz.org/doc/MusicBrainz_Database/Schema)
+
+MetaBrainz Foundation publishes Core under CC0 1.0. The manifest separately lists the supplementary tables licensed under CC BY-NC-SA 3.0, including annotations, tag counts, aggregate ratings and derived metadata. [MusicBrainz data licence](https://musicbrainz.org/doc/MusicBrainz_Database/Download#Licenses) · [MusicBrainz export table lists](https://github.com/metabrainz/musicbrainz-server/blob/master/lib/MusicBrainz/Server/Constants.pm)
 
 ## Series directory
 

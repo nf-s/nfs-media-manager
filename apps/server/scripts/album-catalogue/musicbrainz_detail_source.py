@@ -54,6 +54,17 @@ ENTITY_TYPES = {
         "work",
     )
 } | {"release": "release_status", "release_group": "release_group_primary_type"}
+SUPPLEMENTARY_TABLES = (
+    "annotation",
+    "medium_index",
+    "release_annotation",
+    "release_group_annotation",
+    "release_group_meta",
+    "release_group_tag",
+    "release_meta",
+    "release_tag",
+    "tag",
+)
 
 
 def list_tables(revision: str) -> set[str]:
@@ -268,3 +279,30 @@ def select_album_details(connection, source: DetailSource, tables: set[str]) -> 
         f"SELECT * FROM incoming WHERE id IN ({artist_ids})",
         source_name="artist",
     )
+
+
+def select_additional_details(source: DetailSource) -> None:
+    for table, field, parent, key in (
+        ("release_group_meta", "id", "release_group", "id"),
+        ("release_meta", "id", "release", "id"),
+        ("release_group_tag", "release_group", "release_group", "id"),
+        ("release_tag", "release", "release", "id"),
+        ("medium_cdtoc", "medium", "medium", "id"),
+        ("cdtoc", "id", "medium_cdtoc", "cdtoc"),
+        ("medium_index", "medium", "medium", "id"),
+        ("medium_gid_redirect", "new_id", "medium", "id"),
+        ("track_gid_redirect", "new_id", "track", "id"),
+        ("isrc", "recording", "track", "recording"),
+    ):
+        source.related(table, field, parent, key)
+    source.select(
+        "tag",
+        """
+        SELECT * FROM incoming WHERE id IN (
+            SELECT tag FROM release_group_tag UNION SELECT tag FROM release_tag
+        )
+        """,
+    )
+    # These small tables provide the same name and alias classifications as MusicBrainz.
+    source.select("genre")
+    source.select("genre_alias")

@@ -20,9 +20,11 @@ import duckdb
 from catalogue_packs import pack_shards, write_pointer
 from musicbrainz_detail_projection import prepare_projection, section_queries
 from musicbrainz_detail_source import (
+    SUPPLEMENTARY_TABLES,
     DetailSource,
     list_tables,
     relation_tables,
+    select_additional_details,
     select_album_details,
     select_album_tracks,
 )
@@ -117,10 +119,26 @@ def expected_section_count(
         "tracks": ["track"],
         "aliases": [f"{table}_alias"],
         "annotations": [f"{table}_annotation"],
+        "metadata": [f"{table}_meta"],
+        "tags": [f"{table}_tag"],
+        "discs": ["medium_cdtoc", "medium_index", "medium_gid_redirect"],
     }
     if section == "credits":
         queries = [
             f"SELECT count(*) FROM {table} t JOIN artist_credit_name c USING (artist_credit)"
+        ]
+    elif section == "redirects":
+        queries = [
+            f"SELECT count(*) FROM {table}_gid_redirect r WHERE r.new_id IN (SELECT id FROM {table})"
+        ]
+    elif section == "identifiers":
+        queries = [
+            "SELECT count(*) FROM track_gid_redirect",
+            """
+            SELECT count(*) FROM isrc i JOIN (
+                SELECT DISTINCT m.release, t.recording FROM track t JOIN medium m ON m.id = t.medium
+            ) a ON a.recording = i.recording
+            """,
         ]
     elif section == "relationships":
         queries = []
@@ -400,6 +418,7 @@ def build(source_caches, output, workspace, source_revision, revision_tag, wante
                 "INSERT INTO selection_checkpoint VALUES (?, ?)", identity
             )
         select_album_details(connection, source, source_tables)
+        select_additional_details(source)
         prepare_projection(connection, source_tables)
         manifest = {
             "format": 1,
@@ -417,6 +436,10 @@ def build(source_caches, output, workspace, source_revision, revision_tag, wante
         }
         if manifest["coverage"].get("annotations"):
             manifest["source"]["annotationLicense"] = "CC-BY-NC-SA-3.0"
+        manifest["source"]["supplementaryLicense"] = "CC-BY-NC-SA-3.0"
+        manifest["source"]["supplementaryTables"] = [
+            table for table in SUPPLEMENTARY_TABLES if table in source_tables
+        ]
         stage = Path(staging)
         shards = stage / "shards"
         shards.mkdir()
@@ -475,7 +498,7 @@ def main():
     )
     parser.add_argument(
         "--revision-tag",
-        default="v1",
+        default="v2",
         help="Projection version, increment when the index changes",
     )
     args = parser.parse_args()

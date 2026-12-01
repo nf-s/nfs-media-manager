@@ -9,6 +9,7 @@ import duckdb
 from build_musicbrainz_album_details import page_items, verify_readback
 from catalogue_packs import pack_shards
 from musicbrainz_detail_projection import (
+    additional_section_queries,
     edition_queries,
     prepare_projection,
     public_url_value,
@@ -200,3 +201,75 @@ class AlbumDetailProjectionTests(unittest.TestCase):
         self.assertEqual(["XY", "XZ"], dates[0]["countryCodes"])
         self.assertIsNone(dates[1]["raw"]["date_day"])
         self.assertIsNone(dates[2]["country"])
+
+    def test_public_aggregates_and_genre_classifications_keep_the_source_rows(self):
+        self.connection.execute("""
+            CREATE TABLE release_group_meta (id INTEGER, rating INTEGER, rating_count INTEGER);
+            INSERT INTO release_group_meta VALUES (1, 80, 5);
+            CREATE TABLE release_meta (id INTEGER, cover_art_presence VARCHAR, amazon_asin VARCHAR, info_url VARCHAR);
+            INSERT INTO release_meta VALUES
+                (1001, 'present', 'ABCDEFGHIJ', 'https://example.test/info'),
+                (1002, 'absent', NULL, 'https://example.test/?token=placeholder');
+            CREATE TABLE tag (id INTEGER, name VARCHAR);
+            INSERT INTO tag VALUES (5, 'synthetic canonical'), (6, 'synthetic alias'), (7, 'folksonomy');
+            CREATE TABLE release_group_tag (release_group INTEGER, tag INTEGER, count INTEGER);
+            INSERT INTO release_group_tag VALUES (1, 5, 10), (1, 6, 2), (1, 7, 1);
+            CREATE TABLE genre (id INTEGER, gid VARCHAR, name VARCHAR);
+            INSERT INTO genre VALUES (12, 'genre-a', 'synthetic canonical'), (13, 'genre-b', 'second genre');
+            CREATE TABLE genre_alias (id INTEGER, genre INTEGER, name VARCHAR);
+            INSERT INTO genre_alias VALUES (51, 12, 'synthetic alias'), (52, 13, 'synthetic canonical');
+        """)
+        group_sections = dict(additional_section_queries("group"))
+        [(owner, aggregate)] = self.items(group_sections["metadata"])
+        self.assertEqual(
+            (1, 80, 5),
+            (owner, aggregate["raw"]["rating"], aggregate["raw"]["rating_count"]),
+        )
+        tags = [item for _, item in self.items(group_sections["tags"])]
+        self.assertEqual([10, 2, 1], [tag["raw"]["count"] for tag in tags])
+        self.assertEqual("genre-a", tags[0]["genres"][0]["genre"]["gid"])
+        self.assertIsNone(tags[0]["genres"][0]["alias"])
+        self.assertEqual("synthetic alias", tags[1]["tag"]["name"])
+        self.assertEqual(51, tags[1]["genres"][0]["alias"]["id"])
+        self.assertEqual([], tags[2]["genres"])
+        editions = dict(additional_section_queries("edition"))
+        metadata = [item["raw"] for _, item in self.items(editions["metadata"])]
+        self.assertEqual("present", metadata[0]["cover_art_presence"])
+        self.assertEqual("ABCDEFGHIJ", metadata[0]["amazon_asin"])
+        self.assertEqual("https://example.test/info", metadata[0]["info_url"])
+        self.assertIsNone(metadata[1]["info_url"])
+
+    def test_disc_ids_and_recording_identifiers_retain_edition_positions(self):
+        self.connection.execute("""
+            CREATE TABLE medium_cdtoc (id INTEGER, medium INTEGER, cdtoc INTEGER);
+            INSERT INTO medium_cdtoc VALUES (80, 30, 81);
+            CREATE TABLE cdtoc (id INTEGER, discid VARCHAR, track_offset INTEGER[]);
+            INSERT INTO cdtoc VALUES (81, 'synthetic-disc-id', [150, 1000]);
+            CREATE TABLE medium_index (medium INTEGER, toc VARCHAR);
+            INSERT INTO medium_index VALUES (30, 'synthetic-index');
+            CREATE TABLE medium_gid_redirect (gid VARCHAR, new_id INTEGER);
+            INSERT INTO medium_gid_redirect VALUES ('old-disc-2', 31);
+            ALTER TABLE track ADD COLUMN gid VARCHAR;
+            UPDATE track SET gid = 'track-' || id;
+            CREATE TABLE isrc (id INTEGER, recording INTEGER, isrc VARCHAR);
+            INSERT INTO isrc VALUES (90, 40, 'XYXXX0000001');
+            CREATE TABLE track_gid_redirect (gid VARCHAR, new_id INTEGER);
+            INSERT INTO track_gid_redirect VALUES ('old-track', 1);
+        """)
+        sections = dict(additional_section_queries("edition"))
+        discs = [item for _, item in self.items(sections["discs"])]
+        self.assertEqual(
+            ["medium_cdtoc", "medium_index", "medium_gid_redirect"],
+            [row["table"] for row in discs],
+        )
+        self.assertEqual([150, 1000], discs[0]["cdtoc"]["track_offset"])
+        self.assertEqual("synthetic-index", discs[1]["raw"]["toc"])
+        self.assertEqual("disc-2", discs[2]["mediumId"])
+        identifiers = [item for _, item in self.items(sections["identifiers"])]
+        self.assertEqual(
+            ["isrc", "track_gid_redirect"], [row["table"] for row in identifiers]
+        )
+        self.assertEqual("recording-a", identifiers[0]["recordingId"])
+        self.assertEqual(["track-3", "track-2", "track-1"], identifiers[0]["trackIds"])
+        self.assertEqual("old-track", identifiers[1]["raw"]["gid"])
+        self.assertEqual("track-1", identifiers[1]["trackId"])
