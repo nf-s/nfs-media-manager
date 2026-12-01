@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { BrowsePageSliceSchema } from './browse'
+import { BrowseCountSchema, BrowsePageSliceSchema } from './browse'
 import { PaginatedDataSchema } from './common'
 import {
   CollectionBrowseFiltersSchema,
@@ -32,7 +32,7 @@ export type FilmCollectionBrowseQuery = z.infer<
 
 export const FilmCollectionBrowsePageSchema = BrowsePageSliceSchema(
   FilmCollectionSummarySchema,
-)
+).extend({ totalCount: BrowseCountSchema.shape.totalCount.optional() })
 export type FilmCollectionBrowsePage = z.infer<
   typeof FilmCollectionBrowsePageSchema
 >

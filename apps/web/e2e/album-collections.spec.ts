@@ -290,6 +290,53 @@ test('the stacked saved series shows the ranked roster and can undo an inferred 
   expect(directoryReads).toEqual([])
 })
 
+test('opening a saved series from the directory does not wait for its record or sources', async ({
+  page,
+}) => {
+  const { summary } = await savedSeriesFixture(page)
+  let releaseRecord: () => void = () => {}
+  const heldRecord = new Promise<void>((resolve) => {
+    releaseRecord = resolve
+  })
+  await page.route(
+    `**/api/v1/album-collections/${fixtureId}?*`,
+    async (route) => {
+      const url = new URL(route.request().url())
+      if (url.searchParams.get('includeSources') === 'false') {
+        await heldRecord
+        return route.fallback()
+      }
+      return route.fulfill({
+        status: 503,
+        json: { statusCode: 503, message: 'Fixture sources unavailable.' },
+      })
+    },
+  )
+
+  try {
+    await page.goto('/collections?mediaType=album')
+    await page.getByRole('link', { name: summary.name, exact: true }).click()
+    const first = page.getByRole('link', {
+      name: firstSeriesTitle,
+      exact: true,
+    })
+    await expect(first).toBeVisible()
+    await expect(
+      page.getByRole('link', { name: 'Show in Albums' }),
+    ).toHaveCount(0)
+    await expect(
+      page.getByText('Could not load collection sources.'),
+    ).toBeVisible()
+    await expect(first).toBeVisible()
+    releaseRecord()
+    await expect(
+      page.getByRole('link', { name: 'Show in Albums' }),
+    ).toBeVisible()
+  } finally {
+    releaseRecord()
+  }
+})
+
 test('the standalone saved series reaches the end and keeps search, sort and scope', async ({
   page,
 }) => {
@@ -561,6 +608,49 @@ async function jumpToEnd(region: Locator) {
     element.scrollTo({ top: element.scrollHeight, behavior: 'instant' }),
   )
 }
+
+test('opening an ordinary album collection uses one member request before sources', async ({
+  page,
+}) => {
+  await collectionFixture(page)
+  const requests: { sources: string | null; size: string | null }[] = []
+  let releaseSources: () => void = () => {}
+  const heldSources = new Promise<void>((resolve) => {
+    releaseSources = resolve
+  })
+  await page.route(
+    `**/api/v1/album-collections/${fixtureId}?*`,
+    async (route) => {
+      const url = new URL(route.request().url())
+      const sources = url.searchParams.get('includeSources')
+      requests.push({ sources, size: url.searchParams.get('size') })
+      if (sources === 'true') await heldSources
+      return route.fallback()
+    },
+  )
+  try {
+    await page.goto(`/collections/${fixtureId}?mediaType=album&view=list`)
+    await expect(page.getByRole('link', { name: 'Album 001' })).toBeVisible()
+    await expect
+      .poll(() => requests)
+      .toEqual([
+        { sources: 'false', size: '100' },
+        { sources: 'true', size: '1' },
+      ])
+    releaseSources()
+    await expect(
+      page.getByRole('link', { name: /Open on Fixture Provider/ }),
+    ).toBeVisible()
+    await page.getByRole('tab', { name: 'Sources' }).click()
+    await expect(
+      page.getByRole('button', {
+        name: 'Scrape collection with Fixture Provider',
+      }),
+    ).toBeVisible()
+  } finally {
+    releaseSources()
+  }
+})
 
 test('the collection directory and drawer scroll within their own viewports', async ({
   page,

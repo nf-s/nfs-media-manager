@@ -4,13 +4,14 @@ import type { MediaScope } from '../media-scope'
 import { pageItems, type PlaceholderKind } from '../detail-placeholder'
 
 /**
- * A collection's Collections row: its name. The member count depends on the
+ * A collection's name and series identity. The member count depends on the
  * table's library scope and the links on its visible columns, so both are
  * left out.
  */
 const CollectionPlaceholderSchema = CollectionSummarySchema.pick({
   id: true,
   name: true,
+  series: true,
 })
 export type CollectionPlaceholder = z.infer<typeof CollectionPlaceholderSchema>
 

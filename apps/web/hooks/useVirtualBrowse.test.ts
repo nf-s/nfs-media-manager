@@ -123,6 +123,36 @@ function queriesAfterRender(use: () => void) {
 
 const neverLoads = () => new Promise<never>(() => undefined)
 
+test('a deferred directory count runs only when its first page needs an exact extent', () => {
+  type Page = { items: string[]; hasMore: boolean; totalCount?: number }
+  function counted(firstPage?: Page) {
+    const client = new QueryClient()
+    if (firstPage) client.setQueryData(['collections', 'browse', 1], firstPage)
+    function Probe() {
+      useCountedVirtualTable<Page>({
+        queryKey: ['collections', 'browse'],
+        countKey: ['collections', 'browse-count'],
+        loadPage: neverLoads,
+        loadCount: neverLoads,
+        deferCount: true,
+      })
+      return null
+    }
+    renderToStaticMarkup(
+      createElement(QueryClientProvider, { client }, createElement(Probe)),
+    )
+    const options = client
+      .getQueryCache()
+      .find({ queryKey: ['collections', 'browse-count'] })?.options
+    assert.ok(options && 'enabled' in options)
+    return options.enabled
+  }
+  assert.equal(counted(), false)
+  assert.equal(counted({ items: [], hasMore: false, totalCount: 0 }), false)
+  assert.equal(counted({ items: ['one'], hasMore: true, totalCount: 2 }), false)
+  assert.equal(counted({ items: ['one'], hasMore: true }), true)
+})
+
 test('Browse rows and their count are requested under the Browse network rules', () => {
   const queries = queriesAfterRender(() =>
     useVirtualBrowse({

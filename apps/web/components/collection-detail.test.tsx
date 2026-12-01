@@ -11,6 +11,8 @@ import { findCachedRow } from '@/utils/detail-placeholder'
 import { collectionPlaceholders } from '@/utils/detail-placeholders/collection'
 import { DETAIL_REQUEST_TIMEOUT_MS } from '@/utils/detail-request'
 import { libraryWriteState } from '@/utils/library-writes'
+import type { MediaScope } from '@/utils/media-scope'
+import { clientCacheStaleTime } from '@/utils/query-cache'
 import type { CollectionEntries as CollectionEntriesComponent } from './collection-detail'
 import { ConfigContext } from './providers'
 
@@ -62,7 +64,7 @@ function seedRow(client: QueryClient) {
   )
 }
 
-function renderView(client: QueryClient) {
+function renderView(client: QueryClient, mediaType: MediaScope = 'film') {
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <ConfigContext.Provider
@@ -73,7 +75,7 @@ function renderView(client: QueryClient) {
       >
         <PathnameContext.Provider value={`/collections/${record.id}`}>
           <SearchParamsContext.Provider value={new URLSearchParams()}>
-            <CollectionEntries id={record.id} mediaType="film" />
+            <CollectionEntries id={record.id} mediaType={mediaType} />
           </SearchParamsContext.Provider>
         </PathnameContext.Provider>
       </ConfigContext.Provider>
@@ -113,6 +115,31 @@ test('a cached row names the collection while it loads, without its count or con
   assert.equal(client.getQueryData(pageKey), undefined)
   assert.equal(client.getQueryData(sourcesKey), undefined)
   assert.equal(network.mock.callCount(), 0)
+})
+
+test('only a fresh directory row can start the series roster before the collection record', () => {
+  const series = {
+    id: 'series-fixture',
+    type: 'Release group series',
+    entityType: 'release_group',
+  }
+  for (const isFresh of [true, false]) {
+    const client = new QueryClient()
+    client.setQueryData(
+      ['album-collections', 'browse', '', 'name', 'asc', {}, false, 1],
+      { items: [{ ...listRow, series }], page: 1, size: 100, hasMore: false },
+      { updatedAt: isFresh ? fresh() : Date.now() - clientCacheStaleTime - 1 },
+    )
+    const html = renderView(client, 'album')
+    assert.match(html, /Listed collection/)
+    assert.doesNotMatch(html, /Show in Albums|More actions/)
+    assert.equal(
+      client.getQueryCache().findAll({
+        queryKey: ['album-collection', record.id, 'series-roster', series.id],
+      }).length,
+      isFresh ? 1 : 0,
+    )
+  }
 })
 
 test("the API's record replaces the row and brings the controls", () => {

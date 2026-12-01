@@ -2,6 +2,7 @@
 
 import { useQuery, useQueryClient, hashKey } from '@tanstack/react-query'
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -235,7 +236,9 @@ export function countedTableLoaders<
       return {
         ...result,
         totalCount:
-          page === 1 && !result.hasMore ? result.items.length : undefined,
+          page === 1 && !result.hasMore
+            ? result.items.length
+            : result.totalCount,
       }
     },
   }
@@ -252,16 +255,27 @@ export function useCountedVirtualTable<
   countKey,
   loadCount,
   loadPage,
+  deferCount,
   ...options
 }: Omit<VirtualTableOptions<Page>, 'totalCount'> & {
   countKey: readonly unknown[]
   loadCount: (signal: AbortSignal) => Promise<{ totalCount: number }>
+  /** Start the exact count after page one, when more results exist. */
+  deferCount?: boolean
 }) {
   const loaders = countedTableLoaders(loadCount, loadPage)
+  const client = useQueryClient()
+  const firstPage = deferCount
+    ? client.getQueryData<Page>([...options.queryKey, 1])
+    : undefined
+  const inlineCount = firstPage?.totalCount
   const count = useQuery({
     queryKey: countKey,
     queryFn: ({ signal }) => loaders.count(signal),
-    enabled: options.enabled,
+    enabled:
+      options.enabled !== false &&
+      (!deferCount ||
+        (firstPage?.hasMore === true && firstPage.totalCount === undefined)),
     ...clientQueryDefaults,
     retry: false,
     ...browseNetwork,
@@ -271,15 +285,25 @@ export function useCountedVirtualTable<
     // polls pause while the browser reports itself offline.
     network: options.refetchInterval === undefined ? browseNetwork : undefined,
     ...options,
-    totalCount: count.data?.totalCount,
+    totalCount: inlineCount === undefined ? count.data?.totalCount : undefined,
     loadPage: loaders.page,
   })
   const conflict =
     window.conflictingPage === undefined
       ? undefined
-      : hashKey([...countKey, count.data?.totalCount])
+      : hashKey([...countKey, inlineCount ?? count.data?.totalCount])
   const lastConflict = useRef<string>(undefined)
   const refetchCount = count.refetch
+  const retryCount = useCallback(
+    () =>
+      inlineCount !== undefined
+        ? client.refetchQueries(
+            { queryKey: [...options.queryKey, 1], exact: true },
+            { cancelRefetch: false },
+          )
+        : refetchCount({ cancelRefetch: false }),
+    [client, options.queryKey, inlineCount, refetchCount],
+  )
   useEffect(() => {
     if (
       options.enabled === false ||
@@ -289,8 +313,8 @@ export function useCountedVirtualTable<
     )
       return
     lastConflict.current = conflict
-    void refetchCount({ cancelRefetch: false })
-  }, [options.enabled, conflict, count.isFetching, refetchCount])
+    void retryCount()
+  }, [options.enabled, conflict, count.isFetching, retryCount])
   return {
     window,
     isCounting: !window.hasTotal || conflict !== undefined,
@@ -298,7 +322,7 @@ export function useCountedVirtualTable<
       !count.isFetching &&
       ((!window.hasTotal && count.isError) ||
         (conflict !== undefined && lastConflict.current === conflict)),
-    retryCount: () => refetchCount({ cancelRefetch: false }),
+    retryCount,
   }
 }
 

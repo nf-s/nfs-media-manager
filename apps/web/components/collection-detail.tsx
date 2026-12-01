@@ -55,6 +55,7 @@ import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { useNestedGridDensity } from '@/hooks/useGridDensity'
 import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
+import { findCachedEntry } from '@/utils/detail-placeholder'
 import { collectionPlaceholders } from '@/utils/detail-placeholders/collection'
 import { detailNetwork, detailRequestSignal } from '@/utils/detail-request'
 import {
@@ -63,8 +64,9 @@ import {
 } from '@/utils/playlist-links'
 import type { MediaScope } from '@/utils/media-scope'
 import { defaultBrowseView, parseBrowseView } from '@/utils/media-grid'
-import { clientQueryDefaults } from '@/utils/query-cache'
+import { clientCacheStaleTime, clientQueryDefaults } from '@/utils/query-cache'
 import { fetchApiData } from '@/utils/api'
+import { browsePageSize, virtualPageOptions } from '@/utils/virtual-browse'
 import {
   libraryScopeFilterCount,
   libraryScopeQuery,
@@ -175,6 +177,16 @@ function collectionCount(collection: CollectionDetail) {
     : collection.filmCount
 }
 
+function albumRosterSeries(
+  collection: Pick<CollectionDetail, 'series'> | undefined,
+) {
+  const series = collection?.series
+  return series?.entityType === 'release_group' ||
+    series?.entityType === 'release'
+    ? series
+    : undefined
+}
+
 function albumDuration(durationSec: number | null) {
   return formatTrackLength(durationSec === null ? null : durationSec * 1000)
 }
@@ -206,34 +218,6 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
     ? AlbumCollectionDetailSchema
     : FilmCollectionDetailSchema
   const queryKey = [`${mediaType}-collection`, id]
-  // Album series metadata identifies which member reader to use, independently of filters.
-  const sourceParams = album ? {} : libraryScopeQuery(requestedScope)
-  const sources = useQuery({
-    queryKey: [...queryKey, 'sources', sourceParams],
-    queryFn: ({ signal }) =>
-      fetchApiData(
-        apiBaseUrl,
-        `${path}?${new URLSearchParams({ ...sourceParams, size: '1', includeSources: 'true' })}`,
-        schema,
-        { signal: detailRequestSignal(signal) },
-      ),
-    ...clientQueryDefaults,
-    ...detailNetwork,
-    retry: false,
-  })
-  const series = album ? sources.data?.series : undefined
-  const albumSeries =
-    series?.entityType === 'release_group' || series?.entityType === 'release'
-      ? series
-      : undefined
-  const libraryScope: LibraryScopeState =
-    albumSeries && !detail.params.has('libraryScope')
-      ? { ...requestedScope, scope: 'all' }
-      : requestedScope
-  const scopeFilterCount =
-    libraryScopeFilterCount(libraryScope) +
-    Number(!!albumSeries && libraryScope.scope === 'library')
-  const catalogParams = libraryScopeQuery(libraryScope)
   const members = `${mediaType}s`
   const label = album ? 'Albums' : 'Films'
   const countNoun = { one: mediaType, other: members }
@@ -255,21 +239,139 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
   const q = useDeferredValue(search.trim())
   const watchedStates = view.watchedStates ?? []
   const missingSpotify = album && view.spotifyLink === 'missing'
-  const roster = missingSpotify ? undefined : albumSeries
-  const filterParams = {
-    ...catalogParams,
-    ...(q ? { q } : {}),
-    ...(missingSpotify ? { spotifyLink: 'missing' } : {}),
-  }
   const { tab, setTab } = useDetailTab(collectionTabs, {
     aliases: { albums: 'overview', films: 'overview' },
   })
   const showSources = tab === 'sources'
+  const requestedCatalog = libraryScopeQuery(requestedScope)
+  const identityKey = [...queryKey, 'identity']
+  const sourceParams = album ? {} : requestedCatalog
+  const sourcesKey = [...queryKey, 'sources', sourceParams]
+  const cachedSources = client.getQueryData<CollectionDetail>(sourcesKey)
+  type CatalogParams = ReturnType<typeof libraryScopeQuery>
+  function memberPageKey(catalog: CatalogParams, seriesId?: string) {
+    return [
+      ...queryKey,
+      ...(seriesId ? ['series-roster', seriesId] : []),
+      sortBy,
+      direction,
+      q,
+      watchedStates,
+      catalog,
+      ...(missingSpotify ? ['missing'] : []),
+    ]
+  }
+  const placeholderKind = collectionPlaceholders[mediaType]
+  const hasRecord =
+    client.getQueryData(
+      album ? identityKey : [...memberPageKey(requestedCatalog), 1],
+    ) !== undefined || cachedSources !== undefined
+  const placeholder = useDetailPlaceholder(placeholderKind, id, !hasRecord)
+  const cachedEntry = albumRosterSeries(placeholder)
+    ? findCachedEntry(client, placeholderKind, id)
+    : undefined
+  const cachedSeries =
+    album &&
+    cachedEntry &&
+    Date.now() - cachedEntry.dataUpdatedAt < clientCacheStaleTime
+      ? albumRosterSeries(cachedEntry.row)
+      : undefined
+  function filtersFor(catalog: CatalogParams) {
+    return {
+      ...catalog,
+      ...(q ? { q } : {}),
+      ...(missingSpotify ? { spotifyLink: 'missing' } : {}),
+    }
+  }
+  function readCollection(
+    params: Record<string, string>,
+    signal: AbortSignal,
+    priority?: RequestPriority,
+  ) {
+    return fetchApiData(
+      apiBaseUrl,
+      `${path}?${new URLSearchParams(params)}`,
+      schema,
+      {
+        signal: detailRequestSignal(signal),
+        priority,
+      },
+    )
+  }
+  async function localPage(
+    catalog: CatalogParams,
+    page: number,
+    size: number,
+    signal: AbortSignal,
+  ) {
+    const result = await readCollection(
+      {
+        ...filtersFor(catalog),
+        page: String(page),
+        size: String(size),
+        sortBy,
+        direction,
+        includeSources: 'false',
+        ...(watchedStates.length
+          ? { watchedStates: JSON.stringify(watchedStates) }
+          : {}),
+      },
+      signal,
+    )
+    return { ...result.items, summary: result, sourceTotal: undefined }
+  }
+  const identity = useQuery({
+    queryKey: identityKey,
+    enabled: album && !showSources,
+    queryFn: async ({ signal }) => {
+      if (
+        (cachedSeries && !missingSpotify) ||
+        cachedSources ||
+        client.getQueryData(identityKey) !== undefined
+      )
+        return readCollection({ size: '1', includeSources: 'false' }, signal)
+      // A cold open discovers the reader from the first local page. Ordinary
+      // collections reuse that exact page once their identity is confirmed.
+      const catalog =
+        cachedSeries && !detail.params.has('libraryScope')
+          ? libraryScopeQuery({ ...requestedScope, scope: 'all' })
+          : requestedCatalog
+      const page = await client.fetchQuery({
+        ...virtualPageOptions(memberPageKey(catalog), 1, (number, pageSignal) =>
+          localPage(catalog, number, browsePageSize, pageSignal),
+        ),
+        ...detailNetwork,
+      })
+      return page.summary
+    },
+    ...clientQueryDefaults,
+    ...detailNetwork,
+    retry: false,
+  })
+  const record = identity.data ?? cachedSources
+  const albumSeries = album
+    ? record
+      ? albumRosterSeries(record)
+      : cachedSeries
+    : undefined
+  const libraryScope: LibraryScopeState =
+    albumSeries && !detail.params.has('libraryScope')
+      ? { ...requestedScope, scope: 'all' }
+      : requestedScope
+  const scopeFilterCount =
+    libraryScopeFilterCount(libraryScope) +
+    Number(!!albumSeries && libraryScope.scope === 'library')
+  const catalogParams = libraryScopeQuery(libraryScope)
+  const filterParams = filtersFor(catalogParams)
+  const roster = missingSpotify ? undefined : albumSeries
+  // The cold identity read may fill the local cache before it finishes identifying
+  // the collection. Do not show that page until we know it is the right reader.
+  const rowsReady = !album || roster !== undefined || record !== undefined
   const listFrame = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    if (missingSpotify && !showSources && listFrame.current)
+    if (rowsReady && missingSpotify && !showSources && listFrame.current)
       return fitDetailList(listFrame.current)
-  }, [missingSpotify, showSources])
+  }, [missingSpotify, rowsReady, showSources])
   const [savedPresentation, setPresentation] = useNestedMediaView(
     `collection-${members}`,
     defaultBrowseView(mediaType),
@@ -318,24 +420,15 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
     ...(roster ? [140] : []),
   ])
   const query = useVirtualTable({
-    queryKey: [
-      ...queryKey,
-      ...(roster ? ['series-roster', roster.id] : []),
-      sortBy,
-      direction,
-      q,
-      watchedStates,
-      catalogParams,
-      ...(missingSpotify ? ['missing'] : []),
-    ],
+    queryKey: memberPageKey(catalogParams, roster?.id),
     rowHeight: 36,
     pageSize: roster ? 50 : undefined,
     presentation: { view: presentation, mediaType, density },
     fitDetail: !missingSpotify,
-    enabled: !showSources && (!album || !!sources.data),
+    enabled: !showSources && rowsReady,
     network: detailNetwork,
     loadPage: async (page, size, signal) => {
-      if (roster && sources.data) {
+      if (roster) {
         const params = new URLSearchParams({
           ...catalogParams,
           libraryScope: libraryScope.scope,
@@ -354,19 +447,33 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
           items: result.items,
           totalCount: result.total,
           sourceTotal: result.sourceTotal,
-          summary: sources.data,
+          summary: undefined,
         }
       }
-      const result = await fetchApiData(
-        apiBaseUrl,
-        `${path}?${new URLSearchParams({ ...filterParams, page: String(page), size: String(size), sortBy, direction, includeSources: 'false', ...(watchedStates.length ? { watchedStates: JSON.stringify(watchedStates) } : {}) })}`,
-        schema,
-        { signal: detailRequestSignal(signal) },
-      )
-      return { ...result.items, summary: result, sourceTotal: undefined }
+      return localPage(catalogParams, page, size, signal)
     },
   })
-  const loadedIds = query.slots.flatMap(({ item }) => (item ? [item.id] : []))
+  const firstPage = rowsReady ? query.firstPage : undefined
+  const sources = useQuery({
+    queryKey: sourcesKey,
+    enabled:
+      showSources ||
+      firstPage !== undefined ||
+      query.isError ||
+      identity.isError,
+    queryFn: ({ signal }) =>
+      readCollection(
+        { ...sourceParams, size: '1', includeSources: 'true' },
+        signal,
+        showSources ? undefined : 'low',
+      ),
+    ...clientQueryDefaults,
+    ...detailNetwork,
+    retry: false,
+  })
+  const loadedIds = rowsReady
+    ? query.slots.flatMap(({ item }) => (item ? [item.id] : []))
+    : []
   const selectionIdentity = JSON.stringify([id, filterParams, search])
   const selection = useRowSelection(loadedIds, {
     identity: selectionIdentity,
@@ -375,8 +482,11 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
         ? { ids: loadedIds, total: query.hasTotal ? query.total : undefined }
         : undefined,
   })
-  const summary = query.firstPage?.summary ?? sources.data
-  const sourceTotal = query.firstPage?.sourceTotal
+  const summary = firstPage?.summary ?? identity.data ?? sources.data
+  const sourceTotal = firstPage?.sourceTotal
+  const displayedTotal =
+    sourceTotal ??
+    (summary && (!roster || showSources) ? collectionCount(summary) : undefined)
   const scanPath = `${path}/scan`
   const scanProviders = useQuery({
     queryKey: [...queryKey, 'scan-providers'],
@@ -399,12 +509,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
     },
   })
   const providers = scanProviders.data?.providers ?? []
-  const placeholder = useDetailPlaceholder(
-    collectionPlaceholders[mediaType],
-    id,
-    summary === undefined,
-  )
-  usePlaceholderCrumb({ title: placeholder?.name ?? '' })
+  usePlaceholderCrumb({ title: summary ? '' : (placeholder?.name ?? '') })
   const sourceLinks = sources.data?.sourceLinks ?? []
   const sourceLabels = new Map<string, number>()
   for (const { providerLabel } of sourceLinks)
@@ -440,7 +545,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
       changeView({ watchedStates }),
   }
   const empty =
-    query.hasTotal && query.total === 0
+    firstPage && query.hasTotal && query.total === 0
       ? q || missingSpotify || watchedStates.length || scopeFilterCount
         ? `No matching ${members}.`
         : `No ${members} in this collection.`
@@ -538,7 +643,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
           </>
         }
         count={
-          query.firstPage
+          firstPage
             ? formatItemCount(
                 query.total,
                 countNoun,
@@ -547,7 +652,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
                   watchedStates.length ||
                   (roster && libraryScope.scope !== 'all') ||
                   scopeFilterCount
-                  ? (sourceTotal ?? collectionCount(query.firstPage.summary))
+                  ? displayedTotal
                   : undefined,
               )
             : undefined
@@ -867,9 +972,12 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
       fallback={<Library className="ds-i" aria-hidden="true" />}
     />
   )
-  if (!summary && (showSources || album ? sources.isError : query.isError)) {
-    const retry = () =>
-      showSources || album ? sources.refetch() : query.retry()
+  const retry = showSources
+    ? sources.isError && sources.refetch
+    : !rowsReady && identity.isError
+      ? identity.refetch
+      : query.isError && query.retry
+  if (!summary && !firstPage && retry) {
     // The row's name stays, without the tabs or anything that acts.
     return placeholder ? (
       <article className="dtl-detail">
@@ -887,10 +995,10 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
         kind="Collection"
         title={summary?.name ?? placeholder?.name ?? 'Collection'}
         facts={[
-          summary
+          displayedTotal !== undefined
             ? formatItemCount(
-                sourceTotal ?? collectionCount(summary),
-                summary.series && sourceTotal === undefined
+                displayedTotal,
+                summary?.series && sourceTotal === undefined
                   ? { one: 'saved album', other: 'saved albums' }
                   : countNoun,
               )
@@ -966,7 +1074,16 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
             title={albumSeries && missingSpotify ? 'Saved albums' : label}
             flush
           >
-            {collectionItems}
+            {rowsReady ? (
+              collectionItems
+            ) : (
+              <CreatorDetailState
+                pending={!identity.isError}
+                partial
+                retry={identity.refetch}
+                subject="collection"
+              />
+            )}
           </Section>
         </TabsContent>
         <TabsContent value="sources">

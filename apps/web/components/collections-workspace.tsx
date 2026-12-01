@@ -259,6 +259,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
     countError,
     retryCount,
   } = useCountedVirtualTable({
+    deferCount: true,
     performanceScreen: 'collections',
     viewportKey,
     queryKey: [...viewportKey, includeSources],
@@ -268,7 +269,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
         apiBaseUrl,
         `${endpoint}/browse-count?${new URLSearchParams(matchParams)}`,
         BrowseCountSchema,
-        { signal },
+        { signal, priority: 'low' },
       ),
     loadPage: (page, size, signal) => {
       const params = new URLSearchParams({

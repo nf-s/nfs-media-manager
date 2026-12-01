@@ -48,6 +48,7 @@ import { readCoreSeriesArtistCredits } from '@repo/schemas/album-artist-credits'
 import { expandSourceTemplate, sourceLink } from '@/lib/source-navigation'
 import { listLoadedScrapePlugins } from '@/plugins/registry'
 import { catalogScopeCondition } from './catalog-scope'
+import { memberCollectionSource } from './collection-source-filters'
 import {
   getCollectionSourceLinksForItems,
   matchingCollectionNames,
@@ -65,10 +66,8 @@ import {
   musicBrainzSeries,
   playlist,
   playlistItem,
-  providerCurrentState,
   providerReference,
   providerReferenceOverride,
-  providerSnapshot,
 } from '@/schemas/db'
 import {
   confirmedSpotifyAlbumId,
@@ -319,64 +318,10 @@ function coreSeriesSource() {
   )
 }
 
-function memberCollectionSource(
-  mediaType: CollectionMediaType,
-  provider: string,
-) {
-  const detail = mediaType === 'album' ? album : film
-  const key = `plugin.${provider}.details`
-  const metadata = sql`coalesce(${mediaItem.metadata}->${key}, ${detail.metadata}->${key})->'collections'`
-  const names = sql`exists (
-    select 1 from jsonb_array_elements(case when jsonb_typeof(${metadata}) = 'array'
-      then ${metadata} else '[]'::jsonb end) entry
-    where lower(entry->>'name') = lower(${playlist.name})
-      and (${playlist.catalogProvider} is distinct from ${provider}
-        or ${playlist.catalogExternalId} is null
-        or entry->>'id' = ${playlist.catalogExternalId})
-  )`
-  // Prior reads can establish membership without a native collection row or current metadata.
-  const savedMemberships = [providerCurrentState, providerSnapshot].map(
-    (table) =>
-      exists(
-        db
-          .select({ id: table.id })
-          .from(table)
-          .where(
-            and(
-              eq(table.mediaItemId, mediaItem.id),
-              eq(table.provider, provider),
-              sql`exists (
-              select 1 from jsonb_array_elements(
-                case when jsonb_typeof(${table.normalizedData}->'playlists') = 'array'
-                  then ${table.normalizedData}->'playlists' else '[]'::jsonb end
-              ) entry
-              where entry->>'kind' = 'collection'
-                and (lower(entry->>'name') = lower(${playlist.name})
-                  or (entry->>'externalId' = ${playlist.catalogExternalId}
-                    and ${playlist.catalogProvider} = ${provider}))
-                and (${playlist.catalogProvider} is distinct from ${provider}
-                  or ${playlist.catalogExternalId} is null
-                  or entry->>'externalId' is null
-                  or entry->>'externalId' = ${playlist.catalogExternalId})
-            )`,
-            ),
-          ),
-      ),
-  )
-  return exists(
-    collectionMembers(mediaType, {}).where(
-      and(
-        eq(playlistItem.playlistId, playlist.id),
-        visibleMember(mediaType, { libraryScope: 'all' }),
-        or(names, ...savedMemberships),
-      ),
-    ),
-  )
-}
-
 function collectionSourceCondition(
   mediaType: CollectionMediaType,
   provider: string,
+  collectionIds?: readonly string[],
 ) {
   if (provider === 'musicbrainz-core')
     return mediaType === 'album' ? coreSeriesSource() : sql`false`
@@ -401,7 +346,7 @@ function collectionSourceCondition(
   return or(
     native,
     observedCollectionSource(provider),
-    memberCollectionSource(mediaType, provider),
+    memberCollectionSource(mediaType, provider, collectionIds),
   )
 }
 
@@ -548,11 +493,15 @@ async function collectionLinks(
   return links
 }
 
+function collectionInLibrary(qualifyingMember: SQL) {
+  return sql<boolean>`(${playlist.addedToLibrary} or ((${playlist.catalogProvider} is null or ${playlist.catalogProvider} = 'musicbrainz') and ${qualifyingMember}))`
+}
+
 export function collectionMemberStatus(mediaType: CollectionMediaType) {
   const qualifying = collectionMembers(mediaType, {}).where(
     and(eq(playlistItem.playlistId, playlist.id), visibleMember(mediaType, {})),
   )
-  return sql<boolean>`(${playlist.addedToLibrary} or ((${playlist.catalogProvider} is null or ${playlist.catalogProvider} = 'musicbrainz') and exists (${qualifying})))`
+  return collectionInLibrary(exists(qualifying))
 }
 
 export function matchingCollections(
@@ -632,10 +581,11 @@ async function collectionSourceDetails(
   >()
   if (!collections.length) return result
   const options = await collectionSourceOptions(mediaType)
+  const collectionIds = collections.map(({ id }) => id)
   const sourceIds = sql<string[]>`array_remove(array[${sql.join(
     options.map(
       ({ id }) =>
-        sql`case when ${collectionSourceCondition(mediaType, id)} then ${id}::text end`,
+        sql`case when ${collectionSourceCondition(mediaType, id, collectionIds)} then ${id}::text end`,
     ),
     sql`, `,
   )}], null)`
@@ -643,12 +593,7 @@ async function collectionSourceDetails(
     db
       .select({ id: playlist.id, sourceIds })
       .from(playlist)
-      .where(
-        inArray(
-          playlist.id,
-          collections.map(({ id }) => id),
-        ),
-      ),
+      .where(inArray(playlist.id, collectionIds)),
     collectionLinks(mediaType, collections, scope),
   ])
   const nativeSeries = new Map(
@@ -706,10 +651,68 @@ function seriesDetails(row: {
     : undefined
 }
 
+type CollectionDirectoryQuery =
+  | FilmCollectionBrowseQuery
+  | AlbumCollectionBrowseQuery
+
+function unfilteredMemberships(
+  query: CollectionQuery & CollectionBrowseFilters,
+) {
+  return (
+    !query.q && !query.sources && !query.seriesType && !query.discoverySources
+  )
+}
+
+/** The unfiltered directory needs the same memberships for eligibility, library
+ * status and visible counts. Summarize them once, including shadow members. */
+function directoryMemberships(
+  mediaType: CollectionMediaType,
+  query: CatalogScopeQuery,
+) {
+  const detail = mediaType === 'album' ? album : film
+  const counts = db
+    .select({
+      collectionId: playlistItem.playlistId,
+      total: count().as('total_members'),
+      owned: sql<number>`count(*) filter (where ${mediaItem.inLibrary})`.as(
+        'library_members',
+      ),
+    })
+    .from(playlistItem)
+    .innerJoin(mediaItem, eq(mediaItem.id, playlistItem.mediaItemId))
+    .innerJoin(detail, eq(detail.mediaItemId, mediaItem.id))
+    .where(visibleMember(mediaType, { libraryScope: 'all' }))
+    .groupBy(playlistItem.playlistId)
+    .as('directory_members')
+  const inLibrary = collectionInLibrary(sql`coalesce(${counts.owned}, 0) > 0`)
+  const displayed =
+    query.libraryScope === 'all'
+      ? sql`${counts.total}`
+      : query.libraryScope === 'outside'
+        ? sql`${counts.total} - ${counts.owned}`
+        : sql`${counts.owned}`
+  const memberCount = sql<number>`coalesce(${displayed}, 0)`.mapWith(Number)
+  const eligible = and(
+    eq(playlist.kind, 'collection'),
+    or(isNotNull(counts.collectionId), importedAlbumCollection(mediaType)),
+    catalogScopeCondition(sql`${playlist.id}`, inLibrary, query, 'collection'),
+  )
+  return { counts, inLibrary, memberCount, eligible }
+}
+
 async function countCollections(
   mediaType: CollectionMediaType,
   query: CollectionQuery & CollectionBrowseFilters,
 ) {
+  if (unfilteredMemberships(query)) {
+    const { counts, eligible } = directoryMemberships(mediaType, query)
+    const [row] = await db
+      .select({ totalCount: count() })
+      .from(playlist)
+      .leftJoin(counts, eq(counts.collectionId, playlist.id))
+      .where(eligible)
+    return { totalCount: row?.totalCount ?? 0 }
+  }
   const searchedSources = await searchCollectionSources(mediaType, query.q)
   const [result] = await db
     .select({ totalCount: count() })
@@ -723,29 +726,66 @@ export const countFilmCollections = (query: FilmCollectionBrowseQuery) =>
 export const countAlbumCollections = (query: AlbumCollectionBrowseQuery) =>
   countCollections('album', query)
 
-async function listCollectionBrowsePage(
+function directoryOrder(
+  query: CollectionDirectoryQuery,
+  columns: { name: SQLWrapper; createdAt: SQLWrapper; id: SQLWrapper },
+  sortCount?: SQL,
+) {
+  const direction = query.direction === 'asc' ? sql`asc` : sql`desc`
+  const name = sql`lower(${columns.name})`
+  const primary =
+    sortCount ?? (query.sortBy === 'createdAt' ? columns.createdAt : name)
+  return [
+    sql`${primary} ${direction}`,
+    ...(query.sortBy === 'name' ? [] : [name]),
+    asc(columns.id),
+  ]
+}
+
+async function collectionDirectoryRows(
   mediaType: CollectionMediaType,
-  query: FilmCollectionBrowseQuery | AlbumCollectionBrowseQuery,
+  query: CollectionDirectoryQuery,
 ) {
   const countSort =
     query.sortBy === 'albumCount' || query.sortBy === 'filmCount'
   const offset = (query.page - 1) * query.size
   const limit = query.size + 1
-  const direction = query.direction === 'asc' ? sql`asc` : sql`desc`
-  const searchedSources = await searchCollectionSources(mediaType, query.q)
-  function order(
-    columns: { name: SQLWrapper; createdAt: SQLWrapper; id: SQLWrapper },
-    sortCount?: SQL,
-  ) {
-    const name = sql`lower(${columns.name})`
-    const primary =
-      sortCount ?? (query.sortBy === 'createdAt' ? columns.createdAt : name)
-    return [
-      sql`${primary} ${direction}`,
-      ...(query.sortBy === 'name' ? [] : [name]),
-      asc(columns.id),
-    ]
+  const seriesInfo = {
+    seriesId: musicBrainzSeries.id,
+    seriesType: musicBrainzSeries.type,
+    seriesEntityType: musicBrainzSeries.entityType,
   }
+  if (unfilteredMemberships(query)) {
+    const { counts, inLibrary, memberCount, eligible } = directoryMemberships(
+      mediaType,
+      query,
+    )
+    const rows = await db
+      .select({
+        ...collectionColumns,
+        inLibrary,
+        memberCount,
+        ...seriesInfo,
+        totalCount: sql<number>`count(*) over ()`.mapWith(Number),
+      })
+      .from(playlist)
+      .leftJoin(counts, eq(counts.collectionId, playlist.id))
+      .leftJoin(
+        musicBrainzSeries,
+        mediaType === 'album' ? seriesIdentity(playlist) : sql`false`,
+      )
+      .where(eligible)
+      .orderBy(
+        ...directoryOrder(query, playlist, countSort ? memberCount : undefined),
+      )
+      .limit(limit)
+      .offset(offset)
+    return {
+      rows,
+      totalCount: rows[0]?.totalCount ?? (offset === 0 ? 0 : undefined),
+    }
+  }
+  const searchedSources = await searchCollectionSources(mediaType, query.q)
   const matching = db
     .select({
       ...collectionColumns,
@@ -758,7 +798,7 @@ async function listCollectionBrowsePage(
     countSort
       ? matching
       : matching
-          .orderBy(...order(playlist))
+          .orderBy(...directoryOrder(query, playlist))
           .limit(limit)
           .offset(offset),
   )
@@ -789,9 +829,7 @@ async function listCollectionBrowsePage(
       catalogExternalId: candidates.catalogExternalId,
       inLibrary: candidates.inLibrary,
       memberCount,
-      seriesId: musicBrainzSeries.id,
-      seriesType: musicBrainzSeries.type,
-      seriesEntityType: musicBrainzSeries.entityType,
+      ...seriesInfo,
     })
     .from(candidates)
     .leftJoin(counts, eq(counts.collectionId, candidates.id))
@@ -799,8 +837,18 @@ async function listCollectionBrowsePage(
       musicBrainzSeries,
       mediaType === 'album' ? seriesIdentity(candidates) : sql`false`,
     )
-    .orderBy(...order(candidates, countSort ? memberCount : undefined))
+    .orderBy(
+      ...directoryOrder(query, candidates, countSort ? memberCount : undefined),
+    )
   const rows = await (countSort ? ordered.limit(limit).offset(offset) : ordered)
+  return { rows, totalCount: undefined }
+}
+
+async function listCollectionBrowsePage(
+  mediaType: CollectionMediaType,
+  query: CollectionDirectoryQuery,
+) {
+  const { rows, totalCount } = await collectionDirectoryRows(mediaType, query)
   const page = rows.slice(0, query.size)
   const sources =
     query.includeSources === 'true'
@@ -810,6 +858,7 @@ async function listCollectionBrowsePage(
     page: query.page,
     size: query.size,
     hasMore: rows.length > query.size,
+    ...(totalCount === undefined ? {} : { totalCount }),
     items: page.map((row) => ({
       ...row,
       sourceLinks: [],

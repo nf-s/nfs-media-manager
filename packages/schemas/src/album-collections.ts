@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { MusicBrainzCoreSeriesCreditsSchema } from './album-artist-credits'
-import { BrowsePageSliceSchema } from './browse'
+import { BrowseCountSchema, BrowsePageSliceSchema } from './browse'
 import { PaginatedDataSchema } from './common'
 import {
   CollectionBrowseFiltersSchema,
@@ -90,7 +90,7 @@ export type AlbumCollectionBrowseQuery = z.infer<
 
 export const AlbumCollectionBrowsePageSchema = BrowsePageSliceSchema(
   AlbumCollectionSummarySchema,
-)
+).extend({ totalCount: BrowseCountSchema.shape.totalCount.optional() })
 export type AlbumCollectionBrowsePage = z.infer<
   typeof AlbumCollectionBrowsePageSchema
 >

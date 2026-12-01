@@ -1218,6 +1218,34 @@ describe('album collection directory paging', () => {
     await pool.query('analyze playlist, playlist_item, media_item, album')
   })
 
+  it.each(['all', 'library', 'outside'])(
+    'returns the exact %s directory extent and preserves ordered member counts across pages',
+    async (libraryScope) => {
+      const query = browseQuery({
+        libraryScope,
+        size: 100,
+        sortBy: 'albumCount',
+        direction: 'desc',
+      })
+      const first = await listAlbumCollectionBrowsePage(query)
+      const second = await listAlbumCollectionBrowsePage({ ...query, page: 2 })
+      const rows = [...first.items, ...second.items]
+      expect(first.totalCount).toBe(rows.length)
+      expect(await countAlbumCollections(query)).toEqual({
+        totalCount: rows.length,
+      })
+      const filtered = { ...query, q: 'Test directory' }
+      const expected = [
+        ...(await listAlbumCollectionBrowsePage(filtered)).items,
+        ...(await listAlbumCollectionBrowsePage({ ...filtered, page: 2 }))
+          .items,
+      ]
+      expect(
+        rows.filter(({ name }) => name.startsWith('Test directory')),
+      ).toEqual(expected)
+    },
+  )
+
   it.each([
     ['name', 'asc'],
     ['createdAt', 'desc'],
