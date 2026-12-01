@@ -230,6 +230,7 @@ it('reads existing accepted Core series and reconciles them without a provider r
     await getAlbumCollection(member.id, AlbumCollectionQuerySchema.parse({})),
   ).toMatchObject({
     items: { totalCount: 1, items: [{ id, position: 17 }] },
+    sources: [{ id: 'musicbrainz-core', label: 'MusicBrainz Core' }],
   })
   await fixture.transaction((tx) =>
     dismissCoreMatch(tx, scope, updatedAt.toISOString()),
@@ -532,10 +533,13 @@ it('publishes only an explicitly scanned series with retained ranks, exact album
   const complete = await getAlbumCollection(collection.id, query)
   expect(complete.sourceLinks).toContainEqual({
     provider,
-    providerLabel: 'MusicBrainz',
+    providerLabel: 'MusicBrainz live',
     name: collectionName,
     url: `https://musicbrainz.org/series/${scanSeriesId}`,
   })
+  expect(complete.sources).toEqual([
+    { id: 'musicbrainz', label: 'MusicBrainz live' },
+  ])
   expect(complete.items.items).toHaveLength(4)
   expect(complete.items.items.find(({ id }) => id === albumId)).toMatchObject({
     title: 'Library title',
