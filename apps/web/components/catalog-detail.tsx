@@ -270,7 +270,7 @@ export function CatalogDiscoveries({
                         {item.responseId ? 'Open response' : 'Open job data'}
                       </DetailLink>
                     ) : item.provider === 'musicbrainz-core' &&
-                      item.targetKind === 'album' &&
+                      item.relationshipRole === 'collection-member' &&
                       kind === 'media' ? (
                       <DetailLink
                         kind="album"
