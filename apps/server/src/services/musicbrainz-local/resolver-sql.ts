@@ -33,31 +33,61 @@ export function musicBrainzLocalInputTableSql(name: string) {
   )`
 }
 
-function creditMatches(credit: string, input: string) {
-  return `(exists (
-      select 1 from media_manager.artist_credit_key credit_key
-      where credit_key.artist_credit_id = ${credit}
-        and credit_key.name_key = ${input}.artist_key)
-    or exists (
-      select 1 from musicbrainz.artist_credit_name credited
+/**
+ * The artist credits each text input's artist fits, computed once per input
+ * so that every title candidate costs a hash probe: `whole_credit` holds the
+ * credits whose whole key, or one of whose credited artists' name keys, equals
+ * the input's artist key; `part_credit` those with a credited artist whose name
+ * key equals one of the input's artist part keys; `fitting_credit` either.
+ */
+function creditSetsSql(source: string) {
+  const text = `input.type in ('album', 'recording')`
+  return `whole_credit as materialized (
+      select input.key, credit_key.artist_credit_id as credit
+      from ${source} input
+      join media_manager.artist_credit_key credit_key
+        on credit_key.name_key = input.artist_key
+      where ${text}
+      union
+      select input.key, credited.artist_credit
+      from ${source} input
       join media_manager.artist_name_key artist_key
-        on artist_key.artist_id = credited.artist
-      where credited.artist_credit = ${credit}
-        and artist_key.name_key = ${input}.artist_key))`
+        on artist_key.name_key = input.artist_key
+      join musicbrainz.artist_credit_name credited
+        on credited.artist = artist_key.artist_id
+      where ${text}),
+    part_credit as materialized (
+      select distinct input.key, credited.artist_credit as credit
+      from ${source} input
+      join media_manager.artist_name_key artist_key
+        on artist_key.name_key = any(input.artist_part_keys)
+      join musicbrainz.artist_credit_name credited
+        on credited.artist = artist_key.artist_id
+      where ${text}),
+    fitting_credit as materialized (
+      select key, credit from whole_credit
+      union
+      select key, credit from part_credit)`
 }
 
-function creditPartMatches(credit: string, input: string) {
-  return `exists (
-      select 1 from musicbrainz.artist_credit_name credited
-      join media_manager.artist_name_key artist_key
-        on artist_key.artist_id = credited.artist
-      where credited.artist_credit = ${credit}
-        and artist_key.name_key = any(${input}.artist_part_keys))`
+/**
+ * Keeps the rows whose `credit` fits the input, then joins the credit sets
+ * `creditMethod` reads. Filtering first keeps the left joins to the few rows
+ * that fit, not every entity with the title.
+ */
+function creditJoins(credit: string) {
+  return `join fitting_credit fitting
+      on fitting.key = input.key and fitting.credit = ${credit}
+    left join whole_credit whole
+      on whole.key = input.key and whole.credit = ${credit}
+    left join part_credit part
+      on part.key = input.key and part.credit = ${credit}`
 }
 
-function creditMethod(credit: string, whole: string) {
-  return `case when ${creditMatches(credit, 'input')} then '${whole}'
-    when ${creditPartMatches(credit, 'input')} then 'name-artist-part' end`
+/** `whole` when the whole artist fits the credit, else `name-artist-part` when one part does. */
+function creditMethod(whole: string) {
+  return `case when whole.key is not null then '${whole}'
+    when part.key is not null then 'name-artist-part' end`
 }
 
 /**
@@ -102,7 +132,8 @@ export function musicBrainzLocalMatchSql(input: string) {
         on entity.id = relationship.${relationship.entity}
       where input.type = 'url'`
   })
-  return `select distinct key, entity_type, entity_id, mbid, method, ended from (
+  return `with ${creditSetsSql(source)}
+  select distinct key, entity_type, entity_id, mbid, method, ended from (
     ${byMbid.join('\nunion all\n')}
     union all
     ${byUrl.join('\nunion all\n')}
@@ -137,48 +168,52 @@ export function musicBrainzLocalMatchSql(input: string) {
     union all
     select key, 'release-group'::text, id, gid, method, null::boolean from (
       select input.key, release_group.id, release_group.gid,
-        ${creditMethod('release_group.artist_credit', 'name')} as method
+        ${creditMethod('name')} as method
       from ${source} input
       join media_manager.release_group_key title
         on title.title_key = input.title_key
       join musicbrainz.release_group release_group
         on release_group.id = title.release_group_id
+      ${creditJoins('release_group.artist_credit')}
       where input.type = 'album'
     ) named where method is not null
     union all
     select key, 'release-group'::text, id, gid, 'base-name'::text, null::boolean
     from (
       select input.key, release_group.id, release_group.gid,
-        ${creditMethod('release_group.artist_credit', 'name')} as method
+        ${creditMethod('name')} as method
       from ${source} input
       join media_manager.release_group_key title
         on title.base_title_key = input.base_title_key
         and title.title_key <> input.title_key
       join musicbrainz.release_group release_group
         on release_group.id = title.release_group_id
+      ${creditJoins('release_group.artist_credit')}
       where input.type = 'album'
     ) based where method is not null
     union all
     select key, 'release'::text, id, gid, 'release-name'::text, null::boolean
     from (
       select input.key, release.id, release.gid,
-        ${creditMethod('release.artist_credit', 'name')} as method
+        ${creditMethod('name')} as method
       from ${source} input
       join media_manager.release_key title on title.title_key = input.title_key
       join musicbrainz.release release on release.id = title.release_id
       join media_manager.release_group_key group_title
         on group_title.release_group_id = release.release_group
         and group_title.title_key <> title.title_key
+      ${creditJoins('release.artist_credit')}
       where input.type = 'album'
     ) released where method is not null
     union all
     select key, 'recording'::text, id, gid, method, null::boolean from (
       select input.key, recording.id, recording.gid,
-        ${creditMethod('recording.artist_credit', 'name')} as method
+        ${creditMethod('name')} as method
       from ${source} input
       join media_manager.recording_key title
         on title.title_key = input.title_key
       join musicbrainz.recording recording on recording.id = title.recording_id
+      ${creditJoins('recording.artist_credit')}
       where input.type = 'recording'
     ) recorded where method is not null
     union all
@@ -224,6 +259,193 @@ export function musicBrainzLocalReleaseGroupSql(matches: string) {
     join musicbrainz.release_group release_group
       on release_group.id = release.release_group
     where matched.entity_type = 'recording'`
+}
+
+/**
+ * Copies every row of `source`, which has the columns of an input relation,
+ * into the input relation `table`.
+ */
+export function musicBrainzLocalInputInsertSql(table: string, source: string) {
+  const columns = `key, type, entity_type, service, kind, value, artist_key,
+    artist_part_keys, title_key, base_title_key`
+  return `insert into ${checked(table)} (${columns})
+    select ${columns} from ${checked(source)}`
+}
+
+/**
+ * IDs that identify an entity, to choose working IDs from: every recognised
+ * external ID with its relationship, the entity's own MBID and, for a
+ * recording, each ISRC (`isrc`/`isrc`). A release group also brings the
+ * external IDs of each of its releases, each release's MBID
+ * (`musicbrainz`/`release`) and each barcode that is not empty or all zeros
+ * (`barcode`/`barcode`). `entities` has a column entity_id; each entity is
+ * answered once. Columns: entity_id, entity_mbid, service, kind, value,
+ * source_type, source_mbid, link_type, ended, release_id (the release that
+ * supplies the row, else null).
+ */
+export function musicBrainzLocalIdCandidateSql(
+  type: 'release-group' | 'recording' | 'artist',
+  entities: string,
+) {
+  const chosen = `(select distinct entity_id from ${checked(entities)}) chosen
+    join musicbrainz.${musicBrainzEntityTable(type)} entity
+      on entity.id = chosen.entity_id`
+  const own = `select entity.id as entity_id, entity.gid as entity_mbid,
+      'musicbrainz'::text as service, '${type}'::text as kind,
+      entity.gid::text as value, '${type}'::text as source_type,
+      entity.gid as source_mbid, null::text as link_type, false as ended,
+      null::integer as release_id
+    from ${chosen}`
+  // Joined to external_id directly rather than through album_external_id: a
+  // view of a union cannot be probed per entity, so it would be read whole.
+  const linked = `select entity.id, entity.gid, id.service, id.kind, id.value,
+      '${type}'::text, entity.gid, id.link_type, id.ended, null::integer
+    from ${chosen}
+    join media_manager.external_id id
+      on id.entity_type = '${type}' and id.entity_id = entity.id`
+  if (type === 'release-group') {
+    const releases = `${chosen}
+      join musicbrainz.release release on release.release_group = entity.id`
+    return [
+      own,
+      linked,
+      `select entity.id, entity.gid, id.service, id.kind, id.value,
+        'release'::text, release.gid, id.link_type, id.ended, release.id
+      from ${releases}
+      join media_manager.external_id id
+        on id.entity_type = 'release' and id.entity_id = release.id`,
+      `select entity.id, entity.gid, 'musicbrainz'::text, 'release'::text,
+        release.gid::text, 'release'::text, release.gid, null::text, false,
+        release.id
+      from ${releases}`,
+      `select entity.id, entity.gid, 'barcode'::text, 'barcode'::text,
+        release.barcode::text, 'release'::text, release.gid, null::text, false,
+        release.id
+      from ${releases}
+      where release.barcode is not null and ltrim(release.barcode, '0') <> ''`,
+    ].join('\nunion all\n')
+  }
+  if (type === 'artist') return [own, linked].join('\nunion all\n')
+  return [
+    own,
+    linked,
+    `select entity.id, entity.gid, 'isrc'::text, 'isrc'::text,
+      trim(isrc.isrc), 'recording'::text, entity.gid, null::text, false,
+      null::integer
+    from ${chosen}
+    join musicbrainz.isrc isrc on isrc.recording = entity.id`,
+  ].join('\nunion all\n')
+}
+
+/**
+ * Facts for choosing between the IDs releases carry. `releases` has a column
+ * release_id; nulls are ignored and each release is answered once. Columns:
+ * release_id, facts (JSON: mbid, rowId, status, formats, trackCount,
+ * firstDate as `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, countries as ISO 3166-1
+ * codes where `XW` is worldwide, and barcode, null when empty).
+ */
+export function musicBrainzLocalReleaseFactsSql(releases: string) {
+  return `select release.id as release_id, json_build_object(
+      'mbid', release.gid, 'rowId', release.id,
+      'status', (select name from musicbrainz.release_status status
+        where status.id = release.status),
+      'formats', coalesce((
+        select json_agg(formats.name order by formats.name)
+        from (
+          select distinct format.name::text as name
+          from musicbrainz.medium medium
+          join musicbrainz.medium_format format on format.id = medium.format
+          where medium.release = release.id
+        ) formats), '[]'::json),
+      'trackCount', (select coalesce(sum(medium.track_count), 0)::integer
+        from musicbrainz.medium medium where medium.release = release.id),
+      'firstDate', (
+        select min(dated.date collate "C")
+        from (
+          select ${partialDateSql('event.date')} as date
+          from musicbrainz.release_country event
+          where event.release = release.id
+          union all
+          select ${partialDateSql('event.date')}
+          from musicbrainz.release_unknown_country event
+          where event.release = release.id
+        ) dated),
+      'countries', coalesce((
+        select json_agg(codes.code order by codes.code)
+        from (
+          select distinct iso.code::text as code
+          from musicbrainz.release_country event
+          join musicbrainz.iso_3166_1 iso on iso.area = event.country
+          where event.release = release.id
+        ) codes), '[]'::json),
+      'barcode', nullif(release.barcode, '')
+    ) as facts
+    from (select distinct release_id from ${checked(releases)}) chosen
+    join musicbrainz.release release on release.id = chosen.release_id`
+}
+
+/**
+ * A relation of recording identities for
+ * `musicBrainzLocalSharedRecordingSql`: one row per ISRC (`type` `isrc`) or
+ * service track ID (`type` `external-id`) of each owner, with values as
+ * `musicBrainzLocalInputRow` stores them. `key` names one identity of its owner.
+ */
+export function musicBrainzLocalRecordingIdentityTableSql(name: string) {
+  return `create temporary table ${checked(name)} (
+    owner text not null,
+    key text not null,
+    type text not null,
+    service text,
+    kind text,
+    value text not null
+  )`
+}
+
+/**
+ * How many of each owner's recording identities the tracks of each release
+ * carry, each identity counted once per release. `identities` has the columns
+ * of `musicBrainzLocalRecordingIdentityTableSql`; `groups` has columns owner
+ * and release_group_id, and only releases of an owner's own groups are
+ * counted. Columns: owner, release_id, shared.
+ */
+export function musicBrainzLocalSharedRecordingSql(
+  identities: string,
+  groups: string,
+) {
+  const source = checked(identities)
+  // Start from the owners' own releases: a recording can appear on thousands
+  // of releases, a release group's releases hold few tracks.
+  return `with recorded as materialized (
+      select identity.owner, identity.key, isrc.recording
+      from ${source} identity
+      join musicbrainz.isrc isrc
+        on isrc.isrc = identity.value::character(12)
+      where identity.type = 'isrc' and length(identity.value) = 12
+      union
+      select identity.owner, identity.key, id.entity_id
+      from ${source} identity
+      join media_manager.external_id id
+        on id.service = identity.service and id.kind = identity.kind
+        and id.value = identity.value and id.entity_type = 'recording'
+      where identity.type = 'external-id'
+    ),
+    released as materialized (
+      select owned.owner, release.id as release_id, track.recording
+      from (
+        select distinct owner, release_group_id from ${checked(groups)}
+        where owner in (select owner from recorded)
+      ) owned
+      join musicbrainz.release release
+        on release.release_group = owned.release_group_id
+      join musicbrainz.medium medium on medium.release = release.id
+      join musicbrainz.track track on track.medium = medium.id
+    )
+    select released.owner, released.release_id,
+      count(distinct recorded.key)::integer as shared
+    from released
+    join recorded on recorded.owner = released.owner
+      and recorded.recording = released.recording
+    group by released.owner, released.release_id`
 }
 
 const variousArtists = '89ad4ac3-39f7-470e-963a-56509c546377'

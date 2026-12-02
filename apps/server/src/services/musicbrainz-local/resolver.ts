@@ -30,6 +30,7 @@ import {
   artistCreditSql,
   linkRowsSql,
   musicBrainzLocalCandidateSql,
+  musicBrainzLocalInputInsertSql,
   musicBrainzLocalMatchSql,
   musicBrainzLocalReleaseGroupSql,
   partialDateSql,
@@ -142,6 +143,23 @@ function inputCte(rows: readonly MusicBrainzLocalInputRow[]) {
       rows.map((row) => row.baseTitleKey),
     ],
   }
+}
+
+/**
+ * Loads input rows into an input relation made with
+ * `musicBrainzLocalInputTableSql`, in one statement however many rows there
+ * are, none included.
+ */
+export async function loadMusicBrainzLocalInputRows(
+  database: MusicBrainzLocalDatabase,
+  table: string,
+  rows: readonly MusicBrainzLocalInputRow[],
+) {
+  const input = inputCte(rows)
+  await database.query(
+    `with ${input.sql} ${musicBrainzLocalInputInsertSql(table, 'input')}`,
+    input.values,
+  )
 }
 
 const matchRows = z.array(

@@ -7,6 +7,7 @@ import {
   formatTime,
 } from '@repo/ui/lib/format'
 import { SONOVAULT_TRACK_LOOKUP_TASK } from '@repo/schemas/sonovault'
+import { MUSICBRAINZ_ID_PASS_TASK } from '@repo/schemas/musicbrainz-id-pass'
 import { SPOTIFY_PLAYLIST_IMPORT_TASK } from '@repo/schemas/tracks'
 import { isSpotifyTrackSearchJob, jobTaskTitle } from './job-selection'
 import { isBlockingWait, waitingLabel } from './provider-health'
@@ -44,6 +45,7 @@ const batchNouns: Record<string, { one: string; other: string }> = {
 // Tasks whose jobs each cover several items, counted as jobs of their kind.
 const taskBatchNouns: Record<string, { one: string; other: string }> = {
   [SONOVAULT_TRACK_LOOKUP_TASK]: { one: 'lookup', other: 'lookups' },
+  [MUSICBRAINZ_ID_PASS_TASK]: { one: 'window', other: 'windows' },
   [SPOTIFY_PLAYLIST_IMPORT_TASK]: { one: 'playlist', other: 'playlists' },
 }
 

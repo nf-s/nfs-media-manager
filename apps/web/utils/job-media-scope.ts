@@ -1,6 +1,7 @@
 import type { Job } from '@repo/schemas/job'
 import {
   isArtistEnrichmentJob,
+  isArtistIdPassJob,
   isMixSyncJob,
   isSubscriptionSyncJob,
 } from './job-selection'
@@ -10,7 +11,7 @@ import type { Library, MediaScope } from './media-scope'
 export function jobMediaScope(job: Job): Library | null {
   if (isSubscriptionSyncJob(job)) return 'subscription'
   if (isMixSyncJob(job)) return 'mix'
-  if (isArtistEnrichmentJob(job)) return 'artist'
+  if (isArtistEnrichmentJob(job) || isArtistIdPassJob(job)) return 'artist'
   return (
     job.items.find((item) => item.mediaType)?.mediaType ?? job.scope.mediaType
   )
@@ -19,7 +20,8 @@ export function jobMediaScope(job: Job): Library | null {
 export function jobMatchesScope(job: Job, scope: Library) {
   if (isSubscriptionSyncJob(job)) return scope === 'subscription'
   if (isMixSyncJob(job)) return scope === 'mix'
-  if (isArtistEnrichmentJob(job)) return scope === 'artist'
+  if (isArtistEnrichmentJob(job) || isArtistIdPassJob(job))
+    return scope === 'artist'
   if (scope === 'subscription' || scope === 'artist' || scope === 'mix')
     return false
   const typed = job.items.filter((item) => item.mediaType !== null)

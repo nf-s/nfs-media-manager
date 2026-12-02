@@ -86,6 +86,9 @@ const indexes: Index[] = [
   { table: 'track', columns: 'medium' },
   { table: 'track', columns: 'recording', include: 'medium' },
   { table: 'recording', columns: 'artist_credit' },
+  // Name matching reads the credit of every recording with the input's title;
+  // this lets it do so without reading the table.
+  { table: 'recording', columns: 'id, artist_credit', include: 'gid' },
   { table: 'isrc', columns: 'isrc' },
   { table: 'isrc', columns: 'recording' },
   { table: 'iswc', columns: 'work' },

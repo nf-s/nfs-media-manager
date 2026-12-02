@@ -1,4 +1,5 @@
 import { type SQL, sql } from 'drizzle-orm'
+import type { JsonValue } from '@repo/media-plugin-sdk'
 import type { db } from '@/lib/db'
 import { validIsrc } from '@/lib/isrc'
 import { createStableId } from '@/lib/media-utils'
@@ -25,6 +26,8 @@ export type TrackIsrcSource =
   | { kind: 'tidal-similar' }
   | { kind: 'sonovault-track-lookup'; jobId: string; responseId: string }
   | { kind: 'sonovault-album-lookup'; jobId: string; responseId: string }
+  // The recording the local MusicBrainz ID pass identified the track with.
+  | { kind: 'musicbrainz-local-id-pass' }
   // The value stored on the library track before references existed.
   | { kind: 'library-track' }
 
@@ -42,8 +45,10 @@ export const spotifyRecordingSources = [
 export type TrackIsrcEvidence = {
   mediaItemId: string
   isrc: string | null
-  provider: 'spotify' | 'tidal' | 'sonovault'
+  provider: 'spotify' | 'tidal' | 'sonovault' | 'musicbrainz'
   source: TrackIsrcSource
+  /** More metadata for the reference, such as the ID pass's run. */
+  metadata?: Record<string, JsonValue>
 }
 
 const WRITE_BATCH = 500
@@ -79,6 +84,7 @@ export async function recordTrackIsrcs(
       externalId: isrc,
       isPrimary: false,
       metadata: {
+        ...entry.metadata,
         source: entry.source.kind,
         ...('jobId' in entry.source ? { jobId: entry.source.jobId } : {}),
         ...('responseId' in entry.source

@@ -75,6 +75,7 @@ import {
   SonovaultAlbumLookupParamsSchema,
 } from '@repo/schemas/sonovault-album'
 import { YOUTUBE_SYNC_TASK } from '@repo/schemas/youtube'
+import { MUSICBRAINZ_ID_PASS_TASK } from '@repo/schemas/musicbrainz-id-pass'
 import {
   MIX_STATION_SYNC_TASKS,
   MIX_SYNC_TASKS,
@@ -256,6 +257,10 @@ import {
   prepareSonovaultAlbumLookup,
   runSonovaultAlbumLookup,
 } from '@/services/sonovault-album-lookup'
+import {
+  prepareMusicBrainzIdPass,
+  runMusicBrainzIdPass,
+} from '@/services/musicbrainz-id-pass/task'
 import {
   prepareSpotifySimilarLookup,
   runSpotifySimilarLookup,
@@ -1752,6 +1757,16 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     },
   ],
   [
+    // One window of the ID pass on the local MusicBrainz database (no requests).
+    MUSICBRAINZ_ID_PASS_TASK,
+    {
+      provider: 'musicbrainz',
+      runsInRequest: true,
+      prepare: prepareMusicBrainzIdPass,
+      run: runMusicBrainzIdPass,
+    },
+  ],
+  [
     TIDAL_SIMILAR_TASK,
     {
       provider: 'tidal',
@@ -1895,8 +1910,12 @@ async function insertTaskJob(
   inRequest = false,
 ): Promise<string> {
   const jobId = nanoid()
+  // An ID pass window is scoped to the kind of item it reads.
+  const idPassKind =
+    options.task === MUSICBRAINZ_ID_PASS_TASK ? options.kind : undefined
   // Artist, subscription and mix tasks have no album or film media item scope.
   const nonMediaTask =
+    idPassKind === 'artist' ||
     options.task === ARTIST_ENRICHMENT_TASK ||
     options.task === SPOTIFY_ARTIST_ALBUMS_TASK ||
     SUBSCRIPTION_SYNC_TASKS.some((task) => task === options.task) ||
@@ -1946,11 +1965,13 @@ async function insertTaskJob(
       mediaItemIds: lookupTracks ?? (scopeItem ? [scopeItem.id] : []),
       mediaType: lookupTracks
         ? 'track'
-        : scopeItem
-          ? scopeItem.mediaType
-          : nonMediaTask
-            ? null
-            : 'album',
+        : idPassKind === 'track'
+          ? 'track'
+          : scopeItem
+            ? scopeItem.mediaType
+            : nonMediaTask
+              ? null
+              : 'album',
       limit: 1,
     },
     options,
@@ -3287,6 +3308,7 @@ export async function jobSortField(query: JobListQuery) {
     when ${LASTFM_TRACK_STATS_TASK} then concat_ws(' · ', 'Last.fm track counts',
       jsonb_array_length(${table.options}->'trackIds'), nullif(btrim(${table.options}->>'trackTitle'), ''))
     when ${SONOVAULT_ALBUM_LOOKUP_TASK} then concat_ws(' · ', 'Sonovault album lookup', nullif(btrim(${table.options}->>'albumTitle'), ''))
+    when ${MUSICBRAINZ_ID_PASS_TASK} then concat('MusicBrainz ID pass · ', ${table.options}->>'kind', 's')
     when ${TIDAL_SIMILAR_TASK} then concat_ws(' · ', concat('TIDAL similar ', coalesce(${table.options}->>'kind', 'track'), 's'), nullif(btrim(${table.options}->>'itemTitle'), ''))
     when ${SPOTIFY_SIMILAR_LOOKUP_TASK} then 'Spotify search · similar'
     when ${SONOVAULT_SIMILAR_LOOKUP_TASK} then 'Sonovault lookup · similar'
@@ -3653,11 +3675,13 @@ function jobsInMediaScope(
     sql`, `,
   )})`
   if (mediaType === 'mix') return mixSync
-  const artistTasks = sql`coalesce(${scrapeJob.options}->>'task', '') in (${ARTIST_ENRICHMENT_TASK}, ${SPOTIFY_ARTIST_ALBUMS_TASK})`
+  const artistTasks = sql`(coalesce(${scrapeJob.options}->>'task', '') in (${ARTIST_ENRICHMENT_TASK}, ${SPOTIFY_ARTIST_ALBUMS_TASK})
+    or (coalesce(${scrapeJob.options}->>'task', '') = ${MUSICBRAINZ_ID_PASS_TASK}
+      and coalesce(${scrapeJob.options}->>'kind', '') = 'artist'))`
   if (mediaType === 'artist') return artistTasks
   if (mediaType === 'track')
     return sql`(${scrapeJob.options}->>'task' in (${SPOTIFY_TRACK_SEARCH_TASK}, ${SPOTIFY_TRACK_ALBUM_LOOKUP_TASK}, ${TIDAL_TRACK_MATCH_TASK}, ${SONOVAULT_TRACK_LOOKUP_TASK}, ${LASTFM_TRACK_STATS_TASK})
-      or (${scrapeJob.options}->>'task' in (${TIDAL_SIMILAR_TASK}, ${SPOTIFY_SIMILAR_LOOKUP_TASK})
+      or (${scrapeJob.options}->>'task' in (${TIDAL_SIMILAR_TASK}, ${SPOTIFY_SIMILAR_LOOKUP_TASK}, ${MUSICBRAINZ_ID_PASS_TASK})
         and ${scrapeJob.scope}->>'mediaType' = 'track'))`
   return sql`((${scrapeJob.scope}->>'mediaType' = ${mediaType} or exists (
     select 1 from scrape_job_item scoped_item join media_item scoped_media on scoped_media.id = scoped_item.media_item_id

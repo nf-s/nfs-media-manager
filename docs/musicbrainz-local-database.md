@@ -8,7 +8,7 @@ The copy is built from two archives of the [MusicBrainz full export](https://dat
 
 The resolver module reads only this database. It does not connect to the app database and makes no network requests.
 
-Nothing in the hosted app, the job worker or the jobs uses it yet. The packed catalogue described in [album reference catalogues](album-catalogues.md) is unchanged and remains the hosted fallback.
+The [MusicBrainz ID pass](musicbrainz-id-pass.md) uses the resolver: a command on the machine that holds this database runs its jobs in-process. The hosted app and the queued job worker do not read it, and the paired local worker cannot reach it. The packed catalogue described in [album reference catalogues](album-catalogues.md) is unchanged and remains the hosted fallback.
 
 ## Requirements and setup
 
@@ -177,6 +177,12 @@ The resolver is `apps/server/src/services/musicbrainz-local/resolver.ts`, with S
 | `musicBrainzLocalMatchSql(input)`              | One statement that matches every row of an input relation. Columns: `key`, `entity_type`, `entity_id`, `mbid`, `method`, `ended`.                                |
 | `musicBrainzLocalReleaseGroupSql(matches)`     | The release groups each match leads to. Columns: `key`, `entity_type`, `entity_id`, `release_group_id`, `release_group_mbid`, `release_id`, `release_mbid`.      |
 | `musicBrainzLocalCandidateSql(input, options)` | Trigram suggestions for text rows without an exact match. Columns: `key`, `entity_type`, `mbid`, `name`, `artist_credit`, `method`, `score`.                     |
+| `loadMusicBrainzLocalInputRows`                | Loads input rows into an input relation in one statement.                                                                                                        |
+| `musicBrainzLocalInputInsertSql`               | Copies the rows of a relation with the input columns into an input relation.                                                                                     |
+| `musicBrainzLocalIdCandidateSql`               | IDs of chosen release groups, recordings or artists: own MBID, external IDs, ISRCs; for a group, its releases' IDs, MBIDs and barcodes.                          |
+| `musicBrainzLocalReleaseFactsSql(releases)`    | Facts of each release as JSON: MBID, row ID, status, formats, track count, first date, countries, barcode.                                                       |
+| `musicBrainzLocalRecordingIdentityTableSql`    | `create temporary table` statement for owners' ISRCs and service track IDs.                                                                                      |
+| `musicBrainzLocalSharedRecordingSql`           | How many of each owner's recording identities the tracks of each release of its groups carry.                                                                    |
 
 ### Inputs
 
@@ -241,7 +247,7 @@ const albumIds = await client.query(`
   order by reached.key, album.release_group_id`)
 ```
 
-`musicBrainzLocalMatchSql` and `musicBrainzLocalReleaseGroupSql` accept a table or CTE name. `apps/server/integration/musicbrainz-local.integration.ts` shows the full path and checks that it returns the same answers as `matchMusicBrainzLocal`.
+`musicBrainzLocalMatchSql` and `musicBrainzLocalReleaseGroupSql` accept a table or CTE name. `apps/server/integration/musicbrainz-local.integration.ts` shows the full path and checks that it returns the same answers as `matchMusicBrainzLocal`. The [ID pass](musicbrainz-id-pass.md) uses this path for a whole window of library items (`resolveMusicBrainzIdPass`).
 
 ### Debugging command
 

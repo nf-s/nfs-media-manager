@@ -2108,6 +2108,75 @@ export const musicBrainzCoreMatch = pgTable(
   ],
 )
 
+// The local MusicBrainz ID pass's evidence: one row per library item and
+// external ID of the MusicBrainz entity the item was identified with.
+export const musicBrainzLocalIdentity = pgTable(
+  'musicbrainz_local_identity',
+  {
+    id: text('id').primaryKey(),
+    runId: text('run_id').notNull(),
+    jobId: text('job_id').references(() => scrapeJob.id, {
+      onDelete: 'set null',
+    }),
+    itemKind: text('item_kind').notNull(),
+    mediaItemId: text('media_item_id').references(() => mediaItem.id, {
+      onDelete: 'cascade',
+    }),
+    artistId: text('artist_id').references(() => artist.id, {
+      onDelete: 'cascade',
+    }),
+    exportName: text('export_name').notNull(),
+    basis: text('basis').notNull(),
+    matchMethod: text('match_method').notNull(),
+    // The item's identity that matched; null for a match by artist and title.
+    matchInput: jsonb('match_input').$type<Record<string, JsonValue>>(),
+    entityType: text('entity_type').notNull(),
+    entityMbid: text('entity_mbid').notNull(),
+    service: text('service').notNull(),
+    kind: text('kind').notNull(),
+    value: text('value').notNull(),
+    sourceType: text('source_type').notNull(),
+    sourceMbid: text('source_mbid').notNull(),
+    linkType: text('link_type'),
+    ended: boolean('ended').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('musicbrainz_local_identity_media_uidx')
+      .on(
+        table.mediaItemId,
+        table.service,
+        table.kind,
+        table.value,
+        table.sourceMbid,
+      )
+      .where(sql`${table.mediaItemId} is not null`),
+    uniqueIndex('musicbrainz_local_identity_artist_uidx')
+      .on(
+        table.artistId,
+        table.service,
+        table.kind,
+        table.value,
+        table.sourceMbid,
+      )
+      .where(sql`${table.artistId} is not null`),
+    index('musicbrainz_local_identity_run_idx').on(table.runId),
+    index('musicbrainz_local_identity_value_idx').on(
+      table.service,
+      table.kind,
+      table.value,
+    ),
+    check(
+      'musicbrainz_local_identity_one_item',
+      sql`num_nonnulls(${table.mediaItemId}, ${table.artistId}) = 1`,
+    ),
+    check(
+      'musicbrainz_local_identity_item_kind',
+      sql`${table.itemKind} in ('album', 'artist', 'track')`,
+    ),
+  ],
+)
+
 export const providerSecret = pgTable(
   'provider_secret',
   {

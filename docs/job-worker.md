@@ -43,6 +43,8 @@ Every request still goes through the provider's request gate (`createProviderReq
 
 A job run in the request can also make another provider's request through that provider's gate, with the same wait. A TIDAL similar-tracks read sends its Sonovault bulk lookup this way (SONO-26) instead of queuing a Sonovault job, which could wait hours behind a bulk run. Its response is stored on the TIDAL job under provider `sonovault`, numbered after the job's own responses; replay reads the job's own provider's responses only (`readProviderResponseAttempt` with `provider`). When Sonovault is busy past the wait, cooling down or halted, nothing is sent and the read still succeeds: the suggestions go to the queued Spotify search.
 
+The [MusicBrainz ID pass](musicbrainz-id-pass.md) task (`musicbrainz-local-id-pass`, provider `musicbrainz`) also runs in the request. Its command, `musicbrainz-local:id-pass apply`, creates one job per window and runs it in-process on the machine that holds the local MusicBrainz database; the job reads that database and the app database and makes no provider requests (`noProviderRequests`), so it does not touch the provider's failure count. It is refused when `MUSICBRAINZ_LOCAL_DATABASE_URL` is unset, when the runtime is not Node, or, as any task is, while MusicBrainz is halted or cooling down. The paired local worker cannot carry it: it relays HTTP requests and has no database access.
+
 ## Job activity history
 
 Running jobs save their current stage and any confirmed progress on the job.

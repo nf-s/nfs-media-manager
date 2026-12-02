@@ -32,6 +32,7 @@ import {
   type SonovaultLookupInputType,
 } from '@repo/schemas/sonovault'
 import { SONOVAULT_ALBUM_LOOKUP_TASK } from '@repo/schemas/sonovault-album'
+import { MUSICBRAINZ_ID_PASS_TASK } from '@repo/schemas/musicbrainz-id-pass'
 import {
   SPOTIFY_SIMILAR_LOOKUP_TASK,
   TIDAL_SIMILAR_TASK,
@@ -46,6 +47,14 @@ import { SPOTIFY_SAVED_ALBUM_TASK } from '@repo/schemas/spotify'
 
 export function isArtistEnrichmentJob(job: Pick<Job, 'options'>): boolean {
   return getJobTask(job.options) === ARTIST_ENRICHMENT_TASK
+}
+
+/** A MusicBrainz ID pass window over artists, listed with the artist jobs. */
+export function isArtistIdPassJob(job: Pick<Job, 'options'>): boolean {
+  return (
+    getJobTask(job.options) === MUSICBRAINZ_ID_PASS_TASK &&
+    job.options.kind === 'artist'
+  )
 }
 
 export function isArtistJob(job: Pick<Job, 'options'>): boolean {
@@ -217,6 +226,11 @@ export function jobTaskTitle(
     )
   if (task === TIDAL_TRACK_MATCH_TASK)
     return named('TIDAL track match', subjectName(job, job.options.trackTitle))
+  if (task === MUSICBRAINZ_ID_PASS_TASK)
+    return named(
+      'MusicBrainz ID pass',
+      filledText(job.options.kind) ? `${job.options.kind}s` : null,
+    )
   if (task === TIDAL_SIMILAR_TASK)
     return named(
       `TIDAL similar ${similarNoun(job.options.kind).other}`,

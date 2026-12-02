@@ -427,14 +427,19 @@ export type MusicBrainzLocalFixture = {
 /**
  * Creates a disposable database holding the invented copy, its indexes, an
  * export row and the derived `media_manager` tables. `end` drops it.
+ * `extraSql` adds a test's own invented rows before the indexes and derived
+ * tables are built.
  */
-export async function createMusicBrainzLocalFixture(connection: {
-  host: string
-  port: number
-  user: string
-  password: string
-  database: string
-}): Promise<MusicBrainzLocalFixture> {
+export async function createMusicBrainzLocalFixture(
+  connection: {
+    host: string
+    port: number
+    user: string
+    password: string
+    database: string
+  },
+  options: { extraSql?: string } = {},
+): Promise<MusicBrainzLocalFixture> {
   const database = `musicbrainz_local_test_${randomUUID().replaceAll('-', '')}`
   const server = {
     host: connection.host,
@@ -457,6 +462,7 @@ export async function createMusicBrainzLocalFixture(connection: {
   try {
     for (const statement of schemaSql) await pool.query(statement)
     await pool.query(dataSql)
+    if (options.extraSql) await pool.query(options.extraSql)
     const tables = tableNames.parse(
       (
         await pool.query(
