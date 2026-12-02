@@ -5,6 +5,7 @@ import {
   isTagBrowseField,
   LIBRARY_PLAYLIST_FILTER_FIELD,
   trackBrowseFields,
+  type BrowseField,
   type BrowseFilter,
   type BrowseValues,
   type TagLevels,
@@ -17,8 +18,10 @@ import {
 import { parseMusicalKey } from '@repo/schemas/musical-keys'
 import { normalizeTagName } from '@repo/schemas/tags'
 import {
+  isLastfmSimilarItem,
+  similarItemKey,
   tidalSuggestionTitle,
-  type TidalSimilarItem,
+  type SimilarItem,
 } from '@repo/schemas/tidal'
 import {
   getTrackBrowseValues,
@@ -32,24 +35,43 @@ import { sortTableRows } from './secondary-table'
 import { parseTrackFilters } from './track-browse'
 
 export type SimilarBrowseRow = {
-  item: TidalSimilarItem
+  item: SimilarItem
   track: TrackListItem
   detailId?: string
 }
 
-function similarBrowseRow(item: TidalSimilarItem): SimilarBrowseRow {
-  const { track: stored, library, spotify } = item
+/** Last.fm's similarity score of a Last.fm suggestion (SIMILAR-09). */
+export const similarMatchField: BrowseField = {
+  key: 'similarMatch',
+  label: 'Match',
+  type: 'number',
+  format: 'percent',
+  filterable: false,
+}
+
+/** The genres a suggestion's provider or library match supplied. */
+export function similarGenres(item: SimilarItem): string[] {
+  return isLastfmSimilarItem(item) ? [] : item.genres
+}
+
+function similarBrowseRow(item: SimilarItem): SimilarBrowseRow {
+  const lastfm = isLastfmSimilarItem(item)
+  const { track: stored, library } = item
+  const spotify = lastfm ? null : item.spotify
+  const tidal = lastfm ? null : item
   const detailId =
     stored?.id ??
     library?.id ??
-    (item.hiddenLibraryMatch ? undefined : item.catalogMediaItemId)
+    (tidal && !tidal.hiddenLibraryMatch ? tidal.catalogMediaItemId : undefined)
   const artistCredits = stored?.artistCredits ?? []
   const spotifyTrackId =
     stored?.spotifyTrackId ?? library?.spotifyId ?? spotify?.spotifyId ?? null
   const links = new Map(
     (stored?.links ?? []).map((link) => [link.provider, link]),
   )
-  links.set('tidal', { provider: 'tidal', label: 'TIDAL', url: item.url })
+  if (lastfm)
+    links.set('lastfm', { provider: 'lastfm', label: 'Last.fm', url: item.url })
+  else links.set('tidal', { provider: 'tidal', label: 'TIDAL', url: item.url })
   if (spotify && !links.has('spotify'))
     links.set('spotify', {
       provider: 'spotify',
@@ -61,10 +83,15 @@ function similarBrowseRow(item: TidalSimilarItem): SimilarBrowseRow {
     item,
     detailId,
     track: {
-      id: detailId ?? `similar:tidal:${item.tidalId}`,
+      id:
+        detailId ??
+        `similar:${lastfm ? 'lastfm' : 'tidal'}:${similarItemKey(item)}`,
       mediaType: 'track',
       inLibrary: stored?.inLibrary ?? Boolean(library),
-      title: stored?.title ?? library?.title ?? tidalSuggestionTitle(item),
+      title:
+        stored?.title ??
+        library?.title ??
+        (tidal ? tidalSuggestionTitle(tidal) : item.title),
       artists: artistCredits.length
         ? artistCredits.map(({ name }) => name)
         : item.artists,
@@ -79,23 +106,23 @@ function similarBrowseRow(item: TidalSimilarItem): SimilarBrowseRow {
         stored?.albumName ??
         library?.albumName ??
         spotify?.albumName ??
-        item.linkedAlbums?.[0]?.title ??
+        tidal?.linkedAlbums?.[0]?.title ??
         null,
       albumLinkStrategy: stored?.albumLinkStrategy ?? null,
       albumTags: stored?.albumTags?.length
         ? stored.albumTags
-        : item.genreSource === 'track-album'
-          ? item.genres
+        : tidal?.genreSource === 'track-album'
+          ? tidal.genres
           : [],
       artistTags: stored?.artistTags?.length
         ? stored.artistTags
-        : item.genreSource === 'artist'
-          ? item.genres
+        : tidal?.genreSource === 'artist'
+          ? tidal.genres
           : [],
       trackTags: stored?.trackTags?.length
         ? stored.trackTags
-        : item.genreSource === 'library'
-          ? item.genres
+        : tidal?.genreSource === 'library'
+          ? tidal.genres
           : [],
       bpm: stored?.bpm ?? null,
       musicalKey: stored?.musicalKey ?? null,
@@ -104,8 +131,8 @@ function similarBrowseRow(item: TidalSimilarItem): SimilarBrowseRow {
       dateAdded: stored?.dateAdded ?? null,
       releaseDate:
         stored?.releaseDate ??
-        item.releaseDate ??
-        item.linkedAlbums?.[0]?.releaseDate ??
+        tidal?.releaseDate ??
+        tidal?.linkedAlbums?.[0]?.releaseDate ??
         null,
       durationSec:
         stored?.durationSec ?? item.durationSec ?? spotify?.durationSec ?? null,
@@ -131,12 +158,12 @@ function similarBrowseRow(item: TidalSimilarItem): SimilarBrowseRow {
         ]),
       ],
       links: [...links.values()],
-      isrc: stored?.isrc ?? item.code,
+      isrc: stored?.isrc ?? tidal?.code ?? null,
     },
   }
 }
 
-export function similarBrowseRows(items: readonly TidalSimilarItem[]) {
+export function similarBrowseRows(items: readonly SimilarItem[]) {
   return items.map(similarBrowseRow)
 }
 
@@ -157,12 +184,17 @@ export function getSimilarBrowseValues(
       ? tagLevelValues(values, tagLevels)
       : tags.length
         ? tags
-        : row.item.genres,
+        : similarGenres(row.item),
     [LIBRARY_PLAYLIST_FILTER_FIELD]: row.item.track?.libraryPlaylistIds ?? [],
+    ...(isLastfmSimilarItem(row.item)
+      ? { [similarMatchField.key]: row.item.match }
+      : {}),
   }
 }
 
-const fields = new Map(trackBrowseFields.map((field) => [field.key, field]))
+const fields = new Map(
+  [...trackBrowseFields, similarMatchField].map((field) => [field.key, field]),
+)
 const searchFields = trackBrowseFields.filter(
   ({ type, key }) =>
     type === 'text' &&

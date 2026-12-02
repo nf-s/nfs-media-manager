@@ -66,12 +66,21 @@ import {
   type TrackListItem,
 } from '@repo/schemas/tracks'
 import {
+  LastfmSimilarSchema,
   TidalSimilarBrowseMetadataSchema,
   TidalSimilarSchema,
-  type TidalSimilarItem,
+  isLastfmSimilarItem,
+  similarItemKey,
+  type SimilarItem,
+  type SimilarProvider,
 } from '@repo/schemas/tidal'
 import { fetchApiData } from '@/utils/api'
-import { similarKey, similarPath } from '@/utils/tidal-similar'
+import {
+  lastfmSimilarKey,
+  lastfmSimilarPath,
+  similarKey,
+  similarPath,
+} from '@/utils/tidal-similar'
 import { clientCacheStaleTime } from '@/utils/query-cache'
 import { useConfig } from './providers'
 import {
@@ -190,6 +199,7 @@ import {
   filterSimilarBrowseRows,
   similarBrowseListeningCounts,
   similarBrowseRows,
+  similarMatchField,
   type SimilarBrowseRow,
 } from '@/utils/similar-track-browse'
 import {
@@ -367,10 +377,53 @@ type TrackRecommendations = {
   count: (visible: number) => ReactNode
   end: ReactNode
   renderRow: (options: SimilarTrackRowOptions) => ReactNode
+  /** Fields only this provider's recommendations have, shown by default. */
+  fields: readonly BrowseField[]
+}
+
+/** The Browse values each recommendation provider adds. */
+const recommendationFields: Record<SimilarProvider, readonly BrowseField[]> = {
+  tidal: [],
+  lastfm: [similarMatchField],
+}
+
+function similarDetailId(item: SimilarItem) {
+  return (
+    item.track?.id ??
+    item.library?.id ??
+    (isLastfmSimilarItem(item) ? undefined : item.catalogMediaItemId)
+  )
+}
+
+/** A source's stored list with the Browse values of its tracks. */
+function similarBrowseList(
+  apiBaseUrl: string,
+  source: SimilarProvider,
+  seedId: string,
+  signal: AbortSignal,
+): Promise<{
+  itemId: string
+  readAt: string | null
+  items: readonly SimilarItem[]
+}> {
+  return source === 'lastfm'
+    ? fetchApiData(
+        apiBaseUrl,
+        `${lastfmSimilarPath(seedId)}?browse=true`,
+        LastfmSimilarSchema,
+        { signal },
+      )
+    : fetchApiData(
+        apiBaseUrl,
+        `${similarPath('track', seedId)}?browse=true`,
+        TidalSimilarSchema,
+        { signal },
+      )
 }
 
 /** The Tracks browser over the bounded set returned by the recommendation provider. */
 export function SimilarTrackBrowser({
+  source = 'tidal',
   items,
   readAt,
   seedId,
@@ -378,7 +431,9 @@ export function SimilarTrackBrowser({
   end,
   children,
 }: {
-  items: readonly TidalSimilarItem[]
+  /** Each provider's list remembers its own layout. */
+  source?: SimilarProvider
+  items: readonly SimilarItem[]
   readAt: string | null
   seedId: string
   count: TrackRecommendations['count']
@@ -389,7 +444,7 @@ export function SimilarTrackBrowser({
     collection,
     {
       scope: {},
-      storage: 'similar-track',
+      storage: source === 'lastfm' ? 'similar-track-lastfm' : 'similar-track',
       mediaType: 'album',
       sort: { key: recommendationOrder.key, direction: 'asc' },
     },
@@ -408,40 +463,40 @@ export function SimilarTrackBrowser({
       'listeningSort',
     ].some((key) => host.params.has(key)) ||
     host.params.get('sortBy') !== recommendationOrder.key
-  const catalogIds = items.map(
-    (item) => item.track?.id ?? item.library?.id ?? item.catalogMediaItemId,
-  )
+  const catalogIds = items.map(similarDetailId)
   const needsMetadata =
     Boolean(readAt && catalogIds.some(Boolean)) &&
     (activeSeed === seedId || customLayout)
   // The first rows use the saved headers. Load optional Browse values when a control or a remembered layout needs them.
   const metadata = useQuery({
-    queryKey: [...similarKey('track', seedId), 'browse', readAt, catalogIds],
+    queryKey: [
+      ...(source === 'lastfm'
+        ? lastfmSimilarKey(seedId)
+        : similarKey('track', seedId)),
+      'browse',
+      readAt,
+      catalogIds,
+    ],
     enabled: needsMetadata,
     staleTime: clientCacheStaleTime,
     queryFn: ({ signal }) =>
-      fetchApiData(
-        apiBaseUrl,
-        `${similarPath('track', seedId)}?browse=true`,
-        TidalSimilarSchema,
-        { signal },
-      ),
+      similarBrowseList(apiBaseUrl, source, seedId, signal),
   })
   const rows = useMemo(() => {
     const saved = metadata.data
     if (!saved || saved.itemId !== seedId || saved.readAt !== readAt)
       return similarBrowseRows(items)
-    const tracks = new Map(
-      saved.items.map((item) => [item.tidalId, item.track]),
+    const tracks = new Map<string, SimilarItem['track']>(
+      saved.items.map((item) => [similarItemKey(item), item.track]),
     )
     // Only supplement the same recording. Membership, matches and provider order belong to the current read.
     return similarBrowseRows(
       items.map((item) => {
-        const track = tracks.get(item.tidalId)
-        const id = item.track?.id ?? item.library?.id ?? item.catalogMediaItemId
+        const track = tracks.get(similarItemKey(item))
+        const id = similarDetailId(item)
         return track?.browseMetadata &&
           track.id === id &&
-          !item.hiddenLibraryMatch
+          (isLastfmSimilarItem(item) || !item.hiddenLibraryMatch)
           ? {
               ...item,
               track: item.track
@@ -472,6 +527,7 @@ export function SimilarTrackBrowser({
         renderRow: children,
         activateMetadata: () => setActiveSeed(seedId),
         metadataState,
+        fields: recommendationFields[source],
       }}
     />
   )
@@ -549,6 +605,7 @@ function TrackBrowse({
   const fields = [
     ...orderedTrackBrowseFields,
     listeningScrobblesField(listeningSort),
+    ...(recommendations?.fields ?? []),
   ]
   const sortOptions = recommendations
     ? [recommendationOrder, ...fields]
@@ -577,8 +634,10 @@ function TrackBrowse({
   const columnKeys = [
     ...new Set([
       'title',
-      ...(searchParams.get('columns')?.split(',').map(canonicalBrowseKey) ??
-        defaultTrackColumns),
+      ...(searchParams.get('columns')?.split(',').map(canonicalBrowseKey) ?? [
+        ...defaultTrackColumns,
+        ...(recommendations?.fields.map(({ key }) => key) ?? []),
+      ]),
     ]),
   ]
   const columnOrder = parseColumnOrder(searchParams.get('columnOrder'))
@@ -920,7 +979,7 @@ function TrackBrowse({
     const { detailId, item, track } = row
     const selected = detailId !== undefined && selection.has(detailId)
     return (
-      <Fragment key={item.tidalId}>
+      <Fragment key={similarItemKey(item)}>
         {recommendations.renderRow({
           row,
           view,

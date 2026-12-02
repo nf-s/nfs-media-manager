@@ -625,7 +625,13 @@ export type LastfmSimilar = z.infer<typeof LastfmSimilarSchema>
 /** Either source's suggestion as the Similar tab lists it. */
 export type SimilarItem = TidalSimilarItem | LastfmSimilarItem
 
+export function isLastfmSimilarItem(
+  item: SimilarItem,
+): item is LastfmSimilarItem {
+  return 'lastfmPath' in item
+}
+
 /** The key of a suggestion within its list. */
 export function similarItemKey(item: SimilarItem): string {
-  return 'lastfmPath' in item ? item.lastfmPath : item.tidalId
+  return isLastfmSimilarItem(item) ? item.lastfmPath : item.tidalId
 }

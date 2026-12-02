@@ -4,13 +4,18 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  LastfmSimilarSchema,
   SimilarGenreSourceSchema,
   TidalSimilarItemSchema,
   TidalSimilarSchema,
+  type LastfmSimilar,
+  type SimilarProvider,
   type TidalSimilar,
   type TidalSimilarUnmatched,
 } from '@repo/schemas/tidal'
 import { TrackDetailSchema } from '@repo/schemas/tracks'
+import { type DetailEntry } from '@/utils/detail-inspector'
+import { InspectorEntryContext } from './detail-inspector-context'
 import { ConfigContext } from './providers'
 import { PlaybackViewContext } from './playback-provider'
 import { type BrowseView } from '@/utils/media-grid'
@@ -212,6 +217,20 @@ function render(element: React.ReactNode, client = new QueryClient()) {
   }
 }
 
+/** Renders inside a track's drawer whose view names the Similar source. */
+function inSimilarSource(source: SimilarProvider, element: React.ReactNode) {
+  const active: DetailEntry = {
+    kind: 'track',
+    id: 'example-track',
+    view: `tab=similar&${components.SIMILAR_SOURCE_PARAM}=${source}`,
+  }
+  return (
+    <InspectorEntryContext.Provider value={{ active, replaceView: () => {} }}>
+      {element}
+    </InspectorEntryContext.Provider>
+  )
+}
+
 const body = (values: Partial<TidalSimilar> = {}, requestFailed = false) =>
   render(
     <components.SimilarBody
@@ -242,6 +261,7 @@ function trackRow(
     <components.SimilarRow
       kind="track"
       itemId="example-track"
+      item={item}
       options={{
         row,
         view,
@@ -687,7 +707,10 @@ test("the review opens from the track's loaded detail", () => {
   globalThis.fetch = () => assert.fail('Rendering must not fetch')
   try {
     const html = render(
-      <components.SimilarItems kind="track" id="example-track" />,
+      inSimilarSource(
+        'tidal',
+        <components.SimilarItems kind="track" id="example-track" />,
+      ),
       client,
     )
     assert.match(html, /2 TIDAL tracks to review/)
@@ -835,4 +858,157 @@ test('a connected player enables the play pair for a Spotify match without a loc
     assert.doesNotMatch(button, /disabled/)
   }
   assert.doesNotMatch(html, /<a [^>]*>Playable recording<\/a>/)
+})
+
+const lastfmItem = (
+  path: string,
+  title: string,
+  match: number,
+  library: string | null = null,
+) => ({
+  provider: 'lastfm',
+  lastfmPath: path,
+  title,
+  artists: ['Example artist'],
+  durationSec: 201,
+  url: `https://www.last.fm/music/Example+artist/_/${encodeURIComponent(title)}`,
+  match,
+  state: library ? 'library' : 'unsearched',
+  library: library
+    ? {
+        id: library,
+        title,
+        artworkUrl: null,
+        spotifyId: '0000000000000000000042',
+        album: null,
+        albumName: null,
+        trackCount: null,
+      }
+    : null,
+  libraryMatch: library
+    ? { basis: 'lastfm-scrobble', value: `Example artist – ${title}` }
+    : null,
+})
+const lastfmSimilar = (values: Partial<LastfmSimilar> = {}) =>
+  LastfmSimilarSchema.parse({
+    provider: 'lastfm',
+    kind: 'track',
+    itemId: 'example-track',
+    job: job('succeeded'),
+    readAt: createdAt,
+    response: { jobId: 'example-succeeded', responseId: 'example-response' },
+    items: [
+      lastfmItem('example artist/mapped song', 'Mapped song', 0.9, 'mapped'),
+      lastfmItem('example artist/other song', 'Other song', 0.425),
+    ],
+    ...values,
+  })
+const unmatchedTidal = similar({
+  kind: 'track',
+  itemId: 'example-track',
+  matched: false,
+  matchJob: null,
+  unmatched: { reason: 'no-isrc' },
+  job: null,
+  readAt: null,
+  items: [],
+})
+
+/** The track's Similar tab with both sources' stored lists in the cache. */
+function trackTab(
+  tidal: TidalSimilar,
+  lastfm: LastfmSimilar,
+  source?: SimilarProvider,
+) {
+  const client = new QueryClient()
+  client.setQueryData(['tracks', 'tidal-similar', 'example-track'], tidal)
+  client.setQueryData(['tracks', 'lastfm-similar', 'example-track'], lastfm)
+  const tab = <components.SimilarItems kind="track" id="example-track" />
+  const original = globalThis.fetch
+  globalThis.fetch = () => assert.fail('Rendering must not fetch')
+  try {
+    return render(source ? inSimilarSource(source, tab) : tab, client)
+  } finally {
+    globalThis.fetch = original
+  }
+}
+
+test('a track starts on TIDAL when it has a TIDAL list, otherwise on Last.fm', () => {
+  const tidalTrack = (values: Partial<TidalSimilar>) =>
+    similar({ kind: 'track', itemId: 'example-track', ...values })
+  assert.equal(components.defaultSimilarSource(tidalTrack({})), 'tidal')
+  // Matched and never read: the read starts when the tab opens.
+  assert.equal(
+    components.defaultSimilarSource(
+      tidalTrack({ job: null, readAt: null, items: [] }),
+    ),
+    'tidal',
+  )
+  assert.equal(
+    components.defaultSimilarSource(tidalTrack({ items: [] })),
+    'lastfm',
+  )
+  assert.equal(components.defaultSimilarSource(unmatchedTidal), 'lastfm')
+  assert.equal(components.defaultSimilarSource(undefined), 'lastfm')
+})
+
+test('a track with no TIDAL match lists its Last.fm suggestions with Match and the stored response', () => {
+  const html = trackTab(unmatchedTidal, lastfmSimilar())
+  assert.match(html, /aria-label="Similar tracks from"/)
+  assert.match(html, /aria-pressed="false">TIDAL</)
+  assert.match(html, /aria-pressed="true">Last\.fm</)
+  assert.match(html, /2 from Last\.fm/)
+  assert.match(
+    html,
+    /href="[^"]*example-succeeded[^"]*example-response[^"]*"[^>]*>Last\.fm response</,
+  )
+  assert.match(html, />Match</)
+  assert.match(html, />90\.0%</)
+  assert.match(html, />42\.5%</)
+  // A mapped suggestion opens its library track and plays what it has.
+  assert.match(html, /href="[^"]*mapped[^"]*"[^>]*>Mapped song</)
+  assert.match(html, /aria-label="Play Mapped song: [^"]+"/)
+  // An unmapped one is text, cannot play and offers no Add.
+  assert.doesNotMatch(html, /<a [^>]*>Other song<\/a>/)
+  assert.match(html, /Unavailable/)
+  assert.doesNotMatch(html, /Add track to library/)
+  assert.doesNotMatch(html, /TIDAL has no|Not matched on TIDAL|No ISRC/)
+})
+
+test('the chosen source comes from the URL', () => {
+  const tidal = similar({
+    kind: 'track',
+    itemId: 'example-track',
+    items: [suggestion('100011', 'none', 'TIDAL suggestion')],
+  })
+  const lastfm = lastfmSimilar()
+  const first = trackTab(tidal, lastfm)
+  assert.match(first, /aria-pressed="true">TIDAL</)
+  assert.match(first, /1 from TIDAL/)
+  assert.doesNotMatch(first, /from Last\.fm|>Match</)
+  const chosen = trackTab(tidal, lastfm, 'lastfm')
+  assert.match(chosen, /aria-pressed="true">Last\.fm</)
+  assert.match(chosen, /2 from Last\.fm/)
+  assert.doesNotMatch(chosen, /TIDAL suggestion/)
+  // The TIDAL states keep the source choice above them.
+  const unmatched = trackTab(unmatchedTidal, lastfm, 'tidal')
+  assert.match(unmatched, /aria-pressed="true">TIDAL</)
+  assert.match(unmatched, /No ISRC/)
+})
+
+test('an empty Last.fm read says Last.fm has no similar tracks', () => {
+  const html = trackTab(unmatchedTidal, lastfmSimilar({ items: [] }))
+  assert.match(html, /Last\.fm has no similar tracks/)
+  assert.match(html, /Read 2026-01-01/)
+  assert.match(html, />Last\.fm response</)
+  assert.match(html, /Read again/)
+})
+
+test('a track never read from Last.fm shows the read starting', () => {
+  const html = trackTab(
+    unmatchedTidal,
+    lastfmSimilar({ job: null, readAt: null, response: null, items: [] }),
+  )
+  assert.match(html, /Reading from Last\.fm…/)
+  assert.match(html, /ds-skel/)
 })

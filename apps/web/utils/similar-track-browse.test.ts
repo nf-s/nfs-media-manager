@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { TidalSimilarItemSchema } from '@repo/schemas/tidal'
+import {
+  LastfmSimilarItemSchema,
+  TidalSimilarItemSchema,
+} from '@repo/schemas/tidal'
 import {
   filterSimilarBrowseRows,
+  getSimilarBrowseValues,
   similarBrowseFacets,
   similarBrowseListeningCounts,
   similarBrowseRows,
+  similarMatchField,
 } from './similar-track-browse'
 
 const providerOnly = TidalSimilarItemSchema.parse({
@@ -191,5 +196,84 @@ test('counts and sorts linked history with the same inclusive UTC date as Tracks
   assert.deepEqual(
     result.map(({ track }) => [track.title, track.listeningScrobbles]),
     [['Dawn', 2]],
+  )
+})
+
+const lastfm = (
+  path: string,
+  title: string,
+  match: number,
+  library: string | null = null,
+) =>
+  LastfmSimilarItemSchema.parse({
+    provider: 'lastfm',
+    lastfmPath: path,
+    title,
+    artists: ['Synthetic duo'],
+    durationSec: 200,
+    url: `https://www.last.fm/music/Synthetic+duo/_/${encodeURIComponent(title)}`,
+    match,
+    state: library ? 'library' : 'unsearched',
+    library: library
+      ? {
+          id: library,
+          title,
+          artworkUrl: null,
+          spotifyId: '0000000000000000000042',
+          album: null,
+          albumName: null,
+          trackCount: null,
+        }
+      : null,
+    libraryMatch: library
+      ? { basis: 'lastfm-scrobble', value: `Synthetic duo – ${title}` }
+      : null,
+  })
+
+test('Last.fm suggestions keep their own identity, link and Match value, and sort by Match', () => {
+  const lastfmRows = similarBrowseRows([
+    lastfm('synthetic duo/low', 'Low', 0.25),
+    lastfm('synthetic duo/high', 'High', 0.9, 'library-high'),
+    lastfm('synthetic duo/middle', 'Middle', 0.5),
+  ])
+  assert.deepEqual(
+    lastfmRows.map(({ track, detailId }) => [track.id, detailId]),
+    [
+      ['similar:lastfm:synthetic duo/low', undefined],
+      ['library-high', 'library-high'],
+      ['similar:lastfm:synthetic duo/middle', undefined],
+    ],
+  )
+  const [, mapped] = lastfmRows
+  assert.equal(mapped?.track.inLibrary, true)
+  assert.equal(mapped?.track.spotifyTrackId, '0000000000000000000042')
+  assert.deepEqual(
+    mapped?.track.links?.map(({ provider }) => provider),
+    ['lastfm'],
+  )
+  assert.equal(mapped?.track.isrc, null)
+  assert.equal(
+    mapped && getSimilarBrowseValues(mapped)[similarMatchField.key],
+    0.9,
+  )
+  const order = (params: Record<string, string>) =>
+    filterSimilarBrowseRows(lastfmRows, new URLSearchParams(params)).map(
+      ({ track }) => track.title,
+    )
+  assert.deepEqual(order({}), ['Low', 'High', 'Middle'])
+  assert.deepEqual(order({ sortBy: similarMatchField.key }), [
+    'High',
+    'Middle',
+    'Low',
+  ])
+  assert.deepEqual(order({ sortBy: similarMatchField.key, direction: 'asc' }), [
+    'Low',
+    'Middle',
+    'High',
+  ])
+  // TIDAL rows have no Match value.
+  assert.equal(
+    rows[0] && getSimilarBrowseValues(rows[0])[similarMatchField.key],
+    undefined,
   )
 })

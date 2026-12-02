@@ -16,10 +16,18 @@ import {
   type QueryClient,
 } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
+import { formatBrowseValue } from '@repo/schemas/browse'
 import {
+  LastfmSimilarSchema,
+  SimilarProviderSchema,
   TidalSimilarAddResultSchema,
   TidalSimilarSchema,
+  isLastfmSimilarItem,
+  similarItemKey,
   tidalSuggestionTitle,
+  type LastfmSimilar,
+  type SimilarItem,
+  type SimilarProvider,
   type TidalSimilar,
   type TidalSimilarItem,
   type TidalSimilarJob,
@@ -38,6 +46,7 @@ import {
 import { List, RowTitle } from '@repo/ui/components/ds/list-row'
 import { EmptyValue, Pill, Pills } from '@repo/ui/components/ds/pill'
 import { PlayPair } from '@repo/ui/components/ds/play'
+import { Segmented } from '@repo/ui/components/ds/segmented'
 import {
   playbackItemFeedbackKey,
   usePlaybackPair,
@@ -109,7 +118,15 @@ import {
   TrackBrowseValue,
 } from './track-browse-cells'
 
-import { similarKey, similarPath } from '@/utils/tidal-similar'
+import {
+  lastfmSimilarKey,
+  lastfmSimilarPath,
+  similarKey,
+  similarPath,
+} from '@/utils/tidal-similar'
+import { similarGenres, similarMatchField } from '@/utils/similar-track-browse'
+import { browseStateKeys } from '@/utils/embedded-browse'
+import { useDetailView } from './detail-inspector-context'
 
 const plural = { album: 'albums', track: 'tracks' }
 const libraryMatchLabels = {
@@ -118,6 +135,8 @@ const libraryMatchLabels = {
   upc: 'UPC',
   'spotify-id': 'Spotify ID',
   'musicbrainz-core': 'MusicBrainz Core',
+  'lastfm-scrobble': 'scrobbled name',
+  'track-name': 'artist and title',
 }
 const TIDAL_TRACKS = { one: 'TIDAL track', other: 'TIDAL tracks' }
 
@@ -213,6 +232,37 @@ export function useTidalSimilar(
         : clientCacheStaleTime,
     refetchInterval: (query) =>
       refreshing || anyActive(query.state.data) ? LASTFM_SYNC_POLL_MS : false,
+  })
+}
+
+/** The track's stored Last.fm similar tracks, mapped to library tracks. */
+export function useLastfmSimilar(id: string) {
+  const { apiBaseUrl } = useConfig()
+  return useQuery({
+    queryKey: lastfmSimilarKey(id),
+    queryFn: ({ signal }) =>
+      fetchApiData(apiBaseUrl, lastfmSimilarPath(id), LastfmSimilarSchema, {
+        signal,
+      }),
+    staleTime: clientCacheStaleTime,
+  })
+}
+
+/** Reads the track's similar tracks from Last.fm in the request. */
+export function useRefreshLastfmSimilar(id: string) {
+  const { apiBaseUrl } = useConfig()
+  const client = useQueryClient()
+  return useMutation({
+    retry: false,
+    mutationFn: () =>
+      fetchApiData(apiBaseUrl, lastfmSimilarPath(id), LastfmSimilarSchema, {
+        method: 'POST',
+      }),
+    onSuccess: async (similar) => {
+      const queryKey = lastfmSimilarKey(id)
+      await client.cancelQueries({ queryKey, exact: true })
+      client.setQueryData(queryKey, similar)
+    },
   })
 }
 
@@ -330,10 +380,11 @@ function suggestedAlbumPlay(
 }
 
 function similarGenreLink(
-  item: TidalSimilarItem,
+  item: SimilarItem,
 ):
   | Pick<ComponentProps<typeof DetailLink>, 'kind' | 'id' | 'tab' | 'view'>
   | undefined {
+  if (isLastfmSimilarItem(item)) return undefined
   if (item.genreEvidence)
     return {
       kind: 'job',
@@ -350,19 +401,20 @@ function SimilarGenres({
   title,
   limit,
 }: {
-  item: TidalSimilarItem
+  item: SimilarItem
   title: string
   limit?: number
 }) {
-  if (item.genres.length === 0) return null
+  const names = similarGenres(item)
+  if (names.length === 0) return null
   const genres = (
     <Pills
       wrap={limit === undefined}
       max={limit}
-      moreTitle={item.genres.slice(limit).join(', ')}
+      moreTitle={names.slice(limit).join(', ')}
       label={`Genres for ${title}`}
     >
-      {item.genres.map((genre) => (
+      {names.map((genre) => (
         <Pill key={genre}>{genre}</Pill>
       ))}
     </Pills>
@@ -482,10 +534,13 @@ function SimilarTrack({
   detailId,
   libraryAction,
   inLibrary,
+  evidence,
 }: SimilarTrackRowOptions & {
   detailId: string | undefined
   libraryAction: ReactNode
   inLibrary: boolean
+  /** The stored provider response the list came from. */
+  evidence?: DetailMenuItem
 }) {
   const { item } = row
   const stored = item.track
@@ -542,12 +597,17 @@ function SimilarTrack({
       title: `Matched by ${libraryMatchLabels[item.libraryMatch.basis]} ${item.libraryMatch.value}`,
     })
   }
+  const genres = similarGenres(item)
   const genreSource = similarGenreLink(item)
-  if (item.genres.length && genreSource)
+  if (genres.length && genreSource)
     menuItems.push({ label: 'Genre source', detail: genreSource })
+  if (evidence) menuItems.push(evidence)
+  const lastfm = isLastfmSimilarItem(item)
   const links = serviceLinks([
     ...trackServiceLinks(track, stored?.lastfmSource),
-    { provider: 'tidal', label: 'TIDAL', url: item.url },
+    lastfm
+      ? { provider: 'lastfm', label: 'Last.fm', url: item.url }
+      : { provider: 'tidal', label: 'TIDAL', url: item.url },
   ])
   for (const link of links) {
     menuItems.push({
@@ -590,7 +650,7 @@ function SimilarTrack({
       fallbackHref={(value) => filterHref({ field: 'artist', value })}
     />
   )
-  const tags = item.genres.length ? (
+  const tags = genres.length ? (
     <SimilarGenres item={item} title={title} limit={2} />
   ) : (
     <TrackBrowseTags
@@ -644,7 +704,15 @@ function SimilarTrack({
       artists
     ),
     album: album ?? <EmptyValue />,
-    genre: item.genres.length ? tags : undefined,
+    genre: genres.length ? tags : undefined,
+    ...(lastfm
+      ? {
+          [similarMatchField.key]: formatBrowseValue(
+            similarMatchField,
+            item.match,
+          ),
+        }
+      : {}),
   }
   return (
     <TableRow data-item-index={index} selected={selected}>
@@ -673,14 +741,14 @@ function SimilarTrack({
 export function SimilarRow(
   props: {
     itemId: string
+    item: TidalSimilarItem
     awaitingSave?: boolean
   } & (
-    | { kind: 'album'; item: TidalSimilarItem; view?: BrowseView }
+    | { kind: 'album'; view?: BrowseView }
     | { kind: 'track'; options: SimilarTrackRowOptions }
   ),
 ) {
-  const { kind, itemId, awaitingSave = false } = props
-  const item = props.kind === 'track' ? props.options.row.item : props.item
+  const { kind, itemId, item, awaitingSave = false } = props
   const catalogId =
     props.kind === 'track' ? props.options.row.detailId : similarItemId(item)
   const client = useQueryClient()
@@ -854,6 +922,23 @@ export function SimilarRow(
   )
 }
 
+/** A state of the Similar tab, under the track's choice of source. */
+function SourceLine({
+  choice,
+  children,
+}: {
+  choice: ReactNode
+  children: ReactNode
+}) {
+  if (!choice) return children
+  return (
+    <>
+      <FilterLine>{choice}</FilterLine>
+      {children}
+    </>
+  )
+}
+
 function SimilarLoading() {
   return (
     <List compact>
@@ -980,6 +1065,7 @@ export function SimilarBody({
   requestCompleted = false,
   onRequest,
   onReview,
+  choice,
 }: {
   similar: TidalSimilar
   /** The match or read is running in a request. */
@@ -990,6 +1076,8 @@ export function SimilarBody({
   onRequest: () => void
   /** Opens the review of the TIDAL tracks a match left; none until it can. */
   onReview?: () => void
+  /** A track's choice of source, in the line above the list. */
+  choice?: ReactNode
 }) {
   const { kind, matched, matchJob, job, lookupJob, readAt, source, items } =
     similar
@@ -1049,17 +1137,19 @@ export function SimilarBody({
   const feedback = currentFeedback()
   if (!matched || matching)
     return (
-      <UnmatchedState
-        similar={similar}
-        requesting={requesting || matching}
-        feedback={feedback}
-        onRequest={onRequest}
-        {...(onReview ? { onReview } : {})}
-      />
+      <SourceLine choice={choice}>
+        <UnmatchedState
+          similar={similar}
+          requesting={requesting || matching}
+          feedback={feedback}
+          onRequest={onRequest}
+          {...(onReview ? { onReview } : {})}
+        />
+      </SourceLine>
     )
   if (!items.length && !readAt && (readingList || (!job && !requestFailed)))
     return (
-      <>
+      <SourceLine choice={choice}>
         <Button
           size="xs"
           disabled
@@ -1068,7 +1158,7 @@ export function SimilarBody({
           Read again
         </Button>
         <SimilarLoading />
-      </>
+      </SourceLine>
     )
   const readAgain = (
     <Button
@@ -1083,25 +1173,29 @@ export function SimilarBody({
   )
   if (!readAt && !items.length)
     return (
-      <State
-        size="sm"
-        title={feedback ? `Similar ${noun}` : 'Could not read from TIDAL'}
-        action={readAgain}
-        error
-      >
-        {job?.errorMessage}
-      </State>
+      <SourceLine choice={choice}>
+        <State
+          size="sm"
+          title={feedback ? `Similar ${noun}` : 'Could not read from TIDAL'}
+          action={readAgain}
+          error
+        >
+          {job?.errorMessage}
+        </State>
+      </SourceLine>
     )
   if (!items.length)
     return (
-      <State
-        size="sm"
-        title={feedback ? `Similar ${noun}` : `TIDAL has no similar ${noun}`}
-        action={readAgain}
-      >
-        Read {formatDate(readAt)}
-        {source && <SimilarSource source={source} />}
-      </State>
+      <SourceLine choice={choice}>
+        <State
+          size="sm"
+          title={feedback ? `Similar ${noun}` : `TIDAL has no similar ${noun}`}
+          action={readAgain}
+        >
+          Read {formatDate(readAt)}
+          {source && <SimilarSource source={source} />}
+        </State>
+      </SourceLine>
     )
   const label = `Similar ${noun}`
   const rows =
@@ -1166,17 +1260,25 @@ export function SimilarBody({
               {sourceLink}
             </>
           )}
-          end={refresh}
+          end={
+            <>
+              {choice}
+              {refresh}
+            </>
+          }
         >
-          {(options) => (
-            <SimilarRow
-              key={options.row.item.tidalId}
-              kind="track"
-              itemId={similar.itemId}
-              options={options}
-              awaitingSave={!readAt}
-            />
-          )}
+          {(options) =>
+            isLastfmSimilarItem(options.row.item) ? null : (
+              <SimilarRow
+                key={options.row.item.tidalId}
+                kind="track"
+                itemId={similar.itemId}
+                item={options.row.item}
+                options={options}
+                awaitingSave={!readAt}
+              />
+            )
+          }
         </SimilarTrackBrowser>
       ) : view === 'grid' ? (
         <CardGrid aria-label={label} min={gridCardMin(kind, density)}>
@@ -1205,6 +1307,178 @@ export function SimilarBody({
   )
 }
 
+/** The stored Last.fm response a list was read from (SIMILAR-09). */
+function lastfmResponse(
+  response: NonNullable<LastfmSimilar['response']>,
+): Pick<ComponentProps<typeof DetailLink>, 'kind' | 'id' | 'tab' | 'view'> {
+  return {
+    kind: 'job',
+    id: response.jobId,
+    tab: 'data',
+    view: { jobResponse: response.responseId },
+  }
+}
+
+function LastfmResponseLink({
+  response,
+}: {
+  response: LastfmSimilar['response']
+}) {
+  if (!response) return null
+  return (
+    <>
+      {' · '}
+      <DetailLink
+        {...lastfmResponse(response)}
+        title="Open the Last.fm response"
+      >
+        Last.fm response
+      </DetailLink>
+    </>
+  )
+}
+
+/** The Last.fm source of a track's Similar tab (SIMILAR-07 to 09). */
+export function LastfmSimilarBody({
+  similar,
+  requesting,
+  requestFailed = false,
+  requestCompleted = false,
+  onRequest,
+  choice,
+}: {
+  similar: LastfmSimilar
+  /** The read is running in a request. */
+  requesting: boolean
+  /** The request failed: an unread track stops showing Loading. */
+  requestFailed?: boolean
+  requestCompleted?: boolean
+  onRequest: () => void
+  choice: ReactNode
+}) {
+  const { job, readAt, items, response } = similar
+  function currentFeedback(): ButtonFeedback | undefined {
+    if (requesting) return { phase: 'running', label: 'Reading from Last.fm…' }
+    if (requestFailed || job?.status === 'failed')
+      return { phase: 'failed', label: 'Read failed · retry' }
+    if (job?.status === 'cancelled')
+      return { phase: 'cancelled', label: 'Read cancelled' }
+    if (requestCompleted && readAt)
+      return {
+        phase: 'done',
+        label: items.length ? `${items.length} loaded` : 'None found',
+      }
+  }
+  const feedback = currentFeedback()
+  if (!readAt && (requesting || (!job && !requestFailed)))
+    return (
+      <SourceLine choice={choice}>
+        <Button
+          size="xs"
+          disabled
+          feedback={
+            feedback ?? { phase: 'pending', label: 'Reading from Last.fm…' }
+          }
+        >
+          Read again
+        </Button>
+        <SimilarLoading />
+      </SourceLine>
+    )
+  const readAgain = (
+    <Button
+      size="xs"
+      disabled={requesting}
+      feedback={feedback}
+      onClick={onRequest}
+    >
+      <RefreshCw className="ds-i" data-size="sm" aria-hidden />
+      Read again
+    </Button>
+  )
+  if (!readAt)
+    return (
+      <SourceLine choice={choice}>
+        <State
+          size="sm"
+          title={feedback ? 'Similar tracks' : 'Could not read from Last.fm'}
+          action={readAgain}
+          error
+        >
+          {job?.errorMessage}
+        </State>
+      </SourceLine>
+    )
+  if (!items.length)
+    return (
+      <SourceLine choice={choice}>
+        <State
+          size="sm"
+          title={feedback ? 'Similar tracks' : 'Last.fm has no similar tracks'}
+          action={readAgain}
+        >
+          Read {formatDate(readAt)}
+          <LastfmResponseLink response={response} />
+        </State>
+      </SourceLine>
+    )
+  const evidence: DetailMenuItem | undefined = response
+    ? { label: 'Last.fm response', detail: lastfmResponse(response) }
+    : undefined
+  const refresh = (
+    <Button
+      size="xs"
+      variant="ghost"
+      icon
+      aria-label="Read again from Last.fm"
+      title={`Read again from Last.fm · updated ${formatDate(readAt)}`}
+      disabled={requesting}
+      feedback={feedback}
+      onClick={onRequest}
+    >
+      <RefreshCw className="ds-i" data-size="sm" aria-hidden />
+    </Button>
+  )
+  return (
+    <div>
+      {job?.status === 'failed' && job.errorMessage && (
+        <Notice tone="danger">{job.errorMessage}</Notice>
+      )}
+      <SimilarTrackBrowser
+        source="lastfm"
+        items={items}
+        readAt={readAt}
+        seedId={similar.itemId}
+        count={(visible) => (
+          <>
+            {visible < items.length && `${formatCount(visible)} of `}
+            {`${formatCount(items.length)} from Last.fm`}
+            <LastfmResponseLink response={response} />
+          </>
+        )}
+        end={
+          <>
+            {choice}
+            {refresh}
+          </>
+        }
+      >
+        {(options) => (
+          <SimilarTrack
+            key={similarItemKey(options.row.item)}
+            {...options}
+            detailId={options.row.detailId}
+            // Last.fm suggestions offer no Add to Library (SIMILAR-08).
+            libraryAction={null}
+            inLibrary={Boolean(options.row.track.inLibrary)}
+            evidence={evidence}
+          />
+        )}
+      </SimilarTrackBrowser>
+    </div>
+  )
+}
+
 /** The track as the TIDAL review shows it, from its cached detail. */
 function useReviewTrack(id: string, enabled: boolean) {
   const { apiBaseUrl } = useConfig()
@@ -1216,20 +1490,66 @@ function reviewTrack(item: TrackDetail): TidalReviewTrack {
   return { ...item, isrc: item.isrc ?? item.isrcs[0]?.isrc ?? null }
 }
 
+/** The stored list could not be loaded. */
+function SimilarLoadFailed({
+  noun,
+  retry,
+}: {
+  noun: string
+  retry: () => Promise<unknown>
+}) {
+  return (
+    <State
+      size="sm"
+      title={`Could not load similar ${noun}`}
+      error
+      action={
+        <ReadButton size="xs" read={retry}>
+          <RefreshCw className="ds-i" data-size="sm" aria-hidden />
+          Retry
+        </ReadButton>
+      }
+    >
+      The request failed.
+    </State>
+  )
+}
+
+/** The URL setting that holds a track's choice of Similar source. */
+export const SIMILAR_SOURCE_PARAM = 'similarSource'
+
 /**
- * The Similar tab of an album or track: TIDAL's similar items, played
- * through Spotify. A matched item that was never read is read once when the
- * tab opens, in that request, which also maps a track's suggestions through
- * Sonovault; the Spotify search of the rest is a job. A track whose match
- * left TIDAL tracks for review opens that review here, and is read once the
- * owner has chosen one.
+ * TIDAL when the track has a TIDAL list, or one about to be read; otherwise
+ * Last.fm, which needs only the track's artist and title (SIMILAR-07).
  */
-export function SimilarItems({
+export function defaultSimilarSource(
+  tidal: TidalSimilar | undefined,
+): SimilarProvider {
+  return tidal && (tidal.items.length > 0 || (tidal.matched && !tidal.readAt))
+    ? 'tidal'
+    : 'lastfm'
+}
+
+const SIMILAR_SOURCES: readonly { value: SimilarProvider; label: string }[] = [
+  { value: 'tidal', label: 'TIDAL' },
+  { value: 'lastfm', label: 'Last.fm' },
+]
+
+/**
+ * TIDAL's similar items, played through Spotify. A matched item that was
+ * never read is read once when the list opens, in that request, which also
+ * maps a track's suggestions through Sonovault; the Spotify search of the
+ * rest is a job. A track whose match left TIDAL tracks for review opens that
+ * review here, and is read once the owner has chosen one.
+ */
+function TidalSimilarItems({
   kind,
   id,
+  choice,
 }: {
   kind: TidalSimilarKind
   id: string
+  choice?: ReactNode
 }) {
   const client = useQueryClient()
   const refresh = useRefreshTidalSimilar(kind, id)
@@ -1256,25 +1576,19 @@ export function SimilarItems({
     if (chosen)
       void client.invalidateQueries({ queryKey: similarKey(kind, id) })
   }, [chosen, client, kind, id])
-  if (!data) {
-    if (similar.isError)
-      return (
-        <State
-          size="sm"
-          title={`Could not load similar ${plural[kind]}`}
-          error
-          action={
-            <ReadButton size="xs" read={() => similar.refetch()}>
-              <RefreshCw className="ds-i" data-size="sm" aria-hidden />
-              Retry
-            </ReadButton>
-          }
-        >
-          The request failed.
-        </State>
-      )
-    return <SimilarLoading />
-  }
+  if (!data)
+    return (
+      <SourceLine choice={choice}>
+        {similar.isError ? (
+          <SimilarLoadFailed
+            noun={plural[kind]}
+            retry={() => similar.refetch()}
+          />
+        ) : (
+          <SimilarLoading />
+        )}
+      </SourceLine>
+    )
   return (
     <>
       <SimilarBody
@@ -1283,6 +1597,7 @@ export function SimilarItems({
         requestFailed={refresh.isError}
         requestCompleted={refresh.isSuccess}
         onRequest={() => refresh.mutate()}
+        choice={choice}
         {...(track ? { onReview: () => setReviewing(true) } : {})}
       />
       {refresh.isError && (
@@ -1297,5 +1612,103 @@ export function SimilarItems({
         />
       )}
     </>
+  )
+}
+
+/**
+ * Last.fm's similar tracks for a track, mapped to library tracks on each
+ * read. A track never read from Last.fm is read once when the list opens,
+ * in that request.
+ */
+function LastfmSimilarItems({ id, choice }: { id: string; choice: ReactNode }) {
+  const refresh = useRefreshLastfmSimilar(id)
+  const similar = useLastfmSimilar(id)
+  const requested = useRef(false)
+  const data = similar.data
+  const unread = Boolean(data && !data.job && !data.readAt)
+  const { mutate } = refresh
+  useEffect(() => {
+    if (!unread || requested.current) return
+    requested.current = true
+    mutate()
+  }, [unread, mutate])
+  if (!data)
+    return (
+      <SourceLine choice={choice}>
+        {similar.isError ? (
+          <SimilarLoadFailed noun="tracks" retry={() => similar.refetch()} />
+        ) : (
+          <SimilarLoading />
+        )}
+      </SourceLine>
+    )
+  return (
+    <>
+      <LastfmSimilarBody
+        similar={data}
+        requesting={refresh.isPending}
+        requestFailed={refresh.isError}
+        requestCompleted={refresh.isSuccess}
+        onRequest={() => refresh.mutate()}
+        choice={choice}
+      />
+      {refresh.isError && (
+        <Notice tone="danger">
+          {errorMessage(refresh.error, 'Could not reach Last.fm.')}
+        </Notice>
+      )}
+    </>
+  )
+}
+
+/**
+ * A track's Similar tab: TIDAL's or Last.fm's similar tracks, chosen in the
+ * line above the list and kept in the URL. Each source keeps its own
+ * search, filters, sort and layout.
+ */
+function TrackSimilarItems({ id }: { id: string }) {
+  const view = useDetailView()
+  const tidal = useTidalSimilar('track', id)
+  const requested = SimilarProviderSchema.safeParse(
+    view.params.get(SIMILAR_SOURCE_PARAM),
+  ).data
+  if (!requested && !tidal.data && !tidal.isError) return <SimilarLoading />
+  const source = requested ?? defaultSimilarSource(tidal.data)
+  const choice = (
+    <Segmented
+      label="Similar tracks from"
+      value={source}
+      options={SIMILAR_SOURCES}
+      onChange={(next) => {
+        if (next === source) return
+        const params = new URLSearchParams(view.params)
+        for (const key of browseStateKeys) params.delete(key)
+        params.set(SIMILAR_SOURCE_PARAM, next)
+        view.replace(params)
+      }}
+    />
+  )
+  return source === 'lastfm' ? (
+    <LastfmSimilarItems id={id} choice={choice} />
+  ) : (
+    <TidalSimilarItems kind="track" id={id} choice={choice} />
+  )
+}
+
+/**
+ * The Similar tab of an album or track. Albums come from TIDAL; a track
+ * chooses between TIDAL and Last.fm.
+ */
+export function SimilarItems({
+  kind,
+  id,
+}: {
+  kind: TidalSimilarKind
+  id: string
+}) {
+  return kind === 'track' ? (
+    <TrackSimilarItems id={id} />
+  ) : (
+    <TidalSimilarItems kind={kind} id={id} />
   )
 }

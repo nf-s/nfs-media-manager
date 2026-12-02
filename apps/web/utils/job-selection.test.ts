@@ -24,6 +24,7 @@ import {
 } from '@repo/schemas/sonovault'
 import { SONOVAULT_ALBUM_LOOKUP_TASK } from '@repo/schemas/sonovault-album'
 import {
+  LASTFM_SIMILAR_TASK,
   SPOTIFY_SIMILAR_LOOKUP_TASK,
   TIDAL_SIMILAR_TASK,
   TIDAL_TRACK_MATCH_TASK,
@@ -586,6 +587,13 @@ test('Sonovault and TIDAL task jobs name their action and subject', () => {
       subject: { title: 'Fixture Album', artists: null },
     }),
     'TIDAL similar albums · Fixture Album',
+  )
+  assert.equal(
+    jobTaskTitle({
+      options: { task: LASTFM_SIMILAR_TASK, itemTitle: 'Saved Song' },
+      subject,
+    }),
+    'Last.fm similar tracks · Fixture Song — Fixture Band',
   )
   assert.equal(
     jobTaskTitle({

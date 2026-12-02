@@ -41,6 +41,7 @@ import {
   parseLastfmSimilarTracks,
   refreshLastfmSimilar,
 } from '@/services/lastfm-similar'
+import { getJobProviderResponse } from '@/services/provider-response-history'
 
 const userId = 'fixture-owner'
 const apiKey = 'offline-fixture-lastfm-key'
@@ -255,6 +256,15 @@ it('reads one page in the request, stores it with its response and maps it to li
     .where(eq(schema.providerResponse.id, result.response?.responseId ?? ''))
   expect(stored?.provider).toBe('lastfm')
   expect(stored?.requestUrl).not.toContain(apiKey)
+  // The evidence the list links to reads back through the job's responses.
+  const evidence = await getJobProviderResponse(
+    result.response?.jobId ?? '',
+    result.response?.responseId ?? '',
+  )
+  expect(evidence.status).toBe(200)
+  expect(JSON.stringify(evidence.body)).toContain('Night Drive (Live)')
+  expect(JSON.stringify(evidence.body)).toContain('Unknown Band')
+  expect(JSON.stringify(evidence)).not.toContain(apiKey)
   expect(
     result.items.map((item) => [
       item.title,
@@ -336,6 +346,12 @@ it('stores an unknown seed and an empty answer as empty lists without halting La
   expect(unknown.job?.status).toBe('succeeded')
   expect(unknown.readAt).not.toBeNull()
   expect(unknown.items).toEqual([])
+  // Last.fm's answer is kept as the evidence for the empty list.
+  const answer = await getJobProviderResponse(
+    unknown.response?.jobId ?? '',
+    unknown.response?.responseId ?? '',
+  )
+  expect(JSON.stringify(answer.body)).toContain('Track not found')
   const [state] = await fixture
     .select({
       halted: schema.providerRequestState.halted,
