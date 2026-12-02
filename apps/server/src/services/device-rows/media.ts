@@ -42,6 +42,7 @@ import {
 } from '../music-tags'
 import { recordingGroupKeys, recordingPeerIds } from '../recording-groups'
 import { loadTracks } from '../tracks'
+import { verifiedLastfmCountObjects } from '../track-facts'
 import { redundantLastfmTrackIds, trackProviderRows } from '../track-values'
 import {
   anyId,
@@ -269,6 +270,12 @@ function mediaProjection(
       )
       continue
     }
+    // Both Last.fm counts are read once for the batch, below.
+    if (
+      entity === 'track' &&
+      (key === 'lastfmListeners' || key === 'lastfmScrobbles')
+    )
+      continue
     if (field.type !== 'text') {
       const value = numericExpression(key, entity)
       scalars.push([
@@ -322,6 +329,8 @@ function mediaProjection(
       { path: 'extra.artistTagKeys', rows: artistTagKeys(ids) },
       { path: 'extra.artistIds', rows: creditedArtistIds(ids) },
     )
+  if (entity === 'track')
+    parts.push({ path: 'num.*', rows: verifiedLastfmCountObjects(ids) })
   scalars.push(['extra.archived', archived])
   if (entity === 'track') trackExtras(batch, scalars, parts)
   if (entity === 'album') {

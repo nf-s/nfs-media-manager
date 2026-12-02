@@ -69,6 +69,7 @@ import {
 } from './track-browse-links'
 import {
   trackFactsExpression,
+  verifiedLastfmCounts,
   verifiedTrackKey,
   verifiedTrackNumber,
 } from './track-facts'
@@ -230,8 +231,8 @@ async function loadTrackItems(
           coalesce(lt.duration_sec, ${albumTrackDurationExpression(sql`lt.media_item_id`, sql`lt.album_media_item_id`)}) as duration_sec,
           ${verifiedTrackNumber('bpm', sql`lt.media_item_id`)} as bpm,
           ${verifiedTrackKey(sql`lt.media_item_id`)} as musical_key,
-          ${verifiedTrackNumber('lastfmListeners', sql`lt.media_item_id`)}::float8 as lastfm_listeners,
-          ${verifiedTrackNumber('lastfmScrobbles', sql`lt.media_item_id`)}::float8 as lastfm_scrobbles,
+          lastfm.listeners::float8 as lastfm_listeners,
+          lastfm.playcount::float8 as lastfm_scrobbles,
           lt.spotify_track_id, lt.spotify_album_id,
           ${trackSpotifyMatchExpression(sql`lt.spotify_track_id`, sql`mi.source_label`)} as spotify_match,
           ${trackProvidersExpression(sql`mi.id`, sql`lt.spotify_track_id`)} as providers,
@@ -242,6 +243,7 @@ async function loadTrackItems(
         from library_track lt
         join media_item mi on mi.id = lt.media_item_id
         left join media_item am on am.id = ${albumId}
+        left join lateral ${verifiedLastfmCounts(sql`lt.media_item_id`)} lastfm on true
         left join (${artistTagsForItems(pageIds)}) page_tags on page_tags.media_item_id = lt.media_item_id
         left join (${trackTagsForItems(pageIds)}) page_track_tags on page_track_tags.media_item_id = lt.media_item_id
         where lt.media_item_id = ${pageIds}`)

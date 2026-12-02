@@ -34,11 +34,12 @@ import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
 import { providerOperation } from './manual-add'
 import { createProviderRequest } from './provider-requests'
 import { saveProviderResponseCapture } from './provider-response-history'
+import { lastfmTrackFactProvider } from './track-facts'
 import { libraryTracks } from './track-links'
 
 type Database = Pick<typeof db, 'execute' | 'insert' | 'select'>
 
-export const LASTFM_TRACK_FACT_PROVIDER = 'lastfm'
+const LASTFM_TRACK_FACT_PROVIDER = lastfmTrackFactProvider
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const WRITE_BATCH = 500

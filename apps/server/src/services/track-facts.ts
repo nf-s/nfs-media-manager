@@ -258,6 +258,25 @@ export function isTrackFactNumberField(
   return key === 'bpm' || key === 'lastfmListeners' || key === 'lastfmScrobbles'
 }
 
+const verifiedLastfmFact = sql`f.provider = ${lastfmTrackFactProvider} and f.verified`
+
+/**
+ * A track's verified Last.fm listeners and scrobbles as one lateral row
+ * (`listeners`, `playcount`), read once instead of once per count.
+ */
+export function verifiedLastfmCounts(mediaItemId: SQL) {
+  return sql`(select f.listeners, f.playcount from track_fact f
+    where f.media_item_id = ${mediaItemId} and ${verifiedLastfmFact})`
+}
+
+/** Device rows: the batch's verified Last.fm counts, one object per track. */
+export function verifiedLastfmCountObjects(ids: SQL) {
+  return sql`select f.media_item_id as id, jsonb_strip_nulls(jsonb_build_object(
+      'lastfmListeners', f.listeners, 'lastfmScrobbles', f.playcount)) as value
+    from track_fact f
+    where f.media_item_id = ${ids} and ${verifiedLastfmFact}`
+}
+
 function verifiedNumberFact(field: TrackFactNumberField) {
   const { provider, column } = trackFactNumbers[field]
   return {
