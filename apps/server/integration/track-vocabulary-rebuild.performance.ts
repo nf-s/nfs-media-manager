@@ -150,6 +150,18 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
   logQuery.mockClear()
   expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(true)
   expect(buildStatements()).toHaveLength(3)
+  expect(
+    logQuery.mock.calls.filter(([statement]) =>
+      statement.includes(
+        'create temporary table pg_temp.track_facet_visibility',
+      ),
+    ),
+  ).toHaveLength(1)
+  expect(
+    buildStatements().every(([statement]) =>
+      statement.includes('select id from pg_temp.track_facet_visibility'),
+    ),
+  ).toBe(true)
   const read = async (published: boolean) => {
     logQuery.mockClear()
     const rows = await listBrowseFacets('track', { q: 'musicbrainz' })

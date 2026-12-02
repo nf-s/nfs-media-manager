@@ -2742,6 +2742,7 @@ function browseFacetQuery(
     includeLastfmSourceRows?: boolean
     includeArchived?: boolean
     fields?: BrowseField[]
+    trackVisibility?: SQL
   },
   completeVocabulary = false,
   providerNames?: ReadonlyMap<string, string>,
@@ -2754,7 +2755,10 @@ function browseFacetQuery(
   if (mediaType === 'track' && !options.includeLastfmSourceRows) {
     const standardScope =
       !options.fields && !options.includeArchived && memberScope(query, 'track')
-    sources.push(redundantTrackFacetSource(query, standardScope))
+    sources.push(
+      options.trackVisibility ??
+        redundantTrackFacetSource(query, standardScope),
+    )
   }
   const musicFields = music
     ? fields.filter((field) => musicTagFacetFields.includes(field.key))
@@ -2875,11 +2879,12 @@ function facetFieldLimit(query: BrowseFacetQuery, fieldCount: number) {
 function facetVocabularyBuild(
   library: 'track' | 'album',
   fields: BrowseField[],
+  trackVisibility?: SQL,
 ) {
   // Store the exact order as a rank so long labels need no B-tree text key.
   return sql`select field,
   row_number() over (partition by field order by count desc, value asc) as rank, value, count
-  from (${browseFacetQuery(library, fields, BrowseFacetQuerySchema.parse({}), {}, true)}) facet`
+  from (${browseFacetQuery(library, fields, BrowseFacetQuerySchema.parse({}), { trackVisibility }, true)}) facet`
 }
 
 function facetVocabulary(library: 'track' | 'album', fields: BrowseField[]) {
@@ -2903,6 +2908,9 @@ const trackVocabularyFields = trackBrowseFields.filter(
 )
 const trackFacetVocabulary = facetVocabulary('track', trackVocabularyFields)
 const trackTagVocabularyFields = [...musicTagFacetFields, 'trackTag']
+const trackMaintenanceVisibility = sql`redundant_lastfm_tracks as materialized (
+  select id from pg_temp.track_facet_visibility
+)`
 // Each statement owns distinct fields. Keeping Tags together also preserves
 // the vocabulary for every combination of tag locations.
 const trackMaintenanceFacetBuilds = [
@@ -2914,7 +2922,9 @@ const trackMaintenanceFacetBuilds = [
     (field) =>
       field.key !== 'provider' && !trackTagVocabularyFields.includes(field.key),
   ),
-].map((fields) => facetVocabularyBuild('track', fields))
+].map((fields) =>
+  facetVocabularyBuild('track', fields, trackMaintenanceVisibility),
+)
 
 function albumFacetVocabulary(fields: BrowseField[]) {
   // Providers can share a key. Its counts are stored once, while each field
@@ -2983,7 +2993,7 @@ function readFacetVocabularyQuery(
 }
 
 const foregroundFacetBudget = 5_000
-const trackMaintenanceFacetBudget = 240_000
+const trackMaintenanceFacetBudget = 360_000
 const trackMaintenanceFacetStatementBudget = 110_000
 // A failed Tracks rebuild keeps its lease past the next five-minute tick.
 // Publishing a generation releases the lease on the ordinary short retry.
@@ -3088,6 +3098,10 @@ async function refreshFacetVocabulary(
         // Later commits still leave their own markers to invalidate this snapshot.
         await executeWithinBudget(sql`delete from ${dirty} where transaction_id in (
         select transaction_id from ${dirty} for update skip locked)`)
+        // The scheduled batches share visibility from this same snapshot.
+        if (scheduledTracks)
+          await executeWithinBudget(sql`create temporary table pg_temp.track_facet_visibility
+            on commit drop as ${redundantLastfmTrackIds(undefined, { denseSets: true })}`)
         await executeWithinBudget(sql`delete from ${value}`)
         for (const batch of scheduledTracks
           ? trackMaintenanceFacetBuilds
