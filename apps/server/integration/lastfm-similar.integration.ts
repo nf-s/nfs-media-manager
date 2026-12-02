@@ -419,6 +419,36 @@ it('maps a scrobbled name to the linked track that can play, not its Last.fm-onl
   expect(owner?.id).not.toBe('harbour')
 })
 
+it('keeps a scrobbled name on its own track when only the album rule links it to another title', async () => {
+  await track('part-one', 'Suite (Part 1)', 'Fixture Band', {
+    durationSec: 200,
+    spotifyTrackId: '4uLU6hMCjMI75M1A2tKUQC',
+  })
+  await track('part-two', 'Suite (Part 2)', 'Fixture Band', {
+    sourceLabel: 'lastfm',
+  })
+  await scrobbledName('Fixture Band', 'Suite (Part 2)', 'part-two')
+  const name = {
+    username: account,
+    artistKey: 'fixture band',
+    trackKey: 'suite (part 2)',
+  }
+  await fixture.insert(schema.lastfmTrackLink).values([
+    { ...name, trackMediaItemId: 'part-two', strategy: 'exact' },
+    { ...name, trackMediaItemId: 'part-one', strategy: 'album' },
+  ])
+  answers.set('Seed Band|Seed Song', [
+    { name: 'Suite (Part 2)', artist: 'Fixture Band', duration: 200 },
+  ])
+  const result = await refreshLastfmSimilar({ id: seed }, userId)
+  expect(
+    result.items.map((item) => [
+      item.libraryMatch?.basis ?? null,
+      item.library?.id ?? null,
+    ]),
+  ).toEqual([['lastfm-scrobble', 'part-two']])
+})
+
 it('leaves Last.fm-only tracks out of the name match, as scrobble linking does', async () => {
   await track('harbour', 'Harbour Lights', 'Fixture Band', {
     durationSec: 200,

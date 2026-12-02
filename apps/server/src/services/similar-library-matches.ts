@@ -763,8 +763,8 @@ const nameKey = (name: { artist_key: string; track_key: string }) =>
 /**
  * The tracks that own each recorded scrobble name of any account, with
  * manual links and names kept separate as the owner left them; the tracks
- * scrobble linking counts each name towards; and the tracks each name must
- * not be matched to again.
+ * scrobble linking counts each name towards by a rule other than its album
+ * rule; and the tracks each name must not be matched to again.
  */
 async function lastfmScrobbleOwners(
   database: Reader,
@@ -773,7 +773,10 @@ async function lastfmScrobbleOwners(
   const wanted = JSON.stringify(names)
   // Each account's rows are read through the table's key on the account,
   // artist and track names.
-  const named = (table: 'lastfm_track_source' | 'lastfm_track_link') => sql`
+  const named = (
+    table: 'lastfm_track_source' | 'lastfm_track_link',
+    where = sql``,
+  ) => sql`
     with recursive accounts(username) as (
       (select username from ${sql.identifier(table)} order by username limit 1)
       union all
@@ -785,10 +788,15 @@ async function lastfmScrobbleOwners(
     from jsonb_to_recordset(${wanted}::jsonb) r(artist_key text, track_key text)
     cross join accounts a
     join ${sql.identifier(table)} l on l.username = a.username
-      and l.artist_key = r.artist_key and l.track_key = r.track_key`
+      and l.artist_key = r.artist_key and l.track_key = r.track_key
+    ${where}`
   const [sources, links, rejections] = await Promise.all([
     database.execute(named('lastfm_track_source')),
-    database.execute(named('lastfm_track_link')),
+    // The album rule links a name to the one listed track sharing its title
+    // without qualifiers, which can be another part or movement.
+    database.execute(
+      named('lastfm_track_link', sql`where l.strategy <> 'album'`),
+    ),
     database.execute(sql`
       select distinct x.artist_key, x.track_key, x.record_id
       from library_match_rejection x
@@ -928,7 +936,8 @@ export type MappedLastfmItem = LastfmSimilarItem & { trackId: string | null }
 /**
  * Maps a page of Last.fm suggestions to library tracks without a provider
  * request (SIMILAR-08). First by the scrobble names recorded for library
- * tracks and the tracks scrobble linking counts them towards, honouring
+ * tracks and the tracks scrobble linking counts them towards as the same
+ * title (not by its album rule), honouring
  * manual links and names kept separate, a track that can play before a
  * Last.fm-only one; then by the scrobble matcher's artist and title keys,
  * leaving out Last.fm-only tracks as scrobble linking does, library tracks before
