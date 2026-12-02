@@ -47,7 +47,7 @@ it('bounds the album tag hierarchy at the size of the MusicBrainz tag merge', as
   // Looking up each node's parents in the list of nodes read the whole list
   // once per node: 53 million rows and 16,190 blocks here, and 3.7 seconds
   // for the service call. Grouped once, the read measured 1,675 blocks,
-  // 832,011 rows and 0.27 seconds.
+  // 853,909 rows and 0.27 seconds.
   let rows = 0
   const hierarchy = await checkBudget(
     'album tag hierarchy',
@@ -78,4 +78,57 @@ it('bounds the album tag hierarchy at the size of the MusicBrainz tag merge', as
   expect(byName.get('Fixture Hidden 0001')?.parentIds).toEqual(['tag-node-20'])
   expect(byName.get('Fixture Style 0001')?.parentIds).toEqual([])
   expect(byName.get('Fixture Style 0001')?.totalCount).toBe(3_000)
+}, 120_000)
+
+it('bounds the album tag hierarchy without tags that no item carries', async () => {
+  const { getTagHierarchy } = await import('@/services/tag-hierarchy')
+  // Measured 2,548 blocks: the outside-the-hierarchy count also looks up
+  // whether an album or track carries each loose tag.
+  let rows = 0
+  const hierarchy = await checkBudget(
+    'album tag hierarchy with items',
+    3_500,
+    4,
+    () => getTagHierarchy({ mediaType: 'album', withItems: 'true' }),
+    undefined,
+    (plan) => {
+      rows += rowsProduced(plan)
+    },
+  )
+  process.stdout.write(
+    `album tag hierarchy with items: ${rows}/1500000 plan rows\n`,
+  )
+  expect(rows, 'album tag hierarchy with items plan rows').toBeLessThanOrEqual(
+    1_500_000,
+  )
+  // The first 2,300 styles carry albums and the rest sit beneath them; the
+  // placed hidden tags and the loose tags carry albums too.
+  const { nodes } = hierarchy
+  expect(nodes).toHaveLength(2_600)
+  expect(hierarchy.unplacedCount).toBe(300)
+  expect(
+    nodes.every((node) => node.mediaCount > 0 || node.totalCount > 0),
+  ).toBe(true)
+
+  // Measured 15,250 blocks for every tag and 27,950 outside the hierarchy.
+  const { listTags } = await import('@/services/tags')
+  for (const placement of ['any', 'unplaced'] as const) {
+    const page = await checkBudget(
+      `album tag list with items, placement ${placement}`,
+      40_000,
+      3,
+      () =>
+        listTags({
+          mediaType: 'album',
+          sortBy: 'name',
+          direction: 'asc',
+          visibility: 'visible',
+          placement,
+          withItems: 'true',
+          page: 1,
+          size: 25,
+        }),
+    )
+    expect(page.totalCount).toBe(placement === 'any' ? 2_600 : 300)
+  }
 }, 120_000)

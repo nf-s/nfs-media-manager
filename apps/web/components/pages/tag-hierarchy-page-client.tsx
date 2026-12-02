@@ -4,7 +4,7 @@ import { ReadButton } from '@/components/read-button'
 import { useDeferredValue, useId, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight, ListFilter } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   formatTagName,
@@ -19,6 +19,7 @@ import {
   Toolbar,
   ToolbarCount,
   ToolbarEnd,
+  ToolbarToggle,
 } from '@repo/ui/components/ds/toolbar'
 import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
 import { Input } from '@repo/ui/components/ui/input'
@@ -187,6 +188,7 @@ export default function TagHierarchyPageClient() {
   useTagDetailParam(tagScope)
   const search = params.get('q') ?? ''
   const query = useDeferredValue(search.trim())
+  const withItems = params.get('withItems') === 'true'
   // Rows shown or hidden by hand; a new search or library starts over.
   const scope = `${tagScope}:${query}`
   const [toggled, setToggled] = useState<{
@@ -203,11 +205,11 @@ export default function TagHierarchyPageClient() {
   const [creating, setCreating] = useState(false)
   const [created, setCreated] = useState<string | null>(null)
   const hierarchy = useQuery({
-    queryKey: ['tags', 'hierarchy', tagScope],
+    queryKey: ['tags', 'hierarchy', tagScope, withItems],
     queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
-        `/api/v1/tags/hierarchy?${new URLSearchParams({ mediaType: tagScope })}`,
+        `/api/v1/tags/hierarchy?${new URLSearchParams({ mediaType: tagScope, ...(withItems ? { withItems: 'true' } : {}) })}`,
         TagHierarchySchema,
         { signal },
       ),
@@ -228,11 +230,11 @@ export default function TagHierarchyPageClient() {
     [nodes, expanded, query, sortBy, direction],
   )
   const unplaced = hierarchy.data?.unplacedCount ?? 0
-  function updateSearch(value: string) {
+  function updateParams(key: string, value: string) {
     const next = new URLSearchParams(window.location.search)
     next.set('mediaType', tagScope)
-    if (value) next.set('q', value)
-    else next.delete('q')
+    if (value) next.set(key, value)
+    else next.delete(key)
     replaceWorkspaceUrl(
       `${window.location.pathname}${next.size ? `?${next}` : ''}${window.location.hash}`,
       true,
@@ -256,12 +258,22 @@ export default function TagHierarchyPageClient() {
         >
           New tag
         </Button>
+        <ToolbarToggle
+          pressed={withItems}
+          onPressedChange={(pressed) =>
+            updateParams('withItems', pressed ? 'true' : '')
+          }
+          icon={<ListFilter className="ds-i" data-size="sm" aria-hidden />}
+          title="Leave out tags with no items on the tag or its subtags"
+        >
+          Hide empty tags
+        </ToolbarToggle>
         <SecondaryTableSearch
           label="Search tags"
           placeholder="Search tags..."
           maxLength={200}
           value={search}
-          onChange={updateSearch}
+          onChange={(value) => updateParams('q', value)}
         />
         <ToolbarCount>
           {nodes && tree ? (
@@ -275,7 +287,12 @@ export default function TagHierarchyPageClient() {
           )}
         </ToolbarCount>
         {unplaced > 0 && (
-          <Link href={scopedHref('/tags/all?placement=unplaced', tagScope)}>
+          <Link
+            href={scopedHref(
+              `/tags/all?placement=unplaced${withItems ? '&withItems=true' : ''}`,
+              tagScope,
+            )}
+          >
             {formatItemCount(unplaced, TAGS)} outside the hierarchy
           </Link>
         )}
@@ -366,8 +383,9 @@ export default function TagHierarchyPageClient() {
             )}
             {nodes && nodes.length === 0 && (
               <TableState colSpan={columns.count}>
-                No tag has a parent yet. Select tags in All and choose Add
-                parent, or add one under Parent tags in a tag&apos;s details.
+                {withItems
+                  ? 'No tag in the hierarchy has items.'
+                  : "No tag has a parent yet. Select tags in All and choose Add parent, or add one under Parent tags in a tag's details."}
               </TableState>
             )}
             {nodes && nodes.length > 0 && tree?.rows.length === 0 && (

@@ -27,6 +27,7 @@ import {
 
 type TagMediaType = 'album' | 'film'
 
+// One entry per library, with and without tags that no item carries.
 const hierarchyCache = createDatabaseReadCache<TagHierarchy>({
   maxEntries: 4,
   maxValueBytes: 4 * 1024 * 1024,
@@ -322,6 +323,21 @@ export async function mergeTagParents(
   await rebuildTagAncestors(database, mediaType)
 }
 
+/**
+ * Whether an item carries the tags `matches` selects: an album or film, or
+ * for album tags a track in Browse (the counts Tags → All shows).
+ */
+export function tagHasItems(
+  mediaType: TagMediaType,
+  matches: (tagId: SQL) => SQL,
+): SQL {
+  const tracks =
+    mediaType === 'album'
+      ? sql` or exists (select 1 from track_tag tt where ${matches(sql`tt.tag_id`)} and tt.in_browse)`
+      : sql``
+  return sql`(exists (select 1 from media_item_tag mt where ${matches(sql`mt.tag_id`)})${tracks})`
+}
+
 const HierarchyRowsSchema = z.array(
   z.object({
     id: z.string(),
@@ -338,6 +354,7 @@ const CountRowsSchema = z
 
 async function readTagHierarchy(
   mediaType: TagMediaType,
+  withItems: boolean,
 ): Promise<TagHierarchy> {
   const notMerged = sql`not exists (select 1 from tag_alias merged where merged.source_tag_id = t.id)`
   const placed = sql`select child_key as key from tag_parent where media_type = ${mediaType}
@@ -375,23 +392,28 @@ async function readTagHierarchy(
             and a.descendant_key = visible_items.key
         ),
         totals as (select key, count(*) as count from rolled group by key),
+        shown as (
+          select nodes.key, nodes.id, nodes.name, nodes.hidden,
+            coalesce(own.count, 0) as media_count,
+            coalesce(totals.count, 0) as total_count
+          from nodes
+          left join own on own.key = nodes.key
+          left join totals on totals.key = nodes.key
+          ${withItems ? sql`where own.count > 0 or totals.count > 0` : sql``}
+        ),
         -- Grouped once: a lookup per node scans every node for each one.
         parents as (
           select p.child_key as key,
             array_agg(parent.id order by lower(parent.name), parent.id) as ids
-          from tag_parent p join nodes parent on parent.key = p.parent_key
+          from tag_parent p join shown parent on parent.key = p.parent_key
           where p.media_type = ${mediaType}
           group by p.child_key
         )
-        select nodes.id, nodes.name, nodes.hidden,
-          coalesce(own.count, 0) as media_count,
-          coalesce(totals.count, 0) as total_count,
-          coalesce(parents.ids, '{}') as parent_ids
-        from nodes
-        left join own on own.key = nodes.key
-        left join totals on totals.key = nodes.key
-        left join parents on parents.key = nodes.key
-        order by lower(nodes.name), nodes.id`)
+        select shown.id, shown.name, shown.hidden, shown.media_count,
+          shown.total_count, coalesce(parents.ids, '{}') as parent_ids
+        from shown
+        left join parents on parents.key = shown.key
+        order by lower(shown.name), shown.id`)
     ).rows,
   )
   const [unplaced] = CountRowsSchema.parse(
@@ -400,7 +422,8 @@ async function readTagHierarchy(
         select count(distinct ${normalizedTagSql(sql`t.name`)}) as count from tag t
         where t.media_type = ${mediaType} and not t.hidden and ${notMerged}
           and ${normalizedTagSql(sql`t.name`)} <> ''
-          and ${normalizedTagSql(sql`t.name`)} not in (${placed})`)
+          and ${normalizedTagSql(sql`t.name`)} not in (${placed})
+          ${withItems ? sql`and ${tagHasItems(mediaType, (id) => sql`${id} = t.id`)}` : sql``}`)
     ).rows,
   )
   return {
@@ -420,6 +443,9 @@ async function readTagHierarchy(
 export async function getTagHierarchy(
   input: TagHierarchyQuery,
 ): Promise<TagHierarchy> {
-  const { mediaType } = TagHierarchyQuerySchema.parse(input)
-  return hierarchyCache(mediaType, () => readTagHierarchy(mediaType))
+  const query = TagHierarchyQuerySchema.parse(input)
+  const withItems = query.withItems === 'true'
+  return hierarchyCache(`${query.mediaType}:${withItems}`, () =>
+    readTagHierarchy(query.mediaType, withItems),
+  )
 }

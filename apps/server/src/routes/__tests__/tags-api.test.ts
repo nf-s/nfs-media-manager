@@ -185,6 +185,25 @@ describe('tag administration API', () => {
     expect(
       (await app.request('/api/v1/tags/hierarchy?mediaType=music')).status,
     ).toBe(422)
+    getTagHierarchy.mockClear()
+    expect(
+      (
+        await app.request(
+          '/api/v1/tags/hierarchy?mediaType=film&withItems=true',
+        )
+      ).status,
+    ).toBe(200)
+    expect(getTagHierarchy).toHaveBeenCalledExactlyOnceWith({
+      mediaType: 'film',
+      withItems: 'true',
+    })
+    expect(
+      (
+        await app.request(
+          '/api/v1/tags/hierarchy?mediaType=album&withItems=yes',
+        )
+      ).status,
+    ).toBe(422)
 
     setTagParents.mockResolvedValue({ updated: 2 })
     const change = {

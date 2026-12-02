@@ -49,7 +49,7 @@ import {
   providerSnapshot,
 } from '@/schemas/db'
 import { lockTagWrites, normalizedTagSql, normalizeTagName } from './tag-state'
-import { mergeTagParents } from './tag-hierarchy'
+import { mergeTagParents, tagHasItems } from './tag-hierarchy'
 import { listLoadedScrapePlugins } from '@/plugins/registry'
 import { getStoredDiscogsTagPayloads } from './source-navigation'
 import {
@@ -567,6 +567,9 @@ async function readTagPage(
     query.placement === 'unplaced'
       ? sql`not exists (select 1 from tag_parent p where p.media_type = ${query.mediaType}
           and (p.child_key = ${groups.key} or p.parent_key = ${groups.key}))`
+      : undefined,
+    query.withItems === 'true'
+      ? tagHasItems(query.mediaType, (id) => sql`${id} = any(${groups.ids})`)
       : undefined,
   )
   const sortFields = {

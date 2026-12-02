@@ -3,6 +3,7 @@
 import { ReadButton } from '@/components/read-button'
 import { Fragment, useDeferredValue, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
+import { ListFilter } from 'lucide-react'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { useTagDetailParam } from '@/hooks/useTagDetailParam'
 import {
@@ -24,6 +25,7 @@ import {
   Toolbar,
   ToolbarCount,
   ToolbarEnd,
+  ToolbarToggle,
 } from '@repo/ui/components/ds/toolbar'
 import { EMPTY_VALUE, formatCount, formatItemCount } from '@repo/ui/lib/format'
 import { useConfig } from '@/components/providers'
@@ -106,6 +108,7 @@ export default function TagsPageClient({
   const query = useDeferredValue(search.trim())
   const placement =
     !hidden && params.get('placement') === 'unplaced' ? 'unplaced' : 'any'
+  const withItems = params.get('withItems') === 'true'
   const [selected, setSelected] = useState<string[]>([])
   const [anchor, setAnchor] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
@@ -123,6 +126,7 @@ export default function TagsPageClient({
       mediaType,
       hidden,
       placement,
+      withItems,
       query,
       sortBy,
       direction,
@@ -130,7 +134,7 @@ export default function TagsPageClient({
     loadPage: (page, size, signal) =>
       fetchApiData(
         apiBaseUrl,
-        `/api/v1/tags?${new URLSearchParams({ mediaType, q: query, sortBy, direction, visibility: hidden ? 'hidden' : 'visible', placement, page: String(page), size: String(size) })}`,
+        `/api/v1/tags?${new URLSearchParams({ mediaType, q: query, sortBy, direction, visibility: hidden ? 'hidden' : 'visible', placement, ...(withItems ? { withItems: 'true' } : {}), page: String(page), size: String(size) })}`,
         TagPageSchema,
         { signal },
       ),
@@ -144,7 +148,7 @@ export default function TagsPageClient({
     setSelected([])
     setAnchor(null)
     setOutcome(null)
-  }, [mediaType, hidden, placement, query, sortBy, direction])
+  }, [mediaType, hidden, placement, withItems, query, sortBy, direction])
   useEffect(() => {
     if (selectAll.current)
       selectAll.current.indeterminate = selectedTags.length > 0 && !allSelected
@@ -176,6 +180,24 @@ export default function TagsPageClient({
     <section className="sec-page">
       <PageHead title={hidden ? 'Hidden tags' : 'Tags'} />
       <Toolbar>
+        <ToolbarToggle
+          pressed={withItems}
+          disabled={pending}
+          onPressedChange={(pressed) => {
+            setSelected([])
+            setAnchor(null)
+            setOutcome(null)
+            updateParams('withItems', pressed ? 'true' : '')
+          }}
+          icon={<ListFilter className="ds-i" data-size="sm" aria-hidden />}
+          title={
+            tagScope === 'album'
+              ? 'Leave out tags that no album or track carries'
+              : 'Leave out tags that no film carries'
+          }
+        >
+          Hide empty tags
+        </ToolbarToggle>
         <SecondaryTableSearch
           label="Search tags"
           placeholder="Search tags or original names..."
@@ -340,7 +362,7 @@ export default function TagsPageClient({
               )}
               {tags.hasTotal && tags.total === 0 && (
                 <TableState colSpan={1 + columns.count}>
-                  {query || placement === 'unplaced'
+                  {query || placement === 'unplaced' || withItems
                     ? hidden
                       ? 'No hidden tags match this search.'
                       : 'No tags match.'

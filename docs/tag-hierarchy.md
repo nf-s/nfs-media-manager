@@ -6,13 +6,15 @@ A tag can have parent tags. A filter on a tag also matches every visible tag ben
 
 **Tags** opens on **Hierarchy** (`/tags`), with **All** at `/tags/all` and **Hidden** at `/tags/hidden`. The earlier `/tags/hierarchy` address redirects to `/tags`.
 
-Hierarchy lists the tags that have a parent or a subtag as a tree. Each row shows the items carrying the tag itself, the items carrying it or any visible tag beneath it, and the number of direct subtags. Rows start collapsed. Search lists matching tags with the tags above them. A tag with several parents is listed under each. **New tag** creates a tag with no items, used to group other tags, optionally under a parent.
+Hierarchy lists the tags that have a parent or a subtag as a tree, including tags that no item carries yet. Each row shows the items carrying the tag itself, the items carrying it or any visible tag beneath it, and the number of direct subtags. Rows start collapsed. Search lists matching tags with the tags above them. A tag with several parents is listed under each. **New tag** creates a tag with no items, used to group other tags, optionally under a parent.
 
 Parents are edited in three places:
 
 - A tag's details list its **Parent tags** and **Subtags**. Each can be removed, and a search adds another.
 - In **Tags → All**, select tags and choose **Parent tags**. **Add parent** keeps existing parents, **Move under** replaces them, and **Remove all parents** makes the tags top-level.
 - The **Outside the hierarchy** choice in **Tags → All** lists visible tags with neither a parent nor a subtag. The Hierarchy page links to it with their count.
+
+**Hide empty tags** on Hierarchy, All and Hidden leaves out tags that no item carries. On Hierarchy a tag stays while it or any visible tag beneath it has items, so a grouping tag over tags with albums stays and a new grouping tag goes; a tag whose parents all go is listed at the top level. On All and Hidden an album tag needs an album or a track (its own tags in Browse), a film tag a film. With it on, the Hierarchy page's count of tags outside the hierarchy counts the same way and its link keeps the choice. It is off by default and kept in the address as `withItems=true`.
 
 The All table has a Parents column and an optional Subtags column. For album tags, **Albums** counts the albums carrying a tag and **Tracks** the tracks carrying it themselves (their own tags in Browse); each count opens that library filtered on the tag, Tracks by **Track tags**. A tag's details show both counts and **Browse tracks with this tag**.
 
@@ -35,13 +37,13 @@ Album and film tag names are shown in title case whatever case their source used
 
 All routes require authentication and work within `mediaType=album|film`.
 
-| Route                                        | Purpose                                                                                                                                       |
-| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/tags/hierarchy?mediaType=album` | `{ mediaType, nodes: [{ id, name, hidden, mediaCount, totalCount, parentIds }], unplacedCount }` for every tag with a parent or a subtag.     |
-| `POST /api/v1/tags/parents`                  | `{ mediaType, tagIds, parentIds, mode }` with `mode` `add`, `replace` or `remove`; 1 to 100 tags and up to 20 parents. Returns `{ updated }`. |
-| `POST /api/v1/tags`                          | `{ mediaType, name, parentIds? }` creates a grouping tag. HTTP 409 when the name exists in that library.                                      |
-| `GET /api/v1/tags`                           | Rows carry `parents` and `childCount`. `placement=unplaced` lists tags with neither.                                                          |
-| `GET /api/v1/tags/{id}`                      | Carries `children`, the direct subtags.                                                                                                       |
+| Route                                        | Purpose                                                                                                                                                                                                                                                    |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/tags/hierarchy?mediaType=album` | `{ mediaType, nodes: [{ id, name, hidden, mediaCount, totalCount, parentIds }], unplacedCount }` for every tag with a parent or a subtag. `withItems=true` keeps tags with items on themselves or a visible subtag; `parentIds` then names only kept tags. |
+| `POST /api/v1/tags/parents`                  | `{ mediaType, tagIds, parentIds, mode }` with `mode` `add`, `replace` or `remove`; 1 to 100 tags and up to 20 parents. Returns `{ updated }`.                                                                                                              |
+| `POST /api/v1/tags`                          | `{ mediaType, name, parentIds? }` creates a grouping tag. HTTP 409 when the name exists in that library.                                                                                                                                                   |
+| `GET /api/v1/tags`                           | Rows carry `parents` and `childCount`. `placement=unplaced` lists tags with neither. `withItems=true` leaves out tags with no items.                                                                                                                       |
+| `GET /api/v1/tags/{id}`                      | Carries `children`, the direct subtags.                                                                                                                                                                                                                    |
 
 Filter suggestions for tag fields carry `subtags` when a tag has visible subtags.
 

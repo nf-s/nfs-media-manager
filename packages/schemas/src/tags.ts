@@ -239,6 +239,8 @@ export const TagListQuerySchema = z.object({
   visibility: z.enum(['visible', 'hidden', 'all']).default('visible'),
   // `unplaced` lists the tags outside the hierarchy: no parent and no subtags.
   placement: z.enum(['any', 'unplaced']).default('any'),
+  // `true` leaves out tags that no item carries (album tags: no album or track).
+  withItems: z.enum(['true', 'false']).optional(),
   page: z.coerce.number().int().positive().default(1),
   size: z.coerce.number().int().positive().max(100).default(25),
 })
@@ -348,7 +350,11 @@ export const SetTagVisibilityResultSchema = z.object({
 })
 const TagIdListSchema = z.array(z.string().min(1).max(200))
 
-export const TagHierarchyQuerySchema = z.object({ mediaType: MediaTypeSchema })
+export const TagHierarchyQuerySchema = z.object({
+  mediaType: MediaTypeSchema,
+  // `true` leaves out tags with no items on themselves or any visible subtag.
+  withItems: z.enum(['true', 'false']).optional(),
+})
 export const TagHierarchyNodeSchema = z.object({
   id: z.string(),
   name: z.string(),

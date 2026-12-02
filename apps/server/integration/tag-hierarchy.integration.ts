@@ -501,4 +501,120 @@ describe('tag hierarchy', () => {
     )
     expect(rows).toEqual([])
   })
+
+  it('leaves out tags that no item carries when asked', async () => {
+    const { createTag, getTagHierarchy } =
+      await import('@/services/tag-hierarchy')
+    const { listTags } = await import('@/services/tags')
+    await databaseClient.insert(schema.tag).values([
+      { id: 'w-full', name: 'Fixture Full', mediaType: 'album' },
+      { id: 'w-empty', name: 'Fixture Empty', mediaType: 'album' },
+      {
+        id: 'w-hidden',
+        name: 'Fixture Hidden',
+        mediaType: 'album',
+        hidden: true,
+      },
+      { id: 'w-track', name: 'Fixture Track Only', mediaType: 'album' },
+      { id: 'w-removed', name: 'Fixture Track Removed', mediaType: 'album' },
+      { id: 'w-loose', name: 'Fixture Loose', mediaType: 'album' },
+    ])
+    await databaseClient.insert(schema.mediaItemTag).values([
+      { mediaItemId: 'a-rock', tagId: 'w-full' },
+      { mediaItemId: 'a-jazz', tagId: 'w-hidden' },
+    ])
+    await databaseClient.insert(schema.trackTag).values([
+      { mediaItemId: 't-rock', tagId: 'w-track', owner: 'added' },
+      { mediaItemId: 't-jazz', tagId: 'w-removed', owner: 'removed' },
+    ])
+    // A grouping tag over a tag with items, an empty one over an empty tag
+    // and a hidden tag with items, and a new grouping tag on its own.
+    const group = await createTag({ mediaType: 'album', name: 'Fixture Group' })
+    const emptyGroup = await createTag({
+      mediaType: 'album',
+      name: 'Fixture Empty Group',
+    })
+    await setParents(['w-full'], [group.id])
+    await setParents(['w-empty', 'w-hidden'], [emptyGroup.id])
+    const lonely = await createTag({
+      mediaType: 'album',
+      name: 'Fixture Lonely Group',
+      parentIds: [emptyGroup.id],
+    })
+
+    const every = await getTagHierarchy({ mediaType: 'album' })
+    const unfiltered = await getTagHierarchy({
+      mediaType: 'album',
+      withItems: 'false',
+    })
+    expect(unfiltered).toEqual(every)
+    const ids = every.nodes.map((node) => node.id)
+    for (const id of [group.id, emptyGroup.id, lonely.id, 'w-empty'])
+      expect(ids).toContain(id)
+
+    const filtered = await getTagHierarchy({
+      mediaType: 'album',
+      withItems: 'true',
+    })
+    const shown = new Map(filtered.nodes.map((node) => [node.id, node]))
+    expect(shown.get(group.id)).toMatchObject({ mediaCount: 0, totalCount: 1 })
+    expect(shown.get('w-full')?.parentIds).toEqual([group.id])
+    // A hidden tag with items stays; its empty parent does not, so it is listed
+    // at the top level.
+    expect(shown.get('w-hidden')?.parentIds).toEqual([])
+    for (const id of [emptyGroup.id, lonely.id, 'w-empty'])
+      expect(shown.has(id)).toBe(false)
+    expect(
+      filtered.nodes.every(
+        (node) => node.mediaCount > 0 || node.totalCount > 0,
+      ),
+    ).toBe(true)
+    expect(
+      every.nodes.filter((node) => node.mediaCount > 0 || node.totalCount > 0),
+    ).toHaveLength(filtered.nodes.length)
+
+    // Tags → All counts albums and tracks in Browse; its outside-the-hierarchy
+    // list is what the hierarchy's count links to.
+    const unplaced = (withItems: 'true' | 'false') =>
+      listTags(
+        TagListQuerySchema.parse({
+          mediaType: 'album',
+          placement: 'unplaced',
+          withItems,
+          size: 100,
+        }),
+      )
+    const unplacedWithItems = await unplaced('true')
+    const names = unplacedWithItems.items.map((item) => item.name)
+    expect(names).toContain('Fixture Track Only')
+    expect(names).not.toContain('Fixture Loose')
+    expect(names).not.toContain('Fixture Track Removed')
+    expect(
+      unplacedWithItems.items.every(
+        (item) => item.mediaCount > 0 || item.trackCount > 0,
+      ),
+    ).toBe(true)
+    expect(filtered.unplacedCount).toBe(unplacedWithItems.totalCount)
+    expect(every.unplacedCount).toBe((await unplaced('false')).totalCount)
+    expect(every.unplacedCount - filtered.unplacedCount).toBe(2)
+
+    const all = await listTags(
+      TagListQuerySchema.parse({
+        mediaType: 'album',
+        withItems: 'true',
+        size: 100,
+      }),
+    )
+    const allNames = all.items.map((item) => item.name)
+    expect(allNames).toContain('Fixture Full')
+    expect(allNames).not.toContain('Fixture Group')
+    expect(allNames).not.toContain('Fixture Empty')
+    const films = await listTags(
+      TagListQuerySchema.parse({ mediaType: 'film', withItems: 'true' }),
+    )
+    expect(films.items.map((item) => item.name).sort()).toEqual([
+      'Concert',
+      'Rock',
+    ])
+  })
 })
