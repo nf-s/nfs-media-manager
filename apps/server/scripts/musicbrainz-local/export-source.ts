@@ -44,9 +44,15 @@ export const schemaSource = {
 
 const exportName = z.string().regex(/^\d{8}-\d{6}$/)
 
-export function run(command: string, args: string[], input?: string) {
+export function run(
+  command: string,
+  args: string[],
+  input?: string,
+  env?: NodeJS.ProcessEnv,
+) {
   return new Promise<void>((resolve, reject) => {
     const child = spawn(command, args, {
+      env,
       stdio: [input === undefined ? 'ignore' : 'pipe', 'inherit', 'inherit'],
     })
     child.once('error', reject)

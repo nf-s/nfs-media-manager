@@ -40,7 +40,12 @@ function exit(child: ReturnType<typeof spawn>, name: string) {
   return exited
 }
 
-function copySink(psql: string, databaseUrl: string, table: string) {
+function copySink(
+  psql: string,
+  databaseUrl: string,
+  table: string,
+  env?: NodeJS.ProcessEnv,
+) {
   const child = spawn(
     psql,
     [
@@ -58,7 +63,7 @@ function copySink(psql: string, databaseUrl: string, table: string) {
       '--command',
       'commit',
     ],
-    { stdio: ['pipe', 'ignore', 'pipe'] },
+    { env, stdio: ['pipe', 'ignore', 'pipe'] },
   )
   const exited = exit(child, `psql copy ${table}`)
   const stdin = child.stdin
@@ -99,6 +104,7 @@ function collectSink(
 export async function loadArchive(options: {
   archive: string
   databaseUrl: string
+  psqlEnv?: NodeJS.ProcessEnv
   tables: ReadonlySet<string>
   exclude: ReadonlySet<string>
   expectedSchemaSequence: number
@@ -143,7 +149,9 @@ export async function loadArchive(options: {
     }
     options.onTable?.(table, member.size)
     result.loaded.push({ table, bytes: member.size })
-    return Promise.resolve(copySink(options.psql, options.databaseUrl, table))
+    return Promise.resolve(
+      copySink(options.psql, options.databaseUrl, table, options.psqlEnv),
+    )
   }
 
   try {

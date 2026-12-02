@@ -6,8 +6,13 @@ import { z } from 'zod'
 import { env } from '@/env'
 import { buildDerivedTables } from '@/services/musicbrainz-local/derived-tables'
 import { musicBrainzLocalIndexes } from '@/services/musicbrainz-local/indexes'
+import {
+  assertDatabaseIdentifiersFit,
+  databaseUrl,
+} from './database-identifiers'
 import { fetchExport, fetchSchema, run, schemaSource } from './export-source'
 import { loadArchive } from './load-archive'
+import { psqlConnection } from './psql-connection'
 
 const usage = `Usage: pnpm --filter @repo/server musicbrainz-local:build --downloads <directory>
   [--export latest|YYYYMMDD-HHMMSS] [--from download|load|indexes|derived|swap]
@@ -37,12 +42,6 @@ const size = z.array(z.object({ bytes: z.coerce.number() }))
 
 function log(message: string) {
   process.stdout.write(`${new Date().toISOString()} ${message}\n`)
-}
-
-function databaseUrl(base: URL, database: string) {
-  const url = new URL(base)
-  url.pathname = `/${database}`
-  return url.toString()
 }
 
 async function main() {
@@ -94,15 +93,22 @@ async function main() {
       [database],
     )
 
+  let disposePsql: (() => Promise<void>) | undefined
   try {
+    await assertDatabaseIdentifiersFit(admin, [live, build, previous])
     const downloads = path.resolve(parsed.downloads)
-    const exported = includes('load')
-      ? await fetchExport(downloads, parsed.export)
+    const load = includes('load')
+      ? {
+          exported: await fetchExport(downloads, parsed.export),
+          schemaFiles: await fetchSchema(downloads),
+          psql: await psqlConnection(buildUrl),
+        }
       : null
-    const schemaFiles = exported ? await fetchSchema(downloads) : []
-    if (exported) log(`export ${exported.name}, archives verified`)
+    disposePsql = load?.psql.dispose
 
-    if (exported) {
+    if (load) {
+      const { exported, schemaFiles, psql } = load
+      log(`export ${exported.name}, archives verified`)
       const directory = z
         .array(z.object({ directory: z.string() }))
         .parse(
@@ -150,7 +156,13 @@ async function main() {
       )
       await run(
         parsed.psql,
-        [buildUrl, '--quiet', '--no-psqlrc', '--set', 'ON_ERROR_STOP=1'],
+        [
+          psql.connectionString,
+          '--quiet',
+          '--no-psqlrc',
+          '--set',
+          'ON_ERROR_STOP=1',
+        ],
         `create schema musicbrainz;
          create schema media_manager;
          create extension if not exists pg_trgm with schema public;
@@ -160,19 +172,25 @@ async function main() {
            archives jsonb not null, loaded_tables jsonb not null,
            skipped_tables jsonb not null,
            built_at timestamptz not null default now());`,
+        psql.env,
       )
       for (const file of schemaFiles) {
-        await run(parsed.psql, [
-          buildUrl,
-          '--quiet',
-          '--no-psqlrc',
-          '--set',
-          'ON_ERROR_STOP=1',
-          '--command',
-          'set search_path = musicbrainz, public',
-          '--file',
-          file,
-        ])
+        await run(
+          parsed.psql,
+          [
+            psql.connectionString,
+            '--quiet',
+            '--no-psqlrc',
+            '--set',
+            'ON_ERROR_STOP=1',
+            '--command',
+            'set search_path = musicbrainz, public',
+            '--file',
+            file,
+          ],
+          undefined,
+          psql.env,
+        )
       }
     } else if (!(await exists(build))) {
       throw new Error(`--from ${parsed.from} needs the unfinished ${build}`)
@@ -193,14 +211,16 @@ async function main() {
           .map((table) => table.name),
       )
 
-      if (exported) {
+      if (load) {
+        const { exported, psql } = load
         const loaded: { table: string; bytes: number }[] = []
         const skipped: { table: string; bytes: number; reason: string }[] = []
         const timestamps = new Set<string>()
         for (const archive of exported.archives) {
           const result = await loadArchive({
             archive: archive.file,
-            databaseUrl: buildUrl,
+            databaseUrl: psql.connectionString,
+            psqlEnv: psql.env,
             tables,
             exclude: new Set(parsed['exclude-table']),
             expectedSchemaSequence: schemaSource.schemaSequence,
@@ -238,6 +258,8 @@ async function main() {
             JSON.stringify(skipped),
           ],
         )
+        await disposePsql?.()
+        disposePsql = undefined
       }
 
       if (includes('indexes')) {
@@ -286,7 +308,11 @@ async function main() {
     await admin.query(`drop database if exists ${previous}`)
     log(`${live} now serves the new build`)
   } finally {
-    await admin.end()
+    try {
+      await disposePsql?.()
+    } finally {
+      await admin.end()
+    }
   }
 }
 

@@ -41,6 +41,8 @@ Point the app at the database with `MUSICBRAINZ_LOCAL_DATABASE_URL` in the root 
 MUSICBRAINZ_LOCAL_DATABASE_URL=postgres://musicbrainz@127.0.0.1:5434/musicbrainz
 ```
 
+During a load, the builder moves ordinary database passwords from the URL into a private temporary [PostgreSQL password file](https://www.postgresql.org/docs/current/libpq-pgpass.html) for `psql`, including when a named service supplies other settings. It removes the file after the load or on a handled failure. Other inline secrets, such as a TLS key passphrase, and unusual credential encodings can still appear in process arguments. On shared machines, supply credentials through an owner-only password file or a protected libpq service and keep the URL free of secrets.
+
 ## Build and rebuild
 
 One command builds or rebuilds the copy:
@@ -62,6 +64,8 @@ corepack pnpm --filter @repo/server musicbrainz-local:build --downloads <directo
 | `--psql <command>`        | `psql`     | `psql` executable used to create tables and run `COPY`.                                             |
 
 Keep the downloads directory outside the repository, on a disk with room for the archives. The command writes each export to `export-<name>/` and the schema files to `schema/<commit>/` inside it.
+
+The live database name must leave room for `_build` and `_previous` within PostgreSQL's identifier limit. On a standard server, the live name can be up to 54 bytes.
 
 ### Phases
 
