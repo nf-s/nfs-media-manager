@@ -179,6 +179,27 @@ export function redundantLastfmTrackIds(id?: SQL, { denseSets = false } = {}) {
     end)`
 }
 
+/** Build the complete visibility set with joins that can spill at catalog scale. */
+export function redundantLastfmTrackIdsForMaintenance() {
+  return sql`with placeholder_ids as materialized (
+      select mi.id from media_item mi
+      join library_track placeholder on placeholder.media_item_id = mi.id
+      where ${lastfmPlaceholderOnly}
+    ), placeholder_sources as materialized (
+      select s.track_media_item_id, s.username, s.artist_key, s.track_key, s.manually_matched
+      from lastfm_track_source s join placeholder_ids p on p.id = s.track_media_item_id
+    ), matched_names as (
+      select distinct l.username, l.artist_key, l.track_key
+      ${exactPlayableTrackLinks}
+      join placeholder_sources s using (username, artist_key, track_key)
+      where l.strategy = 'exact' and not s.manually_matched and ${linkedTrackIsPlayable}
+    )
+    select s.track_media_item_id as id from placeholder_sources s
+    left join matched_names m using (username, artist_key, track_key)
+    group by s.track_media_item_id
+    having bool_and(not s.manually_matched and m.track_key is not null)`
+}
+
 /** A catalog album can list a recording before the album is added to the library. */
 export function belongsToLibraryAlbum(id: SQLWrapper) {
   return sql`exists (select 1 from track t

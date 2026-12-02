@@ -71,6 +71,7 @@ import {
   belongsToLibraryAlbum,
   manyLastfmTrackSources,
   redundantLastfmTrackIds,
+  redundantLastfmTrackIdsForMaintenance,
   trackIdsWithProvider,
   trackTitleVisibility,
 } from './track-values'
@@ -3101,7 +3102,7 @@ async function refreshFacetVocabulary(
         // The scheduled batches share visibility from this same snapshot.
         if (scheduledTracks)
           await executeWithinBudget(sql`create temporary table pg_temp.track_facet_visibility
-            on commit drop as ${redundantLastfmTrackIds(undefined, { denseSets: true })}`)
+            on commit drop as ${redundantLastfmTrackIdsForMaintenance()}`)
         await executeWithinBudget(sql`delete from ${value}`)
         for (const batch of scheduledTracks
           ? trackMaintenanceFacetBuilds

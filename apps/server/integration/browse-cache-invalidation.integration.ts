@@ -138,18 +138,33 @@ describe('stored Track Browse invalidation', () => {
     await expectMarkers(0)
   })
 
-  it('marks Track facets when an album upsert inserts alongside a conflict', async () => {
+  it('keeps Track facets ready for unlinked albums and marks new track links', async () => {
+    await pool.query('delete from album_facet_dirty')
     await pool.query(`
-      insert into media_item (id, slug, media_type, title)
-      values ('new-release', 'new-release', 'album', 'New release')
-    `)
-    await clearMarkers()
-    await pool.query(`
+      insert into media_item (id, slug, media_type, title, in_library)
+      values ('new-release', 'new-release', 'album', 'New release', false);
       insert into album (media_item_id) values ('release'), ('new-release')
       on conflict (media_item_id) do update set track_count = excluded.track_count
       where album.track_count = 0 and excluded.track_count > 0
     `)
-    await expectMarkers(1, 0)
+    await expectMarkers(0)
+    expect(
+      (
+        await pool.query(
+          'select count(*)::int as markers from album_facet_dirty',
+        )
+      ).rows,
+    ).toEqual([{ markers: 1 }])
+    await pool.query(`
+      update track set album_media_item_id = 'new-release' where id = 'entry'
+    `)
+    await expectMarkers(1)
+    await clearMarkers()
+    await pool.query(`
+      update library_track set album_media_item_id = 'new-release'
+      where media_item_id = 'peer'
+    `)
+    await expectMarkers(1)
   })
 
   it('preserves both caches when a film provider reapplies an existing actor', async () => {

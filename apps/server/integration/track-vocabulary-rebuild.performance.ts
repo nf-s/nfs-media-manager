@@ -1,3 +1,4 @@
+import { trackSourceLabels } from '@repo/schemas/tracks'
 import { sql } from 'drizzle-orm'
 import { expect, it, vi } from 'vitest'
 import { createTrackPerformanceFixture } from './fixtures/track-performance'
@@ -19,7 +20,8 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
     await import('@/services/browse')
   const { recordingMbidCandidates } =
     await import('@/services/effective-recording-mbid')
-  const { trackProviderRows } = await import('@/services/track-values')
+  const { redundantLastfmTrackIdsForMaintenance, trackProviderRows } =
+    await import('@/services/track-values')
 
   await pool.query(`
     insert into lastfm_track_source (username, artist_key, track_key, track_media_item_id)
@@ -46,6 +48,26 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
     values ('fixture-vocabulary-tag', 'album', 'Fixture Style', 'genre');
     insert into track_tag (media_item_id, tag_id, sonovault, verified)
     values ('track-3', 'fixture-vocabulary-tag', true, true);
+    insert into media_item (id, slug, media_type, title, source_label)
+    select 'fixture-placeholder-' || n, 'fixture-placeholder-' || n, 'track',
+      'Fixture placeholder ' || n, 'lastfm'
+    from generate_series(1, 4) n;
+    insert into library_track (media_item_id)
+    select id from media_item where id like 'fixture-placeholder-%';
+    update library_track set spotify_track_id = 'FIXTUREPLAYABLE'
+    where media_item_id = 'track-7001';
+    insert into lastfm_track_source (username, artist_key, track_key, track_media_item_id, manually_matched)
+    select 'fixture-listener', 'fixture-placeholder-credit', 'fixture-placeholder-' || n,
+      'fixture-placeholder-' || n, n = 2
+    from generate_series(1, 4) n;
+    insert into lastfm_track_source (username, artist_key, track_key, track_media_item_id)
+    values ('fixture-listener', 'fixture-placeholder-credit', 'unmatched alias', 'fixture-placeholder-3');
+    insert into lastfm_track_link (username, artist_key, track_key, track_media_item_id, strategy)
+    select 'fixture-listener', 'fixture-placeholder-credit', 'fixture-placeholder-' || n,
+      'track-7001', 'exact'
+    from generate_series(1, 4) n;
+    insert into track (id, album_media_item_id, track_media_item_id, title, position)
+    values ('fixture-native-track', 'album-1', 'fixture-placeholder-4', 'Native fixture recording', 1);
     insert into track_facet_state (singleton, builder, ready, maintenance_only)
     values (true, current_user || ':obsolete-fixture', true, true)
     on conflict (singleton) do update set builder = excluded.builder, ready = true,
@@ -55,6 +77,14 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
   await pool.query('vacuum analyze lastfm_scrobble')
   await pool.query('vacuum analyze lastfm_track_source')
   await pool.query('vacuum analyze provider_reference')
+
+  const visibility = await checkBudget(
+    'scheduled Track visibility',
+    7000,
+    1,
+    () => database.execute(redundantLastfmTrackIdsForMaintenance()),
+  )
+  expect(visibility.rows).toEqual([{ id: 'fixture-placeholder-1' }])
 
   const evidence = await checkBudget(
     'batched Track recording evidence',
@@ -175,6 +205,18 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
     )
   }
   expect(await read(true)).toMatchObject({ count: 5998 })
+  await pool.query(`
+    insert into media_item (id, slug, media_type, title, in_library)
+    values ('fixture-unlinked-vocabulary', 'fixture-unlinked-vocabulary', 'album',
+      'Fixture unlinked vocabulary album', false);
+    insert into album (media_item_id) values ('fixture-unlinked-vocabulary');
+  `)
+  expect(await read(true)).toMatchObject({ count: 5998 })
+  const albumTrackList = async () =>
+    (await listBrowseFacets('track', { q: trackSourceLabels.album })).find(
+      (row) => row.field === 'source' && row.value === trackSourceLabels.album,
+    )
+  expect(await albumTrackList()).toMatchObject({ count: 1 })
   await expireLease()
   logQuery.mockClear()
   expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(false)
@@ -213,7 +255,11 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
       .toBe(true)
     await writer.query(`
       update lastfm_scrobble set track_mbid = 'fedcba00-0000-4000-8000-000000000001'
-      where id = 'play-1-1-1'
+      where id = 'play-1-1-1';
+      update library_track set album_media_item_id = 'fixture-unlinked-vocabulary', album_name = null
+      where media_item_id = 'track-7';
+      update track set album_media_item_id = 'fixture-unlinked-vocabulary'
+      where id = 'fixture-native-track';
     `)
   } finally {
     await writer.query('select pg_advisory_unlock(891370)')
@@ -226,7 +272,15 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
       .rows,
   ).toEqual([{ markers: 1 }])
   expect(await read(false)).toMatchObject({ count: 5997 })
+  const newAlbumSuggestion = async () =>
+    (
+      await listBrowseFacets('track', { q: 'fixture unlinked vocabulary' })
+    ).find((row) => row.field === 'album')
+  expect(await newAlbumSuggestion()).toMatchObject({ count: 1 })
+  expect(await albumTrackList()).toBeUndefined()
   await expireLease()
   expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(true)
   expect(await read(true)).toMatchObject({ count: 5997 })
+  expect(await newAlbumSuggestion()).toMatchObject({ count: 1 })
+  expect(await albumTrackList()).toBeUndefined()
 })
