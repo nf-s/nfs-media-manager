@@ -540,6 +540,7 @@ function browseTextSearchIds(
   fields: BrowseField[],
   search: string,
   sharedArtistTags: boolean,
+  matchWithinTracks = false,
 ) {
   // Album tags and artist tags together cover the default music Tags field.
   const expressions = fields
@@ -564,9 +565,15 @@ function browseTextSearchIds(
         const labels = sharedArtistTags
           ? sql`select artist_id, name from browse_artist_tag_labels`
           : artistTagLabels()
+        const catalogJoin = matchWithinTracks
+          ? sql``
+          : sql`join media_item m on m.id = c.media_item_id`
+        const catalogPredicate = matchWithinTracks
+          ? sql``
+          : sql`m.media_type = ${mediaType} and`
         return sql`select c.media_item_id as id from media_credit c
-          join media_item m on m.id = c.media_item_id
-          where m.media_type = ${mediaType} and c.role = 'artist'
+          ${catalogJoin}
+          where ${catalogPredicate} c.role = 'artist'
             and c.artist_id in (
               select artist_id from (${labels}) search_labels where name ilike ${search}
             )`
@@ -1557,15 +1564,16 @@ async function browseQueries(
   const database = sharedArtistTags
     ? db.with(db.$with('browse_artist_tag_labels', {}).as(artistTagLabels()))
     : db
-  const searchConditions: SQL[] = []
-  for (const word of words) {
-    const search = `%${word.replace(/[\\%_]/g, '\\$&')}%`
-    searchConditions.push(
+  const searchPatterns = [...words].map(
+    (word) => `%${word.replace(/[\\%_]/g, '\\$&')}%`,
+  )
+  const searchConditions = searchPatterns.map(
+    (search) =>
       sql`${mediaItem.id} in (${browseTextSearchIds(mediaType, fields, search, sharedArtistTags)})`,
-    )
-  }
+  )
   const whereWithFilters = (
     extraMatch?: (filter: BrowseFilter) => SQL | undefined,
+    searches = searchConditions,
   ) =>
     and(
       ...conditions,
@@ -1577,7 +1585,7 @@ async function browseQueries(
         extraMatch,
         tagLevels,
       ),
-      ...searchConditions,
+      ...searches,
     )
   const groupedPlaylistOnly =
     groupedTrackQuery &&
@@ -1825,7 +1833,7 @@ async function browseQueries(
     return TrackRankRowsSchema.parse(result.rows)
   }
 
-  async function readFirstTrackFieldPage(limit: number) {
+  async function readFirstTrackFieldPage(limit: number, addedSearch?: SQL) {
     // Bound release-order lookups by the primary page and include every row
     // tied at its boundary before resolving the stable natural order.
     const primaryOrder = (value: SQL) =>
@@ -1835,6 +1843,10 @@ async function browseQueries(
       query.sortBy === 'artist'
         ? base({ releaseColumns: true }).where(pageWhere)
         : undefined
+    // Resolve word matches once before walking the Added order.
+    const addedMatches =
+      addedSearch &&
+      base({ primary: sort, releaseColumns: true }).where(addedSearch)
     // Probe credits for a small result. Join them as a set for broad matches.
     const boundedArtistProbes = sql`(select bounded from artist_sort_scope)`
     const prefix = artistMatches
@@ -1848,9 +1860,11 @@ async function browseQueries(
             on a.media_item_id = p.id
           where not ${boundedArtistProbes}
         ) artist_matches order by ${primary}`
-      : base({ primary: sort, releaseColumns: true })
-          .where(pageWhere)
-          .orderBy(primary)
+      : addedMatches
+        ? sql`select * from matching_tracks order by ${primary}`
+        : base({ primary: sort, releaseColumns: true })
+            .where(pageWhere)
+            .orderBy(primary)
     const releaseOrder = trackNaturalOrder(query.sortBy, undefined, {
       id: sql`p.id`,
       title: sql`p.title`,
@@ -1868,7 +1882,9 @@ async function browseQueries(
           select count(*) <= ${trackArtistProbeLimit} as bounded
           from (select 1 from matching_tracks limit ${trackArtistProbeLimit + 1}) probe
         ), `
-      : sql``
+      : addedMatches
+        ? sql`matching_tracks as materialized (${addedMatches}), `
+        : sql``
     const result =
       await db.execute(sql`with ${matches}page_tracks as materialized (
         ${prefix} fetch first (${limit}) rows with ties
@@ -1882,6 +1898,33 @@ async function browseQueries(
   }
 
   async function readPage(limit: number) {
+    const firstAddedSearchPage =
+      mediaType === 'track' &&
+      offset === 0 &&
+      query.sortBy === 'dateAdded' &&
+      useTrackRanks &&
+      !creatorTrackScope &&
+      !query.filters.length &&
+      !query.ranges.length &&
+      !listening &&
+      searchPatterns.length > 1
+    const firstAddedSearchWhere = firstAddedSearchPage
+      ? and(
+          // The page's media_item predicate already limits these IDs to tracks.
+          whereWithFilters(undefined, [
+            sql`${mediaItem.id} in (
+              ${sql.join(
+                searchPatterns.map(
+                  (search) =>
+                    sql`(${browseTextSearchIds('track', fields, search, sharedArtistTags, true)})`,
+                ),
+                sql` intersect `,
+              )}
+            )`,
+          ]),
+          addedTrackVisibility,
+        )
+      : undefined
     // Hash positive artist tag memberships on the table the date index
     // walks, as for Track tags. Using = any(array(...)) can drive the page
     // from the whole artist membership list instead of the Added order.
@@ -1931,8 +1974,8 @@ async function browseQueries(
             firstArtistTagWhere,
             creatorTrackScope ? scopedTrackVisibility : visibleTrack,
           )
-        : firstFilteredFieldPage && limit > 0
-          ? await readFirstTrackFieldPage(limit)
+        : (firstFilteredFieldPage || firstAddedSearchWhere) && limit > 0
+          ? await readFirstTrackFieldPage(limit, firstAddedSearchWhere)
           : await base()
               .where(pageWhere)
               .orderBy(order, ...naturalOrder, mediaItem.id)

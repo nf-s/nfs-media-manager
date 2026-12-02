@@ -105,7 +105,7 @@ it('bounds unfiltered Track pages and deep positions', async () => {
 })
 
 it('bounds first Track pages sorted by unindexed fields after filtering', async () => {
-  const { queryBrowsePageIds, queryBrowsePositions } =
+  const { queryBrowseCount, queryBrowsePageIds, queryBrowsePositions } =
     await import('@/services/browse')
   const tables = [
     'artist',
@@ -339,6 +339,57 @@ it('bounds first Track pages sorted by unindexed fields after filtering', async 
         expect(page.hasMore).toBe(false)
       },
     )
+
+    await pool.query(`
+      update library_track set date_added = '2099-01-01'
+      where media_item_id in ('sort-track-1', 'sort-track-2', 'sort-track-3', 'sort-track-4');
+      insert into artist_provider_snapshot (id, artist_id, provider, payload, normalized_data)
+      values ('fixture-sort-snapshot-primary', 'sort-artist-primary', 'musicbrainz', '{}',
+        '{"tags":["Fixture search tag"]}');
+      insert into artist_provider_current_state (artist_id, provider, latest_snapshot_id)
+      values ('sort-artist-primary', 'musicbrainz', 'fixture-sort-snapshot-primary');
+    `)
+    for (const table of [
+      'library_track',
+      'artist_provider_snapshot',
+      'artist_provider_current_state',
+    ])
+      await pool.query(`vacuum analyze ${table}`)
+
+    const addedSearch = TrackQuerySchema.parse({
+      q: 'fixture search',
+      sortBy: 'dateAdded',
+      direction: 'desc',
+      size: 3,
+    })
+    await checkBudget(
+      'broad multiword Track Added page',
+      150_000,
+      1,
+      async () => {
+        const page = await queryBrowsePageIds('track', addedSearch)
+        expect(page.ids).toEqual([
+          'sort-track-2',
+          'sort-track-3',
+          'sort-track-4',
+        ])
+        expect(page.hasMore).toBe(true)
+      },
+      100_000,
+    )
+    expect(
+      (await queryBrowsePageIds('track', { ...addedSearch, page: 2 })).ids[0],
+    ).toBe('sort-track-1')
+    expect(await queryBrowseCount('track', addedSearch)).toEqual({
+      totalCount: 20_004,
+    })
+    const crossField = { ...addedSearch, q: 'fixture matchedneedle' }
+    const crossFieldPage = await queryBrowsePageIds('track', crossField)
+    expect(crossFieldPage.ids).toEqual(['sort-track-search'])
+    expect(crossFieldPage.hasMore).toBe(false)
+    expect(await queryBrowseCount('track', crossField)).toEqual({
+      totalCount: 1,
+    })
   } finally {
     await pool.query(`
       delete from artist_provider_current_state where latest_snapshot_id like 'fixture-sort-snapshot-%';
