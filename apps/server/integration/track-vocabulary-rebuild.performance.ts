@@ -42,6 +42,10 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
        ' ABCDEF00-0000-4000-8000-000000000004 ', '{"rejected":true}'),
       ('unrelated-rejection', 'track-5', 'lastfm', 'recording-mbid',
        'abcdef00-0000-4000-8000-000000000004', '{"rejected":true}');
+    insert into tag (id, media_type, name, kind)
+    values ('fixture-vocabulary-tag', 'album', 'Fixture Style', 'genre');
+    insert into track_tag (media_item_id, tag_id, sonovault, verified)
+    values ('track-3', 'fixture-vocabulary-tag', true, true);
     insert into track_facet_state (singleton, builder, ready, maintenance_only)
     values (true, current_user || ':obsolete-fixture', true, true)
     on conflict (singleton) do update set builder = excluded.builder, ready = true,
@@ -113,8 +117,39 @@ it('publishes Tracks suggestions from repeated recording evidence and retains a 
   expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(false)
   expect(sawBuild()).toBe(false)
 
+  // Cancel the provider statement after the tag statement. Nothing from an
+  // incomplete rebuild should replace the previous vocabulary.
   await expireLease()
+  await pool.query(`
+    insert into track_facet_value (field, rank, value, count)
+    values ('title', 1, 'Previous fixture', 1);
+    create function fixture_cancel_provider_batch() returns trigger language plpgsql as $$
+    begin
+      raise query_canceled;
+    end;
+    $$;
+    create trigger fixture_cancel_provider_batch before insert on track_facet_value
+    for each row when (new.field = 'provider')
+    execute function fixture_cancel_provider_batch();
+  `)
+  logQuery.mockClear()
+  const buildStatements = () =>
+    logQuery.mock.calls.filter(([statement]) =>
+      statement.includes('insert into track_facet_value'),
+    )
+  expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(false)
+  expect(buildStatements()).toHaveLength(2)
+  expect(
+    (await pool.query('select value from track_facet_value')).rows,
+  ).toEqual([{ value: 'Previous fixture' }])
+  await pool.query(
+    'drop trigger fixture_cancel_provider_batch on track_facet_value',
+  )
+
+  await expireLease()
+  logQuery.mockClear()
   expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(true)
+  expect(buildStatements()).toHaveLength(3)
   const read = async (published: boolean) => {
     logQuery.mockClear()
     const rows = await listBrowseFacets('track', { q: 'musicbrainz' })

@@ -2872,11 +2872,18 @@ function facetFieldLimit(query: BrowseFacetQuery, fieldCount: number) {
   )
 }
 
-function facetVocabulary(library: 'track' | 'album', fields: BrowseField[]) {
+function facetVocabularyBuild(
+  library: 'track' | 'album',
+  fields: BrowseField[],
+) {
   // Store the exact order as a rank so long labels need no B-tree text key.
-  const build = sql`select field,
+  return sql`select field,
   row_number() over (partition by field order by count desc, value asc) as rank, value, count
   from (${browseFacetQuery(library, fields, BrowseFacetQuerySchema.parse({}), {}, true)}) facet`
+}
+
+function facetVocabulary(library: 'track' | 'album', fields: BrowseField[]) {
+  const build = facetVocabularyBuild(library, fields)
   return {
     library,
     build,
@@ -2891,12 +2898,23 @@ function facetVocabulary(library: 'track' | 'album', fields: BrowseField[]) {
 }
 
 type FacetVocabulary = ReturnType<typeof facetVocabulary>
-const trackFacetVocabulary = facetVocabulary(
-  'track',
-  trackBrowseFields.filter(
-    (field) => field.type === 'text' && field.filterable,
-  ),
+const trackVocabularyFields = trackBrowseFields.filter(
+  (field) => field.type === 'text' && field.filterable,
 )
+const trackFacetVocabulary = facetVocabulary('track', trackVocabularyFields)
+const trackTagVocabularyFields = [...musicTagFacetFields, 'trackTag']
+// Each statement owns distinct fields. Keeping Tags together also preserves
+// the vocabulary for every combination of tag locations.
+const trackMaintenanceFacetBuilds = [
+  trackVocabularyFields.filter((field) =>
+    trackTagVocabularyFields.includes(field.key),
+  ),
+  trackVocabularyFields.filter((field) => field.key === 'provider'),
+  trackVocabularyFields.filter(
+    (field) =>
+      field.key !== 'provider' && !trackTagVocabularyFields.includes(field.key),
+  ),
+].map((fields) => facetVocabularyBuild('track', fields))
 
 function albumFacetVocabulary(fields: BrowseField[]) {
   // Providers can share a key. Its counts are stored once, while each field
@@ -2965,7 +2983,8 @@ function readFacetVocabularyQuery(
 }
 
 const foregroundFacetBudget = 5_000
-const trackMaintenanceFacetBudget = 180_000
+const trackMaintenanceFacetBudget = 240_000
+const trackMaintenanceFacetStatementBudget = 110_000
 // A failed Tracks rebuild keeps its lease past the next five-minute tick.
 // Publishing a generation releases the lease on the ordinary short retry.
 const trackMaintenanceFacetLeaseSeconds = 900
@@ -3036,11 +3055,12 @@ async function refreshFacetVocabulary(
     if (!lease) return false
     const claimed = sql`singleton and retry_after = ${lease}::timestamptz`
     const started = performance.now()
-    const budget = maintenance
-      ? library === 'track'
-        ? trackMaintenanceFacetBudget
-        : 60_000
-      : foregroundFacetBudget
+    const scheduledTracks = maintenance && library === 'track'
+    const budget = scheduledTracks
+      ? trackMaintenanceFacetBudget
+      : maintenance
+        ? 60_000
+        : foregroundFacetBudget
     const deadline = started + budget
     return await db.transaction(
       async (tx) => {
@@ -3055,8 +3075,11 @@ async function refreshFacetVocabulary(
         async function executeWithinBudget(statement: SQL) {
           const remaining = Math.floor(deadline - performance.now())
           if (remaining <= 0) throw expired
+          const timeout = scheduledTracks
+            ? Math.min(remaining, trackMaintenanceFacetStatementBudget)
+            : remaining
           await tx.execute(
-            sql`select set_config('statement_timeout', ${`${remaining}ms`}, true)`,
+            sql`select set_config('statement_timeout', ${`${timeout}ms`}, true)`,
           )
           await tx.execute(statement)
         }
@@ -3066,8 +3089,11 @@ async function refreshFacetVocabulary(
         await executeWithinBudget(sql`delete from ${dirty} where transaction_id in (
         select transaction_id from ${dirty} for update skip locked)`)
         await executeWithinBudget(sql`delete from ${value}`)
-        await executeWithinBudget(sql`insert into ${value} (field, rank, value, count)
-        ${build}`)
+        for (const batch of scheduledTracks
+          ? trackMaintenanceFacetBuilds
+          : [build])
+          await executeWithinBudget(sql`insert into ${value} (field, rank, value, count)
+          ${batch}`)
         const tookTooLong = performance.now() - started >= foregroundFacetBudget
         await executeWithinBudget(sql`update ${state} set ready = true,
         builder = ${builder}, retry_after = clock_timestamp() + interval '5 seconds',
