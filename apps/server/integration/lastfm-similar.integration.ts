@@ -5,6 +5,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { env } from '@/env'
+import { albumNameKey } from '@/lib/album-import-candidates'
 import { slugifyParts } from '@/lib/media-utils'
 import { standaloneLastfmTrackId } from '@/lib/track-matching'
 import { lastfmPlugin } from '@/plugins/builtin/lastfm'
@@ -41,7 +42,10 @@ import {
   parseLastfmSimilarTracks,
   refreshLastfmSimilar,
 } from '@/services/lastfm-similar'
+import { importLastfmLibraryTracks } from '@/services/lastfm-library-tracks'
 import { getJobProviderResponse } from '@/services/provider-response-history'
+import { linkScrobblesToTracks } from '@/services/track-links'
+import { removeScrobbleTrackMatch } from '@/services/track-merges'
 
 const userId = 'fixture-owner'
 const apiKey = 'offline-fixture-lastfm-key'
@@ -102,10 +106,12 @@ async function track(
     inLibrary = true,
     durationSec = null,
     sourceLabel = 'spotify',
+    spotifyTrackId = null,
   }: {
     inLibrary?: boolean
     durationSec?: number | null
     sourceLabel?: string
+    spotifyTrackId?: string | null
   } = {},
 ) {
   await fixture.insert(schema.mediaItem).values({
@@ -115,10 +121,14 @@ async function track(
     mediaType: 'track',
     sourceLabel,
     inLibrary,
+    // Added by hand, so the scrobble sync keeps it.
+    ...(inLibrary
+      ? { metadata: { spotifyTrackManualAddedAt: '2026-01-01T00:00:00.000Z' } }
+      : {}),
   })
   await fixture
     .insert(schema.libraryTrack)
-    .values({ mediaItemId: id, durationSec })
+    .values({ mediaItemId: id, durationSec, spotifyTrackId })
   const artistId = `artist-${slugifyParts(artist)}`
   await fixture
     .insert(schema.artist)
@@ -143,6 +153,21 @@ async function scrobbledName(
     trackMediaItemId: trackId,
     manuallyMatched,
   })
+}
+
+/** One scrobble, then the scrobble sync's naming and linking. */
+async function scrobbleAndSync(artist: string, title: string) {
+  await fixture.insert(schema.lastfmScrobble).values({
+    id: `scrobble-${slugifyParts(artist, title)}`,
+    username: account,
+    listenedAt: new Date('2026-01-01T12:00:00Z'),
+    artistName: artist,
+    trackName: title,
+    artistKey: albumNameKey(artist),
+    trackKey: albumNameKey(title),
+  })
+  await importLastfmLibraryTracks(account)
+  await linkScrobblesToTracks(account)
 }
 
 const seed = 'seed-track'
@@ -172,6 +197,7 @@ beforeEach(async () => {
   request.mockReset()
   mockLastfm()
   await fixture.delete(schema.scrapeJob)
+  await fixture.delete(schema.lastfmScrobble)
   await fixture.delete(schema.libraryMatchRejection)
   await fixture.delete(schema.mediaItem)
   await fixture.delete(schema.artist)
@@ -338,6 +364,78 @@ it('honours names kept separate and matches the owner undid', async () => {
     standalone,
     null,
   ])
+})
+
+it('maps a scrobbled name to the linked track that can play, not its Last.fm-only track', async () => {
+  await track('harbour', 'Harbour Lights', 'Fixture Band', {
+    durationSec: 200,
+    spotifyTrackId: '4uLU6hMCjMI75M1A2tKUQC',
+  })
+  await scrobbleAndSync('Fixture Band', 'Harbour Lights - 2011 Remaster')
+  // The sync gives the name its own Last.fm-only track and also counts it
+  // towards the Spotify track.
+  const links = await fixture
+    .select({
+      trackId: schema.lastfmTrackLink.trackMediaItemId,
+      strategy: schema.lastfmTrackLink.strategy,
+      sourceLabel: schema.mediaItem.sourceLabel,
+    })
+    .from(schema.lastfmTrackLink)
+    .innerJoin(
+      schema.mediaItem,
+      eq(schema.mediaItem.id, schema.lastfmTrackLink.trackMediaItemId),
+    )
+    .orderBy(schema.lastfmTrackLink.strategy)
+  expect(links).toEqual([
+    { trackId: expect.any(String), strategy: 'exact', sourceLabel: 'lastfm' },
+    { trackId: 'harbour', strategy: 'version', sourceLabel: 'spotify' },
+  ])
+  answers.set('Seed Band|Seed Song', [
+    { name: 'Harbour Lights - 2011 Remaster', artist: 'Fixture Band' },
+  ])
+  const result = await refreshLastfmSimilar({ id: seed }, userId)
+  expect(
+    result.items.map((item) => [
+      item.state,
+      item.libraryMatch?.basis ?? null,
+      item.library?.id ?? null,
+    ]),
+  ).toEqual([['library', 'lastfm-scrobble', 'harbour']])
+
+  // Once the owner keeps the name on its own track, it maps there.
+  await removeScrobbleTrackMatch('harbour', {
+    artistKey: 'fixture band',
+    trackKey: 'harbour lights - 2011 remaster',
+    mode: 'separate',
+  })
+  const [owner] = await fixture
+    .select({ id: schema.lastfmTrackSource.trackMediaItemId })
+    .from(schema.lastfmTrackSource)
+  const separated = await getLastfmSimilar({ id: seed })
+  expect(asked).toHaveLength(1)
+  expect(separated.items.map((item) => item.library?.id ?? null)).toEqual([
+    owner?.id,
+  ])
+  expect(owner?.id).not.toBe('harbour')
+})
+
+it('leaves Last.fm-only tracks out of the name match, as scrobble linking does', async () => {
+  await track('harbour', 'Harbour Lights', 'Fixture Band', {
+    durationSec: 200,
+    spotifyTrackId: '4uLU6hMCjMI75M1A2tKUQC',
+  })
+  await scrobbleAndSync('Fixture Band', 'Harbour Lights - 2011 Remaster')
+  answers.set('Seed Band|Seed Song', [
+    { name: 'Harbour Lights - Remastered', artist: 'Fixture Band' },
+  ])
+  const result = await refreshLastfmSimilar({ id: seed }, userId)
+  expect(
+    result.items.map((item) => [
+      item.state,
+      item.libraryMatch?.basis ?? null,
+      item.library?.id ?? null,
+    ]),
+  ).toEqual([['library', 'track-name', 'harbour']])
 })
 
 it('stores an unknown seed and an empty answer as empty lists without halting Last.fm', async () => {

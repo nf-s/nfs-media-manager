@@ -106,6 +106,17 @@ export type MatchLibraryTrack = {
   albumId: string | null
 }
 
+/**
+ * A Last.fm-only track: one made from scrobbled names (source `lastfm`) that
+ * no library album lists. Scrobble linking matches names to other tracks.
+ */
+export function isLastfmOnlyTrack(track: {
+  sourceLabel: string | null
+  listedAlbumIds: readonly string[]
+}) {
+  return track.sourceLabel === 'lastfm' && track.listedAlbumIds.length === 0
+}
+
 export type ScrobbledTrack = {
   artistName: string
   trackName: string

@@ -13,12 +13,14 @@ import {
   type TidalSimilarKind,
   type TidalSuggestion,
 } from '@repo/schemas/tidal'
+import { spotifyTrackUri } from '@repo/schemas/playback-items'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { albumSeriesCreditKey } from '@/lib/album-series-candidate-keys'
 import { db } from '@/lib/db'
 import { artistKeys } from '@/lib/lastfm-album-matching'
 import {
   createScrobbleTrackMatcher,
+  isLastfmOnlyTrack,
   trackBaseKey,
   type MatchLibraryTrack,
 } from '@/lib/track-matching'
@@ -717,6 +719,8 @@ const LastfmCandidateRowsSchema = z.array(
     hidden: z.boolean(),
     duration_sec: z.number().int().nullable(),
     artists: z.array(z.string()),
+    source_label: z.string().nullable(),
+    listed_album_ids: z.array(z.string()),
   }),
 )
 type LastfmCandidate = z.infer<typeof LastfmCandidateRowsSchema>[number]
@@ -740,7 +744,11 @@ const candidateColumns = sql`m.id, m.title, m.in_library,
     ${albumTrackDurationExpression(sql`m.id`, sql`lt.album_media_item_id`)}) as duration_sec,
   coalesce((select array_agg(a.name order by c.billing_order, a.name)
     from media_credit c join artist a on a.id = c.artist_id
-    where c.media_item_id = m.id and c.role = 'artist'), '{}') as artists`
+    where c.media_item_id = m.id and c.role = 'artist'), '{}') as artists,
+  m.source_label,
+  array(select distinct t.album_media_item_id from track t
+    join media_item a on a.id = t.album_media_item_id and a.in_library
+    where t.track_media_item_id = m.id order by t.album_media_item_id) as listed_album_ids`
 const candidateJoins = sql`join library_track lt on lt.media_item_id = m.id
   left join media_item am on am.id = lt.album_media_item_id`
 
@@ -754,45 +762,57 @@ const nameKey = (name: { artist_key: string; track_key: string }) =>
 
 /**
  * The tracks that own each recorded scrobble name of any account, with
- * manual links and names kept separate as the owner left them, and the
- * tracks each name must not be matched to again.
+ * manual links and names kept separate as the owner left them; the tracks
+ * scrobble linking counts each name towards; and the tracks each name must
+ * not be matched to again.
  */
 async function lastfmScrobbleOwners(
   database: Reader,
   names: readonly { artist_key: string; track_key: string }[],
 ) {
   const wanted = JSON.stringify(names)
-  const [sources, rejections] = await Promise.all([
-    database.execute(sql`
-      with recursive accounts(username) as (
-        (select username from lastfm_track_source order by username limit 1)
-        union all
-        select (select l.username from lastfm_track_source l
-          where l.username > a.username order by l.username limit 1)
-        from accounts a where a.username is not null
-      )
-      select distinct l.artist_key, l.track_key, l.track_media_item_id as id
-      from jsonb_to_recordset(${wanted}::jsonb) r(artist_key text, track_key text)
-      cross join accounts a
-      join lastfm_track_source l on l.username = a.username
-        and l.artist_key = r.artist_key and l.track_key = r.track_key`),
+  // Each account's rows are read through the table's key on the account,
+  // artist and track names.
+  const named = (table: 'lastfm_track_source' | 'lastfm_track_link') => sql`
+    with recursive accounts(username) as (
+      (select username from ${sql.identifier(table)} order by username limit 1)
+      union all
+      select (select l.username from ${sql.identifier(table)} l
+        where l.username > a.username order by l.username limit 1)
+      from accounts a where a.username is not null
+    )
+    select distinct l.artist_key, l.track_key, l.track_media_item_id as id
+    from jsonb_to_recordset(${wanted}::jsonb) r(artist_key text, track_key text)
+    cross join accounts a
+    join ${sql.identifier(table)} l on l.username = a.username
+      and l.artist_key = r.artist_key and l.track_key = r.track_key`
+  const [sources, links, rejections] = await Promise.all([
+    database.execute(named('lastfm_track_source')),
+    database.execute(named('lastfm_track_link')),
     database.execute(sql`
       select distinct x.artist_key, x.track_key, x.record_id
       from library_match_rejection x
       join jsonb_to_recordset(${wanted}::jsonb) r(artist_key text, track_key text)
         on x.artist_key = r.artist_key and x.track_key = r.track_key`),
   ])
-  const owners = new Map<string, Set<string>>()
-  for (const row of LastfmSourceRowsSchema.parse(sources.rows)) {
-    const key = nameKey(row)
-    owners.set(key, (owners.get(key) ?? new Set()).add(row.id))
+  const byName = (rows: z.infer<typeof LastfmSourceRowsSchema>) => {
+    const ids = new Map<string, Set<string>>()
+    for (const row of rows) {
+      const key = nameKey(row)
+      ids.set(key, (ids.get(key) ?? new Set()).add(row.id))
+    }
+    return ids
   }
   const rejected = new Map<string, Set<string>>()
   for (const row of LastfmRejectionRowsSchema.parse(rejections.rows)) {
     const key = nameKey(row)
     rejected.set(key, (rejected.get(key) ?? new Set()).add(row.record_id))
   }
-  return { owners, rejected }
+  return {
+    owners: byName(LastfmSourceRowsSchema.parse(sources.rows)),
+    linked: byName(LastfmSourceRowsSchema.parse(links.rows)),
+    rejected,
+  }
 }
 
 /**
@@ -864,6 +884,31 @@ function settleByDuration(
   return close.length === 1 ? close[0] : undefined
 }
 
+const lastfmOnly = (candidate: LastfmCandidate) =>
+  isLastfmOnlyTrack({
+    sourceLabel: candidate.source_label,
+    listedAlbumIds: candidate.listed_album_ids,
+  })
+
+/**
+ * The tracks a recorded scrobble name maps to among those it is linked to:
+ * tracks that can play, else tracks that are not Last.fm-only, else its
+ * Last.fm-only tracks; within each, the name's owners before other links.
+ */
+function preferredLinkedTracks(
+  candidates: readonly LastfmCandidate[],
+  ownerIds: ReadonlySet<string>,
+) {
+  const tier = (candidate: LastfmCandidate) => {
+    if (spotifyTrackUri(candidate.spotify_id)) return 0
+    return lastfmOnly(candidate) ? 2 : 1
+  }
+  const rank = (candidate: LastfmCandidate) =>
+    tier(candidate) * 2 + (ownerIds.has(candidate.id) ? 0 : 1)
+  const best = Math.min(...candidates.map(rank))
+  return candidates.filter((candidate) => rank(candidate) === best)
+}
+
 function matcherOf(candidates: readonly LastfmCandidate[]) {
   return createScrobbleTrackMatcher(
     candidates.map(
@@ -883,27 +928,33 @@ export type MappedLastfmItem = LastfmSimilarItem & { trackId: string | null }
 /**
  * Maps a page of Last.fm suggestions to library tracks without a provider
  * request (SIMILAR-08). First by the scrobble names recorded for library
- * tracks, honouring manual links and names kept separate; then by the
- * scrobble matcher's artist and title keys, library tracks before catalog
- * tracks, leaving out matches the owner undid. Several matches are settled
- * by duration or left unmapped. Worked out on each read.
+ * tracks and the tracks scrobble linking counts them towards, honouring
+ * manual links and names kept separate, a track that can play before a
+ * Last.fm-only one; then by the scrobble matcher's artist and title keys,
+ * leaving out Last.fm-only tracks as scrobble linking does, library tracks before
+ * catalog tracks, leaving out matches the owner undid. Several matches are
+ * settled by duration or left unmapped. Worked out on each read.
  */
 export async function mapLastfmSuggestions(
   database: Reader,
   suggestions: readonly LastfmSuggestion[],
 ): Promise<MappedLastfmItem[]> {
   if (!suggestions.length) return []
-  const [{ owners, rejected }, named] = await Promise.all([
+  const [{ owners, linked, rejected }, named] = await Promise.all([
     lastfmScrobbleOwners(database, suggestions.map(lastfmName)),
     lastfmNameCandidates(database, suggestions),
   ])
-  const owned = await lastfmTracksById(database, [
-    ...new Set([...owners.values()].flatMap((ids) => [...ids])),
+  const recorded = await lastfmTracksById(database, [
+    ...new Set(
+      [...owners.values(), ...linked.values()].flatMap((ids) => [...ids]),
+    ),
   ])
   const byId = new Map(
-    [...owned, ...named].map((candidate) => [candidate.id, candidate]),
+    [...recorded, ...named].map((candidate) => [candidate.id, candidate]),
   )
-  const visibleNamed = named.filter((candidate) => !candidate.hidden)
+  const visibleNamed = named.filter(
+    (candidate) => !candidate.hidden && !lastfmOnly(candidate),
+  )
   const libraryMatch = matcherOf(
     visibleNamed.filter((candidate) => candidate.in_library),
   )
@@ -912,16 +963,25 @@ export async function mapLastfmSuggestions(
     const key = nameKey(lastfmName(suggestion))
     const artist = suggestion.artists[0] ?? ''
     const value = `${artist} – ${suggestion.title}`
-    const sourceIds = owners.get(key)
+    const ownerIds = owners.get(key) ?? new Set<string>()
+    const linkedIds = linked.get(key) ?? new Set<string>()
     let found: LastfmCandidate | undefined
     let basis: 'lastfm-scrobble' | 'track-name' = 'lastfm-scrobble'
-    if (sourceIds) {
-      // A hidden owner keeps the name to itself.
-      found = settleByDuration(
-        [...sourceIds].flatMap((id) => {
+    if (ownerIds.size || linkedIds.size) {
+      // A recorded name is not matched by name again, even when its tracks
+      // are hidden; a link the owner undid does not count.
+      const candidates = [...new Set([...ownerIds, ...linkedIds])].flatMap(
+        (id) => {
           const candidate = byId.get(id)
-          return candidate && !candidate.hidden ? [candidate] : []
-        }),
+          return candidate &&
+            !candidate.hidden &&
+            (ownerIds.has(id) || !rejected.get(key)?.has(id))
+            ? [candidate]
+            : []
+        },
+      )
+      found = settleByDuration(
+        preferredLinkedTracks(candidates, ownerIds),
         suggestion.durationSec,
       )
     } else {

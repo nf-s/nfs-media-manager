@@ -18,6 +18,7 @@ import { spotifyAlbumId } from '@/lib/spotify-api'
 import {
   createScrobbleTrackMatcher,
   createTrackAlbumMatcher,
+  isLastfmOnlyTrack,
 } from '@/lib/track-matching'
 
 const WRITE_BATCH = 1000
@@ -67,6 +68,12 @@ const LinkRowsSchema = z.array(
     strategy: TrackScrobbleLinkStrategySchema,
   }),
 )
+
+const lastfmOnly = (track: z.infer<typeof TrackRowsSchema>[number]) =>
+  isLastfmOnlyTrack({
+    sourceLabel: track.source_label,
+    listedAlbumIds: track.listed_album_ids,
+  })
 
 /** Library tracks with their titles, credited artists and album links. */
 export async function libraryTracks(database: Pick<typeof db, 'execute'>) {
@@ -144,10 +151,7 @@ export async function linkTracksToAlbums(batchId: string | null = null) {
       }),
     )
     const changes = tracks
-      .filter(
-        (track) =>
-          track.source_label !== 'lastfm' || track.listed_album_ids.length > 0,
-      )
+      .filter((track) => !lastfmOnly(track))
       .flatMap((track) => {
         if (
           track.strategy === 'album-track-list' &&
@@ -261,10 +265,7 @@ export async function writeScrobbleTrackLinks(
     : []
   const match = createScrobbleTrackMatcher(
     tracks
-      .filter(
-        (track) =>
-          track.source_label !== 'lastfm' || track.listed_album_ids.length > 0,
-      )
+      .filter((track) => !lastfmOnly(track))
       .flatMap((track) =>
         [...new Set([track.album_id, ...track.listed_album_ids])].map(
           (albumId) => ({
