@@ -20,8 +20,8 @@ export const suggestionPlaceLabels: Record<SuggestionPlace, string> = {
 
 /**
  * One similar album or track in a compact `List`. Its second line starts
- * with where it can be played, then `details` (artists, then the year or
- * length), followed by available genre badges. In the library the title
+ * with `details` (artists, then the year or length) and ends with where it
+ * can be played, followed by available genre badges. In the library the title
  * opens the item. The status can link to match evidence. External
  * suggestions have their service link beside the library action. Leave `play` out where
  * the suggestion cannot be played: its slot is kept so titles line up.
@@ -53,8 +53,8 @@ export function SuggestionRow({
       title={title}
       by={
         <>
+          {description && `${description} · `}
           {placeEvidence ?? suggestionPlaceLabels[place]}
-          {description && ` · ${description}`}
         </>
       }
       play={play}

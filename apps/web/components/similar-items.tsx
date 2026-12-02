@@ -842,9 +842,9 @@ export function SimilarRow(
         )
       }
       details={[
-        detailId && !inLibrary ? 'Outside library' : null,
         item.artists.join(', '),
         item.releaseDate?.slice(0, 4),
+        detailId && !inLibrary ? 'Outside library' : null,
       ]}
       placeEvidence={matchEvidence}
       badges={genres}

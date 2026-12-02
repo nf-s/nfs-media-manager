@@ -703,7 +703,7 @@
       ? `<span class="ds-pills" data-wrap role="group" aria-label="Genres">${s.genres.map((genre) => pill(genre, { static: true })).join('')}</span>`
       : ''
     const add = libraryAction(s.kind, s.title, { saved: linked })
-    const by = esc([SUGGESTION[s.state], s.by, s.meta].join(' · '))
+    const by = esc([s.by, s.meta, SUGGESTION[s.state]].join(' · '))
     // Only a library item has More: nothing else can join a playlist.
     const controls = playable ? play('row', { more: linked }) : '<span></span>'
     return `<div class="ds-row ds-suggestion" data-action${attrs({ 'data-state': o.state })}>${thumb(s)}<div class="ds-row-main">${title}<span class="ds-row-by">${by}</span>${badges}</div>${controls}<div class="ds-row-tags"></div><div class="ds-row-meta"></div><span class="ds-actions">${open}${add}</span></div>`

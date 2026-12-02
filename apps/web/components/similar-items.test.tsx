@@ -327,10 +327,10 @@ test('tracks default to Table and offer the same three views as Browse', () => {
 test('each suggestion says where it plays and links where it opens', () => {
   const html = body()
   assert.match(html, /4 from TIDAL · 1 in library · 1 on Spotify/)
-  assert.match(html, /In library · Example artist · 2023/)
-  assert.match(html, /On Spotify · Example artist · 2023/)
-  assert.match(html, /Not on Spotify · Example artist · 2023/)
-  assert.match(html, /Not looked up on Spotify · Example artist · 2023/)
+  assert.match(html, /Example artist · 2023 · In library</)
+  assert.match(html, /Example artist · 2023 · On Spotify</)
+  assert.match(html, /Example artist · 2023 · Not on Spotify</)
+  assert.match(html, /Example artist · 2023 · Not looked up on Spotify</)
   // The library title opens the library album; the others are text.
   assert.match(html, /href="[^"]*library-100001[^"]*"[^>]*>Library album</)
   assert.match(
@@ -349,7 +349,7 @@ test('each suggestion says where it plays and links where it opens', () => {
   // A suggestion that cannot be played keeps the play slot empty.
   assert.match(
     html,
-    /Not on Spotify · Example artist · 2023<\/span><\/div><span><\/span>/,
+    /Example artist · 2023 · Not on Spotify<\/span><\/div><span><\/span>/,
   )
 })
 
