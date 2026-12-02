@@ -53,7 +53,10 @@
     "queue:sonovault-track-names": "tsx scripts/queue-sonovault-track-names.ts",
     "queue:sonovault-albums": "tsx scripts/queue-sonovault-albums.ts",
     "backfill:sonovault-track-records": "tsx scripts/backfill-sonovault-track-records.ts",
-    "review:spotify-tracks": "tsx scripts/local-spotify-review/export.ts"
+    "review:spotify-tracks": "tsx scripts/local-spotify-review/export.ts",
+    "musicbrainz-local:build": "tsx scripts/musicbrainz-local/build.ts",
+    "musicbrainz-local:resolve": "tsx scripts/musicbrainz-local/resolve.ts",
+    "musicbrainz-local:verify": "tsx scripts/musicbrainz-local/verify.ts"
   },
   "devDependencies": {
     "@repo/eslint-config": "workspace:*",

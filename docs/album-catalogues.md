@@ -27,6 +27,8 @@ MusicBrainz uses a compact read-only index. Its published MBID index locates ind
 
 The 28 November 2026 build reads 2.57 GB of source Parquet and produces 6.53 GB (6.08 GiB) across 256 packs. The projection took about 16½ minutes with the inputs cached. Packing needs another 6.53 GB of local scratch space. The index covers 4.67 million public groups, 5.97 million editions, merged identifiers and 10.82 million candidate keys. A full refresh writes 256 packs and one manifest. PostgreSQL holds only the usual item evidence.
 
+A [local MusicBrainz database](musicbrainz-local-database.md), built from the full export, is the local source that later work reads MusicBrainz IDs, series and external IDs from. Nothing uses it yet, and the packs above remain the hosted reader.
+
 Each MusicBrainz album lookup reads one manifest. A key that hits requires two further range reads. In this build the sidecar range averages 398 KiB and the compressed record averages 222 bytes. Repeated keys within the album share the result. R2 Standard includes 10 GB-month of storage, 10 million reads and 1 million writes per account each month. At the published rate of US$0.015 per GB-month, one revision costs about US$0.10 per month if fully billable. Extra reads cost US$0.36 per million and extra writes US$4.50 per million, subject to billing-unit rounding. Egress is free. [Cloudflare R2 pricing](https://developers.cloudflare.com/r2/pricing/)
 
 ## Core artist and recording lookups

@@ -84,6 +84,17 @@ export const env = createEnv({
     LEGACY_SERVER_DATA_DIR: z.string().default('apps/server/data'),
     SCAN_DIR: z.string().optional(),
     MUSICBRAINZ_CATALOGUE_DIRECTORY: z.string().min(1).optional(),
+    MUSICBRAINZ_LOCAL_DATABASE_URL: z
+      .url()
+      .refine(
+        (value) =>
+          ['postgres:', 'postgresql:'].includes(new URL(value).protocol),
+        {
+          message:
+            'MUSICBRAINZ_LOCAL_DATABASE_URL must use postgres:// or postgresql://',
+        },
+      )
+      .optional(),
   },
   runtimeEnv: {
     RUNTIME_KIND: process.env.RUNTIME_KIND,
@@ -114,5 +125,6 @@ export const env = createEnv({
     SCAN_DIR: process.env.SCAN_DIR,
     MUSICBRAINZ_CATALOGUE_DIRECTORY:
       process.env.MUSICBRAINZ_CATALOGUE_DIRECTORY,
+    MUSICBRAINZ_LOCAL_DATABASE_URL: process.env.MUSICBRAINZ_LOCAL_DATABASE_URL,
   },
 })

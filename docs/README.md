@@ -45,6 +45,7 @@ Back up the database and encryption key before migrations or repair commands.
 - [Secondary tables](secondary-tables.md): shared sorting, column controls, styling and verification.
 - [Design system](design-system/README.md): the tokens, shared components and screens every interface change uses, how to view them, and how new interface is proposed and accepted.
 - [Job worker](job-worker.md)
+- [Local MusicBrainz database](musicbrainz-local-database.md): building a read-only PostgreSQL copy of the MusicBrainz export, its derived ID tables and the resolver that answers ID questions from it.
 - [Feature requirements](requirements/README.md) and [verification checklist](requirements/verification.md)
 
 Keep installation-specific notes and records out of this repository. Use only synthetic examples and screenshots in public documentation.
