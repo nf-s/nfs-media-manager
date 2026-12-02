@@ -799,7 +799,7 @@ export const MediaPluginManifestSchema = z
       if (
         limits.concurrentRequests ||
         limits.fixedWindow ||
-        limits.requestBudget?.period === 'day'
+        (limits.requestBudget?.period ?? 'hour') !== 'hour'
       ) {
         context.addIssue({
           code: 'custom',

@@ -68,6 +68,12 @@ export const ProviderRequestBudgetSchema = z.object({
 })
 export type ProviderRequestBudget = z.infer<typeof ProviderRequestBudgetSchema>
 
+/** A budget the owner sets in Providers: hourly or daily. */
+export const ProviderBudgetUpdateSchema = ProviderRequestBudgetSchema.extend({
+  period: z.enum(['hour', 'day']),
+})
+export type ProviderBudgetUpdate = z.infer<typeof ProviderBudgetUpdateSchema>
+
 export const ProviderBudgetStatusSchema = z.object({
   budget: ProviderRequestBudgetSchema,
   used: z.number().int().nonnegative(),

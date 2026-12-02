@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm'
 import {
-  ProviderRequestBudgetSchema,
-  type ProviderRequestBudget,
+  ProviderBudgetUpdateSchema,
+  type ProviderBudgetUpdate,
   type ProviderSecrets,
   type ProviderSummary,
 } from '@repo/schemas/provider'
@@ -30,10 +30,10 @@ import {
 
 export async function updateProviderBudget(
   providerId: string,
-  input: ProviderRequestBudget,
+  input: ProviderBudgetUpdate,
   userId: string | null,
 ) {
-  const budget = ProviderRequestBudgetSchema.parse(input)
+  const budget = ProviderBudgetUpdateSchema.parse(input)
   const provider = (await listProviderCatalog()).find(
     (item) => item.id === providerId,
   )

@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   ProviderBudgetStatusSchema,
-  ProviderRequestBudgetSchema,
+  ProviderBudgetUpdateSchema,
   type ProviderSummary,
 } from '@repo/schemas/provider'
 import { KeyValues, Section } from '@repo/ui/components/ds/facts'
@@ -64,7 +64,7 @@ function RequestBudgetForm({ provider }: { provider: ProviderSummary }) {
     setPeriod(savedPeriod)
     setLimit(savedLimit)
   }
-  const parsed = ProviderRequestBudgetSchema.safeParse({
+  const parsed = ProviderBudgetUpdateSchema.safeParse({
     period,
     limit: Number(limit),
   })
@@ -77,7 +77,7 @@ function RequestBudgetForm({ provider }: { provider: ProviderSummary }) {
         {
           method: 'PATCH',
           body: JSON.stringify(
-            ProviderRequestBudgetSchema.parse({ period, limit: Number(limit) }),
+            ProviderBudgetUpdateSchema.parse({ period, limit: Number(limit) }),
           ),
         },
       ),

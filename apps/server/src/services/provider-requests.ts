@@ -830,12 +830,17 @@ export async function protectProviderFromLocalResponse(
  * down, and records every failure as the gate does, so a rate limit or a
  * rejected sign-in stops the provider's requests on every path. A monthly
  * budget is allowed: each request is counted towards it but never refused by
- * it, so the budget leaves room for these requests.
+ * it, so the budget leaves room for these requests, and requests are spaced
+ * at least the manifest's `minTimeMs` apart within this process.
  *
  * `answeredStatuses` lists failed statuses whose response is returned instead,
  * unrecorded, for a provider whose error body says whether one account or the
  * whole app was refused. The caller must record any failure it reads there.
  */
+/** When each provider's latest direct request starts, for spacing. */
+const lastDirectStart = new Map<string, number>()
+const DIRECT_SPACING_HORIZON_MS = 60000
+
 export function createDirectProviderRequest(
   plugin: MediaProviderPlugin,
   answeredStatuses: readonly number[] = [],
@@ -854,13 +859,27 @@ export function createDirectProviderRequest(
   )
     throw new Error('Direct requests are not available with a request budget')
   const countsTowardBudget = limits.requestBudget !== undefined
+  // Spacing is shared by every direct requester of the provider in this process.
+  const paced = async () => {
+    const now = Date.now()
+    const previous = lastDirectStart.get(provider)
+    // A start far ahead of now means the clock went back; it no longer applies.
+    const after =
+      previous === undefined || previous > now + DIRECT_SPACING_HORIZON_MS
+        ? now
+        : previous + limits.minTimeMs
+    const start = Math.max(now, after)
+    lastDirectStart.set(provider, start)
+    if (start > now) await delay(start - now)
+  }
   const timeoutMs = RequestTimeoutSchema.parse(limits.requestTimeoutMs)
   let active = 0
   const waiting: (() => void)[] = []
   const send: MediaPluginTestContext['request'] = async (url, init) => {
     init?.signal?.throwIfAborted()
     const state = await openProviderState(provider)
-    if (countsTowardBudget)
+    if (countsTowardBudget) {
+      await paced()
       await db.insert(providerRequestEvent).values({
         id: randomUUID(),
         provider,
@@ -868,6 +887,7 @@ export function createDirectProviderRequest(
         requestClass:
           (init?.method ?? 'GET').toUpperCase() === 'GET' ? 'read' : 'write',
       })
+    }
     let response: Response
     let body: string
     let answered = false

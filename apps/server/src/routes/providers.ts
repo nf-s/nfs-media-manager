@@ -11,7 +11,7 @@ import {
   ProviderRequestSeriesSchema,
   ClearProviderCooldownSchema,
   ProviderSafetySchema,
-  ProviderRequestBudgetSchema,
+  ProviderBudgetUpdateSchema,
   ProviderBudgetStatusSchema,
   ProviderOverviewQuerySchema,
   ProviderOverviewSchema,
@@ -381,7 +381,7 @@ app.openapi(
       body: {
         required: true,
         content: {
-          'application/json': { schema: ProviderRequestBudgetSchema },
+          'application/json': { schema: ProviderBudgetUpdateSchema },
         },
       },
     },

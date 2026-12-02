@@ -790,4 +790,30 @@ describe('direct provider requests', () => {
       requestClass: 'write',
     })
   })
+
+  it('spaces requests under a monthly budget across requesters', async () => {
+    const starts: number[] = []
+    mocks.fetch.mockImplementation(async () => {
+      starts.push(Date.now())
+      return Response.json({ ok: true })
+    })
+    const fixture = plugin({
+      minTimeMs: 40,
+      requestBudget: { period: 'month', limit: 100 },
+    })
+    // Two requesters, as two scrobble flushes would create.
+    const first = createDirectProviderRequest(fixture)
+    const second = createDirectProviderRequest(fixture)
+    const sent = Promise.all([
+      first('https://provider.example.test/a'),
+      second('https://provider.example.test/b'),
+      first('https://provider.example.test/c'),
+    ])
+    await vi.advanceTimersByTimeAsync(200)
+    await sent
+    expect(starts).toHaveLength(3)
+    const sorted = [...starts].sort((left, right) => left - right)
+    expect((sorted[1] ?? 0) - (sorted[0] ?? 0)).toBeGreaterThanOrEqual(35)
+    expect((sorted[2] ?? 0) - (sorted[1] ?? 0)).toBeGreaterThanOrEqual(35)
+  })
 })
