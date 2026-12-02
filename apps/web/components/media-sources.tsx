@@ -24,14 +24,20 @@ import { KeyValues } from '@repo/ui/components/ds/facts'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { Pill, Pills } from '@repo/ui/components/ds/pill'
 import { Button } from '@repo/ui/components/ui/button'
-import { formatDateTime } from '@repo/ui/lib/format'
+import { formatDateTime, formatItemCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
+import { providerLabel } from '@/utils/field-provenance'
 import { IDENTIFIER_REQUIRED } from '@/utils/source-rows'
 import AlbumProviderDetails from './album-provider-details'
 import { useDetailView } from './detail-inspector-context'
 import { ListeningSources, useAlbumListening } from './album-listening'
 import { useMediaProvenance } from './field-provenance'
 import JsonTree from './json-tree'
+import {
+  MusicBrainzLocalIdTable,
+  musicBrainzLocalIdRow,
+  useMusicBrainzLocalIds,
+} from './musicbrainz-local-ids'
 import { useConfig } from './providers'
 import {
   IdentifierRow,
@@ -198,6 +204,8 @@ export default function MediaSources({
     onSaved,
   )
   const coreAddresses = musicBrainz.query.data?.coreProviderAddresses ?? []
+  const local = useMusicBrainzLocalIds(isAlbum ? item.id : undefined)
+  const localIds = local.data?.ids ?? []
   const focused =
     isAlbum && view.params.get('sourceField') === albumTagsSourceField
   const listening = useAlbumListening(item.id, '', isAlbum)
@@ -240,6 +248,7 @@ export default function MediaSources({
     ...details.map((detail) => detail.provider),
     ...collectionSources.map((source) => source.provider),
     ...relationshipSources.map((source) => source.provider),
+    ...localIds.map((id) => musicBrainzLocalIdRow(id.service)),
     ...(nfoPath ? ['nfo'] : []),
     // Scrobble names are matched under Last.fm.
     ...(isAlbum ? ['lastfm'] : []),
@@ -282,14 +291,30 @@ export default function MediaSources({
           ? 'NFO'
           : id === 'lastfm'
             ? 'Last.fm'
-            : serviceLinks.find((link) => link.provider === id)?.label || id)
+            : serviceLinks.find((link) => link.provider === id)?.label ||
+              providerLabel(id))
     const identifiers = mediaProviderIdentifiers(item, id, provider)
     const coreAddress = coreAddresses.find((address) => address.provider === id)
+    const rowLocalIds = localIds.filter(
+      (localId) => musicBrainzLocalIdRow(localId.service) === id,
+    )
+    const workingLocalIds = rowLocalIds.filter((localId) => localId.workingId)
+    // The working IDs open from the row; without one, a single value does.
+    const localLinks = (
+      workingLocalIds.length
+        ? workingLocalIds
+        : rowLocalIds.length === 1
+          ? rowLocalIds
+          : []
+    ).flatMap((localId) =>
+      localId.url ? [{ provider: id, label, url: localId.url }] : [],
+    )
     const changes =
       summary.data?.changes.filter((change) => change.provider === id) ?? []
     const links = [
       ...serviceLinks.filter((link) => link.provider === id),
       ...(coreAddress ? [{ provider: id, label, url: coreAddress.url }] : []),
+      ...localLinks,
       ...providerDetails.flatMap((detail) =>
         detail.url ? [{ provider: id, label, url: detail.url }] : [],
       ),
@@ -336,6 +361,17 @@ export default function MediaSources({
         title: 'Scrobble names',
         content: <ListeningSources albumId={item.id} data={scrobbles} />,
       })
+    if (rowLocalIds.length)
+      blocks.push({
+        title: 'From MusicBrainz',
+        content: (
+          <MusicBrainzLocalIdTable
+            label={label}
+            ids={rowLocalIds}
+            identified={local.data?.identified ?? null}
+          />
+        ),
+      })
     if (collections.length > 0)
       blocks.push({
         title: 'Collections',
@@ -364,10 +400,18 @@ export default function MediaSources({
       isAlbum && id === 'musicbrainz'
         ? musicBrainz.query.data?.coreImport?.groupId
         : undefined
+    const localIdentifier = workingLocalIds.length
+      ? workingLocalIds.map((localId) => localId.value).join(' · ')
+      : rowLocalIds.length === 1
+        ? rowLocalIds[0]?.value
+        : rowLocalIds.length
+          ? formatItemCount(rowLocalIds.length, { one: 'ID', other: 'IDs' })
+          : undefined
     const identifier =
       stored ||
       coreAddress?.externalId ||
       importGroup ||
+      localIdentifier ||
       (scrobbles
         ? scrobbleNamesSummary(
             scrobbles.sources.length,
@@ -428,7 +472,8 @@ export default function MediaSources({
             )
           : undefined,
       match:
-        (coreAddress || importGroup) && !source?.latestSnapshot
+        (coreAddress || importGroup || rowLocalIds.length) &&
+        !source?.latestSnapshot
           ? { state: 'never', label: 'ID known' }
           : scrobbles && !stored
             ? scrobbles.sources.length

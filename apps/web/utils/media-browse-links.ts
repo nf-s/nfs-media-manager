@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { AlbumListItem, FilmListItem } from '@repo/schemas/media'
+import { externalIdUrl } from '@repo/schemas/external-id-url'
 import { spotifyIdPattern } from '@repo/schemas/playback'
 import {
   AlbumRymUrlSchema,
@@ -7,6 +8,7 @@ import {
   isBlockedFilmReference,
 } from '@repo/schemas/provider-identification'
 import { albumSpotifyDestination } from './album-links'
+import { providerLabel } from './field-provenance'
 import { referenceRatingHref, safeRatingHref } from './provider-ratings'
 
 function albumReferenceLink(ref: AlbumListItem['providerReferences'][number]) {
@@ -39,6 +41,29 @@ function albumReferenceLink(ref: AlbumListItem['providerReferences'][number]) {
     return AlbumRymUrlSchema.safeParse(externalId).data
   if (provider === 'lastfm' && referenceType === 'url')
     return LastFmUrlSchema.safeParse(externalId).data
+  if (
+    referenceType === 'album' &&
+    (provider === 'applemusic' ||
+      provider === 'deezer' ||
+      provider === 'bandcamp')
+  )
+    return externalIdUrl({
+      service: provider,
+      kind: 'album',
+      value: externalId,
+    })
+}
+
+/** Service links an album's stored IDs open, for its header. */
+export function albumReferenceLinks(
+  references: AlbumListItem['providerReferences'],
+) {
+  return references.flatMap((ref) => {
+    const url = albumReferenceLink(ref)
+    return url
+      ? [{ provider: ref.provider, label: providerLabel(ref.provider), url }]
+      : []
+  })
 }
 
 export function mediaBrowseLinkCandidates(

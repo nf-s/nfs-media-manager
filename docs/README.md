@@ -46,7 +46,7 @@ Back up the database and encryption key before migrations or repair commands.
 - [Design system](design-system/README.md): the tokens, shared components and screens every interface change uses, how to view them, and how new interface is proposed and accepted.
 - [Job worker](job-worker.md)
 - [Local MusicBrainz database](musicbrainz-local-database.md): building a read-only PostgreSQL copy of the MusicBrainz export, its derived ID tables and the resolver that answers ID questions from it.
-- [MusicBrainz ID pass](musicbrainz-id-pass.md): identifying every album, track and artist on the local MusicBrainz database, the selection order for working IDs, what is stored, and the `plan`, `apply`, `status` and `revert` commands.
+- [MusicBrainz ID pass](musicbrainz-id-pass.md): identifying every album, track and artist on the local MusicBrainz database, the selection order for working IDs, what is stored, how Sources and the album header show it, and the `plan`, `apply`, `status` and `revert` commands.
 - [Feature requirements](requirements/README.md) and [verification checklist](requirements/verification.md)
 
 Keep installation-specific notes and records out of this repository. Use only synthetic examples and screenshots in public documentation.

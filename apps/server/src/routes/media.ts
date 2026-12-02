@@ -9,6 +9,7 @@ import {
   SourceSnapshotSchema,
 } from '@repo/schemas/media'
 import { JobSchema } from '@repo/schemas/job'
+import { MusicBrainzLocalIdentitiesSchema } from '@repo/schemas/musicbrainz-local-identities'
 import { MediaProvenanceSchema } from '@repo/schemas/provenance'
 import { authMiddleware } from '@/middlewares/auth'
 import {
@@ -27,6 +28,7 @@ import {
 } from '@/services/history'
 import { createRescrapeJob } from '@/services/jobs'
 import { getMediaProvenance } from '@/services/media-provenance'
+import { getMusicBrainzLocalIdentities } from '@/services/musicbrainz-local-identities'
 
 const MediaParams = z.object({ id: z.string().min(1).max(500) })
 const SourceParams = MediaParams.extend({
@@ -58,6 +60,32 @@ app.openapi(
     generateJsonResponse(
       c,
       await getMediaSources(c.req.valid('param').id),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/:id/musicbrainz-local-ids',
+    middleware: [authMiddleware()],
+    request: { params: MediaParams },
+    responses: {
+      ...protectedResponses,
+      200: json(
+        'External IDs the local MusicBrainz database holds for an album or track',
+        MusicBrainzLocalIdentitiesSchema,
+      ),
+      404: jsonErrorResponse('Album or track not found'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await getMusicBrainzLocalIdentities({
+        kind: 'media',
+        id: c.req.valid('param').id,
+      }),
       200,
     ),
 )

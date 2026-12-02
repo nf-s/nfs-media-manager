@@ -88,6 +88,7 @@ import {
   getDetailProviderLinks,
   type ProviderRating,
 } from '@/utils/provider-ratings'
+import { albumReferenceLinks } from '@/utils/media-browse-links'
 import { albumSpotifyDestination } from '@/utils/album-links'
 import MediaSources, { MediaEditHistory } from './media-sources'
 import { CatalogDiscoveries, CatalogLibraryAction } from './catalog-detail'
@@ -108,6 +109,7 @@ import { LibraryRecordChanges } from './library-changes'
 import { DetailLink } from './detail-link'
 import { FieldProvenance } from './field-provenance'
 import ServiceIconLinks, { serviceLinks } from './service-icon-links'
+import { musicBrainzUrl, useMusicBrainzLocalIds } from './musicbrainz-local-ids'
 import { AlbumHeaderPlay } from './detail-play'
 import { DetailMore } from './detail-more'
 import { ItemPlaylistsSection, useItemAddToPlaylist } from './item-playlists'
@@ -698,6 +700,9 @@ export default function MediaDetail({
   const subject = mediaType === 'album' ? 'album' : 'film'
   const record = detail.data
   usePlaceholderCrumb({ title: record ? '' : (placeholder?.title ?? '') })
+  const localIds = useMusicBrainzLocalIds(
+    mediaType === 'album' ? id : undefined,
+  )
   const item: MediaRow | undefined = record ?? placeholder
   if (!item)
     return (
@@ -730,10 +735,25 @@ export default function MediaDetail({
         ...baseFields.filter((field) => field.key !== browseMetric.field.key),
       ]
     : baseFields
+  const localMbid = localIds.data?.musicBrainz
   const providers = getDetailProviderLinks(
     browseFields,
     values,
-    item.links,
+    item.mediaType === 'album'
+      ? [
+          ...item.links,
+          ...albumReferenceLinks(item.providerReferences),
+          ...(localMbid
+            ? [
+                {
+                  provider: 'musicbrainz',
+                  label: 'MusicBrainz',
+                  url: musicBrainzUrl(localMbid.entityType, localMbid.mbid),
+                },
+              ]
+            : []),
+        ]
+      : item.links,
     item.mediaType === 'album' ? albumSpotifyDestination(item) : undefined,
     item.providerReferences,
     item.mediaType === 'album' ? albumHeadlineRatings : undefined,

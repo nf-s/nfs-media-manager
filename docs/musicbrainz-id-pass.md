@@ -193,6 +193,22 @@ These are stored in `musicbrainz_local_identity` and nowhere else:
 - everything for artists: the app keeps artist IDs in provider profiles and catalog identities, which claim and merge artists, so a pass row would bypass those rules;
 - `confirmed`, `conflict` and `kept` selections.
 
+## In the app
+
+`GET /api/v1/media/{id}/musicbrainz-local-ids` (`services/musicbrainz-local-identities.ts`, contract `packages/schemas/src/musicbrainz-local-identities.ts`) reads what the pass stored for an album or track. It sends no request to the local database, so it works on the hosted app. It returns:
+
+- `identified`: the entity the item was identified with, its match method and basis; null before the pass reached the item.
+- `ids`: one entry per distinct service, kind and value in `musicbrainz_local_identity`, with its address where one can be built (`externalIdUrl` in `packages/schemas/src/external-id-url.ts`), every entity that supplied it (type, MBID, relationship, whether the link has ended, export), and `workingId`: `library` when the library holds the value of its own, `pass` with the deciding step and supplying entity when the pass wrote it, null otherwise.
+- `musicBrainz`: for an album, a release group MBID, else a release MBID, from the library's references, a MusicBrainz Core match or the evidence.
+
+An album's **Sources** tab adds the IDs to the row of their service (barcodes and MBIDs under MusicBrainz), creating a row for a service the app has no provider for, such as Apple Music, Deezer or Bleep. The open row has a **From MusicBrainz** block: the entity the album was identified as, the export, and a table with one line per ID and supplying entity: the ID (linked to the service), Working ID (`Selected · <step>` or `Library's ID`), Supplied by (the release or release group, linked to MusicBrainz), Relationship, Ended and Type. The row's link opens the working ID, or the only ID when there is no working ID.
+
+The album **header** shows a service link for each album reference it can address (`albumReferenceLinks` in `apps/web/utils/media-browse-links.ts`), which includes the working IDs the pass wrote, and the MusicBrainz link whenever `musicBrainz` is set. A provider with a rating opens from its rating instead, as before.
+
+For example, an album "Example Album" identified only by its release group, whose one release links Spotify album `1111111111111111111111`, Apple Music album `100` and Bleep release `300`: Sources shows the Spotify and Apple Music rows with `Selected · Only value` and Bleep with no working ID (Bleep is evidence only), each supplied by that release; the header shows Spotify, Apple Music and MusicBrainz.
+
+Only allow-listed pairs record a selection, so an evidence-only service with several values shows them all with none marked. Track and artist Sources do not show these IDs yet; the route already answers for tracks.
+
 ## Guarantees
 
 - The pass never updates or deletes a row without its marker and never overwrites a native column that holds a value. An ID the library holds with [independent evidence](#independent-evidence) is never replaced or removed; see [what a revert cannot see](#what-a-revert-cannot-see) for the exception.
@@ -286,4 +302,6 @@ Counts are complete; each example list keeps at most 20 items. Unless stated, co
 
 - `apps/server/src/services/musicbrainz-id-pass/selection.test.ts`: identification rules and every step of both orders.
 - `apps/server/integration/musicbrainz-id-pass-resolve.integration.ts`: the resolver against the synthetic local database fixture.
+- `apps/server/integration/musicbrainz-local-identities.integration.ts`: the read route on synthetic albums (release-level links of an album known only by its release group, two candidates decided at different steps, an ended link).
+- `apps/server/src/lib/external-id-url.test.ts`: every address `externalIdUrl` builds parses back to the same ID; `apps/web/utils/media-browse-links.test.ts`: the header links for working IDs.
 - `apps/server/integration/musicbrainz-id-pass.integration.ts`: dry run, writes, lookups reading written IDs, a second run, revert, the task job, replacement, reverting a replacing run and the run it replaced, and IDs kept because the library also holds them.

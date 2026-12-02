@@ -77,6 +77,28 @@ const knownProviders: Record<string, string> = {
   imdb: 'IMDb',
   tidal: 'TIDAL',
   sonovault: 'Sonovault',
+  // Services the local MusicBrainz database links to.
+  applemusic: 'Apple Music',
+  deezer: 'Deezer',
+  bandcamp: 'Bandcamp',
+  amazon: 'Amazon',
+  amazonmusic: 'Amazon Music',
+  qobuz: 'Qobuz',
+  youtube: 'YouTube',
+  youtubemusic: 'YouTube Music',
+  soundcloud: 'SoundCloud',
+  beatport: 'Beatport',
+  bleep: 'Bleep',
+  boomkat: 'Boomkat',
+  junodownload: 'Juno Download',
+  traxsource: 'Traxsource',
+  allmusic: 'AllMusic',
+  genius: 'Genius',
+  whosampled: 'WhoSampled',
+  secondhandsongs: 'SecondHandSongs',
+  vgmdb: 'VGMdb',
+  wikidata: 'Wikidata',
+  wikipedia: 'Wikipedia',
 }
 
 /** A provider's display name from the catalog, a known name, or its ID. */
