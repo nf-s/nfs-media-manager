@@ -3,7 +3,6 @@ import { normalizedTagSql } from '@/lib/tag-sql'
 import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
-  SpotifyCodeMatchSchema,
   TidalSimilarItemSchema,
   TidalSimilarTrackSchema,
   normalizeSimilarGenres,
@@ -17,6 +16,10 @@ import { spotifyAlbumId } from '@/lib/spotify-api'
 import { spotifyCodeLookup } from '@/schemas/db'
 import { spotifyAlbumReleaseIds } from './album-library-tracks'
 import { codeKey, upcVariants } from './spotify-code-search'
+import {
+  coreSpotifyEvidence,
+  storedSpotifyCodeMatch,
+} from './similar-playback-match'
 import {
   albumTrackDurationExpression,
   isoTimestamp,
@@ -255,12 +258,7 @@ export async function libraryMembershipByTidalId(
 ) {
   if (!tidalIds.length) return collectMembership([])
   const ids = sql.param([...tidalIds])
-  const coreSpotify = sql`exists (select 1 from musicbrainz_core_match c
-    where c.media_item_id=m.id and c.status <> 'dismissed'
-      and c.evidence @> jsonb_build_object('identities', jsonb_build_array(
-        jsonb_build_object('provider', 'spotify', 'referenceType', ${kind}::text),
-        jsonb_build_object('provider', 'tidal', 'referenceType', ${kind}::text, 'externalId', r.external_id)
-      )))`
+  const coreSpotify = coreSpotifyEvidence(kind, sql`m.id`, sql`r.external_id`)
   const result =
     kind === 'track'
       ? await database.execute(sql`
@@ -390,7 +388,6 @@ export async function mapSuggestions(
       activeOwner?.conflict ||
       (suggestion.catalogCoreMatched && !exact)
     const lookup = key && !preventFallbackMatch ? lookups.get(key) : undefined
-    const spotify = SpotifyCodeMatchSchema.safeParse(lookup?.result)
     const tidal = byTidalId.visible.get(suggestion.tidalId)
     const code =
       key && !preventFallbackMatch ? byCode.items.get(key) : undefined
@@ -431,10 +428,7 @@ export async function mapSuggestions(
       missingLibraryTidalId: Boolean(library && !tidal),
       libraryMatch,
       ...(hiddenLibraryMatch ? { hiddenLibraryMatch: true } : {}),
-      spotify:
-        spotify.success && spotify.data.spotifyId === lookup?.spotifyId
-          ? spotify.data
-          : null,
+      spotify: storedSpotifyCodeMatch(lookup),
       spotifySource: lookup?.source ?? null,
       sonovaultResponseId:
         lookup?.source === 'sonovault' ? lookup.responseId : null,

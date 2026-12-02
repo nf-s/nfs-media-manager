@@ -60,74 +60,11 @@ async function openTrackSimilar(page: Page) {
   await page.getByRole('tab', { name: 'Similar', exact: true }).click()
 }
 
-test('playing a Similar track keeps the recommendations as the playback source', async ({
-  page,
-  isMobile,
-}) => {
-  const startedAfter = Date.now()
-  const recommendations = [
-    { id: '0000000000000000000601', title: 'First recommendation' },
-    { id: '0000000000000000000602', title: 'Second recommendation' },
-    { id: '0000000000000000000603', title: 'Third recommendation' },
-  ]
-  const { data } = await (
-    await page.request.get(`${webOrigin}/api/v1${similarSeedPath}`)
-  ).json()
-  const seed = TrackDetailSchema.parse(data)
-  if (!seed.spotifyTrackId) throw new Error('Preview track needs a Spotify ID')
-  const recordings = [
-    ...recommendations,
-    { id: seed.spotifyTrackId, title: seed.title },
-  ]
-  const recommendationUris = recommendations.map(
-    ({ id }) => `spotify:track:${id}`,
-  )
-  const seedUri = `spotify:track:${seed.spotifyTrackId}`
-  await page.route(
-    `${webOrigin}/api/v1/tidal/similar/tracks/${seed.id}`,
-    async (route) => {
-      const response = await route.fetch()
-      const payload = z
-        .object({
-          statusCode: z.number(),
-          message: z.string(),
-          data: TidalSimilarSchema,
-        })
-        .parse(await response.json())
-      await route.fulfill({
-        response,
-        json: {
-          ...payload,
-          data: {
-            ...payload.data,
-            items: recommendations.map(({ id, title }, index) => ({
-              tidalId: String(931000 + index),
-              title,
-              artists: ['Fixture artist'],
-              url: `https://tidal.com/browse/track/${931000 + index}`,
-              code: null,
-              version: null,
-              durationSec: 180,
-              releaseDate: null,
-              state: 'spotify',
-              library: null,
-              spotify: {
-                spotifyId: id,
-                title,
-                artists: ['Fixture artist'],
-                url: `https://open.spotify.com/track/${id}`,
-                albumName: null,
-                spotifyAlbumId: null,
-                artworkUrl: null,
-                durationSec: 180,
-                trackCount: null,
-              },
-            })),
-          },
-        },
-      })
-    },
-  )
+async function mockBrowserPlayback(
+  page: Page,
+  recordings: readonly { id: string; title: string }[],
+  { persistSession = true }: { persistSession?: boolean } = {},
+) {
   await page.addInitScript(() => {
     let connections = 0
     class FixturePlayer {
@@ -243,7 +180,7 @@ test('playing a Similar track keeps the recommendations as the playback source',
     const input = PlaybackSyncInputSchema.parse(route.request().postDataJSON())
     const changed = input.revision !== revision
     if (!changed && input.state !== undefined) {
-      saved = input.state
+      saved = persistSession ? input.state : null
       revision++
     }
     await route.fulfill({
@@ -265,7 +202,7 @@ test('playing a Similar track keeps the recommendations as the playback source',
       route.request().postDataJSON(),
     )
     if (input.revision === revision && input.state !== undefined) {
-      saved = input.state
+      saved = persistSession ? input.state : null
       revision++
     }
     await route.fulfill({
@@ -317,6 +254,81 @@ test('playing a Similar track keeps the recommendations as the playback source',
     await route.fulfill({ status: 204 })
     await reportDeviceTrack(uris[0], uris.slice(1))
   })
+  return { loadSdk, reportDeviceTrack, starts }
+}
+
+test('playing a Similar track keeps the recommendations as the playback source', async ({
+  page,
+  isMobile,
+}) => {
+  const startedAfter = Date.now()
+  const recommendations = [
+    { id: '0000000000000000000601', title: 'First recommendation' },
+    { id: '0000000000000000000602', title: 'Second recommendation' },
+    { id: '0000000000000000000603', title: 'Third recommendation' },
+  ]
+  const { data } = await (
+    await page.request.get(`${webOrigin}/api/v1${similarSeedPath}`)
+  ).json()
+  const seed = TrackDetailSchema.parse(data)
+  if (!seed.spotifyTrackId) throw new Error('Preview track needs a Spotify ID')
+  const recordings = [
+    ...recommendations,
+    { id: seed.spotifyTrackId, title: seed.title },
+  ]
+  const recommendationUris = recommendations.map(
+    ({ id }) => `spotify:track:${id}`,
+  )
+  const seedUri = `spotify:track:${seed.spotifyTrackId}`
+  await page.route(
+    `${webOrigin}/api/v1/tidal/similar/tracks/${seed.id}`,
+    async (route) => {
+      const response = await route.fetch()
+      const payload = z
+        .object({
+          statusCode: z.number(),
+          message: z.string(),
+          data: TidalSimilarSchema,
+        })
+        .parse(await response.json())
+      await route.fulfill({
+        response,
+        json: {
+          ...payload,
+          data: {
+            ...payload.data,
+            items: recommendations.map(({ id, title }, index) => ({
+              tidalId: String(931000 + index),
+              title,
+              artists: ['Fixture artist'],
+              url: `https://tidal.com/browse/track/${931000 + index}`,
+              code: null,
+              version: null,
+              durationSec: 180,
+              releaseDate: null,
+              state: 'spotify',
+              library: null,
+              spotify: {
+                spotifyId: id,
+                title,
+                artists: ['Fixture artist'],
+                url: `https://open.spotify.com/track/${id}`,
+                albumName: null,
+                spotifyAlbumId: null,
+                artworkUrl: null,
+                durationSec: 180,
+                trackCount: null,
+              },
+            })),
+          },
+        },
+      })
+    },
+  )
+  const { loadSdk, reportDeviceTrack, starts } = await mockBrowserPlayback(
+    page,
+    recordings,
+  )
   const panel = page.getByRole('tabpanel', { name: 'Similar', exact: true })
   const row = panel.getByRole('row', { name: /First recommendation/ })
   try {
@@ -480,6 +492,87 @@ test('playing a Similar track keeps the recommendations as the playback source',
       ]),
     )
   }).toPass()
+})
+
+test('the same shadow recording plays from Similar, Tracks Browse and track detail', async ({
+  page,
+  isMobile,
+}) => {
+  const title = 'Northbound Echo'
+  const response = await page.request.get(
+    `${webOrigin}/api/v1/tidal/similar${similarSeedPath}`,
+  )
+  expect(response.ok()).toBe(true)
+  const { data } = await response.json()
+  const recommendation = TidalSimilarSchema.parse(data).items.find(
+    (item) => item.title === title,
+  )
+  const track = recommendation?.track
+  const spotify = recommendation?.spotify
+  if (!track || !spotify)
+    throw new Error(
+      'Preview recommendation needs a catalog track and Spotify evidence',
+    )
+  expect(track.inLibrary).toBe(false)
+  expect(track.spotifyTrackId).toBeNull()
+  const shadowPath = `/tracks/${encodeURIComponent(track.id)}`
+  const uri = `spotify:track:${spotify.spotifyId}`
+  const { loadSdk, starts } = await mockBrowserPlayback(
+    page,
+    [{ id: spotify.spotifyId, title }],
+    { persistSession: false },
+  )
+  loadSdk()
+
+  const titleLink = page
+    .getByRole('link', { name: title, exact: true })
+    .and(page.locator(`[data-workspace-href="${shadowPath}"]`))
+  async function play(scope: Locator, attempt: number) {
+    if (!isMobile) await scope.hover()
+    const button = scope.getByRole('button', {
+      name: new RegExp(`^Play ${title}(?::|$)`),
+    })
+    await expect(button).toBeEnabled()
+    if (isMobile) await button.tap()
+    else await button.click()
+    await expect.poll(() => starts[attempt]?.[0]).toBe(uri)
+    await expect(
+      page
+        .locator('.player-dock .player-row')
+        .getByRole('button', { name: 'Pause', exact: true }),
+    ).toBeEnabled()
+  }
+
+  await test.step('Play the shadow in Similar', async () => {
+    await openTrackSimilar(page)
+    const row = page
+      .getByRole('tabpanel', { name: 'Similar', exact: true })
+      .getByRole('row', { name: new RegExp(title) })
+    await expect(row.locator(titleLink)).toBeVisible()
+    await play(row, 0)
+  })
+
+  // Use full navigations so each control starts playback on a fresh browser player.
+  await test.step('Find and play the same shadow in Tracks Browse', async () => {
+    const params = new URLSearchParams({
+      view: 'list',
+      libraryScope: 'all',
+      q: title,
+    })
+    await page.goto(`/tracks?${params}`)
+    const row = page.locator('.ds-row').filter({ has: titleLink })
+    await expect(row.locator(titleLink)).toBeVisible()
+    await play(row, 1)
+  })
+
+  await test.step('Play the same shadow from its detail header', async () => {
+    await page.goto(shadowPath)
+    const header = page.locator('.ds-detail-head')
+    await expect(
+      header.getByRole('heading', { name: title, exact: true }),
+    ).toBeVisible()
+    await play(header, 2)
+  })
 })
 
 test('Sources keeps the selected TIDAL edition and links the recommendation evidence', async ({

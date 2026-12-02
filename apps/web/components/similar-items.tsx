@@ -13,6 +13,7 @@ import {
   useMutationState,
   useQuery,
   useQueryClient,
+  type QueryClient,
 } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
 import {
@@ -61,6 +62,7 @@ import { formatCount, formatDate, formatItemCount } from '@repo/ui/lib/format'
 import { gridCardMin, type BrowseView } from '@/utils/media-grid'
 import { useNestedGridDensity } from '@/hooks/useGridDensity'
 import { fetchApiData } from '@/utils/api'
+import { pageItems, property } from '@/utils/detail-placeholder'
 import { trackDetailOptions } from '@/utils/detail-queries'
 import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
 import { invalidateManualMediaAddition } from '@/utils/manual-media-add'
@@ -132,6 +134,54 @@ function anyActive(similar: TidalSimilar | undefined) {
   )
 }
 
+function similarShadowRecordings(similar?: TidalSimilar) {
+  const recordings = new Map<string, string | null>()
+  for (const { code, spotify, track } of similar?.items ?? []) {
+    if (track && !track.inLibrary && !track.spotifyTrackId)
+      recordings.set(
+        track.id,
+        code && spotify ? `${code}/${spotify.spotifyId}` : null,
+      )
+  }
+  return recordings
+}
+
+/** Refreshes cached rows and details when a lookup changes their playable recording. */
+export function invalidateChangedSimilarPlayback(
+  client: QueryClient,
+  previous: TidalSimilar | undefined,
+  latest: TidalSimilar,
+) {
+  if (latest.kind !== 'track') return
+  const before = similarShadowRecordings(previous)
+  const after = similarShadowRecordings(latest)
+  const changed = new Set(
+    [...before.keys(), ...after.keys()].filter(
+      (id) => before.get(id) !== after.get(id),
+    ),
+  )
+  if (!changed.size) return
+  function staleRow(row: unknown) {
+    const id = property(row, 'id')
+    if (typeof id !== 'string' || !changed.has(id)) return false
+    if (previous) return true
+    const recording = property(row, 'playbackSpotifyTrackId')
+    const isrc = property(property(row, 'playbackMatch'), 'isrc')
+    return after.get(id) !== (recording ? `${isrc}/${recording}` : null)
+  }
+  return client.invalidateQueries({
+    predicate: ({ queryKey: [resource, view, ...rest], state }) =>
+      (resource === 'track' &&
+        rest.length === 0 &&
+        typeof view === 'string' &&
+        changed.has(view) &&
+        staleRow(state.data)) ||
+      (resource === 'tracks' &&
+        view === 'browse' &&
+        pageItems(state.data).some(staleRow)),
+  })
+}
+
 /** The item's similar albums or tracks, polled while a job is at work. */
 export function useTidalSimilar(
   kind: TidalSimilarKind,
@@ -141,10 +191,21 @@ export function useTidalSimilar(
   const { apiBaseUrl } = useConfig()
   return useQuery({
     queryKey: similarKey(kind, id),
-    queryFn: ({ signal }) =>
-      fetchApiData(apiBaseUrl, similarPath(kind, id), TidalSimilarSchema, {
-        signal,
-      }),
+    queryFn: async ({ client, queryKey, signal }) => {
+      const similar = await fetchApiData(
+        apiBaseUrl,
+        similarPath(kind, id),
+        TidalSimilarSchema,
+        { signal },
+      )
+      if (!signal.aborted)
+        void invalidateChangedSimilarPlayback(
+          client,
+          client.getQueryData<TidalSimilar>(queryKey),
+          similar,
+        )
+      return similar
+    },
     // A lookup elsewhere may have supplied the ISRC or a TIDAL track ID.
     staleTime: (query) =>
       kind === 'track' && query.state.data?.matched === false
@@ -168,7 +229,9 @@ export function useRefreshTidalSimilar(kind: TidalSimilarKind, id: string) {
     onSuccess: async (similar) => {
       const queryKey = similarKey(kind, id)
       await client.cancelQueries({ queryKey, exact: true })
+      const previous = client.getQueryData<TidalSimilar>(queryKey)
       client.setQueryData(queryKey, similar)
+      void invalidateChangedSimilarPlayback(client, previous, similar)
     },
   })
 }

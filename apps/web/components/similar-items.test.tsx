@@ -102,6 +102,97 @@ const similar = (values: Partial<TidalSimilar> = {}) =>
     ...values,
   })
 
+test('Similar playback changes invalidate only the affected Browse pages and track details', async () => {
+  const client = new QueryClient()
+  const id = 'shadow-track'
+  const withLookup = suggestion('100005', 'spotify', 'Shadow track')
+  assert.ok(withLookup.spotify)
+  const unmatched = TidalSimilarItemSchema.parse({
+    ...withLookup,
+    code: 'ZZAAA2600001',
+    state: 'unsearched',
+    spotify: null,
+    track: {
+      id,
+      title: withLookup.title,
+      inLibrary: false,
+      artworkUrl: null,
+      album: null,
+      albumName: null,
+      spotifyTrackId: null,
+      spotifyAlbumId: null,
+    },
+  })
+  const pending = similar({ kind: 'track', items: [unmatched] })
+  const matched = similar({
+    kind: 'track',
+    items: [{ ...unmatched, spotify: withLookup.spotify, state: 'spotify' }],
+  })
+  const unchanged = similar({ ...matched, lookupJob: job('succeeded') })
+  const replacement = similar({
+    kind: 'track',
+    items: [
+      {
+        ...unmatched,
+        state: 'spotify',
+        spotify: {
+          ...withLookup.spotify,
+          spotifyId: '0000000000000000000018',
+          url: 'https://open.spotify.com/track/0000000000000000000018',
+        },
+      },
+    ],
+  })
+  const affectedBrowse = ['tracks', 'browse', 'results', 1]
+  const otherBrowse = ['tracks', 'browse', 'results', 2]
+  const affectedDetail = ['track', id]
+  const otherDetail = ['track', 'other-track']
+  const trackHistory = ['track', id, 'listening-series']
+  function cacheRows() {
+    client.setQueryData(affectedBrowse, { items: [{ id }] })
+    client.setQueryData(otherBrowse, { items: [{ id: 'other-track' }] })
+    client.setQueryData(affectedDetail, { id })
+    client.setQueryData(otherDetail, { id: 'other-track' })
+    client.setQueryData(trackHistory, {})
+  }
+  const invalidated = (key: readonly (string | number)[]) =>
+    client.getQueryState(key)?.isInvalidated
+  try {
+    cacheRows()
+    await components.invalidateChangedSimilarPlayback(
+      client,
+      undefined,
+      matched,
+    )
+    assert.equal(invalidated(affectedBrowse), true)
+    assert.equal(invalidated(affectedDetail), true)
+    cacheRows()
+    await components.invalidateChangedSimilarPlayback(
+      client,
+      matched,
+      unchanged,
+    )
+    assert.equal(invalidated(affectedBrowse), false)
+    assert.equal(invalidated(affectedDetail), false)
+
+    for (const { previous, next } of [
+      { previous: pending, next: matched },
+      { previous: matched, next: replacement },
+      { previous: matched, next: pending },
+    ]) {
+      cacheRows()
+      await components.invalidateChangedSimilarPlayback(client, previous, next)
+      assert.equal(invalidated(affectedBrowse), true)
+      assert.equal(invalidated(affectedDetail), true)
+      assert.equal(invalidated(otherBrowse), false)
+      assert.equal(invalidated(otherDetail), false)
+      assert.equal(invalidated(trackHistory), false)
+    }
+  } finally {
+    client.clear()
+  }
+})
+
 function render(element: React.ReactNode, client = new QueryClient()) {
   try {
     return renderToStaticMarkup(

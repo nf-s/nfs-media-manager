@@ -72,7 +72,7 @@ export type LibraryTrackSource = Pick<
   'spotifyTrackId' | 'title' | 'artists' | 'album' | 'albumName' | 'artworkUrl'
 > &
   Partial<
-    Pick<TrackListItem, 'id' | 'artistCredits'> &
+    Pick<TrackListItem, 'id' | 'artistCredits' | 'playbackSpotifyTrackId'> &
       Pick<TrackDetail, 'spotifyAlbumId'>
   >
 
@@ -143,10 +143,13 @@ export function trackPlayable(
 export function libraryTrackPlayable(
   track: LibraryTrackSource,
 ): PlayableItem | null {
-  const uri = spotifyTrackUri(track.spotifyTrackId)
+  const nativeUri = spotifyTrackUri(track.spotifyTrackId)
+  const uri = nativeUri ?? spotifyTrackUri(track.playbackSpotifyTrackId)
   if (!uri) return null
   const albumUri =
-    track.spotifyAlbumId && spotifyIdPattern.test(track.spotifyAlbumId)
+    nativeUri &&
+    track.spotifyAlbumId &&
+    spotifyIdPattern.test(track.spotifyAlbumId)
       ? `spotify:album:${track.spotifyAlbumId}`
       : undefined
   return {

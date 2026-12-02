@@ -571,3 +571,55 @@ it('reads distinct track appearances through canonical addresses in one statemen
     ],
   })
 })
+
+it('resolves shadow playback for a page in one indexed read', async () => {
+  // Fifty saved Similar lists of twenty shadow tracks. Only the displayed
+  // page needs its recording codes and cached Spotify results.
+  await pool.query(`
+    insert into media_item (id, slug, media_type, title, in_library)
+    select 'play-track-' || n, 'play-track-' || n, 'track', 'Fixture recording ' || n, false
+    from generate_series(1, 1000) n;
+    insert into library_track (media_item_id) select 'play-track-' || n from generate_series(1, 1000) n;
+    insert into media_item (id, slug, media_type, title)
+    select 'play-seed-' || n, 'play-seed-' || n, 'track', 'Fixture seed ' || n from generate_series(0, 49) n;
+    insert into provider_reference (id, media_item_id, provider, reference_type, external_id)
+    select 'play-ref-' || n, 'play-track-' || n, 'tidal', 'track', n::text
+    from generate_series(1, 1000) n;
+    insert into catalog_observation (id, media_item_id, target_kind, target_id, provider,
+      operation, subject_kind, subject_id)
+    select 'play-origin-' || n, 'play-track-' || n, 'track', 'play-track-' || n,
+      'tidal', 'similar', 'track', 'play-seed-' || ((n - 1) / 20) from generate_series(1, 1000) n;
+    insert into tidal_similar (media_item_id, kind, items, read_at)
+    select 'play-seed-' || ((n - 1) / 20), 'track', jsonb_agg(jsonb_build_object(
+      'tidalId', n::text, 'code', 'QZFIX' || lpad(n::text, 7, '0')) order by n), now()
+    from generate_series(1, 1000) n group by (n - 1) / 20;
+    insert into spotify_code_lookup (code_type, code, spotify_id, result, searched_at)
+    select 'isrc', 'QZFIX' || lpad(n::text, 7, '0'), lpad(n::text, 22, '0'),
+      jsonb_build_object('spotifyId', lpad(n::text, 22, '0'), 'url', 'https://example.test/' || n,
+        'title', 'Fixture recording', 'artists', jsonb_build_array('Fixture'),
+        'albumName', null, 'spotifyAlbumId', null, 'artworkUrl', null,
+        'durationSec', 180, 'trackCount', null), now() from generate_series(1, 1000) n;
+  `)
+  for (const table of [
+    'catalog_observation',
+    'provider_reference',
+    'tidal_similar',
+    'spotify_code_lookup',
+  ])
+    await pool.query(`vacuum analyze ${table}`)
+  const { shadowTrackPlaybackMatches } =
+    await import('@/services/similar-playback-match')
+  const matches = await checkBudget(
+    'Shadow playback matches for a page',
+    850,
+    1,
+    () =>
+      shadowTrackPlaybackMatches(
+        Array.from({ length: 25 }, (_, i) => `play-track-${i + 1}`),
+      ),
+  )
+  expect(matches.size).toBe(25)
+  expect(matches.get('play-track-25')?.playbackSpotifyTrackId).toBe(
+    '25'.padStart(22, '0'),
+  )
+})

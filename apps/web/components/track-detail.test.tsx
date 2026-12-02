@@ -455,6 +455,43 @@ test('Sources offers Spotify search on uncovered tracks and opens a verified alt
   assert.doesNotMatch(alternate, />Search Spotify<\/button>/)
 })
 
+test('Spotify Sources opens the exact playback recording and its saved match evidence', () => {
+  const spotifyId = '1234567890ABCDEFGHIJKL'
+  const isrc = 'ZZAAA2600001'
+  const historical = { source: 'spotify', isrc }
+  const withReceipt = {
+    source: 'sonovault',
+    isrc,
+    jobId: 'playback-lookup',
+    responseId: 'lookup-response',
+  }
+  for (const evidence of [historical, withReceipt]) {
+    const track = TrackDetailSchema.parse({
+      ...scrobbled,
+      inLibrary: false,
+      spotifyTrackId: null,
+      playbackSpotifyTrackId: spotifyId,
+      playbackMatch: evidence,
+    })
+    const html = render(track, 'sourceProvider=spotify', 'sources')
+    assert.match(html, />Playback match</)
+    assert.match(html, /<h4>Playback evidence<\/h4>/)
+    assert.match(html, /ZZAAA2600001<\/span> matched by (Spotify|Sonovault)/)
+    assert.match(
+      html,
+      /href="https:\/\/open\.spotify\.com\/track\/1234567890ABCDEFGHIJKL"/,
+    )
+    if ('jobId' in evidence)
+      assert.match(
+        html,
+        /href="\/jobs\/playback-lookup\?tab=data&amp;jobResponse=lookup-response"/,
+      )
+    else assert.doesNotMatch(html, /Open response|Open job data/)
+    assert.match(html, />Search Spotify<\/button>/)
+    assert.doesNotMatch(html, />Unmatched</)
+  }
+})
+
 const completedSearch = SpotifyTrackSearchJobSchema.parse({
   jobId: 'fixture-search',
   status: 'succeeded',

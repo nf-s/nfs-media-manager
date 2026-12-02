@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { libraryTrackPlayable } from '@repo/schemas/playback-items'
 import type { SpotifyCodeMatch, TidalSuggestion } from '@repo/schemas/tidal'
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
@@ -452,6 +453,115 @@ it('keeps a Sonovault Spotify claim separate from the library identity', async (
     },
   })
   expect(request).not.toHaveBeenCalled()
+})
+
+it('plays a shadow recommendation from Browse and its detail using the same cached recording as Similar', async () => {
+  const code = 'QZFX22800015'
+  const suggestion = trackSuggestion('205', code)
+  const olderSeed = 'fixture-earlier-recommendation-list'
+  await db.insert(schema.mediaItem).values({
+    id: olderSeed,
+    mediaType: 'track',
+    slug: olderSeed,
+    title: 'Earlier seed',
+  })
+  await db.insert(schema.libraryTrack).values({ mediaItemId: olderSeed })
+  const original = { ...suggestion, code: isrc }
+  const id = await db.transaction((tx) =>
+    observeTidalSuggestion(tx, 'track', original, {
+      operation: 'similar',
+      key: olderSeed,
+      subjectKind: 'track',
+      subjectId: olderSeed,
+      position: 5,
+    }),
+  )
+  await db.insert(schema.tidalSimilar).values({
+    mediaItemId: olderSeed,
+    kind: 'track',
+    readAt: new Date(addedBefore.getTime() - 1000),
+    items: [{ ...original, catalogMediaItemId: id }],
+  })
+  expect(
+    await db.transaction((tx) =>
+      observeTidalSuggestion(tx, 'track', suggestion, {
+        operation: 'similar',
+        key: trackId,
+        subjectKind: 'track',
+        subjectId: trackId,
+        position: 5,
+      }),
+    ),
+  ).toBe(id)
+  const source = await db.query.tidalSimilar.findFirst({
+    where: eq(schema.tidalSimilar.mediaItemId, trackId),
+  })
+  await db
+    .update(schema.tidalSimilar)
+    .set({
+      items: [
+        ...(source?.items ?? []),
+        { ...suggestion, catalogMediaItemId: id },
+      ],
+    })
+    .where(eq(schema.tidalSimilar.mediaItemId, trackId))
+  const match = {
+    ...spotifyMatch('track'),
+    spotifyId: '0000000000000000000205',
+    url: 'https://open.spotify.com/track/0000000000000000000205',
+  }
+  await db.insert(schema.spotifyCodeLookup).values({
+    codeType: 'isrc',
+    code,
+    source: 'sonovault',
+    spotifyId: match.spotifyId,
+    result: match,
+    searchedAt: addedBefore,
+  })
+  const similar = (
+    await getTidalSimilar({ kind: 'tracks', id: trackId })
+  ).items.find((item) => item.tidalId === suggestion.tidalId)
+  expect(similar?.spotify?.spotifyId).toBe(match.spotifyId)
+  const [row] = await loadTracks([id])
+  const detail = await getTrackDetail(id)
+  for (const item of [row, detail]) {
+    expect(item).toMatchObject({
+      inLibrary: false,
+      spotifyTrackId: null,
+      spotifyMatch: 'unmatched',
+      playbackMatch: { isrc: code, source: 'sonovault' },
+    })
+    expect(item && libraryTrackPlayable(item)?.uri).toBe(
+      `spotify:track:${match.spotifyId}`,
+    )
+  }
+  const alternateId = 'fixture-other-tidal-edition'
+  await db.insert(schema.providerReference).values({
+    id: alternateId,
+    mediaItemId: id,
+    provider: 'tidal',
+    referenceType: 'track',
+    externalId: '206',
+    metadata: { code },
+  })
+  async function browsePlayable() {
+    const [item] = await loadTracks([id])
+    return item && libraryTrackPlayable(item)
+  }
+  expect((await browsePlayable())?.uri).toBe(`spotify:track:${match.spotifyId}`)
+  await db
+    .update(schema.providerReference)
+    .set({ metadata: { code: 'QZFX22800016' } })
+    .where(eq(schema.providerReference.id, alternateId))
+  expect(await browsePlayable()).toBeNull()
+  await db
+    .delete(schema.providerReference)
+    .where(eq(schema.providerReference.id, alternateId))
+  expect((await browsePlayable())?.uri).toBe(`spotify:track:${match.spotifyId}`)
+  await db
+    .delete(schema.spotifyCodeLookup)
+    .where(eq(schema.spotifyCodeLookup.code, code))
+  expect(await browsePlayable()).toBeNull()
 })
 
 it('leaves a hidden suggestion hidden', async () => {

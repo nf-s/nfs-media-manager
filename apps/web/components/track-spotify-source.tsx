@@ -88,6 +88,10 @@ export function TrackSpotifySource({
   )
   const direct = Boolean(spotifyTrackUri(item.spotifyTrackId))
   const alternate = item.spotifyAlternate
+  const playback =
+    !direct && item.playbackSpotifyTrackId && item.playbackMatch
+      ? { id: item.playbackSpotifyTrackId, ...item.playbackMatch }
+      : null
   const needsMatch = !direct && !alternate
   const savedResults = spotifyTrackSearchSavedResults(search.data)
   const hasCandidates = savedResults.length > 0
@@ -118,9 +122,11 @@ export function TrackSpotifySource({
       : jobTime
   const label = direct
     ? trackSpotifyMatchLabels[item.spotifyMatch]
-    : alternate
-      ? 'Other Spotify version'
-      : trackSpotifyMatchLabels.unmatched
+    : playback
+      ? 'Playback match'
+      : alternate
+        ? 'Other Spotify version'
+        : trackSpotifyMatchLabels.unmatched
   return (
     <>
       <SourceRow
@@ -139,9 +145,13 @@ export function TrackSpotifySource({
           />
         }
         match={
-          <Status state={needsMatch ? 'attention' : 'done'}>{label}</Status>
+          <Status state={needsMatch && !playback ? 'attention' : 'done'}>
+            {label}
+          </Status>
         }
-        identifier={direct ? item.spotifyTrackId : alternate?.identifier}
+        identifier={
+          direct ? item.spotifyTrackId : (playback?.id ?? alternate?.identifier)
+        }
         when={
           time && (
             <time dateTime={time} title={formatDateTime(time)}>
@@ -181,6 +191,37 @@ export function TrackSpotifySource({
           </>
         }
       >
+        {open && playback && (
+          <SourceBlock title="Playback evidence">
+            ISRC <span className="ds-mono">{playback.isrc}</span> matched by{' '}
+            {playback.source === 'spotify' ? 'Spotify' : 'Sonovault'}
+            {' · '}
+            <a
+              href={`https://open.spotify.com/track/${playback.id}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Open Spotify recording
+            </a>
+            {playback.jobId && (
+              <>
+                {' · '}
+                <DetailLink
+                  kind="job"
+                  id={playback.jobId}
+                  tab="data"
+                  view={
+                    playback.responseId
+                      ? { jobResponse: playback.responseId }
+                      : undefined
+                  }
+                >
+                  {playback.responseId ? 'Open response' : 'Open job data'}
+                </DetailLink>
+              </>
+            )}
+          </SourceBlock>
+        )}
         {open && !direct && hasCandidates ? (
           <SourceBlock title="Saved Spotify matches">
             {savedResults.map(({ receipt, searchedAt, candidates }, index) => (
@@ -207,11 +248,11 @@ export function TrackSpotifySource({
               </div>
             ))}
           </SourceBlock>
-        ) : (
+        ) : !playback ? (
           <SourceBlock title="Spotify match">
             {matchNote(item, job, acceptedInteractive)}
           </SourceBlock>
-        )}
+        ) : null}
         {open && (
           <SourceBlock title="Response history">
             <SourceHistory

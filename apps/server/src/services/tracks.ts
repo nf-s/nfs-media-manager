@@ -56,6 +56,7 @@ import {
 import { trackSpotifyAlternate, type RecordingGroup } from './recording-groups'
 import { refreshTrackAddedDates } from './spotify-playlists'
 import { getLastfmTrackNames } from './lastfm-track-names'
+import { shadowTrackPlaybackMatches } from './similar-playback-match'
 import {
   lockLibraryTrackWrites,
   removeOrphanTracks,
@@ -249,6 +250,15 @@ async function loadTrackItems(
         where lt.media_item_id = ${pageIds}`)
     ).rows,
   )
+  const shadowPlayback = await shadowTrackPlaybackMatches(
+    rows.flatMap((row) =>
+      !row.in_library &&
+      !row.spotify_track_id &&
+      row.providers.includes('tidal')
+        ? [row.id]
+        : [],
+    ),
+  )
   return rows.map((row) => {
     const spotifyTrackId = row.spotify_track_id
     const links = trackBrowseLinks(providers, row.link_targets, spotifyTrackId)
@@ -283,6 +293,7 @@ async function loadTrackItems(
       lastfmScrobbles: row.lastfm_scrobbles,
       dateAdded: row.in_library ? row.date_added : null,
       spotifyTrackId,
+      ...shadowPlayback.get(row.id),
       spotifyAlbumId: row.spotify_album_id
         ? spotifyAlbumId(row.spotify_album_id)
         : null,

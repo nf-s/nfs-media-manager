@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { CatalogScopeQuerySchema } from './catalog'
 import { musicDisplayTags } from './music-tags'
 import { CamelotKeySchema, KeyNotationSchema } from './musical-keys'
+import { spotifyIdPattern } from './playback'
 import {
   BrowseFilterSchema,
   BrowseKeySchema,
@@ -202,6 +203,16 @@ export const TrackListItemSchema = z.object({
   lastfmScrobbles: z.number().int().nonnegative().nullable().default(null),
   dateAdded: z.string().nullable(),
   spotifyTrackId: z.string().nullable(),
+  /** A cached recording for playback when this edition has no native Spotify ID. */
+  playbackSpotifyTrackId: z.string().regex(spotifyIdPattern).optional(),
+  playbackMatch: z
+    .object({
+      isrc: z.string(),
+      source: z.enum(['spotify', 'sonovault']),
+      jobId: z.string().optional(),
+      responseId: z.string().optional(),
+    })
+    .optional(),
   /** The recorded Spotify release, including releases outside the library. */
   spotifyAlbumId: z.string().nullable().default(null),
   /** Required evidence for the effective ID; never inferred from listening links. */
