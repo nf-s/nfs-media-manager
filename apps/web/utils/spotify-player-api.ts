@@ -118,13 +118,15 @@ function catalogTrack(value: unknown): PlaybackCatalogItem | null {
 const QueueItemSchema = z
   .object({
     uri: z.string().min(1),
+    name: z.string().optional(),
     linked_from: SpotifyLinkedTrackSchema,
   })
   .passthrough()
-  .transform(({ uri, linked_from, ...item }) => ({
+  .transform(({ uri, name, linked_from, ...item }) => ({
     uri,
+    name: name ?? '',
     linkedFromUri: linked_from,
-    catalog: catalogTrack({ ...item, uri }),
+    catalog: catalogTrack({ ...item, uri, name }),
   }))
 const QueueSchema = z.object({
   currently_playing: QueueItemSchema.nullable(),
@@ -380,7 +382,8 @@ export function createPlayerApi(
       const playable = ({
         uri,
         linkedFromUri,
-      }: NonNullable<typeof current>) => ({ uri, linkedFromUri })
+        name,
+      }: NonNullable<typeof current>) => ({ uri, linkedFromUri, name })
       return {
         current: current ? playable(current) : null,
         upcoming: upcoming.map(playable),

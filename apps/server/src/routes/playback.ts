@@ -3,6 +3,8 @@ import { bodyLimit } from 'hono/body-limit'
 import { createMiddleware } from 'hono/factory'
 import {
   ConnectLeaveInputSchema,
+  ConnectLeftoversInputSchema,
+  ConnectLeftoversResultSchema,
   PlaybackCatalogInputSchema,
   PlaybackCatalogResultSchema,
   PlaybackReleaseInputSchema,
@@ -38,6 +40,7 @@ import {
   readUserPlaybackDiagnostics,
   releaseUserPlayback,
   syncUserPlayback,
+  takeUserConnectLeftovers,
 } from '@/services/playback-session-store'
 
 const browserSession = authMiddleware({ sessionOnly: true })
@@ -259,6 +262,48 @@ app.openapi(
     )
     return c.body(null, 204)
   },
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/connect/leftovers',
+    security: ownerSessionSecurity,
+    middleware: [browserSession, sameOrigin, connectLeaveBodyLimit],
+    request: {
+      body: {
+        required: true,
+        content: {
+          'application/json': { schema: ConnectLeftoversInputSchema },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description:
+          "End the running Spotify Connect queue for a new start and take the tracks this app left in Spotify's queue",
+        content: {
+          'application/json': {
+            schema: createResponseSchema(ConnectLeftoversResultSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Owner browser session required'),
+      403: jsonErrorResponse('Forbidden'),
+      413: jsonErrorResponse('Spotify Connect request exceeds the size limit'),
+      422: validationErrorResponse,
+      503: jsonErrorResponse('Playback sessions unavailable'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await takeUserConnectLeftovers(
+        requireBrowserSession(c).user.id,
+        c.req.valid('json'),
+      ),
+      200,
+    ),
 )
 
 app.openapi(

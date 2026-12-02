@@ -14,6 +14,10 @@ import {
   type PlaybackSessionRecord,
 } from '@/services/playback-session'
 import { createMemoryPlaybackSessions } from '@/services/playback-session-store'
+import {
+  emptyConnectJournal,
+  type ConnectJournal,
+} from '@/services/spotify-connect-queue'
 
 function savedConnect(run: string): SavedPlayback {
   return {
@@ -29,6 +33,36 @@ function savedConnect(run: string): SavedPlayback {
         volume: null,
       },
     },
+  }
+}
+
+/** A run's journal after it added these tracks to Spotify's queue. */
+function queuedJournal(
+  run: string,
+  queued: string[],
+  unconfirmed?: string,
+): ConnectJournal {
+  const occurrence = (title: string): ConnectJournal['native'][number] => ({
+    item: {
+      kind: 'track',
+      uri: `spotify:track:${title}`,
+      title,
+      artist: 'Example Artist',
+      albumId: null,
+      albumTitle: 'Example Album',
+      artworkUrl: null,
+      trackCount: null,
+    },
+    origin: { kind: 'context' },
+    last: true,
+  })
+  return {
+    ...emptyConnectJournal(),
+    run,
+    native: queued.map(occurrence),
+    pending: unconfirmed
+      ? { occurrence: occurrence(unconfirmed), at: 1000, accepted: false }
+      : null,
   }
 }
 
@@ -425,6 +459,84 @@ describe('createMemoryPlaybackSessions', () => {
     const restored = await sessions.sync(user, input(second))
     expect(restored.state?.connectRun).toBe('next-run')
     await sessions.leaveConnect(user, { run: 'next-run' })
+  })
+
+  it('hands a new start what ended Connect queues left in Spotify’s queue, once', async () => {
+    const reconciled: string[] = []
+    const reconcile =
+      vi.fn<NonNullable<Parameters<typeof createMemoryPlaybackSessions>[1]>>()
+    reconcile.mockImplementation(async (_userId, state, _journal, commit) => {
+      const run = state.connectRun
+      if (!run) return null
+      if (run === 'first-run')
+        await commit(state, queuedJournal(run, ['One', 'Two']))
+      if (run === 'next-run') {
+        await commit(state, queuedJournal(run, ['Three'], 'Four'))
+        // The server stops running this queue itself.
+        await commit(
+          { ...state, connectRun: undefined, session: null },
+          emptyConnectJournal(),
+          'unknown-track',
+        )
+      }
+      if (run === 'third-run') await commit(state, queuedJournal(run, ['Five']))
+      reconciled.push(run)
+      return null
+    })
+    const user = 'fixture-user'
+    const sessions = createMemoryPlaybackSessions(() => 1000, reconcile)
+    await sessions.sync(
+      user,
+      input(first, { state: savedConnect('first-run') }),
+    )
+    await vi.waitFor(() => expect(reconciled).toEqual(['first-run']))
+    // A start the page saves replaces the first queue.
+    await sessions.sync(
+      user,
+      input(first, { revision: 1, state: savedConnect('next-run') }),
+    )
+    await vi.waitFor(() => expect(reconciled).toHaveLength(2))
+    expect((await sessions.readDiagnostics(user)).events).toEqual([
+      expect.objectContaining({
+        stage: 'connect',
+        target: 'spotify',
+        reason: 'unknown-track',
+      }),
+    ])
+    await sessions.sync(
+      user,
+      input(first, { revision: 3, state: savedConnect('third-run') }),
+    )
+    await vi.waitFor(() => expect(reconciled).toHaveLength(3))
+
+    const taken = await sessions.takeConnectLeftovers(user, {
+      run: 'unsaved-run',
+    })
+    expect(taken.tracks.map(({ title }) => title)).toEqual([
+      'One',
+      'Two',
+      'Three',
+      'Four',
+      'Five',
+    ])
+    expect(taken.tracks[0]).toEqual({ uri: 'spotify:track:One', title: 'One' })
+    // The running queue ended, and neither it nor the unsaved start returns.
+    for (const run of ['third-run', 'unsaved-run'])
+      expect(
+        await sessions.sync(
+          user,
+          input(first, { revision: 5, state: savedConnect(run) }),
+        ),
+      ).toMatchObject({ revision: 5, state: null })
+    expect(await sessions.takeConnectLeftovers(user, {})).toEqual({
+      tracks: [],
+    })
+    expect(
+      await sessions.sync(
+        user,
+        input(first, { revision: 5, state: savedConnect('new-run') }),
+      ),
+    ).toMatchObject({ revision: 6, changed: false })
   })
 
   it('keeps one session per user', async () => {

@@ -7,6 +7,7 @@ import {
   CloudDispatchStatusSchema,
 } from '@repo/schemas/job'
 import {
+  ConnectLeftoversResultSchema,
   PlaybackReleaseResultSchema,
   PlaybackSyncResultSchema,
 } from '@repo/schemas/playback'
@@ -271,6 +272,12 @@ export default {
                   leaveConnect: async (userId, input) =>
                     bindings.PLAYBACK_SESSIONS.getByName(userId).leaveConnect(
                       input,
+                    ),
+                  takeConnectLeftovers: async (userId, input) =>
+                    ConnectLeftoversResultSchema.parse(
+                      await bindings.PLAYBACK_SESSIONS.getByName(
+                        userId,
+                      ).takeConnectLeftovers(input),
                     ),
                   appendDiagnostics: async (userId, input) =>
                     bindings.PLAYBACK_SESSIONS.getByName(

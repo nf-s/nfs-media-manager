@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import type { SavedPlayback } from '@repo/schemas/playback'
+import type { PlayableItem, SavedPlayback } from '@repo/schemas/playback'
 import { PlaybackSessionStore } from './playback-session-store'
 import {
   emptyConnectJournal,
@@ -22,11 +22,18 @@ vi.mock('@/services/spotify-connect-queue', async (original) => ({
   runConnectQueue: reconcile,
 }))
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.restoreAllMocks()
+  reconcile.mockReset()
+})
 
-it('restores a Connect journal larger than a single storage value after eviction', async () => {
-  let now = 1000
-  vi.spyOn(Date, 'now').mockImplementation(() => now)
+const account = 'fixture-account'
+const client = { clientId: 'fixture-client', clientName: 'Browser' }
+
+/** One account's storage, kept while its object is evicted and reopened. */
+function durableObject() {
+  const clock = { now: 1000 }
+  vi.spyOn(Date, 'now').mockImplementation(() => clock.now)
   let alarm: number | null = null
   const values = new Map<string, unknown>()
   const valuesStore = {
@@ -64,14 +71,21 @@ it('restores a Connect journal larger than a single storage value after eviction
     storage,
     blockConcurrencyWhile: <T>(run: () => Promise<T>) => run(),
   }
-  const openStore = (): PlaybackSessionStore =>
-    Reflect.construct(PlaybackSessionStore, [fixtureContext, {}])
-  const run = 'fixture-run'
-  const account = 'fixture-account'
-  const state: SavedPlayback = {
+  return {
+    clock,
+    get alarm() {
+      return alarm
+    },
+    open: (): PlaybackSessionStore =>
+      Reflect.construct(PlaybackSessionStore, [fixtureContext, {}]),
+  }
+}
+
+function connectState(run: string): SavedPlayback {
+  return {
     version: 1,
     connectRun: run,
-    savedAt: now,
+    savedAt: 1000,
     queue: [],
     sequence: 0,
     current: null,
@@ -91,20 +105,54 @@ it('restores a Connect journal larger than a single storage value after eviction
       },
     },
   }
+}
+
+function queuedTrack(title: string): PlayableItem {
+  return {
+    kind: 'track',
+    uri: `spotify:track:${title}`,
+    title,
+    artist: 'Artist',
+    albumId: null,
+    albumTitle: 'Album',
+    artworkUrl: null,
+    trackCount: null,
+  }
+}
+
+/** A run's journal after it added these tracks to Spotify's queue. */
+function queuedJournal(
+  run: string,
+  queued: string[],
+  unconfirmed?: string,
+): ConnectJournal {
+  const occurrence = (title: string): ConnectJournal['native'][number] => ({
+    item: queuedTrack(title),
+    origin: { kind: 'context' },
+    last: true,
+  })
+  return {
+    ...emptyConnectJournal(),
+    run,
+    native: queued.map(occurrence),
+    pending: unconfirmed
+      ? { occurrence: occurrence(unconfirmed), at: 1000, accepted: false }
+      : null,
+  }
+}
+
+it('restores a Connect journal larger than a single storage value after eviction', async () => {
+  const fixture = durableObject()
+  const run = 'fixture-run'
+  const state = connectState(run)
   const oversized: ConnectJournal = {
     ...emptyConnectJournal(),
     run,
-    beganAt: now,
+    beganAt: fixture.clock.now,
     context: Array.from({ length: 20 }, () => ({
       item: {
-        kind: 'track',
+        ...queuedTrack('Track'),
         uri: 'spotify:track:0000000000000000000001',
-        title: 'Track',
-        artist: 'Artist',
-        albumId: null,
-        albumTitle: 'Album',
-        artworkUrl: null,
-        trackCount: null,
         credits: Array.from({ length: 60 }, () => ({
           id: null,
           name: 'a'.repeat(2000),
@@ -123,20 +171,83 @@ it('restores a Connect journal larger than a single storage value after eviction
       return 100
     })
     .mockResolvedValue(null)
-  const store = openStore()
-  await store.sync(account, {
-    clientId: 'fixture-client',
-    clientName: 'Browser',
-    revision: 0,
-    claim: false,
-    state,
-  })
-  await store.release(account, { clientId: 'fixture-client', revision: 1 })
+  const store = fixture.open()
+  await store.sync(account, { ...client, revision: 0, claim: false, state })
+  await store.release(account, { clientId: client.clientId, revision: 1 })
   await store.alarm()
-  expect(alarm).toBe(1100)
-  now = 1100
-  await openStore().alarm()
+  expect(fixture.alarm).toBe(1100)
+  fixture.clock.now = 1100
+  await fixture.open().alarm()
   expect(reconcile).toHaveBeenCalledTimes(2)
   expect(reconcile.mock.calls[1]?.[2]).toEqual(oversized)
-  expect(alarm).toBeNull()
+  expect(fixture.alarm).toBeNull()
+})
+
+it('keeps what ended Connect queues left in Spotify’s queue until a new start takes it', async () => {
+  const fixture = durableObject()
+  reconcile.mockImplementation(async (_account, state, _journal, commit) => {
+    const run = state.connectRun
+    if (run === 'first-run')
+      expect(await commit(state, queuedJournal(run, ['One', 'Two']))).toBe(true)
+    if (run === 'next-run') {
+      await commit(state, queuedJournal(run, ['Three'], 'Four'))
+      // The server stops running this queue itself.
+      expect(
+        await commit(
+          { ...state, connectRun: undefined, session: null },
+          emptyConnectJournal(),
+          'unknown-track',
+        ),
+      ).toBe(true)
+    }
+    if (run === 'third-run') await commit(state, queuedJournal(run, ['Five']))
+    return null
+  })
+  const store = fixture.open()
+  const save = (revision: number, run: string) =>
+    store.sync(account, {
+      ...client,
+      revision,
+      claim: false,
+      state: connectState(run),
+    })
+  await save(0, 'first-run')
+  await store.alarm()
+  // A start the page saves replaces the first queue.
+  await save(1, 'next-run')
+  await store.alarm()
+  expect((await store.readDiagnostics()).events).toEqual([
+    expect.objectContaining({
+      stage: 'connect',
+      target: 'spotify',
+      reason: 'unknown-track',
+    }),
+  ])
+  await save(3, 'third-run')
+  await store.alarm()
+  expect(reconcile).toHaveBeenCalledTimes(3)
+
+  const reopened = fixture.open()
+  const taken = await reopened.takeConnectLeftovers({ run: 'unsaved-run' })
+  expect(taken.tracks.map(({ title }) => title)).toEqual([
+    'One',
+    'Two',
+    'Three',
+    'Four',
+    'Five',
+  ])
+  expect(taken.tracks[0]).toEqual({ uri: 'spotify:track:One', title: 'One' })
+  // The running queue ended, and neither it nor the unsaved start returns.
+  for (const run of ['third-run', 'unsaved-run'])
+    expect(
+      await reopened.sync(account, {
+        ...client,
+        revision: 5,
+        claim: false,
+        state: connectState(run),
+      }),
+    ).toMatchObject({ revision: 5, state: null })
+  expect(await fixture.open().takeConnectLeftovers({})).toEqual({ tracks: [] })
+  await fixture.open().alarm()
+  expect(reconcile).toHaveBeenCalledTimes(3)
 })

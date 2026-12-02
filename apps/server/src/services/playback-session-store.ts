@@ -2,6 +2,9 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { clearTimeout, setTimeout } from 'node:timers'
 import type {
   ConnectLeaveInput,
+  ConnectLeftover,
+  ConnectLeftoversInput,
+  ConnectLeftoversResult,
   PlaybackReleaseInput,
   PlaybackSyncInput,
   PlaybackSyncResult,
@@ -27,12 +30,29 @@ import {
   type PlaybackSessionRecord,
 } from './playback-session'
 import {
+  connectLeftovers,
   emptyConnectJournal,
   runConnectQueue,
   type ConnectJournal,
+  type ConnectLeaveReason,
 } from './spotify-connect-queue'
 
 export const CONNECT_QUEUE_RETRY_MS = 30_000
+
+/** The timeline entry for a queue the server stopped running. */
+export function connectLeftDiagnostic(
+  reason: ConnectLeaveReason,
+  at: number,
+): PlaybackDiagnosticInput {
+  return {
+    attemptId: crypto.randomUUID(),
+    at,
+    browser: 'other',
+    stage: 'connect',
+    target: 'spotify',
+    reason,
+  }
+}
 
 /** Serializes Spotify work for an account while browser edits continue. */
 export class ConnectQueueWorker {
@@ -75,6 +95,14 @@ export interface PlaybackSessions {
     input: PlaybackReleaseInput,
   ): Promise<PlaybackReleaseResult>
   leaveConnect(userId: string, input: ConnectLeaveInput): Promise<void>
+  /**
+   * Ends the running queue for a new start and hands over what this app left
+   * in Spotify's queue, for the starting page to skip.
+   */
+  takeConnectLeftovers(
+    userId: string,
+    input: ConnectLeftoversInput,
+  ): Promise<ConnectLeftoversResult>
   appendDiagnostics(
     userId: string,
     input: PlaybackDiagnosticInput[],
@@ -86,6 +114,7 @@ type MemoryPlaybackAccount = {
   record: PlaybackSessionRecord
   retired: Set<string>
   connect: { run: string; journal: ConnectJournal } | null
+  leftovers: ConnectLeftover[]
   timer?: ReturnType<typeof setTimeout>
   worker: ConnectQueueWorker
 }
@@ -105,6 +134,7 @@ export function createMemoryPlaybackSessions(
       record: EMPTY_PLAYBACK_SESSION,
       retired: new Set(),
       connect: null,
+      leftovers: [],
       worker: new ConnectQueueWorker(),
     }
     accounts.set(userId, account)
@@ -125,19 +155,28 @@ export function createMemoryPlaybackSessions(
       let next: number | null = CONNECT_QUEUE_RETRY_MS
       let revision = record.revision
       let current = state
-      const commit = async (saved: SavedPlayback, journal: ConnectJournal) => {
+      const commit = async (
+        saved: SavedPlayback,
+        journal: ConnectJournal,
+        left?: ConnectLeaveReason,
+      ) => {
         if (account.connect !== connect || account.record.revision !== revision)
           return false
-        connect.journal = journal
         if (saved !== current) {
           current = saved
           revision += 1
           account.record = { ...account.record, revision, state: saved }
         }
         if (connectRun(saved) !== connect.run) {
+          account.leftovers = connectLeftovers(
+            account.leftovers,
+            connect.journal,
+          )
           account.retired.add(connect.run)
           account.connect = null
-        }
+          if (left)
+            recordDiagnostics(userId, [connectLeftDiagnostic(left, now())])
+        } else connect.journal = journal
         return true
       }
       const work = account.worker.start(connect.run, async (signal) => {
@@ -171,11 +210,24 @@ export function createMemoryPlaybackSessions(
     if (account.connect?.run !== after) {
       clearTimeout(account.timer)
       account.timer = undefined
+      account.leftovers = connectLeftovers(
+        account.leftovers,
+        account.connect?.journal ?? null,
+      )
       account.connect = after
         ? { run: after, journal: emptyConnectJournal() }
         : null
     }
     schedule(userId, account, 0)
+  }
+
+  function recordDiagnostics(userId: string, input: PlaybackDiagnosticInput[]) {
+    const { events } = updatePlaybackDiagnostics(
+      diagnostics.get(userId) ?? [],
+      now(),
+      input,
+    )
+    diagnostics.set(userId, events)
   }
 
   return {
@@ -216,13 +268,21 @@ export function createMemoryPlaybackSessions(
       save(userId, account, leaveConnectPlayback(account.record, input))
       await account.worker.drain(input.run)
     },
+    async takeConnectLeftovers(userId, input) {
+      const account = accountFor(userId)
+      const run = account.record.state?.connectRun
+      if (input.run) account.retired.add(input.run)
+      if (run) {
+        account.retired.add(run)
+        save(userId, account, leaveConnectPlayback(account.record, { run }))
+        await account.worker.drain(run)
+      }
+      const tracks = account.leftovers
+      account.leftovers = []
+      return { tracks }
+    },
     async appendDiagnostics(userId, input) {
-      const { events } = updatePlaybackDiagnostics(
-        diagnostics.get(userId) ?? [],
-        now(),
-        input,
-      )
-      diagnostics.set(userId, events)
+      recordDiagnostics(userId, input)
     },
     async readDiagnostics(userId) {
       const { events } = updatePlaybackDiagnostics(
@@ -278,6 +338,13 @@ export function leaveUserConnectPlayback(
   input: ConnectLeaveInput,
 ) {
   return playbackSessions().leaveConnect(userId, input)
+}
+
+export function takeUserConnectLeftovers(
+  userId: string,
+  input: ConnectLeftoversInput,
+) {
+  return playbackSessions().takeConnectLeftovers(userId, input)
 }
 
 export function appendUserPlaybackDiagnostics(

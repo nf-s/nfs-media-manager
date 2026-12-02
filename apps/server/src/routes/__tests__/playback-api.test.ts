@@ -6,6 +6,7 @@ const first = 'client-aaaaaaaa'
 const second = 'client-bbbbbbbb'
 const diagnosticsPath = '/api/v1/playback/diagnostics'
 const connectLeavePath = '/api/v1/playback/connect/leave'
+const connectLeftoversPath = '/api/v1/playback/connect/leftovers'
 const diagnostic: PlaybackDiagnosticInput = {
   attemptId: '77001d4e-a2a4-4c85-8d81-5bb18b943d20',
   browser: 'android',
@@ -115,6 +116,9 @@ describe('Playback session API', () => {
         .status,
     ).toBe(401)
     expect(
+      (await app.request(connectLeftoversPath, jsonRequest({}))).status,
+    ).toBe(401)
+    expect(
       (await app.request(diagnosticsPath, jsonRequest(diagnostic))).status,
     ).toBe(401)
   })
@@ -127,6 +131,7 @@ describe('Playback session API', () => {
       'session/release',
       'diagnostics',
       'connect/leave',
+      'connect/leftovers',
     ])
       expect(
         (
@@ -185,6 +190,51 @@ describe('Playback session API', () => {
     expect(await save.json()).toMatchObject({
       data: { revision: 0, changed: true, state: null },
     })
+  })
+
+  it('hands a start the tracks left in Spotify’s queue and fences the start it replaces', async () => {
+    mockAppSession(true)
+    const { default: app } = await import('@/app')
+    for (const body of [{ run: '' }, { run: 'fixture-run', extra: true }])
+      expect(
+        (await app.request(connectLeftoversPath, jsonRequest(body))).status,
+      ).toBe(422)
+
+    const run = 'fixture-run'
+    const response = await app.request(
+      connectLeftoversPath,
+      jsonRequest({ run }),
+    )
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Cache-Control')).toContain('no-store')
+    expect(await response.json()).toMatchObject({ data: { tracks: [] } })
+    const save = await app.request(
+      '/api/v1/playback/session',
+      sync({
+        clientId: first,
+        revision: 0,
+        state: {
+          ...savedPlayback,
+          connectRun: run,
+          target: {
+            kind: 'spotify',
+            browser: null,
+            device: {
+              id: 'fixture-device',
+              name: 'Speaker',
+              type: 'Speaker',
+              volume: null,
+            },
+          },
+        },
+      }),
+    )
+    expect(await save.json()).toMatchObject({
+      data: { revision: 0, changed: true, state: null },
+    })
+    expect(
+      (await app.request(connectLeftoversPath, jsonRequest({}))).status,
+    ).toBe(200)
   })
 
   it('records single events and batches in receipt order, with idempotent retries', async () => {

@@ -4,8 +4,10 @@ import {
   ProviderRequestError,
 } from '@repo/media-plugin-sdk'
 import {
+  CONNECT_LEFTOVER_LIMIT,
   PlayableItemSchema,
   SourceTrackSchema,
+  type ConnectLeftover,
   type PlayableItem,
   type PlaybackSnapshot,
   type SavedPlayback,
@@ -107,11 +109,49 @@ const PLAYING_CHECK_MS = 20_000
 const READ_FAILED_MS = 15_000
 const QUEUE_PAGE = 20
 
+/** Why the server stopped running a queue, for the playback timeline. */
+export type ConnectLeaveReason =
+  | 'start-context'
+  | 'start-track'
+  | 'no-device'
+  | 'other-device'
+  | 'no-track'
+  | 'restricted'
+  | 'unsupported'
+  | 'context-changed'
+  | 'unknown-track'
+  | 'queue-unconfirmed'
+  | 'unavailable'
+  | 'command-failed'
+
 type QueueCheck = Awaited<ReturnType<SpotifyConnectTransport['queue']>>
 type Commit = (
   state: SavedPlayback,
   journal: ConnectJournal,
+  left?: ConnectLeaveReason,
 ) => Promise<boolean>
+
+/**
+ * Adds what a run put in Spotify's queue that has not played to what earlier
+ * runs left there. Spotify keeps these entries after the run ends and has no
+ * request that removes them.
+ */
+export function connectLeftovers(
+  kept: ConnectLeftover[],
+  journal: ConnectJournal | null,
+): ConnectLeftover[] {
+  if (!journal) return kept
+  const unplayed = journal.pending
+    ? [...journal.native, journal.pending.occurrence]
+    : journal.native
+  return [
+    ...kept,
+    ...unplayed.map(({ item }) => ({
+      uri: item.uri,
+      title: item.title.slice(0, 300),
+    })),
+  ].slice(-CONNECT_LEFTOVER_LIMIT)
+}
 
 function key(track: SourceTrack) {
   return `${track.index}:${track.position}`
@@ -224,9 +264,9 @@ async function initialize(
   saved: SavedPlayback,
   journal: ConnectJournal,
   snapshot: PlaybackSnapshot,
-): Promise<ConnectJournal | null> {
+): Promise<ConnectJournal | ConnectLeaveReason> {
   const session = saved.session
-  if (!session) return null
+  if (!session) return 'start-track'
   const anchor = sourceAlbumAnchor(saved)
   if (
     session.item.kind === 'album' &&
@@ -234,7 +274,7 @@ async function initialize(
     (snapshot.contextUri === session.item.uri ||
       !session.sent.some(({ kind }) => kind === 'track'))
   ) {
-    if (snapshot.contextUri !== session.item.uri) return null
+    if (snapshot.contextUri !== session.item.uri) return 'start-context'
     const tracks = await api.albumTracks(session.item)
     // The album presentation is stored once, so a boxed set does not repeat
     // its credit list, artwork URL and title on every journal row.
@@ -256,7 +296,7 @@ async function initialize(
       sameCurrent(snapshot, occurrence),
     )
     const current = ordered[index]
-    if (!current) return null
+    if (!current) return 'start-track'
     return {
       ...journal,
       current,
@@ -269,7 +309,7 @@ async function initialize(
 
   const sent = session.sent.slice(session.index)
   const initial = sent[0] ?? session.item
-  if (initial.kind !== 'track') return null
+  if (initial.kind !== 'track') return 'start-track'
   const current = itemOccurrence(initial, { kind: 'context' })
   const sources = [...(saved.source?.upcoming ?? [])]
   const manuals = journal.run?.startsWith('transfer-') ? [...saved.queue] : []
@@ -300,7 +340,7 @@ async function initialize(
       sameCurrent(snapshot, occurrence),
     )
   )
-    return null
+    return 'start-track'
   const nativeCount = Math.max(
     0,
     (session.queuedThrough ?? session.index) - session.index,
@@ -656,25 +696,30 @@ export async function runConnectQueue(
       beganAt: Date.now(),
     }
 
-  async function save(state: SavedPlayback, next: ConnectJournal) {
-    if (signal?.aborted || !(await commit(state, next))) return false
+  async function save(
+    state: SavedPlayback,
+    next: ConnectJournal,
+    left?: ConnectLeaveReason,
+  ) {
+    if (signal?.aborted || !(await commit(state, next, left))) return false
     saved = state
     journal = next
     return true
   }
 
-  async function leave() {
+  async function leave(reason: ConnectLeaveReason) {
     await save(
       { ...saved, connectRun: undefined, session: null },
       emptyConnectJournal(),
+      reason,
     )
     return null
   }
 
   const withinStart = () =>
     !journal.current && Date.now() - journal.beganAt < START_GRACE_MS
-  async function waitingForStart() {
-    if (!withinStart()) return leave()
+  async function waitingForStart(reason: ConnectLeaveReason) {
+    if (!withinStart()) return leave(reason)
     return (await save(saved, journal)) ? NEXT_CHECK_MS : null
   }
 
@@ -682,19 +727,22 @@ export async function runConnectQueue(
     const api = await openSpotifyConnect(userId, signal)
     const state = await api.state()
     if (!state || !state.active) {
-      if (!journal.current) return waitingForStart()
+      if (!journal.current) return waitingForStart('no-device')
       const inactiveAt = journal.inactiveAt ?? Date.now()
-      if (Date.now() - inactiveAt >= DEVICE_MISSING_MS) return leave()
+      if (Date.now() - inactiveAt >= DEVICE_MISSING_MS)
+        return leave('no-device')
       return (await save(saved, { ...journal, inactiveAt }))
         ? PAUSED_CHECK_MS
         : null
     }
-    if (state.deviceId !== deviceId || !state.snapshot) return waitingForStart()
+    if (state.deviceId !== deviceId) return waitingForStart('other-device')
+    if (!state.snapshot) return waitingForStart('no-track')
     const snapshot = state.snapshot
-    if (state.restricted || !state.ordered) return leave()
+    if (state.restricted) return leave('restricted')
+    if (!state.ordered) return leave('unsupported')
     if (!journal.current) {
       const initialized = await initialize(api, saved, journal, snapshot)
-      if (!initialized) return waitingForStart()
+      if (typeof initialized === 'string') return waitingForStart(initialized)
       return (await save(saved, initialized)) ? NEXT_CHECK_MS : null
     }
 
@@ -702,7 +750,7 @@ export async function runConnectQueue(
       snapshot.contextUri !== null &&
       snapshot.contextUri !== journal.contextUri
     )
-      return leave()
+      return leave('context-changed')
 
     const queue = await api.queue()
     const playing = snapshotTrack(snapshot)
@@ -723,12 +771,12 @@ export async function runConnectQueue(
         ...(journal.pending ? [journal.pending.occurrence] : []),
       ]
       if (!known.some((occurrence) => sameCurrent(snapshot, occurrence)))
-        return leave()
+        return leave('unknown-track')
       if (
         journal.pending &&
         Date.now() - journal.pending.at >= QUEUE_READBACK_MS
       )
-        return leave()
+        return leave('queue-unconfirmed')
       // Native queue rows do not distinguish external entries from recommendations.
       // Keep tracking while waiting for an unambiguous order and never append here.
       return pollDelay(snapshot, journal)
@@ -739,7 +787,7 @@ export async function runConnectQueue(
       current.origin.kind === 'context' &&
       snapshot.contextUri !== current.item.albumUri
     )
-      return leave()
+      return leave('context-changed')
     const update = publish(
       exploded.saved,
       snapshot,
@@ -749,7 +797,7 @@ export async function runConnectQueue(
     if (!(await save(update, located.journal))) return null
     if (journal.pending)
       return Date.now() - journal.pending.at >= QUEUE_READBACK_MS
-        ? leave()
+        ? leave('queue-unconfirmed')
         : NEXT_CHECK_MS
     if (snapshot.paused || journal.context.length > 0)
       return pollDelay(snapshot, journal)
@@ -805,7 +853,7 @@ export async function runConnectQueue(
       occurrence = albumTrack
     }
     if (!ConnectTrackUriSchema.safeParse(occurrence.item.uri).success)
-      return leave()
+      return leave('unavailable')
     if (
       snapshot.durationMs - snapshot.positionMs - (Date.now() - snapshot.at) <
       NEXT_CHECK_MS
@@ -820,14 +868,14 @@ export async function runConnectQueue(
     } catch (error) {
       if (signal?.aborted) return null
       const delay = providerErrorDelay(error)
-      if (delay === null) return leave()
+      if (delay === null) return leave('command-failed')
       if (rejectedConnectAppend(error)) {
         if (!(await save(saved, { ...journal, pending: null }))) return null
         if (
           !(error instanceof ProviderRequestError) ||
           !['rate-limit', 'cooldown'].includes(error.code)
         )
-          return leave()
+          return leave('command-failed')
       }
       return delay
     }
@@ -839,6 +887,6 @@ export async function runConnectQueue(
       : null
   } catch (error) {
     if (signal?.aborted) return null
-    return providerErrorDelay(error) ?? leave()
+    return providerErrorDelay(error) ?? leave('unavailable')
   }
 }

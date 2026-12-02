@@ -1,10 +1,12 @@
 import { DurableObject } from 'cloudflare:workers'
 import { z } from 'zod'
 import {
+  ConnectLeftoverSchema,
   SavedPlaybackSchema,
   SharedSonosRoomsReportSchema,
   SharedSonosRoomsStateSchema,
   type ConnectLeaveInput,
+  type ConnectLeftoversInput,
   type PlaybackReleaseInput,
   type PlaybackSyncInput,
   type SavedPlayback,
@@ -30,13 +32,16 @@ import {
 } from '@/services/playback-session'
 import {
   CONNECT_QUEUE_RETRY_MS,
+  connectLeftDiagnostic,
   ConnectQueueWorker,
 } from '@/services/playback-session-store'
 import {
   ConnectJournalSchema,
+  connectLeftovers,
   emptyConnectJournal,
   runConnectQueue,
   type ConnectJournal,
+  type ConnectLeaveReason,
 } from '@/services/spotify-connect-queue'
 import { withCloudDatabase } from './db'
 
@@ -48,6 +53,7 @@ const DIAGNOSTICS_KEY = 'playback-diagnostics'
 const DIAGNOSTICS_DUE_KEY = 'playback-diagnostics-due'
 const CONNECT_KEY = 'spotify-connect'
 const CONNECT_JOURNAL_KEY = 'spotify-connect-journal'
+const CONNECT_LEFTOVERS_KEY = 'spotify-connect-leftovers'
 const CONNECT_RECOVERY_MS = 120_000
 /** Characters per stored value; well under the per-value storage limit. */
 const PART_LENGTH = 500_000
@@ -72,6 +78,7 @@ const ConnectScheduleSchema = z.object({
   dueAt: z.number().nullable(),
 })
 type ConnectSchedule = z.infer<typeof ConnectScheduleSchema>
+const ConnectLeftoversSchema = z.array(ConnectLeftoverSchema)
 
 function retiredKey(run: string) {
   return `spotify-connect-retired:${run}`
@@ -88,7 +95,7 @@ function storedJson<T>(json: unknown, schema: z.ZodType<T>): T | null {
 }
 
 async function readParts<T>(
-  storage: DurableObjectStorage,
+  storage: DurableObjectStorage | DurableObjectTransaction,
   key: string,
   schema: z.ZodType<T>,
 ): Promise<T | null> {
@@ -177,6 +184,29 @@ export class PlaybackSessionStore extends DurableObject<CloudflareBindings> {
     await this.connectWorker.drain(input.run)
   }
 
+  async takeConnectLeftovers(input: ConnectLeftoversInput) {
+    const run = await this.update(
+      (stored) => {
+        const run = stored.state?.connectRun
+        return {
+          stored: run ? leaveConnectPlayback(stored, { run }) : stored,
+          result: run,
+        }
+      },
+      { retireRun: input.run },
+    )
+    if (run) await this.connectWorker.drain(run)
+    return this.ctx.storage.transaction(async (tx) => {
+      const tracks =
+        storedJson(
+          await tx.get(CONNECT_LEFTOVERS_KEY),
+          ConnectLeftoversSchema,
+        ) ?? []
+      if (tracks.length) await tx.delete(CONNECT_LEFTOVERS_KEY)
+      return { tracks }
+    })
+  }
+
   async appendDiagnostics(input: PlaybackDiagnosticInput[]) {
     await this.updateDiagnostics(input)
   }
@@ -244,7 +274,11 @@ export class PlaybackSessionStore extends DurableObject<CloudflareBindings> {
     journal: ConnectJournal,
     signal: AbortSignal,
   ) {
-    const commit = (saved: SavedPlayback, journal: ConnectJournal) =>
+    const commit = (
+      saved: SavedPlayback,
+      journal: ConnectJournal,
+      left?: ConnectLeaveReason,
+    ) =>
       this.ctx.blockConcurrencyWhile(async () => {
         const previous = this.record ?? (await this.load())
         if (
@@ -272,6 +306,10 @@ export class PlaybackSessionStore extends DurableObject<CloudflareBindings> {
         if (!committed) return false
         this.record = next
         revision = next.revision
+        if (left && connectRun(saved) !== connect.run)
+          await this.updateDiagnostics([
+            connectLeftDiagnostic(left, Date.now()),
+          ])
         return true
       })
     let delay: number | null = CONNECT_QUEUE_RETRY_MS
@@ -347,9 +385,22 @@ export class PlaybackSessionStore extends DurableObject<CloudflareBindings> {
     return tx.put(CONNECT_KEY, JSON.stringify(schedule))
   }
 
+  /** Forgets the run, keeping what it left in Spotify's queue. */
   private async clearConnect(tx: DurableObjectTransaction) {
+    await this.keepLeftovers(tx)
     await tx.delete(CONNECT_KEY)
     await writeParts(tx, CONNECT_JOURNAL_KEY, null)
+  }
+
+  private async keepLeftovers(tx: DurableObjectTransaction) {
+    const kept =
+      storedJson(await tx.get(CONNECT_LEFTOVERS_KEY), ConnectLeftoversSchema) ??
+      []
+    const next = connectLeftovers(
+      kept,
+      await readParts(tx, CONNECT_JOURNAL_KEY, ConnectJournalSchema),
+    )
+    if (next !== kept) await tx.put(CONNECT_LEFTOVERS_KEY, JSON.stringify(next))
   }
 
   private async scheduleAlarm(tx: DurableObjectTransaction) {
@@ -433,6 +484,7 @@ export class PlaybackSessionStore extends DurableObject<CloudflareBindings> {
         run: after,
         dueAt: Date.now(),
       })
+      await this.keepLeftovers(tx)
       await writeParts(tx, CONNECT_JOURNAL_KEY, emptyConnectJournal())
     } else if (connect) {
       await this.clearConnect(tx)

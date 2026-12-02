@@ -279,6 +279,26 @@ export const ConnectLeaveInputSchema = z
   .strict()
 export type ConnectLeaveInput = z.infer<typeof ConnectLeaveInputSchema>
 
+export const CONNECT_LEFTOVER_LIMIT = 40
+/** A track this app added to Spotify's queue that had not played when its run ended. */
+export const ConnectLeftoverSchema = z
+  .object({ uri: UriSchema, title: TextSchema })
+  .strict()
+export type ConnectLeftover = z.infer<typeof ConnectLeftoverSchema>
+/** `run` is the start this page has not saved yet, which ends here too. */
+export const ConnectLeftoversInputSchema = z
+  .object({ run: ConnectRunSchema.optional() })
+  .strict()
+export type ConnectLeftoversInput = z.infer<typeof ConnectLeftoversInputSchema>
+export const ConnectLeftoversResultSchema = z
+  .object({
+    tracks: z.array(ConnectLeftoverSchema).max(CONNECT_LEFTOVER_LIMIT),
+  })
+  .strict()
+export type ConnectLeftoversResult = z.infer<
+  typeof ConnectLeftoversResultSchema
+>
+
 export const ConnectAlbumInputSchema = PlayableItemSchema.extend({
   kind: z.literal('album'),
   uri: z.string().regex(/^spotify:album:[A-Za-z0-9]{22}$/),

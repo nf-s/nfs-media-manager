@@ -32,6 +32,7 @@ import type { LastfmPlay } from '@repo/schemas/lastfm'
 import {
   PLAYBACK_LEASE_MS,
   SavedPlaybackSchema,
+  type ConnectLeftover,
   type SavedPlayback,
   type SavedSource,
 } from '@repo/schemas/playback'
@@ -149,6 +150,7 @@ function harness(
       | 'restoreSource'
       | 'resolveAlbumTracks'
       | 'serverConnect'
+      | 'takeConnectLeftovers'
       | 'recordDiagnostic'
       | 'loadSdk'
       | 'scrobbles'
@@ -217,7 +219,11 @@ function harness(
   function spotifyQueue() {
     const snapshot = remote.snapshot
     const current = snapshot?.trackUri
-      ? { uri: snapshot.trackUri, linkedFromUri: snapshot.linkedFromUri }
+      ? {
+          uri: snapshot.trackUri,
+          linkedFromUri: snapshot.linkedFromUri,
+          name: snapshot.trackName,
+        }
       : null
     const uri = current?.linkedFromUri ?? current?.uri
     const context = remote.contextTracks ?? []
@@ -231,7 +237,11 @@ function harness(
       upcoming: [
         ...(remote.nativeQueue ?? []),
         ...(remote.contextTracks ?? []).slice(1),
-      ].map((uri) => ({ uri, linkedFromUri: null })),
+      ].map((uri) => ({
+        uri,
+        linkedFromUri: null,
+        name: `Spotify name of ${uri}`,
+      })),
     }
   }
   const api: PlayerApi = {
@@ -256,7 +266,6 @@ function harness(
         Array.isArray(body.uris)
           ? body.uris.filter((uri): uri is string => typeof uri === 'string')
           : []
-      remote.nativeQueue = []
     },
     async enqueue(device, uri) {
       await command(`enqueue ${device} ${uri}`)
@@ -270,7 +279,10 @@ function harness(
     transfer: (device, play) => command(`transfer ${device} ${play}`),
     resume: (device) => command(`resume ${device}`),
     pause: (device) => command(`pause ${device}`),
-    next: (device) => command(`next ${device}`),
+    async next(device) {
+      await command(`next ${device}`)
+      remote.nativeQueue = (remote.nativeQueue ?? []).slice(1)
+    },
     previous: (device) => command(`previous ${device}`),
     seek: (device, position) => command(`seek ${device} ${position}`),
     volume: (device, volume) => command(`volume ${device} ${volume}`),
@@ -4233,10 +4245,23 @@ function fakeSessions() {
       record = leaveConnectPlayback(record, { run })
     },
   }
+  /** Tracks the server's Connect queue added to Spotify that have not played. */
+  const left: ConnectLeftover[] = []
+  const taken: Array<string | undefined> = []
   return {
     api,
     get record() {
       return record
+    },
+    left,
+    /** The run each start named when it asked what the queue left. */
+    taken,
+    /** Ends the running Connect queue and hands over what it left, once. */
+    async takeConnectLeftovers(named: string | undefined) {
+      taken.push(named)
+      const run = record.state?.connectRun
+      if (run) record = leaveConnectPlayback(record, { run })
+      return left.splice(0)
     },
     observe(state: SavedPlayback) {
       record = { ...record, revision: record.revision + 1, state }
@@ -4255,7 +4280,7 @@ function page(
   readSonosRooms?: () => Promise<SonosRooms>,
   engineOptions?: Pick<
     PlaybackEngineOptions,
-    'serverConnect' | 'resolveAlbumTracks'
+    'serverConnect' | 'resolveAlbumTracks' | 'takeConnectLeftovers'
   >,
 ) {
   const setup = harness(
@@ -6737,6 +6762,251 @@ test('managed Connect starts an album in order and leaves native writes to the s
   assert.deepEqual(setup.sent('enqueue '), [])
   assert.deepEqual(setup.sent('queue'), [])
   setup.engine.dispose()
+})
+
+function fixtureAlbumSource(songs: PlayableItem[]): PlaybackSource {
+  return {
+    label: 'Fixture album',
+    href: '/fixture-album',
+    kind: 'album',
+    length: 1,
+    startIndex: 0,
+    descriptor: { type: 'album', tracks: songs },
+    load: async () => songs,
+  }
+}
+
+/** The queue read, skips and start sent to the speaker, in order. */
+function startCommands(calls: string[]) {
+  return calls
+    .filter((call) => /^(queue|next |play )/.test(call))
+    .map((call) => call.split(' ').slice(0, 2).join(' '))
+}
+
+test('a managed album start skips the tracks an earlier Connect queue left on the speaker', async () => {
+  const events: PlaybackEvent[] = []
+  const left = [sourceTrack(5), sourceTrack(6), sourceTrack(7)]
+  const setup = harness(undefined, undefined, {
+    serverConnect: true,
+    recordDiagnostic: (event) => events.push(event),
+    takeConnectLeftovers: async () =>
+      left.map(({ uri, title }) => ({ uri, title })),
+  })
+  const sync = createPlaybackSync({
+    engine: setup.engine,
+    api: fakeSessions().api,
+    clientId: 'test-page',
+    clientName: 'Phone',
+  })
+  sync.start()
+  await settle()
+  await sync.selectDevice({ kind: 'remote', device: speaker })
+  // Spotify keeps its queue through a new start and plays it first.
+  setup.remote.nativeQueue = left.map(({ uri }) => uri)
+  const songs = [sourceTrack(0), sourceTrack(1), sourceTrack(2)]
+  sync.play(songs[0] ?? track, fixtureAlbumSource(songs))
+  await settle()
+  assert.deepEqual(startCommands(setup.calls), [
+    'queue',
+    'next speaker',
+    'next speaker',
+    'next speaker',
+    'play speaker',
+  ])
+  assert.deepEqual(setup.remote.nativeQueue, [])
+  assert.deepEqual(
+    setup.remote.contextTracks,
+    songs.map(({ uri }) => uri),
+  )
+  assert.ok(setup.engine.saved()?.connectRun)
+  assert.ok(
+    events.some(
+      (event) =>
+        event.stage === 'connect' &&
+        event.reason === 'leftovers' &&
+        event.queued === 3,
+    ),
+  )
+  sync.dispose()
+  setup.engine.dispose()
+})
+
+test('a managed start leaves entries it did not add in Spotify’s queue', async () => {
+  const left = [sourceTrack(5), sourceTrack(6)]
+  const foreign = 'spotify:track:added-in-spotify'
+  const setup = harness(undefined, undefined, {
+    serverConnect: true,
+    takeConnectLeftovers: async () =>
+      left.map(({ uri, title }) => ({ uri, title })),
+  })
+  await setup.engine.selectDevice({ kind: 'remote', device: speaker })
+  setup.remote.nativeQueue = [sourceTrack(5).uri, foreign, sourceTrack(6).uri]
+  setup.engine.play(track)
+  await settle()
+  assert.deepEqual(startCommands(setup.calls), [
+    'queue',
+    'next speaker',
+    'play speaker',
+  ])
+  assert.deepEqual(setup.remote.nativeQueue, [foreign, sourceTrack(6).uri])
+  setup.engine.dispose()
+})
+
+test('a managed start skips a left track Spotify lists as another recording of the same name', async () => {
+  const listed = 'spotify:track:played-here'
+  const setup = harness(undefined, undefined, {
+    serverConnect: true,
+    takeConnectLeftovers: async () => [
+      {
+        uri: 'spotify:track:another-market',
+        title: `spotify name of ${listed} `,
+      },
+    ],
+  })
+  await setup.engine.selectDevice({ kind: 'remote', device: speaker })
+  setup.remote.nativeQueue = [listed]
+  setup.engine.play(track)
+  await settle()
+  assert.deepEqual(startCommands(setup.calls), [
+    'queue',
+    'next speaker',
+    'play speaker',
+  ])
+  setup.engine.dispose()
+})
+
+test('a managed start leaves an entry of the same name as a left track that Spotify lists itself', async () => {
+  const foreign = 'spotify:track:added-in-spotify'
+  const left = 'spotify:track:left-here'
+  const setup = harness(undefined, undefined, {
+    serverConnect: true,
+    takeConnectLeftovers: async () => [
+      { uri: left, title: `Spotify name of ${foreign}` },
+    ],
+  })
+  await setup.engine.selectDevice({ kind: 'remote', device: speaker })
+  setup.remote.nativeQueue = [foreign, left]
+  setup.engine.play(track)
+  await settle()
+  assert.deepEqual(startCommands(setup.calls), ['queue', 'play speaker'])
+  assert.deepEqual(setup.remote.nativeQueue, [foreign, left])
+  setup.engine.dispose()
+})
+
+test('a managed start plays at once when nothing was left or it cannot be read', async () => {
+  const outcomes: Array<() => Promise<ConnectLeftover[]>> = [
+    async () => [],
+    async () => {
+      throw new Error('unreachable')
+    },
+  ]
+  for (const takeConnectLeftovers of outcomes) {
+    const setup = harness(undefined, undefined, {
+      serverConnect: true,
+      takeConnectLeftovers,
+    })
+    await setup.engine.selectDevice({ kind: 'remote', device: speaker })
+    setup.remote.nativeQueue = [sourceTrack(5).uri]
+    setup.engine.play(track)
+    await settle()
+    assert.deepEqual(startCommands(setup.calls), ['play speaker'])
+    assert.ok(setup.engine.saved()?.connectRun)
+    setup.engine.dispose()
+  }
+  const setup = harness(undefined, undefined, {
+    serverConnect: true,
+    takeConnectLeftovers: async () => {
+      // Spotify refuses the queue read that follows.
+      setup.remote.failures.push(new PlaybackApiError(502, null))
+      return [{ uri: sourceTrack(5).uri, title: sourceTrack(5).title }]
+    },
+  })
+  await setup.engine.selectDevice({ kind: 'remote', device: speaker })
+  setup.remote.nativeQueue = [sourceTrack(5).uri]
+  setup.engine.play(track)
+  await settle()
+  assert.deepEqual(startCommands(setup.calls), ['queue', 'play speaker'])
+  assert.equal(setup.engine.getState().failure, null)
+  assert.ok(setup.engine.saved()?.connectRun)
+  setup.engine.dispose()
+})
+
+test('only a managed start on a Spotify device asks what the Connect queue left', async () => {
+  let asked = 0
+  const takeConnectLeftovers = async () => {
+    asked += 1
+    return []
+  }
+  const unmanaged = harness(undefined, undefined, { takeConnectLeftovers })
+  await unmanaged.engine.selectDevice({ kind: 'remote', device: speaker })
+  unmanaged.engine.play(track)
+  await settle()
+  assert.equal(unmanaged.sent('play ').length, 1)
+  unmanaged.engine.dispose()
+  const local = harness(undefined, undefined, {
+    serverConnect: true,
+    takeConnectLeftovers,
+  })
+  await playLocally(local, album, {
+    context: album.uri,
+    track: track.uri,
+    position: 10_000,
+  })
+  local.engine.dispose()
+  assert.equal(asked, 0)
+})
+
+test('a start that ends the running Connect queue is saved as the new queue', async () => {
+  const sessions = fakeSessions()
+  const world: SpotifyWorld = {
+    device: speaker,
+    restricted: null,
+    snapshot: playing(0, 1_000),
+    devices: [speaker],
+    failures: [],
+  }
+  const one = page(
+    'Connect owner',
+    sessions,
+    world,
+    undefined,
+    undefined,
+    undefined,
+    {
+      serverConnect: true,
+      takeConnectLeftovers: (run) => sessions.takeConnectLeftovers(run),
+    },
+  )
+  one.sync.start()
+  await settle()
+  await one.sync.selectDevice({ kind: 'remote', device: speaker })
+  one.sync.play(sourceTrack(0), savedFixtureSource(40))
+  await advance(400)
+  const first = sessions.record.state?.connectRun
+  assert.ok(first)
+  assert.deepEqual(sessions.taken, [undefined])
+  // The server's queue added the next tracks to the speaker.
+  const queued = [sourceTrack(1), sourceTrack(2)]
+  world.nativeQueue = queued.map(({ uri }) => uri)
+  sessions.left.push(...queued.map(({ uri, title }) => ({ uri, title })))
+  const songs = [sourceTrack(10), sourceTrack(11)]
+  one.sync.play(songs[0] ?? track, fixtureAlbumSource(songs))
+  await advance(400)
+  assert.deepEqual(sessions.taken, [undefined, first])
+  assert.deepEqual(startCommands(one.calls).slice(1), [
+    'queue',
+    'next speaker',
+    'next speaker',
+    'play speaker',
+  ])
+  assert.deepEqual(world.nativeQueue, [])
+  const saved = sessions.record.state
+  assert.ok(saved?.connectRun)
+  assert.notEqual(saved.connectRun, first)
+  assert.deepEqual(saved.session?.sent, songs)
+  assert.equal(one.sync.getState().connectManaged, true)
+  assert.equal(one.sync.getState().current?.uri, songs[0]?.uri)
+  one.close()
 })
 
 test('Next on a reopened native album advances the speaker through the album', async () => {

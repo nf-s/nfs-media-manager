@@ -101,7 +101,7 @@ test('reads the current and upcoming items in the Spotify playback queue', async
       },
       queue: [
         { uri: 'spotify:episode:fixture' },
-        { uri: 'spotify:track:next', linked_from: null },
+        { uri: 'spotify:track:next', name: 'Next track', linked_from: null },
       ],
     }),
     Response.json({ currently_playing: null, queue: [] }),
@@ -110,10 +110,11 @@ test('reads the current and upcoming items in the Spotify playback queue', async
     current: {
       uri: 'spotify:track:relinked',
       linkedFromUri: 'spotify:track:original',
+      name: '',
     },
     upcoming: [
-      { uri: 'spotify:episode:fixture', linkedFromUri: null },
-      { uri: 'spotify:track:next', linkedFromUri: null },
+      { uri: 'spotify:episode:fixture', linkedFromUri: null, name: '' },
+      { uri: 'spotify:track:next', linkedFromUri: null, name: 'Next track' },
     ],
   })
   assert.equal(calls[0]?.method, 'GET')

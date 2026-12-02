@@ -12,7 +12,11 @@ import {
 } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
-import { ConnectAlbumTracksSchema } from '@repo/schemas/playback'
+import {
+  ConnectAlbumTracksSchema,
+  ConnectLeftoversInputSchema,
+  ConnectLeftoversResultSchema,
+} from '@repo/schemas/playback'
 import { LastfmScrobblingStatusSchema } from '@repo/schemas/lastfm'
 import {
   SpotifyAccountStatusSchema,
@@ -106,6 +110,8 @@ const RoomSchema = z.object({
 })
 const DEFAULT_VOLUME = 0.8
 const TOKEN_MARGIN_MS = 60_000
+/** A start does not wait longer than this to learn what to skip. */
+const CONNECT_LEFTOVERS_MS = 5_000
 
 const disabledView: PlaybackView = {
   ...idlePlaybackState,
@@ -263,6 +269,20 @@ function createEngine(
           body: JSON.stringify(album),
         },
       ),
+    takeConnectLeftovers: async (run) => {
+      const { tracks } = await fetchApiData(
+        apiBaseUrl,
+        '/api/v1/playback/connect/leftovers',
+        ConnectLeftoversResultSchema,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(CONNECT_LEFTOVERS_MS),
+          body: JSON.stringify(ConnectLeftoversInputSchema.parse({ run })),
+        },
+      )
+      return tracks
+    },
     recordDiagnostic,
     needsObservation,
     api: createPlayerApi(token, fetch, (operation, items) => {

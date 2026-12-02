@@ -22,6 +22,7 @@ export const PlaybackDiagnosticInputSchema = z
       'failed',
       'advance',
       'ended',
+      'connect',
     ]),
     action: z
       .enum([
@@ -88,6 +89,14 @@ export const PlaybackDiagnosticInputSchema = z
         'load-failed',
         'lease-denied',
         'paused',
+        'leftovers',
+        'start-context',
+        'start-track',
+        'other-device',
+        'no-track',
+        'context-changed',
+        'unknown-track',
+        'queue-unconfirmed',
       ])
       .optional(),
     status: z.number().int().min(100).max(599).optional(),

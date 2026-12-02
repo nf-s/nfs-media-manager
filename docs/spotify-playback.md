@@ -34,6 +34,7 @@ Requirements:
   - A queued entry cannot be dragged into **Next from**, which lists the source's own tracks. Turning shuffle on or off draws the upcoming tracks again, so an order made by hand is not kept; tracks moved to the queue or removed stay out.
 - **Spotify Connect.** Starting playback on a controllable external Spotify device gives the server responsibility for the queue. With a native Spotify album, it can add the first queued track during the final album song. For other sources, tracks Spotify has already accepted play before later additions.
 - **Buffer.** The server aims for ten upcoming tracks. Once the buffer is full, it waits until five or fewer remain before topping it up. It continues after the last Media Manager page closes. Pausing the device pauses additions.
+- **Starting something else.** Spotify keeps its queue when new playback starts and plays it before the second track of what was started. Starting an album or track on a managed device therefore first skips the tracks Media Manager added to Spotify’s queue that have not played, then starts. Each skip is a **Next** on the device, so with a full buffer the start takes a moment longer. Entries added in the Spotify app are not skipped: they, and Media Manager tracks queued behind them, play before the second track.
 - **Leave queue.** Open the queue and choose **Leave queue** to return control to Spotify. This discards the remaining Media Manager plan and stops future server additions. The current track keeps its position. Tracks Spotify has already accepted can still play and can be removed in the Spotify app.
 - **Reloading and reopening:** the queue, the source, the device and the playing position are saved for the signed-in account, with no time limit. A page that is reloaded, or opened later on any computer or phone, picks them up. Music in a browser stops when its page closes or reloads, so there is nothing to rejoin there: the track is shown paused where it stopped, also after a reload of the page that was playing in **This browser**, and **Play** carries on from there.
 - **Reopening.** On a managed Spotify device, the dock picks up the server’s latest queue and the track currently on the device. A [Sonos room](sonos.md#closing-every-page) plays the batch loaded by its driver. Reopening the app checks the room and resumes managing its queue when the saved playback can be identified.
@@ -52,6 +53,11 @@ Playing a recommendation in a track’s **Similar** tab saves that list as the s
 The owner or an agent with an active owner API key can read `GET /api/v1/playback/diagnostics` on the application origin. To investigate a report, find the `requested` event around the reported time and follow its `attemptId`. Each tap gets its own ID, including repeated taps on the same track.
 
 The timeline records the client time and server receipt time, platform, requested recording’s Spotify catalog ID when available, source, local or external target, SDK activation and device readiness, command outcome, and observed playback or queue advancement. A Spotify command can succeed before the device confirms playback. For Similar Tracks, the source index is zero-based and the originating track is identified by its library ID.
+
+Events with the stage `connect` describe the server-managed queue, outside any tap:
+
+- The server records one when it stops running a queue, with the reason: `start-context` (the device did not report the started album as its context within 12 seconds) or `start-track` (it reported a track that is none of those sent), `no-device`, `other-device`, `no-track`, `restricted`, `unsupported` (shuffle is on in the device), `context-changed`, `unknown-track` (the device plays something the queue did not give it), `queue-unconfirmed` (an added track never appeared in Spotify’s queue), `unavailable` or `command-failed`.
+- A start records `leftovers` with `queued`, the number of tracks it skipped in Spotify’s queue. No event means no tracks were on record.
 
 The hosted app keeps the newest 500 events per account for up to seven days. Browsers send events in small batches and retry temporary network failures while the page is open. Closing a browser while it is offline can leave its final events unreported. See [API access](api-access.md) for authenticated reads.
 
@@ -83,6 +89,8 @@ The saved state holds the queue, the current item, the tracks the device was giv
 A tab keeps a second ID in its session storage, the same after a reload, so that a saved session playing in **This browser** can tell whether that browser is this tab. A tab that was the driver when it was reloaded asks for the lease back as it loads.
 
 In Cloudflare a per-user `PlaybackSessionStore` Durable Object persists the shared session, Connect queue progress and its next alarm. The alarm can wake the object when no page is open. The Node development server uses an in-memory store and timer. Closing a page releases its edit lease. Explicitly leaving calls `POST /api/v1/playback/connect/leave` for that run. Other pages read the new revision on their next exchange.
+
+The store also keeps the URI and title of each track a queue added to Spotify that had not played when that queue ended or was replaced, up to 40. Spotify has no request that removes a queue entry. A start on a managed device calls `POST /api/v1/playback/connect/leftovers` before its play command. The call ends the running queue, so the server adds nothing more, and returns those tracks once. The page reads Spotify’s queue and sends one **Next** for each leading entry that is one of them, matched by URI, or by title for a track whose URI is nowhere in Spotify’s queue because Spotify lists another recording, and stops at the first entry that is not. One start sends up to 40 skips when several queues ended with no start on a managed device between them. The page sends the skips because its player commands go straight to Spotify; the server’s Spotify requests are spaced 1.5 seconds apart. If the call or the queue read fails, the start goes ahead without skipping.
 
 ### Picking the queue up again
 
@@ -127,6 +135,7 @@ A shuffled track list picks tracks spread over the whole list, so it does not re
 - When an album has no stored playable tracks, it plays through Spotify's album context instead; the manual queue resumes after that album and individual upcoming songs cannot be shown.
 - Playback started elsewhere is shown as Spotify reports it. The app stores catalog summaries from current playback and eligible queue and recovery results. It leaves device details and play times in the playback session and uses the app queue for what is shown next. A change made on another device shows within three to five seconds.
 - Spotify’s Web API can append to the native queue. Reordering or removing an item in Media Manager changes the unsent portion of the plan. Entries already accepted by Spotify can still be heard in their original order.
+- Tracks left in Spotify’s queue are skipped only by a start on a managed Spotify device. A start in **This browser**, a start on a device the server does not manage and **Leave queue** leave them, and Spotify plays them before the second track of what is started next. A skip that fails part-way leaves the rest. A device may sound the beginning of a skipped track.
 - If Spotify reports an ambiguous native queue, the server waits for evidence of what played. A lost response to an append can delay further additions while the server verifies the order.
 - Tests use a fake SDK player and fake Spotify responses. Audio, the consent round trip and phone browsers are not covered by automated tests.
 
@@ -134,7 +143,7 @@ A shuffled track list picks tracks spread over the whole list, so it does not re
 
 ```bash
 apps/server/node_modules/.bin/tsx --tsconfig apps/web/tsconfig.test.json --test apps/web/utils/playback.test.ts apps/web/utils/playback-source.test.ts apps/web/utils/playback-engine.test.ts apps/web/utils/player-client.test.ts apps/web/utils/spotify-player-api.test.ts apps/web/utils/album-links.test.ts apps/web/components/play-controls.test.tsx apps/web/components/player-dock.test.tsx apps/web/components/player-connections.test.tsx
-pnpm --filter @repo/server exec vitest run src/services/__tests__/spotify-oauth.test.ts src/routes/__tests__/spotify-imports-api.test.ts src/services/__tests__/playback-session.test.ts src/routes/__tests__/playback-api.test.ts
+pnpm --filter @repo/server exec vitest run src/services/__tests__/spotify-oauth.test.ts src/routes/__tests__/spotify-imports-api.test.ts src/services/__tests__/playback-session.test.ts src/services/__tests__/spotify-connect-queue.test.ts src/cloudflare/playback-session-store.test.ts src/routes/__tests__/playback-api.test.ts
 ```
 
 References: [Web Playback SDK](https://developer.spotify.com/documentation/web-playback-sdk) and the Web API [player endpoints](https://developer.spotify.com/documentation/web-api/reference/get-information-about-the-users-current-playback).

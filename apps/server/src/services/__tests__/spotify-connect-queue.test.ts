@@ -8,9 +8,11 @@ import {
   type SavedSource,
 } from '@repo/schemas/playback'
 import {
+  connectLeftovers,
   ConnectJournalSchema,
   emptyConnectJournal,
   runConnectQueue,
+  type ConnectLeaveReason,
 } from '../spotify-connect-queue'
 import type {
   ConnectAlbumTrack,
@@ -93,18 +95,30 @@ function account(
     },
   })
   let journal = emptyConnectJournal()
-  const commit = vi.fn(async (state: SavedPlayback, value: typeof journal) => {
-    // A new alarm reconstructs the state from storage without a browser.
-    saved = SavedPlaybackSchema.parse(JSON.parse(JSON.stringify(state)))
-    journal = ConnectJournalSchema.parse(JSON.parse(JSON.stringify(value)))
-    return true
-  })
+  let left: ConnectLeaveReason | undefined
+  const commit = vi.fn(
+    async (
+      state: SavedPlayback,
+      value: typeof journal,
+      reason?: ConnectLeaveReason,
+    ) => {
+      // A new alarm reconstructs the state from storage without a browser.
+      saved = SavedPlaybackSchema.parse(JSON.parse(JSON.stringify(state)))
+      journal = ConnectJournalSchema.parse(JSON.parse(JSON.stringify(value)))
+      left = reason
+      return true
+    },
+  )
   return {
     get saved() {
       return saved
     },
     get journal() {
       return journal
+    },
+    /** Why the run ended, as given with the commit that ended it. */
+    get left() {
+      return left
     },
     setSaved(state: SavedPlayback) {
       saved = state
@@ -262,6 +276,7 @@ describe('server-managed Spotify Connect', () => {
     await playback.wake()
     expect(speaker.heard.at(-1)).toBe(track(30).uri)
     expect(playback.saved.connectRun).toBeUndefined()
+    expect(playback.left).toBe('unknown-track')
     expect(speaker.api.append).toHaveBeenCalledTimes(3)
   })
 
@@ -489,6 +504,7 @@ describe('server-managed Spotify Connect', () => {
     await playback.wake()
     expect(speaker.api.append).toHaveBeenCalledTimes(1)
     expect(playback.saved.connectRun).toBeUndefined()
+    expect(playback.left).toBe('queue-unconfirmed')
     expect(playback.saved.queue.map(({ item }) => item.uri)).toEqual([
       track(2).uri,
     ])
@@ -534,6 +550,7 @@ describe('server-managed Spotify Connect', () => {
     speaker.startElsewhere(track(12))
     await playback.wake()
     expect(playback.saved.connectRun).toBeUndefined()
+    expect(playback.left).toBe('other-device')
     expect(playback.saved.queue).toHaveLength(1)
     expect(speaker.api.append).not.toHaveBeenCalled()
   })
@@ -548,9 +565,59 @@ describe('server-managed Spotify Connect', () => {
       await playback.wakeTimes(2)
       expect(speaker.api.append).not.toHaveBeenCalled()
       expect(playback.saved.connectRun).toBeUndefined()
+      expect(playback.left).toBe(
+        reason === 'restricted' ? 'restricted' : 'unsupported',
+      )
       expect(playback.saved.queue).toHaveLength(1)
     },
   )
+
+  it('says which part of a start it did not recognise when the grace period ends', async () => {
+    const elsewhere = `spotify:album:${'B'.repeat(22)}`
+    spotify(track(1), tracks(2, 2), elsewhere)
+    const context = account(album())
+    await context.wake()
+    expect(context.saved.connectRun).toBe('fixture-start')
+    vi.setSystemTime(Date.now() + 12_000)
+    await context.wake()
+    expect(context.saved.connectRun).toBeUndefined()
+    expect(context.left).toBe('start-context')
+
+    spotify(track(9))
+    const other = account(track(1))
+    await other.wake()
+    vi.setSystemTime(Date.now() + 12_000)
+    await other.wake()
+    expect(other.saved.connectRun).toBeUndefined()
+    expect(other.left).toBe('start-track')
+  })
+
+  it('lists what a run added to Spotify’s queue that has not played', async () => {
+    const speaker = spotify(track(1))
+    const playback = account(track(1), tracks(2, 4))
+    await playback.wakeTimes(6)
+    expect(speaker.native).toHaveLength(4)
+    speaker.advance()
+    await playback.wake()
+    const unplayed = tracks(3, 3).map(({ uri, title }) => ({ uri, title }))
+    expect(connectLeftovers([], playback.journal)).toEqual(unplayed)
+    // An append whose result is not yet known may be in the queue too.
+    const [first] = playback.journal.native
+    if (!first) throw new Error('Expected a queued track')
+    const pending = {
+      occurrence: { ...first, item: track(8) },
+      at: Date.now(),
+      accepted: false,
+    }
+    const kept = tracks(40, 39).map(({ uri, title }) => ({ uri, title }))
+    const all = connectLeftovers(kept, { ...playback.journal, pending })
+    expect(all).toHaveLength(40)
+    expect(all.slice(-4)).toEqual([
+      ...unplayed,
+      { uri: track(8).uri, title: track(8).title },
+    ])
+    expect(connectLeftovers(kept, null)).toBe(kept)
+  })
 
   it('stops immediately when an edit prevents the append intent from being saved', async () => {
     const speaker = spotify(track(1))

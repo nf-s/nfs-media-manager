@@ -61,6 +61,7 @@ import {
 } from './room-listen'
 import type { LastfmPlay } from '@repo/schemas/lastfm'
 import type {
+  ConnectLeftover,
   PlaybackListen,
   SavedPlayback,
   SavedSource,
@@ -222,6 +223,11 @@ export type PlaybackEngineOptions = {
   resolveAlbumTracks?: (album: PlayableItem) => Promise<PlayableItem[]>
   /** Run controllable Spotify Connect queues through the shared server session. */
   serverConnect?: boolean
+  /**
+   * Ends the server's running Connect queue for a new start and returns the
+   * tracks this app left in Spotify's queue. `run` is this page's current run.
+   */
+  takeConnectLeftovers?: (run: string | undefined) => Promise<ConnectLeftover[]>
   /**
    * Takes the tracks played on a Sonos room that this app loaded there, for
    * scrobbling. Nothing is counted while `enabled` answers false.
@@ -2004,7 +2010,12 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
           throw error
         }
       }
-      if (target.kind === 'remote') await sendRemote(play)
+      if (target.kind === 'remote')
+        await sendRemote(async () => {
+          if (started !== run || disposed) return
+          if (managed) await skipConnectLeftovers(deviceId, report)
+          await play()
+        })
       else await onLocalDevice(deviceId, play)
       if (started !== run) return
       if (managed) {
@@ -2028,6 +2039,47 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         return
       detach()
       fail(error)
+    }
+  }
+
+  /**
+   * Skips the tracks an earlier Connect run left at the head of Spotify's
+   * queue. Spotify keeps them through a new start, plays them before the rest
+   * of what was started and has no request that removes them. Entries this
+   * app did not add stay.
+   */
+  async function skipConnectLeftovers(deviceId: string, report: PlaybackTrace) {
+    try {
+      const left = [
+        ...((await options.takeConnectLeftovers?.(connectRun)) ?? []),
+      ]
+      if (!left.length) return
+      const { upcoming } = await api.queue()
+      // A left track Spotify lists under its own URI is not also the entry of
+      // the same name that someone added in the Spotify app.
+      const listed = (uri: string) =>
+        upcoming.some((row) => uri === row.uri || uri === row.linkedFromUri)
+      let ahead = 0
+      for (const row of upcoming) {
+        const exact = left.findIndex(
+          ({ uri }) => uri === row.uri || uri === row.linkedFromUri,
+        )
+        const at =
+          exact >= 0
+            ? exact
+            : left.findIndex(
+                ({ uri, title }) => !listed(uri) && sameName(title, row.name),
+              )
+        if (at < 0) break
+        left.splice(at, 1)
+        ahead += 1
+      }
+      report('connect', { reason: 'leftovers', queued: ahead })
+      // A newer start waits for these: the tracks are no longer on record.
+      for (let skipped = 0; skipped < ahead && !disposed; skipped++)
+        await api.next(deviceId)
+    } catch {
+      // The start goes ahead; what was not skipped plays before its next track.
     }
   }
 
