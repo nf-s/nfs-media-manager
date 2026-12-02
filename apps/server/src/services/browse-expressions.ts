@@ -43,11 +43,12 @@ import {
   trackSpotifyMatchExpression,
 } from './track-values'
 import {
-  verifiedTrackBpm,
+  isTrackFactNumberField,
   verifiedTrackFactOrderRows,
   verifiedTrackKey,
   verifiedTrackKeyPosition,
   verifiedTrackKeyRows,
+  verifiedTrackNumber,
 } from './track-facts'
 
 /**
@@ -120,7 +121,9 @@ export function trackValueExpression(key: string): SQL | null {
     case 'hasTrackTags':
       return sql`to_jsonb(case when ${libraryTrack.hasOwnTags} then 'Yes'::text else 'No'::text end)`
     case 'bpm':
-      return sql`to_jsonb(${verifiedTrackBpm(sql`${mediaItem.id}`)})`
+    case 'lastfmListeners':
+    case 'lastfmScrobbles':
+      return sql`to_jsonb(${verifiedTrackNumber(key, sql`${mediaItem.id}`)})`
     case 'musicalKey':
       return sql`to_jsonb(${verifiedTrackKey(sql`${mediaItem.id}`)})`
     case 'albumTag':
@@ -264,7 +267,10 @@ export function numericExpression(key: string, mediaType: MediaType): SQL {
       if (mediaType === 'track') return sql`${libraryTrack.scrobbleCount}`
       break
     case 'bpm':
-      if (mediaType === 'track') return verifiedTrackBpm(sql`${mediaItem.id}`)
+    case 'lastfmListeners':
+    case 'lastfmScrobbles':
+      if (mediaType === 'track')
+        return verifiedTrackNumber(key, sql`${mediaItem.id}`)
       break
     case 'lastListenedAt':
       if (mediaType === 'track')
@@ -276,7 +282,12 @@ export function numericExpression(key: string, mediaType: MediaType): SQL {
 
 /** Multi-valued fields sort by their first displayed label. Read memberships once. */
 // Order rows whose name is a number rather than text.
-export const numericOrderRowFields = new Set(['bpm', 'musicalKey'])
+export const numericOrderRowFields = new Set([
+  'bpm',
+  'lastfmListeners',
+  'lastfmScrobbles',
+  'musicalKey',
+])
 
 // A track's own tags in Browse, by name.
 export const ownTrackTagRows = sql`select tt.media_item_id, t.name
@@ -346,7 +357,10 @@ export function browseOrderRows(
   tagLevels?: TagLevels,
   scope: BrowseOrderScope = {},
 ): SQL | undefined {
-  if (mediaType === 'track' && (key === 'bpm' || key === 'musicalKey'))
+  if (
+    mediaType === 'track' &&
+    (isTrackFactNumberField(key) || key === 'musicalKey')
+  )
     return verifiedTrackFactOrderRows(key)
   if (mediaType !== 'film' && key === 'genre')
     return tagLocationOrderRows(mediaType, tagLevels, scope)
@@ -406,7 +420,7 @@ export function directSortExpression(
     if (key === 'dateAdded') return sql`${libraryTrack.dateAdded}`
     if (key === 'scrobbles') return sql`${libraryTrack.scrobbleCount}`
     if (key === 'lastListenedAt') return sql`${libraryTrack.lastListenedAt}`
-    if (key === 'bpm') return verifiedTrackBpm(id)
+    if (isTrackFactNumberField(key)) return verifiedTrackNumber(key, id)
     if (key === 'musicalKey') return verifiedTrackKeyPosition(id)
   }
   if (key === 'releaseDate' && mediaType !== 'track')

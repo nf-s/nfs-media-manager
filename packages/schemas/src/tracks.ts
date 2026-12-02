@@ -196,6 +196,10 @@ export const TrackListItemSchema = z.object({
   bpm: z.number().positive().nullable().default(null),
   /** Key from a verified provider record, as a Camelot key. */
   musicalKey: CamelotKeySchema.nullable().default(null),
+  /** People who scrobbled the track on Last.fm, from a verified Last.fm record. */
+  lastfmListeners: z.number().int().nonnegative().nullable().default(null),
+  /** The track's scrobbles from all Last.fm users, from a verified Last.fm record. */
+  lastfmScrobbles: z.number().int().nonnegative().nullable().default(null),
   dateAdded: z.string().nullable(),
   spotifyTrackId: z.string().nullable(),
   /** The recorded Spotify release, including releases outside the library. */
@@ -334,13 +338,17 @@ export const TrackIsrcSchema = z.object({
 })
 export type TrackIsrc = z.infer<typeof TrackIsrcSchema>
 
-/** Tempo and key one provider reported for a track. */
+/** Tempo, key, listeners and scrobbles one provider reported for a track. */
 export const TrackFactSchema = z.object({
   provider: z.string(),
   bpm: z.number().positive().nullable(),
   keyCamelot: z.string().nullable(),
   keyMusical: z.string().nullable(),
   keyOpen: z.string().nullable(),
+  /** Last.fm: people who scrobbled the track. */
+  listeners: z.number().int().nonnegative().nullable().default(null),
+  /** Last.fm: the track's scrobbles from all its users. */
+  playcount: z.number().int().nonnegative().nullable().default(null),
   /** False when the record's title or duration did not agree with the track: it may describe another version. */
   verified: z.boolean(),
   fetchedAt: z.string().datetime(),
@@ -534,6 +542,8 @@ export function getTrackBrowseValues(item: TrackListItem): BrowseValues {
     bpm: item.bpm,
     musicalKey: item.musicalKey,
     scrobbles: item.scrobbles,
+    lastfmListeners: item.lastfmListeners,
+    lastfmScrobbles: item.lastfmScrobbles,
     listeningScrobbles: item.listeningScrobbles ?? null,
     lastListenedAt: item.lastListenedAt
       ? Date.parse(item.lastListenedAt)

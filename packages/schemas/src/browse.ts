@@ -244,6 +244,8 @@ export const trackBrowseFields: BrowseField[] = [
   text('musicalKey', 'Key'),
   number('scrobbles', 'Scrobbles'),
   date('lastListenedAt', 'Last listened'),
+  number('lastfmListeners', 'Last.fm listeners'),
+  number('lastfmScrobbles', 'Last.fm scrobbles'),
 ]
 export const filmBrowseFields: BrowseField[] = [
   { ...text('summary', 'Description'), filterable: false },

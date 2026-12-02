@@ -400,6 +400,11 @@ describe('the device row renderer', () => {
     expect(echo?.sort.musicalKey).toBe(16)
     expect(echo?.text.musicalKey).toEqual(['8A'])
     expect(tracks.get('track-bright')?.num.bpm).toBe(96.5)
+    expect(tracks.get('track-bright')?.num.lastfmListeners).toBe(1500)
+    expect(tracks.get('track-bright')?.num.lastfmScrobbles).toBeNull()
+    expect(tracks.get('track-aurora')?.num.lastfmScrobbles).toBe(5_000_000_000)
+    // An unverified Last.fm record has no Browse value.
+    expect(tracks.get('track-cold')?.num.lastfmListeners).toBeNull()
     expect(tracks.get('track-cold')?.extra.artistIds).toEqual([
       'artist-birch',
       'artist-cedar',
@@ -985,6 +990,18 @@ describe('filtering by the projected values gives the service set', () => {
       {
         filters: [],
         ranges: [{ field: 'bpm', max: 100, includeMissing: false }],
+      },
+      {
+        filters: [],
+        ranges: [
+          { field: 'lastfmListeners', min: 1500, includeMissing: false },
+        ],
+      },
+      {
+        filters: [],
+        ranges: [
+          { field: 'lastfmScrobbles', max: 12000, includeMissing: true },
+        ],
       },
       {
         filters: [],

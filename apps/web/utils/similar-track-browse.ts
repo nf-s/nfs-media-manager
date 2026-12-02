@@ -99,6 +99,8 @@ function similarBrowseRow(item: TidalSimilarItem): SimilarBrowseRow {
           : [],
       bpm: stored?.bpm ?? null,
       musicalKey: stored?.musicalKey ?? null,
+      lastfmListeners: stored?.lastfmListeners ?? null,
+      lastfmScrobbles: stored?.lastfmScrobbles ?? null,
       dateAdded: stored?.dateAdded ?? null,
       releaseDate:
         stored?.releaseDate ??

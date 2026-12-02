@@ -19,6 +19,7 @@ import {
   LastfmScrobbleInputSchema,
   LastfmScrobbleResultSchema,
   LastfmScrobblingStatusSchema,
+  LastfmTrackStatsInputSchema,
 } from '@repo/schemas/lastfm'
 import { z } from 'zod'
 import { EnrichmentResultSchema } from '@repo/schemas/job'
@@ -54,6 +55,7 @@ import {
   scrobbleLastfmPlays,
 } from '@/services/lastfm-scrobbling'
 import { queueLastfmSync } from '@/services/lastfm-sync-jobs'
+import { queueLastfmTrackStats } from '@/services/lastfm-track-facts'
 import {
   getLastfmSpotifySearch,
   queueLastfmSpotifySearches,
@@ -268,6 +270,44 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
         await queueLastfmSpotifySearches(
           c.req.valid('json'),
           c.get('user')?.id ?? null,
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/track-stats',
+      middleware: [authMiddleware(), sameOrigin],
+      request: {
+        body: {
+          required: true,
+          content: {
+            'application/json': { schema: LastfmTrackStatsInputSchema },
+          },
+        },
+      },
+      responses: {
+        200: {
+          description:
+            'Queue Last.fm listener and scrobble counts for the selected tracks not read in the last 30 days, 100 tracks a job',
+          content: {
+            'application/json': {
+              schema: createResponseSchema(EnrichmentResultSchema),
+            },
+          },
+        },
+        401: jsonErrorResponse('Unauthorized'),
+        422: validationErrorResponse,
+        429: jsonErrorResponse('Last.fm is cooling down or halted'),
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await queueLastfmTrackStats(
+          c.req.valid('json'),
+          requireOwnerUser(c).id,
         ),
         200,
       ),

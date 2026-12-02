@@ -235,10 +235,45 @@ export async function applyStoredSonovaultTrackFacts(
 
 const verifiedFact = sql`f.provider = ${browseTrackFactProvider} and f.verified`
 
-/** Browse: a track's verified tempo. */
-export function verifiedTrackBpm(mediaItemId: SQL) {
-  return sql`(select f.bpm from track_fact f
-    where f.media_item_id = ${mediaItemId} and ${verifiedFact})`
+/** The provider whose verified listeners and scrobbles Browse shows. */
+export const lastfmTrackFactProvider = 'lastfm'
+
+/** Browse number fields read from verified track facts: provider and column. */
+const trackFactNumbers = {
+  bpm: { provider: browseTrackFactProvider, column: sql`f.bpm` },
+  lastfmListeners: {
+    provider: lastfmTrackFactProvider,
+    column: sql`f.listeners`,
+  },
+  lastfmScrobbles: {
+    provider: lastfmTrackFactProvider,
+    column: sql`f.playcount`,
+  },
+}
+export type TrackFactNumberField = keyof typeof trackFactNumbers
+
+export function isTrackFactNumberField(
+  key: string,
+): key is TrackFactNumberField {
+  return key === 'bpm' || key === 'lastfmListeners' || key === 'lastfmScrobbles'
+}
+
+function verifiedNumberFact(field: TrackFactNumberField) {
+  const { provider, column } = trackFactNumbers[field]
+  return {
+    column,
+    verified: sql`f.provider = ${provider} and f.verified`,
+  }
+}
+
+/** Browse: a track's verified tempo, Last.fm listeners or Last.fm scrobbles. */
+export function verifiedTrackNumber(
+  field: TrackFactNumberField,
+  mediaItemId: SQL,
+) {
+  const { column, verified } = verifiedNumberFact(field)
+  return sql`(select ${column} from track_fact f
+    where f.media_item_id = ${mediaItemId} and ${verified})`
 }
 
 /** Browse: a track's verified key, as a Camelot key. */
@@ -256,19 +291,29 @@ export function verifiedTrackKeyPosition(mediaItemId: SQL) {
     where f.media_item_id = ${mediaItemId} and ${verifiedFact})`
 }
 
-/** Browse order rows: tempo, or the key's place on the Camelot wheel. */
-export function verifiedTrackFactOrderRows(key: 'bpm' | 'musicalKey') {
-  return key === 'bpm'
-    ? sql`select f.media_item_id, f.bpm as name from track_fact f
-        where ${verifiedFact} and f.bpm is not null`
-    : sql`select f.media_item_id, ${keyPosition} as name
-        from track_fact f where ${verifiedFact} and f.key_camelot is not null`
+/** Browse order rows: a verified number, or the key's place on the Camelot wheel. */
+export function verifiedTrackFactOrderRows(
+  key: TrackFactNumberField | 'musicalKey',
+) {
+  if (key === 'musicalKey')
+    return sql`select f.media_item_id, ${keyPosition} as name
+      from track_fact f where ${verifiedFact} and f.key_camelot is not null`
+  const { column, verified } = verifiedNumberFact(key)
+  return sql`select f.media_item_id, ${column} as name from track_fact f
+    where ${verified} and ${column} is not null`
 }
 
-/** Browse filter: track IDs whose verified tempo is within the bounds. */
-export function verifiedTrackBpmIds(bounds: SQL) {
+/**
+ * Browse filter: track IDs with a verified value of the field, limited by
+ * `bounds`, a condition on that value.
+ */
+export function verifiedTrackNumberIds(
+  field: TrackFactNumberField,
+  bounds: (value: SQL) => SQL = () => sql`true`,
+) {
+  const { column, verified } = verifiedNumberFact(field)
   return sql`select f.media_item_id from track_fact f
-    where ${verifiedFact} and f.bpm is not null and ${bounds}`
+    where ${verified} and ${column} is not null and ${bounds(column)}`
 }
 
 /** Browse filter: track IDs with a verified key, written in any notation. */
@@ -286,13 +331,18 @@ export function verifiedTrackKeyRows(visible: SQL) {
     where ${visible} and ${verifiedFact} and f.key_camelot is not null`
 }
 
-/** Every provider's tempo and key for a track, verified records first. */
+/**
+ * Every provider's tempo, key, listeners and scrobbles for a track, verified
+ * records first.
+ */
 export const trackFactsExpression = (mediaItemId: SQL) => sql`
   coalesce((select jsonb_agg(jsonb_build_object(
       'provider', f.provider, 'bpm', f.bpm, 'keyCamelot', f.key_camelot,
-      'keyMusical', f.key_musical, 'keyOpen', f.key_open, 'verified', f.verified,
+      'keyMusical', f.key_musical, 'keyOpen', f.key_open,
+      'listeners', f.listeners, 'playcount', f.playcount, 'verified', f.verified,
       'fetchedAt', to_char(f.fetched_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
       order by f.verified desc, f.provider)
     from track_fact f
     where f.media_item_id = ${mediaItemId}
-      and (f.bpm is not null or f.key_camelot is not null)), '[]'::jsonb)`
+      and (f.bpm is not null or f.key_camelot is not null
+        or f.listeners is not null or f.playcount is not null)), '[]'::jsonb)`

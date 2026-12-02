@@ -156,6 +156,8 @@ export function trackPayload(
       bpm: null,
       scrobbles,
       lastListenedAt: 1_717_236_000_000_000,
+      lastfmListeners: null,
+      lastfmScrobbles: null,
     },
     sort: {
       title: title.toLowerCase(),

@@ -1765,6 +1765,9 @@ export const trackFact = pgTable(
     keyOpen: text('key_open'),
     // The tool the provider names as having measured the key.
     keySource: text('key_source'),
+    // Last.fm: people who scrobbled the track, and its scrobbles from everyone.
+    listeners: bigint('listeners', { mode: 'number' }),
+    playcount: bigint('playcount', { mode: 'number' }),
     verified: boolean('verified').notNull(),
     responseId: text('response_id').references(() => providerResponse.id, {
       onDelete: 'set null',
@@ -1783,6 +1786,12 @@ export const trackFact = pgTable(
     index('track_fact_verified_key_idx')
       .on(table.provider, table.keyCamelot)
       .where(sql`${table.verified} and ${table.keyCamelot} is not null`),
+    index('track_fact_verified_listeners_idx')
+      .on(table.provider, table.listeners)
+      .where(sql`${table.verified} and ${table.listeners} is not null`),
+    index('track_fact_verified_playcount_idx')
+      .on(table.provider, table.playcount)
+      .where(sql`${table.verified} and ${table.playcount} is not null`),
     // Deleting a job's responses clears their IDs here.
     index('track_fact_response_idx')
       .on(table.responseId)
@@ -1794,6 +1803,10 @@ export const trackFact = pgTable(
     check(
       'track_fact_key_camelot',
       sql`${table.keyCamelot} is null or ${table.keyCamelot} ~ '^(1[0-2]|[1-9])[AB]$'`,
+    ),
+    check(
+      'track_fact_counts',
+      sql`(${table.listeners} is null or ${table.listeners} >= 0) and (${table.playcount} is null or ${table.playcount} >= 0)`,
     ),
   ],
 )

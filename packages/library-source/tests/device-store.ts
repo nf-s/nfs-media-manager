@@ -1,5 +1,9 @@
 import { trackBrowseFields, type BrowseField } from '@repo/schemas/browse'
-import type { DeviceEntity, DeviceRow } from '@repo/schemas/device'
+import {
+  DEVICE_ROW_VERSION,
+  type DeviceEntity,
+  type DeviceRow,
+} from '@repo/schemas/device'
 import {
   TrackPositionsQuerySchema,
   TrackQuerySchema,
@@ -67,9 +71,9 @@ export async function openDeviceStore(
   await driver.transaction((tx) => applyRows(tx, feed))
   if (options.ready !== false) {
     await driver.run(
-      `UPDATE sync_state SET phase = 'ready', epoch = 'epoch-1', row_version = 1,
+      `UPDATE sync_state SET phase = 'ready', epoch = 'epoch-1', row_version = ?,
          cursor = ?, filled_at = 0, synced_at = 0 WHERE id = 1`,
-      [seq],
+      [DEVICE_ROW_VERSION, seq],
     )
   }
   const statements: DeviceStore['statements'] = []

@@ -36,6 +36,8 @@ import {
 import {
   LASTFM_SCROBBLE_SYNC_TASK,
   LASTFM_SPOTIFY_SEARCH_TASK,
+  LASTFM_TRACK_STATS_TASK,
+  LastfmTrackStatsParamsSchema,
 } from '@repo/schemas/lastfm'
 import {
   SPOTIFY_PLAYLIST_ADD_ALBUM_TASK,
@@ -190,6 +192,10 @@ import {
   prepareLastfmSpotifySearch,
   runLastfmSpotifySearch,
 } from '@/services/lastfm-spotify-search'
+import {
+  prepareLastfmTrackStats,
+  runLastfmTrackStats,
+} from '@/services/lastfm-track-facts'
 import {
   prepareSpotifyPlaylistImport,
   runSpotifyPlaylistImport,
@@ -1685,6 +1691,14 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     },
   ],
   [
+    LASTFM_TRACK_STATS_TASK,
+    {
+      provider: 'lastfm',
+      prepare: prepareLastfmTrackStats,
+      run: runLastfmTrackStats,
+    },
+  ],
+  [
     SPOTIFY_TRACK_SEARCH_TASK,
     {
       provider: 'spotify',
@@ -1918,7 +1932,10 @@ async function insertTaskJob(
           trackIds: options.trackIds,
           inputType: options.inputType,
         }).trackIds
-      : null
+      : options.task === LASTFM_TRACK_STATS_TASK
+        ? LastfmTrackStatsParamsSchema.parse({ trackIds: options.trackIds })
+            .trackIds
+        : null
   await tx.insert(scrapeJob).values({
     id: jobId,
     provider,
@@ -3267,6 +3284,8 @@ export async function jobSortField(query: JobListQuery) {
     when ${SONOVAULT_TRACK_LOOKUP_TASK} then concat_ws(' · ',
       case when ${table.options}->>'refresh' = 'true' then 'Sonovault track refresh' else 'Sonovault track lookup' end,
       jsonb_array_length(${table.options}->'trackIds'), nullif(btrim(${table.options}->>'trackTitle'), ''))
+    when ${LASTFM_TRACK_STATS_TASK} then concat_ws(' · ', 'Last.fm track counts',
+      jsonb_array_length(${table.options}->'trackIds'), nullif(btrim(${table.options}->>'trackTitle'), ''))
     when ${SONOVAULT_ALBUM_LOOKUP_TASK} then concat_ws(' · ', 'Sonovault album lookup', nullif(btrim(${table.options}->>'albumTitle'), ''))
     when ${TIDAL_SIMILAR_TASK} then concat_ws(' · ', concat('TIDAL similar ', coalesce(${table.options}->>'kind', 'track'), 's'), nullif(btrim(${table.options}->>'itemTitle'), ''))
     when ${SPOTIFY_SIMILAR_LOOKUP_TASK} then 'Spotify search · similar'
@@ -3637,7 +3656,7 @@ function jobsInMediaScope(
   const artistTasks = sql`coalesce(${scrapeJob.options}->>'task', '') in (${ARTIST_ENRICHMENT_TASK}, ${SPOTIFY_ARTIST_ALBUMS_TASK})`
   if (mediaType === 'artist') return artistTasks
   if (mediaType === 'track')
-    return sql`(${scrapeJob.options}->>'task' in (${SPOTIFY_TRACK_SEARCH_TASK}, ${SPOTIFY_TRACK_ALBUM_LOOKUP_TASK}, ${TIDAL_TRACK_MATCH_TASK}, ${SONOVAULT_TRACK_LOOKUP_TASK})
+    return sql`(${scrapeJob.options}->>'task' in (${SPOTIFY_TRACK_SEARCH_TASK}, ${SPOTIFY_TRACK_ALBUM_LOOKUP_TASK}, ${TIDAL_TRACK_MATCH_TASK}, ${SONOVAULT_TRACK_LOOKUP_TASK}, ${LASTFM_TRACK_STATS_TASK})
       or (${scrapeJob.options}->>'task' in (${TIDAL_SIMILAR_TASK}, ${SPOTIFY_SIMILAR_LOOKUP_TASK})
         and ${scrapeJob.scope}->>'mediaType' = 'track'))`
   return sql`((${scrapeJob.scope}->>'mediaType' = ${mediaType} or exists (

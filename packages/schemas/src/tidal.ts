@@ -382,6 +382,8 @@ export const TidalSimilarBrowseMetadataSchema = z.object({
   discoverySources: z.array(z.string()).optional(),
   isrc: TrackListItemSchema.shape.isrc.optional(),
   lastListenedAt: TrackListItemSchema.shape.lastListenedAt.optional(),
+  lastfmListeners: TrackListItemSchema.shape.lastfmListeners.optional(),
+  lastfmScrobbles: TrackListItemSchema.shape.lastfmScrobbles.optional(),
   libraryPlaylistIds: z.array(z.string()).optional(),
   links: TrackListItemSchema.shape.links,
   /** Linked scrobble times in Unix milliseconds for listening periods in this list. */

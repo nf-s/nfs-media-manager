@@ -115,6 +115,11 @@ export const deviceLibrarySql = `
   insert into track_fact (media_item_id, provider, bpm, key_camelot, verified, fetched_at) values
     ('track-echo', 'sonovault', 120, '8A', true, '2024-01-01'),
     ('track-bright', 'sonovault', 96.5, '11B', true, '2024-01-01');
+  insert into track_fact (media_item_id, provider, listeners, playcount, verified, fetched_at) values
+    ('track-echo', 'lastfm', 1500, 12000, true, '2024-01-02'),
+    ('track-bright', 'lastfm', 1500, null, true, '2024-01-02'),
+    ('track-aurora', 'lastfm', 6000000, 5000000000, true, '2024-01-02'),
+    ('track-cold', 'lastfm', 40, 90, false, '2024-01-02');
 
   insert into playlist (id, name, kind, added_to_library, source, spotify_id, owner_name, description,
       imported_at, checked_at, sync_schedule, created_at) values

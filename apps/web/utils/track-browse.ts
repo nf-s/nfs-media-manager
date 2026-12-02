@@ -35,6 +35,8 @@ export const trackFieldOrder = [
   'dateAdded',
   'lastListenedAt',
   'scrobbles',
+  'lastfmListeners',
+  'lastfmScrobbles',
   'playlist',
   'genre',
   'trackTag',

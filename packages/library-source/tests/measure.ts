@@ -5,6 +5,7 @@ import { performance } from 'node:perf_hooks'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import {
+  DEVICE_ROW_VERSION,
   DeviceSnapshotPageSchema,
   type DeviceEntity,
 } from '@repo/schemas/device'
@@ -409,8 +410,9 @@ describe('store measurements', () => {
   /** Reads through the device source, as a page asks for them. */
   async function measureSource(driver: SqliteDriver) {
     await driver.run(
-      `UPDATE sync_state SET phase = 'ready', epoch = 'measure', row_version = 1,
+      `UPDATE sync_state SET phase = 'ready', epoch = 'measure', row_version = ?,
          cursor = 0, filled_at = 0, synced_at = 0 WHERE id = 1`,
+      [DEVICE_ROW_VERSION],
     )
     const source = createDeviceLibrarySource(driver, {
       now: () => new Date('2024-06-15T12:00:00.000Z'),

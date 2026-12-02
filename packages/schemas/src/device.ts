@@ -37,7 +37,7 @@ import {
  */
 
 /** Bump when a payload shape or the meaning of a projection field changes. */
-export const DEVICE_ROW_VERSION = 1
+export const DEVICE_ROW_VERSION = 2
 
 export const DeviceEntitySchema = z.enum([
   'track',
@@ -146,12 +146,16 @@ const DeviceTrackNumberSchema = z
     dateAdded: DeviceNumberSchema,
     // numericExpression('durationSec', 'track'), browse.ts
     durationSec: DeviceNumberSchema,
-    // verifiedTrackBpm, track-facts.ts
+    // verifiedTrackNumber('bpm'), track-facts.ts
     bpm: DeviceNumberSchema,
     // numericExpression('scrobbles', 'track'), browse.ts: library_track.scrobble_count
     scrobbles: DeviceNumberSchema,
     // numericExpression('lastListenedAt', 'track'), browse.ts
     lastListenedAt: DeviceNumberSchema,
+    // verifiedTrackNumber('lastfmListeners'), track-facts.ts
+    lastfmListeners: DeviceNumberSchema,
+    // verifiedTrackNumber('lastfmScrobbles'), track-facts.ts
+    lastfmScrobbles: DeviceNumberSchema,
   })
   .strict()
 
@@ -176,7 +180,7 @@ const DeviceTrackNaturalOrderSchema = z
   })
   .strict()
 
-/** Sort keys whose value is not a `num` value; dateAdded, durationSec, bpm, scrobbles and lastListenedAt use `num`. */
+/** Sort keys whose value is not a `num` value; dateAdded, durationSec, bpm, scrobbles, lastListenedAt, lastfmListeners and lastfmScrobbles use `num`. */
 const DeviceTrackSortSchema = z
   .object({
     // browseSortExpression('title'), browse.ts: lower(title)

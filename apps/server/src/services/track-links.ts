@@ -68,7 +68,8 @@ const LinkRowsSchema = z.array(
   }),
 )
 
-async function libraryTracks(database: Transaction) {
+/** Library tracks with their titles, credited artists and album links. */
+export async function libraryTracks(database: Pick<typeof db, 'execute'>) {
   return TrackRowsSchema.parse(
     (
       await database.execute(sql`

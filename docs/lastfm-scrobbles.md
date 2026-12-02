@@ -151,11 +151,26 @@ The chart reads `GET /api/v1/albums/listening-histogram`, `/tracks/listening-his
 
 The section says **track plays** (Albums, Artists) or **plays** (Tracks), while the column and sort field are named **Scrobbles**. Whether to use one word throughout is undecided.
 
+## Track listeners and scrobbles
+
+Tracks can store Last.fm's own counts for the recording: **Last.fm listeners** (people who scrobbled it) and **Last.fm scrobbles** (its scrobbles from everyone). These are global popularity figures, separate from your own `Scrobbles`. They are rows of `track_fact` with provider `lastfm` (`listeners`, `playcount`, `verified`, `response_id`, `fetched_at`). Browse, sorting, ranges and track details read only verified rows; a track without one has no value.
+
+**From stored responses.** `corepack pnpm --filter @repo/server apply:lastfm-track-facts [--dry-run | --apply]` reads every stored Last.fm response that lists track counts (an artist's `artist.getTopTracks`, saved by artist enrichment, and `track.getInfo`), and the top tracks kept in Last.fm artist profiles, some of which have no saved response, and applies each count to the library tracks whose credited artist and title match it under the scrobble matching rules: the same names, the same names ignoring punctuation, or the same recording with a remaster or featured-artist note. The track-only album rule is not used. A closer name wins, then the later source; within one list, the entry with more listeners. It makes no requests, prints counts only, and a second run changes nothing. Album responses carry album totals only and are not used.
+
+**Reading counts.** In Tracks metadata selection, select tracks and choose **Read Last.fm counts** (more than five asks first). `POST /api/v1/lastfm/track-stats` with `trackIds` (at most 1,000 a request) does the same. Tracks read in the last 30 days and tracks already queued are skipped unless `refresh` is set. The rest are queued as **Last.fm track counts** jobs of at most 100 tracks, through the Last.fm queue with its pause, cooldown and halt. Each job sends one `track.getInfo` a second, so 100 tracks take about two minutes. A track is asked for by the name its own scrobbles were recorded under, the most played spelling, or else by its title and first credited artist; Last.fm's autocorrection is on. Every response is stored with the job.
+
+- An answer is verified when it names the scrobbled spelling that was asked for, or matches the track's credited artist and title under the rules above. An answer for another track is stored unverified and not shown.
+- A track Last.fm does not know is stored as a miss with no counts. A track a completed job asked for is not asked again for 30 days, whatever the answer.
+- A newer reading replaces an older one, but an unverified answer or a miss never replaces verified counts.
+- A rate limit or access error fails the job; nothing it read is stored. Retry it in Jobs once any cooldown has passed.
+
 ## Verification
 
 `integration/browse-listening.integration.ts` verifies custom periods, zero counts, all/any rules, date boundaries, sorting, pagination, grouped track versions and the album and track histograms against synthetic scrobbles in a temporary database. `integration/artist-browse-listening.integration.ts` does the same for artists. Schema, API and UI helper tests cover invalid periods and counts, the histogram contract, bar selection, both views of the section and saved state.
 
 `integration/lastfm-scrobbles.integration.ts` runs the sync through the job dispatcher with mocked HTTP and a temporary database. It covers chained jobs, the fixed window, failure and resume from Jobs and from the page, cancellation, overlap without duplicates, the schedule, album linking, manual links, the link report, browse fields and the album listening report. It makes no Last.fm requests. `src/lib/lastfm-album-matching.test.ts` covers each linking rule with synthetic albums.
+
+`integration/lastfm-track-facts.integration.ts` applies stored top-track and track bodies and artist-profile top tracks (exact and remaster-note matches, a less-played entry for the same recording, another artist, malformed entries, album bodies, a later response, a second run) and runs track count jobs against a mocked Last.fm: due and fresh tracks, scrobbled spellings, misses, an answer for another track, a miss after verified counts, the stored responses without the API key, duplicate queuing and refresh.
 
 `integration/item-data.integration.ts` verifies listening series for albums, tracks, artists and playlists: no scrobbles, sparse and dense days, the five-year daily bound, months matching the album and track reports, and each scrobble counted once.
 

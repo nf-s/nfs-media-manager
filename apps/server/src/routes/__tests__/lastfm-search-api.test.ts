@@ -38,6 +38,9 @@ function mockSession(authenticated: boolean) {
     setLastfmSyncSchedule: vi.fn(),
   }))
   vi.doMock('@/services/lastfm-sync-jobs', () => ({ queueLastfmSync: vi.fn() }))
+  vi.doMock('@/services/lastfm-track-facts', () => ({
+    queueLastfmTrackStats: vi.fn(),
+  }))
 }
 afterEach(() => {
   vi.resetModules()

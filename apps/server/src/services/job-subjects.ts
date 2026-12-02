@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { getJobTask, type Job, type JobSubject } from '@repo/schemas/job'
+import { LASTFM_TRACK_STATS_TASK } from '@repo/schemas/lastfm'
 import { SPOTIFY_TRACK_ALBUM_LOOKUP_TASK } from '@repo/schemas/spotify-album-reference'
 import {
   SONOVAULT_SIMILAR_LOOKUP_TASK,
@@ -40,6 +41,7 @@ export function jobSubjectId(options: Record<string, unknown>): string | null {
     case SPOTIFY_TRACK_ALBUM_LOOKUP_TASK:
       return text(options.trackId)
     case SONOVAULT_TRACK_LOOKUP_TASK:
+    case LASTFM_TRACK_STATS_TASK:
       return Array.isArray(options.trackIds) ? text(options.trackIds[0]) : null
     default:
       return null

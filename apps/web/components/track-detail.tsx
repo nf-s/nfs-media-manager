@@ -220,13 +220,22 @@ function factKey(fact: TrackFact, notation: KeyNotation) {
   return stored ?? formatMusicalKey(fact.keyCamelot, notation)
 }
 
-/** Each provider's value with its source; an unverified record is marked. */
+function factCount(count: number | null) {
+  return count === null ? null : formatCount(count)
+}
+
+/**
+ * Each provider's value with its source; an unverified record is marked.
+ * `showFetched` adds the date the record was fetched to the source.
+ */
 function TrackFactValues({
   facts,
   value,
+  showFetched = false,
 }: {
   facts: TrackFact[]
   value: (fact: TrackFact) => string | null
+  showFetched?: boolean
 }) {
   const shown = facts.flatMap((fact) => {
     const text = value(fact)
@@ -234,9 +243,11 @@ function TrackFactValues({
   })
   if (!shown.length) return EMPTY_VALUE
   return shown.map(({ fact, text }) => {
-    const source = fact.verified
-      ? providerLabel(fact.provider)
-      : `${providerLabel(fact.provider)} · may be another version`
+    const source = [
+      providerLabel(fact.provider),
+      ...(fact.verified ? [] : ['may be another version']),
+      ...(showFetched ? [`fetched ${formatDate(fact.fetchedAt)}`] : []),
+    ].join(' · ')
     return (
       <div
         key={fact.provider}
@@ -437,9 +448,9 @@ function trackTagGroups(item: Pick<TrackListItem, 'albumTags' | 'artistTags'>) {
 }
 
 /**
- * The Details facts. A list row holds every field but the providers' tempo
- * and key (`facts`) and every recorded ISRC (`isrcs`), which only the API's
- * record has.
+ * The Details facts. A list row holds every field but the providers' tempo,
+ * key and Last.fm counts with their fetch dates (`facts`) and every recorded
+ * ISRC (`isrcs`), which only the API's record has.
  */
 function TrackDetailFacts({
   item,
@@ -463,7 +474,9 @@ function TrackDetailFacts({
   filterHref: BrowseFilterHref
 }) {
   const notation = useKeyNotation()
-  const factItems = facts.length
+  const factItems = facts.some(
+    (fact) => fact.bpm !== null || fact.keyCamelot !== null,
+  )
     ? [
         {
           label: 'Tempo',
@@ -480,6 +493,32 @@ function TrackDetailFacts({
         },
       ]
     : []
+  const countItems = facts.some(
+    (fact) => fact.listeners !== null || fact.playcount !== null,
+  )
+    ? [
+        {
+          label: 'Last.fm listeners',
+          value: (
+            <TrackFactValues
+              facts={facts}
+              value={(fact) => factCount(fact.listeners)}
+              showFetched
+            />
+          ),
+        },
+        {
+          label: 'Last.fm scrobbles',
+          value: (
+            <TrackFactValues
+              facts={facts}
+              value={(fact) => factCount(fact.playcount)}
+              showFetched
+            />
+          ),
+        },
+      ]
+    : []
   return (
     <Facts
       items={[
@@ -490,6 +529,7 @@ function TrackDetailFacts({
           ),
         },
         ...factItems,
+        ...countItems,
         {
           label: 'Released',
           value: item.releaseDate?.slice(0, 10) ?? EMPTY_VALUE,

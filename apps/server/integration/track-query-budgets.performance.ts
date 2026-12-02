@@ -2051,7 +2051,7 @@ async function sharedBlocksOf(read: () => Promise<unknown>) {
   return blocks
 }
 
-it('bounds Track pages sorted and filtered by tempo and key', async () => {
+it('bounds Track pages sorted and filtered by tempo, key and Last.fm counts', async () => {
   const { queryBrowsePageIds } = await import('@/services/browse')
   try {
     // Nine in ten of 18,000 records are verified; the rest stay hidden.
@@ -2124,8 +2124,44 @@ it('bounds Track pages sorted and filtered by tempo and key', async () => {
         expect(result.ids).toHaveLength(50)
       },
     )
+    // Last.fm records for the same tracks, nine in ten verified, added after
+    // the checks above so that their budgets measure Sonovault records alone.
+    await pool.query(`
+      insert into track_fact (media_item_id, provider, listeners, playcount, verified, fetched_at)
+      select 'track-' || n, 'lastfm', 1000 * (n % 30) + (n / 30) % 1000, (n * 104729) % 3000000,
+        n % 10 <> 3, timestamp '2026-11-01'
+      from generate_series(1, 18000) n`)
+    await pool.query('vacuum analyze track_fact')
+    await checkBudget(
+      'Track Last.fm listeners page',
+      sortBudget,
+      1,
+      async () => {
+        const result = await page({
+          sortBy: 'lastfmListeners',
+          direction: 'desc',
+        })
+        expect(result.ids).toHaveLength(50)
+      },
+    )
+    // Every thirtieth track, as the tempo range above.
+    await checkBudget(
+      'Track Last.fm listeners range page',
+      durationRangeBlocks * 5,
+      1,
+      async () => {
+        const result = await page({
+          ranges: JSON.stringify([
+            { field: 'lastfmListeners', min: 1000, max: 1999 },
+          ]),
+        })
+        expect(result.ids).toHaveLength(50)
+      },
+    )
   } finally {
     await pool.query('delete from track_fact')
+    // Later workloads probe track_fact for every track they load.
+    await pool.query('vacuum analyze track_fact')
   }
 })
 

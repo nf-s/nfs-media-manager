@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { CatalogScopeQuerySchema } from './catalog'
 import { PaginatedDataSchema } from './common'
 import { JobStatusSchema } from './job'
 import { ManualMediaSearchResultSchema } from './manual-add'
@@ -158,6 +159,41 @@ export const LastfmLinkStrategySchema = z.enum([
 ])
 
 export const LASTFM_SPOTIFY_SEARCH_TASK = 'lastfm-spotify-search'
+
+/**
+ * `scrape_job.options.task` of a job that reads Last.fm's listener and
+ * scrobble counts for up to `LASTFM_TRACK_STATS_JOB_SIZE` library tracks,
+ * one `track.getInfo` request each.
+ */
+export const LASTFM_TRACK_STATS_TASK = 'lastfm-track-stats'
+export const LASTFM_TRACK_STATS_JOB_SIZE = 100
+/** Tracks read more recently than this are skipped unless refreshed. */
+export const LASTFM_TRACK_STATS_FRESH_DAYS = 30
+
+const libraryTrackId = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .refine((value) => !value.includes('\0'))
+
+export const LastfmTrackStatsParamsSchema = z.object({
+  trackIds: z.array(libraryTrackId).min(1).max(LASTFM_TRACK_STATS_JOB_SIZE),
+  batchId: z.string().min(1).max(200).optional(),
+  refresh: z.boolean().default(false),
+})
+
+/** Tracks to read counts for, queued as jobs of at most 100 tracks. */
+export const LastfmTrackStatsInputSchema = z
+  .object({
+    catalogScope: CatalogScopeQuerySchema.optional(),
+    trackIds: z.array(libraryTrackId).min(1).max(1000),
+    batchId: z.string().min(1).max(200).optional(),
+    /** Read tracks read in the last 30 days again. */
+    refresh: z.boolean().default(false),
+  })
+  .strict()
+export type LastfmTrackStatsInput = z.input<typeof LastfmTrackStatsInputSchema>
 
 export const LastfmSpotifySearchGroupSchema = z
   .object({

@@ -18,7 +18,7 @@ Start with [getting started](getting-started.md) for installation or [applicatio
 - [Artists, people and channels](artists-and-people.md): creator details, artist merges, artist enrichment jobs and music tag fallback.
 - [Spotify playback](spotify-playback.md): optional in-app player, queue, devices and what the browser sends to Spotify.
 - [Sonos](sonos.md): connecting a Sonos account, for playing Spotify on Sonos rooms and controlling them.
-- [Last.fm scrobble history](lastfm-scrobbles.md): syncing scrobbles, album linking, listening charts and browse fields.
+- [Last.fm scrobble history](lastfm-scrobbles.md): syncing scrobbles, album linking, listening charts, browse fields and tracks' Last.fm listeners and scrobbles.
 - [Subscriptions](subscriptions.md): YouTube channels and Spotify podcasts in one library: setup, sync, search, filters and API.
 - [Mixes](mixes.md): the archives of Rinse FM, NTS and The Lot Radio as links, with artist and tag filters: sync, search and API.
 - [AI search and voice input](ai-search.md): natural-language filters, voice search and Cloudflare configuration.

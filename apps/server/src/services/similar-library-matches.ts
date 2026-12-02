@@ -31,7 +31,7 @@ import { listedEntry } from './library-playlist-entries'
 import { effectiveRecordingMbid } from './effective-recording-mbid'
 import { tagAncestorKeys } from './tag-hierarchy'
 import { trackTagsForItems } from './tracks'
-import { verifiedTrackBpm, verifiedTrackKey } from './track-facts'
+import { verifiedTrackKey, verifiedTrackNumber } from './track-facts'
 import {
   TrackBrowseLinkTargetsSchema,
   trackBrowseLinks,
@@ -499,8 +499,10 @@ function similarBrowseTrackValues() {
         and t.media_type = 'album' and not t.hidden), '{}'),
     'artistTags', coalesce(page_artist_tags.tags, '[]'::jsonb),
     'trackTags', coalesce(page_track_tags.tags, '{}'),
-    'bpm', ${verifiedTrackBpm(sql`m.id`)},
+    'bpm', ${verifiedTrackNumber('bpm', sql`m.id`)},
     'musicalKey', ${verifiedTrackKey(sql`m.id`)},
+    'lastfmListeners', ${verifiedTrackNumber('lastfmListeners', sql`m.id`)},
+    'lastfmScrobbles', ${verifiedTrackNumber('lastfmScrobbles', sql`m.id`)},
     'lastListenedAt', ${isoTimestamp(sql`lt.last_listened_at`)},
     'listeningTimes', coalesce((
       select jsonb_agg(floor(extract(epoch from listened_at) * 1000)::bigint)

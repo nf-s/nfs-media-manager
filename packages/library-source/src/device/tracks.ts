@@ -217,6 +217,8 @@ const trackFields: FieldTable<TrackContext> = {
     bpm: { source: numeric('bpm'), unit: 'number' },
     scrobbles: { source: column(sql`t.scrobbles`), unit: 'number' },
     lastListenedAt: { source: column(sql`t.last_listened_at`), unit: 'date' },
+    lastfmListeners: { source: numeric('lastfmListeners'), unit: 'number' },
+    lastfmScrobbles: { source: numeric('lastfmScrobbles'), unit: 'number' },
   },
   sorts: {
     title: column(sql`t.sort_title`),
@@ -230,6 +232,8 @@ const trackFields: FieldTable<TrackContext> = {
     lastListenedAt: column(sql`t.last_listened_at`),
     durationSec: numeric('durationSec'),
     bpm: numeric('bpm'),
+    lastfmListeners: numeric('lastfmListeners'),
+    lastfmScrobbles: numeric('lastfmScrobbles'),
     musicalKey: stored('musicalKey'),
     genre: (context) => stored(`genre:${tagLocation(context.tagLevels)}`),
     artistTag: stored('artistTag'),

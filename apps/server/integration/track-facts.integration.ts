@@ -324,6 +324,8 @@ it('applies stored Sonovault tempo and key, and Browse shows only verified value
       keyCamelot: '9A',
       keyMusical: 'Em',
       keyOpen: '2m',
+      listeners: null,
+      playcount: null,
       verified: false,
       fetchedAt: '2026-11-21T01:00:00.000Z',
     },
@@ -334,5 +336,147 @@ it('applies stored Sonovault tempo and key, and Browse shows only verified value
   expect(await removeProviderTrackFacts(fixture, 'sonovault')).toBe(5)
   expect(await fixture.select().from(schema.trackFact)).toEqual([])
   expect(await page({ sortBy: 'bpm' })).toHaveLength(6)
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('Browse reads verified Last.fm listeners and scrobbles', async () => {
+  const { listTrackBrowsePage, getTrackDetail } =
+    await import('@/services/tracks')
+  // The tracks of the test above, without facts.
+  const lastfm = (
+    mediaItemId: string,
+    listeners: number | null,
+    playcount: number | null,
+    verified: boolean,
+  ) => ({
+    mediaItemId,
+    provider: 'lastfm',
+    listeners,
+    playcount,
+    verified,
+    fetchedAt: new Date('2026-11-25T02:00:00.000Z'),
+  })
+  await fixture.insert(schema.trackFact).values([
+    lastfm('track-slow', 1200, 9000, true),
+    // More scrobbles than a 32-bit integer holds.
+    lastfm('track-fast', 50_000, 5_000_000_000, true),
+    lastfm('track-mid', 300, null, true),
+    // An unverified record is shown only in track details.
+    lastfm('track-other-version', 99_999_999, 400_000_000, false),
+    {
+      mediaItemId: 'track-fast',
+      provider: 'sonovault',
+      bpm: 174,
+      verified: true,
+      fetchedAt: new Date('2026-11-21T01:00:00.000Z'),
+    },
+  ])
+  const page = async (input: Record<string, unknown>) =>
+    (await listTrackBrowsePage(TrackQuerySchema.parse(input))).items.map(
+      (item) => [item.id, item.lastfmListeners, item.lastfmScrobbles],
+    )
+  const ids = async (input: Record<string, unknown>) =>
+    (await page({ sortBy: 'title', direction: 'asc', ...input })).map(
+      ([id]) => id,
+    )
+
+  const byListeners = await page({
+    sortBy: 'lastfmListeners',
+    direction: 'desc',
+  })
+  expect(byListeners.slice(0, 3)).toEqual([
+    ['track-fast', 50_000, 5_000_000_000],
+    ['track-slow', 1200, 9000],
+    ['track-mid', 300, null],
+  ])
+  // Tracks without a verified record come last, without a value.
+  expect(byListeners.slice(3).sort()).toEqual([
+    ['track-other-version', null, null],
+    ['track-unanalysed', null, null],
+    ['track-unlooked', null, null],
+  ])
+  expect(
+    (await page({ sortBy: 'lastfmScrobbles', direction: 'asc' })).slice(0, 2),
+  ).toEqual([
+    ['track-slow', 1200, 9000],
+    ['track-fast', 50_000, 5_000_000_000],
+  ])
+  expect(
+    (
+      await page({
+        sortBy: 'lastfmListeners',
+        direction: 'asc',
+        groupRecordings: true,
+      })
+    ).slice(0, 3),
+  ).toEqual([
+    ['track-mid', 300, null],
+    ['track-slow', 1200, 9000],
+    ['track-fast', 50_000, 5_000_000_000],
+  ])
+  expect(
+    await ids({
+      ranges: JSON.stringify([{ field: 'lastfmListeners', min: 1000 }]),
+    }),
+  ).toEqual(['track-fast', 'track-slow'])
+  expect(
+    await ids({
+      ranges: JSON.stringify([
+        { field: 'lastfmScrobbles', max: 10_000, includeMissing: true },
+      ]),
+    }),
+  ).toEqual([
+    'track-mid',
+    'track-other-version',
+    'track-slow',
+    'track-unanalysed',
+    'track-unlooked',
+  ])
+  expect(
+    await ids({
+      ranges: JSON.stringify([
+        { field: 'lastfmScrobbles', min: 1, includeMissing: false },
+      ]),
+    }),
+  ).toEqual(['track-fast', 'track-slow'])
+
+  // Track details show each record with its fetch date, verified first.
+  expect((await getTrackDetail('track-fast'))?.facts).toEqual([
+    {
+      provider: 'lastfm',
+      bpm: null,
+      keyCamelot: null,
+      keyMusical: null,
+      keyOpen: null,
+      listeners: 50_000,
+      playcount: 5_000_000_000,
+      verified: true,
+      fetchedAt: '2026-11-25T02:00:00.000Z',
+    },
+    {
+      provider: 'sonovault',
+      bpm: 174,
+      keyCamelot: null,
+      keyMusical: null,
+      keyOpen: null,
+      listeners: null,
+      playcount: null,
+      verified: true,
+      fetchedAt: '2026-11-21T01:00:00.000Z',
+    },
+  ])
+  expect((await getTrackDetail('track-other-version'))?.facts).toEqual([
+    {
+      provider: 'lastfm',
+      bpm: null,
+      keyCamelot: null,
+      keyMusical: null,
+      keyOpen: null,
+      listeners: 99_999_999,
+      playcount: 400_000_000,
+      verified: false,
+      fetchedAt: '2026-11-25T02:00:00.000Z',
+    },
+  ])
   expect(request).not.toHaveBeenCalled()
 })

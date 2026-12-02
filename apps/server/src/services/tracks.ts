@@ -69,8 +69,8 @@ import {
 } from './track-browse-links'
 import {
   trackFactsExpression,
-  verifiedTrackBpm,
   verifiedTrackKey,
+  verifiedTrackNumber,
 } from './track-facts'
 import { getPlaylistSummary, playlistAlbumMembers } from './playlist-directory'
 import { setPlaylistSyncSchedule } from './spotify-playlist-sync'
@@ -120,6 +120,8 @@ const TrackRowsSchema = z.array(
     duration_sec: z.number().int().nullable(),
     bpm: z.number().nullable(),
     musical_key: z.string().nullable(),
+    lastfm_listeners: z.number().nullable(),
+    lastfm_scrobbles: z.number().nullable(),
     date_added: z.string().nullable(),
     spotify_track_id: z.string().nullable(),
     spotify_album_id: z.string().nullable(),
@@ -226,8 +228,10 @@ async function loadTrackItems(
           ${trackPlaylistsExpression(sql`mi.id`)} as playlists,
           ${trackSourcesExpression(sql`mi.id`, sql`mi.metadata`)} as sources,
           coalesce(lt.duration_sec, ${albumTrackDurationExpression(sql`lt.media_item_id`, sql`lt.album_media_item_id`)}) as duration_sec,
-          ${verifiedTrackBpm(sql`lt.media_item_id`)} as bpm,
+          ${verifiedTrackNumber('bpm', sql`lt.media_item_id`)} as bpm,
           ${verifiedTrackKey(sql`lt.media_item_id`)} as musical_key,
+          ${verifiedTrackNumber('lastfmListeners', sql`lt.media_item_id`)}::float8 as lastfm_listeners,
+          ${verifiedTrackNumber('lastfmScrobbles', sql`lt.media_item_id`)}::float8 as lastfm_scrobbles,
           lt.spotify_track_id, lt.spotify_album_id,
           ${trackSpotifyMatchExpression(sql`lt.spotify_track_id`, sql`mi.source_label`)} as spotify_match,
           ${trackProvidersExpression(sql`mi.id`, sql`lt.spotify_track_id`)} as providers,
@@ -273,6 +277,8 @@ async function loadTrackItems(
       durationSec: row.duration_sec,
       bpm: row.bpm,
       musicalKey: row.musical_key,
+      lastfmListeners: row.lastfm_listeners,
+      lastfmScrobbles: row.lastfm_scrobbles,
       dateAdded: row.in_library ? row.date_added : null,
       spotifyTrackId,
       spotifyAlbumId: row.spotify_album_id

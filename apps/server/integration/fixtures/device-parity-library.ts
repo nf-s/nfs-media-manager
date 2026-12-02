@@ -210,6 +210,12 @@ export const parityLibrarySql = `
     ('track-drift-a', 'sonovault', 0.5, '1A', true, '2024-01-01'),
     ('track-drift-c', 'sonovault', null, null, true, '2024-01-01'),
     ('track-istanbul', 'sonovault', 133.75, '12A', false, '2024-01-01');
+  insert into track_fact (media_item_id, provider, listeners, playcount, verified, fetched_at) values
+    ('track-orbit-a', 'lastfm', 2500, 41000, true, '2024-01-02'),
+    ('track-orbit-b', 'lastfm', 2500, 0, true, '2024-01-02'),
+    ('track-hum-a', 'lastfm', 0, null, true, '2024-01-02'),
+    ('track-drift-a', 'lastfm', 7000000, 5000000000, true, '2024-01-02'),
+    ('track-istanbul', 'lastfm', 80, 900, false, '2024-01-02');
 
   insert into playlist (id, name, kind, added_to_library, source, spotify_id, owner_name, description,
       imported_at, checked_at, sync_schedule, spotify_editable, created_at) values

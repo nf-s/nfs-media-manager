@@ -348,11 +348,23 @@ describe('search', () => {
 describe('ranges', () => {
   const rows = () => [
     track('r1', {
-      num: { dateAdded: BASE_US, durationSec: 100, bpm: 120.5 },
+      num: {
+        dateAdded: BASE_US,
+        durationSec: 100,
+        bpm: 120.5,
+        lastfmListeners: 5000,
+        lastfmScrobbles: 5_000_000_000,
+      },
       extra: {},
     }),
     track('r2', {
-      num: { dateAdded: BASE_US + 1, durationSec: 200, bpm: null },
+      num: {
+        dateAdded: BASE_US + 1,
+        durationSec: 200,
+        bpm: null,
+        lastfmListeners: 0,
+        lastfmScrobbles: null,
+      },
     }),
     track('r3', {
       num: { dateAdded: BASE_US + 1000, durationSec: null, bpm: null },
@@ -394,6 +406,16 @@ describe('ranges', () => {
     expect(await ids({ field: 'bpm', max: 100, includeMissing: true })).toEqual(
       ['r2', 'r3'],
     )
+    expect(await ids({ field: 'lastfmListeners', max: 100 })).toEqual(['r2'])
+    expect(
+      await ids({ field: 'lastfmListeners', min: 1, includeMissing: true }),
+    ).toEqual(['r1', 'r3'])
+    expect(await ids({ field: 'lastfmScrobbles', min: 4_000_000_000 })).toEqual(
+      ['r1'],
+    )
+    expect(
+      await ids({ field: 'lastfmScrobbles', max: 10, includeMissing: true }),
+    ).toEqual(['r2', 'r3'])
   })
 
   it('ranges on the track date and sorts on the album date', async () => {
@@ -629,6 +651,16 @@ describe('sorting', () => {
       patch: (v) => ({ num: { durationSec: num(v) } }),
     },
     { sortBy: 'bpm', values: number, patch: (v) => ({ num: { bpm: num(v) } }) },
+    {
+      sortBy: 'lastfmListeners',
+      values: number,
+      patch: (v) => ({ num: { lastfmListeners: num(v) } }),
+    },
+    {
+      sortBy: 'lastfmScrobbles',
+      values: number,
+      patch: (v) => ({ num: { lastfmScrobbles: num(v) } }),
+    },
     {
       sortBy: 'musicalKey',
       values: number,

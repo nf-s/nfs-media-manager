@@ -73,6 +73,8 @@ const track = {
     bpm: null,
     scrobbles: 3,
     lastListenedAt: 1717236000000000,
+    lastfmListeners: null,
+    lastfmScrobbles: null,
   },
   sort: {
     title: 'example track',

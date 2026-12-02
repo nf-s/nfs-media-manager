@@ -105,6 +105,7 @@ import {
   useSonovaultLookupSelection,
   useSonovaultTrackLookupStatusForPages,
 } from './sonovault-track-lookup'
+import { useLastfmTrackStatsSelection } from './lastfm-track-stats'
 import { TrackBrowseValue } from './track-browse-cells'
 import { TrackSpotifyMatchAction } from './track-spotify-match-action'
 import { TrackBrowseSearch } from './track-browse-controls'
@@ -301,8 +302,14 @@ export default function TrackMetadataTable({
     onPendingChange: setPending,
     catalogScope: scopeQuery,
   })
-  // A track can be selected while Spotify or TIDAL can match it or Sonovault
-  // can look it up; each action skips the selected tracks it cannot act on.
+  const lastfmSelection = useLastfmTrackStatsSelection({
+    onSelect: (next) => select(next),
+    onPendingChange: setPending,
+    catalogScope: scopeQuery,
+  })
+  // A track can be selected while Spotify or TIDAL can match it, Sonovault
+  // can look it up or Last.fm can count it; each action skips the selected
+  // tracks it cannot act on.
   const ids = tracks.loadedSlots.flatMap(({ item }) => {
     const { track } = item
     if (!track) return []
@@ -321,7 +328,11 @@ export default function TrackMetadataTable({
     const sonovaultEligible =
       hasSonovaultLookupInput(track, sonovault.byId.get(track.id)) &&
       sonovaultLookupDue(sonovault.byId.get(track.id)) !== null
-    return spotifyEligible || tidalEligible || sonovaultEligible
+    const lastfmEligible = track.artists.length > 0
+    return spotifyEligible ||
+      tidalEligible ||
+      sonovaultEligible ||
+      lastfmEligible
       ? [track.id]
       : []
   })
@@ -587,7 +598,7 @@ export default function TrackMetadataTable({
                   ref={selectAll}
                   type="checkbox"
                   className="ds-check"
-                  aria-label="Select all loaded tracks needing a Spotify or TIDAL match or a Sonovault lookup"
+                  aria-label="Select all loaded tracks needing a Spotify or TIDAL match, a Sonovault lookup or Last.fm counts"
                   checked={checked}
                   disabled={pending || tracks.isError || !ids.length}
                   onChange={() =>
@@ -866,10 +877,13 @@ export default function TrackMetadataTable({
         disabled={tracks.isError}
         total={tracks.hasTotal ? tracks.total : undefined}
         otherStatus={
-          tidalSelection.status || sonovaultSelection.status ? (
+          tidalSelection.status ||
+          sonovaultSelection.status ||
+          lastfmSelection.status ? (
             <>
               {tidalSelection.status}
               {sonovaultSelection.status}
+              {lastfmSelection.status}
             </>
           ) : null
         }
@@ -877,6 +891,7 @@ export default function TrackMetadataTable({
           <>
             {tidalSelection.action(selected, tracks.isError || pending)}
             {sonovaultSelection.action(selected, tracks.isError || pending)}
+            {lastfmSelection.action(selected, tracks.isError || pending)}
           </>
         }
       />

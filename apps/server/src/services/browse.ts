@@ -75,7 +75,11 @@ import {
   trackIdsWithProvider,
   trackTitleVisibility,
 } from './track-values'
-import { verifiedTrackBpmIds, verifiedTrackKeyIds } from './track-facts'
+import {
+  isTrackFactNumberField,
+  verifiedTrackKeyIds,
+  verifiedTrackNumberIds,
+} from './track-facts'
 import {
   readRecordingBrowseOrder,
   recordingBrowseOrderRows,
@@ -483,14 +487,15 @@ function browseFieldConditions(
         statusCode: 422,
         message: 'Unknown numeric filter',
       })
-    if (mediaType === 'track' && range.field === 'bpm') {
+    if (mediaType === 'track' && isTrackFactNumberField(range.field)) {
       // Read the indexed facts once instead of probing them for every track.
-      const within = sql`${mediaItem.id} in (${verifiedTrackBpmIds(
-        rangeCondition({ ...range, includeMissing: false }, sql`f.bpm`),
+      const within = sql`${mediaItem.id} in (${verifiedTrackNumberIds(
+        range.field,
+        (value) => rangeCondition({ ...range, includeMissing: false }, value),
       )})`
       conditions.push(
         range.includeMissing
-          ? sql`(${within} or ${mediaItem.id} not in (${verifiedTrackBpmIds(sql`true`)}))`
+          ? sql`(${within} or ${mediaItem.id} not in (${verifiedTrackNumberIds(range.field)}))`
           : within,
       )
       continue
