@@ -38,7 +38,8 @@ const connection = {
 }
 const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
 const pool = new pg.Pool({ ...connection, database })
-const client = drizzle(pool, { schema })
+const logQuery = vi.fn<(query: string, params: unknown[]) => void>()
+const client = drizzle(pool, { schema, logger: { logQuery } })
 const session = vi.hoisted(() => vi.fn())
 vi.mock('@/env', async (load) => {
   const { env } = await load<typeof import('@/env')>()
@@ -1292,6 +1293,107 @@ it('counts owned source occurrences, pending exact matches and occurrence-specif
     id: 'musicbrainz-core',
     label: 'MusicBrainz Core',
   })
+  const shadow = randomUUID()
+  await client.insert(schema.mediaItem).values({
+    id: shadow,
+    slug: shadow,
+    title: 'Outside-library reference fixture',
+    mediaType: 'album',
+    inLibrary: false,
+  })
+  await client.insert(schema.album).values({ mediaItemId: shadow })
+  await pool.query(
+    `insert into provider_reference (id, media_item_id, provider, reference_type, external_id)
+     select 'unrelated-reference-' || n, $1, 'musicbrainz', 'release-group', md5(n::text)
+     from generate_series(1, 8000) n`,
+    [shadow],
+  )
+  await pool.query('analyze provider_reference')
+  session.mockResolvedValue({
+    user: { id: 'owner', email: 'fixture@example.invalid', role: 'admin' },
+    session: { id: 'session', userId: 'owner' },
+  })
+  const params = new URLSearchParams({
+    q: prefix,
+    sources: 'musicbrainz-core',
+    libraryScope: 'library',
+    sortBy: 'albumCount',
+    direction: 'desc',
+    size: '1',
+    includeSources: 'true',
+  })
+  logQuery.mockClear()
+  const firstPage = await app.request(
+    `/api/v1/album-collections/browse-page?${params}`,
+  )
+  expect(firstPage.status).toBe(200)
+  expect(await firstPage.json()).toMatchObject({
+    data: {
+      totalCount: 2,
+      hasMore: true,
+      items: [
+        {
+          id: directCollection,
+          albumCount: 2,
+          seriesImportState: 'imported',
+          sources: expect.arrayContaining([
+            { id: 'musicbrainz-core', label: 'MusicBrainz Core' },
+          ]),
+        },
+      ],
+    },
+  })
+  const [occurrenceQuery] = logQuery.mock.calls.filter(([query]) =>
+    query.includes('claims as materialized'),
+  )
+  if (!occurrenceQuery) throw new Error('Expected occurrence ownership proof')
+  const [statement, bindings] = occurrenceQuery
+  const connection = await pool.connect()
+  try {
+    await connection.query('begin read only')
+    await connection.query('set local jit = off')
+    await connection.query("set local work_mem = '16MB'")
+    const explain = await connection.query<{ 'QUERY PLAN': string }>(
+      `explain (analyze, timing off, costs off) ${statement}`,
+      bindings,
+    )
+    expect(explain.rows.map((row) => row['QUERY PLAN']).join('\n')).toMatch(
+      /using provider_reference_mbid_idx on provider_reference[^\n]*\n[^\n]*Index Cond:.*w\.entity_id/,
+    )
+  } finally {
+    await connection.query('rollback')
+    connection.release()
+  }
+  params.set('page', '2')
+  const secondPage = await app.request(
+    `/api/v1/album-collections/browse-page?${params}`,
+  )
+  expect(secondPage.status).toBe(200)
+  expect(await secondPage.json()).toMatchObject({
+    data: {
+      totalCount: 2,
+      hasMore: false,
+      items: [
+        {
+          id: `core-series:${pending}`,
+          albumCount: 1,
+          seriesImportState: 'available',
+        },
+      ],
+    },
+  })
+  const total = await app.request(
+    `/api/v1/album-collections/browse-count?${params}`,
+  )
+  expect(total.status).toBe(200)
+  expect(await total.json()).toMatchObject({ data: { totalCount: 2 } })
+  const statements = logQuery.mock.calls.map(([query]) => query)
+  const directoryReads = statements.flatMap((query, index) =>
+    query.includes('from collections where') ? [index] : [],
+  )
+  expect(directoryReads).toHaveLength(3)
+  for (const index of directoryReads)
+    expect(statements.slice(index - 1, index)).toEqual(['set local jit = off'])
   for (const relationId of [100, 101]) {
     await client.insert(schema.musicBrainzSeriesMatchVeto).values({
       seriesId: repeated,

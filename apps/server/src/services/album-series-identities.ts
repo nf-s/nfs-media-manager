@@ -147,22 +147,33 @@ export async function exactEditionAlbums(
   const result = new Map<string, string>()
   if (!members.length) return result
   const ids = members.map((m) => m.id)
+  // Probe normalized references and visibility for the requested IDs. Keeping
+  // the lookups correlated avoids sorting the shadow catalogue for a roster.
   const { rows } = await db.execute<{
     release_id: string
     album_id: string
   }>(sql`
     with wanted as (select unnest(${sql.param(ids)}::text[]) release_id), owners as (
-      select w.release_id,r.media_item_id from wanted w join ${providerReference} r on lower(btrim(r.external_id))=w.release_id
-        where (r.provider in ('musicbrainz','musicbrainz-core') and r.reference_type='release')
-          or (r.provider='sonovault' and r.reference_type='musicbrainz-release' and r.metadata->>'matchedEdition'='true')
+      select w.release_id,r.media_item_id from wanted w join lateral (
+        select r.media_item_id from ${providerReference} r
+        where lower(btrim(r.external_id))=w.release_id
+          and r.reference_type in ('release','musicbrainz-release')
+          and ((r.provider in ('musicbrainz','musicbrainz-core') and r.reference_type='release')
+            or (r.provider='sonovault' and r.reference_type='musicbrainz-release' and r.metadata->>'matchedEdition'='true'))
+        offset 0
+      ) r on true
       union select w.release_id,o.media_item_id from wanted w join ${providerReferenceOverride} o on lower(btrim(o.external_id))=w.release_id
         where o.provider='musicbrainz' and o.reference_type='release' and not exists(select from ${providerReferenceOverride} n
           where n.media_item_id=o.media_item_id and n.provider=o.provider and n.reference_type in ('release','release-group') and (n.created_at,n.id)>(o.created_at,o.id))
       union select w.release_id,c.media_item_id from wanted w join ${musicBrainzCoreMatch} c
         on c.evidence @> jsonb_build_object('identities',jsonb_build_array(jsonb_build_object('provider','musicbrainz','referenceType','release','externalId',w.release_id)))
     ) select o.release_id,min(o.media_item_id) album_id from owners o
-      join ${album} a on a.media_item_id=o.media_item_id join ${mediaItem} m on m.id=a.media_item_id
-      where m.metadata->>'legacyHidden' is distinct from 'true' and not exists(select from catalog_media_alias r where r.alias_id=m.id)
+      join lateral (
+        select from ${album} a join ${mediaItem} m on m.id=a.media_item_id
+        where a.media_item_id=o.media_item_id and m.metadata->>'legacyHidden' is distinct from 'true'
+          and not exists(select from catalog_media_alias r where r.alias_id=m.id)
+        offset 0
+      ) visible on true
       group by o.release_id having count(*)=1`)
   if (!rows.length) return result
   const resolve = await albumSeriesIdentities([

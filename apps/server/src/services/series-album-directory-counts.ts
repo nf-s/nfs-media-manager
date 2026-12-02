@@ -10,6 +10,7 @@ import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { albumMatchRejectionField } from './album-match-rejections'
 import { catalogScopeCondition } from './catalog-scope'
+import type { collectionDirectoryReader } from './collection-directory-query'
 import type { SeriesExactOwners } from './musicbrainz-series-rank-matches'
 import { resolvePinnedSeriesScopes } from './pinned-series-members'
 import { pinnedSeriesRosterReader } from './pinned-series-roster'
@@ -57,6 +58,8 @@ function sourceOnlyVisible(scope: CatalogScopeQuery) {
  * unverified claim goes back through the roster resolver. */
 function exactOccurrences(scope: CatalogScopeQuery) {
   const visible = catalogScopeCondition(sql`m.id`, sql`m.in_library`, scope)
+  // Keep the reference lookup anchored to the candidate IDs, including
+  // competing claims on shadow albums.
   return sql`
     , wanted as materialized (
       select distinct entity_type,entity_id,native_album_id,
@@ -68,10 +71,14 @@ function exactOccurrences(scope: CatalogScopeQuery) {
           and r.metadata @> '{"verified":true}' and not (r.metadata ?| array['rejected','superseded','inferredByCore','collectionScanProvisional']) verified,
         ((r.provider in ('musicbrainz','musicbrainz-core') and r.reference_type='release-group')
           or (r.provider='sonovault' and r.reference_type='musicbrainz-release-group' and r.metadata->>'matchedEdition'='true')) rank_claim
-      from wanted w join provider_reference r on lower(btrim(r.external_id))=w.entity_id
-        and r.reference_type in ('release','release-group','musicbrainz-release','musicbrainz-release-group')
-        and r.reference_type in (w.reference_type,'musicbrainz-'||w.reference_type)
-      where r.provider in ('musicbrainz','musicbrainz-core','sonovault')
+      from wanted w join lateral (
+        select r.media_item_id,r.provider,r.reference_type,r.metadata
+        from provider_reference r where lower(btrim(r.external_id))=w.entity_id
+          and r.reference_type in ('release','release-group','musicbrainz-release','musicbrainz-release-group')
+          and r.reference_type=any(array[w.reference_type,'musicbrainz-'||w.reference_type])
+          and r.provider in ('musicbrainz','musicbrainz-core','sonovault')
+        offset 0
+      ) r on true
       union all
       select w.entity_type,w.entity_id,o.media_item_id,false,
         o.reference_type='release-group' and not exists (
@@ -230,10 +237,14 @@ async function projectedCandidateOccurrences(
   return z.array(sourceRow).parse(rows)
 }
 
-async function fallbackOccurrences(selected: SQL) {
-  const { rows } =
-    await db.execute(sql`select series_id,collection_id,source_count,revision,snapshot_date::text
-    from (${selected}) requested where occurrence_revision is null and source_count>0`)
+async function fallbackOccurrences(
+  selected: SQL,
+  read: ReturnType<typeof collectionDirectoryReader>,
+) {
+  const { rows } = await read((database) =>
+    database.execute(sql`select series_id,collection_id,source_count,revision,snapshot_date::text
+    from (${selected}) requested where occurrence_revision is null and source_count>0`),
+  )
   return z.array(fallbackRow).parse(rows)
 }
 
@@ -259,8 +270,12 @@ async function localVisibility(ids: string[], scope: CatalogScopeQuery) {
 export async function readSeriesAlbumDirectoryCounts(
   selected: SQL,
   query: CatalogScopeQuery,
-  knownSourceCount?: number,
+  options: {
+    knownSourceCount?: number
+    read: ReturnType<typeof collectionDirectoryReader>
+  },
 ) {
+  const { knownSourceCount, read } = options
   const scope = { ...query, libraryScope: query.libraryScope ?? 'library' }
   const sourceVisible = sourceOnlyVisible(scope)
   const [projected, fallback] = await Promise.all([
@@ -270,7 +285,7 @@ export async function readSeriesAlbumDirectoryCounts(
       knownSourceCount !== undefined &&
         knownSourceCount <= directSeriesOccurrenceLimit,
     ),
-    fallbackOccurrences(selected),
+    fallbackOccurrences(selected, read),
   ])
   const counts = new Map<string, { owned: number; adjustment: number }>()
   function count(

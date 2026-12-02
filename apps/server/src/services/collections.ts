@@ -51,6 +51,7 @@ import { readCoreSeriesArtistCredits } from '@repo/schemas/album-artist-credits'
 import { expandSourceTemplate, sourceLink } from '@/lib/source-navigation'
 import { listLoadedScrapePlugins } from '@/plugins/registry'
 import { catalogScopeCondition } from './catalog-scope'
+import { collectionDirectoryReader } from './collection-directory-query'
 import { readSeriesAlbumDirectoryCounts } from './series-album-directory-counts'
 import { currentTypedSeriesLinks } from './typed-series-import'
 import { memberCollectionSource } from './collection-source-filters'
@@ -760,18 +761,7 @@ async function filmDirectory(query: FilmCollectionBrowseQuery) {
     directoryCollectionFilters('film', query, searchedSources),
     catalogScopeCondition(sql`${playlist.id}`, inLibrary, query, 'collection'),
   )
-  const read = <T>(run: (database: CollectionDatabase) => Promise<T>) =>
-    sourceFiltered
-      ? db.transaction(
-          async (tx) => {
-            // JSON source predicates can have high estimates even when they
-            // match very few films. Compiling the plan dominates these reads.
-            await tx.execute(sql`set local jit = off`)
-            return run(tx)
-          },
-          { accessMode: 'read only' },
-        )
-      : run(db)
+  const read = collectionDirectoryReader(sourceFiltered)
   return { counts, inLibrary, eligible, read }
 }
 
@@ -802,15 +792,19 @@ export async function countAlbumCollections(query: AlbumCollectionBrowseQuery) {
         .select({ total: count().as('total') })
         .from(playlist)
         .where(and(matchingCollections('album', query, search), guard))
-  const { rows } = await db.execute(
-    sql`select total,(not ${guard}) registered from (${legacy}) legacy`,
+  const read = albumDirectoryReader(query, search)
+  const { rows } = await read((database) =>
+    database.execute(
+      sql`select total,(not ${guard}) registered from (${legacy}) legacy`,
+    ),
   )
   const result = z
     .object({ total: z.coerce.number(), registered: z.boolean() })
     .parse(rows[0])
   return {
     totalCount: result.registered
-      ? ((await expandedSeriesDirectory(query, true, search)).totalCount ?? 0)
+      ? ((await expandedSeriesDirectory(query, true, search, read))
+          .totalCount ?? 0)
       : result.total,
   }
 }
@@ -831,15 +825,29 @@ const seriesDirectoryRow = z.object({
   manually_owned: z.boolean(),
 })
 
-async function readOwnedTypedSeriesCounts(selected: SQL) {
-  const { rows } = await db.execute(sql`
+function albumDirectoryReader(
+  query: AlbumCollectionBrowseQuery,
+  searchedSources: CollectionSource[],
+) {
+  return collectionDirectoryReader(
+    Boolean(query.sources || query.discoverySources || searchedSources.length),
+  )
+}
+
+async function readOwnedTypedSeriesCounts(
+  selected: SQL,
+  read: ReturnType<typeof collectionDirectoryReader>,
+) {
+  const { rows } = await read((database) =>
+    database.execute(sql`
     with requested as materialized (${selected})
     select t.series_id "seriesId",t.entity_id "entityId",m.id "localTrackId",a.id "localArtistId"
     from requested q join typed_series_member t on t.series_id=q.series_id
     left join media_item m on m.id=t.local_track_id and m.in_library
     left join artist a on a.id=t.local_artist_id and ${scopedArtists({ libraryScope: 'library' })}
     where m.id is not null or a.id is not null
-  `)
+  `),
+  )
   const candidates = z
     .array(
       z.object({
@@ -866,8 +874,9 @@ async function readOwnedTypedSeriesCounts(selected: SQL) {
  * A native playlist and its source series contribute one row. */
 async function expandedSeriesDirectory(
   query: AlbumCollectionBrowseQuery,
-  countOnly = false,
-  search: CollectionSource[] = [],
+  countOnly: boolean,
+  search: CollectionSource[],
+  read: ReturnType<typeof collectionDirectoryReader>,
 ) {
   const scope = query.libraryScope ?? 'library'
   const isAll = scope === 'all'
@@ -939,8 +948,8 @@ async function expandedSeriesDirectory(
   const [exact, typedCounts] = simpleAll
     ? [undefined, []]
     : await Promise.all([
-        readSeriesAlbumDirectoryCounts(projected(), query),
-        readOwnedTypedSeriesCounts(selectedTyped()),
+        readSeriesAlbumDirectoryCounts(projected(), query, { read }),
+        readOwnedTypedSeriesCounts(selectedTyped(), read),
       ])
   const projectedAlbum = sql`s.entity_type in ('release','release_group')`
   const seriesOwned = sql`coalesce(c.owned,0)`
@@ -978,15 +987,7 @@ async function expandedSeriesDirectory(
       left join projected_counts c on c."seriesId"=s.id where ${selectedWhere}
     )`
   const execute = (statement: SQL) =>
-    query.discoverySources
-      ? db.transaction(
-          async (tx) => {
-            await tx.execute(sql`set local jit = off`)
-            return tx.execute(statement)
-          },
-          { accessMode: 'read only' },
-        )
-      : db.execute(statement)
+    read((database) => database.execute(statement))
   if (countOnly) {
     const { rows } = await execute(
       sql`${combined} select count(*)::int total from collections where ${scoped}`,
@@ -1039,10 +1040,13 @@ async function expandedSeriesDirectory(
     )
     const [owned, typed] = await Promise.all([
       shown.length
-        ? readSeriesAlbumDirectoryCounts(projected(shown), query, sourceCount)
+        ? readSeriesAlbumDirectoryCounts(projected(shown), query, {
+            knownSourceCount: sourceCount,
+            read,
+          })
         : undefined,
       shownTyped.length
-        ? readOwnedTypedSeriesCounts(selectedTyped(shownTyped))
+        ? readOwnedTypedSeriesCounts(selectedTyped(shownTyped), read)
         : [],
     ])
     const counts = new Map(
@@ -1115,7 +1119,12 @@ async function legacyAlbumDirectoryRows(query: AlbumCollectionBrowseQuery) {
       )
       .limit(limit)
       .offset(offset)
-    return readAlbumLegacyPage(statement, offset === 0 ? 0 : undefined, [])
+    return readAlbumLegacyPage(
+      query,
+      statement,
+      offset === 0 ? 0 : undefined,
+      [],
+    )
   }
   const searchedSources = await searchCollectionSources('album', query.q)
   const matching = db
@@ -1170,18 +1179,24 @@ async function legacyAlbumDirectoryRows(query: AlbumCollectionBrowseQuery) {
       ...directoryOrder(query, candidates, countSort ? memberCount : undefined),
     )
   const statement = countSort ? ordered.limit(limit).offset(offset) : ordered
-  return readAlbumLegacyPage(statement, undefined, searchedSources)
+  return readAlbumLegacyPage(query, statement, undefined, searchedSources)
 }
 
 async function readAlbumLegacyPage(
+  query: AlbumCollectionBrowseQuery,
   statement: SQLWrapper,
   emptyTotal: number | undefined,
   searchedSources: CollectionSource[],
 ) {
-  const { rows } = await db.execute(sql`
+  const { rows } = await albumDirectoryReader(
+    query,
+    searchedSources,
+  )((database) =>
+    database.execute(sql`
     select false registered,to_jsonb(legacy) row from (${statement}) legacy
     union all select true,null::jsonb where exists(select from series_collection_scope)
-  `)
+  `),
+  )
   const parsed = z
     .array(
       z.object({
@@ -1298,6 +1313,7 @@ export async function listAlbumCollectionBrowsePage(
       query,
       false,
       legacy.searchedSources,
+      albumDirectoryReader(query, legacy.searchedSources),
     )
     const visible = rows.slice(0, query.size)
     const sources =

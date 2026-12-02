@@ -12,6 +12,7 @@ export default mergeConfig(
         'integration/album-filter-performance.integration.ts',
         'integration/query-indexes.integration.ts',
         'integration/mixes-library.integration.ts',
+        'integration/musicbrainz-series-directory.integration.ts',
       ],
       fileParallelism: false,
     },
