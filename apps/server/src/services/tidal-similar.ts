@@ -264,7 +264,13 @@ async function similarTarget(
       readOptions: scrapeJob.options,
     })
     .from(mediaItem)
-    .leftJoin(tidalSimilar, eq(tidalSimilar.mediaItemId, mediaItem.id))
+    .leftJoin(
+      tidalSimilar,
+      and(
+        eq(tidalSimilar.mediaItemId, mediaItem.id),
+        eq(tidalSimilar.provider, PROVIDER),
+      ),
+    )
     .leftJoin(scrapeJob, eq(scrapeJob.id, tidalSimilar.scrapeJobId))
     .where(
       and(
@@ -729,7 +735,7 @@ export async function runTidalSimilar(
           .insert(tidalSimilar)
           .values({ mediaItemId: options.itemId, ...values })
           .onConflictDoUpdate({
-            target: tidalSimilar.mediaItemId,
+            target: [tidalSimilar.mediaItemId, tidalSimilar.provider],
             set: { ...values, updatedAt: readAt },
           })
       },
@@ -808,7 +814,12 @@ export async function backfillTidalSimilarDiscoveries(input: {
   const rows = await db
     .select()
     .from(tidalSimilar)
-    .where(input.after ? gt(tidalSimilar.mediaItemId, input.after) : undefined)
+    .where(
+      and(
+        eq(tidalSimilar.provider, PROVIDER),
+        input.after ? gt(tidalSimilar.mediaItemId, input.after) : undefined,
+      ),
+    )
     .orderBy(asc(tidalSimilar.mediaItemId))
     .limit(input.limit)
   let candidates = 0
@@ -836,6 +847,7 @@ export async function backfillTidalSimilarDiscoveries(input: {
           .where(
             and(
               eq(tidalSimilar.mediaItemId, row.mediaItemId),
+              eq(tidalSimilar.provider, PROVIDER),
               eq(tidalSimilar.readAt, row.readAt),
             ),
           )

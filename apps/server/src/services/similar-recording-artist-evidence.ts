@@ -182,7 +182,7 @@ async function relatedTidalRecordings(
     )
     select item, null::text as request_url, null::jsonb as document
     from tidal_similar p cross join lateral jsonb_path_query(p.items, '$[*]') item
-    where p.kind='track' and jsonb_typeof(p.items)='array' and (
+    where p.provider='tidal' and p.kind='track' and jsonb_typeof(p.items)='array' and (
       exists (select 1 from related_codes c where c.code=${validIsrcSql(sql`item->>'code'`)})
       or exists (
         select 1 from wanted_tidal w

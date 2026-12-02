@@ -142,6 +142,7 @@ export async function storeSpotifyCodeLookup(input: {
         .where(
           and(
             eq(tidalSimilar.mediaItemId, input.itemId),
+            eq(tidalSimilar.provider, 'tidal'),
             eq(tidalSimilar.kind, 'track'),
           ),
         )

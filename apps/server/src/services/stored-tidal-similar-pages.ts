@@ -64,7 +64,12 @@ export async function readStoredSimilarPages(
   const saved = await database
     .select()
     .from(tidalSimilar)
-    .where(artistCredits ? eq(tidalSimilar.kind, 'track') : undefined)
+    .where(
+      and(
+        eq(tidalSimilar.provider, 'tidal'),
+        artistCredits ? eq(tidalSimilar.kind, 'track') : undefined,
+      ),
+    )
     .orderBy(tidalSimilar.mediaItemId)
   const savedJobs = new Map<string, Page>()
   for (const row of saved) {

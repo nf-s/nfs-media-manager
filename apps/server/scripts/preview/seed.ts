@@ -2441,6 +2441,7 @@ async function main() {
     })
     const savedLocation = and(
       eq(schema.tidalSimilar.mediaItemId, similarTrack.id),
+      eq(schema.tidalSimilar.provider, 'tidal'),
       eq(schema.tidalSimilar.kind, 'track'),
     )
     await db.transaction(async (tx) => {

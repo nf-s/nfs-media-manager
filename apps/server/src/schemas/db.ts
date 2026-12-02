@@ -1719,21 +1719,36 @@ export const providerCurrentState = pgTable(
 )
 
 /**
- * The similar albums or tracks TIDAL last returned for one library album or
- * track, in TIDAL's order. The raw response is the job's stored response.
+ * The similar albums or tracks one provider last returned for one library
+ * album or track, in the provider's order. Every row is TIDAL's (`tidal`);
+ * writers upsert on the item and provider, so the key can move to that pair
+ * without breaking them. The raw response is the job's stored response.
  */
-export const tidalSimilar = pgTable('tidal_similar', {
-  mediaItemId: text('media_item_id')
-    .primaryKey()
-    .references(() => mediaItem.id, { onDelete: 'cascade' }),
-  kind: text('kind').notNull(),
-  items: jsonb('items').$type<JsonValue>().notNull(),
-  scrapeJobId: text('scrape_job_id').references(() => scrapeJob.id, {
-    onDelete: 'set null',
-  }),
-  readAt: timestamp('read_at', { mode: 'date', withTimezone: false }).notNull(),
-  ...timestampColumns,
-})
+export const tidalSimilar = pgTable(
+  'tidal_similar',
+  {
+    mediaItemId: text('media_item_id')
+      .primaryKey()
+      .references(() => mediaItem.id, { onDelete: 'cascade' }),
+    provider: text('provider').default('tidal').notNull(),
+    kind: text('kind').notNull(),
+    items: jsonb('items').$type<JsonValue>().notNull(),
+    scrapeJobId: text('scrape_job_id').references(() => scrapeJob.id, {
+      onDelete: 'set null',
+    }),
+    readAt: timestamp('read_at', {
+      mode: 'date',
+      withTimezone: false,
+    }).notNull(),
+    ...timestampColumns,
+  },
+  (table) => [
+    uniqueIndex('tidal_similar_item_provider_uidx').on(
+      table.mediaItemId,
+      table.provider,
+    ),
+  ],
+)
 
 /**
  * The latest Sonovault lookup of one library track: what was sent, whether it

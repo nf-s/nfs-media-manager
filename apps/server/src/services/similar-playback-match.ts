@@ -62,7 +62,8 @@ export async function shadowTrackPlaybackMatches(
     ), saved_codes as (
       select o.media_item_id, item->>'tidalId' as tidal_id, item->>'code' as code,
         dense_rank() over (partition by o.media_item_id, item->>'tidalId' order by s.read_at desc) as recency
-      from origins o join tidal_similar s on s.media_item_id = o.subject_id and s.kind = 'track'
+      from origins o join tidal_similar s on s.media_item_id = o.subject_id
+        and s.provider = 'tidal' and s.kind = 'track'
       cross join lateral jsonb_array_elements(
         case when jsonb_typeof(s.items) = 'array' then s.items else '[]'::jsonb end) item
     ), editions as (

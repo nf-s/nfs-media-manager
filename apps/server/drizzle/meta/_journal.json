@@ -708,6 +708,13 @@
       "when": 1796257520790,
       "tag": "0100_musicbrainz_series_members",
       "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1796262409106,
+      "tag": "0101_lastfm_similar",
+      "breakpoints": true
     }
   ]
 }
