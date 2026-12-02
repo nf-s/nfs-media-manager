@@ -166,6 +166,10 @@ Last.fm answers `track.getInfo` only when the owner of the API key has an active
 - A newer reading replaces an older one, but an unverified answer or a miss never replaces verified counts.
 - A rate limit or access error fails the job; nothing it read is stored. Retry it in Jobs once any cooldown has passed.
 
+## Similar tracks
+
+A track's Similar tab can list Last.fm's similar tracks ([SIMILAR-07 to 09](requirements/isrc-and-tidal.md#similar-tracks-from-lastfm)). The read asks `track.getSimilar` by the same name the track counts use: the spelling its scrobbles were recorded under, or its title and first credited artist. It is one request through the Last.fm gate and monthly budget, made in the request that opens the list, and its response is stored with its job. Each suggestion maps to a track by the scrobble names recorded for every account first, so manual links and names kept separate apply, then by the same artist and title keys as scrobble linking.
+
 ## Verification
 
 `integration/browse-listening.integration.ts` verifies custom periods, zero counts, all/any rules, date boundaries, sorting, pagination, grouped track versions and the album and track histograms against synthetic scrobbles in a temporary database. `integration/artist-browse-listening.integration.ts` does the same for artists. Schema, API and UI helper tests cover invalid periods and counts, the histogram contract, bar selection, both views of the section and saved state.
@@ -173,6 +177,8 @@ Last.fm answers `track.getInfo` only when the owner of the API key has an active
 `integration/lastfm-scrobbles.integration.ts` runs the sync through the job dispatcher with mocked HTTP and a temporary database. It covers chained jobs, the fixed window, failure and resume from Jobs and from the page, cancellation, overlap without duplicates, the schedule, album linking, manual links, the link report, browse fields and the album listening report. It makes no Last.fm requests. `src/lib/lastfm-album-matching.test.ts` covers each linking rule with synthetic albums.
 
 `integration/lastfm-track-facts.integration.ts` applies stored top-track and track bodies and artist-profile top tracks (exact and remaster-note matches, a less-played entry for the same recording, another artist, malformed entries, album bodies, a later response, a second run) and runs track count jobs against a mocked Last.fm: due and fresh tracks, scrobbled spellings, misses, an answer for another track, a miss after verified counts, the stored responses without the API key, duplicate queuing and refresh.
+
+`integration/lastfm-similar.integration.ts` reads similar tracks from a mocked Last.fm into a temporary database: the request and its stored response, mapping by scrobble name and by normalized keys, ties settled by duration or left unmapped, names kept separate and matches undone, an unknown seed and an empty answer, and TIDAL pages kept beside Last.fm's. `integration/tidal-similar-provider-migration.integration.ts` applies the two migrations that key stored pages by item and provider to a populated database one at a time: after the first, the released TIDAL upsert on the item alone still works and stored pages are TIDAL's unchanged; after the second, the upsert on item and provider works and a Last.fm page sits beside a TIDAL one.
 
 `integration/item-data.integration.ts` verifies listening series for albums, tracks, artists and playlists: no scrobbles, sparse and dense days, the five-year daily bound, months matching the album and track reports, and each scrobble counted once.
 
