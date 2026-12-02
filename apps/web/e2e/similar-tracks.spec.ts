@@ -58,6 +58,11 @@ async function expectGenreCountFits(container: Locator) {
 async function openTrackSimilar(page: Page) {
   await openSimilarSeed(page)
   await page.getByRole('tab', { name: 'Similar', exact: true }).click()
+  // These tests cover TIDAL's list, which an unmatched track does not start on.
+  await page
+    .getByRole('group', { name: 'Similar tracks from' })
+    .getByRole('button', { name: 'TIDAL', exact: true })
+    .click()
 }
 
 async function mockBrowserPlayback(

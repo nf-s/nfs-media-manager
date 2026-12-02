@@ -13,6 +13,7 @@ import { ArtistProfileSchema } from '@repo/schemas/artist-profiles'
 import { DIRECT_PROVIDER_RESPONSE_SOURCE } from '@repo/schemas/provider-response'
 import { SPOTIFY_TRACK_SEARCH_TASK } from '@repo/schemas/spotify-track-search'
 import {
+  LASTFM_SIMILAR_TASK,
   TidalSuggestionSchema,
   type TidalSuggestion,
 } from '@repo/schemas/tidal'
@@ -1064,6 +1065,7 @@ async function main() {
     await import('@/services/music-catalog-observations')
   const { storeSpotifyCodeLookup } =
     await import('@/services/spotify-similar-lookup')
+  const { parseLastfmSimilarTracks } = await import('@/services/lastfm-similar')
 
   const wiped = await wipePreviewTables(db)
   console.log(`cleared ${wiped} tables`)
@@ -2491,6 +2493,87 @@ async function main() {
       itemId: similarTrack.id,
       match,
       jobId,
+    })
+  }
+
+  // Saved Last.fm Similar reads (SIMILAR-07 to 09): beside the TIDAL list
+  // above, for a track with no TIDAL match, and an empty answer. Library
+  // tracks among the suggestions map by artist and title; the rest do not.
+  const lastfmOutside = [
+    { title: 'Paper Lanterns', artist: 'Quiet Atlas', durationSec: 214 },
+    { title: 'Low Orbit', artist: 'Northern Static', durationSec: 251 },
+    { title: 'Ferry Lights', artist: 'Cobalt Rooms', durationSec: 198 },
+  ]
+  const lastfmSimilar = [
+    { seed: standalone[2], library: standalone.slice(5, 9), outside: 3 },
+    { seed: standalone[3], library: standalone.slice(9, 12), outside: 2 },
+    { seed: standalone[4], library: [], outside: 0 },
+  ]
+  for (const { seed, library, outside } of lastfmSimilar) {
+    if (!seed) continue
+    const names = [
+      ...library.map(({ title, artist, durationSec }) => ({
+        title,
+        artist,
+        durationSec,
+      })),
+      ...lastfmOutside.slice(0, outside),
+    ]
+    const path = (value: string) =>
+      encodeURIComponent(value).replaceAll('%20', '+')
+    const text = JSON.stringify({
+      similartracks: {
+        track: names.map((name, n) => ({
+          name: name.title,
+          playcount: 90_000 - n * 7_000,
+          match: Number((0.96 - n * 0.11).toFixed(3)),
+          url: `https://www.last.fm/music/${path(name.artist)}/_/${path(name.title)}`,
+          duration: name.durationSec,
+          artist: {
+            name: name.artist,
+            url: `https://www.last.fm/music/${path(name.artist)}`,
+          },
+        })),
+        '@attr': { artist: seed.artist },
+      },
+    })
+    const items = parseLastfmSimilarTracks(JSON.parse(text))
+    const { id: jobId } = await addJob({
+      provider: 'lastfm',
+      status: 'succeeded',
+      mediaType: null,
+      createdAt: daysAgo(2),
+      options: {
+        task: LASTFM_SIMILAR_TASK,
+        kind: 'track',
+        itemId: seed.id,
+        artist: seed.artist,
+        track: seed.title,
+        itemTitle: seed.title,
+        count: items.length,
+      },
+    })
+    await db.insert(schema.providerResponse).values({
+      id: `${jobId}-response`,
+      jobId,
+      provider: 'lastfm',
+      attempt: 1,
+      ordinal: 1,
+      status: 200,
+      phase: 'task',
+      method: 'GET',
+      requestUrl: 'https://ws.audioscrobbler.com/2.0/',
+      bodyState: 'captured',
+      retainedBytes: Buffer.byteLength(text),
+      body: { state: 'captured', text },
+    })
+    await db.insert(schema.tidalSimilar).values({
+      mediaItemId: seed.id,
+      provider: 'lastfm',
+      kind: 'track',
+      readAt: daysAgo(2),
+      items,
+      scrapeJobId: jobId,
     })
   }
 
