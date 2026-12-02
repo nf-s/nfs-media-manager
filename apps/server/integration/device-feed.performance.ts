@@ -1,4 +1,5 @@
 import pg from 'pg'
+import { setTimeout as delay } from 'node:timers/promises'
 import { beforeAll, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { DEVICE_ROW_VERSION, DeviceEntitySchema } from '@repo/schemas/device'
@@ -611,4 +612,106 @@ it('drains a thousand track marks through changes calls that each answer within 
     `device changes, 1000 track marks drained by ${calls} calls (${times.join(', ')} ms) in ${Math.round(performance.now() - started)} ms\n`,
   )
   await pool.query("delete from device_row where entity = 'track'")
+})
+
+it('leaves a timed-out scheduled projection pending and publishes it on the next tick', async () => {
+  const { readDeviceChanges, readDeviceFeedState, runDeviceFeedMaintenance } =
+    await import('@/services/device-feed')
+  await pool.query(`delete from device_dirty;
+    update device_feed_state set swept_at = now(), sweep_after = null, sweep_entity = null;
+    insert into device_dirty (entity, id)
+    select 'album_plays', 'album-' || n from generate_series(1, 200) n;
+    insert into device_dirty (entity, id)
+    select 'track', 'track-' || n from generate_series(1, 1500) n`)
+  const before = await readDeviceFeedState()
+  let publishedThrough = before.seq
+  const blocker = new pg.Client({ ...connection, database: name })
+  const release = new AbortController()
+  await blocker.connect()
+  try {
+    await blocker.query('begin')
+    // The track projection needs this table to resolve artist tags. The
+    // release keeps the test bounded even if the projection has no timeout.
+    await blocker.query('lock table tag_identity in access exclusive mode')
+    const unlock = delay(18_000, undefined, { signal: release.signal }).then(
+      () => blocker.query('rollback'),
+      () => blocker.query('rollback'),
+    )
+    const started = performance.now()
+    try {
+      const stalled = await runDeviceFeedMaintenance({
+        scheduledTime: Date.now() - 270_000,
+      })
+      process.stdout.write(
+        `blocked device maintenance: ${Math.round(performance.now() - started)} ms\n`,
+      )
+      expect(stalled).toMatchObject({
+        published: true,
+        run: {
+          marksRead: 200,
+          rowsWritten: 200,
+          interruption: expect.stringMatching(
+            /^(lock-timeout|query-cancelled)$/,
+          ),
+        },
+      })
+      const partial = await readDeviceFeedState()
+      expect(partial).toEqual({ ...before, seq: partial.seq })
+      expect(partial.seq).toBeGreaterThan(before.seq)
+      publishedThrough = partial.seq
+      const published = await pool.query(
+        'select entity, count(*)::int as count from device_row where seq > $1 group by entity',
+        [before.seq],
+      )
+      expect(published.rows).toEqual([{ entity: 'album_plays', count: 200 }])
+      const { rows } = await pool.query(
+        'select count(*)::int as count from device_dirty',
+      )
+      expect(rows).toEqual([{ count: 1500 }])
+    } finally {
+      release.abort()
+      await unlock
+    }
+  } finally {
+    await blocker.end()
+  }
+
+  const resumed = performance.now()
+  const recovered = await runDeviceFeedMaintenance({
+    scheduledTime: Date.now(),
+  })
+  process.stdout.write(
+    `recovered device maintenance: ${Math.round(performance.now() - resumed)} ms\n`,
+  )
+  expect(recovered).toMatchObject({
+    published: true,
+    run: { marksRead: 1500, stoppedAtCeiling: false },
+  })
+  let since = publishedThrough
+  const seen = new Set<string>()
+  for (;;) {
+    const page = await readDeviceChanges({
+      epoch: before.epoch,
+      since,
+      limit: 300,
+    })
+    if (page.reset) throw new Error('The changes were reset')
+    expect(page.pending).toBe(false)
+    for (const row of page.rows) {
+      expect(row.seq).toBeGreaterThan(since)
+      expect(row.entity).toBe('track')
+      expect(row.deleted).toBe(false)
+      expect(seen.has(row.id)).toBe(false)
+      seen.add(row.id)
+      since = row.seq
+    }
+    expect(page.seq).toBe(since)
+    if (!page.hasMore) break
+  }
+  expect(seen.size).toBe(recovered.run.rowsWritten)
+  const markedTracks = Array.from({ length: 1500 }, (_, n) => `track-${n + 1}`)
+  expect(markedTracks.filter((id) => !seen.has(id))).toEqual([])
+  expect(
+    (await runDeviceFeedMaintenance({ scheduledTime: Date.now() })).published,
+  ).toBe(false)
 })

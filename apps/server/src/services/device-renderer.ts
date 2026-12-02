@@ -1,5 +1,8 @@
 import type { DeviceEntity } from '@repo/schemas/device'
 import type { JsonValue } from '@repo/schemas/common'
+import type { db } from '@/lib/db'
+
+export type DeviceRowReader = Pick<typeof db, 'execute'>
 
 /**
  * Renders the rows of the device feed (docs/requirements/device-store.md).
@@ -11,10 +14,13 @@ export interface DeviceRowRenderer {
    * The payload of each given ID that is published now, parsed by the
    * entity's schema in `@repo/schemas/device`. An ID missing from the result
    * has no row: the feed writes a tombstone for it.
+   * Maintenance can supply the feed transaction for expensive reads so they
+   * inherit its database timeouts.
    */
   render(
     entity: DeviceEntity,
     ids: readonly string[],
+    reader?: DeviceRowReader,
   ): Promise<Map<string, JsonValue>>
   /**
    * IDs of an entity greater than `afterId`, at most `limit`, ascending in

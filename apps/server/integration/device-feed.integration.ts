@@ -1136,6 +1136,26 @@ describe('device feed', () => {
       })
     })
 
+    it('reports an unavailable feed table separately from an idle feed', async () => {
+      await pool.query(
+        'alter table device_dirty rename to device_dirty_fixture',
+      )
+      try {
+        expect(await runDeviceFeedMaintenance()).toMatchObject({
+          published: false,
+          run: {
+            marksRead: 0,
+            rowsWritten: 0,
+            interruption: 'missing-relation',
+          },
+        })
+      } finally {
+        await pool.query(
+          'alter table device_dirty_fixture rename to device_dirty',
+        )
+      }
+    })
+
     it('leaves changes and ordinary writes unblocked while a batch holds the lock', async () => {
       const stub = stubRenderer()
       const ids = Array.from({ length: 200 }, (_, n) => backlogId(n + 1))

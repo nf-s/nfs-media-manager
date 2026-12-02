@@ -45,14 +45,17 @@ const PlaybackLookupRow = z.object({
 
 /** Resolve a page's shadow tracks together. A later Similar read can correct
  * the recording code on the original catalog reference. */
-export async function shadowTrackPlaybackMatches(ids: string[]) {
+export async function shadowTrackPlaybackMatches(
+  ids: string[],
+  reader: Pick<typeof db, 'execute'> = db,
+) {
   const matches = new Map<
     string,
     Pick<TrackListItem, 'playbackSpotifyTrackId' | 'playbackMatch'>
   >()
   if (!ids.length) return matches
   const targetIds = sql`any(${sql.param(ids)}::text[])`
-  const read = await db.execute(sql`
+  const read = await reader.execute(sql`
     with origins as (
       select distinct media_item_id, subject_id from catalog_observation
       where media_item_id = ${targetIds} and provider = 'tidal' and operation = 'similar' and subject_kind = 'track'

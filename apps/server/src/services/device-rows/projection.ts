@@ -2,6 +2,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { JsonValueSchema, type JsonValue } from '@repo/schemas/common'
 import { db } from '@/lib/db'
+import type { DeviceRowReader } from '../device-renderer'
 
 /**
  * Projection values for a batch of device rows, read in one statement. Each
@@ -118,6 +119,7 @@ function setPath(
 export async function readProjection(
   projection: Projection,
   defaults: () => JsonObject,
+  reader: DeviceRowReader = db,
 ): Promise<Map<string, JsonObject>> {
   const base = sql`select 'base'::text as path, base.id, base.value from (
     select ${projection.id} as id, ${jsonObject(projection.scalars)} as value
@@ -127,7 +129,7 @@ export async function readProjection(
     ({ path, rows }) =>
       sql`select ${path}::text as path, part.id, part.value from (${rows}) part`,
   )
-  const result = await db.execute(
+  const result = await reader.execute(
     sql`${projection.with ? sql`with ${projection.with} ` : sql``}${sql.join(
       [base, ...parts],
       sql` union all `,

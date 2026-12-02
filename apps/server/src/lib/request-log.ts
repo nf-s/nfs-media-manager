@@ -18,6 +18,7 @@ import {
   type SonosStateReason,
 } from '@repo/schemas/sonos'
 import { env } from '@/env'
+import type { DeviceFeedInterruption } from '@/services/device-feed'
 import { ProviderResponseStorageError } from '@/lib/provider-response-history'
 import type { SonosRateLimit } from '@/lib/sonos-rate-limit'
 
@@ -146,15 +147,16 @@ type RequestEvent =
         | 'database.device-feed-maintenance'
         | 'database.resource-search-maintenance'
       source?: 'scheduled' | 'browse'
-      outcome: 'published' | 'skipped' | 'failed'
+      outcome: 'published' | 'skipped' | 'deferred' | 'failed'
       durationMs: number
       renderFailures?: DeviceRenderFailures
-      // Device feed maintenance: counts only, never IDs or content.
+      // Device feed maintenance counters and its bounded interruption reason.
       marksRead?: number
       idsSwept?: number
       rowsRendered?: number
       rowsWritten?: number
       stoppedAtCeiling?: boolean
+      interruption?: DeviceFeedInterruption
     }
   | ({ event: 'api.request'; method: string; status: number } & PhaseMetrics & {
         phases?: RequestLogContext['phases']

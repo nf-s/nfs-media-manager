@@ -203,9 +203,11 @@ async function loadTrackItems(
   {
     includeObservedRelease = false,
     providers = [],
+    reader = db,
   }: {
     includeObservedRelease?: boolean
     providers?: readonly string[]
+    reader?: Pick<typeof db, 'execute'>
   } = {},
 ) {
   const albumId = includeObservedRelease
@@ -213,7 +215,7 @@ async function loadTrackItems(
     : sql`lt.album_media_item_id`
   const rows = TrackRowsSchema.parse(
     (
-      await db.execute(sql`
+      await reader.execute(sql`
         ${prefix}
         select mi.id, mi.in_library, mi.title, ${trackArtwork(sql`mi`, sql`am`)} as artwork_url,
           ${isoTimestamp(sql`coalesce(mi.release_date, am.release_date)`)} as release_date,
@@ -258,6 +260,7 @@ async function loadTrackItems(
         ? [row.id]
         : [],
     ),
+    reader,
   )
   return rows.map((row) => {
     const spotifyTrackId = row.spotify_track_id
@@ -315,12 +318,13 @@ async function loadTrackItems(
 export async function loadTracks(
   ids: string[],
   providers?: readonly string[],
+  reader?: Pick<typeof db, 'execute'>,
 ): Promise<TrackListItem[]> {
   if (!ids.length) return []
   const items = await loadTrackItems(
     sql`any(${sql.param(ids)}::text[])`,
     undefined,
-    { providers },
+    { providers, reader },
   )
   const byId = new Map(items.map((item) => [item.id, item]))
   return ids.flatMap((id) => {

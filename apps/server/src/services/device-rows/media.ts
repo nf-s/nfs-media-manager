@@ -58,6 +58,7 @@ import {
   type ProjectionScalar,
 } from './projection'
 import { scrobbleNameId } from './plays'
+import type { DeviceRowReader } from '../device-renderer'
 
 /**
  * Track, Album and Film rows: the list item from the loader the list
@@ -122,10 +123,13 @@ const publishedRecordingKey = sql`(r.payload->'extra'->'recording'->>'key')`
  * linked exactly to one of their names can play (redundantLastfmTrackIds):
  * every write that changes that answer marks the linked track.
  */
-export async function listTrackPeerIds(ids: readonly string[]) {
+export async function listTrackPeerIds(
+  ids: readonly string[],
+  reader: DeviceRowReader = db,
+) {
   if (!ids.length) return []
   const result =
-    await db.execute(sql`select id from (${recordingPeerIds(anyId(ids))}) peers
+    await reader.execute(sql`select id from (${recordingPeerIds(anyId(ids))}) peers
     union
     select r.id from device_row r
     where r.entity = 'track' and ${publishedRecordingKey} is not null
@@ -564,8 +568,12 @@ function mediaDefaults(entity: MediaEntity): JsonObject {
   }
 }
 
-async function loadItems(entity: MediaEntity, ids: string[]) {
-  if (entity === 'track') return loadTracks(ids)
+async function loadItems(
+  entity: MediaEntity,
+  ids: string[],
+  reader?: DeviceRowReader,
+) {
+  if (entity === 'track') return loadTracks(ids, undefined, reader)
   if (entity === 'album') return loadAlbums(ids, undefined)
   return loadFilms(ids)
 }
@@ -574,17 +582,23 @@ async function loadItems(entity: MediaEntity, ids: string[]) {
 export async function renderMedia(
   entity: MediaEntity,
   ids: string[],
+  reader?: DeviceRowReader,
 ): Promise<Map<string, JsonObject>> {
   const fields = entity === 'track' ? [] : await listBrowseFields(entity)
   const keysOf = (type: BrowseField['type']) =>
     fields.filter((field) => field.type === type).map((field) => field.key)
   const pluginKeys = { dates: keysOf('date'), texts: keysOf('text') }
-  const [projections, items] = await Promise.all([
-    readProjection(mediaProjection(entity, ids, pluginKeys), () =>
-      mediaDefaults(entity),
-    ),
-    loadItems(entity, ids),
-  ])
+  const projection = readProjection(
+    mediaProjection(entity, ids, pluginKeys),
+    () => mediaDefaults(entity),
+    reader,
+  )
+  // The maintenance reader is one connection. Read the published IDs first
+  // and hydrate only those, under the same timeout as the projection.
+  const itemsRead = reader
+    ? projection.then((rows) => loadItems(entity, [...rows.keys()], reader))
+    : loadItems(entity, ids)
+  const [projections, items] = await Promise.all([projection, itemsRead])
   const payloads = new Map<string, JsonObject>()
   for (const item of items) {
     const projection = projections.get(item.id)

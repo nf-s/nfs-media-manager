@@ -21,7 +21,10 @@ import {
   groupDeviceMarks,
   withExpandedIds,
 } from '@/services/device-feed-batch'
-import type { DeviceRowRenderer } from '@/services/device-renderer'
+import type {
+  DeviceRowReader,
+  DeviceRowRenderer,
+} from '@/services/device-renderer'
 import { deviceRowRenderer } from '@/services/device-rows'
 
 /**
@@ -31,13 +34,19 @@ import { deviceRowRenderer } from '@/services/device-rows'
  * `device_dirty`; a sweep corrects anything a trigger missed.
  */
 export interface DeviceFeedRenderer extends DeviceRowRenderer {
+  /** Maximum marks or source IDs per maintenance batch for this renderer. */
+  maintenanceBatchSize?: number
   /**
    * Other IDs of the same entity to render with `ids`, read before any of
    * them is written, so the stored rows still hold what was published. A
    * track mark also renders the tracks whose recording group can change with
    * it. Their own marks, if any, stay for a later batch.
    */
-  expand?(entity: DeviceEntity, ids: readonly string[]): Promise<string[]>
+  expand?(
+    entity: DeviceEntity,
+    ids: readonly string[],
+    reader?: DeviceRowReader,
+  ): Promise<string[]>
 }
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -319,6 +328,39 @@ function addFailures(
 
 const ErrorCodeSchema = z.object({ code: z.string() })
 
+export type DeviceFeedInterruption =
+  | 'lock-timeout'
+  | 'query-cancelled'
+  | 'missing-relation'
+  | 'insufficient-privilege'
+  | 'read-only'
+  | 'transaction-conflict'
+
+function databaseInterruption(
+  error: unknown,
+): DeviceFeedInterruption | undefined {
+  const code =
+    ErrorCodeSchema.safeParse(error).data?.code ??
+    (error instanceof Error
+      ? ErrorCodeSchema.safeParse(error.cause).data?.code
+      : undefined)
+  switch (code) {
+    case '55P03':
+      return 'lock-timeout'
+    case '57014':
+      return 'query-cancelled'
+    case '42P01':
+      return 'missing-relation'
+    case '42501':
+      return 'insufficient-privilege'
+    case '25006':
+      return 'read-only'
+    case '40001':
+    case '40P01':
+      return 'transaction-conflict'
+  }
+}
+
 /** An error of the database or its connection, not of one row's data. */
 function isDatabaseError(error: unknown) {
   return (
@@ -349,10 +391,11 @@ async function renderSettingAside(
   entity: DeviceEntity,
   ids: readonly string[],
   deadline: number,
+  reader?: DeviceRowReader,
 ): Promise<SettingAside> {
   try {
     return {
-      rendered: await renderer.render(entity, ids),
+      rendered: await renderer.render(entity, ids, reader),
       failed: [],
       unresolved: [],
     }
@@ -368,12 +411,14 @@ async function renderSettingAside(
       entity,
       ids.slice(0, middle),
       deadline,
+      reader,
     )
     const second = await renderSettingAside(
       renderer,
       entity,
       ids.slice(middle),
       deadline,
+      reader,
     )
     return {
       rendered: new Map([...first.rendered, ...second.rendered]),
@@ -396,12 +441,14 @@ async function renderAndWrite(
   entity: DeviceEntity,
   ids: readonly string[],
   deadline: number,
+  reader?: DeviceRowReader,
 ) {
   const { rendered, failed, unresolved } = await renderSettingAside(
     renderer,
     entity,
     ids,
     deadline,
+    reader,
   )
   const notWritten = new Set([...failed, ...unresolved])
   const written = await writeRenderedRows(
@@ -431,21 +478,24 @@ async function renderDirtyBatch(
   options: { wait: boolean; deadline: number; limit: number },
 ) {
   return withFeedLock(options, async (tx) => {
+    const reader = options.wait ? tx : undefined
     const failed: DeviceRenderFailures = {}
     if (!isCurrent(await readStoredState(tx)))
-      return { read: 0, rendered: 0, written: 0, failed }
+      return { read: 0, rendered: 0, written: 0, failed, remaining: false }
     const marks = MarkRowsSchema.parse(
       (
         await tx.execute(sql`select key, entity, id from device_dirty
-          order by key limit ${options.limit}`)
+          order by key limit ${options.limit + 1}`)
       ).rows,
     )
-    const batch = groupDeviceMarks(marks)
+    // The extra mark tells the caller whether to open another transaction.
+    // It stays queued with the marks that arrived during this batch.
+    const batch = groupDeviceMarks(marks.slice(0, options.limit))
     let rendered = 0
     let written = 0
     for (const { entity, ids } of batch.entities) {
       const all = renderer.expand
-        ? withExpandedIds(ids, await renderer.expand(entity, ids))
+        ? withExpandedIds(ids, await renderer.expand(entity, ids, reader))
         : ids
       const result = await renderAndWrite(
         tx,
@@ -453,6 +503,7 @@ async function renderDirtyBatch(
         entity,
         all,
         options.deadline,
+        reader,
       )
       rendered += all.length
       written += result.written
@@ -461,7 +512,13 @@ async function renderDirtyBatch(
     if (batch.keys.length > 0)
       await tx.execute(sql`delete from device_dirty
         where key = any(${sql.param(batch.keys)}::bigint[])`)
-    return { read: marks.length, rendered, written, failed }
+    return {
+      read: batch.keys.length,
+      rendered,
+      written,
+      failed,
+      remaining: marks.length > options.limit,
+    }
   })
 }
 
@@ -482,9 +539,8 @@ type RenderOptions = {
  * mark fits. With a small first batch, a slow render overruns the deadline
  * by about one small batch, and a run that finds marks always renders some.
  * `busy` says another writer held the lock; `failed` counts the rows set
- * aside; `marks` counts the marks read, `rendered` the rows rendered with
- * the IDs a renderer adds, and `remaining` says the last batch read as many
- * marks as it asked for, so more may wait.
+ * aside; `marks` counts the marks processed, `rendered` the rows rendered
+ * with the IDs a renderer adds, and `remaining` says more marks may wait.
  */
 async function renderMarks(
   renderer: DeviceFeedRenderer,
@@ -499,8 +555,17 @@ async function renderMarks(
   let rendered = 0
   let written = 0
   const failed: DeviceRenderFailures = {}
+  let interruption: DeviceFeedInterruption | undefined
   while (size > 0 && Date.now() < options.deadline) {
-    const batch = await renderDirtyBatch(renderer, { ...options, limit: size })
+    const batch = await renderDirtyBatch(renderer, {
+      ...options,
+      limit: size,
+    }).catch((error: unknown) => {
+      interruption = options.wait ? databaseInterruption(error) : undefined
+      if (!interruption) throw error
+      return undefined
+    })
+    if (interruption) break
     if (!batch)
       return {
         written,
@@ -514,14 +579,22 @@ async function renderMarks(
     rendered += batch.rendered
     written += batch.written
     addFailures(failed, batch.failed)
-    if (batch.read < size)
+    if (!batch.remaining)
       return { written, busy: false, failed, marks, rendered, remaining: false }
     timed += batch.read
     const msPerMark = Math.max(1, Date.now() - started) / timed
     const fits = Math.floor((options.deadline - Date.now()) / msPerMark)
     size = Math.min(limit, 2 * size, fits, maxRows - rendered)
   }
-  return { written, busy: false, failed, marks, rendered, remaining: true }
+  return {
+    written,
+    busy: false,
+    failed,
+    marks,
+    rendered,
+    remaining: true,
+    interruption,
+  }
 }
 
 /** Renders marked rows as `renderMarks` does (DEVICE-04). */
@@ -599,7 +672,14 @@ async function sweepBatchUnderLock(
       const listed = await renderer.listIds(entity, after, options.limit)
       const result =
         listed.length > 0
-          ? await renderAndWrite(tx, renderer, entity, listed, options.deadline)
+          ? await renderAndWrite(
+              tx,
+              renderer,
+              entity,
+              listed,
+              options.deadline,
+              options.wait ? tx : undefined,
+            )
           : { written: 0, failures: {} }
       written += result.written
       addFailures(failed, result.failures)
@@ -652,15 +732,31 @@ async function sweepRows(
   let written = 0
   let complete = false
   const failed: DeviceRenderFailures = {}
+  let interruption: DeviceFeedInterruption | undefined
   while (!complete && listed < maxRows && Date.now() < options.deadline) {
-    const batch = await sweepBatchUnderLock(renderer, { ...options, limit })
+    const batch = await sweepBatchUnderLock(renderer, {
+      ...options,
+      limit,
+    }).catch((error: unknown) => {
+      interruption = options.wait ? databaseInterruption(error) : undefined
+      if (!interruption) throw error
+      return undefined
+    })
+    if (interruption) break
     if (!batch) return { written, complete, failed, listed, remaining: false }
     listed += batch.listed
     written += batch.written
     complete = batch.complete
     addFailures(failed, batch.failed)
   }
-  return { written, complete, failed, listed, remaining: !complete }
+  return {
+    written,
+    complete,
+    failed,
+    listed,
+    remaining: !complete,
+    interruption,
+  }
 }
 
 /** Sweeps as `sweepRows` does (DEVICE-05). */
@@ -733,6 +829,7 @@ export interface DeviceFeedRunCounts {
   rowsRendered: number
   rowsWritten: number
   stoppedAtCeiling: boolean
+  interruption?: DeviceFeedInterruption
 }
 
 export interface DeviceFeedMaintenance {
@@ -786,6 +883,7 @@ export async function runDeviceFeedMaintenance(
       wait: true,
       deadline,
       maxRows,
+      limit: renderer.maintenanceBatchSize,
       first:
         fitted && run.marksRead > 0
           ? Math.max(
@@ -800,6 +898,7 @@ export async function runDeviceFeedMaintenance(
     run.marksRead += done.marks
     run.rowsRendered += done.rendered
     run.rowsWritten += done.written
+    if (done.interruption) run.interruption ??= done.interruption
     addFailures(renderFailures, done.failed)
     return done.remaining
   }
@@ -810,10 +909,12 @@ export async function runDeviceFeedMaintenance(
       deadline,
       onlyWhenDue: true,
       maxRows,
+      limit: renderer.maintenanceBatchSize,
     })
     run.idsSwept += done.listed
     run.rowsRendered += done.listed
     run.rowsWritten += done.written
+    if (done.interruption) run.interruption ??= done.interruption
     addFailures(renderFailures, done.failed)
     return done.remaining
   }
@@ -838,24 +939,32 @@ export async function runDeviceFeedMaintenance(
     const phaseEnd = () => Math.min(Date.now() + backlogPhaseMs, ceiling)
     const underCeiling = () =>
       Date.now() < ceiling && run.rowsRendered < backlogRowsPerRun
-    while ((marksRemain || buildRemains) && underCeiling()) {
+    while (
+      (marksRemain || buildRemains) &&
+      !run.interruption &&
+      underCeiling()
+    ) {
       marksRemain = await render(
         phaseEnd(),
         backlogRowsPerRun - run.rowsRendered,
         true,
       )
-      if (buildRemains && underCeiling())
+      if (buildRemains && !run.interruption && underCeiling())
         buildRemains = await sweep(
           phaseEnd(),
           backlogRowsPerRun - run.rowsRendered,
         )
     }
-    run.stoppedAtCeiling = marksRemain || buildRemains
+    run.stoppedAtCeiling = (marksRemain || buildRemains) && !underCeiling()
     return result()
   } catch (error) {
-    // Lock waits, timeouts and tables not yet migrated leave the rest of the
-    // work to the next tick; what earlier calls committed counts.
-    if (canReadDatabaseWithoutCache(error)) return result()
+    // An interrupted database operation leaves the rest of the work to the
+    // next tick. What earlier calls committed counts.
+    const interruption = databaseInterruption(error)
+    if (interruption) {
+      run.interruption ??= interruption
+      return result()
+    }
     throw error
   }
 }

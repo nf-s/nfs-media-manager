@@ -2,6 +2,7 @@ import type { z } from 'zod'
 import type { JsonValue } from '@repo/schemas/common'
 import { devicePayloadSchemas, type DeviceEntity } from '@repo/schemas/device'
 import type { DeviceFeedRenderer } from '../device-feed'
+import type { DeviceRowReader } from '../device-renderer'
 import { listArtistIds, renderArtists } from './artists'
 import {
   listMetaIds,
@@ -34,9 +35,11 @@ import { toJson, type JsonObject } from './projection'
 function renderPayloads(
   entity: DeviceEntity,
   ids: string[],
+  reader?: DeviceRowReader,
 ): Promise<Map<string, JsonObject>> {
   switch (entity) {
     case 'track':
+      return renderMedia(entity, ids, reader)
     case 'album':
     case 'film':
       return renderMedia(entity, ids)
@@ -97,12 +100,15 @@ function validated(schema: z.ZodType, payload: JsonObject): JsonValue {
 }
 
 export const deviceRowRenderer: DeviceFeedRenderer = {
-  async render(entity, ids) {
+  // The track projection joins several library-wide relations. Start from
+  // smaller pages of marks and sweep IDs to keep its work per statement down.
+  maintenanceBatchSize: 200,
+  async render(entity, ids, reader) {
     const unique = [...new Set(ids)]
     const rows = new Map<string, JsonValue>()
     if (!unique.length) return rows
     const schema = devicePayloadSchemas[entity]
-    for (const [id, payload] of await renderPayloads(entity, unique))
+    for (const [id, payload] of await renderPayloads(entity, unique, reader))
       rows.set(id, validated(schema, payload))
     return rows
   },
@@ -112,7 +118,7 @@ export const deviceRowRenderer: DeviceFeedRenderer = {
   // DEVICE-04: a track's recording group depends on its title-key peers and
   // on the group it was published in; a placeholder's flag, on the tracks
   // linked exactly to its names.
-  async expand(entity, ids) {
-    return entity === 'track' ? listTrackPeerIds(ids) : []
+  async expand(entity, ids, reader) {
+    return entity === 'track' ? listTrackPeerIds(ids, reader) : []
   },
 }

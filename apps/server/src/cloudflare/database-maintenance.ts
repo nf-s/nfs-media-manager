@@ -51,7 +51,7 @@ async function refreshCache(
   >,
 ) {
   const refreshStart = performance.now()
-  let outcome: 'skipped' | 'published' | 'failed' = 'failed'
+  let outcome: 'skipped' | 'published' | 'deferred' | 'failed' = 'failed'
   let renderFailures: Partial<Record<string, number>> = {}
   let run: DeviceFeedRunCounts | undefined
   try {
@@ -61,7 +61,11 @@ async function refreshCache(
       run = result.run
     }
     const published = typeof result === 'object' ? result.published : result
-    outcome = published ? 'published' : 'skipped'
+    outcome = published
+      ? 'published'
+      : run?.interruption
+        ? 'deferred'
+        : 'skipped'
   } finally {
     writeRequestLog({
       ...event,

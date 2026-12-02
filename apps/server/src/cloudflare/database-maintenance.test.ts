@@ -239,6 +239,29 @@ describe('scheduled database monitoring', () => {
     })
   })
 
+  it('reports an interrupted device feed batch separately from an idle feed', async () => {
+    const run = {
+      marksRead: 0,
+      idsSwept: 0,
+      rowsRendered: 0,
+      rowsWritten: 0,
+      stoppedAtCeiling: false,
+      interruption: 'query-cancelled',
+    }
+    refreshDeviceFeed.mockResolvedValue({
+      published: false,
+      renderFailures: {},
+      run,
+    })
+    await runDatabaseMaintenance(dailyTick + 5 * 60_000)
+    expect(log).toHaveBeenCalledWith({
+      event: 'database.device-feed-maintenance',
+      outcome: 'deferred',
+      durationMs: expect.any(Number),
+      ...run,
+    })
+  })
+
   it('distinguishes refresh failure from a successful connection', async () => {
     const failure = new Error('fixture refresh failure')
     refreshFacets.mockRejectedValue(failure)
