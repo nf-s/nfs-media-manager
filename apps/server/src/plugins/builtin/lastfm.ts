@@ -110,7 +110,8 @@ export async function requestLastFm(
     | 'artist.search'
     | 'artist.getInfo'
     | 'artist.getTopTracks'
-    | 'track.getInfo',
+    | 'track.getInfo'
+    | 'track.getSimilar',
   params: Record<string, string>,
 ) {
   const url = new URL('https://ws.audioscrobbler.com/2.0/')
@@ -148,15 +149,16 @@ export async function requestLastFm(
       )
     )
       throw new ProviderItemNotFoundError('Last.fm artist not found.')
+    // A seed Last.fm does not know has no similar tracks: not an access failure.
     if (
-      method === 'track.getInfo' &&
+      (method === 'track.getInfo' || method === 'track.getSimilar') &&
       error.error === 6 &&
       /^(?:track not found|the track you supplied could not be found)\.?$/i.test(
         error.message.trim(),
       )
     )
       throw new ProviderItemNotFoundError('Last.fm track not found.')
-    if (method.startsWith('artist.') || method === 'track.getInfo')
+    if (method.startsWith('artist.') || method.startsWith('track.'))
       throw new Error(
         'Last.fm returned a service error (code ' + error.error + ').',
       )

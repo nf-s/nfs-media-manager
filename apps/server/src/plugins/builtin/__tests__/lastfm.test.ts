@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { type MediaPluginScrapeContext } from '@repo/media-plugin-sdk'
+import {
+  ProviderItemNotFoundError,
+  type MediaPluginScrapeContext,
+} from '@repo/media-plugin-sdk'
 import { ZodError } from 'zod'
 import { readAlbumProviderDetails } from '@/lib/album-provider-details'
-import { lastfmPlugin } from '../lastfm'
+import { lastfmPlugin, requestLastFm } from '../lastfm'
 import { lastFmSparseAlbumFixture } from './fixtures/lastfm'
 
 function context(payload: unknown): MediaPluginScrapeContext {
@@ -477,4 +480,46 @@ describe('Last.fm sparse response boundary', () => {
       expect(input.request).toHaveBeenCalledTimes(1)
     },
   )
+})
+
+describe('Last.fm similar tracks', () => {
+  const similar = (payload: unknown) => {
+    const request = vi.fn<MediaPluginScrapeContext['request']>(async () =>
+      Response.json(payload),
+    )
+    return {
+      request,
+      call: () =>
+        requestLastFm(
+          { secrets: { apiKey: 'offline-key' }, request },
+          'track.getSimilar',
+          { artist: 'Example Artist', track: 'Example Song', autocorrect: '1' },
+        ),
+    }
+  }
+
+  it('asks track.getSimilar by artist and track with autocorrect', async () => {
+    const body = { similartracks: { track: [], '@attr': { artist: 'A' } } }
+    const { request, call } = similar(body)
+    await expect(call()).resolves.toEqual(body)
+    const url = new URL(String(request.mock.calls[0]?.[0]))
+    expect(url.searchParams.get('method')).toBe('track.getSimilar')
+    expect(url.searchParams.get('artist')).toBe('Example Artist')
+    expect(url.searchParams.get('track')).toBe('Example Song')
+    expect(url.searchParams.get('autocorrect')).toBe('1')
+  })
+
+  it('treats error 6 on the seed as not found, not an access failure', async () => {
+    const { call } = similar({ error: 6, message: 'Track not found' })
+    await expect(call()).rejects.toBeInstanceOf(ProviderItemNotFoundError)
+  })
+
+  it('keeps access errors and other service errors as failures', async () => {
+    await expect(
+      similar({ error: 10, message: 'Invalid API key' }).call(),
+    ).rejects.toMatchObject({ code: 'access-denied' })
+    await expect(
+      similar({ error: 8, message: 'Operation failed' }).call(),
+    ).rejects.toThrow('Last.fm returned a service error (code 8).')
+  })
 })

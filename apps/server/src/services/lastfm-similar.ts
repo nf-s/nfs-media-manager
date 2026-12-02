@@ -1,0 +1,381 @@
+import { and, eq, sql } from 'drizzle-orm'
+import { z } from 'zod'
+import { isProviderItemNotFoundError } from '@repo/media-plugin-sdk'
+import {
+  LASTFM_SIMILAR_LIMIT,
+  LASTFM_SIMILAR_TASK,
+  LastfmSimilarSchema,
+  LastfmSuggestionSchema,
+  type LastfmSimilar,
+  type LastfmSuggestion,
+} from '@repo/schemas/tidal'
+import { albumNameKey } from '@/lib/album-import-candidates'
+import { db } from '@/lib/db'
+import { ServerError } from '@/lib/error'
+import { createStableId } from '@/lib/media-utils'
+import {
+  createProviderResponseRecorder,
+  providerResponseSecretValues,
+} from '@/lib/provider-response-history'
+import { lastfmPlugin, requestLastFm } from '@/plugins/builtin/lastfm'
+import { libraryTrack, mediaItem, scrapeJob, tidalSimilar } from '@/schemas/db'
+import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
+import { readLastfmTrackTargets } from './lastfm-track-facts'
+import { providerOperation } from './manual-add'
+import { latestCatalogResponseId } from './music-catalog-observations'
+import { createProviderRequest } from './provider-requests'
+import { saveProviderResponseCapture } from './provider-response-history'
+import {
+  mapLastfmSuggestions,
+  similarTrackDetails,
+} from './similar-library-matches'
+import { similarJobColumns, summarizeSimilarJob } from './tidal-similar'
+
+type Reader = Pick<typeof db, 'select' | 'execute'>
+
+const PROVIDER = 'lastfm'
+
+const itemId = z.string().trim().min(1).max(200)
+const SimilarParamsSchema = z.object({ itemId })
+const SimilarOptionsSchema = SimilarParamsSchema.extend({
+  kind: z.literal('track'),
+  /** The artist and track Last.fm is asked for. */
+  artist: z.string().min(1).max(500),
+  track: z.string().min(1).max(500),
+  groupKey: z.string().min(1),
+  itemTitle: z.string().min(1).max(500),
+})
+const StoredItemsSchema = z
+  .array(LastfmSuggestionSchema)
+  .max(LASTFM_SIMILAR_LIMIT)
+
+// Last.fm writes numbers as strings in some responses and numbers in others.
+const NumberSchema = z.union([
+  z.number().finite(),
+  z
+    .string()
+    .regex(/^\d{1,15}(?:\.\d{1,15})?$/)
+    .transform(Number),
+])
+const OptionalText = z
+  .string()
+  .trim()
+  .max(500)
+  .optional()
+  .transform((value) => value || undefined)
+const SimilarTrackSchema = z.object({
+  name: z.string().trim().min(1).max(500),
+  url: z.url({ protocol: /^https?$/ }).max(2000),
+  mbid: OptionalText.pipe(z.uuid().optional()).catch(undefined),
+  match: NumberSchema.pipe(z.number().min(0).max(1)),
+  playcount: NumberSchema.pipe(z.number().int().nonnegative()).optional(),
+  duration: NumberSchema.pipe(z.number().nonnegative()).optional(),
+  artist: z.object({ name: z.string().trim().min(1).max(500) }),
+})
+const SimilarTracksBodySchema = z.object({
+  similartracks: z.object({
+    track: z.union([z.array(z.unknown()), z.unknown()]),
+  }),
+})
+
+/**
+ * The normalized artist/track path of a Last.fm track URL
+ * (`/music/Artist/_/Track`), a suggestion's identity. Null for another URL.
+ */
+export function lastfmTrackPath(value: string) {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return null
+  }
+  const [music, artist, separator, track, ...rest] = url.pathname
+    .split('/')
+    .filter(Boolean)
+  if (
+    !['www.last.fm', 'last.fm'].includes(url.hostname) ||
+    music !== 'music' ||
+    separator !== '_' ||
+    !artist ||
+    !track ||
+    rest.length
+  )
+    return null
+  const name = (segment: string) => {
+    try {
+      return albumNameKey(decodeURIComponent(segment.replaceAll('+', ' ')))
+    } catch {
+      return ''
+    }
+  }
+  const artistName = name(artist)
+  const trackName = name(track)
+  return artistName && trackName ? `${artistName}/${trackName}` : null
+}
+
+/**
+ * The similar tracks in a `track.getSimilar` body, in Last.fm's order. A
+ * malformed entry, or one without a Last.fm track URL, is left out; a body
+ * of another shape is refused.
+ */
+export function parseLastfmSimilarTracks(body: unknown): LastfmSuggestion[] {
+  const { track } = SimilarTracksBodySchema.parse(body).similartracks
+  // A single similar track is an object rather than a list.
+  const entries = Array.isArray(track) ? track : track ? [track] : []
+  const seen = new Set<string>()
+  return entries.slice(0, LASTFM_SIMILAR_LIMIT).flatMap((entry) => {
+    const parsed = SimilarTrackSchema.safeParse(entry)
+    if (!parsed.success) return []
+    const item = parsed.data
+    const lastfmPath = lastfmTrackPath(item.url)
+    if (!lastfmPath || seen.has(lastfmPath)) return []
+    seen.add(lastfmPath)
+    const suggestion = LastfmSuggestionSchema.safeParse({
+      provider: PROVIDER,
+      lastfmPath,
+      title: item.name,
+      artists: [item.artist.name],
+      url: item.url.replace(/^http:/, 'https:'),
+      durationSec: item.duration ? Math.round(item.duration) : null,
+      match: item.match,
+      ...(item.mbid ? { mbid: item.mbid } : {}),
+      ...(item.playcount === undefined ? {} : { playcount: item.playcount }),
+    })
+    return suggestion.success ? [suggestion.data] : []
+  })
+}
+
+async function requireTrack(id: string) {
+  const [track] = await db
+    .select({ id: mediaItem.id })
+    .from(mediaItem)
+    .innerJoin(libraryTrack, eq(libraryTrack.mediaItemId, mediaItem.id))
+    .where(
+      and(
+        eq(mediaItem.id, id),
+        eq(mediaItem.mediaType, 'track'),
+        sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
+      ),
+    )
+  if (!track)
+    throw new ServerError({
+      statusCode: 404,
+      message: 'Library track not found.',
+    })
+}
+
+/**
+ * The seed is the name the track's scrobbles were recorded under, otherwise
+ * its title and first credited artist.
+ */
+export async function prepareLastfmSimilar(
+  userId: string | null,
+  input: Record<string, unknown>,
+) {
+  const { itemId: id } = SimilarParamsSchema.parse(input)
+  await requireTrack(id)
+  const [target] = await readLastfmTrackTargets(db, [id])
+  if (!target)
+    throw new ServerError({
+      statusCode: 409,
+      message: 'The track has no artist to ask Last.fm about.',
+    })
+  return SimilarOptionsSchema.parse({
+    kind: 'track',
+    itemId: id,
+    artist: target.artistName.slice(0, 500),
+    track: target.trackName.slice(0, 500),
+    groupKey: createStableId(LASTFM_SIMILAR_TASK, JSON.stringify([userId, id])),
+    itemTitle: target.title.trim().slice(0, 500) || id,
+  })
+}
+
+/**
+ * One `track.getSimilar` request through Last.fm's request gate, its
+ * response stored with the job. A seed Last.fm does not know (error 6) has
+ * no similar tracks; the empty list is stored like any other.
+ */
+export async function runLastfmSimilar(
+  context: TaskJobContext,
+  input: Record<string, unknown>,
+): Promise<TaskJobResult> {
+  try {
+    const options = SimilarOptionsSchema.parse(input)
+    await context.assertActive()
+    await context.activity('Reading similar tracks from Last.fm')
+    const read = await providerOperation(
+      PROVIDER,
+      async ({ secrets }) => {
+        const recorder = createProviderResponseRecorder(
+          (capture) =>
+            saveProviderResponseCapture({
+              jobId: context.jobId,
+              provider: PROVIDER,
+              attempt: 1,
+              capture,
+            }),
+          providerResponseSecretValues(secrets),
+          lastfmPlugin.sanitizeResponseCapture,
+          lastfmPlugin.sanitizeNativeJsonResponseCapture,
+        )
+        const request = createProviderRequest(
+          lastfmPlugin,
+          context.assertActive,
+          {
+            ...(context.maxSlotWaitMs === undefined
+              ? {}
+              : { maxSlotWaitMs: context.maxSlotWaitMs }),
+            beginResponseCapture: recorder('task'),
+          },
+        )
+        try {
+          const body = await requestLastFm(
+            { secrets, request, recordDiagnostic: () => undefined },
+            'track.getSimilar',
+            {
+              artist: options.artist,
+              track: options.track,
+              autocorrect: '1',
+              limit: String(LASTFM_SIMILAR_LIMIT),
+            },
+          )
+          recorder.assertStored()
+          return { known: true, suggestions: parseLastfmSimilarTracks(body) }
+        } catch (error) {
+          if (!isProviderItemNotFoundError(error)) throw error
+          recorder.assertStored()
+          return { known: false, suggestions: [] }
+        }
+      },
+      context.assertActive,
+      'reading similar tracks',
+      context.maxSlotWaitMs,
+    )
+    if (!(await context.isActive())) return { outcome: 'stopped' }
+    const readAt = new Date()
+    const items = StoredItemsSchema.parse(read.suggestions)
+    return {
+      outcome: 'complete',
+      message: read.known
+        ? `Read ${items.length} similar tracks from Last.fm.`
+        : 'Last.fm does not know the track: no similar tracks.',
+      options: { count: items.length, ...(read.known ? {} : { known: false }) },
+      persist: async (tx) => {
+        const [item] = await tx
+          .select({ id: mediaItem.id })
+          .from(mediaItem)
+          .where(eq(mediaItem.id, options.itemId))
+        if (!item) return
+        const values = {
+          kind: 'track',
+          items,
+          scrapeJobId: context.jobId,
+          readAt,
+        }
+        await tx
+          .insert(tidalSimilar)
+          .values({
+            mediaItemId: options.itemId,
+            provider: PROVIDER,
+            ...values,
+          })
+          .onConflictDoUpdate({
+            target: [tidalSimilar.mediaItemId, tidalSimilar.provider],
+            set: { ...values, updatedAt: readAt },
+          })
+      },
+    }
+  } catch (error) {
+    if (!(await context.isActive())) return { outcome: 'stopped' }
+    return { outcome: 'failed', error }
+  }
+}
+
+async function storedPage(database: Reader, id: string) {
+  const [row] = await database
+    .select({
+      items: tidalSimilar.items,
+      readAt: tidalSimilar.readAt,
+      jobId: tidalSimilar.scrapeJobId,
+    })
+    .from(tidalSimilar)
+    .where(
+      and(
+        eq(tidalSimilar.mediaItemId, id),
+        eq(tidalSimilar.provider, PROVIDER),
+      ),
+    )
+  if (!row) return null
+  const items = StoredItemsSchema.safeParse(row.items)
+  return {
+    items: items.success ? items.data : [],
+    readAt: row.readAt,
+    jobId: row.jobId,
+  }
+}
+
+async function jobSummary(database: Reader, jobId: string | null) {
+  if (!jobId) return null
+  const [job] = await database
+    .select(similarJobColumns)
+    .from(scrapeJob)
+    .where(eq(scrapeJob.id, jobId))
+  return summarizeSimilarJob(job)
+}
+
+/**
+ * The stored list with what each suggestion maps to now, and the job that
+ * stored it, or `jobId`: the read just made.
+ */
+async function readLastfmSimilar(
+  id: string,
+  browse: boolean,
+  jobId?: string,
+): Promise<LastfmSimilar> {
+  await requireTrack(id)
+  const page = await storedPage(db, id)
+  const mapped = await mapLastfmSuggestions(db, page?.items ?? [])
+  const trackIds = [...new Set(mapped.flatMap((item) => item.trackId ?? []))]
+  const readJobId = jobId ?? page?.jobId ?? null
+  const [tracks, job, responseId] = await Promise.all([
+    similarTrackDetails(db, trackIds, browse),
+    jobSummary(db, readJobId),
+    page?.jobId ? latestCatalogResponseId(db, page.jobId, PROVIDER) : null,
+  ])
+  return LastfmSimilarSchema.parse({
+    provider: PROVIDER,
+    kind: 'track',
+    itemId: id,
+    job,
+    readAt: page?.readAt.toISOString() ?? null,
+    response:
+      page?.jobId && responseId ? { jobId: page.jobId, responseId } : null,
+    items: mapped.map(({ trackId, ...item }) => {
+      const track = trackId ? tracks.get(trackId) : undefined
+      return track ? { ...item, track } : item
+    }),
+  })
+}
+
+export async function getLastfmSimilar(input: {
+  id: string
+  browse?: boolean
+}) {
+  return readLastfmSimilar(itemId.parse(input.id), input.browse === true)
+}
+
+/**
+ * Reads the track's similar tracks from Last.fm in this request, through the
+ * request gate, and returns the Last.fm source of its Similar tab.
+ */
+export async function refreshLastfmSimilar(
+  input: { id: string },
+  userId: string | null,
+): Promise<LastfmSimilar> {
+  const id = itemId.parse(input.id)
+  await requireTrack(id)
+  const job = await createTaskJob(LASTFM_SIMILAR_TASK, userId, {
+    taskOptions: { itemId: id },
+  })
+  return readLastfmSimilar(id, false, job.id)
+}

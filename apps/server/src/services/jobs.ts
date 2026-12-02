@@ -59,6 +59,7 @@ import {
   SpotifyTrackSearchParamsSchema,
 } from '@repo/schemas/spotify-track-search'
 import {
+  LASTFM_SIMILAR_TASK,
   SPOTIFY_SIMILAR_LOOKUP_TASK,
   TIDAL_SIMILAR_TASK,
   TIDAL_TRACK_MATCH_TASK,
@@ -245,6 +246,10 @@ import {
   runTidalTrackMatch,
 } from '@/services/tidal-track-match'
 import { prepareTidalSimilar, runTidalSimilar } from '@/services/tidal-similar'
+import {
+  prepareLastfmSimilar,
+  runLastfmSimilar,
+} from '@/services/lastfm-similar'
 import {
   prepareSonovaultTrackLookup,
   runSonovaultTrackLookup,
@@ -1790,6 +1795,16 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     },
   ],
   [
+    LASTFM_SIMILAR_TASK,
+    {
+      provider: 'lastfm',
+      // Read in the request that asks for it, through Last.fm's request gate.
+      runsInRequest: true,
+      prepare: prepareLastfmSimilar,
+      run: runLastfmSimilar,
+    },
+  ],
+  [
     SPOTIFY_SIMILAR_LOOKUP_TASK,
     {
       provider: 'spotify',
@@ -1944,6 +1959,7 @@ async function insertTaskJob(
         : null
   const similar =
     options.task === TIDAL_SIMILAR_TASK ||
+    options.task === LASTFM_SIMILAR_TASK ||
     options.task === SPOTIFY_SIMILAR_LOOKUP_TASK ||
     options.task === SONOVAULT_SIMILAR_LOOKUP_TASK
       ? SimilarScopeSchema.parse(options)

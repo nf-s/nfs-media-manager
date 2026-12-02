@@ -9,6 +9,7 @@ import {
 } from '@repo/schemas/sonovault'
 import { SONOVAULT_ALBUM_LOOKUP_TASK } from '@repo/schemas/sonovault-album'
 import {
+  LASTFM_SIMILAR_TASK,
   SPOTIFY_SIMILAR_LOOKUP_TASK,
   TIDAL_SIMILAR_TASK,
   TIDAL_TRACK_MATCH_TASK,
@@ -34,6 +35,7 @@ export function jobSubjectId(options: Record<string, unknown>): string | null {
     case SONOVAULT_ALBUM_LOOKUP_TASK:
       return text(options.albumId)
     case TIDAL_SIMILAR_TASK:
+    case LASTFM_SIMILAR_TASK:
     case SPOTIFY_SIMILAR_LOOKUP_TASK:
     case SONOVAULT_SIMILAR_LOOKUP_TASK:
       return text(options.itemId)

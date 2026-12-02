@@ -879,6 +879,7 @@ const summarize = (job: JobRow | undefined): TidalSimilarJob | null =>
         finishedAt: job.finishedAt?.toISOString() ?? null,
       }
     : null
+export { jobColumns as similarJobColumns, summarize as summarizeSimilarJob }
 
 /**
  * The latest job of the item among the similar tasks, in the partial index's

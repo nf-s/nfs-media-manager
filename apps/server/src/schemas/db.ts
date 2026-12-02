@@ -1720,8 +1720,9 @@ export const providerCurrentState = pgTable(
 
 /**
  * The similar albums or tracks one provider last returned for one library
- * album or track, in the provider's order: one row per item and provider,
- * every one TIDAL's (`tidal`). The raw response is the job's stored response.
+ * album or track, in the provider's order, one row per item and provider:
+ * `tidal` (albums and tracks) or `lastfm` (tracks). The raw response is the
+ * job's stored response.
  */
 export const tidalSimilar = pgTable(
   'tidal_similar',

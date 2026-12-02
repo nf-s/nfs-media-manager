@@ -467,6 +467,10 @@ export const TidalSimilarItemSchema = TidalSuggestionSchema.extend({
         'upc',
         'spotify-id',
         'musicbrainz-core',
+        // Last.fm suggestions (SIMILAR-08): a recorded scrobble name, or the
+        // normalized artist and title keys.
+        'lastfm-scrobble',
+        'track-name',
       ]),
       value: z.string().min(1),
     })
@@ -554,3 +558,74 @@ export const TidalSimilarAddParamsSchema = TidalSimilarParamsSchema.extend({
 })
 
 export const TidalSimilarAddResultSchema = z.object({ id: trackId })
+
+/** Where a Similar list comes from (SIMILAR-07). */
+export const SimilarProviderSchema = z.enum(['tidal', 'lastfm'])
+export type SimilarProvider = z.infer<typeof SimilarProviderSchema>
+
+/** The task that reads one library track's similar tracks from Last.fm. */
+export const LASTFM_SIMILAR_TASK = 'lastfm-similar'
+/** Last.fm's `track.getSimilar` returns at most this many tracks a seed. */
+export const LASTFM_SIMILAR_LIMIT = 100
+
+export const LastfmSimilarParamsSchema = z.object({ id: trackId })
+
+/**
+ * One similar track as Last.fm returned it, in Last.fm's order. Its identity
+ * is `lastfmPath`, the normalized artist/track path of its Last.fm URL. It
+ * has no album, ISRC or Spotify ID; `durationSec` is often another edit's.
+ */
+export const LastfmSuggestionSchema = TidalSuggestionSchema.pick({
+  title: true,
+  artists: true,
+  durationSec: true,
+  url: true,
+}).extend({
+  provider: z.literal('lastfm'),
+  lastfmPath: z.string().min(3).max(1000),
+  /** Last.fm's MusicBrainz ID: a recording or a release track. */
+  mbid: z.uuid().optional(),
+  /** Last.fm's similarity, 0 to 1. */
+  match: z.number().min(0).max(1),
+  /** Scrobbles of the track across Last.fm. */
+  playcount: z.number().int().nonnegative().optional(),
+})
+export type LastfmSuggestion = z.infer<typeof LastfmSuggestionSchema>
+
+/**
+ * A Last.fm suggestion with what it maps to now: `library` when it maps to
+ * one library track, otherwise `unsearched`. `track` is the mapped track,
+ * in or outside the library.
+ */
+export const LastfmSimilarItemSchema = LastfmSuggestionSchema.extend({
+  track: TidalSimilarTrackSchema.optional(),
+  state: TidalSuggestionStateSchema,
+  library: TidalSimilarItemSchema.shape.library,
+  libraryMatch: TidalSimilarItemSchema.shape.libraryMatch,
+})
+export type LastfmSimilarItem = z.infer<typeof LastfmSimilarItemSchema>
+
+/**
+ * The Last.fm source of a track's Similar tab. `job` is the read that stored
+ * the list, or the read just made; `response` is its stored Last.fm
+ * response, the evidence for the list. `readAt` is null until a read has
+ * succeeded; an empty list is a result.
+ */
+export const LastfmSimilarSchema = z.object({
+  provider: z.literal('lastfm'),
+  kind: z.literal('track'),
+  itemId: z.string(),
+  job: TidalSimilarJobSchema.nullable(),
+  readAt: dateTime.nullable(),
+  response: z.object({ jobId: id, responseId: id }).nullable(),
+  items: z.array(LastfmSimilarItemSchema).max(LASTFM_SIMILAR_LIMIT),
+})
+export type LastfmSimilar = z.infer<typeof LastfmSimilarSchema>
+
+/** Either source's suggestion as the Similar tab lists it. */
+export type SimilarItem = TidalSimilarItem | LastfmSimilarItem
+
+/** The key of a suggestion within its list. */
+export function similarItemKey(item: SimilarItem): string {
+  return 'lastfmPath' in item ? item.lastfmPath : item.tidalId
+}

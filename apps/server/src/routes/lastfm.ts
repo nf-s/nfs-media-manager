@@ -23,6 +23,11 @@ import {
 } from '@repo/schemas/lastfm'
 import { z } from 'zod'
 import { EnrichmentResultSchema } from '@repo/schemas/job'
+import {
+  LastfmSimilarParamsSchema,
+  LastfmSimilarSchema,
+  TidalSimilarQuerySchema,
+} from '@repo/schemas/tidal'
 import { env } from '@/env'
 import { ServerError } from '@/lib/error'
 import {
@@ -56,6 +61,10 @@ import {
 } from '@/services/lastfm-scrobbling'
 import { queueLastfmSync } from '@/services/lastfm-sync-jobs'
 import { queueLastfmTrackStats } from '@/services/lastfm-track-facts'
+import {
+  getLastfmSimilar,
+  refreshLastfmSimilar,
+} from '@/services/lastfm-similar'
 import {
   getLastfmSpotifySearch,
   queueLastfmSpotifySearches,
@@ -270,6 +279,73 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
         await queueLastfmSpotifySearches(
           c.req.valid('json'),
           c.get('user')?.id ?? null,
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/similar/tracks/{id}',
+      middleware: [authMiddleware()],
+      request: {
+        params: LastfmSimilarParamsSchema,
+        query: TidalSimilarQuerySchema,
+      },
+      responses: {
+        200: {
+          description:
+            "The track's stored Last.fm similar tracks and the library tracks they map to",
+          content: {
+            'application/json': {
+              schema: createResponseSchema(LastfmSimilarSchema),
+            },
+          },
+        },
+        401: jsonErrorResponse('Unauthorized'),
+        404: jsonErrorResponse('Track not found'),
+      },
+    }),
+    async (c) => {
+      requireOwnerUser(c)
+      return generateJsonResponse(
+        c,
+        await getLastfmSimilar({
+          ...c.req.valid('param'),
+          ...c.req.valid('query'),
+        }),
+        200,
+      )
+    },
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/similar/tracks/{id}',
+      middleware: [authMiddleware(), sameOrigin],
+      request: { params: LastfmSimilarParamsSchema },
+      responses: {
+        200: {
+          description:
+            "Read the track's similar tracks from Last.fm in this request",
+          content: {
+            'application/json': {
+              schema: createResponseSchema(LastfmSimilarSchema),
+            },
+          },
+        },
+        401: jsonErrorResponse('Unauthorized'),
+        404: jsonErrorResponse('Track not found'),
+        409: jsonErrorResponse('The track has no artist'),
+        429: jsonErrorResponse('Last.fm is rate limited, busy or halted'),
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await refreshLastfmSimilar(
+          c.req.valid('param'),
+          requireOwnerUser(c).id,
         ),
         200,
       ),

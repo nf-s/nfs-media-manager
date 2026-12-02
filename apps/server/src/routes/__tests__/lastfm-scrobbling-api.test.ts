@@ -55,6 +55,10 @@ function mockSession(authenticated: boolean) {
   vi.doMock('@/services/lastfm-track-facts', () => ({
     queueLastfmTrackStats: vi.fn(),
   }))
+  vi.doMock('@/services/lastfm-similar', () => ({
+    getLastfmSimilar: vi.fn(),
+    refreshLastfmSimilar: vi.fn(),
+  }))
 }
 afterEach(() => {
   vi.resetModules()
