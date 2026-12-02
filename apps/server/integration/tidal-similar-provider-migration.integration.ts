@@ -45,7 +45,7 @@ async function apply(selected: ReturnType<typeof readMigrationFiles>) {
   }
 }
 
-/** The upsert of the code released before 0100, which has no provider. */
+/** The upsert of the code released before 0101, which has no provider. */
 const releasedUpsert = (id: string, items: string) =>
   database.query(
     `insert into "tidal_similar" ("media_item_id", "kind", "items", "scrape_job_id", "read_at", "created_at", "updated_at")
@@ -144,5 +144,60 @@ it('accepts the upsert on the item and provider', async () => {
     ['kept', 'tidal', [{ tidalId: '7' }]],
     ['new', 'tidal', [{ tidalId: '10' }]],
     ['read-again', 'tidal', [{ tidalId: '11' }]],
+  ])
+})
+
+it('keeps the provider-aware upsert and every page when the key moves to the item and provider', async () => {
+  const key = await migrationIndex('0102_tidal_similar_provider_key')
+  await apply(migrations.slice(key, key + 1))
+  const before = [
+    {
+      media_item_id: 'kept',
+      provider: 'tidal',
+      kind: 'track',
+      items: [{ tidalId: '7' }],
+      read_at: new Date('2026-01-01T00:00:00'),
+    },
+    {
+      media_item_id: 'new',
+      provider: 'tidal',
+      kind: 'track',
+      items: [{ tidalId: '10' }],
+      read_at: new Date('2026-02-01T00:00:00'),
+    },
+    {
+      media_item_id: 'read-again',
+      provider: 'tidal',
+      kind: 'track',
+      items: [{ tidalId: '11' }],
+      read_at: new Date('2026-03-01T00:00:00'),
+    },
+  ]
+  expect(await pages()).toEqual(before)
+  const { rows: keys } = await database.query(
+    `select c.conname, i.relname as index_name,
+       array(select a.attname::text from unnest(c.conkey) with ordinality k(attnum, n)
+         join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
+         order by k.n) as columns
+     from pg_constraint c join pg_class i on i.oid = c.conindid
+     where c.conrelid = 'tidal_similar'::regclass and c.contype = 'p'`,
+  )
+  expect(keys).toEqual([
+    {
+      conname: 'tidal_similar_media_item_id_provider_pk',
+      index_name: 'tidal_similar_media_item_id_provider_pk',
+      columns: ['media_item_id', 'provider'],
+    },
+  ])
+
+  await providerUpsert('read-again', 'tidal', '[{"tidalId":"12"}]')
+  await providerUpsert('kept', 'lastfm', '[]')
+  expect(
+    (await pages()).map((row) => [row.media_item_id, row.provider, row.items]),
+  ).toEqual([
+    ['kept', 'lastfm', []],
+    ['kept', 'tidal', [{ tidalId: '7' }]],
+    ['new', 'tidal', [{ tidalId: '10' }]],
+    ['read-again', 'tidal', [{ tidalId: '12' }]],
   ])
 })

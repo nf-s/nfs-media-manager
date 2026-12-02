@@ -1720,15 +1720,14 @@ export const providerCurrentState = pgTable(
 
 /**
  * The similar albums or tracks one provider last returned for one library
- * album or track, in the provider's order. Every row is TIDAL's (`tidal`);
- * writers upsert on the item and provider, so the key can move to that pair
- * without breaking them. The raw response is the job's stored response.
+ * album or track, in the provider's order: one row per item and provider,
+ * every one TIDAL's (`tidal`). The raw response is the job's stored response.
  */
 export const tidalSimilar = pgTable(
   'tidal_similar',
   {
     mediaItemId: text('media_item_id')
-      .primaryKey()
+      .notNull()
       .references(() => mediaItem.id, { onDelete: 'cascade' }),
     provider: text('provider').default('tidal').notNull(),
     kind: text('kind').notNull(),
@@ -1742,12 +1741,7 @@ export const tidalSimilar = pgTable(
     }).notNull(),
     ...timestampColumns,
   },
-  (table) => [
-    uniqueIndex('tidal_similar_item_provider_uidx').on(
-      table.mediaItemId,
-      table.provider,
-    ),
-  ],
+  (table) => [primaryKey({ columns: [table.mediaItemId, table.provider] })],
 )
 
 /**
