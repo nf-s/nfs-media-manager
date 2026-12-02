@@ -48,3 +48,5 @@ Filter suggestions for tag fields carry `subtags` when a tag has visible subtags
 ## Data
 
 Migration `0037_tag_hierarchy.sql` adds `tag_parent` (one row per link, keyed by library and normalized names), `tag_ancestor` (every tag with each tag above it, rebuilt whenever a link changes) and an index on the normalized tag name. Filters and suggestion counts read `tag_ancestor`; nothing is copied onto media items, so hiding a tag or moving a link takes effect at once.
+
+The hierarchy read groups each tag's parents once for the whole tree. Looking them up tag by tag read every node again for each node: on a synthetic library of 7,300 placed tags (the size the album hierarchy reached once the MusicBrainz tags were merged) it took 3.7 seconds against 0.27 seconds grouped. `tag-hierarchy.performance.ts` keeps the read within a block budget and a limit on the rows its plan produces.

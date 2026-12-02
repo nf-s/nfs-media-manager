@@ -374,18 +374,23 @@ async function readTagHierarchy(
           join tag_ancestor a on a.media_type = ${mediaType}
             and a.descendant_key = visible_items.key
         ),
-        totals as (select key, count(*) as count from rolled group by key)
+        totals as (select key, count(*) as count from rolled group by key),
+        -- Grouped once: a lookup per node scans every node for each one.
+        parents as (
+          select p.child_key as key,
+            array_agg(parent.id order by lower(parent.name), parent.id) as ids
+          from tag_parent p join nodes parent on parent.key = p.parent_key
+          where p.media_type = ${mediaType}
+          group by p.child_key
+        )
         select nodes.id, nodes.name, nodes.hidden,
           coalesce(own.count, 0) as media_count,
           coalesce(totals.count, 0) as total_count,
-          coalesce((
-            select array_agg(parent.id order by lower(parent.name), parent.id)
-            from tag_parent p join nodes parent on parent.key = p.parent_key
-            where p.media_type = ${mediaType} and p.child_key = nodes.key
-          ), '{}') as parent_ids
+          coalesce(parents.ids, '{}') as parent_ids
         from nodes
         left join own on own.key = nodes.key
         left join totals on totals.key = nodes.key
+        left join parents on parents.key = nodes.key
         order by lower(nodes.name), nodes.id`)
     ).rows,
   )
