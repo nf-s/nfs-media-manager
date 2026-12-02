@@ -28,7 +28,7 @@ Google Custom Search is retired. Historical ratings and source links remain impo
 | Provider    | Concurrency / minimum spacing | Lookup requests per album before transient retries                                      |
 | ----------- | ----------------------------- | --------------------------------------------------------------------------------------- |
 | MusicBrainz | 1 / 1000 ms                   | 1 group; 2 release-to-group; up to 3 typed historical probes/details; 1 on barcode miss |
-| Last.fm     | 1 / 200 ms                    | 1 normally; 2 with `options.includeTopTags: true`                                       |
+| Last.fm     | 1 / 600 ms; 48,000 a month    | 1 normally; 2 with `options.includeTopTags: true`                                       |
 | Discogs     | 1 / 1050 ms                   | 1 release; 2 master; 1 on barcode miss; up to 3 with name discovery                     |
 | TIDAL       | 1 / 1500 ms                   | 1 per 20 album tracks; 1 per track match or similar read                                |
 | Sonovault   | 12 jobs / 1100 ms or more     | 1 per 100 tracks (bulk call); 1 credit per track; 1 per track, then 1 to 6 per album    |
