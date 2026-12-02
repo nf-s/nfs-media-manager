@@ -175,12 +175,18 @@ export const lastfmPlugin: MediaProviderPlugin = {
     identifierTypes: ['mbid', 'url'],
     supportsNameLookup: true,
     albumReleaseHints: true,
-    // Last.fm's HTTP 5xx responses are backend faults, not throttling: wait
-    // briefly before the next request without opening a provider cooldown.
-    // Rate limits and access denials keep their own cooldown and halt.
+    // Last.fm's API terms: an average of at most two requests a second over
+    // any five minutes, and at most 50,000 a calendar month across all of
+    // the owner's keys and applications. Spacing requests 500 ms apart keeps
+    // to the first; the budget stops at 48,000 to leave room for scrobbles
+    // submitted by the player and other applications on the same account.
+    // HTTP 5xx responses are backend faults, not throttling: wait briefly
+    // before the next request without opening a provider cooldown. Rate
+    // limits and access denials keep their own cooldown and halt.
     rateLimit: {
       maxConcurrent: 1,
-      minTimeMs: 200,
+      minTimeMs: 500,
+      requestBudget: { period: 'month', limit: 48000 },
       errorBackoffMs: 5000,
       failureCooldownMs: 0,
     },

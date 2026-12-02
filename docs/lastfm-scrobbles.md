@@ -34,7 +34,7 @@ The page sets how often a sync is queued: off, every 10 or 30 minutes, every 1, 
 
 The schedule only follows a completed sync. It does not start the first sync, and it does not resume a failed or cancelled run: resolve that run first. It queues nothing while a sync job is queued or running, or while Last.fm is cooling down.
 
-Last.fm publishes no numeric rate limit. Its [API introduction](https://www.last.fm/api/intro) asks for an identifiable User-Agent and warns against continuously making several calls per second; the sync sends a User-Agent and stays at one request per second. The [API terms](https://www.last.fm/api/tos) limit stored Last.fm data to 100 MB without written consent, so only names, MusicBrainz IDs and timestamps are stored, not artwork or URLs.
+Last.fm's [API terms](https://www.last.fm/api/tos) allow an average of at most two requests a second over any five minutes and 50,000 requests a calendar month, counted across all of the owner's keys and applications. Every Last.fm request from the app therefore waits at least 500 ms after the previous one, and the queue stops at 48,000 requests in a UTC calendar month until the 1st; Providers → Last.fm shows the month's count. The rest of the allowance is left for scrobbles the player sends and for other applications on the same account: those scrobbles are counted but never held back. The [API introduction](https://www.last.fm/api/intro) also asks for an identifiable User-Agent; the sync sends one and stays at one request per second. The [API terms](https://www.last.fm/api/tos) limit stored Last.fm data to 100 MB without written consent, so only names, MusicBrainz IDs and timestamps are stored, not artwork or URLs.
 
 ## What is stored
 

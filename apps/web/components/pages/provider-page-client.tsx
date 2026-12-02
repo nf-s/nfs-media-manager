@@ -657,9 +657,11 @@ function QueueSection({
               ? [
                   {
                     label:
-                      item.budget.period === 'day'
-                        ? 'Daily budget'
-                        : 'Hourly budget',
+                      item.budget.period === 'month'
+                        ? 'Monthly budget'
+                        : item.budget.period === 'day'
+                          ? 'Daily budget'
+                          : 'Hourly budget',
                     value: (
                       <Progress
                         done={item.budget.used}

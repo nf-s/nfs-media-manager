@@ -1109,6 +1109,48 @@ describe('configurable request budgets', () => {
     }
   })
 
+  it('blocks at a monthly cap counted from the 1st (UTC), then resets on the next month', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const { createProviderRequest, getProviderBudgetStatus } =
+        await import('@/services/provider-requests')
+      const monthPlugin: MediaProviderPlugin = {
+        ...budgetPlugin,
+        manifest: {
+          ...budgetPlugin.manifest,
+          rateLimit: {
+            ...budgetPlugin.manifest.rateLimit,
+            requestBudget: { period: 'month', limit: 2 },
+          },
+        },
+      }
+      const monthStart = Date.parse('2026-10-01T00:00:00Z')
+      const nextMonth = Date.parse('2026-11-01T00:00:00Z')
+      // The last moment of September is not counted.
+      await events([monthStart - 1, monthStart, now - 7 * 86400000])
+      expect(
+        await getProviderBudgetStatus(
+          'quota-fixture',
+          monthPlugin.manifest.rateLimit,
+        ),
+      ).toEqual({
+        budget: { period: 'month', limit: 2 },
+        used: 2,
+        resetsAt: new Date(nextMonth).toISOString(),
+      })
+      await expect(
+        createProviderRequest(monthPlugin)('https://fixture.invalid'),
+      ).rejects.toMatchObject({ code: 'cooldown', retryAt: nextMonth })
+      expect(fetchMock).not.toHaveBeenCalled()
+      clock.mockReturnValue(nextMonth)
+      fetchMock.mockImplementation(async () => Response.json({ ok: true }))
+      await createProviderRequest(monthPlugin)('https://fixture.invalid')
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('persists mode changes without resetting usage, preserves hard policies and serializes the last allowance', async () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
     try {

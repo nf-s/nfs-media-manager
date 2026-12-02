@@ -138,7 +138,7 @@ export async function configureLocalWorker(
     !plugin.manifest.localWorker ||
     plugin.manifest.rateLimit.concurrentRequests ||
     plugin.manifest.rateLimit.fixedWindow ||
-    plugin.manifest.rateLimit.requestBudget?.period === 'day'
+    (plugin.manifest.rateLimit.requestBudget?.period ?? 'hour') !== 'hour'
   )
     throw new ServerError({
       statusCode: 422,

@@ -305,7 +305,7 @@ function ProviderOverviewRow({
           {item.budget ? (
             <div
               className="ds-progress"
-              title={`${formatCount(item.budget.used)} of ${formatCount(item.budget.limit)} requests ${item.budget.period === 'day' ? 'today' : 'this hour'} · resets ${formatUntil(item.budget.resetsAt, now)}`}
+              title={`${formatCount(item.budget.used)} of ${formatCount(item.budget.limit)} requests ${item.budget.period === 'month' ? 'this month' : item.budget.period === 'day' ? 'today' : 'this hour'} · resets ${formatUntil(item.budget.resetsAt, now)}`}
             >
               <Meter
                 value={budgetShare(item.budget)}

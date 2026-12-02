@@ -81,7 +81,7 @@ async function budgetUsage(
     .where(
       and(
         eq(providerRequestEvent.provider, provider),
-        budget.period === 'day'
+        budget.period !== 'hour'
           ? gte(providerRequestEvent.requestedAt, new Date(window.from))
           : gt(providerRequestEvent.requestedAt, new Date(window.from)),
         lt(providerRequestEvent.requestedAt, new Date(now + 1)),
@@ -332,10 +332,10 @@ async function reserve(
       localWorker &&
       (plugin.manifest.rateLimit.concurrentRequests ||
         plugin.manifest.rateLimit.fixedWindow ||
-        effectiveRequestBudget(
+        (effectiveRequestBudget(
           plugin.manifest.rateLimit,
           state.requestBudgetOverride,
-        )?.period === 'day')
+        )?.period ?? 'hour') !== 'hour')
     )
       throw new ProviderRequestError(
         'Local workers currently require serial, rolling-hour provider limits',
@@ -396,9 +396,11 @@ async function reserve(
           source: 'local-budget',
           until: Date.parse(usage.resetsAt),
           reason:
-            requestBudget.period === 'day'
-              ? 'Daily request budget exhausted (resets at midnight UTC)'
-              : 'Hourly request budget exhausted',
+            requestBudget.period === 'month'
+              ? 'Monthly request budget exhausted (resets on the 1st, UTC)'
+              : requestBudget.period === 'day'
+                ? 'Daily request budget exhausted (resets at midnight UTC)'
+                : 'Hourly request budget exhausted',
         }
     }
     const budget = hourlyBudget(
@@ -453,8 +455,8 @@ async function reserve(
       fixedWindow
         ? fixedRequestWindow(fixedWindow.durationMs, now).resetsAt
         : Infinity,
-      requestBudget?.period === 'day'
-        ? requestBudgetWindow('day', now).resetsAt
+      requestBudget && requestBudget.period !== 'hour'
+        ? requestBudgetWindow(requestBudget.period, now).resetsAt
         : Infinity,
     )
     // The worker may send at the end of the dispatch window. Keep the lease
@@ -826,7 +828,9 @@ export async function protectProviderFromLocalResponse(
  * budget. The returned function sends at most the manifest's `maxConcurrent`
  * requests at once. It still refuses while the provider is halted or cooling
  * down, and records every failure as the gate does, so a rate limit or a
- * rejected sign-in stops the provider's requests on every path.
+ * rejected sign-in stops the provider's requests on every path. A monthly
+ * budget is allowed: each request is counted towards it but never refused by
+ * it, so the budget leaves room for these requests.
  *
  * `answeredStatuses` lists failed statuses whose response is returned instead,
  * unrecorded, for a provider whose error body says whether one account or the
@@ -843,17 +847,27 @@ export function createDirectProviderRequest(
   const limits = plugin.manifest.rateLimit
   if (
     limits.maxRequestsPerHour !== undefined ||
-    limits.requestBudget ||
+    (limits.requestBudget && limits.requestBudget.period !== 'month') ||
+    limits.configurableRequestBudget ||
     limits.fixedWindow ||
     limits.respectRateLimitHeaders
   )
     throw new Error('Direct requests are not available with a request budget')
+  const countsTowardBudget = limits.requestBudget !== undefined
   const timeoutMs = RequestTimeoutSchema.parse(limits.requestTimeoutMs)
   let active = 0
   const waiting: (() => void)[] = []
   const send: MediaPluginTestContext['request'] = async (url, init) => {
     init?.signal?.throwIfAborted()
     const state = await openProviderState(provider)
+    if (countsTowardBudget)
+      await db.insert(providerRequestEvent).values({
+        id: randomUUID(),
+        provider,
+        requestedAt: new Date(),
+        requestClass:
+          (init?.method ?? 'GET').toUpperCase() === 'GET' ? 'read' : 'write',
+      })
     let response: Response
     let body: string
     let answered = false

@@ -80,6 +80,7 @@ export async function countRunningJobs(providers: string[]) {
 
 interface RequestUsage {
   provider: string
+  month: number
   day: number
   hour: number
   hourOldest: number | null
@@ -104,6 +105,10 @@ async function readRequestUsage(
   if (!counted.length) return new Map<string, RequestUsage>()
   const dayFrom = requestBudgetWindow('day', now).from
   const hourFrom = now - HOUR_MS
+  // Read back to the 1st only when some provider has a monthly budget.
+  const monthFrom = counted.some((entry) => entry.budget?.period === 'month')
+    ? requestBudgetWindow('month', now).from
+    : dayFrom
   const fixed = counted.flatMap((entry) =>
     entry.fixedFrom !== null && entry.fixedResetsAt !== null
       ? [
@@ -116,6 +121,7 @@ async function readRequestUsage(
       : [],
   )
   const earliest = Math.min(
+    monthFrom,
     dayFrom,
     hourFrom,
     ...fixed.map((entry) => entry.from),
@@ -136,6 +142,7 @@ async function readRequestUsage(
   const rows = await db
     .select({
       provider: providerRequestEvent.provider,
+      month: sql<number>`count(*) filter (where ${providerRequestEvent.requestedAt} >= ${timestamp(monthFrom)})::integer`,
       day: sql<number>`count(*) filter (where ${providerRequestEvent.requestedAt} >= ${timestamp(dayFrom)})::integer`,
       hour: sql<number>`count(*) filter (where ${providerRequestEvent.requestedAt} > ${timestamp(hourFrom)})::integer`,
       hourOldest: sql<
@@ -164,6 +171,13 @@ function budgetUsage(
   usage: RequestUsage | undefined,
   now: number,
 ): ProviderBudgetUsage {
+  if (budget.period === 'month')
+    return {
+      used: usage?.month ?? 0,
+      limit: budget.limit,
+      period: 'month',
+      resetsAt: iso(requestBudgetWindow('month', now).resetsAt),
+    }
   if (budget.period === 'day')
     return {
       used: usage?.day ?? 0,
@@ -237,9 +251,11 @@ function providerBlock(
   if (state.budget && state.budget.used >= state.budget.limit)
     return waiting(
       'budget',
-      state.budget.period === 'day'
-        ? 'Daily request budget used'
-        : 'Hourly request budget used',
+      state.budget.period === 'month'
+        ? 'Monthly request budget used'
+        : state.budget.period === 'day'
+          ? 'Daily request budget used'
+          : 'Hourly request budget used',
       Date.parse(state.budget.resetsAt),
     )
   const hourly = hourlyBudget(

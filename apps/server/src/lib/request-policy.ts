@@ -57,7 +57,17 @@ export function hasProviderQuotaError(
   )
 }
 
-export function requestBudgetWindow(period: 'hour' | 'day', now: number) {
+export function requestBudgetWindow(
+  period: 'hour' | 'day' | 'month',
+  now: number,
+) {
+  if (period === 'month') {
+    const date = new Date(now)
+    return {
+      from: Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1),
+      resetsAt: Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1),
+    }
+  }
   const midnight = Math.floor(now / DAY_MS) * DAY_MS
   return period === 'day'
     ? { from: midnight, resetsAt: midnight + DAY_MS }

@@ -17,11 +17,12 @@ import {
   logSonosBlocked,
 } from '@/lib/sonos-request-log'
 import { sonosPlugin } from '@/plugins/builtin/sonos'
-import { providerRequestState } from '@/schemas/db'
+import { providerRequestEvent, providerRequestState } from '@/schemas/db'
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn<typeof fetch>(),
   write: vi.fn<(table: PgTable, values: object) => void>(),
+  insert: vi.fn<(table: PgTable, values: object) => void>(),
   log: vi.fn<typeof writeRequestLog>(),
 }))
 let state: typeof providerRequestState.$inferSelect
@@ -38,7 +39,12 @@ vi.mock('@/lib/db', () => {
           }),
       }),
     }),
-    insert: () => ({ values: () => ({ onConflictDoNothing: async () => {} }) }),
+    insert: (table: PgTable) => ({
+      values: (values: object) => {
+        mocks.insert(table, values)
+        return { onConflictDoNothing: async () => {} }
+      },
+    }),
     update: (table: PgTable) => ({
       set: (values: object) => ({
         where: async () => {
@@ -173,6 +179,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
   mocks.log.mockReset()
   mocks.write.mockReset()
+  mocks.insert.mockReset()
   mocks.fetch.mockReset()
   mocks.fetch.mockRejectedValue(new Error('Unexpected network request'))
   vi.stubGlobal('fetch', mocks.fetch)
@@ -760,5 +767,27 @@ describe('direct provider requests', () => {
     expect(() =>
       createDirectProviderRequest(plugin({ maxRequestsPerHour: 100 })),
     ).toThrow('request budget')
+    expect(() =>
+      createDirectProviderRequest(
+        plugin({ requestBudget: { period: 'day', limit: 100 } }),
+      ),
+    ).toThrow('request budget')
+    expect(() =>
+      createDirectProviderRequest(plugin({ configurableRequestBudget: true })),
+    ).toThrow('request budget')
+  })
+
+  it('counts each request towards a monthly budget without refusing it', async () => {
+    mocks.fetch.mockResolvedValueOnce(Response.json({ ok: true }))
+    const request = createDirectProviderRequest(
+      plugin({ requestBudget: { period: 'month', limit: 1 } }),
+    )
+    await request('https://provider.example.test/scrobble', { method: 'POST' })
+    expect(mocks.insert).toHaveBeenCalledTimes(1)
+    expect(mocks.insert.mock.calls[0]?.[0]).toBe(providerRequestEvent)
+    expect(mocks.insert.mock.calls[0]?.[1]).toMatchObject({
+      provider: 'direct-fixture',
+      requestClass: 'write',
+    })
   })
 })

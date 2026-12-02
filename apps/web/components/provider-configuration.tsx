@@ -101,9 +101,11 @@ function RequestBudgetForm({ provider }: { provider: ProviderSummary }) {
               {formatCount(provider.budgetStatus.budget.limit)}
             </strong>{' '}
             requests{' '}
-            {provider.budgetStatus.budget.period === 'day'
-              ? 'today (UTC)'
-              : 'in the last hour'}{' '}
+            {provider.budgetStatus.budget.period === 'month'
+              ? 'this month (UTC)'
+              : provider.budgetStatus.budget.period === 'day'
+                ? 'today (UTC)'
+                : 'in the last hour'}{' '}
             · resets {formatUntil(provider.budgetStatus.resetsAt)}
           </p>
         )}
@@ -220,7 +222,7 @@ export default function ProviderConfiguration({
       ? [
           {
             label: 'Request budget',
-            value: `${formatCount(provider.budgetStatus.used)} / ${formatCount(provider.budgetStatus.budget.limit)} ${provider.budgetStatus.budget.period === 'day' ? 'today (UTC)' : 'in the last hour'}; resets ${formatUntil(provider.budgetStatus.resetsAt)}`,
+            value: `${formatCount(provider.budgetStatus.used)} / ${formatCount(provider.budgetStatus.budget.limit)} ${provider.budgetStatus.budget.period === 'month' ? 'this month (UTC)' : provider.budgetStatus.budget.period === 'day' ? 'today (UTC)' : 'in the last hour'}; resets ${formatUntil(provider.budgetStatus.resetsAt)}`,
           },
         ]
       : []),

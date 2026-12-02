@@ -51,7 +51,8 @@ export const PluginMediaTypeSchema = z.enum(['album', 'film'])
 export type PluginMediaType = z.infer<typeof PluginMediaTypeSchema>
 
 export const PluginRequestBudgetSchema = z.object({
-  period: z.enum(['hour', 'day']),
+  // A rolling hour, or the current UTC day or calendar month.
+  period: z.enum(['hour', 'day', 'month']),
   limit: z.number().int().positive().max(100000),
 })
 

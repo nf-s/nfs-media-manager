@@ -52,8 +52,18 @@ export type ProviderRequestDiagnostics = z.infer<
   typeof ProviderRequestDiagnosticsSchema
 >
 
+/** A rolling hour, or the current UTC day or calendar month. */
+export const ProviderRequestBudgetPeriodSchema = z.enum([
+  'hour',
+  'day',
+  'month',
+])
+export type ProviderRequestBudgetPeriod = z.infer<
+  typeof ProviderRequestBudgetPeriodSchema
+>
+
 export const ProviderRequestBudgetSchema = z.object({
-  period: z.enum(['hour', 'day']),
+  period: ProviderRequestBudgetPeriodSchema,
   limit: z.number().int().positive().max(100000),
 })
 export type ProviderRequestBudget = z.infer<typeof ProviderRequestBudgetSchema>
@@ -402,7 +412,7 @@ export const ProviderOverviewItemSchema = z.object({
     .object({
       used: z.number().int().nonnegative(),
       limit: z.number().int().positive(),
-      period: z.enum(['hour', 'day']),
+      period: ProviderRequestBudgetPeriodSchema,
       resetsAt: z.string().datetime(),
     })
     .nullable(),
