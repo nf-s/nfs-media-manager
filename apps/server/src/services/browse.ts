@@ -2,7 +2,8 @@ import { and, eq, inArray, lte, or, sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
 import { catalogScopeCondition } from './catalog-scope'
-import { albumArtistRows } from './album-artist-credits'
+import { albumArtistRows, firstAlbumArtistRows } from './album-artist-credits'
+import { albumAddedDate, firstAlbumScrobbleDates } from './album-added-dates'
 import { memberScope, type CatalogScopeQuery } from '@repo/schemas/catalog'
 import {
   albumBrowseFields,
@@ -1897,7 +1898,38 @@ async function browseQueries(
     return TrackPageRowsSchema.parse(result.rows)
   }
 
+  async function readFirstAlbumPage(limit: number) {
+    const byArtist = query.sortBy === 'artist'
+    const sort = byArtist
+      ? sql`first_artist.name`
+      : albumAddedDate(sql`first_listen.first`)
+    const order = fieldOrder(sort, query.sortBy, query.direction)
+    const candidates = sql`candidates`
+    const join = byArtist
+      ? sql`left join (${firstAlbumArtistRows(candidates)}) first_artist
+          on first_artist.media_item_id = candidate.id`
+      : sql`left join ${album} on ${album.mediaItemId} = candidate.id
+          left join (${firstAlbumScrobbleDates(candidates)}) first_listen
+            on first_listen.album_media_item_id = ${album.mediaItemId}`
+    const result = await db.execute(sql`
+      with ${candidates} as materialized (${base().where(pageWhere)})
+      select candidate.id, candidate.listening_scrobbles as "listeningScrobbles"
+      from ${candidates} candidate
+      ${join}
+      order by ${order}, candidate.id
+      limit ${limit}`)
+    return TrackPageRowsSchema.parse(result.rows)
+  }
+
   async function readPage(limit: number) {
+    // For the smaller library scope, indexed first-listen probes are cheaper
+    // than aggregating dates. The broader scopes also include the catalog.
+    const firstAlbumPage =
+      mediaType === 'album' &&
+      offset === 0 &&
+      (query.sortBy === 'artist' ||
+        (query.sortBy === 'dateAdded' && !memberScope(query))) &&
+      options.sort?.field.key !== query.sortBy
     const firstAddedSearchPage =
       mediaType === 'track' &&
       offset === 0 &&
@@ -1976,11 +2008,13 @@ async function browseQueries(
           )
         : (firstFilteredFieldPage || firstAddedSearchWhere) && limit > 0
           ? await readFirstTrackFieldPage(limit, firstAddedSearchWhere)
-          : await base()
-              .where(pageWhere)
-              .orderBy(order, ...naturalOrder, mediaItem.id)
-              .limit(limit)
-              .offset(offset)
+          : firstAlbumPage
+            ? await readFirstAlbumPage(limit)
+            : await base()
+                .where(pageWhere)
+                .orderBy(order, ...naturalOrder, mediaItem.id)
+                .limit(limit)
+                .offset(offset)
     const items = rows.slice(0, query.size)
     return {
       ids: items.map((row) => row.id),

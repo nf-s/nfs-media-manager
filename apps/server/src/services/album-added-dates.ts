@@ -1,4 +1,4 @@
-import { inArray, sql, type SQLWrapper } from 'drizzle-orm'
+import { inArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { toIsoString } from '@/lib/media-utils'
 import { album, lastfmScrobble } from '@/schemas/db'
@@ -10,7 +10,20 @@ function firstScrobbleDate(mediaItemId: SQLWrapper) {
     order by s.listened_at limit 1)`
 }
 
-export const albumAddedDateExpression = sql`least(${album.dateAdded}, ${firstScrobbleDate(album.mediaItemId)})`
+export function albumAddedDate(firstListen: SQLWrapper) {
+  return sql`least(${album.dateAdded}, ${firstListen})`
+}
+
+export const albumAddedDateExpression = albumAddedDate(
+  firstScrobbleDate(album.mediaItemId),
+)
+
+/** First linked listens for a set of Album Browse candidates. */
+export function firstAlbumScrobbleDates(candidates: SQL) {
+  return sql`select s.album_media_item_id, min(s.listened_at) as first
+    from lastfm_scrobble s join ${candidates} candidate on candidate.id = s.album_media_item_id
+    group by s.album_media_item_id`
+}
 
 /** Reads current links without changing the stored library date or snapshots. */
 export async function albumAddedDates(ids: string[]) {
