@@ -523,6 +523,34 @@ describe('similar albums from shared lists', () => {
     ])
   })
 
+  it.each([
+    { state: 'halted', halted: true, cooldownUntil: null },
+    {
+      state: 'cooling down',
+      halted: false,
+      cooldownUntil: new Date(Date.now() + 3600000),
+    },
+  ])(
+    'ranks and runs the list pass while MusicBrainz is $state',
+    async ({ halted, cooldownUntil }) => {
+      await fixture.insert(schema.providerRequestState).values({
+        provider: 'musicbrainz',
+        halted,
+        cooldownUntil,
+      })
+      try {
+        await listPass()
+        const result = await similarData('album-seed', 'POST')
+        expect(result.job).toMatchObject({ status: 'succeeded' })
+        expect(result.items.length).toBeGreaterThan(0)
+      } finally {
+        await fixture
+          .delete(schema.providerRequestState)
+          .where(eq(schema.providerRequestState.provider, 'musicbrainz'))
+      }
+    },
+  )
+
   it('answers 404 for a missing album', async () => {
     expect((await similar('album-missing')).status).toBe(404)
     expect((await similar('album-missing', 'POST')).status).toBe(404)

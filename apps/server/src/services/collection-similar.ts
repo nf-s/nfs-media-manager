@@ -264,42 +264,37 @@ export async function runCollectionSimilar(
   context: TaskJobContext,
   input: Record<string, unknown>,
 ): Promise<TaskJobResult> {
-  try {
-    const { itemId } = OptionsSchema.parse(input)
-    await context.assertActive()
-    await context.activity('Ranking albums on the same lists')
-    const seed = await readSeed(db, itemId)
-    const candidates = seed.lists
-      ? await readCandidates(db, itemId, seed.credit)
-      : []
-    const items = rankCollectionSimilar(candidates)
-    if (!(await context.isActive())) return { outcome: 'stopped' }
-    const computedAt = new Date()
-    return {
-      outcome: 'complete',
-      message: `Ranked ${items.length} albums from ${seed.lists} lists.`,
-      noProviderRequests: true,
-      options: { count: items.length, lists: seed.lists },
-      persist: async (tx) => {
-        const values = {
-          items: z.array(CollectionSimilarStoredItemSchema).parse(items),
-          listRunAt:
-            seed.run_at === null ? null : sql`${seed.run_at}::timestamp`,
-          scrapeJobId: context.jobId,
-          computedAt,
-        }
-        await tx
-          .insert(collectionSimilar)
-          .values({ mediaItemId: itemId, ...values })
-          .onConflictDoUpdate({
-            target: collectionSimilar.mediaItemId,
-            set: values,
-          })
-      },
-    }
-  } catch (error) {
-    if (!(await context.isActive())) return { outcome: 'stopped' }
-    return { outcome: 'failed', error }
+  // An error here is the app's own, so it is not counted against MusicBrainz.
+  const { itemId } = OptionsSchema.parse(input)
+  await context.assertActive()
+  await context.activity('Ranking albums on the same lists')
+  const seed = await readSeed(db, itemId)
+  const candidates = seed.lists
+    ? await readCandidates(db, itemId, seed.credit)
+    : []
+  const items = rankCollectionSimilar(candidates)
+  if (!(await context.isActive())) return { outcome: 'stopped' }
+  const computedAt = new Date()
+  return {
+    outcome: 'complete',
+    message: `Ranked ${items.length} albums from ${seed.lists} lists.`,
+    noProviderRequests: true,
+    options: { count: items.length, lists: seed.lists },
+    persist: async (tx) => {
+      const values = {
+        items: z.array(CollectionSimilarStoredItemSchema).parse(items),
+        listRunAt: seed.run_at === null ? null : sql`${seed.run_at}::timestamp`,
+        scrapeJobId: context.jobId,
+        computedAt,
+      }
+      await tx
+        .insert(collectionSimilar)
+        .values({ mediaItemId: itemId, ...values })
+        .onConflictDoUpdate({
+          target: collectionSimilar.mediaItemId,
+          set: values,
+        })
+    },
   }
 }
 

@@ -179,9 +179,6 @@ app.openapi(
       401: jsonErrorResponse('Unauthorized'),
       404: jsonErrorResponse('Album not found'),
       422: validationErrorResponse,
-      429: jsonErrorResponse(
-        'Local MusicBrainz work is halted or cooling down',
-      ),
     },
   }),
   async (c) =>

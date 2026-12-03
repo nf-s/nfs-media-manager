@@ -1662,6 +1662,11 @@ export interface TaskJobContext extends LastfmSyncJobContext {
 type TaskJobDefinition = {
   provider: string | ((options: Record<string, JsonValue>) => string | null)
   runsInRequest?: boolean
+  /**
+   * Reads and writes only the app's own database and sends no provider
+   * request, so a halt or cooldown of its provider does not refuse it.
+   */
+  local?: boolean
   prepare(
     userId: string | null,
     options: Record<string, JsonValue>,
@@ -1814,11 +1819,13 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     },
   ],
   [
-    // The library-wide list weights for similar albums (no requests).
+    // The library-wide list weights for similar albums (no requests); recorded
+    // under MusicBrainz like the other local passes.
     COLLECTION_SIMILARITY_LISTS_TASK,
     {
       provider: 'musicbrainz',
       runsInRequest: true,
+      local: true,
       prepare: prepareCollectionSimilarityLists,
       run: runCollectionSimilarityLists,
     },
@@ -1829,6 +1836,7 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     {
       provider: 'musicbrainz',
       runsInRequest: true,
+      local: true,
       prepare: prepareCollectionSimilar,
       run: runCollectionSimilar,
     },
@@ -2126,9 +2134,11 @@ export async function createTaskJob(
   if (!provider)
     throw new ServerError({ statusCode: 422, message: 'Invalid task provider' })
   const plugin = await getScrapePlugin(provider)
-  const safety = await getProviderSafety(provider)
-  if (safety.halted || safety.cooldownUntil)
-    throw providerSafetyRefusal(plugin, safety)
+  if (!definition.local) {
+    const safety = await getProviderSafety(provider)
+    if (safety.halted || safety.cooldownUntil)
+      throw providerSafetyRefusal(plugin, safety)
+  }
   const prepared = await definition.prepare(userId, input)
   const localLease = scheduling.localPinnedSeriesLease
   if (
