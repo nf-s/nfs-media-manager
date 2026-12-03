@@ -144,6 +144,72 @@
         ['Strobe Hymnal', 'Kessler & Moss', '2024', 'unsearched', 9],
         ['Second Floor', 'Ayla Ren', '2023', 'library', 2],
       ].map(suggestionOf('album'))
+      /* Lists: albums that share the album's lists (invented albums and lists) */
+      const SIM_LIST_ALBUMS = [
+        ['Harbor Lights Revisited', 'Calder Vane', '2019', 'library', 5, 4],
+        ['Quiet Machinery', 'Tessaly Ord', '2022', 'spotify', 2, 4],
+        ['Field Recordings Vol. 2', 'Mono Ensemble', '2018', 'none', 11, 2],
+      ].map(([title, by, meta, state, seed, lists]) => ({
+        kind: 'album',
+        title,
+        by,
+        meta,
+        state,
+        seed,
+        lists,
+      }))
+      const simListRow = (s) => {
+        const inLibrary = s.state === 'library'
+        const by = [
+          s.by,
+          s.meta,
+          inLibrary ? '' : 'Outside library',
+          D.SUGGESTION[s.state],
+        ]
+          .filter(Boolean)
+          .join(' · ')
+        const shared = `<span class="ds-pills">${pill(`${s.lists} shared lists`, { static: true, sources: true })}</span>`
+        const controls =
+          s.state === 'none'
+            ? '<span></span>'
+            : play('row', { more: inLibrary })
+        const open =
+          s.state === 'spotify'
+            ? btn('', {
+                icon: 'external',
+                size: 'xs',
+                variant: 'ghost',
+                aria: 'Open on Spotify (opens in a new tab)',
+                title: 'Open on Spotify (new tab)',
+              })
+            : ''
+        return `<div class="ds-row ds-suggestion" data-action>${D.thumb(s)}<div class="ds-row-main"><a class="ds-row-title" href="#">${D.esc(s.title)}</a><span class="ds-row-by">${D.esc(by)}</span>${shared}</div>${controls}<div class="ds-row-tags"></div><div class="ds-row-meta"></div><span class="ds-actions">${open}${D.libraryAction('album', s.title, { saved: inLibrary })}</span></div>`
+      }
+      const simLists = () =>
+        `<div style="margin-inline:calc(var(--ds-gutter) * -1)"><div class="ds-filterline"><span class="ds-toolbar-count">3 from lists · 1 in library · 1 on Spotify</span>${seg(['TIDAL', 'Lists'], 1, { label: 'Similar albums from' })}${btn('', { icon: 'refresh', size: 'xs', variant: 'ghost', aria: 'Rank again', title: 'Rank again · ranked 2026-11-20' })}</div><div class="ds-list" data-compact>${SIM_LIST_ALBUMS.map(simListRow).join('')}</div></div>`
+      const simListEvidence = `<div class="ds-pop" role="region" aria-label="Quiet Machinery" style="position:static;width:330px;display:grid;gap:var(--ds-4)"><div class="ds-section-head"><h3>Quiet Machinery</h3><span class="ds-section-aside">${btn('Close', { size: 'xs', variant: 'ghost' })}</span></div>${D.kv(
+        [
+          ['Shared weight', '0.76'],
+          ['Own weight', '1.21'],
+          ['Score', '0.76 ÷ √1.21 = 0.69'],
+        ],
+      )}<div class="g-stack">${[
+        ['Harbour Sessions', 'Discogs · 9 albums · weight 0.30'],
+        ['Late Night Listening', 'MusicBrainz · 12 albums · weight 0.27'],
+        [
+          'Late Night Listening (2024 edition)',
+          'MusicBrainz · 14 albums · weight 0.27 · counted once with its near-duplicate',
+        ],
+        [
+          'Northern Signals: 40 Albums',
+          'Rate Your Music · 40 albums · weight 0.19',
+        ],
+      ]
+        .map(
+          ([name, detail]) =>
+            `<span class="ds-cell-lines"><a class="ds-truncate" href="#">${D.esc(name)}</a><span class="ds-help">${D.esc(detail)}</span></span>`,
+        )
+        .join('')}</div></div>`
       const SIM_TRACKS = [
         ['Glass Arcade', 'Halcyon Grid', 'Pressure Systems', 'library', 3],
         [
@@ -323,6 +389,10 @@
             btn('Read from Last.fm', { size: 'xs' }),
           ),
           'A track’s source never read: the button reads it. TIDAL says Not read from TIDAL and Read from TIDAL. A matched album is read when the tab opens instead.',
+        ],
+        [
+          simBox('On no list with other albums', ''),
+          'Lists: the album is on no list that counts. Nothing is ranked and there is no button.',
         ],
         [
           simBox(
@@ -1472,6 +1542,14 @@
                 '<b>The line above the list</b> counts the suggestions. For albums it includes playback status counts. The refresh button reads from TIDAL again and gives the date of the last read in its title.',
                 '<b>A track chooses its source</b> with a TIDAL / Last.fm segmented switch after the list’s count and before its refresh button. At desktop width all three share one line; at phone width the refresh button wraps to its own line below when the count and switch fill the line, as Last.fm’s count with its response link does. In a state with no list the switch sits alone in that line, above the state’s own button. A source never read for the track says Not read from TIDAL or Not read from Last.fm and offers Read from TIDAL or Read from Last.fm; opening the tab reads nothing. Last.fm’s list adds a Match column, its count links the stored Last.fm response, and an unmatched Last.fm suggestion shows Unavailable with no Add.',
                 '<b>Nothing plays</b> until Play or Add to queue is pressed.',
+              ]) +
+              g.sub('Album · Lists') +
+              `<div class="g-cols"><div>${g.spec(simLists())}</div><div>${g.spec(simListEvidence)}<p class="ds-muted">The shared lists’ evidence, opened from the pill’s source action</p></div></div>` +
+              g.rules([
+                '<b>An album chooses its source</b> with a TIDAL / Lists segmented switch (Similar albums from), placed as a track’s: after the count and before the refresh button, or alone above a state. It starts on TIDAL when the album is matched on TIDAL, otherwise on Lists, and shows also when the album has no TIDAL match. Switching clears the list’s settings from the URL.',
+                '<b>Lists</b> uses the album rows, views and count line: <code>3 from lists · 1 in library · 1 on Spotify</code>. Every title opens its album, in or outside the library. An album outside the library says Outside library and offers Add to Library; it plays and links to Spotify when its Spotify album is known. Only a library album has More.',
+                '<b>Shared lists</b> take the genres’ place: one pill, <code>3 shared lists</code>, whose source action opens the evidence. It shows the calculation, shared weight ÷ √ own weight = score, then the shared lists heaviest first, each opening its collection with its provider, album count and weight. A second list of one family is marked counted once. Table shows the pill in a Shared lists column in place of Genres.',
+                '<b>Rank again</b> is the refresh button, with the date of the last ranking in its title. A list never ranked, or ranked before the list weights changed, is ranked when Lists opens and shows Loading meanwhile; a failed ranking shows its error and Rank again.',
               ]) +
               g.sub('States') +
               `<div class="g-cols">${simStates.map(([html, caption]) => `<div>${g.spec(html)}<p class="ds-muted">${caption}</p></div>`).join('')}</div>` +

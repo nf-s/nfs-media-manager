@@ -3457,3 +3457,74 @@ it('bounds genre hydration for a full page of Similar albums', async () => {
     },
   )
 })
+
+it('bounds reading a full page of Similar albums from lists', async () => {
+  const { planCollectionSimilarityLists, persistCollectionSimilarityPlan } =
+    await import('@/services/collection-similarity-lists')
+  const { getCollectionSimilar } = await import('@/services/collection-similar')
+  // Two hundred lists of thirty albums; the seed is on forty of them.
+  await pool.query(`
+    insert into playlist (id, name, kind)
+    select 'similar-list-' || k, 'Fixture Similar list ' || k, 'collection'
+    from generate_series(1, 200) k;
+    insert into playlist_item (playlist_id, media_item_id, position)
+    select 'similar-list-' || k, 'album-' || ((k * 37 + j * 13) % 1000 + 1), j
+    from generate_series(1, 200) k cross join generate_series(0, 29) j
+    on conflict do nothing;
+    insert into playlist_item (playlist_id, media_item_id, position)
+    select 'similar-list-' || k, 'album-1', 30
+    from generate_series(1, 40) k
+    on conflict do nothing;
+  `)
+  try {
+    const plan = await planCollectionSimilarityLists(database)
+    await database.transaction((tx) =>
+      persistCollectionSimilarityPlan(tx, plan, {
+        runId: 'fixture-similar-lists',
+        runAt: new Date(),
+      }),
+    )
+    // The stored ranking: the fifty albums on most of the seed's lists, each
+    // with every list it shares.
+    await pool.query(`
+      insert into collection_similar (media_item_id, items, list_run_at, computed_at)
+      select 'album-1', jsonb_agg(jsonb_build_object('mediaItemId', candidate,
+          'score', shared / sqrt(shared), 'shared', shared, 'norm', shared,
+          'lists', lists) order by shared desc, candidate),
+        (select max(run_at) from collection_similarity_list), now()
+      from (
+        select c.media_item_id as candidate, sum(l.weight) as shared,
+          jsonb_agg(jsonb_build_object('playlistId', l.playlist_id,
+            'weight', l.weight, 'memberCount', l.member_count, 'counted', true)
+            order by l.playlist_id) as lists
+        from playlist_item s
+        join collection_similarity_list l on l.playlist_id = s.playlist_id
+        join playlist_item c on c.playlist_id = s.playlist_id
+          and c.media_item_id <> s.media_item_id
+        where s.media_item_id = 'album-1'
+        group by c.media_item_id
+        order by count(*) desc, c.media_item_id
+        limit 50
+      ) ranked
+    `)
+    for (const table of [
+      'playlist',
+      'playlist_item',
+      'collection_similarity_list',
+      'collection_similar',
+    ])
+      await pool.query(`vacuum analyze ${table}`)
+    await checkBudget('Similar albums from lists', 500, 10, async () => {
+      const result = await getCollectionSimilar({ id: 'album-1' })
+      expect(result.stale).toBe(false)
+      expect(result.lists).toBeGreaterThan(30)
+      expect(result.items).toHaveLength(50)
+      expect(result.items.every(({ lists }) => lists.length > 0)).toBe(true)
+    })
+  } finally {
+    await pool.query(`
+      delete from collection_similar where media_item_id = 'album-1';
+      delete from playlist where id like 'similar-list-%';
+    `)
+  }
+})

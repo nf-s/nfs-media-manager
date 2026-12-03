@@ -47,6 +47,8 @@ The [MusicBrainz ID pass](musicbrainz-id-pass.md) task (`musicbrainz-local-id-pa
 
 The [MusicBrainz series pass](musicbrainz-series-pass.md) task (`musicbrainz-local-series-pass`, provider `musicbrainz`) runs the same way: `musicbrainz-local:series-pass apply` creates one job per window of series and runs it in-process, with no provider requests and the same refusals. The [MusicBrainz series shadows](musicbrainz-series-shadows.md) task (`musicbrainz-local-series-shadows`) does too, with one job per window of release groups.
 
+The similar-albums tasks (SIMILAR-13 in [ISRC and TIDAL](requirements/isrc-and-tidal.md#similar-albums-from-lists)) are also MusicBrainz tasks run in the request with no provider requests: `collection-similarity-lists`, which `collection-similarity:lists apply` runs in-process to weigh every album collection, and `collection-similar`, which ranks one album's similar albums in the request that opens its Lists source.
+
 ## Job activity history
 
 Running jobs save their current stage and any confirmed progress on the job.

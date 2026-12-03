@@ -1066,6 +1066,8 @@ async function main() {
   const { storeSpotifyCodeLookup } =
     await import('@/services/spotify-similar-lookup')
   const { parseLastfmSimilarTracks } = await import('@/services/lastfm-similar')
+  const { planCollectionSimilarityLists, persistCollectionSimilarityPlan } =
+    await import('@/services/collection-similarity-lists')
 
   const wiped = await wipePreviewTables(db)
   console.log(`cleared ${wiped} tables`)
@@ -2864,6 +2866,131 @@ async function main() {
       importId: core ? revision : undefined,
     })
   }
+
+  // ---------------------------------------- Similar albums from shared lists
+  // Lists that share albums, in and outside the library: two editions of one
+  // list (counted once), a one-artist list and a release series (not counted).
+  // The list pass runs here; each album's ranking is computed when its
+  // Similar tab is opened.
+  const listAlbums = albums.filter((item) => !item.hidden)
+  const listShadows = [
+    { title: 'Salt Marsh Recordings', artist: 'Orla Vance', year: 2019 },
+    { title: 'Quiet Harbour Hours', artist: 'Bramble Static', year: 2022 },
+    { title: 'Lowland Signals', artist: 'Teo Marlowe', year: 2016 },
+    { title: 'Pressing Plant Sampler', artist: 'Orla Vance', year: 2024 },
+  ].map((entry) => ({
+    ...entry,
+    id: createStableId('album', `preview:list-shadow:${entry.title}`),
+  }))
+  for (const shadow of listShadows) {
+    await db.insert(schema.mediaItem).values({
+      id: shadow.id,
+      slug: shadow.id,
+      mediaType: 'album',
+      title: shadow.title,
+      inLibrary: false,
+      artworkUrl: artwork(shadow.title),
+      releaseDate: new Date(Date.UTC(shadow.year, 3, 12)),
+    })
+    await db.insert(schema.album).values({ mediaItemId: shadow.id })
+    await credit(shadow.id, [shadow.artist])
+  }
+  const [saltMarsh, quietHarbour, lowland, sampler] = listShadows.map(
+    (shadow) => shadow.id,
+  )
+  const byArtist = new Map<string, string[]>()
+  for (const item of listAlbums) {
+    if (item.artists.length !== 1) continue
+    const [artist] = item.artists
+    if (!artist) continue
+    byArtist.set(artist, [...(byArtist.get(artist) ?? []), item.id])
+  }
+  const [prolific = []] = [...byArtist.values()].sort(
+    (a, b) => b.length - a.length,
+  )
+  // One album of each artist in turn, so the mixed lists are not one artist's.
+  const artistAlbums = [...byArtist.values()]
+  const longest = Math.max(0, ...artistAlbums.map((ids) => ids.length))
+  const listAlbumIds = Array.from({ length: longest }, (_, index) =>
+    artistAlbums.flatMap((ids) => ids.slice(index, index + 1)),
+  ).flat()
+  const pressingSeries = {
+    id: '11111111-1111-4111-8111-111111111104',
+    name: 'Harbour Pressings',
+    type: 'Release series',
+    entityType: 'release',
+  }
+  await db.insert(schema.musicBrainzSeries).values({
+    ...pressingSeries,
+    typeId: uuidFor(pressingSeries.type),
+    ordering: 'Automatic',
+    disambiguation: '',
+    aliases: [],
+    revision,
+    snapshotDate: '2026-01-01',
+  })
+  const similarLists = [
+    {
+      name: 'Late Night Listening',
+      members: [...listAlbumIds.slice(0, 6), saltMarsh, quietHarbour],
+    },
+    {
+      name: 'Late Night Listening (Expanded Edition)',
+      members: [...listAlbumIds.slice(0, 6), saltMarsh, quietHarbour, lowland],
+    },
+    {
+      name: 'Coastal Ambient Picks',
+      members: [
+        listAlbumIds[0],
+        listAlbumIds[2],
+        ...listAlbumIds.slice(8, 13),
+        lowland,
+      ],
+    },
+    {
+      name: 'Records of the Decade',
+      members: [
+        listAlbumIds[1],
+        ...listAlbumIds.slice(10, 18),
+        quietHarbour,
+        sampler,
+      ],
+    },
+    { name: 'Complete Discography', members: prolific.slice(0, 6) },
+    {
+      name: pressingSeries.name,
+      members: [listAlbumIds[0], listAlbumIds[1], sampler],
+      series: pressingSeries.id,
+    },
+  ]
+  for (const list of similarLists) {
+    const id = createStableId('collection', `preview:similar:${list.name}`)
+    await db.insert(schema.playlist).values({
+      id,
+      kind: 'collection',
+      name: list.name,
+      catalogProvider: list.series ? 'musicbrainz' : null,
+      catalogExternalId: list.series ?? null,
+      checkedAt: daysAgo(3),
+    })
+    const members = [...new Set(list.members)].flatMap((mediaItemId) =>
+      mediaItemId ? [mediaItemId] : [],
+    )
+    await db.insert(schema.playlistItem).values(
+      members.map((mediaItemId, position) => ({
+        playlistId: id,
+        mediaItemId,
+        position,
+      })),
+    )
+  }
+  const listPlan = await planCollectionSimilarityLists(db)
+  await db.transaction((tx) =>
+    persistCollectionSimilarityPlan(tx, listPlan, {
+      runId: 'preview-collection-similarity-lists',
+      runAt: daysAgo(1),
+    }),
+  )
 
   // ----------------------------------------------------------- scrobbles
   // About 15,000 over seven years: uneven months, a gap year and a burst in

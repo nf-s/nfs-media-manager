@@ -78,6 +78,10 @@ import {
 import { YOUTUBE_SYNC_TASK } from '@repo/schemas/youtube'
 import { MUSICBRAINZ_ID_PASS_TASK } from '@repo/schemas/musicbrainz-id-pass'
 import { MUSICBRAINZ_SERIES_PASS_TASK } from '@repo/schemas/musicbrainz-series-pass'
+import {
+  COLLECTION_SIMILAR_TASK,
+  COLLECTION_SIMILARITY_LISTS_TASK,
+} from '@repo/schemas/collection-similar'
 import { MUSICBRAINZ_SERIES_SHADOWS_TASK } from '@repo/schemas/musicbrainz-series-shadows'
 import {
   MIX_STATION_SYNC_TASKS,
@@ -247,6 +251,14 @@ import {
   runTidalTrackMatch,
 } from '@/services/tidal-track-match'
 import { prepareTidalSimilar, runTidalSimilar } from '@/services/tidal-similar'
+import {
+  prepareCollectionSimilar,
+  runCollectionSimilar,
+} from '@/services/collection-similar'
+import {
+  prepareCollectionSimilarityLists,
+  runCollectionSimilarityLists,
+} from '@/services/collection-similarity-lists'
 import {
   prepareLastfmSimilar,
   runLastfmSimilar,
@@ -1799,6 +1811,26 @@ const taskJobs = new Map<string, TaskJobDefinition>([
       runsInRequest: true,
       prepare: prepareMusicBrainzSeriesShadows,
       run: runMusicBrainzSeriesShadows,
+    },
+  ],
+  [
+    // The library-wide list weights for similar albums (no requests).
+    COLLECTION_SIMILARITY_LISTS_TASK,
+    {
+      provider: 'musicbrainz',
+      runsInRequest: true,
+      prepare: prepareCollectionSimilarityLists,
+      run: runCollectionSimilarityLists,
+    },
+  ],
+  [
+    // One album's similar albums by shared lists, in the request (no requests).
+    COLLECTION_SIMILAR_TASK,
+    {
+      provider: 'musicbrainz',
+      runsInRequest: true,
+      prepare: prepareCollectionSimilar,
+      run: runCollectionSimilar,
     },
   ],
   [
@@ -3356,6 +3388,8 @@ export async function jobSortField(query: JobListQuery) {
     when ${SONOVAULT_ALBUM_LOOKUP_TASK} then concat_ws(' · ', 'Sonovault album lookup', nullif(btrim(${table.options}->>'albumTitle'), ''))
     when ${MUSICBRAINZ_ID_PASS_TASK} then concat('MusicBrainz ID pass · ', ${table.options}->>'kind', 's')
     when ${MUSICBRAINZ_SERIES_PASS_TASK} then 'MusicBrainz series pass'
+    when ${COLLECTION_SIMILARITY_LISTS_TASK} then 'Similar albums list pass'
+    when ${COLLECTION_SIMILAR_TASK} then concat_ws(' · ', 'Similar albums from lists', nullif(btrim(${table.options}->>'itemTitle'), ''))
     when ${MUSICBRAINZ_SERIES_SHADOWS_TASK} then 'MusicBrainz series shadows'
     when ${TIDAL_SIMILAR_TASK} then concat_ws(' · ', concat('TIDAL similar ', coalesce(${table.options}->>'kind', 'track'), 's'), nullif(btrim(${table.options}->>'itemTitle'), ''))
     when ${SPOTIFY_SIMILAR_LOOKUP_TASK} then 'Spotify search · similar'

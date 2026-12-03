@@ -14,6 +14,11 @@ import {
   type TidalSimilarUnmatched,
 } from '@repo/schemas/tidal'
 import { TrackDetailSchema } from '@repo/schemas/tracks'
+import {
+  CollectionSimilarSchema,
+  type AlbumSimilarSource,
+  type CollectionSimilar,
+} from '@repo/schemas/collection-similar'
 import { type DetailEntry } from '@/utils/detail-inspector'
 import { InspectorEntryContext } from './detail-inspector-context'
 import { ConfigContext } from './providers'
@@ -1022,4 +1027,217 @@ test('a track never read from Last.fm waits for Read from Last.fm', () => {
   assert.match(html, /Not read from Last\.fm/)
   assert.match(html, />Read from Last\.fm</)
   assert.doesNotMatch(html, /Reading from Last\.fm|ds-skel/)
+})
+
+const sharedList = (
+  collectionId: string,
+  name: string,
+  weight: number,
+  counted = true,
+) => ({
+  collectionId,
+  name,
+  provider: 'musicbrainz',
+  memberCount: 12,
+  weight,
+  counted,
+})
+const listAlbum = (
+  id: string,
+  title: string,
+  inLibrary: boolean,
+  spotifyId: string | null,
+) => ({
+  id,
+  title,
+  artists: ['Example artist'],
+  releaseDate: '2021-05-01',
+  artworkUrl: null,
+  inLibrary,
+  spotifyId,
+  score: 2.31 / Math.sqrt(5.62),
+  shared: 2.31,
+  norm: 5.62,
+  lists: [
+    sharedList('example-list-1', 'Example list one', 1.31),
+    sharedList('example-list-2', 'Example list two', 1),
+    sharedList('example-list-3', 'Example list two, second edition', 1, false),
+  ],
+})
+const listItems = [
+  listAlbum('example-owned', 'Owned album', true, null),
+  listAlbum('example-shadow', 'Shadow album', false, '0000000000000000000021'),
+  listAlbum('example-unplayable', 'Unplayable album', false, null),
+]
+const listSimilar = (values: Partial<CollectionSimilar> = {}) =>
+  CollectionSimilarSchema.parse({
+    itemId: 'example-album',
+    lists: 3,
+    computedAt: createdAt,
+    stale: false,
+    job: job('succeeded'),
+    items: listItems,
+    ...values,
+  })
+const listBody = (values: Partial<CollectionSimilar> = {}) =>
+  render(
+    <components.ListSimilarBody
+      similar={listSimilar(values)}
+      requesting={false}
+      onRequest={() => assert.fail('Rendering must not request')}
+      choice={null}
+    />,
+  )
+
+/** The album's Similar tab with both sources' stored lists in the cache. */
+function albumTab(
+  tidal: TidalSimilar,
+  lists: CollectionSimilar,
+  source?: AlbumSimilarSource,
+) {
+  const client = new QueryClient()
+  client.setQueryData(['tidal-similar', 'album', 'example-album'], tidal)
+  client.setQueryData(['albums', 'similar-lists', 'example-album'], lists)
+  const active: DetailEntry = {
+    kind: 'album',
+    id: 'example-album',
+    view: source
+      ? `tab=similar&${components.SIMILAR_SOURCE_PARAM}=${source}`
+      : 'tab=similar',
+  }
+  const original = globalThis.fetch
+  globalThis.fetch = () => assert.fail('Rendering must not fetch')
+  try {
+    return render(
+      <InspectorEntryContext.Provider value={{ active, replaceView: () => {} }}>
+        <components.SimilarItems kind="album" id="example-album" />
+      </InspectorEntryContext.Provider>,
+      client,
+    )
+  } finally {
+    globalThis.fetch = original
+  }
+}
+
+test('an album starts on TIDAL when matched there, otherwise on its lists', () => {
+  assert.equal(components.defaultAlbumSimilarSource(similar()), 'tidal')
+  assert.equal(
+    components.defaultAlbumSimilarSource(
+      similar({ job: null, readAt: null, items: [] }),
+    ),
+    'tidal',
+  )
+  const unmatched = similar({
+    matched: false,
+    job: null,
+    readAt: null,
+    items: [],
+  })
+  assert.equal(components.defaultAlbumSimilarSource(unmatched), 'lists')
+  assert.equal(components.defaultAlbumSimilarSource(undefined), 'lists')
+
+  const matched = albumTab(similar(), listSimilar())
+  assert.match(matched, /aria-label="Similar albums from"/)
+  assert.match(matched, /aria-pressed="true">TIDAL</)
+  assert.match(matched, /aria-pressed="false">Lists</)
+  assert.match(matched, /4 from TIDAL/)
+  assert.doesNotMatch(matched, /from lists/)
+
+  // No TIDAL match: the switch still shows, starting on Lists.
+  const listed = albumTab(unmatched, listSimilar())
+  assert.match(listed, /aria-pressed="true">Lists</)
+  assert.match(listed, /3 from lists · 1 in library · 1 on Spotify/)
+  assert.doesNotMatch(listed, /Not matched on TIDAL/)
+
+  // The URL's choice wins, and TIDAL keeps its unmatched state.
+  const chosen = albumTab(unmatched, listSimilar(), 'tidal')
+  assert.match(chosen, /aria-pressed="true">TIDAL</)
+  assert.match(chosen, /Not matched on TIDAL/)
+  assert.match(albumTab(similar(), listSimilar(), 'lists'), /from lists/)
+})
+
+test('a Lists row counts its shared lists and opens their evidence', () => {
+  const item = listSimilar().items[0]
+  assert.ok(item)
+  const row = render(<components.ListSimilarRow item={item} />)
+  assert.match(row, /Example artist · 2021 · In library</)
+  assert.match(row, />3 shared lists</)
+  assert.match(row, /aria-label="Sources for Owned album"/)
+  assert.match(row, /href="[^"]*example-owned[^"]*"[^>]*>Owned album</)
+  assert.match(row, /aria-label="Play Owned album/)
+  assert.doesNotMatch(row, /Outside library|Add album to library/)
+
+  const evidence = render(<components.SharedListsEvidence item={item} />)
+  assert.match(evidence, /2\.31 ÷ √5\.62 = 0\.97/)
+  assert.match(
+    evidence,
+    /href="[^"]*example-list-1[^"]*"[^>]*>Example list one</,
+  )
+  assert.match(evidence, /MusicBrainz · 12 albums · weight 1\.31/)
+  // Heaviest first; a second list of one family counts once.
+  assert.ok(
+    evidence.indexOf('Example list one') < evidence.indexOf('Example list two'),
+  )
+  assert.match(
+    evidence,
+    /second edition<\/a><span class="ds-help">MusicBrainz · 12 albums · weight 1\.00 · counted once with its near-duplicate</,
+  )
+  assert.equal(evidence.match(/counted once/g)?.length, 1)
+})
+
+test('the Lists source counts its albums and ranks again from the line above', () => {
+  const html = listBody()
+  assert.match(html, /3 from lists · 1 in library · 1 on Spotify/)
+  assert.match(html, /aria-label="Rank again"/)
+  assert.match(html, /title="Rank again · ranked 2026-01-01"/)
+  for (const view of ['Grid', 'Detail', 'Table'])
+    assert.match(html, new RegExp(`aria-label="${view} view"`))
+})
+
+test('an album on no list with other albums says so without a ranking', () => {
+  const html = listBody({
+    lists: 0,
+    computedAt: null,
+    job: null,
+    items: [],
+  })
+  assert.match(html, /On no list with other albums/)
+  assert.doesNotMatch(html, /Rank again|Ranking|ds-skel/)
+})
+
+test('an unranked album shows the ranking, and a failed one offers Rank again', () => {
+  const unranked = listBody({ computedAt: null, job: null, items: [] })
+  assert.match(unranked, /Ranking…/)
+  assert.match(unranked, /ds-skel/)
+  const failed = listBody({ computedAt: null, job: job('failed'), items: [] })
+  assert.match(failed, /Rank failed · retry/)
+  assert.match(failed, /Example failure\./)
+  assert.doesNotMatch(failed, /ds-skel/)
+})
+
+test('an album outside the library says so and offers Add to Library', () => {
+  const [, shadow, unplayable] = listSimilar().items
+  assert.ok(shadow && unplayable)
+  const html = render(<components.ListSimilarRow item={shadow} />)
+  assert.match(html, /Example artist · 2021 · Outside library · On Spotify</)
+  assert.match(html, /href="[^"]*example-shadow[^"]*"[^>]*>Shadow album</)
+  assert.match(html, /aria-label="Add album to library · Shadow album"/)
+  assert.match(
+    html,
+    /href="https:\/\/open.spotify.com\/album\/0000000000000000000021"/,
+  )
+  assert.match(html, /aria-label="Play Shadow album/)
+  const none = render(<components.ListSimilarRow item={unplayable} />)
+  assert.match(none, /Outside library · Not on Spotify</)
+  assert.match(none, /aria-label="Add album to library · Unplayable album"/)
+  assert.doesNotMatch(none, /aria-label="Play Unplayable album/)
+  const table = render(
+    <table>
+      <tbody>
+        <components.ListSimilarRow item={shadow} view="table" />
+      </tbody>
+    </table>,
+  )
+  assert.match(table, />3 shared lists</)
+  assert.match(table, />On Spotify</)
 })

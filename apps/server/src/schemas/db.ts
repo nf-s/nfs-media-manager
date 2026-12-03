@@ -1795,6 +1795,60 @@ export const tidalSimilar = pgTable(
 )
 
 /**
+ * One album collection as the similar-albums ranking weighs it (SIMILAR-11):
+ * its album members, the largest share one artist credit holds, its family
+ * of near-duplicate lists (the family's first collection ID) and the
+ * family's weight. `excluded` says why a list does not count. Written by the
+ * collection similarity list pass; `run_at` moves only when a row changes.
+ */
+export const collectionSimilarityList = pgTable(
+  'collection_similarity_list',
+  {
+    playlistId: text('playlist_id')
+      .primaryKey()
+      .references(() => playlist.id, { onDelete: 'cascade' }),
+    memberCount: integer('member_count').notNull(),
+    topCreditShare: doublePrecision('top_credit_share').notNull(),
+    familyId: text('family_id').notNull(),
+    weight: doublePrecision('weight').notNull(),
+    excluded: text('excluded', {
+      enum: ['release-series', 'one-artist', 'one-member'],
+    }),
+    runId: text('run_id').notNull(),
+    runAt: timestamp('run_at', { mode: 'date', withTimezone: false }).notNull(),
+  },
+  (table) => [
+    index('collection_similarity_list_family_idx')
+      .on(table.familyId, table.playlistId)
+      .where(sql`${table.excluded} is null`),
+    index('collection_similarity_list_run_at_idx').on(table.runAt),
+  ],
+)
+
+/**
+ * One album's similar albums by shared lists (SIMILAR-11): up to 50
+ * suggestions with their scores and shared lists, the list pass they were
+ * ranked with, and the job that ranked them.
+ */
+export const collectionSimilar = pgTable('collection_similar', {
+  mediaItemId: text('media_item_id')
+    .primaryKey()
+    .references(() => mediaItem.id, { onDelete: 'cascade' }),
+  items: jsonb('items').$type<JsonValue>().notNull(),
+  listRunAt: timestamp('list_run_at', {
+    mode: 'date',
+    withTimezone: false,
+  }),
+  scrapeJobId: text('scrape_job_id').references(() => scrapeJob.id, {
+    onDelete: 'set null',
+  }),
+  computedAt: timestamp('computed_at', {
+    mode: 'date',
+    withTimezone: false,
+  }).notNull(),
+})
+
+/**
  * The latest Sonovault lookup of one library track: what was sent, whether it
  * matched, and the primary ISRC it gave the track (SONO-07, still Sonovault's
  * while it equals `library_track.isrc`). A miss is not repeated for 30 days.

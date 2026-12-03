@@ -21,7 +21,11 @@ import {
   AlbumQuerySchema,
 } from '@repo/schemas/media'
 import { PaginatedDataSchema } from '@repo/schemas/common'
-import { authMiddleware } from '@/middlewares/auth'
+import {
+  authMiddleware,
+  mutationOriginMiddleware,
+  requireOwnerUser,
+} from '@/middlewares/auth'
 import {
   createOpenAPIApp,
   createResponseSchema,
@@ -57,6 +61,14 @@ import {
   AlbumCollectionMembershipQuerySchema,
 } from '@repo/schemas/musicbrainz-series-directory'
 import { listAlbumCollectionMemberships } from '@/services/album-collection-memberships'
+import {
+  CollectionSimilarParamsSchema,
+  CollectionSimilarSchema,
+} from '@repo/schemas/collection-similar'
+import {
+  getCollectionSimilar,
+  refreshCollectionSimilar,
+} from '@/services/collection-similar'
 import {
   AlbumMatchDiagnosticsQuerySchema,
   AlbumMatchRejectionHistoryQuerySchema,
@@ -112,6 +124,72 @@ app.openapi(
       await listAlbumCollectionMemberships(
         c.req.valid('param').id,
         c.req.valid('query'),
+      ),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/{id}/similar-lists',
+    middleware: [authMiddleware()],
+    request: { params: CollectionSimilarParamsSchema },
+    responses: {
+      200: {
+        description:
+          'Similar albums by shared lists, as last ranked, with each shared list and score',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(CollectionSimilarSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Album not found'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) => {
+    requireOwnerUser(c)
+    return generateJsonResponse(
+      c,
+      await getCollectionSimilar(c.req.valid('param')),
+      200,
+    )
+  },
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/{id}/similar-lists',
+    middleware: [authMiddleware(), mutationOriginMiddleware()],
+    request: { params: CollectionSimilarParamsSchema },
+    responses: {
+      200: {
+        description:
+          "Rank the album's similar albums by shared lists in this request",
+        content: {
+          'application/json': {
+            schema: createResponseSchema(CollectionSimilarSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Album not found'),
+      422: validationErrorResponse,
+      429: jsonErrorResponse(
+        'Local MusicBrainz work is halted or cooling down',
+      ),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await refreshCollectionSimilar(
+        c.req.valid('param'),
+        requireOwnerUser(c).id,
       ),
       200,
     ),
