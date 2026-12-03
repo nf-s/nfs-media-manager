@@ -4,14 +4,15 @@
 -- tags, its track tags, the tags of the album it links, the albums listing
 -- it, its playlists and their sources, and its Last.fm sources. Two tables
 -- gain triggers (track_tag, lastfm_track_source) and two compare more columns
--- (playlist, library_track), so theirs are created again. Albums are marked
+-- (playlist, library_track), so theirs are replaced. Albums are marked
 -- exactly as before. The migration marks every library track, so a search
--- derives them live until the render stores their rows. As in 0103, marks are
--- kept only for items in the library as each trigger sees it, TRUNCATE has no
--- trigger, and the daily sweep corrects both.
+-- derives them live until the render stores their rows. TRUNCATE has no
+-- trigger, and a writer at REPEATABLE READ or SERIALIZABLE can mark too
+-- little (see below); the daily sweep corrects both.
 --
--- Dropping and creating a trigger locks its table: fail rather than queue
--- behind a long write while blocking the writes behind this migration.
+-- Creating or replacing a trigger takes SHARE ROW EXCLUSIVE on its table
+-- until the migration commits: reads go on, writes wait. Fail rather than
+-- queue behind a long write while blocking the writes behind this migration.
 SET LOCAL lock_timeout = '5s';--> statement-breakpoint
 -- Each statement on a table that an album's or a track's search rows read
 -- appends one mark per distinct library album or track whose rows it may
@@ -47,6 +48,17 @@ SET LOCAL lock_timeout = '5s';--> statement-breakpoint
 -- track tags, a snapshot's tags and the current profile), at least one side
 -- marks its items without reading the other, so concurrent writes to both
 -- leave a mark.
+--
+-- That mark must not be rendered before both writes commit. A trigger with
+-- rows takes a shared transaction lock on the writes key
+-- (hashtextextended(<schema> || ':browse_search_writes', 0)) before reading
+-- anything, and the render takes it exclusively without waiting in each
+-- batch, skipping the batch when it is held. So a batch runs only when every
+-- transaction whose trigger has run has committed or rolled back. A trigger
+-- that runs during a batch waits for it, then reads in a new snapshot (at
+-- READ COMMITTED) that includes everything the batch read. Writers never wait
+-- for each other. A trigger at REPEATABLE READ or SERIALIZABLE reads in its
+-- transaction's snapshot, which can predate a batch: the sweep corrects that.
 CREATE OR REPLACE FUNCTION mark_browse_search_dirty() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET jit = off
 AS $$
@@ -86,6 +98,19 @@ DECLARE
   -- The albums among the media items of `c.r`, each once.
   changed_albums constant text := $r$(SELECT DISTINCT c.r->>'id' AS id FROM c WHERE c.r->>'media_type' = 'album') a$r$;
 BEGIN
+  -- A statement that wrote no rows marks nothing and takes no lock. The lock
+  -- is its own statement, so the statements after it read a snapshot taken
+  -- once it is held.
+  IF TG_OP = 'DELETE' THEN
+    PERFORM 1 FROM old_rows LIMIT 1;
+  ELSE
+    PERFORM 1 FROM new_rows LIMIT 1;
+  END IF;
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended(TG_TABLE_SCHEMA || ':browse_search_writes', 0));
+
   rules := CASE TG_TABLE_NAME
     WHEN 'media_item' THEN ARRAY[
       -- The item itself. An album's search reads every key under
@@ -269,10 +294,11 @@ BEGIN
     ) AS sources(table_name, key_columns, compared_columns)
   LOOP
     FOREACH operation IN ARRAY ARRAY['insert', 'update', 'delete'] LOOP
+      -- Replaced in place: dropping a trigger would lock its table against
+      -- reads until the migration commits.
       trigger_name := 'browse_search_mark_' || source.table_name || '_' || operation;
-      EXECUTE format('DROP TRIGGER IF EXISTS %I ON %I', trigger_name, source.table_name);
       EXECUTE format(
-        'CREATE TRIGGER %I AFTER %s ON %I REFERENCING %s
+        'CREATE OR REPLACE TRIGGER %I AFTER %s ON %I REFERENCING %s
          FOR EACH STATEMENT EXECUTE FUNCTION mark_browse_search_dirty(%L, %L)',
         trigger_name, upper(operation), source.table_name, CASE operation
           WHEN 'insert' THEN 'NEW TABLE AS new_rows'
@@ -284,10 +310,12 @@ BEGIN
 END;
 $$;--> statement-breakpoint
 -- Every library track is marked, so until the backfill renders them, searches
--- derive their rows live. The triggers exist and hold their tables' locks, so
--- a track that joins the library from here on marks itself. Media types are
--- compared as text here and in the function: a new database runs every
--- migration in one transaction, and an enum value added in it cannot be
+-- derive their rows live. Writes to the tables whose triggers were replaced
+-- wait for this migration. A track that joins the library after this
+-- statement reads and before the migration commits fires the function of
+-- 0103, which marks no tracks, and stays unmarked until the backfill. Media
+-- types are compared as text here and in the function: a new database runs
+-- every migration in one transaction, and an enum value added in it cannot be
 -- compared with until it commits.
 INSERT INTO "browse_search_dirty" ("media_item_id")
 SELECT "id" FROM "media_item" WHERE "media_type"::text = 'track' AND "in_library";

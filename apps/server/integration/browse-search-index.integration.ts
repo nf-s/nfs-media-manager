@@ -128,6 +128,8 @@ const markedIds = () =>
     sql`select distinct media_item_id as id from browse_search_dirty order by id`,
   )
 
+const drainAll = { limit: 1000, budgetMs: 60_000 }
+
 describe('derivation', () => {
   // Each word, with the albums it must and must not find, so an empty match
   // on both sides cannot pass for a field.
@@ -919,8 +921,9 @@ describe('render', () => {
     marksAndRenders(write, marked),
   )
 
-  it('keeps a mark committed after the batch was read', async () => {
+  it('leaves the marks while a write is in flight and renders them after it commits', async () => {
     const writer = await catalogue.pool.connect()
+    let during: Awaited<ReturnType<typeof drainBrowseSearchMarks>>
     try {
       await database.execute(
         sql`update media_item set title = 'Copper Atlas Reprise' where id = 'case-artist'`,
@@ -929,21 +932,29 @@ describe('render', () => {
       await writer.query(
         `update media_item set title = 'Quartzline Noon' where id = 'case-edition'`,
       )
-      const drained = await drainBrowseSearchMarks(database, {
-        limit: 1000,
-        budgetMs: 60_000,
-      })
-      expect(drained).toMatchObject({ rendered: 1, pending: false })
+      during = await drainBrowseSearchMarks(database, drainAll)
+      expect(await markedIds()).toEqual(['case-artist'])
       await writer.query('commit')
     } finally {
+      await writer.query('rollback')
       writer.release()
     }
-    expect(await markedIds()).toEqual(['case-edition'])
+    expect(during).toEqual({
+      rendered: 0,
+      written: 0,
+      pending: true,
+      writersInFlight: true,
+    })
+    expect(await markedIds()).toEqual(['case-artist', 'case-edition'])
     expect(await checkBrowseSearchDrift(database)).toMatchObject({
-      markedItems: 1,
+      markedItems: 2,
       unmarkedDrift: 0,
     })
-    await drainBrowseSearchMarks(database, { limit: 1000, budgetMs: 60_000 })
+    expect(await drainBrowseSearchMarks(database, drainAll)).toMatchObject({
+      rendered: 2,
+      pending: false,
+      writersInFlight: false,
+    })
     expect(await storedDifference()).toEqual({ missing: 0, extra: 0 })
   })
 
@@ -997,6 +1008,143 @@ describe('render', () => {
     expect(await storedDifference()).toEqual({ missing: 0, extra: 0 })
     expect(await refreshBrowseSearchForMaintenance(database)).toBe(false)
   })
+})
+
+// A write's trigger finds the items it marks in the rows committed when it
+// runs. Two concurrent writes each mark what the other's commit changes, so
+// a render must not run between their commits.
+describe('writes concurrent with a render', () => {
+  const values = (id: string, field: string) =>
+    ids(sql`select value as id from browse_search_value
+      where media_item_id = ${id} and field = ${field} order by value`)
+
+  async function waitingOn(event: 'advisory' | 'transactionid') {
+    for (let attempt = 0; attempt < 250; attempt++) {
+      const waiting = await countOf(sql`select count(*) from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock' and wait_event = ${event}`)
+      if (waiting > 0) return
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    throw new Error(`No session waited on a ${event} lock`)
+  }
+
+  async function withRaceItems(setup: string, run: () => Promise<void>) {
+    await catalogue.pool.query(setup)
+    await drainBrowseSearchMarks(database, drainAll)
+    try {
+      await run()
+    } finally {
+      await catalogue.pool.query(`delete from media_item where id like 'race-%';
+        delete from tag where id like 'race-%'; delete from playlist where id like 'race-%'`)
+      await drainBrowseSearchMarks(database, drainAll)
+    }
+  }
+
+  const twoAlbumsAndATrack = `insert into media_item (id, slug, media_type, title) values
+      ('race-album-a', 'race-album-a', 'album', 'Race Album One'),
+      ('race-album-b', 'race-album-b', 'album', 'Race Album Two'),
+      ('race-track', 'race-track', 'track', 'Race Song');
+    insert into album (media_item_id) values ('race-album-a'), ('race-album-b');
+    insert into library_track (media_item_id, album_media_item_id) values ('race-track', 'race-album-a');`
+
+  // The write's statement runs while the track links another album, and the
+  // relink commits before the write does.
+  async function writeAcrossRelink(write: string) {
+    const writer = await catalogue.pool.connect()
+    try {
+      await writer.query('begin')
+      await writer.query(write)
+      await database.execute(sql`update library_track set album_media_item_id = 'race-album-b'
+        where media_item_id = 'race-track'`)
+      const during = await drainBrowseSearchMarks(database, drainAll)
+      await writer.query('commit')
+      return during
+    } finally {
+      await writer.query('rollback')
+      writer.release()
+    }
+  }
+
+  it("stores the album tag of a track's new album tagged while it was relinked", async () =>
+    withRaceItems(
+      `${twoAlbumsAndATrack}
+      insert into tag (id, media_type, name, kind, hidden) values ('race-tag', 'album', 'Zyzzogeton', 'genre', false);`,
+      async () => {
+        const during = await writeAcrossRelink(
+          `insert into media_item_tag (media_item_id, tag_id) values ('race-album-b', 'race-tag')`,
+        )
+        expect(await checkBrowseSearchDrift(database)).toMatchObject({
+          unmarkedDrift: 0,
+        })
+        await drainBrowseSearchMarks(database, drainAll)
+        expect(await values('race-track', 'albumTag')).toEqual(['Zyzzogeton'])
+        expect(during).toMatchObject({ rendered: 0, writersInFlight: true })
+      },
+    ))
+
+  it("stores the playlist of a track on its new album's rows when added while it was relinked", async () =>
+    withRaceItems(
+      `${twoAlbumsAndATrack}
+      insert into playlist (id, name, kind) values ('race-playlist', 'Quomodocunquize', 'playlist');`,
+      async () => {
+        const during = await writeAcrossRelink(
+          `insert into playlist_item (playlist_id, media_item_id, position) values ('race-playlist', 'race-track', 0)`,
+        )
+        expect(await checkBrowseSearchDrift(database)).toMatchObject({
+          unmarkedDrift: 0,
+        })
+        await drainBrowseSearchMarks(database, drainAll)
+        expect(await values('race-album-b', 'playlist')).toEqual([
+          'Quomodocunquize',
+        ])
+        expect(during).toMatchObject({ rendered: 0, writersInFlight: true })
+      },
+    ))
+
+  it('holds a write behind a rendering batch, then keeps the marks it adds', async () =>
+    withRaceItems(
+      `${twoAlbumsAndATrack}
+      insert into tag (id, media_type, name, kind, hidden) values ('race-tag', 'album', 'Zyzzogeton', 'genre', false);`,
+      async () => {
+        await database.execute(
+          sql`update media_item set title = 'Race Song Renamed' where id = 'race-track'`,
+        )
+        const locker = await catalogue.pool.connect()
+        const writer = await catalogue.pool.connect()
+        try {
+          // The batch waits to delete the track's mark, holding its lock.
+          await locker.query('begin')
+          await locker.query(
+            `select 1 from browse_search_dirty where media_item_id = 'race-track' for update`,
+          )
+          const drained = drainBrowseSearchMarks(database, drainAll)
+          await waitingOn('transactionid')
+          await writer.query('begin')
+          const write = writer.query(
+            `insert into media_item_tag (media_item_id, tag_id) values ('race-album-a', 'race-tag')`,
+          )
+          await waitingOn('advisory')
+          await locker.query('commit')
+          expect(await drained).toMatchObject({ rendered: 1, pending: false })
+          await write
+          await writer.query('commit')
+        } finally {
+          await locker.query('rollback')
+          await writer.query('rollback')
+          locker.release()
+          writer.release()
+        }
+        expect(await markedIds()).toEqual(['race-album-a', 'race-track'])
+        expect(await checkBrowseSearchDrift(database)).toMatchObject({
+          unmarkedDrift: 0,
+        })
+        await drainBrowseSearchMarks(database, drainAll)
+        expect(await values('race-track', 'albumTag')).toEqual(['Zyzzogeton'])
+        expect(await values('race-track', 'title')).toEqual([
+          'Race Song Renamed',
+        ])
+      },
+    ))
 })
 
 describe('cost', () => {
@@ -1221,7 +1369,7 @@ describe('cost', () => {
     ['none', 3, 0],
     ['one', 4, 250],
     ['owned200', 4, 15_000],
-    ['scale5000', 23, 100_000],
+    ['scale5000', 52, 100_000],
   ])(
     'drains the %s marks in at most %i statements',
     async (set, maxStatements, maxRenderBlocks) => {
@@ -1394,7 +1542,7 @@ describe('cost', () => {
     it.each<[TrackMarkSet, number, number]>([
       ['one', 4, 400],
       ['tracks200', 4, 35_000],
-      ['heavyArtist5000', 23, 150_000],
+      ['heavyArtist5000', 52, 150_000],
     ])(
       'drains the %s marked tracks in at most %i statements',
       async (set, maxStatements, maxRenderBlocks) => {

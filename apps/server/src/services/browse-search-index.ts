@@ -15,14 +15,26 @@ import {
  * marked items and a sweep corrects anything a mark missed, both under one
  * advisory lock. Shaped like the resource search index
  * (resource-search-index.ts).
+ *
+ * Each batch also takes the writes lock exclusively without waiting, and
+ * skips when a writer holds it: the triggers take it shared before finding
+ * the items a write marks and keep it until their transaction ends. A batch
+ * therefore never runs between the commits of two writes that each mark what
+ * the other changes, and a trigger that runs during a batch waits for it and
+ * then reads what the batch read (mark_browse_search_dirty in
+ * 0105_browse_search_track_rows.sql).
  */
 
 type Database = typeof db
 type Reader = Pick<Database, 'execute'>
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
 
-/** Marks read per drain batch, so at most this many items are rendered at once. */
-const drainMarkBatch = 1000
+/**
+ * Marks read per drain batch, so at most this many items are rendered at
+ * once. A write waits for the batch it meets: 1,000 marked synthetic albums
+ * took about a second, 400 about a quarter of one.
+ */
+const drainMarkBatch = 400
 /** IDs listed per sweep batch. */
 const sweepBatch = 1000
 /**
@@ -42,6 +54,26 @@ const maintenanceBudgetMs = 20_000
 const maintenanceSweepRows = 20_000
 /** The statement and lock budget of a rebuild. */
 const rebuildBudgetMs = 60 * 60 * 1000
+/**
+ * A rebuild that finds writes in flight tries again after this pause, and
+ * fails once it has made no progress for `rebuildWritesWaitMs`.
+ */
+const rebuildWritesPauseMs = 250
+const rebuildWritesWaitMs = 10 * 60 * 1000
+
+/** Serialises drains and sweeps. */
+const rowsLock = sql`hashtextextended(current_schema() || ':browse_search', 0)`
+/** Taken shared by the trigger of every statement that writes rows to a table these rows read. */
+const writesLock = sql`hashtextextended(current_schema() || ':browse_search_writes', 0)`
+
+export class BrowseSearchWritersInFlightError extends Error {
+  constructor() {
+    super(
+      `Writes to the tables Browse search reads stayed in flight for ${rebuildWritesWaitMs / 60_000} minutes, so rendering stopped. Run the backfill again: rows already stored are not written again.`,
+    )
+    this.name = 'BrowseSearchWritersInFlightError'
+  }
+}
 
 const coveredTypes = sql`array[${sql.join(
   browseSearchMediaTypes.map((type) => sql`${type}`),
@@ -55,7 +87,11 @@ const RenderRowSchema = z.object({
   removed: count,
   added: count,
 })
-const LockRowSchema = z.object({ locked: z.boolean(), pending: z.boolean() })
+const LockRowSchema = z.object({
+  locked: z.boolean(),
+  writes_settled: z.boolean(),
+  pending: z.boolean(),
+})
 const SweepStateSchema = z.object({
   sweep_after: z.string().nullable(),
   sweep_due: z.boolean(),
@@ -154,42 +190,59 @@ export async function renderBrowseSearchRows(
 }
 
 /**
- * Runs `work` in a transaction holding the stored rows' write lock, with lock
- * and statement timeouts ending at `deadline`. Without `wait`, a held lock
- * skips the work. Undefined when the lock was not taken; `pending` says
- * whether marks were waiting when it was tried.
+ * Runs `work` in a transaction holding the stored rows' lock and the writes
+ * lock, with lock and statement timeouts ending at `deadline`. Without
+ * `wait`, a held rows lock skips the work; a held writes lock always does,
+ * since waiting for it would queue every writer behind this transaction.
+ * `work` runs in later statements, so at READ COMMITTED it reads a snapshot
+ * taken once both are held. Undefined when the work was skipped;
+ * `writersInFlight` says a writer held the writes lock, and `pending` whether
+ * marks were waiting.
  */
 async function withRowsLock<T>(
   database: Database,
   options: { wait: boolean; deadline: number },
   work: (tx: Transaction, pending: boolean) => Promise<T>,
-): Promise<{ done: T | undefined; pending: boolean }> {
+): Promise<{
+  done: T | undefined
+  pending: boolean
+  writersInFlight: boolean
+}> {
   const remainingMs = String(Math.max(1, options.deadline - Date.now()))
   return database.transaction(async (tx) => {
-    const lock = sql`hashtextextended(current_schema() || ':browse_search', 0)`
     const result = await tx.execute(sql`select
       set_config('lock_timeout', ${remainingMs}, true),
       set_config('statement_timeout', ${remainingMs}, true),
-      ${options.wait ? sql`pg_advisory_xact_lock(${lock}) is not null` : sql`pg_try_advisory_xact_lock(${lock})`} as locked,
+      ${options.wait ? sql`pg_advisory_xact_lock(${rowsLock}) is not null` : sql`pg_try_advisory_xact_lock(${rowsLock})`} as locked,
+      pg_try_advisory_xact_lock(${writesLock}) as writes_settled,
       exists (select 1 from browse_search_dirty) as pending`)
-    const { locked, pending } = LockRowSchema.parse(result.rows[0])
-    if (!locked) return { done: undefined, pending }
-    return { done: await work(tx, pending), pending }
+    const { locked, writes_settled, pending } = LockRowSchema.parse(
+      result.rows[0],
+    )
+    if (!locked) return { done: undefined, pending, writersInFlight: false }
+    if (!writes_settled)
+      return { done: undefined, pending, writersInFlight: true }
+    return { done: await work(tx, pending), pending, writersInFlight: false }
   })
 }
 
 /**
  * Renders marked items, oldest marks first, in batches of at most `limit`
  * marks until none remain or `budgetMs` has passed, and deletes only the
- * marks each batch read, so a mark committed meanwhile stays. A batch is one
- * statement after the lock. Returns at once with nothing rendered when
- * another drain or sweep holds the lock. `rendered` counts the items
+ * marks each batch read. A batch is one statement after the locks. Returns
+ * at once, leaving the marks, when another drain or sweep holds the lock or
+ * a write is in flight (`writersInFlight`). `rendered` counts the items
  * rendered; `pending` says marks remain.
  */
 export async function drainBrowseSearchMarks(
   database: Database,
   options: { limit: number; budgetMs: number },
-): Promise<{ rendered: number; written: number; pending: boolean }> {
+): Promise<{
+  rendered: number
+  written: number
+  pending: boolean
+  writersInFlight: boolean
+}> {
   const deadline = Date.now() + options.budgetMs
   const limit = Math.max(1, Math.min(options.limit, drainMarkBatch))
   let rendered = 0
@@ -213,17 +266,26 @@ export async function drainBrowseSearchMarks(
               })
             : undefined,
       )
-      if (!batch.pending) return { rendered, written, pending: false }
-      if (!batch.done) return { rendered, written, pending: true }
+      if (!batch.pending)
+        return { rendered, written, pending: false, writersInFlight: false }
+      if (!batch.done)
+        return {
+          rendered,
+          written,
+          pending: true,
+          writersInFlight: batch.writersInFlight,
+        }
       rendered += batch.done.items
       written += batch.done.removed + batch.done.added
-      if (batch.done.marks < limit) return { rendered, written, pending: false }
-      if (Date.now() >= deadline) return { rendered, written, pending: true }
+      if (batch.done.marks < limit)
+        return { rendered, written, pending: false, writersInFlight: false }
+      if (Date.now() >= deadline)
+        return { rendered, written, pending: true, writersInFlight: false }
     }
   } catch (error) {
     // A timeout or a table not yet migrated leaves the marks for later.
     if (canReadDatabaseWithoutCache(error))
-      return { rendered, written, pending: true }
+      return { rendered, written, pending: true, writersInFlight: false }
     throw error
   }
 }
@@ -266,7 +328,8 @@ async function readState<T>(
  * cursor, those of library items of a covered type and those with stored
  * rows, so a missing row is added and a stale one removed; clears the marks
  * of those items the render covered and moves the cursor. A short listing
- * completes the pass. Undefined when no pass is due.
+ * completes the pass. `done` is undefined when no pass is due or a write is
+ * in flight (`writersInFlight`).
  */
 async function sweepBatchUnderLock(
   database: Database,
@@ -318,41 +381,51 @@ async function sweepBatchUnderLock(
       }
     },
   )
-  return batch.done
+  return { done: batch.done, writersInFlight: batch.writersInFlight }
 }
 
 /**
  * Sweeps until a pass completes, `maxRows` IDs were listed or `budgetMs`
- * passed. A pass starts before the first one and when the last completed
- * more than BROWSE_SEARCH_SWEEP_REST_HOURS ago. `swept` counts the IDs
- * listed, `written` the rows written, and `complete` says a pass completed.
+ * passed, or stops early when a write is in flight. A pass starts before the
+ * first one and when the last completed more than
+ * BROWSE_SEARCH_SWEEP_REST_HOURS ago. `swept` counts the IDs listed,
+ * `written` the rows written, `complete` says a pass completed and
+ * `writersInFlight` that a batch was skipped for a write in flight.
  */
 export async function sweepBrowseSearchRows(
   database: Database,
   options: { maxRows: number; budgetMs: number },
-): Promise<{ swept: number; written: number; complete: boolean }> {
+): Promise<{
+  swept: number
+  written: number
+  complete: boolean
+  writersInFlight: boolean
+}> {
   const deadline = Date.now() + options.budgetMs
   let swept = 0
   let written = 0
   while (swept < options.maxRows && Date.now() < deadline) {
-    const batch = await sweepBatchUnderLock(
+    const { done, writersInFlight } = await sweepBatchUnderLock(
       database,
       deadline,
       Math.min(sweepBatch, options.maxRows - swept),
     )
-    if (!batch) break
-    swept += batch.listed
-    written += batch.written
-    if (batch.complete) return { swept, written, complete: true }
+    if (!done) return { swept, written, complete: false, writersInFlight }
+    swept += done.listed
+    written += done.written
+    if (done.complete)
+      return { swept, written, complete: true, writersInFlight: false }
   }
-  return { swept, written, complete: false }
+  return { swept, written, complete: false, writersInFlight: false }
 }
 
 /**
  * Renders every item now: restarts the sweep pass at the first ID and sweeps
  * until it completes, clearing the marks of the items it renders, then
- * renders the marks that remain. Rows that are already right are not
- * written, so it is safe to run again.
+ * renders the marks that remain. While writes are in flight it pauses and
+ * tries again, and throws BrowseSearchWritersInFlightError after
+ * `rebuildWritesWaitMs` without progress. Rows that are already right are
+ * not written, so it is safe to run again.
  */
 export async function rebuildBrowseSearchRows(
   database: Database,
@@ -360,6 +433,15 @@ export async function rebuildBrowseSearchRows(
   await ensureState(database)
   await database.execute(sql`update browse_search_state
     set sweep_after = null, swept_at = null where id`)
+  // When the current run of skipped batches started, if one is under way.
+  let waitingSince: number | undefined
+  const pauseForWriters = async (progressed: boolean) => {
+    const now = Date.now()
+    if (progressed || waitingSince === undefined) waitingSince = now
+    else if (now - waitingSince >= rebuildWritesWaitMs)
+      throw new BrowseSearchWritersInFlightError()
+    await new Promise((resolve) => setTimeout(resolve, rebuildWritesPauseMs))
+  }
   let swept = 0
   let written = 0
   for (;;) {
@@ -369,17 +451,23 @@ export async function rebuildBrowseSearchRows(
     })
     swept += result.swept
     written += result.written
-    if (result.complete || result.swept === 0) break
+    if (result.writersInFlight) await pauseForWriters(result.swept > 0)
+    else if (result.complete || result.swept === 0) break
+    else waitingSince = undefined
   }
-  const drained = await drainBrowseSearchMarks(database, {
-    limit: drainMarkBatch,
-    budgetMs: rebuildBudgetMs,
-  })
-  return {
-    swept,
-    written: written + drained.written,
-    marksRendered: drained.rendered,
+  waitingSince = undefined
+  let marksRendered = 0
+  for (;;) {
+    const drained = await drainBrowseSearchMarks(database, {
+      limit: drainMarkBatch,
+      budgetMs: rebuildBudgetMs,
+    })
+    marksRendered += drained.rendered
+    written += drained.written
+    if (!drained.pending || !drained.writersInFlight) break
+    await pauseForWriters(drained.rendered > 0)
   }
+  return { swept, written, marksRendered }
 }
 
 /**

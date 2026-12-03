@@ -3,7 +3,10 @@ import { fileURLToPath } from 'node:url'
 import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/lib/db'
-import { rebuildBrowseSearchRows } from '@/services/browse-search-index'
+import {
+  BrowseSearchWritersInFlightError,
+  rebuildBrowseSearchRows,
+} from '@/services/browse-search-index'
 
 const CurrentDatabaseSchema = z.object({ name: z.string() })
 
@@ -63,8 +66,10 @@ if (
       })
       .catch((error: unknown) => {
         process.stderr.write(
-          error instanceof Error &&
-            error.message === 'Connected to a different database than expected.'
+          error instanceof BrowseSearchWritersInFlightError ||
+            (error instanceof Error &&
+              error.message ===
+                'Connected to a different database than expected.')
             ? `${error.message}\n`
             : 'Browse search backfill failed.\n',
         )
