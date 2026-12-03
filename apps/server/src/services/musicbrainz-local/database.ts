@@ -51,3 +51,22 @@ export function musicBrainzLocalPool(connectionString: string, max = 4) {
     options: '-c default_transaction_read_only=on -c timezone=UTC',
   })
 }
+
+/**
+ * A pool of ordinary sessions for recording lookups, which load their inputs
+ * into temporary tables and so cannot use the read-only pool. Idle sessions do
+ * not keep the process running.
+ */
+export function musicBrainzLocalLookupPool(connectionString: string, max = 4) {
+  const pool = new pg.Pool({
+    connectionString,
+    max,
+    allowExitOnIdle: true,
+    application_name: 'media-manager-musicbrainz-lookup',
+    options: '-c timezone=UTC',
+  })
+  // The pool drops an idle session the server closed, as when the copy is
+  // rebuilt; without a listener that error would end the process.
+  pool.on('error', () => undefined)
+  return pool
+}

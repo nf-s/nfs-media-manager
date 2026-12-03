@@ -85,6 +85,11 @@ const indexes: Index[] = [
   { table: 'medium', columns: 'release' },
   { table: 'track', columns: 'medium' },
   { table: 'track', columns: 'recording', include: 'medium' },
+  // An MBID of unknown type may be a release track's: the track's own, or a
+  // merged one, which leads to the track by its row ID.
+  { table: 'track', columns: 'gid' },
+  { table: 'track', columns: 'id', unique: true, include: 'recording' },
+  { table: 'track_gid_redirect', columns: 'gid' },
   { table: 'recording', columns: 'artist_credit' },
   // Name matching reads the credit of every recording with the input's title;
   // this lets it do so without reading the table.

@@ -71,6 +71,7 @@ export const fixtureMbids = {
     release: mbid('f1', 2),
     recording: mbid('f1', 3),
     artist: mbid('f1', 4),
+    track: mbid('f1', 5),
   },
   label: mbid('e3', 1),
   area: mbid('e4', 1),
@@ -223,6 +224,8 @@ const schemaSql = [
     (table) => `create table musicbrainz.${table} (id serial, gid uuid not null,
       name varchar not null, comment varchar(255) not null default '')`,
   ),
+  `create table musicbrainz.track_gid_redirect (gid uuid not null,
+    new_id integer not null)`,
   'create table musicbrainz.url (id serial, gid uuid not null, url text not null)',
   ...entityTables
     .filter((table) => table !== 'genre')
@@ -372,6 +375,8 @@ const dataSql = `
     ('${g.redirect.recording}', 1);
   insert into musicbrainz.artist_gid_redirect (gid, new_id) values
     ('${g.redirect.artist}', 1);
+  insert into musicbrainz.track_gid_redirect (gid, new_id) values
+    ('${g.redirect.track}', 5);
 
   insert into musicbrainz.link_type (id, gid, entity_type0, entity_type1, name) values
     (1, '${mbid('e2', 1)}', 'release', 'url', 'streaming'),

@@ -86,10 +86,15 @@ export type MusicBrainzLocalInputRow = z.infer<
  * `release-name` matched the title of a release whose group is titled
  * differently, `base-name` matched after edition wording was removed, and
  * `url` matched the exact address of one of the entity's URL relationships.
+ * `track` and `track-redirect` are an MBID given without an entity type that
+ * is a release track's ID, current or merged: the match is the track's
+ * recording.
  */
 export const MusicBrainzLocalMatchMethodSchema = z.enum([
   'mbid',
   'mbid-redirect',
+  'track',
+  'track-redirect',
   'external-id',
   'url',
   'isrc',
@@ -366,4 +371,145 @@ export const MusicBrainzLocalResolutionSchema = z.object({
 })
 export type MusicBrainzLocalResolution = z.infer<
   typeof MusicBrainzLocalResolutionSchema
+>
+
+/** Most inputs one recording lookup accepts. */
+export const MUSICBRAINZ_LOCAL_LOOKUP_BATCH_LIMIT = 200
+/** A recording lookup's deadline when the caller gives none, and the range it may set. */
+export const MUSICBRAINZ_LOCAL_LOOKUP_TIMEOUT_MS = 4_000
+export const MUSICBRAINZ_LOCAL_LOOKUP_MIN_TIMEOUT_MS = 500
+export const MUSICBRAINZ_LOCAL_LOOKUP_MAX_TIMEOUT_MS = 20_000
+/** Most recordings a recording lookup answers for one key. */
+export const MUSICBRAINZ_LOCAL_LOOKUP_RECORDING_LIMIT = 20
+
+/**
+ * One track to look up. `mbid` is a MusicBrainz ID of unknown type: a
+ * recording's or a release track's, current or merged. `artist` and `title`
+ * come together and are matched when there is no `mbid`, when the `mbid`
+ * finds no recording, and when the recordings it finds carry no ISRC and no
+ * Spotify track ID.
+ */
+export const MusicBrainzLocalRecordingLookupInputSchema = z
+  .object({
+    key,
+    mbid: MusicBrainzIdSchema.optional(),
+    artist: text.optional(),
+    title: text.optional(),
+  })
+  .refine(
+    (input) => (input.artist === undefined) === (input.title === undefined),
+    { message: 'Give artist and title together' },
+  )
+  .refine((input) => input.mbid !== undefined || input.artist !== undefined, {
+    message: 'Give an mbid or an artist and title',
+  })
+export type MusicBrainzLocalRecordingLookupInput = z.input<
+  typeof MusicBrainzLocalRecordingLookupInputSchema
+>
+
+/** One lookup: a bounded batch with unique keys and a deadline. */
+export const MusicBrainzLocalRecordingLookupRequestSchema = z.object({
+  inputs: z
+    .array(MusicBrainzLocalRecordingLookupInputSchema)
+    .max(MUSICBRAINZ_LOCAL_LOOKUP_BATCH_LIMIT)
+    .refine(
+      (inputs) =>
+        new Set(inputs.map((input) => input.key)).size === inputs.length,
+      { message: 'Lookup keys must be unique within a batch' },
+    ),
+  timeoutMs: z
+    .number()
+    .int()
+    .min(MUSICBRAINZ_LOCAL_LOOKUP_MIN_TIMEOUT_MS)
+    .max(MUSICBRAINZ_LOCAL_LOOKUP_MAX_TIMEOUT_MS)
+    .default(MUSICBRAINZ_LOCAL_LOOKUP_TIMEOUT_MS),
+})
+export type MusicBrainzLocalRecordingLookupRequest = z.infer<
+  typeof MusicBrainzLocalRecordingLookupRequestSchema
+>
+
+/** The methods a recording lookup reports: the first four are ID matches, the last two name matches. */
+export const MusicBrainzLocalRecordingLookupMethodSchema =
+  MusicBrainzLocalMatchMethodSchema.extract([
+    'mbid',
+    'mbid-redirect',
+    'track',
+    'track-redirect',
+    'name',
+    'name-artist-part',
+  ])
+export type MusicBrainzLocalRecordingLookupMethod = z.infer<
+  typeof MusicBrainzLocalRecordingLookupMethodSchema
+>
+
+/**
+ * A recording's identifiers and nothing else. The lists are sorted. The
+ * service track IDs come from URL relationships that have not ended.
+ */
+export const MusicBrainzLocalRecordingIdentifiersSchema = z.object({
+  mbid: MusicBrainzIdSchema,
+  method: MusicBrainzLocalRecordingLookupMethodSchema,
+  lengthMs: z.number().int().nullable(),
+  isrcs: z.array(z.string()),
+  spotifyTrackIds: z.array(z.string()),
+  tidalTrackIds: z.array(z.string()),
+})
+export type MusicBrainzLocalRecordingIdentifiers = z.infer<
+  typeof MusicBrainzLocalRecordingIdentifiersSchema
+>
+
+/**
+ * Why a lookup answered nothing. `not-configured`: this runtime has no local
+ * database. `unreachable`: it could not be reached. `timeout`: the deadline
+ * came before any key was answered. `out-of-date`: the answering side is older
+ * than this contract. `error`: the lookup failed.
+ */
+export const MusicBrainzLocalLookupUnavailableReasonSchema = z.enum([
+  'not-configured',
+  'unreachable',
+  'timeout',
+  'out-of-date',
+  'error',
+])
+export type MusicBrainzLocalLookupUnavailableReason = z.infer<
+  typeof MusicBrainzLocalLookupUnavailableReasonSchema
+>
+
+/**
+ * The answer to a recording lookup. `ok` has one result per input, in input
+ * order: `matched`, `unmatched` (looked for and not found) or `skipped` (the
+ * deadline came before the key was tried). `recordings` holds ID matches
+ * first, then name matches, those with an ISRC or a Spotify track ID first and
+ * then by MBID; `truncated` says more matched than are listed. `unavailable`
+ * means no key was answered and is never returned for a miss; `retryAfterMs`
+ * is how long to wait before asking again, or null when asking again cannot
+ * help until the configuration or the answering side changes.
+ */
+export const MusicBrainzLocalRecordingLookupResultSchema = z.discriminatedUnion(
+  'status',
+  [
+    z.object({
+      status: z.literal('ok'),
+      exportName: z.string(),
+      elapsedMs: z.number().int().nonnegative(),
+      results: z.array(
+        z.object({
+          key,
+          outcome: z.enum(['matched', 'unmatched', 'skipped']),
+          truncated: z.boolean(),
+          recordings: z
+            .array(MusicBrainzLocalRecordingIdentifiersSchema)
+            .max(MUSICBRAINZ_LOCAL_LOOKUP_RECORDING_LIMIT),
+        }),
+      ),
+    }),
+    z.object({
+      status: z.literal('unavailable'),
+      reason: MusicBrainzLocalLookupUnavailableReasonSchema,
+      retryAfterMs: z.number().int().nonnegative().nullable(),
+    }),
+  ],
+)
+export type MusicBrainzLocalRecordingLookupResult = z.infer<
+  typeof MusicBrainzLocalRecordingLookupResultSchema
 >

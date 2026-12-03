@@ -8,7 +8,7 @@ The copy is built from two archives of the [MusicBrainz full export](https://dat
 
 The resolver module reads only this database. It does not connect to the app database and makes no network requests.
 
-The [MusicBrainz ID pass](musicbrainz-id-pass.md) uses the resolver: a command on the machine that holds this database runs its jobs in-process. The [MusicBrainz series pass](musicbrainz-series-pass.md) runs the same way and reads the series tables and `series_member` directly to copy series and their members into the app database. The hosted app and the queued job worker do not read it, and the paired local worker cannot reach it. The packed catalogue described in [album reference catalogues](album-catalogues.md) is unchanged and remains the hosted fallback.
+The [MusicBrainz ID pass](musicbrainz-id-pass.md) uses the resolver: a command on the machine that holds this database runs its jobs in-process. The [MusicBrainz series pass](musicbrainz-series-pass.md) runs the same way and reads the series tables and `series_member` directly to copy series and their members into the app database. The hosted app and the queued job worker do not read it, and the paired local worker cannot reach it: there, a [recording lookup](#recording-lookup) answers `unavailable`. The packed catalogue described in [album reference catalogues](album-catalogues.md) is unchanged and remains the hosted fallback.
 
 ## Requirements and setup
 
@@ -125,6 +125,18 @@ create index if not exists mm_l_series_series_entity0 on musicbrainz.l_series_se
 create index if not exists mm_l_series_series_entity1 on musicbrainz.l_series_series (entity1);
 ```
 
+### Release-track MBIDs
+
+A release track has its own MBID, separate from its recording's, and a merged track's MBID is kept in `track_gid_redirect`. An `mbid` input without an entity type is also looked up as a release track's MBID and answered with the track's recording. Three indexes serve this: `track (gid)` finds a track by its MBID, `track_gid_redirect (gid)` finds a merged one, and `track (id)`, which carries `recording`, takes a merged track's row ID to its recording. Without them each such lookup reads every track.
+
+A copy built before they were added gains them with its next build, for the reason given for the two series indexes above. The statements the index phase runs for them are:
+
+```sql
+create index if not exists mm_track_gid on musicbrainz.track (gid);
+create unique index if not exists mm_track_id on musicbrainz.track (id) include (recording);
+create index if not exists mm_track_gid_redirect_gid on musicbrainz.track_gid_redirect (gid);
+```
+
 ### Name keys
 
 Name keys are computed in TypeScript by the app's own key functions (`artistNameKey`, `plainKey` and `baseTitleKey` in `apps/server/src/lib/lastfm-album-matching.ts`), reading each name through a cursor and writing the keys back in batches. They are never re-implemented in SQL. The resolver computes the keys of its inputs with the same functions, so a name in the library and a name in MusicBrainz compare equal exactly when the app would treat them as the same. A second implementation in SQL would drift from the app's rules for case, accents, punctuation, a leading "The" and edition wording.
@@ -172,45 +184,47 @@ A URL the parser does not recognise is not lost: it appears in the `entity_url` 
 
 ## Resolver
 
-The resolver is `apps/server/src/services/musicbrainz-local/resolver.ts`, with SQL builders in `resolver-sql.ts` and the typed contract in `packages/schemas/src/musicbrainz-local.ts`. Every function takes a `MusicBrainzLocalDatabase`, which is any object with a `pg`-style `query` method: a pool, a client or a session. `musicBrainzLocalPool(url, max)` in `database.ts` opens a pool whose sessions are read-only.
+The resolver is `apps/server/src/services/musicbrainz-local/resolver.ts`, with SQL builders in `resolver-sql.ts` and the typed contract in `packages/schemas/src/musicbrainz-local.ts`. Every function takes a `MusicBrainzLocalDatabase`, which is any object with a `pg`-style `query` method: a pool, a client or a session. `musicBrainzLocalPool(url, max)` in `database.ts` opens a pool whose sessions are read-only; `musicBrainzLocalLookupPool(url, max)` opens ordinary sessions for the [recording lookup](#recording-lookup), which creates temporary tables.
 
-| Function                                       | Purpose                                                                                                                                                          |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `resolveMusicBrainzLocal`                      | Resolves a batch of inputs: exact matches for each, candidates for text inputs without one and, unless `details: false`, the documents the matches reach.        |
-| `matchMusicBrainzLocal`                        | Exact matches for a batch of input rows, each with the release groups it leads to.                                                                               |
-| `findMusicBrainzLocalCandidates`               | Similar-name suggestions for text input rows, scored from 0 to 1.                                                                                                |
-| `readMusicBrainzLocalAlbums`                   | Release groups by MBID, each with every release, link and series membership.                                                                                     |
-| `readMusicBrainzLocalArtists`                  | Artists by MBID with aliases, credited names, links and series.                                                                                                  |
-| `readMusicBrainzLocalRecordings`               | Recordings by MBID with ISRCs, aliases, links, series and the tracks that use them (up to `appearanceLimit`, default 500; `appearanceCount` is the full number). |
-| `readMusicBrainzLocalSeries`                   | Series by MBID with type, ordering, direct parents (`part of` and `subseries`), links and members in order (`memberLimit` and `memberOffset` page the members).  |
-| `readMusicBrainzLocalSeriesMemberships`        | The series an entity belongs to, with position, number and the series' ancestors through `part of` and `subseries`.                                              |
-| `readMusicBrainzLocalExport`                   | Which export the database was built from, from `export_info`.                                                                                                    |
-| `musicBrainzLocalInputRow`                     | Turns one input into a row of the resolver's input relation: IDs in stored form, names as the app's keys.                                                        |
-| `musicBrainzLocalInputTableSql(name)`          | `create temporary table` statement for an input relation.                                                                                                        |
-| `musicBrainzLocalMatchSql(input)`              | One statement that matches every row of an input relation. Columns: `key`, `entity_type`, `entity_id`, `mbid`, `method`, `ended`.                                |
-| `musicBrainzLocalReleaseGroupSql(matches)`     | The release groups each match leads to. Columns: `key`, `entity_type`, `entity_id`, `release_group_id`, `release_group_mbid`, `release_id`, `release_mbid`.      |
-| `musicBrainzLocalCandidateSql(input, options)` | Trigram suggestions for text rows without an exact match. Columns: `key`, `entity_type`, `mbid`, `name`, `artist_credit`, `method`, `score`.                     |
-| `loadMusicBrainzLocalInputRows`                | Loads input rows into an input relation in one statement.                                                                                                        |
-| `musicBrainzLocalInputInsertSql`               | Copies the rows of a relation with the input columns into an input relation.                                                                                     |
-| `musicBrainzLocalIdCandidateSql`               | IDs of chosen release groups, recordings or artists: own MBID, external IDs, ISRCs; for a group, its releases' IDs, MBIDs and barcodes.                          |
-| `musicBrainzLocalReleaseFactsSql(releases)`    | Facts of each release as JSON: MBID, row ID, status, formats, track count, first date, countries, barcode.                                                       |
-| `musicBrainzLocalRecordingIdentityTableSql`    | `create temporary table` statement for owners' ISRCs and service track IDs.                                                                                      |
-| `musicBrainzLocalSharedRecordingSql`           | How many of each owner's recording identities the tracks of each release of its groups carry.                                                                    |
+| Function                                       | Purpose                                                                                                                                                             |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `resolveMusicBrainzLocal`                      | Resolves a batch of inputs: exact matches for each, candidates for text inputs without one and, unless `details: false`, the documents the matches reach.           |
+| `matchMusicBrainzLocal`                        | Exact matches for a batch of input rows, each with the release groups it leads to.                                                                                  |
+| `findMusicBrainzLocalCandidates`               | Similar-name suggestions for text input rows, scored from 0 to 1.                                                                                                   |
+| `readMusicBrainzLocalAlbums`                   | Release groups by MBID, each with every release, link and series membership.                                                                                        |
+| `readMusicBrainzLocalArtists`                  | Artists by MBID with aliases, credited names, links and series.                                                                                                     |
+| `readMusicBrainzLocalRecordings`               | Recordings by MBID with ISRCs, aliases, links, series and the tracks that use them (up to `appearanceLimit`, default 500; `appearanceCount` is the full number).    |
+| `readMusicBrainzLocalSeries`                   | Series by MBID with type, ordering, direct parents (`part of` and `subseries`), links and members in order (`memberLimit` and `memberOffset` page the members).     |
+| `readMusicBrainzLocalSeriesMemberships`        | The series an entity belongs to, with position, number and the series' ancestors through `part of` and `subseries`.                                                 |
+| `readMusicBrainzLocalExport`                   | Which export the database was built from, from `export_info`.                                                                                                       |
+| `musicBrainzLocalInputRow`                     | Turns one input into a row of the resolver's input relation: IDs in stored form, names as the app's keys.                                                           |
+| `musicBrainzLocalInputTableSql(name)`          | `create temporary table` statement for an input relation.                                                                                                           |
+| `musicBrainzLocalMatchSql(input)`              | One statement that matches every row of an input relation. Columns: `key`, `entity_type`, `entity_id`, `mbid`, `method`, `ended`.                                   |
+| `musicBrainzLocalReleaseGroupSql(matches)`     | The release groups each match leads to. Columns: `key`, `entity_type`, `entity_id`, `release_group_id`, `release_group_mbid`, `release_id`, `release_mbid`.         |
+| `musicBrainzLocalCandidateSql(input, options)` | Trigram suggestions for text rows without an exact match. Columns: `key`, `entity_type`, `mbid`, `name`, `artist_credit`, `method`, `score`.                        |
+| `loadMusicBrainzLocalInputRows`                | Loads input rows into an input relation in one statement.                                                                                                           |
+| `musicBrainzLocalInputInsertSql`               | Copies the rows of a relation with the input columns into an input relation.                                                                                        |
+| `musicBrainzLocalIdCandidateSql`               | IDs of chosen release groups, recordings or artists: own MBID, external IDs, ISRCs; for a group, its releases' IDs, MBIDs and barcodes.                             |
+| `musicBrainzLocalReleaseFactsSql(releases)`    | Facts of each release as JSON: MBID, row ID, status, formats, track count, first date, countries, barcode.                                                          |
+| `musicBrainzLocalRecordingIdentityTableSql`    | `create temporary table` statement for owners' ISRCs and service track IDs.                                                                                         |
+| `musicBrainzLocalSharedRecordingSql`           | How many of each owner's recording identities the tracks of each release of its groups carry.                                                                       |
+| `matchMusicBrainzLocalRecordingIdentifiers`    | The recordings a batch of input rows matches, each with its identifiers only, through an analysed temporary table. Needs a session inside a read-write transaction. |
+| `musicBrainzLocalRecordingIdentifierSql`       | The statement behind it. Columns: `key`, `mbid`, `method`, `length_ms`, `isrcs`, `spotify_track_ids`, `tidal_track_ids`, `matched`.                                 |
 
 ### Inputs
 
 Each input has a `key`, the caller's own label, returned on every answer row. Keys must be unique within a batch.
 
-| `type`        | Fields                        | Notes                                                                                                                        |
-| ------------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `mbid`        | `mbid`, optional `entityType` | Any entity type, or only the one given. Give the type when it is known: an untyped MBID is looked up in every entity table.  |
-| `external-id` | `service`, `kind`, `value`    | As in the table above.                                                                                                       |
-| `url`         | `url`                         | Parsed into an external ID. An unrecognised URL is matched by its exact address, with method `url`. Neither gets candidates. |
-| `isrc`        | `isrc`                        | Spaces and hyphens removed, uppercased; must then be 12 characters.                                                          |
-| `barcode`     | `barcode`                     | Non-digits removed. Leading zeros are ignored on both sides; an empty barcode never matches.                                 |
-| `album`       | `artist`, `title`             | Matched against release groups and releases.                                                                                 |
-| `recording`   | `artist`, `title`             | Matched against recordings.                                                                                                  |
-| `artist`      | `name`                        | Matched against artist names, aliases and credited names, with method `name`.                                                |
+| `type`        | Fields                        | Notes                                                                                                                                                                             |
+| ------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mbid`        | `mbid`, optional `entityType` | Any entity type, or only the one given. Give the type when it is known: an untyped MBID is looked up in every entity table and as a [release track's MBID](#release-track-mbids). |
+| `external-id` | `service`, `kind`, `value`    | As in the table above.                                                                                                                                                            |
+| `url`         | `url`                         | Parsed into an external ID. An unrecognised URL is matched by its exact address, with method `url`. Neither gets candidates.                                                      |
+| `isrc`        | `isrc`                        | Spaces and hyphens removed, uppercased; must then be 12 characters.                                                                                                               |
+| `barcode`     | `barcode`                     | Non-digits removed. Leading zeros are ignored on both sides; an empty barcode never matches.                                                                                      |
+| `album`       | `artist`, `title`             | Matched against release groups and releases.                                                                                                                                      |
+| `recording`   | `artist`, `title`             | Matched against recordings.                                                                                                                                                       |
+| `artist`      | `name`                        | Matched against artist names, aliases and credited names, with method `name`.                                                                                                     |
 
 ### Match methods
 
@@ -220,6 +234,8 @@ Every method is an exact comparison.
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `mbid`             | The MBID is the entity's current MBID.                                                                                                                                                      |
 | `mbid-redirect`    | The MBID was merged into the entity and is followed through MusicBrainz's redirect table.                                                                                                   |
+| `track`            | An MBID given without an entity type is a release track's current MBID. The match is the track's recording.                                                                                 |
+| `track-redirect`   | An MBID given without an entity type is the MBID of a release track that was merged into another. The match is that track's recording.                                                      |
 | `external-id`      | The entity carries a URL relationship with this service, kind and value. `ended` reports whether that relationship has ended.                                                               |
 | `url`              | The address is the exact address of a URL relationship on the entity. `ended` reports whether that relationship has ended.                                                                  |
 | `isrc`             | The recording carries the ISRC.                                                                                                                                                             |
@@ -237,6 +253,7 @@ Every method is an exact comparison.
 - An ID that lives only on a release matches that release, and its `releaseGroups` contains the release's group with the release's MBID.
 - A recording match reaches every release and release group it appears on.
 - MBID redirects are followed.
+- An MBID given with an entity type matches only that type's own MBIDs. A release track's MBID is matched only when no type is given, so a caller that names `recording` gets no recording for a track's MBID.
 - Candidates are suggestions found by trigram similarity of the same keys, with a `score` from 0 to 1 and method `trigram-artist` (similar artist, then a similar title by that artist) or `trigram-title` (similar title, scored with the credit's similarity, used when no similar artist is found). They are produced only for text inputs without an exact match and are never matches. The default limit is 5 per input and the lowest similarity kept is 0.5 (never below 0.3). The index search also uses the server's `pg_trgm.similarity_threshold`.
 
 ### Set-based path
@@ -274,6 +291,133 @@ corepack pnpm --filter @repo/server musicbrainz-local:resolve --series 00000000-
 ```
 
 `--artist` alone resolves an artist; add `--recording` with `--title` to resolve a recording instead of an album.
+
+## Recording lookup
+
+`lookupMusicBrainzLocalRecordings(inputs, { timeoutMs })` in `apps/server/src/services/musicbrainz-local/lookup.ts` answers, for a small batch of tracks, the recordings each one matches and only their identifiers: MBID, ISRCs, length, and Spotify and TIDAL track IDs. It is for code that needs an answer inside a request, such as mapping a page of suggested tracks. Its types and limits are in `packages/schemas/src/musicbrainz-local.ts`.
+
+It runs the resolver in-process where the server runs on Node and `MUSICBRAINZ_LOCAL_DATABASE_URL` is set. Anywhere else, including the hosted app, it answers `unavailable` with reason `not-configured`. It throws only for invalid input; every other failure is an `unavailable` answer. There is no job to queue and nothing to poll.
+
+### Lookup inputs
+
+At most `MUSICBRAINZ_LOCAL_LOOKUP_BATCH_LIMIT` (200) inputs per call. A larger batch is invalid input.
+
+| Field             | Meaning                                                                                                                                             |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`             | The caller's own label, unique within the batch. It comes back on the answer.                                                                       |
+| `mbid`            | Optional. A MusicBrainz ID of unknown type: a recording's or a [release track's](#release-track-mbids), current or merged. It must be a valid UUID. |
+| `artist`, `title` | Optional, and given together. Matched as a `recording` input of the resolver.                                                                       |
+
+An input needs an `mbid`, or an `artist` and `title`, or all three. The name is matched when there is no `mbid`, when the `mbid` finds no recording, and when none of the recordings it finds carries an ISRC or a Spotify track ID. A name whose artist or title has an empty key is not matched.
+
+`timeoutMs` is the deadline of the whole call. It defaults to `MUSICBRAINZ_LOCAL_LOOKUP_TIMEOUT_MS` (4,000) and may be from 500 to 20,000.
+
+### Lookup results
+
+An answered lookup has `status: 'ok'`, the `exportName` of the copy, `elapsedMs`, and one entry of `results` per input, in input order:
+
+| Field        | Meaning                                                                                                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`        | The input's key.                                                                                                                                                          |
+| `outcome`    | `matched`; `unmatched`, when it was looked for and nothing matched; or `skipped`, when the deadline came before its name was tried and its `mbid`, if any, found nothing. |
+| `recordings` | At most `MUSICBRAINZ_LOCAL_LOOKUP_RECORDING_LIMIT` (20) recordings, in the order below.                                                                                   |
+| `truncated`  | True when more recordings matched than are listed. This happens only with names.                                                                                          |
+
+Each recording has `mbid`, `method`, `lengthMs` (null when MusicBrainz has none), `isrcs`, `spotifyTrackIds` and `tidalTrackIds`. The three lists are sorted. The track IDs come from URL relationships that have not ended. No aliases, links, series, release groups or track appearances are read.
+
+`method` is `mbid`, `mbid-redirect`, `track` or `track-redirect` for a recording the `mbid` found, and `name` or `name-artist-part` for one the name found. Recordings the `mbid` found come first. Name matches follow: those with an ISRC or a Spotify track ID first, then the others, each group by MBID. The order is the same on every call. A recording found both ways is listed once, with the `mbid` method. A name that matches several recordings is ambiguous: compare `lengthMs` with the track's own length or treat the match as unsettled.
+
+### Deadline
+
+MBIDs are answered first, in one statement. Names follow in chunks of 25, each with what is left of the deadline. When the deadline comes after the MBIDs are answered, the lookup is still `ok`: names not yet tried are `skipped`, unless the input's `mbid` already found a recording, which is then listed with outcome `matched`. Calling again with only the skipped inputs, and a longer `timeoutMs`, is an intended use. The first lookup of names whose rows are not yet in memory is the slow case.
+
+The lookup loads its inputs into an analysed temporary table inside one transaction (`matchMusicBrainzLocalRecordingIdentifiers`), as the set-based path does. Passed inline, a small batch of names is planned badly and can take many seconds. Trigram candidates are never searched.
+
+### Unavailable
+
+When no input was answered, the result is `{ status: 'unavailable', reason, retryAfterMs }`. It is never returned for a miss.
+
+| `reason`         | Meaning                                                                                             | `retryAfterMs` |
+| ---------------- | --------------------------------------------------------------------------------------------------- | -------------- |
+| `not-configured` | This runtime has no local database.                                                                 | null           |
+| `unreachable`    | The database server refused the connection, is starting or stopping, or does not hold the database. | 30,000         |
+| `timeout`        | The deadline came before the MBIDs were answered.                                                   | 0              |
+| `out-of-date`    | The answering side is older than this contract. Not returned by the in-process lookup.              | null           |
+| `error`          | The lookup failed for another reason. The server logs the PostgreSQL error code when there is one.  | 30,000         |
+
+`retryAfterMs` is how long to wait before asking again. Null means asking again cannot help until the configuration or the answering side changes.
+
+### Lookup example
+
+With invented IDs and names:
+
+```ts
+const answer = await lookupMusicBrainzLocalRecordings([
+  { key: 'first', mbid: '00000000-0000-4000-8000-000000000001' },
+  { key: 'second', artist: 'Example Artist', title: 'Second Song' },
+  { key: 'third', mbid: '00000000-0000-4000-8000-0000000000ff' },
+])
+```
+
+```json
+{
+  "status": "ok",
+  "exportName": "20260101-000000",
+  "elapsedMs": 180,
+  "results": [
+    {
+      "key": "first",
+      "outcome": "matched",
+      "truncated": false,
+      "recordings": [
+        {
+          "mbid": "00000000-0000-4000-8000-0000000000a1",
+          "method": "track",
+          "lengthMs": 215000,
+          "isrcs": ["ZZAAA2600001"],
+          "spotifyTrackIds": ["0000000000000000000001"],
+          "tidalTrackIds": []
+        }
+      ]
+    },
+    {
+      "key": "second",
+      "outcome": "matched",
+      "truncated": false,
+      "recordings": [
+        {
+          "mbid": "00000000-0000-4000-8000-0000000000b1",
+          "method": "name",
+          "lengthMs": 198000,
+          "isrcs": ["ZZAAA2600002"],
+          "spotifyTrackIds": [],
+          "tidalTrackIds": []
+        },
+        {
+          "mbid": "00000000-0000-4000-8000-0000000000b2",
+          "method": "name",
+          "lengthMs": 301000,
+          "isrcs": [],
+          "spotifyTrackIds": [],
+          "tidalTrackIds": []
+        }
+      ]
+    },
+    {
+      "key": "third",
+      "outcome": "unmatched",
+      "truncated": false,
+      "recordings": []
+    }
+  ]
+}
+```
+
+Where the local database is not configured:
+
+```json
+{ "status": "unavailable", "reason": "not-configured", "retryAfterMs": null }
+```
 
 ## Checking a build
 

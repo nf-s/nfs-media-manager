@@ -39,7 +39,8 @@ export function musicBrainzLocalInputTableSql(name: string) {
  * so that every title candidate costs a hash probe: `whole_credit` holds the
  * credits whose whole key, or one of whose credited artists' name keys, equals
  * the input's artist key; `part_credit` those with a credited artist whose name
- * key equals one of the input's artist part keys; `fitting_credit` either.
+ * key equals one of the input's artist part keys; `fitting_credit` either,
+ * with `whole` true when the whole artist fits.
  */
 function creditSetsSql(source: string) {
   const text = `input.type in ('album', 'recording')`
@@ -66,29 +67,27 @@ function creditSetsSql(source: string) {
         on credited.artist = artist_key.artist_id
       where ${text}),
     fitting_credit as materialized (
-      select key, credit from whole_credit
-      union
-      select key, credit from part_credit)`
+      select key, credit, bool_or(whole) as whole
+      from (
+        select key, credit, true as whole from whole_credit
+        union all
+        select key, credit, false from part_credit
+      ) fit
+      group by key, credit)`
 }
 
 /**
- * Keeps the rows whose `credit` fits the input, then joins the credit sets
- * `creditMethod` reads. Filtering first keeps the left joins to the few rows
- * that fit, not every entity with the title.
+ * Keeps the rows whose `credit` fits the input. One hash probe per row: the
+ * join carries what `creditMethod` reads, so no credit set is read again.
  */
 function creditJoins(credit: string) {
   return `join fitting_credit fitting
-      on fitting.key = input.key and fitting.credit = ${credit}
-    left join whole_credit whole
-      on whole.key = input.key and whole.credit = ${credit}
-    left join part_credit part
-      on part.key = input.key and part.credit = ${credit}`
+      on fitting.key = input.key and fitting.credit = ${credit}`
 }
 
-/** `whole` when the whole artist fits the credit, else `name-artist-part` when one part does. */
+/** `whole` when the whole artist fits the credit, else `name-artist-part`: one part does. */
 function creditMethod(whole: string) {
-  return `case when whole.key is not null then '${whole}'
-    when part.key is not null then 'name-artist-part' end`
+  return `case when fitting.whole then '${whole}' else 'name-artist-part' end`
 }
 
 /**
@@ -120,6 +119,26 @@ export function musicBrainzLocalMatchSql(input: string) {
       where ${where}`,
     ]
   })
+  // A release track's ID stands for its recording. Only an MBID given without
+  // an entity type is tried: naming a type asks for that type's own IDs.
+  const trackWhere = `input.type = 'mbid' and input.value ~ '${uuid}'
+    and input.entity_type is null`
+  const byTrack = [
+    `select input.key, 'recording'::text, recording.id, recording.gid,
+      'track'::text, null::boolean
+    from ${source} input
+    join musicbrainz.track track on track.gid = input.value::uuid
+    join musicbrainz.recording recording on recording.id = track.recording
+    where ${trackWhere}`,
+    `select input.key, 'recording'::text, recording.id, recording.gid,
+      'track-redirect'::text, null::boolean
+    from ${source} input
+    join musicbrainz.track_gid_redirect redirect
+      on redirect.gid = input.value::uuid
+    join musicbrainz.track track on track.id = redirect.new_id
+    join musicbrainz.recording recording on recording.id = track.recording
+    where ${trackWhere}`,
+  ]
   const byUrl = musicBrainzLinkedEntityTypes.map((type) => {
     const relationship = musicBrainzUrlRelationship(type)
     return `select input.key, '${type}'::text, entity.id, entity.gid,
@@ -136,6 +155,8 @@ export function musicBrainzLocalMatchSql(input: string) {
   return `with ${creditSetsSql(source)}
   select distinct key, entity_type, entity_id, mbid, method, ended from (
     ${byMbid.join('\nunion all\n')}
+    union all
+    ${byTrack.join('\nunion all\n')}
     union all
     ${byUrl.join('\nunion all\n')}
     union all
@@ -260,6 +281,79 @@ export function musicBrainzLocalReleaseGroupSql(matches: string) {
     join musicbrainz.release_group release_group
       on release_group.id = release.release_group
     where matched.entity_type = 'recording'`
+}
+
+/** The methods that reach a recording by ID, then by name, best first. */
+const recordingIdentifierMethods = [
+  'mbid',
+  'mbid-redirect',
+  'track',
+  'track-redirect',
+  'name',
+  'name-artist-part',
+] as const
+const recordingIdMethodCount = 4
+
+/**
+ * The recordings each row of `input` matches, with their identifiers and
+ * nothing else: length, ISRCs, and the Spotify and TIDAL track IDs of URL
+ * relationships that have not ended. A recording an input reaches more than
+ * one way is answered once, by the best method. Each input keeps its first
+ * `limit` recordings: ID matches, then name matches with an ISRC or a Spotify
+ * track ID, then the other name matches, each by MBID. `matched` is how many
+ * recordings the input matched in all. Columns: key, mbid, method, length_ms,
+ * isrcs, spotify_track_ids, tidal_track_ids, matched; ordered by key, then as
+ * above.
+ */
+export function musicBrainzLocalRecordingIdentifierSql(
+  input: string,
+  options: { limit: number },
+) {
+  const count = String(Math.max(1, Math.trunc(options.limit)))
+  const methods = recordingIdentifierMethods
+    .map((method) => `'${method}'`)
+    .join(', ')
+  const trackIds = (service: 'spotify' | 'tidal') => `array(
+      select distinct id.value collate "C"
+      from media_manager.external_id id
+      where id.entity_type = 'recording' and id.entity_id = found.entity_id
+        and id.service = '${service}' and id.kind = 'track' and not id.ended
+      order by 1)`
+  return `with matched as materialized (${musicBrainzLocalMatchSql(input)}),
+    found as materialized (
+      select key, entity_id, mbid,
+        min(array_position(array[${methods}], method)) as method_rank
+      from matched
+      where entity_type = 'recording'
+      group by key, entity_id, mbid),
+    identified as (
+      select found.key, found.mbid, found.method_rank,
+        recording.length as length_ms,
+        array(
+          select distinct trim(isrc.isrc) collate "C"
+          from musicbrainz.isrc isrc
+          where isrc.recording = found.entity_id
+          order by 1) as isrcs,
+        ${trackIds('spotify')} as spotify_track_ids,
+        ${trackIds('tidal')} as tidal_track_ids
+      from found
+      join musicbrainz.recording recording on recording.id = found.entity_id),
+    ranked as (
+      select identified.*,
+        row_number() over (
+          partition by key
+          order by method_rank > ${String(recordingIdMethodCount)},
+            method_rank > ${String(recordingIdMethodCount)}
+              and cardinality(isrcs) = 0
+              and cardinality(spotify_track_ids) = 0,
+            mbid) as position,
+        count(*) over (partition by key)::integer as matched
+      from identified)
+    select key, mbid, (array[${methods}])[method_rank] as method, length_ms,
+      isrcs, spotify_track_ids, tidal_track_ids, matched
+    from ranked
+    where position <= ${count}
+    order by key, position`
 }
 
 /**

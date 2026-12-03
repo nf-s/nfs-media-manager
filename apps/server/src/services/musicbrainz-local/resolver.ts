@@ -6,6 +6,7 @@ import {
   MusicBrainzLocalExportSchema,
   MusicBrainzLocalInputSchema,
   MusicBrainzLocalMatchSchema,
+  MusicBrainzLocalRecordingIdentifiersSchema,
   MusicBrainzLocalRecordingSchema,
   MusicBrainzLocalSeriesMembershipSchema,
   MusicBrainzLocalSeriesSchema,
@@ -14,6 +15,7 @@ import {
   type MusicBrainzLocalInput,
   type MusicBrainzLocalInputRow,
   type MusicBrainzLocalMatch,
+  type MusicBrainzLocalRecordingIdentifiers,
   type MusicBrainzLocalResolution,
 } from '@repo/schemas/musicbrainz-local'
 import { MusicBrainzIdSchema } from '@repo/schemas/musicbrainz-core'
@@ -31,7 +33,9 @@ import {
   linkRowsSql,
   musicBrainzLocalCandidateSql,
   musicBrainzLocalInputInsertSql,
+  musicBrainzLocalInputTableSql,
   musicBrainzLocalMatchSql,
+  musicBrainzLocalRecordingIdentifierSql,
   musicBrainzLocalReleaseGroupSql,
   partialDateSql,
   seriesParentRowsSql,
@@ -209,6 +213,70 @@ export async function matchMusicBrainzLocal(
     ended: row.ended,
     releaseGroups: row.release_groups,
   }))
+}
+
+const identifierInput = 'musicbrainz_local_identifier_input'
+
+const identifierRows = z.array(
+  z.object({
+    key: z.string(),
+    mbid: MusicBrainzIdSchema,
+    method: MusicBrainzLocalRecordingIdentifiersSchema.shape.method,
+    length_ms: z.number().int().nullable(),
+    isrcs: z.array(z.string()),
+    spotify_track_ids: z.array(z.string()),
+    tidal_track_ids: z.array(z.string()),
+    matched: z.number().int(),
+  }),
+)
+
+export type MusicBrainzLocalRecordingIdentifierMatches = {
+  /** How many recordings the input matched, listed or not. */
+  matched: number
+  recordings: MusicBrainzLocalRecordingIdentifiers[]
+}
+
+/**
+ * The recordings a batch of input rows matches, each with its identifiers
+ * only, in the order and up to the `limit` of
+ * `musicBrainzLocalRecordingIdentifierSql`. Keys without a recording are
+ * absent. It takes the set-based path whatever the batch size, because the
+ * planner misjudges a small inline batch of names: the rows are loaded into an
+ * analysed temporary table that is dropped on commit. `session` must be one
+ * session inside a read-write transaction.
+ */
+export async function matchMusicBrainzLocalRecordingIdentifiers(
+  session: MusicBrainzLocalDatabase,
+  rows: readonly MusicBrainzLocalInputRow[],
+  options: { limit: number },
+): Promise<Map<string, MusicBrainzLocalRecordingIdentifierMatches>> {
+  const found = new Map<string, MusicBrainzLocalRecordingIdentifierMatches>()
+  if (rows.length === 0) return found
+  await session.query(`drop table if exists ${identifierInput}`)
+  await session.query(
+    `${musicBrainzLocalInputTableSql(identifierInput)} on commit drop`,
+  )
+  await loadMusicBrainzLocalInputRows(session, identifierInput, rows)
+  await session.query(`analyze ${identifierInput}`)
+  const result = await session.query(
+    musicBrainzLocalRecordingIdentifierSql(identifierInput, options),
+  )
+  for (const row of identifierRows.parse(result.rows)) {
+    const matches = found.get(row.key) ?? {
+      matched: row.matched,
+      recordings: [],
+    }
+    matches.recordings.push({
+      mbid: row.mbid,
+      method: row.method,
+      lengthMs: row.length_ms,
+      isrcs: row.isrcs,
+      spotifyTrackIds: row.spotify_track_ids,
+      tidalTrackIds: row.tidal_track_ids,
+    })
+    found.set(row.key, matches)
+  }
+  return found
 }
 
 const candidateRows = z.array(

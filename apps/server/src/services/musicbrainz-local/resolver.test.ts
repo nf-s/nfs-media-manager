@@ -4,8 +4,14 @@ import {
   MusicBrainzLocalSeriesMembershipSchema,
 } from '@repo/schemas/musicbrainz-local'
 import { seriesMembershipLinkTypes, subseriesLinkType } from './derived-tables'
+import { musicBrainzLocalIndexes } from './indexes'
 import { musicBrainzLocalInputRow } from './resolver'
-import { seriesParentRowsSql, seriesRowsSql } from './resolver-sql'
+import {
+  musicBrainzLocalMatchSql,
+  musicBrainzLocalRecordingIdentifierSql,
+  seriesParentRowsSql,
+  seriesRowsSql,
+} from './resolver-sql'
 
 const empty = {
   entityType: null,
@@ -183,6 +189,52 @@ describe('musicBrainzLocalInputRow', () => {
     ).toThrow()
     expect(() =>
       musicBrainzLocalInputRow({ type: 'mbid', key: 'bad', mbid: 'not-an-id' }),
+    ).toThrow()
+  })
+})
+
+describe('release-track MBIDs', () => {
+  it('reads a track and a merged track only for an MBID without an entity type', () => {
+    const sql = musicBrainzLocalMatchSql('input')
+    const untyped = `input.type = 'mbid' and input.value ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    and input.entity_type is null`
+    expect(sql).toContain(`'track'::text, null::boolean
+    from input input
+    join musicbrainz.track track on track.gid = input.value::uuid
+    join musicbrainz.recording recording on recording.id = track.recording
+    where ${untyped}`)
+    expect(sql).toContain(`join musicbrainz.track_gid_redirect redirect
+      on redirect.gid = input.value::uuid
+    join musicbrainz.track track on track.id = redirect.new_id
+    join musicbrainz.recording recording on recording.id = track.recording
+    where ${untyped}`)
+  })
+
+  it('has an index for each step from a track MBID to its recording', () => {
+    expect(
+      musicBrainzLocalIndexes(new Set(['track', 'track_gid_redirect'])).map(
+        (statement) => statement.replace(/\s+/g, ' '),
+      ),
+    ).toEqual([
+      'create index if not exists mm_track_medium on musicbrainz.track (medium)',
+      'create index if not exists mm_track_recording on musicbrainz.track (recording) include (medium)',
+      'create index if not exists mm_track_gid on musicbrainz.track (gid)',
+      'create unique index if not exists mm_track_id on musicbrainz.track (id) include (recording)',
+      'create index if not exists mm_track_gid_redirect_gid on musicbrainz.track_gid_redirect (gid)',
+    ])
+  })
+})
+
+describe('recording identifiers', () => {
+  it('lists each input’s recordings up to a whole limit of at least one', () => {
+    expect(
+      musicBrainzLocalRecordingIdentifierSql('input', { limit: 20.9 }),
+    ).toContain('where position <= 20\n')
+    expect(
+      musicBrainzLocalRecordingIdentifierSql('input', { limit: 0 }),
+    ).toContain('where position <= 1\n')
+    expect(() =>
+      musicBrainzLocalRecordingIdentifierSql('input; drop', { limit: 1 }),
     ).toThrow()
   })
 })
