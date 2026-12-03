@@ -349,3 +349,97 @@ it('reads the per-field search above the cap, and the derived rows once without 
       expect(node['Actual Loops'], name).toBeLessThanOrEqual(1)
   }
 }, 120_000)
+
+it('bounds Album search reads while Track and Album source edits are pending', async () => {
+  const { queryBrowsePageIds, queryBrowseCount, queryBrowseCounts } =
+    await import('@/services/browse')
+  await markOwned(0)
+  await catalogue.pool.query(`
+    insert into media_item (id, slug, media_type, title, in_library)
+    select 'backlog-track-' || n, 'backlog-track-' || n, 'track',
+      'Temporary fixture track', true
+    from generate_series(1, 78000) n;
+    delete from browse_search_dirty;
+    update media_item set title = 'Backlogfresh Lantern track'
+    where media_type = 'track' and id like 'backlog-track-%'
+  `)
+  await catalogue.pool.query('vacuum analyze media_item, browse_search_dirty')
+  const query = AlbumQuerySchema.parse({
+    q: 'marrow cobalt',
+    sortBy: 'dateAdded',
+  })
+  for (const read of [
+    () => queryBrowsePageIds('album', query),
+    () => queryBrowseCount('album', query),
+  ]) {
+    const old = await measure('old', read)
+    const stored = await measure('stored', read)
+    expect(stored.result).toEqual(old.result)
+    expect(statementSearchShape(stored.query)).toBe('unmarked')
+    expect(stored.probe?.sharedBlocks ?? Infinity).toBeLessThan(8_000)
+    process.stdout.write(
+      `Track backlog: per-field ${old.ms.toFixed(1)} ms / ${old.sharedBlocks} blocks, ` +
+        `stored ${stored.ms.toFixed(1)} ms / ${stored.sharedBlocks} blocks, ` +
+        `probe ${stored.probe?.ms} ms / ${stored.probe?.sharedBlocks} blocks\n`,
+    )
+  }
+
+  await catalogue.pool.query(`
+    update media_item set title='Backlogfresh Lantern album'
+    where id in ('owned-42','owned-43')
+  `)
+  const fresh = AlbumQuerySchema.parse({
+    q: 'backlogfresh lantern',
+    sortBy: 'dateAdded',
+    size: 2,
+  })
+  const page = await measure('stored', () => queryBrowsePageIds('album', fresh))
+  const reference = await measure('old', () =>
+    queryBrowsePageIds('album', fresh),
+  )
+  expect(page.result).toEqual(reference.result)
+  expect(new Set(page.result.ids)).toEqual(new Set(['owned-42', 'owned-43']))
+  expect(page.result.hasMore).toBe(false)
+  const exactCount = await queryBrowseCounts('album', fresh)
+  expect(exactCount.totalCount).toBe(2)
+  expect(exactCount).toEqual(
+    await withSource('old', () => queryBrowseCounts('album', fresh)),
+  )
+  expect(statementSearchShape(page.query)).toBe('marked')
+  expect(page.probe?.sharedBlocks ?? Infinity).toBeLessThan(8_000)
+  expect(page.sharedBlocks).toBeLessThan(18_000)
+  process.stdout.write(
+    `Mixed backlog: stored ${page.ms.toFixed(1)} ms / ${page.sharedBlocks} blocks, ` +
+      `probe ${page.probe?.ms} ms / ${page.probe?.sharedBlocks} blocks\n`,
+  )
+
+  await catalogue.pool.query(`
+    update media_item set title = 'Backlogbulk Lantern album'
+    where id in (select 'owned-' || n from generate_series(1, 800) n)
+  `)
+  const bulk = AlbumQuerySchema.parse({
+    q: 'backlogbulk lantern',
+    sortBy: 'dateAdded',
+  })
+  const bulkPage = await measure('stored', () =>
+    queryBrowsePageIds('album', bulk),
+  )
+  const bulkReference = await measure('old', () =>
+    queryBrowsePageIds('album', bulk),
+  )
+  expect(bulkPage.query).toBe(bulkReference.query)
+  expect(bulkPage.result).toEqual(bulkReference.result)
+  expect(bulkPage.result.hasMore).toBe(true)
+  const bulkCount = await queryBrowseCounts('album', bulk)
+  // Of the 800 edited Albums, 20 are editions, 16 archived, and four both.
+  expect(bulkCount.totalCount).toBe(768)
+  expect(bulkCount).toEqual(
+    await withSource('old', () => queryBrowseCounts('album', bulk)),
+  )
+  expect((await queryBrowseCounts('album', fresh)).totalCount).toBe(0)
+  expect(bulkPage.probe?.sharedBlocks ?? Infinity).toBeLessThan(8_000)
+  process.stdout.write(
+    `Bulk Album edit alongside Track backlog: per-field ${bulkPage.ms.toFixed(1)} ms / ${bulkPage.sharedBlocks} blocks, ` +
+      `probe ${bulkPage.probe?.ms} ms / ${bulkPage.probe?.sharedBlocks} blocks\n`,
+  )
+}, 240_000)

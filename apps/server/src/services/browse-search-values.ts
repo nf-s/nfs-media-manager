@@ -150,22 +150,47 @@ type Reader = Pick<typeof db, 'execute'>
 
 const MarkCountSchema = z.object({ marks: z.number().int().nonnegative() })
 
+// A direct join costs less than per-Album index lookups on modest queues.
+const albumSearchQueueSampleLimit = 8_192
+
+/** Small queues can be read directly. Large ones probe the mark index for
+ * library albums so unrelated Track marks never fill the derivation's ID array.
+ */
+function albumSearchMarks(): SQL {
+  // OFFSET keeps the large-queue branch on indexed lookups for the candidate albums.
+  return sql`with large_queue as materialized (
+      select count(*) = ${albumSearchQueueSampleLimit} as large
+      from (select 1 from browse_search_dirty limit ${albumSearchQueueSampleLimit}) sampled_marks
+    )
+    select d.media_item_id from browse_search_dirty d
+    join media_item m on m.id = d.media_item_id
+    where not (select large from large_queue) and m.media_type = 'album' and m.in_library
+    union all
+    select d.media_item_id from media_item m
+    cross join lateral (
+      select media_item_id from browse_search_dirty where media_item_id = m.id offset 0
+    ) d
+    where (select large from large_queue) and m.media_type = 'album' and m.in_library`
+}
+
 /**
- * The marks of library items of the type, counted up to `cap + 1`. A mark
- * of another type or of an item outside the library is read and skipped; a
- * repeated mark of one item counts again, which only moves the choice to the
- * per-field search sooner.
+ * The marks of library items of the type, counted up to `cap + 1`. A repeated
+ * mark of one item counts again, which only moves the choice to the per-field
+ * search sooner.
  */
 async function countMarks(
   database: Reader,
   mediaType: BrowseSearchMediaType,
   cap: number,
 ) {
+  const marks =
+    mediaType === 'album'
+      ? sql`select 1 from (${albumSearchMarks()}) album_marks`
+      : sql`select 1 from browse_search_dirty d
+          join media_item m on m.id = d.media_item_id
+          where m.media_type = ${storedMediaTypes[mediaType]} and m.in_library`
   const result = await database.execute(sql`select count(*)::int as marks from (
-      select 1 from browse_search_dirty d
-      join media_item m on m.id = d.media_item_id
-      where m.media_type = ${storedMediaTypes[mediaType]} and m.in_library
-      limit ${cap + 1}
+      ${marks} limit ${cap + 1}
     ) marked`)
   return MarkCountSchema.parse(result.rows[0]).marks
 }
@@ -213,7 +238,9 @@ export const browseSearchLiveTable = 'browse_search_live'
 export function browseSearchLiveRows(mediaType: BrowseSearchMediaType): SQL {
   return sql`select id, field, value from (${browseSearchValueRows(
     mediaType,
-    sql`select media_item_id from browse_search_dirty`,
+    mediaType === 'album'
+      ? albumSearchMarks()
+      : sql`select media_item_id from browse_search_dirty`,
   )}) live_rows`
 }
 
