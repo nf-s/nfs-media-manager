@@ -771,6 +771,11 @@ test('Similar picks up a newly available ISRC and TIDAL match when reopened', as
     .click()
   await expect.poll(() => matched).toBe(true)
   await similar.click()
+  // A match made in Sources starts no read here: the read waits for its
+  // button.
+  await expect(panel.getByText('Not read from TIDAL')).toBeVisible()
+  expect(reads).toBe(0)
+  await panel.getByRole('button', { name: 'Read from TIDAL' }).click()
   await expect(
     panel.getByText('Northbound Echo', { exact: true }),
   ).toBeVisible()
@@ -915,6 +920,11 @@ test('a first read shows recommendations while the catalog save is pending', asy
   })
   try {
     await openTrackSimilar(page)
+    // Opening the tab reads nothing: the read starts with the button.
+    const read = page.getByRole('button', { name: 'Read from TIDAL' })
+    await expect(page.getByText('Not read from TIDAL')).toBeVisible()
+    expect(phase).toBe('unread')
+    await read.click()
     await expect(
       page.getByText('Received from TIDAL · updating library matches'),
     ).toBeVisible()

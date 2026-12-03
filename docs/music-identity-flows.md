@@ -145,7 +145,7 @@ A local hit for _Copper Window (Live)_ is useful for navigation. In Find Match t
 flowchart TD
     A["Open Similar on an album or track"] --> B{"Stored page available?"}
     B -->|Yes| M["Map saved suggestions against the current library"]
-    B -->|No or Read again| C{"Seed has a usable TIDAL identity?"}
+    B -->|"No (a track: Read from TIDAL), or Read again"| C{"Seed has a usable TIDAL identity?"}
     C -->|No| D["Match the seed or review ambiguous track candidates"]
     D -->|Identity accepted| E["Read the TIDAL similar relationship"]
     C -->|Yes| E
@@ -172,7 +172,7 @@ Suppose position 4 contains TIDAL album 92001. The stored TIDAL page identifies 
 ```mermaid
 flowchart TD
     A["Choose Last.fm on a track's Similar tab"] --> B{"Stored Last.fm page?"}
-    B -->|No or Read again| C["Ask track.getSimilar by the scrobbled name, or the title and first artist"]
+    B -->|"Read from Last.fm, or Read again"| C["Ask track.getSimilar by the scrobbled name, or the title and first artist"]
     C --> D["Save the response with its job; an unknown seed is an empty page"]
     D --> M
     B -->|Yes| M["Map the whole page against the current library, with no request"]

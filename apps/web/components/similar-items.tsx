@@ -1147,7 +1147,14 @@ export function SimilarBody({
         />
       </SourceLine>
     )
-  if (!items.length && !readAt && (readingList || (!job && !requestFailed)))
+  // An album never read is read when its list opens; a track waits for the
+  // owner to ask.
+  const neverRead = !items.length && !readAt && !job && !requestFailed
+  if (
+    !items.length &&
+    !readAt &&
+    (readingList || (neverRead && kind === 'album'))
+  )
     return (
       <SourceLine choice={choice}>
         <Button
@@ -1158,6 +1165,20 @@ export function SimilarBody({
           Read again
         </Button>
         <SimilarLoading />
+      </SourceLine>
+    )
+  if (neverRead)
+    return (
+      <SourceLine choice={choice}>
+        <State
+          size="sm"
+          title="Not read from TIDAL"
+          action={
+            <Button size="xs" feedback={feedback} onClick={onRequest}>
+              Read from TIDAL
+            </Button>
+          }
+        />
       </SourceLine>
     )
   const readAgain = (
@@ -1350,7 +1371,7 @@ export function LastfmSimilarBody({
   similar: LastfmSimilar
   /** The read is running in a request. */
   requesting: boolean
-  /** The request failed: an unread track stops showing Loading. */
+  /** The request failed: the track shows the failure, not the first read. */
   requestFailed?: boolean
   requestCompleted?: boolean
   onRequest: () => void
@@ -1370,19 +1391,28 @@ export function LastfmSimilarBody({
       }
   }
   const feedback = currentFeedback()
-  if (!readAt && (requesting || (!job && !requestFailed)))
+  if (!readAt && requesting)
     return (
       <SourceLine choice={choice}>
-        <Button
-          size="xs"
-          disabled
-          feedback={
-            feedback ?? { phase: 'pending', label: 'Reading from Last.fm…' }
-          }
-        >
+        <Button size="xs" disabled feedback={feedback}>
           Read again
         </Button>
         <SimilarLoading />
+      </SourceLine>
+    )
+  // A track never read from Last.fm waits for the owner to ask.
+  if (!readAt && !job && !requestFailed)
+    return (
+      <SourceLine choice={choice}>
+        <State
+          size="sm"
+          title="Not read from Last.fm"
+          action={
+            <Button size="xs" onClick={onRequest}>
+              Read from Last.fm
+            </Button>
+          }
+        />
       </SourceLine>
     )
   const readAgain = (
@@ -1519,8 +1549,9 @@ function SimilarLoadFailed({
 export const SIMILAR_SOURCE_PARAM = 'similarSource'
 
 /**
- * TIDAL when the track has a TIDAL list, or one about to be read; otherwise
- * Last.fm, which needs only the track's artist and title (SIMILAR-07).
+ * TIDAL when the track has a TIDAL list, or a TIDAL match not yet read;
+ * otherwise Last.fm, which needs only the track's artist and title
+ * (SIMILAR-07).
  */
 export function defaultSimilarSource(
   tidal: TidalSimilar | undefined,
@@ -1536,11 +1567,12 @@ const SIMILAR_SOURCES: readonly { value: SimilarProvider; label: string }[] = [
 ]
 
 /**
- * TIDAL's similar items, played through Spotify. A matched item that was
- * never read is read once when the list opens, in that request, which also
- * maps a track's suggestions through Sonovault; the Spotify search of the
- * rest is a job. A track whose match left TIDAL tracks for review opens that
- * review here, and is read once the owner has chosen one.
+ * TIDAL's similar items, played through Spotify. A matched album that was
+ * never read is read once when the list opens, in that request. A track is
+ * read when the owner asks (SIMILAR-10), in a request that also maps its
+ * suggestions through Sonovault; the Spotify search of the rest is a job. A
+ * track whose match left TIDAL tracks for review opens that review here,
+ * and is read once the owner has chosen one.
  */
 function TidalSimilarItems({
   kind,
@@ -1558,11 +1590,6 @@ function TidalSimilarItems({
   const data = similar.data
   const unread = Boolean(data?.matched && !data.job && !data.readAt)
   const { mutate } = refresh
-  useEffect(() => {
-    if (!unread || requested.current) return
-    requested.current = true
-    mutate()
-  }, [unread, mutate])
   const [reviewing, setReviewing] = useState(false)
   const track = useReviewTrack(
     id,
@@ -1576,6 +1603,24 @@ function TidalSimilarItems({
     if (chosen)
       void client.invalidateQueries({ queryKey: similarKey(kind, id) })
   }, [chosen, client, kind, id])
+  // An album is read when its list opens. A track is read on request: Read
+  // from TIDAL, or after the match the owner asked for here, with Match on
+  // TIDAL or by choosing a track in the review.
+  // A match already saved, such as one made in Sources, is not a request
+  // made here.
+  const [matchAsked, setMatchAsked] = useState(false)
+  const [reviewed, setReviewed] = useState(false)
+  const readNow =
+    unread && (kind === 'album' || matchAsked || (reviewed && chosen !== null))
+  useEffect(() => {
+    if (!readNow || requested.current) return
+    requested.current = true
+    mutate()
+  }, [readNow, mutate])
+  const request = () => {
+    if (data && !data.matched) setMatchAsked(true)
+    mutate()
+  }
   if (!data)
     return (
       <SourceLine choice={choice}>
@@ -1596,9 +1641,16 @@ function TidalSimilarItems({
         requesting={refresh.isPending}
         requestFailed={refresh.isError}
         requestCompleted={refresh.isSuccess}
-        onRequest={() => refresh.mutate()}
+        onRequest={request}
         choice={choice}
-        {...(track ? { onReview: () => setReviewing(true) } : {})}
+        {...(track
+          ? {
+              onReview: () => {
+                setReviewed(true)
+                setReviewing(true)
+              },
+            }
+          : {})}
       />
       {refresh.isError && (
         <Notice tone="danger">
@@ -1617,21 +1669,13 @@ function TidalSimilarItems({
 
 /**
  * Last.fm's similar tracks for a track, mapped to library tracks on each
- * read. A track never read from Last.fm is read once when the list opens,
- * in that request.
+ * read. A track is read from Last.fm when the owner asks (SIMILAR-10), in
+ * that request.
  */
 function LastfmSimilarItems({ id, choice }: { id: string; choice: ReactNode }) {
   const refresh = useRefreshLastfmSimilar(id)
   const similar = useLastfmSimilar(id)
-  const requested = useRef(false)
   const data = similar.data
-  const unread = Boolean(data && !data.job && !data.readAt)
-  const { mutate } = refresh
-  useEffect(() => {
-    if (!unread || requested.current) return
-    requested.current = true
-    mutate()
-  }, [unread, mutate])
   if (!data)
     return (
       <SourceLine choice={choice}>

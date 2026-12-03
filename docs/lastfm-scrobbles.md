@@ -168,7 +168,7 @@ Last.fm answers `track.getInfo` only when the owner of the API key has an active
 
 ## Similar tracks
 
-A track's Similar tab can list Last.fm's similar tracks ([SIMILAR-07 to 09](requirements/isrc-and-tidal.md#similar-tracks-from-lastfm)). The read asks `track.getSimilar` by the same name the track counts use: the spelling its scrobbles were recorded under, or its title and first credited artist. It is one request through the Last.fm gate and monthly budget, made in the request that opens the list, and its response is stored with its job. Each suggestion maps to a track by the scrobble names recorded for every account first, so manual links and names kept separate apply, preferring a linked track that can play to the name's Last.fm-only track; then by the same artist and title keys as scrobble linking, which leave out Last.fm-only tracks.
+A track's Similar tab can list Last.fm's similar tracks ([SIMILAR-07 to 10](requirements/isrc-and-tidal.md#similar-tracks-from-lastfm)). The read asks `track.getSimilar` by the same name the track counts use: the spelling its scrobbles were recorded under, or its title and first credited artist. It is one request through the Last.fm gate and monthly budget, made when the owner presses Read from Last.fm or Read again, and its response is stored with its job. Each suggestion maps to a track by the scrobble names recorded for every account first, so manual links and names kept separate apply, preferring a linked track that can play to the name's Last.fm-only track; then by the same artist and title keys as scrobble linking, which leave out Last.fm-only tracks.
 
 ## Verification
 

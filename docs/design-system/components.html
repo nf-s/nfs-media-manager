@@ -318,6 +318,14 @@
         ],
         [
           simBox(
+            'Not read from Last.fm',
+            '',
+            btn('Read from Last.fm', { size: 'xs' }),
+          ),
+          'A track’s source never read: the button reads it. TIDAL says Not read from TIDAL and Read from TIDAL. A matched album is read when the tab opens instead.',
+        ],
+        [
+          simBox(
             'TIDAL has no similar albums',
             'Read 2026-11-20',
             btn('Read again', { icon: 'refresh', size: 'xs' }),
@@ -783,7 +791,7 @@
               ) +
               g.rules([
                 '<b>Tabs</b> move between panels of one item or page. They are underlined, in details and on provider pages alike.',
-                '<b>Segmented controls</b> change how the current panel is shown: view, range, grid size. They never navigate.',
+                '<b>Segmented controls</b> change how the current panel is shown: view, range, grid size, or the source of a track’s Similar list. They never navigate.',
               ]) +
               g.note(
                 'Replaces',
@@ -1462,13 +1470,13 @@
                 '<b>Not on Spotify</b> (Concrete Bloom): reserve the play pair’s space so titles line up. The service link opens it on TIDAL.',
                 '<b>Not looked up on Spotify</b> (Strobe Hymnal): drawn as Not on Spotify until the Spotify lookup has run.',
                 '<b>The line above the list</b> counts the suggestions. For albums it includes playback status counts. The refresh button reads from TIDAL again and gives the date of the last read in its title.',
-                '<b>A track chooses its source</b> with a TIDAL / Last.fm segmented switch after the list’s count and before its refresh button. At desktop width all three share one line; at phone width the refresh button wraps to its own line below when the count and switch fill the line, as Last.fm’s count with its response link does. In a state with no list the switch sits alone in that line, above the state’s own Read again. Last.fm’s list adds a Match column, its count links the stored Last.fm response, and an unmatched Last.fm suggestion shows Unavailable with no Add.',
+                '<b>A track chooses its source</b> with a TIDAL / Last.fm segmented switch after the list’s count and before its refresh button. At desktop width all three share one line; at phone width the refresh button wraps to its own line below when the count and switch fill the line, as Last.fm’s count with its response link does. In a state with no list the switch sits alone in that line, above the state’s own button. A source never read for the track says Not read from TIDAL or Not read from Last.fm and offers Read from TIDAL or Read from Last.fm; opening the tab reads nothing. Last.fm’s list adds a Match column, its count links the stored Last.fm response, and an unmatched Last.fm suggestion shows Unavailable with no Add.',
                 '<b>Nothing plays</b> until Play or Add to queue is pressed.',
               ]) +
               g.sub('States') +
               `<div class="g-cols">${simStates.map(([html, caption]) => `<div>${g.spec(html)}<p class="ds-muted">${caption}</p></div>`).join('')}</div>` +
               g.rules([
-                '<b>Reading happens in a job,</b> never when the tab opens. A matched item that has never been read queues the read when the tab first opens and shows Loading.',
+                '<b>Reading happens in a job,</b> never when the tab opens. A matched album that has never been read is read when the tab first opens and shows Loading. A track is read from its Read from TIDAL or Read from Last.fm button, or after a TIDAL match asked for in the tab; opening the tab reads nothing.',
                 '<b>Loading</b> is the running status and three skeleton rows.',
               ]) +
               g.sub('Phone') +

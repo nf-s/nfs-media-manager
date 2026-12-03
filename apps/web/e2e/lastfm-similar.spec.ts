@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { z } from 'zod'
-import { LASTFM_SIMILAR_TASK } from '@repo/schemas/tidal'
+import { LASTFM_SIMILAR_TASK, LastfmSimilarSchema } from '@repo/schemas/tidal'
 import { webOrigin } from './preview'
 
 // The preview seed stores three Last.fm Similar reads: one beside a TIDAL
@@ -149,4 +149,40 @@ test('an empty Last.fm read shows that Last.fm has no similar tracks', async ({
   await expect(page.getByText('Last.fm has no similar tracks')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Read again' })).toBeVisible()
   await shot(page, 'empty', testInfo.project.name)
+})
+
+test('a track never read from Last.fm is read only when asked', async ({
+  page,
+}) => {
+  const seeds = await lastfmSeeds(page)
+  let reads = 0
+  // The stored empty read, shown as never read until Read from Last.fm.
+  await page.route('**/api/v1/lastfm/similar/tracks/*', async (route) => {
+    if (route.request().method() === 'POST') reads += 1
+    const response = await route.fetch({ method: 'GET' })
+    if (reads > 0) {
+      await route.fulfill({ response })
+      return
+    }
+    const payload = z
+      .object({
+        statusCode: z.number(),
+        message: z.string(),
+        data: LastfmSimilarSchema,
+      })
+      .parse(await response.json())
+    await route.fulfill({
+      response,
+      json: {
+        ...payload,
+        data: { ...payload.data, job: null, readAt: null, response: null },
+      },
+    })
+  })
+  await page.goto(`/tracks/${seeds.empty}?tab=similar&similarSource=lastfm`)
+  await expect(page.getByText('Not read from Last.fm')).toBeVisible()
+  expect(reads).toBe(0)
+  await page.getByRole('button', { name: 'Read from Last.fm' }).click()
+  await expect(page.getByText('None found')).toBeVisible()
+  expect(reads).toBe(1)
 })

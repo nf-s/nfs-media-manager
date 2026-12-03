@@ -556,8 +556,18 @@ test('the tab says what TIDAL is doing and what is missing', () => {
     body({ job: job('queued'), readAt: null, items: [] }),
     /TIDAL read queued/,
   )
-  // Matched and never read: Loading while the tab reads it.
+  // A matched album never read: Loading while the tab reads it.
   assert.match(body({ job: null, readAt: null, items: [] }), /Reading from/)
+  // A matched track never read waits for the owner to ask (SIMILAR-10).
+  const unreadTrack = body({
+    kind: 'track',
+    job: null,
+    readAt: null,
+    items: [],
+  })
+  assert.match(unreadTrack, /Not read from TIDAL/)
+  assert.match(unreadTrack, />Read from TIDAL</)
+  assert.doesNotMatch(unreadTrack, /Reading from|ds-skel/)
   assert.match(
     body({ job: null, readAt: null, items: [] }, true),
     /Read failed · retry/,
@@ -937,7 +947,7 @@ test('a track starts on TIDAL when it has a TIDAL list, otherwise on Last.fm', (
   const tidalTrack = (values: Partial<TidalSimilar>) =>
     similar({ kind: 'track', itemId: 'example-track', ...values })
   assert.equal(components.defaultSimilarSource(tidalTrack({})), 'tidal')
-  // Matched and never read: the read starts when the tab opens.
+  // Matched and never read: the tab offers Read from TIDAL.
   assert.equal(
     components.defaultSimilarSource(
       tidalTrack({ job: null, readAt: null, items: [] }),
@@ -1004,11 +1014,12 @@ test('an empty Last.fm read says Last.fm has no similar tracks', () => {
   assert.match(html, /Read again/)
 })
 
-test('a track never read from Last.fm shows the read starting', () => {
+test('a track never read from Last.fm waits for Read from Last.fm', () => {
   const html = trackTab(
     unmatchedTidal,
     lastfmSimilar({ job: null, readAt: null, response: null, items: [] }),
   )
-  assert.match(html, /Reading from Last\.fm…/)
-  assert.match(html, /ds-skel/)
+  assert.match(html, /Not read from Last\.fm/)
+  assert.match(html, />Read from Last\.fm</)
+  assert.doesNotMatch(html, /Reading from Last\.fm|ds-skel/)
 })
