@@ -555,7 +555,10 @@ export function textRows(
   if (key === 'summary')
     return sql`select media_item.id, media_item.summary as value from media_item where ${visible}`
   if (['artist', 'director', 'actor', 'writer'].includes(key)) {
-    const linked = sql`select media_item.id, a.name as value from media_item join media_credit c on c.media_item_id = media_item.id join artist a on a.id = c.artist_id where ${visible} and c.role = ${key}`
+    // The items again on the credits, so that their lookup is an index read
+    // of the item ids however few of them PostgreSQL expects.
+    const linked = sql`select media_item.id, a.name as value from media_item join media_credit c on c.media_item_id = media_item.id join artist a on a.id = c.artist_id where ${visible} and c.role = ${key}
+      ${options.items ? sql`and c.media_item_id = ${options.items}` : sql``}`
     if (mediaType !== 'album' || key !== 'artist') return linked
     return sql`${linked} union all select media_item.id, core_credit.name as value
       from media_item cross join lateral (${unlinkedAlbumArtistRows()}) core_credit
