@@ -163,9 +163,14 @@ it.each([
 })
 
 it('registers device publication after recording the successful read', async () => {
-  const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+  const events: string[] = []
+  vi.spyOn(console, 'info').mockImplementation(() => {
+    events.push('response logged')
+  })
   const request = new Request('https://fixture.invalid/api/v1/device/changes')
-  const deviceFeed = vi.fn()
+  const deviceFeed = () => {
+    events.push('publication requested')
+  }
   await logApiRequest(
     request,
     () => {
@@ -175,11 +180,7 @@ it('registers device publication after recording the successful read', async () 
     },
     { deviceFeed },
   )
-  expect(info).toHaveBeenCalledOnce()
-  expect(deviceFeed).toHaveBeenCalledOnce()
-  expect(info.mock.invocationCallOrder[0]).toBeLessThan(
-    deviceFeed.mock.invocationCallOrder[0],
-  )
+  expect(events).toEqual(['response logged', 'publication requested'])
 })
 
 it('counts Drizzle executions and phases separately across concurrent requests', async () => {
