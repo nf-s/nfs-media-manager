@@ -111,7 +111,8 @@ async function storedDifference() {
   )
   const result = await database.execute(sql`with targets as materialized (
       select id from media_item
-      where media_type::text = any(${sql.param([...browseSearchMediaTypes])}::text[])
+      where in_library
+        and media_type::text = any(${sql.param([...browseSearchMediaTypes])}::text[])
       union select media_item_id from browse_search_value
     ),
     derived as materialized (${sql.join(derived, sql` union all `)}),
