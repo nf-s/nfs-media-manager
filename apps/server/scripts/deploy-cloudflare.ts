@@ -1,32 +1,6 @@
 import { spawn } from 'node:child_process'
-import { copyFile } from 'node:fs/promises'
-import { fileURLToPath } from 'node:url'
-import { experimental_patchConfig } from 'wrangler'
-import { deployVariables, musicBrainzLookupServiceId } from './cloud-helpers'
-
-/**
- * The configuration to deploy: `wrangler.jsonc`, or an ignored copy beside it
- * with the MusicBrainz lookup binding when its service ID is supplied.
- */
-async function deployConfig() {
-  const serviceId = musicBrainzLookupServiceId()
-  if (!serviceId) return []
-  const source = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url))
-  const target = fileURLToPath(
-    new URL('../wrangler.deploy.jsonc', import.meta.url),
-  )
-  await copyFile(source, target)
-  experimental_patchConfig(
-    target,
-    {
-      vpc_services: [
-        { binding: 'MUSICBRAINZ_LOOKUP', service_id: serviceId, remote: true },
-      ],
-    },
-    true,
-  )
-  return ['--config', target]
-}
+import { deployVariables } from './cloud-helpers'
+import { deployConfig } from './deploy-config'
 
 async function main() {
   const config = await deployConfig()

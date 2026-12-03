@@ -116,6 +116,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_APP_URL: ${{ secrets.CLOUDFLARE_APP_URL }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_MUSICBRAINZ_LOOKUP_SERVICE_ID: ${{ secrets.CLOUDFLARE_MUSICBRAINZ_LOOKUP_SERVICE_ID }}
         run: bash .github/scripts/release-workers.sh publish
       - name: Signed-in Browse check
         if: steps.release.outputs.publish == 'true'

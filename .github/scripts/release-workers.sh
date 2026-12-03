@@ -255,14 +255,25 @@ report_served() {
 }
 
 publish_api() (
-  local output category code
+  local output category code binding=''
+  local -a config=()
   output="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release-api.XXXXXX")" ||
     fail 'API Worker deployment could not start.'
   trap 'rm -f "$output"' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  if NO_COLOR=1 wrangler @repo/server deploy --keep-vars --tag "$GITHUB_SHA" >"$output" 2>&1; then
+  # The MusicBrainz lookup binding's service ID stays out of the repository.
+  # With it configured, deploy an ignored copy of the configuration that
+  # carries the binding. The ID is private, so the step's output is discarded.
+  if [[ -n ${CLOUDFLARE_MUSICBRAINZ_LOOKUP_SERVICE_ID:-} ]]; then
+    pnpm --filter @repo/server exec tsx scripts/write-deploy-config.ts >/dev/null 2>&1 ||
+      fail 'The MusicBrainz lookup binding could not be added to the API Worker configuration.'
+    config=(--config wrangler.deploy.jsonc)
+    binding=' with the MusicBrainz lookup binding'
+  fi
+  if NO_COLOR=1 wrangler @repo/server deploy ${config[@]+"${config[@]}"} \
+    --keep-vars --tag "$GITHUB_SHA" >"$output" 2>&1; then
     return
   fi
 
@@ -280,7 +291,7 @@ publish_api() (
       fi
     done
   fi
-  fail "API Worker deployment failed ($category). Private output withheld."
+  fail "API Worker deployment$binding failed ($category). Private output withheld."
 )
 
 publish() {

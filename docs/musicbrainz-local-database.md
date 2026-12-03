@@ -479,7 +479,7 @@ With none of this configured, the hosted app behaves as before: every lookup is 
 | `MUSICBRAINZ_LOOKUP_URL`                                                         | Secret or variable, optional | An `https://` address of the service, used only when there is no binding.      |
 | `MUSICBRAINZ_LOOKUP_ACCESS_CLIENT_ID`, `MUSICBRAINZ_LOOKUP_ACCESS_CLIENT_SECRET` | Secrets, optional            | The Access service token sent with requests to `MUSICBRAINZ_LOOKUP_URL`.       |
 
-The binding's service ID is not stored in the repository. `scripts/deploy-cloudflare.ts` (used by `build:cloudflare` and `deploy:cloudflare`) adds the binding to an ignored copy of the configuration, `apps/server/wrangler.deploy.jsonc`, when `CLOUDFLARE_MUSICBRAINZ_LOOKUP_SERVICE_ID` is set, as the account comes from `CLOUDFLARE_ACCOUNT_ID`. Workers VPC is in beta and has no local simulator; `wrangler dev` with the committed configuration has no binding, so lookups there are `not-configured`.
+The binding's service ID is not stored in the repository. `scripts/deploy-cloudflare.ts` (used by `build:cloudflare` and `deploy:cloudflare`) adds the binding to an ignored copy of the configuration, `apps/server/wrangler.deploy.jsonc`, when `CLOUDFLARE_MUSICBRAINZ_LOOKUP_SERVICE_ID` is set, as the account comes from `CLOUDFLARE_ACCOUNT_ID`. A [release from GitHub Actions](production-operations.md#cloudflare-workers-releases) does the same when the `production` environment has a secret of that name, and deploys without the binding when it has none. Workers VPC is in beta and has no local simulator; `wrangler dev` with the committed configuration has no binding, so lookups there are `not-configured`.
 
 ### Status
 
