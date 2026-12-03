@@ -54,6 +54,42 @@ test('facet query identities separate libraries and encode literal search text',
   assert.equal(draft.length, 250)
 })
 
+test('a Tracks suggestion timeout ends the search until requested again', async (t) => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: 3, retryDelay: 0 } },
+  })
+  let attempts = 0
+  let status = 503
+  t.mock.method(globalThis, 'fetch', async () => {
+    attempts += 1
+    return status !== 200
+      ? Response.json(
+          { statusCode: status, message: 'Request failed' },
+          { status },
+        )
+      : Response.json({ statusCode: 200, message: 'OK', data: [] })
+  })
+  const observer = new QueryObserver(
+    client,
+    browseFacetOptions('/backend', 'tracks', 'fixture'),
+  )
+  const close = observer.subscribe(() => {})
+  try {
+    assert.equal((await observer.refetch()).isError, true)
+    assert.equal(attempts, 1)
+    status = 200
+    assert.deepEqual((await observer.refetch()).data, [])
+    assert.equal(attempts, 2)
+    status = 502
+    assert.equal((await observer.refetch()).isError, true)
+    assert.equal(attempts, 6)
+  } finally {
+    close()
+    observer.destroy()
+    client.clear()
+  }
+})
+
 test('a tag location is sent with the suggestions and keys them apart from Auto', async (t) => {
   const requests: (RequestInfo | URL)[] = []
   t.mock.method(globalThis, 'fetch', (input: RequestInfo | URL) => {

@@ -350,6 +350,7 @@ app
         },
         401: jsonErrorResponse('Unauthorized'),
         422: validationErrorResponse,
+        503: jsonErrorResponse('Track suggestions took too long'),
       },
     }),
     async (c) =>

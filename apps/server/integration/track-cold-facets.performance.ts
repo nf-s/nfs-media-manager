@@ -1,4 +1,6 @@
+import '@hono/zod-openapi'
 import { expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import { createTrackPerformanceFixture } from './fixtures/track-performance'
 
 const { pool, database, checkBudget, logQuery } =
@@ -11,6 +13,19 @@ vi.mock('@/lib/db', () => ({
 }))
 vi.mock('@/plugins/registry', () => ({
   listLoadedScrapePlugins: async () => [],
+}))
+vi.mock('@/lib/auth', () => ({
+  auth: {
+    api: {
+      async getSession({ headers }: { headers: Headers }) {
+        if (!headers.has('cookie')) return null
+        return {
+          user: { id: 'fixture-owner', email: 'owner@example.test' },
+          session: { userId: 'fixture-owner' },
+        }
+      },
+    },
+  },
 }))
 
 it('bounds cold Tracks autocomplete with redundant listening rows and overlapping tags', async () => {
@@ -73,6 +88,7 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
   const cases = [
     { q: '', blocks: 42_000 },
     { q: 'f', blocks: 42_000 },
+    { q: 'fixture genre 17', blocks: 42_000 },
   ]
   const cold = []
   for (const { q, blocks } of cases) {
@@ -81,7 +97,11 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
       listBrowseFacets('track', { q, limitPerField: 50 }),
     )
     const statements = logQuery.mock.calls.map(([sql]) => sql)
-    const setting = statements.indexOf('set local jit = off')
+    const setting = statements.findIndex(
+      (statement) =>
+        statement.includes("set_config('jit', 'off', true)") &&
+        statement.includes("set_config('statement_timeout'"),
+    )
     expect(setting).toBeGreaterThan(0)
     expect(statements[setting - 1]).toBe('begin read only')
     expect(statements[setting + 1]).toContain('browse_track_facet_counts')
@@ -108,10 +128,74 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
     expect(await listBrowseFacets('track', { q, limitPerField: 50 })).toEqual(
       cold[index],
     )
-  expect(await listBrowseFacets('track', { q: 'hidden fixture' })).toEqual([])
-  await pool.query(`update lastfm_track_source set manually_matched = true
-    where track_media_item_id = 'facet-placeholder-1'`)
-  expect(
-    await listBrowseFacets('track', { q: 'hidden fixture' }),
-  ).toMatchObject([{ field: 'title', value: 'Hidden fixture 1', count: 1 }])
+
+  const { default: app } = await import('@/app')
+  const request = (q: string, libraryScope?: 'all' | 'outside') =>
+    app.request(
+      '/api/v1/tracks/facets?' +
+        new URLSearchParams({ q, ...(libraryScope ? { libraryScope } : {}) }),
+      { headers: { cookie: 'session=fixture' } },
+    )
+  const payload = z.object({ data: z.array(z.unknown()) })
+  const read = async (q: string) => {
+    const response = await request(q)
+    expect(response.status).toBe(200)
+    return payload.parse(await response.json()).data
+  }
+  const writer = await pool.connect()
+  try {
+    await writer.query('begin')
+    await writer.query(`update lastfm_track_source set manually_matched = true
+      where track_media_item_id = 'facet-placeholder-1'`)
+    expect(await read('hidden fixture')).toEqual([])
+    await writer.query('commit')
+  } finally {
+    await writer.query('rollback')
+    writer.release()
+  }
+  expect(await read('hidden fixture')).toMatchObject([
+    { field: 'title', value: 'Hidden fixture 1', count: 1 },
+  ])
+
+  // A stale vocabulary stays unreadable while a separate connection holds
+  // the table the live query needs. Keep a shorter database deadline in force.
+  const blocker = await pool.connect()
+  const reader = await pool.connect()
+  try {
+    try {
+      await blocker.query('begin')
+      await blocker.query('lock table track_tag in access exclusive mode')
+      await reader.query("set statement_timeout = '250ms'")
+    } finally {
+      reader.release()
+    }
+    const scopes: (undefined | 'all' | 'outside')[] = [
+      undefined,
+      'all',
+      'outside',
+    ]
+    for (const scope of scopes) {
+      const response = await request('fixture genre 18', scope)
+      expect(response.status).toBe(503)
+      expect(await response.json()).toMatchObject({
+        message: 'Track suggestions took too long',
+      })
+    }
+  } finally {
+    try {
+      await blocker.query('rollback')
+      await pool.query('reset statement_timeout')
+    } finally {
+      blocker.release()
+    }
+  }
+  expect(await read('fixture genre 18')).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        field: 'trackTag',
+        value: 'fixture genre 18',
+        count: 10_000,
+      }),
+    ]),
+  )
 })

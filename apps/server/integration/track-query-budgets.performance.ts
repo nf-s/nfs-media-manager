@@ -449,7 +449,7 @@ it('bounds grouped Track pages and exact counts', async () => {
 
 it('bounds selective live and broad stored Track autocomplete', async () => {
   const { listBrowseFacets } = await import('@/services/browse')
-  await checkBudget('selective live Track autocomplete', 1_100, 4, async () => {
+  await checkBudget('selective live Track autocomplete', 1_100, 7, async () => {
     const facets = await listBrowseFacets('track', { q: 'quicksilver' })
     expect(facets.filter(({ field }) => field === 'title')).toHaveLength(10)
   })
@@ -1226,7 +1226,7 @@ it('bounds Track autocomplete and grouped Browse on shared artist and album tags
   await checkBudget(
     'tag-rich selective live Track autocomplete',
     4_500,
-    5,
+    8,
     async () => {
       const facets = await listBrowseFacets('track', { q: 'Genre 48' })
       expect(

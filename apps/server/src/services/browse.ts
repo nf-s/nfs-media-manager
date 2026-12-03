@@ -2506,6 +2506,7 @@ function trackMusicFacetSources(
   includeLastfmSourceRows?: boolean,
   ownTags = false,
   scope: CatalogScopeQuery = {},
+  includeOwnCounts = false,
 ) {
   const visibility = includeLastfmSourceRows
     ? sql``
@@ -2664,7 +2665,7 @@ function trackMusicFacetSources(
         nullif(coalesce(g.album_tag, 0) + coalesce(o.without_album, 0), 0) as track_album,
         nullif(coalesce(g.artist_tag, 0) + coalesce(o.without_artist, 0), 0) as track_artist,
         g.either as album_artist,
-        nullif(coalesce(g.either, 0) + coalesce(o.without_either, 0), 0) as all_levels
+        nullif(coalesce(g.either, 0) + coalesce(o.without_either, 0), 0) as all_levels${includeOwnCounts ? sql`, o.own as track_tag` : sql``}
       from browse_track_group_counts g
       full join browse_track_own_counts o using (label_id)
       join browse_track_facet_labels labels using (label_id)
@@ -2720,14 +2721,17 @@ function trackMusicFacetRows(
   field: BrowseField,
   query: BrowseFacetQuery,
   limit: number | undefined,
+  useOwnCount = false,
 ) {
   // Tags at one level counts what that level's own field counts.
   const count = sql.raw(
-    field.key === 'albumTag'
-      ? 'album_tag'
-      : field.key === 'artistTag'
-        ? 'artist_tag'
-        : tagLocationCountColumn(query.tagLevels),
+    useOwnCount
+      ? 'track_tag'
+      : field.key === 'albumTag'
+        ? 'album_tag'
+        : field.key === 'artistTag'
+          ? 'artist_tag'
+          : tagLocationCountColumn(query.tagLevels),
   )
   const matches = facetValueMatches(field, query)
   return sql`(select ${field.key}::text as field, value, ${count}::int as count
@@ -2883,6 +2887,18 @@ function browseFacetQuery(
     mediaType === 'track'
       ? fields.filter((field) => field.key === 'trackTag')
       : []
+  const countOwnTrackTags =
+    !singleTagLevel(query.tagLevels) &&
+    musicFields.some((field) => field.key === 'genre')
+  // The live Auto and multi-level counts already deduplicate each track's
+  // own tags. Reuse those counts instead of joining the catalogue again.
+  const reuseOwnTrackTags =
+    !completeVocabulary &&
+    countOwnTrackTags &&
+    trackTagFields.length > 0 &&
+    !options.includeLastfmSourceRows &&
+    !options.fields &&
+    memberScope(query, 'track')
   // Restrict expansion to labels wanted by any of the requested tag fields.
   const matches = or(
     ...[...musicFields, ...trackTagFields].map(
@@ -2895,9 +2911,9 @@ function browseFacetQuery(
       sources.push(
         ...trackMusicFacetSources(
           options.includeLastfmSourceRows,
-          !singleTagLevel(query.tagLevels) &&
-            musicFields.some((field) => field.key === 'genre'),
+          countOwnTrackTags,
           query,
+          reuseOwnTrackTags,
         ),
       )
     } else sources.push(releaseFacetKeysSource(matches))
@@ -2919,6 +2935,8 @@ function browseFacetQuery(
     const trackTagFacet =
       mediaType === 'track' &&
       (field.key === 'trackTag' || singleTagLevel(trackLevels) === 'track')
+    if (trackTagFacet && reuseOwnTrackTags)
+      return trackMusicFacetRows(field, query, limit, true)
     const source =
       musicTagFacet && !trackTagFacet
         ? albumTagFacetRows(
@@ -3109,6 +3127,7 @@ function readFacetVocabularyQuery(
 }
 
 const foregroundFacetBudget = 5_000
+const trackLiveFacetBudget = 20_000
 const trackMaintenanceFacetBudget = 360_000
 const trackMaintenanceFacetStatementBudget = 110_000
 // A failed Tracks rebuild keeps its lease past the next five-minute tick.
@@ -3266,11 +3285,21 @@ export async function refreshAlbumFacetVocabularyForMaintenance(): Promise<boole
   return refreshFacetVocabulary(albumFacetVocabulary(fields), true)
 }
 
-async function executeFacetQuery(statement: SQL, skipCompilation: boolean) {
+async function executeFacetQuery(
+  statement: SQL,
+  skipCompilation: boolean,
+  liveTracks = false,
+) {
   if (!skipCompilation) return db.execute(statement)
   return db.transaction(
     async (tx) => {
-      await tx.execute(sql`set local jit = off`)
+      await tx.execute(
+        liveTracks
+          ? sql`select set_config('jit', 'off', true),
+            set_config('statement_timeout', least(${trackLiveFacetBudget},
+              nullif((select setting::int from pg_settings where name = 'statement_timeout'), 0))::text, true)`
+          : sql`set local jit = off`,
+      )
       return tx.execute(statement)
     },
     { accessMode: 'read only' },
@@ -3356,11 +3385,33 @@ async function queryBrowseFacets(
       // Album requests across the standard fields can compile costly tag and
       // playlist branches even when some fields have selective terms.
       const broad = isBroadFacetQuery(query)
+      const liveTracks =
+        mediaType === 'track' &&
+        !options.fields &&
+        !options.includeLastfmSourceRows
       const skipCompilation =
-        (mediaType === 'album' && (broad || !options.fields)) ||
-        (broad && vocabulary === trackFacetVocabulary)
-      const result = await executeFacetQuery(statement, skipCompilation)
-      return z.array(FacetRowSchema).parse(result.rows)
+        (mediaType === 'album' && (broad || !options.fields)) || liveTracks
+      try {
+        const result = await executeFacetQuery(
+          statement,
+          skipCompilation,
+          liveTracks,
+        )
+        return z.array(FacetRowSchema).parse(result.rows)
+      } catch (error) {
+        const failure = facetRefreshError(error)
+        if (
+          liveTracks &&
+          failure?.code === '57014' &&
+          failure.message.includes('statement timeout')
+        )
+          throw new ServerError({
+            statusCode: 503,
+            message: 'Track suggestions took too long',
+            cause: error,
+          })
+        throw error
+      }
     }))
   // A tag with subtags is counted over all of them; say how many there are.
   const subtags = await visibleSubtagCounts(

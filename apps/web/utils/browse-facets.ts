@@ -30,6 +30,7 @@ function facetEndpoint(collection: BrowseFacetCollection): {
 }
 
 type FacetOption = z.infer<typeof FilmFilterOptionSchema>
+const FacetUnavailableSchema = z.object({ statusCode: z.literal(503) })
 
 /** The server labels a key in Camelot; show it in the chosen notation. */
 function withKeyLabel(option: FacetOption): FacetOption {
@@ -85,5 +86,14 @@ export function browseFacetOptions(
     // Applied on read, so cached suggestions follow a change of notation.
     select: (options: FacetOption[]) => options.map(withKeyLabel),
     ...clientQueryDefaults,
+    // Let the user change or retry the search after the server's deadline.
+    // Preserve the default retry count for other failures.
+    ...(collection === 'tracks' && !matches
+      ? {
+          retry: (failureCount: number, error: unknown) =>
+            failureCount < 3 &&
+            !FacetUnavailableSchema.safeParse(error).success,
+        }
+      : {}),
   })
 }
