@@ -3,6 +3,7 @@ import app from '@/app'
 import { env } from '@/env'
 import { db } from '@/lib/db'
 import { logApiRequest } from '@/lib/request-log'
+import { publishDeviceChanges } from '@/services/device-feed'
 import { startJobWorker } from '@/services/job-worker'
 
 function fatal(error: unknown): never {
@@ -37,7 +38,11 @@ async function main(): Promise<void> {
   server = serve(
     {
       fetch: (request, bindings) =>
-        logApiRequest(request, () => app.fetch(request, bindings)),
+        logApiRequest(request, () => app.fetch(request, bindings), {
+          deviceFeed: () => {
+            setImmediate(() => void publishDeviceChanges())
+          },
+        }),
       port: env.PORT,
     },
     () => {

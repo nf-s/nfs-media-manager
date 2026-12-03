@@ -33,6 +33,7 @@ interface RequestLogDetails {
 
 type RequestPhase =
   | 'accessCheck'
+  | 'deviceChanges'
   | 'catalogWriteLock'
   | 'ids'
   | 'hydrate'
@@ -94,7 +95,7 @@ interface RequestLogContext {
   localWorkerPollFailure?: LocalWorkerPollFailure
   localWorkerPollRecovery?: LocalWorkerPollRecovery
   recordingOrderRefreshDue?: boolean
-  renderFailures?: DeviceRenderFailures
+  deviceFeedRefreshDue?: boolean
 }
 
 type CatalogFailure =
@@ -145,6 +146,7 @@ type RequestEvent =
         | 'database.recording-order-maintenance'
         | 'database.duplicate-maintenance'
         | 'database.device-feed-maintenance'
+        | 'database.device-feed-on-demand'
         | 'database.browse-search-maintenance'
         | 'database.resource-search-maintenance'
       source?: 'scheduled' | 'browse'
@@ -165,7 +167,6 @@ type RequestEvent =
         catalogFailure?: CatalogFailure
         localWorkerPollFailure?: LocalWorkerPollFailure
         localWorkerPollRecovery?: LocalWorkerPollRecovery
-        renderFailures?: DeviceRenderFailures
       })
   | (SonosDispatch & { event: 'sonos.dispatch' })
   | (SonosDispatch & {
@@ -400,16 +401,9 @@ export function recordRecordingOrderLookup(
   current.recordingOrderRefreshDue = outcome === 'miss' && canRefreshAfterBrowse
 }
 
-/** Adds device feed rows the request could not render to its record. */
-export function recordDeviceRenderFailures(failures: DeviceRenderFailures) {
+export function requestDeviceFeedRefresh() {
   const current = context.getStore()
-  if (!current) return
-  for (const [entity, count] of Object.entries(failures)) {
-    if (!count) continue
-    current.renderFailures ??= {}
-    current.renderFailures[entity] =
-      (current.renderFailures[entity] ?? 0) + count
-  }
+  if (current) current.deviceFeedRefreshDue = true
 }
 
 /** Drizzle calls the hook at execution time, including for prepared statements. */
@@ -448,7 +442,7 @@ export async function measureRequestPhase<T>(
 export async function logApiRequest(
   request: Request,
   respond: () => Response | Promise<Response>,
-  requestRecordingOrderRefresh?: () => void,
+  maintenance?: { recordingOrder?: () => void; deviceFeed?: () => void },
 ) {
   const current: RequestLogContext = {
     details: { requestId: randomUUID(), route: 'unmatched' },
@@ -480,24 +474,23 @@ export async function logApiRequest(
           current.localWorkerPollRecovery && {
             localWorkerPollRecovery: current.localWorkerPollRecovery,
           }),
-        ...(current.renderFailures && {
-          renderFailures: current.renderFailures,
-        }),
         ...(Object.keys(current.phases).length && {
           phases: { ...current.phases },
         }),
       })
     }
   })
-  if (
-    response.ok &&
-    request.method === 'GET' &&
-    current.recordingOrderRefreshDue &&
-    (current.details.route === '/api/v1/tracks/browse-page' ||
-      current.details.route === '/api/v1/tracks/browse-count')
-  ) {
+  if (response.ok && request.method === 'GET') {
+    const route = current.details.route
     try {
-      requestRecordingOrderRefresh?.()
+      if (current.deviceFeedRefreshDue && route === '/api/v1/device/changes')
+        maintenance?.deviceFeed?.()
+      if (
+        current.recordingOrderRefreshDue &&
+        (route === '/api/v1/tracks/browse-page' ||
+          route === '/api/v1/tracks/browse-count')
+      )
+        maintenance?.recordingOrder?.()
     } catch {
       // A best-effort maintenance registration must not change the response.
     }

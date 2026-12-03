@@ -976,8 +976,10 @@ it('refreshes a dirty grouped order on demand without racing maintenance or writ
           setRequestLogRoute(route, request.headers)
           return Response.json((await read()).ids)
         },
-        () => {
-          publication = refreshRecordingBrowseOrderForMaintenance('browse')
+        {
+          recordingOrder: () => {
+            publication = refreshRecordingBrowseOrderForMaintenance('browse')
+          },
         },
       )
       return {

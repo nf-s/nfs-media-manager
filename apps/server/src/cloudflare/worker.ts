@@ -22,6 +22,7 @@ import { generateJsonResponse } from '@/lib/response'
 import { logApiRequest, setRequestLogRoute } from '@/lib/request-log'
 import { getScrapePlugin, listLoadedScrapePlugins } from '@/plugins/registry'
 import { consumeCloudJobMessage } from '@/services/cloud-job-queue'
+import { publishDeviceChanges } from '@/services/device-feed'
 import { withJobDispatchWakeup } from '@/services/job-dispatch-context'
 import { withDispatchStatusReader } from '@/services/dispatch-status'
 import { dispatchQueuedImports, executeQueuedImport } from '@/services/imports'
@@ -308,16 +309,18 @@ export default {
         )
       }
     }
-    return logApiRequest(request, respond, () => {
-      // Yield the response before opening a separate pool for the refresh.
+    const afterResponse = (refresh: () => Promise<unknown>) => {
       ctx?.waitUntil(
         scheduler
           .wait(0)
-          .then(() =>
-            withCloudDatabase(() => runRecordingOrderMaintenance('browse')),
-          )
+          .then(() => withCloudDatabase(refresh))
           .catch(() => undefined),
       )
+    }
+    return logApiRequest(request, respond, {
+      recordingOrder: () =>
+        afterResponse(() => runRecordingOrderMaintenance('browse')),
+      deviceFeed: () => afterResponse(publishDeviceChanges),
     })
   },
   async queue(batch, bindings) {

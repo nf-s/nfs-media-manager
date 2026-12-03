@@ -98,7 +98,7 @@ export type ApiOperationOptions = Partial<
 const getWrites = new Map([
   [
     '/api/v1/device/changes',
-    'May render pending feed rows before returning changes.',
+    'Direct HTTP changes requests can request publication after returning a terminal page. The MCP call reads committed rows.',
   ],
   ['/api/v1/sonos/rooms', 'May persist account references and refresh tokens.'],
   [

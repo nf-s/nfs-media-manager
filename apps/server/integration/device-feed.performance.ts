@@ -1,12 +1,40 @@
+import '@hono/zod-openapi'
 import pg from 'pg'
 import { setTimeout as delay } from 'node:timers/promises'
+import { hashPassword } from 'better-auth/crypto'
 import { beforeAll, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { DEVICE_ROW_VERSION, DeviceEntitySchema } from '@repo/schemas/device'
+import {
+  DEVICE_ROW_VERSION,
+  DeviceChangesResponseSchema,
+  DeviceEntitySchema,
+} from '@repo/schemas/device'
+import { account, user } from '@/schemas/db'
+import { logApiRequest } from '@/lib/request-log'
 import { createTrackPerformanceFixture } from './fixtures/track-performance'
 
-const { name, connection, pool, database, checkBudget } =
+const { name, connection, pool, database, checkBudget, logQuery } =
   createTrackPerformanceFixture()
+
+const authFixture = vi.hoisted(() => ({
+  ownerId: 'device-performance-owner',
+  email: 'device-performance@example.test',
+  origin: 'https://device-performance.example.test',
+}))
+
+vi.mock('@/env', async (importOriginal) => {
+  const { env } = await importOriginal<typeof import('@/env')>()
+  return {
+    env: {
+      ...env,
+      APP_URL: authFixture.origin,
+      AUTH_BASE_URL: authFixture.origin,
+      TRUSTED_ORIGINS: [authFixture.origin],
+      OWNER_USER_ID: authFixture.ownerId,
+      OWNER_EMAIL: authFixture.email,
+    },
+  }
+})
 
 vi.mock('@/lib/db', () => ({
   get db() {
@@ -150,7 +178,7 @@ beforeAll(async () => {
 it('bounds a device changes page and a snapshot page', async () => {
   const { readDeviceChanges, readDeviceSnapshot } =
     await import('@/services/device-feed')
-  await checkBudget('device changes page', 100, 2, async () => {
+  await checkBudget('device changes page', 100, 1, async () => {
     const page = await readDeviceChanges({
       epoch: 'fixture-epoch',
       since: 10_000,
@@ -577,8 +605,9 @@ it('bounds the device triggers of a one-row and a bulk write on each table', asy
   }
 })
 
-it('drains a thousand track marks through changes calls that each answer within the budget', async () => {
-  const { readDeviceChanges } = await import('@/services/device-feed')
+it('drains a thousand track marks through on-demand publication and separate page reads', async () => {
+  const { publishDeviceChanges, readDeviceChanges } =
+    await import('@/services/device-feed')
   const SeqSchema = z.object({ seq: z.coerce.number() })
   const { seq } = SeqSchema.parse(
     (await pool.query('select max(seq) as seq from device_row')).rows[0],
@@ -594,6 +623,7 @@ it('drains a thousand track marks through changes calls that each answer within 
   while (pending) {
     calls += 1
     expect(calls).toBeLessThanOrEqual(20)
+    await publishDeviceChanges()
     const call = performance.now()
     const page = await readDeviceChanges({
       epoch: 'fixture-epoch',
@@ -603,13 +633,11 @@ it('drains a thousand track marks through changes calls that each answer within 
     const ms = performance.now() - call
     times.push(Math.round(ms))
     if (page.reset) throw new Error('The changes were reset')
-    // The 2 second render budget, and one small batch past it.
-    expect(ms, `call ${calls}`).toBeLessThanOrEqual(2_500)
     since = page.seq
     pending = page.pending
   }
   process.stdout.write(
-    `device changes, 1000 track marks drained by ${calls} calls (${times.join(', ')} ms) in ${Math.round(performance.now() - started)} ms\n`,
+    `device changes, 1000 track marks drained by ${calls} publications and reads in ${Math.round(performance.now() - started)} ms; page reads ${times.join(', ')} ms\n`,
   )
   await pool.query("delete from device_row where entity = 'track'")
 })
@@ -714,4 +742,77 @@ it('leaves a timed-out scheduled projection pending and publishes it on the next
   expect(
     (await runDeviceFeedMaintenance({ scheduledTime: Date.now() })).published,
   ).toBe(false)
+})
+
+it('bounds authenticated device changes across empty and populated pages with queued work', async () => {
+  const { default: app } = await import('@/app')
+  const { ownerId, email, origin } = authFixture
+  const password = 'fixture-device-performance-password'
+  await database
+    .insert(user)
+    .values({ id: ownerId, name: 'Owner', email, role: 'admin' })
+  await database.insert(account).values({
+    id: ownerId,
+    userId: ownerId,
+    providerId: 'credential',
+    accountId: ownerId,
+    password: await hashPassword(password),
+    updatedAt: new Date(),
+  })
+  const login = await app.request(`${origin}/api/auth/sign-in/email`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  })
+  expect(login.status).toBe(200)
+  const cookie = login.headers
+    .getSetCookie()
+    .map((value) => value.split(';')[0])
+    .join('; ')
+  const responseSchema = z.object({ data: DeviceChangesResponseSchema })
+  const samples: { shape: string; statements: number; elapsedMs: number }[] = []
+  const { readDeviceFeedState } = await import('@/services/device-feed')
+  const end = (await readDeviceFeedState()).seq
+  for (const queued of [false, true]) {
+    for (const since of [10_000, end]) {
+      await pool.query('delete from device_dirty')
+      if (queued)
+        await pool.query(`insert into device_dirty (entity, id)
+        select 'track', 'track-' || n from generate_series(1, 1000) n`)
+      logQuery.mockClear()
+      const start = performance.now()
+      const request = new Request(
+        `${origin}/api/v1/device/changes?epoch=fixture-epoch&since=${since}&limit=500`,
+        { headers: { cookie } },
+      )
+      const deviceFeed = vi.fn()
+      const response = await logApiRequest(request, () => app.fetch(request), {
+        deviceFeed,
+      })
+      expect(response.status).toBe(200)
+      const { data } = responseSchema.parse(await response.json())
+      samples.push({
+        shape: `${since === 10_000 ? 'populated' : 'empty'}/${queued ? 'backlog' : 'idle'}`,
+        statements: logQuery.mock.calls.length,
+        elapsedMs: Math.round(performance.now() - start),
+      })
+      if (data.reset) throw new Error('The changes were reset')
+      expect(data.pending).toBe(queued)
+      expect(data.seq).toBe(since === 10_000 ? 10_500 : since)
+      expect(data.hasMore).toBe(since === 10_000)
+      expect(data.rows.map((row) => row.seq)).toEqual(
+        since === 10_000
+          ? Array.from({ length: 500 }, (_, offset) => since + offset + 1)
+          : [],
+      )
+      expect(deviceFeed).toHaveBeenCalledTimes(Number(queued && !data.hasMore))
+      expect(logQuery.mock.calls.length).toBeLessThanOrEqual(3)
+      const { rows } = await pool.query(
+        'select count(*)::int as count from device_dirty',
+      )
+      expect(rows).toEqual([{ count: queued ? 1000 : 0 }])
+    }
+  }
+  process.stdout.write(`authenticated changes: ${JSON.stringify(samples)}\n`)
+  await pool.query('delete from device_dirty')
 })

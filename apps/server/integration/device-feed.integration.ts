@@ -26,10 +26,12 @@ import {
   type DeviceRow,
 } from '@repo/schemas/device'
 import { env } from '@/env'
+import { logApiRequest } from '@/lib/request-log'
 import * as schema from '@/schemas/db'
 import { createApiKey, createDeviceApiKey } from '@/services/api-keys'
 import {
   pruneDeviceTombstones,
+  publishDeviceChanges,
   readDeviceChanges,
   refreshDeviceFeedForMaintenance,
   renderDirtyDeviceRows,
@@ -171,14 +173,23 @@ async function snapshotPage(query: Record<string, string | number>) {
     .parse(await response.json()).data
 }
 
-async function changesPage(query: Record<string, string | number>) {
+async function changesPage(
+  query: Record<string, string | number>,
+  deviceFeed?: () => void,
+) {
   const params = new URLSearchParams(
     Object.entries(query).map(([key, value]) => [key, String(value)]),
   )
-  const response = await request(
-    `/api/v1/device/changes?${params}`,
-    bearer(deviceKey),
+  const { default: app } = await import('@/app')
+  const read = new Request(
+    new URL(`/api/v1/device/changes?${params}`, origin),
+    {
+      headers: bearer(deviceKey),
+    },
   )
+  const response = await logApiRequest(read, () => app.fetch(read), {
+    deviceFeed,
+  })
   expect(response.status).toBe(200)
   return z
     .object({ data: DeviceChangesResponseSchema })
@@ -537,7 +548,7 @@ describe('device feed', () => {
     )
   })
 
-  it('pages changes, renders marks first and says when marks remain', async () => {
+  it('pages committed changes and requests publication when marks remain', async () => {
     const stub = stubRenderer()
     setDeviceFeedRenderer(stub.renderer)
     for (let n = 1; n <= 10; n += 1)
@@ -581,6 +592,13 @@ describe('device feed', () => {
       holder.release()
     }
 
+    let publication: Promise<void> | undefined
+    const pending = await changesPage({ epoch, since: rest.seq }, () => {
+      publication = publishDeviceChanges(stub.renderer)
+    })
+    expect(pending).toMatchObject({ pending: true, hasMore: false, rows: [] })
+    expect(publication).toBeDefined()
+    await publication
     const rendered = await changesPage({ epoch, since: rest.seq })
     expect(rendered).toMatchObject({ pending: false, hasMore: false })
     if (rendered.reset) throw new Error('The changes were reset')
@@ -596,10 +614,7 @@ describe('device feed', () => {
       stub.set('album_plays', fixtureId(n), plays(...times))
     await sweepAll(stub.renderer)
     const { epoch } = await feedState()
-    const page = await readDeviceChanges(
-      { epoch, since: 0, limit: 8 },
-      stub.renderer,
-    )
+    const page = await readDeviceChanges({ epoch, since: 0, limit: 8 })
     if (page.reset) throw new Error('The changes were reset')
     // Each payload is about 0.7 MB; a page stops before 4 MB.
     expect(page.rows.length).toBeGreaterThan(1)
@@ -645,31 +660,32 @@ describe('device feed', () => {
     })
   })
 
-  it('tells a device to reset when the feed restarts after the state a request read', async () => {
+  it('reads the old page until a feed restart commits and then resets', async () => {
     const stub = stubRenderer()
     stub.set('album_plays', 'album-1', plays(1))
     stub.set('album_plays', 'album-2', plays(2))
     await sweepAll(stub.renderer)
     const before = await feedState()
-    // While the request renders a mark, the feed starts again from nothing
-    // and its new rows are numbered after the device's sequence.
-    stub.set('album_plays', 'album-2', plays(2, 20))
-    await mark('album_plays', 'album-2')
-    stub.hooks.beforeRender = async () => {
-      stub.hooks.beforeRender = undefined
-      await pool.query(`update device_feed_state set epoch = 'fixture-restarted',
+    const restart = await pool.connect()
+    try {
+      await restart.query('begin')
+      await restart.query(`update device_feed_state set epoch = 'fixture-restarted',
           min_seq = (select max(seq) from device_row);
         delete from device_row`)
+      expect(
+        await changesPage({ epoch: before.epoch, since: 0 }),
+      ).toMatchObject({ reset: false, seq: before.seq })
+      await restart.query('commit')
+    } finally {
+      await restart.query('rollback')
+      restart.release()
     }
     expect(
-      await readDeviceChanges(
-        { epoch: before.epoch, since: before.seq, limit: 100 },
-        stub.renderer,
-      ),
+      await changesPage({ epoch: before.epoch, since: before.seq }),
     ).toEqual({ reset: true })
   })
 
-  it('tells a device to reset when tombstones past its sequence are pruned after the state a request read', async () => {
+  it('reads a tombstone until its prune commits and then resets the old cursor', async () => {
     const stub = stubRenderer()
     stub.set('album_plays', 'album-1', plays(1))
     stub.set('album_plays', 'album-2', plays(2))
@@ -681,19 +697,22 @@ describe('device feed', () => {
       wait: true,
       deadline: later(),
     })
-    // While the request renders a mark, the tombstone the device has not
-    // read is pruned and `minSeq` passes its sequence.
-    stub.set('album_plays', 'album-2', plays(2, 20))
-    await mark('album_plays', 'album-2')
-    stub.hooks.beforeRender = async () => {
-      stub.hooks.beforeRender = undefined
-      await pool.query(`update device_feed_state
+    const prune = await pool.connect()
+    try {
+      await prune.query('begin')
+      await prune.query(`update device_feed_state
           set min_seq = (select max(seq) from device_row where deleted);
         delete from device_row where deleted`)
+      expect(await changesPage({ epoch, since })).toMatchObject({
+        reset: false,
+        rows: [{ id: 'album-1', deleted: true }],
+      })
+      await prune.query('commit')
+    } finally {
+      await prune.query('rollback')
+      prune.release()
     }
-    expect(
-      await readDeviceChanges({ epoch, since, limit: 100 }, stub.renderer),
-    ).toEqual({ reset: true })
+    expect(await changesPage({ epoch, since })).toEqual({ reset: true })
     expect((await feedState()).minSeq).toBeGreaterThan(since)
   })
 
@@ -711,6 +730,7 @@ describe('device feed', () => {
       stub.set('album_plays', id, plays(n, 100))
     stub.failing.add(fixtureId(3))
     await mark('album_plays', ...ids)
+    await publishDeviceChanges(stub.renderer)
     const page = await changesPage({ epoch, since: seq })
     expect(page).toMatchObject({ reset: false, pending: false })
     if (page.reset) throw new Error('The changes were reset')
@@ -794,11 +814,12 @@ describe('device feed', () => {
       stub.set('album_plays', id, plays(n, 100))
     stub.failing.add(fixtureId(2))
     await mark('album_plays', ...ids)
-    // The first render fails after the two seconds `changes` renders for.
+    // The first render fails after the on-demand publisher's two seconds.
     stub.hooks.beforeRender = async () => {
       stub.hooks.beforeRender = undefined
       await new Promise((resolve) => setTimeout(resolve, 2_100))
     }
+    await publishDeviceChanges(stub.renderer)
     const page = await changesPage({ epoch, since: seq })
     expect(page).toMatchObject({ reset: false, rows: [], pending: true })
     expect(await storedRows()).toEqual(before)
@@ -858,7 +879,7 @@ describe('device feed', () => {
     ).toEqual({ reset: true })
   })
 
-  it('drains a backlog of marks through changes calls that each answer within the budget', async () => {
+  it('drains a backlog through on-demand publication and separate changes pages', async () => {
     const stub = stubRenderer()
     setDeviceFeedRenderer(stub.renderer)
     const count = 1000
@@ -873,7 +894,7 @@ describe('device feed', () => {
       [ids],
     )
     // 15 ms a row: a batch of 200 renders for 3 seconds, past the 2 second
-    // budget of `changes`.
+    // budget of on-demand publication.
     stub.hooks.beforeRender = (renderIds) =>
       new Promise((resolve) => setTimeout(resolve, 15 * renderIds.length))
     const seen = new Set<string>()
@@ -883,6 +904,7 @@ describe('device feed', () => {
     while (pending) {
       calls += 1
       expect(calls).toBeLessThanOrEqual(15)
+      await publishDeviceChanges(stub.renderer)
       const started = Date.now()
       const page = await changesPage({ epoch, since, limit: 2000 })
       const elapsed = Date.now() - started
@@ -890,7 +912,7 @@ describe('device feed', () => {
       expect(elapsed, `call ${calls}`).toBeLessThanOrEqual(2_400)
       expect(
         page.rows.length,
-        `call ${calls} renders some marks`,
+        `publication ${calls} supplies rows`,
       ).toBeGreaterThan(0)
       for (const row of page.rows) seen.add(row.id)
       since = page.seq
@@ -899,7 +921,7 @@ describe('device feed', () => {
     expect(seen.size).toBe(count)
     expect(await markCount()).toBe(0)
     process.stdout.write(
-      `device feed, ${count} marks drained by ${calls} changes calls\n`,
+      `device feed, ${count} marks drained by ${calls} publications and reads\n`,
     )
   })
 
@@ -1179,12 +1201,9 @@ describe('device feed', () => {
       const running = runDeviceFeedMaintenance({ renderer: stub.renderer })
       await held
       try {
-        // `changes` only tries the lock, so it answers at once.
+        // The page read does not contend for the publication lock.
         const asked = performance.now()
-        const page = await readDeviceChanges(
-          { epoch, since: seq, limit: 100 },
-          stub.renderer,
-        )
+        const page = await readDeviceChanges({ epoch, since: seq, limit: 100 })
         expect(performance.now() - asked).toBeLessThan(1_000)
         expect(page).toMatchObject({ reset: false, rows: [], pending: true })
         // A write's trigger marks its row without waiting for the lock.
@@ -1465,10 +1484,7 @@ describe('device feed', () => {
 
     async function reader() {
       while (writing) {
-        const page = await readDeviceChanges(
-          { epoch, since, limit: 50 },
-          stub.renderer,
-        )
+        const page = await readDeviceChanges({ epoch, since, limit: 50 })
         if (page.reset) throw new Error('The changes were reset')
         apply(copy, page.rows)
         since = page.seq
@@ -1500,10 +1516,7 @@ describe('device feed', () => {
     writing = false
     await reading
     for (;;) {
-      const page = await readDeviceChanges(
-        { epoch, since, limit: 500 },
-        stub.renderer,
-      )
+      const page = await readDeviceChanges({ epoch, since, limit: 500 })
       if (page.reset) throw new Error('The changes were reset')
       apply(copy, page.rows)
       since = page.seq

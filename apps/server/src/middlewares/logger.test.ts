@@ -12,7 +12,7 @@ import {
   logApiRequest,
   measureCatalogWriteLock,
   measureRequestPhase,
-  recordDeviceRenderFailures,
+  requestDeviceFeedRefresh,
   recordRecordingOrderLookup,
   requestQueryLogger,
   setPlaybackLogRole,
@@ -162,21 +162,24 @@ it.each([
   ])
 })
 
-it('counts the device feed rows a request could not render, by entity', async () => {
+it('registers device publication after recording the successful read', async () => {
   const info = vi.spyOn(console, 'info').mockImplementation(() => {})
-  await logApiRequest(new Request('https://fixture.invalid'), async () => {
-    recordDeviceRenderFailures({ track: 1 })
-    recordDeviceRenderFailures({ track: 1, album_plays: 1, artist: 0 })
-    return new Response(null, { status: 200 })
-  })
-  const FailuresSchema = z.object({
-    renderFailures: z.record(z.string(), z.number()),
-  })
-  expect(
-    info.mock.calls.map(
-      ([line]) => FailuresSchema.parse(JSON.parse(line)).renderFailures,
-    ),
-  ).toEqual([{ track: 2, album_plays: 1 }])
+  const request = new Request('https://fixture.invalid/api/v1/device/changes')
+  const deviceFeed = vi.fn()
+  await logApiRequest(
+    request,
+    () => {
+      setRequestLogRoute('/api/v1/device/changes', request.headers)
+      requestDeviceFeedRefresh()
+      return new Response(null, { status: 200 })
+    },
+    { deviceFeed },
+  )
+  expect(info).toHaveBeenCalledOnce()
+  expect(deviceFeed).toHaveBeenCalledOnce()
+  expect(info.mock.invocationCallOrder[0]).toBeLessThan(
+    deviceFeed.mock.invocationCallOrder[0],
+  )
 })
 
 it('counts Drizzle executions and phases separately across concurrent requests', async () => {
@@ -490,7 +493,7 @@ it.each([
           recordRecordingOrderLookup('miss', due)
           return new Response(null, { status })
         }),
-      requestRefresh,
+      { recordingOrder: requestRefresh },
     )
 
     expect(response.status).toBe(status)
@@ -520,7 +523,7 @@ it('returns the completed response when maintenance registration throws', async 
         recordRecordingOrderLookup('miss', true)
         return response
       },
-      refresh,
+      { recordingOrder: refresh },
     ),
   ).toBe(response)
   expect(refresh).toHaveBeenCalledOnce()

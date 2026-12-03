@@ -24,6 +24,10 @@ import {
   validationErrorResponse,
 } from '@/lib/openapi'
 import { generateJsonResponse } from '@/lib/response'
+import {
+  measureRequestPhase,
+  requestDeviceFeedRefresh,
+} from '@/lib/request-log'
 import { authMiddleware, requireOwnerUser } from '@/middlewares/auth'
 import {
   readDeviceChanges,
@@ -205,8 +209,13 @@ device.openapi(
       422: validationErrorResponse,
     },
   }),
-  async (c) =>
-    generateJsonResponse(c, await readDeviceChanges(c.req.valid('query')), 200),
+  async (c) => {
+    const page = await measureRequestPhase('deviceChanges', () =>
+      readDeviceChanges(c.req.valid('query')),
+    )
+    if (!page.reset && page.pending && !page.hasMore) requestDeviceFeedRefresh()
+    return generateJsonResponse(c, page, 200)
+  },
 )
 
 export default device

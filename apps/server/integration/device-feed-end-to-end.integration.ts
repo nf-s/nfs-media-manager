@@ -176,6 +176,8 @@ async function feedState() {
 
 /** Every row and tombstone after `since`, through the route. */
 async function changesSince(since: number) {
+  const { publishDeviceChanges } = await import('@/services/device-feed')
+  await publishDeviceChanges()
   const rows: DeviceRow[] = []
   let cursor = since
   for (;;) {

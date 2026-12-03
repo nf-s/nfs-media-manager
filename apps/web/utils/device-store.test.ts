@@ -16,6 +16,7 @@ import {
 } from './device-store/bootstrap'
 import {
   createDeviceController,
+  PENDING_RETRY_MS,
   READ_TIMEOUT_MS,
   START_WAIT_MS,
   type DeviceStoreHost,
@@ -558,6 +559,31 @@ test('Refresh syncs before reloading, and a failed sync sends reads to the API',
   assert.equal(calls.length, 1)
   host.nextSync = async () => synced
   await controller.syncBeforeRefresh()
+  await fetchApiData('', countPath, CountSchema)
+  assert.deepEqual(host.reads, [countPath])
+})
+
+test('Refresh uses the API while publication is pending and retries the device copy', async (t) => {
+  const calls = mockApi(t)
+  const host = fakeHost()
+  const { controller } = await startController(t, host)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  host.nextSync = async () => ({ ...synced, pending: true })
+  await controller.syncBeforeRefresh()
+  await fetchApiData('', countPath, CountSchema)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(host.reads, [])
+
+  t.mock.timers.tick(PENDING_RETRY_MS)
+  await settle()
+  assert.equal(host.syncs, 3)
+  host.nextSync = async () => synced
+  t.mock.timers.tick(PENDING_RETRY_MS)
+  await settle()
+  assert.equal(host.syncs, 3)
+  t.mock.timers.tick(PENDING_RETRY_MS)
+  await settle()
+  assert.equal(host.syncs, 4)
   await fetchApiData('', countPath, CountSchema)
   assert.deepEqual(host.reads, [countPath])
 })

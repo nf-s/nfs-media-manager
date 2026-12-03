@@ -13,9 +13,8 @@ import {
   type DeviceSnapshotQuery,
   type DeviceSnapshotResponse,
 } from '@repo/schemas/device'
-import { canReadDatabaseWithoutCache } from '@/lib/database-read-cache'
 import { db } from '@/lib/db'
-import { recordDeviceRenderFailures } from '@/lib/request-log'
+import { writeRequestLog } from '@/lib/request-log'
 import {
   deviceRowHash,
   groupDeviceMarks,
@@ -72,7 +71,7 @@ const sweepRowsPerRun = 20_000
  * maintenance run until it completes.
  */
 export const SWEEP_REST_HOURS = 24
-/** Rendering before `changes` answers; the device is told when marks remain. */
+/** Opportunistic rendering after `changes` answers. */
 const changesRenderBudgetMs = 2_000
 /** Within the five-minute maintenance invocation. */
 const maintenanceRenderBudgetMs = 15_000
@@ -478,7 +477,7 @@ async function renderDirtyBatch(
   options: { wait: boolean; deadline: number; limit: number },
 ) {
   return withFeedLock(options, async (tx) => {
-    const reader = options.wait ? tx : undefined
+    const reader = tx
     const failed: DeviceRenderFailures = {}
     if (!isCurrent(await readStoredState(tx)))
       return { read: 0, rendered: 0, written: 0, failed, remaining: false }
@@ -561,7 +560,7 @@ async function renderMarks(
       ...options,
       limit: size,
     }).catch((error: unknown) => {
-      interruption = options.wait ? databaseInterruption(error) : undefined
+      interruption = databaseInterruption(error)
       if (!interruption) throw error
       return undefined
     })
@@ -992,7 +991,7 @@ function needsReset(
  * so a restart or a prune lands wholly before or after the page.
  * `hasMore` says the rows read went past the page.
  */
-async function readPage(where: SQL, limit: number) {
+async function readPage(where: SQL, limit: number, validState = sql`true`) {
   const result = await db.execute(sql`
     with state as (
       select s.epoch, s.row_version, s.min_seq, ${pendingMarks} as pending
@@ -1003,7 +1002,8 @@ async function readPage(where: SQL, limit: number) {
           sum(size) over (order by seq) - size as before
         from (
           select entity, id, seq, deleted, payload, size from device_row
-          where ${where} order by seq limit ${limit + 1}
+          where ${where} and exists (select 1 from state where ${validState})
+          order by seq limit ${limit + 1}
         ) page
       ) sized
       where before < ${pageByteBudget}
@@ -1045,36 +1045,20 @@ export async function readDeviceSnapshot(
 
 /**
  * Rows and tombstones of every entity after `since`, in `seq` order
- * (DEVICE-07). Marked rows are rendered first, within a time budget, when no
- * other writer is rendering; `pending` says marks remain. The page is
- * checked against the state it was read in, so a device whose epoch ended
- * or whose tombstones were pruned meanwhile is told to reset.
+ * (DEVICE-07). `pending` says marks remain. The page and its reset check
+ * use the same snapshot, including when a restart or prune runs concurrently.
  */
 export async function readDeviceChanges(
   query: DeviceChangesQuery,
-  renderer: DeviceFeedRenderer = configuredRenderer,
 ): Promise<DeviceChangesResponse> {
-  const resets = (
-    state: Pick<StoredState, 'epoch' | 'row_version' | 'min_seq'>,
-  ) => needsReset(state, query.epoch) || query.since < state.min_seq
-  const state = await readStoredState()
-  if (resets(state)) return { reset: true }
-  if (state.pending) {
-    try {
-      const render = await renderDirtyDeviceRows(renderer, {
-        wait: false,
-        deadline: Date.now() + changesRenderBudgetMs,
-        limit: requestMarkBatch,
-        first: requestFirstMarkBatch,
-      })
-      recordDeviceRenderFailures(render.failed)
-    } catch (error) {
-      // A timeout leaves the marks to maintenance; the page still answers.
-      if (!canReadDatabaseWithoutCache(error)) throw error
-    }
-  }
-  const page = await readPage(sql`seq > ${query.since}`, query.limit)
-  if (resets(page.state)) return { reset: true }
+  const page = await readPage(
+    sql`seq > ${query.since}`,
+    query.limit,
+    sql`epoch = ${query.epoch} and row_version = ${DEVICE_ROW_VERSION}
+      and min_seq <= ${query.since}`,
+  )
+  if (needsReset(page.state, query.epoch) || query.since < page.state.min_seq)
+    return { reset: true }
   const rows = page.rows.map((row) => DeviceRowSchema.parse(row))
   return {
     reset: false,
@@ -1082,5 +1066,40 @@ export async function readDeviceChanges(
     seq: rows.at(-1)?.seq ?? query.since,
     hasMore: page.hasMore,
     pending: page.state.pending,
+  }
+}
+
+/** Gives pending marks a short render opportunity after a terminal page. */
+export async function publishDeviceChanges(
+  renderer: DeviceFeedRenderer = configuredRenderer,
+) {
+  const started = performance.now()
+  try {
+    const result = await renderMarks(renderer, {
+      wait: false,
+      deadline: Date.now() + changesRenderBudgetMs,
+      limit: requestMarkBatch,
+      first: requestFirstMarkBatch,
+    })
+    writeRequestLog({
+      event: 'database.device-feed-on-demand',
+      outcome: result.written
+        ? 'published'
+        : result.interruption
+          ? 'deferred'
+          : 'skipped',
+      durationMs: performance.now() - started,
+      rowsWritten: result.written,
+      ...(result.interruption && { interruption: result.interruption }),
+      ...(Object.keys(result.failed).length > 0 && {
+        renderFailures: result.failed,
+      }),
+    })
+  } catch {
+    writeRequestLog({
+      event: 'database.device-feed-on-demand',
+      outcome: 'failed',
+      durationMs: performance.now() - started,
+    })
   }
 }

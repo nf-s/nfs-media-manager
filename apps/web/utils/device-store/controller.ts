@@ -12,7 +12,7 @@ export const START_WAIT_MS = 1_500
 /** The first retry after a failed sync; each further failure doubles it. */
 export const RETRY_BASE_MS = 2_000
 export const RETRY_MAX_MS = 5 * 60_000
-/** The first retry while the server still has marks to render after a write. */
+/** The first retry while the server still has marks to render. */
 export const PENDING_RETRY_MS = 500
 /** Refresh waits this long for its sync before reading from the API. */
 export const REFRESH_SYNC_TIMEOUT_MS = 10_000
@@ -182,6 +182,7 @@ export function createDeviceController(
   let caughtUpGeneration = 0
   let refreshBehind = false
   let failures = 0
+  let pendingRetryMs = PENDING_RETRY_MS
   let running: Promise<void> | undefined
   let again: (Deferred<boolean> & { reasons: Set<SyncReason> }) | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
@@ -250,7 +251,8 @@ export function createDeviceController(
         verified = true
         failures = 0
         lastFailure = undefined
-        refreshBehind = false
+        refreshBehind =
+          outcome.pending && (refreshBehind || reasons.has('refresh'))
         syncedAt = now()
         if (!outcome.pending && pendingWrites === 0)
           caughtUpGeneration = generation
@@ -264,11 +266,12 @@ export function createDeviceController(
           options.refreshLibraryQueries()
         publishReady()
         openGate()
-        if (outcome.pending && behind()) {
-          failures += 1
-          scheduleRetry(
-            Math.min(PENDING_RETRY_MS * 2 ** (failures - 1), RETRY_MAX_MS),
-          )
+        if (outcome.pending) {
+          if (outcome.rowsApplied > 0) pendingRetryMs = PENDING_RETRY_MS
+          scheduleRetry(pendingRetryMs)
+          pendingRetryMs = Math.min(pendingRetryMs * 2, RETRY_MAX_MS)
+        } else {
+          pendingRetryMs = PENDING_RETRY_MS
         }
         return true
       }
