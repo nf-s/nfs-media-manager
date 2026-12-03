@@ -290,6 +290,11 @@ publish_api() (
         break
       fi
     done
+    # Any other Cloudflare error code. Digits only, so nothing private.
+    if [[ $category == unclassified ]]; then
+      code="$(grep -oE '\[code: [0-9]{1,6}\]' "$output" | head -n 1 | tr -cd '0-9' || true)"
+      [[ -z $code ]] || category="Cloudflare error $code"
+    fi
   fi
   fail "API Worker deployment$binding failed ($category). Private output withheld."
 )

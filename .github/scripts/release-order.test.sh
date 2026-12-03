@@ -142,6 +142,7 @@ expect_private_failure() {
 
 expect_private_failure 'Script startup exceeded CPU time limit [code: 10021]' 'startup CPU limit'
 expect_private_failure 'A resource could not be resolved [code: 10056]' 'Cloudflare error 10056'
+expect_private_failure 'A binding was refused [code: 12345]' 'Cloudflare error 12345'
 expect_private_failure 'An unexpected exception occurred' 'unclassified'
 
 if ((failures > 0)); then
