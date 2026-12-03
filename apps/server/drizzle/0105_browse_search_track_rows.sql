@@ -52,12 +52,12 @@ SET LOCAL lock_timeout = '5s';--> statement-breakpoint
 -- That mark must not be rendered before both writes commit. A trigger with
 -- rows takes a shared transaction lock on the writes key
 -- (hashtextextended(<schema> || ':browse_search_writes', 0)) before reading
--- anything, and the render takes it exclusively without waiting in each
--- batch, skipping the batch when it is held. So a batch runs only when every
--- transaction whose trigger has run has committed or rolled back. A trigger
--- that runs during a batch waits for it, then reads in a new snapshot (at
--- READ COMMITTED) that includes everything the batch read. Writers never wait
--- for each other. A trigger at REPEATABLE READ or SERIALIZABLE reads in its
+-- anything, and the render takes it exclusively in each batch, waiting
+-- briefly and skipping the batch when the wait ends. So a batch runs only
+-- when every transaction whose trigger has run has committed or rolled back.
+-- A trigger that runs while a batch waits or renders waits for it, then
+-- reads in a new snapshot (at READ COMMITTED) that includes everything the
+-- batch read. Writers hold the key together. A trigger at REPEATABLE READ or SERIALIZABLE reads in its
 -- transaction's snapshot, which can predate a batch: the sweep corrects that.
 CREATE OR REPLACE FUNCTION mark_browse_search_dirty() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET jit = off

@@ -921,7 +921,7 @@ describe('render', () => {
     marksAndRenders(write, marked),
   )
 
-  it('leaves the marks while a write is in flight and renders them after it commits', async () => {
+  it('leaves the marks while a write stays in flight past the wait and renders them after it commits', async () => {
     const writer = await catalogue.pool.connect()
     let during: Awaited<ReturnType<typeof drainBrowseSearchMarks>>
     try {
@@ -932,7 +932,10 @@ describe('render', () => {
       await writer.query(
         `update media_item set title = 'Quartzline Noon' where id = 'case-edition'`,
       )
+      const started = performance.now()
       during = await drainBrowseSearchMarks(database, drainAll)
+      // The batch waited for the writer before skipping.
+      expect(performance.now() - started).toBeGreaterThanOrEqual(200)
       expect(await markedIds()).toEqual(['case-artist'])
       await writer.query('commit')
     } finally {
@@ -1145,6 +1148,90 @@ describe('writes concurrent with a render', () => {
         ])
       },
     ))
+
+  const pause = (ms: number) =>
+    new Promise((resolve) => setTimeout(resolve, ms))
+  const renameAlbum = sql`update media_item set title = 'Race Album Renamed' where id = 'race-album-b'`
+
+  it('renders between writers whose transactions overlap', async () =>
+    withRaceItems(twoAlbumsAndATrack, async () => {
+      await database.execute(renameAlbum)
+      const writers = [
+        await catalogue.pool.connect(),
+        await catalogue.pool.connect(),
+      ]
+      let writing = true
+      // Each writer keeps a 300 ms transaction open, one starting 150 ms
+      // after the other, so one is always in flight.
+      const write = async (index: number) => {
+        const writer = writers[index]
+        if (!writer) return
+        await pause(150 * index)
+        while (writing) {
+          await writer.query('begin')
+          await writer.query(`update media_item set title = title
+            where id = ${index === 0 ? "'race-album-a'" : "'race-track'"}`)
+          await pause(300)
+          await writer.query('commit')
+        }
+      }
+      const running = [write(0), write(1)]
+      let rendered = 0
+      try {
+        await pause(400)
+        const started = performance.now()
+        while (rendered === 0 && performance.now() - started < 5000)
+          rendered += (await drainBrowseSearchMarks(database, drainAll))
+            .rendered
+      } finally {
+        writing = false
+        await Promise.all(running)
+        for (const writer of writers) writer.release()
+      }
+      expect(rendered).toBeGreaterThan(0)
+      expect(await values('race-album-b', 'title')).toEqual([
+        'Race Album Renamed',
+      ])
+    }))
+
+  it("does not hold a writer's later statement behind a batch waiting for it", async () =>
+    withRaceItems(twoAlbumsAndATrack, async () => {
+      await database.execute(renameAlbum)
+      const writer = await catalogue.pool.connect()
+      let laterMs = Infinity
+      let batchStillWaiting = 0
+      try {
+        await writer.query('begin')
+        await writer.query(
+          `update media_item set title = 'Race Song Two' where id = 'race-track'`,
+        )
+        const drained = drainBrowseSearchMarks(database, drainAll)
+        await waitingOn('advisory')
+        const started = performance.now()
+        await writer.query(
+          `update media_item set title = 'Race Album Three' where id = 'race-album-a'`,
+        )
+        laterMs = performance.now() - started
+        batchStillWaiting =
+          await countOf(sql`select count(*) from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`)
+        await writer.query('commit')
+        await drained
+      } finally {
+        await writer.query('rollback')
+        writer.release()
+      }
+      expect(laterMs).toBeLessThan(100)
+      expect(batchStillWaiting).toBe(1)
+      await drainBrowseSearchMarks(database, drainAll)
+      expect(await checkBrowseSearchDrift(database)).toMatchObject({
+        markedItems: 0,
+        unmarkedDrift: 0,
+      })
+      expect(await values('race-album-a', 'title')).toEqual([
+        'Race Album Three',
+      ])
+    }))
 })
 
 describe('cost', () => {
@@ -1361,15 +1448,15 @@ describe('cost', () => {
     }
   }
 
-  // Statements per batch of 1,000 marks: begin, the lock, the render of the
-  // batch and commit; one more lock statement ends a drain whose last batch
-  // was full. Render blocks are those of the first batch: measured 102 for
-  // 1 mark, 11,581 for 200 and 65,464 for a batch of 1,000.
+  // Statements per batch of 400 marks: begin, the lock, the writes lock, the
+  // render of the batch and commit; begin, the lock and commit end a drain
+  // whose last batch was full. Render blocks are those of the first batch:
+  // measured 102 for 1 mark, 11,581 for 200 and 35,662 for a batch of 400.
   it.each<[MarkSet, number, number]>([
     ['none', 3, 0],
-    ['one', 4, 250],
-    ['owned200', 4, 15_000],
-    ['scale5000', 52, 100_000],
+    ['one', 5, 250],
+    ['owned200', 5, 15_000],
+    ['scale5000', 65, 100_000],
   ])(
     'drains the %s marks in at most %i statements',
     async (set, maxStatements, maxRenderBlocks) => {
@@ -1538,11 +1625,11 @@ describe('cost', () => {
     )
 
     // Measured first renders: 221 blocks for 1 mark, 29,775 for 200 and
-    // 102,846 for a batch of 1,000.
+    // 48,414 for a batch of 400.
     it.each<[TrackMarkSet, number, number]>([
-      ['one', 4, 400],
-      ['tracks200', 4, 35_000],
-      ['heavyArtist5000', 52, 150_000],
+      ['one', 5, 400],
+      ['tracks200', 5, 35_000],
+      ['heavyArtist5000', 65, 150_000],
     ])(
       'drains the %s marked tracks in at most %i statements',
       async (set, maxStatements, maxRenderBlocks) => {

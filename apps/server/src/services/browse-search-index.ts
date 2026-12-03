@@ -16,13 +16,15 @@ import {
  * advisory lock. Shaped like the resource search index
  * (resource-search-index.ts).
  *
- * Each batch also takes the writes lock exclusively without waiting, and
- * skips when a writer holds it: the triggers take it shared before finding
- * the items a write marks and keep it until their transaction ends. A batch
- * therefore never runs between the commits of two writes that each mark what
- * the other changes, and a trigger that runs during a batch waits for it and
- * then reads what the batch read (mark_browse_search_dirty in
- * 0105_browse_search_track_rows.sql).
+ * Each batch also takes the writes lock exclusively, waiting at most
+ * `writersWaitMs`, and skips when that wait ends: the triggers take it shared
+ * before finding the items a write marks and keep it until their transaction
+ * ends. A batch therefore never runs between the commits of two writes that
+ * each mark what the other changes, and a trigger that runs during a batch,
+ * or while the batch waits, waits for it and then reads what the batch read
+ * (mark_browse_search_dirty in 0105_browse_search_track_rows.sql). The wait
+ * lets a batch through between overlapping writers: new writers queue behind
+ * the waiting batch instead of keeping the lock held without a gap.
  */
 
 type Database = typeof db
@@ -30,13 +32,18 @@ type Reader = Pick<Database, 'execute'>
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
 
 /**
- * Marks read per drain batch, so at most this many items are rendered at
- * once. A write waits for the batch it meets: 1,000 marked synthetic albums
- * took about a second, 400 about a quarter of one.
+ * Marks read per drain batch, and IDs listed per sweep batch, so at most this
+ * many items are rendered at once. A write waits for the batch it meets:
+ * 1,000 marked synthetic albums took about a second, 400 about a quarter of
+ * one.
  */
 const drainMarkBatch = 400
-/** IDs listed per sweep batch. */
-const sweepBatch = 1000
+const sweepBatch = 400
+/**
+ * How long a batch waits for writers to end. A write that starts meanwhile
+ * waits behind the batch, so a writer waits at most this plus one batch.
+ */
+const writersWaitMs = 250
 /**
  * Unmarked library items compared per drift check statement, so that a
  * library of tens of thousands of tracks is derived a range of IDs at a time.
@@ -55,10 +62,11 @@ const maintenanceSweepRows = 20_000
 /** The statement and lock budget of a rebuild. */
 const rebuildBudgetMs = 60 * 60 * 1000
 /**
- * A rebuild that finds writes in flight tries again after this pause, and
- * fails once it has made no progress for `rebuildWritesWaitMs`.
+ * A rebuild that finds writes in flight tries again after this pause, so a
+ * writer kept open does not hold every other writer back in turn, and fails
+ * once it has made no progress for `rebuildWritesWaitMs`.
  */
-const rebuildWritesPauseMs = 250
+const rebuildWritesPauseMs = 2000
 const rebuildWritesWaitMs = 10 * 60 * 1000
 
 /** Serialises drains and sweeps. */
@@ -87,11 +95,8 @@ const RenderRowSchema = z.object({
   removed: count,
   added: count,
 })
-const LockRowSchema = z.object({
-  locked: z.boolean(),
-  writes_settled: z.boolean(),
-  pending: z.boolean(),
-})
+const LockRowSchema = z.object({ locked: z.boolean(), pending: z.boolean() })
+const LockTimeoutSchema = z.object({ code: z.literal('55P03') })
 const SweepStateSchema = z.object({
   sweep_after: z.string().nullable(),
   sweep_due: z.boolean(),
@@ -189,41 +194,61 @@ export async function renderBrowseSearchRows(
   return { items, removed, added }
 }
 
+/** A lock wait ended by `lock_timeout`. */
+const isLockTimeout = (error: unknown) =>
+  LockTimeoutSchema.safeParse(error).success ||
+  (error instanceof Error && LockTimeoutSchema.safeParse(error.cause).success)
+
 /**
  * Runs `work` in a transaction holding the stored rows' lock and the writes
  * lock, with lock and statement timeouts ending at `deadline`. Without
- * `wait`, a held rows lock skips the work; a held writes lock always does,
- * since waiting for it would queue every writer behind this transaction.
- * `work` runs in later statements, so at READ COMMITTED it reads a snapshot
- * taken once both are held. Undefined when the work was skipped;
- * `writersInFlight` says a writer held the writes lock, and `pending` whether
- * marks were waiting.
+ * `wait`, a held rows lock skips the work. The writes lock is waited for at
+ * most `writersWaitMs`, and the work is skipped when that wait ends; with
+ * `onlyWhenPending` it is not taken, and the work is skipped, when no mark is
+ * waiting. `work` runs in later statements, so at READ COMMITTED it reads a
+ * snapshot taken once both are held. `done` is undefined when the work was
+ * skipped; `writersInFlight` says the wait for writers ended, and `pending`
+ * whether marks were waiting.
  */
 async function withRowsLock<T>(
   database: Database,
-  options: { wait: boolean; deadline: number },
+  options: { wait: boolean; deadline: number; onlyWhenPending?: boolean },
   work: (tx: Transaction, pending: boolean) => Promise<T>,
 ): Promise<{
   done: T | undefined
   pending: boolean
   writersInFlight: boolean
 }> {
-  const remainingMs = String(Math.max(1, options.deadline - Date.now()))
-  return database.transaction(async (tx) => {
-    const result = await tx.execute(sql`select
-      set_config('lock_timeout', ${remainingMs}, true),
-      set_config('statement_timeout', ${remainingMs}, true),
-      ${options.wait ? sql`pg_advisory_xact_lock(${rowsLock}) is not null` : sql`pg_try_advisory_xact_lock(${rowsLock})`} as locked,
-      pg_try_advisory_xact_lock(${writesLock}) as writes_settled,
-      exists (select 1 from browse_search_dirty) as pending`)
-    const { locked, writes_settled, pending } = LockRowSchema.parse(
-      result.rows[0],
-    )
-    if (!locked) return { done: undefined, pending, writersInFlight: false }
-    if (!writes_settled)
+  const remainingMs = Math.max(1, options.deadline - Date.now())
+  let pending = false
+  let waitingForWriters = false
+  try {
+    return await database.transaction(async (tx) => {
+      const result = await tx.execute(sql`select
+        set_config('lock_timeout', ${String(remainingMs)}, true),
+        set_config('statement_timeout', ${String(remainingMs)}, true),
+        ${options.wait ? sql`pg_advisory_xact_lock(${rowsLock}) is not null` : sql`pg_try_advisory_xact_lock(${rowsLock})`} as locked,
+        exists (select 1 from browse_search_dirty) as pending`)
+      const locked = LockRowSchema.parse(result.rows[0])
+      pending = locked.pending
+      if (!locked.locked || (options.onlyWhenPending && !pending))
+        return { done: undefined, pending, writersInFlight: false }
+      // The columns are evaluated in order, so the shorter timeout bounds
+      // only this wait.
+      waitingForWriters = true
+      await tx.execute(sql`select
+        set_config('lock_timeout', ${String(Math.min(writersWaitMs, remainingMs))}, true),
+        pg_advisory_xact_lock(${writesLock}) is not null,
+        set_config('lock_timeout', ${String(remainingMs)}, true)`)
+      waitingForWriters = false
+      return { done: await work(tx, pending), pending, writersInFlight: false }
+    })
+  } catch (error) {
+    // Nothing was written before the wait, so the transaction rolls back.
+    if (waitingForWriters && isLockTimeout(error))
       return { done: undefined, pending, writersInFlight: true }
-    return { done: await work(tx, pending), pending, writersInFlight: false }
-  })
+    throw error
+  }
 }
 
 /**
@@ -231,7 +256,8 @@ async function withRowsLock<T>(
  * marks until none remain or `budgetMs` has passed, and deletes only the
  * marks each batch read. A batch is one statement after the locks. Returns
  * at once, leaving the marks, when another drain or sweep holds the lock or
- * a write is in flight (`writersInFlight`). `rendered` counts the items
+ * writes stayed in flight for the bounded wait (`writersInFlight`). A batch
+ * that waited for writers renders what they committed. `rendered` counts the items
  * rendered; `pending` says marks remain.
  */
 export async function drainBrowseSearchMarks(
@@ -251,20 +277,18 @@ export async function drainBrowseSearchMarks(
     for (;;) {
       const batch = await withRowsLock(
         database,
-        { wait: false, deadline },
-        async (tx, pending) =>
-          pending
-            ? render(tx, {
-                prelude: sql`batch as materialized (
-                    select key, media_item_id from browse_search_dirty order by key limit ${limit}
-                  ),
-                  targets as materialized (select distinct media_item_id as id from batch)`,
-                marks: sql`(select count(*) from batch)`,
-                after: sql`cleared as (
-                  delete from browse_search_dirty
-                  where key = any(array(select key from batch)) returning 1)`,
-              })
-            : undefined,
+        { wait: false, deadline, onlyWhenPending: true },
+        async (tx) =>
+          render(tx, {
+            prelude: sql`batch as materialized (
+                select key, media_item_id from browse_search_dirty order by key limit ${limit}
+              ),
+              targets as materialized (select distinct media_item_id as id from batch)`,
+            marks: sql`(select count(*) from batch)`,
+            after: sql`cleared as (
+              delete from browse_search_dirty
+              where key = any(array(select key from batch)) returning 1)`,
+          }),
       )
       if (!batch.pending)
         return { rendered, written, pending: false, writersInFlight: false }
