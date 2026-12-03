@@ -7,6 +7,7 @@ import { jobActivityEnding } from '@/lib/job-stage-history'
 import { scrapeJob, scrapeJobItem, scrapeJobLog } from '@/schemas/db'
 import { processQueuedJobs } from '@/services/jobs'
 import { refreshDeviceFeedForMaintenance } from '@/services/device-feed'
+import { refreshBrowseSearchForMaintenance } from '@/services/browse-search-index'
 import { refreshResourceSearchForMaintenance } from '@/services/resource-search-index'
 import {
   refreshAlbumFacetVocabularyForMaintenance,
@@ -234,6 +235,10 @@ export async function startJobWorker({
           }),
           refreshTrackDuplicatesForMaintenance().catch(() => {
             console.error('Possible duplicates maintenance failed.')
+            return false
+          }),
+          refreshBrowseSearchForMaintenance().catch(() => {
+            console.error('Browse search maintenance failed.')
             return false
           }),
           refreshResourceSearchForMaintenance().catch(() => {

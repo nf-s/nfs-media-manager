@@ -644,6 +644,55 @@ export const resourceSearchState = pgTable(
   (table) => [check('resource_search_state_singleton', sql`${table.id}`)],
 )
 
+/**
+ * The searchable text of library items of a covered media type, one row per
+ * distinct (item, field, value). Every item either has rows equal to its
+ * derivation or a mark in `browse_search_dirty`.
+ */
+export const browseSearchValue = pgTable(
+  'browse_search_value',
+  {
+    mediaItemId: text('media_item_id').notNull(),
+    mediaType: text('media_type').notNull(),
+    field: text('field').notNull(),
+    value: text('value').notNull(),
+  },
+  (table) => [
+    index('browse_search_value_media_item_idx').on(table.mediaItemId),
+    index('browse_search_value_album_value_idx')
+      .using('gin', table.value.op('gin_trgm_ops'))
+      .where(sql`${table.mediaType} = 'album'`),
+    index('browse_search_value_track_value_idx')
+      .using('gin', table.value.op('gin_trgm_ops'))
+      .where(sql`${table.mediaType} = 'track'`),
+  ],
+)
+
+/**
+ * Items whose `browse_search_value` rows may be out of date. Marks are
+ * appended without a uniqueness check; the render removes the marks it read.
+ */
+export const browseSearchDirty = pgTable(
+  'browse_search_dirty',
+  {
+    key: bigserial('key', { mode: 'number' }).primaryKey(),
+    mediaItemId: text('media_item_id').notNull(),
+  },
+  (table) => [
+    index('browse_search_dirty_media_item_idx').on(table.mediaItemId),
+  ],
+)
+
+export const browseSearchState = pgTable(
+  'browse_search_state',
+  {
+    id: boolean('id').default(true).primaryKey(),
+    sweepAfter: text('sweep_after'),
+    sweptAt: timestamp('swept_at', { withTimezone: true }),
+  },
+  (table) => [check('browse_search_state_singleton', sql`${table.id}`)],
+)
+
 export const artist = pgTable(
   'artist',
   {

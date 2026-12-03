@@ -91,6 +91,8 @@ export function createTrackPerformanceFixture() {
       'device_dirty',
       'resource_search_dirty',
       'resource_search',
+      'browse_search_dirty',
+      'browse_search_value',
     ])
       await pool.query(`alter table ${table} set (autovacuum_enabled = false)`)
     // One thousand recordings have a second release. Ten selective titles are

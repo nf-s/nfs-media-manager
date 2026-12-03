@@ -236,9 +236,16 @@ export function creditedArtistProfiles(mediaIds: SQL): SQL {
     where c.media_item_id = ${mediaIds} and c.role = 'artist')`
 }
 
-/** Projected artist tags of every current profile, or of `profiles`. */
-export function artistTagLabels(profiles: SQL = currentArtistProfiles): SQL {
-  return projectedArtistTags(profiles)
+/**
+ * Projected artist tags of every current profile, or of `profiles`. `page`
+ * resolves each label's canonical tag by its own key, for a few profiles,
+ * instead of reading every canonical tag once; the labels are the same.
+ */
+export function artistTagLabels(
+  profiles: SQL = currentArtistProfiles,
+  lookup: 'all' | 'page' = 'all',
+): SQL {
+  return projectedArtistTags(profiles, lookup)
 }
 
 /**

@@ -117,6 +117,12 @@ import {
   textElements,
   textRows,
 } from './browse-expressions'
+import {
+  browseSearchLiveRows,
+  browseSearchLiveTable,
+  storedBrowseSearch,
+  storedBrowseSearchIds,
+} from './browse-search-values'
 
 const playlistLibraries = {
   album: 'albums',
@@ -536,74 +542,80 @@ function browseSearchWords(query: BrowseQuery) {
   return new Set(query.q?.split(/\s+/).filter(Boolean))
 }
 
-function browseTextSearchIds(
+/** The fields a Browse search word is matched against. */
+export function browseTextSearchFields(
+  mediaType: MediaType,
+  fields: readonly BrowseField[],
+) {
+  // Album tags and artist tags together cover the default music Tags field.
+  return fields.filter(
+    (field) =>
+      field.type === 'text' &&
+      !(
+        (mediaType === 'album' || mediaType === 'track') &&
+        field.key === 'genre'
+      ) &&
+      // Keys are short codes such as 1A that ordinary words would match.
+      !(mediaType === 'track' && field.key === 'musicalKey') &&
+      // A provider is chosen as a filter; its name is not text of a track.
+      !(mediaType === 'track' && field.key === 'provider') &&
+      // Fixed labels such as "Not an edition" or "No" would match ordinary words.
+      !(mediaType === 'album' && field.key === 'edition') &&
+      !(mediaType === 'track' && field.key === 'hasTrackTags'),
+  )
+}
+
+export function browseTextSearchIds(
   mediaType: MediaType,
   fields: BrowseField[],
   search: string,
   sharedArtistTags: boolean,
   matchWithinTracks = false,
 ) {
-  // Album tags and artist tags together cover the default music Tags field.
-  const expressions = fields
-    .filter(
-      (field) =>
-        field.type === 'text' &&
-        !(
-          (mediaType === 'album' || mediaType === 'track') &&
-          field.key === 'genre'
-        ) &&
-        // Keys are short codes such as 1A that ordinary words would match.
-        !(mediaType === 'track' && field.key === 'musicalKey') &&
-        // A provider is chosen as a filter; its name is not text of a track.
-        !(mediaType === 'track' && field.key === 'provider') &&
-        // Fixed labels such as "Not an edition" or "No" would match ordinary words.
-        !(mediaType === 'album' && field.key === 'edition') &&
-        !(mediaType === 'track' && field.key === 'hasTrackTags'),
-    )
-    .map((field) => {
-      if (field.key === 'artistTag' && mediaType !== 'film') {
-        // Match the canonical display labels before expanding media credits.
-        const labels = sharedArtistTags
-          ? sql`select artist_id, name from browse_artist_tag_labels`
-          : artistTagLabels()
-        const catalogJoin = matchWithinTracks
-          ? sql``
-          : sql`join media_item m on m.id = c.media_item_id`
-        const catalogPredicate = matchWithinTracks
-          ? sql``
-          : sql`m.media_type = ${mediaType} and`
-        return sql`select c.media_item_id as id from media_credit c
+  const expressions = browseTextSearchFields(mediaType, fields).map((field) => {
+    if (field.key === 'artistTag' && mediaType !== 'film') {
+      // Match the canonical display labels before expanding media credits.
+      const labels = sharedArtistTags
+        ? sql`select artist_id, name from browse_artist_tag_labels`
+        : artistTagLabels()
+      const catalogJoin = matchWithinTracks
+        ? sql``
+        : sql`join media_item m on m.id = c.media_item_id`
+      const catalogPredicate = matchWithinTracks
+        ? sql``
+        : sql`m.media_type = ${mediaType} and`
+      return sql`select c.media_item_id as id from media_credit c
           ${catalogJoin}
           where ${catalogPredicate} c.role = 'artist'
             and c.artist_id in (
               select artist_id from (${labels}) search_labels where name ilike ${search}
             )`
-      }
-      if (field.key === 'trackTag' && mediaType === 'track')
-        return sql`select tt.media_item_id as id from track_tag tt
+    }
+    if (field.key === 'trackTag' && mediaType === 'track')
+      return sql`select tt.media_item_id as id from track_tag tt
           where tt.in_browse and tt.tag_id in (
             select t.id from tag t
             where t.media_type = 'album' and not t.hidden and t.name ilike ${search}
           )`
-      // An album with several matching tags still contributes each track once.
-      if (field.key === 'albumTag' && mediaType === 'track')
-        return sql`select m.id from media_item m
+    // An album with several matching tags still contributes each track once.
+    if (field.key === 'albumTag' && mediaType === 'track')
+      return sql`select m.id from media_item m
           join library_track lt on lt.media_item_id = m.id
           where m.media_type = ${mediaType} and lt.album_media_item_id in (
             select mt.media_item_id from media_item_tag mt join tag t on t.id = mt.tag_id
             where t.media_type = 'album' and not t.hidden and t.name ilike ${search}
           )`
-      const rows = sql`select id from (
+    const rows = sql`select id from (
         ${textRows(field.key, mediaType, { includeArchived: true })}
       ) searchable_values where value ilike ${search}`
-      if (mediaType !== 'track' || field.key !== 'spotifyMatch') return rows
-      // Source and album-link rows use literal labels that PostgreSQL can
-      // check once. Guard the Spotify match CASE with the same fixed labels.
-      const labels = Object.values(trackSpotifyMatchLabels).map(
-        (label) => sql`${label}::text ilike ${search}`,
-      )
-      return sql`${rows} and (${sql.join(labels, sql` or `)})`
-    })
+    if (mediaType !== 'track' || field.key !== 'spotifyMatch') return rows
+    // Source and album-link rows use literal labels that PostgreSQL can
+    // check once. Guard the Spotify match CASE with the same fixed labels.
+    const labels = Object.values(trackSpotifyMatchLabels).map(
+      (label) => sql`${label}::text ilike ${search}`,
+    )
+    return sql`${rows} and (${sql.join(labels, sql` or `)})`
+  })
   return sql.join(expressions, sql` union all `)
 }
 
@@ -1561,16 +1573,30 @@ async function browseQueries(
   // different fields.
   const music = mediaType === 'album' || mediaType === 'track'
   const words = browseSearchWords(query)
-  const sharedArtistTags = music && words.size > 1
-  const database = sharedArtistTags
-    ? db.with(db.$with('browse_artist_tag_labels', {}).as(artistTagLabels()))
-    : db
+  // A library Album search reads stored rows (docs: stored Browse search rows).
+  const stored = words.size
+    ? storedBrowseSearch(
+        mediaType,
+        query,
+        browseTextSearchFields(mediaType, fields),
+      )
+    : undefined
+  const sharedArtistTags = music && words.size > 1 && !stored
+  const database = stored
+    ? db.with(
+        db
+          .$with(browseSearchLiveTable, {})
+          .as(browseSearchLiveRows(stored.mediaType)),
+      )
+    : sharedArtistTags
+      ? db.with(db.$with('browse_artist_tag_labels', {}).as(artistTagLabels()))
+      : db
   const searchPatterns = [...words].map(
     (word) => `%${word.replace(/[\\%_]/g, '\\$&')}%`,
   )
   const searchConditions = searchPatterns.map(
     (search) =>
-      sql`${mediaItem.id} in (${browseTextSearchIds(mediaType, fields, search, sharedArtistTags)})`,
+      sql`${mediaItem.id} in (${stored ? storedBrowseSearchIds(stored, search) : browseTextSearchIds(mediaType, fields, search, sharedArtistTags)})`,
   )
   const whereWithFilters = (
     extraMatch?: (filter: BrowseFilter) => SQL | undefined,

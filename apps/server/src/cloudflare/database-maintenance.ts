@@ -10,6 +10,7 @@ import {
   runDeviceFeedMaintenance,
   type DeviceFeedRunCounts,
 } from '@/services/device-feed'
+import { refreshBrowseSearchForMaintenance } from '@/services/browse-search-index'
 import type { RecordingOrderMaintenanceSource } from '@/services/recording-groups'
 import { refreshResourceSearchForMaintenance } from '@/services/resource-search-index'
 import { refreshTrackDuplicatesForMaintenance } from '@/services/track-duplicates'
@@ -36,6 +37,7 @@ async function refreshCache(
     | { event: 'database.album-facet-maintenance' }
     | { event: 'database.duplicate-maintenance' }
     | { event: 'database.device-feed-maintenance' }
+    | { event: 'database.browse-search-maintenance' }
     | { event: 'database.resource-search-maintenance' }
     | {
         event: 'database.recording-order-maintenance'
@@ -109,6 +111,10 @@ export async function runDatabaseMaintenance(scheduledTime: number) {
         refreshTrackDuplicatesForMaintenance,
       ),
     // Before the device feed, which can run for minutes with a backlog.
+    () =>
+      refreshCache({ event: 'database.browse-search-maintenance' }, () =>
+        refreshBrowseSearchForMaintenance(),
+      ),
     () =>
       refreshCache({ event: 'database.resource-search-maintenance' }, () =>
         refreshResourceSearchForMaintenance(),

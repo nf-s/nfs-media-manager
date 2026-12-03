@@ -722,6 +722,13 @@
       "when": 1796262429483,
       "tag": "0102_tidal_similar_provider_key",
       "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1796272863863,
+      "tag": "0103_browse_search_rows",
+      "breakpoints": true
     }
   ]
 }

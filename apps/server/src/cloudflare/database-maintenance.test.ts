@@ -12,6 +12,7 @@ const {
   refreshFacets,
   refreshAlbumFacets,
   refreshOrder,
+  refreshBrowseSearch,
   refreshResourceSearch,
 } = vi.hoisted(() => ({
   execute: vi.fn(),
@@ -21,6 +22,7 @@ const {
   refreshFacets: vi.fn(),
   refreshAlbumFacets: vi.fn(),
   refreshOrder: vi.fn(),
+  refreshBrowseSearch: vi.fn(),
   refreshResourceSearch: vi.fn(),
 }))
 vi.mock('@/lib/db', () => ({ db: { execute } }))
@@ -32,6 +34,9 @@ vi.mock('@/services/browse', () => ({
 }))
 vi.mock('@/services/track-duplicates', () => ({
   refreshTrackDuplicatesForMaintenance: refreshDuplicates,
+}))
+vi.mock('@/services/browse-search-index', () => ({
+  refreshBrowseSearchForMaintenance: refreshBrowseSearch,
 }))
 vi.mock('@/services/resource-search-index', () => ({
   refreshResourceSearchForMaintenance: refreshResourceSearch,
@@ -54,6 +59,7 @@ describe('scheduled database monitoring', () => {
       refreshAlbumFacets.mockResolvedValue(published)
       refreshOrder.mockResolvedValue(published)
       refreshDuplicates.mockResolvedValue(published)
+      refreshBrowseSearch.mockResolvedValue(published)
       refreshResourceSearch.mockResolvedValue(published)
       refreshDeviceFeed.mockResolvedValue({ published, renderFailures: {} })
       await runDatabaseMaintenance(dailyTick)
@@ -86,6 +92,11 @@ describe('scheduled database monitoring', () => {
           durationMs: expect.any(Number),
         },
         {
+          event: 'database.browse-search-maintenance',
+          outcome,
+          durationMs: expect.any(Number),
+        },
+        {
           event: 'database.resource-search-maintenance',
           outcome,
           durationMs: expect.any(Number),
@@ -110,6 +121,7 @@ describe('scheduled database monitoring', () => {
     expect(refreshAlbumFacets).toHaveBeenCalledOnce()
     expect(refreshOrder).toHaveBeenCalledOnce()
     expect(refreshDuplicates).toHaveBeenCalledOnce()
+    expect(refreshBrowseSearch).toHaveBeenCalledOnce()
     expect(refreshResourceSearch).toHaveBeenCalledOnce()
     expect(refreshDeviceFeed).toHaveBeenCalledOnce()
     expect(log.mock.calls.map(([event]) => event)).toEqual([
@@ -135,6 +147,11 @@ describe('scheduled database monitoring', () => {
         durationMs: expect.any(Number),
       },
       {
+        event: 'database.browse-search-maintenance',
+        outcome: 'skipped',
+        durationMs: expect.any(Number),
+      },
+      {
         event: 'database.resource-search-maintenance',
         outcome: 'skipped',
         durationMs: expect.any(Number),
@@ -155,6 +172,7 @@ describe('scheduled database monitoring', () => {
     expect(refreshAlbumFacets).not.toHaveBeenCalled()
     expect(refreshOrder).not.toHaveBeenCalled()
     expect(refreshDuplicates).not.toHaveBeenCalled()
+    expect(refreshBrowseSearch).not.toHaveBeenCalled()
     expect(refreshResourceSearch).not.toHaveBeenCalled()
     expect(refreshDeviceFeed).not.toHaveBeenCalled()
     expect(log).toHaveBeenCalledExactlyOnceWith({
@@ -171,6 +189,7 @@ describe('scheduled database monitoring', () => {
       { name: 'album facets', refresh: refreshAlbumFacets },
       { name: 'recording order', refresh: refreshOrder },
       { name: 'duplicates', refresh: refreshDuplicates },
+      { name: 'browse search', refresh: refreshBrowseSearch },
       { name: 'resource search', refresh: refreshResourceSearch },
       { name: 'device feed', refresh: refreshDeviceFeed },
     ]) {
@@ -193,6 +212,8 @@ describe('scheduled database monitoring', () => {
       'finish recording order',
       'start duplicates',
       'finish duplicates',
+      'start browse search',
+      'finish browse search',
       'start resource search',
       'finish resource search',
       'start device feed',

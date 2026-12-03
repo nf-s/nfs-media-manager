@@ -44,6 +44,8 @@
     "backfill:music-catalog": "tsx scripts/backfill-music-catalog.ts",
     "backfill:musicbrainz-core": "tsx scripts/backfill-musicbrainz-core.ts",
     "backfill:resource-search": "tsx scripts/backfill-resource-search.ts",
+    "backfill:browse-search": "tsx scripts/backfill-browse-search.ts",
+    "check:browse-search": "tsx scripts/check-browse-search.ts",
     "repair:catalog-artists": "tsx scripts/repair-catalog-artists.ts",
     "repair:similar-references": "tsx scripts/repair-similar-references.ts",
     "recover:track-isrcs": "tsx scripts/recover-track-isrcs.ts",

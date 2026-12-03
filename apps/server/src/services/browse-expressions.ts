@@ -89,9 +89,27 @@ export const albumPlaylistIds = sql`(
   join playlist_item pi on pi.media_item_id = t.track_media_item_id
   where t.album_media_item_id = ${mediaItem.id})`
 
-export function albumPlaylistRows(condition = sql`true`): SQL {
+/**
+ * Playlist names of albums, by each membership path. `albums` limits the rows
+ * to the albums it matches, compared as `album_id = albums`: each path then
+ * starts from those albums and their tracks, a track linked both ways is
+ * read once, and only their entries are read. The rows may repeat.
+ */
+export function albumPlaylistRows(condition = sql`true`, albums?: SQL): SQL {
   const membership = sql`from playlist p join playlist_item pi on pi.playlist_id = p.id`
   const where = sql`where p.kind = 'playlist' and ${condition}`
+  if (albums)
+    // `offset 0` keeps each track's entries a lookup of its own, so a
+    // playlist with many entries is never read as a whole.
+    return sql`select pi.media_item_id as id, p.name as value ${membership} ${where} and pi.media_item_id = ${albums}
+      union all select album_track.album_id, entry.name from (
+        select lt.album_media_item_id as album_id, lt.media_item_id as track_id
+        from library_track lt where lt.album_media_item_id = ${albums}
+        union select t.album_media_item_id, t.track_media_item_id
+        from track t where t.album_media_item_id = ${albums}
+      ) album_track
+      cross join lateral (select p.name ${membership} ${where}
+        and pi.media_item_id = album_track.track_id offset 0) entry`
   return sql`select pi.media_item_id as id, p.name as value ${membership} ${where}
     union all select lt.album_media_item_id, p.name ${membership}
       join library_track lt on lt.media_item_id = pi.media_item_id ${where}
@@ -524,11 +542,14 @@ export function textRows(
     scope?: CatalogScopeQuery
     // Facets also list each tag's parents, counted over all their subtags.
     rollUpTags?: boolean
+    // Limits the rows to the items it matches, compared as `media_item.id = items`.
+    items?: SQL
   } = {},
 ): SQL {
   const visible = sql`media_item.media_type = ${mediaType}
     ${options.includeArchived ? sql`` : sql`and media_item.metadata->>'legacyHidden' is distinct from 'true'`}
-    ${options.scope ? sql`and ${catalogScopeCondition(sql`media_item.id`, sql`media_item.in_library`, options.scope, mediaType === 'track' ? 'track' : undefined)}` : sql``}`
+    ${options.scope ? sql`and ${catalogScopeCondition(sql`media_item.id`, sql`media_item.in_library`, options.scope, mediaType === 'track' ? 'track' : undefined)}` : sql``}
+    ${options.items ? sql`and media_item.id = ${options.items}` : sql``}`
   if (key === 'title')
     return sql`select media_item.id, media_item.title as value from media_item where ${visible}`
   if (key === 'summary')
