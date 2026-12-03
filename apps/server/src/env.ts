@@ -95,6 +95,18 @@ export const env = createEnv({
         },
       )
       .optional(),
+    // The MusicBrainz lookup service: its bearer token on both sides, and on
+    // the hosted runtime an optional address used when no service binding is
+    // configured, with the service token of the Access application before it.
+    MUSICBRAINZ_LOOKUP_TOKEN: z.string().min(32).optional(),
+    MUSICBRAINZ_LOOKUP_URL: z
+      .url()
+      .refine((value) => new URL(value).protocol === 'https:', {
+        message: 'MUSICBRAINZ_LOOKUP_URL must use https://',
+      })
+      .optional(),
+    MUSICBRAINZ_LOOKUP_ACCESS_CLIENT_ID: z.string().min(1).optional(),
+    MUSICBRAINZ_LOOKUP_ACCESS_CLIENT_SECRET: z.string().min(1).optional(),
   },
   runtimeEnv: {
     RUNTIME_KIND: process.env.RUNTIME_KIND,
@@ -126,5 +138,11 @@ export const env = createEnv({
     MUSICBRAINZ_CATALOGUE_DIRECTORY:
       process.env.MUSICBRAINZ_CATALOGUE_DIRECTORY,
     MUSICBRAINZ_LOCAL_DATABASE_URL: process.env.MUSICBRAINZ_LOCAL_DATABASE_URL,
+    MUSICBRAINZ_LOOKUP_TOKEN: process.env.MUSICBRAINZ_LOOKUP_TOKEN,
+    MUSICBRAINZ_LOOKUP_URL: process.env.MUSICBRAINZ_LOOKUP_URL,
+    MUSICBRAINZ_LOOKUP_ACCESS_CLIENT_ID:
+      process.env.MUSICBRAINZ_LOOKUP_ACCESS_CLIENT_ID,
+    MUSICBRAINZ_LOOKUP_ACCESS_CLIENT_SECRET:
+      process.env.MUSICBRAINZ_LOOKUP_ACCESS_CLIENT_SECRET,
   },
 })

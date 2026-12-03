@@ -517,3 +517,65 @@ export const MusicBrainzLocalRecordingLookupResultSchema = z.discriminatedUnion(
 export type MusicBrainzLocalRecordingLookupResult = z.infer<
   typeof MusicBrainzLocalRecordingLookupResultSchema
 >
+
+/**
+ * The version of the lookup service's wire format. The hosted client answers
+ * `unavailable` with `out-of-date` when the service reports another one.
+ */
+export const MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION = 1
+
+/**
+ * The largest lookup request body the service accepts: the largest valid
+ * request (200 inputs, each with a 2,000-character key, artist and title) at
+ * six bytes per character, the most JSON can spend on one.
+ */
+export const MUSICBRAINZ_LOCAL_LOOKUP_BODY_LIMIT_BYTES = 8 * 1024 * 1024
+
+/** The version every service answer carries; read before the rest of it. */
+export const MusicBrainzLocalLookupServiceVersionSchema = z.object({
+  contractVersion: z.number().int().nonnegative(),
+})
+
+/** The service's answer to `POST /v1/lookup`. */
+export const MusicBrainzLocalLookupServiceAnswerSchema = z.object({
+  contractVersion: z.literal(MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION),
+  result: MusicBrainzLocalRecordingLookupResultSchema,
+})
+export type MusicBrainzLocalLookupServiceAnswer = z.infer<
+  typeof MusicBrainzLocalLookupServiceAnswerSchema
+>
+
+/**
+ * The service's answer to `GET /v1/status`. `exportName` is null when the
+ * service could not read its database; `buildCommit` when it was started
+ * outside a Git checkout.
+ */
+export const MusicBrainzLocalLookupServiceStatusSchema = z.object({
+  contractVersion: z.literal(MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION),
+  exportName: z.string().nullable(),
+  buildCommit: z.string().nullable(),
+})
+export type MusicBrainzLocalLookupServiceStatus = z.infer<
+  typeof MusicBrainzLocalLookupServiceStatusSchema
+>
+
+/**
+ * Whether this runtime can answer recording lookups. `carrier` is how it
+ * reaches the local database: `local` in-process, `service` through the lookup
+ * service, null when neither is configured. `reason` says why `reachable` is
+ * false. `contractVersion` and `buildCommit` are the answering side's;
+ * `exportName` is null when it could not be read.
+ */
+export const MusicBrainzLocalLookupStatusSchema = z.object({
+  configured: z.boolean(),
+  carrier: z.enum(['local', 'service']).nullable(),
+  reachable: z.boolean(),
+  reason: MusicBrainzLocalLookupUnavailableReasonSchema.nullable(),
+  exportName: z.string().nullable(),
+  contractVersion: z.number().int().positive().nullable(),
+  buildCommit: z.string().nullable(),
+  elapsedMs: z.number().int().nonnegative(),
+})
+export type MusicBrainzLocalLookupStatus = z.infer<
+  typeof MusicBrainzLocalLookupStatusSchema
+>

@@ -103,6 +103,8 @@ safeguards.
 
 ## Hosted local worker delivery
 
+The [MusicBrainz lookup service](musicbrainz-local-database.md#hosted-lookups) is not the local worker. It answers lookups from the Mac's local MusicBrainz copy inside the hosted request, with no task, poll or review hold. The provider request gate does not apply to it: it sends nothing to a third party, and its own session cap protects the passes running on the same database.
+
 The polling endpoint waits for a task for up to 20 seconds. A code-update reset
 or retryable coordinator error during that wait gets one attempt on a fresh
 connection. The endpoint returns a successful poll after the coordinator

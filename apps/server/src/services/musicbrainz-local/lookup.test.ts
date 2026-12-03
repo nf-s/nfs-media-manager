@@ -33,7 +33,11 @@ vi.mock('./database', () => ({
   },
 }))
 
-import { lookupMusicBrainzLocalRecordings } from './lookup'
+import {
+  lookupMusicBrainzLocalRecordings,
+  readMusicBrainzLocalLookupStatus,
+} from './lookup'
+import { withMusicBrainzLocalLookupCarrier } from './remote'
 
 const mbid = '00000000-0000-4000-8000-0000000000a1'
 const url = 'postgres://fixture@127.0.0.1:1/fixture'
@@ -105,5 +109,42 @@ describe('lookupMusicBrainzLocalRecordings', () => {
       await lookupMusicBrainzLocalRecordings([{ key: 'b', mbid }]),
     ).toEqual(unreachable)
     expect(runtime.pools).toEqual([url])
+  })
+
+  it('behaves on the hosted runtime with nothing configured as before the service existed', async () => {
+    runtime.kind = 'cloudflare'
+    const answers = await withMusicBrainzLocalLookupCarrier(null, () =>
+      Promise.all([
+        lookupMusicBrainzLocalRecordings([{ key: 'a', mbid }]),
+        readMusicBrainzLocalLookupStatus(),
+      ]),
+    )
+    expect(answers[0]).toEqual(notConfigured)
+    expect(answers[1]).toMatchObject({
+      configured: false,
+      carrier: null,
+      reachable: false,
+      reason: 'not-configured',
+    })
+    expect(runtime.pools).toEqual([])
+  })
+
+  it('sends the lookup to the service on the hosted runtime when a carrier is supplied', async () => {
+    runtime.kind = 'cloudflare'
+    runtime.url = url
+    const paths: string[] = []
+    const answer = await withMusicBrainzLocalLookupCarrier(
+      (path) => {
+        paths.push(path)
+        return Promise.reject(new Error('connection refused'))
+      },
+      () => lookupMusicBrainzLocalRecordings([{ key: 'a', mbid }]),
+    )
+    expect(answer).toMatchObject({
+      status: 'unavailable',
+      reason: 'unreachable',
+    })
+    expect(paths).toEqual(['/v1/status'])
+    expect(runtime.pools).toEqual([])
   })
 })

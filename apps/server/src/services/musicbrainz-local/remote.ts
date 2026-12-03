@@ -1,0 +1,267 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import {
+  MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION,
+  MUSICBRAINZ_LOCAL_LOOKUP_MIN_TIMEOUT_MS,
+  MusicBrainzLocalLookupServiceAnswerSchema,
+  MusicBrainzLocalLookupServiceStatusSchema,
+  MusicBrainzLocalLookupServiceVersionSchema,
+  type MusicBrainzLocalLookupServiceStatus,
+  type MusicBrainzLocalLookupUnavailableReason,
+  type MusicBrainzLocalRecordingLookupRequest,
+  type MusicBrainzLocalRecordingLookupResult,
+} from '@repo/schemas/musicbrainz-local'
+import type { z } from 'zod'
+
+/**
+ * Sends one request to the MusicBrainz lookup service. The hosted runtime
+ * supplies one per request, through its service binding or an address; it
+ * adds the service's bearer token.
+ */
+export type MusicBrainzLocalLookupCarrier = (
+  path: '/v1/lookup' | '/v1/status',
+  init: { method: 'GET' | 'POST'; body?: string; signal: AbortSignal },
+) => Promise<Response>
+
+/** How long a status probe may take, so "away" is answered in under a second. */
+export const MUSICBRAINZ_LOOKUP_PROBE_TIMEOUT_MS = 800
+/** A lookup probes first when the service has not answered for this long. */
+export const MUSICBRAINZ_LOOKUP_PROBE_AFTER_MS = 60_000
+/** After a failure, lookups answer `unavailable` without trying for this long. */
+export const MUSICBRAINZ_LOOKUP_BACKOFF_MS = 30_000
+/** Time kept back from the service's deadline for the round trip. */
+const transportMarginMs = 300
+
+/** Responses of a tunnel or proxy whose origin is down. */
+const unreachableStatuses = new Set([502, 503, 504, 530])
+
+type Failure = Exclude<
+  MusicBrainzLocalLookupUnavailableReason,
+  'not-configured'
+>
+type Exchanged =
+  | { ok: true; status: number; text: string }
+  | { ok: false; reason: 'timeout' | 'unreachable' }
+type Read<T> = { ok: true; value: T } | { ok: false; reason: Failure }
+
+const carriers = new AsyncLocalStorage<MusicBrainzLocalLookupCarrier>()
+
+/** Runs `execute` with lookups going to the service through `carrier`. */
+export function withMusicBrainzLocalLookupCarrier<T>(
+  carrier: MusicBrainzLocalLookupCarrier | null,
+  execute: () => T,
+): T {
+  return carrier ? carriers.run(carrier, execute) : execute()
+}
+
+export function musicBrainzLocalLookupCarrier() {
+  return carriers.getStore()
+}
+
+/**
+ * Sends one request and reads its body before `timeoutMs`. The timer answers
+ * even when the carrier ignores the abort signal.
+ */
+async function exchange(
+  carrier: MusicBrainzLocalLookupCarrier,
+  path: '/v1/lookup' | '/v1/status',
+  timeoutMs: number,
+  body?: string,
+): Promise<Exchanged> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const expired = new Promise<'expired'>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      resolve('expired')
+    }, timeoutMs)
+  })
+  const attempt = carrier(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    body,
+    signal: controller.signal,
+  })
+    .then(async (response) => ({
+      status: response.status,
+      text: await response.text(),
+    }))
+    .catch(() => 'failed' as const)
+  const outcome = await Promise.race([attempt, expired])
+  clearTimeout(timer)
+  if (outcome === 'expired') return { ok: false, reason: 'timeout' }
+  if (outcome === 'failed') {
+    return {
+      ok: false,
+      reason: controller.signal.aborted ? 'timeout' : 'unreachable',
+    }
+  }
+  return { ok: true, ...outcome }
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Reads a service answer: a proxy's "origin down" is `unreachable`, another
+ * contract version `out-of-date`, anything else unexpected `error`.
+ */
+function readAnswer<T>(exchanged: Exchanged, schema: z.ZodType<T>): Read<T> {
+  if (!exchanged.ok) return exchanged
+  if (unreachableStatuses.has(exchanged.status)) {
+    return { ok: false, reason: 'unreachable' }
+  }
+  const json = exchanged.status === 200 ? parseJson(exchanged.text) : undefined
+  const version = MusicBrainzLocalLookupServiceVersionSchema.safeParse(json)
+  if (!version.success) {
+    console.error(
+      `MusicBrainz lookup service answered unexpectedly (HTTP ${String(exchanged.status)}).`,
+    )
+    return { ok: false, reason: 'error' }
+  }
+  if (
+    version.data.contractVersion !== MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION
+  ) {
+    return { ok: false, reason: 'out-of-date' }
+  }
+  const answer = schema.safeParse(json)
+  if (!answer.success) {
+    console.error('MusicBrainz lookup service answered unexpectedly.')
+    return { ok: false, reason: 'error' }
+  }
+  return { ok: true, value: answer.data }
+}
+
+const answersRequest = (
+  result: MusicBrainzLocalRecordingLookupResult,
+  request: MusicBrainzLocalRecordingLookupRequest,
+) =>
+  result.status === 'unavailable' ||
+  (result.results.length === request.inputs.length &&
+    result.results.every(
+      (entry, index) => entry.key === request.inputs[index]?.key,
+    ))
+
+export type MusicBrainzLocalRemoteStatus =
+  | { ok: true; elapsedMs: number; status: MusicBrainzLocalLookupServiceStatus }
+  | { ok: false; elapsedMs: number; reason: Failure }
+
+/**
+ * The hosted client of the lookup service. It remembers when the service last
+ * answered and when it last failed, so a service that is away is answered in
+ * under a second and then at once for the back-off. On Workers that memory
+ * belongs to one isolate: each isolate probes and backs off on its own.
+ */
+export function createMusicBrainzLocalRemoteLookup() {
+  let answeredAt: number | null = null
+  let failure: { at: number; reason: Failure } | null = null
+  let probing: Promise<Read<MusicBrainzLocalLookupServiceStatus>> | null = null
+
+  function fail(reason: Failure): MusicBrainzLocalRecordingLookupResult {
+    failure = { at: Date.now(), reason }
+    return {
+      status: 'unavailable',
+      reason,
+      retryAfterMs:
+        reason === 'out-of-date' ? null : MUSICBRAINZ_LOOKUP_BACKOFF_MS,
+    }
+  }
+
+  async function probe(
+    carrier: MusicBrainzLocalLookupCarrier,
+    timeoutMs: number,
+  ) {
+    // A probe the service does not answer in time means it is away.
+    probing ??= exchange(carrier, '/v1/status', timeoutMs)
+      .then((exchanged) =>
+        readAnswer(
+          exchanged.ok || exchanged.reason === 'unreachable'
+            ? exchanged
+            : { ok: false, reason: 'unreachable' },
+          MusicBrainzLocalLookupServiceStatusSchema,
+        ),
+      )
+      .finally(() => {
+        probing = null
+      })
+    const read = await probing
+    if (read.ok) {
+      answeredAt = Date.now()
+      failure = null
+    }
+    return read
+  }
+
+  async function lookup(
+    carrier: MusicBrainzLocalLookupCarrier,
+    request: MusicBrainzLocalRecordingLookupRequest,
+  ): Promise<MusicBrainzLocalRecordingLookupResult> {
+    const started = Date.now()
+    const deadline = started + request.timeoutMs
+    if (failure && started - failure.at < MUSICBRAINZ_LOOKUP_BACKOFF_MS) {
+      return {
+        status: 'unavailable',
+        reason: failure.reason,
+        retryAfterMs:
+          failure.reason === 'out-of-date'
+            ? null
+            : MUSICBRAINZ_LOOKUP_BACKOFF_MS - (started - failure.at),
+      }
+    }
+    if (
+      answeredAt === null ||
+      started - answeredAt > MUSICBRAINZ_LOOKUP_PROBE_AFTER_MS
+    ) {
+      const probed = await probe(
+        carrier,
+        Math.min(MUSICBRAINZ_LOOKUP_PROBE_TIMEOUT_MS, request.timeoutMs),
+      )
+      if (!probed.ok) return fail(probed.reason)
+    }
+    const serviceTimeoutMs = deadline - Date.now() - transportMarginMs
+    if (serviceTimeoutMs < MUSICBRAINZ_LOCAL_LOOKUP_MIN_TIMEOUT_MS) {
+      return { status: 'unavailable', reason: 'timeout', retryAfterMs: 0 }
+    }
+    const read = readAnswer(
+      await exchange(
+        carrier,
+        '/v1/lookup',
+        deadline - Date.now(),
+        JSON.stringify({ inputs: request.inputs, timeoutMs: serviceTimeoutMs }),
+      ),
+      MusicBrainzLocalLookupServiceAnswerSchema,
+    )
+    if (!read.ok) return fail(read.reason)
+    const { result } = read.value
+    if (!answersRequest(result, request)) {
+      console.error('MusicBrainz lookup service answered other keys.')
+      return fail('error')
+    }
+    answeredAt = Date.now()
+    // The service answered, but its database could not: hold off as for a
+    // failure. A deadline it reached is not one.
+    failure =
+      result.status === 'unavailable' &&
+      (result.reason === 'unreachable' || result.reason === 'error')
+        ? { at: answeredAt, reason: result.reason }
+        : null
+    return result
+  }
+
+  /** Probes the service now, whatever it answered last. */
+  async function status(
+    carrier: MusicBrainzLocalLookupCarrier,
+  ): Promise<MusicBrainzLocalRemoteStatus> {
+    const started = Date.now()
+    const read = await probe(carrier, MUSICBRAINZ_LOOKUP_PROBE_TIMEOUT_MS)
+    const elapsedMs = Date.now() - started
+    if (read.ok) return { ok: true, elapsedMs, status: read.value }
+    failure = { at: Date.now(), reason: read.reason }
+    return { ok: false, elapsedMs, reason: read.reason }
+  }
+
+  return { lookup, status }
+}

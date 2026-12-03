@@ -12,6 +12,7 @@ node_modules
 .local-plugins
 .cloudflare
 .wrangler/
+apps/server/wrangler.deploy.jsonc
 .open-next/
 .neon
 

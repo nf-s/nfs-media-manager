@@ -37,6 +37,17 @@ export function deployVariables(
   ])
 }
 
+/**
+ * The Workers VPC service that carries MusicBrainz lookups, when the caller
+ * supplies it. Like the account, its ID is never stored in the repository.
+ */
+export function musicBrainzLookupServiceId(
+  environment: Record<string, string | undefined> = process.env,
+): string | undefined {
+  const value = environment['CLOUDFLARE_MUSICBRAINZ_LOOKUP_SERVICE_ID']
+  return value ? z.uuid().parse(value) : undefined
+}
+
 export const digestSchema = z.string().regex(/^[a-f0-9]{64}$/)
 export const inventorySchema = z
   .object({

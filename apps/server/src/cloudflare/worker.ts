@@ -43,6 +43,8 @@ import {
   withWorkersAi,
 } from '@/lib/workers-ai'
 import { withCloudDatabase } from './db'
+import { musicBrainzLookupCarrier } from './musicbrainz-lookup'
+import { withMusicBrainzLocalLookupCarrier } from '@/services/musicbrainz-local/remote'
 import { withR2AlbumCatalogue } from './album-catalogue'
 import { withProviderTransport } from '@/services/provider-transport'
 import { withPlaybackSessions } from '@/services/playback-session-store'
@@ -117,7 +119,12 @@ function run<T>(
                         : null,
                     }
                   },
-                  () => withR2AlbumCatalogue(bindings.ALBUM_CATALOGUE, execute),
+                  () =>
+                    withMusicBrainzLocalLookupCarrier(
+                      musicBrainzLookupCarrier(bindings),
+                      () =>
+                        withR2AlbumCatalogue(bindings.ALBUM_CATALOGUE, execute),
+                    ),
                 ),
             ),
         ),

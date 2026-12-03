@@ -1,6 +1,8 @@
 import {
   MUSICBRAINZ_LOCAL_LOOKUP_RECORDING_LIMIT,
   MusicBrainzLocalRecordingLookupRequestSchema,
+  MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION,
+  type MusicBrainzLocalLookupStatus,
   type MusicBrainzLocalLookupUnavailableReason,
   type MusicBrainzLocalRecordingIdentifiers,
   type MusicBrainzLocalRecordingLookupInput,
@@ -13,6 +15,10 @@ import {
   musicBrainzLocalLookupPool,
   type MusicBrainzLocalDatabase,
 } from './database'
+import {
+  createMusicBrainzLocalRemoteLookup,
+  musicBrainzLocalLookupCarrier,
+} from './remote'
 import {
   matchMusicBrainzLocalRecordingIdentifiers,
   musicBrainzLocalInputRow,
@@ -313,13 +319,82 @@ export async function answerMusicBrainzLocalRecordingLookup(
 
 let localSessions: MusicBrainzLocalLookupSessions | undefined
 
-/** The transport of this runtime: the local database where one is configured. */
-function transport(): MusicBrainzLocalRecordingLookupTransport {
+/** The lookup service's client; on Workers, one per isolate. */
+const remote = createMusicBrainzLocalRemoteLookup()
+
+/** Sessions on the local database, where this runtime has one configured. */
+function localDatabase() {
   const url =
     env.RUNTIME_KIND === 'node' ? env.MUSICBRAINZ_LOCAL_DATABASE_URL : undefined
-  if (!url) return () => Promise.resolve(unavailable('not-configured'))
-  const sessions = (localSessions ??= musicBrainzLocalLookupPool(url))
-  return (request) => answerMusicBrainzLocalRecordingLookup(sessions, request)
+  return url ? (localSessions ??= musicBrainzLocalLookupPool(url)) : undefined
+}
+
+/**
+ * The transport of this runtime: the local database where one is configured,
+ * else the lookup service where the hosted runtime supplies a carrier for it.
+ */
+function transport(): MusicBrainzLocalRecordingLookupTransport {
+  const sessions = localDatabase()
+  if (sessions) {
+    return (request) => answerMusicBrainzLocalRecordingLookup(sessions, request)
+  }
+  const carrier = musicBrainzLocalLookupCarrier()
+  if (carrier) return (request) => remote.lookup(carrier, request)
+  return () => Promise.resolve(unavailable('not-configured'))
+}
+
+/** How long a status check may wait for the local database. */
+const statusTimeoutMs = 1_000
+
+/**
+ * Whether this runtime can answer lookups now, and from which export. It
+ * checks every time: in-process by reading the export, through the service by
+ * a status probe.
+ */
+export async function readMusicBrainzLocalLookupStatus(): Promise<MusicBrainzLocalLookupStatus> {
+  const started = performance.now()
+  const elapsedMs = () => Math.round(performance.now() - started)
+  const sessions = localDatabase()
+  if (sessions) {
+    const read = await answerMusicBrainzLocalRecordingLookup(sessions, {
+      inputs: [],
+      timeoutMs: statusTimeoutMs,
+    })
+    return {
+      configured: true,
+      carrier: 'local',
+      reachable: read.status === 'ok',
+      reason: read.status === 'ok' ? null : read.reason,
+      exportName: read.status === 'ok' ? read.exportName : null,
+      contractVersion: MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION,
+      buildCommit: null,
+      elapsedMs: elapsedMs(),
+    }
+  }
+  const carrier = musicBrainzLocalLookupCarrier()
+  if (!carrier) {
+    return {
+      configured: false,
+      carrier: null,
+      reachable: false,
+      reason: 'not-configured',
+      exportName: null,
+      contractVersion: null,
+      buildCommit: null,
+      elapsedMs: elapsedMs(),
+    }
+  }
+  const probed = await remote.status(carrier)
+  return {
+    configured: true,
+    carrier: 'service',
+    reachable: probed.ok,
+    reason: probed.ok ? null : probed.reason,
+    exportName: probed.ok ? probed.status.exportName : null,
+    contractVersion: probed.ok ? probed.status.contractVersion : null,
+    buildCommit: probed.ok ? probed.status.buildCommit : null,
+    elapsedMs: elapsedMs(),
+  }
 }
 
 /**

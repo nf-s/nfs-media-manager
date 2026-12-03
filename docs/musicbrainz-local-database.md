@@ -296,7 +296,7 @@ corepack pnpm --filter @repo/server musicbrainz-local:resolve --series 00000000-
 
 `lookupMusicBrainzLocalRecordings(inputs, { timeoutMs })` in `apps/server/src/services/musicbrainz-local/lookup.ts` answers, for a small batch of tracks, the recordings each one matches and only their identifiers: MBID, ISRCs, length, and Spotify and TIDAL track IDs. It is for code that needs an answer inside a request, such as mapping a page of suggested tracks. Its types and limits are in `packages/schemas/src/musicbrainz-local.ts`.
 
-It runs the resolver in-process where the server runs on Node and `MUSICBRAINZ_LOCAL_DATABASE_URL` is set. Anywhere else, including the hosted app, it answers `unavailable` with reason `not-configured`. It throws only for invalid input; every other failure is an `unavailable` answer. There is no job to queue and nothing to poll.
+It runs the resolver in-process where the server runs on Node and `MUSICBRAINZ_LOCAL_DATABASE_URL` is set. On the hosted app it asks the [lookup service](#hosted-lookups) when one is configured. Anywhere else it answers `unavailable` with reason `not-configured`. It throws only for invalid input; every other failure is an `unavailable` answer. There is no job to queue and nothing to poll.
 
 ### Lookup inputs
 
@@ -342,7 +342,7 @@ When no input was answered, the result is `{ status: 'unavailable', reason, retr
 | `not-configured` | This runtime has no local database.                                                                 | null           |
 | `unreachable`    | The database server refused the connection, is starting or stopping, or does not hold the database. | 30,000         |
 | `timeout`        | The deadline came before the MBIDs were answered.                                                   | 0              |
-| `out-of-date`    | The answering side is older than this contract. Not returned by the in-process lookup.              | null           |
+| `out-of-date`    | The lookup service speaks another contract version. Not returned by the in-process lookup.          | null           |
 | `error`          | The lookup failed for another reason. The server logs the PostgreSQL error code when there is one.  | 30,000         |
 
 `retryAfterMs` is how long to wait before asking again. Null means asking again cannot help until the configuration or the answering side changes.
@@ -418,6 +418,72 @@ Where the local database is not configured:
 ```json
 { "status": "unavailable", "reason": "not-configured", "retryAfterMs": null }
 ```
+
+## Hosted lookups
+
+The hosted app has no local database. It reaches the copy on the Mac through the **MusicBrainz lookup service**: a small HTTP service in `apps/server/src/services/musicbrainz-local/lookup-service.ts` that answers recording lookups and nothing else. It is a different program from the [local worker](job-worker.md#hosted-local-worker-delivery). Callers do not change: `lookupMusicBrainzLocalRecordings` chooses the service on the hosted runtime and answers exactly as it does in-process.
+
+```text
+hosted Worker ──(service binding or Access-protected address)──▶ tunnel ──▶ 127.0.0.1:<port> lookup service ──▶ local database
+```
+
+### Running the service
+
+```bash
+corepack pnpm --filter @repo/server musicbrainz-local:serve --port 4100 --sessions 4
+```
+
+- It needs `MUSICBRAINZ_LOCAL_DATABASE_URL` and `MUSICBRAINZ_LOOKUP_TOKEN` (32 characters or more) and refuses to start without them.
+- It listens on `127.0.0.1` only and refuses any other address. The tunnel's connector, on the same machine, is the only thing that reaches it.
+- `--sessions` (1 to 8, default 4) caps the database sessions it holds, so the rest of the server's connections stay free for the build, the ID pass and the series pass. Lookups beyond the cap wait for a session within their own deadline.
+- Its sessions must be able to create temporary tables, so `default_transaction_read_only` must be off for its role. Each lookup sets its own `statement_timeout` from its deadline.
+- It logs one line per lookup: the number of inputs, the outcome and the time taken. Never names, IDs or the token.
+- `SIGINT` or `SIGTERM` stops it: it stops accepting requests, then closes its sessions.
+
+### Wire format
+
+Every request carries `Authorization: Bearer <MUSICBRAINZ_LOOKUP_TOKEN>`; the service compares it in constant time and answers 401 without it. Contract version 1 (`MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION`):
+
+| Request           | Body                                                          | Answer                                                              |
+| ----------------- | ------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `POST /v1/lookup` | `{ inputs, timeoutMs }`, the [lookup request](#lookup-inputs) | `{ contractVersion, result }`, the [lookup result](#lookup-results) |
+| `GET /v1/status`  | none                                                          | `{ contractVersion, exportName, buildCommit }`                      |
+
+A request body over `MUSICBRAINZ_LOCAL_LOOKUP_BODY_LIMIT_BYTES` (8 MiB, the largest valid request) is refused with 413; an invalid lookup, including more than 200 inputs, with 422. Any other path or method is 404. `exportName` is null when the service cannot read its database; `buildCommit` is the checkout's commit when it started.
+
+### Hosted client
+
+`apps/server/src/services/musicbrainz-local/remote.ts` sends lookups to the service and turns every failure into an `unavailable` answer:
+
+- **Deadline.** The call returns within `timeoutMs` (4,000 by default). The service is given what is left less 300 ms for the round trip; when less than 500 ms would be left, the answer is `timeout` without asking.
+- **Probe.** When the service has not answered in the last minute, a `GET /v1/status` with an 800 ms deadline goes first, so a service that is away is answered `unreachable` in under a second. Lookups that start together share one probe.
+- **Back-off.** After a failure (no answer, a proxy's 502, 503, 504 or 530, an answer that does not fit the contract, another contract version, or the service reporting its database `unreachable` or `error`) lookups answer `unavailable` with the same reason for 30 seconds without asking, with `retryAfterMs` counting down. The service reporting `timeout` is not a failure.
+- **Versions.** An answer with another `contractVersion`, older or newer, is `out-of-date`; nothing else in it is read.
+- **Per isolate.** On Workers the last answer and the back-off are kept in memory by each isolate, not shared. Each isolate probes once when it starts or has been idle for a minute, and each backs off on its own, so after the Mac returns some requests may still answer `unavailable` for up to 30 seconds, and a busy period can send a few more probes than one.
+
+| Reason        | From the service                                                                  | `retryAfterMs` |
+| ------------- | --------------------------------------------------------------------------------- | -------------- |
+| `unreachable` | No connection, the probe not answered in time, or a proxy's 502, 503, 504 or 530. | 30,000         |
+| `timeout`     | The lookup not answered before the deadline.                                      | 30,000         |
+| `out-of-date` | Another contract version.                                                         | null           |
+| `error`       | A wrong token (401), any other unexpected status, or an answer that does not fit. | 30,000         |
+
+### Configuration on the hosted Worker
+
+With none of this configured, the hosted app behaves as before: every lookup is `not-configured`.
+
+| Setting                                                                          | Kind                         | Meaning                                                                        |
+| -------------------------------------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------ |
+| `MUSICBRAINZ_LOOKUP`                                                             | Workers VPC service binding  | The tunnel's HTTP service for the lookup service. Preferred carrier.           |
+| `MUSICBRAINZ_LOOKUP_TOKEN`                                                       | Secret                       | The bearer token; the same value as the service's. Without it nothing is sent. |
+| `MUSICBRAINZ_LOOKUP_URL`                                                         | Secret or variable, optional | An `https://` address of the service, used only when there is no binding.      |
+| `MUSICBRAINZ_LOOKUP_ACCESS_CLIENT_ID`, `MUSICBRAINZ_LOOKUP_ACCESS_CLIENT_SECRET` | Secrets, optional            | The Access service token sent with requests to `MUSICBRAINZ_LOOKUP_URL`.       |
+
+The binding's service ID is not stored in the repository. `scripts/deploy-cloudflare.ts` (used by `build:cloudflare` and `deploy:cloudflare`) adds the binding to an ignored copy of the configuration, `apps/server/wrangler.deploy.jsonc`, when `CLOUDFLARE_MUSICBRAINZ_LOOKUP_SERVICE_ID` is set, as the account comes from `CLOUDFLARE_ACCOUNT_ID`. Workers VPC is in beta and has no local simulator; `wrangler dev` with the committed configuration has no binding, so lookups there are `not-configured`.
+
+### Status
+
+`GET /api/v1/musicbrainz-local/status` (signed in) checks now whether lookups are configured and reachable: the carrier (`local` or `service`), the export, the answering side's contract version and build commit, and the reason when it is not reachable. On the hosted app it sends a status probe each time.
 
 ## Checking a build
 

@@ -64,6 +64,7 @@ import manualAdd from '@/routes/manual-add'
 import musicbrainzSeriesMatches from '@/routes/musicbrainz-series-matches'
 import findMatch from '@/routes/find-match'
 import musicbrainzCore from '@/routes/musicbrainz-core'
+import musicbrainzLocal from '@/routes/musicbrainz-local'
 import ai from '@/routes/ai'
 import user from '@/routes/user'
 import device from '@/routes/device'
@@ -197,6 +198,7 @@ v1ApiBase.route('/library-changes', libraryChanges)
 v1ApiBase.route('/manual-add', manualAdd)
 v1ApiBase.route('/find-match', findMatch)
 v1ApiBase.route('/musicbrainz-core', musicbrainzCore)
+v1ApiBase.route('/musicbrainz-local', musicbrainzLocal)
 v1ApiBase.route('/musicbrainz-series-matches', musicbrainzSeriesMatches)
 v1ApiBase.route('/ai', ai)
 v1ApiBase.route('/user', user)
