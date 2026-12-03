@@ -8,6 +8,15 @@ import {
   createBrowseSearchCatalogue,
   type BrowseSearchCase,
 } from './fixtures/browse-search-catalogue'
+import {
+  expectedSearchShape,
+  markProbeMarker,
+  searchSources as sources,
+  sourceCap,
+  statementSearchShape,
+  type SearchShape,
+  type SearchSource,
+} from './fixtures/browse-search-sources'
 
 const catalogue = createBrowseSearchCatalogue({ size: 'integration' })
 
@@ -34,12 +43,7 @@ vi.mock('@/plugins/registry', async (importOriginal) => {
   }
 })
 
-/**
- * The search source. `stored` reads as the application does; `old` makes
- * `storedBrowseSearch` decline every search, so Browse reads one sub-query
- * per field (`browseTextSearchIds`), as it did before stored rows.
- */
-type SearchSource = 'stored' | 'old'
+/** The search source (`SearchSource`), set by mocking `storedBrowseSearch`. */
 const searchSource = vi.hoisted((): { current: SearchSource } => ({
   current: 'stored',
 }))
@@ -48,16 +52,22 @@ vi.mock('@/services/browse-search-values', async (importOriginal) => {
     await importOriginal<typeof import('@/services/browse-search-values')>()
   return {
     ...actual,
-    storedBrowseSearch: (
-      ...args: Parameters<typeof actual.storedBrowseSearch>
+    storedBrowseSearch: async (
+      ...[database, mediaType, query, searched, cap]: Parameters<
+        typeof actual.storedBrowseSearch
+      >
     ) =>
-      searchSource.current === 'stored'
-        ? actual.storedBrowseSearch(...args)
-        : undefined,
+      searchSource.current === 'old'
+        ? undefined
+        : actual.storedBrowseSearch(
+            database,
+            mediaType,
+            query,
+            searched,
+            sourceCap(searchSource.current, cap),
+          ),
   }
 })
-
-const sources: readonly SearchSource[] = ['stored', 'old']
 
 /** What the Albums `browse-page` and `browse-count` routes return for a case. */
 type SearchCaseResult = {
@@ -102,11 +112,26 @@ async function withSource<T>(source: SearchSource, read: () => Promise<T>) {
   }
 }
 
-/** Every case read from both sources, in the database's current state. */
+/**
+ * Every case read from every source, in the database's current state, with
+ * the shape each source's library searches read.
+ */
 async function readBothSources() {
+  const read = (source: SearchSource) =>
+    withSource(source, () => runSearchCases(browseSearchCases))
+  const shapes: Record<SearchSource, SearchShape> = {
+    stored: await expectedSearchShape(catalogue.pool, 'album', 'stored'),
+    uncapped: await expectedSearchShape(catalogue.pool, 'album', 'uncapped'),
+    old: 'old',
+  }
+  process.stdout.write(
+    `Album parity: ${browseSearchCases.length} cases, stored ${shapes.stored}, uncapped ${shapes.uncapped}\n`,
+  )
   return {
-    stored: await withSource('stored', () => runSearchCases(browseSearchCases)),
-    old: await withSource('old', () => runSearchCases(browseSearchCases)),
+    stored: await read('stored'),
+    uncapped: await read('uncapped'),
+    old: await read('old'),
+    shapes,
   }
 }
 type BothResults = Awaited<ReturnType<typeof readBothSources>>
@@ -117,15 +142,17 @@ function resultOf(results: SearchResults, label: string) {
   return result
 }
 
-/** Cases whose results differ between the sources: none may. */
+/** Cases whose results differ from the old search's: none may. */
 function differences(results: BothResults) {
-  return browseSearchCases.flatMap(({ label }) => {
-    const stored = resultOf(results.stored, label)
-    const old = resultOf(results.old, label)
-    return JSON.stringify(stored) === JSON.stringify(old)
-      ? []
-      : [{ label, stored, old }]
-  })
+  return (['stored', 'uncapped'] as const).flatMap((source) =>
+    browseSearchCases.flatMap(({ label }) => {
+      const read = resultOf(results[source], label)
+      const old = resultOf(results.old, label)
+      return JSON.stringify(read) === JSON.stringify(old)
+        ? []
+        : [{ source, label, read, old }]
+    }),
+  )
 }
 
 const CountRowSchema = z.object({ count: z.coerce.number().int() })
@@ -165,31 +192,24 @@ async function loggedStatements(read: () => Promise<unknown>) {
     .filter((query) => !query.includes('pg_current_snapshot'))
 }
 
-/**
- * Markers of each search in the statement text: the stored rows, and the
- * per-field sub-queries of `browseTextSearchIds` with the artist tag labels
- * a multiword search computes once.
- */
-const storedMarker = 'browse_search_value'
-const oldMarkers = ['searchable_values', 'browse_artist_tag_labels']
-
 /** Positions a shuffled playback reads, beyond the first page of most cases. */
 const positions = [0, 2, 7, 30]
 
 /**
- * A library search reads stored rows in one page statement, one count
- * statement and one position statement, with none of the per-field
- * sub-queries; any other search, and every search with the stored source
- * declined, reads only those. Both sources find the same positions.
+ * A library search counts the marks once, then reads a page, a count or
+ * positions in one statement of the shape the marks choose (the per-field
+ * search for the old source and above the cap); any other search reads one
+ * per-field statement and no marks. Every source finds the same positions.
  */
 async function expectOneStatementPerRead() {
   const { queryBrowsePageIds, queryBrowseCount, queryBrowsePositions } =
     await import('@/services/browse')
   const found = new Map<string, unknown>()
-  for (const source of sources)
+  for (const source of sources) {
+    const shape = await expectedSearchShape(catalogue.pool, 'album', source)
     for (const searchCase of browseSearchCases) {
       const query = AlbumQuerySchema.parse(searchCase.query)
-      const stored = source === 'stored' && libraryScoped(searchCase)
+      const scoped = libraryScoped(searchCase)
       const reads = await withSource(source, async () => [
         await loggedStatements(() => queryBrowsePageIds('album', query)),
         await loggedStatements(() =>
@@ -204,14 +224,21 @@ async function expectOneStatementPerRead() {
       ])
       for (const statements of reads) {
         const label = `${source}: ${searchCase.label}`
-        expect(statements, label).toHaveLength(1)
-        const [statement = ''] = statements
-        expect(statement.includes(storedMarker), label).toBe(stored)
-        for (const marker of oldMarkers)
-          if (stored) expect(statement, label).not.toContain(marker)
-        if (!stored) expect(statement, label).toContain(oldMarkers[0])
+        const probes = statements.filter((statement) =>
+          statement.includes(markProbeMarker),
+        )
+        const searches = statements.filter(
+          (statement) => !statement.includes(markProbeMarker),
+        )
+        expect(probes, label).toHaveLength(scoped && source !== 'old' ? 1 : 0)
+        expect(searches, label).toHaveLength(1)
+        const [statement = ''] = searches
+        expect(statementSearchShape(statement), label).toBe(
+          scoped ? shape : 'old',
+        )
       }
     }
+  }
 }
 
 it('labels every case once', () => {
@@ -230,9 +257,14 @@ describe('straight after seeding, every library album marked', () => {
   it('derives every library album live', async () => {
     expect(await unmarkedLibraryAlbums()).toBe(0)
     expect(await markedItems()).toBeGreaterThan(0)
+    expect(results.shapes.uncapped).toBe('marked')
   })
 
-  it('reads the same albums from both sources', () => {
+  it('reads a page, a count and positions in one statement each', async () => {
+    await expectOneStatementPerRead()
+  }, 600_000)
+
+  it('reads the same albums from every source', () => {
     expect(results.stored.size).toBe(browseSearchCases.length)
     expect(differences(results)).toEqual([])
   })
@@ -249,10 +281,14 @@ describe('after a rebuild, no album marked', () => {
 
   it('stores every library album and marks none', async () => {
     expect(await markedItems()).toBe(0)
+    expect(results.shapes).toMatchObject({
+      stored: 'unmarked',
+      uncapped: 'unmarked',
+    })
     await expectNoUnmarkedDrift()
   })
 
-  it('reads the same albums from both sources', () => {
+  it('reads the same albums from every source', () => {
     expect(differences(results)).toEqual([])
   })
 
@@ -317,11 +353,12 @@ describe('after a rebuild, no album marked', () => {
 
     it('leaves the written albums marked and nothing else changed', async () => {
       expect(await markedItems()).toBeGreaterThan(0)
+      expect(written.shapes.uncapped).toBe('marked')
       expect(await unmarkedLibraryAlbums()).toBeGreaterThan(0)
       await expectNoUnmarkedDrift()
     })
 
-    it('reads the same albums from both sources', () => {
+    it('reads the same albums from every source', () => {
       expect(differences(written)).toEqual([])
     })
 
@@ -356,7 +393,8 @@ describe('after a rebuild, no album marked', () => {
         await expectNoUnmarkedDrift()
       })
 
-      it('reads the same albums from both sources, as before draining', () => {
+      it('reads the same albums from every source, as before draining', () => {
+        expect(drained.shapes.stored).toBe('unmarked')
         expect(differences(drained)).toEqual([])
         expect(drained.stored).toEqual(written.stored)
       })

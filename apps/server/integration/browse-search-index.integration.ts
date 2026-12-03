@@ -2,9 +2,13 @@ import { sql, type SQL } from 'drizzle-orm'
 import { coreSeriesCreditsMetadataKey } from '@repo/schemas/album-artist-credits'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { trackBrowseFields } from '@repo/schemas/browse'
 import {
+  type BrowseSearchMediaType,
   browseSearchFieldKeys,
+  browseSearchMediaTypes,
   browseSearchValueRows,
+  storedBrowseSearch,
 } from '@/services/browse-search-values'
 import {
   checkBrowseSearchDrift,
@@ -23,10 +27,10 @@ import { createBrowseSearchCatalogue } from './fixtures/browse-search-catalogue'
 import { ExplainSchema } from './fixtures/track-performance'
 
 /**
- * Stored Album search rows on the synthetic catalogue: the derivation finds
- * the same library albums as the search it stores, the render keeps the
- * stored rows equal to it after every kind of source write, and deriving a
- * few marked albums reads only their own rows.
+ * Stored Album and Track search rows on the synthetic catalogue: the
+ * derivation finds the same library items as the search it stores, the
+ * render keeps the stored rows equal to it after every kind of source write,
+ * and deriving a few marked items reads only their own rows.
  */
 
 const catalogue = createBrowseSearchCatalogue({ size: 'integration' })
@@ -99,16 +103,18 @@ const searchMatches = (word: string, sharedArtistTags: boolean) =>
       and library_album.id in (${browseTextSearchIds('album', searchFields, pattern(word), sharedArtistTags)})
     order by library_album.id`)
 
-/** Stored rows that differ from the derivation of every album, marked or not. */
+/** Stored rows that differ from the derivation of every item, marked or not. */
 async function storedDifference() {
+  const derived = browseSearchMediaTypes.map(
+    (type) => sql`select id, ${type}::text as media_type, field, value
+      from (${browseSearchValueRows(type, sql`select id from targets`)}) ${sql.identifier(`${type}_rows`)}`,
+  )
   const result = await database.execute(sql`with targets as materialized (
-      select id from media_item where media_type = 'album'
+      select id from media_item
+      where media_type::text = any(${sql.param([...browseSearchMediaTypes])}::text[])
       union select media_item_id from browse_search_value
     ),
-    derived as materialized (
-      select id, 'album'::text as media_type, field, value
-      from (${browseSearchValueRows('album', sql`select id from targets`)}) rows
-    ),
+    derived as materialized (${sql.join(derived, sql` union all `)}),
     stored as materialized (
       select media_item_id as id, media_type, field, value from browse_search_value
     )
@@ -237,6 +243,309 @@ describe('derivation', () => {
   })
 })
 
+/**
+ * Library and catalogue tracks for each searched track field, named
+ * `tcase-<case>`, on albums of their own so that album search rows keep their
+ * values. Each has a library track row unless its case says otherwise.
+ */
+const trackCasesSql = `
+  insert into artist (id, name) values
+    ('artist-thistlecombe', 'Thistlecombe Ravel'),
+    ('artist-oxbury', 'Oxbury Lattimer');
+  insert into tag (id, media_type, name, kind, hidden) values
+    ('tag-quenchfield', 'album', 'Quenchfield', 'genre', false),
+    ('tag-gloamreach', 'album', 'Gloamreach', 'genre', true),
+    ('tag-mistral', 'album', 'Mistral Hum', 'genre', false),
+    ('tag-pyrewhisk', 'album', 'Pyrewhisk', 'genre', true),
+    ('tag-yarrowmist', 'album', 'Yarrowmist', 'genre', false),
+    ('tag-hollowell', 'album', 'Hollowell Drone', 'genre', false);
+  insert into media_item (id, slug, media_type, title, in_library) values
+    ('tcase-album-lib', 'tcase-album-lib', 'album', 'Brightwater Anthology', true),
+    ('tcase-album-out', 'tcase-album-out', 'album', 'Farrowdeep Sessions', false);
+  insert into album (media_item_id) values ('tcase-album-lib'), ('tcase-album-out');
+  insert into media_item_tag (media_item_id, tag_id) values
+    ('tcase-album-lib', 'tag-quenchfield'), ('tcase-album-lib', 'tag-gloamreach'),
+    ('tcase-album-out', 'tag-quenchfield'), ('tcase-album-out', 'tag-hollowell');
+  insert into playlist (id, name, kind, source) values
+    ('tplaylist-larkspur', 'Larkspur Mixtape', 'playlist', null),
+    ('tcollection-larkspur', 'Larkspur Shelf', 'collection', null),
+    ('tplaylist-ombrevale', 'Ombrevale Sync', 'playlist', 'spotify'),
+    ('tplaylist-liked', 'Vesperline Favourites', 'playlist', 'spotify-liked');
+
+  insert into media_item (id, slug, media_type, title, in_library, source_label, metadata)
+  select id, id, 'track', title, owned, source, metadata::jsonb from (values
+    ('tcase-title', 'Wintermoor Lament', true, null, '{}'),
+    ('tcase-title-out', 'Wintermoor Lament', false, null, '{}'),
+    ('tcase-archived', 'Wintermoor Echo', true, null, '{"legacyHidden": "true"}'),
+    ('tcase-artist', 'Plain Song A', true, null, '{}'),
+    ('tcase-artist-role', 'Plain Song B', true, null, '{}'),
+    ('tcase-album-name', 'Plain Song C', true, null, '{}'),
+    ('tcase-album-linked', 'Plain Song D', true, null, '{}'),
+    ('tcase-album-outside', 'Plain Song E', true, null, '{}'),
+    ('tcase-no-album', 'Plain Song F', true, null, '{}'),
+    ('tcase-no-library-track', 'Plain Song G', true, null, '{}'),
+    ('tcase-playlist', 'Plain Song H', true, null, '{}'),
+    ('tcase-collection', 'Plain Song I', true, null, '{}'),
+    ('tcase-track-tag', 'Plain Song J', true, null, '{}'),
+    ('tcase-track-tag-hidden', 'Plain Song K', true, null, '{}'),
+    ('tcase-track-tag-removed', 'Plain Song L', true, null, '{}'),
+    ('tcase-track-tag-film', 'Plain Song M', true, null, '{}'),
+    ('tcase-artist-tag', 'Plain Song N', true, null, '{}'),
+    ('tcase-source-spotify', 'Plain Song O', true, 'spotify', '{}'),
+    ('tcase-source-liked', 'Plain Song P', true, 'spotify', '{}'),
+    ('tcase-source-album', 'Plain Song Q', true, null, '{}'),
+    ('tcase-source-album-out', 'Plain Song R', true, null, '{}'),
+    ('tcase-lastfm', 'Plain Song S', true, 'lastfm', '{}'),
+    ('tcase-spotify-search', 'Plain Song T', true, 'spotify-search', '{"spotifyTrackSearch": {}}'),
+    ('tcase-percent', 'Tq 100% Pure', true, null, '{}'),
+    ('tcase-percent-decoy', 'Tq 1000 Pure', true, null, '{}'),
+    ('tcase-underscore', 'Tq snake_case', true, null, '{}'),
+    ('tcase-underscore-decoy', 'Tq snakeXcase', true, null, '{}'),
+    ('tcase-backslash', 'Tq Back\\Slash', true, null, '{}'),
+    ('tcase-backslash-decoy', 'Tq BackSlash', true, null, '{}'),
+    ('tcase-unowned', 'Unowned Kestrelmoor', false, 'spotify', '{}')
+  ) t(id, title, owned, source, metadata);
+  insert into library_track (media_item_id, album_media_item_id, album_name, spotify_track_id)
+  select id, album, album_name, spotify from (values
+    ('tcase-title', 'tcase-album-lib', null, null),
+    ('tcase-title-out', null, null, null),
+    ('tcase-archived', null, null, null),
+    ('tcase-artist', null, null, null),
+    ('tcase-artist-role', null, null, null),
+    ('tcase-album-name', 'tcase-album-lib', 'Saffronvale Tapes', null),
+    ('tcase-album-linked', 'tcase-album-lib', null, null),
+    ('tcase-album-outside', 'tcase-album-out', null, null),
+    ('tcase-no-album', null, null, null),
+    ('tcase-playlist', null, null, null),
+    ('tcase-collection', null, null, null),
+    ('tcase-track-tag', null, null, null),
+    ('tcase-track-tag-hidden', null, null, null),
+    ('tcase-track-tag-removed', null, null, null),
+    ('tcase-track-tag-film', null, null, null),
+    ('tcase-artist-tag', null, null, null),
+    ('tcase-source-spotify', null, null, 'tq-spotify-1'),
+    ('tcase-source-liked', null, null, 'tq-spotify-2'),
+    ('tcase-source-album', 'tcase-album-lib', null, 'tq-spotify-3'),
+    ('tcase-source-album-out', 'tcase-album-out', null, null),
+    ('tcase-lastfm', null, null, null),
+    ('tcase-spotify-search', null, null, 'tq-spotify-4'),
+    ('tcase-percent', null, null, null),
+    ('tcase-percent-decoy', null, null, null),
+    ('tcase-underscore', null, null, null),
+    ('tcase-underscore-decoy', null, null, null),
+    ('tcase-backslash', null, null, null),
+    ('tcase-backslash-decoy', null, null, null),
+    ('tcase-unowned', 'tcase-album-lib', 'Kestrelmoor Album', 'tq-spotify-5')
+  ) t(id, album, album_name, spotify);
+  insert into track (id, album_media_item_id, track_media_item_id, title, position) values
+    ('tcase-row-source-album', 'tcase-album-lib', 'tcase-source-album', 'Plain Song Q', 1),
+    ('tcase-row-source-album-out', 'tcase-album-out', 'tcase-source-album-out', 'Plain Song R', 1);
+  insert into media_credit (media_item_id, artist_id, role, billing_order) values
+    ('tcase-artist', 'artist-thistlecombe', 'artist', 0),
+    ('tcase-artist-role', 'artist-oxbury', 'writer', 0),
+    ('tcase-artist-role', 'artist-halvard', 'producer', 1),
+    ('tcase-artist-tag', 'artist-halvard', 'artist', 0),
+    ('tcase-artist-tag', 'artist-ilsabet', 'artist', 1),
+    ('tcase-artist-tag', 'artist-ostrander', 'artist', 2),
+    ('tcase-unowned', 'artist-thistlecombe', 'artist', 0);
+  insert into playlist_item (playlist_id, media_item_id, position) values
+    ('tplaylist-larkspur', 'tcase-playlist', 0),
+    ('tcollection-larkspur', 'tcase-collection', 0),
+    ('tplaylist-ombrevale', 'tcase-source-spotify', 0),
+    ('tplaylist-liked', 'tcase-source-liked', 0),
+    ('tplaylist-larkspur', 'tcase-unowned', 1);
+  insert into track_tag (media_item_id, tag_id, owner) values
+    ('tcase-track-tag', 'tag-mistral', 'added'),
+    ('tcase-track-tag-hidden', 'tag-pyrewhisk', 'added'),
+    ('tcase-track-tag-removed', 'tag-mistral', 'removed'),
+    ('tcase-track-tag-film', 'tag-yarrowmist', 'added'),
+    ('tcase-unowned', 'tag-mistral', 'added');
+  insert into lastfm_track_source (username, artist_key, track_key, track_media_item_id) values
+    ('listener', 'plain artist', 'plain song s', 'tcase-lastfm');
+  -- Triggers keep a track tag on an album tag; the search still tests the
+  -- tag's media type, so a track tag of a film tag must not be found.
+  alter table tag disable trigger tag_immutable_scope;
+  update tag set media_type = 'film' where id = 'tag-yarrowmist';
+  alter table tag enable trigger tag_immutable_scope;
+`
+
+describe('track derivation', () => {
+  beforeAll(async () => {
+    await catalogue.pool.query(trackCasesSql)
+    await catalogue.pool.query('vacuum analyze')
+  })
+
+  const trackKeys = () => {
+    const keys = browseSearchFieldKeys(
+      'track',
+      browseTextSearchFields('track', trackBrowseFields),
+    )
+    if (!keys) throw new Error('Every searched track field must be stored')
+    return keys
+  }
+  const allTracks = sql`select id from media_item where media_type = 'track'`
+
+  /** Tracks the derivation matches with `word` in a searched field. */
+  const derivedTrackMatches = (word: string) =>
+    ids(sql`select distinct id from (${browseSearchValueRows('track', allTracks)}) derived
+      where field = any(${sql.param(trackKeys())}::text[]) and value ilike ${pattern(word)}
+      order by id`)
+
+  /**
+   * Library tracks the search as it reads today matches with `word`, in each
+   * of its forms; the outer query of Browse keeps library tracks.
+   */
+  const trackSearchMatches = (
+    word: string,
+    sharedArtistTags: boolean,
+    matchWithinTracks: boolean,
+  ) =>
+    ids(sql`${sharedArtistTags ? sql`with browse_artist_tag_labels as (${artistTagLabels()}) ` : sql``}
+      select library_track_item.id from media_item library_track_item
+      where library_track_item.media_type = 'track' and library_track_item.in_library
+        and library_track_item.id in (${browseTextSearchIds('track', trackBrowseFields, pattern(word), sharedArtistTags, matchWithinTracks)})
+      order by library_track_item.id`)
+
+  const probes: Array<[word: string, finds: string[], misses: string[]]> = [
+    ['Wintermoor', ['tcase-title', 'tcase-archived'], ['tcase-title-out']],
+    ['wINTERMOOR', ['tcase-title'], []],
+    ['Thistlecombe', ['tcase-artist'], ['tcase-unowned']],
+    ['Oxbury', [], ['tcase-artist-role']],
+    ['Saffronvale', ['tcase-album-name'], []],
+    [
+      'Brightwater',
+      ['tcase-title', 'tcase-album-linked', 'tcase-source-album'],
+      ['tcase-album-name'],
+    ],
+    ['Farrowdeep', ['tcase-album-outside'], []],
+    ['Kestrelmoor', [], ['tcase-unowned']],
+    ['Larkspur', ['tcase-playlist'], ['tcase-collection', 'tcase-unowned']],
+    ['Shelf', [], ['tcase-collection']],
+    ['Ombrevale', ['tcase-source-spotify'], []],
+    ['Mistral', ['tcase-track-tag'], ['tcase-track-tag-removed']],
+    ['Pyrewhisk', [], ['tcase-track-tag-hidden']],
+    ['Yarrowmist', [], ['tcase-track-tag-film']],
+    [
+      'Quenchfield',
+      ['tcase-title', 'tcase-album-name', 'tcase-album-outside'],
+      ['tcase-no-album'],
+    ],
+    ['Gloamreach', [], ['tcase-title']],
+    ['Hollowell', ['tcase-album-outside', 'tcase-source-album-out'], []],
+    ['Gossamer', ['tcase-artist-tag'], ['tcase-artist-role']],
+    ['Murmuration', ['tcase-artist-tag'], []],
+    ['Vellichor', [], ['tcase-artist-tag']],
+    ['Ashgrove', [], ['tcase-artist-tag']],
+    ['Smolderine', [], ['tcase-artist-tag']],
+    ['Spotify', ['tcase-source-spotify', 'tcase-spotify-search'], []],
+    ['playlists', ['tcase-source-spotify'], ['tcase-source-liked']],
+    ['Liked', ['tcase-source-liked', 'tcase-source-spotify'], ['tcase-lastfm']],
+    ['Last.fm', ['tcase-lastfm'], ['tcase-no-album']],
+    ['search', ['tcase-spotify-search'], ['tcase-lastfm']],
+    ['/', ['tcase-source-spotify', 'tcase-source-liked'], ['tcase-lastfm']],
+    [
+      'Unmatched',
+      ['tcase-lastfm', 'tcase-no-album'],
+      ['tcase-source-spotify', 'tcase-source-album', 'tcase-no-library-track'],
+    ],
+    ['list', ['tcase-source-album'], ['tcase-source-album-out']],
+    ['Not', ['tcase-no-album', 'tcase-no-library-track'], ['tcase-title']],
+    ['library', ['tcase-title', 'tcase-no-album'], []],
+    ['Fixture', ['track-3-1'], []],
+    ['100%', ['tcase-percent'], ['tcase-percent-decoy']],
+    ['%', ['tcase-percent'], ['tcase-percent-decoy']],
+    ['snake_case', ['tcase-underscore'], ['tcase-underscore-decoy']],
+    ['_', ['tcase-underscore'], ['tcase-underscore-decoy']],
+    ['Back\\Slash', ['tcase-backslash'], ['tcase-backslash-decoy']],
+    ['\\', ['tcase-backslash'], ['tcase-backslash-decoy']],
+    ['Corvidae', ['track-corvidae'], []],
+    ['Vantablue', [], []],
+  ]
+
+  it.each(probes)(
+    'finds the library tracks the search finds for %s',
+    async (word, finds, misses) => {
+      const derived = await derivedTrackMatches(word)
+      for (const shared of [false, true])
+        for (const withinTracks of [false, true])
+          expect(derived).toEqual(
+            await trackSearchMatches(word, shared, withinTracks),
+          )
+      expect(derived).toEqual(expect.arrayContaining(finds))
+      for (const id of misses) expect(derived).not.toContain(id)
+    },
+  )
+
+  it('stores each searched track field under its key', () => {
+    expect(trackKeys().sort()).toEqual(
+      [
+        'album',
+        'albumLink',
+        'albumTag',
+        'artist',
+        'artistTag',
+        'playlist',
+        'source',
+        'spotifyMatch',
+        'title',
+        'trackTag',
+      ].sort(),
+    )
+    expect(
+      browseSearchFieldKeys('track', [
+        { key: 'musicalKey', label: 'Key', type: 'text', filterable: true },
+      ]),
+    ).toBeUndefined()
+  })
+
+  it('keeps Track searches on the old search until their reader is enabled', async () => {
+    const searched = browseTextSearchFields('track', trackBrowseFields)
+    const uncapped = Number.MAX_SAFE_INTEGER
+    expect(
+      await storedBrowseSearch(database, 'track', {}, searched, uncapped),
+    ).toBeUndefined()
+    expect(
+      await storedBrowseSearch(
+        database,
+        'album',
+        {},
+        browseTextSearchFields('album', searchFields),
+        uncapped,
+      ),
+    ).toMatchObject({ mediaType: 'album' })
+  })
+
+  it('derives rows for archived library tracks and none for unowned ones', async () => {
+    const rows = sql`select distinct id from (${browseSearchValueRows('track', allTracks)}) derived`
+    const derived = new Set(await ids(rows))
+    for (const id of [
+      'tcase-archived',
+      'tcase-lastfm',
+      'tcase-no-library-track',
+    ])
+      expect(derived).toContain(id)
+    expect(
+      await countOf(sql`select count(*) from (${rows}) derived
+        join media_item m on m.id = derived.id where not m.in_library`),
+    ).toBe(0)
+    const values = await ids(
+      sql`select field || '=' || value as id from (${browseSearchValueRows('track', sql`select 'tcase-album-name'`)}) derived`,
+    )
+    expect(values.sort()).toEqual([
+      'album=Saffronvale Tapes',
+      'albumLink=In library',
+      'albumTag=Quenchfield',
+      'spotifyMatch=Unmatched',
+      'title=Plain Song C',
+    ])
+    expect(
+      await ids(
+        sql`select distinct id from (${browseSearchValueRows('track', sql`select id from media_item where media_type = 'album'`)}) derived`,
+      ),
+    ).toEqual([])
+  })
+})
+
 describe('render', () => {
   it('stores the derivation of every library album and writes nothing the second time', async () => {
     expect((await markedIds()).length).toBeGreaterThan(0)
@@ -254,14 +563,11 @@ describe('render', () => {
       driftItems: 0,
       unmarkedDrift: 0,
     })
+    const covered = sql`media_type in ('album', 'track') and in_library`
     expect(drift.libraryItems).toBe(
-      await countOf(
-        sql`select count(*) from media_item where media_type = 'album' and in_library`,
-      ),
+      await countOf(sql`select count(*) from media_item where ${covered}`),
     )
-    const library = await ids(
-      sql`select id from media_item where media_type = 'album' and in_library`,
-    )
+    const library = await ids(sql`select id from media_item where ${covered}`)
     expect(await renderBrowseSearchRows(database, library)).toEqual({
       items: library.length,
       removed: 0,
@@ -425,10 +731,10 @@ describe('render', () => {
     ],
   ]
 
-  it.each(writes)('marks and renders %s', async (_label, write, marked) => {
+  async function marksAndRenders(write: SQL, marked: string[]) {
     await database.execute(write)
     expect(await markedIds()).toEqual(expect.arrayContaining(marked))
-    // The write changed what is derived, and only marked albums differ.
+    // The write changed what is derived, and only marked items differ.
     const before = await storedDifference()
     expect(before.missing + before.extra).toBeGreaterThan(0)
     expect(await checkBrowseSearchDrift(database)).toMatchObject({
@@ -442,7 +748,176 @@ describe('render', () => {
     expect(drained.rendered).toBeGreaterThanOrEqual(marked.length)
     expect(await markedIds()).toEqual([])
     expect(await storedDifference()).toEqual({ missing: 0, extra: 0 })
-  })
+  }
+
+  it.each(writes)('marks and renders %s', async (_label, write, marked) =>
+    marksAndRenders(write, marked),
+  )
+
+  // Each kind of write a track's rows read, on the track cases.
+  const trackWrites: Array<[label: string, write: SQL, marked: string[]]> = [
+    [
+      'a track title',
+      sql`update media_item set title = 'Wintermoor Dirge' where id = 'tcase-title'`,
+      ['tcase-title'],
+    ],
+    [
+      'a track artist credit',
+      sql`insert into media_credit (media_item_id, artist_id, role, billing_order)
+        values ('tcase-playlist', 'artist-thistlecombe', 'artist', 0)`,
+      ['tcase-playlist'],
+    ],
+    [
+      'the name of an artist credited on tracks',
+      sql`update artist set name = 'Thistlecombe Ravelle' where id = 'artist-thistlecombe'`,
+      ['tcase-artist', 'tcase-playlist'],
+    ],
+    [
+      'an album name of a library track',
+      sql`update library_track set album_name = 'Saffronvale Reels' where media_item_id = 'tcase-album-name'`,
+      ['tcase-album-name'],
+    ],
+    [
+      'the title of an album tracks link',
+      sql`update media_item set title = 'Brightwater Compendium' where id = 'tcase-album-lib'`,
+      ['tcase-title', 'tcase-album-linked', 'tcase-source-album'],
+    ],
+    [
+      'an album link of a library track',
+      sql`update library_track set album_media_item_id = 'tcase-album-lib' where media_item_id = 'tcase-no-album'`,
+      ['tcase-no-album'],
+    ],
+    [
+      'a playlist entry of a track',
+      sql`insert into playlist_item (playlist_id, media_item_id, position)
+        values ('tplaylist-larkspur', 'tcase-no-album', 2)`,
+      ['tcase-no-album'],
+    ],
+    [
+      'the name of a playlist holding tracks',
+      sql`update playlist set name = 'Larkspur Reels' where id = 'tplaylist-larkspur'`,
+      ['tcase-playlist', 'tcase-no-album'],
+    ],
+    [
+      'the source of a playlist holding tracks',
+      sql`update playlist set source = 'spotify-liked' where id = 'tplaylist-ombrevale'`,
+      ['tcase-source-spotify'],
+    ],
+    [
+      'a track tag',
+      sql`insert into track_tag (media_item_id, tag_id, owner) values ('tcase-artist', 'tag-mistral', 'added')`,
+      ['tcase-artist'],
+    ],
+    [
+      'a track tag leaving Browse',
+      sql`update track_tag set owner = 'removed'
+        where media_item_id = 'tcase-track-tag' and tag_id = 'tag-mistral'`,
+      ['tcase-track-tag'],
+    ],
+    [
+      'the name of a track tag',
+      sql`update tag set name = 'Mistral Drone' where id = 'tag-mistral'`,
+      ['tcase-artist'],
+    ],
+    [
+      'a hidden track tag shown',
+      sql`update tag set hidden = false where id = 'tag-pyrewhisk'`,
+      ['tcase-track-tag-hidden'],
+    ],
+    [
+      'a tag of an album tracks link',
+      sql`insert into media_item_tag (media_item_id, tag_id) values ('tcase-album-lib', 'tag-hollowell')`,
+      [
+        'tcase-title',
+        'tcase-album-name',
+        'tcase-no-album',
+        'tcase-source-album',
+      ],
+    ],
+    [
+      'the name of a tag of albums tracks link',
+      sql`update tag set name = 'Quenchfield Glow' where id = 'tag-quenchfield'`,
+      ['tcase-title', 'tcase-album-outside', 'tcase-source-album-out'],
+    ],
+    [
+      'the profile tags of an artist credited on a track',
+      sql`update artist_provider_snapshot set normalized_data = '{"tags": ["Vellichor", "Peatmoss"]}'
+        where id = 'snapshot-ostrander'`,
+      ['tcase-artist-tag'],
+    ],
+    [
+      'a tag identity for an artist label of a track',
+      sql`insert into tag_identity (media_type, normalized_name, kind, tag_id)
+        values ('album', 'peatmoss', 'genre', 'tag-hollowell')`,
+      ['tcase-artist-tag'],
+    ],
+    [
+      'an album listing a track',
+      sql`insert into track (id, album_media_item_id, track_media_item_id, title, position)
+        values ('tcase-row-lastfm', 'tcase-album-lib', 'tcase-lastfm', 'Plain Song S', 2)`,
+      ['tcase-lastfm'],
+    ],
+    [
+      'an album listing tracks joining the library',
+      sql`update media_item set in_library = true where id = 'tcase-album-out'`,
+      ['tcase-source-album-out', 'tcase-album-out'],
+    ],
+    [
+      'a Last.fm source of a track',
+      sql`delete from lastfm_track_source where track_media_item_id = 'tcase-lastfm'`,
+      ['tcase-lastfm'],
+    ],
+    [
+      'a Spotify track search of a track',
+      sql`update media_item set metadata = metadata || '{"spotifyTrackSearch": {}}'::jsonb
+        where id = 'tcase-artist'`,
+      ['tcase-artist'],
+    ],
+    [
+      'a Spotify track ID',
+      sql`update library_track set spotify_track_id = 'tq-spotify-9' where media_item_id = 'tcase-lastfm'`,
+      ['tcase-lastfm'],
+    ],
+    [
+      'a track source label',
+      sql`update media_item set source_label = 'spotify-search' where id = 'tcase-source-album'`,
+      ['tcase-source-album'],
+    ],
+    [
+      'an album link removed',
+      sql`update library_track set album_media_item_id = null where media_item_id = 'tcase-album-linked'`,
+      ['tcase-album-linked'],
+    ],
+    [
+      'a library track row of a library item',
+      sql`insert into library_track (media_item_id) values ('tcase-no-library-track')`,
+      ['tcase-no-library-track'],
+    ],
+    [
+      'a playlist becoming a collection',
+      sql`update playlist set kind = 'collection' where id = 'tplaylist-larkspur'`,
+      ['tcase-playlist', 'tcase-no-album'],
+    ],
+    [
+      'a track leaving the library',
+      sql`update media_item set in_library = false where id = 'tcase-percent-decoy'`,
+      ['tcase-percent-decoy'],
+    ],
+    [
+      'a track joining the library',
+      sql`update media_item set in_library = true where id = 'tcase-title-out'`,
+      ['tcase-title-out'],
+    ],
+    [
+      'a deleted track',
+      sql`delete from media_item where id = 'tcase-underscore-decoy'`,
+      ['tcase-underscore-decoy'],
+    ],
+  ]
+
+  it.each(trackWrites)('marks and renders %s', async (_label, write, marked) =>
+    marksAndRenders(write, marked),
+  )
 
   it('keeps a mark committed after the batch was read', async () => {
     const writer = await catalogue.pool.connect()
@@ -636,10 +1111,10 @@ describe('cost', () => {
   }
   type MarkSet = keyof typeof markSets
 
-  async function mark(set: MarkSet) {
+  async function mark(set: MarkSet | SQL) {
     await database.execute(sql`delete from browse_search_dirty`)
     await database.execute(
-      sql`insert into browse_search_dirty (media_item_id) ${markSets[set]}`,
+      sql`insert into browse_search_dirty (media_item_id) ${typeof set === 'string' ? markSets[set] : set}`,
     )
     await catalogue.pool.query('vacuum analyze browse_search_dirty')
     await catalogue.pool.query('vacuum analyze browse_search_value')
@@ -652,6 +1127,42 @@ describe('cost', () => {
   // rejected join row per album. A few marks read only the marked albums'
   // rows through indexes; many read the playlist memberships once as a
   // hashed set. Before that, 5,000 marks rejected 500 million join rows.
+  /**
+   * Derives the marked items of `mediaType` and replays the statement with
+   * `explain`: the rows, shared blocks, sequential scans and rejected join
+   * rows, and the time of the derivation itself.
+   */
+  async function measureDerivation(mediaType: BrowseSearchMediaType) {
+    catalogue.logQuery.mockClear()
+    const started = performance.now()
+    const rows = await database.execute(
+      sql`select id, field, value from (${browseSearchValueRows(
+        mediaType,
+        sql`select media_item_id from browse_search_dirty`,
+      )}) derived`,
+    )
+    const elapsed = performance.now() - started
+    const [statement] = catalogue.logQuery.mock.calls
+    if (!statement) throw new Error('The derivation was not logged')
+    const [query, params] = statement
+    const explain = ExplainSchema.parse(
+      (
+        await catalogue.pool.query(
+          `explain (analyze, buffers, timing off, format json) ${query}`,
+          params,
+        )
+      ).rows,
+    )[0]['QUERY PLAN'][0]
+    return {
+      rows: rows.rows.length,
+      elapsed,
+      blocks:
+        explain.Plan['Shared Hit Blocks'] + explain.Plan['Shared Read Blocks'],
+      scans: sequentialScans(explain.Plan),
+      rejected: rejectedJoinRows(explain.Plan),
+    }
+  }
+
   it.each<[MarkSet, number, number, boolean]>([
     ['none', 40, 0, true],
     ['one', 250, 1_000, true],
@@ -662,31 +1173,9 @@ describe('cost', () => {
     'derives the %s marked albums within %i shared blocks',
     async (set, maxSharedBlocks, maxRejectedRows, indexOnly) => {
       const marks = await mark(set)
-      catalogue.logQuery.mockClear()
-      const started = performance.now()
-      const rows = await database.execute(
-        sql`select id, field, value from (${browseSearchValueRows(
-          'album',
-          sql`select media_item_id from browse_search_dirty`,
-        )}) derived`,
-      )
-      const elapsed = performance.now() - started
-      expect(rows.rows.length > 0).toBe(marks > 0)
-      const [statement] = catalogue.logQuery.mock.calls
-      if (!statement) throw new Error('The derivation was not logged')
-      const [query, params] = statement
-      const explain = ExplainSchema.parse(
-        (
-          await catalogue.pool.query(
-            `explain (analyze, buffers, timing off, format json) ${query}`,
-            params,
-          )
-        ).rows,
-      )[0]['QUERY PLAN'][0]
-      const blocks =
-        explain.Plan['Shared Hit Blocks'] + explain.Plan['Shared Read Blocks']
-      const scans = sequentialScans(explain.Plan)
-      const rejected = rejectedJoinRows(explain.Plan)
+      const { rows, elapsed, blocks, scans, rejected } =
+        await measureDerivation('album')
+      expect(rows > 0).toBe(marks > 0)
       process.stdout.write(
         `derivation of ${marks} marked albums: ${blocks}/${maxSharedBlocks} shared blocks, ${rejected}/${maxRejectedRows} rejected join rows, ${Math.round(elapsed)} ms, sequential scans: ${scans.join(', ') || 'none'}\n`,
       )
@@ -768,4 +1257,192 @@ describe('cost', () => {
     },
     120_000,
   )
+
+  /**
+   * 20,000 more library tracks on 2,000 library albums: one artist credited
+   * on 5,000 of them, one album tag on the albums of 10,000, a thousand
+   * artists with profiles, own tags, playlist entries, Last.fm sources and
+   * album track lists, so that the library holds well over 20,000 tracks.
+   */
+  describe('tracks', () => {
+    const tracks = `from generate_series(1, 20000) n`
+    beforeAll(async () => {
+      await catalogue.pool.query(`
+        insert into artist (id, name)
+        select 'tscale-artist-' || m, 'Tscale Performer ' || m from generate_series(1, 1000) m
+        union all select 'tscale-artist-heavy', 'Tscale Headliner';
+        insert into artist_provider_snapshot (id, artist_id, provider, payload, normalized_data)
+        select 'tscale-snapshot-' || m, 'tscale-artist-' || m, 'lastfm', '{}'::jsonb,
+          jsonb_build_object('tags', jsonb_build_array('Tscale Genre ' || m % 40, 'Tscale Style ' || m, 'Scale Style ' || m))
+        from generate_series(1, 1000) m
+        union all select 'tscale-snapshot-heavy', 'tscale-artist-heavy', 'lastfm', '{}'::jsonb,
+          '{"tags": ["Tscale Genre 1", "Tscale Anthem", "Tscale Pulse", "Scale Style 3", "Tscale Drift"]}'::jsonb;
+        insert into artist_provider_current_state (artist_id, provider, latest_snapshot_id)
+        select artist_id, 'lastfm', id from artist_provider_snapshot where id like 'tscale-snapshot-%';
+        insert into tag (id, media_type, name, kind)
+        select 'tscale-tag-' || j, 'album', 'Tscale Tag ' || j, 'style' from generate_series(1, 50) j;
+        insert into tag (id, media_type, name, kind)
+        values ('tscale-tag-heavy', 'album', 'Tscale Everywhere', 'genre');
+        insert into playlist (id, name, kind, source)
+        select 'tscale-playlist-' || j, 'Tscale List ' || j, 'playlist',
+          case j % 4 when 0 then 'spotify' when 1 then 'spotify-liked' end
+        from generate_series(1, 40) j;
+
+        insert into media_item (id, slug, media_type, title, in_library)
+        select 'tscale-album-' || k, 'tscale-album-' || k, 'album', 'Tscale Record ' || k, true
+        from generate_series(1, 2000) k;
+        insert into album (media_item_id) select 'tscale-album-' || k from generate_series(1, 2000) k;
+        insert into media_item_tag (media_item_id, tag_id)
+        select 'tscale-album-' || k, 'tscale-tag-' || (k % 50 + 1) from generate_series(1, 2000) k
+        union all select 'tscale-album-' || k, 'tscale-tag-heavy' from generate_series(1, 1000) k;
+
+        insert into media_item (id, slug, media_type, title, source_label, metadata)
+        select 'tscale-track-' || n, 'tscale-track-' || n, 'track', 'Tscale Tune ' || n,
+          case n % 3 when 0 then 'spotify' when 1 then 'spotify-search' end,
+          case when n % 11 = 0 then '{"spotifyTrackSearch": {}}'::jsonb else '{}'::jsonb end
+        ${tracks};
+        insert into library_track (media_item_id, album_media_item_id, album_name, spotify_track_id)
+        select 'tscale-track-' || n, case when n % 13 <> 0 then 'tscale-album-' || (n % 2000 + 1) end,
+          case when n % 2 = 1 then 'Tscale Record Name ' || (n % 2000 + 1) end,
+          case when n % 2 = 0 then 'tscale-spotify-' || n end
+        ${tracks};
+        insert into track (id, album_media_item_id, track_media_item_id, title, position)
+        select 'tscale-track-row-' || n, 'tscale-album-' || (n % 2000 + 1), 'tscale-track-' || n,
+          'Tscale Tune ' || n, n / 2000 + 1
+        ${tracks};
+        insert into media_credit (media_item_id, artist_id, role, billing_order)
+        select 'tscale-track-' || n, 'tscale-artist-' || (n % 1000 + 1), 'artist', 0 ${tracks}
+        union all
+        select 'tscale-track-' || n, 'tscale-artist-heavy', 'artist', 1 ${tracks} where n % 4 = 0;
+        insert into track_tag (media_item_id, tag_id, owner)
+        select 'tscale-track-' || n, 'tscale-tag-' || (n % 50 + 1), 'added' ${tracks} where n % 3 = 0
+        union all
+        select 'tscale-track-' || n, 'tscale-tag-' || (n % 50 + 1), 'removed' ${tracks} where n % 3 = 1;
+        insert into playlist_item (playlist_id, media_item_id, position)
+        select 'tscale-playlist-' || (n % 40 + 1), 'tscale-track-' || n, n ${tracks}
+        union all
+        select 'tscale-playlist-' || ((n + 7) % 40 + 1), 'tscale-track-' || n, n ${tracks} where n % 2 = 0;
+        insert into lastfm_track_source (username, artist_key, track_key, track_media_item_id)
+        select 'listener', 'tscale artist', 'tscale tune ' || n, 'tscale-track-' || n ${tracks}
+        where n % 7 = 0`)
+      await catalogue.pool.query('vacuum analyze')
+      const started = performance.now()
+      const rebuilt = await rebuildBrowseSearchRows(database)
+      process.stdout.write(
+        `rebuild with 20,000 more tracks: ${rebuilt.swept} items swept, ${rebuilt.written} rows written in ${Math.round(performance.now() - started)} ms\n`,
+      )
+    }, 600_000)
+
+    const trackMarkSets = {
+      none: sql`select id from media_item where false`,
+      one: sql`select 'tscale-track-4'`,
+      tracks200: sql`select 'tscale-track-' || n from generate_series(1, 200) n`,
+      heavyArtist5000: sql`select 'tscale-track-' || n from generate_series(4, 20000, 4) n`,
+      library: sql`select id from media_item where media_type = 'track' and in_library`,
+    }
+    type TrackMarkSet = keyof typeof trackMarkSets
+
+    /** Tables the derivation of a few marked tracks reads only through an index. */
+    const unscannedTrackTables = new Set([
+      ...unscannedTables,
+      'track_tag',
+      'lastfm_track_source',
+      'tag',
+    ])
+
+    it('holds more than 20,000 library tracks', async () => {
+      expect(
+        await countOf(
+          sql`select count(*) from media_item where media_type = 'track' and in_library`,
+        ),
+      ).toBeGreaterThan(20_000)
+    })
+
+    // Measured on this fixture: 0 marks read 0 blocks, 1 mark 211, 200
+    // marks 28,267, the 5,000 tracks of the heavy artist 435,640 and every
+    // library track (about 42,000) 3.7 million, about 90 blocks a track: each
+    // field reads its own rows of the marked tracks through indexes. No join
+    // filter rejects a row.
+    it.each<[TrackMarkSet, number, number, boolean]>([
+      ['none', 40, 0, true],
+      ['one', 400, 1_000, true],
+      ['tracks200', 35_000, 1_000, true],
+      ['heavyArtist5000', 550_000, 1_000, false],
+      ['library', 4_500_000, 1_000, false],
+    ])(
+      'derives the %s marked tracks within %i shared blocks',
+      async (set, maxSharedBlocks, maxRejectedRows, indexOnly) => {
+        const marks = await mark(trackMarkSets[set])
+        const { rows, elapsed, blocks, scans, rejected } =
+          await measureDerivation('track')
+        expect(rows > 0).toBe(marks > 0)
+        process.stdout.write(
+          `derivation of ${marks} marked tracks: ${rows} rows, ${blocks}/${maxSharedBlocks} shared blocks, ${rejected}/${maxRejectedRows} rejected join rows, ${Math.round(elapsed)} ms, sequential scans: ${scans.join(', ') || 'none'}\n`,
+        )
+        if (indexOnly)
+          expect(
+            scans.filter((table) => unscannedTrackTables.has(table)),
+          ).toEqual([])
+        expect(rejected).toBeLessThanOrEqual(maxRejectedRows)
+        expect(blocks).toBeLessThanOrEqual(maxSharedBlocks)
+      },
+      120_000,
+    )
+
+    // Measured first renders: 221 blocks for 1 mark, 29,775 for 200 and
+    // 102,846 for a batch of 1,000.
+    it.each<[TrackMarkSet, number, number]>([
+      ['one', 4, 400],
+      ['tracks200', 4, 35_000],
+      ['heavyArtist5000', 23, 150_000],
+    ])(
+      'drains the %s marked tracks in at most %i statements',
+      async (set, maxStatements, maxRenderBlocks) => {
+        const marks = await mark(trackMarkSets[set])
+        // Stale rows for the marked tracks, so that the render writes.
+        await database.execute(sql`delete from browse_search_value
+          where media_item_id in (select media_item_id from browse_search_dirty) and field = 'title'`)
+        catalogue.logQuery.mockClear()
+        const started = performance.now()
+        const drained = await drainBrowseSearchMarks(database, {
+          limit: 1000,
+          budgetMs: 120_000,
+        })
+        const elapsed = performance.now() - started
+        expect(drained).toMatchObject({ rendered: marks, pending: false })
+        expect(drained.written).toBe(marks)
+        const statements = [...catalogue.logQuery.mock.calls]
+        expect(statements.length).toBeLessThanOrEqual(maxStatements)
+        const renderStatement = statements.find(([query]) =>
+          query.includes('insert into browse_search_value'),
+        )
+        if (!renderStatement) throw new Error('The render was not logged')
+        await mark(trackMarkSets[set])
+        const { blocks, scans, rejected } = await renderBlocks(
+          ...renderStatement,
+        )
+        process.stdout.write(
+          `drain of ${marks} marked tracks: ${statements.length}/${maxStatements} statements in ${Math.round(elapsed)} ms, first render ${blocks}/${maxRenderBlocks} shared blocks, ${rejected} rejected join rows\n`,
+        )
+        if (marks <= 200)
+          expect(
+            scans.filter((table) => unscannedTrackTables.has(table)),
+          ).toEqual([])
+        expect(rejected).toBeLessThanOrEqual(1_000)
+        expect(blocks).toBeLessThanOrEqual(maxRenderBlocks)
+        await database.execute(sql`delete from browse_search_dirty`)
+      },
+      120_000,
+    )
+
+    it('checks every covered item for drift', async () => {
+      const started = performance.now()
+      const drift = await checkBrowseSearchDrift(database)
+      process.stdout.write(
+        `drift check: ${drift.libraryItems} items, ${drift.storedRows} stored rows in ${Math.round(performance.now() - started)} ms\n`,
+      )
+      expect(drift).toMatchObject({ markedItems: 0, unmarkedDrift: 0 })
+      expect(await storedDifference()).toEqual({ missing: 0, extra: 0 })
+    }, 300_000)
+  })
 })

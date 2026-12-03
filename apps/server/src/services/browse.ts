@@ -122,6 +122,7 @@ import {
   browseSearchLiveTable,
   storedBrowseSearch,
   storedBrowseSearchIds,
+  storedBrowseSearchMatch,
 } from './browse-search-values'
 
 const playlistLibraries = {
@@ -689,7 +690,8 @@ function groupedTrackBrowse(
   visibility: SQL | undefined,
   sort: SQL,
   naturalOrder: SQL[],
-  sharedArtistTags: boolean,
+  multiwordSearch: boolean,
+  searchTables: SQL,
   orderRows: SQL | undefined,
   listening: BrowseListening | undefined,
   countedListening: BrowseListening | undefined,
@@ -722,17 +724,11 @@ function groupedTrackBrowse(
           )
         : and(where, visibility),
     )
-  const artistTagScope = sharedArtistTags
-    ? sql`browse_artist_tag_labels as (${artistTagLabels()}), `
-    : sql``
-  const memberships = sql`with ${artistTagScope}${recordingMemberships(
-    matches,
-    {
-      creatorId: query.creatorId,
-      libraryScope: query.libraryScope,
-      versionId,
-    },
-  )}`
+  const memberships = sql`with ${searchTables}${recordingMemberships(matches, {
+    creatorId: query.creatorId,
+    libraryScope: query.libraryScope,
+    versionId,
+  })}`
   const groupRanges = query.ranges.flatMap((range) => {
     const value = recordingGroupValue(range.field)
     if (!value) return []
@@ -745,7 +741,7 @@ function groupedTrackBrowse(
   })
   const groupKey = sql`g.group_key`
   const collectPlayedGroups =
-    sharedArtistTags && !query.creatorId && versionId === undefined
+    multiwordSearch && !query.creatorId && versionId === undefined
   const groupConditions = (requested?: BrowseListening) =>
     and(
       ...groupRanges,
@@ -963,7 +959,7 @@ function groupedTrackBrowse(
       ? sql`, ${libraryTrack.dateAdded} as date_added, ${libraryTrack.scrobbleCount} as scrobbles,
           ${libraryTrack.lastListenedAt} as last_listened_at`
       : sql``
-    return sql`with ${artistTagScope}
+    return sql`with ${searchTables}
     recording_candidates as materialized (
       select ${mediaItem.id}${candidateColumns}
       from ${mediaItem}
@@ -1573,30 +1569,37 @@ async function browseQueries(
   // different fields.
   const music = mediaType === 'album' || mediaType === 'track'
   const words = browseSearchWords(query)
-  // A library Album search reads stored rows (docs: stored Browse search rows).
+  // A library search of a media type whose reader is enabled reads stored
+  // rows (docs: stored Browse search rows).
   const stored = words.size
-    ? storedBrowseSearch(
+    ? await storedBrowseSearch(
+        db,
         mediaType,
         query,
         browseTextSearchFields(mediaType, fields),
       )
     : undefined
-  const sharedArtistTags = music && words.size > 1 && !stored
-  const database = stored
-    ? db.with(
-        db
-          .$with(browseSearchLiveTable, {})
-          .as(browseSearchLiveRows(stored.mediaType)),
-      )
+  const multiwordSearch = music && words.size > 1
+  const sharedArtistTags = multiwordSearch && !stored
+  // The one table a statement's search words share, by name and body.
+  const searchTable = stored?.marked
+    ? {
+        name: browseSearchLiveTable,
+        rows: browseSearchLiveRows(stored.mediaType),
+      }
     : sharedArtistTags
-      ? db.with(db.$with('browse_artist_tag_labels', {}).as(artistTagLabels()))
-      : db
+      ? { name: 'browse_artist_tag_labels', rows: artistTagLabels() }
+      : undefined
+  const database = searchTable
+    ? db.with(db.$with(searchTable.name, {}).as(searchTable.rows))
+    : db
   const searchPatterns = [...words].map(
     (word) => `%${word.replace(/[\\%_]/g, '\\$&')}%`,
   )
-  const searchConditions = searchPatterns.map(
-    (search) =>
-      sql`${mediaItem.id} in (${stored ? storedBrowseSearchIds(stored, search) : browseTextSearchIds(mediaType, fields, search, sharedArtistTags)})`,
+  const searchConditions = searchPatterns.map((search) =>
+    stored
+      ? storedBrowseSearchMatch(stored, search, sql`${mediaItem.id}`)
+      : sql`${mediaItem.id} in (${browseTextSearchIds(mediaType, fields, search, sharedArtistTags)})`,
   )
   const whereWithFilters = (
     extraMatch?: (filter: BrowseFilter) => SQL | undefined,
@@ -1671,7 +1674,11 @@ async function browseQueries(
       visibleTrack,
       sort,
       naturalOrder,
-      sharedArtistTags,
+      multiwordSearch,
+      // Grouped statements are written out, so they attach it by hand.
+      searchTable
+        ? sql`${sql.identifier(searchTable.name)} as (${searchTable.rows}), `
+        : sql``,
       orderRows,
       listening,
       countedListening,
@@ -1974,7 +1981,7 @@ async function browseQueries(
               ${sql.join(
                 searchPatterns.map(
                   (search) =>
-                    sql`(${browseTextSearchIds('track', fields, search, sharedArtistTags, true)})`,
+                    sql`(${stored ? storedBrowseSearchIds(stored, search) : browseTextSearchIds('track', fields, search, sharedArtistTags, true)})`,
                 ),
                 sql` intersect `,
               )}

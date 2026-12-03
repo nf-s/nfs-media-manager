@@ -25,6 +25,11 @@ type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
 const drainMarkBatch = 1000
 /** IDs listed per sweep batch. */
 const sweepBatch = 1000
+/**
+ * Unmarked library items compared per drift check statement, so that a
+ * library of tens of thousands of tracks is derived a range of IDs at a time.
+ */
+const driftBatch = 5000
 /** A completed sweep rests this long before the next pass starts. */
 export const BROWSE_SEARCH_SWEEP_REST_HOURS = 24
 /**
@@ -59,14 +64,18 @@ const MaintenanceStateSchema = z.object({
   pending: z.boolean(),
   sweep_due: z.boolean(),
 })
-const DriftRowSchema = z.object({
+const DriftTotalsSchema = z.object({
   library_items: count,
   stored_rows: count,
   marked_items: count,
+  orphan_rows: count,
+})
+const DriftBatchSchema = z.object({
+  items: count,
+  last_id: z.string().nullable(),
   drift_items: count,
   missing_rows: count,
   extra_rows: count,
-  orphan_rows: count,
 })
 
 /** The derived rows of the items in the `targets` CTE, for every covered type. */
@@ -432,56 +441,82 @@ export type BrowseSearchDrift = {
 /**
  * Compares the stored rows with the derivation in a read-only transaction
  * and returns counts only. Marked items may differ; every other difference
- * is a write the triggers did not mark.
+ * is a write the triggers did not mark. The unmarked library items are
+ * derived and compared in ranges of `driftBatch` IDs, all in the
+ * transaction's one snapshot.
  */
 export async function checkBrowseSearchDrift(
   database: Database,
 ): Promise<BrowseSearchDrift> {
-  const row = await database.transaction(
-    async (tx) =>
-      DriftRowSchema.parse(
+  const library = sql`m.media_type::text = any(${coveredTypes}) and m.in_library`
+  return database.transaction(
+    async (tx) => {
+      const totals = DriftTotalsSchema.parse(
         (
           await tx.execute(sql`with library as materialized (
-              select m.id from media_item m
-              where m.media_type::text = any(${coveredTypes}) and m.in_library
+              select m.id from media_item m where ${library}
             ),
-            marked as materialized (select distinct media_item_id as id from browse_search_dirty),
-            targets as materialized (select id from library except select id from marked),
-            derived as materialized (${derivedRows}),
-            stored as materialized (
-              select media_item_id as id, media_type, field, value from browse_search_value
-              where media_item_id in (select id from targets)
-            ),
-            missing as materialized (
-              select id, media_type, field, value from derived
-              except all select id, media_type, field, value from stored
-            ),
-            extra as materialized (
-              select id, media_type, field, value from stored
-              except all select id, media_type, field, value from derived
-            )
+            marked as materialized (select distinct media_item_id as id from browse_search_dirty)
             select (select count(*) from library) as library_items,
               (select count(*) from browse_search_value) as stored_rows,
               (select count(*) from marked) as marked_items,
-              (select count(*) from (select id from missing union select id from extra) differing)
-                as drift_items,
-              (select count(*) from missing) as missing_rows,
-              (select count(*) from extra) as extra_rows,
               (select count(*) from browse_search_value v
                 where v.media_item_id not in (select id from library)
                   and v.media_item_id not in (select id from marked)) as orphan_rows`)
         ).rows[0],
-      ),
-    { accessMode: 'read only' },
+      )
+      let driftItems = 0
+      let missingRows = 0
+      let extraRows = 0
+      let after: string | null = null
+      for (;;) {
+        const range: SQL = after === null ? sql`` : sql`and m.id > ${after}`
+        const batch = DriftBatchSchema.parse(
+          (
+            await tx.execute(sql`with targets as materialized (
+                select m.id from media_item m
+                where ${library} ${range}
+                  and not exists (select 1 from browse_search_dirty d where d.media_item_id = m.id)
+                order by m.id limit ${driftBatch}
+              ),
+              derived as materialized (${derivedRows}),
+              stored as materialized (
+                select media_item_id as id, media_type, field, value from browse_search_value
+                where media_item_id = any(array(select id from targets))
+              ),
+              missing as materialized (
+                select id, media_type, field, value from derived
+                except all select id, media_type, field, value from stored
+              ),
+              extra as materialized (
+                select id, media_type, field, value from stored
+                except all select id, media_type, field, value from derived
+              )
+              select (select count(*) from targets) as items,
+                (select max(id) from targets) as last_id,
+                (select count(*) from (select id from missing union select id from extra) differing)
+                  as drift_items,
+                (select count(*) from missing) as missing_rows,
+                (select count(*) from extra) as extra_rows`)
+          ).rows[0],
+        )
+        driftItems += batch.drift_items
+        missingRows += batch.missing_rows
+        extraRows += batch.extra_rows
+        if (batch.items < driftBatch || batch.last_id === null) break
+        after = batch.last_id
+      }
+      return {
+        libraryItems: totals.library_items,
+        storedRows: totals.stored_rows,
+        markedItems: totals.marked_items,
+        driftItems,
+        missingRows,
+        extraRows,
+        orphanRows: totals.orphan_rows,
+        unmarkedDrift: missingRows + extraRows + totals.orphan_rows,
+      }
+    },
+    { accessMode: 'read only', isolationLevel: 'repeatable read' },
   )
-  return {
-    libraryItems: row.library_items,
-    storedRows: row.stored_rows,
-    markedItems: row.marked_items,
-    driftItems: row.drift_items,
-    missingRows: row.missing_rows,
-    extraRows: row.extra_rows,
-    orphanRows: row.orphan_rows,
-    unmarkedDrift: row.missing_rows + row.extra_rows + row.orphan_rows,
-  }
 }

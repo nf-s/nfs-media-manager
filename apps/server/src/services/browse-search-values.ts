@@ -2,6 +2,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import type { BrowseField } from '@repo/schemas/browse'
 import type { CatalogScopeQuery } from '@repo/schemas/catalog'
+import type { db } from '@/lib/db'
 import { albumPlaylistRows, textElements, textRows } from './browse-expressions'
 import { artistTagLabels, creditedArtistProfiles } from './music-tags'
 
@@ -15,9 +16,17 @@ import { artistTagLabels, creditedArtistProfiles } from './music-tags'
  */
 
 /** The media types whose library items have stored search rows. */
-export const BrowseSearchMediaTypeSchema = z.enum(['album'])
+export const BrowseSearchMediaTypeSchema = z.enum(['album', 'track'])
 export type BrowseSearchMediaType = z.infer<typeof BrowseSearchMediaTypeSchema>
 export const browseSearchMediaTypes = BrowseSearchMediaTypeSchema.options
+
+/**
+ * The media types whose Browse searches read the stored rows. The others are
+ * rendered and checked, but their searches read `browseTextSearchIds`.
+ */
+const storedSearchReaders: ReadonlySet<BrowseSearchMediaType> = new Set([
+  'album',
+])
 
 /**
  * Every key under `media_item.metadata->'browse'` is stored as this prefix
@@ -70,10 +79,31 @@ function albumFieldKey(key: string): string | undefined {
   return browseKeyPrefix + key
 }
 
+/**
+ * The track fields a search reads, as `browseTextSearchFields` keeps them,
+ * each stored under its key. Tracks have no browse keys.
+ */
+const trackFields = new Set([
+  'title',
+  'artist',
+  'album',
+  'playlist',
+  'trackTag',
+  'albumTag',
+  'artistTag',
+  'source',
+  'spotifyMatch',
+  'albumLink',
+])
+
+function trackFieldKey(key: string): string | undefined {
+  return trackFields.has(key) ? key : undefined
+}
+
 const fieldKeys: Record<
   BrowseSearchMediaType,
   (key: string) => string | undefined
-> = { album: albumFieldKey }
+> = { album: albumFieldKey, track: trackFieldKey }
 
 /**
  * The stored `field` keys a search reads for `searched`, the fields
@@ -98,26 +128,77 @@ export type StoredBrowseSearch = {
   mediaType: BrowseSearchMediaType
   /** The stored `field` keys of the searched fields. */
   keys: string[]
+  /**
+   * Whether library items of the type were marked when the request began:
+   * their rows are then derived live, in the `browseSearchLiveTable` CTE.
+   */
+  marked: boolean
 }
 
 /**
- * Whether a Browse search reads stored rows, and which: a search of a covered
- * media type in the library scope (both library branches of
- * `catalogScopeCondition` require `in_library`, and only library items have
- * rows) whose searched fields, as `browseTextSearchFields` (browse.ts) keeps
- * them, all have stored rows. Undefined otherwise: the search then reads
- * `browseTextSearchIds`. The only place that chooses between the two.
+ * At most this many marks of library items of the searched type are derived
+ * live; with more, a search reads `browseTextSearchIds`, so a bulk write is
+ * never slower to search than before stored rows. Each marked track added
+ * about 54 blocks to a two-word search of 40,000 synthetic tracks, which met
+ * the per-field search's 90,000 at about 1,300 marks; the cap is half that.
  */
-export function storedBrowseSearch(
+export const browseSearchMarkCap = 650
+
+/** A database handle that can run a statement. */
+type Reader = Pick<typeof db, 'execute'>
+
+const MarkCountSchema = z.object({ marks: z.number().int().nonnegative() })
+
+/**
+ * The marks of library items of the type, counted up to `cap + 1`. A mark
+ * of another type or of an item outside the library is read and skipped; a
+ * repeated mark of one item counts again, which only moves the choice to the
+ * per-field search sooner.
+ */
+async function countMarks(
+  database: Reader,
+  mediaType: BrowseSearchMediaType,
+  cap: number,
+) {
+  const result = await database.execute(sql`select count(*)::int as marks from (
+      select 1 from browse_search_dirty d
+      join media_item m on m.id = d.media_item_id
+      where m.media_type = ${storedMediaTypes[mediaType]} and m.in_library
+      limit ${cap + 1}
+    ) marked`)
+  return MarkCountSchema.parse(result.rows[0]).marks
+}
+
+/**
+ * Whether a Browse search reads stored rows, and how: a search of a covered
+ * media type whose reader is enabled (`storedSearchReaders`) in the library
+ * scope (both library branches of `catalogScopeCondition` require
+ * `in_library`, and only library items have rows) whose searched fields, as
+ * `browseTextSearchFields` (browse.ts) keeps them, all have stored rows, and
+ * with at most `cap` marks of its type. Undefined otherwise: the search then
+ * reads `browseTextSearchIds`. The only place that chooses between the two,
+ * and the only place that counts marks: one request reads one shape in all
+ * its statements.
+ */
+export async function storedBrowseSearch(
+  database: Reader,
   mediaType: string,
   query: Pick<CatalogScopeQuery, 'libraryScope'>,
   searched: readonly BrowseField[],
-): StoredBrowseSearch | undefined {
+  cap = browseSearchMarkCap,
+): Promise<StoredBrowseSearch | undefined> {
   const covered = BrowseSearchMediaTypeSchema.safeParse(mediaType)
-  if (!covered.success || (query.libraryScope ?? 'library') !== 'library')
+  if (
+    !covered.success ||
+    !storedSearchReaders.has(covered.data) ||
+    (query.libraryScope ?? 'library') !== 'library'
+  )
     return undefined
   const keys = browseSearchFieldKeys(covered.data, searched)
-  return keys && { mediaType: covered.data, keys }
+  if (!keys) return undefined
+  const marks = await countMarks(database, covered.data, cap)
+  if (marks > cap) return undefined
+  return { mediaType: covered.data, keys, marked: marks > 0 }
 }
 
 /** The CTE that holds the derived rows of marked items for one statement. */
@@ -125,8 +206,8 @@ export const browseSearchLiveTable = 'browse_search_live'
 
 /**
  * The body of the `browseSearchLiveTable` CTE: the derived rows of every
- * marked item, the only rows a search derives live. A statement attaches it
- * once and every search word reads it.
+ * marked item, the only rows a search derives live. A statement of a marked
+ * search attaches it once and every search word reads it.
  */
 export function browseSearchLiveRows(mediaType: BrowseSearchMediaType): SQL {
   return sql`select id, field, value from (${browseSearchValueRows(
@@ -141,30 +222,65 @@ export function browseSearchLiveRows(mediaType: BrowseSearchMediaType): SQL {
  */
 const storedMediaTypes: Record<BrowseSearchMediaType, SQL> = {
   album: sql`'album'`,
+  track: sql`'track'`,
 }
 
 /**
- * The library items with a value of one of the searched fields matching
- * `pattern` (an `ilike` pattern): stored rows of unmarked items, and the
- * derived rows of marked items from the `browseSearchLiveTable` CTE. The
- * live side is behind a test of whether any mark exists, which PostgreSQL
- * evaluates once, so with no mark it never reads the CTE and derives nothing.
- * Its matches are collected once into an array: a plan that reads this set
- * again for each outer row then reads only the matches, not the CTE.
+ * The items with a stored value of one of the searched fields matching
+ * `pattern` (an `ilike` pattern). For a marked search, only unmarked items:
+ * a marked item's rows may be out of date.
+ */
+function storedMatches(search: StoredBrowseSearch, pattern: string): SQL {
+  const unmarked = search.marked
+    ? sql`and not exists (select 1 from browse_search_dirty d where d.media_item_id = s.media_item_id)`
+    : sql``
+  return sql`select s.media_item_id from browse_search_value s
+    where s.media_type = ${storedMediaTypes[search.mediaType]}
+      and s.field = any(${sql.param(search.keys)}::text[])
+      and s.value ilike ${pattern} ${unmarked}`
+}
+
+/**
+ * The marked items whose derived rows from the `browseSearchLiveTable` CTE
+ * match, collected once into an array: a plan that reads this set again for
+ * each outer row then reads only the matches, not the CTE.
+ */
+function liveMatches(search: StoredBrowseSearch, pattern: string): SQL {
+  return sql`select unnest(array(select l.id from ${sql.identifier(browseSearchLiveTable)} l
+    where l.field = any(${sql.param(search.keys)}::text[]) and l.value ilike ${pattern}))`
+}
+
+/**
+ * The library items matching `pattern` (an `ilike` pattern) in one of the
+ * searched fields, as a set: the stored matches, and for a marked search
+ * those of the marked items' derived rows.
  */
 export function storedBrowseSearchIds(
   search: StoredBrowseSearch,
   pattern: string,
 ): SQL {
-  const keys = sql`${sql.param(search.keys)}::text[]`
-  return sql`select s.media_item_id from browse_search_value s
-      where s.media_type = ${storedMediaTypes[search.mediaType]} and s.field = any(${keys})
-        and s.value ilike ${pattern}
-        and not exists (select 1 from browse_search_dirty d where d.media_item_id = s.media_item_id)
-    union all
-    select unnest(array(select l.id from ${sql.identifier(browseSearchLiveTable)} l
-        where l.field = any(${keys}) and l.value ilike ${pattern}))
-      where exists (select 1 from browse_search_dirty)`
+  return search.marked
+    ? sql`${storedMatches(search, pattern)} union all ${liveMatches(search, pattern)}`
+    : storedMatches(search, pattern)
+}
+
+/**
+ * Whether the item `id` matches `pattern` in one of the searched fields.
+ * With no marks the stored matches are one relation, which PostgreSQL
+ * estimates from its statistics. With marks, the stored and live matches are
+ * two sets tested in turn: in one set, as a union, PostgreSQL cannot
+ * estimate the distinct items and took 200, so a broad word probed every
+ * match by ID (134,478 blocks for a count that read 15,248 as two sets, with
+ * 200 of 40,000 synthetic tracks marked, on PostgreSQL 17 and 18 alike).
+ */
+export function storedBrowseSearchMatch(
+  search: StoredBrowseSearch,
+  pattern: string,
+  id: SQL,
+): SQL {
+  if (!search.marked) return sql`${id} in (${storedMatches(search, pattern)})`
+  return sql`(${id} in (${storedMatches(search, pattern)})
+    or ${id} in (${liveMatches(search, pattern)}))`
 }
 
 /** The CTE of the items whose rows are derived: library items of the type. */
@@ -180,6 +296,19 @@ const fewItems = 500
 /** True when there are more items than `fewItems`; PostgreSQL tests it once. */
 const manyItems = sql`((select count(*) from ${itemsTable}) > ${fewItems})`
 
+/** The rows `(id, value)` of one field, as `(id, field, value)`. */
+const field = (key: string, rows: SQL) =>
+  sql`select id, ${key}::text as field, value from (${rows}) ${sql.identifier(`${key}_values`)}`
+
+/**
+ * As browseTextSearchIds: the canonical display labels of the profiles of the
+ * artists credited as artist on the items, projected only for those artists.
+ */
+const creditedArtistTagRows = sql`select c.media_item_id as id, labels.name as value
+    from (${artistTagLabels(creditedArtistProfiles(items), 'page')}) labels
+    join media_credit c on c.artist_id = labels.artist_id and c.role = 'artist'
+    where c.media_item_id = ${items}`
+
 /**
  * An album's rows by field, for the library albums in `itemsTable`. Archived
  * albums are searched, so they have rows. Each row source starts from the
@@ -188,15 +317,8 @@ const manyItems = sql`((select count(*) from ${itemsTable}) > ${fewItems})`
  */
 function albumValueRows(): SQL[] {
   const scoped = { includeArchived: true, items }
-  const field = (key: string, rows: SQL) =>
-    sql`select id, ${key}::text as field, value from (${rows}) ${sql.identifier(`${key}_values`)}`
   const own = (key: string) => field(key, textRows(key, 'album', scoped))
-  // As browseTextSearchIds: the canonical display labels of the profiles of
-  // the artists credited as artist.
-  const artistTags = sql`select c.media_item_id as id, labels.name as value
-    from (${artistTagLabels(creditedArtistProfiles(items), 'page')}) labels
-    join media_credit c on c.artist_id = labels.artist_id and c.role = 'artist'
-    where c.media_item_id = ${items}`
+  const artistTags = creditedArtistTagRows
   // textRows('playlist') joins these rows to their albums for its item test,
   // which the items, already albums, make redundant. Read alone, they need no
   // join without an index. Only one of the two forms runs.
@@ -226,8 +348,37 @@ function albumValueRows(): SQL[] {
   ]
 }
 
+/**
+ * A track's rows by field, for the library tracks in `itemsTable`, as the
+ * search branches of `browseTextSearchIds` match them. Archived tracks are
+ * searched, so they have rows. Fixed labels are stored as their text.
+ */
+function trackValueRows(): SQL[] {
+  const scoped = { includeArchived: true, items }
+  const own = (key: string) => field(key, textRows(key, 'track', scoped))
+  // As browseTextSearchIds: a track's own Browse tags that are visible album
+  // tags; a tag of another media type is not searched.
+  const trackTags = sql`select tt.media_item_id as id, t.name as value
+    from track_tag tt join tag t on t.id = tt.tag_id
+    where tt.in_browse and tt.media_item_id = ${items}
+      and t.media_type = 'album' and not t.hidden`
+  return [
+    own('title'),
+    own('artist'),
+    own('album'),
+    own('playlist'),
+    field('trackTag', trackTags),
+    own('albumTag'),
+    field('artistTag', creditedArtistTagRows),
+    own('source'),
+    own('spotifyMatch'),
+    own('albumLink'),
+  ]
+}
+
 const valueRows: Record<BrowseSearchMediaType, () => SQL[]> = {
   album: albumValueRows,
+  track: trackValueRows,
 }
 
 /**

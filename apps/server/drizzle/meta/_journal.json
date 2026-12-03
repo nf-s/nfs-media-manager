@@ -736,6 +736,13 @@
       "when": 1796289286688,
       "tag": "0104_collection_similar",
       "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1796300647673,
+      "tag": "0105_browse_search_track_rows",
+      "breakpoints": true
     }
   ]
 }
