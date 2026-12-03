@@ -78,6 +78,7 @@ import {
 import { YOUTUBE_SYNC_TASK } from '@repo/schemas/youtube'
 import { MUSICBRAINZ_ID_PASS_TASK } from '@repo/schemas/musicbrainz-id-pass'
 import { MUSICBRAINZ_SERIES_PASS_TASK } from '@repo/schemas/musicbrainz-series-pass'
+import { MUSICBRAINZ_SERIES_SHADOWS_TASK } from '@repo/schemas/musicbrainz-series-shadows'
 import {
   MIX_STATION_SYNC_TASKS,
   MIX_SYNC_TASKS,
@@ -271,6 +272,10 @@ import {
   prepareMusicBrainzSeriesPass,
   runMusicBrainzSeriesPass,
 } from '@/services/musicbrainz-series-pass/task'
+import {
+  prepareMusicBrainzSeriesShadows,
+  runMusicBrainzSeriesShadows,
+} from '@/services/musicbrainz-series-shadows/task'
 import {
   prepareSpotifySimilarLookup,
   runSpotifySimilarLookup,
@@ -1784,6 +1789,16 @@ const taskJobs = new Map<string, TaskJobDefinition>([
       runsInRequest: true,
       prepare: prepareMusicBrainzSeriesPass,
       run: runMusicBrainzSeriesPass,
+    },
+  ],
+  [
+    // One window of series shadows on the local MusicBrainz database (no requests).
+    MUSICBRAINZ_SERIES_SHADOWS_TASK,
+    {
+      provider: 'musicbrainz',
+      runsInRequest: true,
+      prepare: prepareMusicBrainzSeriesShadows,
+      run: runMusicBrainzSeriesShadows,
     },
   ],
   [
@@ -3341,6 +3356,7 @@ export async function jobSortField(query: JobListQuery) {
     when ${SONOVAULT_ALBUM_LOOKUP_TASK} then concat_ws(' · ', 'Sonovault album lookup', nullif(btrim(${table.options}->>'albumTitle'), ''))
     when ${MUSICBRAINZ_ID_PASS_TASK} then concat('MusicBrainz ID pass · ', ${table.options}->>'kind', 's')
     when ${MUSICBRAINZ_SERIES_PASS_TASK} then 'MusicBrainz series pass'
+    when ${MUSICBRAINZ_SERIES_SHADOWS_TASK} then 'MusicBrainz series shadows'
     when ${TIDAL_SIMILAR_TASK} then concat_ws(' · ', concat('TIDAL similar ', coalesce(${table.options}->>'kind', 'track'), 's'), nullif(btrim(${table.options}->>'itemTitle'), ''))
     when ${SPOTIFY_SIMILAR_LOOKUP_TASK} then 'Spotify search · similar'
     when ${SONOVAULT_SIMILAR_LOOKUP_TASK} then 'Sonovault lookup · similar'

@@ -57,6 +57,7 @@
     "musicbrainz-local:build": "tsx scripts/musicbrainz-local/build.ts",
     "musicbrainz-local:id-pass": "tsx scripts/musicbrainz-local/id-pass.ts",
     "musicbrainz-local:series-pass": "tsx scripts/musicbrainz-local/series-pass.ts",
+    "musicbrainz-local:series-shadows": "tsx scripts/musicbrainz-local/series-shadows.ts",
     "musicbrainz-local:resolve": "tsx scripts/musicbrainz-local/resolve.ts",
     "musicbrainz-local:verify": "tsx scripts/musicbrainz-local/verify.ts"
   },

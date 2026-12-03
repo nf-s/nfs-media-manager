@@ -48,6 +48,7 @@ Back up the database and encryption key before migrations or repair commands.
 - [Local MusicBrainz database](musicbrainz-local-database.md): building a read-only PostgreSQL copy of the MusicBrainz export, its derived ID tables and the resolver that answers ID questions from it.
 - [MusicBrainz ID pass](musicbrainz-id-pass.md): identifying every album, track and artist on the local MusicBrainz database, the selection order for working IDs, what is stored, how Sources and the album header show it, and the `plan`, `apply`, `status` and `revert` commands.
 - [MusicBrainz series pass](musicbrainz-series-pass.md): copying every series, series relationship and member from the local MusicBrainz database, the member model and parent view, linking members by MBID, album collections, reverting a run, and the `plan`, `apply`, `status`, `revert` and `verify` commands.
+- [MusicBrainz series shadows](musicbrainz-series-shadows.md): creating an album outside the library for each album or edition series member the library lacks, the album it creates, reverting a run, and the `plan`, `apply`, `status` and `revert` commands.
 - [Feature requirements](requirements/README.md) and [verification checklist](requirements/verification.md)
 
 Keep installation-specific notes and records out of this repository. Use only synthetic examples and screenshots in public documentation.

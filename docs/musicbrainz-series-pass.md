@@ -87,7 +87,7 @@ Each step keeps the candidates that pass it, unless none or all of them do; the 
 
 - **Existing links are never replaced.** A row that holds a link keeps it. When the member's MBID identifies other items and not the linked one, the link is reported as a conflict in the plan report and by `verify`.
 - **Vetoes.** An album vetoed for a member in `musicbrainz_series_match_veto` (by series, relationship, release group and album) is never linked to it. Vetoes are counted in the report.
-- **Members the library does not hold** stay as rows without a link. A later run links them once the library holds an item with their MBID.
+- **Members the library does not hold** stay as rows without a link. A later run links them once the library holds an item with their MBID. [Series shadows](musicbrainz-series-shadows.md) creates an album outside the library for each album or edition series member the library lacks, which the next run links.
 - A link is written only to a row whose link column is empty and only if the linked item still exists when the job writes.
 - When a member's entity changes between exports, its update clears the row's links, and the row is linked again from the new entity.
 

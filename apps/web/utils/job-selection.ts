@@ -34,6 +34,7 @@ import {
 import { SONOVAULT_ALBUM_LOOKUP_TASK } from '@repo/schemas/sonovault-album'
 import { MUSICBRAINZ_ID_PASS_TASK } from '@repo/schemas/musicbrainz-id-pass'
 import { MUSICBRAINZ_SERIES_PASS_TASK } from '@repo/schemas/musicbrainz-series-pass'
+import { MUSICBRAINZ_SERIES_SHADOWS_TASK } from '@repo/schemas/musicbrainz-series-shadows'
 import {
   LASTFM_SIMILAR_TASK,
   SPOTIFY_SIMILAR_LOOKUP_TASK,
@@ -234,6 +235,8 @@ export function jobTaskTitle(
       filledText(job.options.kind) ? `${job.options.kind}s` : null,
     )
   if (task === MUSICBRAINZ_SERIES_PASS_TASK) return 'MusicBrainz series pass'
+  if (task === MUSICBRAINZ_SERIES_SHADOWS_TASK)
+    return 'MusicBrainz series shadows'
   if (task === TIDAL_SIMILAR_TASK)
     return named(
       `TIDAL similar ${similarNoun(job.options.kind).other}`,

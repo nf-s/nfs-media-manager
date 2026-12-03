@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { JobBatchEntry } from '@repo/schemas/job'
+import { MUSICBRAINZ_SERIES_SHADOWS_TASK } from '@repo/schemas/musicbrainz-series-shadows'
 import { ProviderOverviewItemSchema } from '@repo/schemas/provider'
 import { SPOTIFY_TRACK_SEARCH_TASK } from '@repo/schemas/spotify-track-search'
 import { SONOVAULT_TRACK_LOOKUP_TASK } from '@repo/schemas/sonovault'
@@ -214,6 +215,18 @@ test('batch rows name the task their jobs run and count its units', () => {
   assert.equal(
     batchTitle({ label: null, task: SPOTIFY_TRACK_SEARCH_TASK }),
     'Spotify track search',
+  )
+  assert.equal(
+    batchTitle({ label: null, task: MUSICBRAINZ_SERIES_SHADOWS_TASK }),
+    'MusicBrainz series shadows',
+  )
+  assert.equal(
+    batchTarget({
+      total: 2,
+      mediaType: null,
+      task: MUSICBRAINZ_SERIES_SHADOWS_TASK,
+    }),
+    '2 windows',
   )
   assert.equal(
     batchTarget({

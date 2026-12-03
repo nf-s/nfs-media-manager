@@ -8,13 +8,17 @@ import {
 export const coreSeriesCreditsMetadataKey =
   'plugin.musicbrainz-core.seriesCredits'
 
+/**
+ * Credits pinned to the source that wrote them: the Core mirror (with its
+ * commit) or the local MusicBrainz database (without one).
+ */
 export const MusicBrainzCoreSeriesCreditsSchema =
   MusicBrainzCoreAlbumPinSchema.pick({
     revision: true,
     snapshotDate: true,
     mirrorCommit: true,
   })
-    .required()
+    .required({ revision: true, snapshotDate: true })
     .extend({
       credits: z.array(
         z.object({

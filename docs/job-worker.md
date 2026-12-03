@@ -45,7 +45,7 @@ A job run in the request can also make another provider's request through that p
 
 The [MusicBrainz ID pass](musicbrainz-id-pass.md) task (`musicbrainz-local-id-pass`, provider `musicbrainz`) also runs in the request. Its command, `musicbrainz-local:id-pass apply`, creates one job per window and runs it in-process on the machine that holds the local MusicBrainz database; the job reads that database and the app database and makes no provider requests (`noProviderRequests`), so it does not touch the provider's failure count. It is refused when `MUSICBRAINZ_LOCAL_DATABASE_URL` is unset, when the runtime is not Node, or, as any task is, while MusicBrainz is halted or cooling down. The paired local worker cannot carry it: it relays HTTP requests and has no database access.
 
-The [MusicBrainz series pass](musicbrainz-series-pass.md) task (`musicbrainz-local-series-pass`, provider `musicbrainz`) runs the same way: `musicbrainz-local:series-pass apply` creates one job per window of series and runs it in-process, with no provider requests and the same refusals.
+The [MusicBrainz series pass](musicbrainz-series-pass.md) task (`musicbrainz-local-series-pass`, provider `musicbrainz`) runs the same way: `musicbrainz-local:series-pass apply` creates one job per window of series and runs it in-process, with no provider requests and the same refusals. The [MusicBrainz series shadows](musicbrainz-series-shadows.md) task (`musicbrainz-local-series-shadows`) does too, with one job per window of release groups.
 
 ## Job activity history
 

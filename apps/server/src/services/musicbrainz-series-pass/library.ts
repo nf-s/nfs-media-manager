@@ -182,7 +182,8 @@ export function musicBrainzSeriesIdentifiedSql(
     group by basis, mbid, id`
 }
 
-const mbidList = (values: Iterable<string>) =>
+/** A relation of one `mbid` column, for `musicBrainzSeriesIdentifiedSql`. */
+export const mbidList = (values: Iterable<string>) =>
   sql`select unnest(${sql.param([...new Set(values)])}::text[]) as mbid`
 
 export const candidateKey = (basis: string, mbid: string) =>

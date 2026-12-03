@@ -135,6 +135,7 @@ export function CatalogLibraryAction({
 const discoveryRelationshipLabels = new Map([
   ['appears_on', 'Appears on'],
   ['collection-member', 'Collection member'],
+  ['series-member', 'Series member'],
   ['published-scan', 'Published scan'],
   ['cross-listed-album', 'Cross-listed album'],
 ])

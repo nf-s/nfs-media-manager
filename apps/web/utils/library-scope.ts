@@ -4,6 +4,7 @@ import {
   type CatalogScopeQuery,
 } from '@repo/schemas/catalog'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
+import { musicBrainzSeriesShadowsObservation } from '@repo/schemas/musicbrainz-series-shadows'
 import { SPOTIFY_SAVED_ALBUM_TASK } from '@repo/schemas/spotify'
 
 export const libraryScopeLabels = {
@@ -28,6 +29,10 @@ export const discoverySourceLabels = new Map([
   [ALBUM_COLLECTION_SCAN_TASK, 'Album collection scan'],
   ['musicbrainz-core-series-import', 'Series import'],
   ['musicbrainz-core-series-credit-recovery', 'Series import credit recovery'],
+  [
+    musicBrainzSeriesShadowsObservation.operation,
+    'Series import (local database)',
+  ],
   ['match-search', 'Find match'],
   ['tidal-track-match', 'TIDAL track matching'],
   ['sonovault-track-match', 'Sonovault track matching'],

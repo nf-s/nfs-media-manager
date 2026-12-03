@@ -97,7 +97,7 @@ const memberKey = (member: MusicBrainzSeriesPassMemberKey) =>
   `${member.seriesId}\u001f${String(member.relationId)}`
 
 /** `YYYY-MM-DD` of an export timestamp such as `2026-11-28 00:00:00+00`. */
-function exportDate(timestamp: string) {
+export function exportDate(timestamp: string) {
   const date = /^(\d{4}-\d{2}-\d{2})/.exec(timestamp)?.[1]
   if (!date) throw new Error('The export timestamp has no date.')
   return date
