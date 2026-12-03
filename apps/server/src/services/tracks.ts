@@ -354,14 +354,16 @@ function trackWithRecordingGroup(
 export async function listTracks(query: TrackQuery) {
   const { ids, totalCount, pageCount, recordingGroups, listeningScrobbles } =
     await queryBrowseIds('track', query)
+  const tracks = await measureRequestPhase('hydrate', () =>
+    loadTracks(ids, selectedBrowseProviders(query.filters)),
+  )
   return {
-    items: (await loadTracks(ids, selectedBrowseProviders(query.filters))).map(
-      (track) =>
-        trackWithRecordingGroup(
-          track,
-          recordingGroups?.get(track.id),
-          listeningScrobbles?.get(track.id),
-        ),
+    items: tracks.map((track) =>
+      trackWithRecordingGroup(
+        track,
+        recordingGroups?.get(track.id),
+        listeningScrobbles?.get(track.id),
+      ),
     ),
     totalCount,
     pageCount,

@@ -1241,6 +1241,17 @@ function groupedTrackBrowse(
       counted,
       countCache,
       async () => {
+        if (useFilteredMembership && !countedGroupCondition) {
+          // Only track membership can change this total. A current order
+          // already identifies which matching tracks share a recording.
+          const cached = await readRecordingBrowseOrder(
+            undefined,
+            sql`${filteredMembers()}
+              select count(distinct coalesce(recording_id, id))::int
+              from recording_matches`,
+          )
+          if (cached?.filtered_count != null) return cached.filtered_count
+        }
         const { rows } = await db.execute(counted)
         return z
           .object({ value: z.number().int().nonnegative() })
@@ -1730,9 +1741,15 @@ async function browseQueries(
           : addedTrackVisibility),
   )
   const pageSource = listening?.source(listeningSubject)
+  // A stored text search can identify a short list before checking visibility.
+  // Test those tracks' own Last.fm sources instead of deriving the global set.
   const countWhere = and(
     itemConditions(countedListening),
-    creatorTrackScope ? scopedTrackVisibility : visibleTrack,
+    creatorTrackScope
+      ? scopedTrackVisibility
+      : stored && hideRedundant
+        ? trackTitleVisibility
+        : visibleTrack,
   )
   const countSource = countedListening?.source(listeningSubject)
   const base = ({
@@ -2213,15 +2230,19 @@ export async function queryBrowseIds(
   query: BrowseQuery,
   options: BrowseQueryOptions = {},
 ) {
+  if (mediaType === 'track') recordBrowseShape(query)
   const { offset, readCount, readPage } = await browseQueries(
     mediaType,
     query,
     options,
   )
-  const totalCount = await readCount()
-  const { ids, listeningScrobbles, recordingGroups } = await readPage(
-    Math.min(query.size, Math.max(0, totalCount - offset)),
+  const totalCount = await measureRequestPhase('count', () =>
+    readCount(mediaType === 'track'),
   )
+  const { ids, listeningScrobbles, recordingGroups } =
+    await measureRequestPhase('ids', async () =>
+      readPage(Math.min(query.size, Math.max(0, totalCount - offset))),
+    )
   return {
     ids,
     listeningScrobbles,

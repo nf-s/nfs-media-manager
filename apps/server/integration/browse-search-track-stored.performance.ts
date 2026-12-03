@@ -1,5 +1,12 @@
+import '@hono/zod-openapi'
 import { AlbumQuerySchema } from '@repo/schemas/media'
-import { TrackQuerySchema } from '@repo/schemas/tracks'
+import { PaginatedDataSchema } from '@repo/schemas/common'
+import {
+  TrackListItemSchema,
+  TrackQuerySchema,
+  trackSourceLabels,
+  trackSpotifyMatchLabels,
+} from '@repo/schemas/tracks'
 import { beforeAll, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { createBrowseSearchTracks } from './fixtures/browse-search-tracks'
@@ -30,6 +37,19 @@ vi.mock('@/lib/db', () => ({
 vi.mock('@/plugins/registry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/plugins/registry')>()),
   listLoadedScrapePlugins: async () => [],
+}))
+vi.mock('@/lib/auth', () => ({
+  auth: {
+    api: {
+      async getSession({ headers }: { headers: Headers }) {
+        if (!headers.has('cookie')) return null
+        return {
+          user: { id: 'fixture-owner', email: 'owner@example.test' },
+          session: { userId: 'fixture-owner' },
+        }
+      },
+    },
+  },
 }))
 
 const searchSource = vi.hoisted((): { current: SearchSource } => ({
@@ -126,7 +146,9 @@ async function measure<T>(source: SearchSource, read: () => Promise<T>) {
     library.logQuery.mockClear()
     const result = await read()
     const logged = library.logQuery.mock.calls.filter(
-      ([query]) => !query.includes('pg_current_snapshot'),
+      ([query]) =>
+        !query.includes('pg_current_snapshot') &&
+        !query.includes('with current_order as'),
     )
     const probes = logged.filter(([query]) => query.includes(markProbeMarker))
     const statements = logged.filter(
@@ -416,3 +438,154 @@ it('reads the per-field search with more marks than the cap', async () => {
   expect(stored.query).toBe(old.query)
   expect(stored.result).toEqual(old.result)
 }, 120_000)
+
+const ExactTrackPageSchema = z.object({
+  data: PaginatedDataSchema(TrackListItemSchema),
+})
+
+async function requestTrackList(params: Record<string, string>) {
+  const { default: app } = await import('@/app')
+  return app.request(`/api/v1/tracks?${new URLSearchParams(params)}`, {
+    headers: { cookie: 'session=fixture' },
+  })
+}
+
+it('keeps the merge picker count bounded and breaks title ties across pages', async () => {
+  await mark('track', 0)
+  await library.pool.query(`update media_item set title = 'Spindrift Pair'
+    where id in ('case-match-import', 'case-match-search')`)
+  const { drainBrowseSearchMarks } =
+    await import('@/services/browse-search-index')
+  await drainBrowseSearchMarks(library.database, { limit: 2, budgetMs: 5_000 })
+  const input = {
+    q: 'spindrift',
+    sortBy: 'title',
+    direction: 'asc',
+    size: '1',
+    filters: JSON.stringify(
+      [
+        trackSpotifyMatchLabels['spotify-import'],
+        trackSpotifyMatchLabels['spotify-search'],
+      ].map((value) => ({
+        field: 'spotifyMatch',
+        value,
+        mode: 'any',
+      })),
+    ),
+  }
+  const { queryBrowseCounts } = await import('@/services/browse')
+  await requestTrackList({ ...input, q: 'warmfixture' })
+  library.logQuery.mockClear()
+  for (const [index, ids] of [
+    ['case-match-import'],
+    ['case-match-search'],
+    [],
+  ].entries()) {
+    const page = index + 1
+    const response = await requestTrackList({ ...input, page: String(page) })
+    expect(response.status).toBe(200)
+    const { data } = ExactTrackPageSchema.parse(await response.json())
+    expect(data.items.map(({ id }) => id)).toEqual(ids)
+    expect(data).toMatchObject({ page, size: 1, totalCount: 2, pageCount: 2 })
+  }
+  const count = library.logQuery.mock.calls.find(([query]) =>
+    query.includes('select count(*)::int from "media_item"'),
+  )
+  expect(count).toBeDefined()
+  if (!count) throw new Error('Missing merge picker count statement')
+  const budget = await explain(...count)
+  expect(budget.sharedBlocks).toBeLessThan(2_000)
+  expect(budget.tempBlocks).toBe(0)
+  expect(
+    (await queryBrowseCounts('track', TrackQuerySchema.parse(input)))
+      .totalCount,
+  ).toBe(2)
+  const capped = await requestTrackList({
+    ...input,
+    limitResults: '1',
+    page: '2',
+  })
+  expect(ExactTrackPageSchema.parse(await capped.json()).data).toMatchObject({
+    items: [],
+    totalCount: 1,
+    pageCount: 1,
+  })
+
+  const correction = {
+    q: 'echoplace',
+    filters: JSON.stringify(
+      Object.values(trackSourceLabels).map((value) => ({
+        field: 'source',
+        value,
+        mode: 'any',
+      })),
+    ),
+  }
+  const correctionCases: { params: Record<string, string>; ids: string[] }[] = [
+    { params: { q: correction.q }, ids: [] },
+    { params: correction, ids: ['case-redundant'] },
+  ]
+  for (const { params, ids } of correctionCases) {
+    const response = await requestTrackList(params)
+    const { data } = ExactTrackPageSchema.parse(await response.json())
+    expect(data.items.map(({ id }) => id)).toEqual(ids)
+    expect(data.totalCount).toBe(ids.length)
+  }
+
+  library.logQuery.mockClear()
+  library.logQuery.mockImplementation((statement) => {
+    if (statement.includes('select count(*)::int from "media_item"'))
+      throw new Error('Fixture count failure')
+  })
+  try {
+    const failed = await requestTrackList({ ...input, q: 'halcyon' })
+    expect(failed.status).toBe(500)
+    expect(
+      library.logQuery.mock.calls.some(([statement]) =>
+        statement.includes('as artist_credits'),
+      ),
+    ).toBe(false)
+  } finally {
+    library.logQuery.mockImplementation(() => {})
+  }
+})
+
+it('uses a current published recording membership for grouped exact totals', async () => {
+  const { queryBrowseCounts, refreshRecordingBrowseOrderForMaintenance } =
+    await import('@/services/browse')
+  const { listTracks } = await import('@/services/tracks')
+  const query = TrackQuerySchema.parse({ q: 'tune', groupRecordings: 'true' })
+  const live = await listTracks(query)
+  await library.pool
+    .query(`insert into recording_browse_order_state (singleton, builder, retry_after)
+    values (true, 'fixture', statement_timestamp() - interval '1 second')
+    on conflict (singleton) do update set retry_after = excluded.retry_after`)
+  expect(await refreshRecordingBrowseOrderForMaintenance()).toBe(true)
+  await library.pool.query(
+    'vacuum analyze recording_browse_order, recording_browse_order_member',
+  )
+  library.logQuery.mockClear()
+  expect(await listTracks(query)).toEqual(live)
+  await library.pool.query('select txid_current()')
+  expect((await queryBrowseCounts('track', query)).totalCount).toBe(
+    live.totalCount,
+  )
+  const published = library.logQuery.mock.calls.filter(([statement]) =>
+    statement.includes('count(distinct coalesce(recording_id, id))'),
+  )
+  expect(published).toHaveLength(2)
+  for (const statement of published) {
+    const work = await explain(...statement)
+    expect(work.sharedBlocks).toBeLessThan(65_000)
+    expect(work.tempBlocks).toBe(0)
+  }
+  expect(
+    library.logQuery.mock.calls.some(([statement]) =>
+      statement.includes('select count(*) from recording_matches'),
+    ),
+  ).toBe(false)
+  await library.pool.query(
+    'insert into recording_browse_order_dirty values (txid_current()) on conflict do nothing',
+  )
+  expect(await listTracks(query)).toEqual(live)
+})
