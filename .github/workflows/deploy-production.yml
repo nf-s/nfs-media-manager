@@ -29,6 +29,8 @@ on:
         required: false
       BROWSE_CHECK_SESSION_TOKEN:
         required: false
+      CLOUDFLARE_MUSICBRAINZ_LOOKUP_SERVICE_ID:
+        required: false
 
 permissions:
   contents: read
