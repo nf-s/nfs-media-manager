@@ -382,6 +382,9 @@ export const MUSICBRAINZ_LOCAL_LOOKUP_MAX_TIMEOUT_MS = 20_000
 /** Most recordings a recording lookup answers for one key. */
 export const MUSICBRAINZ_LOCAL_LOOKUP_RECORDING_LIMIT = 20
 
+/** A lookup's key is the caller's label only; it is never sent to the database. */
+const lookupKey = z.string().min(1).max(2000)
+
 /**
  * One track to look up. `mbid` is a MusicBrainz ID of unknown type: a
  * recording's or a release track's, current or merged. `artist` and `title`
@@ -391,7 +394,7 @@ export const MUSICBRAINZ_LOCAL_LOOKUP_RECORDING_LIMIT = 20
  */
 export const MusicBrainzLocalRecordingLookupInputSchema = z
   .object({
-    key,
+    key: lookupKey,
     mbid: MusicBrainzIdSchema.optional(),
     artist: text.optional(),
     title: text.optional(),
@@ -478,7 +481,8 @@ export type MusicBrainzLocalLookupUnavailableReason = z.infer<
 /**
  * The answer to a recording lookup. `ok` has one result per input, in input
  * order: `matched`, `unmatched` (looked for and not found) or `skipped` (the
- * deadline came before the key was tried). `recordings` holds ID matches
+ * deadline came before the key's name was tried; `recordings` then holds what
+ * its MBID found, if anything). `recordings` holds ID matches
  * first, then name matches, those with an ISRC or a Spotify track ID first and
  * then by MBID; `truncated` says more matched than are listed. `unavailable`
  * means no key was answered and is never returned for a miss; `retryAfterMs`
@@ -494,7 +498,7 @@ export const MusicBrainzLocalRecordingLookupResultSchema = z.discriminatedUnion(
       elapsedMs: z.number().int().nonnegative(),
       results: z.array(
         z.object({
-          key,
+          key: lookupKey,
           outcome: z.enum(['matched', 'unmatched', 'skipped']),
           truncated: z.boolean(),
           recordings: z

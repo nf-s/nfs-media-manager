@@ -300,13 +300,13 @@ It runs the resolver in-process where the server runs on Node and `MUSICBRAINZ_L
 
 ### Lookup inputs
 
-At most `MUSICBRAINZ_LOCAL_LOOKUP_BATCH_LIMIT` (200) inputs per call. A larger batch is invalid input.
+At most `MUSICBRAINZ_LOCAL_LOOKUP_BATCH_LIMIT` (200) inputs per call. A larger batch is invalid input. Invalid input in any one entry makes the whole call throw, so check entries against these limits before calling.
 
-| Field             | Meaning                                                                                                                                             |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `key`             | The caller's own label, unique within the batch. It comes back on the answer.                                                                       |
-| `mbid`            | Optional. A MusicBrainz ID of unknown type: a recording's or a [release track's](#release-track-mbids), current or merged. It must be a valid UUID. |
-| `artist`, `title` | Optional, and given together. Matched as a `recording` input of the resolver.                                                                       |
+| Field             | Meaning                                                                                                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `key`             | The caller's own label, unique within the batch, 1 to 2,000 characters. It comes back on the answer.                                                         |
+| `mbid`            | Optional. A MusicBrainz ID of unknown type: a recording's or a [release track's](#release-track-mbids), current or merged. It must be a valid UUID.          |
+| `artist`, `title` | Optional, and given together. Each is 1 to 2,000 characters after trimming, so a blank one is invalid input. Matched as a `recording` input of the resolver. |
 
 An input needs an `mbid`, or an `artist` and `title`, or all three. The name is matched when there is no `mbid`, when the `mbid` finds no recording, and when none of the recordings it finds carries an ISRC or a Spotify track ID. A name whose artist or title has an empty key is not matched.
 
@@ -316,12 +316,12 @@ An input needs an `mbid`, or an `artist` and `title`, or all three. The name is 
 
 An answered lookup has `status: 'ok'`, the `exportName` of the copy, `elapsedMs`, and one entry of `results` per input, in input order:
 
-| Field        | Meaning                                                                                                                                                                   |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `key`        | The input's key.                                                                                                                                                          |
-| `outcome`    | `matched`; `unmatched`, when it was looked for and nothing matched; or `skipped`, when the deadline came before its name was tried and its `mbid`, if any, found nothing. |
-| `recordings` | At most `MUSICBRAINZ_LOCAL_LOOKUP_RECORDING_LIMIT` (20) recordings, in the order below.                                                                                   |
-| `truncated`  | True when more recordings matched than are listed. This happens only with names.                                                                                          |
+| Field        | Meaning                                                                                                                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `key`        | The input's key.                                                                                                                                 |
+| `outcome`    | `matched`; `unmatched`, when it was looked for and nothing matched; or `skipped`, when the deadline came before its name was tried.              |
+| `recordings` | At most `MUSICBRAINZ_LOCAL_LOOKUP_RECORDING_LIMIT` (20) recordings, in the order below. For a `skipped` key, what its `mbid` found, if anything. |
+| `truncated`  | True when more recordings matched than are listed. This happens only with names.                                                                 |
 
 Each recording has `mbid`, `method`, `lengthMs` (null when MusicBrainz has none), `isrcs`, `spotifyTrackIds` and `tidalTrackIds`. The three lists are sorted. The track IDs come from URL relationships that have not ended. No aliases, links, series, release groups or track appearances are read.
 
@@ -329,7 +329,7 @@ Each recording has `mbid`, `method`, `lengthMs` (null when MusicBrainz has none)
 
 ### Deadline
 
-MBIDs are answered first, in one statement. Names follow in chunks of 25, each with what is left of the deadline. When the deadline comes after the MBIDs are answered, the lookup is still `ok`: names not yet tried are `skipped`, unless the input's `mbid` already found a recording, which is then listed with outcome `matched`. Calling again with only the skipped inputs, and a longer `timeoutMs`, is an intended use. The first lookup of names whose rows are not yet in memory is the slow case.
+MBIDs are answered first, in one statement. Names follow in chunks of 25, each with what is left of the deadline. When the deadline comes after the MBIDs are answered, the lookup is still `ok`: every input whose name was not yet tried is `skipped`. A skipped input whose `mbid` found a recording lists it, so the caller can use it and still ask again for the name. Calling again with only the skipped inputs, and a longer `timeoutMs`, is an intended use. The first lookup of names whose rows are not yet in memory is the slow case.
 
 The lookup loads its inputs into an analysed temporary table inside one transaction (`matchMusicBrainzLocalRecordingIdentifiers`), as the set-based path does. Passed inline, a small batch of names is planned badly and can take many seconds. Trigram candidates are never searched.
 

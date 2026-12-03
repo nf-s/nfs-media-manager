@@ -1,4 +1,5 @@
 import pg from 'pg'
+import { MUSICBRAINZ_LOCAL_LOOKUP_MAX_TIMEOUT_MS } from '@repo/schemas/musicbrainz-local'
 
 /** One session or pool on the local MusicBrainz database. */
 export type MusicBrainzLocalDatabase = {
@@ -55,13 +56,16 @@ export function musicBrainzLocalPool(connectionString: string, max = 4) {
 /**
  * A pool of ordinary sessions for recording lookups, which load their inputs
  * into temporary tables and so cannot use the read-only pool. Idle sessions do
- * not keep the process running.
+ * not keep the process running, and a request for a session gives up after the
+ * longest deadline a lookup can have, so none waits on a server that never
+ * answers.
  */
 export function musicBrainzLocalLookupPool(connectionString: string, max = 4) {
   const pool = new pg.Pool({
     connectionString,
     max,
     allowExitOnIdle: true,
+    connectionTimeoutMillis: MUSICBRAINZ_LOCAL_LOOKUP_MAX_TIMEOUT_MS,
     application_name: 'media-manager-musicbrainz-lookup',
     options: '-c timezone=UTC',
   })

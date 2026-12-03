@@ -431,6 +431,8 @@ describe('lookupMusicBrainzLocalRecordings', () => {
       [{ key: 'nothing to look up' }],
       [{ key: 'bad mbid', mbid: 'not-an-id' }],
       [{ key: '', mbid: unknownMbid }],
+      [{ key: 'k'.repeat(2001), mbid: unknownMbid }],
+      [{ key: 'blank artist', artist: ' ', title: 'Kaltes Łicht' }],
     ]) {
       await expect(lookupMusicBrainzLocalRecordings(inputs)).rejects.toThrow()
     }
@@ -440,6 +442,12 @@ describe('lookupMusicBrainzLocalRecordings', () => {
       ).rejects.toThrow()
     }
     expect((await lookup([])).results).toEqual([])
+    const longKey = 'k'.repeat(2000)
+    expect(
+      (await lookup([{ key: longKey, mbid: unknownMbid }])).results,
+    ).toEqual([
+      { key: longKey, outcome: 'unmatched', truncated: false, recordings: [] },
+    ])
   })
 })
 
@@ -524,7 +532,8 @@ describe('answerMusicBrainzLocalRecordingLookup', () => {
     },
     {
       key: 'id without a code',
-      outcome: 'matched',
+      // Its name was not reached; what the MBID found is still listed.
+      outcome: 'skipped',
       truncated: false,
       recordings: [{ ...undertow, method: 'track' }],
     },

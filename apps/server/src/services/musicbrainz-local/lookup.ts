@@ -243,11 +243,13 @@ function results(
     )
     return {
       key: input.key,
+      // A key whose name was not reached is skipped even when its MBID found
+      // a recording: the name may still add one that carries a code.
       outcome:
-        recordings.length > 0
-          ? ('matched' as const)
-          : ids.named.has(key) && !byName
-            ? ('skipped' as const)
+        ids.named.has(key) && !byName
+          ? ('skipped' as const)
+          : recordings.length > 0
+            ? ('matched' as const)
             : ('unmatched' as const),
       truncated: matched > MUSICBRAINZ_LOCAL_LOOKUP_RECORDING_LIMIT,
       recordings,
@@ -258,9 +260,10 @@ function results(
 /**
  * Answers a lookup from the local database within the request's deadline.
  * MBIDs are answered first, in one statement; names follow in chunks while
- * time remains. When the deadline comes after the MBIDs, the names not yet
- * tried are `skipped`; before that, or on any failure, nothing is answered
- * and the result is `unavailable`.
+ * time remains. When the deadline comes after the MBIDs, the keys whose name
+ * was not yet tried are `skipped` and list what their MBID found; before
+ * that, or on any failure, nothing is answered and the result is
+ * `unavailable`.
  */
 export async function answerMusicBrainzLocalRecordingLookup(
   sessions: MusicBrainzLocalLookupSessions,
@@ -274,8 +277,9 @@ export async function answerMusicBrainzLocalRecordingLookup(
       resolve('expired')
     }, request.timeoutMs)
   })
-  // The statements carry the same deadline, so work left running when the
-  // timer wins is cancelled by the server and releases its session.
+  // Each statement's timeout is what was left of the deadline when its step
+  // began, so work still running when the timer wins is cancelled by the
+  // server soon after and releases its session.
   const ended = await Promise.race([
     run(sessions, request, started + request.timeoutMs, progress).then(
       () => 'finished' as const,
