@@ -476,6 +476,9 @@ export async function createMusicBrainzLocalFixture(
   )
   const pool = new pg.Pool({ ...server, database, max: 4 })
   const end = async () => {
+    // The forced drop can reach a session the pool is still closing. The pool
+    // reports that as an error, which without a listener ends the test run.
+    pool.on('error', () => undefined)
     await pool.end()
     await admin.query(`drop database if exists ${database} with (force)`)
     await admin.end()
