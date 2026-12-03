@@ -61,6 +61,8 @@ vi.mock('@/lib/db', () => ({
 }))
 vi.mock('@/middlewares/auth', () => ({
   authMiddleware: () => createMiddleware(async (_context, next) => next()),
+  mutationOriginMiddleware: () =>
+    createMiddleware(async (_context, next) => next()),
 }))
 vi.mock('@/plugins/registry', async (load) => ({
   ...(await load<typeof import('@/plugins/registry')>()),
