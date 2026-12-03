@@ -8,6 +8,7 @@ import {
 } from '@repo/ui/lib/format'
 import { SONOVAULT_TRACK_LOOKUP_TASK } from '@repo/schemas/sonovault'
 import { MUSICBRAINZ_ID_PASS_TASK } from '@repo/schemas/musicbrainz-id-pass'
+import { MUSICBRAINZ_SERIES_PASS_TASK } from '@repo/schemas/musicbrainz-series-pass'
 import { SPOTIFY_PLAYLIST_IMPORT_TASK } from '@repo/schemas/tracks'
 import { isSpotifyTrackSearchJob, jobTaskTitle } from './job-selection'
 import { isBlockingWait, waitingLabel } from './provider-health'
@@ -46,6 +47,7 @@ const batchNouns: Record<string, { one: string; other: string }> = {
 const taskBatchNouns: Record<string, { one: string; other: string }> = {
   [SONOVAULT_TRACK_LOOKUP_TASK]: { one: 'lookup', other: 'lookups' },
   [MUSICBRAINZ_ID_PASS_TASK]: { one: 'window', other: 'windows' },
+  [MUSICBRAINZ_SERIES_PASS_TASK]: { one: 'window', other: 'windows' },
   [SPOTIFY_PLAYLIST_IMPORT_TASK]: { one: 'playlist', other: 'playlists' },
 }
 

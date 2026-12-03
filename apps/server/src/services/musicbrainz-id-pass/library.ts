@@ -221,7 +221,8 @@ export const independentTraceSql = sql`(
     where o.media_item_id = r.media_item_id and o.details is not null
       and jsonb_path_exists(o.details, '$.** ? (@ == $id)', jsonb_build_object('id', r.external_id))))`
 
-const accepted = (metadata: SQL) => sql`(
+/** A reference row the library accepts: not unverified, rejected or superseded. */
+export const accepted = (metadata: SQL) => sql`(
   ${metadata}->>'verified' is distinct from 'false'
   and ${metadata}->>'rejected' is distinct from 'true'
   and ${metadata}->>'superseded' is distinct from 'true')`

@@ -701,6 +701,13 @@
       "when": 1796200021183,
       "tag": "0099_musicbrainz_local_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1796257520790,
+      "tag": "0100_musicbrainz_series_members",
+      "breakpoints": true
     }
   ]
 }

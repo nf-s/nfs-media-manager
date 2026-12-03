@@ -26,7 +26,8 @@ export async function openMusicBrainzIdPassSession(connectionString: string) {
   return client
 }
 
-function localDatabaseUrl() {
+/** The local MusicBrainz database URL a task job reads, or a 422 when there is none. */
+export function localDatabaseUrl() {
   if (env.RUNTIME_KIND !== 'node' || !env.MUSICBRAINZ_LOCAL_DATABASE_URL)
     throw new ServerError({
       statusCode: 422,

@@ -59,6 +59,7 @@ export const fixtureMbids = {
     coastalAnthology: mbid('d1', 2),
     completeCoastal: mbid('d1', 3),
     songbook: mbid('d1', 4),
+    laterVolumes: mbid('d1', 5),
   },
   work: {
     songForAFerry: mbid('d2', 1),
@@ -100,6 +101,7 @@ export const fixtureExport = {
 const linkTypeGids = {
   releaseGroupSeries: '01018437-91d8-36b9-bf89-3f885d53b5bd',
   seriesSeries: '8fe04b66-fe39-40ce-a28f-76b816d3f55a',
+  subseries: 'a3af4c16-de83-4d63-b9b8-77e074c9babe',
   workSeries: 'b0d44366-cdf0-3acb-bee6-0f65a77a6ef0',
   number: 'a59c5830-5ec7-38fe-9a21-c7ea54f6650a',
 }
@@ -144,11 +146,12 @@ const schemaSql = [
   'create table musicbrainz.release_group_primary_type (id serial, name varchar(255) not null)',
   'create table musicbrainz.release_group_secondary_type (id serial, name text not null)',
   `create table musicbrainz.series_type (id serial, name varchar(255) not null,
-    entity_type varchar(50) not null)`,
+    entity_type varchar(50) not null, gid uuid not null)`,
   'create table musicbrainz.series_ordering_type (id serial, name varchar(255) not null)',
   `create table musicbrainz.link_type (id serial, gid uuid not null,
     entity_type0 varchar(50) not null, entity_type1 varchar(50) not null,
-    name varchar(255) not null)`,
+    name varchar(255) not null, link_phrase varchar(255) not null default '',
+    reverse_link_phrase varchar(255) not null default '')`,
   `create table musicbrainz.link (id serial, link_type integer not null,
     attribute_count integer not null default 0,
     ended boolean not null default false)`,
@@ -214,6 +217,8 @@ const schemaSql = [
   `create table musicbrainz.series (id serial, gid uuid not null,
     name varchar not null, comment varchar(255) not null default '',
     type integer not null, ordering_type integer not null)`,
+  `create table musicbrainz.series_alias (id serial, series integer not null,
+    name varchar not null)`,
   ...simpleEntityTables.map(
     (table) => `create table musicbrainz.${table} (id serial, gid uuid not null,
       name varchar not null, comment varchar(255) not null default '')`,
@@ -253,10 +258,10 @@ const dataSql = `
   insert into musicbrainz.medium_format (id, name) values (1, 'CD'), (2, 'Digital Media');
   insert into musicbrainz.release_group_primary_type (id, name) values (1, 'Album');
   insert into musicbrainz.release_group_secondary_type (id, name) values (1, 'Live');
-  insert into musicbrainz.series_type (id, name, entity_type) values
-    (1, 'Release group series', 'release_group'),
-    (2, 'Work series', 'work'),
-    (3, 'Series of series', 'series');
+  insert into musicbrainz.series_type (id, name, entity_type, gid) values
+    (1, 'Release group series', 'release_group', '${mbid('d3', 1)}'),
+    (2, 'Work series', 'work', '${mbid('d3', 2)}'),
+    (3, 'Series of series', 'series', '${mbid('d3', 3)}');
   insert into musicbrainz.series_ordering_type (id, name) values
     (1, 'Automatic'), (2, 'Manual');
   insert into musicbrainz.label (id, gid, name) values
@@ -354,7 +359,10 @@ const dataSql = `
     (1, '${g.series.harbourCycle}', 'Harbour Cycle', 1, 1),
     (2, '${g.series.coastalAnthology}', 'Coastal Anthology', 3, 2),
     (3, '${g.series.completeCoastal}', 'Complete Coastal Works', 3, 2),
-    (4, '${g.series.songbook}', 'Harbour Songbook', 2, 2);
+    (4, '${g.series.songbook}', 'Harbour Songbook', 2, 2),
+    (5, '${g.series.laterVolumes}', 'Harbour Cycle: Later Volumes', 1, 1);
+  insert into musicbrainz.series_alias (id, series, name) values
+    (1, 1, 'The Harbour Cycle'), (2, 1, 'Harbour Cycle Collection');
 
   insert into musicbrainz.release_group_gid_redirect (gid, new_id) values
     ('${g.redirect.releaseGroup}', 1);
@@ -375,7 +383,12 @@ const dataSql = `
     (7, '${linkTypeGids.seriesSeries}', 'series', 'series', 'part of'),
     (8, '${linkTypeGids.workSeries}', 'series', 'work', 'part of'),
     (9, '${mbid('e2', 9)}', 'release_group', 'series', 'invented other'),
-    (10, '${mbid('e2', 10)}', 'release', 'url', 'free streaming');
+    (10, '${mbid('e2', 10)}', 'release', 'url', 'free streaming'),
+    (11, '${linkTypeGids.subseries}', 'series', 'series', 'subseries');
+  update musicbrainz.link_type set link_phrase = 'part of', reverse_link_phrase = 'has parts'
+    where id = 7;
+  update musicbrainz.link_type set link_phrase = 'has subseries', reverse_link_phrase = 'subseries of'
+    where id = 11;
   insert into musicbrainz.link_attribute_type (id, root, gid, name) values
     (1, 1, '${linkTypeGids.number}', 'number');
   insert into musicbrainz.link (id, link_type, attribute_count, ended) values
@@ -383,12 +396,14 @@ const dataSql = `
     (6, 4, 0, false), (7, 5, 0, false),
     (10, 6, 1, false), (11, 6, 1, false), (12, 6, 1, false), (13, 6, 1, false),
     (14, 6, 0, false), (15, 9, 0, false), (16, 7, 1, false), (17, 7, 1, false),
-    (18, 8, 1, false), (19, 8, 1, false), (20, 8, 0, false);
+    (18, 8, 1, false), (19, 8, 1, false), (20, 8, 0, false),
+    (21, 11, 0, false), (22, 6, 1, false);
   insert into musicbrainz.link_attribute (link, attribute_type) values
-    (10, 1), (11, 1), (12, 1), (13, 1), (16, 1), (17, 1), (18, 1), (19, 1);
+    (10, 1), (11, 1), (12, 1), (13, 1), (16, 1), (17, 1), (18, 1), (19, 1),
+    (22, 1);
   insert into musicbrainz.link_attribute_text_value (link, attribute_type, text_value) values
     (10, 1, '1'), (11, 1, '2'), (12, 1, '12a'), (13, 1, '12b'),
-    (16, 1, 'II'), (17, 1, '1'), (18, 1, '9'), (19, 1, '10');
+    (16, 1, 'II'), (17, 1, '1'), (18, 1, '9'), (19, 1, '10'), (22, 1, '10');
 
   insert into musicbrainz.url (id, gid, url) values
     (1, '${mbid('e1', 1)}', 'https://open.spotify.com/album/${x.spotifyCdAlbum}'),
@@ -408,9 +423,10 @@ const dataSql = `
 
   insert into musicbrainz.l_release_group_series (id, link, entity0, entity1, link_order) values
     (20, 11, 5, 1, 2), (21, 11, 1, 1, 2), (22, 10, 3, 1, 1), (23, 12, 6, 1, 3),
-    (24, 13, 4, 1, 3), (25, 14, 7, 1, 4), (26, 14, 8, 1, 4), (27, 15, 2, 1, 0);
+    (24, 13, 4, 1, 3), (25, 14, 7, 1, 4), (26, 14, 8, 1, 4), (27, 15, 2, 1, 0),
+    (28, 22, 7, 5, 1);
   insert into musicbrainz.l_series_series (id, link, entity0, entity1, link_order) values
-    (30, 16, 1, 2, 1), (31, 17, 2, 3, 1);
+    (30, 16, 1, 2, 1), (31, 17, 2, 3, 1), (32, 21, 1, 5, 0);
   insert into musicbrainz.l_series_work (id, link, entity0, entity1, link_order) values
     (40, 20, 4, 1, 0), (41, 19, 4, 2, 0), (42, 18, 4, 3, 0);
 `

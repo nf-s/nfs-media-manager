@@ -8,7 +8,7 @@ The copy is built from two archives of the [MusicBrainz full export](https://dat
 
 The resolver module reads only this database. It does not connect to the app database and makes no network requests.
 
-The [MusicBrainz ID pass](musicbrainz-id-pass.md) uses the resolver: a command on the machine that holds this database runs its jobs in-process. The hosted app and the queued job worker do not read it, and the paired local worker cannot reach it. The packed catalogue described in [album reference catalogues](album-catalogues.md) is unchanged and remains the hosted fallback.
+The [MusicBrainz ID pass](musicbrainz-id-pass.md) uses the resolver: a command on the machine that holds this database runs its jobs in-process. The [MusicBrainz series pass](musicbrainz-series-pass.md) runs the same way and reads the series tables and `series_member` directly to copy series and their members into the app database. The hosted app and the queued job worker do not read it, and the paired local worker cannot reach it. The packed catalogue described in [album reference catalogues](album-catalogues.md) is unchanged and remains the hosted fallback.
 
 ## Requirements and setup
 
@@ -114,7 +114,16 @@ Entity types are spelled as in MusicBrainz addresses, such as `release-group`, n
 
 ### Series order and numbers
 
-A membership comes from a relationship whose link type is the "part of" series relationship for that member type. `position` numbers the members of a series from 1, ordered by the relationship's `link_order`, then by member name in the MusicBrainz collation, then by relationship ID. `number` is the relationship's number attribute exactly as written in MusicBrainz, such as `12`, `12a` or `Vol. 3`, and may be null. An entity can hold more than one position in the same series. A series can itself be a member of another series; the resolver follows those parents up to eight levels.
+A membership comes from a relationship whose link type is the "part of" series relationship for that member type. `position` numbers the members of a series from 1, ordered by the relationship's `link_order`, then by member name in the MusicBrainz collation, then by relationship ID. `number` is the relationship's number attribute exactly as written in MusicBrainz, such as `12`, `12a` or `Vol. 3`, and may be null. An entity can hold more than one position in the same series.
+
+A series has parents through two series-to-series relationships that run in opposite directions. With `part of`, the child is a `series` member of its parent in `series_member`, with a position and number. With `subseries` (link type `a3af4c16-de83-4d63-b9b8-77e074c9babe`), `entity0` of `l_series_series` is the parent and `entity1` the child; it is not a membership and has no position or number. The resolver reads both (`seriesParentRowsSql`) for a series' direct parents and for the ancestors of a membership, following them up to eight levels. Each parent and ancestor carries `relationship`, `part of` or `subseries`, and its `position` and `number` are null for `subseries`.
+
+`l_series_series` is indexed on `entity0` and on `entity1` (`mm_l_series_series_entity0` and `mm_l_series_series_entity1`) for these reads. The index phase creates them in `<name>_build` only: `--from indexes` needs an unfinished build, so the build command cannot add them to a copy already in use, and a copy built before they were added gains them with its next build. The statements the index phase runs for them are:
+
+```sql
+create index if not exists mm_l_series_series_entity0 on musicbrainz.l_series_series (entity0);
+create index if not exists mm_l_series_series_entity1 on musicbrainz.l_series_series (entity1);
+```
 
 ### Name keys
 
@@ -173,8 +182,8 @@ The resolver is `apps/server/src/services/musicbrainz-local/resolver.ts`, with S
 | `readMusicBrainzLocalAlbums`                   | Release groups by MBID, each with every release, link and series membership.                                                                                     |
 | `readMusicBrainzLocalArtists`                  | Artists by MBID with aliases, credited names, links and series.                                                                                                  |
 | `readMusicBrainzLocalRecordings`               | Recordings by MBID with ISRCs, aliases, links, series and the tracks that use them (up to `appearanceLimit`, default 500; `appearanceCount` is the full number). |
-| `readMusicBrainzLocalSeries`                   | Series by MBID with type, ordering, direct parents, links and members in order (`memberLimit` and `memberOffset` page the members).                              |
-| `readMusicBrainzLocalSeriesMemberships`        | The series an entity belongs to, with position, number and the series' ancestors.                                                                                |
+| `readMusicBrainzLocalSeries`                   | Series by MBID with type, ordering, direct parents (`part of` and `subseries`), links and members in order (`memberLimit` and `memberOffset` page the members).  |
+| `readMusicBrainzLocalSeriesMemberships`        | The series an entity belongs to, with position, number and the series' ancestors through `part of` and `subseries`.                                              |
 | `readMusicBrainzLocalExport`                   | Which export the database was built from, from `export_info`.                                                                                                    |
 | `musicBrainzLocalInputRow`                     | Turns one input into a row of the resolver's input relation: IDs in stored form, names as the app's keys.                                                        |
 | `musicBrainzLocalInputTableSql(name)`          | `create temporary table` statement for an input relation.                                                                                                        |

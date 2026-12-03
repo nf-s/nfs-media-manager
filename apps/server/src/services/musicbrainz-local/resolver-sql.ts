@@ -4,6 +4,7 @@ import {
   musicBrainzUrlRelationship,
   type MusicBrainzLinkedEntityType,
 } from './database'
+import { subseriesLinkType } from './derived-tables'
 
 const uuid = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 const relation = /^[a-z_][a-z0-9_.]*$/
@@ -602,6 +603,27 @@ export function seriesReferenceSql(id: string) {
     where series.id = ${id})`
 }
 
+/**
+ * The parent edges of one series: `part of` from the derived members, with
+ * position and number, and `subseries` read from the source relationship,
+ * where the parent is entity0 and there is no position or number.
+ */
+export function seriesParentRowsSql(child: string) {
+  return `select edge.series_id, edge.member_id, edge.member_gid,
+      'part of'::text as relationship, edge.position, edge.number
+    from media_manager.series_member edge
+    where edge.member_type = 'series' and edge.member_id = ${child}
+    union all
+    select edge.entity0, edge.entity1, child.gid, 'subseries'::text,
+      null::integer, null::text
+    from musicbrainz.l_series_series edge
+    join musicbrainz.link link on link.id = edge.link
+    join musicbrainz.link_type link_type on link_type.id = link.link_type
+    join musicbrainz.series child on child.id = edge.entity1
+    where edge.entity1 = ${child}
+      and link_type.gid = '${subseriesLinkType}'`
+}
+
 /** Rows of series membership JSON for one entity, each with the series' ancestors. */
 export function seriesRowsSql(
   type: MusicBrainzLinkedEntityType,
@@ -616,27 +638,26 @@ export function seriesRowsSql(
       'ancestors', coalesce((
         with recursive ancestor as (
           select parent.series_id, parent.member_gid as child_gid,
-            parent.position, parent.number, 1 as depth,
+            parent.relationship, parent.position, parent.number, 1 as depth,
             array[parent.member_id] as path
-          from media_manager.series_member parent
-          where parent.member_type = 'series'
-            and parent.member_id = member.series_id
+          from (${seriesParentRowsSql('member.series_id')}) parent
           union all
-          select parent.series_id, parent.member_gid, parent.position,
-            parent.number, ancestor.depth + 1,
+          select parent.series_id, parent.member_gid, parent.relationship,
+            parent.position, parent.number, ancestor.depth + 1,
             ancestor.path || parent.member_id
           from ancestor
-          join media_manager.series_member parent
-            on parent.member_type = 'series'
-            and parent.member_id = ancestor.series_id
+          cross join lateral (
+            ${seriesParentRowsSql('ancestor.series_id')}) parent
           where ancestor.depth < 8
             and parent.series_id <> all(ancestor.path)
         )
         select json_agg(json_build_object(
           'series', ${seriesReferenceSql('ancestor.series_id')},
-          'childMbid', ancestor.child_gid, 'position', ancestor.position,
+          'childMbid', ancestor.child_gid,
+          'relationship', ancestor.relationship,
+          'position', ancestor.position,
           'number', ancestor.number, 'depth', ancestor.depth)
-          order by ancestor.depth, ancestor.series_id)
+          order by ancestor.depth, ancestor.series_id, ancestor.relationship)
         from ancestor), '[]'::json)) as membership,
       member.series_id, member.position
     from media_manager.series_member member

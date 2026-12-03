@@ -166,6 +166,9 @@ const seriesReference = z.object({
   ordering: z.string(),
 })
 
+/** How a series hangs under its parent: `part of` a series of series, or a `subseries`. */
+const seriesParentRelationship = z.enum(['part of', 'subseries'])
+
 /** One place an entity holds in a series, with the series' own parents. */
 export const MusicBrainzLocalSeriesMembershipSchema = z.object({
   source,
@@ -178,7 +181,9 @@ export const MusicBrainzLocalSeriesMembershipSchema = z.object({
     z.object({
       series: seriesReference,
       childMbid: MusicBrainzIdSchema,
-      position: z.number().int().positive(),
+      relationship: seriesParentRelationship,
+      /** Null for a `subseries` edge, which has no position or number. */
+      position: z.number().int().positive().nullable(),
       number: z.string().nullable(),
       depth: z.number().int().positive(),
     }),
@@ -313,7 +318,9 @@ export const MusicBrainzLocalSeriesSchema = z.object({
   parents: z.array(
     z.object({
       series: seriesReference,
-      position: z.number().int().positive(),
+      relationship: seriesParentRelationship,
+      /** Null for a `subseries` edge, which has no position or number. */
+      position: z.number().int().positive().nullable(),
       number: z.string().nullable(),
     }),
   ),

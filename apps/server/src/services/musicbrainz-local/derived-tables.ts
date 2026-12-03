@@ -23,6 +23,12 @@ export const seriesMembershipLinkTypes = {
   work: 'b0d44366-cdf0-3acb-bee6-0f65a77a6ef0',
 } as const
 
+/**
+ * Series-to-series `subseries`: entity0 is the parent and entity1 the child.
+ * These carry no position or number and are not series members.
+ */
+export const subseriesLinkType = 'a3af4c16-de83-4d63-b9b8-77e074c9babe'
+
 /** The text attribute that holds a member's number as the source wrote it. */
 export const seriesNumberAttribute = 'a59c5830-5ec7-38fe-9a21-c7ea54f6650a'
 

@@ -34,6 +34,7 @@ import {
   musicBrainzLocalMatchSql,
   musicBrainzLocalReleaseGroupSql,
   partialDateSql,
+  seriesParentRowsSql,
   seriesReferenceSql,
   seriesRowsSql,
 } from './resolver-sql'
@@ -506,11 +507,10 @@ export async function readMusicBrainzLocalSeries(
       'parents', coalesce((
         select json_agg(json_build_object(
           'series', ${seriesReferenceSql('parent.series_id')},
+          'relationship', parent.relationship,
           'position', parent.position, 'number', parent.number)
-          order by parent.series_id)
-        from media_manager.series_member parent
-        where parent.member_type = 'series'
-          and parent.member_id = series.id), '[]'::json),
+          order by parent.series_id, parent.relationship)
+        from (${seriesParentRowsSql('series.id')}) parent), '[]'::json),
       'links', ${linksSql(linkRowsSql('series', 'series.id', 'series.gid'))},
       'members', coalesce((
         select json_agg(json_build_object(

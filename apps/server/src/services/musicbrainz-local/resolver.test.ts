@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { MusicBrainzLocalInputRowSchema } from '@repo/schemas/musicbrainz-local'
+import {
+  MusicBrainzLocalInputRowSchema,
+  MusicBrainzLocalSeriesMembershipSchema,
+} from '@repo/schemas/musicbrainz-local'
+import { seriesMembershipLinkTypes, subseriesLinkType } from './derived-tables'
 import { musicBrainzLocalInputRow } from './resolver'
+import { seriesParentRowsSql, seriesRowsSql } from './resolver-sql'
 
 const empty = {
   entityType: null,
@@ -178,6 +183,63 @@ describe('musicBrainzLocalInputRow', () => {
     ).toThrow()
     expect(() =>
       musicBrainzLocalInputRow({ type: 'mbid', key: 'bad', mbid: 'not-an-id' }),
+    ).toThrow()
+  })
+})
+
+describe('series parents', () => {
+  it('reads part of and subseries edges, each filtered by the child', () => {
+    const sql = seriesParentRowsSql('child.id')
+    expect(subseriesLinkType).not.toBe(seriesMembershipLinkTypes.series)
+    expect(sql).toContain(`link_type.gid = '${subseriesLinkType}'`)
+    expect(sql).toContain(`edge.member_type = 'series'`)
+    expect(sql).toContain('edge.member_id = child.id')
+    expect(sql).toContain('edge.entity1 = child.id')
+  })
+
+  it('follows both edges for direct and recursive ancestors', () => {
+    const sql = seriesRowsSql('release-group', 'entity.id', 'entity.gid')
+    expect(sql).toContain(seriesParentRowsSql('member.series_id'))
+    expect(sql).toContain(seriesParentRowsSql('ancestor.series_id'))
+    expect(sql).toContain('ancestor.depth < 8')
+    expect(sql).toContain('parent.series_id <> all(ancestor.path)')
+  })
+
+  it('accepts a subseries ancestor without position or number', () => {
+    const series = {
+      mbid: '00000000-0000-4000-8000-0000000000d1',
+      name: 'Invented Cycle',
+      type: 'Release group series',
+      memberType: 'release-group',
+      ordering: 'Automatic',
+    }
+    const membership = {
+      source: { entityType: 'release-group', mbid },
+      series,
+      position: 1,
+      number: '1',
+      ended: false,
+      ancestors: [
+        {
+          series,
+          childMbid: mbid,
+          relationship: 'subseries',
+          position: null,
+          number: null,
+          depth: 1,
+        },
+      ],
+    }
+    expect(MusicBrainzLocalSeriesMembershipSchema.parse(membership)).toEqual(
+      membership,
+    )
+    expect(() =>
+      MusicBrainzLocalSeriesMembershipSchema.parse({
+        ...membership,
+        ancestors: [
+          { ...membership.ancestors[0], relationship: 'named after' },
+        ],
+      }),
     ).toThrow()
   })
 })

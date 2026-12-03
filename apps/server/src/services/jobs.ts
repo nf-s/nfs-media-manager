@@ -76,6 +76,7 @@ import {
 } from '@repo/schemas/sonovault-album'
 import { YOUTUBE_SYNC_TASK } from '@repo/schemas/youtube'
 import { MUSICBRAINZ_ID_PASS_TASK } from '@repo/schemas/musicbrainz-id-pass'
+import { MUSICBRAINZ_SERIES_PASS_TASK } from '@repo/schemas/musicbrainz-series-pass'
 import {
   MIX_STATION_SYNC_TASKS,
   MIX_SYNC_TASKS,
@@ -261,6 +262,10 @@ import {
   prepareMusicBrainzIdPass,
   runMusicBrainzIdPass,
 } from '@/services/musicbrainz-id-pass/task'
+import {
+  prepareMusicBrainzSeriesPass,
+  runMusicBrainzSeriesPass,
+} from '@/services/musicbrainz-series-pass/task'
 import {
   prepareSpotifySimilarLookup,
   runSpotifySimilarLookup,
@@ -1764,6 +1769,16 @@ const taskJobs = new Map<string, TaskJobDefinition>([
       runsInRequest: true,
       prepare: prepareMusicBrainzIdPass,
       run: runMusicBrainzIdPass,
+    },
+  ],
+  [
+    // One window of the series pass on the local MusicBrainz database (no requests).
+    MUSICBRAINZ_SERIES_PASS_TASK,
+    {
+      provider: 'musicbrainz',
+      runsInRequest: true,
+      prepare: prepareMusicBrainzSeriesPass,
+      run: runMusicBrainzSeriesPass,
     },
   ],
   [
@@ -3309,6 +3324,7 @@ export async function jobSortField(query: JobListQuery) {
       jsonb_array_length(${table.options}->'trackIds'), nullif(btrim(${table.options}->>'trackTitle'), ''))
     when ${SONOVAULT_ALBUM_LOOKUP_TASK} then concat_ws(' · ', 'Sonovault album lookup', nullif(btrim(${table.options}->>'albumTitle'), ''))
     when ${MUSICBRAINZ_ID_PASS_TASK} then concat('MusicBrainz ID pass · ', ${table.options}->>'kind', 's')
+    when ${MUSICBRAINZ_SERIES_PASS_TASK} then 'MusicBrainz series pass'
     when ${TIDAL_SIMILAR_TASK} then concat_ws(' · ', concat('TIDAL similar ', coalesce(${table.options}->>'kind', 'track'), 's'), nullif(btrim(${table.options}->>'itemTitle'), ''))
     when ${SPOTIFY_SIMILAR_LOOKUP_TASK} then 'Spotify search · similar'
     when ${SONOVAULT_SIMILAR_LOOKUP_TASK} then 'Sonovault lookup · similar'

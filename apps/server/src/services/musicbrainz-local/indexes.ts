@@ -92,6 +92,9 @@ const indexes: Index[] = [
   { table: 'isrc', columns: 'isrc' },
   { table: 'isrc', columns: 'recording' },
   { table: 'iswc', columns: 'work' },
+  // Series parents and ancestors follow `subseries` edges from each child.
+  { table: 'l_series_series', columns: 'entity0' },
+  { table: 'l_series_series', columns: 'entity1' },
 ]
 
 /**

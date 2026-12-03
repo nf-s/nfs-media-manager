@@ -13,6 +13,7 @@ import {
   pgEnum,
   pgSequence,
   pgTable,
+  pgView,
   primaryKey,
   text,
   timestamp,
@@ -51,6 +52,8 @@ export const musicBrainzSeries = pgTable(
     aliases: text('aliases').array().notNull(),
     revision: text('revision').notNull(),
     snapshotDate: text('snapshot_date').notNull(),
+    // The local MusicBrainz export the series pass last read the row from.
+    exportName: text('export_name'),
   },
   (t) => [
     index('musicbrainz_series_type_name_idx').on(t.type, t.name, t.id),
@@ -80,6 +83,27 @@ export const musicBrainzSeriesRelationship = pgTable(
     index('musicbrainz_series_relationship_source_idx').on(t.source),
     index('musicbrainz_series_relationship_target_idx').on(t.target),
   ],
+)
+
+/**
+ * Parent and child series. MusicBrainz nests series with two relationship
+ * types that run in opposite directions: `subseries` from the parent and
+ * `part of` from the child.
+ */
+export const musicBrainzSeriesParent = pgView('musicbrainz_series_parent', {
+  childId: text('child_id').notNull(),
+  parentId: text('parent_id').notNull(),
+  relationshipId: integer('relationship_id').notNull(),
+  linkOrder: integer('link_order').notNull(),
+  number: text('number'),
+}).as(
+  sql`select r.target as child_id, r.source as parent_id, r.id as relationship_id, r.link_order, r.number
+    from musicbrainz_series_relationship r
+    where r.type_id = 'a3af4c16-de83-4d63-b9b8-77e074c9babe'
+    union all
+    select r.source, r.target, r.id, r.link_order, r.number
+    from musicbrainz_series_relationship r
+    where r.type_id = '8fe04b66-fe39-40ce-a28f-76b816d3f55a'`,
 )
 
 /** Only explicit undos are stored. Keep them when the source dump is replaced. */
@@ -921,6 +945,8 @@ export const playlist = pgTable(
     // Whether the account owns or collaborates on the Spotify playlist, as
     // last seen by a listing, import or album addition.
     spotifyEditable: boolean('spotify_editable').notNull().default(true),
+    // Set on a collection the MusicBrainz series pass created.
+    musicBrainzSeriesRunId: text('musicbrainz_series_run_id'),
     ...timestampColumns,
   },
   (table) => [
@@ -960,11 +986,16 @@ export const playlistItem = pgTable(
       (): AnyPgColumn => providerSnapshot.id,
       { onDelete: 'cascade' },
     ),
+    // Set on a membership the MusicBrainz series pass added.
+    musicBrainzSeriesRunId: text('musicbrainz_series_run_id'),
     addedAt: timestamp('added_at', { mode: 'date', withTimezone: false }),
   },
   (table) => [
     primaryKey({ columns: [table.playlistId, table.mediaItemId] }),
     index('playlist_item_media_item_idx').on(table.mediaItemId),
+    index('playlist_item_musicbrainz_series_run_idx')
+      .on(table.musicBrainzSeriesRunId)
+      .where(sql`${table.musicBrainzSeriesRunId} is not null`),
     index('playlist_item_musicbrainz_core_snapshot_idx')
       .on(table.musicBrainzCoreSnapshotId)
       .where(sql`${table.musicBrainzCoreSnapshotId} is not null`),
@@ -3139,24 +3170,39 @@ export const seriesAlbumOccurrence = pgTable(
   ],
 )
 
-/** Source-only and matched non-album entries, including nonnumeric and missing numbers. */
+/** The columns a series member row and its history row share. */
+const seriesMemberColumns = {
+  relationId: integer('relation_id').notNull(),
+  ordinal: integer('ordinal').notNull(),
+  entityType: text('entity_type').notNull(),
+  entityId: text('entity_id').notNull(),
+  title: text('title').notNull(),
+  artistCredit: text('artist_credit'),
+  number: text('number'),
+  linkOrder: integer('link_order').notNull(),
+  ended: boolean('ended').notNull(),
+  // What decided the link: release, release-group, recording, artist or series.
+  linkBasis: text('link_basis'),
+  exportName: text('export_name'),
+  // The series pass run that inserted the row or last changed its source columns.
+  runId: text('run_id'),
+  // The series pass run that set the link.
+  linkRunId: text('link_run_id'),
+}
+
+/**
+ * One row per MusicBrainz relationship that makes an entity a member of a
+ * series, for every member type, in source order with the number as written.
+ * A repeated member is a row per relationship. A member the library holds is
+ * linked by MBID to its album, track, artist or series.
+ */
 export const typedSeriesMember = pgTable(
   'typed_series_member',
   {
     seriesId: text('series_id')
       .notNull()
-      .references(() => seriesCollectionScope.seriesId, {
-        onDelete: 'cascade',
-      }),
-    relationId: integer('relation_id').notNull(),
-    ordinal: integer('ordinal').notNull(),
-    entityType: text('entity_type').notNull(),
-    entityId: text('entity_id').notNull(),
-    title: text('title').notNull(),
-    artistCredit: text('artist_credit'),
-    number: text('number'),
-    linkOrder: integer('link_order').notNull(),
-    ended: boolean('ended').notNull(),
+      .references(() => musicBrainzSeries.id, { onDelete: 'cascade' }),
+    ...seriesMemberColumns,
     localTrackId: text('local_track_id').references(
       () => libraryTrack.mediaItemId,
       { onDelete: 'set null' },
@@ -3164,9 +3210,85 @@ export const typedSeriesMember = pgTable(
     localArtistId: text('local_artist_id').references(() => artist.id, {
       onDelete: 'set null',
     }),
+    albumId: text('album_id').references(() => mediaItem.id, {
+      onDelete: 'set null',
+    }),
+    memberSeriesId: text('member_series_id').references(
+      () => musicBrainzSeries.id,
+      { onDelete: 'set null' },
+    ),
   },
   (t) => [
     primaryKey({ columns: [t.seriesId, t.relationId] }),
     uniqueIndex('typed_series_member_ordinal_idx').on(t.seriesId, t.ordinal),
+    index('typed_series_member_album_idx').on(t.albumId),
+    index('typed_series_member_local_track_idx').on(t.localTrackId),
+    index('typed_series_member_local_artist_idx').on(t.localArtistId),
+    index('typed_series_member_member_series_idx').on(t.memberSeriesId),
+    index('typed_series_member_entity_idx').on(t.entityType, t.entityId),
+    check(
+      'typed_series_member_link_basis',
+      sql`${t.linkBasis} in ('release', 'release-group', 'recording', 'artist', 'series')`,
+    ),
+  ],
+)
+
+/**
+ * The row a series pass run changed or removed, as it was before. Reverting
+ * the run puts it back. Links are plain text: the linked item may be gone.
+ */
+export const typedSeriesMemberHistory = pgTable(
+  'typed_series_member_history',
+  {
+    // The run that changed or removed the row.
+    changedRunId: text('changed_run_id').notNull(),
+    change: text('change').notNull(),
+    changedAt: timestamp('changed_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    seriesId: text('series_id').notNull(),
+    ...seriesMemberColumns,
+    localTrackId: text('local_track_id'),
+    localArtistId: text('local_artist_id'),
+    albumId: text('album_id'),
+    memberSeriesId: text('member_series_id'),
+  },
+  (t) => [
+    // A run keeps the first image of a row: the state before the run.
+    primaryKey({ columns: [t.changedRunId, t.seriesId, t.relationId] }),
+    check(
+      'typed_series_member_history_change',
+      sql`${t.change} in ('updated', 'deleted')`,
+    ),
+  ],
+)
+
+/**
+ * What a series pass run did to a series, a series relationship or a
+ * collection membership it had added earlier, with the row as it was before.
+ * Reverting the run reads it.
+ */
+export const musicBrainzSeriesPassChange = pgTable(
+  'musicbrainz_series_pass_change',
+  {
+    runId: text('run_id').notNull(),
+    kind: text('kind').notNull(),
+    rowId: text('row_id').notNull(),
+    change: text('change').notNull(),
+    before: jsonb('before').$type<Record<string, JsonValue>>(),
+    changedAt: timestamp('changed_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.runId, t.kind, t.rowId] }),
+    check(
+      'musicbrainz_series_pass_change_kind',
+      sql`${t.kind} in ('series', 'relationship', 'collection-item')`,
+    ),
+    check(
+      'musicbrainz_series_pass_change_change',
+      sql`${t.change} in ('inserted', 'updated', 'deleted')`,
+    ),
   ],
 )

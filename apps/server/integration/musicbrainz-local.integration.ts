@@ -90,7 +90,33 @@ const seriesReference = {
     memberType: 'series',
     ordering: 'Manual',
   },
+  laterVolumes: {
+    mbid: mbids.series.laterVolumes,
+    name: 'Harbour Cycle: Later Volumes',
+    type: 'Release group series',
+    memberType: 'release-group',
+    ordering: 'Automatic',
+  },
 }
+
+const harbourCycleAncestors = (depth: number) => [
+  {
+    series: seriesReference.coastalAnthology,
+    childMbid: mbids.series.harbourCycle,
+    relationship: 'part of',
+    position: 1,
+    number: 'II',
+    depth: depth + 1,
+  },
+  {
+    series: seriesReference.completeCoastal,
+    childMbid: mbids.series.coastalAnthology,
+    relationship: 'part of',
+    position: 1,
+    number: '1',
+    depth: depth + 2,
+  },
+]
 
 const glassHarbourMembership = {
   source: {
@@ -101,22 +127,7 @@ const glassHarbourMembership = {
   position: 3,
   number: '2',
   ended: false,
-  ancestors: [
-    {
-      series: seriesReference.coastalAnthology,
-      childMbid: mbids.series.harbourCycle,
-      position: 1,
-      number: 'II',
-      depth: 1,
-    },
-    {
-      series: seriesReference.completeCoastal,
-      childMbid: mbids.series.coastalAnthology,
-      position: 1,
-      number: '1',
-      depth: 2,
-    },
-  ],
+  ancestors: harbourCycleAncestors(0),
 }
 
 describe('local MusicBrainz resolver', () => {
@@ -669,7 +680,12 @@ describe('local MusicBrainz resolver', () => {
       ordering: 'Automatic',
       memberCount: 7,
       parents: [
-        { series: seriesReference.coastalAnthology, position: 1, number: 'II' },
+        {
+          series: seriesReference.coastalAnthology,
+          relationship: 'part of',
+          position: 1,
+          number: 'II',
+        },
       ],
       links: [],
     })
@@ -764,7 +780,12 @@ describe('local MusicBrainz resolver', () => {
       mbids.series.coastalAnthology,
     ])
     expect(anthology?.parents).toEqual([
-      { series: seriesReference.completeCoastal, position: 1, number: '1' },
+      {
+        series: seriesReference.completeCoastal,
+        relationship: 'part of',
+        position: 1,
+        number: '1',
+      },
     ])
     expect(anthology?.members).toMatchObject([
       { entityType: 'series', mbid: mbids.series.harbourCycle, number: 'II' },
@@ -787,6 +808,61 @@ describe('local MusicBrainz resolver', () => {
       { memberLimit: 2, memberOffset: 2 },
     )
     expect(page[0]?.members.map((member) => member.position)).toEqual([3, 4])
+  })
+
+  it('follows subseries edges to parents and ancestors', async () => {
+    const [laterVolumes] = await readMusicBrainzLocalSeries(database(), [
+      mbids.series.laterVolumes,
+    ])
+    expect(laterVolumes).toMatchObject({
+      memberCount: 1,
+      parents: [
+        {
+          series: seriesReference.harbourCycle,
+          relationship: 'subseries',
+          position: null,
+          number: null,
+        },
+      ],
+    })
+    expect(
+      await readMusicBrainzLocalSeriesMemberships(database(), 'release-group', [
+        mbids.releaseGroup.tidewater10,
+      ]),
+    ).toEqual([
+      {
+        source: {
+          entityType: 'release-group',
+          mbid: mbids.releaseGroup.tidewater10,
+        },
+        series: seriesReference.harbourCycle,
+        position: 7,
+        number: null,
+        ended: false,
+        ancestors: harbourCycleAncestors(0),
+      },
+      {
+        source: {
+          entityType: 'release-group',
+          mbid: mbids.releaseGroup.tidewater10,
+        },
+        series: seriesReference.laterVolumes,
+        position: 1,
+        number: '10',
+        ended: false,
+        ancestors: [
+          {
+            series: seriesReference.harbourCycle,
+            childMbid: mbids.series.laterVolumes,
+            relationship: 'subseries',
+            position: null,
+            number: null,
+            depth: 1,
+          },
+          ...harbourCycleAncestors(1),
+        ],
+      },
+    ])
   })
 
   it('parses URL inputs and keeps unrecognised URLs as plain links', async () => {
