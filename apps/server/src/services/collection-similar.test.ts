@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { collectionListWeight } from '@repo/schemas/collection-similar'
+import {
+  COLLECTION_SIMILAR_SHARED_LIST_LIMIT,
+  collectionListWeight,
+} from '@repo/schemas/collection-similar'
 import {
   rankCollectionSimilar,
   type CollectionSimilarCandidate,
@@ -43,6 +46,7 @@ describe('rank collection similar', () => {
       score: (0.5 + 0.25) / 1.5,
       shared: 0.75,
       norm: 2.25,
+      listCount: 2,
       lists: [
         { playlistId: 'list-a', weight: 0.5, memberCount: 3, counted: true },
         { playlistId: 'list-b', weight: 0.25, memberCount: 15, counted: true },
@@ -70,6 +74,33 @@ describe('rank collection similar', () => {
       { playlistId: 'list-a', weight, memberCount: 10, counted: true },
       { playlistId: 'list-b', weight, memberCount: 12, counted: false },
     ])
+  })
+
+  it('keeps the 20 heaviest shared lists and scores from them all', () => {
+    // 25 lists in 24 families: the pair shares a family, so one is not counted.
+    const lists = Array.from({ length: 25 }, (_, index) =>
+      shared(`list-${String(index).padStart(2, '0')}`, index + 2, {
+        familyId: `family-${index === 1 ? 0 : index}`,
+        weight: collectionListWeight(index === 1 ? 2 : index + 2),
+      }),
+    )
+    const [item] = rankCollectionSimilar([
+      candidate('album-1', [...lists].reverse(), { norm: 30 }),
+    ])
+    const counted = lists.filter((_, index) => index !== 1)
+    const sum = counted.reduce((total, list) => total + list.weight, 0)
+    expect(COLLECTION_SIMILAR_SHARED_LIST_LIMIT).toBe(20)
+    expect(item?.listCount).toBe(25)
+    expect(item?.shared).toBeCloseTo(sum, 12)
+    expect(item?.norm).toBe(30)
+    expect(item?.score).toBeCloseTo(sum / Math.sqrt(30), 12)
+    expect(item?.lists).toHaveLength(20)
+    expect(item?.lists.map((list) => list.playlistId)).toEqual(
+      lists.slice(0, 20).map((list) => list.playlistId),
+    )
+    expect(item?.lists.map((list) => list.counted)).toEqual(
+      lists.slice(0, 20).map((_, index) => index !== 1),
+    )
   })
 
   it('orders by score, then in library, more families, nearer position and title', () => {

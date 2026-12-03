@@ -348,6 +348,7 @@ describe('similar albums from shared lists', () => {
     expect(a?.shared).toBeCloseTo(family + mixed, 12)
     expect(a?.norm).toBeCloseTo(family + mixed, 12)
     expect(a?.score).toBeCloseTo(Math.sqrt(family + mixed), 12)
+    expect(a?.listCount).toBe(3)
     expect(d?.score).toBeCloseTo(Math.sqrt(family + mixed), 12)
     expect(a?.lists).toEqual([
       {
@@ -483,7 +484,8 @@ describe('similar albums from shared lists', () => {
       'fam-b',
       'fam-c',
     ])
-    for (const item of result.items)
+    for (const item of result.items) {
+      expect(item.listCount).toBe(1)
       expect(item.lists).toEqual([
         {
           collectionId: 'list-fam-1',
@@ -494,6 +496,7 @@ describe('similar albums from shared lists', () => {
           counted: true,
         },
       ])
+    }
   })
 
   it('flags the stored ranking stale when a list it used is deleted', async () => {
@@ -521,6 +524,35 @@ describe('similar albums from shared lists', () => {
       'gone-a',
       'gone-b',
     ])
+  })
+
+  it('keeps the 20 heaviest lists a suggestion shares and counts them all', async () => {
+    await putAlbum('cap-seed', 'Slate Harbour')
+    await putAlbum('cap-a', 'Gilded Fern')
+    // 25 lists of equal weight, none an edition of another: the seed, cap-a
+    // and two albums of their own.
+    const ids = Array.from(
+      { length: 25 },
+      (_, index) => `list-cap-${String(index).padStart(2, '0')}`,
+    )
+    for (const [index, id] of ids.entries()) {
+      const own = [`cap-${index}-1`, `cap-${index}-2`]
+      for (const album of own) await putAlbum(album, `Artist ${album}`)
+      await putList(id, ['cap-seed', 'cap-a', ...own])
+    }
+    expect(await listPass()).toMatchObject({ inserted: 25, deleted: 0 })
+    await similarData('cap-seed', 'POST')
+    const result = await similarData('cap-seed')
+    expect(result).toMatchObject({ lists: 25, stale: false })
+    const [top] = result.items
+    const weight = collectionListWeight(4)
+    expect(top?.id).toBe('cap-a')
+    expect(top?.listCount).toBe(25)
+    expect(top?.shared).toBeCloseTo(25 * weight, 12)
+    expect(top?.score).toBeCloseTo((25 * weight) / Math.sqrt(25 * weight), 12)
+    expect(top?.lists.map((list) => list.collectionId)).toEqual(
+      ids.slice(0, 20),
+    )
   })
 
   it.each([

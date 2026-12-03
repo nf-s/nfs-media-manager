@@ -2962,6 +2962,17 @@ async function main() {
       members: [listAlbumIds[0], listAlbumIds[1], sampler],
       series: pressingSeries.id,
     },
+    // Two more albums of the first list on 23 small lists, so the pair shares
+    // 25 and the evidence shows the 20 heaviest and how many more.
+    ...Array.from({ length: 23 }, (_, index) => ({
+      name: `Listening Notes ${index + 1}`,
+      members: [
+        listAlbumIds[0],
+        listAlbumIds[3],
+        listAlbumIds[(13 + 2 * index) % listAlbumIds.length],
+        listAlbumIds[(14 + 2 * index) % listAlbumIds.length],
+      ],
+    })),
   ]
   for (const list of similarLists) {
     const id = createStableId('collection', `preview:similar:${list.name}`)

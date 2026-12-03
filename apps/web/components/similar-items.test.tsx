@@ -1058,6 +1058,7 @@ const listAlbum = (
   score: 2.31 / Math.sqrt(5.62),
   shared: 2.31,
   norm: 5.62,
+  listCount: 3,
   lists: [
     sharedList('example-list-1', 'Example list one', 1.31),
     sharedList('example-list-2', 'Example list two', 1),
@@ -1183,6 +1184,29 @@ test('a Lists row counts its shared lists and opens their evidence', () => {
     /second edition<\/a><span class="ds-help">MusicBrainz · 12 albums · weight 1\.00 · counted once with its near-duplicate</,
   )
   assert.equal(evidence.match(/counted once/g)?.length, 1)
+  assert.doesNotMatch(evidence, /not shown/)
+})
+
+test('a Lists row with more shared lists than kept counts them all', () => {
+  const first = listSimilar().items[0]
+  assert.ok(first)
+  const item = { ...first, listCount: 1203 }
+  const row = render(<components.ListSimilarRow item={item} />)
+  assert.match(row, />1,203 shared lists</)
+  const table = render(
+    <table>
+      <tbody>
+        <components.ListSimilarRow item={item} view="table" />
+      </tbody>
+    </table>,
+  )
+  assert.match(table, />1,203 shared lists</)
+  const evidence = render(<components.SharedListsEvidence item={item} />)
+  assert.equal(evidence.match(/<li>/g)?.length, 4)
+  assert.match(
+    evidence,
+    /<li><span class="ds-help">1,200 more not shown<\/span><\/li><\/ul>/,
+  )
 })
 
 test('the Lists source counts its albums and ranks again from the line above', () => {

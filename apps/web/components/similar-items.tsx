@@ -1576,11 +1576,13 @@ function formatWeight(value: number) {
 
 /**
  * Why an album is on the Lists source (SIMILAR-12): the score's calculation,
- * then the shared lists, heaviest first, each opening its collection.
+ * then the shared lists, heaviest first, each opening its collection, and
+ * how many more the album shares than are kept.
  */
 export function SharedListsEvidence({ item }: { item: CollectionSimilarItem }) {
   const shared = formatWeight(item.shared)
   const own = formatWeight(item.norm)
+  const hidden = item.listCount - item.lists.length
   return (
     <>
       <KeyValues
@@ -1619,6 +1621,11 @@ export function SharedListsEvidence({ item }: { item: CollectionSimilarItem }) {
             </span>
           </li>
         ))}
+        {hidden > 0 && (
+          <li>
+            <span className="ds-help">{`${formatCount(hidden)} more not shown`}</span>
+          </li>
+        )}
       </ul>
     </>
   )
@@ -1636,9 +1643,7 @@ function SharedLists({
     <Pills>
       <Pill asChild>
         <span className="browse-filter-pill">
-          <PillLabel>
-            {formatItemCount(item.lists.length, SHARED_LISTS)}
-          </PillLabel>
+          <PillLabel>{formatItemCount(item.listCount, SHARED_LISTS)}</PillLabel>
           <SourcePopover name={title} inPill>
             <SharedListsEvidence item={item} />
           </SourcePopover>

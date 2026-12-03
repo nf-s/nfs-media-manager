@@ -5,6 +5,7 @@ import {
   COLLECTION_SIMILAR_CANDIDATES,
   COLLECTION_SIMILAR_LIMIT,
   COLLECTION_SIMILAR_MEMBER_CAP,
+  COLLECTION_SIMILAR_SHARED_LIST_LIMIT,
   COLLECTION_SIMILAR_TASK,
   CollectionSimilarParamsSchema,
   CollectionSimilarSchema,
@@ -61,7 +62,8 @@ const closeTo = (a: number, b: number) => Math.abs(a - b) < 1e-9
  * Scores and orders candidates (SIMILAR-11): each shared family counts its
  * weight once, the sum is divided by the square root of the candidate's own
  * list weight. Ties: in library first, then more shared families, then the
- * nearer position in the smallest shared list, then title.
+ * nearer position in the smallest shared list, then title. Only the heaviest
+ * shared lists are kept; the scores use them all.
  */
 export function rankCollectionSimilar(
   candidates: readonly CollectionSimilarCandidate[],
@@ -97,12 +99,15 @@ export function rankCollectionSimilar(
         score: sum / Math.sqrt(candidate.norm),
         shared: sum,
         norm: candidate.norm,
-        lists: shared.map(({ list, counted }) => ({
-          playlistId: list.playlistId,
-          weight: list.weight,
-          memberCount: list.memberCount,
-          counted,
-        })),
+        listCount: shared.length,
+        lists: shared
+          .slice(0, COLLECTION_SIMILAR_SHARED_LIST_LIMIT)
+          .map(({ list, counted }) => ({
+            playlistId: list.playlistId,
+            weight: list.weight,
+            memberCount: list.memberCount,
+            counted,
+          })),
       },
     }
   })
@@ -365,7 +370,12 @@ async function readCollectionSimilar(
   )[0]
   if (!stored)
     throw new ServerError({ statusCode: 404, message: 'Album not found' })
-  const storedItems = stored.items ?? []
+  // Rows stored before the cap may hold more lists than are shown.
+  const storedItems = (stored.items ?? []).map((item) => ({
+    ...item,
+    listCount: item.listCount ?? item.lists.length,
+    lists: item.lists.slice(0, COLLECTION_SIMILAR_SHARED_LIST_LIMIT),
+  }))
   const albumIds = storedItems.map((item) => item.mediaItemId)
   const listIds = [
     ...new Set(
@@ -420,6 +430,7 @@ async function readCollectionSimilar(
         score: item.score,
         shared: item.shared,
         norm: item.norm,
+        listCount: item.listCount,
         lists: item.lists.flatMap((list) => {
           const stored = listById.get(list.playlistId)
           return stored

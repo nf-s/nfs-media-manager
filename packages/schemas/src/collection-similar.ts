@@ -37,6 +37,12 @@ export type CollectionSimilarityExclusion = z.infer<
   typeof CollectionSimilarityExclusionSchema
 >
 
+/**
+ * Shared lists kept per suggestion, heaviest first, for the evidence popover.
+ * `score`, `shared` and `norm` stay exact: they are computed from every list.
+ */
+export const COLLECTION_SIMILAR_SHARED_LIST_LIMIT = 20
+
 /** A list's weight: `1 / log2(1 + size)`, size being its family's largest list. */
 export function collectionListWeight(size: number): number {
   return 1 / Math.log2(1 + size)
@@ -65,7 +71,8 @@ export type CollectionSimilarSharedList = z.infer<
 /**
  * One suggested album, in or outside the library. `shared` is the sum of the
  * counted lists' weights, `norm` the sum of the weights of every list the
- * suggestion is on, and `score` is `shared / sqrt(norm)`.
+ * suggestion is on, and `score` is `shared / sqrt(norm)`. `lists` holds the
+ * heaviest shared lists; `listCount` is how many it shares in all.
  */
 export const CollectionSimilarItemSchema = z.object({
   id: z.string(),
@@ -81,7 +88,10 @@ export const CollectionSimilarItemSchema = z.object({
   score: z.number().nonnegative(),
   shared: z.number().nonnegative(),
   norm: z.number().positive(),
-  lists: z.array(CollectionSimilarSharedListSchema),
+  listCount: z.number().int().nonnegative(),
+  lists: z
+    .array(CollectionSimilarSharedListSchema)
+    .max(COLLECTION_SIMILAR_SHARED_LIST_LIMIT),
 })
 export type CollectionSimilarItem = z.infer<typeof CollectionSimilarItemSchema>
 
@@ -101,12 +111,17 @@ export const CollectionSimilarSchema = z.object({
 })
 export type CollectionSimilar = z.infer<typeof CollectionSimilarSchema>
 
-/** What the stored row holds per suggestion; names and albums are read live. */
+/**
+ * What the stored row holds per suggestion; names and albums are read live.
+ * Rows stored before the shared lists were capped have no `listCount` and may
+ * hold more lists: the read counts and slices them.
+ */
 export const CollectionSimilarStoredItemSchema = z.object({
   mediaItemId: z.string(),
   score: z.number().nonnegative(),
   shared: z.number().nonnegative(),
   norm: z.number().positive(),
+  listCount: z.number().int().nonnegative().optional(),
   lists: z.array(
     z.object({
       playlistId: z.string(),
