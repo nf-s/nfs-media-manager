@@ -454,6 +454,75 @@ describe('similar albums from shared lists', () => {
     expect(await jobCount()).toBe(jobs)
   })
 
+  it('follows only the lists the album is on, not the rest of their family', async () => {
+    await putAlbum('fam-seed', 'Cinder Atlas')
+    await putAlbum('fam-a', 'Harbour Lights')
+    await putAlbum('fam-b', 'Quiet Meridian')
+    await putAlbum('fam-c', 'Static Orchard')
+    await putAlbum('fam-d', 'Northern Kiln')
+    // Jaccard 3/5: one family, and the seed is on only the first.
+    await putList('list-fam-1', ['fam-seed', 'fam-a', 'fam-b', 'fam-c'])
+    await putList('list-fam-2', ['fam-a', 'fam-b', 'fam-c', 'fam-d'])
+    expect(await listPass()).toMatchObject({ inserted: 2, deleted: 0 })
+    const rows = await fixture
+      .select({
+        playlistId: schema.collectionSimilarityList.playlistId,
+        familyId: schema.collectionSimilarityList.familyId,
+      })
+      .from(schema.collectionSimilarityList)
+      .where(eq(schema.collectionSimilarityList.familyId, 'list-fam-1'))
+      .orderBy(schema.collectionSimilarityList.playlistId)
+    expect(rows).toEqual([
+      { playlistId: 'list-fam-1', familyId: 'list-fam-1' },
+      { playlistId: 'list-fam-2', familyId: 'list-fam-1' },
+    ])
+    const result = await similarData('fam-seed', 'POST')
+    expect(result).toMatchObject({ lists: 1, stale: false })
+    expect(result.items.map((item) => item.id).sort()).toEqual([
+      'fam-a',
+      'fam-b',
+      'fam-c',
+    ])
+    for (const item of result.items)
+      expect(item.lists).toEqual([
+        {
+          collectionId: 'list-fam-1',
+          name: 'Fixture list-fam-1',
+          provider: null,
+          memberCount: 4,
+          weight: collectionListWeight(4),
+          counted: true,
+        },
+      ])
+  })
+
+  it('flags the stored ranking stale when a list it used is deleted', async () => {
+    await putAlbum('gone-seed', 'Amber Relay')
+    await putAlbum('gone-a', 'Hollow Pier')
+    await putAlbum('gone-b', 'Signal Moss')
+    await putAlbum('gone-c', 'Tin Lantern')
+    await putAlbum('gone-d', 'Wren Circuit')
+    await putList('list-keep', ['gone-seed', 'gone-a', 'gone-b'])
+    await putList('list-gone', ['gone-seed', 'gone-c', 'gone-d'])
+    expect(await listPass()).toMatchObject({ inserted: 2, deleted: 0 })
+    const ranked = await similarData('gone-seed', 'POST')
+    expect(ranked).toMatchObject({ lists: 2, stale: false })
+    expect(ranked.items.map((item) => item.id)).toContain('gone-c')
+    const before = await latestRunAt()
+    await fixture
+      .delete(schema.playlist)
+      .where(eq(schema.playlist.id, 'list-gone'))
+    expect(await latestRunAt()).toBe(before)
+    const result = await similarData('gone-seed')
+    expect(result.stale).toBe(true)
+    const fresh = await similarData('gone-seed', 'POST')
+    expect(fresh).toMatchObject({ lists: 1, stale: false })
+    expect(fresh.items.map((item) => item.id).sort()).toEqual([
+      'gone-a',
+      'gone-b',
+    ])
+  })
+
   it('answers 404 for a missing album', async () => {
     expect((await similar('album-missing')).status).toBe(404)
     expect((await similar('album-missing', 'POST')).status).toBe(404)

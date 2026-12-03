@@ -171,8 +171,8 @@ const CandidateRowsSchema = z.array(
 )
 
 /**
- * The candidates for one seed: co-members of its counted lists and of their
- * near-duplicates (lists over the member cap are not followed), without the
+ * The candidates for one seed: co-members of the counted lists it is on
+ * (lists over the member cap are not followed), without the
  * seed's artist credit or hidden albums, the 200 with the largest shared
  * weight, each with its own list weight.
  */
@@ -183,20 +183,18 @@ async function readCandidates(
 ): Promise<CollectionSimilarCandidate[]> {
   const result = await database.execute(sql`
     with seed as (
-      select distinct l.family_id, l.weight
+      select l.playlist_id, l.family_id, l.weight, l.member_count
       from playlist_item pi
       join collection_similarity_list l
         on l.playlist_id = pi.playlist_id and l.excluded is null
+        and l.member_count <= ${COLLECTION_SIMILAR_MEMBER_CAP}
       where pi.media_item_id = ${id}
     ),
     co as materialized (
-      select pi.media_item_id as candidate, l.playlist_id, l.family_id,
-        s.weight, l.member_count, pi.position
+      select pi.media_item_id as candidate, s.playlist_id, s.family_id,
+        s.weight, s.member_count, pi.position
       from seed s
-      join collection_similarity_list l
-        on l.family_id = s.family_id and l.excluded is null
-        and l.member_count <= ${COLLECTION_SIMILAR_MEMBER_CAP}
-      join playlist_item pi on pi.playlist_id = l.playlist_id
+      join playlist_item pi on pi.playlist_id = s.playlist_id
       where pi.media_item_id <> ${id}
     ),
     raw as (
@@ -403,7 +401,9 @@ async function readCollectionSimilar(
         database
           .execute(
             sql`select p.id, p.name, p.catalog_provider as provider
-              from playlist p where p.id = any(${sql.param(listIds)}::text[])`,
+              from playlist p
+              join collection_similarity_list l on l.playlist_id = p.id
+              where p.id = any(${sql.param(listIds)}::text[])`,
           )
           .then((result) => ListRowsSchema.parse(result.rows)),
       ])
@@ -464,7 +464,9 @@ async function readCollectionSimilar(
     itemId: id,
     lists: stored.lists,
     computedAt: stored.computed_at,
-    stale: stored.stale,
+    // A list the ranking used that is gone, or no longer weighed, changes
+    // its scores without moving the latest list pass.
+    stale: stored.stale || lists.length < listIds.length,
     job,
     items,
   })
