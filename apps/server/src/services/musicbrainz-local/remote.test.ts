@@ -235,6 +235,45 @@ describe('the lookup service client', () => {
     ])
   })
 
+  it('sends a short lookup after a cold probe, and does not hold off when its deadline runs out', async () => {
+    const remote = createMusicBrainzLocalRemoteLookup()
+    let slow = false
+    const { calls, carrier } = service({
+      '/v1/status': () =>
+        new Promise((resolve) => {
+          setTimeout(() => {
+            resolve(Response.json(status))
+          }, 5)
+        }),
+      '/v1/lookup': (_path, init) =>
+        slow
+          ? never(_path, init)
+          : json({
+              contractVersion: MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION,
+              result: answered,
+            }),
+    })
+    const cold = remote.lookup(carrier, { ...request, timeoutMs: 500 })
+    await vi.advanceTimersByTimeAsync(5)
+    expect(await cold).toEqual(answered)
+    slow = true
+    const short = remote.lookup(carrier, { ...request, timeoutMs: 500 })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(await short).toEqual({
+      status: 'unavailable',
+      reason: 'timeout',
+      retryAfterMs: 0,
+    })
+    slow = false
+    expect(await remote.lookup(carrier, request)).toEqual(answered)
+    expect(calls).toEqual([
+      '/v1/status',
+      '/v1/lookup',
+      '/v1/lookup',
+      '/v1/lookup',
+    ])
+  })
+
   it('holds off when the service answers that its database is unreachable, not when it ran out of time', async () => {
     for (const [reason, holds] of [
       ['unreachable', true],

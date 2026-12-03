@@ -455,18 +455,18 @@ A request body over `MUSICBRAINZ_LOCAL_LOOKUP_BODY_LIMIT_BYTES` (8 MiB, the larg
 
 `apps/server/src/services/musicbrainz-local/remote.ts` sends lookups to the service and turns every failure into an `unavailable` answer:
 
-- **Deadline.** The call returns within `timeoutMs` (4,000 by default). The service is given what is left less 300 ms for the round trip, and never less than 500 ms, the shortest deadline it accepts; with a deadline under 800 ms the round trip therefore has less room and a slow answer can be cut off as `timeout`. When less than 500 ms is left after the probe, the answer is `timeout` without asking.
+- **Deadline.** The call returns within `timeoutMs` (4,000 by default). The service is given what is left less 300 ms for the round trip, and never less than 500 ms, the shortest deadline it accepts. When that leaves the round trip less than its 300 ms, a slow answer is cut off as `timeout` with `retryAfterMs` 0 and no back-off.
 - **Probe.** When the service has not answered in the last minute, a `GET /v1/status` with an 800 ms deadline goes first, so a service that is away is answered `unreachable` in under a second. Lookups that start together share one probe.
 - **Back-off.** After a failure (no answer, a proxy's 502, 503, 504 or 530, an answer that does not fit the contract, another contract version, or the service reporting its database `unreachable` or `error`) lookups answer `unavailable` with the same reason for 30 seconds without asking, with `retryAfterMs` counting down. The service reporting `timeout` is not a failure.
 - **Versions.** An answer with another `contractVersion`, older or newer, is `out-of-date`; nothing else in it is read.
 - **Per isolate.** On Workers the last answer and the back-off are kept in memory by each isolate, not shared. Each isolate probes once when it starts or has been idle for a minute, and each backs off on its own, so after the Mac returns some requests may still answer `unavailable` for up to 30 seconds, and a busy period can send a few more probes than one.
 
-| Reason        | From the service                                                                  | `retryAfterMs` |
-| ------------- | --------------------------------------------------------------------------------- | -------------- |
-| `unreachable` | No connection, the probe not answered in time, or a proxy's 502, 503, 504 or 530. | 30,000         |
-| `timeout`     | The lookup not answered before the deadline.                                      | 30,000         |
-| `out-of-date` | Another contract version.                                                         | null           |
-| `error`       | A wrong token (401), any other unexpected status, or an answer that does not fit. | 30,000         |
+| Reason        | From the service                                                                                                           | `retryAfterMs` |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `unreachable` | No connection, the probe not answered in time, or a proxy's 502, 503, 504 or 530.                                          | 30,000         |
+| `timeout`     | The lookup not answered before the deadline. With a deadline too short to leave the round trip 300 ms: 0, and no back-off. | 30,000         |
+| `out-of-date` | Another contract version.                                                                                                  | null           |
+| `error`       | A wrong token (401), any other unexpected status, or an answer that does not fit.                                          | 30,000         |
 
 ### Configuration on the hosted Worker
 

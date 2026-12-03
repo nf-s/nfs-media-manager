@@ -222,22 +222,30 @@ export function createMusicBrainzLocalRemoteLookup() {
       if (!probed.ok) return fail(probed.reason)
     }
     const remainingMs = deadline - Date.now()
-    if (remainingMs < MUSICBRAINZ_LOCAL_LOOKUP_MIN_TIMEOUT_MS) {
-      return { status: 'unavailable', reason: 'timeout', retryAfterMs: 0 }
+    const timedOut: MusicBrainzLocalRecordingLookupResult = {
+      status: 'unavailable',
+      reason: 'timeout',
+      retryAfterMs: 0,
     }
+    if (remainingMs <= 0) return timedOut
     // A short deadline leaves the round trip less than the margin: the
-    // service still gets the shortest deadline it accepts.
-    const serviceTimeoutMs = Math.max(
-      MUSICBRAINZ_LOCAL_LOOKUP_MIN_TIMEOUT_MS,
-      remainingMs - transportMarginMs,
+    // service still gets the shortest deadline it accepts, and running out
+    // of time then says nothing about whether the service is there.
+    const short =
+      remainingMs - transportMarginMs < MUSICBRAINZ_LOCAL_LOOKUP_MIN_TIMEOUT_MS
+    const serviceTimeoutMs = short
+      ? MUSICBRAINZ_LOCAL_LOOKUP_MIN_TIMEOUT_MS
+      : remainingMs - transportMarginMs
+    const exchanged = await exchange(
+      carrier,
+      '/v1/lookup',
+      remainingMs,
+      JSON.stringify({ inputs: request.inputs, timeoutMs: serviceTimeoutMs }),
     )
+    if (short && !exchanged.ok && exchanged.reason === 'timeout')
+      return timedOut
     const read = readAnswer(
-      await exchange(
-        carrier,
-        '/v1/lookup',
-        deadline - Date.now(),
-        JSON.stringify({ inputs: request.inputs, timeoutMs: serviceTimeoutMs }),
-      ),
+      exchanged,
       MusicBrainzLocalLookupServiceAnswerSchema,
     )
     if (!read.ok) return fail(read.reason)
