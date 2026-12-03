@@ -221,10 +221,16 @@ export function createMusicBrainzLocalRemoteLookup() {
       )
       if (!probed.ok) return fail(probed.reason)
     }
-    const serviceTimeoutMs = deadline - Date.now() - transportMarginMs
-    if (serviceTimeoutMs < MUSICBRAINZ_LOCAL_LOOKUP_MIN_TIMEOUT_MS) {
+    const remainingMs = deadline - Date.now()
+    if (remainingMs < MUSICBRAINZ_LOCAL_LOOKUP_MIN_TIMEOUT_MS) {
       return { status: 'unavailable', reason: 'timeout', retryAfterMs: 0 }
     }
+    // A short deadline leaves the round trip less than the margin: the
+    // service still gets the shortest deadline it accepts.
+    const serviceTimeoutMs = Math.max(
+      MUSICBRAINZ_LOCAL_LOOKUP_MIN_TIMEOUT_MS,
+      remainingMs - transportMarginMs,
+    )
     const read = readAnswer(
       await exchange(
         carrier,

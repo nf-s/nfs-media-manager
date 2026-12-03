@@ -226,7 +226,13 @@ describe('the lookup service client', () => {
       },
     })
     await remote.lookup(carrier, request)
-    expect(bodies).toEqual([{ inputs: request.inputs, timeoutMs: 3_700 }])
+    expect(
+      await remote.lookup(carrier, { ...request, timeoutMs: 600 }),
+    ).toEqual(answered)
+    expect(bodies).toEqual([
+      { inputs: request.inputs, timeoutMs: 3_700 },
+      { inputs: request.inputs, timeoutMs: 500 },
+    ])
   })
 
   it('holds off when the service answers that its database is unreachable, not when it ran out of time', async () => {
