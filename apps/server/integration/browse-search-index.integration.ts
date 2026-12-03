@@ -501,11 +501,20 @@ describe('track derivation', () => {
     ).toBeUndefined()
   })
 
-  it('keeps Track searches on the old search until their reader is enabled', async () => {
+  it('reads library Track searches from stored rows', async () => {
     const searched = browseTextSearchFields('track', trackBrowseFields)
     const uncapped = Number.MAX_SAFE_INTEGER
     expect(
       await storedBrowseSearch(database, 'track', {}, searched, uncapped),
+    ).toMatchObject({ mediaType: 'track' })
+    expect(
+      await storedBrowseSearch(
+        database,
+        'track',
+        { libraryScope: 'all' },
+        searched,
+        uncapped,
+      ),
     ).toBeUndefined()
     expect(
       await storedBrowseSearch(

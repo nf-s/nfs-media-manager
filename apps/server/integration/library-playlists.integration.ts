@@ -302,7 +302,8 @@ describe('library playlists', () => {
       (await add(large.id, matching({ limitResults: '10000' }))).added,
     ).toBe(10_000)
     const largeStatements = logQuery.mock.calls.length
-    expect(smallStatements).toBeLessThanOrEqual(8)
+    // The search also counts the marks of library tracks first.
+    expect(smallStatements).toBeLessThanOrEqual(9)
     expect(largeStatements).toBeLessThanOrEqual(8)
     logQuery.mockClear()
     const { checkLibraryPlaylistEntries } = await service()

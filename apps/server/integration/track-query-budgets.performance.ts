@@ -14,7 +14,7 @@ import {
 } from './fixtures/track-performance'
 
 const { name, connection, pool, database, logQuery, checkBudget } =
-  createTrackPerformanceFixture()
+  createTrackPerformanceFixture({ browseSearchRows: true })
 
 vi.mock('@/lib/db', () => ({
   get db() {
@@ -25,16 +25,19 @@ vi.mock('@/plugins/registry', () => ({
   listLoadedScrapePlugins: async () => [],
 }))
 
+/** The count of marks a library Track search makes before its statements. */
+const markCount = 1
+
 it('bounds selective Track pages and exact counts', async () => {
   const { queryBrowsePageIds, queryBrowseCount } =
     await import('@/services/browse')
   const query = TrackQuerySchema.parse({ q: 'quicksilver', size: 5 })
-  await checkBudget('selective Track page', 1_200, 1, async () => {
+  await checkBudget('selective Track page', 1_200, 1 + markCount, async () => {
     const page = await queryBrowsePageIds('track', query)
     expect(page.ids).toHaveLength(5)
     expect(page.hasMore).toBe(true)
   })
-  await checkBudget('selective Track count', 1_500, 3, async () => {
+  await checkBudget('selective Track count', 1_500, 3 + markCount, async () => {
     expect(await queryBrowseCount('track', query)).toEqual({ totalCount: 10 })
   })
 })
@@ -195,7 +198,17 @@ it('bounds first Track pages sorted by unindexed fields after filtering', async 
     insert into artist_provider_current_state (artist_id, provider, latest_snapshot_id)
     select artist_id, provider, id from artist_provider_snapshot where id like 'fixture-sort-snapshot-%';
   `)
-    for (const table of tables) await pool.query(`vacuum analyze ${table}`)
+    // The budgets describe the steady state: render the marks these writes
+    // made, as the maintenance run does, so searches read stored rows alone.
+    const { drainBrowseSearchMarks } =
+      await import('@/services/browse-search-index')
+    await drainBrowseSearchMarks(database, { limit: 1_000, budgetMs: 60_000 })
+    for (const table of [
+      ...tables,
+      'browse_search_value',
+      'browse_search_dirty',
+    ])
+      await pool.query(`vacuum analyze ${table}`)
 
     const query = TrackQuerySchema.parse({
       groupRecordings: false,
@@ -305,7 +318,7 @@ it('bounds first Track pages sorted by unindexed fields after filtering', async 
     await checkBudget(
       'broad multiword Track artist page',
       90_000,
-      1,
+      1 + markCount,
       async () => {
         const page = await queryBrowsePageIds('track', textQuery)
         expect(page.ids).toHaveLength(100)
@@ -316,7 +329,7 @@ it('bounds first Track pages sorted by unindexed fields after filtering', async 
     await checkBudget(
       'sparse multiword Track artist page',
       85_000,
-      1,
+      1 + markCount,
       async () => {
         const page = await queryBrowsePageIds('track', {
           ...textQuery,
@@ -329,7 +342,7 @@ it('bounds first Track pages sorted by unindexed fields after filtering', async 
     await checkBudget(
       'empty multiword Track artist page',
       1_000,
-      1,
+      1 + markCount,
       async () => {
         const page = await queryBrowsePageIds('track', {
           ...textQuery,
@@ -365,7 +378,7 @@ it('bounds first Track pages sorted by unindexed fields after filtering', async 
     await checkBudget(
       'broad multiword Track Added page',
       150_000,
-      1,
+      1 + markCount,
       async () => {
         const page = await queryBrowsePageIds('track', addedSearch)
         expect(page.ids).toEqual([
@@ -620,7 +633,7 @@ it('bounds hydrated Track pages and exact totals with playlist, current artist t
   await checkBudget(
     'broad grouped Track page with tied period plays',
     160_000,
-    4,
+    4 + markCount,
     async () => {
       const page = await listTrackBrowsePage({
         ...grouped,
@@ -1469,7 +1482,7 @@ it('bounds grouped lifetime Browse with a broad genre and two listening rules', 
     await checkBudget(
       'warm two-word genre page with no recent listening',
       220_000,
-      2,
+      2 + markCount,
       async () => {
         expect(await listTrackBrowsePage(textAbsence)).toEqual(coldTextAbsence)
       },

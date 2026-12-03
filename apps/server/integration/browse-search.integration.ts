@@ -96,7 +96,8 @@ it('reads album positions only for matching rows in a selective track search', a
   const queries = capturedQueries.filter(
     ({ query }) => !query.includes('pg_current_snapshot'),
   )
-  expect(queries).toHaveLength(4)
+  // Four reads and the count of marks a library Track search makes first.
+  expect(queries).toHaveLength(5)
   expect(
     queries.filter(({ query }) =>
       query.includes('ready_track_facet_vocabulary'),

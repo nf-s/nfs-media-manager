@@ -41,7 +41,17 @@ function rejectedJoinRows(plan: unknown): number {
   )
 }
 
-export function createTrackPerformanceFixture() {
+export function createTrackPerformanceFixture(
+  options: {
+    /**
+     * Render the library's Browse search rows after seeding, as after the
+     * backfill, so library searches read stored rows. Otherwise every track
+     * stays marked, more than the mark cap, and searches read the per-field
+     * search.
+     */
+    browseSearchRows?: boolean
+  } = {},
+) {
   const name = 'track_query_budgets_' + randomUUID().replaceAll('-', '')
   const connection = {
     host: env.DATABASE_HOST,
@@ -122,12 +132,19 @@ export function createTrackPerformanceFixture() {
     select 'track-' || n, 'artist-' || ((n - 1) % 1000 + 1), 'artist'
     from generate_series(1, 20000) n;
   `)
+    if (options.browseSearchRows) {
+      const { rebuildBrowseSearchRows } =
+        await import('@/services/browse-search-index')
+      await rebuildBrowseSearchRows(database)
+    }
     for (const table of [
       'artist',
       'media_item',
       'album',
       'library_track',
       'media_credit',
+      'browse_search_value',
+      'browse_search_dirty',
     ]) {
       await pool.query(`vacuum analyze ${table}`)
     }

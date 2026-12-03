@@ -26,6 +26,7 @@ export const browseSearchMediaTypes = BrowseSearchMediaTypeSchema.options
  */
 const storedSearchReaders: ReadonlySet<BrowseSearchMediaType> = new Set([
   'album',
+  'track',
 ])
 
 /**
