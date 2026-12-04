@@ -83,6 +83,22 @@ failed jobs and provider state before resuming a stopped queue. Resuming wakes
 existing queued jobs without replacing their IDs or retrying finished jobs. Retry
 failed or cancelled work explicitly through the table.
 
+**Retry** resumes a collection scan from its saved pages when the provider
+supplied the member IDs or a pinned revision. If all pages were staged, Retry
+can validate and publish the collection without contacting the provider.
+For a partial scan with no way to verify the membership, Retry reads a fresh
+copy so it can publish a consistent collection. **Scrape collection** starts
+a fresh scan.
+
+For other reads in a retried job, the worker looks for the same request in
+that job's retry history. It reuses a successful response when it can supply
+the body the adapter originally received. The replacement job keeps the
+original receipt time, and its final log records the number of reused
+responses. Failed requests, missing bodies and requests for different data
+go through the usual provider limits. A worker-local archive or a filtered
+copy alone cannot reconstruct the original adapter input. Jobs that add tracks
+to a playlist still check its current contents before writing.
+
 Resume preserves a restricted job selection. Releasing that restriction is a
 separate explicit action, and changing the selection is rejected while dispatch
 slots exist. Provider concurrency, request spacing, budgets, cooldowns, access

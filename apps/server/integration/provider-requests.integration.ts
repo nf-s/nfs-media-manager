@@ -958,6 +958,138 @@ describe('structured HTTP quota handling', () => {
 })
 
 describe('saved HTTP response evidence', () => {
+  it('reuses successful responses across retries and fetches both responses for a fresh job', async () => {
+    const { getJob, processQueuedJobs, retryJob } =
+      await import('@/services/jobs')
+    const mediaItemId = 'fixture-retry-responses'
+    await databaseClient.insert(schema.mediaItem).values({
+      id: mediaItemId,
+      mediaType: 'film',
+      slug: mediaItemId,
+      title: 'Retry responses fixture',
+    })
+    await databaseClient.insert(schema.film).values({ mediaItemId })
+    const detailsUrl = 'https://fixture.invalid/details'
+    const creditsUrl = 'https://fixture.invalid/credits'
+    const details = { title: 'Fixture film' }
+    const credits = { director: 'Fixture director' }
+    const freshDetails = { title: 'Updated fixture film' }
+    const freshCredits = { director: 'Updated fixture director' }
+    let failAfterRequests = false
+    const scrape = vi
+      .spyOn(plugin, 'scrapeMediaItem')
+      .mockImplementation(async ({ request }) => {
+        const filmDetails = await (await request(detailsUrl)).json()
+        const filmCredits = await (await request(creditsUrl)).json()
+        if (failAfterRequests) throw new Error('Fixture processing failure')
+        return PluginResultSchema.parse({
+          payload: { details: filmDetails, credits: filmCredits },
+          normalized: {},
+        })
+      })
+
+    async function responses(jobId: string) {
+      return databaseClient.query.providerResponse.findMany({
+        where: eq(schema.providerResponse.jobId, jobId),
+        orderBy: [schema.providerResponse.ordinal],
+      })
+    }
+
+    function requestedUrls() {
+      return fetchMock.mock.calls.map(([url]) => url)
+    }
+
+    try {
+      fetchMock
+        .mockResolvedValueOnce(Response.json(details))
+        .mockResolvedValueOnce(
+          Response.json({ message: 'Fixture request failed' }, { status: 422 }),
+        )
+      const [original] = await createFixtureJobs([mediaItemId])
+      if (!original) throw new Error('Expected a fixture job')
+      await processQueuedJobs()
+      expect((await getJob(original.id))?.status).toBe('failed')
+      expect(requestedUrls()).toEqual([detailsUrl, creditsUrl])
+      const originalResponses = await responses(original.id)
+      expect(originalResponses).toMatchObject([
+        {
+          requestUrl: detailsUrl,
+          status: 200,
+          receivedAt: expect.any(Date),
+          body: { state: 'captured', text: JSON.stringify(details) },
+        },
+        { requestUrl: creditsUrl, status: 422 },
+      ])
+
+      failAfterRequests = true
+      fetchMock.mockResolvedValueOnce(Response.json(credits))
+      const firstRetry = await retryJob(original.id, null, false)
+      await processQueuedJobs()
+      expect(requestedUrls()).toEqual([detailsUrl, creditsUrl, creditsUrl])
+      expect((await getJob(firstRetry.id))?.status).toBe('failed')
+      const retryResponses = await responses(firstRetry.id)
+      expect(retryResponses).toMatchObject([
+        {
+          requestUrl: detailsUrl,
+          status: 200,
+          receivedAt: originalResponses[0]?.receivedAt,
+          body: { state: 'captured', text: JSON.stringify(details) },
+        },
+        {
+          requestUrl: creditsUrl,
+          status: 200,
+          body: { state: 'captured', text: JSON.stringify(credits) },
+        },
+      ])
+
+      failAfterRequests = false
+      const secondRetry = await retryJob(firstRetry.id, null, false)
+      await processQueuedJobs()
+      expect(requestedUrls()).toEqual([detailsUrl, creditsUrl, creditsUrl])
+      expect((await getJob(secondRetry.id))?.status).toBe('succeeded')
+      expect(await responses(secondRetry.id)).toMatchObject(
+        retryResponses.map(({ requestUrl, status, receivedAt, body }) => ({
+          requestUrl,
+          status,
+          receivedAt,
+          body,
+        })),
+      )
+      expect(
+        await databaseClient.query.providerSnapshot.findMany({
+          where: eq(schema.providerSnapshot.scrapeJobId, secondRetry.id),
+        }),
+      ).toMatchObject([{ payload: { details, credits } }])
+      expect(
+        await databaseClient.select().from(schema.providerRequestEvent),
+      ).toHaveLength(3)
+
+      fetchMock
+        .mockResolvedValueOnce(Response.json(freshDetails))
+        .mockResolvedValueOnce(Response.json(freshCredits))
+      const [fresh] = await createFixtureJobs([mediaItemId])
+      if (!fresh) throw new Error('Expected a fresh fixture job')
+      await processQueuedJobs()
+      expect(requestedUrls()).toEqual([
+        detailsUrl,
+        creditsUrl,
+        creditsUrl,
+        detailsUrl,
+        creditsUrl,
+      ])
+      expect((await getJob(fresh.id))?.status).toBe('succeeded')
+      expect(
+        await databaseClient.query.providerSnapshot.findMany({
+          where: eq(schema.providerSnapshot.scrapeJobId, fresh.id),
+        }),
+      ).toMatchObject([
+        { payload: { details: freshDetails, credits: freshCredits } },
+      ])
+    } finally {
+      scrape.mockRestore()
+    }
+  })
+
   it('keeps each HTTP failure on its own job log and out of list polling', async () => {
     const { getJobData } = await import('@/services/job-data')
     const { listJobs, processQueuedJobs } = await import('@/services/jobs')

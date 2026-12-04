@@ -177,6 +177,11 @@ import {
 } from '@/services/job-dispatch-context'
 import type { CloudJobOutcome } from '@/services/cloud-job-contract'
 import { withJobWaiting } from '@/services/job-waiting'
+import {
+  retryResponseLogData,
+  usedOnlySavedResponses,
+  withJobRetryResponses,
+} from './job-retry-responses'
 import { describeJob } from '@/services/job-summary'
 import { withJobSubjects } from '@/services/job-subjects'
 import {
@@ -774,7 +779,9 @@ async function runClaimedJob(
 ): Promise<void> {
   const task = getJobTask(nextJob.options)
   if (task !== null) {
-    await processTaskJob(nextJob, task, plugin, execution, control)
+    await withJobRetryResponses(nextJob, () =>
+      processTaskJob(nextJob, task, plugin, execution, control),
+    )
     return
   }
 
@@ -1456,11 +1463,12 @@ async function runClaimedJob(
           'Saved provider metadata.',
           {
             mediaItemId,
+            ...retryResponseLogData(),
             ...jobActivityEnding(job.options, new Date()),
           },
           tx,
         )
-        if (!catalogueOnly) {
+        if (!catalogueOnly && !usedOnlySavedResponses(plugin.manifest.id)) {
           await recordProviderSuccess(plugin.manifest.id)
           if (!execution.stopped) execution.failures = 0
         }
@@ -1472,6 +1480,7 @@ async function runClaimedJob(
       const error = storageError?.() ?? caught
       const evidenceStorageFailed =
         error instanceof ProviderResponseStorageError
+      const replayOnly = usedOnlySavedResponses(plugin.manifest.id)
       const classification = isProviderItemNotFoundError(error)
         ? 'not-found'
         : isProviderItemAmbiguousError(error)
@@ -1483,7 +1492,8 @@ async function runClaimedJob(
         if (
           !classification &&
           !stoppedBeforeRequest &&
-          !evidenceStorageFailed
+          !evidenceStorageFailed &&
+          !replayOnly
         ) {
           // Account only for still-active jobs, then latch before persistence.
           // Late errors from cancelled jobs must not stop sibling dispatch.
@@ -1524,13 +1534,19 @@ async function runClaimedJob(
           {
             mediaItemId,
             error: details,
+            ...retryResponseLogData(),
             ...jobActivityEnding(job.options, new Date()),
             ...(evidence.length ? { diagnostics: evidence } : {}),
             ...(classification ? { classification } : {}),
           },
           tx,
         )
-        if (classification || stoppedBeforeRequest || evidenceStorageFailed)
+        if (
+          classification ||
+          stoppedBeforeRequest ||
+          evidenceStorageFailed ||
+          replayOnly
+        )
           return
         const safety = await getProviderSafety(plugin.manifest.id)
         if (
@@ -1570,13 +1586,15 @@ async function runClaimedJob(
           stage: activeStage() ?? 'Fetching provider metadata',
         })
       if (!handled) stopped = true
-      else if (!classification && !stoppedBeforeRequest)
+      else if (!classification && !stoppedBeforeRequest && !replayOnly)
         await control?.recordOutcome(execution.stopped ? 'stopped' : 'failure')
     }
-    if (succeeded) await control?.recordOutcome('success')
+    if (succeeded && !usedOnlySavedResponses(plugin.manifest.id))
+      await control?.recordOutcome('success')
   }
 
-  if (!stopped && !execution.stopped) await processItem(item)
+  if (!stopped && !execution.stopped)
+    await withJobRetryResponses(nextJob, () => processItem(item))
 
   await withRunningJob(nextJob.id, async (tx, job) => {
     if (execution.stopped) {
@@ -2472,6 +2490,7 @@ async function processTaskJob(
   ) => {
     const saved = await withRunningJob(nextJob.id, async (tx, job) => {
       const finishedAt = new Date()
+      const resultMetadata = { ...metadata, ...retryResponseLogData() }
       await tx
         .update(scrapeJob)
         .set({
@@ -2488,7 +2507,7 @@ async function processTaskJob(
         level,
         message,
         metadata: {
-          ...metadata,
+          ...resultMetadata,
           ...jobActivityEnding(job.options, finishedAt),
         },
       })
@@ -2505,7 +2524,7 @@ async function processTaskJob(
           .update(scrapeJobLog)
           .set({
             metadata: {
-              ...metadata,
+              ...resultMetadata,
               ...jobActivityEnding(job.options, savedAt),
             },
           })
@@ -2633,6 +2652,7 @@ async function processTaskJob(
     const shouldCountFailure =
       !localFailure &&
       !classification &&
+      !usedOnlySavedResponses(plugin.manifest.id) &&
       !(error instanceof ProviderResponseStorageError)
     const evidence = providerResponseEvidence(error, credentials)
     const diagnostics = Array.isArray(metadata.diagnostics)
@@ -2729,7 +2749,7 @@ async function processTaskJob(
     return false
   })
   if (!saved) return
-  if (!result.noProviderRequests) {
+  if (!result.noProviderRequests && !usedOnlySavedResponses(nextJob.provider)) {
     if (!execution.stopped) execution.failures = 0
     await control?.recordOutcome('success')
   }
@@ -3008,6 +3028,10 @@ export async function createJob(
     })
   const options = { ...parsedInput.options }
   delete options.activity
+  // Only the retry action establishes the two-way link to earlier evidence.
+  delete options.retryJobId
+  if (scheduling.retryOf) options.retryOf = scheduling.retryOf
+  else delete options.retryOf
   if (
     parsedInput.options.task === ARTIST_ENRICHMENT_TASK ||
     parsedInput.options.task === SPOTIFY_ARTIST_ALBUMS_TASK

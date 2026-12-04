@@ -19,6 +19,7 @@ import {
 import {
   pairedProviderResponseCapture,
   ProviderResponseStorageError,
+  responseFromRetryEvidence,
   type BeginProviderResponseCapture,
   type ProviderResponseCapture,
 } from '@/lib/provider-response-history'
@@ -52,6 +53,13 @@ import {
   type SonosRateLimit,
 } from '@/lib/sonos-rate-limit'
 import { logSonosRateLimit } from '@/lib/sonos-request-log'
+import {
+  findRetryProviderResponse,
+  hasJobRetryResponses,
+  noteRetryDispatch,
+  noteRetryReuse,
+  usedOnlySavedResponses,
+} from './job-retry-responses'
 
 export function effectiveRequestBudget(
   rateLimit: MediaProviderPlugin['manifest']['rateLimit'],
@@ -617,6 +625,7 @@ export async function recordProviderFailure(
   if (error instanceof ProviderRequestError && error.recorded && !transient)
     return
   const provider = plugin.manifest.id
+  if (usedOnlySavedResponses(provider)) return
   return db.transaction(async (tx) => {
     await tx
       .insert(providerRequestState)
@@ -686,6 +695,7 @@ export async function recordProviderFailure(
 }
 
 export async function recordProviderSuccess(provider: string) {
+  if (usedOnlySavedResponses(provider)) return
   await db.transaction(async (tx) => {
     const [state] = await tx
       .select()
@@ -897,6 +907,7 @@ export function createDirectProviderRequest(
       const signal = init?.signal
         ? AbortSignal.any([init.signal, timeout])
         : timeout
+      noteRetryDispatch(provider)
       response = await dispatchFetch(url, {
         ...init,
         redirect: 'manual',
@@ -1028,6 +1039,8 @@ export function createProviderRequest(
     onRetry?: (retry: ProviderRequestRetry) => Promise<void>
     dispatchFetch?: ProviderFetch
     beginResponseCapture?: BeginProviderResponseCapture
+    /** Apply this caller's response validation before using an archived body. */
+    acceptSavedResponse?: (url: string | URL, body: string) => boolean
     /**
      * How long a request waits for a slot before it is refused as busy. A
      * caller in a browser request sets it; jobs wait for as long as it takes.
@@ -1064,6 +1077,45 @@ export function createProviderRequest(
     await assertActive?.()
     configuration.beginResponseCapture?.assertStored()
     init?.signal?.throwIfAborted()
+    if (
+      !retryPolicy?.pending &&
+      configuration.beginResponseCapture &&
+      hasJobRetryResponses()
+    ) {
+      const prepared = configuration.beginResponseCapture.prepareRetry(
+        url,
+        init,
+        options,
+      )
+      if (prepared) {
+        const { phase, artistId, requestKey } = prepared
+        const saved = await findRetryProviderResponse({
+          provider: plugin.manifest.id,
+          phase,
+          artistId,
+          requestKey,
+        })
+        const response =
+          saved && responseFromRetryEvidence(plugin.manifest.id, saved)
+        if (
+          saved &&
+          response &&
+          configuration.acceptSavedResponse?.(
+            url,
+            saved.body.state === 'captured' ? saved.body.text : '',
+          ) !== false
+        ) {
+          await assertActive?.()
+          configuration.beginResponseCapture.assertStored()
+          init?.signal?.throwIfAborted()
+          await prepared.save(saved)
+          await assertActive?.()
+          init?.signal?.throwIfAborted()
+          noteRetryReuse(plugin.manifest.id)
+          return response
+        }
+      }
+    }
     const transport = await getProviderTransport(plugin)
     if (options?.requireLocalTransport && !transport)
       throw new ProviderRequestError(
@@ -1190,6 +1242,7 @@ export function createProviderRequest(
         await expireRetry(pending)
       if (startedAt >= dispatchBefore) throw expiredReservation()
       requestStartedAt = startedAt
+      noteRetryDispatch(plugin.manifest.id)
       const responsePromise = (
         transport
           ? transport.execute(String(url), {

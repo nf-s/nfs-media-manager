@@ -365,30 +365,8 @@ async function claim(account: string, token: string) {
   return row ?? null
 }
 
-async function fetchPage(
-  request: ReturnType<typeof createProviderRequest>,
-  configured: NonNullable<Awaited<ReturnType<typeof credentials>>>,
-  run: SyncRow,
-) {
-  const url = new URL('https://ws.audioscrobbler.com/2.0/')
-  url.search = new URLSearchParams({
-    method: 'user.getRecentTracks',
-    format: 'json',
-    api_key: configured.secrets['apiKey'] ?? '',
-    user: configured.username,
-    limit: String(PAGE_SIZE),
-    page: String(run.nextPage),
-    to: String(run.windowTo),
-    ...(run.windowFrom === null ? {} : { from: String(run.windowFrom) }),
-  }).toString()
-  const payload = await requestAlbumJson(
-    { request, secrets: configured.secrets },
-    'Last.fm',
-    url,
-    { headers: { 'User-Agent': LASTFM_USER_AGENT } },
-    lastFmErrorCode,
-  )
-  if ('error' in payload) {
+function parseRecentTracksPage(payload: unknown, requestedPage: string) {
+  if (typeof payload === 'object' && payload !== null && 'error' in payload) {
     const code = z.object({ error: z.number().int() }).safeParse(payload)
     if (code.success && TEMPORARY_ERROR_CODES.includes(code.data.error))
       throw new ProviderRequestError(
@@ -399,9 +377,47 @@ async function fetchPage(
   }
   const page = RecentTracksSchema.parse(payload)
   const attributes = page.recenttracks['@attr']
-  if (attributes.totalPages > 0 && attributes.page !== run.nextPage)
+  if (attributes.totalPages > 0 && String(attributes.page) !== requestedPage)
     throw new Error('Last.fm returned a different page than requested.')
   return page
+}
+
+function acceptSavedRecentTracksPage(url: string | URL, body: string) {
+  const requestedPage = new URL(url).searchParams.get('page')
+  if (!requestedPage) return false
+  try {
+    parseRecentTracksPage(JSON.parse(body), requestedPage)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function fetchPage(
+  request: ReturnType<typeof createProviderRequest>,
+  configured: NonNullable<Awaited<ReturnType<typeof credentials>>>,
+  run: SyncRow,
+) {
+  const url = new URL('https://ws.audioscrobbler.com/2.0/')
+  const requestedPage = String(run.nextPage)
+  url.search = new URLSearchParams({
+    method: 'user.getRecentTracks',
+    format: 'json',
+    api_key: configured.secrets['apiKey'] ?? '',
+    user: configured.username,
+    limit: String(PAGE_SIZE),
+    page: requestedPage,
+    to: String(run.windowTo),
+    ...(run.windowFrom === null ? {} : { from: String(run.windowFrom) }),
+  }).toString()
+  const payload = await requestAlbumJson(
+    { request, secrets: configured.secrets },
+    'Last.fm',
+    url,
+    { headers: { 'User-Agent': LASTFM_USER_AGENT } },
+    lastFmErrorCode,
+  )
+  return parseRecentTracksPage(payload, requestedPage)
 }
 
 /**
@@ -586,6 +602,7 @@ export async function runLastfmSyncJob(
     ])
     const request = createProviderRequest(lastfmPlugin, context.assertActive, {
       beginResponseCapture: capture?.('task'),
+      acceptSavedResponse: acceptSavedRecentTracksPage,
     })
     for (;;) {
       if (!(await context.isActive())) return { outcome: 'stopped' }

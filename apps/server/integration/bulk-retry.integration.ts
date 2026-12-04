@@ -136,6 +136,93 @@ async function seedJob(
 }
 
 describe('selected job retries', () => {
+  it('matches repeated reads in order across an interrupted retry, within the original item', async () => {
+    const { retryJob } = await import('@/services/jobs')
+    const { withJobRetryResponses, findRetryProviderResponse } =
+      await import('@/services/job-retry-responses')
+    const provider = plugin.manifest.id
+    const requestKey = 'c'.repeat(64)
+    const input = { provider, requestKey, phase: 'media' } satisfies Parameters<
+      typeof findRetryProviderResponse
+    >[0]
+    const original = 'earlier-attempt'
+    await seedJob(original)
+    const first = await retryJob(original, null, false)
+    await databaseClient
+      .update(schema.scrapeJob)
+      .set({ status: 'failed' })
+      .where(eq(schema.scrapeJob.id, first.id))
+    await databaseClient
+      .update(schema.scrapeJobItem)
+      .set({ status: 'failed' })
+      .where(eq(schema.scrapeJobItem.jobId, first.id))
+    const second = {
+      ...(await retryJob(first.id, null, false)),
+      requestedByUserId: null,
+    }
+    const firstItem = first.items[0]
+    if (!firstItem) throw new Error('Expected replacement job item')
+    for (const [index, entry] of [
+      {
+        jobId: original,
+        jobItemId: original + '-film-1',
+        ordinal: 1,
+        retry: 1,
+        status: 502,
+      },
+      {
+        jobId: original,
+        jobItemId: original + '-film-1',
+        ordinal: 2,
+        retry: 2,
+        status: 200,
+      },
+      {
+        jobId: original,
+        jobItemId: original + '-film-1',
+        ordinal: 3,
+        retry: 1,
+        status: 200,
+      },
+      {
+        jobId: first.id,
+        jobItemId: firstItem.id,
+        ordinal: 1,
+        retry: null,
+        status: 200,
+      },
+    ].entries()) {
+      await databaseClient.insert(schema.providerResponse).values({
+        ...input,
+        ...entry,
+        id: 'fixture-response-' + index,
+        method: 'GET',
+        attempt: 1,
+        receivedAt: new Date(),
+        contentType: 'application/json',
+        retainedBytes: 1,
+        bodyState: 'captured',
+        body: { state: 'captured', text: String(index) },
+      })
+    }
+    await withJobRetryResponses(second, async () => {
+      const responses = await Promise.all(
+        Array.from({ length: 3 }, () => findRetryProviderResponse(input)),
+      )
+      expect(responses.map((response) => response?.body)).toEqual([
+        { state: 'captured', text: '3' },
+        { state: 'captured', text: '2' },
+        undefined,
+      ])
+    })
+    await withJobRetryResponses(
+      { ...second, items: [{ mediaItemId: 'film-2' }] },
+      async () => {
+        expect(await findRetryProviderResponse(input)).toBeUndefined()
+      },
+    )
+  })
+
   it('reads only retry item timestamps, never the provider-wide payload library', async () => {
     const { retryJob } = await import('@/services/jobs')
     await seedJob('bounded-retry', 'failed', ['film-1'])

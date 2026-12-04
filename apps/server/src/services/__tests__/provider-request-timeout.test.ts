@@ -22,8 +22,29 @@ import {
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn<typeof fetch>(),
   write: vi.fn<(table: PgTable, values: object) => void>(),
+  hasRetryResponses: vi.fn<() => boolean>(),
+  noteRetryDispatch: vi.fn<(provider: string) => void>(),
+  noteRetryReuse: vi.fn<(provider: string) => void>(),
+  usedOnlySavedResponses: vi.fn<(provider: string) => boolean>(),
+  findRetryResponse:
+    vi.fn<
+      (scope: {
+        provider: string
+        phase: ProviderResponseCapture['phase']
+        artistId?: string
+        requestKey: string
+      }) => Promise<ProviderResponseCapture['response'] | undefined>
+    >(),
 }))
 let state: typeof providerRequestState.$inferSelect
+
+vi.mock('../job-retry-responses', () => ({
+  hasJobRetryResponses: mocks.hasRetryResponses,
+  findRetryProviderResponse: mocks.findRetryResponse,
+  noteRetryDispatch: mocks.noteRetryDispatch,
+  noteRetryReuse: mocks.noteRetryReuse,
+  usedOnlySavedResponses: mocks.usedOnlySavedResponses,
+}))
 
 vi.mock('@/lib/db', () => {
   const client = {
@@ -54,7 +75,11 @@ vi.mock('@/lib/db', () => {
   }
 })
 
-import { createProviderRequest } from '../provider-requests'
+import {
+  createProviderRequest,
+  recordProviderFailure,
+  recordProviderSuccess,
+} from '../provider-requests'
 
 function plugin(
   requestTimeoutMs?: number,
@@ -82,6 +107,11 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
   mocks.write.mockReset()
   mocks.fetch.mockReset()
+  mocks.hasRetryResponses.mockReset().mockReturnValue(false)
+  mocks.findRetryResponse.mockReset()
+  mocks.noteRetryDispatch.mockReset()
+  mocks.noteRetryReuse.mockReset()
+  mocks.usedOnlySavedResponses.mockReset().mockReturnValue(false)
   mocks.fetch.mockRejectedValue(new Error('Unexpected network request'))
   vi.stubGlobal('fetch', mocks.fetch)
   vi.spyOn(AbortSignal, 'timeout').mockImplementation((milliseconds) => {
@@ -141,6 +171,13 @@ function delayedResponse(milliseconds: number) {
 }
 
 describe('scrape-provider request evidence', () => {
+  const savedEvidence: ProviderResponseCapture['response'] = {
+    status: 200,
+    receivedAt: '2025-01-01T00:00:00.000Z',
+    contentType: 'application/json',
+    body: { state: 'captured', text: '{"fixture":"saved"}' },
+  }
+
   function setup() {
     const archive: ProviderResponseCapture[] = []
     const recorder = createProviderResponseRecorder(async (capture) => {
@@ -172,6 +209,134 @@ describe('scrape-provider request evidence', () => {
       redacted: false,
     })
     await expect(response.text()).resolves.toBe(raw)
+    expect(mocks.findRetryResponse).not.toHaveBeenCalled()
+  })
+
+  it('uses saved response evidence in the same retry scope without a provider dispatch', async () => {
+    const artistId = 'fixture-artist'
+    const url = 'https://fixture.invalid/artist?b=2&a=1'
+    const raw = '{"fixture":"content"}'
+    const originalArchive: ProviderResponseCapture[] = []
+    const originalRecorder = createProviderResponseRecorder(async (capture) => {
+      originalArchive.push(capture)
+    }, [])
+    const original = createProviderRequest(plugin(), undefined, {
+      beginResponseCapture: originalRecorder('artist', artistId),
+    })
+    mocks.fetch.mockResolvedValueOnce(
+      new Response(raw, {
+        status: 203,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    await expect(
+      (async () => {
+        const response = await original(url)
+        await expect(response.text()).resolves.toBe(raw)
+        throw new Error('Fixture adapter could not process the input')
+      })(),
+    ).rejects.toThrow('Fixture adapter could not process the input')
+    const [saved] = originalArchive
+    if (!saved?.request.key) throw new Error('Missing archived response')
+    const scope = {
+      provider: plugin().manifest.id,
+      phase: 'artist',
+      artistId,
+      requestKey: saved.request.key,
+    }
+    mocks.hasRetryResponses.mockReturnValue(true)
+    mocks.findRetryResponse.mockResolvedValueOnce(saved.response)
+    vi.advanceTimersByTime(1_000)
+    state.halted = true
+    mocks.write.mockClear()
+    const replacementArchive: ProviderResponseCapture[] = []
+    const replacementRecorder = createProviderResponseRecorder(
+      async (capture) => {
+        replacementArchive.push(capture)
+      },
+      [],
+      undefined,
+      undefined,
+      undefined,
+      { firstOrdinal: 5 },
+    )
+    const retry = createProviderRequest(plugin(), undefined, {
+      beginResponseCapture: replacementRecorder('artist', artistId),
+    })
+    const response = await retry('https://fixture.invalid/artist?a=1&b=2')
+    await expect(response.text()).resolves.toBe(raw)
+    expect(response.status).toBe(203)
+    expect(response.headers.get('content-type')).toBe('application/json')
+    expect(mocks.findRetryResponse).toHaveBeenCalledExactlyOnceWith(scope)
+    expect(mocks.noteRetryDispatch).toHaveBeenCalledExactlyOnceWith(
+      scope.provider,
+    )
+    expect(mocks.noteRetryReuse).toHaveBeenCalledExactlyOnceWith(scope.provider)
+    expect(mocks.fetch).toHaveBeenCalledOnce()
+    expect(mocks.write).not.toHaveBeenCalled()
+    expect(replacementArchive).toEqual([{ ...saved, ordinal: 5 }])
+  })
+
+  it('dispatches normally when retry finds a soft quota error', async () => {
+    const { request, archive } = setup()
+    mocks.hasRetryResponses.mockReturnValue(true)
+    mocks.findRetryResponse.mockResolvedValueOnce({
+      ...savedEvidence,
+      body: { state: 'captured', text: '{"message":"Too many requests"}' },
+    })
+    mocks.fetch.mockResolvedValueOnce(Response.json({ fixture: 'live' }))
+    const response = await request('https://fixture.invalid/metadata')
+    await expect(response.json()).resolves.toEqual({ fixture: 'live' })
+    expect(mocks.noteRetryReuse).not.toHaveBeenCalled()
+    expect(mocks.noteRetryDispatch).toHaveBeenCalledExactlyOnceWith(
+      plugin().manifest.id,
+    )
+    expect(archive.map(({ ordinal }) => ordinal)).toEqual([1])
+  })
+
+  it('observes cancellation while reading saved evidence', async () => {
+    const { request, archive } = setup()
+    const controller = new AbortController()
+    mocks.hasRetryResponses.mockReturnValue(true)
+    mocks.findRetryResponse.mockImplementationOnce(async () => {
+      controller.abort()
+      return savedEvidence
+    })
+    await expect(
+      request('https://fixture.invalid/metadata', {
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(mocks.fetch).not.toHaveBeenCalled()
+    expect(mocks.noteRetryReuse).not.toHaveBeenCalled()
+    expect(archive).toEqual([])
+  })
+
+  it('observes cancellation after recapturing evidence and before returning it', async () => {
+    const controller = new AbortController()
+    const record = vi.fn(async () => controller.abort())
+    const recorder = createProviderResponseRecorder(record, [])
+    const request = createProviderRequest(plugin(), undefined, {
+      beginResponseCapture: recorder('media'),
+    })
+    mocks.hasRetryResponses.mockReturnValue(true)
+    mocks.findRetryResponse.mockResolvedValueOnce(savedEvidence)
+    await expect(
+      request('https://fixture.invalid/metadata', {
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(record).toHaveBeenCalledOnce()
+    expect(mocks.fetch).not.toHaveBeenCalled()
+    expect(mocks.noteRetryReuse).not.toHaveBeenCalled()
+  })
+
+  it('leaves provider health unchanged after offline adapter processing', async () => {
+    const fixture = plugin()
+    mocks.usedOnlySavedResponses.mockReturnValue(true)
+    await recordProviderSuccess(fixture.manifest.id)
+    await recordProviderFailure(fixture, new Error('Fixture adapter failure'))
+    expect(mocks.write).not.toHaveBeenCalled()
   })
 
   it('records successful absence without creating a provider failure', async () => {

@@ -5,11 +5,18 @@ import {
   createProviderResponseReplay,
   pairedProviderResponseCapture,
   replayProviderResponses,
+  responseFromRetryEvidence,
   type ProviderResponseCapture,
 } from './provider-response-history'
 
 const fixtureTime = '2026-01-01T00:00:00.000Z'
 const fixtureUrl = 'https://archive.example.test/releases?page=1'
+const retryEvidence: ProviderResponseCapture['response'] = {
+  status: 200,
+  receivedAt: fixtureTime,
+  contentType: 'application/json',
+  body: { state: 'captured', text: '{"data":[]}' },
+}
 
 function fixture() {
   const archive: ProviderResponseCapture[] = []
@@ -39,6 +46,54 @@ function fixture() {
 
 describe('provider response archive', () => {
   afterEach(() => vi.unstubAllGlobals())
+
+  it.each<Parameters<MediaPluginTestContext['request']>>([
+    ['https://accounts.example.test/api/token', { method: 'POST' }],
+    ['https://archive.example.test/auth'],
+    ['https://archive.example.test/api?method=track.scrobble'],
+    [fixtureUrl, { method: 'POST' }],
+    [fixtureUrl, { headers: { range: 'bytes=0-99' } }],
+    [fixtureUrl, { headers: { 'if-none-match': '"fixture"' } }],
+  ])(
+    'leaves %s and its special request headers to the live gate',
+    (...args) => {
+      const begin = createProviderResponseRecorder(async () => {}, [])('media')
+      expect(begin.prepareRetry(...args)).toBeUndefined()
+    },
+  )
+
+  it.each<Partial<ProviderResponseCapture['response']>>([
+    { status: 206 },
+    { status: 226 },
+    { receivedAt: null },
+    { body: { state: 'local', reference: 'fixture', retainedBytes: 1 } },
+    { body: { state: 'unavailable', reason: 'byte-limit' } },
+    { body: { state: 'captured', text: '{}', redacted: true } },
+    {
+      body: {
+        state: 'captured',
+        text: '{}',
+        retainedRepresentation: 'station-discovery',
+      },
+    },
+    { body: { state: 'captured', text: '{' } },
+    { body: { state: 'captured', text: '{"error":29}' } },
+    { status: 204 },
+  ])('rejects unusable saved retry evidence %#', (changes) => {
+    expect(
+      responseFromRetryEvidence('lastfm', { ...retryEvidence, ...changes }),
+    ).toBeUndefined()
+  })
+
+  it('restores an empty saved response with its original status', async () => {
+    const response = responseFromRetryEvidence('fixture', {
+      ...retryEvidence,
+      status: 204,
+      body: { state: 'unavailable', reason: 'empty' },
+    })
+    expect(response?.status).toBe(204)
+    expect(response?.body).toBeNull()
+  })
 
   it('preserves trusted JSON bytes and keeps anchors distinct from generic archives', async () => {
     const archive: ProviderResponseCapture[] = []

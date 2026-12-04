@@ -1,8 +1,9 @@
 import { isDeepStrictEqual } from 'node:util'
-import { and, asc, desc, eq, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
   AlbumCollectionProviderPageSchema,
+  ProviderRequestError,
   type MediaProviderPlugin,
 } from '@repo/media-plugin-sdk'
 import {
@@ -16,6 +17,7 @@ import { createStableId, nativeCollectionId } from '@/lib/media-utils'
 import { expandSourceTemplate } from '@/lib/source-navigation'
 import {
   createProviderResponseRecorder,
+  ProviderResponseStorageError,
   providerResponseSecretValues,
 } from '@/lib/provider-response-history'
 import { resolveProviderSecrets } from '@/lib/provider-secrets'
@@ -38,6 +40,10 @@ import {
   type TaskJobResult,
 } from './jobs'
 import { createProviderRequest } from './provider-requests'
+import {
+  retryResponseLogData,
+  withoutJobRetryResponses,
+} from './job-retry-responses'
 import { saveProviderResponseCapture } from './provider-response-history'
 import { publishAlbumCollectionScan } from './album-collection-publish'
 import { orderedCollectionMembers } from './album-collection-members'
@@ -293,22 +299,20 @@ export async function queueAlbumCollectionScan(
   return { jobId: job.id }
 }
 
-/** A published scan must account for every advertised group and each unique torrent. */
-export function checkCollectionPages(
-  pages: readonly CollectionScanPage[],
-  externalId: string,
-) {
-  const [first] = pages
-  if (!first) throw new Error('Collection page one is missing.')
+function collectionPageValidator(externalId: string) {
   const ids = new Set<string>()
   const torrents = new Set<string>()
+  let openingPage: CollectionScanPage | undefined
+  let count = 0
   let occurrences = 0
   let declaredTotal: number | undefined
-  for (const [index, page] of pages.entries()) {
+  return (page: CollectionScanPage) => {
+    const first = openingPage ?? page
+    const pageNumber = count + 1
     const members = orderedCollectionMembers(page)
     if (
       page.externalId !== externalId ||
-      page.page !== index + 1 ||
+      page.page !== pageNumber ||
       page.pages !== first.pages ||
       page.totalGroups !== first.totalGroups ||
       page.referenceType !== first.referenceType ||
@@ -338,38 +342,68 @@ export function checkCollectionPages(
         page.groupIds.some((id, i) => first.groupIds?.[i] !== id))
     )
       throw new Error('Collection membership changed during the scan.')
-    if (page.totalTorrents !== undefined) {
-      if (declaredTotal !== undefined && declaredTotal !== page.totalTorrents)
-        throw new Error('Collection torrent total changed during the scan.')
-      declaredTotal = page.totalTorrents
-    }
+    if (
+      page.totalTorrents !== undefined &&
+      declaredTotal !== undefined &&
+      declaredTotal !== page.totalTorrents
+    )
+      throw new Error('Collection torrent total changed during the scan.')
+    const totalTorrents = page.totalTorrents ?? declaredTotal
+    const newIds = new Set<string>()
+    const newTorrents = new Set<string>()
     for (const group of members) {
       if (
-        (!page.core && ids.has(group.externalId)) ||
-        (first.groupIds && first.groupIds[ids.size] !== group.externalId)
+        (!page.core &&
+          (ids.has(group.externalId) || newIds.has(group.externalId))) ||
+        (first.groupIds &&
+          first.groupIds[ids.size + newIds.size] !== group.externalId)
       )
         throw new Error('Duplicate or out-of-order collection group.')
-      ids.add(group.externalId)
-      occurrences++
+      if (!ids.has(group.externalId)) newIds.add(group.externalId)
       for (const torrent of group.torrents) {
-        if (torrents.has(torrent.externalId))
+        if (
+          torrents.has(torrent.externalId) ||
+          newTorrents.has(torrent.externalId)
+        )
           throw new Error('Duplicate torrent identity in the collection.')
-        torrents.add(torrent.externalId)
+        newTorrents.add(torrent.externalId)
       }
     }
+    const complete = pageNumber === Math.max(1, first.pages)
+    const distinctGroups = ids.size + newIds.size
+    const groups = first.core ? occurrences + members.length : distinctGroups
+    const torrentCount = torrents.size + newTorrents.size
+    const oversized = first.totalGroups > groupLimit || groups > groupLimit
+    if (
+      !oversized &&
+      complete &&
+      (groups !== first.totalGroups ||
+        (first.groupIds && distinctGroups !== first.groupIds.length) ||
+        (totalTorrents !== undefined && totalTorrents !== torrentCount))
+    )
+      throw new Error('The final collection totals do not match its pages.')
+
+    // Commit only valid pages so a malformed staged tail leaves a usable prefix.
+    openingPage = first
+    count = pageNumber
+    occurrences += members.length
+    declaredTotal = totalTorrents
+    for (const id of newIds) ids.add(id)
+    for (const torrent of newTorrents) torrents.add(torrent)
+    return { complete, oversized, torrents: torrentCount, groups }
   }
-  const complete = pages.length === Math.max(1, first.pages)
-  const groups = first.core ? occurrences : ids.size
-  const oversized = first.totalGroups > groupLimit || groups > groupLimit
-  if (
-    !oversized &&
-    complete &&
-    (groups !== first.totalGroups ||
-      (first.groupIds && ids.size !== first.groupIds.length) ||
-      (declaredTotal !== undefined && declaredTotal !== torrents.size))
-  )
-    throw new Error('The final collection totals do not match its pages.')
-  return { complete, oversized, torrents: torrents.size, groups }
+}
+
+/** A published scan must account for every advertised group and each unique torrent. */
+export function checkCollectionPages(
+  pages: readonly CollectionScanPage[],
+  externalId: string,
+) {
+  const validate = collectionPageValidator(externalId)
+  let check: ReturnType<typeof validate> | undefined
+  for (const page of pages) check = validate(page)
+  if (!check) throw new Error('Collection page one is missing.')
+  return check
 }
 
 async function remoteCollectionReader(
@@ -377,6 +411,7 @@ async function remoteCollectionReader(
   context: TaskJobContext,
   provider: string,
   externalId: string,
+  noteReceipt: (ordinal: number, successful: boolean) => void,
 ) {
   const fetchPage = plugin.fetchAlbumCollectionPage
   if (!fetchPage)
@@ -390,13 +425,19 @@ async function remoteCollectionReader(
     plugin.manifest.secrets,
   )
   const capture = createProviderResponseRecorder(
-    (capture) =>
-      saveProviderResponseCapture({
+    async (capture) => {
+      await saveProviderResponseCapture({
         jobId: context.jobId,
         provider,
         attempt: 1,
         capture,
-      }),
+      })
+      const { status, notFound } = capture.response
+      noteReceipt(
+        capture.ordinal,
+        status !== null && status >= 200 && status < 300 && !notFound,
+      )
+    },
     providerResponseSecretValues(secrets),
     plugin.sanitizeResponseCapture,
     plugin.sanitizeNativeJsonResponseCapture,
@@ -416,6 +457,18 @@ async function remoteCollectionReader(
   }
 }
 
+function checkCollectionPageIdentity(
+  page: CollectionScanPage,
+  pageNumber: number,
+  externalId: string,
+  expectedRevision?: string,
+) {
+  if (page.page !== pageNumber || page.externalId !== externalId)
+    throw new Error('The provider returned a different collection or page.')
+  if (expectedRevision && page.core?.revision !== expectedRevision)
+    throw new Error('The pinned MusicBrainz series import revision changed.')
+}
+
 export async function runAlbumCollectionScan(
   context: TaskJobContext,
   raw: Record<string, unknown>,
@@ -431,7 +484,9 @@ export async function runAlbumCollectionScan(
   const local = raw.localPinnedSeriesImport === true
   const deadline = local ? Infinity : Date.now() + chunkBudgetMs
   // Only a linked job for this target may resume its staged pages.
+  const manualRetry = typeof raw.retryOf === 'string'
   let scanId = context.jobId
+  let freshReadsRequired = false
   const previousJobId = raw.retryOf ?? raw.continues
   if (typeof previousJobId === 'string') {
     const [prior] = await db
@@ -445,97 +500,213 @@ export async function runAlbumCollectionScan(
       prior.options.task === ALBUM_COLLECTION_SCAN_TASK &&
       prior.options.collectionId === collectionId &&
       prior.options.externalId === externalId
-    )
+    ) {
       scanId =
         typeof prior.options.scanId === 'string'
           ? prior.options.scanId
           : prior.id
+      freshReadsRequired =
+        prior.options.collectionScanRequiresFreshReads === true
+    }
   }
   const staged = await db
     .select({
+      index: albumCollectionScanPage.page,
       page: albumCollectionScanPage.payload,
       responseId: albumCollectionScanPage.responseId,
     })
     .from(albumCollectionScanPage)
     .where(eq(albumCollectionScanPage.scanId, scanId))
     .orderBy(asc(albumCollectionScanPage.page))
-  const saved = staged.map(({ page, responseId }) => ({
-    page: PinnedCollectionScanPageSchema.parse(page),
-    responseId,
-  }))
   const expectedRevision = options.pinnedSeriesImport?.revision
+  let validatePage = collectionPageValidator(externalId)
+  let check: ReturnType<typeof validatePage> | undefined
+  let invalidStagedPage: number | undefined
+  const saved: { page: CollectionScanPage; responseId: string }[] = []
+  for (const entry of staged) {
+    try {
+      const page = PinnedCollectionScanPageSchema.parse(entry.page)
+      checkCollectionPageIdentity(
+        page,
+        entry.index,
+        externalId,
+        expectedRevision,
+      )
+      check = validatePage(page)
+      saved.push({ page, responseId: entry.responseId })
+    } catch (error) {
+      if (!manualRetry) throw error
+      invalidStagedPage = entry.index
+      break
+    }
+  }
+
+  const first = saved[0]?.page
+  const unversionedPartialScan =
+    manualRetry &&
+    first &&
+    !first.groupIds &&
+    !first.core &&
+    !check?.complete &&
+    !check?.oversized
+  const unusableCheckpoint =
+    manualRetry && !first && invalidStagedPage !== undefined
+  const restartScan = unversionedPartialScan || unusableCheckpoint
+  if (restartScan) {
+    scanId = context.jobId
+    validatePage = collectionPageValidator(externalId)
+    check = undefined
+    saved.length = 0
+    invalidStagedPage = undefined
+    freshReadsRequired = true
+  }
+  // A failed restart can leave no new checkpoint. Earlier receipts still
+  // describe the abandoned scan.
+  let freshReads =
+    invalidStagedPage !== undefined || (freshReadsRequired && !saved.length)
   if (
-    expectedRevision &&
-    saved.some(({ page }) => page.core?.revision !== expectedRevision)
-  )
-    throw new Error('Staged pages have a different MusicBrainz revision.')
-  const readPage = pinned
-    ? (page: number) => readCoreCollectionScanPage(externalId, page)
-    : await remoteCollectionReader(plugin, context, provider, externalId)
-  if (
-    (!local || saved.length > 0) &&
+    (!local || saved.length > 0 || freshReadsRequired) &&
     !(await withRunningJob(context.jobId, async (tx, job) => {
       await tx
         .update(scrapeJob)
-        .set({ options: { ...job.options, scanId } })
+        .set({
+          options: {
+            ...job.options,
+            scanId,
+            ...(freshReadsRequired
+              ? { collectionScanRequiresFreshReads: true }
+              : {}),
+          },
+        })
         .where(eq(scrapeJob.id, context.jobId))
     }))
   )
     return { outcome: 'stopped' }
   await context.activity('Reading collection pages')
-  let pageNumber = 1
-  let lastReceiptOrdinal = 0
+  // A manual retry picks up the saved scan. An automatic continuation still
+  // checks page one against its checkpoint before fetching more pages.
+  let checkpoint = manualRetry ? saved.at(-1)?.page : undefined
+  if (restartScan)
+    await context.log(
+      'info',
+      unversionedPartialScan
+        ? 'Started a fresh scan because the saved pages have no membership manifest or pinned revision.'
+        : 'Started a fresh scan because the first saved collection page is invalid.',
+    )
+  if (checkpoint)
+    await context.log(
+      'info',
+      `Reused ${saved.length} saved collection ${saved.length === 1 ? 'page' : 'pages'}.`,
+    )
+  let pageNumber = checkpoint ? saved.length : 1
+  let firstReceiptOrdinal: number | undefined
+  let receivedSuccessfulResponse = false
+  const noteReceipt = (ordinal: number, successful: boolean) => {
+    firstReceiptOrdinal = Math.min(firstReceiptOrdinal ?? ordinal, ordinal)
+    receivedSuccessfulResponse ||= successful
+  }
+  let readPage: ((page: number) => Promise<CollectionScanPage>) | undefined
   while (true) {
     await context.assertActive()
-    const page: CollectionScanPage = await readPage(pageNumber)
-    if (page.page !== pageNumber || page.externalId !== externalId)
-      throw new Error('The provider returned a different collection or page.')
-    if (expectedRevision && page.core?.revision !== expectedRevision)
-      throw new Error('The pinned MusicBrainz series import revision changed.')
-    // A retry confirms the full membership manifest before using staged data.
-    const first = saved[0]?.page
-    if (pageNumber === 1 && first) {
-      if (
-        (!page.core && (!first.groupIds || !page.groupIds)) ||
-        // JSONB reorders object keys and omits undefined optional fields.
-        !isDeepStrictEqual(first, JSON.parse(JSON.stringify(page)))
-      ) {
-        if (raw.continues && !raw.retryOf)
-          throw new Error(
-            'Collection membership or page one changed before the scan could continue.',
-          )
+    let page = checkpoint
+    checkpoint = undefined
+    if (!page) {
+      const loadPage = (readPage ??= pinned
+        ? (page) => readCoreCollectionScanPage(externalId, page)
+        : await remoteCollectionReader(
+            plugin,
+            context,
+            provider,
+            externalId,
+            noteReceipt,
+          ))
+      firstReceiptOrdinal = undefined
+      receivedSuccessfulResponse = false
+      try {
+        let fetched: CollectionScanPage = freshReads
+          ? await withoutJobRetryResponses(() => loadPage(pageNumber))
+          : await loadPage(pageNumber)
+        // A crash may have saved the HTTP response before staging page one.
+        // A multi-page list without a roster cannot mix that receipt with live pages.
         if (
-          !(await withRunningJob(context.jobId, async (tx) => {
-            await tx
-              .delete(albumCollectionScanPage)
-              .where(eq(albumCollectionScanPage.scanId, scanId))
-          }))
+          manualRetry &&
+          pageNumber === 1 &&
+          !freshReads &&
+          fetched.pages > 1 &&
+          !fetched.groupIds &&
+          !fetched.core &&
+          fetched.totalGroups <= groupLimit
+        ) {
+          freshReads = true
+          if (retryResponseLogData().reusedResponses) {
+            firstReceiptOrdinal = undefined
+            receivedSuccessfulResponse = false
+            fetched = await withoutJobRetryResponses(() => loadPage(pageNumber))
+          }
+        }
+        checkCollectionPageIdentity(
+          fetched,
+          pageNumber,
+          externalId,
+          expectedRevision,
         )
-          return { outcome: 'stopped' }
-        saved.length = 0
+        const savedFirst = saved[0]?.page
+        if (pageNumber === 1 && savedFirst) {
+          if (
+            (!fetched.core && (!savedFirst.groupIds || !fetched.groupIds)) ||
+            // JSONB reorders object keys and omits undefined optional fields.
+            !isDeepStrictEqual(savedFirst, JSON.parse(JSON.stringify(fetched)))
+          )
+            throw new Error(
+              'Collection membership or page one changed before the scan could continue.',
+            )
+        } else {
+          check = validatePage(fetched)
+        }
+        page = fetched
+      } catch (error) {
+        const ordinal = firstReceiptOrdinal
+        if (
+          ordinal !== undefined &&
+          receivedSuccessfulResponse &&
+          !(error instanceof ProviderRequestError) &&
+          !(error instanceof ProviderResponseStorageError)
+        )
+          await withRunningJob(context.jobId, async (tx, job) => {
+            await tx
+              .update(scrapeJob)
+              .set({
+                options: {
+                  ...job.options,
+                  invalidCollectionFromOrdinal: ordinal,
+                },
+              })
+              .where(eq(scrapeJob.id, context.jobId))
+          })
+        throw error
       }
     }
     if (pageNumber > saved.length) {
-      const [receipt] = page.core
-        ? []
-        : await db
-            .select({
-              id: providerResponse.id,
-              ordinal: providerResponse.ordinal,
-            })
-            .from(providerResponse)
-            .where(
-              and(
-                eq(providerResponse.jobId, context.jobId),
-                eq(providerResponse.provider, provider),
-                eq(providerResponse.status, 200),
-              ),
-            )
-            .orderBy(desc(providerResponse.ordinal))
-            .limit(1)
-      if (!page.core && (!receipt || receipt.ordinal <= lastReceiptOrdinal))
+      const [receipt] =
+        page.core || firstReceiptOrdinal === undefined
+          ? []
+          : await db
+              .select({
+                id: providerResponse.id,
+              })
+              .from(providerResponse)
+              .where(
+                and(
+                  eq(providerResponse.jobId, context.jobId),
+                  eq(providerResponse.provider, provider),
+                  eq(providerResponse.status, 200),
+                  gte(providerResponse.ordinal, firstReceiptOrdinal),
+                ),
+              )
+              .orderBy(desc(providerResponse.ordinal))
+              .limit(1)
+      if (!page.core && !receipt)
         throw new Error('The collection page has no saved provider receipt.')
-      if (receipt) lastReceiptOrdinal = receipt.ordinal
       let stagedId: string | undefined
       if (
         !(await withRunningJob(context.jobId, async (tx, job) => {
@@ -551,6 +722,15 @@ export async function runAlbumCollectionScan(
             throw new Error(
               'The collection page has no saved provider receipt.',
             )
+          if (invalidStagedPage !== undefined)
+            await tx
+              .delete(albumCollectionScanPage)
+              .where(
+                and(
+                  eq(albumCollectionScanPage.scanId, scanId),
+                  gte(albumCollectionScanPage.page, invalidStagedPage),
+                ),
+              )
           await tx.insert(albumCollectionScanPage).values({
             scanId,
             page: pageNumber,
@@ -562,12 +742,10 @@ export async function runAlbumCollectionScan(
       )
         return { outcome: 'stopped' }
       if (!stagedId) throw new Error('The collection page was not staged.')
+      invalidStagedPage = undefined
       saved.push({ page, responseId: stagedId })
     }
-    const check = checkCollectionPages(
-      saved.map((row) => row.page),
-      externalId,
-    )
+    if (!check) throw new Error('Collection page one is missing.')
     if (!local)
       await context.progress({
         pagesRead: saved.length,
@@ -576,7 +754,7 @@ export async function runAlbumCollectionScan(
     if (check.oversized)
       return {
         outcome: 'complete',
-        noProviderRequests: pinned,
+        noProviderRequests: pinned || !readPage,
         message: 'Collection exceeds the 10,000 group limit.',
         options: {
           collectionScan: {
@@ -590,6 +768,7 @@ export async function runAlbumCollectionScan(
       }
     if (check.complete) break
     if (
+      readPage &&
       (page.core || saved[0]?.page.groupIds) &&
       pageNumber > 1 &&
       Date.now() >= deadline
@@ -608,7 +787,7 @@ export async function runAlbumCollectionScan(
   }
   return {
     outcome: 'complete',
-    noProviderRequests: pinned,
+    noProviderRequests: pinned || !readPage,
     message: 'Validated and saved the collection.',
     persist: async (tx) => {
       const counts = await publishAlbumCollectionScan(tx, {

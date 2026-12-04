@@ -40,6 +40,7 @@ import {
   recordProviderSuccess,
 } from './provider-requests'
 import { recordAccountSyncResponses } from './provider-response-history'
+import { withoutJobRetryResponses } from './job-retry-responses'
 import { getSpotifyAccountStatus, spotifyAccountToken } from './spotify-oauth'
 import { subscriptionSearchVector } from './subscription-library'
 import {
@@ -219,11 +220,15 @@ async function syncShowsPage(
   context: LastfmSyncJobContext,
 ) {
   const offset = pageOffset(run)
+  // Committed pages have already advanced the checkpoint. A listing that
+  // changed resets it to zero and needs the current, unversioned list.
   const page = SpotifySavedShowsPageSchema.parse(
-    await spotifyJson(request, accessToken, 'me/shows', {
-      limit: String(SPOTIFY_PODCAST_PAGE_SIZE),
-      offset: String(offset),
-    }),
+    await withoutJobRetryResponses(() =>
+      spotifyJson(request, accessToken, 'me/shows', {
+        limit: String(SPOTIFY_PODCAST_PAGE_SIZE),
+        offset: String(offset),
+      }),
+    ),
   )
   // A page that arrives after cancellation is discarded.
   if (!(await context.isActive())) return 'lost'

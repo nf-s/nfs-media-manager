@@ -257,7 +257,7 @@ export function createProviderResponseRecorder(
     phase: ProviderResponseCapture['phase'],
     artistId?: string,
   ) => {
-    const begin = (...request: RequestInput) => {
+    const prepareCapture = (...request: RequestInput) => {
       try {
         const descriptor = requestDescriptor(
           request,
@@ -266,8 +266,8 @@ export function createProviderResponseRecorder(
           options.accountData,
         )
         if (!descriptor) return undefined
-        const nextOrdinal = ++ordinal
-        return async (
+        const capture = async (
+          nextOrdinal: number,
           response: ResponseEvidence,
           representation: ArchiveRepresentation = 'adapter',
         ) => {
@@ -380,12 +380,47 @@ export function createProviderResponseRecorder(
             throw failure
           }
         }
+        return { requestKey: descriptor.identity.key, capture }
       } catch {
         return undefined
       }
     }
+    const begin = (...request: RequestInput) => {
+      const prepared = prepareCapture(...request)
+      if (!prepared) return undefined
+      const nextOrdinal = ++ordinal
+      return (
+        response: ResponseEvidence,
+        representation?: ArchiveRepresentation,
+      ) => prepared.capture(nextOrdinal, response, representation)
+    }
+    const prepareRetry = (...request: RequestInput) => {
+      const prepared = prepareCapture(...request)
+      if (!prepared?.requestKey) return undefined
+      const headers = new Headers(request[1]?.headers)
+      // The archive does not retain the validators or content-range headers.
+      if (
+        [...headers.keys()].some(
+          (name) => name === 'range' || name.startsWith('if-'),
+        )
+      )
+        return undefined
+      return {
+        phase,
+        artistId,
+        requestKey: prepared.requestKey,
+        save: ({ status, receivedAt, contentType, body }: ResponseEvidence) =>
+          prepared.capture(++ordinal, {
+            status,
+            receivedAt,
+            contentType,
+            body,
+          }),
+      }
+    }
     return Object.assign(begin, {
       assertStored,
+      prepareRetry,
       scopedBodyPolicy: capturePolicy !== undefined,
     })
   }
@@ -395,6 +430,52 @@ export function createProviderResponseRecorder(
 export type BeginProviderResponseCapture = ReturnType<
   ReturnType<typeof createProviderResponseRecorder>
 >
+
+export function responseFromRetryEvidence(
+  provider: string,
+  { status, receivedAt, contentType, body, notFound }: ResponseEvidence,
+) {
+  if (
+    status === null ||
+    status < 200 ||
+    status >= 300 ||
+    status === 206 ||
+    status === 226 ||
+    !receivedAt ||
+    notFound
+  )
+    return undefined
+  const text =
+    body.state === 'captured' && !body.redacted && !body.retainedRepresentation
+      ? body.text
+      : body.state === 'unavailable' && body.reason === 'empty'
+        ? ''
+        : undefined
+  if (text === undefined) return undefined
+  const noBody = status === 204 || status === 205
+  if (noBody && text !== '') return undefined
+  if (text && (contentType?.includes('json') || provider === 'lastfm')) {
+    try {
+      const parsed: unknown = JSON.parse(text)
+      if (hasProviderQuotaError(parsed, true)) return undefined
+      // Last.fm reports API errors, including rate limits, as numbers in 200 responses.
+      if (
+        provider === 'lastfm' &&
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        'error' in parsed &&
+        typeof parsed.error === 'number'
+      )
+        return undefined
+    } catch {
+      return undefined
+    }
+  }
+  return new Response(noBody ? null : text, {
+    status,
+    headers: contentType ? { 'content-type': contentType } : undefined,
+  })
+}
 
 /**
  * Replays only recorded SDK requests. The adapter gets no live fallback.
