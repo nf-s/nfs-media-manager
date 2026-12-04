@@ -65,8 +65,15 @@ function similarBrowseRow(item: SimilarItem): SimilarBrowseRow {
     library?.id ??
     (tidal && !tidal.hiddenLibraryMatch ? tidal.catalogMediaItemId : undefined)
   const artistCredits = stored?.artistCredits ?? []
+  // The owner's choice for a Last.fm suggestion plays in place of the catalog
+  // track it maps to by name; the list sends it only when it wins.
+  const chosen = lastfm && item.spotifySource === 'manual' ? spotify : null
   const spotifyTrackId =
-    stored?.spotifyTrackId ?? library?.spotifyId ?? spotify?.spotifyId ?? null
+    chosen?.spotifyId ??
+    stored?.spotifyTrackId ??
+    library?.spotifyId ??
+    spotify?.spotifyId ??
+    null
   const links = new Map(
     (stored?.links ?? []).map((link) => [link.provider, link]),
   )
@@ -142,9 +149,12 @@ function similarBrowseRow(item: SimilarItem): SimilarBrowseRow {
       playlists: stored?.playlists ?? [],
       sources: stored?.sources ?? [],
       spotifyTrackId,
-      spotifyAlbumId: stored?.spotifyAlbumId ?? spotify?.spotifyAlbumId ?? null,
+      spotifyAlbumId: chosen
+        ? chosen.spotifyAlbumId
+        : (stored?.spotifyAlbumId ?? spotify?.spotifyAlbumId ?? null),
       spotifyMatch: stored?.spotifyMatch ?? 'unmatched',
       spotifyUrl:
+        chosen?.url ??
         stored?.spotifyUrl ??
         (spotifyTrackId === spotify?.spotifyId
           ? spotify.url

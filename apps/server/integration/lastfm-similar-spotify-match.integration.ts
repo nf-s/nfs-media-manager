@@ -169,17 +169,24 @@ const spotifySearches = () =>
       : []
   })
 
-async function libraryTrack(id: string, title: string, artist: string) {
+async function libraryTrack(
+  id: string,
+  title: string,
+  artist: string,
+  options: { inLibrary?: boolean; spotifyTrackId?: string } = {},
+) {
   await fixture.insert(schema.mediaItem).values({
     id,
     slug: slugifyParts(id),
     title,
     mediaType: 'track',
     sourceLabel: 'spotify',
-    inLibrary: true,
+    inLibrary: options.inLibrary ?? true,
     metadata: { spotifyTrackManualAddedAt: '2026-01-01T00:00:00.000Z' },
   })
-  await fixture.insert(schema.libraryTrack).values({ mediaItemId: id })
+  await fixture
+    .insert(schema.libraryTrack)
+    .values({ mediaItemId: id, spotifyTrackId: options.spotifyTrackId ?? null })
   const artistId = `artist-${slugifyParts(artist)}`
   await fixture
     .insert(schema.artist)
@@ -297,11 +304,14 @@ describe('SIMILAR-18: manual Spotify search for a Last.fm suggestion', () => {
       lastfmPath: paperPlane,
       query: defaultQuery,
       candidates: [
-        { spotifyTrackId: spotifyId(1), inLibrary: false },
-        { spotifyTrackId: spotifyId(2), inLibrary: false },
+        { spotifyTrackId: spotifyId(1) },
+        { spotifyTrackId: spotifyId(2) },
       ],
     })
-    expect(search.candidates[0]?.catalogMediaItemId).toEqual(expect.any(String))
+    // The results are not recorded as catalog tracks.
+    expect(
+      search.candidates.map(({ catalogMediaItemId }) => catalogMediaItemId),
+    ).toEqual([undefined, undefined])
     // DETAIL-12: the response is stored on the track and reads back.
     expect(
       await getMediaSourceSnapshot(seed, 'spotify', search.searchId),
@@ -350,6 +360,91 @@ describe('SIMILAR-18: manual Spotify search for a Last.fm suggestion', () => {
       },
     ])
     expect(spotifySearches()).toEqual([defaultQuery])
+  }, 30000)
+
+  it('changes nothing with a search alone, and plays the chosen track after a search found the exact name', async () => {
+    // The default search finds one track with the suggestion's exact name.
+    searches.set(defaultQuery, [spotifyTrack(1, 'Paper Plane', 200)])
+    const tracks = () =>
+      fixture
+        .select({ id: schema.mediaItem.id })
+        .from(schema.mediaItem)
+        .orderBy(schema.mediaItem.id)
+    const read = async () => (await getLastfmSimilar({ id: seed })).items
+    const before = await read()
+    const tracksBefore = await tracks()
+    expect(plays(before)[0]).toEqual([paperPlane, 'unsearched', null, null])
+
+    await searchLastfmSimilarSpotify(
+      { id: seed, lastfmPath: paperPlane },
+      userId,
+    )
+    const after = await read()
+    expect(plays(after)).toEqual(plays(before))
+    expect(after[0]?.track ?? null).toBeNull()
+    expect(await tracks()).toEqual(tracksBefore)
+    expect(await lookupRows()).toEqual([])
+
+    const second = await searchLastfmSimilarSpotify(
+      { id: seed, lastfmPath: paperPlane, query: 'Paper Plane acoustic' },
+      userId,
+    )
+    const list = await matchLastfmSimilarSpotify(
+      {
+        id: seed,
+        lastfmPath: paperPlane,
+        searchId: second.searchId,
+        spotifyTrackId: spotifyId(3),
+      },
+      userId,
+    )
+    const chosen = [paperPlane, 'spotify', 'manual', spotifyId(3)]
+    expect(plays(list.items)[0]).toEqual(chosen)
+    expect(plays(await read())[0]).toEqual(chosen)
+  }, 30000)
+
+  it('plays the chosen track over a catalog track mapped by name, but not over a library track that plays', async () => {
+    await libraryTrack('catalog-paper-plane', 'Paper Plane', 'Kite Club', {
+      inLibrary: false,
+      spotifyTrackId: spotifyId(1),
+    })
+    await libraryTrack('library-glow', 'Glow', 'Kite Club', {
+      spotifyTrackId: spotifyId(4),
+    })
+    const read = async () => (await getLastfmSimilar({ id: seed })).items
+    expect(plays(await read())).toEqual([
+      [paperPlane, 'spotify', null, null],
+      [glow, 'library', null, null],
+    ])
+
+    const choose = async (lastfmPath: string, query: string, n: number) => {
+      const search = await searchLastfmSimilarSpotify(
+        { id: seed, lastfmPath, query },
+        userId,
+      )
+      return matchLastfmSimilarSpotify(
+        {
+          id: seed,
+          lastfmPath,
+          searchId: search.searchId,
+          spotifyTrackId: spotifyId(n),
+        },
+        userId,
+      )
+    }
+    searches.set('Glow acoustic', [spotifyTrack(5, 'Glow (Acoustic)', 190)])
+    await choose(paperPlane, 'Paper Plane acoustic', 3)
+    await choose(glow, 'Glow acoustic', 5)
+    const items = await read()
+    expect(plays(items)).toEqual([
+      [paperPlane, 'spotify', 'manual', spotifyId(3)],
+      [glow, 'library', null, null],
+    ])
+    // The rows still open the tracks they map to.
+    expect(items.map((item) => item.track?.id)).toEqual([
+      'catalog-paper-plane',
+      'library-glow',
+    ])
   }, 30000)
 
   it('replaces an earlier choice, and no Spotify job, lookup, Read or maintenance replaces it', async () => {

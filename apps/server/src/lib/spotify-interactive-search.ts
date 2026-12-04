@@ -25,6 +25,19 @@ export const isInteractiveSpotifyTrackSearchResponse = sql`
   and ${providerSnapshot.normalizedData}->>'kind' = ${SPOTIFY_INTERACTIVE_TRACK_SEARCH}
 `
 
+/**
+ * The kind of a stored Spotify search made by hand for a Last.fm suggestion
+ * (SIMILAR-18). It is stored on the track whose Similar tab it was made from,
+ * and is not one of that track's own searches or data.
+ */
+export const LASTFM_SIMILAR_SPOTIFY_SEARCH = 'lastfm-similar-spotify-search'
+
+export const isLastfmSimilarSpotifySearchResponse = sql`
+  ${providerSnapshot.provider} = 'spotify'
+  and ${providerSnapshot.source} = ${DIRECT_PROVIDER_RESPONSE_SOURCE}
+  and ${providerSnapshot.normalizedData}->>'kind' = ${LASTFM_SIMILAR_SPOTIFY_SEARCH}
+`
+
 export const isSupplementalSpotifyTrackSearchResponse = sql`
   ${providerSnapshot.provider} = 'spotify'
   and ${providerSnapshot.source} = ${DIRECT_PROVIDER_RESPONSE_SOURCE}

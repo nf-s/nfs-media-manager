@@ -86,9 +86,12 @@ const itemId = z.string().trim().min(1).max(200)
 const originJobId = z.string().min(1).max(200)
 
 /**
- * A Last.fm suggestion queued for a Spotify search: its path, name, a
- * duration that only breaks ties (MusicBrainz's length when known, else
- * Last.fm's) and, for a suggestion MusicBrainz skipped, its MBID.
+ * A Last.fm suggestion queued for a Spotify search, in Last.fm's order: its
+ * path, name, MBID and a duration that only breaks ties (MusicBrainz's length
+ * when known, else Last.fm's). With `isrc` it is searched by that ISRC, which
+ * Sonovault did not map or could not be asked about; with `retry`
+ * MusicBrainz ran out of time for it in the Read, so it is looked up once
+ * more first; otherwise it is searched by name.
  */
 const SearchEntrySchema = LastfmSuggestionSchema.pick({
   lastfmPath: true,
@@ -96,6 +99,9 @@ const SearchEntrySchema = LastfmSuggestionSchema.pick({
   artists: true,
   durationSec: true,
   mbid: true,
+}).extend({
+  isrc: z.string().trim().min(1).max(40).optional(),
+  retry: z.literal(true).optional(),
 })
 type SearchEntry = z.infer<typeof SearchEntrySchema>
 
@@ -105,21 +111,17 @@ const LastfmSpotifyLookupParamsSchema = z
     kind: z.literal('track'),
     itemId,
     originJobId,
-    /** ISRCs Sonovault did not map or could not be asked about. */
+    /** ISRCs a queued Sonovault batch did not map, in its order. */
     codes: z
       .array(z.string().trim().min(1).max(40))
       .max(LASTFM_SIMILAR_LIMIT)
       .default([]),
-    /** Suggestions with no ISRC, searched by name. */
+    /** A Read's suggestions to search, in Last.fm's order. */
     searches: z.array(SearchEntrySchema).max(LASTFM_SIMILAR_LIMIT).default([]),
-    /** Suggestions MusicBrainz skipped in the Read, looked up once more first. */
-    retries: z.array(SearchEntrySchema).max(LASTFM_SIMILAR_LIMIT).default([]),
   })
-  .refine(
-    (params) =>
-      params.codes.length + params.searches.length + params.retries.length > 0,
-    { message: 'Nothing to look up on Spotify.' },
-  )
+  .refine((params) => params.codes.length + params.searches.length > 0, {
+    message: 'Nothing to look up on Spotify.',
+  })
 const LastfmSpotifyLookupOptionsSchema = LastfmSpotifyLookupParamsSchema.and(
   z.object({ groupKey: z.string().min(1) }),
 )
@@ -337,16 +339,20 @@ type SpotifyMapping = Pick<
 
 /**
  * How one mapped suggestion plays (SIMILAR-17), with no request: a library
- * or catalog track with a Spotify ID as it is; otherwise the first of the
- * owner's choice, the lookup of its MusicBrainz ISRC, its MusicBrainz Spotify
- * track ID and the search by its name.
+ * track with a Spotify ID as it is; then the owner's choice, which also wins
+ * over a catalog track the suggestion maps to by name; then a catalog track
+ * with a Spotify ID; otherwise the first of the lookup of its MusicBrainz
+ * ISRC, its MusicBrainz Spotify track ID and the search by its name.
  */
 function spotifyMapping(
   item: MappedLastfmItem,
   rows: SpotifyRows,
 ): SpotifyMapping {
   const inLibrary = item.library !== null
-  if (trackPlays(item))
+  const byPath = rows.byPath.get(item.lastfmPath)
+  const manual =
+    byPath?.source === 'manual' ? storedSpotifyCodeMatch(byPath) : null
+  if (trackPlays(item) && (inLibrary || !manual))
     return {
       state: inLibrary ? 'library' : 'spotify',
       spotify: null,
@@ -354,7 +360,6 @@ function spotifyMapping(
     }
   const outcome =
     item.musicbrainz?.status === 'matched' ? item.musicbrainz : null
-  const byPath = rows.byPath.get(item.lastfmPath)
   const byIsrc = outcome?.isrc ? rows.byIsrc.get(outcome.isrc) : undefined
   const musicbrainz = outcome?.spotifyTrackId
     ? SpotifyCodeMatchSchema.safeParse({
@@ -373,10 +378,7 @@ function spotifyMapping(
     SpotifyCodeMatch | null | undefined,
     LastfmSpotifySource,
   ][] = [
-    [
-      byPath?.source === 'manual' ? storedSpotifyCodeMatch(byPath) : null,
-      'manual',
-    ],
+    [manual, 'manual'],
     [
       storedSpotifyCodeMatch(byIsrc),
       byIsrc?.source === 'sonovault' ? 'sonovault' : 'spotify',
@@ -541,13 +543,9 @@ async function queueSpotifyLookup(
     originJobId: string
     codes: readonly string[]
     searches?: readonly SearchEntry[]
-    retries?: readonly SearchEntry[]
   },
 ) {
-  const count =
-    input.codes.length +
-    (input.searches?.length ?? 0) +
-    (input.retries?.length ?? 0)
+  const count = input.codes.length + (input.searches?.length ?? 0)
   if (!count) return null
   try {
     await createTaskJob(SPOTIFY_SIMILAR_LOOKUP_TASK, userId, {
@@ -558,7 +556,6 @@ async function queueSpotifyLookup(
         originJobId: input.originJobId,
         codes: [...input.codes],
         searches: [...(input.searches ?? [])],
-        retries: [...(input.retries ?? [])],
       },
     })
     return `${count} left for Spotify search.`
@@ -567,6 +564,15 @@ async function queueSpotifyLookup(
     return `${count} not searched on Spotify: ${error.message}`
   }
 }
+
+/**
+ * MusicBrainz ran out of time for the suggestion: it skipped its name, or the
+ * whole call answered nothing before the deadline. Asked once more, with the
+ * long deadline, before a Spotify search.
+ */
+const outOfTime = (outcome: LastfmMusicBrainzOutcome | undefined) =>
+  outcome?.status === 'skipped' ||
+  (outcome?.status === 'unavailable' && outcome.reason === 'timeout')
 
 const recentlyLookedUp = (outcome: LastfmMusicBrainzOutcome, now: Date) =>
   (outcome.status === 'matched' ||
@@ -599,8 +605,8 @@ export type LastfmSuggestionLookup = {
  * keeps that answer. ISRCs with no Spotify lookup due go to Sonovault, the
  * first 20 in this request with the response stored on this job, the rest
  * as queued Sonovault jobs; Sonovault's misses, suggestions with no ISRC and
- * those MusicBrainz skipped go to one queued Spotify lookup. Null when the
- * job stopped.
+ * those MusicBrainz ran out of time for go to one queued Spotify lookup. Null
+ * when the job stopped.
  */
 export async function lookUpLastfmSuggestions(
   context: TaskJobContext,
@@ -652,40 +658,39 @@ export async function lookUpLastfmSuggestions(
 
   const rows = await readSpotifyRows(db, items)
   const sonovault: SimilarTrackCheck[] = []
-  const searches: SearchEntry[] = []
-  const retries: SearchEntry[] = []
+  // Every suggestion the Spotify job may search, in Last.fm's order.
+  const planned: SearchEntry[] = []
   const isrcs = new Set<string>()
   for (const item of items) {
     if (trackPlays(item) || spotifyMapping(item, rows).spotify) continue
     const outcome = item.musicbrainz
     const matched = outcome?.status === 'matched' ? outcome : null
+    const durationSec = lengthSec(matched?.lengthMs ?? null) ?? item.durationSec
     if (matched?.isrc) {
       if (
         !isrcs.has(matched.isrc) &&
         spotifyLookupDue(rows.byIsrc.get(matched.isrc), now)
-      )
+      ) {
         sonovault.push({
           code: matched.isrc,
           title: item.title,
           durationSec: lengthSec(matched.lengthMs),
         })
+        planned.push({ ...searchEntry(item, durationSec), isrc: matched.isrc })
+      }
       isrcs.add(matched.isrc)
       continue
     }
-    if (outcome?.status === 'skipped') {
-      retries.push(searchEntry(item, item.durationSec))
+    if (outOfTime(outcome)) {
+      planned.push({ ...searchEntry(item, item.durationSec), retry: true })
       continue
     }
     if (spotifyLookupDue(rows.byPath.get(item.lastfmPath), now))
-      searches.push(
-        searchEntry(
-          item,
-          lengthSec(matched?.lengthMs ?? null) ?? item.durationSec,
-        ),
-      )
+      planned.push(searchEntry(item, durationSec))
   }
 
   const userId = context.requestedByUserId
+  // The ISRCs Sonovault did not map or could not be asked about.
   const spotifyCodes: string[] = []
   const messages: string[] = []
   let options: Record<string, JsonValue> = {}
@@ -751,12 +756,14 @@ export async function lookUpLastfmSuggestions(
       spotifyCodes.push(...tracks.map(({ code }) => code))
     }
   }
+  const searchedIsrcs = new Set(spotifyCodes)
   const spotify = await queueSpotifyLookup(userId, {
     itemId: input.itemId,
     originJobId: context.jobId,
-    codes: spotifyCodes,
-    searches,
-    retries,
+    codes: [],
+    searches: planned.filter(
+      ({ isrc }) => isrc === undefined || searchedIsrcs.has(isrc),
+    ),
   })
   if (spotify) messages.push(spotify)
   const lookedUpCount = lookedUp.size
@@ -790,7 +797,7 @@ export async function lookUpLastfmSuggestions(
   }
 }
 
-/** Writes the retried MusicBrainz answers onto the stored page, where still skipped. */
+/** Writes the retried MusicBrainz answers onto the stored page, where still out of time. */
 async function storeRetriedOutcomes(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
   id: string,
@@ -815,7 +822,7 @@ async function storeRetriedOutcomes(
   let changed = false
   const updated = items.data.map((item) => {
     const outcome = outcomes.get(item.lastfmPath)
-    if (!outcome || item.musicbrainz?.status !== 'skipped') return item
+    if (!outcome || !outOfTime(item.musicbrainz)) return item
     changed = true
     return { ...item, musicbrainz: outcome }
   })
@@ -834,12 +841,12 @@ async function storeRetriedOutcomes(
 
 /**
  * The queued Spotify lookup of a Last.fm page (SIMILAR-16). Suggestions
- * MusicBrainz skipped in the Read are looked up once more with a longer
- * deadline: one with a Spotify track ID needs no request, one with an ISRC
- * is searched by it. Then each ISRC is searched as a TIDAL suggestion's is,
- * and each suggestion with no ISRC by its name, one request each, storing
- * the hit or miss by its Last.fm path. What another lookup answered since
- * the job was queued is not searched again.
+ * MusicBrainz ran out of time for in the Read are looked up once more with a
+ * longer deadline: one with a Spotify track ID needs no request, one with an
+ * ISRC is searched by it. Then each suggestion is searched in Last.fm's
+ * order, one request each: by its ISRC as a TIDAL suggestion's is, or else by
+ * its name, storing the hit or miss by its Last.fm path. What another lookup
+ * answered since the job was queued is not searched again.
  */
 export async function runLastfmSpotifyLookup(
   context: TaskJobContext,
@@ -850,49 +857,68 @@ export async function runLastfmSpotifyLookup(
     const now = new Date()
     await context.assertActive()
     const retried = new Map<string, LastfmMusicBrainzOutcome>()
-    const codes = [...options.codes]
-    const searches = [...options.searches]
-    if (options.retries.length) {
+    const retries = options.searches.filter(({ retry }) => retry)
+    if (retries.length) {
       await context.activity('Looking up similar tracks in MusicBrainz')
       const outcomes = await lookupLastfmRecordings(
-        options.retries,
+        retries,
         LASTFM_MUSICBRAINZ_RETRY_TIMEOUT_MS,
         now,
       )
-      options.retries.forEach((entry, index) => {
+      retries.forEach((entry, index) => {
         const outcome = outcomes.get(index)
         if (outcome) retried.set(entry.lastfmPath, outcome)
-        const matched = outcome?.status === 'matched' ? outcome : null
-        if (matched?.spotifyTrackId) return
-        if (matched?.isrc) codes.push(matched.isrc)
-        else
-          searches.push({
-            ...entry,
-            durationSec:
-              lengthSec(matched?.lengthMs ?? null) ?? entry.durationSec,
-          })
       })
     }
+    type Step = { code: string } | { entry: SearchEntry }
+    const steps: Step[] = options.codes.map((code) => ({ code }))
+    for (const entry of options.searches) {
+      if (!entry.retry) {
+        steps.push(entry.isrc ? { code: entry.isrc } : { entry })
+        continue
+      }
+      const outcome = retried.get(entry.lastfmPath)
+      const matched = outcome?.status === 'matched' ? outcome : null
+      if (matched?.spotifyTrackId) continue
+      steps.push(
+        matched?.isrc
+          ? { code: matched.isrc }
+          : {
+              entry: {
+                ...entry,
+                durationSec:
+                  lengthSec(matched?.lengthMs ?? null) ?? entry.durationSec,
+              },
+            },
+      )
+    }
     await context.assertActive()
-    const isrcs = [...new Set(codes.flatMap((code) => validIsrc(code) ?? []))]
+    const valid = steps.flatMap((step): Step[] => {
+      if (!('code' in step)) return [step]
+      const code = validIsrc(step.code)
+      return code ? [{ code }] : []
+    })
     const [byIsrc, byPath] = await Promise.all([
-      spotifyLookups(db, 'track', isrcs),
+      spotifyLookups(db, 'track', [
+        ...new Set(valid.flatMap((step) => ('code' in step ? step.code : []))),
+      ]),
       spotifyLookups(
         db,
         'lastfm',
-        searches.map(({ lastfmPath }) => lastfmPath),
+        valid.flatMap((step) => ('entry' in step ? step.entry.lastfmPath : [])),
       ),
     ])
-    const dueCodes = isrcs.filter((isrc) =>
-      spotifyLookupDue(byIsrc.get(isrc), now),
-    )
     const seen = new Set<string>()
-    const dueSearches = searches.filter(({ lastfmPath }) => {
-      if (seen.has(lastfmPath)) return false
-      seen.add(lastfmPath)
-      return spotifyLookupDue(byPath.get(lastfmPath), now)
+    const due = valid.filter((step) => {
+      const key =
+        'code' in step ? `isrc:${step.code}` : `path:${step.entry.lastfmPath}`
+      if (seen.has(key)) return false
+      seen.add(key)
+      return 'code' in step
+        ? spotifyLookupDue(byIsrc.get(step.code), now)
+        : spotifyLookupDue(byPath.get(step.entry.lastfmPath), now)
     })
-    const total = dueCodes.length + dueSearches.length
+    const total = due.length
     let found = 0
     let searched = 0
     const progress = async () =>
@@ -909,18 +935,20 @@ export async function runLastfmSpotifyLookup(
         SPOTIFY_SIMILAR_LOOKUP_TASK,
         context.assertActive,
         async (search) => {
-          for (const isrc of dueCodes) {
-            const match = await searchSimilarCode(context, search, {
-              kind: 'track',
-              itemId: options.itemId,
-              key: isrc,
-              code: isrc,
-            })
-            searched += 1
-            if (match) found += 1
-            await progress()
-          }
-          for (const entry of dueSearches) {
+          for (const step of due) {
+            if ('code' in step) {
+              const match = await searchSimilarCode(context, search, {
+                kind: 'track',
+                itemId: options.itemId,
+                key: step.code,
+                code: step.code,
+              })
+              searched += 1
+              if (match) found += 1
+              await progress()
+              continue
+            }
+            const { entry } = step
             const query = spotifyTrackSearchQuery(
               entry.title,
               entry.artists[0] ?? '',

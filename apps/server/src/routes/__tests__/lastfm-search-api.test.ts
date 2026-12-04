@@ -45,6 +45,10 @@ function mockSession(authenticated: boolean) {
     getLastfmSimilar: vi.fn(),
     refreshLastfmSimilar: vi.fn(),
   }))
+  vi.doMock('@/services/lastfm-similar-spotify-match', () => ({
+    searchLastfmSimilarSpotify: vi.fn(),
+    matchLastfmSimilarSpotify: vi.fn(),
+  }))
 }
 afterEach(() => {
   vi.resetModules()

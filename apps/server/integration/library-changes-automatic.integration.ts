@@ -7,6 +7,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { LibraryChangeListQuerySchema } from '@repo/schemas/library-changes'
+import { DIRECT_PROVIDER_RESPONSE_SOURCE } from '@repo/schemas/provider-response'
 import {
   SPOTIFY_TRACK_SEARCH_TASK,
   type SpotifyTrackSearchCandidate,
@@ -14,6 +15,10 @@ import {
 import { env } from '@/env'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { createStableId, slugifyParts } from '@/lib/media-utils'
+import {
+  LASTFM_SIMILAR_SPOTIFY_SEARCH,
+  spotifyInteractiveSearchMetadata,
+} from '@/lib/spotify-interactive-search'
 import { standaloneLastfmTrackId } from '@/lib/track-matching'
 import * as schema from '@/schemas/db'
 
@@ -1502,6 +1507,55 @@ it('records Spotify album recording merges so they can be undone, and keeps undo
   expect(await positions(release.albumId)).toEqual(before.positions)
   expect(await ownerOf(one)).toEqual({ trackId: first.trackId, manual: false })
   expect((await automatic()).totalCount).toBe(2)
+})
+
+it('merges Spotify album recordings whose stored Spotify searches are not their own data', async () => {
+  const release = await album('spotify-searched-release', { spotify: true })
+  await replaceList(release.albumId, [
+    { title: 'One', position: 1 },
+    { title: 'Two', position: 2 },
+    { title: 'Three', position: 3 },
+  ])
+  const [first, second, third] = await positions(release.albumId)
+  if (!first || !second || !third)
+    throw new Error('Expected three album recordings')
+  const response = (id: string, mediaItemId: string, kind: string) => ({
+    id,
+    mediaItemId,
+    provider: 'spotify',
+    checksum: 'fixture',
+    source: DIRECT_PROVIDER_RESPONSE_SOURCE,
+    payload: {},
+    normalizedData: { ...spotifyInteractiveSearchMetadata(userId), kind },
+  })
+  await fixture
+    .insert(schema.providerSnapshot)
+    .values([
+      response(
+        'fixture-own-search',
+        first.trackId,
+        spotifyInteractiveSearchMetadata(userId).kind,
+      ),
+      response(
+        'fixture-suggestion-search',
+        second.trackId,
+        LASTFM_SIMILAR_SPOTIFY_SEARCH,
+      ),
+      response('fixture-other-response', third.trackId, 'fixture-other'),
+    ])
+
+  const spotifyAlbumId = spotifyId(release.albumId)
+  await spotifyTrack('spotify-one', 'One', { spotifyAlbumId })
+  await spotifyTrack('spotify-two', 'Two', { spotifyAlbumId })
+  await spotifyTrack('spotify-three', 'Three', { spotifyAlbumId })
+  await refreshTrackLinks(account)
+  // A search made for a Last.fm suggestion is exempt like the track's own;
+  // any other stored response keeps the recording apart.
+  expect(await positions(release.albumId)).toMatchObject([
+    { trackId: 'spotify-one' },
+    { trackId: 'spotify-two' },
+    { trackId: third.trackId },
+  ])
 })
 
 it('restores an outside recording and its exact native artist when undoing a Spotify album merge', async () => {

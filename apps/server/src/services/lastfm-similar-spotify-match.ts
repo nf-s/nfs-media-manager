@@ -19,22 +19,13 @@ import {
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { createStableId } from '@/lib/media-utils'
+import { LASTFM_SIMILAR_SPOTIFY_SEARCH } from '@/lib/spotify-interactive-search'
 import { providerSnapshot } from '@/schemas/db'
 import { findStoredLastfmSuggestion, getLastfmSimilar } from './lastfm-similar'
 import { spotifyCodeMatchFromCandidate } from './lastfm-similar-lookup'
 import { searchSpotifyTrackCandidatesInRequest } from './manual-add'
 import { storeSpotifyCodeLookup } from './spotify-similar-lookup'
-import {
-  saveSpotifySearchInRequest,
-  spotifyTrackSearchQuery,
-} from './spotify-track-search'
-
-/**
- * The kind of a stored Spotify search made by hand for a Last.fm suggestion.
- * It is stored on the track whose Similar tab it was made from, and is not
- * one of that track's own searches.
- */
-const LASTFM_SIMILAR_SPOTIFY_SEARCH = 'lastfm-similar-spotify-search'
+import { spotifyTrackSearchQuery } from './spotify-track-search'
 
 function searchMetadata(userId: string) {
   return {
@@ -68,7 +59,9 @@ async function requireSuggestion(id: string, lastfmPath: string) {
  * Searches Spotify in the request for one stored Last.fm suggestion of the
  * track (SIMILAR-18), through Spotify's request gate, by its title and first
  * artist unless `query` is given. The response is stored on the track as it
- * arrives, then tagged with the suggestion and the candidates.
+ * arrives, then tagged with the suggestion and the candidates. The results
+ * are not recorded as catalog tracks: a search alone changes nothing about
+ * how the suggestion plays.
  */
 export async function searchLastfmSimilarSpotify(
   { id, ...body }: LastfmSimilarSpotifySearchInput & { id: string },
@@ -93,24 +86,23 @@ export async function searchLastfmSimilarSpotify(
     undefined,
     searchMetadata(userId),
   )
-  return db.transaction(async (tx) => {
-    const saved = SavedSearchSchema.parse({
-      ...searchMetadata(userId),
-      trackId,
-      lastfmPath: input.lastfmPath,
-      query,
-      candidates: search.items,
-    })
-    return LastfmSimilarSpotifySearchResultSchema.parse({
-      query,
-      lastfmPath: input.lastfmPath,
-      ...(await saveSpotifySearchInRequest(tx, search, {
-        operation: 'similar-resolution',
-        subjectId: trackId,
-        normalizedData: saved,
-        candidates: saved.candidates,
-      })),
-    })
+  const saved = SavedSearchSchema.parse({
+    ...searchMetadata(userId),
+    trackId,
+    lastfmPath: input.lastfmPath,
+    query,
+    candidates: search.items,
+  })
+  await db
+    .update(providerSnapshot)
+    .set({ normalizedData: saved })
+    .where(eq(providerSnapshot.id, search.evidence.snapshotId))
+  return LastfmSimilarSpotifySearchResultSchema.parse({
+    query,
+    lastfmPath: input.lastfmPath,
+    searchId: search.evidence.snapshotId,
+    searchedAt: search.evidence.observedAt.toISOString(),
+    candidates: saved.candidates,
   })
 }
 

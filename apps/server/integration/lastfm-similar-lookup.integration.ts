@@ -14,6 +14,7 @@ import {
   vi,
 } from 'vitest'
 import type {
+  MusicBrainzLocalLookupUnavailableReason,
   MusicBrainzLocalRecordingIdentifiers,
   MusicBrainzLocalRecordingLookupInput,
   MusicBrainzLocalRecordingLookupResult,
@@ -138,11 +139,19 @@ type Answer = {
 /** What the local MusicBrainz database answers, by MBID or `artist|title`. */
 let byMbid = new Map<string, Answer>()
 let byName = new Map<string, Answer>()
-let unavailable: 'not-configured' | null = null
+let unavailable: MusicBrainzLocalLookupUnavailableReason | null = null
 let lookups: {
   inputs: MusicBrainzLocalRecordingLookupInput[]
   timeoutMs?: number
 }[] = []
+
+/** Reasons MusicBrainz answered nothing that a longer deadline would not change. */
+const notRetried: MusicBrainzLocalLookupUnavailableReason[] = [
+  'not-configured',
+  'unreachable',
+  'out-of-date',
+  'error',
+]
 
 const recording = (
   n: number,
@@ -379,8 +388,13 @@ beforeEach(async () => {
   musicbrainz.mockReset()
   musicbrainz.mockImplementation(async (inputs, options) => {
     lookups.push({ inputs: [...inputs], timeoutMs: options.timeoutMs })
+    // A call that answered nothing before its deadline may be asked again at once.
     if (unavailable)
-      return { status: 'unavailable', reason: unavailable, retryAfterMs: null }
+      return {
+        status: 'unavailable',
+        reason: unavailable,
+        retryAfterMs: unavailable === 'timeout' ? 0 : null,
+      }
     return {
       status: 'ok',
       exportName: 'fixture-export',
@@ -597,9 +611,8 @@ describe('SIMILAR-14 to SIMILAR-17: Last.fm suggestions identified for playback'
       status: 'queued',
       options: {
         originJobId: jobId,
-        codes: [isrc(105)],
-        searches: [],
-        retries: [],
+        codes: [],
+        searches: [{ lastfmPath: 'batch band/batch track 5', isrc: isrc(105) }],
       },
     })
     expect(read.lookupJob?.status).toBe('queued')
@@ -622,11 +635,17 @@ describe('SIMILAR-14 to SIMILAR-17: Last.fm suggestions identified for playback'
         status,
         options.originJobId,
         options.codes,
+        options.searches,
       ]),
     ).toEqual(
       expect.arrayContaining([
-        ['succeeded', jobId, [isrc(105)]],
-        ['succeeded', batch?.id, [isrc(122)]],
+        [
+          'succeeded',
+          jobId,
+          [],
+          [expect.objectContaining({ isrc: isrc(105) })],
+        ],
+        ['succeeded', batch?.id, [isrc(122)], []],
       ]),
     )
     expect(searches).toHaveLength(2)
@@ -709,7 +728,6 @@ describe('SIMILAR-14 to SIMILAR-17: Last.fm suggestions identified for playback'
       similarProvider: 'lastfm',
       originJobId: jobId,
       codes: [],
-      retries: [],
       searches: [
         { lastfmPath: 'kite club/paper plane', durationSec: null },
         { lastfmPath: 'kite club/glow', durationSec: null },
@@ -784,6 +802,50 @@ describe('SIMILAR-14 to SIMILAR-17: Last.fm suggestions identified for playback'
     expect(await jobsByTask(SPOTIFY_SIMILAR_LOOKUP_TASK)).toHaveLength(1)
   }, 60000)
 
+  it('searches a mixed page one suggestion at a time in Last.fm’s order, whichever kind each needs', async () => {
+    similar = [
+      { name: 'Amber Gate', artist: 'Mixed Band' },
+      { name: 'Brass Moon', artist: 'Mixed Band' },
+      { name: 'Cold Signal', artist: 'Mixed Band' },
+      { name: 'Dune Static', artist: 'Mixed Band' },
+      { name: 'Ember Line', artist: 'Mixed Band' },
+    ]
+    byName.set(
+      'Mixed Band|Amber Gate',
+      matched(recording(501, { isrcs: [isrc(501)] })),
+    )
+    byName.set(
+      'Mixed Band|Cold Signal',
+      matched(recording(503, { isrcs: [isrc(503)] })),
+    )
+    byName.set('Mixed Band|Dune Static', { outcome: 'skipped' })
+    await refreshLastfmSimilar({ id: seed }, userId)
+    // Sonovault knows neither ISRC.
+    expect(requested()).toEqual([
+      'lastfm',
+      `sonovault ${isrc(501)},${isrc(503)}`,
+    ])
+
+    byName.set(
+      'Mixed Band|Dune Static',
+      matched(recording(504, { isrcs: [isrc(504)] })),
+    )
+    await runQueued()
+    expect(
+      lookups.map(({ timeoutMs, inputs }) => [timeoutMs, inputs.length]),
+    ).toEqual([
+      [2500, 5],
+      [15000, 1],
+    ])
+    expect(requested().slice(2)).toEqual([
+      `spotify isrc:${isrc(501)}`,
+      `spotify ${textQuery('Brass Moon', 'Mixed Band')}`,
+      `spotify isrc:${isrc(503)}`,
+      `spotify isrc:${isrc(504)}`,
+      `spotify ${textQuery('Ember Line', 'Mixed Band')}`,
+    ])
+  }, 30000)
+
   it('looks up a suggestion MusicBrainz skipped once more in the Spotify job', async () => {
     similar = [
       { name: 'Halogen', artist: 'Halcyon Grid' },
@@ -801,8 +863,7 @@ describe('SIMILAR-14 to SIMILAR-17: Last.fm suggestions identified for playback'
     const [search] = await jobsByTask(SPOTIFY_SIMILAR_LOOKUP_TASK)
     expect(search?.options).toMatchObject({
       codes: [],
-      searches: [],
-      retries: similar.map(({ name }) => ({ title: name })),
+      searches: similar.map(({ name }) => ({ title: name, retry: true })),
     })
 
     byName.set(
@@ -845,50 +906,106 @@ describe('SIMILAR-14 to SIMILAR-17: Last.fm suggestions identified for playback'
     ).toEqual(['matched', 'matched', 'skipped'])
   }, 30000)
 
-  it('answers MusicBrainz unavailable without storing a miss and searches those suggestions by name', async () => {
-    unavailable = 'not-configured'
+  it('looks up the suggestions once more in the Spotify job when the whole MusicBrainz call ran out of time', async () => {
+    unavailable = 'timeout'
     similar = [
-      { name: 'Night', artist: 'Day', mbid: mbid(70) },
-      { name: 'Dawn', artist: 'Day' },
+      { name: 'Halogen', artist: 'Halcyon Grid' },
+      { name: 'Lantern Code', artist: 'Halcyon Grid' },
+      { name: 'Quiet Relay', artist: 'Halcyon Grid' },
     ]
-    const read = await refreshLastfmSimilar({ id: seed }, userId)
-    expect(read.job?.status).toBe('succeeded')
-    expect(read.items.map(({ state }) => state)).toEqual([
-      'unsearched',
-      'unsearched',
-    ])
-    expect((await storedPage()).map(({ musicbrainz }) => musicbrainz)).toEqual([
-      {
-        status: 'unavailable',
-        at: expect.any(String),
-        reason: 'not-configured',
-      },
-      {
-        status: 'unavailable',
-        at: expect.any(String),
-        reason: 'not-configured',
-      },
-    ])
-    expect(await lookupRows()).toEqual([])
+    await refreshLastfmSimilar({ id: seed }, userId)
+    expect(
+      (await storedPage()).map(({ musicbrainz }) => musicbrainz?.status),
+    ).toEqual(['unavailable', 'unavailable', 'unavailable'])
     const [search] = await jobsByTask(SPOTIFY_SIMILAR_LOOKUP_TASK)
     expect(search?.options).toMatchObject({
-      retries: [],
-      searches: [
-        { lastfmPath: 'day/night', mbid: mbid(70) },
-        { lastfmPath: 'day/dawn' },
-      ],
+      codes: [],
+      searches: similar.map(({ name }) => ({ title: name, retry: true })),
     })
 
-    // The next Read asks MusicBrainz again; a search already made is not repeated.
-    await refreshLastfmSimilar({ id: seed }, userId)
-    expect(lookups).toHaveLength(2)
-    await runQueued()
-    expect(requested().filter((line) => line.startsWith('spotify'))).toEqual([
-      `spotify ${textQuery('Night', 'Day')}`,
-      `spotify ${textQuery('Dawn', 'Day')}`,
+    unavailable = null
+    byName.set(
+      'Halcyon Grid|Halogen',
+      matched(recording(40, { spotifyTrackIds: [spotifyId(40)] })),
+    )
+    byName.set(
+      'Halcyon Grid|Lantern Code',
+      matched(recording(41, { isrcs: [isrc(41)] })),
+    )
+    isrcSearches.set(isrc(41), [
+      spotifyTrack(41, {
+        title: 'Lantern Code',
+        artist: 'Halcyon Grid',
+        code: isrc(41),
+      }),
     ])
-    expect(await jobsByTask(SPOTIFY_SIMILAR_LOOKUP_TASK)).toHaveLength(2)
+    await runQueued()
+    // Asked once more with the long deadline before any Spotify search.
+    expect(
+      lookups.map(({ timeoutMs, inputs }) => [timeoutMs, inputs.length]),
+    ).toEqual([
+      [2500, 3],
+      [15000, 3],
+    ])
+    expect(requested()).toEqual([
+      'lastfm',
+      `spotify isrc:${isrc(41)}`,
+      `spotify ${textQuery('Quiet Relay', 'Halcyon Grid')}`,
+    ])
+    expect(plays((await getLastfmSimilar({ id: seed })).items)).toEqual([
+      ['Halogen', 'spotify', 'musicbrainz', spotifyId(40)],
+      ['Lantern Code', 'spotify', null, spotifyId(41)],
+      ['Quiet Relay', 'none', null, null],
+    ])
+    expect(
+      (await storedPage()).map(({ musicbrainz }) => musicbrainz?.status),
+    ).toEqual(['matched', 'matched', 'unmatched'])
   }, 30000)
+
+  it.each(notRetried)(
+    'answers MusicBrainz unavailable (%s) without storing a miss and searches those suggestions by name',
+    async (reason) => {
+      unavailable = reason
+      similar = [
+        { name: 'Night', artist: 'Day', mbid: mbid(70) },
+        { name: 'Dawn', artist: 'Day' },
+      ]
+      const read = await refreshLastfmSimilar({ id: seed }, userId)
+      expect(read.job?.status).toBe('succeeded')
+      expect(read.items.map(({ state }) => state)).toEqual([
+        'unsearched',
+        'unsearched',
+      ])
+      expect(
+        (await storedPage()).map(({ musicbrainz }) => musicbrainz),
+      ).toEqual([
+        { status: 'unavailable', at: expect.any(String), reason },
+        { status: 'unavailable', at: expect.any(String), reason },
+      ])
+      expect(await lookupRows()).toEqual([])
+      const [search] = await jobsByTask(SPOTIFY_SIMILAR_LOOKUP_TASK)
+      expect(search?.options).toMatchObject({
+        codes: [],
+        searches: [
+          { lastfmPath: 'day/night', mbid: mbid(70) },
+          { lastfmPath: 'day/dawn' },
+        ],
+      })
+
+      // The next Read asks MusicBrainz again; a search already made is not repeated.
+      await refreshLastfmSimilar({ id: seed }, userId)
+      expect(lookups).toHaveLength(2)
+      await runQueued()
+      expect(requested().filter((line) => line.startsWith('spotify'))).toEqual([
+        `spotify ${textQuery('Night', 'Day')}`,
+        `spotify ${textQuery('Dawn', 'Day')}`,
+      ])
+      // The Spotify jobs did not ask MusicBrainz again.
+      expect(lookups).toHaveLength(2)
+      expect(await jobsByTask(SPOTIFY_SIMILAR_LOOKUP_TASK)).toHaveLength(2)
+    },
+    30000,
+  )
 
   it('keeps the owner’s choice over every other source, through later lookups, Reads and maintenance', async () => {
     similar = [{ name: 'Afterglow', artist: 'Fixture Band' }]

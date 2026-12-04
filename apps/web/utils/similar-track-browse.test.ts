@@ -330,3 +330,50 @@ test('a Last.fm suggestion found on Spotify plays and links by that Spotify trac
   assert.equal(missing.track.spotifyUrl, null)
   assert.equal(missing.track.isrc, null)
 })
+
+test('a Last.fm suggestion matched by hand plays the chosen Spotify track, not the catalog track it maps to', () => {
+  const chosenId = '0000000000000000000091'
+  const catalogId = '0000000000000000000092'
+  const item = LastfmSimilarItemSchema.parse({
+    ...lastfm('synthetic duo/chosen', 'Chosen', 0.7),
+    state: 'spotify',
+    track: {
+      id: 'catalog-chosen',
+      inLibrary: false,
+      title: 'Chosen',
+      artistCredits: [{ id: 'artist-1', name: 'Synthetic duo' }],
+      album: null,
+      albumName: 'Chosen (Other Version)',
+      artworkUrl: null,
+      spotifyTrackId: catalogId,
+      spotifyAlbumId: '0000000000000000000093',
+      spotifyUrl: `https://open.spotify.com/track/${catalogId}`,
+    },
+    spotify: {
+      spotifyId: chosenId,
+      url: `https://open.spotify.com/track/${chosenId}`,
+      title: 'Chosen',
+      artists: ['Synthetic duo'],
+      albumName: 'Chosen (Single)',
+      spotifyAlbumId: '0000000000000000000094',
+      artworkUrl: null,
+      durationSec: 200,
+      trackCount: null,
+    },
+    spotifySource: 'manual',
+  })
+  const [row] = similarBrowseRows([item])
+  assert.ok(row)
+  assert.equal(row.detailId, 'catalog-chosen')
+  assert.equal(row.track.spotifyTrackId, chosenId)
+  assert.equal(
+    row.track.spotifyUrl,
+    `https://open.spotify.com/track/${chosenId}`,
+  )
+  assert.equal(row.track.spotifyAlbumId, '0000000000000000000094')
+  // Another source does not displace a catalog track that plays.
+  const [found] = similarBrowseRows([
+    LastfmSimilarItemSchema.parse({ ...item, spotifySource: 'spotify' }),
+  ])
+  assert.equal(found?.track.spotifyTrackId, catalogId)
+})

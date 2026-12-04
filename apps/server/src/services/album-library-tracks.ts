@@ -24,7 +24,10 @@ import type { db } from '@/lib/db'
 import { createStableId } from '@/lib/media-utils'
 import { measureCatalogWriteLock } from '@/lib/request-log'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
-import { isInteractiveSpotifyTrackSearchResponse } from '@/lib/spotify-interactive-search'
+import {
+  isInteractiveSpotifyTrackSearchResponse,
+  isLastfmSimilarSpotifySearchResponse,
+} from '@/lib/spotify-interactive-search'
 import {
   album,
   artist,
@@ -680,6 +683,7 @@ export function independentTrackData(
               union all select 1 from provider_reference r where r.media_item_id = ${id} ${otherReference}
               union all select 1 from provider_snapshot where media_item_id = ${id}
                 and (${isInteractiveSpotifyTrackSearchResponse}) is not true
+                and (${isLastfmSimilarSpotifySearchResponse}) is not true
                 ${movingSnapshotIds.length ? sql`and id <> all(${sql.param(movingSnapshotIds)}::text[])` : sql``}
               union all select 1 from provider_current_state where media_item_id = ${id}
               union all select 1 from scrape_job_item where media_item_id = ${id}

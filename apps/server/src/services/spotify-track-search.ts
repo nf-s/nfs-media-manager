@@ -24,11 +24,9 @@ import {
   SpotifyTrackSearchStatusInputSchema,
   SpotifyTrackSearchStatusSchema,
   spotifyInteractiveTrackSearchQuery,
-  type SpotifyTrackSearchCandidate,
   type SpotifyTrackSearchFreshness,
   type SpotifyTrackSearchInput,
 } from '@repo/schemas/spotify-track-search'
-import type { JsonValue } from '@repo/media-plugin-sdk'
 import { parseTrackNumberPrefix } from '@/lib/album-track-aliases'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { db } from '@/lib/db'
@@ -628,6 +626,15 @@ export async function searchSpotifyTrackInRequest(
             saved.candidates,
           )
         : undefined
+    const library = ids.size
+      ? await tx
+          .select({ id: mediaItem.id, inLibrary: mediaItem.inLibrary })
+          .from(mediaItem)
+          .where(inArray(mediaItem.id, [...ids.values()]))
+      : []
+    const membership = new Map(
+      library.map(({ id, inLibrary }) => [id, inLibrary]),
+    )
     return SpotifyInteractiveTrackSearchResultSchema.parse({
       ...saved,
       searchId,
@@ -638,104 +645,18 @@ export async function searchSpotifyTrackInRequest(
             automaticChangeId: match.automaticChangeId,
           }
         : {}),
-      candidates: await withCatalogTracks(tx, ids, saved.candidates),
+      candidates: saved.candidates.map((candidate) => {
+        const id = ids.get(candidate.spotifyTrackId)
+        return id
+          ? {
+              ...candidate,
+              catalogMediaItemId: id,
+              inLibrary: membership.get(id),
+            }
+          : candidate
+      }),
     })
   })
-}
-
-/**
- * Saves `normalizedData` on the stored response of a Spotify search made in
- * the request, and observes its results in the catalog for the track
- * `subjectId`. Returns the search's ID and time, and the catalog track of
- * each Spotify ID.
- */
-async function storeSpotifySearchInRequest(
-  tx: Transaction,
-  {
-    observations,
-    evidence,
-  }: Pick<
-    Awaited<ReturnType<typeof searchSpotifyTrackCandidatesInRequest>>,
-    'observations' | 'evidence'
-  >,
-  input: {
-    operation: string
-    subjectId: string
-    normalizedData: Record<string, JsonValue>
-  },
-) {
-  const searchId = evidence.snapshotId
-  await tx
-    .update(providerSnapshot)
-    .set({ normalizedData: input.normalizedData })
-    .where(eq(providerSnapshot.id, searchId))
-  const ids = await observeSpotifySearchResults(tx, observations, {
-    operation: input.operation,
-    key: searchId,
-    subjectKind: 'track',
-    subjectId: input.subjectId,
-    snapshotId: searchId,
-    observedAt: evidence.observedAt,
-  })
-  return { searchId, searchedAt: evidence.observedAt.toISOString(), ids }
-}
-
-/** The candidates with the catalog tracks they are and whether those are in the library. */
-async function withCatalogTracks(
-  tx: Transaction,
-  ids: Map<string, string>,
-  candidates: SpotifyTrackSearchCandidate[],
-) {
-  const library = ids.size
-    ? await tx
-        .select({ id: mediaItem.id, inLibrary: mediaItem.inLibrary })
-        .from(mediaItem)
-        .where(inArray(mediaItem.id, [...ids.values()]))
-    : []
-  const membership = new Map(
-    library.map(({ id, inLibrary }) => [id, inLibrary]),
-  )
-  return candidates.map((candidate) => {
-    const id = ids.get(candidate.spotifyTrackId)
-    return id
-      ? {
-          ...candidate,
-          catalogMediaItemId: id,
-          inLibrary: membership.get(id),
-        }
-      : candidate
-  })
-}
-
-/**
- * Saves `normalizedData` on the stored response of a Spotify search made in
- * the request and observes its results in the catalog, for the track
- * `subjectId`. Returns the search's ID and time, and the candidates with the
- * catalog tracks they are.
- */
-export async function saveSpotifySearchInRequest(
-  tx: Transaction,
-  search: Pick<
-    Awaited<ReturnType<typeof searchSpotifyTrackCandidatesInRequest>>,
-    'observations' | 'evidence'
-  >,
-  input: {
-    operation: string
-    subjectId: string
-    normalizedData: Record<string, JsonValue>
-    candidates: SpotifyTrackSearchCandidate[]
-  },
-) {
-  const { searchId, searchedAt, ids } = await storeSpotifySearchInRequest(
-    tx,
-    search,
-    input,
-  )
-  return {
-    searchId,
-    searchedAt,
-    candidates: await withCatalogTracks(tx, ids, input.candidates),
-  }
 }
 
 async function interactiveSearchHistory(trackId: string, userId: string) {
