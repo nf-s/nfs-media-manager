@@ -782,3 +782,150 @@ export async function revertMusicBrainzSeriesPassRun(
     collectionsKept,
   }
 }
+
+/** A member and the item its link must still name for a change to apply. */
+export type MusicBrainzSeriesMemberLinkKey = {
+  seriesId: string
+  relationId: number
+  itemId: string
+}
+
+/** The item a member row (alias `m`) links to, in the column of its type. */
+const linkedItem = sql`case
+  when m.entity_type in ('release', 'release_group') then m.album_id
+  when m.entity_type = 'recording' then m.local_track_id
+  when m.entity_type = 'artist' then m.local_artist_id
+  when m.entity_type = 'series' then m.member_series_id end`
+
+const LinkChangeSchema = z.array(
+  z.object({ history: z.number().int(), changed: z.number().int() }),
+)
+
+/**
+ * Writes the before-image of each keyed row (CTE `prior`) that still links
+ * its item and passes `eligible` to the run's history (`updated`; the first
+ * image of a row wins), then applies `change` to those rows. Returns the rows
+ * changed and history rows written.
+ */
+async function changeMemberLinks(
+  tx: Transaction,
+  runId: string,
+  rows: Record<string, string | number>[],
+  record: SQL,
+  change: { eligible: SQL; update: SQL },
+) {
+  let changed = 0
+  let historyRows = 0
+  for (const batch of chunks(rows)) {
+    const [result] = LinkChangeSchema.parse(
+      (
+        await tx.execute(sql`
+          with v as (select * from jsonb_to_recordset(${json(batch)}) as ${record}),
+          prior as (
+            select m.* from typed_series_member m
+            join v on v.series_id = m.series_id and v.relation_id = m.relation_id
+            where ${linkedItem} = v.item_id and ${change.eligible}),
+          history as (
+            insert into typed_series_member_history (changed_run_id, change, ${memberColumns})
+            select ${runId}, 'updated', ${memberColumns} from prior
+            where not ${insertedByRun(runId, sql`prior`)}
+            on conflict do nothing returning 1),
+          changed as (${change.update})
+          select (select count(*) from history)::integer as history,
+            (select count(*) from changed)::integer as changed`)
+      ).rows,
+    )
+    changed += result?.changed ?? 0
+    historyRows += result?.history ?? 0
+  }
+  return { changed, historyRows }
+}
+
+/**
+ * Clears the links of members under a run, each only while the row still
+ * links the given item: writes the row's before-image to the run's history,
+ * then sets the link column of the member's type and `link_basis` to null.
+ * `run_id` and `link_run_id` stay as they are, so `revert --run` writes the
+ * link back from the history row.
+ */
+export async function clearMusicBrainzSeriesMemberLinks(
+  tx: Transaction,
+  runId: string,
+  keys: readonly MusicBrainzSeriesMemberLinkKey[],
+) {
+  const { changed, historyRows } = await changeMemberLinks(
+    tx,
+    runId,
+    keys.map((key) => ({
+      series_id: key.seriesId,
+      relation_id: key.relationId,
+      item_id: key.itemId,
+    })),
+    sql`v(series_id text, relation_id integer, item_id text)`,
+    {
+      eligible: sql`true`,
+      update: sql`update typed_series_member m set
+        album_id = case when m.entity_type in ('release', 'release_group') then null else m.album_id end,
+        local_track_id = case when m.entity_type = 'recording' then null else m.local_track_id end,
+        local_artist_id = case when m.entity_type = 'artist' then null else m.local_artist_id end,
+        member_series_id = case when m.entity_type = 'series' then null else m.member_series_id end,
+        link_basis = null
+      from prior
+      where m.series_id = prior.series_id and m.relation_id = prior.relation_id
+      returning 1`,
+    },
+  )
+  return { cleared: changed, historyRows }
+}
+
+/** Clears one member's link under a run; see `clearMusicBrainzSeriesMemberLinks`. */
+export async function clearMusicBrainzSeriesMemberLink(
+  tx: Transaction,
+  runId: string,
+  key: MusicBrainzSeriesMemberLinkKey,
+) {
+  return clearMusicBrainzSeriesMemberLinks(tx, runId, [key])
+}
+
+/**
+ * Moves the links of track and artist members to another item under a run,
+ * each only while the row still links the given item and the new item
+ * exists: writes the row's before-image to the run's history, then sets the
+ * link, `link_basis` and `link_run_id` as a link the run set. `revert --run`
+ * clears it and writes the earlier link back from history.
+ */
+export async function moveMusicBrainzSeriesMemberLinks(
+  tx: Transaction,
+  runId: string,
+  moves: readonly (MusicBrainzSeriesMemberLinkKey & {
+    to: string
+    basis: 'recording' | 'artist'
+  })[],
+) {
+  const track = linkTargets.track.exists(sql`v.to_id`)
+  const artist = linkTargets.artist.exists(sql`v.to_id`)
+  const { changed, historyRows } = await changeMemberLinks(
+    tx,
+    runId,
+    moves.map((move) => ({
+      series_id: move.seriesId,
+      relation_id: move.relationId,
+      item_id: move.itemId,
+      to_id: move.to,
+      basis: move.basis,
+    })),
+    sql`v(series_id text, relation_id integer, item_id text, to_id text, basis text)`,
+    {
+      eligible: sql`((m.entity_type = 'recording' and ${track})
+        or (m.entity_type = 'artist' and ${artist}))`,
+      update: sql`update typed_series_member m set
+        local_track_id = case when m.entity_type = 'recording' then v.to_id else m.local_track_id end,
+        local_artist_id = case when m.entity_type = 'artist' then v.to_id else m.local_artist_id end,
+        link_basis = v.basis, link_run_id = ${runId}
+      from prior join v on v.series_id = prior.series_id and v.relation_id = prior.relation_id
+      where m.series_id = prior.series_id and m.relation_id = prior.relation_id
+      returning 1`,
+    },
+  )
+  return { moved: changed, historyRows }
+}

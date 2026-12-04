@@ -29,6 +29,7 @@ import {
   musicBrainzLocalReleaseGroupSql,
   musicBrainzLocalSharedRecordingSql,
 } from '@/services/musicbrainz-local/resolver-sql'
+import type { MusicBrainzIdPassRecordingFacts } from './held-mbid'
 
 const tables = {
   input: 'musicbrainz_id_pass_input',
@@ -346,6 +347,39 @@ export async function resolveMusicBrainzIdPass(
       `drop table if exists ${Object.values(tables).join(', ')}`,
     )
   }
+}
+
+const recordingFactRows = z.array(
+  z.object({
+    mbid: MusicBrainzIdSchema,
+    name: z.string(),
+    comment: z.string(),
+    length: z.number().int().nullable(),
+  }),
+)
+
+/** Name, disambiguation and length of each recording, by MBID. */
+export async function readMusicBrainzIdPassRecordingFacts(
+  session: MusicBrainzLocalDatabase,
+  mbids: readonly string[],
+): Promise<Map<string, MusicBrainzIdPassRecordingFacts>> {
+  if (mbids.length === 0) return new Map()
+  const rows = recordingFactRows.parse(
+    (
+      await session.query(
+        `select r.gid::text as mbid, r.name::text as name,
+          r.comment::text as comment, r.length
+        from musicbrainz.recording r where r.gid = any($1::uuid[])`,
+        [[...new Set(mbids)]],
+      )
+    ).rows,
+  )
+  return new Map(
+    rows.map((row) => [
+      row.mbid,
+      { name: row.name, comment: row.comment, length: row.length },
+    ]),
+  )
 }
 
 function assemble(

@@ -47,6 +47,31 @@ Artists are never identified by name alone: a shared name cannot establish ident
 
 An unresolved item gets no evidence and no selection.
 
+### Held MusicBrainz IDs
+
+With `--held-mbid`, a track or artist left `ambiguous-id` or `ids-disagree` can be identified by a MusicBrainz ID it already holds from one of these sources (`held-mbid.ts`, read by `readMusicBrainzIdPassHeldMbids`):
+
+| Source             | What the library holds                                                                                                                        | Narrows                                                                               |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `sonovault`        | A verified Sonovault `musicbrainz-recording` reference whose lookup was keyed by the track's own Spotify track ID (`sonovault_track_lookup`). | Always.                                                                               |
+| `lastfm-scrobble`  | The recording MBID every Last.fm scrobble of the track carries.                                                                               | Only when no other recording the track's IDs reach fits it and is marked differently. |
+| `lastfm-reference` | An accepted Last.fm `recording-mbid` reference.                                                                                               | As `lastfm-scrobble`.                                                                 |
+| `lastfm-artist`    | The MusicBrainz ID of the artist's Last.fm catalog identity or current Last.fm profile.                                                       | Always, when it is among the artists the other IDs reach.                             |
+
+The held MBID must match an entity, every MusicBrainz ID of that kind the item holds must lead to that same entity, and that entity must be among those the item's other IDs reach. The item is then identified with it: basis `id`, match method `held-mbid`, and the held MBID with its `source` as `match_input`; evidence and working IDs follow as for any identified item. When several sources hold a track's MBID, the strongest decides and is recorded: Sonovault, then a Last.fm reference, then scrobbles.
+
+A recording fits a track when its name without qualifiers equals the track's title without qualifiers and the lengths differ by at most 5 seconds (or either is unknown). A Last.fm MBID may pick among unmarked duplicates (same name and disambiguation) or against recordings that do not fit, but not between versions marked differently, such as explicit and clean, mono and stereo, a remaster, an edit or a DJ-mix part.
+
+Items the rule leaves unresolved keep their reason and are counted under the rule's own:
+
+| Refusal                     | Meaning                                                                                    |
+| --------------------------- | ------------------------------------------------------------------------------------------ |
+| `held-mbids-disagree`       | The MusicBrainz IDs of that kind the item holds lead to different entities.                |
+| `held-mbid-contradicted`    | The held MBID is not among the entities the other IDs reach. It never identifies anything. |
+| `held-mbid-version-unclear` | A Last.fm MBID, and another recording that fits the track is marked differently.           |
+
+Albums are not affected. Without the flag, decisions, writes and the report are as before.
+
 ## Candidates
 
 The candidates of an identified entity are (`musicBrainzLocalIdCandidateSql`):
@@ -108,23 +133,23 @@ The earlier row is not left in place with `superseded: true`, because several re
 
 One row per item and distinct candidate (service, kind, value and supplying entity) of an identified item, for albums, tracks and artists alike. Migration `apps/server/drizzle/0099_musicbrainz_local_identity.sql`.
 
-| Column                       | Meaning                                                                                                       |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `id`                         | Stable ID from the item and the candidate, so another run inserts nothing for the same pair.                  |
-| `run_id`                     | The run that first stored the row.                                                                            |
-| `job_id`                     | The window's job; set to null when the job is deleted.                                                        |
-| `item_kind`                  | `album`, `artist` or `track`.                                                                                 |
-| `media_item_id`, `artist_id` | The item; exactly one is set. The row is deleted with its item.                                               |
-| `export_name`                | The MusicBrainz export the local database was built from.                                                     |
-| `basis`                      | `id`, `name` or `name-fallback`.                                                                              |
-| `match_method`               | The resolver's method for the identifying match, such as `external-id` or `mbid-redirect`.                    |
-| `match_input`                | The item's identity that matched (`service`, `kind`, `value`); null for a name match.                         |
-| `entity_type`, `entity_mbid` | The entity the item is identified with: a release group, artist or recording.                                 |
-| `service`, `kind`, `value`   | The candidate ID.                                                                                             |
-| `source_type`, `source_mbid` | The entity that carries the ID: the identified entity or, for an album, one of its releases.                  |
-| `link_type`                  | The MusicBrainz relationship type; null for an MBID, ISRC or barcode; `musicbrainz-core spotify-album` above. |
-| `ended`                      | Whether the relationship has ended.                                                                           |
-| `created_at`                 | When the row was stored.                                                                                      |
+| Column                       | Meaning                                                                                                                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                         | Stable ID from the item and the candidate, so another run inserts nothing for the same pair.                                                            |
+| `run_id`                     | The run that first stored the row.                                                                                                                      |
+| `job_id`                     | The window's job; set to null when the job is deleted.                                                                                                  |
+| `item_kind`                  | `album`, `artist` or `track`.                                                                                                                           |
+| `media_item_id`, `artist_id` | The item; exactly one is set. The row is deleted with its item.                                                                                         |
+| `export_name`                | The MusicBrainz export the local database was built from.                                                                                               |
+| `basis`                      | `id`, `name` or `name-fallback`.                                                                                                                        |
+| `match_method`               | The resolver's method for the identifying match, such as `external-id` or `mbid-redirect`; `held-mbid` for the [held-MBID rule](#held-musicbrainz-ids). |
+| `match_input`                | The item's identity that matched (`service`, `kind`, `value`, and `source` for the held-MBID rule); null for a name match.                              |
+| `entity_type`, `entity_mbid` | The entity the item is identified with: a release group, artist or recording.                                                                           |
+| `service`, `kind`, `value`   | The candidate ID.                                                                                                                                       |
+| `source_type`, `source_mbid` | The entity that carries the ID: the identified entity or, for an album, one of its releases.                                                            |
+| `link_type`                  | The MusicBrainz relationship type; null for an MBID, ISRC or barcode; `musicbrainz-core spotify-album` above.                                           |
+| `ended`                      | Whether the relationship has ended.                                                                                                                     |
+| `created_at`                 | When the row was stored.                                                                                                                                |
 
 Unique on (item, `service`, `kind`, `value`, `source_mbid`); indexed on `run_id` and on (`service`, `kind`, `value`).
 
@@ -240,6 +265,7 @@ It needs the app database configured as for other server commands and `MUSICBRAI
 | `--kinds <list>`  | `album,artist,track` | Kinds to pass over, in this order.                                                            |
 | `--window <n>`    | `5000`               | Items per window, at most 20000.                                                              |
 | `--name-fallback` | off                  | Accept an exact, unique name match for an album or track whose IDs MusicBrainz does not know. |
+| `--held-mbid`     | off                  | Apply the [held-MBID rule](#held-musicbrainz-ids) to ambiguous tracks and artists.            |
 | `--limit <n>`     | none                 | Stop after `n` items of each kind, for a small trial.                                         |
 
 Run IDs may contain letters, digits, `.`, `_` and `-`. `--report` is only for `plan`, and its file must not already exist.
@@ -250,6 +276,16 @@ Run IDs may contain letters, digits, `.`, `_` and `-`. `--report` is only for `p
 2. Apply the migration that creates `musicbrainz_local_identity` (`corepack pnpm --filter @repo/server migrate`) before `apply`.
 3. Run `apply --run <id>`, first with a small `--limit` if you want a trial, then without it. Re-running `apply` with the same run ID goes through every window again and writes only what is missing.
 4. Check with `status --run <id>`.
+
+A run with the held-MBID rule, restricted to the kinds it affects, and its undo:
+
+```sh
+corepack pnpm --filter @repo/server musicbrainz-local:id-pass plan --kinds track,artist --held-mbid --report /tmp/held-mbid-plan.json
+corepack pnpm --filter @repo/server musicbrainz-local:id-pass apply --run held-mbid-2026-12-05 --kinds track,artist --held-mbid
+corepack pnpm --filter @repo/server musicbrainz-local:id-pass revert --run held-mbid-2026-12-05 --confirm
+```
+
+The revert removes the run's evidence and working IDs as for any run.
 
 `apply` runs on the machine that has the local database. Each window is a real task job (`musicbrainz-local-id-pass`, provider `musicbrainz`) that runs in-process in the command, as a [job run in the request](job-worker.md#jobs-run-in-the-request): it is inserted running, planned and written before the next window starts, and its row is the window's record. The job is refused when `MUSICBRAINZ_LOCAL_DATABASE_URL` is unset, the runtime is not Node, or MusicBrainz is halted or cooling down. The paired local worker is an HTTP proxy without database access, so it cannot carry the pass, and the hosted runtime has no local database.
 
@@ -294,6 +330,7 @@ Most app writers insert references with `on conflict do nothing`. When the app r
 | `releaseGroups`          | Release groups identified for both an owned album and shadows, and groups identified for several owned albums.                                                                                                                                 |
 | `coreSpotifyAlbums`      | Albums with `musicbrainz-core`/`spotify-album` rows, the number of rows, and albums that gain a Spotify album ID from one.                                                                                                                     |
 | `writes`                 | Predicted evidence rows, working IDs and native columns. `apply` can write fewer after its checks in the transaction.                                                                                                                          |
+| `heldMbid`               | With `--held-mbid` only: per kind and source, items the rule identified, and per refusal a count and up to 20 item IDs.                                                                                                                        |
 | `elapsedMs`              | Time the plan took.                                                                                                                                                                                                                            |
 
 Counts are complete; each example list keeps at most 20 items. Unless stated, counts are split into `owned` and `shadow`.
@@ -304,4 +341,6 @@ Counts are complete; each example list keeps at most 20 items. Unless stated, co
 - `apps/server/integration/musicbrainz-id-pass-resolve.integration.ts`: the resolver against the synthetic local database fixture.
 - `apps/server/integration/musicbrainz-local-identities.integration.ts`: the read route on synthetic albums (release-level links of an album known only by its release group, two candidates decided at different steps, an ended link).
 - `apps/server/src/lib/external-id-url.test.ts`: every address `externalIdUrl` builds parses back to the same ID; `apps/web/utils/media-browse-links.test.ts`: the header links for working IDs.
+- `apps/server/src/services/musicbrainz-id-pass/held-mbid.test.ts`: the held-MBID rule for each source and refusal, and decisions without the flag.
+- `apps/server/integration/musicbrainz-id-pass-held-mbid.integration.ts`: the rule on synthetic library rows (a Sonovault reference keyed by Spotify ID and one keyed by ISRC, scrobbles among duplicates, a marked version and a contradicted MBID, a Last.fm artist profile), the dry run with and without the flag, and an apply through jobs that its revert undoes exactly.
 - `apps/server/integration/musicbrainz-id-pass.integration.ts`: dry run, writes, lookups reading written IDs, a second run, revert, the task job, replacement, reverting a replacing run and the run it replaced, and IDs kept because the library also holds them.

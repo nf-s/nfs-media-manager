@@ -1,6 +1,5 @@
 import type {
   MusicBrainzIdPassBasis,
-  MusicBrainzIdPassDecision,
   MusicBrainzIdPassItem,
   MusicBrainzIdPassItemKind,
   MusicBrainzIdPassResolution,
@@ -9,8 +8,13 @@ import type {
   MusicBrainzIdPassStep,
   MusicBrainzIdPassUnresolved,
 } from '@repo/schemas/musicbrainz-id-pass'
+import type {
+  MusicBrainzIdPassHeldMbidRefusal,
+  MusicBrainzIdPassHeldMbidSource,
+} from './held-mbid'
 import { isWorkingIdPair, writesWorkingId } from './persist'
 import { coreSpotifyAlbumLinkType, type MusicBrainzIdPassPlan } from './plan'
+import type { MusicBrainzIdPassDecided } from './selection'
 
 /** Examples kept per list. Counts are always complete. */
 const exampleLimit = 20
@@ -82,6 +86,18 @@ function selectionTotals() {
   }
 }
 
+/** What the held-MBID rule did for one kind and source. */
+function heldMbidTotals() {
+  return {
+    identified: 0,
+    refused: {
+      'held-mbids-disagree': examples<string>(),
+      'held-mbid-contradicted': examples<string>(),
+      'held-mbid-version-unclear': examples<string>(),
+    } satisfies Record<MusicBrainzIdPassHeldMbidRefusal, Examples<string>>,
+  }
+}
+
 const sorted = <Value>(map: Map<string, Value>) =>
   Object.fromEntries(
     [...map].sort(([left], [right]) =>
@@ -105,9 +121,12 @@ const identityText = (value: {
 /**
  * Collects a dry run or an apply window by window into a JSON report. Memory
  * stays bounded: counts, capped example lists and one map from release group
- * to album IDs.
+ * to album IDs. With `heldMbid`, the report adds what the held-MBID rule
+ * identified and refused per kind and source, with example item IDs.
  */
-export function createMusicBrainzIdPassReport() {
+export function createMusicBrainzIdPassReport(
+  options: { heldMbid: boolean } = { heldMbid: false },
+) {
   let exportName: string | null = null
   const kinds = new Map<
     MusicBrainzIdPassItemKind,
@@ -132,12 +151,32 @@ export function createMusicBrainzIdPassReport() {
   const groups = new Map<string, { owned: string[]; shadow: string[] }>()
   const core = { rows: 0, albums: 0, albumsGainingSpotifyId: 0 }
   const writes = { evidenceRows: 0, workingIds: 0, nativeColumns: 0 }
+  type HeldMbidSources = Map<
+    MusicBrainzIdPassHeldMbidSource,
+    ReturnType<typeof heldMbidTotals>
+  >
+  const heldMbid = new Map<string, HeldMbidSources>()
+
+  function addHeldMbid(
+    item: MusicBrainzIdPassItem,
+    decision: MusicBrainzIdPassDecided,
+  ) {
+    const outcome = decision.heldMbid
+    if (!outcome) return
+    const sources: HeldMbidSources = heldMbid.get(item.kind) ?? new Map()
+    heldMbid.set(item.kind, sources)
+    const totals = sources.get(outcome.source) ?? heldMbidTotals()
+    sources.set(outcome.source, totals)
+    if (outcome.outcome === 'identified') totals.identified += 1
+    else record(totals.refused[outcome.reason], () => item.id)
+  }
 
   function addDecision(
     item: MusicBrainzIdPassItem,
     resolution: MusicBrainzIdPassResolution | undefined,
-    decision: MusicBrainzIdPassDecision,
+    decision: MusicBrainzIdPassDecided,
   ) {
+    addHeldMbid(item, decision)
     const totals = kinds.get(item.kind) ?? kindTotals()
     kinds.set(item.kind, totals)
     totals.items += 1
@@ -348,6 +387,16 @@ export function createMusicBrainzIdPassReport() {
         releaseGroups: { shadowAndOwned: shared, severalOwned: owned },
         coreSpotifyAlbums: core,
         writes,
+        ...(options.heldMbid
+          ? {
+              heldMbid: Object.fromEntries(
+                [...heldMbid].map(([kind, sources]) => [
+                  kind,
+                  Object.fromEntries(sources),
+                ]),
+              ),
+            }
+          : {}),
       }
     },
   }

@@ -182,6 +182,37 @@ export function musicBrainzSeriesIdentifiedSql(
     group by basis, mbid, id`
 }
 
+/**
+ * Whether item `id` is identified with any MBID of the kind a link of
+ * `target` uses, by the rules of `musicBrainzSeriesIdentifiedSql`: an album
+ * with a release group or release, a track with a recording, an artist with
+ * an artist.
+ */
+export function musicBrainzSeriesHoldsIdentitySql(
+  target: 'album' | 'track' | 'artist',
+  id: SQL,
+) {
+  const evidence = (itemKind: string, kinds: SQL, item: SQL) =>
+    sql`exists (select from musicbrainz_local_identity i
+      where ${item} = ${id} and i.service = 'musicbrainz' and i.kind in ${kinds}
+        and i.item_kind = ${itemKind} and i.entity_mbid = i.value)`
+  const reference = (types: SQL) =>
+    sql`exists (select from provider_reference r
+      where r.media_item_id = ${id} and r.provider = 'musicbrainz'
+        and r.reference_type in ${types} and ${accepted(sql`r.metadata`)} and ${unmarked})`
+  if (target === 'album')
+    return sql`(exists (select from media_item item where item.id = ${id}
+        and item.media_type = 'album' and item.metadata->>'legacyHidden' is distinct from 'true')
+      and (${evidence('album', sql`('release-group')`, sql`i.media_item_id`)}
+        or ${reference(sql`('release-group', 'release')`)}))`
+  if (target === 'track')
+    return sql`(${evidence('track', sql`('recording')`, sql`i.media_item_id`)}
+      or ${reference(sql`('recording')`)})`
+  return sql`exists (select from artist a where a.id = ${id} and a.merged_into_id is null
+    and (${evidence('artist', sql`('artist')`, sql`i.artist_id`)}
+      or (a.catalog_provider = 'musicbrainz' and a.catalog_external_id is not null)))`
+}
+
 /** A relation of one `mbid` column, for `musicBrainzSeriesIdentifiedSql`. */
 export const mbidList = (values: Iterable<string>) =>
   sql`select unnest(${sql.param([...new Set(values)])}::text[]) as mbid`

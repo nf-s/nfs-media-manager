@@ -26,6 +26,7 @@ Options:
   --kinds album,artist,track      kinds to pass over, in this order (default: all)
   --window <n>                    items per window (default 5000)
   --name-fallback                 accept a unique exact name when MusicBrainz knows none of an item's IDs
+  --held-mbid                     identify an ambiguous track or artist by a MusicBrainz ID it holds from Sonovault or Last.fm
   --limit <n>                     stop after n items of each kind`
 
 const ArgsSchema = z.object({
@@ -39,6 +40,7 @@ const ArgsSchema = z.object({
     .pipe(z.array(MusicBrainzIdPassItemKindSchema).min(1)),
   window: z.coerce.number().pipe(MusicBrainzIdPassWindowSchema.shape.limit),
   nameFallback: z.boolean(),
+  heldMbid: z.boolean(),
   limit: z.coerce.number().int().positive().optional(),
   report: z.string().min(1).optional(),
   confirm: z.boolean(),
@@ -53,6 +55,7 @@ function readArgs() {
       kinds: { type: 'string', default: 'album,artist,track' },
       window: { type: 'string', default: '5000' },
       'name-fallback': { type: 'boolean', default: false },
+      'held-mbid': { type: 'boolean', default: false },
       limit: { type: 'string' },
       report: { type: 'string' },
       confirm: { type: 'boolean', default: false },
@@ -64,6 +67,7 @@ function readArgs() {
     kinds: values.kinds,
     window: values.window,
     nameFallback: values['name-fallback'],
+    heldMbid: values['held-mbid'],
     limit: values.limit,
     report: values.report,
     confirm: values.confirm,
@@ -108,7 +112,7 @@ async function plan(args: Args) {
     ? await open(resolve(args.report), 'wx', 0o600)
     : undefined
   const session = await openMusicBrainzIdPassSession(localDatabaseUrl())
-  const report = createMusicBrainzIdPassReport()
+  const report = createMusicBrainzIdPassReport({ heldMbid: args.heldMbid })
   const started = performance.now()
   try {
     await db.transaction(async (tx) => {
@@ -123,6 +127,7 @@ async function plan(args: Args) {
             after,
             limit,
             nameFallback: args.nameFallback,
+            heldMbid: args.heldMbid,
           })
           report.add(planned)
           return { items: planned.items.length, next: planned.next }
@@ -146,6 +151,7 @@ async function plan(args: Args) {
         ]),
       ),
       writes: result.writes,
+      ...(result.heldMbid ? { heldMbid: result.heldMbid } : {}),
       report: args.report ?? null,
     }
   } finally {
@@ -189,6 +195,7 @@ async function apply(args: Args, runId: string) {
           after,
           limit,
           nameFallback: args.nameFallback,
+          ...(args.heldMbid ? { heldMbid: true } : {}),
           batchId: runId,
         },
       })

@@ -120,7 +120,7 @@ After the local database is rebuilt from a newer export, `apply` with a new run 
 
 A second `apply` of the same export, with the same or a new run ID, writes nothing.
 
-The pass replaces the earlier import scripts as the writer of `musicbrainz_series`, `musicbrainz_series_relationship` and `typed_series_member`. Do not run `apps/server/scripts/import-series-directory.ts` on a database that has migration 0100: it deletes and reloads `musicbrainz_series`, and the member rows are deleted with their series.
+The pass is the only writer of `musicbrainz_series`, `musicbrainz_series_relationship` and `typed_series_member`. The earlier import scripts, which deleted and reloaded these tables, no longer exist. Links they set carry no `link_run_id`; [relink](#relinking-links-set-before-the-pass) checks them.
 
 ## Reverting a run
 
@@ -140,6 +140,33 @@ Limits:
 
 To go back over several runs, revert them newest first. Without `--confirm`, `revert` runs the same revert inside a savepoint, rolls it back and prints the counts it would have.
 
+## Relinking links set before the pass
+
+The earlier importer linked members by MBIDs the library holds from sources the pass does not count as identity, such as Last.fm scrobbles or a Sonovault recording reference. `relink` checks every track and artist link with `link_run_id` null whose item has no pass identity for the member's MBID (the links `verify` counts under `unverifiablePrePass`). Album links are not checked.
+
+It reads the item's own IDs the way the [ID pass](musicbrainz-id-pass.md) does, leaves out its MusicBrainz IDs, and resolves the rest on the local database: a track's ISRCs and service track IDs reach recordings, an artist's service artist IDs reach artists. Then, per link:
+
+| Class        | When                                                                                   | `apply`                                                                                                     |
+| ------------ | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `cleared`    | The item's IDs reach entities and none is the member's: the link is contradicted.      | Sets the link column and `link_basis` to null. `run_id` and `link_run_id` stay.                             |
+| `moved`      | As `cleared`, and another item is identified with the member's MBID.                   | Links that item, chosen as the pass chooses, with `link_basis` as the pass sets it and `link_run_id` = run. |
+| `consistent` | The member's entity is among those the item's IDs reach.                               | Nothing.                                                                                                    |
+| `no-ids`     | The item holds no ID other than MusicBrainz IDs, or MusicBrainz knows none of its IDs. | Nothing.                                                                                                    |
+
+Each cleared or moved row gets its before-image in `typed_series_member_history` under the run (`updated`), so `revert --run <id> --confirm` restores it exactly: it clears the moved links, then writes back each before-image, with the old link and `link_run_id` null. A row is changed only while it still links the item the plan saw.
+
+`relink plan` reads the app database in a read-only transaction and writes nothing; the resolver's temporary tables are on the local database. It prints, per kind, the links in each class, the history rows an apply writes and up to 20 example keys per class as `series/relationship → item` (`→ new item` for a move). `relink apply --run <id>` plans and writes in one transaction and prints the same with `written`. It needs a new run ID and refuses one that already names rows. For example:
+
+```sh
+corepack pnpm --filter @repo/server musicbrainz-local:series-pass relink plan
+corepack pnpm --filter @repo/server musicbrainz-local:series-pass relink apply --run relink-2026-12-05
+corepack pnpm --filter @repo/server musicbrainz-local:series-pass revert --run relink-2026-12-05 --confirm
+```
+
+A later `apply` does not link a cleared member again unless an item comes to be identified with its MBID.
+
+`clearMusicBrainzSeriesMemberLink` in `persist.ts` clears one member's link the same way, with a history row under a run, for an Undo of a single link.
+
 ## Command
 
 ```sh
@@ -155,6 +182,8 @@ It needs the app database configured as for other server commands and `MUSICBRAI
 | `status --run <id>`             | Counts the run's jobs by status, the members it inserted or last changed, its links by member type and basis, its history rows by change, its change-log rows by kind and change, and its collections and collection items.                                 |
 | `revert --run <id> [--confirm]` | Without `--confirm`, counts what the revert would change and rolls back. With it, reverts the run and prints the counts.                                                                                                                                    |
 | `verify`                        | Compares the app database with the whole local database (below). Exits with status 1 when the result is not `ok`.                                                                                                                                           |
+| `relink plan`                   | Dry run of [relink](#relinking-links-set-before-the-pass): counts and examples, nothing written.                                                                                                                                                            |
+| `relink apply --run <id>`       | Clears or moves contradicted links set before the pass under a new run. `revert --run <id>` undoes it.                                                                                                                                                      |
 
 | Option         | Default | Meaning                             |
 | -------------- | ------- | ----------------------------------- |
@@ -196,17 +225,20 @@ Each window is a task job `musicbrainz-local-series-pass`, provider `musicbrainz
 
 `verify` reads every series, relationship and member from the local database into temporary tables in the app database and compares them row for row. It writes nothing else.
 
-| Check                            | Compares                                                                                                                                      |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `series`                         | ID, type ID, member type, ordering and name, in both directions (`sourceOnly`, `storedOnly`).                                                 |
-| `relationships`                  | ID, source, target, type ID, link order, number and `ended`, in both directions.                                                              |
-| `members`                        | Series, relationship ID, member type and MBID, position, link order, number and `ended`, in both directions.                                  |
-| `links.disagreeWithIdentity`     | Album, track and artist links whose item is not identified with the member's MBID (for an album: the release, or the member's release group). |
-| `links.linkableUnlinked`         | Members without a link although an item, not vetoed, is identified with their MBID, and `series` members whose series is stored.              |
-| `collections.missingItems`       | Linked albums of an album series that are not in the series' collection.                                                                      |
-| `collections.itemsWithoutMember` | Collection items that no member links to. Reported only.                                                                                      |
+| Check                            | Compares                                                                                                                                                                 |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `series`                         | ID, type ID, member type, ordering and name, in both directions (`sourceOnly`, `storedOnly`).                                                                            |
+| `relationships`                  | ID, source, target, type ID, link order, number and `ended`, in both directions.                                                                                         |
+| `members`                        | Series, relationship ID, member type and MBID, position, link order, number and `ended`, in both directions.                                                             |
+| `links.disagreeWithIdentity`     | Album, track and artist links whose item is not identified with the member's MBID (for an album: the release, or the member's release group). The sum of the next three. |
+| `links.conflicting`              | Of those, links whose item is identified with another MBID of that kind.                                                                                                 |
+| `links.unverifiable`             | Links a run of the pass set (`link_run_id` not null) whose item is identified with no MBID of that kind.                                                                 |
+| `links.unverifiablePrePass`      | Links set before the pass (`link_run_id` null) whose item is identified with no MBID of that kind. Reported only.                                                        |
+| `links.linkableUnlinked`         | Members without a link although an item, not vetoed, is identified with their MBID, and `series` members whose series is stored.                                         |
+| `collections.missingItems`       | Linked albums of an album series that are not in the series' collection.                                                                                                 |
+| `collections.itemsWithoutMember` | Collection items that no member links to. Reported only.                                                                                                                 |
 
-Each check gives a count, counts by group and up to 20 examples. `ok` is true when every check except `itemsWithoutMember` is empty.
+Each check gives a count, counts by group and up to 20 examples. `ok` is true when every check is empty except `disagreeWithIdentity`, `unverifiablePrePass` and `itemsWithoutMember`. Only the retired importer set links without a run, so `unverifiablePrePass` can only fall; relink clears the contradicted ones.
 
 ## Querying the model
 
@@ -246,4 +278,5 @@ where mine.album_id = 'album-example';
 ## Tests
 
 - `apps/server/src/services/musicbrainz-series-pass/links.test.ts`: the link rules.
+- `apps/server/integration/musicbrainz-series-relink.integration.ts`: relink's classes (contradicted track and artist, a link moved to the item identified with the MBID, consistent and no-ID links left), a dry run that writes nothing, apply and revert back to the same rows, a used run ID refused, clearing one member's link, and `verify`'s three link counts and `ok`.
 - `apps/server/integration/musicbrainz-series-pass.integration.ts`: a dry run before and after migration 0100, an apply in several windows that writes what the plan predicted, a second apply, `verify`, links in the link order, a kept link that disagrees, an album linked by a later run, a newer export and its revert, reverting every run back to the rows an earlier import left, and `--limit`.

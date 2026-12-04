@@ -20,6 +20,11 @@ import {
   eachMusicBrainzSeriesPassWindow,
   planMusicBrainzSeriesPassWindow,
 } from '@/services/musicbrainz-series-pass/plan'
+import {
+  applyMusicBrainzSeriesRelink,
+  planMusicBrainzSeriesRelink,
+  summarizeMusicBrainzSeriesRelink,
+} from '@/services/musicbrainz-series-pass/relink'
 import { createMusicBrainzSeriesPassReport } from '@/services/musicbrainz-series-pass/report'
 import { openMusicBrainzSeriesPassSession } from '@/services/musicbrainz-series-pass/task'
 import { verifyMusicBrainzSeriesPass } from '@/services/musicbrainz-series-pass/verify'
@@ -30,12 +35,15 @@ const usage = `Usage: pnpm --filter @repo/server musicbrainz-local:series-pass <
   status --run <id>               the run's jobs, rows, links, history and change log
   revert --run <id> [--confirm]   restores the state before the run; without --confirm, counts what it would change
   verify                          compares every series, relationship and member with the local database
+  relink plan                     dry run: links set before the pass that the item's own IDs contradict
+  relink apply --run <id>         clears or moves those links under a new run; revert --run undoes it
 Options:
   --window <n>                    series per window (default 1000, max 5000)
   --limit <n>                     stop after n series`
 
 const ArgsSchema = z.object({
-  command: z.enum(['plan', 'apply', 'status', 'revert', 'verify']),
+  command: z.enum(['plan', 'apply', 'status', 'revert', 'verify', 'relink']),
+  mode: z.enum(['plan', 'apply']).optional(),
   run: MusicBrainzSeriesPassWindowSchema.shape.runId
     .regex(/^[A-Za-z0-9._-]+$/)
     .optional(),
@@ -59,14 +67,20 @@ function readArgs() {
   })
   const args = ArgsSchema.parse({
     command: positionals[0],
+    mode: positionals[0] === 'relink' ? positionals[1] : undefined,
     run: values.run,
     window: values.window,
     limit: values.limit,
     report: values.report,
     confirm: values.confirm,
   })
-  if (args.command !== 'plan' && args.command !== 'verify' && !args.run)
-    throw new Error(`${args.command} needs --run <id>`)
+  if (args.command === 'relink' && !args.mode)
+    throw new Error('relink needs plan or apply')
+  const needsRun =
+    args.command === 'relink'
+      ? args.mode === 'apply'
+      : args.command !== 'plan' && args.command !== 'verify'
+  if (needsRun && !args.run) throw new Error(`${args.command} needs --run <id>`)
   if (args.command !== 'plan' && args.report)
     throw new Error('--report is only for plan')
   return args
@@ -224,6 +238,39 @@ async function verify() {
   }
 }
 
+/** Relink's dry run, in a read-only transaction. */
+async function relinkPlan() {
+  const session = await openMusicBrainzSeriesPassSession(localDatabaseUrl())
+  const started = performance.now()
+  try {
+    const planned = await db.transaction(async (tx) => {
+      await tx.execute(
+        sql`set transaction isolation level repeatable read, read only`,
+      )
+      return planMusicBrainzSeriesRelink(tx, session)
+    })
+    return {
+      ...summarizeMusicBrainzSeriesRelink(planned),
+      elapsedMs: Math.round(performance.now() - started),
+    }
+  } finally {
+    await session.end()
+  }
+}
+
+/** Relink in one transaction under a new run. */
+async function relinkApply(runId: string) {
+  const session = await openMusicBrainzSeriesPassSession(localDatabaseUrl())
+  try {
+    const { plan: planned, written } = await db.transaction((tx) =>
+      applyMusicBrainzSeriesRelink(tx, session, runId),
+    )
+    return { runId, ...summarizeMusicBrainzSeriesRelink(planned), written }
+  } finally {
+    await session.end()
+  }
+}
+
 async function main() {
   const args = readArgs()
   try {
@@ -232,13 +279,17 @@ async function main() {
         ? await plan(args)
         : args.command === 'verify'
           ? await verify()
-          : args.command === 'apply' && args.run
-            ? await apply(args, args.run)
-            : args.command === 'status' && args.run
-              ? await status(args.run)
-              : args.run
-                ? await revert(args.run, args.confirm)
-                : null
+          : args.command === 'relink'
+            ? args.mode === 'apply' && args.run
+              ? await relinkApply(args.run)
+              : await relinkPlan()
+            : args.command === 'apply' && args.run
+              ? await apply(args, args.run)
+              : args.command === 'status' && args.run
+                ? await status(args.run)
+                : args.run
+                  ? await revert(args.run, args.confirm)
+                  : null
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
   } finally {
     await db.$client.end()

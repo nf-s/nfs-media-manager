@@ -3,7 +3,6 @@ import { z } from 'zod'
 import { JsonValueSchema, type JsonValue } from '@repo/media-plugin-sdk'
 import type {
   MusicBrainzIdPassCandidate,
-  MusicBrainzIdPassDecision,
   MusicBrainzIdPassItemKind,
   MusicBrainzIdPassSelection,
 } from '@repo/schemas/musicbrainz-id-pass'
@@ -21,6 +20,8 @@ import {
   readHeldIdentities,
   referenceIdentity,
 } from './library'
+import { musicBrainzIdPassHeldMbidMethod } from './held-mbid'
+import type { MusicBrainzIdPassDecided } from './selection'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
@@ -349,9 +350,19 @@ async function restoreSuperseded(
   return { references, columns }
 }
 
+/**
+ * The match method stored for a decision: `held-mbid` when that rule
+ * identified the item, else the resolver's method of its identity.
+ */
+function matchMethod(decision: MusicBrainzIdPassDecided) {
+  return decision.heldMbid?.outcome === 'identified'
+    ? musicBrainzIdPassHeldMbidMethod
+    : (decision.identity?.method ?? null)
+}
+
 function referenceMetadata(
   run: MusicBrainzIdPassRun,
-  decision: MusicBrainzIdPassDecision,
+  decision: MusicBrainzIdPassDecided,
   selection: MusicBrainzIdPassSelection,
   supersedes: Superseded[] = [],
 ): Record<string, JsonValue> {
@@ -363,7 +374,7 @@ function referenceMetadata(
       jobId: run.jobId,
       exportName: run.exportName,
       basis: decision.basis,
-      method: decision.identity?.method ?? null,
+      method: matchMethod(decision),
       entity: entity
         ? { entityType: entity.entityType, mbid: entity.mbid }
         : null,
@@ -384,7 +395,7 @@ function referenceMetadata(
 
 /** One evidence row per distinct candidate of each identified item. */
 function evidenceRows(
-  decisions: readonly MusicBrainzIdPassDecision[],
+  decisions: readonly MusicBrainzIdPassDecided[],
   run: MusicBrainzIdPassRun,
 ) {
   return decisions.flatMap((decision) => {
@@ -415,8 +426,12 @@ function evidenceRows(
             artistId: decision.kind === 'artist' ? decision.id : null,
             exportName: run.exportName,
             basis,
-            matchMethod: identity.method,
-            matchInput: identity.input,
+            matchMethod: matchMethod(decision) ?? identity.method,
+            // The held-MBID rule records which source held the MBID.
+            matchInput:
+              identity.input && decision.heldMbid?.outcome === 'identified'
+                ? { ...identity.input, source: decision.heldMbid.source }
+                : identity.input,
             entityType: identity.target.entityType,
             entityMbid: identity.target.mbid,
             service: candidate.service,
@@ -434,7 +449,7 @@ function evidenceRows(
 }
 
 type Write = {
-  decision: MusicBrainzIdPassDecision
+  decision: MusicBrainzIdPassDecided
   selection: MusicBrainzIdPassSelection & { value: string }
   replaces: boolean
 }
@@ -443,7 +458,7 @@ type Write = {
 async function currentWrites(
   tx: Transaction,
   kind: 'album' | 'track',
-  decisions: readonly MusicBrainzIdPassDecision[],
+  decisions: readonly MusicBrainzIdPassDecided[],
   counts: MusicBrainzIdPassWriteCounts,
   staleReplaced: Omit<Write, 'replaces'>[],
 ) {
@@ -552,7 +567,7 @@ async function fillNativeColumns(
  */
 export async function persistMusicBrainzIdPassDecisions(
   tx: Transaction,
-  decisions: readonly MusicBrainzIdPassDecision[],
+  decisions: readonly MusicBrainzIdPassDecided[],
   run: MusicBrainzIdPassRun,
 ): Promise<MusicBrainzIdPassWriteCounts> {
   const counts = emptyCounts()

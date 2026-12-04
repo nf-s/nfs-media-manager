@@ -5,7 +5,10 @@ import {
   coreSeriesCreditsMetadataKey,
   readCoreSeriesArtistCredits,
 } from '@repo/schemas/album-artist-credits'
-import { MusicBrainzIdSchema } from '@repo/schemas/musicbrainz-core'
+import {
+  MusicBrainzIdSchema,
+  musicBrainzIdPattern,
+} from '@repo/schemas/musicbrainz-core'
 import {
   MusicBrainzIdPassItemSchema,
   type MusicBrainzIdPassIdentity,
@@ -26,6 +29,10 @@ import {
 import { SpotifyIdSchema } from '@/lib/spotify-api'
 import { normalizeArtistProviderId } from '@/plugins/builtin/artist-providers'
 import { recordingMbidCandidates } from '@/services/effective-recording-mbid'
+import {
+  musicBrainzIdPassHeldMbidSources,
+  type MusicBrainzIdPassHeldMbidSource,
+} from './held-mbid'
 
 type Reader = Pick<typeof db, 'execute'>
 type Origin = MusicBrainzIdPassItem['identities'][number]['origin']
@@ -330,7 +337,10 @@ const ArtistReferenceRowsSchema = z.array(
 )
 
 /** Artist IDs from catalog identities, current profiles and Core matches, including merged names. */
-async function readArtistIdentities(database: Reader, ids: readonly string[]) {
+export async function readArtistIdentities(
+  database: Reader,
+  ids: readonly string[],
+) {
   const held = new Map(ids.map((id) => [id, emptyHeld()]))
   if (!ids.length) return held
   const rows = ArtistReferenceRowsSchema.parse(
@@ -367,6 +377,118 @@ async function readArtistIdentities(database: Reader, ids: readonly string[]) {
       hold(item, artistIdentity(row.provider, row.kind, row.value), 'library')
   }
   return held
+}
+
+const HeldMbidRowsSchema = z.array(
+  z.object({
+    id: z.string(),
+    source: z.enum(musicBrainzIdPassHeldMbidSources),
+    value: z.string(),
+  }),
+)
+
+const DurationRowsSchema = z.array(
+  z.object({ id: z.string(), durationSec: z.number().int().nullable() }),
+)
+
+export type MusicBrainzIdPassHeldMbids = Map<
+  string,
+  {
+    held: Map<string, Set<MusicBrainzIdPassHeldMbidSource>>
+    durationSec: number | null
+  }
+>
+
+/**
+ * For the held-MBID rule: the MusicBrainz IDs each track or artist holds
+ * from a source the pass otherwise reads as one ID among others, with the
+ * source, and each track's length. A Sonovault recording counts only when the
+ * reference is verified and the lookup that produced it was keyed by the
+ * track's own Spotify track ID; a scrobble MBID only when every scrobble of
+ * the track carries the same one.
+ */
+export async function readMusicBrainzIdPassHeldMbids(
+  database: Reader,
+  kind: Exclude<MusicBrainzIdPassItemKind, 'album'>,
+  ids: readonly string[],
+): Promise<MusicBrainzIdPassHeldMbids> {
+  const found: MusicBrainzIdPassHeldMbids = new Map(
+    ids.map((id) => [id, { held: new Map(), durationSec: null }]),
+  )
+  if (!ids.length) return found
+  const window = sql`with w as (select unnest(${sql.param([...ids])}::text[]) as id)`
+  const rows = HeldMbidRowsSchema.parse(
+    (
+      await database.execute(
+        kind === 'track'
+          ? sql`${window}
+            select r.media_item_id as id, 'sonovault' as source, lower(btrim(r.external_id)) as value
+            from provider_reference r join w on w.id = r.media_item_id
+            join library_track t on t.media_item_id = r.media_item_id
+            join sonovault_track_lookup l on l.media_item_id = r.media_item_id
+            where r.provider = 'sonovault' and r.reference_type = 'musicbrainz-recording'
+              and ${accepted(sql`r.metadata`)} and r.metadata->'verified' = 'true'::jsonb
+              and r.metadata->>'inputType' = 'spotify_id'
+              and l.input_type = 'spotify_id' and l.input = t.spotify_track_id
+            union all
+            select r.media_item_id, 'lastfm-reference', lower(btrim(r.external_id))
+            from provider_reference r join w on w.id = r.media_item_id
+            where r.provider = 'lastfm' and r.reference_type = 'recording-mbid'
+              and ${accepted(sql`r.metadata`)}
+            union all
+            select l.track_media_item_id, 'lastfm-scrobble', min(lower(btrim(s.track_mbid)))
+            from w join lastfm_track_source l on l.track_media_item_id = w.id
+            join lastfm_scrobble s using (username, artist_key, track_key)
+            where s.track_mbid is not null
+              and btrim(s.track_mbid) ~* ${musicBrainzIdPattern.source}
+            group by l.track_media_item_id
+            having count(distinct lower(btrim(s.track_mbid))) = 1`
+          : sql`${window},
+            names as (
+              select w.id, a.id as artist_id, a.catalog_provider, a.catalog_external_id
+              from w join artist a on a.id = w.id
+              union all
+              select w.id, a.id, a.catalog_provider, a.catalog_external_id
+              from w join artist a on a.merged_into_id = w.id
+            )
+            select id, 'lastfm-artist' as source, catalog_external_id as value
+            from names where catalog_provider = 'lastfm' and catalog_external_id is not null
+            union all
+            select n.id, 'lastfm-artist', p.normalized_data->>'externalId'
+            from names n
+            join artist_provider_current_state s
+              on s.artist_id = n.artist_id and s.provider = 'lastfm'
+            join artist_provider_snapshot p on p.id = s.latest_snapshot_id
+            where p.normalized_data->>'externalId' is not null`,
+      )
+    ).rows,
+  )
+  for (const row of rows) {
+    const value =
+      kind === 'track'
+        ? mbid('recording', row.value)
+        : artistIdentity('lastfm', 'artist', row.value)
+    const item = found.get(row.id)
+    if (!item || value?.service !== 'musicbrainz') continue
+    const sources: Set<MusicBrainzIdPassHeldMbidSource> =
+      item.held.get(value.value) ?? new Set()
+    item.held.set(value.value, sources.add(row.source))
+  }
+  if (kind === 'track') {
+    const durations = DurationRowsSchema.parse(
+      (
+        await database.execute(sql`
+          select t.media_item_id as id, t.duration_sec as "durationSec"
+          from library_track t
+          where t.media_item_id = any(${sql.param([...ids])}::text[])`)
+      ).rows,
+    )
+    for (const row of durations) {
+      const item = found.get(row.id)
+      if (item) item.durationSec = row.durationSec
+    }
+  }
+  return found
 }
 
 const ItemRowsSchema = z.array(

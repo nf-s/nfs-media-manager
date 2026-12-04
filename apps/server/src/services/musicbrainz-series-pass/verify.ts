@@ -8,7 +8,10 @@ import {
 import type { db } from '@/lib/db'
 import type { MusicBrainzLocalDatabase } from '@/services/musicbrainz-local/database'
 import { readMusicBrainzLocalExport } from '@/services/musicbrainz-local/resolver'
-import { musicBrainzSeriesIdentifiedSql } from './library'
+import {
+  musicBrainzSeriesHoldsIdentitySql,
+  musicBrainzSeriesIdentifiedSql,
+} from './library'
 import { musicBrainzSeriesPassSourceSql } from './source'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -308,22 +311,43 @@ export async function verifyMusicBrainzSeriesPass(
     const member = sql`typed_series_member m
       left join series_pass_source_member s
         on s.series_id = m.series_id and s.relation_id = m.relation_id`
-    const linksDisagree = await grouped(
-      tx,
-      sql`select 'album' as "group", ${memberKey} as key from ${member}
-        where m.album_id is not null and m.entity_type in ('release', 'release_group')
-          and not exists (select from series_pass_identified i
-            where i.id = m.album_id and ${identifiedAlbum})
-        union all
-        select 'track', ${memberKey} from ${member}
-        where m.local_track_id is not null and not exists (
-          select from series_pass_identified i
-          where i.basis = 'recording' and i.mbid = m.entity_id and i.id = m.local_track_id)
-        union all
-        select 'artist', ${memberKey} from ${member}
-        where m.local_artist_id is not null and not exists (
-          select from series_pass_identified i
-          where i.basis = 'artist' and i.mbid = m.entity_id and i.id = m.local_artist_id)`,
+    // Links whose item is not identified with the member's MBID, with whether
+    // the item is identified with another MBID of that kind (`holds`) and
+    // whether a run of the pass set the link (`pass_set`).
+    await tx.execute(sql`create temporary table series_pass_link_disagree on commit drop as
+      select 'album' as "group", ${memberKey} as key,
+        ${musicBrainzSeriesHoldsIdentitySql('album', sql`m.album_id`)} as holds,
+        m.link_run_id is not null as pass_set
+      from ${member}
+      where m.album_id is not null and m.entity_type in ('release', 'release_group')
+        and not exists (select from series_pass_identified i
+          where i.id = m.album_id and ${identifiedAlbum})
+      union all
+      select 'track', ${memberKey},
+        ${musicBrainzSeriesHoldsIdentitySql('track', sql`m.local_track_id`)},
+        m.link_run_id is not null
+      from ${member}
+      where m.local_track_id is not null and not exists (
+        select from series_pass_identified i
+        where i.basis = 'recording' and i.mbid = m.entity_id and i.id = m.local_track_id)
+      union all
+      select 'artist', ${memberKey},
+        ${musicBrainzSeriesHoldsIdentitySql('artist', sql`m.local_artist_id`)},
+        m.link_run_id is not null
+      from ${member}
+      where m.local_artist_id is not null and not exists (
+        select from series_pass_identified i
+        where i.basis = 'artist' and i.mbid = m.entity_id and i.id = m.local_artist_id)`)
+    const disagreeing = (where: SQL) =>
+      grouped(
+        tx,
+        sql`select "group", key from series_pass_link_disagree where ${where}`,
+      )
+    const linksDisagree = await disagreeing(sql`true`)
+    const conflicting = await disagreeing(sql`holds`)
+    const unverifiable = await disagreeing(sql`not holds and pass_set`)
+    const unverifiablePrePass = await disagreeing(
+      sql`not holds and not pass_set`,
     )
     const unlinked = await grouped(
       tx,
@@ -375,7 +399,8 @@ export async function verifyMusicBrainzSeriesPass(
         empty(members) &&
         empty(series) &&
         empty(relationships) &&
-        linksDisagree.count === 0 &&
+        conflicting.count === 0 &&
+        unverifiable.count === 0 &&
         unlinked.count === 0 &&
         missingItems.count === 0,
       exportName: exported?.exportName ?? null,
@@ -384,6 +409,9 @@ export async function verifyMusicBrainzSeriesPass(
       members,
       links: {
         disagreeWithIdentity: linksDisagree,
+        conflicting,
+        unverifiable,
+        unverifiablePrePass,
         linkableUnlinked: unlinked,
       },
       collections: {

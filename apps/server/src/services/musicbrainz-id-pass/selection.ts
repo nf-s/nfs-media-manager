@@ -9,6 +9,11 @@ import {
   type MusicBrainzIdPassStep,
   type MusicBrainzIdPassUnresolved,
 } from '@repo/schemas/musicbrainz-id-pass'
+import {
+  decideMusicBrainzIdPassHeldMbid,
+  type MusicBrainzIdPassHeldMbidContext,
+  type MusicBrainzIdPassHeldMbidOutcome,
+} from './held-mbid'
 
 type Candidate = MusicBrainzIdPassCandidate
 
@@ -446,18 +451,59 @@ function identify(
     : { unresolved: 'name-not-accepted' }
 }
 
+/** A decision, with the held-MBID rule's outcome when that rule ran. */
+export type MusicBrainzIdPassDecided = MusicBrainzIdPassDecision & {
+  heldMbid?: MusicBrainzIdPassHeldMbidOutcome
+}
+
+/**
+ * The identification rules, then the held-MBID rule for an item left
+ * `ambiguous-id` or `ids-disagree` when its context is given.
+ */
+function identifyWithHeld(
+  item: MusicBrainzIdPassItem,
+  matches: readonly MusicBrainzIdPassMatch[],
+  options: {
+    nameFallback: boolean
+    heldMbid?: MusicBrainzIdPassHeldMbidContext
+  },
+): { found: Identification; heldMbid?: MusicBrainzIdPassHeldMbidOutcome } {
+  const found = identify(item, matches, options)
+  if (!('unresolved' in found) || !options.heldMbid) return { found }
+  const heldMbid = decideMusicBrainzIdPassHeldMbid(
+    item,
+    matches,
+    found.unresolved,
+    options.heldMbid,
+  )
+  if (!heldMbid) return { found }
+  return heldMbid.outcome === 'identified'
+    ? { found: { basis: 'id', identity: heldMbid.identity }, heldMbid }
+    : { found, heldMbid }
+}
+
 /**
  * Turns one item and its resolution into what the pass decides: how the item
  * is identified, the candidates of that entity as evidence, and one selection
- * per service and kind, in service and kind order.
+ * per service and kind, in service and kind order. With `heldMbid`, an item
+ * left ambiguous may be identified by a MusicBrainz ID it holds directly
+ * (`decideMusicBrainzIdPassHeldMbid`); the decision then carries the outcome.
  */
 export function decideMusicBrainzIdPass(
   item: MusicBrainzIdPassItem,
   resolution: MusicBrainzIdPassResolution,
-  options: { nameFallback: boolean },
-): MusicBrainzIdPassDecision {
+  options: {
+    nameFallback: boolean
+    heldMbid?: MusicBrainzIdPassHeldMbidContext
+  },
+): MusicBrainzIdPassDecided {
   const decision = { kind: item.kind, id: item.id, inLibrary: item.inLibrary }
-  const found = identify(item, resolution.matches, options)
+  const { found, heldMbid } = identifyWithHeld(
+    item,
+    resolution.matches,
+    options,
+  )
+  const held = heldMbid ? { heldMbid } : {}
   if ('unresolved' in found) {
     return {
       ...decision,
@@ -466,6 +512,7 @@ export function decideMusicBrainzIdPass(
       unresolved: found.unresolved,
       evidence: [],
       selections: [],
+      ...held,
     }
   }
   const evidence = resolution.candidates
@@ -494,5 +541,6 @@ export function decideMusicBrainzIdPass(
     unresolved: null,
     evidence,
     selections,
+    ...held,
   }
 }

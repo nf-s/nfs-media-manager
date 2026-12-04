@@ -1,14 +1,24 @@
 import type {
-  MusicBrainzIdPassDecision,
   MusicBrainzIdPassItem,
   MusicBrainzIdPassResolution,
   MusicBrainzIdPassWindow,
 } from '@repo/schemas/musicbrainz-id-pass'
 import type { db } from '@/lib/db'
 import { readMusicBrainzLocalExport } from '@/services/musicbrainz-local/resolver'
-import { readMusicBrainzIdPassItems } from './library'
-import { resolveMusicBrainzIdPass } from './resolve'
-import { decideMusicBrainzIdPass } from './selection'
+import type { MusicBrainzIdPassRecordingFacts } from './held-mbid'
+import {
+  readMusicBrainzIdPassHeldMbids,
+  readMusicBrainzIdPassItems,
+  type MusicBrainzIdPassHeldMbids,
+} from './library'
+import {
+  readMusicBrainzIdPassRecordingFacts,
+  resolveMusicBrainzIdPass,
+} from './resolve'
+import {
+  decideMusicBrainzIdPass,
+  type MusicBrainzIdPassDecided,
+} from './selection'
 
 type LocalSession = Parameters<typeof resolveMusicBrainzIdPass>[0]
 
@@ -18,7 +28,7 @@ export const coreSpotifyAlbumLinkType = 'musicbrainz-core spotify-album'
 export type MusicBrainzIdPassPlan = {
   items: MusicBrainzIdPassItem[]
   resolutions: MusicBrainzIdPassResolution[]
-  decisions: MusicBrainzIdPassDecision[]
+  decisions: MusicBrainzIdPassDecided[]
   next: string | null
   exportName: string
   /** Core Spotify album rows per album in the window. */
@@ -72,6 +82,36 @@ function withCoreSpotifyCandidates(
     : resolution
 }
 
+/** A window of the pass, and whether the held-MBID rule is on (`--held-mbid`). */
+export type MusicBrainzIdPassPlanWindow = MusicBrainzIdPassWindow & {
+  heldMbid?: boolean
+}
+
+/**
+ * The facts of every recording that a track whose rule may run reaches: a
+ * track the library holds a rule-source MBID for, whose IDs reach several
+ * recordings.
+ */
+async function readRecordingFacts(
+  localSession: LocalSession,
+  resolutions: readonly MusicBrainzIdPassResolution[],
+  held: MusicBrainzIdPassHeldMbids,
+) {
+  const mbids = resolutions.flatMap((resolution) => {
+    const targets = new Set(
+      resolution.matches
+        .filter((match) => match.input !== null)
+        .map((match) => match.target.mbid),
+    )
+    return resolution.kind === 'track' &&
+      targets.size > 1 &&
+      (held.get(resolution.id)?.held.size ?? 0) > 0
+      ? [...targets]
+      : []
+  })
+  return readMusicBrainzIdPassRecordingFacts(localSession, mbids)
+}
+
 /**
  * Reads one window of library items, resolves them on the local MusicBrainz
  * database and decides each. Used by the dry run and by the job alike. Reads
@@ -81,7 +121,7 @@ function withCoreSpotifyCandidates(
 export async function planMusicBrainzIdPassWindow(
   appDb: Pick<typeof db, 'execute'>,
   localSession: LocalSession,
-  window: MusicBrainzIdPassWindow,
+  window: MusicBrainzIdPassPlanWindow,
 ): Promise<MusicBrainzIdPassPlan> {
   const exported = await readMusicBrainzLocalExport(localSession)
   if (!exported)
@@ -94,18 +134,31 @@ export async function planMusicBrainzIdPassWindow(
     localSession,
     library.items,
   )
-  const resolved = performance.now()
   if (resolutions.length !== library.items.length)
     throw new Error('The resolver returned a different number of items.')
+  const held: MusicBrainzIdPassHeldMbids =
+    window.heldMbid && window.kind !== 'album'
+      ? await readMusicBrainzIdPassHeldMbids(
+          appDb,
+          window.kind,
+          library.items.map((item) => item.id),
+        )
+      : new Map()
+  const recordings: Map<string, MusicBrainzIdPassRecordingFacts> =
+    window.kind === 'track' && held.size
+      ? await readRecordingFacts(localSession, resolutions, held)
+      : new Map()
+  const resolved = performance.now()
   const decisions = library.items.map((item, index) => {
     const resolution = resolutions[index]
     if (!resolution || resolution.id !== item.id)
       throw new Error('The resolver returned items out of order.')
     const core = library.coreSpotifyAlbums.get(item.id)
+    const context = held.get(item.id)
     return decideMusicBrainzIdPass(
       item,
       core ? withCoreSpotifyCandidates(resolution, core) : resolution,
-      options,
+      context ? { ...options, heldMbid: { ...context, recordings } } : options,
     )
   })
   const decided = performance.now()

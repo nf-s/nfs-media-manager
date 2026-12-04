@@ -1,10 +1,10 @@
 import { eq, sql } from 'drizzle-orm'
 import pg from 'pg'
+import { z } from 'zod'
 import type { JsonValue } from '@repo/media-plugin-sdk'
 import {
   MUSICBRAINZ_ID_PASS_TASK,
   MusicBrainzIdPassWindowSchema,
-  type MusicBrainzIdPassDecision,
 } from '@repo/schemas/musicbrainz-id-pass'
 import { env } from '@/env'
 import { db } from '@/lib/db'
@@ -14,6 +14,15 @@ import { scrapeJob } from '@/schemas/db'
 import type { TaskJobContext, TaskJobResult } from '@/services/jobs'
 import { persistMusicBrainzIdPassDecisions, writesWorkingId } from './persist'
 import { planMusicBrainzIdPassWindow } from './plan'
+import type { MusicBrainzIdPassDecided } from './selection'
+
+/**
+ * A job's window: the contract's window and, only when `--held-mbid` is
+ * given, `heldMbid: true`, so jobs without the flag keep their options.
+ */
+const MusicBrainzIdPassJobWindowSchema = MusicBrainzIdPassWindowSchema.extend({
+  heldMbid: z.literal(true).optional(),
+})
 
 /** The read-write session on the local MusicBrainz database the resolver's temporary tables need. */
 export async function openMusicBrainzIdPassSession(connectionString: string) {
@@ -41,7 +50,7 @@ export async function prepareMusicBrainzIdPass(
   input: Record<string, unknown>,
 ): Promise<Record<string, JsonValue>> {
   localDatabaseUrl()
-  const parsed = MusicBrainzIdPassWindowSchema.safeParse(input)
+  const parsed = MusicBrainzIdPassJobWindowSchema.safeParse(input)
   if (!parsed.success)
     throw new ServerError({
       statusCode: 422,
@@ -60,7 +69,7 @@ export async function prepareMusicBrainzIdPass(
 
 /** Counts of one window's decisions, stored on its job. */
 export function summarizeMusicBrainzIdPassDecisions(
-  decisions: readonly MusicBrainzIdPassDecision[],
+  decisions: readonly MusicBrainzIdPassDecided[],
 ) {
   const counts = { items: decisions.length, identified: 0, workingIds: 0 }
   for (const decision of decisions) {
@@ -80,7 +89,7 @@ export async function runMusicBrainzIdPass(
   context: TaskJobContext,
   input: Record<string, unknown>,
 ): Promise<TaskJobResult> {
-  const window = MusicBrainzIdPassWindowSchema.parse(input)
+  const window = MusicBrainzIdPassJobWindowSchema.parse(input)
   const session = await openMusicBrainzIdPassSession(localDatabaseUrl())
   const plan = await (async () => {
     try {
