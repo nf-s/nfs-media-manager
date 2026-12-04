@@ -999,6 +999,8 @@ describe('saved HTTP response evidence', () => {
       return fetchMock.mock.calls.map(([url]) => url)
     }
 
+    const minTimeMs = plugin.manifest.rateLimit.minTimeMs
+    plugin.manifest.rateLimit.minTimeMs = 0
     try {
       fetchMock
         .mockResolvedValueOnce(Response.json(details))
@@ -1086,6 +1088,7 @@ describe('saved HTTP response evidence', () => {
         { payload: { details: freshDetails, credits: freshCredits } },
       ])
     } finally {
+      plugin.manifest.rateLimit.minTimeMs = minTimeMs
       scrape.mockRestore()
     }
   })
