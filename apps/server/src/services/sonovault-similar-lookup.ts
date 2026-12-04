@@ -347,8 +347,10 @@ const LookupOptionsSchema = z.object({
 })
 
 /**
- * New `sonovault-similar-lookup` jobs are refused: the lookup runs in the
- * TIDAL similar read. Jobs queued before that still run.
+ * New `sonovault-similar-lookup` jobs for a TIDAL list are refused: the
+ * lookup runs in the TIDAL similar read. Jobs queued before that still run.
+ * A Last.fm read queues its further batches through
+ * `prepareLastfmSonovaultLookup` (SIMILAR-15).
  */
 export async function prepareSonovaultSimilarLookup(): Promise<never> {
   throw new ServerError({
@@ -390,7 +392,8 @@ export type SonovaultSimilarMapping = {
  * Similar tab reads Spotify lookups, marked as Sonovault's with the stored
  * response. A miss is not "Not on Spotify": the ISRCs it does not map, and
  * all of them when Sonovault cannot be used, are queued for the existing
- * Spotify search. Null when the job stopped.
+ * Spotify search, or handed to `queueSpotify` when the caller queues that
+ * search itself (a Last.fm read). Null when the job stopped.
  */
 export async function mapSimilarTracksThroughSonovault(
   context: SonovaultSimilarContext & Pick<TaskJobContext, 'isActive'>,
@@ -401,6 +404,7 @@ export async function mapSimilarTracksThroughSonovault(
     /** Existing Spotify matches and recent misses do not need remapping. */
     spotifyCodes?: ReadonlySet<string>
     spotifyOnlyCodes?: readonly string[]
+    queueSpotify?: (codes: readonly string[]) => Promise<string | null>
   },
 ): Promise<SonovaultSimilarMapping | null> {
   const lookup = await lookupSimilarTracksOnSonovault(
@@ -409,9 +413,13 @@ export async function mapSimilarTracksThroughSonovault(
     input.itemId,
   )
   const needsSpotify = (isrc: string) => input.spotifyCodes?.has(isrc) ?? true
+  const queueSpotify =
+    input.queueSpotify ??
+    ((codes: readonly string[]) =>
+      queueSpotifyFallback(input.userId, input.itemId, codes))
   if (!(await context.isActive())) return null
   if (lookup.kind === 'unavailable') {
-    const spotify = await queueSpotifyFallback(input.userId, input.itemId, [
+    const spotify = await queueSpotify([
       ...input.tracks.map(({ code }) => code).filter(needsSpotify),
       ...(input.spotifyOnlyCodes ?? []),
     ])
@@ -437,7 +445,7 @@ export async function mapSimilarTracksThroughSonovault(
     })
   }
   const missed = [...lookup.misses.keys()]
-  const spotify = await queueSpotifyFallback(input.userId, input.itemId, [
+  const spotify = await queueSpotify([
     ...missed.filter(needsSpotify),
     ...(input.spotifyOnlyCodes ?? []),
   ])

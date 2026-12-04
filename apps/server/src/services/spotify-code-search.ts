@@ -17,7 +17,11 @@ import {
   spotifyArtworkUrl,
   spotifyJson,
 } from '@/lib/spotify-api'
-import { normalizeSpotifyCatalogTrack } from './provider-search-task-replay'
+import {
+  SpotifyCatalogTrackSearchInputSchema,
+  normalizeSpotifyCatalogTrack,
+  searchSpotifyCatalogTracks,
+} from './provider-search-task-replay'
 
 type Request = MediaPluginTestContext['request']
 
@@ -256,22 +260,34 @@ export async function searchSpotifyCode(
   return { kind, tracks }
 }
 
-/** Reads a Spotify similar lookup again from its recorded responses. */
+/**
+ * Reads a Spotify similar lookup again from its recorded responses: its code
+ * searches, and the name searches of a Last.fm suggestion (`track-search`).
+ */
 export async function replaySpotifyCodeSearches(
   steps: readonly { operation: string; args: unknown }[],
   request: Request,
 ) {
+  const token = 'offline-catalog-replay'
   const results = []
   for (const step of steps) {
-    if (step.operation !== 'code-search')
-      throw new Error('Unexpected Spotify similar lookup step')
-    results.push(
-      await searchSpotifyCode(
-        request,
-        'offline-catalog-replay',
-        SpotifyCodeSearchSchema.parse(step.args),
-      ),
-    )
+    if (step.operation === 'code-search')
+      results.push(
+        await searchSpotifyCode(
+          request,
+          token,
+          SpotifyCodeSearchSchema.parse(step.args),
+        ),
+      )
+    else if (step.operation === 'track-search')
+      results.push(
+        await searchSpotifyCatalogTracks(
+          request,
+          token,
+          SpotifyCatalogTrackSearchInputSchema.parse(step.args),
+        ),
+      )
+    else throw new Error('Unexpected Spotify similar lookup step')
   }
   return results
 }

@@ -3,6 +3,16 @@ import { TIDAL_SIMILAR_LIMIT } from './tidal-limits'
 export { TIDAL_SIMILAR_LIMIT } from './tidal-limits'
 import { CatalogScopeQuerySchema } from './catalog'
 import { JobStatusSchema } from './job'
+import { MusicBrainzIdSchema } from './musicbrainz-core'
+import {
+  MusicBrainzLocalLookupUnavailableReasonSchema,
+  MusicBrainzLocalRecordingLookupMethodSchema,
+} from './musicbrainz-local'
+import {
+  SpotifyInteractiveTrackSearchResultSchema,
+  SpotifyTrackSearchMarketSchema,
+  SpotifyTrackSearchQuerySchema,
+} from './spotify-track-search'
 import { normalizeTagName } from './tags'
 import { TrackLastfmSourceSchema, TrackListItemSchema } from './tracks'
 
@@ -340,9 +350,15 @@ export type SpotifyCodeMatch = z.infer<typeof SpotifyCodeMatchSchema>
 
 /**
  * Who answered a stored Spotify lookup: a Spotify `isrc:` or `upc:` search,
- * or, for tracks, Sonovault's bulk resolve by ISRC (SONO-26).
+ * or a text search for a Last.fm suggestion; for tracks, Sonovault's bulk
+ * resolve by ISRC (SONO-26); or the owner, who chose a Last.fm suggestion's
+ * Spotify track by hand (`manual`, never replaced by a lookup).
  */
-export const SpotifyCodeLookupSourceSchema = z.enum(['spotify', 'sonovault'])
+export const SpotifyCodeLookupSourceSchema = z.enum([
+  'spotify',
+  'sonovault',
+  'manual',
+])
 export type SpotifyCodeLookupSource = z.infer<
   typeof SpotifyCodeLookupSourceSchema
 >
@@ -570,10 +586,52 @@ export const LASTFM_SIMILAR_LIMIT = 100
 
 export const LastfmSimilarParamsSchema = z.object({ id: trackId })
 
+/** A suggestion's identity: the normalized artist/track path of its Last.fm URL. */
+export const LastfmSuggestionPathSchema = z.string().min(3).max(1000)
+
+const spotifyTrackIdSchema = z.string().regex(/^[A-Za-z0-9]{22}$/)
+
+/**
+ * What the owner's local MusicBrainz database said about a Last.fm suggestion
+ * when it was read (SIMILAR-14), and when. `matched` names the recording, how
+ * it was found, its length, one ISRC and one Spotify track ID when it has
+ * them; `unmatched` found none; `ambiguous` found several it could not choose
+ * between; `skipped` ran out of time before its name was tried; `unavailable`
+ * could not be asked, for `reason`. Only `unavailable` and `skipped` are
+ * looked up again.
+ */
+export const LastfmMusicBrainzOutcomeSchema = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('matched'),
+    at: dateTime,
+    recordingMbid: MusicBrainzIdSchema,
+    method: MusicBrainzLocalRecordingLookupMethodSchema,
+    lengthMs: z.number().int().nonnegative().nullable(),
+    isrc: z
+      .string()
+      .regex(/^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$/)
+      .nullable(),
+    spotifyTrackId: spotifyTrackIdSchema.nullable(),
+  }),
+  z.object({
+    status: z.enum(['unmatched', 'ambiguous', 'skipped']),
+    at: dateTime,
+  }),
+  z.object({
+    status: z.literal('unavailable'),
+    at: dateTime,
+    reason: MusicBrainzLocalLookupUnavailableReasonSchema,
+  }),
+])
+export type LastfmMusicBrainzOutcome = z.infer<
+  typeof LastfmMusicBrainzOutcomeSchema
+>
+
 /**
  * One similar track as Last.fm returned it, in Last.fm's order. Its identity
  * is `lastfmPath`, the normalized artist/track path of its Last.fm URL. It
  * has no album, ISRC or Spotify ID; `durationSec` is often another edit's.
+ * `musicbrainz` is what the local MusicBrainz lookup of the read said.
  */
 export const LastfmSuggestionSchema = TidalSuggestionSchema.pick({
   title: true,
@@ -582,45 +640,105 @@ export const LastfmSuggestionSchema = TidalSuggestionSchema.pick({
   url: true,
 }).extend({
   provider: z.literal('lastfm'),
-  lastfmPath: z.string().min(3).max(1000),
+  lastfmPath: LastfmSuggestionPathSchema,
   /** Last.fm's MusicBrainz ID: a recording or a release track. */
   mbid: z.uuid().optional(),
   /** Last.fm's similarity, 0 to 1. */
   match: z.number().min(0).max(1),
   /** Scrobbles of the track across Last.fm. */
   playcount: z.number().int().nonnegative().optional(),
+  musicbrainz: LastfmMusicBrainzOutcomeSchema.optional(),
 })
 export type LastfmSuggestion = z.infer<typeof LastfmSuggestionSchema>
 
 /**
- * A Last.fm suggestion with what it maps to now: `library` when it maps to
- * one library track, otherwise `unsearched`. `track` is the mapped track,
- * in or outside the library.
+ * Where a Last.fm suggestion's Spotify track came from (SIMILAR-17): the
+ * owner's choice, Sonovault or a Spotify search by its ISRC, its MusicBrainz
+ * recording, or a Spotify search by its name.
+ */
+export const LastfmSpotifySourceSchema = z.enum([
+  'manual',
+  'sonovault',
+  'spotify',
+  'musicbrainz',
+])
+export type LastfmSpotifySource = z.infer<typeof LastfmSpotifySourceSchema>
+
+/**
+ * A Last.fm suggestion with what it maps to now. `library` when it maps to
+ * one library track; `spotify` when it plays on Spotify: a track in the app
+ * with a Spotify ID (`track`), or a Spotify track found for it (`spotify`,
+ * from `spotifySource`); `none` when it was searched for on Spotify and not
+ * found; otherwise `unsearched`. `track` is the mapped track, in or outside
+ * the library. A library track keeps `library` and carries `spotify` when one
+ * was found for it.
  */
 export const LastfmSimilarItemSchema = LastfmSuggestionSchema.extend({
   track: TidalSimilarTrackSchema.optional(),
   state: TidalSuggestionStateSchema,
   library: TidalSimilarItemSchema.shape.library,
   libraryMatch: TidalSimilarItemSchema.shape.libraryMatch,
+  spotify: SpotifyCodeMatchSchema.nullable().default(null),
+  spotifySource: LastfmSpotifySourceSchema.nullable().default(null),
 })
 export type LastfmSimilarItem = z.infer<typeof LastfmSimilarItemSchema>
 
 /**
  * The Last.fm source of a track's Similar tab. `job` is the read that stored
  * the list, or the read just made; `response` is its stored Last.fm
- * response, the evidence for the list. `readAt` is null until a read has
- * succeeded; an empty list is a result.
+ * response, the evidence for the list. `lookupJob` is the Sonovault or
+ * Spotify lookup the reads queued: one still queued or running, else the
+ * latest. `readAt` is null until a read has succeeded; an empty list is a
+ * result.
  */
 export const LastfmSimilarSchema = z.object({
   provider: z.literal('lastfm'),
   kind: z.literal('track'),
   itemId: z.string(),
   job: TidalSimilarJobSchema.nullable(),
+  lookupJob: TidalSimilarJobSchema.nullable().default(null),
   readAt: dateTime.nullable(),
   response: z.object({ jobId: id, responseId: id }).nullable(),
   items: z.array(LastfmSimilarItemSchema).max(LASTFM_SIMILAR_LIMIT),
 })
 export type LastfmSimilar = z.infer<typeof LastfmSimilarSchema>
+
+/**
+ * Searches Spotify in the request for one stored Last.fm suggestion of the
+ * track (`POST /lastfm/similar/tracks/{id}/spotify-search`). `query` defaults
+ * to the suggestion's title and first artist.
+ */
+export const LastfmSimilarSpotifySearchInputSchema = z.strictObject({
+  lastfmPath: LastfmSuggestionPathSchema,
+  query: SpotifyTrackSearchQuerySchema.optional(),
+  market: SpotifyTrackSearchMarketSchema.optional(),
+})
+export type LastfmSimilarSpotifySearchInput = z.infer<
+  typeof LastfmSimilarSpotifySearchInputSchema
+>
+
+/** The search's candidates, as the Spotify search dialog reads them, and its ID. */
+export const LastfmSimilarSpotifySearchResultSchema =
+  SpotifyInteractiveTrackSearchResultSchema.extend({
+    lastfmPath: LastfmSuggestionPathSchema,
+  })
+export type LastfmSimilarSpotifySearchResult = z.infer<
+  typeof LastfmSimilarSpotifySearchResultSchema
+>
+
+/**
+ * Saves the owner's choice of Spotify track for one Last.fm suggestion
+ * (`POST /lastfm/similar/tracks/{id}/spotify-match`). The track must be a
+ * candidate of that search. Answers the track's Last.fm similar list.
+ */
+export const LastfmSimilarSpotifyMatchInputSchema = z.strictObject({
+  lastfmPath: LastfmSuggestionPathSchema,
+  searchId: id,
+  spotifyTrackId: spotifyTrackIdSchema,
+})
+export type LastfmSimilarSpotifyMatchInput = z.infer<
+  typeof LastfmSimilarSpotifyMatchInputSchema
+>
 
 /** Either source's suggestion as the Similar tab lists it. */
 export type SimilarItem = TidalSimilarItem | LastfmSimilarItem

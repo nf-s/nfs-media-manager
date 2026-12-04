@@ -36,6 +36,14 @@ vi.mock('@/plugins/registry', () => ({
 vi.mock('@/lib/provider-secrets', () => ({
   resolveProviderSecrets: () => ({ ...secrets }),
 }))
+// No local MusicBrainz database here; its lookups have their own tests.
+vi.mock('@/services/musicbrainz-local/lookup', () => ({
+  lookupMusicBrainzLocalRecordings: async () => ({
+    status: 'unavailable',
+    reason: 'not-configured',
+    retryAfterMs: null,
+  }),
+}))
 
 import {
   getLastfmSimilar,

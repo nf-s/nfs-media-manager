@@ -23,10 +23,12 @@ import { ServerError } from '@/lib/error'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import type { ProviderTaskReplayStep } from './provider-task-replay'
 
+/** One Spotify catalog track search: its query and market. */
 const SearchInputSchema = z.strictObject({
   query: z.string().min(1).max(200),
   market: SpotifyTrackSearchMarketSchema.optional(),
 })
+export { SearchInputSchema as SpotifyCatalogTrackSearchInputSchema }
 
 const AlbumSearchInputSchema = SearchInputSchema.extend({
   page: z.number().int().min(1).max(50),

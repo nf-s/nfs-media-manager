@@ -310,10 +310,21 @@ export async function libraryMembershipByTidalId(
   return collectMembership(result.rows)
 }
 
+/**
+ * What a stored Spotify lookup is keyed by: an album's UPC, a track's ISRC,
+ * or a Last.fm suggestion's path (`lastfm`), searched by name or chosen by
+ * the owner.
+ */
+export type SpotifyCodeKind = TidalSimilarKind | 'lastfm'
+
+export function spotifyCodeType(kind: SpotifyCodeKind) {
+  return kind === 'album' ? 'upc' : kind === 'track' ? 'isrc' : 'lastfm'
+}
+
 /** Each code's stored Spotify search, by code key. */
 export async function spotifyLookups(
   database: Pick<typeof db, 'select'>,
-  kind: TidalSimilarKind,
+  kind: SpotifyCodeKind,
   keys: readonly string[],
 ) {
   if (!keys.length)
@@ -323,7 +334,7 @@ export async function spotifyLookups(
     .from(spotifyCodeLookup)
     .where(
       and(
-        eq(spotifyCodeLookup.codeType, kind === 'album' ? 'upc' : 'isrc'),
+        eq(spotifyCodeLookup.codeType, spotifyCodeType(kind)),
         sql`${spotifyCodeLookup.code} = any(${sql.param([...keys])}::text[])`,
       ),
     )
@@ -930,8 +941,15 @@ function matcherOf(candidates: readonly LastfmCandidate[]) {
   )
 }
 
-/** A mapped suggestion and the track it maps to, in or outside the library. */
-export type MappedLastfmItem = LastfmSimilarItem & { trackId: string | null }
+/**
+ * A suggestion with the track it maps to, in or outside the library, and
+ * that track's Spotify ID.
+ */
+export type MappedLastfmItem = LastfmSuggestion &
+  Pick<LastfmSimilarItem, 'state' | 'library' | 'libraryMatch'> & {
+    trackId: string | null
+    trackSpotifyId: string | null
+  }
 
 /**
  * Maps a page of Last.fm suggestions to library tracks without a provider
@@ -1022,6 +1040,7 @@ export async function mapLastfmSuggestions(
       library,
       libraryMatch: found ? { basis, value } : null,
       trackId: found?.id ?? null,
+      trackSpotifyId: found?.spotify_id ?? null,
     }
   })
 }

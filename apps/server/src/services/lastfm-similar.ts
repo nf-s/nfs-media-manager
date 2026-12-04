@@ -1,11 +1,14 @@
 import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { isProviderItemNotFoundError } from '@repo/media-plugin-sdk'
+import { SONOVAULT_SIMILAR_LOOKUP_TASK } from '@repo/schemas/sonovault'
 import {
   LASTFM_SIMILAR_LIMIT,
   LASTFM_SIMILAR_TASK,
   LastfmSimilarSchema,
+  LastfmSuggestionPathSchema,
   LastfmSuggestionSchema,
+  SPOTIFY_SIMILAR_LOOKUP_TASK,
   type LastfmSimilar,
   type LastfmSuggestion,
 } from '@repo/schemas/tidal'
@@ -20,6 +23,10 @@ import {
 import { lastfmPlugin, requestLastFm } from '@/plugins/builtin/lastfm'
 import { libraryTrack, mediaItem, scrapeJob, tidalSimilar } from '@/schemas/db'
 import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
+import {
+  lookUpLastfmSuggestions,
+  mapLastfmSpotify,
+} from './lastfm-similar-lookup'
 import { readLastfmTrackTargets } from './lastfm-track-facts'
 import { providerOperation } from './manual-add'
 import { latestCatalogResponseId } from './music-catalog-observations'
@@ -29,7 +36,11 @@ import {
   mapLastfmSuggestions,
   similarTrackDetails,
 } from './similar-library-matches'
-import { similarJobColumns, summarizeSimilarJob } from './tidal-similar'
+import {
+  latestSimilarJob,
+  similarJobColumns,
+  summarizeSimilarJob,
+} from './tidal-similar'
 
 type Reader = Pick<typeof db, 'select' | 'execute'>
 
@@ -193,7 +204,9 @@ export async function prepareLastfmSimilar(
 /**
  * One `track.getSimilar` request through Last.fm's request gate, its
  * response stored with the job. A seed Last.fm does not know (error 6) has
- * no similar tracks; the empty list is stored like any other.
+ * no similar tracks; the empty list is stored like any other. The
+ * suggestions are then identified for playback (SIMILAR-14 to SIMILAR-16):
+ * MusicBrainz and the first Sonovault batch in this request, the rest queued.
  */
 export async function runLastfmSimilar(
   context: TaskJobContext,
@@ -252,14 +265,33 @@ export async function runLastfmSimilar(
       context.maxSlotWaitMs,
     )
     if (!(await context.isActive())) return { outcome: 'stopped' }
+    const [mapped, previous] = await Promise.all([
+      mapLastfmSuggestions(db, read.suggestions),
+      storedPage(db, options.itemId),
+    ])
+    const lookup = await lookUpLastfmSuggestions(context, {
+      itemId: options.itemId,
+      mapped,
+      previous: previous?.items ?? [],
+    })
+    if (!lookup || !(await context.isActive())) return { outcome: 'stopped' }
     const readAt = new Date()
-    const items = StoredItemsSchema.parse(read.suggestions)
+    const items = StoredItemsSchema.parse(lookup.items)
     return {
       outcome: 'complete',
-      message: read.known
-        ? `Read ${items.length} similar tracks from Last.fm.`
-        : 'Last.fm does not know the track: no similar tracks.',
-      options: { count: items.length, ...(read.known ? {} : { known: false }) },
+      message: [
+        read.known
+          ? `Read ${items.length} similar tracks from Last.fm.`
+          : 'Last.fm does not know the track: no similar tracks.',
+        lookup.message,
+      ]
+        .filter(Boolean)
+        .join(' '),
+      options: {
+        count: items.length,
+        ...(read.known ? {} : { known: false }),
+        ...lookup.options,
+      },
       persist: async (tx) => {
         const [item] = await tx
           .select({ id: mediaItem.id })
@@ -337,9 +369,16 @@ async function readLastfmSimilar(
   const mapped = await mapLastfmSuggestions(db, page?.items ?? [])
   const trackIds = [...new Set(mapped.flatMap((item) => item.trackId ?? []))]
   const readJobId = jobId ?? page?.jobId ?? null
-  const [tracks, job, responseId] = await Promise.all([
+  const [tracks, spotify, job, lookupJob, responseId] = await Promise.all([
     similarTrackDetails(db, trackIds, browse),
+    mapLastfmSpotify(db, mapped),
     jobSummary(db, readJobId),
+    latestSimilarJob(
+      db,
+      [SPOTIFY_SIMILAR_LOOKUP_TASK, SONOVAULT_SIMILAR_LOOKUP_TASK],
+      id,
+      PROVIDER,
+    ),
     page?.jobId ? latestCatalogResponseId(db, page.jobId, PROVIDER) : null,
   ])
   return LastfmSimilarSchema.parse({
@@ -347,14 +386,31 @@ async function readLastfmSimilar(
     kind: 'track',
     itemId: id,
     job,
+    lookupJob: summarizeSimilarJob(lookupJob),
     readAt: page?.readAt.toISOString() ?? null,
     response:
       page?.jobId && responseId ? { jobId: page.jobId, responseId } : null,
-    items: mapped.map(({ trackId, ...item }) => {
+    // The schema leaves out what only the mapping needed.
+    items: mapped.map(({ trackId, ...item }, index) => {
       const track = trackId ? tracks.get(trackId) : undefined
-      return track ? { ...item, track } : item
+      return { ...item, ...spotify[index], ...(track ? { track } : {}) }
     }),
   })
+}
+
+/**
+ * One suggestion of the track's stored Last.fm list, by its path, with what
+ * it maps to now; null when the list has no such suggestion. Refused for a
+ * track that is not in the library.
+ */
+export async function findStoredLastfmSuggestion(input: {
+  id: string
+  lastfmPath: string
+}) {
+  const id = itemId.parse(input.id)
+  const lastfmPath = LastfmSuggestionPathSchema.parse(input.lastfmPath)
+  const list = await readLastfmSimilar(id, false)
+  return list.items.find((item) => item.lastfmPath === lastfmPath) ?? null
 }
 
 export async function getLastfmSimilar(input: {

@@ -269,6 +269,12 @@ import {
   runLastfmSimilar,
 } from '@/services/lastfm-similar'
 import {
+  prepareLastfmSonovaultLookup,
+  prepareLastfmSpotifyLookup,
+  runLastfmSonovaultLookup,
+  runLastfmSpotifyLookup,
+} from '@/services/lastfm-similar-lookup'
+import {
   prepareSonovaultTrackLookup,
   runSonovaultTrackLookup,
 } from '@/services/sonovault-track-lookup'
@@ -1794,8 +1800,15 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     SONOVAULT_SIMILAR_LOOKUP_TASK,
     {
       provider: 'sonovault',
-      prepare: prepareSonovaultSimilarLookup,
-      run: runSonovaultSimilarLookup,
+      // Only a Last.fm read queues new ones: a further batch of its ISRCs.
+      prepare: (userId, input) =>
+        input.similarProvider === 'lastfm'
+          ? prepareLastfmSonovaultLookup(userId, input)
+          : prepareSonovaultSimilarLookup(),
+      run: (context, input) =>
+        input.similarProvider === 'lastfm'
+          ? runLastfmSonovaultLookup(context, input)
+          : runSonovaultSimilarLookup(context, input),
     },
   ],
   [
@@ -1881,8 +1894,15 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     SPOTIFY_SIMILAR_LOOKUP_TASK,
     {
       provider: 'spotify',
-      prepare: prepareSpotifySimilarLookup,
-      run: runSpotifySimilarLookup,
+      // A Last.fm page's lookup also searches by name (SIMILAR-16).
+      prepare: (userId, input) =>
+        input.similarProvider === 'lastfm'
+          ? prepareLastfmSpotifyLookup(userId, input)
+          : prepareSpotifySimilarLookup(userId, input),
+      run: (context, input) =>
+        input.similarProvider === 'lastfm'
+          ? runLastfmSpotifyLookup(context, input)
+          : runSpotifySimilarLookup(context, input),
     },
   ],
   [

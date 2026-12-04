@@ -195,6 +195,15 @@ function searchOption(value: string, maxLength: number) {
     .trimEnd()
 }
 
+/** The Spotify search query for a track's title and first artist. */
+export function spotifyTrackSearchQuery(title: string, artist: string) {
+  const track = searchOption(title, 110)
+  const artistName = searchOption(artist, 70)
+  return track
+    ? `track:"${track}"${artistName ? ` artist:"${artistName}"` : ''}`
+    : ''
+}
+
 async function trackSearchTarget(
   database: Pick<typeof db, 'select'>,
   trackId: string,
@@ -220,15 +229,14 @@ async function trackSearchTarget(
     track.sourceLabel === 'lastfm'
       ? parseTrackNumberPrefix(track.title.trim())
       : undefined
-  const title = searchOption(numbered?.title ?? track.title, 110)
-  const artistName = searchOption(track.artists[0] ?? '', 70)
   return {
     trackTitle: track.title.trim(),
     trackArtists: track.artists,
     durationSec: track.durationSec,
-    query: title
-      ? `track:"${title}"${artistName ? ` artist:"${artistName}"` : ''}`
-      : '',
+    query: spotifyTrackSearchQuery(
+      numbered?.title ?? track.title,
+      track.artists[0] ?? '',
+    ),
   }
 }
 

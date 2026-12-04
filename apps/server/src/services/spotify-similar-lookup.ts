@@ -25,7 +25,11 @@ import {
   observeTidalSimilarLibraryMatches,
   spotifyTrackAndAlbumObservations,
 } from './music-catalog-observations'
-import { libraryMembershipBySpotifyId } from './similar-library-matches'
+import {
+  libraryMembershipBySpotifyId,
+  spotifyCodeType,
+  type SpotifyCodeKind,
+} from './similar-library-matches'
 import { recordSpotifyCatalogCodes } from './spotify-catalog-codes'
 import {
   chooseSpotifyTrack,
@@ -90,25 +94,30 @@ export async function prepareSpotifySimilarLookup(
 
 /**
  * Stores one lookup's result, or a Spotify search's miss, with its time and
- * who answered: a Spotify search, or Sonovault with the response it came
- * from (SONO-26).
+ * who answered: a Spotify search, Sonovault with the response it came from
+ * (SONO-26), or the owner's choice for a Last.fm suggestion (`manual`, kind
+ * `lastfm`, keyed by its path, with the search it was chosen from). A lookup
+ * never replaces the owner's choice; a later choice does.
  */
 export async function storeSpotifyCodeLookup(input: {
-  kind: TidalSimilarKind
+  kind: SpotifyCodeKind
   key: string
   match: SpotifyCodeMatch | null
-  jobId: string
+  jobId: string | null
   itemId?: string
   sonovault?: { responseId: string; fetchedAt: Date }
+  manual?: { responseId: string | null }
 }) {
-  const source: SpotifyCodeLookupSource = input.sonovault
-    ? 'sonovault'
-    : 'spotify'
+  const source: SpotifyCodeLookupSource = input.manual
+    ? 'manual'
+    : input.sonovault
+      ? 'sonovault'
+      : 'spotify'
   const values = {
     spotifyId: input.match?.spotifyId ?? null,
     result: input.match,
     source,
-    responseId: input.sonovault?.responseId ?? null,
+    responseId: input.manual?.responseId ?? input.sonovault?.responseId ?? null,
     scrapeJobId: input.jobId,
     searchedAt: input.sonovault?.fetchedAt ?? new Date(),
   }
@@ -118,13 +127,16 @@ export async function storeSpotifyCodeLookup(input: {
     await tx
       .insert(spotifyCodeLookup)
       .values({
-        codeType: input.kind === 'album' ? 'upc' : 'isrc',
+        codeType: spotifyCodeType(input.kind),
         code: input.key,
         ...values,
       })
       .onConflictDoUpdate({
         target: [spotifyCodeLookup.codeType, spotifyCodeLookup.code],
         set: { ...values, updatedAt: sql`now()` },
+        ...(source === 'manual'
+          ? {}
+          : { setWhere: sql`${spotifyCodeLookup.source} <> 'manual'` }),
       })
     if (
       source === 'spotify' &&
@@ -169,6 +181,165 @@ export async function storeSpotifyCodeLookup(input: {
   })
 }
 
+type CatalogSearch = Parameters<
+  Parameters<typeof runSpotifyCatalogSearches>[4]
+>[0]
+
+/**
+ * One Spotify `isrc:` or `upc:` search for a similar item of `itemId`, its
+ * candidates observed in the catalog and its result, or miss, stored by code
+ * as soon as it is found. Returns the match.
+ */
+export async function searchSimilarCode(
+  context: Pick<TaskJobContext, 'jobId' | 'assertActive'>,
+  search: CatalogSearch,
+  input: {
+    kind: TidalSimilarKind
+    itemId: string
+    key: string
+    code: string
+  },
+): Promise<SpotifyCodeMatch | null> {
+  const { token, market, request } = search
+  const { kind, itemId, key, code } = input
+  const args = { kind, code, ...(market ? { market } : {}) }
+  const result = await searchSpotifyCode(
+    await request({ operation: 'code-search', args }),
+    token,
+    args,
+    async (candidates) => {
+      if (!candidates.length) return
+      await context.assertActive()
+      await db.transaction(async (tx) => {
+        const responseId = await latestCatalogResponseId(
+          tx,
+          context.jobId,
+          'spotify',
+        )
+        for (const [index, candidate] of candidates.entries()) {
+          const origin = {
+            provider: 'spotify',
+            operation: 'spotify-code-search',
+            occurrenceKey: JSON.stringify([context.jobId, key, index + 1]),
+            subjectKind: kind,
+            subjectId: itemId,
+            jobId: context.jobId,
+            responseId,
+            page: 1,
+            position: index + 1,
+          } satisfies CatalogOrigin
+          if ('isrc' in candidate) {
+            const { album, recording } = spotifyTrackAndAlbumObservations(
+              {
+                ...candidate,
+                artistCredits: candidate.artistCredits ?? [],
+                spotifyTrackId: candidate.spotifyId,
+                spotifyUrl: candidate.url,
+                albumName: candidate.spotifyAlbumId
+                  ? candidate.albumName
+                  : null,
+              },
+              { ...origin, key: origin.occurrenceKey },
+            )
+            const albumId = album
+              ? await observeCatalogMedia(tx, album.media, {
+                  ...origin,
+                  relationshipRole: album.origin.relationshipRole,
+                })
+              : undefined
+            const trackId = await observeCatalogMedia(
+              tx,
+              {
+                ...recording.media,
+                albumId,
+                albumName: candidate.albumName,
+              },
+              origin,
+            )
+            await recordSpotifyCatalogCodes(tx, [
+              {
+                mediaItemId: trackId,
+                kind: 'track',
+                value: candidate.isrc,
+                origin,
+              },
+            ])
+            continue
+          }
+          const albumId = await observeCatalogMedia(
+            tx,
+            {
+              kind: 'album',
+              title: candidate.title,
+              provider: 'spotify',
+              referenceType: 'spotify',
+              externalId: candidate.spotifyId,
+              artworkUrl: candidate.artworkUrl,
+              spotifyUrl: candidate.url,
+              releaseDate: parseOptionalDate(candidate.releaseDate),
+              albumName: candidate.albumName,
+              spotifyAlbumId: candidate.spotifyAlbumId,
+              durationSec: candidate.durationSec,
+              trackCount: candidate.trackCount ?? undefined,
+              credits: candidate.albumArtistCredits.map(({ id, name }) => ({
+                name,
+                externalId: id,
+              })),
+            },
+            origin,
+          )
+          await recordSpotifyCatalogCodes(tx, [
+            {
+              mediaItemId: albumId,
+              kind: 'album',
+              value: candidate.upc,
+              ean: candidate.ean,
+              origin,
+            },
+          ])
+        }
+      })
+    },
+  )
+  let match: SpotifyCodeMatch | null
+  if (result.kind === 'album') match = result.album
+  else {
+    const library = await libraryMembershipBySpotifyId(
+      db,
+      'track',
+      result.tracks.map(({ spotifyId }) => spotifyId),
+    )
+    const chosen = chooseSpotifyTrack(
+      key,
+      result.tracks,
+      new Set(library.visible.keys()),
+    )
+    match = chosen
+      ? {
+          spotifyId: chosen.spotifyId,
+          url: chosen.url,
+          title: chosen.title,
+          artists: chosen.artists,
+          artistCredits: chosen.artistCredits,
+          albumName: chosen.albumName,
+          spotifyAlbumId: chosen.spotifyAlbumId,
+          artworkUrl: chosen.artworkUrl,
+          durationSec: chosen.durationSec,
+          trackCount: chosen.trackCount,
+        }
+      : null
+  }
+  await context.assertActive()
+  await storeSpotifyCodeLookup({
+    kind,
+    itemId,
+    key,
+    match,
+    jobId: context.jobId,
+  })
+  return match
+}
+
 /**
  * Searches Spotify for each similar item of one album or track by its ISRC
  * or UPC, one request each, and stores what was found as soon as it is.
@@ -193,150 +364,13 @@ export async function runSpotifySimilarLookup(
       context.jobId,
       SPOTIFY_SIMILAR_LOOKUP_TASK,
       context.assertActive,
-      async ({ token, market, request }) => {
+      async (search) => {
         for (const { key, code } of codes) {
-          const args = {
-            kind: options.kind,
-            code,
-            ...(market ? { market } : {}),
-          }
-          const result = await searchSpotifyCode(
-            await request({ operation: 'code-search', args }),
-            token,
-            args,
-            async (candidates) => {
-              if (!candidates.length) return
-              await context.assertActive()
-              await db.transaction(async (tx) => {
-                const responseId = await latestCatalogResponseId(
-                  tx,
-                  context.jobId,
-                  'spotify',
-                )
-                for (const [index, candidate] of candidates.entries()) {
-                  const origin = {
-                    provider: 'spotify',
-                    operation: 'spotify-code-search',
-                    occurrenceKey: JSON.stringify([
-                      context.jobId,
-                      key,
-                      index + 1,
-                    ]),
-                    subjectKind: options.kind,
-                    subjectId: options.itemId,
-                    jobId: context.jobId,
-                    responseId,
-                    page: 1,
-                    position: index + 1,
-                  } satisfies CatalogOrigin
-                  if ('isrc' in candidate) {
-                    const { album, recording } =
-                      spotifyTrackAndAlbumObservations(
-                        {
-                          ...candidate,
-                          artistCredits: candidate.artistCredits ?? [],
-                          spotifyTrackId: candidate.spotifyId,
-                          spotifyUrl: candidate.url,
-                          albumName: candidate.spotifyAlbumId
-                            ? candidate.albumName
-                            : null,
-                        },
-                        { ...origin, key: origin.occurrenceKey },
-                      )
-                    const albumId = album
-                      ? await observeCatalogMedia(tx, album.media, {
-                          ...origin,
-                          relationshipRole: album.origin.relationshipRole,
-                        })
-                      : undefined
-                    const trackId = await observeCatalogMedia(
-                      tx,
-                      {
-                        ...recording.media,
-                        albumId,
-                        albumName: candidate.albumName,
-                      },
-                      origin,
-                    )
-                    await recordSpotifyCatalogCodes(tx, [
-                      {
-                        mediaItemId: trackId,
-                        kind: 'track',
-                        value: candidate.isrc,
-                        origin,
-                      },
-                    ])
-                    continue
-                  }
-                  const albumId = await observeCatalogMedia(
-                    tx,
-                    {
-                      kind: 'album',
-                      title: candidate.title,
-                      provider: 'spotify',
-                      referenceType: 'spotify',
-                      externalId: candidate.spotifyId,
-                      artworkUrl: candidate.artworkUrl,
-                      spotifyUrl: candidate.url,
-                      releaseDate: parseOptionalDate(candidate.releaseDate),
-                      albumName: candidate.albumName,
-                      spotifyAlbumId: candidate.spotifyAlbumId,
-                      durationSec: candidate.durationSec,
-                      trackCount: candidate.trackCount ?? undefined,
-                      credits: candidate.albumArtistCredits.map(
-                        ({ id, name }) => ({ name, externalId: id }),
-                      ),
-                    },
-                    origin,
-                  )
-                  await recordSpotifyCatalogCodes(tx, [
-                    {
-                      mediaItemId: albumId,
-                      kind: 'album',
-                      value: candidate.upc,
-                      ean: candidate.ean,
-                      origin,
-                    },
-                  ])
-                }
-              })
-            },
-          )
-          let match: SpotifyCodeMatch | null
-          if (result.kind === 'album') match = result.album
-          else {
-            const library = await libraryMembershipBySpotifyId(
-              db,
-              'track',
-              result.tracks.map(({ spotifyId }) => spotifyId),
-            )
-            const chosen = chooseSpotifyTrack(
-              key,
-              result.tracks,
-              new Set(library.visible.keys()),
-            )
-            match = chosen
-              ? {
-                  spotifyId: chosen.spotifyId,
-                  url: chosen.url,
-                  title: chosen.title,
-                  artists: chosen.artists,
-                  artistCredits: chosen.artistCredits,
-                  albumName: chosen.albumName,
-                  spotifyAlbumId: chosen.spotifyAlbumId,
-                  artworkUrl: chosen.artworkUrl,
-                  durationSec: chosen.durationSec,
-                  trackCount: chosen.trackCount,
-                }
-              : null
-          }
-          await context.assertActive()
-          await storeSpotifyCodeLookup({
+          const match = await searchSimilarCode(context, search, {
             kind: options.kind,
             itemId: options.itemId,
             key,
-            match,
-            jobId: context.jobId,
+            code,
           })
           searched += 1
           await context.activity('Searching Spotify for similar items', {

@@ -13,6 +13,7 @@ import {
   TidalSimilarSourceSchema,
   TidalSuggestionSchema,
   TidalTrackMatchReasonSchema,
+  type SimilarProvider,
   type TidalSimilar,
   type TidalSimilarItem,
   type TidalSimilarJob,
@@ -47,6 +48,7 @@ import {
   scrapeJob,
   scrapeJobItem,
   scrapeJobLog,
+  spotifyCodeLookup,
   tidalSimilar,
 } from '@/schemas/db'
 import {
@@ -398,10 +400,6 @@ async function eligibleSpotifyLookups(
       ? [{ key, code: suggestion.code, suggestion }]
       : []
   })
-  const refreshBefore = new Date(now)
-  refreshBefore.setUTCMonth(
-    refreshBefore.getUTCMonth() - SONOVAULT_REFRESH_MONTHS,
-  )
   const keys = [...new Set(keyed.map(({ key }) => key))]
   const [byTidalId, byCode, lookups] = await Promise.all([
     libraryMembershipByTidalId(
@@ -420,14 +418,35 @@ async function eligibleSpotifyLookups(
       byTidalId.ambiguous.has(suggestion.tidalId)
     )
       return false
-    const lookup = lookups.get(key)
-    return (
-      !lookup ||
-      (lookup.spotifyId === null &&
-        now.getTime() - lookup.searchedAt.getTime() > SPOTIFY_MISS_RETRY_MS) ||
-      (lookup.source === 'sonovault' && lookup.searchedAt < refreshBefore)
-    )
+    return spotifyLookupDue(lookups.get(key), now)
   })
+}
+
+/**
+ * Whether a code needs a Spotify lookup given its stored one: none yet, a
+ * miss older than the retry interval, or a Sonovault match older than its
+ * refresh interval (SONO-10). The owner's choice is never due.
+ */
+export function spotifyLookupDue(
+  lookup:
+    | Pick<
+        typeof spotifyCodeLookup.$inferSelect,
+        'spotifyId' | 'source' | 'searchedAt'
+      >
+    | undefined,
+  now = new Date(),
+) {
+  if (!lookup) return true
+  if (lookup.source === 'manual') return false
+  const refreshBefore = new Date(now)
+  refreshBefore.setUTCMonth(
+    refreshBefore.getUTCMonth() - SONOVAULT_REFRESH_MONTHS,
+  )
+  return (
+    (lookup.spotifyId === null &&
+      now.getTime() - lookup.searchedAt.getTime() > SPOTIFY_MISS_RETRY_MS) ||
+    (lookup.source === 'sonovault' && lookup.searchedAt < refreshBefore)
+  )
 }
 
 /** Queues the Spotify search of the suggestions' codes. */
@@ -885,12 +904,17 @@ export { jobColumns as similarJobColumns, summarize as summarizeSimilarJob }
  * The latest job of the item among the similar tasks, in the partial index's
  * order. A track's Spotify lookup is the Spotify search the read queues, or
  * a Sonovault job queued before the read did the Sonovault lookup itself.
+ * Lookups a Last.fm read queued (`similarProvider` `lastfm`) belong to the
+ * Last.fm list, where one still queued or running comes first, since a read
+ * can queue several.
  */
-async function latestSimilarJob(
+export async function latestSimilarJob(
   database: Pick<typeof db, 'select'>,
   tasks: readonly SimilarJobTask[],
   id: string,
+  provider: SimilarProvider = 'tidal',
 ) {
+  const lastfm = provider === 'lastfm'
   const [job] = await database
     .select(jobColumns)
     .from(scrapeJob)
@@ -898,9 +922,18 @@ async function latestSimilarJob(
       and(
         sql`${scrapeJob.options}->>'task' in (${sql.raw(tasks.map((task) => `'${task}'`).join(', '))})`,
         sql`${scrapeJob.options}->>'itemId' = ${id}`,
+        lastfm
+          ? sql`${scrapeJob.options}->>'similarProvider' = 'lastfm'`
+          : sql`${scrapeJob.options}->>'similarProvider' is distinct from 'lastfm'`,
       ),
     )
-    .orderBy(desc(scrapeJob.createdAt), desc(scrapeJob.id))
+    .orderBy(
+      ...(lastfm
+        ? [desc(sql`${scrapeJob.status} in ('queued', 'running')`)]
+        : []),
+      desc(scrapeJob.createdAt),
+      desc(scrapeJob.id),
+    )
     .limit(1)
   return job
 }

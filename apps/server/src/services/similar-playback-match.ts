@@ -38,7 +38,8 @@ const PlaybackLookupRow = z.object({
   code: z.string(),
   spotifyId: z.string(),
   result: z.unknown(),
-  source: SpotifyCodeLookupSourceSchema,
+  // ISRC rows are answered by a lookup; only a Last.fm path has a choice.
+  source: SpotifyCodeLookupSourceSchema.exclude(['manual']),
   jobId: z.string().nullable(),
   responseId: z.string().nullable(),
 })

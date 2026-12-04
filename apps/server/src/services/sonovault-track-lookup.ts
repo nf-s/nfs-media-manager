@@ -29,7 +29,7 @@ import {
 } from '@repo/schemas/sonovault'
 import { SONOVAULT_ALBUM_LOOKUP_TASK } from '@repo/schemas/sonovault-album'
 import { MusicBrainzIdSchema } from '@repo/schemas/musicbrainz-core'
-import { TIDAL_SIMILAR_TASK } from '@repo/schemas/tidal'
+import { LASTFM_SIMILAR_TASK, TIDAL_SIMILAR_TASK } from '@repo/schemas/tidal'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { validIsrc } from '@/lib/isrc'
@@ -435,7 +435,10 @@ export async function reportedSonovaultCredits(database: Reader, now: Date) {
         sql`${scrapeJob.options}->>'task' in (${SONOVAULT_TRACK_LOOKUP_TASK}, ${SONOVAULT_SIMILAR_LOOKUP_TASK}, ${SONOVAULT_ALBUM_LOOKUP_TASK})`,
       ),
     ),
-    latestReport(sql`${scrapeJob.options}->>'task' = ${TIDAL_SIMILAR_TASK}`),
+    // A TIDAL or Last.fm similar read reports what its Sonovault request left.
+    latestReport(
+      sql`${scrapeJob.options}->>'task' in (${TIDAL_SIMILAR_TASK}, ${LASTFM_SIMILAR_TASK})`,
+    ),
   ])
   const reportTime = (row: typeof sonovault) => {
     const value = row?.options.creditsReportedAt

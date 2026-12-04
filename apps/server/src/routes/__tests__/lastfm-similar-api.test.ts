@@ -56,6 +56,7 @@ const similar = {
   kind: 'track',
   itemId: 'fixture-track',
   job: null,
+  lookupJob: null,
   readAt: null,
   response: null,
   items: [],
