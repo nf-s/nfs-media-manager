@@ -217,7 +217,7 @@ describe('Browse selection', () => {
     })
   })
 
-  it('reads IDs and titles from the combined album collection and series order', async () => {
+  it('keeps album series out of the album collection order', async () => {
     const { listAlbumCollectionBrowsePage } =
       await import('@/services/collections')
     const { resolveBrowseSelection, listBrowseSelectionIdentities } =
@@ -259,7 +259,7 @@ describe('Browse selection', () => {
       query,
       ranges: [[2, 0]],
     })
-    const expected = [idAt(table, 0), `core-series:${seriesId}`, idAt(table, 1)]
+    const expected = [idAt(table, 0), idAt(table, 1), idAt(table, 2)]
     expect(actual.items.map((item) => item.id)).toEqual(expected)
     expect(result.ids).toEqual(expected)
     expect(
@@ -267,8 +267,6 @@ describe('Browse selection', () => {
         table,
         ids: [`core-series:${seriesId}`],
       }),
-    ).toEqual({
-      items: [{ id: `core-series:${seriesId}`, title: name }],
-    })
+    ).toEqual({ items: [] })
   })
 })

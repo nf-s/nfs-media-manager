@@ -40,16 +40,6 @@ A local benchmark on the full entity pack submitted the same 128 artist and reco
 
 An independent 1,000-entry synthetic album-key workload used 1,579 reads and 321.5 MB on a cold reader, with 92.6 ms median latency. Its warmed median was 2.08 ms. Repeated batches with different keys can evict cached sidecars. Core-only lookup makes zero live music-provider requests. R2 storage, operations, and Worker resources have their own limits. [R2 pricing](https://developers.cloudflare.com/r2/pricing/)
 
-## Core series membership
+## Series membership
 
-A MusicBrainz release or release-group series opens with its full pinned roster in Collections. Grid, List and Table show the source title, credit and series position. **Source number** preserves the literal MusicBrainz value, including a year, decimal, tie or text label. It may be absent. **Series position** counts occurrences in source order. The same album can occur more than once. The album badge’s evidence shows each source relationship, its link order and its original number alongside any stored collection position.
-
-Search and sorting apply across the roster. **In library** restricts it to linked library albums. **Outside library** includes open matches and linked albums outside the library. The **No confirmed Spotify link** filter and its bulk lookup operate on saved collection albums. The series catalogue retains its own roster for each entity type.
-
-Select a linked title to open the local album. **Linked album** opens its matching evidence and Undo action when available. Selecting an open match opens the source album inside Media Manager with its original rank, credit and pinned Core data. Its MusicBrainz link is a separate source action. Reading the collection leaves library membership and match decisions unchanged.
-
-The album's **Collections** badges combine saved memberships with typed release and release-group relationships from the pinned snapshot. Open the sources button on a badge to inspect the provider, source rank and underlying relationship or saved membership. Exact editions retain their own relationships. A group relationship can also appear on an identified edition of that group.
-
-Collection rows prefer the local album's stored artwork and date. The pinned record supplies its original partial release date and may identify an edition with artwork in the Cover Art Archive. A positive availability flag provides a thumbnail reference. The image is served by the archive and a front image can be unavailable.
-
-The `series-members/` pack uses one key per 50-entry page, `series:<MBID>:<page>`. Its complete manifest must agree with the MusicBrainz directory's snapshot date and source revision. An empty series has an explicit first-page record. If the reader cannot find the requested page in the pinned pack, it reports the source list as unavailable. The collection's source count uses the first page without running album matching. Browsing and counting make no live MusicBrainz requests.
+The app no longer reads series rosters, series memberships or series counts from the packs. Album series collections, their members, album badges and the Collections directory read the rows of the [MusicBrainz series pass](musicbrainz-series-pass.md#reading-series-in-the-app). The `series-members/` lane of the published packs is no longer read.

@@ -1,45 +1,195 @@
-import { sql, type SQLWrapper } from 'drizzle-orm'
+import { and, asc, count, eq, inArray, sql, type SQLWrapper } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
+import { nanoid } from 'nanoid'
+import { z } from 'zod'
 import {
   MusicBrainzCoreEvidenceSchema,
   MusicBrainzIdSchema,
 } from '@repo/schemas/musicbrainz-core'
-import { SeriesMemberSchema } from '@repo/schemas/musicbrainz-series-directory'
-import { z } from 'zod'
+import {
+  SeriesMemberMatchSchema,
+  SeriesMemberRosterPageSchema,
+  type SeriesMember,
+  type SeriesMembersPageSchema,
+} from '@repo/schemas/musicbrainz-series-directory'
+import { db } from '@/lib/db'
+import { ServerError } from '@/lib/error'
+import { mediaItem, typedSeriesMember } from '@/schemas/db'
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
 import {
   effectiveRecordingIdentity,
   isRecordingMbidReference,
-  mediaIdsByEffectiveRecording,
 } from './effective-recording-mbid'
+import { requireMusicBrainzSeries } from './musicbrainz-series-directory'
+import { vetoMusicBrainzSeriesAlbumLink } from './musicbrainz-series-pass/persist'
 
-const typedSeriesType = z.enum([
-  'artist',
-  'recording',
-  'event',
-  'work',
-  'series',
+export const seriesMemberPageSize =
+  SeriesMemberRosterPageSchema.shape.pageSize.value
+export const albumSeriesEntityTypes = ['release', 'release_group']
+
+type MemberRow = typeof typedSeriesMember.$inferSelect
+
+const matchToken = z.tuple([
+  MusicBrainzIdSchema,
+  z.int().positive().max(2_147_483_647),
+  z.string().min(1).max(500),
 ])
-const occurrence = SeriesMemberSchema.pick({
-  relationId: true,
-  entityType: true,
-  id: true,
-  title: true,
-  artist: true,
-  number: true,
-  sourceOrder: true,
-  ended: true,
-}).extend({ sourcePosition: z.int().positive(), entityType: typedSeriesType })
 
-export const typedSeriesSource = z.object({
-  seriesId: z.uuid(),
-  entityType: typedSeriesType,
-  members: z.array(occurrence).max(10_000),
-})
-export type TypedSeriesSource = z.infer<typeof typedSeriesSource>
+export const SeriesMemberMatchIdSchema = z
+  .string()
+  .max(4300)
+  .regex(/^[A-Za-z0-9_-]+$/)
+
+/** The Undo address of one release group member's album link. */
+function seriesMemberMatchId(row: MemberRow) {
+  return row.albumId && row.entityType === 'release_group'
+    ? Buffer.from(
+        JSON.stringify([row.seriesId, row.relationId, row.albumId]),
+      ).toString('base64url')
+    : null
+}
+
+const linkReasons: Record<string, string> = {
+  release: 'Linked by MusicBrainz release ID.',
+  'release-group': 'Linked by MusicBrainz release group ID.',
+}
+
+/** A member as the series pass stored it, with its link. */
+export function seriesMemberFromRow(row: MemberRow): SeriesMember {
+  return SeriesMemberMatchSchema.parse({
+    id: row.entityId,
+    relationId: row.relationId,
+    entityType: row.entityType,
+    title: row.title,
+    artist: row.artistCredit,
+    number: row.number,
+    sourceOrder: row.linkOrder,
+    sourcePosition: row.ordinal,
+    ended: row.ended,
+    savedAlbumId: row.albumId,
+    matchId: seriesMemberMatchId(row),
+    matchReason: row.albumId ? linkReasons[row.linkBasis ?? ''] : undefined,
+    localTrackId: row.localTrackId ?? undefined,
+    localArtistId: row.localArtistId ?? undefined,
+  })
+}
+
+/** The export the series pass last read the series from. */
+export function seriesRevision(series: {
+  revision: string
+  exportName: string | null
+}) {
+  return series.exportName ?? series.revision
+}
+
+export function seriesMemberRows(seriesId: string, page: number) {
+  return db
+    .select()
+    .from(typedSeriesMember)
+    .where(eq(typedSeriesMember.seriesId, seriesId))
+    .orderBy(asc(typedSeriesMember.ordinal))
+    .limit(seriesMemberPageSize)
+    .offset((page - 1) * seriesMemberPageSize)
+}
+
+export async function seriesMemberTotal(seriesId: string) {
+  const [row] = await db
+    .select({ total: count() })
+    .from(typedSeriesMember)
+    .where(eq(typedSeriesMember.seriesId, seriesId))
+  return row?.total ?? 0
+}
+
+export async function readSeriesMembers(
+  seriesId: string,
+  page: number,
+): Promise<z.infer<typeof SeriesMembersPageSchema>> {
+  const series = await requireMusicBrainzSeries(seriesId)
+  const [rows, total] = await Promise.all([
+    seriesMemberRows(series.id, page),
+    seriesMemberTotal(series.id),
+  ])
+  if (page > 1 && (page - 1) * seriesMemberPageSize >= total)
+    throw new ServerError({
+      statusCode: 404,
+      message: 'Series page unavailable',
+    })
+  const current = albumSeriesEntityTypes.includes(series.entityType)
+    ? rows
+    : await currentTypedSeriesLinks(db, rows)
+  return {
+    seriesId: series.id,
+    page,
+    pageSize: seriesMemberPageSize,
+    total,
+    revision: seriesRevision(series),
+    snapshotDate: series.snapshotDate,
+    members: current.map(seriesMemberFromRow),
+  }
+}
+
+export async function readSeriesMemberCount(seriesId: string) {
+  const series = await requireMusicBrainzSeries(seriesId)
+  return { total: await seriesMemberTotal(series.id) }
+}
+
+export async function readSeriesAlbumMember(
+  seriesId: string,
+  relationId: number,
+) {
+  const series = await requireMusicBrainzSeries(seriesId)
+  const [row] = await db
+    .select({ member: typedSeriesMember, artworkUrl: mediaItem.artworkUrl })
+    .from(typedSeriesMember)
+    .leftJoin(mediaItem, eq(mediaItem.id, typedSeriesMember.albumId))
+    .where(
+      and(
+        eq(typedSeriesMember.seriesId, series.id),
+        eq(typedSeriesMember.relationId, relationId),
+        inArray(typedSeriesMember.entityType, albumSeriesEntityTypes),
+      ),
+    )
+  if (!row)
+    throw new ServerError({
+      statusCode: 404,
+      message: 'Album absent from this series',
+    })
+  return {
+    series,
+    member: seriesMemberFromRow(row.member),
+    revision: seriesRevision(series),
+    snapshotDate: series.snapshotDate,
+    albumPin: null,
+    artworkUrl: row.artworkUrl,
+  }
+}
+
+/** Undo one album link through the series pass, which then never relinks it. */
+export async function undoSeriesMemberMatch(id: string) {
+  let value: unknown
+  try {
+    value = JSON.parse(Buffer.from(id, 'base64url').toString('utf8'))
+  } catch {
+    return { undone: false }
+  }
+  const parsed = matchToken.safeParse(value)
+  if (!parsed.success) return { undone: false }
+  const [seriesId, relationId, albumId] = parsed.data
+  const undone = await db.transaction(async (tx) => {
+    // Serialize with series shadows, which also write the pass's albums.
+    await lockLibraryTrackWrites(tx)
+    return vetoMusicBrainzSeriesAlbumLink(tx, `undo-${nanoid()}`, {
+      seriesId,
+      relationId,
+      albumId,
+    })
+  })
+  return { undone }
+}
 
 const owner = z.object({ id: z.string(), external_id: MusicBrainzIdSchema })
 
-export function uniqueSeriesOwners(rows: readonly z.infer<typeof owner>[]) {
+function uniqueSeriesOwners(rows: readonly z.infer<typeof owner>[]) {
   const owners = new Map<string, Set<string>>()
   for (const { id, external_id } of rows) {
     const known = owners.get(external_id) ?? new Set<string>()
@@ -102,13 +252,12 @@ type QueryDatabase = Pick<NodePgDatabase, 'execute'>
 
 async function artistCandidates(
   database: QueryDatabase,
-  sourceIds?: readonly string[],
+  sourceIds: readonly string[],
 ) {
   const inScope = (id: SQLWrapper) =>
-    sourceIds ? sql`and ${id} in (select id from possible)` : sql``
-  const possible = sourceIds
-    ? sql`
-    possible as materialized (
+    sql`and ${id} in (select id from possible)`
+  const result = await database.execute(sql`
+    with possible as materialized (
       select a.id from artist a
       where a.catalog_provider in ('musicbrainz','lastfm') and lower(btrim(a.catalog_external_id))=any(${sql.param(sourceIds)}::text[])
       union
@@ -117,10 +266,7 @@ async function artistCandidates(
       where state.provider in ('musicbrainz','lastfm') and lower(btrim(snapshot.normalized_data->>'externalId'))=any(${sql.param(sourceIds)}::text[])
       union
       ${sourceCoreClaims('artist', sourceIds)}
-    ),`
-    : sql``
-  const result = await database.execute(sql`
-    with ${possible} native_claims as (
+    ), native_claims as (
       select a.id,a.catalog_external_id external_id from artist a
       where a.catalog_provider in ('musicbrainz','lastfm') and a.catalog_external_id is not null ${inScope(sql`a.id`)}
       union all
@@ -192,8 +338,8 @@ function activeTypedTrack(
     ))`
 }
 
-/** Recheck attached IDs against current local evidence before showing links. */
-export async function currentTypedSeriesLinks<
+/** Recheck track and artist links against current local evidence before showing them. */
+async function currentTypedSeriesLinks<
   T extends {
     entityId: string
     localTrackId: string | null
@@ -242,62 +388,6 @@ export async function currentTypedSeriesLinks<
     localArtistId:
       row.localArtistId && artistOwners.get(row.entityId) === row.localArtistId
         ? row.localArtistId
-        : null,
-  }))
-}
-
-export async function readTypedSeriesOwners(
-  database: NodePgDatabase,
-  kinds: ReadonlySet<string>,
-) {
-  return database.transaction(
-    async (tx) => {
-      await tx.execute(sql`set local statement_timeout = '45s'`)
-      const records = kinds.has('recording')
-        ? z.array(owner).parse(
-            (
-              await tx.execute(sql`
-      select e.id,e.external_id
-      from (${mediaIdsByEffectiveRecording()}) e
-      join library_track t on t.media_item_id=e.id
-      join media_item m on m.id=e.id and m.media_type='track'
-      where ${activeTypedTrack(sql`m.id`, sql`m.metadata`, sql`e.external_id`, sql`e.manual`)}
-    `)
-            ).rows,
-          )
-        : []
-      const artists = kinds.has('artist') ? await artistCandidates(tx) : []
-      return {
-        recording: uniqueSeriesOwners(records),
-        artist: uniqueSeriesOwners(artists),
-      }
-    },
-    { accessMode: 'read only', isolationLevel: 'repeatable read' },
-  )
-}
-
-export function typedSeriesMemberRows(
-  source: TypedSeriesSource,
-  owners: Awaited<ReturnType<typeof readTypedSeriesOwners>>,
-) {
-  return source.members.map((member) => ({
-    seriesId: source.seriesId,
-    relationId: member.relationId,
-    ordinal: member.sourcePosition,
-    entityType: source.entityType,
-    entityId: member.id,
-    title: member.title,
-    artistCredit: member.artist,
-    number: member.number,
-    linkOrder: member.sourceOrder,
-    ended: member.ended,
-    localTrackId:
-      member.entityType === 'recording'
-        ? (owners.recording.get(member.id) ?? null)
-        : null,
-    localArtistId:
-      member.entityType === 'artist'
-        ? (owners.artist.get(member.id) ?? null)
         : null,
   }))
 }

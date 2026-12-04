@@ -70,6 +70,10 @@ import {
   planMusicBrainzSeriesPassWindow,
 } from '@/services/musicbrainz-series-pass/plan'
 import { createMusicBrainzSeriesPassReport } from '@/services/musicbrainz-series-pass/report'
+import {
+  readSeriesMembers,
+  undoSeriesMemberMatch,
+} from '@/services/musicbrainz-series-members'
 import { openMusicBrainzSeriesPassSession } from '@/services/musicbrainz-series-pass/task'
 import { verifyMusicBrainzSeriesPass } from '@/services/musicbrainz-series-pass/verify'
 
@@ -1008,6 +1012,90 @@ describe('MusicBrainz series pass', () => {
       where series_id = $2 and relation_id = 108`,
       [albums.amberOwned, ids.series.group],
     )
+    expect((await verify()).ok).toBe(true)
+  })
+
+  it('undoes one album link through the pass and keeps verify ok', async () => {
+    const before = await dump()
+    const matchIds = new Map(
+      (await readSeriesMembers(ids.series.group, 1)).members.map((row) => [
+        row.relationId,
+        row.matchId,
+      ]),
+    )
+    const undoRun = async (relationId: number) => {
+      const [row] = z.array(z.object({ run: z.string() })).parse(
+        (
+          await pool.query(
+            `select changed_run_id as run from typed_series_member_history
+              where series_id = $1 and relation_id = $2 and changed_run_id like 'undo-%'`,
+            [ids.series.group, relationId],
+          )
+        ).rows,
+      )
+      if (!row) throw new Error(`No undo run for ${relationId}`)
+      return row.run
+    }
+    const removeVeto = (relationId: number, albumId: string) =>
+      pool.query(
+        `delete from musicbrainz_series_match_veto
+        where series_id = $1 and relation_id = $2 and album_id = $3`,
+        [ids.series.group, relationId, albumId],
+      )
+
+    // A repeated album keeps its collection item while another member links it.
+    const repeated = matchIds.get(110)
+    if (!repeated) throw new Error('No match ID for the repeated album')
+    expect(await undoSeriesMemberMatch(repeated)).toEqual({ undone: true })
+    expect(await member(ids.series.group, 110)).toMatchObject({
+      albumId: null,
+      linkBasis: null,
+    })
+    expect(
+      (await collectionItems(groupCollection)).map((row) => row.mediaItemId),
+    ).toContain(albums.amberOwned)
+    const repeatedRun = await undoRun(110)
+    expect(
+      await countOf(
+        'select count(*) from musicbrainz_series_pass_change where run_id = $1',
+        [repeatedRun],
+      ),
+    ).toBe(0)
+    await revert(repeatedRun)
+    await removeVeto(110, albums.amberOwned)
+    expect(await dump()).toEqual(before)
+
+    // The only link to an album: its item goes, with a change-log row.
+    const only = matchIds.get(109)
+    if (!only) throw new Error('No match ID for the linked album')
+    expect(await undoSeriesMemberMatch(only)).toEqual({ undone: true })
+    expect(await undoSeriesMemberMatch(only)).toEqual({ undone: false })
+    expect(await member(ids.series.group, 109)).toMatchObject({
+      albumId: null,
+      linkBasis: null,
+    })
+    expect(
+      (await collectionItems(groupCollection)).map((row) => row.mediaItemId),
+    ).not.toContain(albums.brightShadow)
+    const onlyRun = await undoRun(109)
+    expect(await changeCount(onlyRun, 'collection-item', 'deleted')).toBe(1)
+    expect(
+      await countOf(
+        `select count(*) from musicbrainz_series_match_veto
+        where series_id = $1 and relation_id = 109 and album_id = $2`,
+        [ids.series.group, albums.brightShadow],
+      ),
+    ).toBe(1)
+    expect((await verify()).ok).toBe(true)
+    // The next pass leaves the vetoed album unlinked.
+    const after = await applyAll('run-after-undo', 5)
+    expect(after.written).toEqual(emptyMusicBrainzSeriesPassWrites())
+    expect(await member(ids.series.group, 109)).toMatchObject({ albumId: null })
+
+    await revert('run-after-undo')
+    await revert(onlyRun)
+    await removeVeto(109, albums.brightShadow)
+    expect(await dump()).toEqual(before)
     expect((await verify()).ok).toBe(true)
   })
 

@@ -1,23 +1,24 @@
-import { and, eq, inArray } from 'drizzle-orm'
-import { HTTPException } from 'hono/http-exception'
+import { and, asc, eq, inArray, type SQL } from 'drizzle-orm'
 import type { z } from 'zod'
-import {
-  CoreAlbumSeriesPageSchema,
-  type AlbumCollectionMembership,
-  type AlbumCollectionMembershipQuerySchema,
+import type {
+  AlbumCollectionMembership,
+  AlbumCollectionMembershipQuerySchema,
 } from '@repo/schemas/musicbrainz-series-directory'
 import { db } from '@/lib/db'
 import {
   catalogObservation,
   musicBrainzSeries,
-  musicBrainzSeriesMatchVeto,
   playlist,
   playlistItem,
+  typedSeriesMember,
 } from '@/schemas/db'
-import { musicBrainzCatalogueBatchLookup } from './album-catalogue'
-import { albumSeriesIdentities } from './album-series-identities'
 import { coreSeriesObservation } from './musicbrainz-core-import-evidence'
-import { readPinnedSeriesAlbum } from './pinned-series-members'
+import {
+  albumSeriesEntityTypes,
+  seriesMemberFromRow,
+  seriesMemberPageSize,
+  seriesRevision,
+} from './musicbrainz-series-members'
 
 type Evidence = AlbumCollectionMembership['evidence'][number]
 type Query = z.infer<typeof AlbumCollectionMembershipQuerySchema>
@@ -117,216 +118,101 @@ export async function storedCollectionMemberships(
   })
 }
 
-async function indexedMemberships(albumId: string, page: number) {
-  const read = musicBrainzCatalogueBatchLookup('series-members')
-  if (!read) return { items: [], hasMore: false }
-  const resolve = await albumSeriesIdentities([albumId])
-  const { identities, blocked } = resolve(albumId)
-  const group = identities.find(
-    (ref) => ref.referenceType === 'release-group',
-  )?.externalId
-  const edition = identities.find(
-    (ref) => ref.referenceType === 'release',
-  )?.externalId
-  const key = (type: string, id: string, n: number) =>
-    `album-series:${type}:${id}:${n}`
-  async function readOne(
-    type: 'release' | 'release_group',
-    id: string,
-    n: number,
-  ) {
-    const address = key(type, id, n)
-    const record = (await read?.([address]))?.get(address)
-    if (!record) return
-    const data = CoreAlbumSeriesPageSchema.parse(record.value)
-    if (
-      data.id !== id ||
-      data.entityType !== type ||
-      data.page !== n ||
-      data.memberships.length !==
-        Math.min(
-          data.pageSize,
-          Math.max(0, data.total - (n - 1) * data.pageSize),
-        ) ||
-      !record.revision.startsWith(
-        'core-series-members-' + record.snapshotDate + '-',
-      )
+const seriesMemberColumns = {
+  name: musicBrainzSeries.name,
+  seriesId: musicBrainzSeries.id,
+  revision: musicBrainzSeries.revision,
+  exportName: musicBrainzSeries.exportName,
+  snapshotDate: musicBrainzSeries.snapshotDate,
+  collectionId: playlist.id,
+  member: typedSeriesMember,
+}
+
+function seriesMembersOfAlbum(albumId: string, relation?: SQL) {
+  return db
+    .select(seriesMemberColumns)
+    .from(typedSeriesMember)
+    .innerJoin(
+      musicBrainzSeries,
+      eq(musicBrainzSeries.id, typedSeriesMember.seriesId),
     )
-      throw new HTTPException(503, {
-        message: 'Invalid pinned series membership page',
-      })
-    return {
-      data,
-      revision: record.revision,
-      snapshotDate: record.snapshotDate,
-    }
-  }
-  const [release, knownGroup] = await Promise.all([
-    edition ? readOne('release', edition, 1) : undefined,
-    group ? readOne('release_group', group, page) : undefined,
-  ])
-  const editionGroup = release?.data.groupId
-  if (
-    editionGroup &&
-    ((group && group !== editionGroup) ||
-      blocked({ referenceType: 'release-group', externalId: editionGroup }))
-  )
-    return { items: [], hasMore: false }
-  const [editionPage, groupPage] = await Promise.all([
-    page === 1
-      ? release
-      : release && (page - 1) * 50 < release.data.total && edition
-        ? readOne('release', edition, page)
-        : undefined,
-    !group && editionGroup
-      ? readOne('release_group', editionGroup, page)
-      : knownGroup,
-  ])
-  const pages = [groupPage, editionPage].flatMap((entry) =>
-    entry ? [entry] : [],
-  )
-  const ids = [
-    ...new Set(
-      pages.flatMap((entry) => entry.data.memberships.map((m) => m.seriesId)),
-    ),
-  ]
-  if (!ids.length) return { items: [], hasMore: false }
-  const [directory, vetoes] = await Promise.all([
-    db
-      .select({
-        seriesId: musicBrainzSeries.id,
-        revision: musicBrainzSeries.revision,
-        snapshotDate: musicBrainzSeries.snapshotDate,
-        collectionId: playlist.id,
-      })
-      .from(musicBrainzSeries)
-      .leftJoin(
-        playlist,
-        and(
-          eq(playlist.kind, 'collection'),
-          eq(playlist.catalogProvider, 'musicbrainz'),
-          eq(playlist.catalogExternalId, musicBrainzSeries.id),
-        ),
-      )
-      .where(inArray(musicBrainzSeries.id, ids)),
-    db.query.musicBrainzSeriesMatchVeto.findMany({
-      columns: { seriesId: true, relationId: true, groupId: true },
-      where: and(
-        eq(musicBrainzSeriesMatchVeto.albumId, albumId),
-        inArray(musicBrainzSeriesMatchVeto.seriesId, ids),
+    .leftJoin(
+      playlist,
+      and(
+        eq(playlist.kind, 'collection'),
+        eq(playlist.catalogProvider, 'musicbrainz'),
+        eq(playlist.catalogExternalId, musicBrainzSeries.id),
       ),
-    }),
-  ])
-  const targets = new Map(directory.map((row) => [row.seriesId, row]))
-  const items: AlbumCollectionMembership[] = pages.flatMap(
-    ({ data, revision, snapshotDate }) =>
-      data.memberships.flatMap((m) => {
-        const target = targets.get(m.seriesId)
-        if (
-          !target ||
-          target.snapshotDate !== snapshotDate ||
-          !['v3', 'v4'].some(
-            (version) =>
-              revision ===
-              `core-series-members-${snapshotDate}-${target.revision.slice(0, 12)}-${version}`,
-          )
-        )
-          throw new HTTPException(409, {
-            message:
-              'The membership and directory MusicBrainz snapshots differ',
-          })
-        if (
-          vetoes.some(
-            (v) =>
-              v.seriesId === m.seriesId &&
-              v.relationId === m.relationId &&
-              v.groupId === data.id,
-          )
-        )
-          return []
-        return [
-          {
-            name: m.seriesName,
-            seriesId: m.seriesId,
-            collectionId: target.collectionId,
-            evidence: [
-              {
-                provider: 'musicbrainz-core',
-                source: 'Pinned series relationship',
-                seriesId: m.seriesId,
-                entityId: data.id,
-                entityType: data.entityType,
-                relationId: m.relationId,
-                rosterPage: m.rosterPage,
-                rank: m.number,
-                sourceOrder: m.sourceOrder,
-                sourcePosition: m.sourcePosition,
-                ended: m.ended,
-                revision,
-                snapshotDate,
-              },
-            ],
-          },
-        ]
-      }),
-  )
+    )
+    .where(
+      and(
+        eq(typedSeriesMember.albumId, albumId),
+        inArray(typedSeriesMember.entityType, albumSeriesEntityTypes),
+        relation,
+      ),
+    )
+}
+
+/** A series relationship the series pass linked to the album. */
+function passMembership(
+  row: Awaited<ReturnType<typeof seriesMembersOfAlbum>>[number],
+): AlbumCollectionMembership {
+  const member = seriesMemberFromRow(row.member)
   return {
-    items,
-    hasMore: pages.some(({ data }) => data.page * data.pageSize < data.total),
+    name: row.name,
+    seriesId: row.seriesId,
+    collectionId: row.collectionId,
+    evidence: [
+      {
+        provider: 'musicbrainz',
+        source: 'Series relationship',
+        seriesId: row.seriesId,
+        entityId: member.id,
+        entityType:
+          member.entityType === 'release' ? 'release' : 'release_group',
+        relationId: member.relationId,
+        rosterPage: Math.ceil(row.member.ordinal / seriesMemberPageSize),
+        rank: member.number,
+        sourceOrder: member.sourceOrder,
+        sourcePosition: member.sourcePosition,
+        ended: member.ended,
+        explanation: member.matchReason,
+        revision: seriesRevision(row),
+        snapshotDate: row.snapshotDate,
+      },
+    ],
   }
 }
 
+async function linkedMemberships(albumId: string, page: number) {
+  const rows = await seriesMembersOfAlbum(albumId)
+    .orderBy(
+      asc(musicBrainzSeries.name),
+      asc(musicBrainzSeries.id),
+      asc(typedSeriesMember.ordinal),
+    )
+    .limit(seriesMemberPageSize + 1)
+    .offset((page - 1) * seriesMemberPageSize)
+  return {
+    items: rows.slice(0, seriesMemberPageSize).map(passMembership),
+    hasMore: rows.length > seriesMemberPageSize,
+  }
+}
+
+/** The relationship the album was opened from, even when it is on a later page. */
 async function originatingMembership(
   albumId: string,
   query: Query,
 ): Promise<AlbumCollectionMembership[]> {
-  if (
-    query.page !== 1 ||
-    !query.seriesId ||
-    !query.seriesRelation ||
-    !query.seriesPage
+  if (query.page !== 1 || !query.seriesId || !query.seriesRelation) return []
+  const rows = await seriesMembersOfAlbum(
+    albumId,
+    and(
+      eq(typedSeriesMember.seriesId, query.seriesId),
+      eq(typedSeriesMember.relationId, query.seriesRelation),
+    ),
   )
-    return []
-  const origin = await readPinnedSeriesAlbum(
-    query.seriesId,
-    query.seriesRelation,
-    query.seriesPage,
-  ).catch((error: unknown) => {
-    if (error instanceof HTTPException && error.status === 404) return null
-    throw error
-  })
-  if (!origin) return []
-  const { series, member, revision, snapshotDate } = origin
-  if (
-    member.savedAlbumId !== albumId ||
-    (member.entityType !== 'release' && member.entityType !== 'release_group')
-  )
-    return []
-  return [
-    {
-      name: series.name,
-      collectionId: series.collectionId,
-      seriesId: series.id,
-      evidence: [
-        {
-          provider: 'musicbrainz-core',
-          source: 'Pinned series relationship',
-          rank: member.number,
-          sourceOrder: member.sourceOrder,
-          sourcePosition: member.sourcePosition,
-          ended: member.ended,
-          seriesId: series.id,
-          relationId: member.relationId,
-          rosterPage: query.seriesPage,
-          entityType: member.entityType,
-          entityId: member.id,
-          explanation: member.matchReason,
-          revision,
-          snapshotDate,
-        },
-      ],
-    },
-  ]
+  return rows.map(passMembership)
 }
 
 export async function listAlbumCollectionMemberships(
@@ -335,7 +221,7 @@ export async function listAlbumCollectionMemberships(
 ) {
   const [stored, indexed, origin] = await Promise.all([
     query.page === 1 ? storedCollectionMemberships(albumId) : [],
-    indexedMemberships(albumId, query.page),
+    linkedMemberships(albumId, query.page),
     originatingMembership(albumId, query),
   ])
   const combined = new Map<string, AlbumCollectionMembership>()

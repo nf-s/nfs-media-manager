@@ -783,9 +783,7 @@ export const artist = pgTable(
     ),
     index('artist_merged_into_idx').on(table.mergedIntoId),
     index('artist_name_search_idx').using('gin', table.name.op('gin_trgm_ops')),
-    index('artist_album_series_credit_key_idx').on(
-      albumSeriesCreditKey(table.name),
-    ),
+    index('artist_name_key_idx').on(albumSeriesCreditKey(table.name)),
     index('artist_browse_name_idx').on(
       sql`lower(coalesce(${table.sortName}, ${table.name}))`,
       table.id,
@@ -821,7 +819,7 @@ export const mediaCredit = pgTable(
       table.role,
       table.mediaItemId,
     ),
-    index('media_credit_album_series_credit_key_idx')
+    index('media_credit_credited_as_key_idx')
       .on(albumSeriesCreditKey(table.creditedAs), table.mediaItemId)
       .where(sql`${table.role} = 'artist' and ${table.creditedAs} is not null`),
   ],

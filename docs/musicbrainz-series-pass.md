@@ -111,7 +111,7 @@ An album series is one whose member type is `release` or `release_group`. For ea
 | Member rows before a run changed them  | `typed_series_member_history`                                           |
 | Series, relationship and item changes  | `musicbrainz_series_pass_change`                                        |
 | Album collections and their items      | `playlist` and `playlist_item`, marked with `musicbrainz_series_run_id` |
-| Vetoes (read only)                     | `musicbrainz_series_match_veto`                                         |
+| Vetoes (read; written only by Undo)    | `musicbrainz_series_match_veto`                                         |
 | What each window wrote                 | The window's job, under `written`                                       |
 
 ## Re-running after a newer export
@@ -165,7 +165,31 @@ corepack pnpm --filter @repo/server musicbrainz-local:series-pass revert --run r
 
 A later `apply` does not link a cleared member again unless an item comes to be identified with its MBID.
 
-`clearMusicBrainzSeriesMemberLink` in `persist.ts` clears one member's link the same way, with a history row under a run, for an Undo of a single link.
+`clearMusicBrainzSeriesMemberLink` in `persist.ts` clears one member's link the same way, with a history row under a run.
+
+## Undoing one album link
+
+**Undo match** on a release group member's linked album (`POST /api/v1/musicbrainz-series-matches/{matchId}/undo`) goes through the pass's own persistence (`vetoMusicBrainzSeriesAlbumLink` in `persist.ts`), under a new run named `undo-<id>`:
+
+1. It records a veto for the series, relationship, release group and album in `musicbrainz_series_match_veto`, so no later run links that album to the member again.
+2. It clears the member's link with a history row (`updated`).
+3. When no member of the series links the album any more, it removes the album's item from the series collection if the pass added it, with a `collection-item` `deleted` row in the change log. An item without a run marker stays.
+
+`verify` stays `ok`: the vetoed album no longer counts as linkable, and no linked album is missing from the collection. `revert --run undo-<id> --confirm` puts the link and the item back; the veto stays. Release members have no Undo, because the app does not store a release's release group.
+
+## Reading series in the app
+
+The app reads series only from the pass's rows. It does not use a catalogue pack roster, match by title or name, or compare revisions.
+
+| Screen or route                                                                                                                          | Reads                                                                                                                                                                                                                                                   |
+| ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Album series collection roster (`GET /api/v1/album-collections/{id}/series-members`)                                                     | `typed_series_member` in `ordinal` order; a member's album is `album_id`. A `core-series:<MBID>` collection ID from older links resolves to the series' collection.                                                                                     |
+| Series members, count and album member (`GET /api/v1/musicbrainz-core/series/{id}/members`, `…/members/count`, `…/members/{relationId}`) | The same rows. `revision` is the series' `export_name`. Track and artist links of other series types are rechecked against the library's current IDs before they are shown.                                                                             |
+| Album collection badges (`GET /api/v1/albums/{id}/collection-memberships`)                                                               | The album's collection items, and the members whose `album_id` is the album, with their relationship, number and position.                                                                                                                              |
+| Collections directory and counts                                                                                                         | Every collection, with the series of a MusicBrainz collection from `musicbrainz_series`. An album series also shows its member count and its import state. The **MusicBrainz Core** source includes the collections the pass created or added items to. |
+| Series directory and detail (`GET /api/v1/musicbrainz-core/series`, `…/series/{id}`)                                                     | `musicbrainz_series` and `musicbrainz_series_relationship`; every series is listed.                                                                                                                                                                     |
+
+The tables `series_collection_scope`, `series_album_occurrence` and `series_album_identity`, which the earlier import scripts filled, are no longer read or written. They stay in the database until a migration removes them.
 
 ## Command
 
@@ -279,4 +303,5 @@ where mine.album_id = 'album-example';
 
 - `apps/server/src/services/musicbrainz-series-pass/links.test.ts`: the link rules.
 - `apps/server/integration/musicbrainz-series-relink.integration.ts`: relink's classes (contradicted track and artist, a link moved to the item identified with the MBID, consistent and no-ID links left), a dry run that writes nothing, apply and revert back to the same rows, a used run ID refused, clearing one member's link, and `verify`'s three link counts and `ok`.
-- `apps/server/integration/musicbrainz-series-pass.integration.ts`: a dry run before and after migration 0100, an apply in several windows that writes what the plan predicted, a second apply, `verify`, links in the link order, a kept link that disagrees, an album linked by a later run, a newer export and its revert, reverting every run back to the rows an earlier import left, and `--limit`.
+- `apps/server/integration/musicbrainz-series-pass.integration.ts`: a dry run before and after migration 0100, an apply in several windows that writes what the plan predicted, a second apply, `verify`, links in the link order, a kept link that disagrees, an Undo of a repeated and of a single album link with `verify` ok afterwards and a revert, an album linked by a later run, a newer export and its revert, reverting every run back to the rows an earlier import left, and `--limit`.
+- `apps/server/integration/musicbrainz-series-directory.integration.ts`: the roster, members, member count, album member, directory row, **MusicBrainz Core** filter and album badges of a collection the pass created.

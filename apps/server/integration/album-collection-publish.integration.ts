@@ -207,7 +207,7 @@ const members = (id: string) =>
     .orderBy(asc(schema.playlistItem.position))
 
 describe('publish album collection scan', () => {
-  it('uses a typed Core group to resolve a MusicBrainz series member among same-name albums', async () => {
+  it('uses a Core group to resolve a collection member among same-name albums', async () => {
     const id = 'core-series-list'
     const owner = 'core-series-owner'
     const other = 'core-series-same-name'
@@ -231,30 +231,45 @@ describe('publish album collection scan', () => {
       referenceType: 'release-group',
       externalId: groupId,
     })
-    const row = {
-      kind: 'group',
-      group: {
-        id: groupId,
-        title,
-        'first-release-date': '2010',
-        'artist-credit': [{ artist: { id: randomUUID(), name: artist } }],
-      },
-    } satisfies JsonValue
-    const read = vi.fn(
-      async (keys: readonly string[]) =>
-        new Map(
-          keys
-            .filter((key) => key === `group:${groupId}`)
-            .map((key) => [
-              key,
-              {
-                revision: 'fixture-core',
-                snapshotDate: '2026-11-28',
-                value: row,
-              },
-            ]),
-        ),
-    )
+    const rows = new Map<string, JsonValue>([
+      [
+        `group:${groupId}`,
+        {
+          kind: 'group',
+          group: {
+            id: groupId,
+            title,
+            'first-release-date': '2010',
+            'artist-credit': [{ artist: { id: randomUUID(), name: artist } }],
+          },
+        },
+      ],
+      [
+        `title:${title.toLowerCase()}\t${artist.toLowerCase()}`,
+        {
+          kind: 'candidates',
+          groupIds: [groupId],
+          editionIds: [],
+          truncated: false,
+        },
+      ],
+    ])
+    const read = vi.fn(async (keys: readonly string[]) => {
+      const found = new Map<
+        string,
+        { revision: string; snapshotDate: string; value: JsonValue }
+      >()
+      for (const key of keys) {
+        const value = rows.get(key)
+        if (value)
+          found.set(key, {
+            revision: 'fixture-core',
+            snapshotDate: '2026-11-28',
+            value,
+          })
+      }
+      return found
+    })
     const core = vi
       .spyOn(catalogue, 'musicBrainzCatalogueBatchLookup')
       .mockImplementation((lane = 'albums') =>
@@ -266,21 +281,19 @@ describe('publish album collection scan', () => {
     vi.stubGlobal('fetch', providerRequest)
     try {
       const jobId = 'scan-core-series'
-      const source = {
-        referenceType: 'release-group',
-        plugin: { manifest: { ...plugin.manifest, id: 'musicbrainz' } },
-      }
-      const member = group(groupId, title, { torrents: [] })
+      const member = group('fixture-member', title, { torrents: [] })
       const publish = await scan(
         jobId,
         [
-          [group(randomUUID(), 'Unresolved Series Album', { torrents: [] })],
+          [
+            group('fixture-unresolved', 'Unresolved Series Album', {
+              torrents: [],
+            }),
+          ],
           [member],
         ],
         id,
         id,
-        [],
-        source,
       )
       const expected = {
         groups: 2,
@@ -300,7 +313,7 @@ describe('publish album collection scan', () => {
         details: {
           musicbrainzCore: {
             revision: 'fixture-core',
-            matchedBy: 'release-group',
+            matchedBy: 'title-and-artist',
           },
         },
       })
@@ -316,20 +329,13 @@ describe('publish album collection scan', () => {
       ).media.get(owner)
       expect(state?.evidence).toMatchObject({
         revision: 'fixture-core',
-        matchedBy: 'release-group',
+        matchedBy: 'title-and-artist',
       })
       if (!state) throw new Error('Missing Core collection match')
       await databaseClient.transaction((tx) =>
         dismissCoreMatch(tx, { kind: 'album', id: owner }, state.updatedAt),
       )
-      const refresh = await scan(
-        'refresh-core-series',
-        [[member]],
-        id,
-        id,
-        [],
-        source,
-      )
+      const refresh = await scan('refresh-core-series', [[member]], id, id)
       expect(await refresh()).toMatchObject({
         matchedLibrary: 0,
         needsReview: 1,

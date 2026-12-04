@@ -542,32 +542,44 @@ export async function persistMusicBrainzSeriesPassPlan(
   )
   written.collectionItemsRemoved = await inBatches(
     plan.collections.remove,
-    (batch) =>
-      count(
-        tx,
-        sql`with v as (select * from jsonb_to_recordset(${json(
-          batch.map((row) => ({
-            playlist_id: row.playlistId,
-            media_item_id: row.albumId,
-          })),
-        )}) as v(playlist_id text, media_item_id text)),
-        removed as (
-          delete from playlist_item i using v
-          where i.playlist_id = v.playlist_id and i.media_item_id = v.media_item_id
-            and i.musicbrainz_series_run_id is not null
-          returning i.playlist_id, i.media_item_id, i.musicbrainz_series_run_id as run_id,
-            to_jsonb(i) as before),
-        logged as (
-          insert into musicbrainz_series_pass_change (run_id, kind, row_id, change, before)
-          select ${runId}, 'collection-item', jsonb_build_array(playlist_id, media_item_id)::text,
-            'deleted', before
-          -- An item this run added leaves no trace when it goes again.
-          from removed where removed.run_id <> ${runId}
-          on conflict do nothing)
-        select count(*)::integer as count from removed`,
-      ),
+    (batch) => removeCollectionItems(tx, runId, batch),
   )
   return written
+}
+
+/**
+ * Removes collection items a pass added (with a run marker), logging each
+ * as deleted under the run so `revert --run` puts it back. Items without a
+ * marker stay.
+ */
+function removeCollectionItems(
+  tx: Transaction,
+  runId: string,
+  rows: readonly { playlistId: string; albumId: string }[],
+) {
+  return count(
+    tx,
+    sql`with v as (select * from jsonb_to_recordset(${json(
+      rows.map((row) => ({
+        playlist_id: row.playlistId,
+        media_item_id: row.albumId,
+      })),
+    )}) as v(playlist_id text, media_item_id text)),
+    removed as (
+      delete from playlist_item i using v
+      where i.playlist_id = v.playlist_id and i.media_item_id = v.media_item_id
+        and i.musicbrainz_series_run_id is not null
+      returning i.playlist_id, i.media_item_id, i.musicbrainz_series_run_id as run_id,
+        to_jsonb(i) as before),
+    logged as (
+      insert into musicbrainz_series_pass_change (run_id, kind, row_id, change, before)
+      select ${runId}, 'collection-item', jsonb_build_array(playlist_id, media_item_id)::text,
+        'deleted', before
+      -- An item this run added leaves no trace when it goes again.
+      from removed where removed.run_id <> ${runId}
+      on conflict do nothing)
+    select count(*)::integer as count from removed`,
+  )
 }
 
 function chunks<Row>(rows: readonly Row[]) {
@@ -885,6 +897,59 @@ export async function clearMusicBrainzSeriesMemberLink(
   key: MusicBrainzSeriesMemberLinkKey,
 ) {
   return clearMusicBrainzSeriesMemberLinks(tx, runId, [key])
+}
+
+const VetoedMemberSchema = z.array(
+  z.object({ groupId: z.string(), collectionId: z.string().nullable() }),
+)
+
+/**
+ * Undoes one release group member's album link under a run: records the
+ * veto the pass reads so it never links that album to the member again,
+ * clears the link with a history row, and removes the album's item from the
+ * series collection once no member of the series links it, with a change-log
+ * row. `revert --run` restores the link and the item; the veto stays.
+ * Returns false when the member no longer links the album.
+ */
+export async function vetoMusicBrainzSeriesAlbumLink(
+  tx: Transaction,
+  runId: string,
+  key: { seriesId: string; relationId: number; albumId: string },
+) {
+  const [member] = VetoedMemberSchema.parse(
+    (
+      await tx.execute(sql`
+        select m.entity_id as "groupId", p.id as "collectionId"
+        from typed_series_member m
+        left join playlist p on p.kind = 'collection' and p.catalog_provider = 'musicbrainz'
+          and p.catalog_external_id = m.series_id
+        where m.series_id = ${key.seriesId} and m.relation_id = ${key.relationId}
+          and m.entity_type = 'release_group' and m.album_id = ${key.albumId}
+        for update of m`)
+    ).rows,
+  )
+  if (!member) return false
+  await tx.execute(sql`
+    insert into musicbrainz_series_match_veto (series_id, relation_id, group_id, album_id)
+    values (${key.seriesId}, ${key.relationId}, ${member.groupId}, ${key.albumId})
+    on conflict do nothing`)
+  await clearMusicBrainzSeriesMemberLink(tx, runId, {
+    seriesId: key.seriesId,
+    relationId: key.relationId,
+    itemId: key.albumId,
+  })
+  const [linked] = CountSchema.parse(
+    (
+      await tx.execute(sql`
+        select count(*)::integer as count from typed_series_member
+        where series_id = ${key.seriesId} and album_id = ${key.albumId}`)
+    ).rows,
+  )
+  if (member.collectionId && !linked?.count)
+    await removeCollectionItems(tx, runId, [
+      { playlistId: member.collectionId, albumId: key.albumId },
+    ])
+  return true
 }
 
 /**

@@ -24,12 +24,6 @@ export const SeriesRelationshipSchema = z.object({
   linkOrder: z.number().int(),
   number: z.string().nullable(),
 })
-export const SeriesDirectoryDumpSchema = z.object({
-  revision: z.string().regex(/^[a-f0-9]{40}$/),
-  snapshotDate: z.iso.date(),
-  series: z.array(SeriesDirectoryRowSchema).min(1),
-  relationships: z.array(SeriesRelationshipSchema),
-})
 export const SeriesDirectoryItemSchema = SeriesDirectoryRowSchema.extend({
   snapshotDate: z.iso.date(),
   revision: z.string(),
@@ -123,7 +117,6 @@ export const SeriesMemberCountSchema = SeriesMemberRosterPageSchema.pick({
   total: true,
 })
 export type SeriesDirectoryQuery = z.infer<typeof SeriesDirectoryQuerySchema>
-export type SeriesDirectoryDump = z.infer<typeof SeriesDirectoryDumpSchema>
 export type SeriesMember = z.infer<typeof SeriesMemberMatchSchema>
 export const coreSeriesAlbumMetadataKey = 'plugin.musicbrainz-core.seriesAlbum'
 const appliedCoreDate = SeriesMemberSchema.pick({ releaseDate: true }).extend({
@@ -174,29 +167,6 @@ export const SeriesAlbumMemberDetailSchema = z.object({
   snapshotDate: z.iso.date(),
   albumPin: MusicBrainzCoreAlbumPinSchema.nullable(),
   artworkUrl: z.string().nullable(),
-})
-
-export const CoreAlbumSeriesPageSchema = z.object({
-  entityType: z.enum(['release_group', 'release']),
-  id: z.uuid(),
-  groupId: z.uuid().optional(),
-  page: z.int().positive(),
-  pageSize: z.literal(50),
-  total: z.int().nonnegative(),
-  memberships: z
-    .array(
-      z.object({
-        seriesId: z.uuid(),
-        seriesName: z.string(),
-        relationId: z.int().positive(),
-        number: z.string().nullable(),
-        sourceOrder: z.int(),
-        sourcePosition: z.int().positive().optional(),
-        ended: z.boolean(),
-        rosterPage: z.int().positive(),
-      }),
-    )
-    .max(50),
 })
 
 export const AlbumCollectionEvidenceSchema = z.object({

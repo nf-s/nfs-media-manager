@@ -106,7 +106,7 @@ app.openapi(
     },
     responses: {
       200: {
-        description: 'Stored and pinned album collection membership evidence',
+        description: 'Album collection memberships and series relationships',
         content: {
           'application/json': {
             schema: createResponseSchema(AlbumCollectionMembershipPageSchema),
@@ -115,8 +115,6 @@ app.openapi(
       },
       401: jsonErrorResponse('Unauthorized'),
       422: validationErrorResponse,
-      409: jsonErrorResponse('Snapshot conflict'),
-      503: jsonErrorResponse('Pinned membership unavailable'),
     },
   }),
   async (c) =>

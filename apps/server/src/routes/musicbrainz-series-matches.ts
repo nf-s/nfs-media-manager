@@ -10,9 +10,9 @@ import {
 import { generateJsonResponse } from '@/lib/response'
 import { authMiddleware } from '@/middlewares/auth'
 import {
-  SeriesRankMatchIdSchema,
-  undoSeriesRankMatch,
-} from '@/services/musicbrainz-series-rank-matches'
+  SeriesMemberMatchIdSchema,
+  undoSeriesMemberMatch,
+} from '@/services/musicbrainz-series-members'
 
 const app = createOpenAPIApp<AppEnv>()
 
@@ -22,10 +22,10 @@ app.openapi(
     path: '/{matchId}/undo',
     middleware: [authMiddleware({ sessionOnly: true })],
     security: ownerSessionSecurity,
-    request: { params: z.object({ matchId: SeriesRankMatchIdSchema }) },
+    request: { params: z.object({ matchId: SeriesMemberMatchIdSchema }) },
     responses: {
       200: {
-        description: 'Series rank match undo result',
+        description: 'Series album link undo result',
         content: {
           'application/json': {
             schema: createResponseSchema(z.object({ undone: z.boolean() })),
@@ -34,15 +34,13 @@ app.openapi(
       },
       401: jsonErrorResponse('Unauthorized'),
       403: jsonErrorResponse('An owner browser session is required'),
-      409: jsonErrorResponse('Snapshot unavailable'),
       422: validationErrorResponse,
-      503: jsonErrorResponse('Source roster unavailable'),
     },
   }),
   async (c) =>
     generateJsonResponse(
       c,
-      await undoSeriesRankMatch(c.req.valid('param').matchId),
+      await undoSeriesMemberMatch(c.req.valid('param').matchId),
       200,
     ),
 )

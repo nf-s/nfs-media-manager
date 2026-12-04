@@ -61,13 +61,6 @@ const groupLimit = 10_000
 // Leave room in a hosted invocation for the last request and its checkpoint.
 const chunkBudgetMs = 8 * 60 * 1000
 
-/** MusicBrainz series collections are written only by the series pass. */
-function collectionPageReader(plugin: MediaProviderPlugin) {
-  return plugin.manifest.id === 'musicbrainz'
-    ? undefined
-    : plugin.fetchAlbumCollectionPage
-}
-
 function idFromSource(template: string, url: string, name: string) {
   const parts = template
     .replaceAll('{name}', encodeURIComponent(name))
@@ -141,7 +134,8 @@ async function collectionScanTargets(collectionId: string) {
   if (!collection)
     throw new ServerError({ statusCode: 404, message: 'Collection not found' })
   const plugins = (await listLoadedScrapePlugins()).filter(
-    (p) => collectionPageReader(p) && p.manifest.mediaTypes.includes('album'),
+    (p) =>
+      p.fetchAlbumCollectionPage && p.manifest.mediaTypes.includes('album'),
   )
   if (!plugins.length) return []
   if (collection.provider && collection.externalId) {
@@ -357,7 +351,7 @@ async function remoteCollectionReader(
   externalId: string,
   noteReceipt: (ordinal: number, successful: boolean) => void,
 ) {
-  const fetchPage = collectionPageReader(plugin)
+  const fetchPage = plugin.fetchAlbumCollectionPage
   if (!fetchPage)
     throw new Error('Collection scanning is unavailable for this provider.')
   const secrets = resolveProviderSecrets(

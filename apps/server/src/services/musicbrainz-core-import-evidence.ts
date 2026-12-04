@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray } from 'drizzle-orm'
 import {
   MusicBrainzCoreAlbumImportSchema,
   MusicBrainzCoreAlbumPinSchema,
@@ -16,10 +16,8 @@ import {
   trustedCoreReference,
 } from '@/lib/musicbrainz-reference-identities'
 import {
-  album,
   catalogObservation,
   playlist,
-  playlistItem,
   providerReference,
   providerReferenceOverride,
 } from '@/schemas/db'
@@ -93,7 +91,7 @@ function acceptedObservation(row: ImportObservation) {
   }).data
 }
 
-export function acceptedCoreSeriesImportReference(ref: ImportReference) {
+function acceptedCoreSeriesImportReference(ref: ImportReference) {
   if (
     ref.referenceType !== 'release-group' ||
     ref.metadata?.source !== source ||
@@ -109,7 +107,7 @@ export function acceptedCoreSeriesImportReference(ref: ImportReference) {
   }).data
 }
 
-export function agreedCoreSeriesImportPin(
+function agreedCoreSeriesImportPin(
   references: readonly ImportReference[],
   observations: readonly ImportObservation[],
 ) {
@@ -149,7 +147,7 @@ function musicBrainzObservationCollection() {
   )
 }
 
-export async function readCoreSeriesImportObservations(albumIds: string[]) {
+async function readCoreSeriesImportObservations(albumIds: string[]) {
   return albumIds.length
     ? db
         .select(observationColumns)
@@ -162,98 +160,6 @@ export async function readCoreSeriesImportObservations(albumIds: string[]) {
           ),
         )
     : []
-}
-
-/** Count retained claims when detecting ambiguity. Only current members can match. */
-export async function readCollectionImportClaims(
-  collectionId: string | null,
-  seriesId: string,
-  groupIds: string[],
-) {
-  const claims = new Map<string, Map<string, boolean>>()
-  if (!collectionId) return claims
-  return (
-    (
-      await readCollectionImportClaimsForScopes([
-        { collectionId, seriesId, groupIds },
-      ])
-    ).get(collectionId) ?? claims
-  )
-}
-
-export async function readCollectionImportClaimsForScopes(
-  scopes: readonly {
-    collectionId: string
-    seriesId: string
-    groupIds: readonly string[]
-  }[],
-) {
-  const requested = new Map<string, { seriesId: string; groups: Set<string> }>()
-  for (const { collectionId, seriesId, groupIds } of scopes) {
-    const entry = requested.get(collectionId) ?? {
-      seriesId,
-      groups: new Set<string>(),
-    }
-    for (const groupId of groupIds) entry.groups.add(groupId)
-    requested.set(collectionId, entry)
-  }
-  const claims = new Map<string, Map<string, Map<string, boolean>>>()
-  const groupIds = [
-    ...new Set([...requested.values()].flatMap(({ groups }) => [...groups])),
-  ]
-  if (!groupIds.length) return claims
-  const rows = await db
-    .select({
-      member: playlistItem.mediaItemId,
-      collectionId: playlist.id,
-      ...observationColumns,
-    })
-    .from(catalogObservation)
-    .innerJoin(album, eq(album.mediaItemId, catalogObservation.targetId))
-    .innerJoin(
-      playlist,
-      and(
-        musicBrainzObservationCollection(),
-        inArray(playlist.catalogExternalId, [
-          ...new Set(scopes.map(({ seriesId }) => seriesId)),
-        ]),
-      ),
-    )
-    .leftJoin(
-      playlistItem,
-      and(
-        eq(playlistItem.playlistId, playlist.id),
-        eq(playlistItem.mediaItemId, catalogObservation.targetId),
-      ),
-    )
-    .where(
-      and(
-        inArray(catalogObservation.subjectId, [...requested.keys()]),
-        eq(catalogObservation.mediaItemId, catalogObservation.targetId),
-        collectionMemberObservation(),
-        inArray(
-          sql`lower(btrim(${catalogObservation.details}->>'groupId'))`,
-          groupIds,
-        ),
-      ),
-    )
-  for (const row of rows) {
-    const proof = acceptedObservation(row)
-    const wanted = requested.get(row.collectionId)
-    if (
-      !proof ||
-      wanted?.seriesId !== row.seriesId ||
-      !wanted.groups.has(proof.groupId)
-    )
-      continue
-    const collection =
-      claims.get(row.collectionId) ?? new Map<string, Map<string, boolean>>()
-    const owners = collection.get(proof.groupId) ?? new Map<string, boolean>()
-    owners.set(row.targetId, row.member !== null)
-    collection.set(proof.groupId, owners)
-    claims.set(row.collectionId, collection)
-  }
-  return claims
 }
 
 export function savedCoreAlbumPin(core: MusicBrainzCoreState) {

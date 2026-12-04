@@ -34,11 +34,6 @@ import {
 } from '@/schemas/db'
 import { readAlbumMatchRejections } from './album-match-rejections'
 import {
-  coreSeriesMemberships,
-  reconcileCoreSeriesMemberships,
-  removeCoreSeriesMemberships,
-} from './musicbrainz-core-series'
-import {
   coreProvider,
   type CoreIdentity,
   type CoreMatch,
@@ -577,13 +572,6 @@ async function saveMatch(
       },
     })),
   )
-  if (scope.kind === 'album')
-    await reconcileCoreSeriesMemberships(
-      tx,
-      scope.id,
-      snapshotId,
-      coreSeriesMemberships(match.record, evidence),
-    )
   return true
 }
 
@@ -641,7 +629,6 @@ export async function dismissCoreMatch(
       )
   } else {
     await removeCoreReferences(tx, scope.id, true)
-    if (scope.kind === 'album') await removeCoreSeriesMemberships(tx, scope.id)
     await tx
       .delete(providerCurrentState)
       .where(

@@ -1,7 +1,3 @@
-import {
-  AlbumCollectionProviderPageSchema,
-  type AlbumCollectionGroup,
-} from '@repo/media-plugin-sdk'
 import { z } from 'zod'
 import { MusicBrainzReleaseGroupSchema } from '@/lib/album-provider-details'
 import { AlbumMbidSchema } from './album-provider-helpers'
@@ -24,28 +20,10 @@ const ToSeriesSchema = PartOfSeriesSchema.extend({
   'target-type': z.literal('series'),
   series: SeriesIdentitySchema,
 })
-const ToGroupSchema = PartOfSeriesSchema.extend({
-  direction: z.literal('backward'),
-  'target-type': z.enum(['release_group', 'release-group']),
-})
-const SeriesLookupSchema = SeriesIdentitySchema.extend({
-  relations: z.array(z.unknown()),
-})
 const AlbumSeriesPayloadSchema = z.object({
   releaseGroup: MusicBrainzReleaseGroupSchema.extend({
     relations: z.array(z.unknown()).optional(),
   }),
-})
-const GroupInSeriesSchema = MusicBrainzReleaseGroupSchema.pick({
-  id: true,
-  title: true,
-  'artist-credit': true,
-  'first-release-date': true,
-  'primary-type': true,
-}).partial({ 'artist-credit': true })
-const GroupTargetSchema = z.object({
-  release_group: GroupInSeriesSchema.optional(),
-  'release-group': GroupInSeriesSchema.optional(),
 })
 const OrdinalSchema = z.object({ number: z.string().trim().regex(/^\d+$/) })
 const seriesRank = z.number().int().positive().max(2_147_483_647)
@@ -79,61 +57,4 @@ export function readMusicBrainzSeriesMemberships(payload: unknown) {
     })
   }
   return [...memberships.values()]
-}
-
-export function readMusicBrainzSeriesPage(
-  externalId: string,
-  payload: unknown,
-) {
-  const series = SeriesLookupSchema.parse(payload)
-  if (series.id.toLowerCase() !== externalId.toLowerCase())
-    throw new Error('MusicBrainz returned a different series.')
-
-  const groups: AlbumCollectionGroup[] = []
-  const ids = new Set<string>()
-  for (const raw of series.relations) {
-    const relation = ToGroupSchema.safeParse(raw)
-    if (!relation.success) continue
-    const group = GroupTargetSchema.parse(raw)[relation.data['target-type']]
-    if (!group)
-      throw new Error(
-        'MusicBrainz returned a series member without a release group.',
-      )
-    const groupId = group.id.toLowerCase()
-    if (ids.has(groupId))
-      throw new Error(
-        'MusicBrainz returned a release group more than once in the series.',
-      )
-    ids.add(groupId)
-    const year = Number(
-      /^(\d{4})(?:-|$)/.exec(group['first-release-date'] ?? '')?.[1],
-    )
-    groups.push({
-      externalId: groupId,
-      title: group.title,
-      artists: (group['artist-credit'] ?? []).map(
-        (credit) => credit.name ?? credit.artist.name,
-      ),
-      ...(year > 0 ? { year } : {}),
-      ...(group['primary-type'] ? { releaseType: group['primary-type'] } : {}),
-      position: positionInSeries(relation.data),
-      torrents: [],
-    })
-  }
-  groups.sort(
-    (a, b) =>
-      (a.position || Number.MAX_SAFE_INTEGER) -
-        (b.position || Number.MAX_SAFE_INTEGER) ||
-      a.externalId.localeCompare(b.externalId),
-  )
-  return AlbumCollectionProviderPageSchema.parse({
-    externalId,
-    referenceType: 'release-group',
-    name: series.name,
-    page: 1,
-    pages: groups.length ? 1 : 0,
-    groupIds: groups.map((group) => group.externalId),
-    totalGroups: groups.length,
-    groups,
-  })
 }

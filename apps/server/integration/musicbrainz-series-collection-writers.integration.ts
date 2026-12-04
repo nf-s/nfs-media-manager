@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { MusicBrainzCoreEvidenceSchema } from '@repo/schemas/musicbrainz-core'
 import { env } from '@/env'
 import { nativeCollectionId } from '@/lib/media-utils'
 import { musicbrainzPlugin } from '@/plugins/builtin/musicbrainz'
@@ -12,6 +13,7 @@ import {
   albumCollectionScanProviders,
   queueAlbumCollectionScan,
 } from '@/services/album-collection-scan'
+import { persistManualCoreMatch } from '@/services/musicbrainz-core-state'
 import { applyProviderResult } from '@/services/provider-state'
 
 const database = `musicbrainz_series_writers_${randomUUID().replaceAll('-', '')}`
@@ -260,4 +262,43 @@ it('refuses a MusicBrainz series collection scan before a job or provider reques
   expect(await fixture.$count(schema.scrapeJob)).toBe(jobs)
   expect(await seriesCollectionRows()).toEqual(before)
   expect(fakeFetch).not.toHaveBeenCalled()
+})
+
+it('stores a Core album match without writing series collections', async () => {
+  const albumId = 'core-album'
+  const groupId = randomUUID()
+  const seriesId = randomUUID()
+  await seedAlbum(albumId, 'Fixture Core album')
+  const before = await seriesCollectionRows()
+
+  await fixture.transaction((tx) =>
+    persistManualCoreMatch(
+      tx,
+      { kind: 'album', id: albumId },
+      {
+        ...MusicBrainzCoreEvidenceSchema.parse({
+          revision: 'fixture-core-series',
+          snapshotDate: '2026-11-15',
+          matchedBy: 'release-group',
+          identities: [
+            { provider, referenceType: 'release-group', externalId: groupId },
+          ],
+        }),
+        record: {
+          group: {
+            id: groupId,
+            title: 'Fixture Core album',
+            'artist-credit': [
+              { artist: { id: randomUUID(), name: 'Fixture Ensemble' } },
+            ],
+            relations: [
+              seriesRelationship(seriesId, 'Fixture Core Series', '7'),
+            ],
+          },
+        },
+      },
+    ),
+  )
+
+  expect(await seriesCollectionRows()).toEqual(before)
 })

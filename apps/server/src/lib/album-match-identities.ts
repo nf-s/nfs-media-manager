@@ -112,7 +112,7 @@ export function albumMatchUrlHasIdentityQuery(url: URL) {
   return [...url.searchParams.keys()].some((name) => !trackingParameter(name))
 }
 
-export function albumMatchUrl(value: string): string | null {
+function albumMatchUrl(value: string): string | null {
   if (
     !/^https?:\/\//i.test(value) ||
     !AlbumHttpUrlSchema.safeParse(value).success

@@ -1,37 +1,25 @@
-import {
-  and,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  notInArray,
-  sql,
-} from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
   MusicBrainzCoreEvidenceSchema,
   MusicBrainzIdSchema,
 } from '@repo/schemas/musicbrainz-core'
 import { db } from '@/lib/db'
-import { nativeCollectionId } from '@/lib/media-utils'
 import { readMusicBrainzSeriesMemberships } from '@/plugins/builtin/musicbrainz-series'
 import {
   mediaItem,
   musicBrainzCoreMatch,
-  playlist,
-  playlistItem,
   providerCurrentState,
 } from '@/schemas/db'
 import { coreProvider } from './musicbrainz-core-match'
 
-type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
-type Database = typeof db | Transaction
+type Database = typeof db
 const albumRecord = z.object({
   group: z.object({ id: MusicBrainzIdSchema }).passthrough(),
 })
 
 /** Use only the release group proved by the accepted album match. */
-export function coreSeriesMemberships(record: unknown, evidence: unknown) {
+function coreSeriesMemberships(record: unknown, evidence: unknown) {
   const album = albumRecord.safeParse(record).data
   const identities =
     MusicBrainzCoreEvidenceSchema.safeParse(evidence).data?.identities
@@ -92,114 +80,5 @@ export async function listStoredCoreSeries(albumId: string) {
       memberships:
         coreSeriesMemberships(row.record, row.evidence)?.memberships ?? [],
     }
-  )
-}
-
-export async function removeCoreSeriesMemberships(
-  tx: Transaction,
-  albumId: string,
-  keepCollections: string[] = [],
-) {
-  await tx
-    .delete(playlistItem)
-    .where(
-      and(
-        eq(playlistItem.mediaItemId, albumId),
-        isNotNull(playlistItem.musicBrainzCoreSnapshotId),
-        keepCollections.length
-          ? notInArray(playlistItem.playlistId, keepCollections)
-          : undefined,
-      ),
-    )
-}
-
-/** Store membership for the already matched album only. The catalogue write lock serializes publication. */
-export async function reconcileCoreSeriesMemberships(
-  tx: Transaction,
-  albumId: string,
-  snapshotId: string,
-  series: ReturnType<typeof coreSeriesMemberships>,
-) {
-  if (!series?.memberships.length)
-    return removeCoreSeriesMemberships(tx, albumId)
-  const { groupId, memberships } = series
-
-  // A saved album read establishes its own series list, including an empty list.
-  const [independentAlbumRead] = await tx
-    .select({ id: providerCurrentState.id })
-    .from(providerCurrentState)
-    .where(
-      and(
-        eq(providerCurrentState.mediaItemId, albumId),
-        eq(providerCurrentState.provider, 'musicbrainz'),
-        eq(providerCurrentState.status, 'ready'),
-        sql`lower(${providerCurrentState.payload} #>> '{releaseGroup,id}') = ${groupId}`,
-        sql`jsonb_typeof(${providerCurrentState.normalizedData} #> '{mediaPatch,metadata,plugin.musicbrainz.details,collections}') = 'array'`,
-      ),
-    )
-    .limit(1)
-  if (independentAlbumRead) return removeCoreSeriesMemberships(tx, albumId)
-
-  await tx
-    .insert(playlist)
-    .values(
-      memberships.map(({ id, name }): typeof playlist.$inferInsert => ({
-        id: nativeCollectionId('musicbrainz', id),
-        name,
-        kind: 'collection',
-        catalogProvider: 'musicbrainz',
-        catalogExternalId: id,
-      })),
-    )
-    .onConflictDoNothing()
-
-  // A completed scan already established the collection's members and order.
-  const collections = await tx
-    .select({
-      id: playlist.id,
-      externalId: playlist.catalogExternalId,
-    })
-    .from(playlist)
-    .where(
-      and(
-        eq(playlist.kind, 'collection'),
-        eq(playlist.catalogProvider, 'musicbrainz'),
-        isNull(playlist.checkedAt),
-        inArray(
-          playlist.catalogExternalId,
-          memberships.map(({ id }) => id),
-        ),
-      ),
-    )
-  const positions = new Map(
-    memberships.map(({ id, position }) => [id, position]),
-  )
-  const rows = collections.map(({ id, externalId }) => ({
-    playlistId: id,
-    mediaItemId: albumId,
-    position: positions.get(externalId ?? '') ?? 0,
-    admitsToLibrary: false,
-    musicBrainzCoreSnapshotId: snapshotId,
-  }))
-  if (rows.length)
-    await tx
-      .insert(playlistItem)
-      .values(rows)
-      .onConflictDoUpdate({
-        target: [playlistItem.playlistId, playlistItem.mediaItemId],
-        set: {
-          position: sql`excluded.position`,
-          musicBrainzCoreSnapshotId: sql`excluded.musicbrainz_core_snapshot_id`,
-        },
-        setWhere: and(
-          isNotNull(playlistItem.musicBrainzCoreSnapshotId),
-          sql`(${playlistItem.position}, ${playlistItem.musicBrainzCoreSnapshotId})
-          is distinct from (excluded.position, excluded.musicbrainz_core_snapshot_id)`,
-        ),
-      })
-  await removeCoreSeriesMemberships(
-    tx,
-    albumId,
-    collections.map(({ id }) => id),
   )
 }

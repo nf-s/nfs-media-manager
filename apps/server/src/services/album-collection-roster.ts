@@ -1,5 +1,4 @@
 import { and, eq, inArray, sql } from 'drizzle-orm'
-import { HTTPException } from 'hono/http-exception'
 import {
   AlbumCollectionRosterPageSchema,
   type AlbumCollectionRosterPage,
@@ -14,7 +13,7 @@ import {
   coreSeriesCoverArtUrl,
   coreSeriesMemberDate,
   partialCoreAlbumDate,
-  type SeriesMemberRosterPage,
+  type SeriesMember,
 } from '@repo/schemas/musicbrainz-series-directory'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
@@ -27,9 +26,12 @@ import {
   type RosterEntry,
 } from './collection-roster-window'
 import { requireSavedAlbumSeries } from './musicbrainz-series-directory'
-import { seriesRankMemberKey } from './musicbrainz-series-rank-matches'
-import { resolvePinnedSeriesMembers } from './pinned-series-members'
-import { pinnedSeriesRosterReader } from './pinned-series-roster'
+import {
+  seriesMemberFromRow,
+  seriesMemberPageSize,
+  seriesMemberRows,
+  seriesMemberTotal,
+} from './musicbrainz-series-members'
 
 async function rosterLocalAlbums(ids: string[], scope: CatalogScopeQuery) {
   const rows = await db
@@ -63,18 +65,16 @@ async function rosterLocalAlbums(ids: string[], scope: CatalogScopeQuery) {
 }
 
 async function resolveRosterRows(
-  series: { id: string; collectionId: string | null },
+  linked: ReadonlyMap<number, SeriesMember>,
   scope: CatalogScopeQuery,
-  page: number,
   entries: RosterEntry[],
 ): Promise<AlbumCollectionRosterPage['items']> {
-  const members = await resolvePinnedSeriesMembers(
-    series,
-    entries.map(({ member }) => member),
-    page,
-  )
+  const members = entries.flatMap((entry) => {
+    const member = linked.get(entry.member.relationId)
+    return member ? [{ entry, member }] : []
+  })
   const ids = [
-    ...new Set(members.flatMap(({ savedAlbumId }) => savedAlbumId ?? [])),
+    ...new Set(members.flatMap(({ member }) => member.savedAlbumId ?? [])),
   ]
   const local = ids.length ? await rosterLocalAlbums(ids, scope) : undefined
   const sourceOnlyInScope =
@@ -82,12 +82,11 @@ async function resolveRosterRows(
     (!discoveryOperations(scope).length ||
       scope.discoverySourceMode === 'exclude')
 
-  return members.flatMap((member, index) => {
-    const entry = entries[index]
+  return members.flatMap(({ entry, member }) => {
     const details = member.savedAlbumId
       ? local?.get(member.savedAlbumId)
       : undefined
-    if (!entry || !(details?.inScope ?? sourceOnlyInScope)) return []
+    if (!(details?.inScope ?? sourceOnlyInScope)) return []
     const localDate = toIsoString(details?.releaseDate)
     const partialReleaseDate = localDate
       ? partialCoreAlbumDate(localDate, details?.coreAlbum)
@@ -96,7 +95,7 @@ async function resolveRosterRows(
         : undefined
     return [
       {
-        id: `${member.entityType}:${seriesRankMemberKey(member)}`,
+        id: `${member.entityType}:${member.id}:${member.relationId}`,
         position: entry.ordinal,
         title: member.title,
         artists: member.artist ? [member.artist] : [],
@@ -104,7 +103,7 @@ async function resolveRosterRows(
         releaseDate: localDate ?? coreSeriesMemberDate(member),
         partialReleaseDate,
         durationSec: details?.durationSec ?? null,
-        source: details?.source ?? 'MusicBrainz Core',
+        source: details?.source ?? 'MusicBrainz',
         dateAdded: toIsoString(details?.dateAdded),
         seriesMember: details
           ? member
@@ -124,34 +123,32 @@ export async function getAlbumCollectionRoster(
   query: AlbumCollectionRosterQuery,
 ) {
   const series = await requireSavedAlbumSeries(collectionId)
-  const read = pinnedSeriesRosterReader(series)
-  async function readRoster(page: number): Promise<SeriesMemberRosterPage> {
-    try {
-      return (await read(page)).roster
-    } catch (error) {
-      if (!(error instanceof HTTPException)) throw error
-      throw new ServerError({
-        statusCode: error.status,
-        message: error.message,
-      })
-    }
-  }
-  const first = await readRoster(1)
+  const sourceTotal = await seriesMemberTotal(series.id)
   const scope = { ...query, libraryScope: query.libraryScope ?? 'all' }
+  // Members of the pages read so far, with their links, by relationship.
+  const linked = new Map<number, SeriesMember>()
   const result = await readCollectionRosterWindow({
     query,
-    sourceTotal: first.total,
+    sourceTotal,
     readPage: async (page) => {
-      const roster = page === 1 ? first : await readRoster(page)
-      if (roster.total !== first.total)
+      const members = (await seriesMemberRows(series.id, page)).map(
+        seriesMemberFromRow,
+      )
+      if (
+        members.length !==
+        Math.min(
+          seriesMemberPageSize,
+          sourceTotal - (page - 1) * seriesMemberPageSize,
+        )
+      )
         throw new ServerError({
-          statusCode: 503,
-          message: 'The complete MusicBrainz source roster is unavailable',
+          statusCode: 409,
+          message: 'The series changed while it was read',
         })
-      return roster.members
+      for (const member of members) linked.set(member.relationId, member)
+      return members
     },
-    resolveRows: (page, entries) =>
-      resolveRosterRows(series, scope, page, entries),
+    resolveRows: (_page, entries) => resolveRosterRows(linked, scope, entries),
   })
   return AlbumCollectionRosterPageSchema.parse(result)
 }

@@ -192,12 +192,11 @@ export const albumCollections: OpenAPIHono<AppEnv> = createOpenAPIApp()
       },
       responses: {
         ...readResponses(
-          'Pinned album series members with existing local matches',
+          'Album series members in series order with their linked albums',
           AlbumCollectionRosterPageSchema,
         ),
         404: jsonErrorResponse('MusicBrainz album series collection not found'),
-        409: jsonErrorResponse('Snapshot unavailable'),
-        503: jsonErrorResponse('Source roster unavailable'),
+        409: jsonErrorResponse('The series changed while it was read'),
       },
     }),
     async (c) =>

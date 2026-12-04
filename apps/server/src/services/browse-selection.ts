@@ -264,10 +264,9 @@ function selectionIdentityRows(table: BrowseSelectionTable, ids: string[]) {
     case 'mixes/playlists':
       return playlistIdentity(ids, table)
     case 'albums/collections':
-      return readIdentityRows(sql`select id, name as title from playlist where kind = 'collection' and id = any(${idsParam})
-        union all select 'core-series:' || s.id, s.name from musicbrainz_series s
-        join series_collection_scope c on c.series_id = s.id and c.mirror_commit = s.revision
-        where c.eligible and 'core-series:' || s.id = any(${idsParam})`)
+      return readIdentityRows(
+        sql`select id, name as title from playlist where kind = 'collection' and id = any(${idsParam})`,
+      )
     case 'films/collections':
       return db
         .select({ id: playlist.id, title: playlist.name })

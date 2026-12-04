@@ -8,18 +8,15 @@ import {
   inArray,
   or,
   sql,
-  type SQLWrapper,
 } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import type { SeriesDirectoryQuery } from '@repo/schemas/musicbrainz-series-directory'
-import { HTTPException } from 'hono/http-exception'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import {
   musicBrainzSeries as series,
   musicBrainzSeriesRelationship as edge,
   playlist,
-  seriesCollectionScope,
 } from '@/schemas/db'
 
 const collection = and(
@@ -27,11 +24,6 @@ const collection = and(
   eq(playlist.catalogProvider, 'musicbrainz'),
   eq(playlist.catalogExternalId, series.id),
 )
-function visibleDirectorySeries(
-  candidate: { id: SQLWrapper; revision: SQLWrapper } = series,
-) {
-  return sql`not exists(select from ${seriesCollectionScope} h where h.series_id=${candidate.id} and h.mirror_commit=${candidate.revision} and not h.eligible)`
-}
 function rows() {
   return db
     .select({ ...getTableColumns(series), collectionId: playlist.id })
@@ -47,7 +39,6 @@ export async function browseMusicBrainzSeries({
 }: SeriesDirectoryQuery) {
   const pattern = '%' + q.replace(/[\\%_]/g, '\\$&') + '%'
   const where = and(
-    visibleDirectorySeries(),
     type ? eq(series.type, type) : undefined,
     q
       ? or(
@@ -68,7 +59,6 @@ export async function browseMusicBrainzSeries({
     db
       .select({ name: series.type, count: count() })
       .from(series)
-      .where(visibleDirectorySeries())
       .groupBy(series.type)
       .orderBy(series.type),
   ])
@@ -76,58 +66,29 @@ export async function browseMusicBrainzSeries({
 }
 
 export async function requireMusicBrainzSeries(id: string) {
-  const [item] = await rows().where(
-    and(eq(series.id, id), visibleDirectorySeries()),
-  )
+  const [item] = await rows().where(eq(series.id, id))
   if (!item)
-    throw new HTTPException(404, {
-      message: 'Series absent from the pinned MusicBrainz catalogue',
-    })
+    throw new ServerError({ statusCode: 404, message: 'Series not found' })
   return item
 }
 
+/** An album series and the collection the series pass keeps for it. Older
+ * links name the series as `core-series:<MBID>`. */
 export async function requireSavedAlbumSeries(collectionId: string) {
-  if (collectionId.startsWith('core-series:')) {
-    const selected = await selectedAlbumSeries(collectionId)
-    return selected
-  }
   const [item] = await rows().where(
     and(
-      eq(playlist.id, collectionId),
+      collectionId.startsWith('core-series:')
+        ? eq(series.id, collectionId.slice('core-series:'.length))
+        : eq(playlist.id, collectionId),
       inArray(series.entityType, ['release_group', 'release']),
     ),
   )
-  if (!item)
+  if (!item?.collectionId)
     throw new ServerError({
       statusCode: 404,
       message: 'MusicBrainz album series collection not found',
     })
-  return item
-}
-
-export async function selectedAlbumSeries(collectionId: string) {
-  const seriesId = collectionId.slice('core-series:'.length)
-  const [selected] = await rows()
-    .innerJoin(
-      seriesCollectionScope,
-      and(
-        eq(seriesCollectionScope.seriesId, series.id),
-        eq(seriesCollectionScope.mirrorCommit, series.revision),
-      ),
-    )
-    .where(
-      and(
-        eq(series.id, seriesId),
-        eq(seriesCollectionScope.eligible, true),
-        inArray(series.entityType, ['release_group', 'release']),
-      ),
-    )
-  if (!selected)
-    throw new ServerError({
-      statusCode: 404,
-      message: 'Album series not found',
-    })
-  return selected
+  return { ...item, collectionId: item.collectionId }
 }
 
 export async function getMusicBrainzSeries(id: string) {
@@ -148,12 +109,7 @@ export async function getMusicBrainzSeries(id: string) {
         sql`case when ${edge.source} = ${id} then ${edge.target} else ${edge.source} end`,
       ),
     )
-    .where(
-      and(
-        or(eq(edge.source, id), eq(edge.target, id)),
-        visibleDirectorySeries(other),
-      ),
-    )
+    .where(or(eq(edge.source, id), eq(edge.target, id)))
     .orderBy(asc(edge.type), asc(edge.linkOrder), asc(other.name), asc(edge.id))
   return {
     ...item,

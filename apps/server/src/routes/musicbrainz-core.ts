@@ -24,10 +24,10 @@ import {
 } from '@/services/musicbrainz-series-directory'
 import { readPinnedCoreAlbumDetails } from '@/services/pinned-core-album-details'
 import {
-  readPinnedSeriesAlbum,
-  readPinnedSeriesMemberCount,
-  readPinnedSeriesMembers,
-} from '@/services/pinned-series-members'
+  readSeriesAlbumMember,
+  readSeriesMemberCount,
+  readSeriesMembers,
+} from '@/services/musicbrainz-series-members'
 
 const core: OpenAPIHono<AppEnv> = createOpenAPIApp()
 const errors = {
@@ -37,8 +37,6 @@ const errors = {
 const rosterErrors = {
   ...errors,
   404: jsonErrorResponse('Series or page unavailable'),
-  409: jsonErrorResponse('Snapshot unavailable'),
-  503: jsonErrorResponse('Source roster unavailable'),
 }
 core.openapi(
   createRoute({
@@ -61,7 +59,7 @@ core.openapi(
   async (c) =>
     generateJsonResponse(
       c,
-      await readPinnedSeriesMemberCount(c.req.valid('param').id.toLowerCase()),
+      await readSeriesMemberCount(c.req.valid('param').id.toLowerCase()),
       200,
     ),
 )
@@ -89,7 +87,7 @@ core.openapi(
   async (c) =>
     generateJsonResponse(
       c,
-      await readPinnedSeriesMembers(
+      await readSeriesMembers(
         c.req.valid('param').id.toLowerCase(),
         c.req.valid('query').page,
       ),
@@ -111,7 +109,7 @@ core.openapi(
     responses: {
       ...rosterErrors,
       200: {
-        description: 'Pinned album and original series relationship',
+        description: 'Series album member and its link',
         content: {
           'application/json': {
             schema: createResponseSchema(SeriesAlbumMemberDetailSchema),
@@ -123,10 +121,9 @@ core.openapi(
   async (c) =>
     generateJsonResponse(
       c,
-      await readPinnedSeriesAlbum(
+      await readSeriesAlbumMember(
         c.req.valid('param').id.toLowerCase(),
         c.req.valid('param').relationId,
-        c.req.valid('query').page,
       ),
       200,
     ),
