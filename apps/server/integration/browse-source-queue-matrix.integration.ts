@@ -467,18 +467,21 @@ it('uses the appropriate film IDs for OMDb and MDBList', async () => {
   ])
 })
 
-it('queues only native collection IDs for MusicBrainz and Discogs', async () => {
+it('queues only native Discogs collection IDs and no MusicBrainz series scan', async () => {
   const mb = 'matrix-mb-list'
   const discogs = 'matrix-discogs-list'
   const jobs = await checkQueue(
     { target: 'albums/collections', ids: [discogs, 'matrix-local-list', mb] },
-    { musicbrainz: [mb], discogs: [discogs] },
-    [
-      { id: 'musicbrainz', ids: [mb] },
-      { id: 'discogs', ids: [discogs] },
-    ],
+    { discogs: [discogs] },
+    [{ id: 'discogs', ids: [discogs] }],
   )
-  expect(jobs).toHaveLength(2)
+  const preview = await post(
+    'preview',
+    { target: 'albums/collections', ids: [mb] },
+    BrowseSourcePreviewSchema,
+  )
+  expect(preview.sources.map(({ id }) => id)).not.toContain('musicbrainz')
+  expect(jobs).toHaveLength(1)
   expect(
     providerTargets(jobs, ({ options }) => ({
       task: options.task,
@@ -486,11 +489,6 @@ it('queues only native collection IDs for MusicBrainz and Discogs', async () => 
       externalId: options.externalId,
     })),
   ).toEqual({
-    musicbrainz: {
-      task: ALBUM_COLLECTION_SCAN_TASK,
-      collectionId: mb,
-      externalId: seriesId,
-    },
     discogs: {
       task: ALBUM_COLLECTION_SCAN_TASK,
       collectionId: discogs,

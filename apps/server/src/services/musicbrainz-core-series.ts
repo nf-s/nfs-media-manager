@@ -1,9 +1,6 @@
-import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
 import {
   and,
-  asc,
   eq,
-  gt,
   inArray,
   isNotNull,
   isNull,
@@ -205,36 +202,4 @@ export async function reconcileCoreSeriesMemberships(
     albumId,
     collections.map(({ id }) => id),
   )
-}
-
-export const CoreSeriesBackfillPageSchema = z.object({
-  after: z.string().min(1).optional(),
-  limit: z.number().int().min(1).max(100),
-  apply: z.boolean(),
-})
-
-/** Reconcile a bounded page of matches already saved before series publication was added. */
-export async function backfillCoreSeriesPage(
-  options: z.infer<typeof CoreSeriesBackfillPageSchema>,
-) {
-  const { after, limit, apply } = CoreSeriesBackfillPageSchema.parse(options)
-  return db.transaction(async (tx) => {
-    if (apply) await lockLibraryTrackWrites(tx)
-    const page = await acceptedAlbumSeries(tx)
-      .where(after ? gt(mediaItem.id, after) : undefined)
-      .orderBy(asc(mediaItem.id))
-      .limit(limit)
-    let membershipsSeen = 0
-    for (const row of page) {
-      const series = coreSeriesMemberships(row.record, row.evidence)
-      membershipsSeen += series?.memberships.length ?? 0
-      if (apply && row.snapshotId)
-        await reconcileCoreSeriesMemberships(tx, row.id, row.snapshotId, series)
-    }
-    return {
-      scanned: page.length,
-      membershipsSeen,
-      nextCursor: page.length === limit ? (page.at(-1)?.id ?? null) : null,
-    }
-  })
 }

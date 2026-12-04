@@ -258,7 +258,7 @@ it('reads partial scans without a manifest live from page one', async () => {
     }),
   ).toContainEqual({
     message:
-      'Started a fresh scan because the saved pages have no membership manifest or pinned revision.',
+      'Started a fresh scan because the saved pages have no membership manifest.',
   })
 
   interruptedPage = 0

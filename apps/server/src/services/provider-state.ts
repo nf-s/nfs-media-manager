@@ -47,7 +47,6 @@ import { lockTagWrites, upsertProviderTags } from './tag-state'
 import {
   checksumJson,
   createStableId,
-  nativeCollectionId,
   parseOptionalDate,
   slugifyParts,
 } from '@/lib/media-utils'
@@ -393,87 +392,6 @@ async function upsertPlaylistMemberships(
   evidence: ReturnType<typeof albumCollectionEvidence>,
 ): Promise<void> {
   const { mediaItemId, provider, normalized } = input
-  if (hasMusicBrainzSeries(input)) {
-    const series = normalized.playlists.flatMap((item) =>
-      item.kind === 'collection' && item.externalId
-        ? [
-            {
-              id: nativeCollectionId(provider, item.externalId),
-              externalId: item.externalId,
-              name: item.name,
-              position: item.position,
-            },
-          ]
-        : [],
-    )
-    if (series.length) {
-      const native = await database
-        .insert(playlist)
-        .values(
-          series.map((item): typeof playlist.$inferInsert => ({
-            id: item.id,
-            name: item.name,
-            kind: 'collection',
-            catalogProvider: provider,
-            catalogExternalId: item.externalId,
-          })),
-        )
-        .onConflictDoUpdate({
-          target: [
-            playlist.kind,
-            playlist.catalogProvider,
-            playlist.catalogExternalId,
-          ],
-          set: { name: sql`excluded.name` },
-        })
-        .returning({ id: playlist.id, externalId: playlist.catalogExternalId })
-      const positions = new Map(
-        series.map((item) => [item.externalId, item.position]),
-      )
-      await database
-        .insert(playlistItem)
-        .values(
-          native.map((item) => ({
-            playlistId: item.id,
-            mediaItemId,
-            position: positions.get(item.externalId ?? '') ?? 0,
-            admitsToLibrary: true,
-          })),
-        )
-        .onConflictDoUpdate({
-          target: [playlistItem.playlistId, playlistItem.mediaItemId],
-          set: {
-            position: sql`excluded.position`,
-            admitsToLibrary: true,
-            musicBrainzCoreSnapshotId: null,
-          },
-        })
-    }
-    await database.delete(playlistItem).where(
-      and(
-        eq(playlistItem.mediaItemId, mediaItemId),
-        inArray(
-          playlistItem.playlistId,
-          database
-            .select({ id: playlist.id })
-            .from(playlist)
-            .where(
-              and(
-                eq(playlist.kind, 'collection'),
-                eq(playlist.catalogProvider, provider),
-                series.length
-                  ? notInArray(
-                      playlist.catalogExternalId,
-                      series.map((item) => item.externalId),
-                    )
-                  : undefined,
-              ),
-            ),
-        ),
-      ),
-    )
-    return
-  }
   const names = [...new Set(evidence.map(({ name }) => name.toLowerCase()))]
   const ids = [...new Set(evidence.map(({ id }) => id))]
   const native = evidence.length
@@ -756,16 +674,6 @@ async function legacyAlbumProjection(
   return spotifyLegacy ? 'playlists' : 'enrich'
 }
 
-function hasMusicBrainzSeries(input: ApplyProviderResultInput) {
-  return (
-    input.mediaType === 'album' &&
-    input.provider === 'musicbrainz' &&
-    returnedCollectionIds.safeParse(
-      input.normalized.mediaPatch?.metadata?.['plugin.musicbrainz.details'],
-    ).success
-  )
-}
-
 export async function applyProviderResultInTransaction(
   input: ApplyProviderResultInput,
   database: ProviderDatabase,
@@ -786,7 +694,6 @@ export async function applyProviderResultInTransaction(
     input.mediaType === 'album' &&
     (input.normalized.tracks.length > 0 ||
       collectionEvidence.length > 0 ||
-      hasMusicBrainzSeries(input) ||
       input.provider === 'discogs' ||
       discoveryReader(database, 'album'))
   )
@@ -1186,9 +1093,9 @@ export async function applyProviderResultInTransaction(
       })
   }
 
-  if (input.normalized.playlists.length > 0 || hasMusicBrainzSeries(input)) {
+  // The MusicBrainz series pass is the only writer of MusicBrainz series collections.
+  if (input.normalized.playlists.length > 0 && input.provider !== 'musicbrainz')
     await upsertPlaylistMemberships(database, input, collectionEvidence)
-  }
 
   if (input.mediaType === 'film' && latestSnapshotId)
     await observeFilmRelations(

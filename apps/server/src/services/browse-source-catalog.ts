@@ -121,12 +121,6 @@ export const browseSourceCatalog = {
   ],
   'albums/collections': [
     source(
-      'musicbrainz',
-      'MusicBrainz',
-      'Read complete series membership from a verified MusicBrainz series.',
-      'Scrape collection with MusicBrainz',
-    ),
-    source(
       'discogs',
       'Discogs',
       'Read current membership from a verified Discogs list.',
