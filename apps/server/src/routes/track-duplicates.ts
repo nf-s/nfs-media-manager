@@ -8,6 +8,8 @@ import {
   TrackDuplicateCountQuerySchema,
   TrackDuplicateCountSchema,
   TrackDuplicateLayoutSchema,
+  TrackDuplicateRecordingCheckSchema,
+  TrackDuplicateRecordingComparisonSchema,
   TrackDuplicatesSchema,
   TrackSeparationRequestSchema,
 } from '@repo/schemas/track-duplicates'
@@ -25,6 +27,7 @@ import {
   requireOwnerUser,
 } from '@/middlewares/auth'
 import {
+  checkTrackDuplicateRecording,
   countTrackDuplicateGroups,
   keepTracksSeparate,
   listTrackDuplicates,
@@ -69,6 +72,45 @@ export const trackSeparations: OpenAPIHono<AppEnv> = createOpenAPIApp().openapi(
 
 /** Mounted at `/tracks`, before the tracks routes. */
 export const trackDuplicates: OpenAPIHono<AppEnv> = createOpenAPIApp()
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/duplicates/musicbrainz',
+      middleware: [authMiddleware(), mutationOriginMiddleware()],
+      request: {
+        body: {
+          required: true,
+          content: {
+            'application/json': { schema: TrackDuplicateRecordingCheckSchema },
+          },
+        },
+      },
+      responses: {
+        200: {
+          description: 'MusicBrainz recording evidence for one suggested pair',
+          content: {
+            'application/json': {
+              schema: createResponseSchema(
+                TrackDuplicateRecordingComparisonSchema,
+              ),
+            },
+          },
+        },
+        401: jsonErrorResponse('Unauthorized'),
+        403: jsonErrorResponse('Forbidden'),
+        404: jsonErrorResponse('Pair no longer suggested'),
+        422: validationErrorResponse,
+      },
+    }),
+    async (c) => {
+      requireOwnerUser(c)
+      return generateJsonResponse(
+        c,
+        await checkTrackDuplicateRecording(c.req.valid('json')),
+        200,
+      )
+    },
+  )
   .openapi(
     createRoute({
       method: 'get',

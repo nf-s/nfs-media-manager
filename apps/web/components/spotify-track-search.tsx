@@ -37,6 +37,7 @@ import {
   type SpotifyTrackSearchStatus,
 } from '@repo/schemas/spotify-track-search'
 import type { TrackListItem } from '@repo/schemas/tracks'
+import type { TrackRecordingLookupEvidence } from '@repo/schemas/track-recording-lookup'
 import { Section } from '@repo/ui/components/ds/facts'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
@@ -53,6 +54,7 @@ import {
   formatItemCount,
 } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
+import { detailPageHref } from '@/utils/detail-inspector'
 import { dispatchFilmSelection } from '@/utils/film-selection'
 import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
 import { scopedHref } from '@/utils/media-scope'
@@ -682,6 +684,45 @@ export function searchReceiptId(receipt: SearchReceipt) {
   return 'searchId' in receipt ? receipt.searchId : receipt.jobId
 }
 
+export function SpotifyMusicBrainzEvidenceLink({
+  trackId,
+  evidence,
+  onNavigate,
+  label = 'MusicBrainz evidence',
+}: {
+  trackId: string
+  evidence: TrackRecordingLookupEvidence
+  onNavigate?: () => void
+  label?: string
+}) {
+  return (
+    <Link
+      href={detailPageHref(
+        { kind: 'track', id: trackId },
+        new URLSearchParams({
+          tab: 'sources',
+          sourceProvider: 'musicbrainz',
+          sourceMode: 'history',
+          sourceSnapshot: evidence.snapshotId,
+        }),
+      )}
+      prefetch={false}
+      onClick={(event) => {
+        if (
+          event.button === 0 &&
+          !event.metaKey &&
+          !event.altKey &&
+          !event.ctrlKey &&
+          !event.shiftKey
+        )
+          onNavigate?.()
+      }}
+    >
+      {label}
+    </Link>
+  )
+}
+
 export function spotifyTrackSearchSavedResults(
   search: SpotifyTrackSearch | undefined,
 ) {
@@ -695,25 +736,34 @@ export function spotifyTrackSearchSavedResults(
   const primary = search.resultJob === undefined ? search.job : search.resultJob
   const legacy = [
     ...(primary
-      ? [{ job: primary, query: search.query, candidates: search.candidates }]
+      ? [
+          {
+            job: primary,
+            query: search.query,
+            candidates: search.candidates,
+            musicBrainzEvidence: search.musicBrainzEvidence,
+          },
+        ]
       : []),
     ...(search.earlierResults ?? []),
-  ].flatMap(({ job, candidates }) =>
+  ].flatMap(({ job, candidates, musicBrainzEvidence }) =>
     job.status === 'succeeded' && !job.acceptedTrackId
       ? [
           {
             receipt: { jobId: job.jobId },
             searchedAt: job.finishedAt ?? job.createdAt,
             candidates,
+            ...(musicBrainzEvidence ? { musicBrainzEvidence } : {}),
           },
         ]
       : [],
   )
   const interactive = (search.interactiveResults ?? []).map(
-    ({ searchId, searchedAt, candidates }) => ({
+    ({ searchId, searchedAt, candidates, musicBrainzEvidence }) => ({
       receipt: { searchId },
       searchedAt,
       candidates,
+      ...(musicBrainzEvidence ? { musicBrainzEvidence } : {}),
     }),
   )
   const seen = new Set<string>()
@@ -1098,12 +1148,22 @@ export function SpotifyTrackSearchReview({
                 <Notice tone="danger">{catalog.failureMessage}</Notice>
               )}
               {!lookup.isPending &&
-                !lookup.isSuccess &&
                 directWasLatest &&
                 latestInteractive.candidates.length === 0 && (
-                  <p role="status" className="ds-help">
-                    No matches
-                  </p>
+                  <>
+                    {!lookup.isSuccess && (
+                      <p role="status" className="ds-help">
+                        No matches
+                      </p>
+                    )}
+                    {latestInteractive.musicBrainzEvidence && (
+                      <SpotifyMusicBrainzEvidenceLink
+                        trackId={track.id}
+                        evidence={latestInteractive.musicBrainzEvidence}
+                        onNavigate={onClose}
+                      />
+                    )}
+                  </>
                 )}
             </Section>
           )}
@@ -1120,6 +1180,18 @@ export function SpotifyTrackSearchReview({
               Could not load the saved Spotify search.
             </Notice>
           )}
+          {search.data?.latestJobMusicBrainzEvidence &&
+            search.data.latestJobMusicBrainzEvidence.snapshotId !==
+              search.data.musicBrainzEvidence?.snapshotId && (
+              <Section>
+                <SpotifyMusicBrainzEvidenceLink
+                  trackId={track.id}
+                  evidence={search.data.latestJobMusicBrainzEvidence}
+                  label="Latest Spotify search MusicBrainz evidence"
+                  onNavigate={onClose}
+                />
+              </Section>
+            )}
           {lookup.isPending ? (
             <Skeleton height={48} />
           ) : job?.acceptedTrackId ? (
@@ -1142,32 +1214,44 @@ export function SpotifyTrackSearchReview({
               onClose={onClose}
             />
           ) : savedResults.length > 0 ? (
-            savedResults.map(({ receipt, searchedAt, candidates }, index) => (
-              <Section
-                key={searchReceiptId(receipt)}
-                title={
-                  searchMode === 'edit-query' &&
-                  lookup.data?.searchId === searchReceiptId(receipt)
-                    ? 'Spotify results'
-                    : formatItemCount(candidates.length, MATCHES)
-                }
-                note={
-                  index > 0 ||
-                  ('jobId' in receipt && receipt.jobId !== job?.jobId)
-                    ? formatDateTime(searchedAt)
-                    : undefined
-                }
-              >
-                <SpotifyTrackSearchCandidates
-                  candidates={candidates}
-                  disabled={searchActive}
-                  onSelect={(candidate) => {
-                    accept.reset()
-                    setChosen({ ...receipt, candidate })
-                  }}
-                />
-              </Section>
-            ))
+            savedResults.map(
+              (
+                { receipt, searchedAt, candidates, musicBrainzEvidence },
+                index,
+              ) => (
+                <Section
+                  key={searchReceiptId(receipt)}
+                  title={
+                    searchMode === 'edit-query' &&
+                    lookup.data?.searchId === searchReceiptId(receipt)
+                      ? 'Spotify results'
+                      : formatItemCount(candidates.length, MATCHES)
+                  }
+                  note={
+                    index > 0 ||
+                    ('jobId' in receipt && receipt.jobId !== job?.jobId)
+                      ? formatDateTime(searchedAt)
+                      : undefined
+                  }
+                >
+                  {musicBrainzEvidence && (
+                    <SpotifyMusicBrainzEvidenceLink
+                      trackId={track.id}
+                      evidence={musicBrainzEvidence}
+                      onNavigate={onClose}
+                    />
+                  )}
+                  <SpotifyTrackSearchCandidates
+                    candidates={candidates}
+                    disabled={searchActive}
+                    onSelect={(candidate) => {
+                      accept.reset()
+                      setChosen({ ...receipt, candidate })
+                    }}
+                  />
+                </Section>
+              ),
+            )
           ) : (
             search.isSuccess &&
             (!directWasLatest || searchActive) && (

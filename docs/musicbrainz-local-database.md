@@ -8,7 +8,7 @@ The copy is built from two archives of the [MusicBrainz full export](https://dat
 
 The resolver module reads only this database. It does not connect to the app database and makes no network requests.
 
-The [MusicBrainz ID pass](musicbrainz-id-pass.md) uses the resolver: a command on the machine that holds this database runs its jobs in-process. The [MusicBrainz series pass](musicbrainz-series-pass.md) runs the same way and reads the series tables and `series_member` directly to copy series and their members into the app database. The hosted app and the queued job worker do not read it, and the paired local worker cannot reach it: there, a [recording lookup](#recording-lookup) answers `unavailable`. The packed catalogue described in [album reference catalogues](album-catalogues.md) is unchanged and remains the hosted fallback.
+The [MusicBrainz ID pass](musicbrainz-id-pass.md) runs on the machine that holds this database. The [MusicBrainz series pass](musicbrainz-series-pass.md) runs there too and reads the series tables and `series_member` to copy series and their members into the app database. Hosted requests and queued Spotify searches can use the private [recording lookup service](#hosted-lookups). The [packed catalogue](album-catalogues.md) remains available to the Spotify planner.
 
 ## Requirements and setup
 
@@ -297,6 +297,14 @@ corepack pnpm --filter @repo/server musicbrainz-local:resolve --series 00000000-
 `lookupMusicBrainzLocalRecordings(inputs, { timeoutMs })` in `apps/server/src/services/musicbrainz-local/lookup.ts` answers, for a small batch of tracks, the recordings each one matches and only their identifiers: MBID, ISRCs, length, and Spotify and TIDAL track IDs. It is for code that needs an answer inside a request, such as mapping a page of suggested tracks. Its types and limits are in `packages/schemas/src/musicbrainz-local.ts`.
 
 It runs the resolver in-process where the server runs on Node and `MUSICBRAINZ_LOCAL_DATABASE_URL` is set. On the hosted app it asks the [lookup service](#hosted-lookups) when one is configured. Anywhere else it answers `unavailable` with reason `not-configured`. It throws only for invalid input; every other failure is an `unavailable` answer. There is no job to queue and nothing to poll.
+
+### Spotify matches and Possible duplicates
+
+Default Spotify match searches and explicit comparisons in **Tracks → Matches → Possible duplicates** use a 1.5-second resolver deadline. The app checks effective recording IDs and accepted MusicBrainz release-track IDs, including redirects. Each supplied ID must resolve through the corresponding entity type to the same canonical recording. A track without a usable ID can contribute artist-and-title candidates. Name evidence, incomplete results and unavailable lookups cannot establish recording identity.
+
+Spotify keeps manual choices, rejections and existing version checks. An edited search uses the supplied text. In Possible duplicates, open the MusicBrainz comparison for a pair. For larger groups, select two tracks first. Comparing tracks saves evidence. Merge and Keep separate remain separate user actions.
+
+The app saves the resolver request and answer under each compared track's MusicBrainz Sources. Hosted lookup responses include the redacted response body when eligible. Queued searches also attach their read to the job. Interactive reads can reuse a complete answer for five minutes while its input and decisions match. A comparison that needs a fresh answer reads both sides together.
 
 ### Lookup inputs
 

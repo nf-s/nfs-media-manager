@@ -18,6 +18,7 @@ import {
 import {
   createMusicBrainzLocalRemoteLookup,
   musicBrainzLocalLookupCarrier,
+  type MusicBrainzLookupObserver,
 } from './remote'
 import {
   matchMusicBrainzLocalRecordingIdentifiers,
@@ -333,13 +334,15 @@ function localDatabase() {
  * The transport of this runtime: the local database where one is configured,
  * else the lookup service where the hosted runtime supplies a carrier for it.
  */
-function transport(): MusicBrainzLocalRecordingLookupTransport {
+function transport(
+  observe?: MusicBrainzLookupObserver,
+): MusicBrainzLocalRecordingLookupTransport {
   const sessions = localDatabase()
   if (sessions) {
     return (request) => answerMusicBrainzLocalRecordingLookup(sessions, request)
   }
   const carrier = musicBrainzLocalLookupCarrier()
-  if (carrier) return (request) => remote.lookup(carrier, request)
+  if (carrier) return (request) => remote.lookup(carrier, request, observe)
   return () => Promise.resolve(unavailable('not-configured'))
 }
 
@@ -406,11 +409,11 @@ export async function readMusicBrainzLocalLookupStatus(): Promise<MusicBrainzLoc
  */
 export async function lookupMusicBrainzLocalRecordings(
   inputs: readonly MusicBrainzLocalRecordingLookupInput[],
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; observe?: MusicBrainzLookupObserver } = {},
 ): Promise<MusicBrainzLocalRecordingLookupResult> {
   const request = MusicBrainzLocalRecordingLookupRequestSchema.parse({
     inputs,
     timeoutMs: options.timeoutMs,
   })
-  return transport()(request)
+  return transport(options.observe)(request)
 }

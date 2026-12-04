@@ -9,6 +9,7 @@ import {
   TrackMergeCautionSchema,
 } from './library-changes'
 import { TrackMatchIdSchema } from './tracks'
+import { TrackRecordingLookupEvidenceSchema } from './track-recording-lookup'
 
 export const DuplicateReviewConfidenceSchema = z.enum([
   'high',
@@ -166,6 +167,31 @@ export const TrackDuplicatesSchema = z.object({
   ),
 })
 export type TrackDuplicates = z.infer<typeof TrackDuplicatesSchema>
+
+export const TrackDuplicateRecordingCheckSchema = z
+  .object({
+    groupId: z.string().min(1).max(200),
+    trackIds: z.tuple([TrackMatchIdSchema, TrackMatchIdSchema]),
+  })
+  .strict()
+  .refine(({ trackIds: [left, right] }) => left !== right, {
+    message: 'Select two different tracks',
+  })
+export type TrackDuplicateRecordingCheck = z.infer<
+  typeof TrackDuplicateRecordingCheckSchema
+>
+
+const TrackDuplicateRecordingMemberSchema = TrackDuplicateMemberSchema.extend({
+  evidence: TrackRecordingLookupEvidenceSchema.nullable(),
+})
+
+export const TrackDuplicateRecordingComparisonSchema = z.object({
+  relation: z.enum(['same', 'different', 'name-overlap', 'unresolved']),
+  tracks: z.array(TrackDuplicateRecordingMemberSchema).length(2),
+})
+export type TrackDuplicateRecordingComparison = z.infer<
+  typeof TrackDuplicateRecordingComparisonSchema
+>
 
 export const TrackSeparationRequestSchema = z
   .object({ trackIds: z.array(TrackMatchIdSchema).min(2).max(50) })

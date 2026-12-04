@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   session: vi.fn(),
   layout: vi.fn(),
   review: vi.fn(),
+  check: vi.fn(),
 }))
 vi.mock('@/env', () => ({
   env: {
@@ -16,6 +17,7 @@ vi.mock('@/env', () => ({
 vi.mock('@/lib/db', () => ({ db: {} }))
 vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: mocks.session } } }))
 vi.mock('@/services/track-duplicates', () => ({
+  checkTrackDuplicateRecording: mocks.check,
   countTrackDuplicateGroups: vi.fn(),
   keepTracksSeparate: vi.fn(),
   listTrackDuplicates: vi.fn(),
@@ -139,5 +141,41 @@ describe('track duplicates API', () => {
       }),
       'user-1',
     )
+  })
+
+  it('only checks a valid pair on an explicit authenticated request', async () => {
+    const input = { groupId: 'group-a', trackIds: ['track-a', 'track-b'] }
+    const compare = (body: unknown, origin = 'http://localhost:3001') =>
+      app.request('/duplicates/musicbrainz', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: origin },
+        body: JSON.stringify(body),
+      })
+
+    mocks.session.mockResolvedValueOnce(null)
+    expect((await compare(input)).status).toBe(401)
+    expect((await compare(input, 'https://untrusted.example')).status).toBe(403)
+    expect(
+      (await compare({ ...input, trackIds: ['track-a', 'track-a'] })).status,
+    ).toBe(422)
+    expect((await compare({ ...input, trackIds: ['track-a'] })).status).toBe(
+      422,
+    )
+    expect(mocks.check).not.toHaveBeenCalled()
+
+    const result = {
+      relation: 'unresolved',
+      tracks: input.trackIds.map((id) => ({
+        id,
+        title: 'Fixture track',
+        by: 'Fixture artist',
+        evidence: null,
+      })),
+    }
+    mocks.check.mockResolvedValueOnce(result)
+    const response = await compare(input)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ data: result })
+    expect(mocks.check).toHaveBeenCalledExactlyOnceWith(input)
   })
 })

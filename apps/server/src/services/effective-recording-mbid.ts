@@ -178,6 +178,19 @@ export function effectiveRecordingMbid(
   return sql`(select external_id from ${effectiveRecordingIdentity(mediaItemId, options)} recording)`
 }
 
+/** Keep conflicting automatic IDs for the local resolver to check for redirects. */
+export function effectiveRecordingLookupIds(mediaItemId: SQLWrapper) {
+  return sql`array(
+    ${effectiveRecordingEvidence(mediaItemId, {})}, preferred as (
+      select external_id from effective where manual
+      order by precedence, updated_at desc, provider, external_id limit 1
+    )
+    select external_id from preferred
+    union select external_id from effective where not exists (select from preferred)
+    order by external_id limit 10
+  )`
+}
+
 /** Resolve the same effective recording identity for each item in one pass. */
 export function mediaIdsByEffectiveRecording() {
   return sql`${effectiveRecordingEvidence(undefined, {})}, agreeing as (

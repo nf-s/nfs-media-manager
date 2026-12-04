@@ -16,6 +16,7 @@ import { env } from '@/env'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { standaloneLastfmTrackId } from '@/lib/track-matching'
 import * as schema from '@/schemas/db'
+import type { TrackRecordingLookupEvidence } from '@repo/schemas/track-recording-lookup'
 
 const database = 'merge_follows_' + randomUUID().replaceAll('-', '')
 const connection = {
@@ -27,6 +28,9 @@ const connection = {
 const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
 const pool = new pg.Pool({ ...connection, database })
 const fixture = drizzle(pool, { schema })
+const { lookupTrackRecordingEvidence } = vi.hoisted(() => ({
+  lookupTrackRecordingEvidence: vi.fn(),
+}))
 
 vi.mock('@/lib/db', () => ({
   get db() {
@@ -43,6 +47,13 @@ vi.mock('@/lib/provider-secrets', () => ({
     username: 'Fixture-Listener',
   }),
 }))
+vi.mock(
+  import('@/services/track-recording-lookup'),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    lookupTrackRecordingEvidence,
+  }),
+)
 
 import { mergeArtists } from '@/services/artist-merges'
 import { planArtistMerge } from '@/services/artist-merge-plan'
@@ -55,7 +66,10 @@ import {
   redoLibraryChange,
   undoLibraryChange,
 } from '@/services/library-changes'
-import { listTrackDuplicates } from '@/services/track-duplicates'
+import {
+  checkTrackDuplicateRecording,
+  listTrackDuplicates,
+} from '@/services/track-duplicates'
 import { refreshTrackDuplicates } from '@/services/track-duplicate-refresh'
 import { linkScrobblesToTracks } from '@/services/track-links'
 import { planTrackMerge } from '@/services/track-merge-plan'
@@ -297,6 +311,85 @@ beforeEach(async () => {
   await refreshAlbumListening(fixture)
   await refreshArtistListeningTotals(fixture)
   await fixture.transaction((tx) => refreshTrackDuplicates(tx))
+})
+
+it('compares one current duplicate pair without applying a library decision', async () => {
+  lookupTrackRecordingEvidence.mockReset()
+  const before = await state()
+  const left = spotify(1)
+  const right = lastfm('Low Tide')
+  const [group] = (await listTrackDuplicates(left)).items
+  if (!group) throw new Error('Missing fixture group')
+  const mbid = '11111111-1111-4111-8111-111111111111'
+  const differentMbid = '22222222-2222-4222-8222-222222222222'
+  const makeEvidence = (
+    status: TrackRecordingLookupEvidence['status'],
+    id: string,
+  ): TrackRecordingLookupEvidence => ({
+    status,
+    reason: null,
+    snapshotId: 'fixture-musicbrainz-snapshot',
+    exportName: 'fixture-export',
+    recordings: [
+      {
+        mbid: id,
+        method: status === 'name' ? 'name' : 'mbid-redirect',
+        lengthMs: 120_000,
+        isrcs: [],
+        spotifyTrackIds: [],
+        tidalTrackIds: [],
+      },
+    ],
+  })
+  await expect(
+    checkTrackDuplicateRecording({
+      groupId: group.id,
+      trackIds: [left, spotify(2)],
+    }),
+  ).rejects.toMatchObject({ response: { statusCode: 404 } })
+  expect(lookupTrackRecordingEvidence).not.toHaveBeenCalled()
+
+  const cases = [
+    { status: 'confirmed', id: mbid, relation: 'same' },
+    { status: 'confirmed', id: differentMbid, relation: 'different' },
+    { status: 'name', id: mbid, relation: 'name-overlap' },
+    { status: 'conflict', id: mbid, relation: 'unresolved' },
+    { status: 'incomplete', id: mbid, relation: 'unresolved' },
+    { status: 'unavailable', id: mbid, relation: 'unresolved' },
+    {
+      status: 'confirmed',
+      id: mbid,
+      relation: 'unresolved',
+      exportName: 'older-fixture-export',
+    },
+  ] satisfies {
+    status: TrackRecordingLookupEvidence['status']
+    id: string
+    relation: string
+    exportName?: string
+  }[]
+  for (const { status, id, relation, exportName = 'fixture-export' } of cases) {
+    lookupTrackRecordingEvidence.mockResolvedValueOnce(
+      new Map([
+        [left, makeEvidence('confirmed', mbid)],
+        [right, { ...makeEvidence(status, id), exportName }],
+      ]),
+    )
+    const comparison = await checkTrackDuplicateRecording({
+      groupId: group.id,
+      trackIds: [left, right],
+    })
+    expect(comparison).toMatchObject({
+      relation,
+      tracks: [
+        { id: left, evidence: { status: 'confirmed' } },
+        { id: right, evidence: { status } },
+      ],
+    })
+    expect(lookupTrackRecordingEvidence).toHaveBeenLastCalledWith([left, right])
+  }
+  expect(await state()).toEqual(before)
+  expect((await listTrackDuplicates(left)).items).toEqual([group])
 })
 
 it('merges the album name and the titles that follow one merged title, and undoes it exactly', async () => {

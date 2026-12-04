@@ -2,7 +2,12 @@ import { and, asc, desc, eq, gt, inArray, or, sql } from 'drizzle-orm'
 import { requireTrackSelectionScope } from './catalog-scope'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
+import { checksumJson } from '@/lib/media-utils'
 import { EnrichmentResultSchema, JobScopeSchema } from '@repo/schemas/job'
+import {
+  TRACK_RECORDING_LOOKUP_SOURCE,
+  TrackRecordingLookupEvidenceSchema,
+} from '@repo/schemas/track-recording-lookup'
 import {
   SPOTIFY_INTERACTIVE_TRACK_SEARCH,
   SPOTIFY_TRACK_SEARCH_LIMIT,
@@ -32,6 +37,7 @@ import { spotifyTrackReferenceTypes } from '@/lib/musicbrainz-reference-identiti
 import { SpotifyIdSchema } from '@/lib/spotify-api'
 import {
   isInteractiveSpotifyTrackSearchResponse,
+  isSupplementalSpotifyTrackSearchResponse,
   spotifyInteractiveSearchMetadata,
 } from '@/lib/spotify-interactive-search'
 import {
@@ -45,10 +51,7 @@ import {
 } from '@/schemas/db'
 import { lockLibraryTrackWrites } from './album-library-tracks'
 import { musicBrainzCatalogueLookup } from './album-catalogue'
-import {
-  acceptedRecordingReference,
-  effectiveRecordingMbid,
-} from './effective-recording-mbid'
+import { acceptedRecordingReference } from './effective-recording-mbid'
 import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
 import {
   lookupSpotifyTrackCandidates,
@@ -84,6 +87,11 @@ import {
   spotifyTrackSearchHistory,
   trackMatchesSpotifySearchFreshness,
 } from './track-match-diagnostics'
+import {
+  lookupTrackRecordingEvidence,
+  trackRecordingLookupKey,
+  TrackRecordingLookupKeySchema,
+} from './track-recording-lookup'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type SearchReader = Pick<typeof db, 'select' | 'selectDistinctOn'>
@@ -132,8 +140,15 @@ export async function readSpotifyTrackSearchSnapshotIds(
     .from(providerSnapshot)
     .where(
       and(
-        isInteractiveSpotifyTrackSearchResponse,
         eq(providerSnapshot.mediaItemId, trackId),
+        or(
+          isInteractiveSpotifyTrackSearchResponse,
+          isSupplementalSpotifyTrackSearchResponse,
+          and(
+            eq(providerSnapshot.provider, 'musicbrainz'),
+            eq(providerSnapshot.source, TRACK_RECORDING_LOOKUP_SOURCE),
+          ),
+        ),
       ),
     )
   return rows.map(({ id }) => id)
@@ -143,6 +158,8 @@ const StoredResultSchema = z.object({
     z.object({
       kind: z.literal(SPOTIFY_TRACK_SEARCH_TASK),
       query: SearchOptionsSchema.shape.query,
+      musicBrainzEvidence: TrackRecordingLookupEvidenceSchema.optional(),
+      lookupKeyChecksum: z.string().optional(),
       candidates: z
         .array(SpotifyTrackSearchCandidateSchema)
         .max(SPOTIFY_TRACK_SEARCH_LIMIT),
@@ -228,8 +245,8 @@ const KeyEvidenceSchema = z.object({
   rejected: z.array(z.string()),
   isrcs: z.array(z.string().nullable()),
   rejectedIsrcs: z.array(z.string()),
-  recordingId: z.string().nullable(),
   coreDismissed: z.boolean(),
+  lookupKey: TrackRecordingLookupKeySchema,
 })
 
 async function readKeyEvidence(
@@ -264,13 +281,21 @@ async function readKeyEvidence(
       array(select distinct r.external_id from provider_reference r
         where r.media_item_id=lt.media_item_id and r.reference_type='isrc'
           and r.metadata->>'rejected'='true' order by r.external_id) as "rejectedIsrcs",
-      ${effectiveRecordingMbid(sql`lt.media_item_id`)} as "recordingId",
+      ${trackRecordingLookupKey(sql`lt.media_item_id`)} as "lookupKey",
       exists(select from musicbrainz_core_match c
         where c.media_item_id=lt.media_item_id and c.status='dismissed') as "coreDismissed"
     from library_track lt where lt.media_item_id=${trackId}
   `)
   const [evidence] = KeyEvidenceSchema.array().parse(result.rows)
-  return evidence
+  return (
+    evidence && {
+      ...evidence,
+      recordingId:
+        evidence.lookupKey.recordingIds.length === 1
+          ? evidence.lookupKey.recordingIds[0]
+          : undefined,
+    }
+  )
 }
 
 type LookupPlan =
@@ -279,11 +304,21 @@ type LookupPlan =
   | { kind: 'text'; value: string }
   | { kind: 'review' }
 
+type PlannedLookup = LookupPlan & {
+  musicBrainzEvidence?: z.infer<typeof TrackRecordingLookupEvidenceSchema>
+}
+
+function hasRejectedIsrc(value: string | null, rejected: readonly string[]) {
+  const isrc = validIsrc(value)
+  return Boolean(isrc && rejected.some((other) => validIsrc(other) === isrc))
+}
+
 async function currentLookupPlan(
   trackId: string,
   query: string,
   evidence: Awaited<ReturnType<typeof readKeyEvidence>>,
-): Promise<LookupPlan> {
+  jobId?: string,
+): Promise<PlannedLookup> {
   if (!evidence) return { kind: 'review' }
   const accepted = new Set(
     evidence.accepted.flatMap((value) => {
@@ -300,6 +335,57 @@ async function currentLookupPlan(
     evidence.rejected.some((value) => SpotifyIdSchema.safeParse(value).success)
   )
     return { kind: 'review' }
+
+  const musicBrainzEvidence = evidence.coreDismissed
+    ? undefined
+    : (
+        await lookupTrackRecordingEvidence([trackId], {
+          ...(jobId ? { jobId } : {}),
+          expectedKey: evidence.lookupKey,
+        })
+      ).get(trackId)
+  const withEvidence = (plan: LookupPlan): PlannedLookup => ({
+    ...plan,
+    ...(musicBrainzEvidence ? { musicBrainzEvidence } : {}),
+  })
+  if (musicBrainzEvidence?.status === 'conflict')
+    return withEvidence({ kind: 'review' })
+
+  const blockedIsrcs = new Set(
+    evidence.rejectedIsrcs.flatMap((value) => validIsrc(value) ?? []),
+  )
+  const isrcs = new Set(
+    evidence.isrcs.flatMap((value) => {
+      const isrc = validIsrc(value)
+      return isrc && !blockedIsrcs.has(isrc) ? [isrc] : []
+    }),
+  )
+  if (musicBrainzEvidence?.status === 'confirmed') {
+    const spotifyIds = new Set(
+      musicBrainzEvidence.recordings.flatMap(({ spotifyTrackIds }) =>
+        spotifyTrackIds.flatMap(
+          (value) => SpotifyIdSchema.safeParse(value).data ?? [],
+        ),
+      ),
+    )
+    const localIsrcs = new Set(
+      musicBrainzEvidence.recordings.flatMap(({ isrcs }) =>
+        isrcs.flatMap((value) => validIsrc(value) ?? []),
+      ),
+    )
+    if (
+      spotifyIds.size > 1 ||
+      isrcs.size > 1 ||
+      [...localIsrcs].some((isrc) => blockedIsrcs.has(isrc)) ||
+      (localIsrcs.size > 0 && [...isrcs].some((isrc) => !localIsrcs.has(isrc)))
+    )
+      return withEvidence({ kind: 'review' })
+    const [id] = spotifyIds
+    if (id) return withEvidence({ kind: 'track', value: id })
+    const [isrc] = localIsrcs
+    if (isrc && localIsrcs.size === 1)
+      return withEvidence({ kind: 'isrc', value: isrc })
+  }
 
   if (evidence.recordingId && !evidence.coreDismissed) {
     const lookup = musicBrainzCatalogueLookup('core-entities')
@@ -332,25 +418,22 @@ async function currentLookupPlan(
         ),
       )
       const [id] = ids
-      if (ids.size > 1) return { kind: 'review' }
-      if (id) return { kind: 'track', value: id }
+      if (ids.size > 1) return withEvidence({ kind: 'review' })
+      if (id) return withEvidence({ kind: 'track', value: id })
     }
   }
 
-  const blockedIsrcs = new Set(
-    evidence.rejectedIsrcs.flatMap((value) => validIsrc(value) ?? []),
-  )
-  const isrcs = new Set(
-    evidence.isrcs.flatMap((value) => {
-      const isrc = validIsrc(value)
-      return isrc && !blockedIsrcs.has(isrc) ? [isrc] : []
-    }),
-  )
   const [isrc] = isrcs
-  if (isrcs.size === 1 && isrc) return { kind: 'isrc', value: isrc }
-  if (isrcs.size > 1 || blockedIsrcs.size || evidence.recordingId)
-    return { kind: 'review' }
-  return { kind: 'text', value: query }
+  if (isrcs.size === 1 && isrc)
+    return withEvidence({ kind: 'isrc', value: isrc })
+  if (
+    isrcs.size > 1 ||
+    blockedIsrcs.size ||
+    evidence.lookupKey.recordingIds.length ||
+    evidence.lookupKey.trackIds.length
+  )
+    return withEvidence({ kind: 'review' })
+  return withEvidence({ kind: 'text', value: query })
 }
 
 function sameSearchTarget(
@@ -389,14 +472,64 @@ export async function searchSpotifyTrackInRequest(
       spotifyInteractiveTrackSearchQuery(target.trackTitle, target.trackArtists)
       ? await readKeyEvidence(db, trackId)
       : undefined
-  const plan = keys && (await currentLookupPlan(trackId, input.query, keys))
-  const { items, observations, evidence } =
-    await searchSpotifyTrackCandidatesInRequest(
+  const [planned, searched] = await Promise.allSettled([
+    keys && currentLookupPlan(trackId, input.query, keys),
+    searchSpotifyTrackCandidatesInRequest(
       trackId,
       input.query,
       userId,
       input.market,
+    ),
+  ])
+  if (searched.status === 'rejected') throw searched.reason
+  if (planned.status === 'rejected') throw planned.reason
+  const plan = planned.value
+  const { items, observations, evidence } = searched.value
+  const candidateMatchesPlan = (candidate: {
+    spotifyTrackId: string
+    isrc: string | null
+  }) =>
+    plan?.kind === 'track'
+      ? candidate.spotifyTrackId === plan.value
+      : plan?.kind === 'isrc' && validIsrc(candidate.isrc) === plan.value
+  const exact =
+    plan?.musicBrainzEvidence?.status === 'confirmed' &&
+    (plan.kind === 'track' || plan.kind === 'isrc') &&
+    !items.some(candidateMatchesPlan)
+      ? await searchSpotifyTrackCandidatesInRequest(
+          trackId,
+          plan.kind === 'isrc' ? `isrc:${plan.value}` : input.query,
+          userId,
+          input.market,
+          { ...(plan.kind === 'track' ? { spotifyTrackId: plan.value } : {}) },
+        ).catch((error: unknown) => {
+          if (
+            error instanceof ServerError &&
+            [422, 429].includes(error.response.statusCode)
+          )
+            return undefined
+          throw error
+        })
+      : undefined
+  const position = (index: number) => SPOTIFY_TRACK_SEARCH_LIMIT + index
+  const exactItems = (exact?.items ?? [])
+    .filter(
+      (candidate) =>
+        candidateMatchesPlan(candidate) &&
+        !hasRejectedIsrc(candidate.isrc, keys?.rejectedIsrcs ?? []),
     )
+    .map((candidate, index) => ({
+      ...candidate,
+      catalogPosition: position(candidate.catalogPosition ?? index + 1),
+    }))
+  const exactIds = new Set(
+    exactItems.map(({ spotifyTrackId }) => spotifyTrackId),
+  )
+  const exactObservations = (exact?.observations ?? []).flatMap((item) =>
+    item.track && exactIds.has(item.track.spotifyTrackId)
+      ? [{ ...item, position: position(item.position) }]
+      : [],
+  )
   const searchId = evidence.snapshotId
   return db.transaction(async (tx) => {
     await lockLibraryTrackWrites(tx)
@@ -405,13 +538,30 @@ export async function searchSpotifyTrackInRequest(
       !(await needsMatch(tx, trackId))
     )
       throw unavailable()
+    const unchangedKeys =
+      keys &&
+      JSON.stringify(await readKeyEvidence(tx, trackId)) ===
+        JSON.stringify(keys)
     const saved = InteractiveSearchSchema.parse({
       ...spotifyInteractiveSearchMetadata(userId),
       trackId,
       trackTitle: target.trackTitle,
       trackArtists: target.trackArtists,
       query: input.query,
-      candidates: items,
+      candidates: unchangedKeys
+        ? [
+            ...exactItems,
+            ...items.filter(
+              ({ spotifyTrackId }) => !exactIds.has(spotifyTrackId),
+            ),
+          ]
+        : items,
+      ...(unchangedKeys && exact
+        ? { exactSpotifySnapshotId: exact.evidence.snapshotId }
+        : {}),
+      ...(unchangedKeys && plan?.musicBrainzEvidence
+        ? { musicBrainzEvidence: plan.musicBrainzEvidence }
+        : {}),
     })
     await tx
       .update(providerSnapshot)
@@ -425,13 +575,24 @@ export async function searchSpotifyTrackInRequest(
       snapshotId: searchId,
       observedAt: evidence.observedAt,
     })
+    if (unchangedKeys && exact && exactObservations.length) {
+      const found = await observeSpotifySearchResults(tx, exactObservations, {
+        operation: 'spotify-match',
+        key: exact.evidence.snapshotId,
+        subjectKind: 'track',
+        subjectId: trackId,
+        snapshotId: exact.evidence.snapshotId,
+        observedAt: exact.evidence.observedAt,
+      })
+      for (const [spotifyId, id] of found) ids.set(spotifyId, id)
+    }
     const match =
       saved.candidates.length > 0 &&
+      exactItems.length === 0 &&
       keys &&
       plan &&
       plan.kind !== 'review' &&
-      JSON.stringify(await readKeyEvidence(tx, trackId)) ===
-        JSON.stringify(keys)
+      unchangedKeys
         ? await reconcileSpotifySearchCandidates(
             tx,
             {
@@ -442,10 +603,7 @@ export async function searchSpotifyTrackInRequest(
                 if (
                   !spotifySearchMatchesTitleVersion(recording, candidate) ||
                   keys.rejected.includes(candidate.spotifyTrackId) ||
-                  (isrc &&
-                    keys.rejectedIsrcs.some(
-                      (rejected) => validIsrc(rejected) === isrc,
-                    ))
+                  hasRejectedIsrc(candidate.isrc, keys.rejectedIsrcs)
                 )
                   return false
                 if (plan.kind === 'track')
@@ -535,7 +693,11 @@ async function interactiveSearchHistory(trackId: string, userId: string) {
         ]),
         inArray(
           catalogObservation.snapshotId,
-          searches.map(({ searchId }) => searchId),
+          searches.flatMap(({ searchId, saved }) =>
+            saved.exactSpotifySnapshotId
+              ? [searchId, saved.exactSpotifySnapshotId]
+              : [searchId],
+          ),
         ),
       ),
     )
@@ -551,9 +713,12 @@ async function interactiveSearchHistory(trackId: string, userId: string) {
       searchId,
       searchedAt: searchedAt.toISOString(),
       candidates: saved.candidates.map((candidate, index) => {
-        const hit = byPosition.get(
-          JSON.stringify([searchId, candidate.catalogPosition ?? index + 1]),
-        )
+        const position = candidate.catalogPosition ?? index + 1
+        const source =
+          position > SPOTIFY_TRACK_SEARCH_LIMIT
+            ? saved.exactSpotifySnapshotId
+            : searchId
+        const hit = byPosition.get(JSON.stringify([source, position]))
         return hit
           ? {
               ...candidate,
@@ -771,11 +936,16 @@ export async function runSpotifyTrackSearch(
       sonovault || options.reviewOnly
         ? undefined
         : await readKeyEvidence(db, options.trackId)
-    const lookup: LookupPlan = sonovault
+    const lookup: PlannedLookup = sonovault
       ? { kind: 'track', value: sonovault.spotifyTrackId }
       : options.reviewOnly
         ? { kind: 'text', value: options.query }
-        : await currentLookupPlan(options.trackId, options.query, evidence)
+        : await currentLookupPlan(
+            options.trackId,
+            options.query,
+            evidence,
+            context.jobId,
+          )
     if (lookup.kind === 'review')
       return {
         outcome: 'complete',
@@ -783,6 +953,20 @@ export async function runSpotifyTrackSearch(
           'Spotify search skipped because the saved identifiers need review.',
         noProviderRequests: true,
         options: { resultCount: 0 },
+        ...(lookup.musicBrainzEvidence
+          ? {
+              metadata: {
+                diagnostics: [
+                  {
+                    kind: SPOTIFY_TRACK_SEARCH_TASK,
+                    query: options.query,
+                    candidates: [],
+                    musicBrainzEvidence: lookup.musicBrainzEvidence,
+                  },
+                ],
+              },
+            }
+          : {}),
       }
     const query =
       lookup.kind === 'track'
@@ -829,7 +1013,19 @@ export async function runSpotifyTrackSearch(
       message: `Spotify search returned ${candidates.length} tracks.`,
       options: { query, resultCount: candidates.length },
       metadata: {
-        diagnostics: [{ kind: SPOTIFY_TRACK_SEARCH_TASK, query, candidates }],
+        diagnostics: [
+          {
+            kind: SPOTIFY_TRACK_SEARCH_TASK,
+            query,
+            candidates,
+            ...(lookup.musicBrainzEvidence
+              ? { musicBrainzEvidence: lookup.musicBrainzEvidence }
+              : {}),
+            ...(lookup.musicBrainzEvidence?.status === 'confirmed' && evidence
+              ? { lookupKeyChecksum: checksumJson(evidence) }
+              : {}),
+          },
+        ],
       },
       persist: async (tx) => {
         if (sonovault && context.requestedByUserId) {
@@ -1202,6 +1398,7 @@ async function savedSearchesWithCandidates(
           {
             job,
             query: result.query,
+            musicBrainzEvidence: result.musicBrainzEvidence,
             resultCount: result.candidates.length,
             peers: result.candidates,
             candidates,
@@ -1263,6 +1460,7 @@ export async function getSpotifyTrackSearch(trackId: string, userId: string) {
   const [saved, ...earlier] = searches.map((search) => ({
     job: { ...summarizeSearch(search.job), resultCount: search.resultCount },
     query: search.query,
+    musicBrainzEvidence: search.musicBrainzEvidence,
     candidates: search.candidates.map((candidate) => {
       const position =
         candidate.catalogPosition ?? search.peers.indexOf(candidate) + 1
@@ -1276,6 +1474,12 @@ export async function getSpotifyTrackSearch(trackId: string, userId: string) {
         : candidate
     }),
   }))
+  const latestJobMusicBrainzEvidence =
+    job?.status === 'succeeded'
+      ? job.id === saved?.job.jobId
+        ? saved.musicBrainzEvidence
+        : (await storedSearch(db, job.id))?.musicBrainzEvidence
+      : undefined
   let query = saved?.query ?? job?.options.query ?? interactiveResults[0]?.query
   if (query === undefined || query === null) {
     const target = await trackSearchTarget(db, trackId)
@@ -1290,6 +1494,8 @@ export async function getSpotifyTrackSearch(trackId: string, userId: string) {
     job: job ? summarizeSearch(job) : null,
     resultJob: saved?.job ?? null,
     query,
+    musicBrainzEvidence: saved?.musicBrainzEvidence,
+    ...(latestJobMusicBrainzEvidence ? { latestJobMusicBrainzEvidence } : {}),
     candidates: saved?.candidates ?? [],
     earlierResults: earlier,
     interactiveResults,
@@ -1346,6 +1552,16 @@ export async function readSpotifyTrackSearchForAutomaticMatch(
     result.candidates.length !== job.options.resultCount
   )
     return null
+  if (result.musicBrainzEvidence?.status === 'confirmed') {
+    const evidence = await readKeyEvidence(database, trackId)
+    if (!evidence || checksumJson(evidence) !== result.lookupKeyChecksum)
+      return null
+    return result.candidates.filter(
+      (candidate) =>
+        !evidence.rejected.includes(candidate.spotifyTrackId) &&
+        !hasRejectedIsrc(candidate.isrc, evidence.rejectedIsrcs),
+    )
+  }
   return result.candidates
 }
 

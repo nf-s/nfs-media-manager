@@ -7,6 +7,10 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { TrackMatchDiagnosticsQuerySchema } from '@repo/schemas/match-diagnostics'
+import type {
+  MusicBrainzLocalRecordingLookupInput,
+  MusicBrainzLocalRecordingLookupResult,
+} from '@repo/schemas/musicbrainz-local'
 import {
   SPOTIFY_TRACK_SEARCH_TASK,
   SpotifyInteractiveTrackSearchResultSchema,
@@ -66,6 +70,20 @@ const searchBody = {
   tracks: { offset: 0, items: [catalogTrack, { type: 'track', id: null }] },
   catalogEvidence: { revision: 7 },
 }
+
+const lookupMusicBrainz = vi.hoisted(() =>
+  vi.fn<
+    (
+      inputs: readonly MusicBrainzLocalRecordingLookupInput[],
+    ) => Promise<MusicBrainzLocalRecordingLookupResult>
+  >(),
+)
+vi.mock('@/services/musicbrainz-local/lookup', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@/services/musicbrainz-local/lookup')
+  >()),
+  lookupMusicBrainzLocalRecordings: lookupMusicBrainz,
+}))
 
 vi.mock('@/lib/load-workspace-env', () => ({ loadWorkspaceEnv: () => {} }))
 vi.mock('@/lib/db', () => ({
@@ -164,6 +182,12 @@ afterAll(async () => {
 beforeEach(async () => {
   market = 'AU'
   clientSecret = 'fixture-secret'
+  lookupMusicBrainz.mockReset()
+  lookupMusicBrainz.mockResolvedValue({
+    status: 'unavailable',
+    reason: 'not-configured',
+    retryAfterMs: null,
+  })
   request.mockReset()
   request.mockImplementation(async (input) => {
     const url = new URL(String(input))
@@ -329,6 +353,155 @@ it('reads a saved native Spotify reference directly instead of searching the tit
     `/v1/tracks/${candidateId}`,
   ])
   expect((await getJob(job.id))?.status).toBe('succeeded')
+})
+
+it('keeps a queued MusicBrainz conflict visible with earlier Spotify results', async () => {
+  await queueSpotifyTrackSearches(
+    { trackIds: [recordingId], query: 'Earlier search' },
+    userId,
+  )
+  await processQueuedJobs()
+  const earlier = await getSpotifyTrackSearch(recordingId, userId)
+  expect(earlier.candidates).toHaveLength(1)
+  const mbids = [
+    '4427fcbe-4645-4c03-b16d-cfdf4b4d58d2',
+    '6f202cae-a32b-474e-b022-56e0c1ba23d6',
+  ]
+  await fixture.insert(schema.providerReference).values(
+    mbids.map((mbid, index) => ({
+      id: `fixture-musicbrainz-${index}`,
+      mediaItemId: recordingId,
+      provider: 'musicbrainz',
+      referenceType: 'recording',
+      externalId: mbid,
+    })),
+  )
+  lookupMusicBrainz.mockImplementation(async (inputs) => ({
+    status: 'ok',
+    exportName: 'fixture-export',
+    elapsedMs: 1,
+    results: inputs.flatMap(({ key, mbid }) =>
+      mbid
+        ? [
+            {
+              key,
+              outcome: 'matched',
+              truncated: false,
+              recordings: [
+                {
+                  mbid,
+                  method: 'mbid',
+                  lengthMs: 174000,
+                  spotifyTrackIds: [candidateId],
+                  isrcs: [],
+                  tidalTrackIds: [],
+                },
+              ],
+            },
+          ]
+        : [],
+    ),
+  }))
+  const outbound = request.mock.calls.length
+  const job = await queueOne()
+  await fixture
+    .update(schema.providerRequestState)
+    .set({ nextAllowedAt: new Date(0) })
+  await processQueuedJobs()
+  expect(request).toHaveBeenCalledTimes(outbound)
+  expect(await getJob(job.id)).toMatchObject({
+    status: 'succeeded',
+    errorMessage: null,
+  })
+  const search = await getSpotifyTrackSearch(recordingId, userId)
+  expect(search).toMatchObject({
+    job: { jobId: job.id, resultCount: 0 },
+    resultJob: { jobId: earlier.job?.jobId },
+    candidates: [{ spotifyTrackId: candidateId }],
+    latestJobMusicBrainzEvidence: { status: 'conflict' },
+  })
+  expect(search.musicBrainzEvidence).toBeUndefined()
+  const snapshotId = search.latestJobMusicBrainzEvidence?.snapshotId
+  if (!snapshotId) throw new Error('Expected retained MusicBrainz evidence')
+  expect(
+    await fixture.query.providerSnapshot.findFirst({
+      where: eq(schema.providerSnapshot.id, snapshotId),
+    }),
+  ).toMatchObject({
+    provider: 'musicbrainz',
+    scrapeJobId: job.id,
+    mediaItemId: recordingId,
+  })
+})
+
+it('keeps an exact queued Spotify result in review when its ISRC was rejected', async () => {
+  const mbid = '4427fcbe-4645-4c03-b16d-cfdf4b4d58d2'
+  await fixture.insert(schema.providerReference).values([
+    {
+      id: 'fixture-musicbrainz',
+      mediaItemId: recordingId,
+      provider: 'musicbrainz',
+      referenceType: 'recording',
+      externalId: mbid,
+    },
+    {
+      id: 'fixture-rejected-isrc',
+      mediaItemId: recordingId,
+      provider: 'spotify',
+      referenceType: 'isrc',
+      externalId: catalogTrack.external_ids.isrc,
+      metadata: { rejected: true },
+    },
+  ])
+  lookupMusicBrainz.mockImplementation(async (inputs) => ({
+    status: 'ok',
+    exportName: 'fixture-export',
+    elapsedMs: 1,
+    results: inputs.map(({ key }) => ({
+      key,
+      outcome: 'matched',
+      truncated: false,
+      recordings: [
+        {
+          mbid,
+          method: 'mbid',
+          isrcs: [],
+          lengthMs: 174000,
+          spotifyTrackIds: [candidateId],
+          tidalTrackIds: [],
+        },
+      ],
+    })),
+  }))
+  request.mockImplementationOnce(async () => Response.json(spotifyTokenFixture))
+  request.mockImplementationOnce(async () => Response.json(catalogTrack))
+  const job = await queueOne()
+  await processQueuedJobs()
+  const search = await getSpotifyTrackSearch(recordingId, userId)
+  expect(search).toMatchObject({
+    job: { jobId: job.id, resultCount: 1 },
+    candidates: [{ spotifyTrackId: candidateId }],
+    latestJobMusicBrainzEvidence: { status: 'confirmed' },
+  })
+  const paths = request.mock.calls.map(
+    ([input]) => new URL(String(input)).pathname,
+  )
+  expect(paths).toContain(`/v1/tracks/${candidateId}`)
+  expect(search.job?.acceptedTrackId).toBeUndefined()
+  expect(await memberTracks()).toMatchObject([{ spotifyTrackId: null }])
+  await fixture
+    .delete(schema.providerReference)
+    .where(eq(schema.providerReference.id, 'fixture-rejected-isrc'))
+  await fixture
+    .update(schema.providerReference)
+    .set({ externalId: '00000000-0000-4000-8000-000000000004' })
+    .where(eq(schema.providerReference.id, 'fixture-musicbrainz'))
+  expect(
+    await reconcileSavedSpotifyTrackSearch(
+      { trackId: recordingId, jobId: job.id, userId },
+      { dryRun: true },
+    ),
+  ).toEqual({ status: 'stale' })
 })
 
 it('uses a recording ISRC as the queued search key when its Spotify ID is missing', async () => {
@@ -2515,6 +2688,148 @@ it.each([
     expect(request).toHaveBeenCalledTimes(2)
   },
 )
+
+it.each([
+  { method: 'mbid-redirect', exact: true, truncated: false },
+  { method: 'name', exact: false, truncated: false },
+  { method: 'mbid', exact: true, truncated: true },
+] satisfies {
+  method: 'mbid-redirect' | 'mbid' | 'name'
+  exact: boolean
+  truncated: boolean
+}[])(
+  'uses $method MusicBrainz evidence with truncated=$truncated in an interactive search',
+  async ({ method, exact, truncated }) => {
+    const { source } = await addScrobbledRecording()
+    const trackId = source.trackMediaItemId
+    const mbid = '4427fcbe-4645-4c03-b16d-cfdf4b4d58d2'
+    if (exact) {
+      await fixture.update(schema.lastfmScrobble).set({ trackMbid: mbid })
+    }
+    lookupMusicBrainz.mockImplementation(async (inputs) => ({
+      status: 'ok',
+      exportName: 'fixture-export',
+      elapsedMs: 1,
+      results: inputs.map(({ key }) => ({
+        key,
+        outcome: 'matched',
+        truncated,
+        recordings: [
+          {
+            mbid:
+              method === 'mbid-redirect'
+                ? '6f202cae-a32b-474e-b022-56e0c1ba23d6'
+                : mbid,
+            method,
+            lengthMs: 174000,
+            spotifyTrackIds: [candidateId],
+            isrcs: [],
+            tidalTrackIds: [],
+          },
+        ],
+      })),
+    }))
+    const result = await searchSpotifyTrackInRequest(
+      trackId,
+      { query: `${title} ${artistName}`, intent: 'match' },
+      userId,
+    )
+    expect(result.musicBrainzEvidence).toMatchObject({
+      exportName: 'fixture-export',
+      status: truncated ? 'incomplete' : exact ? 'confirmed' : 'name',
+    })
+    expect(Boolean(result.acceptedTrackId)).toBe(exact && !truncated)
+    const snapshotId = result.musicBrainzEvidence?.snapshotId
+    if (!snapshotId) throw new Error('Expected retained MusicBrainz evidence')
+    expect(
+      await fixture.query.providerSnapshot.findFirst({
+        where: eq(schema.providerSnapshot.id, snapshotId),
+      }),
+    ).toMatchObject({
+      provider: 'musicbrainz',
+      mediaItemId: result.acceptedTrackId ?? trackId,
+      payload: { result: { status: 'ok' } },
+    })
+  },
+)
+
+it('offers the MusicBrainz-identified Spotify track when the title search misses it', async () => {
+  const { source } = await addScrobbledRecording()
+  const trackId = source.trackMediaItemId
+  const mbid = '4427fcbe-4645-4c03-b16d-cfdf4b4d58d2'
+  await fixture.insert(schema.providerReference).values({
+    id: 'fixture-musicbrainz',
+    mediaItemId: trackId,
+    provider: 'musicbrainz',
+    referenceType: 'recording',
+    externalId: mbid,
+  })
+  lookupMusicBrainz.mockImplementation(async (inputs) => ({
+    status: 'ok',
+    exportName: 'fixture-export',
+    elapsedMs: 1,
+    results: inputs.map(({ key }) => ({
+      key,
+      outcome: 'matched',
+      truncated: false,
+      recordings: [
+        {
+          mbid,
+          method: 'mbid',
+          lengthMs: 174000,
+          spotifyTrackIds: [candidateId],
+          isrcs: [],
+          tidalTrackIds: [],
+        },
+      ],
+    })),
+  }))
+  const textMatches = Array.from({ length: 10 }, (_, index) => ({
+    ...otherEdition,
+    id: `catalogtrack${String(index + 1).padStart(10, '0')}`,
+  }))
+  request.mockImplementation(async (input) => {
+    const url = new URL(String(input))
+    if (url.hostname === 'accounts.spotify.com')
+      return Response.json(spotifyTokenFixture)
+    if (url.pathname === '/v1/search')
+      return Response.json({ tracks: { offset: 0, items: textMatches } })
+    if (url.pathname === `/v1/tracks/${candidateId}`)
+      return Response.json(catalogTrack)
+    throw new Error('Unexpected offline provider request')
+  })
+  const query = `${title} ${artistName}`
+  const result = await searchSpotifyTrackInRequest(
+    trackId,
+    { query, intent: 'match' },
+    userId,
+  )
+  expect(result).toMatchObject({
+    query,
+    exactSpotifySnapshotId: expect.any(String),
+    candidates: [
+      { spotifyTrackId: candidateId },
+      ...textMatches.map(({ id }) => ({ spotifyTrackId: id })),
+    ],
+  })
+  expect(result.acceptedTrackId).toBeUndefined()
+  expect(
+    (await getSpotifyTrackSearch(trackId, userId)).interactiveResults?.[0],
+  ).toMatchObject({
+    candidates: [
+      { spotifyTrackId: candidateId, catalogMediaItemId: expect.any(String) },
+      ...textMatches.map(({ id }) => ({
+        spotifyTrackId: id,
+        catalogMediaItemId: expect.any(String),
+      })),
+    ],
+  })
+  expect(
+    await listSpotifyTrackSearchStatuses({ trackIds: [trackId] }, userId),
+  ).toMatchObject({
+    items: [{ interactive: { status: 'succeeded', resultCount: 11 } }],
+  })
+})
 
 it('keeps a corroborated recording in review when the owner kept the pair separate', async () => {
   const { source } = await addScrobbledRecording([catalogTrack.album.name])

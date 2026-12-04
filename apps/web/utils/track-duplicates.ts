@@ -3,10 +3,12 @@ import {
   DuplicateReviewPageSchema,
   TrackDuplicateCountSchema,
   TrackDuplicateLayoutSchema,
+  TrackDuplicateRecordingComparisonSchema,
   TrackDuplicatesSchema,
   type DuplicateReviewQuery,
   type TrackDuplicateGroup,
   type TrackDuplicateLayoutGroup,
+  type TrackDuplicateRecordingCheck,
   type TrackDuplicates,
 } from '@repo/schemas/track-duplicates'
 import { formatCount } from '@repo/ui/lib/format'
@@ -115,6 +117,18 @@ export function loadTrackDuplicates(
     `/api/v1/tracks/${encodeURIComponent(trackId)}/duplicates`,
     TrackDuplicatesSchema,
     { signal },
+  )
+}
+
+export function checkTrackDuplicateRecording(
+  apiBaseUrl: string,
+  input: TrackDuplicateRecordingCheck,
+) {
+  return fetchApiData(
+    apiBaseUrl,
+    '/api/v1/tracks/duplicates/musicbrainz',
+    TrackDuplicateRecordingComparisonSchema,
+    { method: 'POST', body: JSON.stringify(input) },
   )
 }
 

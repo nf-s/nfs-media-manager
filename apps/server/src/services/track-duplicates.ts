@@ -16,6 +16,8 @@ import {
   type TrackDuplicateCountQuery,
   type TrackDuplicateGroup,
   type TrackDuplicateLayout,
+  type TrackDuplicateRecordingCheck,
+  type TrackDuplicateRecordingComparison,
   type TrackDuplicates,
   type TrackSeparationRequest,
 } from '@repo/schemas/track-duplicates'
@@ -38,6 +40,7 @@ import {
 } from './track-duplicate-refresh'
 import { listTrackMatchDiagnosticIds } from './track-match-diagnostics'
 import { readTrackMergeSummaries } from './track-merge-plan'
+import { lookupTrackRecordingEvidence } from './track-recording-lookup'
 
 const GroupRowsSchema = z.array(
   z.object({
@@ -336,6 +339,74 @@ export async function listTrackDuplicates(
         return id !== trackId && record ? [record] : []
       }),
     })),
+  }
+}
+
+/** Compare a user-selected pair in a current suggestion. */
+export async function checkTrackDuplicateRecording({
+  groupId,
+  trackIds,
+}: TrackDuplicateRecordingCheck): Promise<TrackDuplicateRecordingComparison> {
+  const members = MemberRowsSchema.parse(
+    (
+      await db.execute(sql`
+        select m.track_id, m.group_id from track_duplicate_member m
+        join library_track t on t.media_item_id = m.track_id
+        where m.group_id = ${groupId}
+          and m.track_id = any(${sql.param(trackIds)}::text[])`)
+    ).rows,
+  )
+  const stale = () =>
+    new ServerError({
+      statusCode: 404,
+      message:
+        'This pair is no longer in the suggestion. Reload Possible duplicates.',
+    })
+  if (members.length !== 2) throw stale()
+  const records = await readChangeRecords(db, 'track', trackIds)
+  const [leftId, rightId] = trackIds
+  const left = records.find((record) => record.id === leftId)
+  const right = records.find((record) => record.id === rightId)
+  if (!left || !right) throw stale()
+
+  const evidence = await lookupTrackRecordingEvidence(trackIds)
+  const leftEvidence = evidence.get(leftId)
+  const rightEvidence = evidence.get(rightId)
+  const [leftRecording] = leftEvidence?.recordings ?? []
+  const [rightRecording] = rightEvidence?.recordings ?? []
+  const sameExport =
+    leftEvidence?.exportName != null &&
+    leftEvidence.exportName === rightEvidence?.exportName
+  let relation: TrackDuplicateRecordingComparison['relation'] = 'unresolved'
+  if (
+    sameExport &&
+    leftEvidence?.status === 'confirmed' &&
+    rightEvidence?.status === 'confirmed' &&
+    leftEvidence.recordings.length === 1 &&
+    rightEvidence.recordings.length === 1 &&
+    leftRecording &&
+    rightRecording
+  ) {
+    relation = leftRecording.mbid === rightRecording.mbid ? 'same' : 'different'
+  } else if (
+    sameExport &&
+    leftEvidence &&
+    rightEvidence &&
+    (leftEvidence.status === 'name' || leftEvidence.status === 'confirmed') &&
+    (rightEvidence.status === 'name' || rightEvidence.status === 'confirmed') &&
+    (leftEvidence.status === 'name' || rightEvidence.status === 'name') &&
+    leftEvidence.recordings.some((left) =>
+      rightEvidence.recordings.some((right) => left.mbid === right.mbid),
+    )
+  ) {
+    relation = 'name-overlap'
+  }
+  return {
+    relation,
+    tracks: [
+      { ...left, evidence: leftEvidence ?? null },
+      { ...right, evidence: rightEvidence ?? null },
+    ],
   }
 }
 

@@ -45,6 +45,7 @@ import {
   trackMergeAdapter,
 } from './track-merge-review'
 import { TrackDuplicateReviewedPairs } from './track-duplicate-review'
+import { TrackDuplicateRecordingCheck } from './track-duplicate-recording'
 
 type DuplicateMembers = Pick<TrackDuplicateGroup, 'memberIds'>
 
@@ -207,6 +208,8 @@ export function TrackDuplicateGroupRow({
   const rows = selectedGroupTracks(group, selection)
   // One track cannot be merged by itself.
   const alone = rows.length === 1
+  const candidates = group.memberIds.length === 2 ? group.memberIds : rows
+  const [left, right] = candidates
   return (
     <TableRow group aria-rowindex={rowIndex}>
       <TableCell colSpan={colSpan}>
@@ -250,6 +253,26 @@ export function TrackDuplicateGroupRow({
             ))}
             {selection && (
               <div>Select rows of the group to merge only those.</div>
+            )}
+          </SecondaryCellDetails>
+          <SecondaryCellDetails
+            label="MusicBrainz evidence for this suggestion"
+            buttonText="MusicBrainz"
+          >
+            {() => (
+              <div>
+                {candidates.length === 2 && left && right ? (
+                  <TrackDuplicateRecordingCheck
+                    key={JSON.stringify([left, right])}
+                    groupId={group.id}
+                    trackIds={[left, right]}
+                  />
+                ) : (
+                  <div>
+                    Select two tracks in this group to check MusicBrainz.
+                  </div>
+                )}
+              </div>
             )}
           </SecondaryCellDetails>
           <TrackDuplicateReviewedPairs group={group} />

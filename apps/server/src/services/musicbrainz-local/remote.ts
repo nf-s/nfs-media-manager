@@ -41,6 +41,8 @@ type Failure = Exclude<
 type Exchanged =
   | { ok: true; status: number; text: string }
   | { ok: false; reason: 'timeout' | 'unreachable' }
+/** The lookup response before interpretation; never includes a carrier address or headers. */
+export type MusicBrainzLookupObserver = (exchange: Exchanged) => void
 type Read<T> = { ok: true; value: T } | { ok: false; reason: Failure }
 
 const carriers = new AsyncLocalStorage<MusicBrainzLocalLookupCarrier>()
@@ -198,6 +200,7 @@ export function createMusicBrainzLocalRemoteLookup() {
   async function lookup(
     carrier: MusicBrainzLocalLookupCarrier,
     request: MusicBrainzLocalRecordingLookupRequest,
+    observe?: MusicBrainzLookupObserver,
   ): Promise<MusicBrainzLocalRecordingLookupResult> {
     const started = Date.now()
     const deadline = started + request.timeoutMs
@@ -242,6 +245,7 @@ export function createMusicBrainzLocalRemoteLookup() {
       remainingMs,
       JSON.stringify({ inputs: request.inputs, timeoutMs: serviceTimeoutMs }),
     )
+    observe?.(exchanged)
     if (short && !exchanged.ok && exchanged.reason === 'timeout')
       return timedOut
     const read = readAnswer(

@@ -87,6 +87,129 @@ test('Possible duplicates shows the server read without resizing its toggle', as
   })
 })
 
+test('Possible duplicates checks a pair and links to its saved MusicBrainz evidence', async ({
+  page,
+}) => {
+  const tracks = [
+    {
+      id: 'fixture-duplicate-a',
+      name: 'Harbour Lights',
+      creator: 'Fixture Band',
+      matches: [],
+    },
+    {
+      id: 'fixture-duplicate-b',
+      name: 'Harbour Lights (Remaster)',
+      creator: 'Fixture Band',
+      matches: [],
+    },
+  ]
+  const groupId = 'fixture-duplicate-group'
+  const trackIds = tracks.map(({ id }) => id)
+  await page.route('**/api/v1/tracks/match-diagnostics?*', (route) =>
+    route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          providers: [],
+          items: tracks,
+          totalCount: 2,
+          pageCount: 1,
+        },
+      },
+    }),
+  )
+  await page.route('**/api/v1/tracks/duplicates/layout?*', (route) =>
+    route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          totalRows: 2,
+          groups: [
+            {
+              id: groupId,
+              rule: 'key',
+              evidence: ['Same title and artist'],
+              cautions: [],
+              memberCount: 2,
+              scrobbles: 0,
+              memberIds: trackIds,
+              merge: null,
+              offset: 0,
+              rowCount: 2,
+            },
+          ],
+        },
+      },
+    }),
+  )
+  let calls = 0
+  const mbid = '11111111-1111-4111-8111-111111111111'
+  await page.route('**/api/v1/tracks/duplicates/musicbrainz', (route) => {
+    calls += 1
+    expect(route.request().postDataJSON()).toEqual({ groupId, trackIds })
+    return route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          relation: 'same',
+          tracks: tracks.map(({ id, name, creator }) => ({
+            id,
+            title: name,
+            by: creator,
+            evidence: {
+              status: 'confirmed',
+              reason: null,
+              snapshotId: `${id}-saved`,
+              exportName: 'fixture-export',
+              recordings: [
+                {
+                  mbid,
+                  method: 'mbid-redirect',
+                  lengthMs: 120_000,
+                  isrcs: [],
+                  spotifyTrackIds: [],
+                  tidalTrackIds: [],
+                },
+              ],
+            },
+          })),
+        },
+      },
+    })
+  })
+  const libraryWrites: string[] = []
+  page.on('request', (request) => {
+    if (
+      request.method() === 'POST' &&
+      request.url().includes('/library-changes/')
+    )
+      libraryWrites.push(request.url())
+  })
+  await page.goto('/tracks/matches?duplicates=true')
+  await page
+    .getByRole('button', { name: 'MusicBrainz evidence for this suggestion' })
+    .click()
+  const details = page.getByRole('dialog', {
+    name: 'MusicBrainz evidence for this suggestion',
+  })
+  expect(calls).toBe(0)
+  await details.getByRole('button', { name: 'Check MusicBrainz' }).click()
+  await expect(details.getByText('Same MusicBrainz recording')).toBeVisible()
+  await expect(details.getByRole('link', { name: mbid })).toHaveCount(2)
+  await expect(
+    details.getByRole('link', { name: 'Saved response' }).first(),
+  ).toHaveAttribute(
+    'href',
+    /sourceProvider=musicbrainz.*sourceSnapshot=fixture-duplicate-a-saved/,
+  )
+  expect(calls).toBe(1)
+  expect(libraryWrites).toEqual([])
+})
+
 test('Tracks Browse filters by a field, selects rows and keeps the filter on reload', async ({
   page,
 }) => {

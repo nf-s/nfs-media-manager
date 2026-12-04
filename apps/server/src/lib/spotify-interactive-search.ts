@@ -4,9 +4,17 @@ import { SPOTIFY_INTERACTIVE_TRACK_SEARCH } from '@repo/schemas/spotify-track-se
 import { providerSnapshot } from '@/schemas/db'
 import { createStableId } from './media-utils'
 
-export function spotifyInteractiveSearchMetadata(userId: string) {
+const spotifyInteractiveSupplement =
+  'spotify-interactive-track-search-supplement'
+
+export function spotifyInteractiveSearchMetadata(
+  userId: string,
+  supplemental = false,
+) {
   return {
-    kind: SPOTIFY_INTERACTIVE_TRACK_SEARCH,
+    kind: supplemental
+      ? spotifyInteractiveSupplement
+      : SPOTIFY_INTERACTIVE_TRACK_SEARCH,
     ownerKey: createStableId(SPOTIFY_INTERACTIVE_TRACK_SEARCH, userId),
   }
 }
@@ -15,6 +23,12 @@ export const isInteractiveSpotifyTrackSearchResponse = sql`
   ${providerSnapshot.provider} = 'spotify'
   and ${providerSnapshot.source} = ${DIRECT_PROVIDER_RESPONSE_SOURCE}
   and ${providerSnapshot.normalizedData}->>'kind' = ${SPOTIFY_INTERACTIVE_TRACK_SEARCH}
+`
+
+export const isSupplementalSpotifyTrackSearchResponse = sql`
+  ${providerSnapshot.provider} = 'spotify'
+  and ${providerSnapshot.source} = ${DIRECT_PROVIDER_RESPONSE_SOURCE}
+  and ${providerSnapshot.normalizedData}->>'kind' = ${spotifyInteractiveSupplement}
 `
 
 /** A search of Spotify's catalog from the Search page, saved with no item. */

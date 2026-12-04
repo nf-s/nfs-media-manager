@@ -101,6 +101,10 @@ export async function spotifyRecordingTransferConflict(
   candidate: SpotifyTrackSearchCandidate,
 ) {
   const sourceId = source.id
+  const movingSnapshotIds =
+    sourceId === targetId
+      ? []
+      : await readSpotifyTrackSearchSnapshotIds(tx, sourceId)
   const result = await tx.execute(sql`
     select exists (
       select 1 from track t join library_track lt on lt.media_item_id = t.track_media_item_id
@@ -125,7 +129,7 @@ export async function spotifyRecordingTransferConflict(
       or (lt.duration_sec is not null and lt.duration_sec <> ${candidate.durationSec})
       or mi.summary is not null or mi.original_title is not null or mi.release_date is not null
       or mi.artwork_url is not null or coalesce(mi.metadata, '{}'::jsonb) <> '{}'::jsonb
-      or ${independentTrackData(sql`mi.id`)}
+      or ${independentTrackData(sql`mi.id`, null, movingSnapshotIds)}
     )) as has_annotations`)
   const flags = z
     .object({ conflicting_release: z.boolean(), has_annotations: z.boolean() })

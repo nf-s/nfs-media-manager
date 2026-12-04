@@ -659,6 +659,7 @@ export function spotifyAlbumReleaseIds(albumId?: string | SQL) {
 export function independentTrackData(
   id: SQL,
   corroboratingSpotifyIsrc: string | null = null,
+  movingSnapshotIds: string[] = [],
 ) {
   // A credit repair on the exact recording retains corroborating Spotify evidence in place.
   const otherReference = corroboratingSpotifyIsrc
@@ -679,6 +680,7 @@ export function independentTrackData(
               union all select 1 from provider_reference r where r.media_item_id = ${id} ${otherReference}
               union all select 1 from provider_snapshot where media_item_id = ${id}
                 and (${isInteractiveSpotifyTrackSearchResponse}) is not true
+                ${movingSnapshotIds.length ? sql`and id <> all(${sql.param(movingSnapshotIds)}::text[])` : sql``}
               union all select 1 from provider_current_state where media_item_id = ${id}
               union all select 1 from scrape_job_item where media_item_id = ${id}
               union all select 1 from media_override where media_item_id = ${id}

@@ -20,6 +20,7 @@ import { DetailLink } from './detail-link'
 import { invalidateScrobbleLinks } from './lastfm-sync'
 import { SourceHistory } from './provider-sources'
 import {
+  SpotifyMusicBrainzEvidenceLink,
   SpotifyTrackSearchCandidates,
   SpotifyTrackSearchJobStatus,
   SpotifyTrackSearchResult,
@@ -88,6 +89,11 @@ export function TrackSpotifySource({
     ({ acceptedTrackId }) => acceptedTrackId === item.id,
   )
   const automaticChangeId = acceptedInteractive?.automaticChangeId
+  const matchEvidence =
+    acceptedInteractive?.musicBrainzEvidence ??
+    (job?.acceptedTrackId === item.id
+      ? search.data?.latestJobMusicBrainzEvidence
+      : undefined)
   const responseParams = new URLSearchParams(sourceParams)
   if (acceptedInteractive) {
     responseParams.set('sourceMode', 'history')
@@ -185,6 +191,22 @@ export function TrackSpotifySource({
                 View change
               </Link>
             )}
+            {matchEvidence && (
+              <SpotifyMusicBrainzEvidenceLink
+                trackId={item.id}
+                evidence={matchEvidence}
+              />
+            )}
+            {!matchEvidence &&
+              search.data?.latestJobMusicBrainzEvidence &&
+              search.data.latestJobMusicBrainzEvidence.snapshotId !==
+                search.data.musicBrainzEvidence?.snapshotId && (
+                <SpotifyMusicBrainzEvidenceLink
+                  trackId={item.id}
+                  evidence={search.data.latestJobMusicBrainzEvidence}
+                  label="Latest Spotify search MusicBrainz evidence"
+                />
+              )}
             {needsMatch && hasCandidates && (
               <Button
                 size="xs"
@@ -239,29 +261,40 @@ export function TrackSpotifySource({
         )}
         {open && !direct && hasCandidates ? (
           <SourceBlock title="Saved Spotify matches">
-            {savedResults.map(({ receipt, searchedAt, candidates }, index) => (
-              <div className="data-stack" key={searchReceiptId(receipt)}>
-                {(index > 0 ||
-                  ('jobId' in receipt && receipt.jobId !== job?.jobId)) && (
-                  <p className="ds-help">
-                    Search from {formatDateTime(searchedAt)}
-                  </p>
-                )}
-                <SpotifyTrackSearchCandidates
-                  candidates={candidates}
-                  disabled={searchActive}
-                  onSelect={
-                    needsMatch
-                      ? (candidate) =>
-                          setMatching({
-                            mode: 'review-results',
-                            selection: { ...receipt, candidate },
-                          })
-                      : undefined
-                  }
-                />
-              </div>
-            ))}
+            {savedResults.map(
+              (
+                { receipt, searchedAt, candidates, musicBrainzEvidence },
+                index,
+              ) => (
+                <div className="data-stack" key={searchReceiptId(receipt)}>
+                  {(index > 0 ||
+                    ('jobId' in receipt && receipt.jobId !== job?.jobId)) && (
+                    <p className="ds-help">
+                      Search from {formatDateTime(searchedAt)}
+                    </p>
+                  )}
+                  {musicBrainzEvidence && (
+                    <SpotifyMusicBrainzEvidenceLink
+                      trackId={item.id}
+                      evidence={musicBrainzEvidence}
+                    />
+                  )}
+                  <SpotifyTrackSearchCandidates
+                    candidates={candidates}
+                    disabled={searchActive}
+                    onSelect={
+                      needsMatch
+                        ? (candidate) =>
+                            setMatching({
+                              mode: 'review-results',
+                              selection: { ...receipt, candidate },
+                            })
+                        : undefined
+                    }
+                  />
+                </div>
+              ),
+            )}
           </SourceBlock>
         ) : !playback ? (
           <SourceBlock title="Spotify match">

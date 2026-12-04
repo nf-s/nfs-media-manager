@@ -417,7 +417,9 @@ export async function searchSpotifyTrackCandidatesInRequest(
   query: string,
   userId: string,
   market?: string,
+  supplemental?: { spotifyTrackId?: string },
 ) {
+  const exactSpotifyTrackId = supplemental?.spotifyTrackId
   const { provider, params, account } = await spotifyTrackSearchAccess(
     userId,
     market,
@@ -435,14 +437,33 @@ export async function searchSpotifyTrackCandidatesInRequest(
             plugin,
             secrets,
             maxSlotWaitMs: IN_REQUEST_SLOT_WAIT_MS,
-            normalizedData: spotifyInteractiveSearchMetadata(userId),
+            normalizedData: spotifyInteractiveSearchMetadata(
+              userId,
+              Boolean(supplemental),
+            ),
           },
-          (lookup) =>
-            searchSpotifyCatalogTrackPage(lookup, token, { ...params, query }),
+          async (lookup) => {
+            if (!exactSpotifyTrackId)
+              return searchSpotifyCatalogTrackPage(lookup, token, {
+                ...params,
+                query,
+              })
+            let observations: SpotifySearchObservation[] = []
+            const items = await lookupSpotifyCatalogTrack(
+              lookup,
+              token,
+              { ...params, spotifyTrackId: exactSpotifyTrackId },
+              (observed) => {
+                observations = observed
+              },
+            )
+            return { items, observations }
+          },
         )
         const evidence = responses.find(
           ({ requestUrl, status }) =>
-            requestUrl === 'https://api.spotify.com/v1/search' &&
+            requestUrl ===
+              `https://api.spotify.com/v1/${exactSpotifyTrackId ? `tracks/${exactSpotifyTrackId}` : 'search'}` &&
             status !== null &&
             status >= 200 &&
             status < 300,

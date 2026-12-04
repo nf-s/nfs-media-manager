@@ -3,11 +3,13 @@ import { CatalogScopeQuerySchema } from './catalog'
 import { ProviderFreshnessFiltersSchema } from './film-selection'
 import { JobStatusSchema } from './job'
 import { spotifyIdPattern } from './playback'
+import { TrackRecordingLookupEvidenceSchema } from './track-recording-lookup'
 
 export const SPOTIFY_TRACK_SEARCH_TASK = 'spotify-track-search'
 export const SPOTIFY_INTERACTIVE_TRACK_SEARCH =
   'spotify-interactive-track-search'
 export const SPOTIFY_TRACK_SEARCH_LIMIT = 10
+const spotifyInteractiveSearchLimit = SPOTIFY_TRACK_SEARCH_LIMIT * 2
 export const SPOTIFY_TRACK_SEARCH_MARKET_REQUIRED =
   'Set Spotify Market in Providers or connect a Spotify account before searching tracks.'
 
@@ -151,6 +153,7 @@ export const SpotifyTrackSearchJobSchema = z.object({
 
 const SpotifyTrackSearchResultsSchema = z.object({
   query: z.string().max(200),
+  musicBrainzEvidence: TrackRecordingLookupEvidenceSchema.optional(),
   candidates: z
     .array(SpotifyTrackSearchCandidateSchema)
     .max(SPOTIFY_TRACK_SEARCH_LIMIT),
@@ -158,7 +161,11 @@ const SpotifyTrackSearchResultsSchema = z.object({
 
 export const SpotifyInteractiveTrackSearchResultSchema =
   SpotifyTrackSearchResultsSchema.extend({
+    candidates: z
+      .array(SpotifyTrackSearchCandidateSchema)
+      .max(spotifyInteractiveSearchLimit),
     searchId: id,
+    exactSpotifySnapshotId: id.optional(),
     searchedAt: dateTime,
     acceptedTrackId: trackId.optional(),
     automaticChangeId: id.optional(),
@@ -166,6 +173,7 @@ export const SpotifyInteractiveTrackSearchResultSchema =
 
 export const SpotifyTrackSearchSchema = SpotifyTrackSearchResultsSchema.extend({
   job: SpotifyTrackSearchJobSchema.nullable(),
+  latestJobMusicBrainzEvidence: TrackRecordingLookupEvidenceSchema.optional(),
   resultJob: SpotifyTrackSearchJobSchema.nullable().optional(),
   earlierResults: z
     .array(
@@ -187,8 +195,16 @@ export const SpotifyTrackSearchStatusSchema = z.object({
         job: SpotifyTrackSearchJobSchema.nullable(),
         lastAttemptAt: dateTime.nullable(),
         lastSuccessfulAt: dateTime.nullable(),
-        interactive: SpotifyTrackSearchJobSchema.pick({ resultCount: true })
-          .extend({ status: z.enum(['succeeded', 'failed']) })
+        interactive: z
+          .object({
+            resultCount: z
+              .number()
+              .int()
+              .min(0)
+              .max(spotifyInteractiveSearchLimit)
+              .nullable(),
+            status: z.enum(['succeeded', 'failed']),
+          })
           .optional(),
       }),
     )

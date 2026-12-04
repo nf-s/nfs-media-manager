@@ -7,6 +7,16 @@ import pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { MusicBrainzLocalIdentitiesSchema } from '@repo/schemas/musicbrainz-local-identities'
+import {
+  MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION,
+  MusicBrainzLocalRecordingLookupRequestSchema,
+} from '@repo/schemas/musicbrainz-local'
+import {
+  withMusicBrainzLocalLookupCarrier,
+  type MusicBrainzLocalLookupCarrier,
+} from '@/services/musicbrainz-local/remote'
+import { getMediaSourceSnapshot } from '@/services/history'
+import { lookupTrackRecordingEvidence } from '@/services/track-recording-lookup'
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
 import { getMusicBrainzLocalIdentities } from '@/services/musicbrainz-local-identities'
@@ -26,6 +36,7 @@ vi.mock('@/env', async (importOriginal) => {
     env: {
       ...env,
       RUNTIME_KIND: 'node',
+      MUSICBRAINZ_LOCAL_DATABASE_URL: undefined,
       APP_URL: owner.origin,
       AUTH_BASE_URL: owner.origin,
       TRUSTED_ORIGINS: [owner.origin],
@@ -127,6 +138,125 @@ afterAll(async () => {
 })
 
 describe('external IDs from the local MusicBrainz database', () => {
+  it('batches a typed pair, reopens the receipt, reuses it and records a failed refresh', async () => {
+    const ids = ['lookup-recording', 'lookup-track']
+    const recording = '00000000-0000-4000-8000-000000000001'
+    const releaseTrack = '00000000-0000-4000-8000-000000000002'
+    for (const id of ids) {
+      await fixture.insert(schema.mediaItem).values({
+        id,
+        slug: id,
+        mediaType: 'track',
+        title: 'Fixture recording',
+      })
+      await fixture.insert(schema.libraryTrack).values({ mediaItemId: id })
+      await fixture.insert(schema.providerReference).values({
+        id,
+        mediaItemId: id,
+        provider: 'musicbrainz',
+        referenceType: id === 'lookup-track' ? 'release-track' : 'recording',
+        externalId: id === 'lookup-track' ? releaseTrack : recording,
+      })
+    }
+    const contractVersion = MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION
+    let lookups = 0
+    const carrier: MusicBrainzLocalLookupCarrier = async (path, init) => {
+      if (path === '/v1/status')
+        return Response.json({
+          contractVersion,
+          exportName: 'fixture',
+          buildCommit: null,
+        })
+      lookups++
+      if (lookups > 1)
+        return Response.json(
+          { message: 'Temporary failure', token: 'fixture-only-private-value' },
+          { status: 503 },
+        )
+      const { inputs } = MusicBrainzLocalRecordingLookupRequestSchema.parse(
+        JSON.parse(init.body ?? 'null'),
+      )
+      expect(inputs.map((row) => row.mbid)).toEqual([recording, releaseTrack])
+      return Response.json({
+        contractVersion,
+        result: {
+          status: 'ok',
+          exportName: 'fixture',
+          elapsedMs: 2,
+          results: inputs.map(({ key, mbid }) => ({
+            key,
+            outcome: 'matched',
+            truncated: false,
+            recordings: [
+              {
+                method: mbid === recording ? 'mbid' : 'track-redirect',
+                mbid: recording,
+                lengthMs: 1000,
+                isrcs: [],
+                spotifyTrackIds: [],
+                tidalTrackIds: [],
+              },
+            ],
+          })),
+        },
+      })
+    }
+    await withMusicBrainzLocalLookupCarrier(carrier, async () => {
+      const first = await lookupTrackRecordingEvidence(ids)
+      for (const id of ids) {
+        const entry = first.get(id)
+        expect(entry?.status).toBe('confirmed')
+        if (!entry) throw new Error('Missing fixture receipt')
+        expect(
+          (await getMediaSourceSnapshot(id, 'musicbrainz', entry.snapshotId))
+            .data,
+        ).toMatchObject({
+          response: {
+            status: 200,
+            body: {
+              state: 'captured',
+              text: expect.stringContaining('track-redirect'),
+            },
+          },
+          subjectKeys: [expect.any(String)],
+        })
+      }
+      expect(await lookupTrackRecordingEvidence(ids)).toEqual(first)
+      expect(lookups).toBe(1)
+      await fixture.insert(schema.providerReference).values({
+        id: 'second-track-id',
+        mediaItemId: 'lookup-track',
+        provider: 'musicbrainz',
+        referenceType: 'release-track',
+        externalId: '00000000-0000-4000-8000-000000000003',
+      })
+      const changed = await lookupTrackRecordingEvidence(ids)
+      const failed = changed.get('lookup-recording')
+      expect(failed).toMatchObject({
+        status: 'unavailable',
+        reason: 'unreachable',
+      })
+      if (!failed) throw new Error('Missing failed lookup')
+      const snapshot = await getMediaSourceSnapshot(
+        'lookup-recording',
+        'musicbrainz',
+        failed.snapshotId,
+      )
+      expect(snapshot.data).toMatchObject({
+        response: {
+          status: 503,
+          body: {
+            state: 'captured',
+            text: expect.stringContaining('Temporary failure'),
+          },
+        },
+      })
+      expect(JSON.stringify(snapshot.data)).not.toContain(
+        'fixture-only-private-value',
+      )
+      expect(lookups).toBe(2)
+    })
+  })
   it('shows release-level links of an album known only by its release group', async () => {
     const { groupOnly } = identityFixture
     const result = await read(groupOnly.id)

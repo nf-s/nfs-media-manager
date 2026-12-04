@@ -155,7 +155,11 @@ test('a group row has Merge and Keep separate, then what Merge does and the evid
   const html = render(new QueryClient(), <Row />)
   assert.match(
     html,
-    /^<table><tbody><tr data-group="" aria-rowindex="2"><td colSpan="4"><span class="ds-group-actions"><button class="ds-btn" data-size="xs">Merge<\/button><button class="ds-btn" data-variant="ghost" data-size="xs">Keep separate<\/button><div class="secondary-cell-details">.*aria-label="What Merge does".*<div>Merge keeps “Harbour Lights”: 1 Last\.fm record is removed and its plays and names move to it\.<\/div><div>Same artist<\/div><div>Same title without “Remastered 2011”<\/div><\/div><\/div><\/span><\/td><\/tr><\/tbody><\/table>$/,
+    /^<table><tbody><tr data-group="" aria-rowindex="2"><td colSpan="4"><span class="ds-group-actions"><button class="ds-btn" data-size="xs">Merge<\/button><button class="ds-btn" data-variant="ghost" data-size="xs">Keep separate<\/button><div class="secondary-cell-details">.*aria-label="What Merge does".*<div>Merge keeps “Harbour Lights”: 1 Last\.fm record is removed and its plays and names move to it\.<\/div><div>Same artist<\/div><div>Same title without “Remastered 2011”<\/div>/,
+  )
+  assert.match(
+    html,
+    /<button[^>]*aria-label="MusicBrainz evidence for this suggestion"[^>]*>MusicBrainz<\/button>/,
   )
   // With nothing against merging the row has no line of its own.
   assert.doesNotMatch(html, /ds-group-evidence/)
