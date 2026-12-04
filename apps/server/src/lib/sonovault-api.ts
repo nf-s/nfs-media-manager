@@ -98,6 +98,21 @@ export const SonovaultLinkSchema = z.object({
 })
 export type SonovaultLink = z.infer<typeof SonovaultLinkSchema>
 
+/**
+ * The links of one response line. Sonovault adds services over time: a link
+ * from a service not listed above is left out, and the stored response
+ * keeps it.
+ */
+const SonovaultResponseLinksSchema = z
+  .array(SonovaultLinkSchema.extend({ source: z.string().min(1).max(100) }))
+  .max(50)
+  .transform((links) =>
+    links.flatMap((link) => {
+      const source = SonovaultLinkSourceSchema.safeParse(link.source)
+      return source.success ? [{ ...link, source: source.data }] : []
+    }),
+  )
+
 export const SonovaultResolveStatusSchema = z.enum([
   'matched',
   'not_found',
@@ -116,7 +131,7 @@ export const SonovaultResolveResultSchema = z.object({
   input: z.union([z.string().max(2000), SonovaultTrackNameInputSchema]),
   status: SonovaultResolveStatusSchema,
   track: SonovaultTrackSchema.nullable(),
-  links: z.array(SonovaultLinkSchema).max(50),
+  links: SonovaultResponseLinksSchema,
 })
 export type SonovaultResolveResult = z.infer<
   typeof SonovaultResolveResultSchema

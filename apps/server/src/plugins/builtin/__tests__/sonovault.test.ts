@@ -68,8 +68,8 @@ describe('Sonovault payload schemas', () => {
     ['an unknown status', { status: 'pending' }],
     ['a text track ID', { track: { ...sonovaultTrackFixture(1), id: '1' } }],
     [
-      'an unknown link source',
-      { links: [{ source: 'napster', external_id: '1', url: null }] },
+      'a link with no source',
+      { links: [{ source: '', external_id: '1', url: null }] },
     ],
     [
       'an empty link ID',
@@ -86,6 +86,24 @@ describe('Sonovault payload schemas', () => {
       ...change,
     }
     expect(SonovaultResolveResultSchema.safeParse(line).success).toBe(false)
+  })
+
+  it('leaves out a link from a service it does not know', () => {
+    const known = sonovaultLinksFixture(101, spotifyId)
+    const line = {
+      ...sonovaultMatchedLine(spotifyId, sonovaultTrackFixture(101), known),
+      links: [
+        ...known,
+        { source: 'fixturestream', external_id: '1', url: null },
+      ],
+    }
+    expect(SonovaultResolveResultSchema.parse(line).links).toEqual(known)
+    expect(
+      SonovaultBulkResolveResponseSchema.parse({
+        ...sonovaultBulkFixture([]),
+        results: [line],
+      }).results[0]?.links,
+    ).toEqual(known)
   })
 
   it('rejects a bulk response without its credit counts', () => {
