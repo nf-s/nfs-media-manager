@@ -1,6 +1,7 @@
 'use client'
 
 import { ReadButton } from '@/components/read-button'
+import Link from 'next/link'
 import { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { SpotifyTrackSearchJob } from '@repo/schemas/spotify-track-search'
@@ -25,6 +26,7 @@ import {
   SpotifyTrackSearchReview,
   isActiveSpotifyTrackSearch,
   searchReceiptId,
+  spotifyAutomaticMatchHistoryHref,
   spotifyTrackSearchSavedResults,
   type SpotifyTrackSearchSelection,
   useSavedSpotifyTrackSearch,
@@ -35,7 +37,10 @@ function matchNote(
   item: TrackDetail,
   job: SpotifyTrackSearchJob | null | undefined,
   acceptedInteractive: boolean,
+  automaticInteractive: boolean,
 ) {
+  if (automaticInteractive)
+    return 'Matched automatically from a Spotify track search.'
   if (job?.acceptedTrackId === item.id && job.matchMethod === 'automatic')
     return 'The track title and artist credits matched automatically.'
   if (!spotifyTrackUri(item.spotifyTrackId))
@@ -79,10 +84,15 @@ export function TrackSpotifySource({
   const search = useSavedSpotifyTrackSearch(item.id)
   const job = search.data?.job
   const latestInteractive = search.data?.interactiveResults?.[0]
-  const acceptedInteractive =
-    search.data?.interactiveResults?.some(
-      ({ acceptedTrackId }) => acceptedTrackId === item.id,
-    ) ?? false
+  const acceptedInteractive = search.data?.interactiveResults?.find(
+    ({ acceptedTrackId }) => acceptedTrackId === item.id,
+  )
+  const automaticChangeId = acceptedInteractive?.automaticChangeId
+  const responseParams = new URLSearchParams(sourceParams)
+  if (acceptedInteractive) {
+    responseParams.set('sourceMode', 'history')
+    responseParams.set('sourceSnapshot', acceptedInteractive.searchId)
+  }
   const observedJob = useRef<SpotifyTrackSearchJob | null | undefined>(
     undefined,
   )
@@ -170,6 +180,11 @@ export function TrackSpotifySource({
             {job && !hasCandidates && (
               <SpotifyTrackSearchResult job={job} currentTrackId={item.id} />
             )}
+            {automaticChangeId && (
+              <Link href={spotifyAutomaticMatchHistoryHref(automaticChangeId)}>
+                View change
+              </Link>
+            )}
             {needsMatch && hasCandidates && (
               <Button
                 size="xs"
@@ -250,7 +265,28 @@ export function TrackSpotifySource({
           </SourceBlock>
         ) : !playback ? (
           <SourceBlock title="Spotify match">
-            {matchNote(item, job, acceptedInteractive)}
+            {matchNote(
+              item,
+              job,
+              Boolean(acceptedInteractive),
+              Boolean(automaticChangeId),
+            )}
+            {automaticChangeId && (
+              <>
+                {' · '}
+                <Button
+                  {...workspaceTabLinkProps(
+                    view.workspaceHref(responseParams),
+                    'Spotify response',
+                  )}
+                  variant="link"
+                  size="xs"
+                  onClick={() => view.replace(responseParams)}
+                >
+                  View Spotify response
+                </Button>
+              </>
+            )}
           </SourceBlock>
         ) : null}
         {open && (

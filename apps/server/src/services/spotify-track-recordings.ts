@@ -126,7 +126,8 @@ export async function storeConfirmedRecording(
       target: mediaItem.id,
       set: {
         sourceLabel:
-          existing?.spotifyId === candidate.spotifyTrackId
+          existing?.spotifyId === candidate.spotifyTrackId &&
+          (existing.inLibrary || addition !== null)
             ? existing.source
             : 'spotify-search',
         artworkUrl: sql`coalesce(${mediaItem.artworkUrl}, excluded.artwork_url)`,

@@ -28,6 +28,7 @@ import {
   SpotifyTrackSearchStatusInputSchema,
   SpotifyTrackSearchStatusSchema,
   SpotifyTrackSearchTargetConflictSchema,
+  spotifyInteractiveTrackSearchQuery,
   type SpotifyTrackSearch,
   type SpotifyTrackSearchCandidate,
   type SpotifyTrackSearchFreshness,
@@ -62,6 +63,7 @@ import { errorMessage, invalidateScrobbleLinks } from './lastfm-sync'
 import { MediaThumb } from './media-artwork'
 import { useConfig } from './providers'
 import { useJobBatchFeedback } from './job-button-feedback'
+import { useReportResult } from './result-line'
 import { SecondaryTableSelectionBar } from './secondary-table'
 import ServiceIconLinks from './service-icon-links'
 
@@ -69,6 +71,10 @@ const TRACKS = { one: 'track', other: 'tracks' }
 const MATCHES = { one: 'match', other: 'matches' }
 const spotifySearchPath = '/api/v1/spotify/tracks/search'
 const spotifySearchKey = ['tracks', 'spotify-track-search']
+
+export function spotifyAutomaticMatchHistoryHref(changeId: string) {
+  return `/tracks/changes?${new URLSearchParams({ changeId })}`
+}
 
 function queueSpotifyTrackSearch(
   apiBaseUrl: string,
@@ -822,7 +828,7 @@ export function SpotifyTrackSearchReview({
 }: {
   track: SearchTrack
   onClose: () => void
-  onMatched: (targetId: string) => void
+  onMatched: (targetId: string, automatic?: boolean) => void
   onSearchLibrary?: () => void
   searchMode?: 'edit-query' | 'review-results'
   initialSelection?: SpotifyTrackSearchSelection
@@ -830,23 +836,30 @@ export function SpotifyTrackSearchReview({
   const { apiBaseUrl } = useConfig()
   const catalog = useSpotifyTrackSearchMarket()
   const client = useQueryClient()
+  const report = useReportResult()
   const path = `${spotifySearchPath}/${encodeURIComponent(track.id)}`
   const savedKey = [...spotifySearchKey, track.id]
+  const lookupKey = [...savedKey, 'lookup']
   const acceptanceKey = [...savedKey, 'accept']
   const dialog = useRef<HTMLDialogElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const searchInput = useRef<HTMLInputElement>(null)
   const titleId = useId()
   const [draft, setDraft] = useState(() =>
-    [track.title, ...track.artists].join(' ').slice(0, 200).trim(),
+    spotifyInteractiveTrackSearchQuery(track.title, track.artists),
   )
+  const [edited, setEdited] = useState(false)
+  const autoMatch = searchMode === 'edit-query' && !edited
   const [chosen, setChosen] = useState<SpotifyTrackSearchSelection | null>(
     initialSelection ?? null,
   )
   const search = useSavedSpotifyTrackSearch(track.id)
   const lookup = useMutation({
+    mutationKey: lookupKey,
     retry: false,
-    mutationFn: (query: string) =>
+    mutationFn: (
+      input: z.infer<typeof SpotifyInteractiveTrackSearchInputSchema>,
+    ) =>
       catalog.withMarket(
         (market) =>
           fetchApiData(
@@ -857,7 +870,7 @@ export function SpotifyTrackSearchReview({
               method: 'POST',
               body: JSON.stringify(
                 SpotifyInteractiveTrackSearchInputSchema.parse({
-                  query,
+                  ...input,
                   market,
                 }),
               ),
@@ -866,7 +879,7 @@ export function SpotifyTrackSearchReview({
         'Could not search Spotify.',
       ),
     onMutate: () => client.cancelQueries({ queryKey: savedKey, exact: true }),
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
       setChosen(null)
       client.setQueryData<SpotifyTrackSearch>(savedKey, (previous) => ({
         ...previous,
@@ -880,6 +893,18 @@ export function SpotifyTrackSearchReview({
           ),
         ],
       }))
+      if (result.acceptedTrackId && result.automaticChangeId) {
+        report({
+          text: 'Auto-matched to Spotify.',
+          action: {
+            label: 'View change',
+            href: spotifyAutomaticMatchHistoryHref(result.automaticChangeId),
+          },
+        })
+        onMatched(result.acceptedTrackId, true)
+        onClose()
+        await invalidateScrobbleLinks(client, track.id)
+      }
     },
     onSettled: () => {
       void client.invalidateQueries({
@@ -960,6 +985,9 @@ export function SpotifyTrackSearchReview({
       ? chosen
       : null
   const query = SpotifyTrackSearchQuerySchema.safeParse(draft)
+  const changingMatch =
+    accept.isPending ||
+    (lookup.isPending && lookup.variables?.intent === 'match')
   const canSubmit =
     query.success &&
     !catalog.invalidMarket &&
@@ -975,11 +1003,11 @@ export function SpotifyTrackSearchReview({
       onCancel={(event) => {
         event.preventDefault()
         event.stopPropagation()
-        if (!accept.isPending) onClose()
+        if (!changingMatch) onClose()
       }}
       onClick={(event) => {
         event.stopPropagation()
-        if (!accept.isPending && event.target === event.currentTarget) onClose()
+        if (!changingMatch && event.target === event.currentTarget) onClose()
       }}
       onKeyDown={(event) => event.stopPropagation()}
     >
@@ -993,7 +1021,7 @@ export function SpotifyTrackSearchReview({
             variant="ghost"
             icon
             aria-label="Close Spotify track search"
-            disabled={accept.isPending}
+            disabled={changingMatch}
             onClick={onClose}
           >
             <X className="ds-i" aria-hidden="true" />
@@ -1009,7 +1037,15 @@ export function SpotifyTrackSearchReview({
                 className="data-stack"
                 onSubmit={(event) => {
                   event.preventDefault()
-                  if (canSubmit && query.success) lookup.mutate(query.data)
+                  if (
+                    canSubmit &&
+                    query.success &&
+                    !client.isMutating({ mutationKey: lookupKey, exact: true })
+                  )
+                    lookup.mutate({
+                      query: query.data,
+                      intent: autoMatch ? 'match' : undefined,
+                    })
                 }}
               >
                 <label className="ds-field">
@@ -1019,9 +1055,19 @@ export function SpotifyTrackSearchReview({
                     type="search"
                     value={draft}
                     maxLength={200}
-                    onChange={(event) => setDraft(event.target.value)}
+                    disabled={changingMatch}
+                    onChange={(event) => {
+                      setEdited(true)
+                      setDraft(event.target.value)
+                    }}
                   />
                 </label>
+                {autoMatch && (
+                  <p className="ds-help">
+                    One recording can link automatically when the library
+                    evidence supports it.
+                  </p>
+                )}
                 {catalog.marketField}
                 <div className="ds-actions">
                   <Button
@@ -1040,7 +1086,7 @@ export function SpotifyTrackSearchReview({
                   {onSearchLibrary && (
                     <Button
                       type="button"
-                      disabled={accept.isPending}
+                      disabled={changingMatch}
                       onClick={onSearchLibrary}
                     >
                       Search library tracks

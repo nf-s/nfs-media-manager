@@ -316,6 +316,19 @@ export function spotifySearchMatchesObservedAlbum(
   )
 }
 
+/** Additional evidence for a text search beyond compatible title and artists. */
+export function spotifySearchMatchesKnownRecordingDetails(
+  recording: RecordingEvidence,
+  candidate: SpotifyTrackSearchCandidate,
+) {
+  return (
+    (candidate.spotifyAlbumId !== null &&
+      recording.album_ids.includes(candidate.spotifyAlbumId)) ||
+    spotifySearchMatchesObservedAlbum(recording, candidate) ||
+    (candidate.durationSec > 0 && recording.durations.length > 0)
+  )
+}
+
 function spotifySearchSourceBillingMatches(
   artists: string[],
   candidate: SpotifyTrackSearchCandidate,

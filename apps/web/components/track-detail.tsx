@@ -850,8 +850,9 @@ function TrackDetailContent({
           <TrackSpotifyMatchAction
             track={item}
             hasAlternate={Boolean(item.spotifyAlternate)}
-            onMatched={(targetId) => {
-              if (targetId !== item.id) openResolvedTrack(targetId)
+            onMatched={(targetId, automatic) => {
+              if (targetId !== item.id)
+                openResolvedTrack(targetId, automatic ? 'sources' : undefined)
             }}
           />
         }

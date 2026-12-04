@@ -177,6 +177,9 @@ beforeEach(async () => {
     throw new Error('Unexpected offline provider request')
   })
   await fixture.delete(schema.scrapeJob)
+  await fixture.delete(schema.libraryMatchRejection)
+  await fixture.delete(schema.libraryKeepSeparate)
+  await fixture.delete(schema.libraryChange)
   await fixture.delete(schema.lastfmScrobble)
   await fixture.delete(schema.track)
   await fixture.delete(schema.mediaItem)
@@ -2390,6 +2393,187 @@ it('returns manual matches in one request and keeps direct and legacy results re
     ).status,
   ).toBe(200)
   expect(request).toHaveBeenCalledTimes(outbound)
+})
+
+it('automatically matches one corroborated interactive result and remembers Undo', async () => {
+  const { source } = await addScrobbledRecording([catalogTrack.album.name])
+  const trackId = source.trackMediaItemId
+  const { default: app } = await import('@/app')
+  const search = () =>
+    app.request(`/api/v1/spotify/tracks/search/${trackId}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'http://localhost:3000',
+        cookie: 'session=fixture',
+      },
+      body: JSON.stringify({
+        query: `${title} ${artistName}`,
+        intent: 'match',
+      }),
+    })
+
+  const response = await search()
+  expect(response.status).toBe(200)
+  const { data: result } = z
+    .object({ data: SpotifyInteractiveTrackSearchResultSchema })
+    .parse(await response.json())
+  expect(result).toMatchObject({
+    acceptedTrackId: expect.any(String),
+    automaticChangeId: expect.any(String),
+  })
+  const targetId = result.acceptedTrackId
+  if (!targetId) throw new Error('Expected the retained Spotify recording')
+  expect(targetId).not.toBe(trackId)
+  expect(await memberTracks()).toMatchObject([
+    { mediaItemId: targetId, spotifyTrackId: candidateId, scrobbleCount: 1 },
+  ])
+  expect(await getTrackDetail(targetId)).toMatchObject({
+    spotifyMatch: 'spotify-search',
+  })
+  expect(await fixture.select().from(schema.scrapeJob)).toHaveLength(0)
+  expect(request).toHaveBeenCalledTimes(2)
+  const [change] = await fixture.select().from(schema.libraryChange)
+  expect(change).toMatchObject({
+    id: result.automaticChangeId,
+    actor: 'automatic',
+    rule: 'spotify-search',
+  })
+  expect(await getSpotifyTrackSearch(targetId, userId)).toMatchObject({
+    interactiveResults: [
+      {
+        searchId: result.searchId,
+        acceptedTrackId: targetId,
+        automaticChangeId: change?.id,
+      },
+    ],
+  })
+  if (!change) throw new Error('Expected an undoable automatic match')
+  await undoLibraryChange(change.id)
+  expect(await memberTracks()).toMatchObject([
+    { mediaItemId: trackId, spotifyTrackId: null, scrobbleCount: 1 },
+  ])
+  expect(
+    (await getMediaSourceSnapshot(trackId, 'spotify', result.searchId))
+      .normalizedData,
+  ).not.toHaveProperty('automaticChangeId')
+  await redoLibraryChange(change.id)
+  expect(await memberTracks()).toMatchObject([
+    { mediaItemId: targetId, spotifyTrackId: candidateId, scrobbleCount: 1 },
+  ])
+  expect(
+    (await getMediaSourceSnapshot(targetId, 'spotify', result.searchId))
+      .normalizedData,
+  ).toMatchObject({ automaticChangeId: change.id })
+  await undoLibraryChange(change.id)
+  const repeated = await search()
+  expect(repeated.status).toBe(200)
+  expect(await repeated.json()).toMatchObject({
+    data: { candidates: [{ spotifyTrackId: candidateId }] },
+  })
+  expect(await memberTracks()).toMatchObject([{ spotifyTrackId: null }])
+  expect(await fixture.select().from(schema.libraryChange)).toHaveLength(1)
+  expect(request).toHaveBeenCalledTimes(4)
+})
+
+it.each([
+  {
+    reason: 'edited query even with a match intent',
+    query: 'A different search',
+    albums: [catalogTrack.album.name],
+    candidates: [catalogTrack],
+  },
+  {
+    reason: 'compatible title and artists without corroboration',
+    albums: [],
+    candidates: [catalogTrack],
+  },
+  {
+    reason: 'several compatible results',
+    albums: [catalogTrack.album.name],
+    candidates: [catalogTrack, otherEdition],
+  },
+  {
+    reason: 'an unrequested remaster for the observed release',
+    albums: [catalogTrack.album.name],
+    candidates: [{ ...catalogTrack, name: `${title} - 2025 Remaster` }],
+  },
+])(
+  'retains an interactive choice for $reason',
+  async ({ query, albums, candidates }) => {
+    const { source } = await addScrobbledRecording(albums)
+    mockCandidates(...candidates)
+    const result = await searchSpotifyTrackInRequest(
+      source.trackMediaItemId,
+      { query: query ?? `${title} ${artistName}`, intent: 'match' },
+      userId,
+    )
+    expect(result.acceptedTrackId).toBeUndefined()
+    expect(result.candidates).toHaveLength(candidates.length)
+    expect(await memberTracks()).toMatchObject([{ spotifyTrackId: null }])
+    expect(await fixture.select().from(schema.libraryChange)).toHaveLength(0)
+    expect(request).toHaveBeenCalledTimes(2)
+  },
+)
+
+it('keeps a corroborated recording in review when the owner kept the pair separate', async () => {
+  const { source } = await addScrobbledRecording([catalogTrack.album.name])
+  const trackId = source.trackMediaItemId
+  const query = `${title} ${artistName}`
+  const review = await searchSpotifyTrackInRequest(trackId, { query }, userId)
+  const catalogId = review.candidates[0]?.catalogMediaItemId
+  if (!catalogId) throw new Error('Expected an outside Spotify recording')
+  const [lowId, highId] = [trackId, catalogId].sort()
+  if (!lowId || !highId) throw new Error('Expected a recording pair')
+  await fixture.insert(schema.libraryKeepSeparate).values({
+    kind: 'track',
+    lowId,
+    highId,
+  })
+  const result = await searchSpotifyTrackInRequest(
+    trackId,
+    { query, intent: 'match' },
+    userId,
+  )
+  expect(result.acceptedTrackId).toBeUndefined()
+  expect(result.candidates).toMatchObject([{ catalogMediaItemId: catalogId }])
+  expect(await memberTracks()).toMatchObject([{ spotifyTrackId: null }])
+  expect(request).toHaveBeenCalledTimes(4)
+})
+
+it('keeps a corroborated album recording in review when it would be matched in place', async () => {
+  const { trackId } = await addListedRecording()
+  const result = await searchSpotifyTrackInRequest(
+    trackId,
+    { query: `${title} ${artistName}`, intent: 'match' },
+    userId,
+  )
+  expect(result.acceptedTrackId).toBeUndefined()
+  expect(result.candidates).toMatchObject([{ spotifyTrackId: candidateId }])
+  expect(await fixture.select().from(schema.libraryChange)).toHaveLength(0)
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('leaves an interactive candidate in review when a stored identifier changes during the search', async () => {
+  const { source } = await addScrobbledRecording([catalogTrack.album.name])
+  const trackId = source.trackMediaItemId
+  request.mockImplementationOnce(async () => Response.json(spotifyTokenFixture))
+  request.mockImplementationOnce(async () => {
+    await fixture
+      .update(schema.libraryTrack)
+      .set({ isrc: 'AA-FI1-20-00002' })
+      .where(eq(schema.libraryTrack.mediaItemId, trackId))
+    return Response.json(searchBody)
+  })
+  const result = await searchSpotifyTrackInRequest(
+    trackId,
+    { query: `${title} ${artistName}`, intent: 'match' },
+    userId,
+  )
+  expect(result.acceptedTrackId).toBeUndefined()
+  expect(result.candidates).toMatchObject([{ spotifyTrackId: candidateId }])
+  expect(await memberTracks()).toMatchObject([{ spotifyTrackId: null }])
+  expect(request).toHaveBeenCalledTimes(2)
 })
 
 it('shares Spotify cooldown between direct searches and keeps the last result', async () => {

@@ -63,9 +63,18 @@ export const SpotifyTrackSearchMarketSchema = z
 
 export const SpotifyTrackSearchQuerySchema = z.string().trim().pipe(id)
 
+/** The initial query shown by Match to Spotify. */
+export function spotifyInteractiveTrackSearchQuery(
+  title: string,
+  artists: readonly string[],
+) {
+  return [title, ...artists].join(' ').slice(0, 200).trim()
+}
+
 export const SpotifyInteractiveTrackSearchInputSchema = z.strictObject({
   query: SpotifyTrackSearchQuerySchema,
   market: SpotifyTrackSearchMarketSchema.optional(),
+  intent: z.literal('match').optional(),
 })
 
 export const SpotifyTrackSearchInputSchema =
@@ -152,6 +161,7 @@ export const SpotifyInteractiveTrackSearchResultSchema =
     searchId: id,
     searchedAt: dateTime,
     acceptedTrackId: trackId.optional(),
+    automaticChangeId: id.optional(),
   })
 
 export const SpotifyTrackSearchSchema = SpotifyTrackSearchResultsSchema.extend({

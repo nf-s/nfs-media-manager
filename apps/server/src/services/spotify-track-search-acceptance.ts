@@ -1,4 +1,5 @@
 import { eq, inArray, sql } from 'drizzle-orm'
+import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import {
   SpotifyTrackSearchTargetConflictSchema,
@@ -74,10 +75,20 @@ type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type MatchMethod = 'automatic' | 'manual'
 type SearchScope = { trackId: string; jobId: string; userId: string | null }
 type SearchReceipt = { jobId: string } | { searchId: string }
+type AutomaticSearchReceipt =
+  | { jobId: string }
+  | {
+      searchId: string
+      corroborates: (
+        evidence: RecordingEvidence,
+        candidate: SpotifyTrackSearchCandidate,
+      ) => boolean
+    }
 type ReconciliationResult =
   | {
       status: 'matched'
       targetId: string
+      automaticChangeId?: string
       albumFallbackArtistCreditCorrection?: AlbumFallbackArtistCreditCorrection
     }
   | { status: 'unmatched' | 'stale' }
@@ -235,6 +246,8 @@ async function linkSpotifyRecording(
   const receipt =
     'jobId' in input ? { jobId: input.jobId } : { searchId: input.searchId }
   const automatic = matchMethod === 'automatic'
+  const automaticChangeId =
+    automatic && 'searchId' in input ? nanoid() : undefined
   const merged = targetId !== trackId
   const snapshotIds = merged
     ? await readSpotifyTrackSearchSnapshotIds(tx, trackId)
@@ -350,13 +363,15 @@ async function linkSpotifyRecording(
   if (snapshotIds.length) {
     const evidence = {
       snapshotIds,
-      acceptance:
-        'searchId' in input
-          ? {
+      ...('searchId' in input
+        ? {
+            acceptance: {
               searchId: input.searchId,
               spotifyTrackId: candidate.spotifyTrackId,
-            }
-          : undefined,
+              ...(automaticChangeId ? { automaticChangeId } : {}),
+            },
+          }
+        : {}),
       sourceId: trackId,
       targetId,
     }
@@ -368,6 +383,7 @@ async function linkSpotifyRecording(
     tx,
     { ...draft, archived: [...draft.archived, ...unnamed] },
     {
+      id: automaticChangeId,
       action: merged ? 'merge' : 'move',
       actor: automatic ? 'automatic' : 'owner',
       rule: automatic ? 'spotify-search' : null,
@@ -378,6 +394,7 @@ async function linkSpotifyRecording(
       effects,
     },
   )
+  return automaticChangeId
 }
 
 async function outsideSpotifyIdentity(
@@ -469,7 +486,7 @@ async function readForbiddenTargets(
   for (const username of new Set(names.map((name) => name.username)))
     rejected.set(username, await readRejectionTest(tx, username))
   const kept = await readKeptSeparateTest(tx, 'track', [sourceId, ...targetIds])
-  return (targetId: string) =>
+  const forbidden = (targetId: string) =>
     targetId !== sourceId &&
     (kept(sourceId, targetId) ||
       names.some((name) =>
@@ -479,6 +496,7 @@ async function readForbiddenTargets(
           targetId,
         ),
       ))
+  return { forbidden, hasNames: names.length > 0 }
 }
 
 /** The worker calls this after saving the candidates, within its cancellation fence. */
@@ -495,6 +513,22 @@ export async function reconcileSpotifyTrackSearchInTransaction(
     !(await listTracksNeedingSpotifyMatch(tx, [input.trackId])).length
   )
     return { status: 'stale' }
+  return reconcileSpotifySearchCandidates(tx, input, candidates, {
+    dryRun,
+    batchId,
+  })
+}
+
+/** Apply the same recording and destination checks while the library write lock is held. */
+export async function reconcileSpotifySearchCandidates(
+  tx: Transaction,
+  input: { trackId: string } & AutomaticSearchReceipt,
+  candidates: SpotifyTrackSearchCandidate[],
+  {
+    dryRun = false,
+    batchId = null,
+  }: { dryRun?: boolean; batchId?: string | null } = {},
+): Promise<ReconciliationResult> {
   if (!candidates.length) return { status: 'unmatched' }
 
   const source = await libraryRecording(tx, input.trackId)
@@ -507,8 +541,17 @@ export async function reconcileSpotifyTrackSearchInTransaction(
       spotifySearchMatchesSource(evidence, candidate) &&
       !spotifySearchHasAlternateVersion(evidence, candidate, candidates),
   )
+  const [only] = eligible
+  if (
+    'searchId' in input &&
+    (!source.inLibrary ||
+      eligible.length !== 1 ||
+      !only ||
+      !input.corroborates(evidence, only))
+  )
+    return { status: 'unmatched' }
   const ranked = await rankSpotifySearchCandidates(tx, evidence, eligible)
-  const forbidden = await readForbiddenTargets(
+  const { forbidden, hasNames } = await readForbiddenTargets(
     tx,
     source.id,
     ranked.map(
@@ -519,6 +562,8 @@ export async function reconcileSpotifyTrackSearchInTransaction(
   for (const choice of ranked) {
     const { candidate } = choice
     const targetId = choice.targetId ?? newRecordingTarget(source, candidate)
+    // Undo records a declined match when a scrobbled name moves to a distinct recording.
+    if ('searchId' in input && (!hasNames || source.id === targetId)) continue
     if (forbidden(targetId)) continue
     if (await conflictsWithOutsideIdentity(tx, source.id, targetId, candidate))
       continue
@@ -533,15 +578,24 @@ export async function reconcileSpotifyTrackSearchInTransaction(
       destination
     if (await spotifyRecordingTransferConflict(tx, source, targetId, candidate))
       continue
-    if (!dryRun)
-      await linkSpotifyRecording(tx, input, targetId, candidate, 'automatic', {
-        reusedSpotifyTrackId,
-        albumFallbackArtistCreditCorrection,
-        batchId,
-      })
+    const automaticChangeId = dryRun
+      ? undefined
+      : await linkSpotifyRecording(
+          tx,
+          input,
+          targetId,
+          candidate,
+          'automatic',
+          {
+            reusedSpotifyTrackId,
+            albumFallbackArtistCreditCorrection,
+            batchId,
+          },
+        )
     return {
       status: 'matched',
       targetId,
+      ...(automaticChangeId ? { automaticChangeId } : {}),
       ...(albumFallbackArtistCreditCorrection
         ? { albumFallbackArtistCreditCorrection }
         : {}),

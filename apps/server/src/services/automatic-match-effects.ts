@@ -633,7 +633,11 @@ export const searchAcceptanceEntry = (
 const InteractiveSearchEvidenceSchema = z.object({
   snapshotIds: z.array(z.string()).min(1),
   acceptance: z
-    .object({ searchId: z.string(), spotifyTrackId: z.string() })
+    .object({
+      searchId: z.string(),
+      spotifyTrackId: z.string(),
+      automaticChangeId: z.string().optional(),
+    })
     .optional(),
   sourceId: z.string(),
   targetId: z.string(),
@@ -671,13 +675,14 @@ export async function writeInteractiveSearchEvidence(
       ? {
           acceptedTrackId: targetId,
           acceptedSpotifyTrackId: acceptance.spotifyTrackId,
+          automaticChangeId: acceptance.automaticChangeId,
         }
       : {}
   await tx.execute(sql`
     update provider_snapshot
     set media_item_id = ${accepted ? targetId : sourceId},
         normalized_data = case when id = ${acceptance?.searchId ?? null}
-          then (normalized_data - array['acceptedTrackId', 'acceptedSpotifyTrackId']) || ${JSON.stringify(options)}::jsonb
+          then (normalized_data - array['acceptedTrackId', 'acceptedSpotifyTrackId', 'automaticChangeId']) || ${JSON.stringify(options)}::jsonb
           else normalized_data end
     where id in (${idList(snapshotIds)})`)
 }

@@ -1,6 +1,7 @@
 'use client'
 
 import { ResultSection } from './result-feedback'
+import { ResultLineSlot } from './result-line'
 
 import { ReadButton } from '@/components/read-button'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -868,6 +869,7 @@ export default function TrackMetadataTable({
           </tbody>
         </table>
       </SecondaryTableScroll>
+      <ResultLineSlot place="content" hidden={selected.length > 0} />
       <SpotifyTrackSearchSelectionBar
         selectedIds={selected}
         onSelect={select}

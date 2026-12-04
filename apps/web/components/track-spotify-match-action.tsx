@@ -18,7 +18,7 @@ export function TrackSpotifyMatchAction({
   track: SearchTrack &
     Pick<TrackListItem, 'inLibrary' | 'spotifyTrackId' | 'spotifyMatch'>
   hasAlternate?: boolean
-  onMatched?: (id: string) => void
+  onMatched?: (id: string, automatic?: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
   if (
@@ -52,7 +52,7 @@ export function TrackSpotifyMatchAction({
             track={track}
             searchMode="edit-query"
             onClose={() => setOpen(false)}
-            onMatched={(id) => onMatched?.(id)}
+            onMatched={(id, automatic) => onMatched?.(id, automatic)}
           />,
           document.body,
         )}

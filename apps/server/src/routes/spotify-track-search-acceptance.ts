@@ -41,7 +41,8 @@ app.openapi(
     },
     responses: {
       200: {
-        description: 'Saved Spotify candidates for the requested recording',
+        description:
+          'Saved Spotify candidates and any automatic recording match',
         content: {
           'application/json': {
             schema: createResponseSchema(

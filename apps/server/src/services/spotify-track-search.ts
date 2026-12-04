@@ -18,6 +18,7 @@ import {
   SpotifyTrackSearchSchema,
   SpotifyTrackSearchStatusInputSchema,
   SpotifyTrackSearchStatusSchema,
+  spotifyInteractiveTrackSearchQuery,
   type SpotifyTrackSearchFreshness,
   type SpotifyTrackSearchInput,
 } from '@repo/schemas/spotify-track-search'
@@ -67,10 +68,15 @@ import {
 } from './music-catalog-observations'
 import { matchCoreIdentity } from './musicbrainz-core-match'
 import type { SpotifySearchObservation } from './provider-search-task-replay'
-import { reconcileSpotifyTrackSearchInTransaction } from './spotify-track-search-acceptance'
+import {
+  reconcileSpotifySearchCandidates,
+  reconcileSpotifyTrackSearchInTransaction,
+} from './spotify-track-search-acceptance'
 import {
   sameSpotifySearchArtists,
   spotifySearchArtistNames,
+  spotifySearchMatchesKnownRecordingDetails,
+  spotifySearchMatchesTitleVersion,
 } from './spotify-track-search-evidence'
 import {
   listTracksNeedingSpotifyMatch,
@@ -377,6 +383,13 @@ export async function searchSpotifyTrackInRequest(
     })
   if (!(await needsMatch(db, trackId))) throw unavailable()
 
+  const keys =
+    input.intent === 'match' &&
+    input.query ===
+      spotifyInteractiveTrackSearchQuery(target.trackTitle, target.trackArtists)
+      ? await readKeyEvidence(db, trackId)
+      : undefined
+  const plan = keys && (await currentLookupPlan(trackId, input.query, keys))
   const { items, observations, evidence } =
     await searchSpotifyTrackCandidatesInRequest(
       trackId,
@@ -392,23 +405,6 @@ export async function searchSpotifyTrackInRequest(
       !(await needsMatch(tx, trackId))
     )
       throw unavailable()
-    const ids = await observeSpotifySearchResults(tx, observations, {
-      operation: 'spotify-match',
-      key: searchId,
-      subjectKind: 'track',
-      subjectId: trackId,
-      snapshotId: searchId,
-      observedAt: evidence.observedAt,
-    })
-    const library = ids.size
-      ? await tx
-          .select({ id: mediaItem.id, inLibrary: mediaItem.inLibrary })
-          .from(mediaItem)
-          .where(inArray(mediaItem.id, [...ids.values()]))
-      : []
-    const membership = new Map(
-      library.map(({ id, inLibrary }) => [id, inLibrary]),
-    )
     const saved = InteractiveSearchSchema.parse({
       ...spotifyInteractiveSearchMetadata(userId),
       trackId,
@@ -421,10 +417,68 @@ export async function searchSpotifyTrackInRequest(
       .update(providerSnapshot)
       .set({ normalizedData: saved })
       .where(eq(providerSnapshot.id, searchId))
+    const ids = await observeSpotifySearchResults(tx, observations, {
+      operation: 'spotify-match',
+      key: searchId,
+      subjectKind: 'track',
+      subjectId: trackId,
+      snapshotId: searchId,
+      observedAt: evidence.observedAt,
+    })
+    const match =
+      saved.candidates.length > 0 &&
+      keys &&
+      plan &&
+      plan.kind !== 'review' &&
+      JSON.stringify(await readKeyEvidence(tx, trackId)) ===
+        JSON.stringify(keys)
+        ? await reconcileSpotifySearchCandidates(
+            tx,
+            {
+              trackId,
+              searchId,
+              corroborates: (recording, candidate) => {
+                const isrc = validIsrc(candidate.isrc)
+                if (
+                  !spotifySearchMatchesTitleVersion(recording, candidate) ||
+                  keys.rejected.includes(candidate.spotifyTrackId) ||
+                  (isrc &&
+                    keys.rejectedIsrcs.some(
+                      (rejected) => validIsrc(rejected) === isrc,
+                    ))
+                )
+                  return false
+                if (plan.kind === 'track')
+                  return candidate.spotifyTrackId === plan.value
+                if (plan.kind === 'isrc') return isrc === plan.value
+                return spotifySearchMatchesKnownRecordingDetails(
+                  recording,
+                  candidate,
+                )
+              },
+            },
+            saved.candidates,
+          )
+        : undefined
+    const library = ids.size
+      ? await tx
+          .select({ id: mediaItem.id, inLibrary: mediaItem.inLibrary })
+          .from(mediaItem)
+          .where(inArray(mediaItem.id, [...ids.values()]))
+      : []
+    const membership = new Map(
+      library.map(({ id, inLibrary }) => [id, inLibrary]),
+    )
     return SpotifyInteractiveTrackSearchResultSchema.parse({
       ...saved,
       searchId,
       searchedAt: evidence.observedAt.toISOString(),
+      ...(match?.status === 'matched'
+        ? {
+            acceptedTrackId: match.targetId,
+            automaticChangeId: match.automaticChangeId,
+          }
+        : {}),
       candidates: saved.candidates.map((candidate) => {
         const id = ids.get(candidate.spotifyTrackId)
         return id
