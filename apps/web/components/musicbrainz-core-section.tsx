@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { AlbumProviderDetailUrlSchema } from '@repo/schemas/album-provider-details'
 import { JsonValueSchema, type JsonValue } from '@repo/schemas/common'
 import { KeyValues } from '@repo/ui/components/ds/facts'
-import { formatTrackLength } from '@repo/ui/lib/format'
+import { formatPartialDate, formatTrackLength } from '@repo/ui/lib/format'
 
 export const CoreSectionPageSchema = z.object({
   index: z.object({ sections: z.record(z.string(), z.int().nonnegative()) }),
@@ -108,19 +108,13 @@ function sourceTitle(section: string, item: JsonValue) {
         .join(' · ')
     }
     case 'dates': {
-      const date = ['date_year', 'date_month', 'date_day'].map((key) =>
-        field(raw, key),
+      const [year, month, day] = ['date_year', 'date_month', 'date_day'].map(
+        (key) => {
+          const part = field(raw, key)
+          return typeof part === 'number' ? part : null
+        },
       )
-      const [year, month, day] = date
-      return typeof year === 'number'
-        ? [year, month, ...(month == null ? [] : [day])]
-            .flatMap((part, index) =>
-              typeof part === 'number'
-                ? [String(part).padStart(index === 0 ? 4 : 2, '0')]
-                : [],
-            )
-            .join('-')
-        : undefined
+      return year == null ? undefined : formatPartialDate({ year, month, day })
     }
     case 'relationships': {
       const endpoint =

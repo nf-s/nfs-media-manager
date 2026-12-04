@@ -13,7 +13,11 @@ import {
 import { KeyValues } from '@repo/ui/components/ds/facts'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
-import { formatDate, formatTrackLength } from '@repo/ui/lib/format'
+import {
+  formatDate,
+  formatPartialDate,
+  formatTrackLength,
+} from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import { providerLabel } from '@/utils/field-provenance'
 import type { SourceMatch } from '@/utils/source-rows'
@@ -25,7 +29,7 @@ import { providerHref, type ProviderSourceRow } from './provider-sources'
 import { useConfig } from './providers'
 
 export const musicBrainzCoreProvider = 'musicbrainz-core'
-const coreLabel = 'MusicBrainz Core'
+const coreLabel = providerLabel(musicBrainzCoreProvider)
 const liveProvider = 'musicbrainz'
 const liveLabel = 'MusicBrainz API'
 const path = '/api/v1/find-match/musicbrainz'
@@ -92,13 +96,13 @@ function MatchEvidence({
                   comparison.releaseDate
                     ? {
                         label: 'Item release date',
-                        value: comparison.releaseDate,
+                        value: formatPartialDate(comparison.releaseDate),
                       }
                     : undefined,
                   comparison.sourceDate
                     ? {
                         label: 'Core release date',
-                        value: comparison.sourceDate,
+                        value: formatPartialDate(comparison.sourceDate),
                       }
                     : undefined,
                   comparison.durationSec !== undefined
@@ -299,7 +303,7 @@ export function useMusicBrainzSourceRows(
                     items={[
                       {
                         label: 'Source',
-                        value: 'MusicBrainz Core series import',
+                        value: `${coreLabel} series import`,
                       },
                       { label: 'Release group ID', value: coreImport.groupId },
                       {

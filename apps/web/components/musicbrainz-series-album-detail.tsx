@@ -8,9 +8,15 @@ import {
 } from '@repo/schemas/musicbrainz-series-directory'
 import { DetailHeader } from '@repo/ui/components/ds/detail-header'
 import { KeyValues, Section } from '@repo/ui/components/ds/facts'
-import { EMPTY_VALUE, formatDate } from '@repo/ui/lib/format'
+import {
+  EMPTY_VALUE,
+  formatCount,
+  formatDate,
+  formatPartialDate,
+} from '@repo/ui/lib/format'
 import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { fetchApiData } from '@/utils/api'
+import { providerLabel } from '@/utils/field-provenance'
 import { detailNetwork, detailRequestSignal } from '@/utils/detail-request'
 import {
   seriesMemberHref,
@@ -68,7 +74,7 @@ export function MusicBrainzSeriesAlbumDetail({
             itemTitle={entry.member.title}
             link={{
               provider: 'musicbrainz',
-              label: 'MusicBrainz',
+              label: providerLabel('musicbrainz'),
               url: seriesMemberHref(entry.member),
             }}
           />
@@ -108,16 +114,21 @@ export function MusicBrainzSeriesAlbumDetail({
               ? [
                   {
                     label: 'Series position',
-                    value: String(entry.member.sourcePosition),
+                    value: formatCount(entry.member.sourcePosition),
                   },
                 ]
               : []),
             {
-              label: 'MusicBrainz link order',
-              value: String(entry.member.sourceOrder),
+              label: `${providerLabel('musicbrainz')} link order`,
+              value: formatCount(entry.member.sourceOrder),
             },
             ...(entry.member.releaseDate
-              ? [{ label: 'Release date', value: entry.member.releaseDate }]
+              ? [
+                  {
+                    label: 'Release date',
+                    value: formatPartialDate(entry.member.releaseDate),
+                  },
+                ]
               : []),
             {
               label: 'Cover art',
@@ -144,7 +155,7 @@ export function MusicBrainzSeriesAlbumDetail({
           ]}
         />
       </Section>
-      <Section title="MusicBrainz Core">
+      <Section title={providerLabel('musicbrainz-core')}>
         {entry.albumPin ? (
           <MusicBrainzCoreAlbumData
             key={`${entry.albumPin.groupId}:${entry.albumPin.releaseId ?? ''}`}

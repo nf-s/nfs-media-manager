@@ -12,8 +12,10 @@ import { Section, KeyValues } from '@repo/ui/components/ds/facts'
 import { Pill, Pills, PillLabel } from '@repo/ui/components/ds/pill'
 import { Button } from '@repo/ui/components/ui/button'
 import { ReadButton } from './read-button'
-import { Notice } from '@repo/ui/components/ds/feedback'
+import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
+import { formatCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
+import { providerLabel } from '@/utils/field-provenance'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { useConfig } from './providers'
 import { useDetailView } from './detail-inspector-context'
@@ -29,10 +31,7 @@ function MembershipEvidence({ item }: { item: AlbumCollectionMembership }) {
             items={[
               {
                 label: 'Source',
-                value:
-                  e.provider === 'musicbrainz-core'
-                    ? 'MusicBrainz Core'
-                    : e.provider,
+                value: providerLabel(e.provider),
               },
               { label: 'Evidence', value: e.source },
               ...(e.rank !== null
@@ -55,8 +54,8 @@ function MembershipEvidence({ item }: { item: AlbumCollectionMembership }) {
               ...(e.sourceOrder !== undefined
                 ? [
                     {
-                      label: 'MusicBrainz link order',
-                      value: String(e.sourceOrder),
+                      label: `${providerLabel('musicbrainz')} link order`,
+                      value: formatCount(e.sourceOrder),
                     },
                   ]
                 : []),
@@ -64,7 +63,7 @@ function MembershipEvidence({ item }: { item: AlbumCollectionMembership }) {
                 ? [
                     {
                       label: 'Series position',
-                      value: String(e.sourcePosition),
+                      value: formatCount(e.sourcePosition),
                     },
                   ]
                 : []),
@@ -72,7 +71,7 @@ function MembershipEvidence({ item }: { item: AlbumCollectionMembership }) {
                 ? [
                     {
                       label: 'Stored collection position',
-                      value: String(e.storedPosition),
+                      value: formatCount(e.storedPosition),
                     },
                   ]
                 : []),
@@ -271,7 +270,12 @@ export function MediaCollectionMemberships({
                   }}
                 >
                   {query.isPending && row.collectionId ? (
-                    <span role="status">Loading membership evidence…</span>
+                    <div role="status" aria-busy="true">
+                      <span className="sr-only">
+                        Loading membership evidence
+                      </span>
+                      <Skeleton height={56} />
+                    </div>
                   ) : (
                     <MembershipEvidence item={row} />
                   )}

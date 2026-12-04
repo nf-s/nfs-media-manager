@@ -10,7 +10,9 @@ import {
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { Select } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
+import { formatCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
+import { providerLabel } from '@/utils/field-provenance'
 import AlbumProviderDetails from './album-provider-details'
 import JsonTree from './json-tree'
 import {
@@ -21,6 +23,8 @@ import {
 } from './musicbrainz-core-section'
 import { useConfig } from './providers'
 import { ReadButton } from './read-button'
+
+const coreLabel = providerLabel('musicbrainz-core')
 
 export function MusicBrainzCoreAlbumData({
   pin,
@@ -97,7 +101,7 @@ export function MusicBrainzCoreAlbumData({
       )}
       {query.isPending && (
         <div role="status" aria-busy="true">
-          <span className="sr-only">Loading MusicBrainz Core data</span>
+          <span className="sr-only">Loading {coreLabel} data</span>
           <Skeleton height={56} />
         </div>
       )}
@@ -110,7 +114,7 @@ export function MusicBrainzCoreAlbumData({
             </ReadButton>
           }
         >
-          Could not load the MusicBrainz Core snapshot.
+          Could not load the {coreLabel} snapshot.
         </Notice>
       )}
       {record && (
@@ -177,7 +181,8 @@ export function MusicBrainzCoreAlbumData({
               /annotation/i.test(label),
             )) && (
             <p className="ds-muted">
-              MusicBrainz annotations, tags and ratings are licensed under{' '}
+              {providerLabel('musicbrainz')} annotations, tags and ratings are
+              licensed under{' '}
               <a
                 href="https://creativecommons.org/licenses/by-nc-sa/3.0/"
                 target="_blank"
@@ -229,7 +234,7 @@ export function MusicBrainzCoreAlbumData({
               >
                 Previous page
               </Button>
-              <span className="ds-muted">Page {page}</span>
+              <span className="ds-muted">Page {formatCount(page)}</span>
               <Button
                 size="xs"
                 disabled={record.nextPage === null || query.isPlaceholderData}

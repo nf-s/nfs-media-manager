@@ -4,6 +4,7 @@ import {
   formatAge,
   formatElapsed,
   formatItemCount,
+  formatPartialDate,
   formatRuntime,
   formatTrackLength,
   formatUntil,
@@ -34,6 +35,39 @@ test('counts name the item and show a filtered total', () => {
   assert.equal(formatItemCount(1, noun), '1 album')
   assert.equal(formatItemCount(6, noun, 1280), '6 of 1,280 albums')
   assert.equal(formatItemCount(1, noun, 1), '1 album')
+})
+
+test('partial release dates keep only the parts they name', () => {
+  assert.equal(formatPartialDate('1997'), '1997')
+  assert.equal(formatPartialDate('1997-05'), '1997-05')
+  assert.equal(formatPartialDate('1997-05-21'), '1997-05-21')
+  assert.equal(formatPartialDate('2024-02-29'), '2024-02-29')
+  assert.equal(formatPartialDate('2020-03-01T00:00:00.000Z'), '2020-03-01')
+  assert.equal(formatPartialDate({ year: 987, month: 5 }), '0987-05')
+  assert.equal(
+    formatPartialDate({ year: 1997, month: 5, day: 7 }),
+    '1997-05-07',
+  )
+  assert.equal(formatPartialDate({ year: 1997, month: null, day: 7 }), '1997')
+  for (const invalid of [
+    null,
+    undefined,
+    '',
+    'May 1997',
+    '97',
+    '1997-13',
+    '1997-00',
+    '1997-5',
+    '2023-02-29',
+    '1997-04-31',
+    '1997-05-21 extra',
+    '2020-13-01T00:00:00Z',
+    { year: 0 },
+    { year: 1997, month: 13 },
+    { year: 1997, month: 2, day: 30 },
+    { year: 1997.5 },
+  ])
+    assert.equal(formatPartialDate(invalid), '–')
 })
 
 test('durations, ages and waits use one format each', () => {
