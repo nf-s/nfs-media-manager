@@ -1,6 +1,6 @@
 # Mixes
 
-The Mixes library stores the archives of radio stations: each station's shows and every episode it has published, with the billed artists, the station's genre tags and links. A row's **station** is **Rinse FM**, **NTS** or **The Lot Radio**. Nothing is played in the app: a mix links to its page on the station's site and, where the station gives one, to the recording itself.
+The Mixes library stores the archives of radio stations: each station's shows and every episode it has published, with the billed artists, the station's genre tags and links. A row's **station** is **Rinse FM**, **NTS** or **The Lot Radio**. The browser player streams supported recordings, and each mix links to its station page and to the recording when available.
 
 The library is separate from Subscriptions, which holds what one account follows. A station needs no account, key or setup. Search runs locally against stored rows.
 
@@ -24,6 +24,12 @@ No station publishes an API for its archive. Each is read through the JSON its o
 - **Rinse FM.** A rebroadcast and an episode with no recording yet are not stored. The title follows the site's heading. Artists are the names the episode bills, with guests named after "with", "w/", "b2b" and similar in its title.
 - **NTS.** An episode's show name is the part of its name before " w/ ", and its artists the names after it. Episodes not yet broadcast are skipped. The recently added list serves about eleven days of episodes. NTS serves no listing past offset 996, so the shows come from the sitemap, which names each by its alias; a show's name, description and artwork arrive with its first page of episodes, and until then the show is listed under its alias. For the same reason a show's episode listing ends at its newest 1,008. The older episodes of a longer show are read from the sitemap, which lists every episode page: twelve at a time in alias order, each from its own page, skipping those already stored. An episode whose alias holds anything but letters, digits, dots, hyphens and underscores is skipped.
 - **The Lot Radio.** The index is read through the page's own server action, whose identifier changes each time the site is deployed. The sync finds it in the page's scripts, and finds it again when a page fails. A session's tracklist is stored as `Artist - Title` lines in its description, so a search finds a session by a track played in it. This station is read only by the server, not by a local worker transport.
+
+## Playback
+
+- Use **Play** or **Add to queue** on a mix in Browse, in a show's mix list, or in the mix's detail header. The player uses stored MP3, HLS, SoundCloud and Mixcloud recording links. Rinse FM mixes with a YouTube recording play in a visible video player and require the browser tab to be in the foreground. **Open recording** opens the recording at its source.
+- The mix queue is kept in the current browser tab. After reloading the tab, press Play to continue from the saved position where the player supports seeking. SoundCloud, Mixcloud and YouTube may require pressing Play in their embedded player.
+- To route browser audio to an AirPlay receiver, choose it from your device's system audio output. The mix continues playing through the browser.
 
 ## Sync
 
@@ -94,7 +100,7 @@ Filters follow the [browse filter rules](requirements/search.md):
 
 - **Grid** is the default: square artwork with the length as a badge, then title, show, broadcast date and tags. A mix without artwork uses its show's.
 - **Table** columns default to Title, Show, Station, Artist, Broadcast, Duration and Listened; Has recording and Tags can be added. A checkbox column comes first; ticked rows, or **Select all matching** after the count, open the selection bar with **Add to playlist** ([library playlists](tracks-and-playlists.md#library-playlists-and-smart-playlists)).
-- The app does not play mixes: each row, card and list row has the three-dot **More actions** button alone, with **Add to playlist…** and **Open details**. Filters → **Smart playlists** and **Save as smart playlist** under the active filters save the view as a smart playlist, and the chip "Playlist: Name" filters by a library playlist.
+- Library rows and cards have **More actions** with **Add to playlist…** and **Open details**. For supported recordings, **Play** and **Add to queue** precede **More actions**. Filters → **Smart playlists** and **Save as smart playlist** under the active filters save the view as a smart playlist, and the chip "Playlist: Name" filters by a library playlist.
 - Selecting a mix opens details: its show (which opens show details), station, broadcast date, length, artists, tags (each a filter), description, **Open on** the station and, when there is a recording link, **Open recording**. The header leads with **Listened**, which records or clears the current time. A mix in the library also has **Add to playlist** and a **Playlists** section listing the library playlists that hold it. `/mixes/:id` is the standalone page.
 - With nothing synced, the page says "No mixes yet" with Open Imports.
 
@@ -129,7 +135,7 @@ Mixes share the Subscriptions tables; a row's type decides its library.
 | `subscription_item`   | One per mix: show, station, title, description, tags, billed artists, page URL, recording URL, broadcast time, duration, artwork URL, listened date and search text. |
 | `subscription_sync`   | One checkpoint per account and station, with whether the archive has been read in full.                                                                              |
 
-Artwork is loaded from the station by the browser and is not stored. Recordings are not downloaded.
+The browser loads artwork from the station and streams recordings from their providers.
 
 Migration `0038_mix_stations.sql` adds the page URL to sources, the artists, page URL and recording URL to items, and two checkpoint columns, and allows the station types. It rewrites no stored rows.
 
@@ -140,6 +146,6 @@ The hosted deployment binds one queue per station (`apps/server/wrangler.jsonc`)
 - `src/lib/rinse-api.test.ts`, `src/lib/nts-api.test.ts` and `src/lib/lotradio-api.test.ts` read each station's responses from synthetic fixtures: paging, a long show's older episodes from the sitemap, skipped episodes, billed artists, dates and time zones, recording links, the reach of each recent list and a changed action identifier.
 - `integration/mix-station-sync.integration.ts` runs the sync through the job dispatcher against fake stations and a temporary database: a first sync in chained jobs, a catalogue that names its shows without details, later syncs from the recent list, a list that does not reach the last sync, a feed-only station, renamed shows, a rate-limit pause and resume, an unanswered request and an interrupted job resumed by the schedule, failure, cancellation and the schedule.
 - `integration/mixes-library.integration.ts` browses synthetic rows: both libraries kept apart, every filter, range and sort, the tag hierarchy, artist links and the artist's mixes.
-- Web tests (`utils/subscriptions.test.ts`, `components/subscription-browser.test.tsx`, `components/subscription-sync.test.tsx`, `components/creator-details.test.tsx`, `utils/media-scope.test.ts`) cover the Mixes pages, station sync panels, show and mix details and navigation.
+- Web tests (`utils/subscriptions.test.ts`, `components/subscription-browser.test.tsx`, `components/subscription-sync.test.tsx`, `components/creator-details.test.tsx`, `utils/media-scope.test.ts`) cover the Mixes pages, supported and external-only playback controls, station sync panels, show and mix details and navigation.
 
 No test makes a request to a station.

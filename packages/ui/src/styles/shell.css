@@ -200,3 +200,19 @@
     display: none;
   }
 }
+.mix-player-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ds-3);
+  padding: var(--ds-3) var(--ds-5);
+}
+
+.player-dock[data-mix-player] :is(audio, iframe) {
+  display: block;
+  width: 100%;
+}
+
+.app-shell:has(> [data-mix-player]) .media-inspector {
+  bottom: calc(var(--mix-dock-height) + var(--ds-4));
+}

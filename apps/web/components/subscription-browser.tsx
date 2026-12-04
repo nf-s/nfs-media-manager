@@ -158,6 +158,8 @@ import {
   useRowSelection,
 } from './merge-bar'
 import { libraryItemMore } from './item-more'
+import { MixBrowseActions } from './mix-play-controls'
+import { useMixPlayback } from './mix-playback-provider'
 import { AddToPlaylistButton } from './library-playlist-picker'
 import { ResultLineSlot } from './result-line'
 import {
@@ -260,6 +262,8 @@ function SubscriptionBrowse({
   const { collection, path: libraryPath, itemKind, sourceKind } = page
   const labels = subscriptionLibraryLabels[library]
   const mixes = library === 'mixes'
+  const mixPlayback = useMixPlayback()
+  const playingId = mixes && mixPlayback.playing ? mixPlayback.currentId : null
   const { apiBaseUrl } = useConfig()
   const { embedded } = host
   const searchParams = host.params
@@ -660,9 +664,10 @@ function SubscriptionBrowse({
     )
   }
 
-  /** More alone, as these items cannot be played; none outside the library. */
-  function itemMore(item: SubscriptionItem, place: 'tile' | 'row') {
+  function itemActions(item: SubscriptionItem, place: 'tile' | 'row') {
     const more = libraryItemMore(library, item)
+    if (item.type !== 'youtube' && item.type !== 'spotify')
+      return <MixBrowseActions item={item} place={place} more={more} />
     return more && <BrowseActions place={place}>{more}</BrowseActions>
   }
 
@@ -684,7 +689,7 @@ function SubscriptionBrowse({
         <span className="ds-cell-id">
           {thumb(item)}
           {itemLink(item, 'ds-cell-title')}
-          {itemMore(item, 'row')}
+          {itemActions(item, 'row')}
         </span>
       )
     if (field.key === 'source') return channelLink(item)
@@ -1066,6 +1071,7 @@ function SubscriptionBrowse({
                     key={item.id}
                     data-item-index={index}
                     selected={item.id === selectedId}
+                    playing={item.id === playingId}
                     art={
                       <ItemArt
                         kind={mixes ? 'album' : 'video'}
@@ -1073,7 +1079,7 @@ function SubscriptionBrowse({
                         title={item.title}
                         target={{ kind: itemKind, id: item.id }}
                         contain={item.type === 'spotify'}
-                        overlay={itemMore(item, 'tile')}
+                        overlay={itemActions(item, 'tile')}
                         badge={badge}
                       />
                     }
@@ -1094,7 +1100,7 @@ function SubscriptionBrowse({
                 <ListHead
                   title="Title"
                   tags="Tags"
-                  playWidth={24}
+                  playWidth={mixes && mixPlayback.available ? 76 : 24}
                   meta={
                     <>
                       <RowValue kind="date">{labels.published}</RowValue>
@@ -1111,10 +1117,11 @@ function SubscriptionBrowse({
                     key={item.id}
                     data-item-index={index}
                     selected={item.id === selectedId}
+                    playing={item.id === playingId}
                     thumb={thumb(item)}
                     title={<RowTitle>{itemLink(item)}</RowTitle>}
                     by={channelLink(item)}
-                    play={<span>{itemMore(item, 'row')}</span>}
+                    play={<span>{itemActions(item, 'row')}</span>}
                     tags={itemTags(item)}
                     meta={
                       <>
@@ -1188,6 +1195,7 @@ function SubscriptionBrowse({
                     <TableRow
                       key={item.id}
                       data-item-index={index}
+                      data-state={item.id === playingId ? 'playing' : undefined}
                       selected={
                         item.id === selectedId || selection.has(item.id)
                       }

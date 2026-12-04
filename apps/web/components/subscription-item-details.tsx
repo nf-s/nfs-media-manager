@@ -21,11 +21,13 @@ import {
 import { Facts, Section, Stats } from '@repo/ui/components/ds/facts'
 import { Pill, PillLabel } from '@repo/ui/components/ds/pill'
 import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
+import { PlayHeaderButtons } from '@repo/ui/components/ds/play'
 import { TabsContent } from '@repo/ui/components/ui/tabs'
 import { EMPTY_VALUE, formatCount, formatDate } from '@repo/ui/lib/format'
 import { DetailLink } from './detail-link'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailMore } from './detail-more'
+import { useMixPlayControls } from './mix-play-controls'
 import { WatchedToggle } from './watched-button'
 import {
   DetailArt,
@@ -48,6 +50,7 @@ import {
 import type { BrowseFilterHref } from '@/utils/browse-items'
 import { fetchApiData } from '@/utils/api'
 import { detailQuery, detailRequestSignal } from '@/utils/detail-request'
+import type { MixItem } from '@/utils/mix-queue'
 import {
   mixPlaceholder,
   subscriptionItemPlaceholder,
@@ -395,6 +398,7 @@ function ItemDetails({
   if (item.type !== 'youtube' && item.type !== 'spotify')
     return (
       <MixDetails
+        key={item.id}
         item={item}
         onFilter={onFilter}
         filterHref={filterHref}
@@ -468,8 +472,6 @@ function ItemDetails({
   )
 }
 
-type MixItem = Extract<SubscriptionItem, { artists: string[] }>
-
 /** A billed name opens its library artist when there is one, and otherwise filters Mixes. */
 function MixArtistPill({
   name,
@@ -513,7 +515,15 @@ function showLink(item: MixItem) {
 }
 
 /** A mix's header; a list row holds every field it shows. */
-function MixHeader({ item, actions }: { item: MixItem; actions?: ReactNode }) {
+function MixHeader({
+  item,
+  actions,
+  play,
+}: {
+  item: MixItem
+  actions?: ReactNode
+  play?: ReactNode
+}) {
   const station = subscriptionTypeLabels[item.type]
   const duration = formatSubscriptionDuration(item)
   return (
@@ -540,6 +550,7 @@ function MixHeader({ item, actions }: { item: MixItem; actions?: ReactNode }) {
           itemTitle={item.title}
         />
       }
+      play={play}
       actions={actions}
     />
   )
@@ -607,7 +618,7 @@ function MixTagsAndDetails({
   )
 }
 
-/** A station mix: links out to the station and the recording; no player. */
+/** A station mix with its recording controls and station links. */
 function MixDetails({
   item,
   onFilter,
@@ -625,10 +636,12 @@ function MixDetails({
   addToPlaylist: AddToPlaylist | null
 }) {
   const station = subscriptionTypeLabels[item.type]
+  const playback = useMixPlayControls(item)
   return (
     <article className="dtl-detail">
       <MixHeader
         item={item}
+        play={playback && <PlayHeaderButtons {...playback} />}
         actions={
           <>
             {item.inLibrary !== false && <WatchedButton item={item} />}

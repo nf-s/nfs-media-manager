@@ -137,7 +137,7 @@ The optional Subscriptions library searches videos from the YouTube channels you
 
 ### Mixes
 
-The optional Mixes library stores the archives of Rinse FM, NTS and The Lot Radio as links, filterable by artist and tag. It needs no account or key: open **Mixes → Imports**, choose a station and **Sync now**. A first sync of a large station takes hours. See the [Mixes guide](mixes.md).
+The optional Mixes library stores the archives of Rinse FM, NTS and The Lot Radio with artist and tag filters and a browser playback queue. It needs no account or key: open **Mixes → Imports**, choose a station and **Sync now**. A first sync of a large station takes hours. See the [Mixes guide](mixes.md).
 
 ## Your first import and metadata refresh
 

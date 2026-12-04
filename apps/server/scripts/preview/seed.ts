@@ -3319,9 +3319,15 @@ async function main() {
       from generate_series(1, 4) n
     )
     insert into subscription_item
-      (id, source_id, type, title, tags, artists, published_at, duration_sec, url, search)
+      (id, source_id, type, title, tags, artists, published_at, duration_sec, url, audio_url, search)
     select r.id, r.source_id, r.type, r.title, r.tags, r.artists, r.published_at, r.duration_sec,
       s.url || '/episodes/' || r.id,
+      case
+        when r.id = 'rinse.pv-lantern-club-4' then 'https://www.youtube.com/watch?v=example0001'
+        when r.type = 'rinse' then 'https://audio.example.test/' || r.id || '.mp3'
+        when r.id = 'nts.pv-tidal-hours-1' then 'https://soundcloud.com/fixture-station/tidal-hours'
+        when r.id = 'nts.pv-tidal-hours-2' then 'https://www.mixcloud.com/fixture-station/tidal-hours/'
+      end,
       setweight(to_tsvector('english', r.title), 'A') ||
       setweight(to_tsvector('english', s.title || ' ' || (select string_agg(t, ' ') from jsonb_array_elements_text(r.tags || r.artists) t)), 'B') ||
       setweight(to_tsvector('simple', r.title), 'A') ||

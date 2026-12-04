@@ -1,10 +1,12 @@
 'use client'
 
 import Link from 'next/link'
+import { MixDock } from './mix-dock'
+import { DockPopover } from './dock-popover'
+import { useMixPlayer } from './mix-playback-provider'
 import {
   Fragment,
   useEffect,
-  useId,
   useRef,
   useState,
   useSyncExternalStore,
@@ -1649,102 +1651,6 @@ function DeviceList({
   )
 }
 
-function DockPopover({
-  label,
-  title,
-  trigger: triggerContent,
-  action,
-  highlighted = false,
-  onOpen,
-  onOpenChange,
-  feedback,
-  children,
-}: {
-  label: string
-  title: string
-  trigger: ReactNode
-  action?: ReactNode
-  highlighted?: boolean
-  onOpen?: () => void
-  onOpenChange?: (open: boolean) => void
-  feedback?: ButtonFeedback
-  children: (close: () => void, open: boolean) => ReactNode
-}) {
-  const id = useId()
-  const titleId = useId()
-  const trigger = useRef<HTMLButtonElement>(null)
-  const panel = useRef<HTMLDivElement>(null)
-  const [open, setOpen] = useState(false)
-  useEffect(() => {
-    if (!open) return
-    panel.current?.focus({ preventScroll: true })
-    function position() {
-      if (!trigger.current || !panel.current) return
-      const rect = trigger.current.getBoundingClientRect()
-      const box = panel.current.getBoundingClientRect()
-      panel.current.style.left = `${Math.max(8, Math.min(rect.right - box.width, window.innerWidth - box.width - 8))}px`
-      panel.current.style.top = `${Math.max(8, rect.top - box.height - 10)}px`
-    }
-    position()
-    const observer = new ResizeObserver(position)
-    if (panel.current) observer.observe(panel.current)
-    window.addEventListener('resize', position)
-    return () => {
-      observer.disconnect()
-      window.removeEventListener('resize', position)
-    }
-  }, [open])
-  function close() {
-    panel.current?.hidePopover()
-    trigger.current?.focus()
-  }
-  return (
-    <>
-      <Button
-        type="button"
-        variant="ghost"
-        ref={trigger}
-        className="player-tool"
-        popoverTarget={id}
-        aria-label={label}
-        aria-expanded={open}
-        aria-controls={id}
-        data-highlighted={highlighted}
-        feedback={feedback}
-      >
-        {triggerContent}
-      </Button>
-      <div
-        id={id}
-        ref={panel}
-        popover="auto"
-        role="region"
-        tabIndex={-1}
-        aria-labelledby={titleId}
-        className="player-popover"
-        onToggle={(event) => {
-          const opened = event.newState === 'open'
-          setOpen(opened)
-          onOpenChange?.(opened)
-          if (opened) onOpen?.()
-        }}
-        onKeyDown={(event) => {
-          if (event.key !== 'Escape') return
-          event.preventDefault()
-          event.stopPropagation()
-          close()
-        }}
-      >
-        <div className="player-popover-heading">
-          <h2 id={titleId}>{title}</h2>
-          {action}
-        </div>
-        {children(close, open)}
-      </div>
-    </>
-  )
-}
-
 function TargetIcon({ view }: { view: PlaybackView }) {
   if (view.target.kind === 'sonos' || view.target.kind === 'room')
     return <SonosMark />
@@ -1974,6 +1880,7 @@ function RejoinNotice({ rejoin }: { rejoin: PlaybackRejoin }) {
 }
 
 function Dock({ view }: { view: PlaybackView }) {
+  const mixes = useMixPlayer()
   const controls = usePlaybackControls()
   const [devicesOpen, setDevicesOpen] = useState(false)
   const devices = useDevicePickerFeedback(view, devicesOpen)
@@ -2076,6 +1983,13 @@ function Dock({ view }: { view: PlaybackView }) {
       )}
       <div className="player-row">
         <div className="player-now">
+          {mixes &&
+            !mixes.queue.visible &&
+            (mixes.queue.current || mixes.queue.upcoming.length > 0) && (
+              <Button size="xs" onClick={mixes.open}>
+                Mix queue
+              </Button>
+            )}
           {phone ? (
             <>
               <button
@@ -2218,7 +2132,23 @@ function Dock({ view }: { view: PlaybackView }) {
  */
 export default function PlayerDock() {
   const view = usePlayback()
+  const mixes = useMixPlayer()
+  if (mixes?.queue.visible) return <MixDock player={mixes} />
   if (view.connection === 'loading') return null
+  if (
+    mixes &&
+    !view.enabled &&
+    (mixes.queue.current || mixes.queue.upcoming.length > 0)
+  )
+    return (
+      <section className="player-dock" aria-label="Player">
+        <div className="mix-player-row">
+          <Button size="sm" onClick={mixes.open}>
+            Open mix queue
+          </Button>
+        </div>
+      </section>
+    )
   if (view.connection !== 'connected')
     return <ConnectPrompt configured={view.connection === 'disconnected'} />
   return view.enabled ? (

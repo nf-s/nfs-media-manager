@@ -772,6 +772,7 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
   return {
     getState: () => shown,
     activate: () => engine.activate(),
+    pauseBrowserAudio: engine.pauseBrowserAudio,
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => {

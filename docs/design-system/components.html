@@ -525,7 +525,7 @@
             id: 'play',
             title: 'Play group',
             body:
-              `<p>Play comes first, then Add to queue, then More actions. Films, subscription items and mixes cannot be played and keep More alone in the same place. In Browse, selecting a provider adds its item link after the group; artists show the link on its own. Each provider link opens a new tab.</p>` +
+              `<p>Play comes first, then Add to queue, then More actions. The Mixes browser uses the play group for supported recordings. Films, subscription items and mixes without a supported recording keep More alone in the same place. In Browse, selecting a provider adds its item link after the group; artists show the link on its own. Each provider link opens a new tab.</p>` +
               g.spec(
                 g.flow(
                   [
@@ -651,7 +651,7 @@
                 '<b>On artwork that carries a badge</b> the group sits above the badge; it never covers it, and on short artwork the gap closes before the group leaves the artwork (<code>Art badge</code> marks the artwork <code>data-badge</code>).',
                 '<b>Row.</b> The same group at the end of the title cell, in lists and tables alike. The space is reserved, so nothing moves when it appears.',
                 '<b>The group stays shown while its menu is open,</b> and while a popover opened from the menu, such as the playlist picker, is open: More has <code>aria-expanded="true"</code> and keeps the hover look.',
-                '<b>More alone.</b> Films, subscription items and mixes, which the app cannot play, keep More by itself in the same place (<code>BrowseActions</code> holding a <code>MoreButton</code>; <code>RowMoreMenu place</code>). More stays enabled when Play and Add to queue are disabled. Artists, playlists in the Playlists table and suggestions outside the library have no More in the group.',
+                '<b>More alone.</b> Films, subscription items and mixes without a supported recording keep More by itself in the same place (<code>BrowseActions</code> holding a <code>MoreButton</code>; <code>RowMoreMenu place</code>). More stays enabled when Play and Add to queue are disabled. Artists, playlists in the Playlists table and suggestions outside the library have no More in the group.',
                 '<b>The menu.</b> Add to playlist… and Open details. Inside a playlist it has Add to another playlist… and, for a library playlist, Remove from this playlist. Add to playlist… replaces the menu with its picker, opened from the same button.',
                 '<b>On a phone</b> a menu or picker opened from a row or card is a sheet at the bottom edge over the scrim, with 40px items (<code>ds-pop[data-sheet]</code>, as <code>RowMoreMenu</code> draws it). Tapping the scrim closes it.',
                 '<b>Header.</b> Under the artwork and exactly as wide as it. Play is the labelled primary button and takes the room that Queue, a square icon button, leaves. More stays at the end of the header’s actions.',

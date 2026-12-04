@@ -4178,6 +4178,10 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     },
     /** Unlocks audio in this browser; call it inside the user's gesture. */
     activate,
+    pauseBrowserAudio() {
+      if (state.target.kind === 'local' && latest && !latest.paused)
+        quiet(LOCAL)
+    },
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => {

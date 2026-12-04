@@ -75,6 +75,7 @@ export type PlaybackView = PlaybackState & {
 export type PlaybackControls = Pick<
   PlaybackSync,
   | 'activate'
+  | 'pauseBrowserAudio'
   | 'play'
   | 'enqueue'
   | 'explodeAlbum'
@@ -120,6 +121,7 @@ const disabledView: PlaybackView = {
 }
 const disabledControls: PlaybackControls = {
   activate: () => undefined,
+  pauseBrowserAudio: () => undefined,
   play: () => undefined,
   enqueue: () => undefined,
   explodeAlbum: async () => undefined,

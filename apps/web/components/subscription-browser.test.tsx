@@ -538,7 +538,21 @@ const mix = MixSubscriptionItemSchema.parse({
   audioUrl: 'https://audio.example.test/mix.mp3',
 })
 
-function mixBrowseData(search: string, total: number) {
+const youtubeMix = {
+  ...mix,
+  id: 'rinse.example-breakfast-2026-05-01',
+  title: 'YouTube recording',
+  audioUrl: 'https://www.youtube.com/watch?v=abcdefghijk',
+}
+
+const externalMix = {
+  ...mix,
+  id: 'rinse.example-breakfast-2026-04-01',
+  title: 'External recording',
+  audioUrl: 'https://www.youtube.com/playlist?list=PLsynthetic',
+}
+
+function mixBrowseData(search: string, total: number, items = [mix]) {
   const { identity } = subscriptionBrowseQuery(
     parseSubscriptionBrowseState(new URLSearchParams(search), 'mixes'),
     'mixes',
@@ -553,7 +567,7 @@ function mixBrowseData(search: string, total: number) {
         size: 100,
         totalCount: total,
         pageCount: Math.ceil(total / 100),
-        items: total ? [mix] : [],
+        items: total ? items : [],
       },
     ],
   ] satisfies Array<[unknown[], unknown]>
@@ -693,6 +707,7 @@ test('show-scoped Mixes shows a removable exact show filter', async () => {
 test('mix details lead with Listened and link to library artists, the show, the station and the recording', async () => {
   const { SubscriptionItemDetails } =
     await import('./subscription-item-details')
+  const { MixPlaybackProvider } = await import('./mix-playback-provider')
   const noNavigation = () => {
     throw new Error('Unexpected navigation')
   }
@@ -712,7 +727,9 @@ test('mix details lead with Listened and link to library artists, the show, the 
   }
   const html = render(
     <AppRouterContext.Provider value={router}>
-      <SubscriptionItemDetails id={mix.id} library="mixes" />
+      <MixPlaybackProvider owner="test">
+        <SubscriptionItemDetails id={mix.id} library="mixes" />
+      </MixPlaybackProvider>
     </AppRouterContext.Provider>,
     [[['mixes', 'item', mix.id], read]],
     '',
@@ -748,16 +765,58 @@ test('mix details lead with Listened and link to library artists, the show, the 
     html,
     /href="https:\/\/audio\.example\.test\/mix\.mp3"[^>]*aria-label="Open recording \(opens in a new tab\)"/,
   )
-  assert.doesNotMatch(html, /ds-play|<audio/)
+  assert.match(
+    html,
+    /class="ds-detail-play"><button[^>]*aria-label="Play Example Breakfast with Guest Selector".*?aria-label="Add Example Breakfast with Guest Selector to queue"/,
+  )
+  const youtubeRecording = render(
+    <AppRouterContext.Provider value={router}>
+      <MixPlaybackProvider owner="test">
+        <SubscriptionItemDetails id={youtubeMix.id} library="mixes" />
+      </MixPlaybackProvider>
+    </AppRouterContext.Provider>,
+    [[['mixes', 'item', youtubeMix.id], youtubeMix]],
+    '',
+    `/mixes/${youtubeMix.id}`,
+  )
+  assert.match(
+    youtubeRecording,
+    /class="ds-detail-play"><button[^>]*aria-label="Play YouTube recording".*?aria-label="Add YouTube recording to queue"/,
+  )
+  assert.match(
+    youtubeRecording,
+    /href="https:\/\/www\.youtube\.com\/watch\?v=abcdefghijk"[^>]*aria-label="Open recording \(opens in a new tab\)"/,
+  )
+  const externalRecording = render(
+    <AppRouterContext.Provider value={router}>
+      <MixPlaybackProvider owner="test">
+        <SubscriptionItemDetails id={externalMix.id} library="mixes" />
+      </MixPlaybackProvider>
+    </AppRouterContext.Provider>,
+    [[['mixes', 'item', externalMix.id], externalMix]],
+    '',
+    `/mixes/${externalMix.id}`,
+  )
+  assert.match(
+    externalRecording,
+    /aria-label="Open recording \(opens in a new tab\)"/,
+  )
+  assert.doesNotMatch(
+    externalRecording,
+    /ds-detail-play|aria-label="Play External recording"/,
+  )
   const withoutRecording = render(
     <AppRouterContext.Provider value={router}>
-      <SubscriptionItemDetails id={mix.id} library="mixes" />
+      <MixPlaybackProvider owner="test">
+        <SubscriptionItemDetails id={mix.id} library="mixes" />
+      </MixPlaybackProvider>
     </AppRouterContext.Provider>,
     [[['mixes', 'item', mix.id], { ...mix, audioUrl: null }]],
     '',
     `/mixes/${mix.id}`,
   )
   assert.doesNotMatch(withoutRecording, /Open recording/)
+  assert.doesNotMatch(withoutRecording, /ds-detail-play/)
   assert.match(withoutRecording, /aria-pressed="false"[^>]*>Listened</)
 })
 
@@ -824,6 +883,7 @@ async function renderEmbedded({
 } = {}) {
   const { EmbeddedSubscriptionBrowser } = await import('./subscription-browser')
   const { DetailInspectorProvider } = await import('./detail-inspector-context')
+  const { MixPlaybackProvider } = await import('./mix-playback-provider')
   const settings = new URLSearchParams(search)
   if (!settings.has('sortBy')) {
     settings.set('sortBy', 'publishedAt')
@@ -846,12 +906,14 @@ async function renderEmbedded({
     )
   return render(
     <DetailInspectorProvider>
-      <EmbeddedSubscriptionBrowser
-        library={library}
-        sourceId={sourceId}
-        storage={library === 'mixes' ? 'show-mixes' : 'channel-items'}
-        sort={{ key: 'publishedAt', direction: 'desc' }}
-      />
+      <MixPlaybackProvider owner="test">
+        <EmbeddedSubscriptionBrowser
+          library={library}
+          sourceId={sourceId}
+          storage={library === 'mixes' ? 'show-mixes' : 'channel-items'}
+          sort={{ key: 'publishedAt', direction: 'desc' }}
+        />
+      </MixPlaybackProvider>
     </DetailInspectorProvider>,
     [
       [['ai-status'], { available: true, reason: null }],
@@ -957,6 +1019,7 @@ test('Show in Subscriptions and Show in Mixes carry the source and the list sett
   // The grid shows the value the list is sorted by.
   assert.match(mixes, /data-view="grid"/)
   assert.match(mixes, /<span>Duration [^<]+<\/span>/)
+  assert.match(mixes, /aria-label="Play Example Breakfast with Guest Selector"/)
 })
 
 test('a list inside a detail leaves the page drawer and its selected row to the page', async () => {
@@ -998,22 +1061,39 @@ test('a list inside a detail leaves the page drawer and its selected row to the 
   assert.match(page, /inspector-backdrop/)
 })
 
-test('subscription items and mixes carry More alone in every view, with no play group', async () => {
+test('playable mixes carry Play and Queue before More in every view', async () => {
   const { default: SubscriptionBrowser } =
     await import('./subscription-browser')
+  const { MixPlaybackProvider } = await import('./mix-playback-provider')
   for (const view of ['grid', 'list', 'table']) {
     const search = `view=${view}`
     const place = view === 'grid' ? 'tile' : 'row'
-    const items = render(<SubscriptionBrowser />, browseData(search, 2), search)
+    const items = render(
+      <MixPlaybackProvider owner="test">
+        <SubscriptionBrowser />
+      </MixPlaybackProvider>,
+      browseData(search, 2),
+      search,
+    )
     const mixes = render(
-      <SubscriptionBrowser library="mixes" />,
-      mixBrowseData(search, 1),
+      <MixPlaybackProvider owner="test">
+        <SubscriptionBrowser library="mixes" />
+      </MixPlaybackProvider>,
+      mixBrowseData(search, 3, [mix, youtubeMix, externalMix]),
       search,
       '/mixes',
     )
+    for (const { title } of [mix, youtubeMix])
+      assert.match(
+        mixes,
+        new RegExp(
+          `<span class="ds-play" data-place="${place}"><button[^>]*aria-label="Play ${title}".*?aria-label="Add ${title} to queue".*?aria-label="More actions for ${title}"`,
+        ),
+      )
     for (const [html, title] of [
       [items, 'Bread basics'],
-      [mixes, 'Example Breakfast with Guest Selector'],
+      [items, 'Orbits'],
+      [mixes, externalMix.title],
     ] as const) {
       assert.match(
         html,
@@ -1022,7 +1102,10 @@ test('subscription items and mixes carry More alone in every view, with no play 
         ),
       )
       assert.match(html, />Add to playlist…<\/button>.*?Open details</)
-      assert.doesNotMatch(html, /aria-label="Play |to queue/)
+      assert.doesNotMatch(
+        html,
+        new RegExp(`aria-label="(?:Play|Add) ${title}(?: to queue)?"`),
+      )
     }
   }
 })

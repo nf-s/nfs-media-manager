@@ -5,6 +5,7 @@ import UserLink from './user-link'
 import RefreshDataButton from './refresh-data-button'
 import { LibrarySelector, MediaScopeContent } from './media-scope'
 import PlaybackProvider from './playback-provider'
+import { MixPlaybackProvider } from './mix-playback-provider'
 import PlayerDock from './player-dock'
 import { PlayerPromptRestore } from './player-connections'
 import { railSlotId } from '@/hooks/useRailSlot'
@@ -21,34 +22,36 @@ export default function AppShell({
 }) {
   return (
     <PlaybackProvider>
-      <WorkspaceFrame owner={owner}>
-        <DetailInspectorProvider>
-          <ResultLineProvider>
-            <div className="app-shell">
-              <aside className="app-rail">
-                <div className="rail-head">
-                  <LibrarySelector />
-                </div>
-                <AppNavigation />
-                <div className="rail-section" id={railSlotId} />
-                <div className="rail-foot">
-                  <RefreshDataButton />
-                  <PlayerPromptRestore />
-                  <div className="rail-user-actions">
-                    <UserLink />
-                    <SignOutButton />
+      <MixPlaybackProvider owner={owner} key={owner}>
+        <WorkspaceFrame owner={owner}>
+          <DetailInspectorProvider>
+            <ResultLineProvider>
+              <div className="app-shell">
+                <aside className="app-rail">
+                  <div className="rail-head">
+                    <LibrarySelector />
                   </div>
-                </div>
-              </aside>
-              <main className="app-main">
-                <MediaScopeContent>{children}</MediaScopeContent>
-              </main>
-              <AppDetailInspector />
-              <PlayerDock />
-            </div>
-          </ResultLineProvider>
-        </DetailInspectorProvider>
-      </WorkspaceFrame>
+                  <AppNavigation />
+                  <div className="rail-section" id={railSlotId} />
+                  <div className="rail-foot">
+                    <RefreshDataButton />
+                    <PlayerPromptRestore />
+                    <div className="rail-user-actions">
+                      <UserLink />
+                      <SignOutButton />
+                    </div>
+                  </div>
+                </aside>
+                <main className="app-main">
+                  <MediaScopeContent>{children}</MediaScopeContent>
+                </main>
+                <AppDetailInspector />
+                <PlayerDock />
+              </div>
+            </ResultLineProvider>
+          </DetailInspectorProvider>
+        </WorkspaceFrame>
+      </MixPlaybackProvider>
     </PlaybackProvider>
   )
 }
