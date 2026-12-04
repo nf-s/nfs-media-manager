@@ -14,8 +14,7 @@ import { inSubscriptionLibrary } from './subscription-source'
 
 /**
  * A video, episode or mix row, as Browse and playlist entry pages hold it.
- * A page holds no mix's library artists (always empty) or tracklist (always
- * absent): they are read with one mix, so a placeholder never shows them.
+ * A mix's tracklist is read with the detail, so a placeholder never shows it.
  */
 export type SubscriptionItemPlaceholder = SubscriptionItem
 

@@ -21,6 +21,7 @@ const DAY_MS = 86_400_000
 /** A display title that bills guests after the lead: "with Goldie & Cleveland Watkiss". */
 const GUEST_BILLING =
   /^(?:with|w\/|b2b|b3b|and|&|x|vs\.?|feat\.?|ft\.?|featuring)\s+/i
+const BACK_TO_BACK_BILLING = /\s+b[23]b\s+/i
 /** How far before `since` the day feed starts, for late uploads and changes. */
 const FEED_MARGIN_DAYS = 14
 /** The oldest first day the feed reads; an older start is left to the catalogue. */
@@ -87,6 +88,9 @@ export const RinseShowDetailSchema = z.object({
 })
 export const RinseSchedulePageSchema = z.object({
   entries: z.array(RinseEpisodeSchema).default([]),
+})
+const RinseEpisodeDetailSchema = z.object({
+  entry: RinseEpisodeSchema.extend({ description: TextSchema }),
 })
 
 async function rinseJson<T>(
@@ -232,7 +236,7 @@ export function normalizeRinseShow(
  * the display title or subtitle.
  */
 export function normalizeRinseEpisode(
-  episode: RinseEpisode,
+  episode: RinseEpisode & { description?: string | null },
   show: RinseShow,
 ): StationEpisode | null {
   if (episode.isRebroadcast === true) return null
@@ -246,13 +250,24 @@ export function normalizeRinseEpisode(
   const publishedAt = broadcastStart(episode, zone)
   if (!audioUrl || !id.success || !billing || !publishedAt) return null
   const heading = text(episode.displayTitle) || text(episode.subtitle)
-  const guests = GUEST_BILLING.test(heading)
-    ? splitBilledArtists(heading.replace(GUEST_BILLING, ''))
+  const closingCredit = /\s*\(([^()]+)\)$/.exec(heading)
+  const parenthetical = closingCredit?.[1] ?? ''
+  const lineup = BACK_TO_BACK_BILLING.test(parenthetical)
+    ? splitBilledArtists(parenthetical)
     : []
+  const guestHeading =
+    lineup.length && closingCredit
+      ? heading.slice(0, closingCredit.index)
+      : heading
+  const guests = GUEST_BILLING.test(guestHeading)
+    ? splitBilledArtists(guestHeading.replace(GUEST_BILLING, ''))
+    : []
+  const genres = visibleGenres(episode.genreTag)
   return {
     id: id.data,
     title: heading ? `${billing} ${heading}` : billing,
-    description: (episode.extract ?? '').trim(),
+    description:
+      (episode.extract ?? '').trim() || htmlText(episode.description),
     url: `${SITE}/episodes/${encodeURIComponent(episode.slug)}`,
     audioUrl,
     artworkUrl: imageUrl(
@@ -265,12 +280,55 @@ export function normalizeRinseEpisode(
       episode.episodeLength == null
         ? null
         : Math.round(episode.episodeLength * 60),
-    artists: distinctNames([...splitBilledArtists(billing), ...guests]),
-    tags: distinctNames(
-      (episode.genreTag ?? [])
-        .filter((tag) => tag.isVisibleTag !== false)
-        .map((tag) => tag.title),
-    ),
+    artists: distinctNames([
+      ...splitBilledArtists(billing),
+      ...guests,
+      ...lineup,
+    ]),
+    tags: genres.length ? genres : visibleGenres(show.genreTag),
+  }
+}
+
+function visibleGenres(tags: z.infer<typeof GenreTagsSchema>) {
+  return distinctNames(
+    (tags ?? [])
+      .filter((tag) => tag.isVisibleTag !== false)
+      .map((tag) => tag.title),
+  )
+}
+
+/** Reads only the public episode identified by the saved page URL and station ID. */
+export async function readRinseEpisode(
+  request: StationRequest,
+  url: string,
+  id: string,
+): Promise<StationEpisode | null> {
+  if (!URL.canParse(url)) return null
+  const page = new URL(url)
+  const slug = /^\/episodes\/([a-zA-Z0-9_~-]+)\/?$/.exec(page.pathname)?.[1]
+  if (
+    !slug ||
+    page.origin !== SITE ||
+    page.username ||
+    page.password ||
+    page.search ||
+    page.hash
+  )
+    return null
+  try {
+    const { entry } = await rinseJson(
+      request,
+      `episodes/${slug}`,
+      RinseEpisodeDetailSchema,
+      { notFoundOn404: true },
+    )
+    const show = entry.parentShow?.[0]
+    return show && entry.slug === slug && `rinse.${entry.id}` === id
+      ? normalizeRinseEpisode(entry, show)
+      : null
+  } catch (error) {
+    if (!isProviderItemNotFoundError(error)) throw error
+    return null
   }
 }
 

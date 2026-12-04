@@ -9,9 +9,11 @@ import type { MixStation } from '@repo/schemas/subscriptions'
 import type { PublicProviderCapturePolicy } from './provider-response-history'
 import {
   LOT_RADIO_PAGE_SIZE,
+  LOT_RADIO_RECENT_PAGE_SIZE,
   lotRadioActionReference,
   lotRadioChunkPaths,
   lotRadioFlightFrames,
+  lotRadioSessionFromHtml,
 } from './lotradio-api'
 
 export const lotRadioActionId = /^[0-9a-f]{40,42}$/
@@ -19,6 +21,8 @@ const pageCursor = /^[a-zA-Z0-9+/=.:~_-]{1,1024}$/
 const chunkPath = /^\/_next\/static\/[a-zA-Z0-9/_.~-]+\.js$/
 const publicSlug = '[a-zA-Z0-9_~-]+'
 const rinseShow = new RegExp(`^/api/query/v1/shows/${publicSlug}$`)
+const rinseEpisode = new RegExp(`^/api/query/v1/episodes/${publicSlug}$`)
+const lotRadioEpisode = new RegExp(`^/shows/${publicSlug}/${publicSlug}/?$`)
 const ntsShow = new RegExp(`^/api/v2/shows/${publicSlug}$`)
 const ntsEpisodes = new RegExp(`^/api/v2/shows/${publicSlug}/episodes$`)
 const ntsEpisode = new RegExp(
@@ -34,13 +38,17 @@ const site = {
 const flightArguments = z.tuple([
   z
     .object({
-      limit: z.literal(LOT_RADIO_PAGE_SIZE),
+      limit: z.literal([LOT_RADIO_PAGE_SIZE, LOT_RADIO_RECENT_PAGE_SIZE]),
       order: z.enum(['date:asc', 'date:desc']),
       filters: z.object({}).strict(),
       staffChoice: z.literal(false),
       cursor: z.string().regex(pageCursor).optional(),
     })
-    .strict(),
+    .strict()
+    .refine(
+      ({ limit, order }) =>
+        limit === LOT_RADIO_PAGE_SIZE || order === 'date:desc',
+    ),
 ])
 
 type Body = ProviderResponseBody
@@ -174,6 +182,21 @@ const chunkBody: Sanitizer = (body, contentType) => {
   )
 }
 
+const lotRadioEpisodeBody: Sanitizer = (body, contentType, secrets) => {
+  if (body.state !== 'captured') return body
+  if (contentType !== 'text/html') return unavailable
+  const session = lotRadioSessionFromHtml(body.text)
+  if (!session) return kept(body, 'null', 'station-episode-data')
+  const safe = sanitizeProviderResponseBody(
+    { state: 'captured', text: JSON.stringify(session) },
+    'application/json',
+    secrets,
+  )
+  return safe.state === 'captured'
+    ? kept(body, safe.text, 'station-episode-data')
+    : safe
+}
+
 const flightBody: Sanitizer = (body, contentType, secrets) => {
   if (body.state !== 'captured') return body
   if (contentType !== 'text/x-component') return unavailable
@@ -303,6 +326,7 @@ export function mixStationCapturePolicy(
           ? queryMatches(url, { offset: page })
           : !url.search &&
             (rinseShow.test(path) ||
+              rinseEpisode.test(path) ||
               /^\/api\/query\/v1\/schedule\/\d{4}-\d{2}-\d{2}$/.test(path))
       return permitted ? { sanitizeBody: jsonBody } : null
     }
@@ -317,6 +341,7 @@ export function mixStationCapturePolicy(
     }
     if (url.search) return null
     if (path === '/the-index') return { sanitizeBody: indexBody }
+    if (lotRadioEpisode.test(path)) return { sanitizeBody: lotRadioEpisodeBody }
     return chunkPath.test(path) ? { sanitizeBody: chunkBody } : null
   }
 }

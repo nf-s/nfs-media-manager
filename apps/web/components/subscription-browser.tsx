@@ -47,6 +47,7 @@ import {
   type SubscriptionLibrary,
 } from '@repo/schemas/subscriptions'
 import { useConfig } from './providers'
+import { MixArtistPills } from './mix-artist-pills'
 import { fetchApiData } from '@/utils/api'
 import {
   useInLibraryBrowseCount,
@@ -695,6 +696,12 @@ function SubscriptionBrowse({
     if (field.key === 'source') return channelLink(item)
     if (field.key === 'genre')
       return item.tags.length ? itemTags(item) : <EmptyValue />
+    if (field.key === 'artist' && 'artists' in item)
+      return item.artists.length ? (
+        <MixArtistPills item={item} compact />
+      ) : (
+        <EmptyValue />
+      )
     const value = getSubscriptionBrowseValues(item)[field.key]
     if (field.type === 'text' && field.filterable) {
       const values = textValues(value)

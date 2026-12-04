@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from 'next/navigation'
 import type { BrowseFilter } from '@repo/schemas/browse'
 import {
+  RefreshMixMetadataResultSchema,
   SubscriptionItemPatchSchema,
   SubscriptionItemSchema,
   subscriptionLibraryLabels,
@@ -19,12 +20,14 @@ import {
   DetailHeader,
 } from '@repo/ui/components/ds/detail-header'
 import { Facts, Section, Stats } from '@repo/ui/components/ds/facts'
-import { Pill, PillLabel } from '@repo/ui/components/ds/pill'
+import { Notice } from '@repo/ui/components/ds/feedback'
 import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
 import { PlayHeaderButtons } from '@repo/ui/components/ds/play'
+import { mutationFeedback } from '@repo/ui/components/ui/button'
 import { TabsContent } from '@repo/ui/components/ui/tabs'
 import { EMPTY_VALUE, formatCount, formatDate } from '@repo/ui/lib/format'
 import { DetailLink } from './detail-link'
+import { MixArtistPills } from './mix-artist-pills'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailMore } from './detail-more'
 import { useMixPlayControls } from './mix-play-controls'
@@ -62,6 +65,7 @@ import { useConfig } from './providers'
 import ServiceIconLinks from './service-icon-links'
 import { MediaThumb } from './media-artwork'
 import { ItemPlaylistsSection, useItemAddToPlaylist } from './item-playlists'
+import { errorMessage } from './lastfm-sync'
 
 type AddToPlaylist = ReturnType<typeof useItemAddToPlaylist>
 
@@ -87,7 +91,7 @@ export function SubscriptionItemDetails({
   const mixes = library === 'mixes'
   const query = useQuery({
     queryKey: [subscriptionLibraryPages[library].collection, 'item', id],
-    // A browse row has no library artists; a mix is read on its own for them.
+    // A mix's tracklist is read with the detail, so its browse row stays provisional.
     initialData: mixes ? undefined : initialItem,
     placeholderData: mixes ? initialItem : undefined,
     queryFn: ({ signal }) =>
@@ -139,9 +143,9 @@ export function SubscriptionItemDetails({
 /**
  * The detail before the API's record arrives: the header and Overview
  * fields of the item's list row, in the Overview's order, with the rest
- * loading or failed. A mix's artists and tracklist are read with the mix
- * alone, so they wait for the record. Nothing here acts: Watched, the
- * library action, Add to playlist, More and the tabs come with the record.
+ * loading or failed. The mix's Artists, About and Tracklist sections come
+ * with the record, along with Watched, the library action, Add to playlist,
+ * More and the tabs.
  */
 function ItemPlaceholderView({
   item,
@@ -472,40 +476,6 @@ function ItemDetails({
   )
 }
 
-/** A billed name opens its library artist when there is one, and otherwise filters Mixes. */
-function MixArtistPill({
-  name,
-  item,
-  onFilter,
-  filterHref,
-}: {
-  name: string
-  item: MixItem
-  onFilter: (filter: BrowseFilter) => void
-  filterHref: BrowseFilterHref
-}) {
-  const key = name.toLocaleLowerCase()
-  const artist = item.libraryArtists.find(
-    (candidate) => candidate.name.toLocaleLowerCase() === key,
-  )
-  if (artist)
-    return (
-      <Pill asChild size="md">
-        <DetailLink kind="artist" id={artist.id} title={`Open ${artist.name}`}>
-          <PillLabel>{name}</PillLabel>
-        </DetailLink>
-      </Pill>
-    )
-  return (
-    <FilterPill
-      label={name}
-      title={`Filter Artist: ${name}`}
-      workspaceHref={filterHref({ field: 'artist', value: name })}
-      onClick={() => onFilter({ field: 'artist', value: name })}
-    />
-  )
-}
-
 function showLink(item: MixItem) {
   return (
     <DetailLink kind="show" id={item.sourceId}>
@@ -572,15 +542,21 @@ function MixTagsAndDetails({
   filterHref: BrowseFilterHref
 }) {
   const station = subscriptionTypeLabels[item.type]
+  const tagsTitle =
+    item.tagSource === 'track'
+      ? 'Track tags'
+      : item.tagSource === 'artist'
+        ? 'Artist tags'
+        : 'Tags'
   return (
     <>
       {item.tags.length > 0 && (
-        <Section title="Tags" flush={first}>
+        <Section title={tagsTitle} flush={first}>
           <span
             className="ds-pills"
             data-wrap=""
             role="group"
-            aria-label="Tags"
+            aria-label={tagsTitle}
           >
             {item.tags.map((tag) => (
               <FilterPill
@@ -637,6 +613,26 @@ function MixDetails({
 }) {
   const station = subscriptionTypeLabels[item.type]
   const playback = useMixPlayControls(item)
+  const canRefresh = item.type === 'rinse' || item.type === 'lotradio'
+  const client = useQueryClient()
+  const refresh = useMutation({
+    mutationFn: () =>
+      fetchApiData(
+        '',
+        `/api/v1/subscriptions/${encodeURIComponent(item.id)}/refresh-metadata`,
+        RefreshMixMetadataResultSchema,
+        { method: 'POST' },
+      ),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ['mixes'] }),
+        client.invalidateQueries({ queryKey: ['artist'] }),
+      ]),
+    onSettled: () =>
+      client.invalidateQueries({
+        queryKey: ['catalog-discoveries', 'subscription-item', item.id],
+      }),
+  })
   return (
     <article className="dtl-detail">
       <MixHeader
@@ -662,11 +658,37 @@ function MixDetails({
             )}
             <DetailMore
               crumb={{ title: item.title }}
-              items={addToPlaylist ? [addToPlaylist.menuItem] : []}
+              items={[
+                ...(addToPlaylist ? [addToPlaylist.menuItem] : []),
+                ...(canRefresh
+                  ? [
+                      {
+                        label: 'Refresh station metadata',
+                        disabled: refresh.isPending,
+                        onSelect: () => refresh.mutate(),
+                      },
+                    ]
+                  : []),
+              ]}
+              feedback={mutationFeedback(refresh, {
+                pending: `Refreshing from ${station}…`,
+                success: refresh.data?.updated
+                  ? 'Station metadata updated'
+                  : 'Station metadata up to date',
+                error: 'Station metadata refresh failed',
+              })}
             />
           </>
         }
       />
+      {refresh.isError && (
+        <Notice tone="danger">
+          {errorMessage(
+            refresh.error,
+            `Could not refresh metadata from ${station}`,
+          )}
+        </Notice>
+      )}
       <DetailTabs
         label="Mix details"
         value={tab}
@@ -679,22 +701,7 @@ function MixDetails({
         <TabsContent value="overview">
           {item.artists.length > 0 && (
             <Section title="Artists" flush>
-              <span
-                className="ds-pills"
-                data-wrap=""
-                role="group"
-                aria-label="Artists"
-              >
-                {item.artists.map((name) => (
-                  <MixArtistPill
-                    key={name}
-                    name={name}
-                    item={item}
-                    onFilter={onFilter}
-                    filterHref={filterHref}
-                  />
-                ))}
-              </span>
+              <MixArtistPills item={item} />
             </Section>
           )}
           <MixTagsAndDetails
@@ -703,6 +710,12 @@ function MixDetails({
             onFilter={onFilter}
             filterHref={filterHref}
           />
+          {item.description && (
+            <Section title="About">
+              {/* Line breaks are kept: a station may list the tracks here, one per line. */}
+              <p className="dtl-text">{item.description}</p>
+            </Section>
+          )}
           {item.tracklist?.length ? (
             <Section title="Tracklist">
               <List compact aria-label="Tracklist">
@@ -722,14 +735,7 @@ function MixDetails({
                 ))}
               </List>
             </Section>
-          ) : (
-            item.description && (
-              <Section title="About">
-                {/* Line breaks are kept: a station may list the tracks here, one per line. */}
-                <p className="dtl-text">{item.description}</p>
-              </Section>
-            )
-          )}
+          ) : null}
           {addToPlaylist && (
             <ItemPlaylistsSection
               key={item.id}

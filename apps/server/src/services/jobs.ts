@@ -85,6 +85,7 @@ import {
 import { MUSICBRAINZ_SERIES_SHADOWS_TASK } from '@repo/schemas/musicbrainz-series-shadows'
 import {
   MIX_STATION_SYNC_TASKS,
+  MIX_METADATA_REFRESH_TASK,
   MIX_SYNC_TASKS,
   MixStationSchema,
   SPOTIFY_PODCAST_SYNC_TASK,
@@ -3417,6 +3418,7 @@ export async function jobSortField(query: JobListQuery) {
     when ${MIX_STATION_SYNC_TASKS.rinse} then 'Rinse FM mix sync'
     when ${MIX_STATION_SYNC_TASKS.nts} then 'NTS mix sync'
     when ${MIX_STATION_SYNC_TASKS.lotradio} then 'The Lot Radio mix sync'
+    when ${MIX_METADATA_REFRESH_TASK} then 'Station metadata refresh'
     when ${SPOTIFY_PLAYLIST_LISTING_TASK} then 'Spotify playlist list'
     when ${SPOTIFY_SAVED_ALBUM_TASK} then 'Spotify saved album list'
     when ${SPOTIFY_PLAYLIST_IMPORT_TASK} then
@@ -3807,7 +3809,7 @@ function jobsInMediaScope(
   )})`
   if (mediaType === 'subscription') return subscriptionSync
   const mixSync = sql`coalesce(${scrapeJob.options}->>'task', '') in (${sql.join(
-    MIX_SYNC_TASKS.map((task) => sql`${task}`),
+    [...MIX_SYNC_TASKS, MIX_METADATA_REFRESH_TASK].map((task) => sql`${task}`),
     sql`, `,
   )})`
   if (mediaType === 'mix') return mixSync

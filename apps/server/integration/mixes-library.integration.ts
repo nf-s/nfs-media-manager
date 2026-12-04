@@ -570,6 +570,106 @@ describe('the Live state and Has recording fields', () => {
 })
 
 describe('mix rows', () => {
+  it('uses station tags, then visible tracklist tags, then unambiguous matched artist tags in Browse and filters', async () => {
+    const id = 'lotradio.tag-fallback'
+    await pool.query(`
+      insert into artist (id, name, merged_into_id) values ('former-fixture', 'Former Fixture', 'artist-dj');
+      insert into tag(id,media_type,name) values ('tag-foxtrot','album','Foxtrot');
+      insert into artist_provider_snapshot (id, artist_id, provider, normalized_data, payload)
+        values ('fallback-profile', 'artist-dj', 'lastfm', '{"tags":["Foxtrot","foxtrot","Minimal"]}', '{}');
+      insert into artist_provider_current_state (artist_id, provider, latest_snapshot_id)
+        values ('artist-dj','lastfm','fallback-profile');
+      insert into subscription_item (id, source_id, type, title, published_at, artists, search)
+        values ('lotradio.tag-fallback','lotradio.dawn-chorus','lotradio','Fixture billing',now(),'["Former Fixture"]',''::tsvector);
+    `)
+    const {
+      getSubscriptionItem,
+      listSubscriptionBrowsePage,
+      listSubscriptionFacets,
+    } = await library()
+    const filter = (value: string) => ({
+      filters: [{ field: 'genre', value, mode: 'required' }],
+    })
+    const expected = {
+      id,
+      tagSource: 'artist',
+      tags: ['Foxtrot'],
+      libraryArtists: [
+        {
+          id: 'artist-dj',
+          name: 'Synthetic DJ',
+          matchedName: 'former fixture',
+        },
+      ],
+    }
+    try {
+      expect(await getSubscriptionItem(id)).toMatchObject(expected)
+      expect(
+        (await listSubscriptionBrowsePage(query(filter('Foxtrot')))).items,
+      ).toMatchObject([expected])
+      expect(
+        await listSubscriptionFacets({ library: 'mixes', q: 'Foxtrot' }),
+      ).toContainEqual({
+        field: 'genre',
+        value: 'Foxtrot',
+        count: 1,
+        label: 'Tags: Foxtrot',
+      })
+      await pool.query(`
+        insert into media_item(id,slug,title,media_type) values ('tagged-track','tagged-track','Fixture','track');
+        insert into library_track(media_item_id) values ('tagged-track');
+        insert into track_tag(media_item_id,tag_id,owner) values ('tagged-track','tag-deep-house','added');
+        insert into catalog_observation(id,target_kind,target_id,media_item_id,provider,operation,relationship_role,
+          subject_kind,subject_id,position) values ('fixture-slot','track','tagged-track','tagged-track','lotradio',
+          'station-feed','mix-track','subscription-item','lotradio.tag-fallback',1)
+      `)
+      expect(await getSubscriptionItem(id)).toMatchObject({
+        tagSource: 'track',
+        tags: ['Deep House'],
+      })
+      await pool.query(
+        'update subscription_item set description = $1 where id = $2',
+        ['Fixture', id],
+      )
+      expect(await getSubscriptionItem(id)).toMatchObject({
+        description: '',
+        tracklist: [{ title: 'Fixture' }],
+      })
+      await pool.query(
+        'update subscription_item set description = $1 where id = $2',
+        ['Session prose\n\nFixture', id],
+      )
+      expect(await getSubscriptionItem(id)).toMatchObject({
+        description: 'Session prose',
+        tracklist: [{ title: 'Fixture' }],
+      })
+      await pool.query(
+        'update subscription_item set description = $1 where id = $2',
+        ['Unlinked artist credit\nFixture', id],
+      )
+      expect(await getSubscriptionItem(id)).toMatchObject({
+        description: 'Unlinked artist credit',
+        tracklist: [{ title: 'Fixture' }],
+      })
+      expect((await list(filter('House'))).ids).toContain(id)
+      expect((await list(filter('Foxtrot'))).ids).not.toContain(id)
+      await pool.query('update subscription_item set tags = $1 where id = $2', [
+        '["Station genre"]',
+        id,
+      ])
+      expect(await getSubscriptionItem(id)).toMatchObject({
+        tags: ['Station genre'],
+      })
+      expect((await list(filter('House'))).ids).not.toContain(id)
+    } finally {
+      await pool.query(`delete from subscription_item where id = 'lotradio.tag-fallback';
+        delete from media_item where id = 'tagged-track';
+        delete from artist_provider_current_state where artist_id = 'artist-dj' and provider = 'lastfm';
+        delete from artist_provider_snapshot where id='fallback-profile';
+        delete from artist where id='former-fixture';
+        delete from tag where id='tag-foxtrot'`)
+    }
+  })
   it('maps a mix with its stored addresses, artists and recording', async () => {
     const { items } = await list({ size: 2 })
     expect(items[0]).toEqual({
@@ -590,7 +690,10 @@ describe('mix rows', () => {
       artworkUrl: 'https://media.example/night-shift-one.jpg',
       artists: ['Synthetic DJ'],
       audioUrl: 'https://audio.example/night-shift-one.mp3',
-      libraryArtists: [],
+      libraryArtists: [
+        { id: 'artist-show', name: 'night shift' },
+        { id: 'artist-dj', name: 'Synthetic DJ' },
+      ],
     })
     expect(items[1]).toMatchObject({
       durationSec: null,
@@ -990,7 +1093,12 @@ describe('artist mixes', () => {
       pageCount: 2,
       page: 1,
       size: 1,
-      items: [{ id: 'nts.night-shift-1', libraryArtists: [] }],
+      items: [
+        {
+          id: 'nts.night-shift-1',
+          libraryArtists: [{ id: 'artist-show' }, { id: 'artist-dj' }],
+        },
+      ],
     })
     expect(
       await listArtistMixes(

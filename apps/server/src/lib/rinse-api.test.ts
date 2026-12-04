@@ -4,6 +4,7 @@ import {
   RinseSchedulePageSchema,
   RinseShowPageSchema,
   createRinseAdapter,
+  readRinseEpisode,
 } from './rinse-api'
 import type {
   MixStationAdapter,
@@ -253,6 +254,61 @@ describe('rinse catalogue', () => {
     })
   })
 
+  it('uses visible show genres and a parenthetical lineup when the episode bills them', async () => {
+    const parent = show({
+      genreTag: [
+        { title: ' Bass ' },
+        { title: 'bass' },
+        { title: 'Jungle' },
+        { title: 'Hidden', isVisibleTag: false },
+      ],
+    })
+    const { request } = fakeRequest({
+      [`${API}/shows/night-example`]: {
+        entry: parent,
+        episodes: [
+          episode({
+            displayTitle:
+              'Live from Example Hall (DJ Alpha B2B DJ Beta B2B DJ Gamma)',
+            genreTag: [],
+            parentShow: [parent],
+          }),
+          episode({
+            id: '9008',
+            displayTitle: 'Live from Example Hall (first broadcast)',
+            genreTag: [{ title: 'House' }],
+            parentShow: [parent],
+          }),
+          episode({
+            id: '9009',
+            displayTitle: 'with DJ Alpha (DJ Beta B2B DJ Gamma)',
+            parentShow: [parent],
+          }),
+        ],
+      },
+    })
+    const page = await catalogue(adapter()).listShowEpisodes(
+      request,
+      { id: 'rinse.501', handle: 'night-example' },
+      null,
+      noneStored,
+    )
+    expect(page.entries[0]).toMatchObject({
+      artists: ['Night Example', 'DJ Alpha', 'DJ Beta', 'DJ Gamma'],
+      tags: ['Bass', 'Jungle'],
+    })
+    expect(page.entries[1]).toMatchObject({
+      artists: ['Night Example'],
+      tags: ['House'],
+    })
+    expect(page.entries[2]?.artists).toEqual([
+      'Night Example',
+      'DJ Alpha',
+      'DJ Beta',
+      'DJ Gamma',
+    ])
+  })
+
   it('returns an empty page for a removed show', async () => {
     const { request } = fakeRequest({})
     await expect(
@@ -263,6 +319,41 @@ describe('rinse catalogue', () => {
         noneStored,
       ),
     ).resolves.toEqual({ entries: [], next: null, total: 0 })
+  })
+})
+
+describe('rinse episode details', () => {
+  it('reads only the matching episode from its public page URL', async () => {
+    const slug = 'night-example-17-11-2026-2100'
+    const url = `https://www.rinse.fm/episodes/${slug}`
+    const endpoint = `${API}/episodes/${slug}`
+    const { request, calls } = fakeRequest({
+      [endpoint]: {
+        entry: episode({
+          genreTag: [],
+          extract: null,
+          description: '<p>Synthetic session.</p>',
+        }),
+      },
+    })
+    await expect(
+      readRinseEpisode(request, url, 'rinse.9001'),
+    ).resolves.toMatchObject({
+      artists: ['Night Example'],
+      description: 'Synthetic session.',
+      tags: ['Jungle'],
+    })
+    await expect(
+      readRinseEpisode(request, url, 'rinse.9002'),
+    ).resolves.toBeNull()
+    await expect(
+      readRinseEpisode(
+        request,
+        'https://example.test/episodes/' + slug,
+        'rinse.9001',
+      ),
+    ).resolves.toBeNull()
+    expect(calls).toEqual([endpoint, endpoint])
   })
 })
 

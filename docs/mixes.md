@@ -21,9 +21,11 @@ No station publishes an API for its archive. Each is read through the JSON its o
 | NTS           | The show pages in the site's sitemap                         | Each show's episodes, 12 per request; later syncs read the recently added list | The episode's SoundCloud or Mixcloud page            | Not given |
 | The Lot Radio | Taken from the sessions; there is no separate show catalogue | The site's index of archived sessions, 100 per request                         | The session's stream                                 | Stored    |
 
-- **Rinse FM.** A rebroadcast and an episode with no recording yet are not stored. The title follows the site's heading. Artists are the names the episode bills, with guests named after "with", "w/", "b2b" and similar in its title.
+- **Rinse FM.** A rebroadcast and an episode with no recording yet are not stored. The title follows the site's heading. Billing includes explicit guest and B2B credits, including paired performers in parentheses. Episodes without visible genre tags inherit the show's visible genres.
 - **NTS.** An episode's show name is the part of its name before " w/ ", and its artists the names after it. Episodes not yet broadcast are skipped. The recently added list serves about eleven days of episodes. NTS serves no listing past offset 996, so the shows come from the sitemap, which names each by its alias; a show's name, description and artwork arrive with its first page of episodes, and until then the show is listed under its alias. For the same reason a show's episode listing ends at its newest 1,008. The older episodes of a longer show are read from the sitemap, which lists every episode page: twelve at a time in alias order, each from its own page, skipping those already stored. An episode whose alias holds anything but letters, digits, dots, hyphens and underscores is skipped.
-- **The Lot Radio.** The index is read through the page's own server action, whose identifier changes each time the site is deployed. The sync finds it in the page's scripts, and finds it again when a page fails. A session's tracklist is stored as `Artist - Title` lines in its description, so a search finds a session by a track played in it. This station is read only by the server, not by a local worker transport.
+- **The Lot Radio.** The sync discovers the index action in the page's scripts and rediscovers it after a failed page. When the index omits the description for a newly broadcast session, the recent sync reads that session page through the station's request gate. These pages contain up to 20 sessions. The initial archive and older overlap entries use the index alone. The session description appears under **About**, and searches also cover the tracklist. Billing and genres come from station data. When the episode has no structured genres, the parser recognizes explicit genre lists in the session description before using show genres.
+
+For an existing Rinse or Lot Radio mix, **More actions → Refresh station metadata** rereads that episode. Its description, billing, tags and searchable text update together. The action retains the station response and preserves the listened date and playlist membership.
 
 ## Playback
 
@@ -72,15 +74,15 @@ The stations sync at the same time. In the hosted deployment each station has a 
 A mix stores the names the station bills, as text. No artist is created from them.
 
 - A billed name, or the show's name, that equals a library artist's name links to that artist. Names are compared ignoring case and surrounding spaces. Only artists with a visible album or track are linked.
-- Mix details list the billed artists. A linked name opens the artist; any other name filters Mixes by that name.
+- In the Mixes table, show tables and mix details, a unique match opens the artist page. Matching also recognizes a name kept after an artist merge. The Artist filter remains available for any billed name.
 - An artist with at least one such mix has a **Mixes** tab listing them, searchable and sortable. Artist details carry `mixCount`.
 - The link is made when the page is read, so an artist added later is linked without a new sync, and a renamed artist follows its new name.
 
-Two different artists with the same name both link. A name the station spells differently from the library does not link; the **Artist** filter still finds its mixes.
+An unmatched or ambiguous credit stays visible as text.
 
 ## Tags
 
-A mix's tags are the station's genre names, stored as text on the mix. They are not library tags and do not appear on the Tags pages.
+Mixes display the station's genre names first. A mix with no station genres uses visible Browse tags from its linked tracklist. If those also yield no tags, it uses the visible tags of uniquely matched billed or show artists. Mix details label the inherited set **Track tags** or **Artist tags**. The Tags filter and autocomplete use the same precedence, and a later change to a library tag appears without a station sync.
 
 The **Tags** filter in Mixes reads the [album tag hierarchy](tag-hierarchy.md): a filter on a tag matches mixes carrying that tag or any visible album tag beneath it, compared by normalized name. A filter on `Techno` finds a mix tagged only `Dub Techno` when `Dub Techno` sits under `Techno` in Albums. A station tag with no album tag of the same name matches only itself. Mixes never change the hierarchy.
 
@@ -118,10 +120,11 @@ Mixes are served by the Subscriptions endpoints with `library=mixes`; without it
 | `GET /api/v1/subscriptions/sources?library=mixes&type`                                                     | Stored shows with their mix counts; `type` is one station.                                               |
 | `GET /api/v1/subscriptions/:id`                                                                            | One mix, with `artists`, `audioUrl` and the `libraryArtists` its names match.                            |
 | `PATCH /api/v1/subscriptions/:id`                                                                          | Sets or clears the listened date (`watchedAt`).                                                          |
+| `POST /api/v1/subscriptions/:id/refresh-metadata`                                                          | Refreshes one Rinse or Lot Radio episode from its saved station URL. Requires the signed-in owner.       |
 | `GET` and `POST /api/v1/subscriptions/sync/:provider`, `PUT /api/v1/subscriptions/sync/:provider/settings` | Sync status, start or resume a sync, and the schedule, for `rinse`, `nts` or `lotradio`.                 |
 | `GET /api/v1/artists/:id/mixes?q&sortBy&direction&page&size`                                               | The mixes that bill the artist or whose show carries the artist's name.                                  |
 
-A filter, range or sort that the selected library does not have, such as `artist` or `hasRecording` in Subscriptions, or `live` or `viewCount` in Mixes, is rejected with HTTP 422. Pages of mixes leave `libraryArtists` empty; it is filled when one mix is read.
+A filter, range or sort that the selected library does not have, such as `artist` or `hasRecording` in Subscriptions, or `live` or `viewCount` in Mixes, is rejected with HTTP 422. Mix pages and details include matched identities in `libraryArtists`.
 
 A show's ID is `<station>.<the station's identifier>`, as is a mix's.
 

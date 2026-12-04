@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   items: vi.fn(),
   item: vi.fn(),
   watched: vi.fn(),
+  refresh: vi.fn(),
   facets: vi.fn(),
   sources: vi.fn(),
   source: vi.fn(),
@@ -16,10 +17,17 @@ const mocks = vi.hoisted(() => ({
   schedule: vi.fn(),
 }))
 vi.mock('@/env', () => ({
-  env: { TRUSTED_ORIGINS: ['http://localhost:3001'], NODE_ENV: 'test' },
+  env: {
+    TRUSTED_ORIGINS: ['http://localhost:3001'],
+    NODE_ENV: 'test',
+    OWNER_EMAIL: 'owner@example.com',
+  },
 }))
 vi.mock('@/lib/db', () => ({ db: {} }))
 vi.mock('@/lib/auth', () => ({ auth: { api: { getSession: mocks.session } } }))
+vi.mock('@/services/refresh-mix-metadata', () => ({
+  refreshMixMetadata: mocks.refresh,
+}))
 vi.mock('@/services/subscription-library', () => ({
   listSubscriptionItems: mocks.items,
   getSubscriptionItem: mocks.item,
@@ -108,6 +116,7 @@ describe('subscriptions API', () => {
       ['GET', `/${EPISODE}`, undefined],
       ['GET', `/${MIX}`, undefined],
       ['PATCH', `/${MIX}`, { watchedAt: null }],
+      ['POST', '/rinse.synthetic/refresh-metadata', undefined],
       ['GET', '/sync/youtube', undefined],
       ['POST', '/sync/youtube', {}],
       ['PUT', '/sync/youtube/settings', { schedule: 'daily' }],
@@ -383,6 +392,42 @@ describe('subscriptions API', () => {
     mocks.watched.mockResolvedValue({ id: MIX, watchedAt })
     expect((await send('PATCH', `/${MIX}`, { watchedAt })).status).toBe(200)
     expect(mocks.watched).toHaveBeenCalledWith(MIX, { watchedAt })
+  })
+
+  it('only refreshes a supported stored mix through an owner action', async () => {
+    const id = 'rinse.synthetic'
+    const path = `/${id}/refresh-metadata`
+    expect((await send('GET', path)).status).toBe(404)
+    expect((await send('POST', `/${MIX}/refresh-metadata`)).status).toBe(422)
+    expect(
+      (await send('POST', `/rinse.bad%2Fid/refresh-metadata`)).status,
+    ).toBe(422)
+    expect(
+      (await send('POST', path, undefined, 'https://elsewhere.invalid')).status,
+    ).toBe(403)
+    mocks.session.mockResolvedValueOnce({
+      user: { id: 'user-2', email: 'guest@example.com', role: 'member' },
+      session: { id: 'session-2', userId: 'user-2' },
+    })
+    expect((await send('POST', path)).status).toBe(403)
+    expect(mocks.refresh).not.toHaveBeenCalled()
+
+    mocks.refresh.mockResolvedValueOnce({ jobId: 'fixture-job', updated: true })
+    const response = await send('POST', path)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      data: { jobId: 'fixture-job', updated: true },
+    })
+    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith(id)
+  })
+
+  it('returns an item miss or provider cooldown from a refresh', async () => {
+    const path = '/lotradio.synthetic/refresh-metadata'
+    const statuses: Array<404 | 429> = [404, 429]
+    for (const statusCode of statuses) {
+      mocks.refresh.mockRejectedValueOnce(new ServerError({ statusCode }))
+      expect((await send('POST', path)).status).toBe(statusCode)
+    }
   })
 
   it('answers 404 for an item outside the library', async () => {

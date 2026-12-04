@@ -9,6 +9,10 @@ import type { ProviderTaskReplayStep } from './provider-task-replay'
 
 const date = z.string().datetime()
 const page = z.string().max(1024).nullable()
+const feedPage = z.union([
+  page,
+  z.string().regex(/^recent-details:[a-zA-Z0-9+/=.:~_-]{1,1024}$/),
+])
 const handle = z.string().min(1).max(300)
 const args = z.discriminatedUnion('operation', [
   z.object({
@@ -30,10 +34,11 @@ const args = z.discriminatedUnion('operation', [
     args: z
       .object({
         at: date,
-        page,
+        page: feedPage,
         mode: z.enum(['archive', 'recent']),
         since: date.nullable(),
         action: z.string().regex(lotRadioActionId).nullable(),
+        lotRadioEpisodeDetails: z.literal(true).optional(),
       })
       .strict(),
   }),
@@ -71,10 +76,15 @@ export async function replayMixStationSteps(
           : createLotRadioAdapter(
               now,
               step.operation === 'listFeed' ? step.args.action : null,
+              step.operation === 'listFeed' &&
+                step.args.lotRadioEpisodeDetails === true,
             )
 
     if (step.operation === 'listFeed') {
-      if (station !== 'lotradio' && step.args.action !== null)
+      if (
+        station !== 'lotradio' &&
+        (step.args.action !== null || step.args.lotRadioEpisodeDetails)
+      )
         throw new Error('Unexpected archive action for this station')
       results.push(
         await adapter.listFeed(

@@ -535,6 +535,11 @@ const mix = MixSubscriptionItemSchema.parse({
   url: 'https://www.rinse.fm/episodes/example-breakfast-2026-06-01',
   artworkUrl: 'https://images.example.test/mix.jpg',
   artists: ['Guest Selector', 'Library Artist'],
+  libraryArtists: [
+    { id: 'artist-1', name: 'Current Artist', matchedName: 'library artist' },
+    { id: 'artist-2', name: 'Guest Selector' },
+    { id: 'artist-3', name: 'guest selector' },
+  ],
   audioUrl: 'https://audio.example.test/mix.mp3',
 })
 
@@ -610,7 +615,12 @@ test('Mixes uses its own cache and its table defaults to Title, Show, Station, A
     new RegExp(`href="/mixes/shows/${mixShowId}">Example Breakfast</a>`),
   )
   assert.match(html, /title="Filter Station: Rinse FM"/)
-  assert.match(html, /title="Filter Artist: Guest Selector"/)
+  assert.match(
+    html,
+    /<a[^>]*href="\/artists\/artist-1"><span class="ds-pill-label">Library Artist<\/span><\/a>/,
+  )
+  assert.match(html, /<span class="ds-pill" title="Guest Selector">/)
+  assert.doesNotMatch(html, /Filter Artist:|href="\/artists\/artist-[23]"/)
   assert.match(html, /<td title="2026-06-01">2026-06-01<\/td>/)
   assert.match(html, /<td data-align="end" title="1:00:00">1:00:00<\/td>/)
   assert.match(html, /aria-label="Open details for Example Breakfast/)
@@ -723,7 +733,15 @@ test('mix details lead with Listened and link to library artists, the show, the 
   const read = {
     ...mix,
     watchedAt: WATCHED_AT,
-    libraryArtists: [{ id: 'artist-1', name: 'library artist' }],
+    tagSource: 'track',
+    tracklist: [
+      {
+        id: 'track-1',
+        title: 'First Track',
+        artist: 'Guest Selector',
+        position: 1,
+      },
+    ],
   }
   const html = render(
     <AppRouterContext.Provider value={router}>
@@ -746,13 +764,23 @@ test('mix details lead with Listened and link to library artists, the show, the 
     html,
     new RegExp(`href="/mixes/shows/${mixShowId}">Example Breakfast</a>`),
   )
-  // A billed name with a library artist opens it; any other name filters Mixes.
   assert.match(
     html,
-    /title="Open library artist" class="ds-pill" data-size="md" href="\/artists\/artist-1"><span class="ds-pill-label">Library Artist<\/span>/,
+    /title="Open Current Artist" class="ds-pill" data-size="md" href="\/artists\/artist-1"><span class="ds-pill-label">Library Artist<\/span>/,
   )
-  assert.match(html, /title="Filter Artist: Guest Selector"/)
+  assert.match(
+    html,
+    /<span class="ds-pill" data-size="md" title="Guest Selector">/,
+  )
+  assert.doesNotMatch(html, /Filter Artist:|href="\/artists\/artist-[23]"/)
+  assert.match(html, /<h3>Track tags<\/h3>/)
   assert.match(html, /title="Filter Tags: garage"/)
+  assert.match(html, /role="menuitem"[^>]*>Refresh station metadata<\/button>/)
+  assert.match(
+    html,
+    /<h3>Tracklist<\/h3>.*href="\/tracks\/track-1">First Track<\/a>/,
+  )
+  assert.match(html, /<h3>About<\/h3>/)
   assert.match(
     html,
     /First Track - Guest Selector\nSecond Track - Library Artist/,
@@ -811,13 +839,30 @@ test('mix details lead with Listened and link to library artists, the show, the 
         <SubscriptionItemDetails id={mix.id} library="mixes" />
       </MixPlaybackProvider>
     </AppRouterContext.Provider>,
-    [[['mixes', 'item', mix.id], { ...mix, audioUrl: null }]],
+    [[['mixes', 'item', mix.id], { ...mix, audioUrl: null, description: '' }]],
     '',
     `/mixes/${mix.id}`,
   )
   assert.doesNotMatch(withoutRecording, /Open recording/)
   assert.doesNotMatch(withoutRecording, /ds-detail-play/)
+  assert.doesNotMatch(withoutRecording, /<h3>About<\/h3>/)
+  assert.match(withoutRecording, /<h3>Tags<\/h3>/)
   assert.match(withoutRecording, /aria-pressed="false"[^>]*>Listened</)
+  const ntsMix = MixSubscriptionItemSchema.parse({
+    ...mix,
+    type: 'nts',
+    id: 'nts.example-breakfast-2026-06-01',
+    sourceId: 'nts.example-breakfast',
+  })
+  const nts = render(
+    <AppRouterContext.Provider value={router}>
+      <SubscriptionItemDetails id={ntsMix.id} library="mixes" />
+    </AppRouterContext.Provider>,
+    [[['mixes', 'item', ntsMix.id], ntsMix]],
+    '',
+    `/mixes/${ntsMix.id}`,
+  )
+  assert.doesNotMatch(nts, /Refresh station metadata/)
 })
 
 test('the shows list is the channels table for Mixes with stations and stored mixes', async () => {

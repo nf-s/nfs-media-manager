@@ -6,6 +6,7 @@ import {
   createProviderResponseReplay,
 } from './provider-response-history'
 import { mixStationCapturePolicy } from './mix-station-archive'
+import { readLotRadioEpisodeMetadata } from './lotradio-api'
 import type { StationRequest } from './mix-station'
 import { replayMixStationSteps } from '@/services/mix-station-replay'
 import type { ProviderTaskReplayStep } from '@/services/provider-task-replay'
@@ -56,7 +57,191 @@ const feed: ProviderTaskReplayStep = {
   args: { at, page: null, mode: 'archive', since: null, action: null },
 }
 
+function lotSessionPage(description: string) {
+  const richText = {
+    json: {
+      nodeType: 'document',
+      content: [
+        {
+          nodeType: 'paragraph',
+          content: [{ nodeType: 'text', value: description }],
+        },
+      ],
+    },
+  }
+  const element = (type: string, props: Record<string, unknown>) => [
+    '$',
+    type,
+    null,
+    props,
+  ]
+  const unrelatedArtist = element('$L3', {
+    href: '/artists/unrelated',
+    children: 'View artist: Unrelated Artist',
+  })
+  const contents = element('div', {
+    children: [
+      element('header', {
+        children: element('h1', { children: 'Synthetic session' }),
+      }),
+      element('div', {
+        children: [
+          element('h2', { children: 'The session' }),
+          element('$L2', { text: richText }),
+        ],
+      }),
+      element('ul', {
+        children: element('li', {
+          children: element('$L3', {
+            href: '/artists/fixture-guest',
+            children: [
+              'View artist',
+              element('span', { children: [': ', 'Fixture Guest'] }),
+            ],
+          }),
+        }),
+      }),
+      unrelatedArtist,
+    ],
+  })
+  const frames = `f:${JSON.stringify(contents)}\n`
+  return new Response(
+    `<script>self.__next_f.push(${JSON.stringify([1, frames])})</script><script>accountFixture</script>`,
+    { headers: { 'content-type': 'text/html' } },
+  )
+}
+
 describe('station provider archives and offline replay', () => {
+  it('retains only the Lot Radio session evidence and reconstructs its metadata offline', async () => {
+    const url = `${lot}/shows/synthetic-show/synthetic-session`
+    const description =
+      'A synthetic broadcast Electronica, Downtempo, Techno, Acid'
+    const recorded = fixture('lotradio', [lotSessionPage(description)])
+    const expected = {
+      description,
+      artists: ['Fixture Guest'],
+      tags: ['Electronica', 'Downtempo', 'Techno', 'Acid'],
+    }
+    await expect(
+      readLotRadioEpisodeMetadata(recorded.request, url),
+    ).resolves.toEqual(expected)
+    expect(recorded.captures[0]?.response.body).toEqual({
+      state: 'captured',
+      text: JSON.stringify({ description, artists: ['Fixture Guest'] }),
+      redacted: true,
+      retainedRepresentation: 'station-episode-data',
+    })
+    const replay = recorded.replay()
+    await expect(
+      readLotRadioEpisodeMetadata(replay.requestFor('task'), url),
+    ).resolves.toEqual(expected)
+    replay.assertComplete()
+    expect(recorded.request).toHaveBeenCalledTimes(1)
+    await expect(
+      readLotRadioEpisodeMetadata(
+        recorded.request,
+        'https://example.test/shows/synthetic-show/synthetic-session',
+      ),
+    ).resolves.toBeNull()
+    expect(recorded.request).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([true, false])(
+    'replays recent Lot Radio responses with episode detail option %s',
+    async (details) => {
+      const description = 'A synthetic broadcast Dub, Reggae'
+      const show = {
+        sys: { id: 'fixture-show' },
+        name: 'Fixture show',
+        slug: 'fixture-show',
+      }
+      const items = [
+        {
+          sys: { id: 'found' },
+          slug: 'found',
+          date: '2025-12-12T12:00:00Z',
+          show,
+          tracklist: [{ artist: 'Synthetic Band', title: 'Synthetic track' }],
+        },
+        {
+          sys: { id: 'missing' },
+          slug: 'missing',
+          date: '2025-12-12T11:00:00Z',
+          show,
+        },
+      ]
+      const step = {
+        operation: 'listFeed',
+        args: {
+          at,
+          page: null,
+          mode: 'recent',
+          since: '2025-12-11T00:00:00Z',
+          action,
+          ...(details ? { lotRadioEpisodeDetails: true } : {}),
+        },
+      }
+      const index = new Response(
+        `3:${JSON.stringify({ items, pages: { next: 'cursor-2' } })}\n`,
+        {
+          headers: { 'content-type': 'text/x-component' },
+        },
+      )
+      const recorded = fixture(
+        'lotradio',
+        details
+          ? [
+              index,
+              lotSessionPage(description),
+              new Response('<main>No session prose</main>', {
+                headers: { 'content-type': 'text/html' },
+              }),
+            ]
+          : [index],
+      )
+      const projected = await replayMixStationSteps(
+        'lotradio',
+        [step],
+        recorded.request,
+      )
+      expect(projected).toMatchObject([
+        {
+          next: details ? 'recent-details:cursor-2' : 'cursor-2',
+          entries: [
+            {
+              episode: details
+                ? {
+                    id: 'lotradio.found',
+                    sessionDescription: description,
+                    description: `${description}\n\nSynthetic Band - Synthetic track`,
+                    artists: ['Fixture Guest'],
+                    tags: ['Dub', 'Reggae'],
+                  }
+                : {
+                    id: 'lotradio.found',
+                    description: 'Synthetic Band - Synthetic track',
+                    artists: [],
+                    tags: [],
+                  },
+            },
+            { episode: { id: 'lotradio.missing', description: '' } },
+          ],
+        },
+      ])
+      expect(recorded.captures).toHaveLength(details ? 3 : 1)
+      if (details)
+        expect(recorded.captures[2]?.response.body).toMatchObject({
+          state: 'captured',
+          text: 'null',
+        })
+      const replay = recorded.replay()
+      await expect(
+        replayMixStationSteps('lotradio', [step], replay.requestFor('task')),
+      ).resolves.toEqual(projected)
+      replay.assertComplete()
+    },
+  )
+
   it('retains a full Rinse JSON page and an unknown exact long numeric value', async () => {
     const text = '{ "entries": [], "futureIdentifier": 9007199254740993123 }'
     const recorded = fixture('rinse', [

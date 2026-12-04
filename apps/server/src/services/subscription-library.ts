@@ -47,10 +47,12 @@ import {
 import { rangeCondition } from '@/lib/browse-range'
 import { db } from '@/lib/db'
 import { createDatabaseReadCache } from '@/lib/database-read-cache'
+import { lotRadioAbout, lotRadioTracklistText } from '@/lib/mix-description'
 import { ServerError } from '@/lib/error'
 import { catalogScopeCondition } from './catalog-scope'
-import { visibleArtist } from './entity-relationships'
 import { inLibraryPlaylist } from './library-playlist-entries'
+import { inheritedMixTags, mixPageMetadata } from './mix-library-metadata'
+import { storedMixEpisodeMetadata } from './stored-mix-episode-metadata'
 import { matchingTagNames } from './music-tags'
 import { normalizedTagSql, normalizeTagName } from './tag-state'
 
@@ -178,6 +180,17 @@ const ItemRowsSchema = z.array(
     title: z.string(),
     description: z.string(),
     tags: z.array(z.string()),
+    library_artists: z
+      .array(
+        z.object({
+          id: z.string(),
+          name: z.string(),
+          matchedName: z.string().optional(),
+        }),
+      )
+      .nullish(),
+    inherited_tags: z.array(z.string()).nullish(),
+    tag_source: z.enum(['track', 'artist']).nullish(),
     published: z.coerce.number(),
     published_precision: SubscriptionPublishedPrecisionSchema.catch('time'),
     duration_sec: z.coerce.number(),
@@ -288,11 +301,26 @@ async function subscriptionSearchQueries(search: SubscriptionItemSearch) {
     i.audio_url, extract(epoch from i.watched_at)::float8 as watched`
   const order = sql`order by ${search.order(ranked)}, i.id`
   const count = sql`select count(*) as total ${candidateIds ? sql`from matching_ids` : members}`
+  const withMixes = search.library !== 'subscriptions'
+  const displayColumns = withMixes
+    ? sql`${columns}, mix.artists as library_artists,
+    mix.labels as inherited_tags, mix.source as tag_source`
+    : columns
+  const pageRows = sql`matched_page join subscription_item i on i.id = matched_page.id
+    join subscription_source s on s.id = i.source_id
+    ${withMixes ? sql`left join (${mixPageMetadata(sql`matched_page`)}) mix on mix.id = i.id` : sql``}`
+  function pageCtes(size: number) {
+    return sql`with ${candidateIds ? sql`${matchingIds},` : sql``} matched_page as materialized (
+      select i.id ${pageMembers} ${order} limit ${size} offset ${offset}
+    )`
+  }
   async function readPage(size: number) {
     const prefix = candidateIds ? sql`with ${matchingIds}` : sql``
-    const result =
-      await db.execute(sql`${prefix} select ${columns} ${pageMembers} ${order}
-      limit ${size} offset ${offset}`)
+    const result = await db.execute(
+      withMixes
+        ? sql`${pageCtes(size)} select ${displayColumns} from ${pageRows} ${order}`
+        : sql`${prefix} select ${columns} ${pageMembers} ${order} limit ${size} offset ${offset}`,
+    )
     return ItemRowsSchema.parse(result.rows)
   }
   /** The IDs of a page in its order, without the display columns. */
@@ -305,16 +333,9 @@ async function subscriptionSearchQueries(search: SubscriptionItemSearch) {
   async function readPageWithCount() {
     // Count and page share a snapshot. The count reads no display payload and
     // still returns a row when the requested page has no matches.
-    const prefix = candidateIds ? sql`${matchingIds},` : sql``
-    const result =
-      await db.execute(sql`with ${prefix} matched_page as materialized (
-        select i.id ${pageMembers} ${order} limit ${search.size} offset ${offset}
-      )
-      select ${columns}, totals.total from (${count}) totals
-      left join (
-        matched_page join subscription_item i on i.id = matched_page.id
-        join subscription_source s on s.id = i.source_id
-      ) on true
+    const result = await db.execute(sql`${pageCtes(search.size)}
+      select ${displayColumns}, totals.total from (${count}) totals
+      left join (${pageRows}) on true
       ${order}`)
     return {
       rows: ItemRowsSchema.parse(result.rows.filter((row) => row.id !== null)),
@@ -329,12 +350,7 @@ async function subscriptionSearchQueries(search: SubscriptionItemSearch) {
   return { members, readPage, readIds, readCount, readPageWithCount }
 }
 
-type LibraryArtist = { id: string; name: string }
-
-function subscriptionItem(
-  row: SubscriptionItemRow,
-  libraryArtists: LibraryArtist[] = [],
-): SubscriptionItem {
+function subscriptionItem(row: SubscriptionItemRow): SubscriptionItem {
   const shared = {
     inLibrary: row.in_library,
     id: row.id,
@@ -371,7 +387,9 @@ function subscriptionItem(
     artworkUrl: row.artwork_url,
     artists: row.artists,
     audioUrl: row.audio_url,
-    libraryArtists,
+    tags: row.inherited_tags ?? row.tags,
+    ...(row.tag_source ? { tagSource: row.tag_source } : {}),
+    libraryArtists: row.library_artists ?? [],
   })
 }
 
@@ -416,11 +434,13 @@ function filterMatch(filter: BrowseFilter, library: SubscriptionLibrary) {
   if (!field.success || !subscriptionLibraryHasTextFilter(library, field.data))
     throw new ServerError({ statusCode: 422, message: 'Unknown text filter' })
   const value = sql`lower(${filter.value}::text)`
-  if (field.data === 'genre' && library === 'mixes')
-    return sql`exists (select 1 from jsonb_array_elements_text(i.tags) tag(value)
-      where ${normalizedTagSql(sql`tag.value`)} in (
-        ${matchingTagNames(normalizeTagName(filter.value), 'album')}
-      ))`
+  if (field.data === 'genre' && library === 'mixes') {
+    const wanted = matchingTagNames(normalizeTagName(filter.value), 'album')
+    return sql`(exists (select 1 from jsonb_array_elements_text(i.tags) tag(value)
+      where ${normalizedTagSql(sql`tag.value`)} in (${wanted}))
+      or i.id in (select inherited.id from (${inheritedMixTags()}) inherited
+        where ${normalizedTagSql(sql`inherited.name`)} in (${wanted})))`
+  }
   if (field.data === 'genre')
     return sql`exists (select 1 from jsonb_array_elements_text(i.tags) tag(value) where lower(tag.value) = ${value})`
   if (field.data === 'artist')
@@ -794,10 +814,6 @@ export async function subscriptionBrowseCounts(query: SubscriptionItemQuery) {
   return { totalCount, unfilteredCount: unfiltered?.totalCount ?? totalCount }
 }
 
-const LibraryArtistRowsSchema = z.array(
-  z.object({ id: z.string(), name: z.string() }),
-)
-
 const MixTrackRowsSchema = z.array(
   z.object({
     id: z.string(),
@@ -826,27 +842,6 @@ async function mixTracklist(id: string) {
 }
 
 /**
- * Library artists, with albums or tracks to show, whose name equals one of
- * the names ignoring case and surrounding spaces. Reads only; no artist is
- * created for a station's names.
- */
-async function libraryArtistsNamed(names: string[]) {
-  const keys = [...new Set(names.map((name) => name.trim()))].filter(Boolean)
-  if (!keys.length) return []
-  return LibraryArtistRowsSchema.parse(
-    (
-      await db.execute(sql`
-        select artist.id, artist.name from artist
-        where ${nameKey(sql`artist.name`)} in (${sql.join(
-          keys.map((key) => nameKey(sql`${key}::text`)),
-          sql`, `,
-        )}) and ${visibleArtist}
-        order by lower(artist.name), artist.id`)
-    ).rows,
-  )
-}
-
-/**
  * One stored item of a subscribed source, of either library, for a link to a
  * row outside the loaded pages. A mix carries the library artists named by
  * its billed artists or its show.
@@ -863,13 +858,23 @@ export async function getSubscriptionItem(id: string) {
   const [row] = await readPage(1)
   if (!row) return null
   if (subscriptionLibraryOf(row.type) !== 'mixes') return subscriptionItem(row)
-  const [artists, tracklist] = await Promise.all([
-    libraryArtistsNamed([...row.artists, row.source_title]),
-    row.type === 'lotradio' ? mixTracklist(id) : [],
+  if (row.type !== 'lotradio') return subscriptionItem(row)
+  const [tracklist, metadata] = await Promise.all([
+    mixTracklist(id),
+    storedMixEpisodeMetadata(db, [id]),
   ])
   return SubscriptionItemSchema.parse({
-    ...subscriptionItem(row, artists),
-    ...(tracklist.length ? { tracklist } : {}),
+    ...subscriptionItem(row),
+    ...(tracklist.length
+      ? {
+          tracklist,
+          description: lotRadioAbout(
+            row.description,
+            lotRadioTracklistText(tracklist),
+            metadata.get(id)?.description,
+          ),
+        }
+      : {}),
   })
 }
 
@@ -1037,7 +1042,10 @@ async function queryFacets(query: SubscriptionFacetQuery) {
       )
       .map((word) => sql`value ilike ${`%${word.replace(/[\\%_]/g, '\\$&')}%`}`)
     const search = matches.length ? sql`and ${and(...matches)}` : sql``
-    const values = textArrays[key]
+    const mixGenres = key === 'genre' && query.library === 'mixes'
+    const values = mixGenres
+      ? sql`jsonb_array_elements_text(coalesce(fallback.tags, i.tags))`
+      : textArrays[key]
     // Broad array facets deduplicate within each item, so their library-wide
     // aggregate can count rows. Selective facets filter before deduplicating.
     const arrayValues = values
@@ -1055,7 +1063,14 @@ async function queryFacets(query: SubscriptionFacetQuery) {
         ${count}::int as count
       from (select i.id, ${textValues[key]} as value
         from subscription_item i
-        join subscription_source s on s.id = i.source_id ${arrayValues}
+        join subscription_source s on s.id = i.source_id
+        ${
+          mixGenres
+            ? sql`left join (select id, jsonb_agg(name) as tags
+          from (${inheritedMixTags()}) inherited group by id) fallback on fallback.id = i.id`
+            : sql``
+        }
+        ${arrayValues}
         where ${catalogScopeCondition(sql`i.id`, subscriptionItemMembership, query, 'subscription-item')}
           and ${inSubscriptionLibrary(sql`i.type`, query.library)}) values_for_field
       where value is not null and value <> '' ${search}

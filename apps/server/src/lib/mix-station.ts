@@ -25,6 +25,19 @@ export type StationEpisode = {
   id: string
   title: string
   description: string
+  /** The Lot Radio's prose, when supplied separately from its tracklist. */
+  sessionDescription?: string
+  /** The Lot Radio's episode and show lists, before metadata fallback. */
+  lotRadioEpisodeFields?: {
+    tags: string[]
+    artists: string[]
+    showTags: string[]
+    showArtists: string[]
+    tagsOmitted?: true
+    artistsOmitted?: true
+  }
+  /** Names from The Lot Radio's episode prose or detail page. */
+  lotRadioDetailFields?: { tags: string[]; artists?: string[] }
   /** The episode's page on the station's site. */
   url: string
   /** The recording: a file, a stream, or its SoundCloud or Mixcloud page. */
@@ -126,6 +139,7 @@ export interface MixStationAdapter {
     mode: 'archive' | 'recent',
     page: string | null,
     since: Date | null,
+    asOf?: Date,
   ) => Promise<StationFeedPage>
   /** The full details of a show the feed named only partially. */
   getShow:

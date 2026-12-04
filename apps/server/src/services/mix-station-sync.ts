@@ -14,6 +14,7 @@ import {
 import { db } from '@/lib/db'
 import { createStableId } from '@/lib/media-utils'
 import { ServerError } from '@/lib/error'
+import { replaceMixDescription } from '@/lib/mix-description'
 import type {
   MixStationAdapter,
   StationEpisode,
@@ -49,6 +50,12 @@ import {
 import { validateMixStationStep } from './mix-station-replay'
 import { subscriptionSearchVector } from './subscription-library'
 import {
+  storedLotRadioDetailFields,
+  storedLotRadioEpisodeFields,
+  storedMixEpisodeMetadata,
+} from './stored-mix-episode-metadata'
+import {
+  observeLotRadioEpisodeDetails,
   observeStationEpisodes,
   observeSubscriptionPage,
   subscriptionResponseOrigin,
@@ -350,7 +357,7 @@ async function upsertEpisodes(
   station: MixStation,
   episodes: { show: { id: string; title: string }; episode: StationEpisode }[],
 ) {
-  if (!episodes.length) return { added: 0, known: 0 }
+  if (!episodes.length) return { added: 0, known: 0, episodes }
   const ids = episodes.map(({ episode }) => episode.id)
   const known = await tx
     .select({ id: subscriptionItem.id })
@@ -361,10 +368,85 @@ async function upsertEpisodes(
         inArray(subscriptionItem.id, ids),
       ),
     )
+    .orderBy(subscriptionItem.id)
+    .for('update')
+  const knownIds = known.map(({ id }) => id)
+  const storedDetails = await storedMixEpisodeMetadata(
+    tx,
+    station === 'nts' ? [] : knownIds,
+  )
+  const storedLotRadioDetails = await storedLotRadioDetailFields(
+    tx,
+    station === 'lotradio' ? knownIds : [],
+  )
+  const knownSet = new Set(knownIds)
+  const missingStructuredLists = episodes.flatMap(({ episode }) => {
+    const fields = episode.lotRadioEpisodeFields
+    return knownSet.has(episode.id) &&
+      (fields?.tagsOmitted || fields?.artistsOmitted)
+      ? [episode.id]
+      : []
+  })
+  const previousIndex = await storedLotRadioEpisodeFields(
+    tx,
+    missingStructuredLists,
+  )
+  const updates = episodes.map(({ show, episode }) => {
+    const previous = storedDetails.get(episode.id)
+    const indexed = episode.lotRadioEpisodeFields
+    if (indexed) {
+      const latest = episode.lotRadioDetailFields
+      const retained = storedLotRadioDetails.get(episode.id) ?? previous
+      const earlier = previousIndex.get(episode.id)
+      const structuredTags = indexed.tagsOmitted ? earlier?.tags : indexed.tags
+      const structuredArtists = indexed.artistsOmitted
+        ? earlier?.artists
+        : indexed.artists
+      const description =
+        previous && !episode.sessionDescription
+          ? replaceMixDescription(
+              previous.description,
+              episode.description,
+              null,
+            )
+          : episode.description
+      return {
+        show,
+        episode: {
+          ...episode,
+          description,
+          tags:
+            [
+              structuredTags,
+              latest?.tags,
+              retained?.tags,
+              indexed.showTags,
+            ].find((names) => names?.length) ?? [],
+          artists:
+            [
+              structuredArtists,
+              latest?.artists,
+              retained?.artists,
+              indexed.showArtists,
+            ].find((names) => names?.length) ?? [],
+        },
+      }
+    }
+    if (station !== 'rinse' || !previous) return { show, episode }
+    return {
+      show,
+      episode: {
+        ...episode,
+        description: episode.description || previous.description,
+        tags: episode.tags.length ? episode.tags : previous.tags,
+        artists: episode.artists.length ? episode.artists : previous.artists,
+      },
+    }
+  })
   await tx
     .insert(subscriptionItem)
     .values(
-      episodes.map(({ show, episode }) => ({
+      updates.map(({ show, episode }) => ({
         id: episode.id,
         sourceId: show.id,
         type: station,
@@ -407,7 +489,11 @@ async function upsertEpisodes(
       },
       setWhere: eq(subscriptionItem.type, station),
     })
-  return { added: ids.length - known.length, known: known.length }
+  return {
+    added: ids.length - known.length,
+    known: known.length,
+    episodes: updates,
+  }
 }
 
 /** Which of the given mixes the station's library holds. */
@@ -578,7 +664,11 @@ async function syncShowEpisodesPage(
     const current = await ownedRun(tx, station, token, run)
     if (!current) return 'lost'
     if (details) await upsertShows(tx, station, run, [details])
-    const { added, known } = await upsertEpisodes(tx, station, episodes)
+    const {
+      added,
+      known,
+      episodes: storedEpisodes,
+    } = await upsertEpisodes(tx, station, episodes)
     const origin = await subscriptionResponseOrigin(tx, {
       provider: station,
       operation: 'station-episodes',
@@ -588,7 +678,7 @@ async function syncShowEpisodesPage(
       ),
       jobId: context.jobId,
     })
-    await observeStationEpisodes(tx, episodes, origin)
+    await observeStationEpisodes(tx, storedEpisodes, origin)
     const stop = show.historyComplete && known > 0
     if (page.next !== null && !stop) {
       await tx
@@ -719,7 +809,7 @@ async function syncFeedPage(
           )
       ).map((row) => [row.id, row.title]),
     )
-    const { added } = await upsertEpisodes(
+    const { added, episodes: storedEpisodes } = await upsertEpisodes(
       tx,
       station,
       episodes.map((entry) => ({
@@ -751,7 +841,9 @@ async function syncFeedPage(
       [...new Set(page.entries.map((entry) => entry.show.id))],
       origin,
     )
-    await observeStationEpisodes(tx, page.entries, origin)
+    await observeStationEpisodes(tx, storedEpisodes, origin)
+    if (station === 'lotradio' && mode === 'recent')
+      await observeLotRadioEpisodeDetails(tx, page.entries, context.jobId)
     // A feed has no show total: the run counts the pages it has read.
     const progress = {
       phase: 'items',
@@ -823,17 +915,21 @@ function recordStationAdapter(
         return getShow(request, handle)
       }),
     async listFeed(request, mode, page, since) {
+      const asOf = new Date()
       await record({
         operation: 'listFeed',
         args: {
-          at: at(),
+          at: asOf.toISOString(),
           mode,
           page,
           since: since?.toISOString() ?? null,
           action: adapter.archiveAction?.() ?? null,
+          ...(station === 'lotradio' && mode === 'recent' && since !== null
+            ? { lotRadioEpisodeDetails: true }
+            : {}),
         },
       })
-      return adapter.listFeed(request, mode, page, since)
+      return adapter.listFeed(request, mode, page, since, asOf)
     },
   }
 }

@@ -63,6 +63,8 @@ export const discoverySourceLabels = new Map([
   ['station-feed', 'Station feed'],
   ['station-show-detail', 'Station show details'],
   ['station-episode-response', 'Station episode details'],
+  ['mix-metadata-refresh', 'Station metadata refresh'],
+  ['mix-metadata-refresh-failed', 'Station metadata refresh failed'],
   ['stored-short', 'Saved Shorts listing'],
   ['stored-subscription-source', 'Saved subscription source'],
   ['stored-subscription-item', 'Saved subscription item'],

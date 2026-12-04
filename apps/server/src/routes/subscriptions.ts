@@ -12,6 +12,8 @@ import {
   MatchDiagnosticsQuerySchema,
 } from '@repo/schemas/match-diagnostics'
 import {
+  RefreshMixMetadataParamsSchema,
+  RefreshMixMetadataResultSchema,
   SubscriptionFacetQuerySchema,
   SubscriptionFilterOptionSchema,
   SubscriptionItemPageSchema,
@@ -41,6 +43,7 @@ import {
 } from '@/lib/openapi'
 import { generateJsonResponse } from '@/lib/response'
 import { authMiddleware } from '@/middlewares/auth'
+import { refreshMixMetadata } from '@/services/refresh-mix-metadata'
 import {
   subscriptionBrowseCounts,
   getSubscriptionItem,
@@ -355,6 +358,36 @@ app.openapi(
         userId(c),
         c.req.valid('json').schedule,
       ),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/:id/refresh-metadata',
+    middleware: [authMiddleware({ sessionOnly: true }), sameOrigin],
+    request: { params: RefreshMixMetadataParamsSchema },
+    responses: {
+      200: json(
+        'Refresh one saved mix from its station',
+        RefreshMixMetadataResultSchema,
+      ),
+      401: jsonErrorResponse('Unauthorized'),
+      403: jsonErrorResponse(
+        'Owner browser session or trusted origin required',
+      ),
+      404: jsonErrorResponse('Saved mix not found'),
+      409: jsonErrorResponse('The mix changed during the refresh'),
+      422: validationErrorResponse,
+      429: jsonErrorResponse('The station is cooling down or halted'),
+      502: jsonErrorResponse('The station did not return verified metadata'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await refreshMixMetadata(c.req.valid('param').id),
       200,
     ),
 )

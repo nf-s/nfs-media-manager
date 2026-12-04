@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm'
+import { and, desc, eq, inArray } from 'drizzle-orm'
 import type { db } from '@/lib/db'
 import {
   SpotifyEpisodesPageSchema,
@@ -94,7 +94,24 @@ export async function observeStationEpisodes(
         subjectId: show.id,
         relationshipRole: 'episode-of',
         position: position + 1,
-        details: { publishedAt: episode.publishedAt.toISOString() },
+        details: {
+          publishedAt: episode.publishedAt.toISOString(),
+          ...(episode.lotRadioEpisodeFields
+            ? { lotRadioEpisodeFields: episode.lotRadioEpisodeFields }
+            : {}),
+          ...(episode.lotRadioDetailFields
+            ? { lotRadioDetailFields: episode.lotRadioDetailFields }
+            : {}),
+          ...(episode.sessionDescription
+            ? {
+                episodeMetadata: {
+                  description: episode.sessionDescription,
+                  tags: episode.tags,
+                  artists: episode.artists,
+                },
+              }
+            : {}),
+        },
       },
     })),
   )
@@ -142,6 +159,53 @@ export async function observeStationEpisodes(
         },
       )
   }
+}
+
+/** The detail response supplies the prose and can supplement the station's billing or genre labels. */
+export async function observeLotRadioEpisodeDetails(
+  tx: Transaction,
+  entries: { episode: StationEpisode }[],
+  jobId: string | undefined,
+) {
+  if (!jobId || !entries.length) return
+  const byUrl = new Map(entries.map(({ episode }) => [episode.url, episode.id]))
+  const responses = await tx
+    .select({
+      id: providerResponse.id,
+      requestUrl: providerResponse.requestUrl,
+      receivedAt: providerResponse.receivedAt,
+    })
+    .from(providerResponse)
+    .where(
+      and(
+        eq(providerResponse.jobId, jobId),
+        eq(providerResponse.provider, 'lotradio'),
+        inArray(providerResponse.requestUrl, [...byUrl.keys()]),
+      ),
+    )
+  await observeCatalogOccurrences(
+    tx,
+    responses.flatMap((response) => {
+      const id = response.requestUrl
+        ? byUrl.get(response.requestUrl)
+        : undefined
+      return id
+        ? [
+            {
+              target: { kind: 'subscription-item', id },
+              origin: {
+                provider: 'lotradio',
+                operation: 'station-episode-detail',
+                occurrenceKey: response.id,
+                jobId,
+                responseId: response.id,
+                observedAt: response.receivedAt ?? undefined,
+              },
+            },
+          ]
+        : []
+    }),
+  )
 }
 
 const youtubeApi = 'https://www.googleapis.com/youtube/v3/'

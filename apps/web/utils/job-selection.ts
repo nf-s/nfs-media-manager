@@ -17,6 +17,7 @@ import {
 } from '@repo/schemas/tracks'
 import {
   MIX_STATION_SYNC_TASKS,
+  MIX_METADATA_REFRESH_TASK,
   MIX_SYNC_TASKS,
   MixStationSchema,
   SPOTIFY_PODCAST_SYNC_TASK,
@@ -278,6 +279,7 @@ export function jobTaskTitle(
   if (isScrobbleSyncJob(job)) return 'Scrobble sync'
   if (isYoutubeSyncJob(job)) return 'YouTube subscription sync'
   if (isSpotifyPodcastSyncJob(job)) return 'Spotify podcast sync'
+  if (task === MIX_METADATA_REFRESH_TASK) return 'Station metadata refresh'
   const station = mixSyncStation(job)
   if (station) return `${subscriptionTypeLabels[station]} mix sync`
   if (isPlaylistImportJob(job)) {

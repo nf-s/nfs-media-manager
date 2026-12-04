@@ -128,6 +128,7 @@ type FakeMix = {
   key: string
   show: string
   title: string
+  description?: string
   date: string
   artists: string[]
   tags: string[]
@@ -278,7 +279,7 @@ function stationEpisode(station: MixStation, item: FakeMix): StationEpisode {
   return {
     id: `${api.foreignId ? 'nts' : station}.${item.key}`,
     title: item.title,
-    description: `Recorded live: ${item.title}`,
+    description: item.description ?? `Recorded live: ${item.title}`,
     url: `https://${station}.fixture.test/episodes/${item.key}`,
     audioUrl: `https://audio.fixture.test/${item.key}.mp3`,
     artworkUrl: `https://img.fixture.test/${item.key}.jpg`,
@@ -651,6 +652,289 @@ describe('mix station sync jobs with offline HTTP and a temporary database', () 
     } finally {
       await rm(directory, { recursive: true })
     }
+  })
+
+  it('retains recent Lot session prose and evidence through a later index-only sync', async () => {
+    await syncToEnd('lotradio')
+    await databaseClient
+      .update(schema.subscriptionSync)
+      .set({ completedAt: new Date(Date.now() - 2 * 86400000) })
+      .where(eq(schema.subscriptionSync.provider, 'lotradio'))
+    useRealStationAdapters.enabled = true
+    request.mockClear()
+
+    const index = 'https://www.thelotradio.com/the-index'
+    const chunk = '/_next/static/chunks/fixture-lot.js'
+    const url = 'https://www.thelotradio.com/shows/fixture-lot/fixture-session'
+    const id = 'lotradio.fixture-session'
+    const prose = 'A distinctive synthetic session Dub, Reggae'
+    const date = new Date(Date.now() - 86400000).toISOString()
+    let trackTitle = 'Invented track'
+    let indexProse: string | undefined
+    let structured: 'omitted' | 'present' | 'empty' = 'omitted'
+    const element = (type: string, props: Record<string, unknown>) => [
+      '$',
+      type,
+      null,
+      props,
+    ]
+    const page = element('div', {
+      children: [
+        element('div', {
+          children: [
+            element('h2', { children: 'The session' }),
+            element('$L2', {
+              text: {
+                json: {
+                  nodeType: 'document',
+                  content: [
+                    {
+                      nodeType: 'paragraph',
+                      content: [{ nodeType: 'text', value: prose }],
+                    },
+                  ],
+                },
+              },
+            }),
+          ],
+        }),
+        element('ul', {
+          children: element('$L3', {
+            href: '/artists/fixture-guest',
+            children: 'View artist: Fixture Guest',
+          }),
+        }),
+      ],
+    })
+    request.mockImplementation(async (input, init) => {
+      if (String(input) === index && init?.method === 'POST') {
+        expect(JSON.parse(String(init.body))).toEqual([
+          { limit: 20, order: 'date:desc', filters: {}, staffChoice: false },
+        ])
+        const items = [
+          {
+            sys: { id: 'fixture-session' },
+            slug: 'fixture-session',
+            title: 'Session fixture',
+            date,
+            ...(indexProse ? { description: indexProse } : {}),
+            ...(structured !== 'omitted'
+              ? {
+                  genres: {
+                    items:
+                      structured === 'present'
+                        ? [{ name: 'Quirk Garage' }]
+                        : [],
+                  },
+                  artists: {
+                    items:
+                      structured === 'present'
+                        ? [{ name: 'Guest Juniper' }]
+                        : [],
+                  },
+                }
+              : {}),
+            show: {
+              sys: { id: 'fixture-lot' },
+              name: 'Show fixture',
+              slug: 'fixture-lot',
+              genres: { items: [{ name: 'Ambient' }] },
+              artists: { items: [{ name: 'Resident Fixture' }] },
+            },
+            tracklist: [{ artist: 'Invented Artist', title: trackTitle }],
+          },
+        ]
+        return new Response(
+          `3:${JSON.stringify({ items, pages: { next: null } })}\n`,
+          {
+            headers: { 'content-type': 'text/x-component' },
+          },
+        )
+      }
+      if (String(input) === index)
+        return new Response(`<script src="${chunk}"></script>`, {
+          headers: { 'content-type': 'text/html' },
+        })
+      if (new URL(String(input)).pathname === chunk)
+        return new Response(
+          `createServerReference("${'a'.repeat(40)}",x,"getEpisodes")`,
+          { headers: { 'content-type': 'application/javascript' } },
+        )
+      if (String(input) === url)
+        return new Response(
+          `<script>self.__next_f.push(${JSON.stringify([1, `f:${JSON.stringify(page)}\n`])})</script>`,
+          { headers: { 'content-type': 'text/html' } },
+        )
+      throw new Error('Unexpected fixture request')
+    })
+
+    expect(await syncToEnd('lotradio')).toMatchObject({
+      state: 'complete',
+      newItems: 1,
+    })
+    const metadata = {
+      description: prose,
+      artists: ['Fixture Guest'],
+      tags: ['Dub', 'Reggae'],
+    }
+    const { storedMixEpisodeMetadata, storedLotRadioEpisodeFields } =
+      await import('@/services/stored-mix-episode-metadata')
+    expect(
+      (await storedMixEpisodeMetadata(databaseClient, [id])).get(id),
+    ).toEqual(metadata)
+    expect(await item(id)).toMatchObject({
+      ...metadata,
+      description: `${prose}\n\nInvented Artist - ${trackTitle}`,
+    })
+    const [detail] = await databaseClient
+      .select()
+      .from(schema.catalogObservation)
+      .where(
+        and(
+          eq(schema.catalogObservation.targetId, id),
+          eq(schema.catalogObservation.operation, 'station-episode-detail'),
+        ),
+      )
+    if (!detail?.jobId || !detail.responseId)
+      throw new Error('Missing linked detail response')
+    const { getJobProviderResponse } =
+      await import('@/services/provider-response-history')
+    expect(
+      (await getJobProviderResponse(detail.jobId, detail.responseId)).body,
+    ).toMatchObject({
+      state: 'captured',
+      retainedRepresentation: 'station-episode-data',
+      text: JSON.stringify({ description: prose, artists: ['Fixture Guest'] }),
+    })
+    const requestsBeforeOverlap = request.mock.calls.filter(
+      ([input]) => String(input) === url,
+    ).length
+    expect(requestsBeforeOverlap).toBe(1)
+
+    trackTitle = 'Replacement track'
+    expect(await syncToEnd('lotradio')).toMatchObject({
+      state: 'complete',
+      newItems: 0,
+    })
+    expect(
+      request.mock.calls.filter(([input]) => String(input) === url),
+    ).toHaveLength(1)
+    expect(
+      (await storedMixEpisodeMetadata(databaseClient, [id])).get(id),
+    ).toEqual(metadata)
+    expect(await item(id)).toMatchObject({
+      ...metadata,
+      description: `${prose}\n\nInvented Artist - ${trackTitle}`,
+    })
+    expect(await matching('distinctive replacement')).toEqual([id])
+    expect(await matching('resident')).not.toContain(id)
+    expect(await matching('ambient')).not.toContain(id)
+    expect(
+      (await storedLotRadioEpisodeFields(databaseClient, [id])).get(id),
+    ).toEqual({
+      tags: [],
+      artists: [],
+      showTags: ['Ambient'],
+      showArtists: ['Resident Fixture'],
+    })
+
+    structured = 'present'
+    expect(await syncToEnd('lotradio')).toMatchObject({
+      state: 'complete',
+      newItems: 0,
+    })
+    expect(await item(id)).toMatchObject({
+      description: `${prose}\n\nInvented Artist - ${trackTitle}`,
+      tags: ['Quirk Garage'],
+      artists: ['Guest Juniper'],
+    })
+    expect(
+      (await storedLotRadioEpisodeFields(databaseClient, [id])).get(id),
+    ).toEqual({
+      tags: ['Quirk Garage'],
+      artists: ['Guest Juniper'],
+      showTags: ['Ambient'],
+      showArtists: ['Resident Fixture'],
+    })
+    expect(await matching('quirk juniper')).toEqual([id])
+    expect(await matching('resident')).not.toContain(id)
+
+    structured = 'omitted'
+    expect(await syncToEnd('lotradio')).toMatchObject({
+      state: 'complete',
+      newItems: 0,
+    })
+    expect(await item(id)).toMatchObject({
+      tags: ['Quirk Garage'],
+      artists: ['Guest Juniper'],
+    })
+    expect(
+      (await storedLotRadioEpisodeFields(databaseClient, [id])).get(id),
+    ).toMatchObject({
+      tags: ['Quirk Garage'],
+      artists: ['Guest Juniper'],
+    })
+
+    structured = 'empty'
+    expect(await syncToEnd('lotradio')).toMatchObject({
+      state: 'complete',
+      newItems: 0,
+    })
+    expect(await item(id)).toMatchObject({
+      tags: ['Dub', 'Reggae'],
+      artists: ['Fixture Guest'],
+    })
+    expect(await matching('quirk juniper')).not.toContain(id)
+    expect(await matching('guest dub')).toEqual([id])
+    indexProse = 'Genres: Samba, Bossa Nova'
+    await syncToEnd('lotradio')
+    indexProse = undefined
+    await syncToEnd('lotradio')
+    expect(await item(id)).toMatchObject({
+      tags: ['Samba', 'Bossa Nova'],
+      artists: ['Fixture Guest'],
+    })
+    expect(await matching('guest samba')).toEqual([id])
+    expect(
+      request.mock.calls.filter(([input]) => String(input) === url),
+    ).toHaveLength(1)
+  })
+
+  it('keeps retained Rinse prose once when a later feed omits or repeats it', async () => {
+    await syncToEnd()
+    const id = 'rinse.b3'
+    const description = 'Longer synthetic station description'
+    const { observeCatalogOccurrences } =
+      await import('@/services/catalog-discoveries')
+    await databaseClient.transaction((tx) =>
+      observeCatalogOccurrences(tx, [
+        {
+          target: { kind: 'subscription-item', id },
+          origin: {
+            provider: 'rinse',
+            operation: 'mix-metadata-refresh',
+            occurrenceKey: id,
+            details: {
+              episodeMetadata: {
+                description,
+                artists: ['Kora', 'Lumen'],
+                tags: ['Techno'],
+              },
+            },
+          },
+        },
+      ]),
+    )
+    const entry = fixtureMix('rinse', 'b3')
+    entry.description = ''
+    entry.addedAt = Date.now()
+    await syncToEnd()
+    expect((await item(id))?.description).toBe(description)
+
+    entry.description = description
+    entry.addedAt = Date.now()
+    await syncToEnd()
+    expect((await item(id))?.description).toBe(description)
   })
 
   it('reads the catalogue and every show as chained jobs on the first run', async () => {

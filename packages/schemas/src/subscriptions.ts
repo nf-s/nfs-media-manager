@@ -31,6 +31,7 @@ export const SPOTIFY_PODCAST_SYNC_TASK = 'spotify-podcast-sync'
 /** A radio station whose archive fills the Mixes library. */
 export const MixStationSchema = z.enum(['rinse', 'nts', 'lotradio'])
 export type MixStation = z.infer<typeof MixStationSchema>
+export const MIX_METADATA_REFRESH_TASK = 'mix-metadata-refresh'
 
 /** `scrape_job.options.task` of the job that syncs one station's shows and mixes. */
 export const MIX_STATION_SYNC_TASKS: Record<MixStation, string> = {
@@ -198,13 +199,18 @@ export const MixSubscriptionItemSchema = z.object({
   artists: z.array(z.string()),
   /** The recording itself: a file, a stream or its SoundCloud or Mixcloud page. */
   audioUrl: z.string().url().nullable(),
-  /**
-   * Library artists whose name equals a billed name or the show's name,
-   * ignoring case. Filled when one mix is read; empty in pages.
-   */
+  /** Library identities matched to the billing or show, including kept names. */
   libraryArtists: z
-    .array(z.object({ id: z.string(), name: z.string() }))
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        matchedName: z.string().optional(),
+      }),
+    )
     .default([]),
+  /** Present when tags come from linked library records instead of the station. */
+  tagSource: z.enum(['track', 'artist']).optional(),
   tracklist: z
     .array(
       z.object({
@@ -621,6 +627,17 @@ export type SubscriptionItemQueryInput = z.input<
 
 export const SubscriptionItemParamsSchema = z.object({
   id: SubscriptionItemIdSchema,
+})
+
+export const RefreshMixMetadataParamsSchema = z.object({
+  id: MixIdSchema.refine((id) => /^(rinse|lotradio)\./.test(id), {
+    message: 'Expected a Rinse FM or The Lot Radio mix ID',
+  }),
+})
+
+export const RefreshMixMetadataResultSchema = z.object({
+  jobId: z.string().min(1),
+  updated: z.boolean(),
 })
 
 /** Sets an item's watched date, or clears it with null. */

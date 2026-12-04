@@ -68,7 +68,7 @@ const videoRecord = SubscriptionItemSchema.parse({
   ...videoRow,
   title: 'Recorded video',
 })
-/** A mix's Browse row: a page holds no library artists or tracklist. */
+/** A mix's Browse row: a page holds no tracklist. */
 const mixRow = SubscriptionItemSchema.parse({
   type: 'lotradio',
   id: mixId,

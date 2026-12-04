@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { ProviderRequestError } from '@repo/media-plugin-sdk'
-import { createLotRadioAdapter, lotRadioFlightRows } from './lotradio-api'
+import {
+  createLotRadioAdapter,
+  extractLotRadioGenres,
+  lotRadioFlightRows,
+} from './lotradio-api'
 import type { StationRequest } from './mix-station'
 
 const ACTION = 'a'.repeat(42)
@@ -80,6 +84,18 @@ function page(
   next: string | null = 'cursor-2',
 ): Record<string, unknown> {
   return { items, total: 1234, pages: { next, prev: null } }
+}
+
+function document(...paragraphs: string[]) {
+  return {
+    json: {
+      nodeType: 'document',
+      content: paragraphs.map((value) => ({
+        nodeType: 'paragraph',
+        content: [{ nodeType: 'text', value }],
+      })),
+    },
+  }
 }
 
 type Call = { url: string; init: RequestInit | undefined }
@@ -204,6 +220,110 @@ describe('lotRadioAdapter', () => {
     ])
   })
 
+  it('reads one detail per new session with omitted prose and keeps the recent cursor page size', async () => {
+    const since = new Date('2026-06-20T00:00:00Z')
+    const afterSince = {
+      date: '2026-06-21T01:00:00.000Z',
+      slug: 'new-session',
+    }
+    const newSession = item(afterSince)
+    const { request, calls } = fakeSite({
+      pages: [
+        flightResponse(
+          flight(
+            page([
+              newSession,
+              newSession,
+              item({
+                ...afterSince,
+                sys: { id: 'nullProse' },
+                slug: 'null-prose',
+                description: null,
+              }),
+              item({
+                ...afterSince,
+                sys: { id: 'emptyProse' },
+                slug: 'empty-prose',
+                description: document(),
+              }),
+              item({
+                ...afterSince,
+                sys: { id: 'indexProse' },
+                slug: 'index-prose',
+                description: 'The index includes this one.',
+              }),
+              item({
+                ...afterSince,
+                sys: { id: 'future' },
+                slug: 'future',
+                date: '2026-07-01T00:00:00.000Z',
+              }),
+              item({
+                ...afterSince,
+                sys: { id: 'overlap' },
+                slug: 'overlap',
+                date: since.toISOString(),
+              }),
+            ]),
+          ),
+        ),
+        flightResponse(flight(page([], null))),
+      ],
+    })
+    const adapter = createLotRadioAdapter(() => NOW, ACTION)
+    const first = await adapter.listFeed(request, 'recent', null, since)
+    expect(first.next).toBe('recent-details:cursor-2')
+    expect(first.entries.map(({ episode }) => episode.id)).toEqual([
+      'lotradio.session1',
+      'lotradio.session1',
+      'lotradio.nullProse',
+      'lotradio.emptyProse',
+      'lotradio.indexProse',
+      'lotradio.overlap',
+    ])
+    expect(first.entries[4]?.episode.sessionDescription).toBe(
+      'The index includes this one.',
+    )
+    await expect(
+      adapter.listFeed(request, 'recent', first.next, since),
+    ).resolves.toMatchObject({ next: null })
+    expect(calls.map(({ url }) => url)).toEqual([
+      INDEX,
+      'https://www.thelotradio.com/shows/example-hour/new-session',
+      INDEX,
+    ])
+    expect(posts(calls).map(bodyOf)).toEqual([
+      [{ limit: 20, order: 'date:desc', filters: {}, staffChoice: false }],
+      [
+        {
+          limit: 20,
+          cursor: 'cursor-2',
+          order: 'date:desc',
+          filters: {},
+          staffChoice: false,
+        },
+      ],
+    ])
+  })
+
+  it('does not read details when the index exceeds the recent page limit', async () => {
+    const { request, calls } = fakeSite({
+      pages: [
+        flightResponse(flight(page(Array.from({ length: 21 }, () => item())))),
+      ],
+    })
+    const adapter = createLotRadioAdapter(() => NOW, ACTION)
+    await expect(
+      adapter.listFeed(
+        request,
+        'recent',
+        null,
+        new Date('2026-06-01T00:00:00Z'),
+      ),
+    ).rejects.toThrow('oversized recent page')
+    expect(calls.map(({ url }) => url)).toEqual([INDEX])
+  })
+
   it('discovers the action again and retries once after a failed page', async () => {
     const { request, calls } = fakeSite({
       actions: [ACTION, NEXT_ACTION],
@@ -314,6 +434,12 @@ describe('lotRadioAdapter', () => {
           durationSec: 3540,
           artists: ['Fixture Guest'],
           tags: ['House'],
+          lotRadioEpisodeFields: {
+            tags: ['House'],
+            artists: ['Fixture Guest'],
+            showTags: ['Ambient'],
+            showArtists: ['Fixture Host'],
+          },
           tracklist: [
             { artist: 'Imaginary Band', title: 'Made Up Song', position: 1 },
           ],
@@ -426,10 +552,9 @@ describe('lotRadioAdapter', () => {
       ],
     })
     const adapter = createLotRadioAdapter(() => NOW)
-    expect((await adapter.listFeed(request, 'recent', null, since)).next).toBe(
-      'cursor-2',
-    )
-    const stopped = await adapter.listFeed(request, 'recent', 'cursor-2', since)
+    const first = await adapter.listFeed(request, 'recent', null, since)
+    expect(first.next).toBe('recent-details:cursor-2')
+    const stopped = await adapter.listFeed(request, 'recent', first.next, since)
     expect(stopped.next).toBeNull()
     expect(stopped.entries).toHaveLength(1)
     expect(
@@ -493,5 +618,88 @@ describe('lotRadioFlightRows', () => {
       { a: '$@1' },
       { items: [], note: text, price: '$5', at: '2026-01-01T00:00:00.000Z' },
     ])
+  })
+})
+
+describe('Lot Radio session descriptions', () => {
+  it('retains session prose and track text from a saved index response', async () => {
+    const { request } = fakeSite({
+      pages: [
+        new Response(
+          flight(
+            page([
+              item({
+                description: document(
+                  'A set of sounds from the studio Electronica, Downtempo, Techno, Acid',
+                ),
+                genres: { items: [] },
+              }),
+              item({
+                sys: { id: 'second-session' },
+                description: document(
+                  'A different session.',
+                  'Genres: ambient, house',
+                ),
+                genres: { items: [{ name: 'Jazz' }] },
+              }),
+            ]),
+          ),
+        ),
+      ],
+    })
+    const result = await createLotRadioAdapter(() => NOW, ACTION).listFeed(
+      request,
+      'archive',
+      null,
+      null,
+    )
+    expect(
+      result.entries.map(({ episode }) => ({
+        description: episode.description,
+        tags: episode.tags,
+      })),
+    ).toEqual([
+      {
+        description:
+          'A set of sounds from the studio Electronica, Downtempo, Techno, Acid\n\nImaginary Band - Made Up Song\nSecond Act',
+        tags: ['Electronica', 'Downtempo', 'Techno', 'Acid'],
+      },
+      {
+        description:
+          'A different session.\nGenres: ambient, house\n\nImaginary Band - Made Up Song\nSecond Act',
+        tags: ['Jazz'],
+      },
+    ])
+  })
+
+  it('recognizes a known new genre without treating performer names as genres', () => {
+    expect(
+      extractLotRadioGenres(
+        'Welcome Alpha, Beta, Gamma.\nGenres: Exotica, funk',
+        ['Exotica'],
+      ),
+    ).toEqual(['Exotica', 'Funk'])
+    expect(
+      extractLotRadioGenres('A set in a house with excellent lighting.'),
+    ).toEqual([])
+  })
+
+  it('reads declared genres outside the vocabulary and known genres after music cues', () => {
+    expect(
+      extractLotRadioGenres('Genres: Samba, Bossa Nova, and Rhythm and Blues'),
+    ).toEqual(['Samba', 'Bossa Nova', 'Rhythm and Blues'])
+    expect(
+      extractLotRadioGenres(
+        'A mix of house and techno from the fixture crates.',
+      ),
+    ).toEqual(['House', 'Techno'])
+    expect(
+      extractLotRadioGenres('Spinning disco, funk, and soul classics.'),
+    ).toEqual(['Disco', 'Funk', 'Soul'])
+    expect(
+      extractLotRadioGenres(
+        'Work on the house and garage. A mix of house and garage doors.',
+      ),
+    ).toEqual([])
   })
 })
