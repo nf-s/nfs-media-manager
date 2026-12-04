@@ -457,6 +457,18 @@ export type MusicBrainzIdPassDecided = MusicBrainzIdPassDecision & {
 }
 
 /**
+ * Whether a run writes a decision: every decision of a run without the
+ * held-MBID rule; with it, only those of items the rule identified, so such a
+ * run leaves every other item as it is.
+ */
+export function persistsMusicBrainzIdPassDecision(
+  decision: MusicBrainzIdPassDecided,
+  heldMbid: boolean,
+) {
+  return !heldMbid || decision.heldMbid?.outcome === 'identified'
+}
+
+/**
  * The identification rules, then the held-MBID rule for an item left
  * `ambiguous-id` or `ids-disagree` when its context is given.
  */

@@ -70,7 +70,7 @@ Items the rule leaves unresolved keep their reason and are counted under the rul
 | `held-mbid-contradicted`    | The held MBID is not among the entities the other IDs reach. It never identifies anything. |
 | `held-mbid-version-unclear` | A Last.fm MBID, and another recording that fits the track is marked differently.           |
 
-Albums are not affected. Without the flag, decisions, writes and the report are as before.
+A run with the flag writes only the items the rule identifies (their evidence, working IDs and native columns) and leaves every other item as it is, so `revert --run` removes exactly those; the plan's `writes` and `itemsGainingWorkingIds` count the same set. Albums are not affected. Without the flag, decisions, writes and the report are as before.
 
 ## Candidates
 

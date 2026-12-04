@@ -78,6 +78,7 @@ const recordings = {
   roadA: mb('6c', 8),
   roadB: mb('6c', 9),
   roadHeld: mb('6c', 10),
+  plain: mb('6c', 11),
 }
 const artistsMb = { junoA: mb('6d', 1), junoB: mb('6d', 2) }
 const isrcs = {
@@ -85,11 +86,13 @@ const isrcs = {
   boat: 'XXHLD2600002',
   coat: 'XXHLD2600003',
   road: 'XXHLD2600004',
+  plain: 'XXHLD2600005',
 }
 const spotify = {
   kite: 'SonoKiteTrack000000001',
   kiteByIsrc: 'SonoKiteTrack000000002',
   juno: 'JunoHaldeSpotify000001',
+  plain: 'PlainLarkTrack00000001',
 }
 
 const extraSql = `
@@ -111,17 +114,22 @@ const extraSql = `
     (406, '${recordings.coatExplicit}', 'Glass Coat', 400, 190000, 'explicit'),
     (407, '${recordings.roadA}', 'Salt Road', 400, null, ''),
     (408, '${recordings.roadB}', 'Salt Road', 400, null, ''),
-    (409, '${recordings.roadHeld}', 'Salt Road', 400, null, '');
+    (409, '${recordings.roadHeld}', 'Salt Road', 400, null, ''),
+    (410, '${recordings.plain}', 'Plain Lark', 400, 180000, '');
   insert into musicbrainz.isrc (id, recording, isrc) values
     (400, 400, '${isrcs.kite}'), (401, 401, '${isrcs.kite}'),
     (402, 402, '${isrcs.boat}'), (403, 403, '${isrcs.boat}'), (404, 404, '${isrcs.boat}'),
     (405, 405, '${isrcs.coat}'), (406, 406, '${isrcs.coat}'),
-    (407, 407, '${isrcs.road}'), (408, 408, '${isrcs.road}');
+    (407, 407, '${isrcs.road}'), (408, 408, '${isrcs.road}'), (409, 410, '${isrcs.plain}');
   insert into musicbrainz.url (id, gid, url) values
-    (400, '${mb('6f', 1)}', 'https://open.spotify.com/artist/${spotify.juno}');
-  insert into musicbrainz.link (id, link_type, attribute_count, ended) values (400, 4, 0, false);
+    (400, '${mb('6f', 1)}', 'https://open.spotify.com/artist/${spotify.juno}'),
+    (401, '${mb('6f', 2)}', 'https://open.spotify.com/track/${spotify.plain}');
+  insert into musicbrainz.link (id, link_type, attribute_count, ended) values
+    (400, 4, 0, false), (401, 5, 0, false);
   insert into musicbrainz.l_artist_url (id, link, entity0, entity1) values
     (400, 400, 401, 400), (401, 400, 402, 400);
+  insert into musicbrainz.l_recording_url (id, link, entity0, entity1) values
+    (400, 401, 410, 401);
 `
 
 const tracks = {
@@ -130,6 +138,8 @@ const tracks = {
   duplicate: 'track-held-duplicate',
   version: 'track-held-version',
   contradicted: 'track-held-contradicted',
+  /** Identified by its ISRC alone; a full pass gives it working IDs. */
+  plain: 'track-held-plain',
 }
 const artistId = 'artist-held-juno'
 
@@ -244,6 +254,7 @@ async function seedLibrary() {
     isrc: isrcs.road,
   })
   await addScrobbles(tracks.contradicted, recordings.roadHeld)
+  await addTrack({ id: tracks.plain, title: 'Plain Lark', isrc: isrcs.plain })
   await databaseClient.insert(schema.artist).values({
     id: artistId,
     name: 'Juno Halde',
@@ -350,6 +361,13 @@ describe('MusicBrainz ID pass held-MBID rule', () => {
       expect(decisions.get(id)).not.toHaveProperty('heldMbid')
     }
     expect(report).not.toHaveProperty('heldMbid')
+    // A full pass writes working IDs for the track its ISRC identifies.
+    expect(decisions.get(tracks.plain)).toMatchObject({
+      basis: 'id',
+      identity: { target: { mbid: recordings.plain } },
+    })
+    expect(report.writes).toMatchObject({ workingIds: 2, nativeColumns: 1 })
+    expect(report.kinds.track?.itemsGainingWorkingIds.owned).toBe(1)
   })
 
   it('identifies by a held MBID only where its source and the other IDs allow, and writes nothing in the dry run', async () => {
@@ -420,7 +438,32 @@ describe('MusicBrainz ID pass held-MBID rule', () => {
         },
       },
     })
-    expect(report.kinds.track?.resolved.id).toBe(2)
+    expect(report.kinds.track?.resolved.id).toBe(3)
+    // The run writes only what the rule identified: evidence, no working IDs.
+    const evidenceRows = [...decisions.values()]
+      .filter((decision) => decision.heldMbid?.outcome === 'identified')
+      .reduce(
+        (total, decision) =>
+          total +
+          new Set(
+            decision.evidence.map((candidate) =>
+              JSON.stringify([
+                candidate.service,
+                candidate.kind,
+                candidate.value,
+                candidate.source.mbid,
+              ]),
+            ),
+          ).size,
+        0,
+      )
+    expect(evidenceRows).toBeGreaterThan(0)
+    expect(report.writes).toEqual({
+      evidenceRows,
+      workingIds: 0,
+      nativeColumns: 0,
+    })
+    expect(report.kinds.track?.itemsGainingWorkingIds.owned).toBe(0)
     expect(await dump()).toEqual(before)
   })
 
@@ -444,6 +487,22 @@ describe('MusicBrainz ID pass held-MBID rule', () => {
         options: { heldMbid: true },
       })
     }
+    // Items the rule did not identify, the plain track included, are untouched.
+    const after = await dump()
+    expect(after.references).toEqual(before.references)
+    expect(after.tracks).toEqual(before.tracks)
+    expect(
+      (
+        await pool.query(
+          `select distinct coalesce(media_item_id, artist_id) as id
+          from musicbrainz_local_identity where run_id = 'held-1' order by 1`,
+        )
+      ).rows,
+    ).toEqual([
+      { id: artistId },
+      { id: tracks.duplicate },
+      { id: tracks.sonovault },
+    ])
     const evidence = (
       await pool.query(
         `select coalesce(media_item_id, artist_id) as id, match_method as method,
@@ -528,7 +587,7 @@ describe('MusicBrainz ID pass held-MBID rule', () => {
         slow,
         {
           kinds: ['track', 'artist'],
-          window: 3,
+          window: 4,
           nameFallback: false,
           heldMbid: true,
         },
@@ -538,7 +597,7 @@ describe('MusicBrainz ID pass held-MBID rule', () => {
       await session.end()
       await strictPool.end()
     }
-    expect(windows.map((planned) => planned.items.length)).toEqual([3, 2, 1])
+    expect(windows.map((planned) => planned.items.length)).toEqual([4, 2, 1])
     expect(
       windows
         .flatMap((planned) => planned.decisions)

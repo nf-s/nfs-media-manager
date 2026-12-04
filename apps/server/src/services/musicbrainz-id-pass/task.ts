@@ -14,7 +14,10 @@ import { scrapeJob } from '@/schemas/db'
 import type { TaskJobContext, TaskJobResult } from '@/services/jobs'
 import { persistMusicBrainzIdPassDecisions, writesWorkingId } from './persist'
 import { planMusicBrainzIdPassWindow } from './plan'
-import type { MusicBrainzIdPassDecided } from './selection'
+import {
+  persistsMusicBrainzIdPassDecision,
+  type MusicBrainzIdPassDecided,
+} from './selection'
 
 /**
  * A job's window: the contract's window and, only when `--held-mbid` is
@@ -70,12 +73,17 @@ export async function prepareMusicBrainzIdPass(
   }
 }
 
-/** Counts of one window's decisions, stored on its job. */
+/**
+ * Counts of one window's decisions, stored on its job: every item, and the
+ * identified items and working IDs the run writes.
+ */
 export function summarizeMusicBrainzIdPassDecisions(
   decisions: readonly MusicBrainzIdPassDecided[],
+  heldMbid = false,
 ) {
   const counts = { items: decisions.length, identified: 0, workingIds: 0 }
   for (const decision of decisions) {
+    if (!persistsMusicBrainzIdPassDecision(decision, heldMbid)) continue
     if (decision.identity) counts.identified += 1
     counts.workingIds += decision.selections.filter((selection) =>
       writesWorkingId(decision.kind, selection),
@@ -106,7 +114,8 @@ export async function runMusicBrainzIdPass(
     }
   })()
   if (!(await context.isActive())) return { outcome: 'stopped' }
-  const counts = summarizeMusicBrainzIdPassDecisions(plan.decisions)
+  const heldMbid = window.heldMbid === true
+  const counts = summarizeMusicBrainzIdPassDecisions(plan.decisions, heldMbid)
   return {
     outcome: 'complete',
     message: `${counts.items} ${window.kind}s: ${counts.identified} identified, ${counts.workingIds} IDs to add.`,
@@ -115,7 +124,9 @@ export async function runMusicBrainzIdPass(
     persist: async (tx) => {
       const written = await persistMusicBrainzIdPassDecisions(
         tx,
-        plan.decisions,
+        plan.decisions.filter((decision) =>
+          persistsMusicBrainzIdPassDecision(decision, heldMbid),
+        ),
         {
           runId: window.runId,
           jobId: context.jobId,

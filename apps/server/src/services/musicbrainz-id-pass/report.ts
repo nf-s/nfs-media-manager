@@ -14,7 +14,10 @@ import type {
 } from './held-mbid'
 import { isWorkingIdPair, writesWorkingId } from './persist'
 import { coreSpotifyAlbumLinkType, type MusicBrainzIdPassPlan } from './plan'
-import type { MusicBrainzIdPassDecided } from './selection'
+import {
+  persistsMusicBrainzIdPassDecision,
+  type MusicBrainzIdPassDecided,
+} from './selection'
 
 /** Examples kept per list. Counts are always complete. */
 const exampleLimit = 20
@@ -219,22 +222,28 @@ export function createMusicBrainzIdPassReport(
       return
     }
     if (decision.basis) totals.resolved[decision.basis] += 1
+    // What the run writes: with the held-MBID rule, only items it identified.
+    const writing = persistsMusicBrainzIdPassDecision(
+      decision,
+      options.heldMbid,
+    )
     const target = decision.identity?.target
     if (item.kind === 'album' && target?.entityType === 'release-group') {
       const group = groups.get(target.mbid) ?? { owned: [], shadow: [] }
       group[side].push(item.id)
       groups.set(target.mbid, group)
     }
-    writes.evidenceRows += new Set(
-      decision.evidence.map((candidate) =>
-        JSON.stringify([
-          candidate.service,
-          candidate.kind,
-          candidate.value,
-          candidate.source.mbid,
-        ]),
-      ),
-    ).size
+    if (writing)
+      writes.evidenceRows += new Set(
+        decision.evidence.map((candidate) =>
+          JSON.stringify([
+            candidate.service,
+            candidate.kind,
+            candidate.value,
+            candidate.source.mbid,
+          ]),
+        ),
+      ).size
     const lateServices: string[] = []
     let gains = false
     for (const selection of decision.selections) {
@@ -254,7 +263,7 @@ export function createMusicBrainzIdPassReport(
           held: selection.heldValues,
         }))
       }
-      if (writesWorkingId(item.kind, selection)) {
+      if (writing && writesWorkingId(item.kind, selection)) {
         gains = true
         writes.workingIds += 1
         if (
@@ -265,6 +274,7 @@ export function createMusicBrainzIdPassReport(
           writes.nativeColumns += 1
       }
       if (
+        writing &&
         item.kind === 'album' &&
         selection.service === 'spotify' &&
         selection.kind === 'album' &&
