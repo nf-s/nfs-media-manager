@@ -114,15 +114,9 @@ The music replay includes older saved TIDAL Similar pages. It records their trac
 
 Both commands read retained inputs. A missing or truncated provider response limits what the replay can recover. A repeated occurrence retains its catalog identity and evidence. Inspect a small batch on a disposable database before selecting a production batch.
 
-### Check existing MusicBrainz Core gaps
+### Fill MusicBrainz IDs and series
 
-The Core backfill inspects one page of albums, tracks or music artists per invocation. It includes library and outside-library records. Configure the local packed catalogue directory as described in [album catalogues](album-catalogues.md). The album manifest goes at the root and the recording and artist manifest goes under `core-entities/`. Use the same pinned packs throughout a run.
-
-```sh
-corepack pnpm --filter @repo/server backfill:musicbrainz-core --kind album --limit 1
-```
-
-The default is a dry run. Repeat the same page with `--apply` to save eligible evidence. Use `--after <next>` on the next invocation and retain the cursor from the last successful page. A null cursor finishes that entity kind. The maximum page size is 100. An unavailable catalogue read fails the page and leaves its prior cursor usable. Dismissed and manually selected items keep their decisions. Each page uses the reference packs and the configured application database. [Matching and provenance](music-identity-flows.md)
+The [MusicBrainz ID pass](musicbrainz-id-pass.md) and the [MusicBrainz series pass](musicbrainz-series-pass.md) read the [local MusicBrainz database](musicbrainz-local-database.md) and write IDs and series memberships to the application database.
 
 ## Browser tests
 
