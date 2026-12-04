@@ -14,7 +14,10 @@ import { DIRECT_PROVIDER_RESPONSE_SOURCE } from '@repo/schemas/provider-response
 import { SPOTIFY_TRACK_SEARCH_TASK } from '@repo/schemas/spotify-track-search'
 import {
   LASTFM_SIMILAR_TASK,
+  SPOTIFY_SIMILAR_LOOKUP_TASK,
   TidalSuggestionSchema,
+  type LastfmMusicBrainzOutcome,
+  type SpotifyCodeMatch,
   type TidalSuggestion,
 } from '@repo/schemas/tidal'
 import { env } from '@/env'
@@ -2506,12 +2509,118 @@ async function main() {
     { title: 'Low Orbit', artist: 'Northern Static', durationSec: 251 },
     { title: 'Ferry Lights', artist: 'Cobalt Rooms', durationSec: 198 },
   ]
+  // A fourth read shows each way a suggestion plays (SIMILAR-14 to 17): the
+  // Spotify track of its MusicBrainz ISRC from Sonovault or a Spotify search,
+  // its MusicBrainz Spotify ID, a search by name, the owner's choice, a
+  // search that found nothing, one never looked up, and a saved library
+  // track with no Spotify match.
+  const lookupAt = daysAgo(2)
+  const recording = (
+    name: string,
+    values: Pick<
+      Extract<LastfmMusicBrainzOutcome, { status: 'matched' }>,
+      'isrc' | 'spotifyTrackId'
+    >,
+  ): LastfmMusicBrainzOutcome => ({
+    status: 'matched',
+    at: lookupAt.toISOString(),
+    recordingMbid: uuidFor(`recording:${name}`),
+    method: 'name',
+    lengthMs: 213_000,
+    ...values,
+  })
+  const unsavedTrack = {
+    id: createStableId('track', 'preview:lastfm-similar:no-spotify'),
+    title: 'Glasshouse Choir',
+    artist: 'Hollow Pines',
+    durationSec: 236,
+  }
+  await db.insert(schema.mediaItem).values({
+    id: unsavedTrack.id,
+    slug: unsavedTrack.id,
+    mediaType: 'track',
+    title: unsavedTrack.title,
+    sourceLabel: 'tidal',
+    artworkUrl: artwork(unsavedTrack.title),
+    // Added from a TIDAL Similar list, which admits it with no Spotify match.
+    metadata: { tidalSimilarTrackAddedAt: daysAgo(40).toISOString() },
+    createdAt: daysAgo(40),
+  })
+  await db.insert(schema.libraryTrack).values({
+    mediaItemId: unsavedTrack.id,
+    durationSec: unsavedTrack.durationSec,
+    albumName: `${unsavedTrack.title} (Single)`,
+    dateAdded: daysAgo(40),
+    createdAt: daysAgo(40),
+  })
+  await credit(unsavedTrack.id, [unsavedTrack.artist])
+  const lookupSuggestions: {
+    title: string
+    artist: string
+    durationSec: number
+    musicbrainz?: LastfmMusicBrainzOutcome
+    lookup?: 'sonovault' | 'isrc' | 'name' | 'manual' | 'miss'
+  }[] = [
+    {
+      title: 'Harbour Static',
+      artist: 'Velvet Junction',
+      durationSec: 212,
+      musicbrainz: recording('Harbour Static', {
+        isrc: 'QZPV82600101',
+        spotifyTrackId: null,
+      }),
+      lookup: 'sonovault',
+    },
+    {
+      title: 'Signal Fires',
+      artist: 'Amber Coast',
+      durationSec: 241,
+      musicbrainz: recording('Signal Fires', {
+        isrc: null,
+        spotifyTrackId: spotifyId('lastfm-similar:Signal Fires'),
+      }),
+    },
+    {
+      title: 'Saltwater Clocks',
+      artist: 'Velvet Junction',
+      durationSec: 199,
+      musicbrainz: recording('Saltwater Clocks', {
+        isrc: 'QZPV82600102',
+        spotifyTrackId: null,
+      }),
+      lookup: 'isrc',
+    },
+    {
+      title: 'Tin Roof Rain',
+      artist: 'Lamplight Choir',
+      durationSec: 226,
+      musicbrainz: { status: 'unmatched', at: lookupAt.toISOString() },
+      lookup: 'name',
+    },
+    {
+      title: 'Copper Skyline',
+      artist: 'Mira Fold',
+      durationSec: 254,
+      musicbrainz: { status: 'ambiguous', at: lookupAt.toISOString() },
+      lookup: 'manual',
+    },
+    {
+      title: 'Quiet Tidewater',
+      artist: 'Pale Meridian',
+      durationSec: 207,
+      musicbrainz: { status: 'unmatched', at: lookupAt.toISOString() },
+      lookup: 'miss',
+    },
+    { title: 'Drift Atlas', artist: 'Night Ferry', durationSec: 263 },
+    unsavedTrack,
+  ]
   const lastfmSimilar = [
     { seed: standalone[2], library: standalone.slice(5, 9), outside: 3 },
     { seed: standalone[3], library: standalone.slice(9, 12), outside: 2 },
     { seed: standalone[4], library: [], outside: 0 },
+    { seed: standalone[13], library: [], outside: 0, lookups: true },
   ]
-  for (const { seed, library, outside } of lastfmSimilar) {
+  for (const { seed, library, outside, lookups } of lastfmSimilar) {
     if (!seed) continue
     const names = [
       ...library.map(({ title, artist, durationSec }) => ({
@@ -2520,6 +2629,13 @@ async function main() {
         durationSec,
       })),
       ...lastfmOutside.slice(0, outside),
+      ...(lookups
+        ? lookupSuggestions.map(({ title, artist, durationSec }) => ({
+            title,
+            artist,
+            durationSec,
+          }))
+        : []),
     ]
     const path = (value: string) =>
       encodeURIComponent(value).replaceAll('%20', '+')
@@ -2539,7 +2655,15 @@ async function main() {
         '@attr': { artist: seed.artist },
       },
     })
-    const items = parseLastfmSimilarTracks(JSON.parse(text))
+    const parsed = parseLastfmSimilarTracks(JSON.parse(text))
+    const items = lookups
+      ? parsed.map((item) => {
+          const musicbrainz = lookupSuggestions.find(
+            ({ title }) => title === item.title,
+          )?.musicbrainz
+          return musicbrainz ? { ...item, musicbrainz } : item
+        })
+      : parsed
     const { id: jobId } = await addJob({
       provider: 'lastfm',
       status: 'succeeded',
@@ -2577,6 +2701,86 @@ async function main() {
       items,
       scrapeJobId: jobId,
     })
+    if (!lookups) continue
+    // The Spotify job the read queued, finished, and the lookups stored
+    // since: by ISRC, by the suggestion's Last.fm path, or chosen by hand.
+    const { id: lookupJobId } = await addJob({
+      provider: 'spotify',
+      status: 'succeeded',
+      mediaType: null,
+      createdAt: daysAgo(2),
+      options: {
+        task: SPOTIFY_SIMILAR_LOOKUP_TASK,
+        similarProvider: 'lastfm',
+        kind: 'track',
+        itemId: seed.id,
+        originJobId: jobId,
+        codes: ['QZPV82600102'],
+        searches: items
+          .filter(({ title }) =>
+            ['Tin Roof Rain', 'Quiet Tidewater'].includes(title),
+          )
+          .map(({ lastfmPath, title, artists, durationSec }) => ({
+            lastfmPath,
+            title,
+            artists,
+            durationSec,
+          })),
+        retries: [],
+        groupKey: `preview-lastfm-similar-lookup:${seed.id}`,
+      },
+    })
+    const found = (title: string, artist: string): SpotifyCodeMatch => {
+      const id = spotifyId(`lastfm-similar:${title}`)
+      return {
+        spotifyId: id,
+        url: `https://open.spotify.com/track/${id}`,
+        title,
+        artists: [artist],
+        albumName: `${title} (Single)`,
+        spotifyAlbumId: spotifyId(`lastfm-similar-album:${title}`),
+        artworkUrl: null,
+        durationSec: null,
+        trackCount: null,
+      }
+    }
+    for (const suggestion of lookupSuggestions) {
+      const item = items.find(({ title }) => title === suggestion.title)
+      if (!item || !suggestion.lookup) continue
+      const match = found(suggestion.title, suggestion.artist)
+      const isrc =
+        item.musicbrainz?.status === 'matched' ? item.musicbrainz.isrc : null
+      if (suggestion.lookup === 'sonovault' && isrc)
+        await storeSpotifyCodeLookup({
+          kind: 'track',
+          key: isrc,
+          match,
+          jobId,
+          sonovault: { responseId: `${jobId}-sonovault`, fetchedAt: lookupAt },
+        })
+      if (suggestion.lookup === 'isrc' && isrc)
+        await storeSpotifyCodeLookup({
+          kind: 'track',
+          key: isrc,
+          match,
+          jobId: lookupJobId,
+        })
+      if (suggestion.lookup === 'name' || suggestion.lookup === 'miss')
+        await storeSpotifyCodeLookup({
+          kind: 'lastfm',
+          key: item.lastfmPath,
+          match: suggestion.lookup === 'name' ? match : null,
+          jobId: lookupJobId,
+        })
+      if (suggestion.lookup === 'manual')
+        await storeSpotifyCodeLookup({
+          kind: 'lastfm',
+          key: item.lastfmPath,
+          match,
+          jobId: null,
+          manual: { responseId: null },
+        })
+    }
   }
 
   // TIDAL track matches for the Similar tab: one left two TIDAL tracks for

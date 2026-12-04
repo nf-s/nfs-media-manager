@@ -277,3 +277,56 @@ test('Last.fm suggestions keep their own identity, link and Match value, and sor
     undefined,
   )
 })
+
+test('a Last.fm suggestion found on Spotify plays and links by that Spotify track', () => {
+  const spotifyId = '0000000000000000000077'
+  const found = LastfmSimilarItemSchema.parse({
+    ...lastfm('synthetic duo/found', 'Found', 0.6),
+    state: 'spotify',
+    spotify: {
+      spotifyId,
+      url: `https://open.spotify.com/track/${spotifyId}`,
+      title: 'Found',
+      artists: ['Synthetic duo'],
+      albumName: 'Found (Single)',
+      spotifyAlbumId: '0000000000000000000078',
+      artworkUrl: 'https://example.test/found.jpg',
+      durationSec: 201,
+      trackCount: null,
+    },
+    spotifySource: 'sonovault',
+    musicbrainz: {
+      status: 'matched',
+      at: '2026-01-01T00:00:00.000Z',
+      recordingMbid: '00000000-0000-4000-8000-000000000077',
+      method: 'name',
+      lengthMs: 201_000,
+      isrc: 'QZAAA2600077',
+      spotifyTrackId: null,
+    },
+  })
+  const unsearched = lastfm('synthetic duo/missing', 'Missing', 0.4)
+  const [row, missing] = similarBrowseRows([found, unsearched])
+  assert.ok(row && missing)
+  assert.equal(row.detailId, undefined)
+  assert.equal(row.track.id, 'similar:lastfm:synthetic duo/found')
+  assert.equal(row.track.inLibrary, false)
+  assert.equal(row.track.spotifyTrackId, spotifyId)
+  assert.equal(
+    row.track.spotifyUrl,
+    `https://open.spotify.com/track/${spotifyId}`,
+  )
+  assert.equal(row.track.spotifyAlbumId, '0000000000000000000078')
+  assert.equal(row.track.albumName, 'Found (Single)')
+  assert.equal(row.track.artworkUrl, 'https://example.test/found.jpg')
+  assert.equal(row.track.isrc, 'QZAAA2600077')
+  assert.deepEqual(
+    row.track.links?.map(({ provider }) => provider),
+    ['lastfm', 'spotify'],
+  )
+  assert.ok(row.track.providers?.includes('spotify'))
+  // One with no Spotify track stays unplayable.
+  assert.equal(missing.track.spotifyTrackId, null)
+  assert.equal(missing.track.spotifyUrl, null)
+  assert.equal(missing.track.isrc, null)
+})

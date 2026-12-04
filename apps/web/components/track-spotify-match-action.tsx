@@ -8,27 +8,36 @@ import { Button } from '@repo/ui/components/ui/button'
 import {
   SpotifyTrackSearchReview,
   type SearchTrack,
+  type SpotifySearchSuggestion,
 } from './spotify-track-search'
 
-export function TrackSpotifyMatchAction({
-  track,
-  hasAlternate,
-  onMatched,
-}: {
-  track: SearchTrack &
-    Pick<TrackListItem, 'inLibrary' | 'spotifyTrackId' | 'spotifyMatch'>
-  hasAlternate?: boolean
-  onMatched?: (id: string, automatic?: boolean) => void
-}) {
+/**
+ * The search icon beside a title that opens manual Spotify search: for an
+ * unmatched library track, or for a Last.fm suggestion that cannot play,
+ * which its caller shows it for.
+ */
+export function TrackSpotifyMatchAction(
+  props:
+    | {
+        track: SearchTrack &
+          Pick<TrackListItem, 'inLibrary' | 'spotifyTrackId' | 'spotifyMatch'>
+        hasAlternate?: boolean
+        onMatched?: (id: string, automatic?: boolean) => void
+      }
+    | { suggestion: SpotifySearchSuggestion },
+) {
   const [open, setOpen] = useState(false)
   if (
-    track.inLibrary === false ||
-    track.spotifyTrackId ||
-    track.spotifyMatch !== 'unmatched' ||
-    hasAlternate
+    'track' in props &&
+    (props.track.inLibrary === false ||
+      props.track.spotifyTrackId ||
+      props.track.spotifyMatch !== 'unmatched' ||
+      props.hasAlternate)
   )
     return null
-  const label = `Match ${track.title} to Spotify`
+  const title = 'track' in props ? props.track.title : props.suggestion.title
+  const label = `Match ${title} to Spotify`
+  const close = () => setOpen(false)
   return (
     <>
       <Button
@@ -48,12 +57,20 @@ export function TrackSpotifyMatchAction({
       </Button>
       {open &&
         createPortal(
-          <SpotifyTrackSearchReview
-            track={track}
-            searchMode="edit-query"
-            onClose={() => setOpen(false)}
-            onMatched={(id, automatic) => onMatched?.(id, automatic)}
-          />,
+          'track' in props ? (
+            <SpotifyTrackSearchReview
+              track={props.track}
+              searchMode="edit-query"
+              onClose={close}
+              onMatched={(id, automatic) => props.onMatched?.(id, automatic)}
+            />
+          ) : (
+            <SpotifyTrackSearchReview
+              suggestion={props.suggestion}
+              searchMode="edit-query"
+              onClose={close}
+            />
+          ),
           document.body,
         )}
     </>

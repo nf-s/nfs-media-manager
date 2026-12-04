@@ -30,6 +30,10 @@ function mockSession(authenticated: boolean) {
     getLastfmSimilar: read,
     refreshLastfmSimilar: refresh,
   }))
+  vi.doMock('@/services/lastfm-similar-spotify-match', () => ({
+    searchLastfmSimilarSpotify: vi.fn(),
+    matchLastfmSimilarSpotify: vi.fn(),
+  }))
   vi.doMock('@/services/lastfm-spotify-search', () => ({
     queueLastfmSpotifySearches: vi.fn(),
     getLastfmSpotifySearch: vi.fn(),

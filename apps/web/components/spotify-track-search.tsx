@@ -36,6 +36,13 @@ import {
   type SpotifyTrackSearchJob,
   type SpotifyTrackSearchStatus,
 } from '@repo/schemas/spotify-track-search'
+import {
+  LastfmSimilarSchema,
+  LastfmSimilarSpotifyMatchInputSchema,
+  LastfmSimilarSpotifySearchInputSchema,
+  LastfmSimilarSpotifySearchResultSchema,
+  type LastfmSuggestion,
+} from '@repo/schemas/tidal'
 import type { TrackListItem } from '@repo/schemas/tracks'
 import type { TrackRecordingLookupEvidence } from '@repo/schemas/track-recording-lookup'
 import { Section } from '@repo/ui/components/ds/facts'
@@ -58,6 +65,7 @@ import { detailPageHref } from '@/utils/detail-inspector'
 import { dispatchFilmSelection } from '@/utils/film-selection'
 import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
 import { scopedHref } from '@/utils/media-scope'
+import { lastfmSimilarKey, lastfmSimilarPath } from '@/utils/tidal-similar'
 import { formatTrackDuration } from '@/utils/track-browse'
 import { ConfirmAction } from './confirm-action'
 import { DetailLink } from './detail-link'
@@ -184,10 +192,11 @@ export function invalidateSpotifySearchJobs(client: QueryClient) {
 }
 
 /** Read saved direct results and the legacy job history for the recording. */
-export function useSavedSpotifyTrackSearch(trackId: string) {
+export function useSavedSpotifyTrackSearch(trackId: string, enabled = true) {
   const { apiBaseUrl } = useConfig()
   return useQuery({
     queryKey: [...spotifySearchKey, trackId],
+    enabled,
     queryFn: ({ signal }) =>
       fetchApiData(
         apiBaseUrl,
@@ -560,6 +569,32 @@ export type SearchTrack = Pick<
   'id' | 'title' | 'artists' | 'albumName' | 'durationSec'
 > & { isrc?: string | null }
 
+/**
+ * A Last.fm suggestion in a track's Similar list that is not a saved library
+ * track (SIMILAR-17). The Spotify track chosen for it is saved against the
+ * suggestion, not against a library track.
+ */
+export type SpotifySearchSuggestion = Pick<
+  LastfmSuggestion,
+  'lastfmPath' | 'title' | 'artists' | 'durationSec'
+> & {
+  /** The library track whose Similar list holds the suggestion. */
+  seedId: string
+}
+
+/**
+ * What a manual Spotify search finds a recording for: a library track, whose
+ * match links the recording and keeps its history, or a Last.fm suggestion.
+ */
+export type SpotifySearchTarget =
+  | {
+      track: SearchTrack
+      onMatched: (targetId: string, automatic?: boolean) => void
+      onSearchLibrary?: () => void
+      initialSelection?: SpotifyTrackSearchSelection
+    }
+  | { suggestion: SpotifySearchSuggestion }
+
 function TrackIdentity({
   track,
 }: {
@@ -601,6 +636,7 @@ export function SpotifyTrackSearchConfirmation({
   onConfirm,
   onChooseAnother,
   onClose,
+  linksRecording = true,
 }: {
   candidate: SpotifyTrackSearchCandidate
   failure: unknown
@@ -608,6 +644,8 @@ export function SpotifyTrackSearchConfirmation({
   onConfirm: () => void
   onChooseAnother: () => void
   onClose: () => void
+  /** False for a Last.fm suggestion, which has no recording or history. */
+  linksRecording?: boolean
 }) {
   const parsed = TargetConflictErrorSchema.safeParse(failure)
   const conflict = parsed.success ? parsed.data.data : undefined
@@ -615,7 +653,7 @@ export function SpotifyTrackSearchConfirmation({
     <>
       <Section title="Spotify track to link">
         <TrackIdentity track={candidate} />
-        {!conflict && (
+        {linksRecording && !conflict && (
           <p className="ds-help">
             Link this Spotify track to the recording and keep its listening
             history.
@@ -868,42 +906,87 @@ export function SpotifyTrackSearchCandidates({
   )
 }
 
-export function SpotifyTrackSearchReview({
-  track,
-  onClose,
-  onMatched,
-  onSearchLibrary,
-  searchMode,
-  initialSelection,
-}: {
-  track: SearchTrack
-  onClose: () => void
-  onMatched: (targetId: string, automatic?: boolean) => void
-  onSearchLibrary?: () => void
-  searchMode?: 'edit-query' | 'review-results'
-  initialSelection?: SpotifyTrackSearchSelection
-}) {
+export function SpotifyTrackSearchReview(
+  props: SpotifySearchTarget & {
+    onClose: () => void
+    searchMode?: 'edit-query' | 'review-results'
+  },
+) {
+  const { onClose, searchMode } = props
+  const library = 'track' in props ? props : null
+  const suggestion = 'suggestion' in props ? props.suggestion : null
+  const identity: Omit<SearchTrack, 'id'> =
+    'track' in props
+      ? props.track
+      : {
+          title: props.suggestion.title,
+          artists: props.suggestion.artists,
+          albumName: null,
+          durationSec: props.suggestion.durationSec,
+        }
   const { apiBaseUrl } = useConfig()
   const catalog = useSpotifyTrackSearchMarket()
   const client = useQueryClient()
   const report = useReportResult()
-  const path = `${spotifySearchPath}/${encodeURIComponent(track.id)}`
-  const savedKey = [...spotifySearchKey, track.id]
-  const lookupKey = [...savedKey, 'lookup']
-  const acceptanceKey = [...savedKey, 'accept']
+  const trackId = library?.track.id ?? ''
+  const path = `${spotifySearchPath}/${encodeURIComponent(trackId)}`
+  const suggestionPath = suggestion ? lastfmSimilarPath(suggestion.seedId) : ''
+  const savedKey = [...spotifySearchKey, trackId]
+  const lookupKey = suggestion
+    ? [
+        ...lastfmSimilarKey(suggestion.seedId),
+        'spotify-search',
+        suggestion.lastfmPath,
+      ]
+    : [...savedKey, 'lookup']
+  const acceptanceKey = suggestion
+    ? [
+        ...lastfmSimilarKey(suggestion.seedId),
+        'spotify-match',
+        suggestion.lastfmPath,
+      ]
+    : [...savedKey, 'accept']
   const dialog = useRef<HTMLDialogElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const searchInput = useRef<HTMLInputElement>(null)
   const titleId = useId()
   const [draft, setDraft] = useState(() =>
-    spotifyInteractiveTrackSearchQuery(track.title, track.artists),
+    spotifyInteractiveTrackSearchQuery(identity.title, identity.artists),
   )
   const [edited, setEdited] = useState(false)
-  const autoMatch = searchMode === 'edit-query' && !edited
+  // A suggestion's match is saved only when the owner chooses a result.
+  const autoMatch = library !== null && searchMode === 'edit-query' && !edited
   const [chosen, setChosen] = useState<SpotifyTrackSearchSelection | null>(
-    initialSelection ?? null,
+    library?.initialSelection ?? null,
   )
-  const search = useSavedSpotifyTrackSearch(track.id)
+  // A suggestion's searches have no saved history: they show while open.
+  const [suggestionResults, setSuggestionResults] = useState<
+    NonNullable<SpotifyTrackSearch['interactiveResults']>
+  >([])
+  const saved = useSavedSpotifyTrackSearch(trackId, library !== null)
+  const search: {
+    data: SpotifyTrackSearch | undefined
+    isPending: boolean
+    isError: boolean
+    isSuccess: boolean
+  } = library
+    ? {
+        data: saved.data,
+        isPending: saved.isPending,
+        isError: saved.isError,
+        isSuccess: saved.isSuccess,
+      }
+    : {
+        data: {
+          job: null,
+          query: '',
+          candidates: [],
+          interactiveResults: suggestionResults,
+        },
+        isPending: false,
+        isError: false,
+        isSuccess: false,
+      }
   const lookup = useMutation({
     mutationKey: lookupKey,
     retry: false,
@@ -912,25 +995,51 @@ export function SpotifyTrackSearchReview({
     ) =>
       catalog.withMarket(
         (market) =>
-          fetchApiData(
-            apiBaseUrl,
-            path,
-            SpotifyInteractiveTrackSearchResultSchema,
-            {
-              method: 'POST',
-              body: JSON.stringify(
-                SpotifyInteractiveTrackSearchInputSchema.parse({
-                  ...input,
-                  market,
-                }),
+          suggestion
+            ? fetchApiData(
+                apiBaseUrl,
+                `${suggestionPath}/spotify-search`,
+                LastfmSimilarSpotifySearchResultSchema,
+                {
+                  method: 'POST',
+                  body: JSON.stringify(
+                    LastfmSimilarSpotifySearchInputSchema.parse({
+                      lastfmPath: suggestion.lastfmPath,
+                      query: input.query,
+                      market,
+                    }),
+                  ),
+                },
+              )
+            : fetchApiData(
+                apiBaseUrl,
+                path,
+                SpotifyInteractiveTrackSearchResultSchema,
+                {
+                  method: 'POST',
+                  body: JSON.stringify(
+                    SpotifyInteractiveTrackSearchInputSchema.parse({
+                      ...input,
+                      market,
+                    }),
+                  ),
+                },
               ),
-            },
-          ),
         'Could not search Spotify.',
       ),
-    onMutate: () => client.cancelQueries({ queryKey: savedKey, exact: true }),
+    onMutate: () =>
+      library
+        ? client.cancelQueries({ queryKey: savedKey, exact: true })
+        : undefined,
     onSuccess: async (result) => {
       setChosen(null)
+      if (!library) {
+        setSuggestionResults((previous) => [
+          result,
+          ...previous.filter(({ searchId }) => searchId !== result.searchId),
+        ])
+        return
+      }
       client.setQueryData<SpotifyTrackSearch>(savedKey, (previous) => ({
         ...previous,
         job: previous?.job ?? null,
@@ -951,17 +1060,18 @@ export function SpotifyTrackSearchReview({
             href: spotifyAutomaticMatchHistoryHref(result.automaticChangeId),
           },
         })
-        onMatched(result.acceptedTrackId, true)
+        library.onMatched(result.acceptedTrackId, true)
         onClose()
-        await invalidateScrobbleLinks(client, track.id)
+        await invalidateScrobbleLinks(client, trackId)
       }
     },
     onSettled: () => {
+      if (!library) return
       void client.invalidateQueries({
         queryKey: [...spotifySearchKey, 'status'],
         predicate: ({ queryKey }) => {
           const trackIds = queryKey[3]
-          return Array.isArray(trackIds) && trackIds.includes(track.id)
+          return Array.isArray(trackIds) && trackIds.includes(trackId)
         },
       })
       void client.invalidateQueries({
@@ -972,8 +1082,30 @@ export function SpotifyTrackSearchReview({
   const accept = useMutation({
     mutationKey: acceptanceKey,
     retry: false,
-    mutationFn: (input: NonNullable<typeof chosen>) =>
-      fetchApiData(
+    mutationFn: async (input: NonNullable<typeof chosen>) => {
+      if (suggestion) {
+        // A suggestion's results all come from searches made in this dialog.
+        if (!('searchId' in input))
+          throw new Error('Search Spotify again, then choose a track.')
+        return {
+          similar: await fetchApiData(
+            apiBaseUrl,
+            `${suggestionPath}/spotify-match`,
+            LastfmSimilarSchema,
+            {
+              method: 'POST',
+              body: JSON.stringify(
+                LastfmSimilarSpotifyMatchInputSchema.parse({
+                  lastfmPath: suggestion.lastfmPath,
+                  searchId: input.searchId,
+                  spotifyTrackId: input.candidate.spotifyTrackId,
+                }),
+              ),
+            },
+          ),
+        }
+      }
+      return fetchApiData(
         apiBaseUrl,
         `${path}/accept`,
         SpotifyTrackSearchAcceptResultSchema,
@@ -992,13 +1124,23 @@ export function SpotifyTrackSearchReview({
             }),
           ),
         },
-      ),
-    onSuccess: async ({ targetId }) => {
-      onMatched(targetId)
+      )
+    },
+    onSuccess: async (result) => {
+      if ('similar' in result) {
+        // The saved list answers with the suggestion's new Spotify track.
+        const queryKey = lastfmSimilarKey(result.similar.itemId)
+        await client.cancelQueries({ queryKey, exact: true })
+        client.setQueryData(queryKey, result.similar)
+        onClose()
+        return
+      }
+      const { targetId } = result
+      library?.onMatched(targetId)
       onClose()
       await invalidateScrobbleLinks(
         client,
-        track.id !== targetId ? track.id : undefined,
+        trackId !== targetId ? trackId : undefined,
       )
     },
   })
@@ -1078,8 +1220,11 @@ export function SpotifyTrackSearchReview({
           </Button>
         </div>
         <div className={searchMode ? 'ds-inspector-body' : 'dtl-dialog-body'}>
-          <Section title="Library track" flush>
-            <TrackIdentity track={track} />
+          <Section
+            title={library ? 'Library track' : 'Last.fm suggestion'}
+            flush
+          >
+            <TrackIdentity track={identity} />
           </Section>
           {searchMode && (
             <Section>
@@ -1133,11 +1278,11 @@ export function SpotifyTrackSearchReview({
                   >
                     Search
                   </Button>
-                  {onSearchLibrary && (
+                  {library?.onSearchLibrary && (
                     <Button
                       type="button"
                       disabled={changingMatch}
-                      onClick={onSearchLibrary}
+                      onClick={library.onSearchLibrary}
                     >
                       Search library tracks
                     </Button>
@@ -1156,9 +1301,9 @@ export function SpotifyTrackSearchReview({
                         No matches
                       </p>
                     )}
-                    {latestInteractive.musicBrainzEvidence && (
+                    {library && latestInteractive.musicBrainzEvidence && (
                       <SpotifyMusicBrainzEvidenceLink
-                        trackId={track.id}
+                        trackId={library.track.id}
                         evidence={latestInteractive.musicBrainzEvidence}
                         onNavigate={onClose}
                       />
@@ -1172,7 +1317,7 @@ export function SpotifyTrackSearchReview({
             <Notice
               tone="danger"
               action={
-                <ReadButton size="xs" read={() => search.refetch()}>
+                <ReadButton size="xs" read={() => saved.refetch()}>
                   Retry
                 </ReadButton>
               }
@@ -1180,12 +1325,13 @@ export function SpotifyTrackSearchReview({
               Could not load the saved Spotify search.
             </Notice>
           )}
-          {search.data?.latestJobMusicBrainzEvidence &&
+          {library &&
+            search.data?.latestJobMusicBrainzEvidence &&
             search.data.latestJobMusicBrainzEvidence.snapshotId !==
               search.data.musicBrainzEvidence?.snapshotId && (
               <Section>
                 <SpotifyMusicBrainzEvidenceLink
-                  trackId={track.id}
+                  trackId={library.track.id}
                   evidence={search.data.latestJobMusicBrainzEvidence}
                   label="Latest Spotify search MusicBrainz evidence"
                   onNavigate={onClose}
@@ -1212,6 +1358,7 @@ export function SpotifyTrackSearchReview({
               }}
               onChooseAnother={() => setChosen(null)}
               onClose={onClose}
+              linksRecording={library !== null}
             />
           ) : savedResults.length > 0 ? (
             savedResults.map(
@@ -1234,9 +1381,9 @@ export function SpotifyTrackSearchReview({
                       : undefined
                   }
                 >
-                  {musicBrainzEvidence && (
+                  {library && musicBrainzEvidence && (
                     <SpotifyMusicBrainzEvidenceLink
-                      trackId={track.id}
+                      trackId={library.track.id}
                       evidence={musicBrainzEvidence}
                       onNavigate={onClose}
                     />

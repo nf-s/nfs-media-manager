@@ -26,6 +26,8 @@ import {
   similarItemKey,
   tidalSuggestionTitle,
   type LastfmSimilar,
+  type LastfmSimilarItem,
+  type LastfmSpotifySource,
   type SimilarItem,
   type SimilarProvider,
   type TidalSimilar,
@@ -96,6 +98,7 @@ import {
 } from './track-browser'
 import { rowSelectionWidth } from './merge-bar'
 import { TrackSpotifyMatchAction } from './track-spotify-match-action'
+import type { SpotifySearchSuggestion } from './spotify-track-search'
 import { useNestedMediaView } from './nested-media-view'
 import { TrackArtistLinks } from './creator-links'
 import { serviceLinks } from './service-icon-links'
@@ -250,7 +253,10 @@ export function useTidalSimilar(
   })
 }
 
-/** The track's stored Last.fm similar tracks, mapped to library tracks. */
+/**
+ * The track's stored Last.fm similar tracks, mapped to library tracks and
+ * Spotify, polled while its read or the lookup the read queued is at work.
+ */
 export function useLastfmSimilar(id: string) {
   const { apiBaseUrl } = useConfig()
   return useQuery({
@@ -260,6 +266,11 @@ export function useLastfmSimilar(id: string) {
         signal,
       }),
     staleTime: clientCacheStaleTime,
+    refetchInterval: (query) =>
+      isActiveSimilarJob(query.state.data?.job) ||
+      isActiveSimilarJob(query.state.data?.lookupJob)
+        ? LASTFM_SYNC_POLL_MS
+        : false,
   })
 }
 
@@ -590,13 +601,16 @@ function SimilarTrack({
   detailId,
   libraryAction,
   inLibrary,
-  evidence,
+  evidence = [],
+  spotifySearch,
 }: SimilarTrackRowOptions & {
   detailId: string | undefined
   libraryAction: ReactNode
   inLibrary: boolean
-  /** The stored provider response the list came from. */
-  evidence?: DetailMenuItem
+  /** The stored provider response the list came from, and how it plays. */
+  evidence?: readonly DetailMenuItem[]
+  /** A Last.fm suggestion's manual Spotify search, offered while it cannot play. */
+  spotifySearch?: SpotifySearchSuggestion
 }) {
   const { item } = row
   const stored = item.track
@@ -619,16 +633,20 @@ function SimilarTrack({
   const unavailable = !playable && (
     <span className="ds-cell-note">Unavailable</span>
   )
-  const matchAction = inLibrary && detailId && (
-    <TrackSpotifyMatchAction
-      track={{
-        ...track,
-        id: detailId,
-        inLibrary,
-        spotifyMatch: stored?.spotifyMatch ?? 'unmatched',
-      }}
-    />
-  )
+  const matchAction =
+    inLibrary && detailId ? (
+      <TrackSpotifyMatchAction
+        track={{
+          ...track,
+          id: detailId,
+          inLibrary,
+          spotifyMatch: stored?.spotifyMatch ?? 'unmatched',
+        }}
+      />
+    ) : (
+      !playable &&
+      spotifySearch && <TrackSpotifyMatchAction suggestion={spotifySearch} />
+    )
   const playbackSource = playable ? createPlaybackSource(playable) : undefined
   const album =
     albumName &&
@@ -657,7 +675,7 @@ function SimilarTrack({
   const genreSource = similarGenreLink(item)
   if (genres.length && genreSource)
     menuItems.push({ label: 'Genre source', detail: genreSource })
-  if (evidence) menuItems.push(evidence)
+  menuItems.push(...evidence)
   const lastfm = isLastfmSimilarItem(item)
   const links = serviceLinks([
     ...trackServiceLinks(track, stored?.lastfmSource),
@@ -1397,6 +1415,76 @@ function lastfmResponse(
   }
 }
 
+/** How a Last.fm suggestion's Spotify track was found (SIMILAR-17). */
+const lastfmSpotifySources: Record<
+  Exclude<LastfmSpotifySource, 'spotify'>,
+  string
+> = {
+  manual: 'chosen by hand',
+  sonovault: 'Sonovault by ISRC',
+  musicbrainz: 'MusicBrainz link',
+}
+
+/** What the local MusicBrainz lookup said of a suggestion it did not match. */
+const musicbrainzMisses = {
+  unmatched: 'No MusicBrainz recording',
+  ambiguous: 'Several MusicBrainz recordings',
+  skipped: 'MusicBrainz lookup ran out of time',
+  unavailable: 'MusicBrainz unavailable',
+}
+
+/**
+ * A Last.fm suggestion's playback evidence for its More menu: its
+ * MusicBrainz recording and ISRC, then how its Spotify track was found, or,
+ * when it has none, what was tried, opening the lookup job or the read.
+ */
+export function lastfmSpotifyEvidence(
+  item: LastfmSimilarItem,
+  { job, lookupJob }: Pick<LastfmSimilar, 'job' | 'lookupJob'>,
+): DetailMenuItem[] {
+  const items: DetailMenuItem[] = []
+  const outcome = item.musicbrainz
+  if (outcome?.status === 'matched')
+    items.push({
+      label: outcome.isrc
+        ? `MusicBrainz recording · ISRC ${outcome.isrc}`
+        : 'MusicBrainz recording',
+      href: `https://musicbrainz.org/recording/${outcome.recordingMbid}`,
+      external: true,
+    })
+  if (item.spotify && item.spotifySource) {
+    const how =
+      item.spotifySource === 'spotify'
+        ? outcome?.status === 'matched' && outcome.isrc
+          ? 'Spotify search by ISRC'
+          : 'Spotify search by name'
+        : lastfmSpotifySources[item.spotifySource]
+    items.push({
+      label: `Spotify match: ${how}`,
+      href: item.spotify.url,
+      external: true,
+    })
+    return items
+  }
+  if (item.state !== 'none' && item.state !== 'unsearched') return items
+  const tried = lookupJob ?? job
+  if (!tried) return items
+  items.push({
+    label: [
+      suggestionPlaceLabels[item.state],
+      outcome
+        ? outcome.status === 'matched'
+          ? null
+          : musicbrainzMisses[outcome.status]
+        : 'Not looked up in MusicBrainz',
+    ]
+      .filter(Boolean)
+      .join(' · '),
+    detail: { kind: 'job', id: tried.jobId },
+  })
+  return items
+}
+
 function LastfmResponseLink({
   response,
 }: {
@@ -1434,13 +1522,21 @@ export function LastfmSimilarBody({
   onRequest: () => void
   choice: ReactNode
 }) {
-  const { job, readAt, items, response } = similar
+  const { job, lookupJob, readAt, items, response } = similar
   function currentFeedback(): ButtonFeedback | undefined {
     if (requesting) return { phase: 'running', label: 'Reading from Last.fm…' }
+    if (isActiveSimilarJob(lookupJob))
+      return lookupJob?.status === 'queued'
+        ? { phase: 'queued', label: 'Spotify lookup queued' }
+        : { phase: 'running', label: 'Finding on Spotify…' }
     if (requestFailed || job?.status === 'failed')
       return { phase: 'failed', label: 'Read failed · retry' }
     if (job?.status === 'cancelled')
       return { phase: 'cancelled', label: 'Read cancelled' }
+    if (lookupJob?.status === 'failed')
+      return { phase: 'partial', label: 'Read · Spotify lookup failed' }
+    if (lookupJob?.status === 'cancelled')
+      return { phase: 'partial', label: 'Read · Spotify lookup cancelled' }
     if (requestCompleted && readAt)
       return {
         phase: 'done',
@@ -1509,9 +1605,9 @@ export function LastfmSimilarBody({
         </State>
       </SourceLine>
     )
-  const evidence: DetailMenuItem | undefined = response
-    ? { label: 'Last.fm response', detail: lastfmResponse(response) }
-    : undefined
+  const evidence: DetailMenuItem[] = response
+    ? [{ label: 'Last.fm response', detail: lastfmResponse(response) }]
+    : []
   const refresh = (
     <Button
       size="xs"
@@ -1550,17 +1646,36 @@ export function LastfmSimilarBody({
           </>
         }
       >
-        {(options) => (
-          <SimilarTrack
-            key={similarItemKey(options.row.item)}
-            {...options}
-            detailId={options.row.detailId}
-            // Last.fm suggestions offer no Add to Library (SIMILAR-08).
-            libraryAction={null}
-            inLibrary={Boolean(options.row.track.inLibrary)}
-            evidence={evidence}
-          />
-        )}
+        {(options) => {
+          const { item } = options.row
+          const lastfm = isLastfmSimilarItem(item) ? item : null
+          return (
+            <SimilarTrack
+              key={similarItemKey(item)}
+              {...options}
+              detailId={options.row.detailId}
+              // Last.fm suggestions offer no Add to Library (SIMILAR-08).
+              libraryAction={null}
+              inLibrary={Boolean(options.row.track.inLibrary)}
+              evidence={
+                lastfm
+                  ? [...evidence, ...lastfmSpotifyEvidence(lastfm, similar)]
+                  : evidence
+              }
+              {...(lastfm
+                ? {
+                    spotifySearch: {
+                      seedId: similar.itemId,
+                      lastfmPath: lastfm.lastfmPath,
+                      title: lastfm.title,
+                      artists: lastfm.artists,
+                      durationSec: lastfm.durationSec,
+                    },
+                  }
+                : {})}
+            />
+          )
+        }}
       </SimilarTrackBrowser>
     </div>
   )

@@ -4,6 +4,7 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  LastfmSimilarItemSchema,
   LastfmSimilarSchema,
   SimilarGenreSourceSchema,
   TidalSimilarItemSchema,
@@ -934,11 +935,19 @@ function trackTab(
   tidal: TidalSimilar,
   lastfm: LastfmSimilar,
   source?: SimilarProvider,
+  playback?: React.ContextType<typeof PlaybackViewContext>,
 ) {
   const client = new QueryClient()
   client.setQueryData(['tracks', 'tidal-similar', 'example-track'], tidal)
   client.setQueryData(['tracks', 'lastfm-similar', 'example-track'], lastfm)
-  const tab = <components.SimilarItems kind="track" id="example-track" />
+  const items = <components.SimilarItems kind="track" id="example-track" />
+  const tab = playback ? (
+    <PlaybackViewContext.Provider value={playback}>
+      {items}
+    </PlaybackViewContext.Provider>
+  ) : (
+    items
+  )
   const original = globalThis.fetch
   globalThis.fetch = () => assert.fail('Rendering must not fetch')
   try {
@@ -1027,6 +1036,198 @@ test('a track never read from Last.fm waits for Read from Last.fm', () => {
   assert.match(html, /Not read from Last\.fm/)
   assert.match(html, />Read from Last\.fm</)
   assert.doesNotMatch(html, /Reading from Last\.fm|ds-skel/)
+})
+
+const lastfmSpotify = (id: string, title: string) => ({
+  spotifyId: id,
+  url: `https://open.spotify.com/track/${id}`,
+  title,
+  artists: ['Example artist'],
+  albumName: null,
+  spotifyAlbumId: null,
+  artworkUrl: null,
+  durationSec: 201,
+  trackCount: null,
+})
+const recordingMbid = '00000000-0000-4000-8000-000000000051'
+const matchedRecording = (
+  isrc: string | null,
+  spotifyTrackId: string | null = null,
+) => ({
+  status: 'matched',
+  at: createdAt,
+  recordingMbid,
+  method: 'name',
+  lengthMs: 201_000,
+  isrc,
+  spotifyTrackId,
+})
+const lookedUp = (
+  path: string,
+  title: string,
+  values: Record<string, unknown>,
+) =>
+  LastfmSimilarItemSchema.parse({
+    ...lastfmItem(path, title, 0.5),
+    ...values,
+  })
+const sonovaultFound = lookedUp('example artist/sonovault', 'Sonovault song', {
+  state: 'spotify',
+  spotify: lastfmSpotify('0000000000000000000051', 'Sonovault song'),
+  spotifySource: 'sonovault',
+  musicbrainz: matchedRecording('QZAAA2600051'),
+})
+const notFound = lookedUp('example artist/missing', 'Missing song', {
+  state: 'none',
+  musicbrainz: { status: 'unmatched', at: createdAt },
+})
+const unmatchedLibrary = lookedUp('example artist/saved', 'Saved song', {
+  state: 'library',
+  library: {
+    id: 'saved-song',
+    title: 'Saved song',
+    artworkUrl: null,
+    spotifyId: null,
+    album: null,
+    albumName: null,
+    trackCount: null,
+  },
+  libraryMatch: { basis: 'track-name', value: 'example artist saved song' },
+})
+const lookupJob = job('succeeded')
+
+/** The Last.fm source of the tab with a connected browser player. */
+function playableLastfmTab(lastfm: LastfmSimilar) {
+  return trackTab(unmatchedTidal, lastfm, undefined, {
+    ...idlePlaybackState,
+    enabled: true,
+    connection: 'connected',
+  })
+}
+
+function playButton(html: string, label: string) {
+  return html.match(
+    new RegExp(`<button[^>]*aria-label="${label}[^"]*"[^>]*>`),
+  )?.[0]
+}
+
+test('a Last.fm suggestion found on Spotify plays and queues with no search icon', () => {
+  const html = playableLastfmTab(
+    lastfmSimilar({ items: [sonovaultFound], lookupJob }),
+  )
+  for (const label of ['Play Sonovault song', 'Add Sonovault song to queue']) {
+    const button = playButton(html, label)
+    assert.ok(button, label)
+    assert.doesNotMatch(button, /disabled/)
+  }
+  assert.doesNotMatch(html, /Match Sonovault song to Spotify/)
+  assert.doesNotMatch(html, /Unavailable/)
+  // More says how it was found: its MusicBrainz recording, ISRC and source.
+  assert.match(
+    html,
+    new RegExp(
+      `href="https://musicbrainz\\.org/recording/${recordingMbid}"[^>]*>MusicBrainz recording · ISRC QZAAA2600051<`,
+    ),
+  )
+  assert.match(
+    html,
+    /href="https:\/\/open\.spotify\.com\/track\/0000000000000000000051"[^>]*>Spotify match: Sonovault by ISRC</,
+  )
+})
+
+test('a Last.fm suggestion with no playable match offers Spotify search and says what was tried', () => {
+  const html = playableLastfmTab(
+    lastfmSimilar({ items: [notFound, unmatchedLibrary], lookupJob }),
+  )
+  assert.match(html, /aria-label="Match Missing song to Spotify"/)
+  const play = playButton(html, 'Play Missing song')
+  assert.ok(play)
+  assert.match(play, /disabled/)
+  assert.match(html, /Unavailable/)
+  assert.match(
+    html,
+    /href="[^"]*example-succeeded[^"]*"[^>]*>Not on Spotify · No MusicBrainz recording</,
+  )
+  // A saved library track keeps the library track's own search.
+  assert.match(html, /aria-label="Match Saved song to Spotify"/)
+  assert.equal(html.match(/aria-label="Match [^"]+ to Spotify"/g)?.length, 2)
+})
+
+test('Last.fm playback evidence names each way a Spotify track was found', () => {
+  const evidence = (values: Record<string, unknown>) =>
+    components
+      .lastfmSpotifyEvidence(lookedUp('example artist/song', 'Song', values), {
+        job: job('succeeded'),
+        lookupJob: null,
+      })
+      .map((item) => ('label' in item ? item.label : item.group))
+  const spotify = lastfmSpotify('0000000000000000000052', 'Song')
+  assert.deepEqual(
+    evidence({ state: 'spotify', spotify, spotifySource: 'manual' }),
+    ['Spotify match: chosen by hand'],
+  )
+  assert.deepEqual(
+    evidence({
+      state: 'spotify',
+      spotify,
+      spotifySource: 'musicbrainz',
+      musicbrainz: matchedRecording(null, spotify.spotifyId),
+    }),
+    ['MusicBrainz recording', 'Spotify match: MusicBrainz link'],
+  )
+  assert.deepEqual(
+    evidence({
+      state: 'spotify',
+      spotify,
+      spotifySource: 'spotify',
+      musicbrainz: matchedRecording('QZAAA2600052'),
+    }),
+    [
+      'MusicBrainz recording · ISRC QZAAA2600052',
+      'Spotify match: Spotify search by ISRC',
+    ],
+  )
+  assert.deepEqual(
+    evidence({
+      state: 'spotify',
+      spotify,
+      spotifySource: 'spotify',
+      musicbrainz: { status: 'ambiguous', at: createdAt },
+    }),
+    ['Spotify match: Spotify search by name'],
+  )
+  assert.deepEqual(evidence({ state: 'unsearched' }), [
+    'Not looked up on Spotify · Not looked up in MusicBrainz',
+  ])
+  assert.deepEqual(
+    evidence({
+      state: 'none',
+      musicbrainz: { status: 'unavailable', at: createdAt, reason: 'timeout' },
+    }),
+    ['Not on Spotify · MusicBrainz unavailable'],
+  )
+  assert.deepEqual(
+    evidence({ state: 'none', musicbrainz: matchedRecording('QZAAA2600053') }),
+    ['MusicBrainz recording · ISRC QZAAA2600053', 'Not on Spotify'],
+  )
+})
+
+test('the Last.fm list says while its Spotify lookup is queued or running', () => {
+  const queued = trackTab(
+    unmatchedTidal,
+    lastfmSimilar({ items: [notFound], lookupJob: job('queued') }),
+  )
+  assert.match(queued, /Spotify lookup queued/)
+  const running = trackTab(
+    unmatchedTidal,
+    lastfmSimilar({ items: [notFound], lookupJob: job('running') }),
+  )
+  assert.match(running, /Finding on Spotify…/)
+  const failed = trackTab(
+    unmatchedTidal,
+    lastfmSimilar({ items: [notFound], lookupJob: job('failed') }),
+  )
+  assert.match(failed, /Read · Spotify lookup failed/)
 })
 
 const sharedList = (

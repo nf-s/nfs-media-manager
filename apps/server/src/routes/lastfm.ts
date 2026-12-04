@@ -26,6 +26,9 @@ import { EnrichmentResultSchema } from '@repo/schemas/job'
 import {
   LastfmSimilarParamsSchema,
   LastfmSimilarSchema,
+  LastfmSimilarSpotifyMatchInputSchema,
+  LastfmSimilarSpotifySearchInputSchema,
+  LastfmSimilarSpotifySearchResultSchema,
   TidalSimilarQuerySchema,
 } from '@repo/schemas/tidal'
 import { env } from '@/env'
@@ -65,6 +68,10 @@ import {
   getLastfmSimilar,
   refreshLastfmSimilar,
 } from '@/services/lastfm-similar'
+import {
+  matchLastfmSimilarSpotify,
+  searchLastfmSimilarSpotify,
+} from '@/services/lastfm-similar-spotify-match'
 import {
   getLastfmSpotifySearch,
   queueLastfmSpotifySearches,
@@ -345,6 +352,97 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
         c,
         await refreshLastfmSimilar(
           c.req.valid('param'),
+          requireOwnerUser(c).id,
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/similar/tracks/{id}/spotify-search',
+      middleware: [authMiddleware(), sameOrigin],
+      request: {
+        params: LastfmSimilarParamsSchema,
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: LastfmSimilarSpotifySearchInputSchema,
+            },
+          },
+        },
+      },
+      responses: {
+        200: {
+          description:
+            'Search Spotify in this request for one stored Last.fm suggestion of the track',
+          content: {
+            'application/json': {
+              schema: createResponseSchema(
+                LastfmSimilarSpotifySearchResultSchema,
+              ),
+            },
+          },
+        },
+        401: jsonErrorResponse('Unauthorized'),
+        404: jsonErrorResponse('Track or Last.fm suggestion not found'),
+        409: jsonErrorResponse('The suggestion has no title to search for'),
+        422: validationErrorResponse,
+        429: jsonErrorResponse('Spotify is cooling down, busy or halted'),
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await searchLastfmSimilarSpotify(
+          { ...c.req.valid('param'), ...c.req.valid('json') },
+          requireOwnerUser(c).id,
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/similar/tracks/{id}/spotify-match',
+      middleware: [authMiddleware(), sameOrigin],
+      request: {
+        params: LastfmSimilarParamsSchema,
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: LastfmSimilarSpotifyMatchInputSchema,
+            },
+          },
+        },
+      },
+      responses: {
+        200: {
+          description:
+            "Save a stored search's Spotify track as the Last.fm suggestion's match, and answer the track's Last.fm similar tracks",
+          content: {
+            'application/json': {
+              schema: createResponseSchema(LastfmSimilarSchema),
+            },
+          },
+        },
+        401: jsonErrorResponse('Unauthorized'),
+        404: jsonErrorResponse(
+          'Track, Last.fm suggestion, stored search or candidate not found',
+        ),
+        409: jsonErrorResponse(
+          'The stored search was made for another suggestion',
+        ),
+        422: validationErrorResponse,
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await matchLastfmSimilarSpotify(
+          { ...c.req.valid('param'), ...c.req.valid('json') },
           requireOwnerUser(c).id,
         ),
         200,

@@ -1,0 +1,503 @@
+import { randomUUID } from 'node:crypto'
+import pg from 'pg'
+import { eq, sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
+import type { MusicBrainzLocalRecordingLookupInput } from '@repo/schemas/musicbrainz-local'
+import { SPOTIFY_SIMILAR_LOOKUP_TASK } from '@repo/schemas/tidal'
+import { env } from '@/env'
+import { slugifyParts } from '@/lib/media-utils'
+import { lastfmPlugin } from '@/plugins/builtin/lastfm'
+import { sonovaultPlugin } from '@/plugins/builtin/sonovault'
+import { spotifyPlugin } from '@/plugins/builtin/spotify'
+import { spotifyTokenFixture } from '@/plugins/builtin/__tests__/fixtures/spotify'
+import * as schema from '@/schemas/db'
+
+const database = `lastfm_similar_spotify_match_${randomUUID().replaceAll('-', '')}`
+const connection = {
+  host: env.DATABASE_HOST,
+  port: env.DATABASE_PORT,
+  user: env.DATABASE_USER,
+  password: env.DATABASE_PASSWORD,
+}
+const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
+const pool = new pg.Pool({ ...connection, database })
+const fixture = drizzle(pool, { schema })
+const request = vi.fn<typeof fetch>()
+const { musicbrainz } = vi.hoisted(() => ({
+  musicbrainz: vi.fn(
+    async (inputs: readonly MusicBrainzLocalRecordingLookupInput[]) => ({
+      status: 'ok' as const,
+      exportName: 'fixture-export',
+      elapsedMs: 1,
+      results: inputs.map((input) => ({
+        key: input.key,
+        outcome: 'unmatched' as const,
+        truncated: false,
+        recordings: [],
+      })),
+    }),
+  ),
+}))
+vi.mock('@/lib/db', () => ({
+  get db() {
+    return fixture
+  },
+}))
+vi.mock('@/plugins/registry', () => ({
+  getScrapePlugin: async (id: string) =>
+    id === 'lastfm'
+      ? lastfmPlugin
+      : id === 'spotify'
+        ? spotifyPlugin
+        : id === 'sonovault'
+          ? sonovaultPlugin
+          : null,
+  listLoadedScrapePlugins: async () => [
+    lastfmPlugin,
+    spotifyPlugin,
+    sonovaultPlugin,
+  ],
+}))
+vi.mock('@/lib/provider-secrets', () => ({
+  resolveProviderSecrets: (provider: string) =>
+    provider === 'lastfm'
+      ? { apiKey: 'offline-fixture-lastfm-key' }
+      : provider === 'sonovault'
+        ? { apiKey: 'offline-fixture-sonovault-key' }
+        : {
+            clientId: 'offline-spotify-client',
+            clientSecret: 'offline-spotify-secret',
+            market: 'AU',
+          },
+}))
+// The owner's local MusicBrainz database, at the module boundary: it knows
+// none of the suggestions.
+vi.mock('@/services/musicbrainz-local/lookup', () => ({
+  lookupMusicBrainzLocalRecordings: musicbrainz,
+}))
+
+import { processQueuedJobs } from '@/services/jobs'
+import {
+  getMediaSourceSnapshot,
+  listMediaSourceSnapshots,
+} from '@/services/history'
+import {
+  getLastfmSimilar,
+  refreshLastfmSimilar,
+} from '@/services/lastfm-similar'
+import {
+  matchLastfmSimilarSpotify,
+  searchLastfmSimilarSpotify,
+} from '@/services/lastfm-similar-spotify-match'
+import { removeSonovaultData } from '@/services/sonovault-track-lookup'
+import { storeSpotifyCodeLookup } from '@/services/spotify-similar-lookup'
+import { listSpotifyTrackSearchStatuses } from '@/services/spotify-track-search'
+
+const userId = 'fixture-owner'
+const otherUserId = 'fixture-other'
+const seed = 'seed-track'
+const spotifyId = (n: number) => `fixturespotify${String(n).padStart(8, '0')}`
+const paperPlane = 'kite club/paper plane'
+const glow = 'kite club/glow'
+
+const similar = [
+  { name: 'Paper Plane', artist: 'Kite Club' },
+  { name: 'Glow', artist: 'Kite Club' },
+]
+let searches = new Map<string, unknown[]>()
+
+const spotifyTrack = (n: number, title: string, durationSec: number) => ({
+  type: 'track',
+  id: spotifyId(n),
+  name: title,
+  duration_ms: durationSec * 1000,
+  artists: [{ id: spotifyId(900), name: 'Kite Club' }],
+  album: {
+    id: spotifyId(n + 500),
+    name: `Release ${n}`,
+    album_type: 'album',
+    release_date: '2021-01-01',
+    images: [{ url: `https://i.scdn.co/image/fixture${n}` }],
+  },
+  external_ids: {},
+})
+const defaultQuery = 'track:"Paper Plane" artist:"Kite Club"'
+const lastfmUrl = (artist: string, track: string) =>
+  `https://www.last.fm/music/${artist.replaceAll(' ', '+')}/_/${track.replaceAll(' ', '+')}`
+
+function mockProviders() {
+  request.mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.origin + url.pathname === 'https://ws.audioscrobbler.com/2.0/')
+      return Response.json({
+        similartracks: {
+          track: similar.map((item, index) => ({
+            name: item.name,
+            match: 1 - index / 100,
+            url: lastfmUrl(item.artist, item.name),
+            artist: { name: item.artist },
+          })),
+        },
+      })
+    if (url.hostname === 'accounts.spotify.com')
+      return Response.json(spotifyTokenFixture)
+    if (url.href.startsWith('https://api.spotify.com/v1/search')) {
+      const items = searches.get(url.searchParams.get('q') ?? '') ?? []
+      return Response.json({
+        tracks: { items, offset: 0, total: items.length },
+      })
+    }
+    throw new Error(`Unexpected request ${url.href}`)
+  })
+}
+
+const spotifySearches = () =>
+  request.mock.calls.flatMap(([input]) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    return url.pathname === '/v1/search'
+      ? [url.searchParams.get('q') ?? '']
+      : []
+  })
+
+async function libraryTrack(id: string, title: string, artist: string) {
+  await fixture.insert(schema.mediaItem).values({
+    id,
+    slug: slugifyParts(id),
+    title,
+    mediaType: 'track',
+    sourceLabel: 'spotify',
+    inLibrary: true,
+    metadata: { spotifyTrackManualAddedAt: '2026-01-01T00:00:00.000Z' },
+  })
+  await fixture.insert(schema.libraryTrack).values({ mediaItemId: id })
+  const artistId = `artist-${slugifyParts(artist)}`
+  await fixture
+    .insert(schema.artist)
+    .values({ id: artistId, name: artist })
+    .onConflictDoNothing()
+  await fixture
+    .insert(schema.mediaCredit)
+    .values({ mediaItemId: id, artistId, role: 'artist' })
+}
+
+/** Runs queued jobs, waiting out each provider's request spacing. */
+async function runQueued() {
+  for (let round = 0; round < 20; round += 1) {
+    const [queued] = await fixture
+      .select({ provider: schema.scrapeJob.provider })
+      .from(schema.scrapeJob)
+      .where(eq(schema.scrapeJob.status, 'queued'))
+      .limit(1)
+    if (!queued) return
+    const [gate] = await fixture
+      .select({ nextAllowedAt: schema.providerRequestState.nextAllowedAt })
+      .from(schema.providerRequestState)
+      .where(eq(schema.providerRequestState.provider, queued.provider))
+    const wait = (gate?.nextAllowedAt?.getTime() ?? 0) - Date.now()
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait + 50))
+    await processQueuedJobs()
+  }
+  throw new Error('Queued jobs did not finish')
+}
+
+const spotifyJobs = () =>
+  fixture
+    .select({ id: schema.scrapeJob.id, status: schema.scrapeJob.status })
+    .from(schema.scrapeJob)
+    .where(
+      sql`${schema.scrapeJob.options}->>'task' = ${SPOTIFY_SIMILAR_LOOKUP_TASK}`,
+    )
+
+const lookupRows = () =>
+  fixture
+    .select({
+      code: schema.spotifyCodeLookup.code,
+      spotifyId: schema.spotifyCodeLookup.spotifyId,
+      source: schema.spotifyCodeLookup.source,
+      responseId: schema.spotifyCodeLookup.responseId,
+      scrapeJobId: schema.spotifyCodeLookup.scrapeJobId,
+    })
+    .from(schema.spotifyCodeLookup)
+    .where(eq(schema.spotifyCodeLookup.codeType, 'lastfm'))
+    .orderBy(schema.spotifyCodeLookup.code)
+
+const plays = (items: Awaited<ReturnType<typeof getLastfmSimilar>>['items']) =>
+  items.map((item) => [
+    item.lastfmPath,
+    item.state,
+    item.spotifySource,
+    item.spotify?.spotifyId ?? null,
+  ])
+
+const refusal = (statusCode: number) => ({ response: { statusCode } })
+
+let created = false
+beforeAll(async () => {
+  vi.stubGlobal('fetch', request)
+  await admin.connect()
+  await admin.query(`create database ${database}`)
+  created = true
+  await migrate(fixture, { migrationsFolder: './drizzle' })
+  await fixture.insert(schema.user).values([
+    { id: userId, name: 'Fixture Owner', email: 'owner@example.test' },
+    { id: otherUserId, name: 'Fixture Other', email: 'other@example.test' },
+  ])
+})
+beforeEach(async () => {
+  searches = new Map([
+    // Two editions that the automatic rule cannot choose between.
+    [
+      defaultQuery,
+      [
+        spotifyTrack(1, 'Paper Plane', 200),
+        spotifyTrack(2, 'Paper Plane', 240),
+      ],
+    ],
+    ['Paper Plane acoustic', [spotifyTrack(3, 'Paper Plane (Acoustic)', 180)]],
+  ])
+  request.mockReset()
+  mockProviders()
+  await fixture.delete(schema.scrapeJob)
+  await fixture.delete(schema.spotifyCodeLookup)
+  await fixture.delete(schema.providerResponse)
+  await fixture.delete(schema.providerRequestState)
+  await fixture.delete(schema.providerRequestEvent)
+  await fixture.delete(schema.mediaItem)
+  await fixture.delete(schema.artist)
+  await libraryTrack(seed, 'Seed Song', 'Seed Band')
+  await refreshLastfmSimilar({ id: seed }, userId)
+})
+afterAll(async () => {
+  await pool.end()
+  if (created) await admin.query(`drop database ${database}`)
+  await admin.end()
+  vi.unstubAllGlobals()
+})
+
+describe('SIMILAR-18: manual Spotify search for a Last.fm suggestion', () => {
+  it('searches in the request, stores the response on the track and saves the chosen candidate', async () => {
+    const before = request.mock.calls.length
+    const search = await searchLastfmSimilarSpotify(
+      { id: seed, lastfmPath: paperPlane },
+      userId,
+    )
+    expect(spotifySearches()).toEqual([defaultQuery])
+    expect(request.mock.calls.length).toBeGreaterThan(before)
+    expect(search).toMatchObject({
+      lastfmPath: paperPlane,
+      query: defaultQuery,
+      candidates: [
+        { spotifyTrackId: spotifyId(1), inLibrary: false },
+        { spotifyTrackId: spotifyId(2), inLibrary: false },
+      ],
+    })
+    expect(search.candidates[0]?.catalogMediaItemId).toEqual(expect.any(String))
+    // DETAIL-12: the response is stored on the track and reads back.
+    expect(
+      await getMediaSourceSnapshot(seed, 'spotify', search.searchId),
+    ).toMatchObject({
+      data: {
+        request: { url: expect.stringContaining('/v1/search') },
+        response: { status: 200, body: { state: 'captured' } },
+      },
+      normalizedData: {
+        kind: 'lastfm-similar-spotify-search',
+        trackId: seed,
+        lastfmPath: paperPlane,
+        query: defaultQuery,
+      },
+    })
+    // It is not one of the track's own Spotify searches.
+    expect(
+      await listSpotifyTrackSearchStatuses({ trackIds: [seed] }, userId),
+    ).toMatchObject({
+      items: [{ lastAttemptAt: null, lastSuccessfulAt: null }],
+    })
+    expect((await spotifyJobs()).map(({ status }) => status)).toEqual([
+      'queued',
+    ])
+
+    const list = await matchLastfmSimilarSpotify(
+      {
+        id: seed,
+        lastfmPath: paperPlane,
+        searchId: search.searchId,
+        spotifyTrackId: spotifyId(2),
+      },
+      userId,
+    )
+    expect(plays(list.items)).toEqual([
+      [paperPlane, 'spotify', 'manual', spotifyId(2)],
+      [glow, 'unsearched', null, null],
+    ])
+    expect(await lookupRows()).toEqual([
+      {
+        code: paperPlane,
+        spotifyId: spotifyId(2),
+        source: 'manual',
+        responseId: search.searchId,
+        scrapeJobId: null,
+      },
+    ])
+    expect(spotifySearches()).toEqual([defaultQuery])
+  }, 30000)
+
+  it('replaces an earlier choice, and no Spotify job, lookup, Read or maintenance replaces it', async () => {
+    const first = await searchLastfmSimilarSpotify(
+      { id: seed, lastfmPath: paperPlane },
+      userId,
+    )
+    await matchLastfmSimilarSpotify(
+      {
+        id: seed,
+        lastfmPath: paperPlane,
+        searchId: first.searchId,
+        spotifyTrackId: spotifyId(1),
+      },
+      userId,
+    )
+    const second = await searchLastfmSimilarSpotify(
+      { id: seed, lastfmPath: paperPlane, query: 'Paper Plane acoustic' },
+      userId,
+    )
+    expect(second.searchId).not.toBe(first.searchId)
+    expect(
+      second.candidates.map(({ spotifyTrackId }) => spotifyTrackId),
+    ).toEqual([spotifyId(3)])
+    await matchLastfmSimilarSpotify(
+      {
+        id: seed,
+        lastfmPath: paperPlane,
+        searchId: second.searchId,
+        spotifyTrackId: spotifyId(3),
+      },
+      userId,
+    )
+    const manual = {
+      code: paperPlane,
+      spotifyId: spotifyId(3),
+      source: 'manual',
+      responseId: second.searchId,
+      scrapeJobId: null,
+    }
+    expect(await lookupRows()).toEqual([manual])
+
+    // The Read's queued Spotify job searches the other suggestion only.
+    await runQueued()
+    expect(spotifySearches()).toEqual([
+      defaultQuery,
+      'Paper Plane acoustic',
+      'track:"Glow" artist:"Kite Club"',
+    ])
+    // A lookup's result or miss stored later does not replace it.
+    const [job] = await spotifyJobs()
+    await storeSpotifyCodeLookup({
+      kind: 'lastfm',
+      key: paperPlane,
+      match: null,
+      jobId: job?.id ?? null,
+    })
+    await removeSonovaultData()
+    await fixture
+      .update(schema.spotifyCodeLookup)
+      .set({ searchedAt: sql`now() - interval '2 years'` })
+    // A later Read looks nothing up for it.
+    await refreshLastfmSimilar({ id: seed }, userId)
+    await runQueued()
+    expect(spotifySearches()).toHaveLength(4)
+    expect(spotifySearches()[3]).toBe('track:"Glow" artist:"Kite Club"')
+    expect(plays((await getLastfmSimilar({ id: seed })).items)).toEqual([
+      [paperPlane, 'spotify', 'manual', spotifyId(3)],
+      [glow, 'none', null, null],
+    ])
+    expect((await lookupRows())[1]).toEqual(manual)
+  }, 30000)
+
+  it('refuses a suggestion, search or candidate that does not belong to the request', async () => {
+    await expect(
+      searchLastfmSimilarSpotify(
+        { id: seed, lastfmPath: 'kite club/unknown' },
+        userId,
+      ),
+    ).rejects.toMatchObject(refusal(404))
+    await expect(
+      searchLastfmSimilarSpotify(
+        { id: 'missing-track', lastfmPath: paperPlane },
+        userId,
+      ),
+    ).rejects.toMatchObject(refusal(404))
+    expect(spotifySearches()).toEqual([])
+
+    const search = await searchLastfmSimilarSpotify(
+      { id: seed, lastfmPath: paperPlane },
+      userId,
+    )
+    const choice = {
+      id: seed,
+      lastfmPath: paperPlane,
+      searchId: search.searchId,
+      spotifyTrackId: spotifyId(1),
+    }
+    await expect(
+      matchLastfmSimilarSpotify({ ...choice, lastfmPath: glow }, userId),
+    ).rejects.toMatchObject(refusal(409))
+    await expect(
+      matchLastfmSimilarSpotify(
+        { ...choice, spotifyTrackId: spotifyId(3) },
+        userId,
+      ),
+    ).rejects.toMatchObject(refusal(404))
+    await expect(
+      matchLastfmSimilarSpotify(
+        { ...choice, searchId: 'fixture-missing-search' },
+        userId,
+      ),
+    ).rejects.toMatchObject(refusal(404))
+    await expect(
+      matchLastfmSimilarSpotify(choice, otherUserId),
+    ).rejects.toMatchObject(refusal(404))
+    await libraryTrack('other-track', 'Other Song', 'Seed Band')
+    await expect(
+      matchLastfmSimilarSpotify({ ...choice, id: 'other-track' }, userId),
+    ).rejects.toMatchObject(refusal(404))
+    expect(await lookupRows()).toEqual([])
+  }, 30000)
+
+  it('stores a failed search on the track without counting it as the track’s own', async () => {
+    request.mockImplementationOnce(async () =>
+      Response.json(spotifyTokenFixture),
+    )
+    request.mockImplementationOnce(async () =>
+      Response.json({}, { status: 429, headers: { 'retry-after': '60' } }),
+    )
+    await expect(
+      searchLastfmSimilarSpotify({ id: seed, lastfmPath: paperPlane }, userId),
+    ).rejects.toMatchObject(refusal(429))
+    const history = await listMediaSourceSnapshots(seed, 'spotify', {
+      page: 1,
+      size: 20,
+    })
+    const [failure] = history.items
+    if (!failure) throw new Error('Expected a stored Spotify response')
+    expect(
+      await getMediaSourceSnapshot(seed, 'spotify', failure.id),
+    ).toMatchObject({
+      data: { response: { status: 429 } },
+      normalizedData: { kind: 'lastfm-similar-spotify-search' },
+    })
+    expect(
+      await listSpotifyTrackSearchStatuses({ trackIds: [seed] }, userId),
+    ).toMatchObject({ items: [{ lastAttemptAt: null }] })
+    expect(await lookupRows()).toEqual([])
+  }, 30000)
+})

@@ -5,6 +5,7 @@ import {
   PluginResultSchema,
   ProviderRequestError,
   isProviderItemNotFoundError,
+  type JsonValue,
   type MediaPluginTestContext,
   type MediaProviderPlugin,
 } from '@repo/media-plugin-sdk'
@@ -412,12 +413,20 @@ export async function searchSpotifyTrackCandidates(
   )
 }
 
+/**
+ * One Spotify track search in the request, its responses stored on the track
+ * as they arrive, tagged `normalizedData`: by default the track's own search.
+ */
 export async function searchSpotifyTrackCandidatesInRequest(
   trackId: string,
   query: string,
   userId: string,
   market?: string,
   supplemental?: { spotifyTrackId?: string },
+  normalizedData: Record<string, JsonValue> = spotifyInteractiveSearchMetadata(
+    userId,
+    Boolean(supplemental),
+  ),
 ) {
   const exactSpotifyTrackId = supplemental?.spotifyTrackId
   const { provider, params, account } = await spotifyTrackSearchAccess(
@@ -437,10 +446,7 @@ export async function searchSpotifyTrackCandidatesInRequest(
             plugin,
             secrets,
             maxSlotWaitMs: IN_REQUEST_SLOT_WAIT_MS,
-            normalizedData: spotifyInteractiveSearchMetadata(
-              userId,
-              Boolean(supplemental),
-            ),
+            normalizedData,
           },
           async (lookup) => {
             if (!exactSpotifyTrackId)

@@ -56,9 +56,10 @@ export function similarGenres(item: SimilarItem): string[] {
 
 function similarBrowseRow(item: SimilarItem): SimilarBrowseRow {
   const lastfm = isLastfmSimilarItem(item)
-  const { track: stored, library } = item
-  const spotify = lastfm ? null : item.spotify
+  const { track: stored, library, spotify } = item
   const tidal = lastfm ? null : item
+  const musicbrainz =
+    lastfm && item.musicbrainz?.status === 'matched' ? item.musicbrainz : null
   const detailId =
     stored?.id ??
     library?.id ??
@@ -158,7 +159,7 @@ function similarBrowseRow(item: SimilarItem): SimilarBrowseRow {
         ]),
       ],
       links: [...links.values()],
-      isrc: stored?.isrc ?? tidal?.code ?? null,
+      isrc: stored?.isrc ?? tidal?.code ?? musicbrainz?.isrc ?? null,
     },
   }
 }
