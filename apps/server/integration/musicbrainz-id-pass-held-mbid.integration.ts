@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
 import pg from 'pg'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -53,9 +54,14 @@ vi.mock('@/plugins/registry', () => ({
 
 import { createTaskJob } from '@/services/jobs'
 import { revertMusicBrainzIdPassRun } from '@/services/musicbrainz-id-pass/persist'
-import { planMusicBrainzIdPassWindow } from '@/services/musicbrainz-id-pass/plan'
+import {
+  planMusicBrainzIdPassDryRun,
+  planMusicBrainzIdPassWindow,
+  type MusicBrainzIdPassPlan,
+} from '@/services/musicbrainz-id-pass/plan'
 import { createMusicBrainzIdPassReport } from '@/services/musicbrainz-id-pass/report'
 import { openMusicBrainzIdPassSession } from '@/services/musicbrainz-id-pass/task'
+import type { MusicBrainzLocalDatabase } from '@/services/musicbrainz-local/database'
 
 /** Invented MBIDs for this test's own MusicBrainz rows (row IDs 400 and up). */
 const mb = (prefix: string, n: number) =>
@@ -486,5 +492,59 @@ describe('MusicBrainz ID pass held-MBID rule', () => {
       revertMusicBrainzIdPassRun(tx, 'held-1'),
     )
     expect(await dump()).toEqual(before)
+  })
+
+  it('never leaves an app transaction idle while the local database resolves a window', async () => {
+    // Sessions on the app database that end a transaction idle for 1 s.
+    const strict = {
+      ...connection,
+      database,
+      options: '-c idle_in_transaction_session_timeout=1000',
+    }
+    const control = new pg.Client(strict)
+    control.on('error', () => undefined)
+    await control.connect()
+    await control.query('begin')
+    await sleep(1500)
+    await expect(control.query('select 1')).rejects.toThrow()
+    await control.end()
+
+    const strictPool = new pg.Pool({ ...strict, max: 1 })
+    const session = await openMusicBrainzIdPassSession(local.url)
+    // Resolving each window takes longer than the app database's limit.
+    const slow: MusicBrainzLocalDatabase = {
+      query: async (text, values) => {
+        if (
+          text.startsWith('create temporary table musicbrainz_id_pass_target')
+        )
+          await sleep(1500)
+        return session.query(text, values)
+      },
+    }
+    const windows: MusicBrainzIdPassPlan[] = []
+    try {
+      await planMusicBrainzIdPassDryRun(
+        drizzle(strictPool, { schema }),
+        slow,
+        {
+          kinds: ['track', 'artist'],
+          window: 3,
+          nameFallback: false,
+          heldMbid: true,
+        },
+        (planned) => windows.push(planned),
+      )
+    } finally {
+      await session.end()
+      await strictPool.end()
+    }
+    expect(windows.map((planned) => planned.items.length)).toEqual([3, 2, 1])
+    expect(
+      windows
+        .flatMap((planned) => planned.decisions)
+        .find((decision) => decision.id === tracks.sonovault),
+    ).toMatchObject({
+      heldMbid: { outcome: 'identified', source: 'sonovault' },
+    })
   })
 })

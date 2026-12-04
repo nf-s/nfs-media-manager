@@ -31,6 +31,9 @@ export async function openMusicBrainzIdPassSession(connectionString: string) {
     application_name: 'media-manager-musicbrainz-id-pass',
     options: '-c timezone=UTC',
   })
+  // A lost connection also rejects the query in flight and every later one,
+  // which the caller handles; without a listener the event ends the process.
+  client.on('error', () => undefined)
   await client.connect()
   return client
 }

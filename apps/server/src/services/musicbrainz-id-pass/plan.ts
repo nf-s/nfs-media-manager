@@ -1,5 +1,7 @@
+import { sql } from 'drizzle-orm'
 import type {
   MusicBrainzIdPassItem,
+  MusicBrainzIdPassItemKind,
   MusicBrainzIdPassResolution,
   MusicBrainzIdPassWindow,
 } from '@repo/schemas/musicbrainz-id-pass'
@@ -10,6 +12,7 @@ import {
   readMusicBrainzIdPassHeldMbids,
   readMusicBrainzIdPassItems,
   type MusicBrainzIdPassHeldMbids,
+  type MusicBrainzIdPassLibraryWindow,
 } from './library'
 import {
   readMusicBrainzIdPassRecordingFacts,
@@ -112,30 +115,25 @@ async function readRecordingFacts(
   return readMusicBrainzIdPassRecordingFacts(localSession, mbids)
 }
 
+/** What one window reads from the app database, and how long that took. */
+export type MusicBrainzIdPassWindowLibrary = {
+  library: MusicBrainzIdPassLibraryWindow
+  held: MusicBrainzIdPassHeldMbids
+  readMs: number
+}
+
 /**
- * Reads one window of library items, resolves them on the local MusicBrainz
- * database and decides each. Used by the dry run and by the job alike. Reads
- * the app database only and never reads the pass's evidence table, so it runs
- * in a read-only transaction and before the pass's migration is applied.
+ * Everything one window needs from the app database: its items with the
+ * identities they hold and, with the held-MBID rule, their held MBIDs. Reads
+ * only, and never the pass's evidence table, so it runs in a read-only
+ * transaction and before the pass's migration is applied.
  */
-export async function planMusicBrainzIdPassWindow(
+export async function readMusicBrainzIdPassWindowLibrary(
   appDb: Pick<typeof db, 'execute'>,
-  localSession: LocalSession,
   window: MusicBrainzIdPassPlanWindow,
-): Promise<MusicBrainzIdPassPlan> {
-  const exported = await readMusicBrainzLocalExport(localSession)
-  if (!exported)
-    throw new Error('The local MusicBrainz database has no export record.')
+): Promise<MusicBrainzIdPassWindowLibrary> {
   const started = performance.now()
   const library = await readMusicBrainzIdPassItems(appDb, window)
-  const read = performance.now()
-  const options = { nameFallback: window.nameFallback }
-  const resolutions = await resolveMusicBrainzIdPass(
-    localSession,
-    library.items,
-  )
-  if (resolutions.length !== library.items.length)
-    throw new Error('The resolver returned a different number of items.')
   const held: MusicBrainzIdPassHeldMbids =
     window.heldMbid && window.kind !== 'album'
       ? await readMusicBrainzIdPassHeldMbids(
@@ -144,6 +142,29 @@ export async function planMusicBrainzIdPassWindow(
           library.items.map((item) => item.id),
         )
       : new Map()
+  return { library, held, readMs: performance.now() - started }
+}
+
+/**
+ * Resolves one window's items on the local MusicBrainz database and decides
+ * each. Touches only the local database.
+ */
+export async function decideMusicBrainzIdPassWindow(
+  localSession: LocalSession,
+  window: MusicBrainzIdPassPlanWindow,
+  { library, held, readMs }: MusicBrainzIdPassWindowLibrary,
+): Promise<MusicBrainzIdPassPlan> {
+  const exported = await readMusicBrainzLocalExport(localSession)
+  if (!exported)
+    throw new Error('The local MusicBrainz database has no export record.')
+  const started = performance.now()
+  const options = { nameFallback: window.nameFallback }
+  const resolutions = await resolveMusicBrainzIdPass(
+    localSession,
+    library.items,
+  )
+  if (resolutions.length !== library.items.length)
+    throw new Error('The resolver returned a different number of items.')
   const recordings: Map<string, MusicBrainzIdPassRecordingFacts> =
     window.kind === 'track' && held.size
       ? await readRecordingFacts(localSession, resolutions, held)
@@ -170,9 +191,90 @@ export async function planMusicBrainzIdPassWindow(
     exportName: exported.exportName,
     coreSpotifyAlbums: library.coreSpotifyAlbums,
     timings: {
-      readMs: read - started,
-      resolveMs: resolved - read,
+      readMs,
+      resolveMs: resolved - started,
       decideMs: decided - resolved,
     },
   }
+}
+
+/**
+ * Reads one window of library items, resolves them on the local MusicBrainz
+ * database and decides each: the job's plan. All app reads come first, so a
+ * caller's transaction is never left open while the local database works.
+ */
+export async function planMusicBrainzIdPassWindow(
+  appDb: Pick<typeof db, 'execute'>,
+  localSession: LocalSession,
+  window: MusicBrainzIdPassPlanWindow,
+): Promise<MusicBrainzIdPassPlan> {
+  return decideMusicBrainzIdPassWindow(
+    localSession,
+    window,
+    await readMusicBrainzIdPassWindowLibrary(appDb, window),
+  )
+}
+
+/** Windows of one kind in item order, until the kind or `limit` is exhausted. */
+export async function eachMusicBrainzIdPassWindow(
+  options: { window: number; limit?: number },
+  step: (window: { after: string | null; limit: number }) => Promise<{
+    items: number
+    next: string | null
+  }>,
+) {
+  let after: string | null = null
+  let seen = 0
+  for (;;) {
+    const limit = Math.min(options.window, (options.limit ?? Infinity) - seen)
+    if (limit < 1) return
+    const done = await step({ after, limit })
+    seen += done.items
+    if (!done.next) return
+    after = done.next
+  }
+}
+
+/**
+ * The dry run over every window of each kind. Each window reads the app
+ * database in its own short read-only transaction, which is closed before the
+ * local database resolves the window: the app database ends transactions left
+ * idle, and resolving a window can take minutes. Writes nothing.
+ */
+export async function planMusicBrainzIdPassDryRun(
+  appDb: Pick<typeof db, 'transaction'>,
+  localSession: LocalSession,
+  options: {
+    kinds: readonly MusicBrainzIdPassItemKind[]
+    window: number
+    limit?: number
+    nameFallback: boolean
+    heldMbid: boolean
+  },
+  onWindow: (plan: MusicBrainzIdPassPlan) => void,
+) {
+  for (const kind of options.kinds)
+    await eachMusicBrainzIdPassWindow(options, async ({ after, limit }) => {
+      const window: MusicBrainzIdPassPlanWindow = {
+        runId: 'plan',
+        kind,
+        after,
+        limit,
+        nameFallback: options.nameFallback,
+        heldMbid: options.heldMbid,
+      }
+      const read = await appDb.transaction(async (tx) => {
+        await tx.execute(
+          sql`set transaction isolation level repeatable read, read only`,
+        )
+        return readMusicBrainzIdPassWindowLibrary(tx, window)
+      })
+      const planned = await decideMusicBrainzIdPassWindow(
+        localSession,
+        window,
+        read,
+      )
+      onWindow(planned)
+      return { items: planned.items.length, next: planned.next }
+    })
 }

@@ -7,13 +7,15 @@ import {
   MUSICBRAINZ_ID_PASS_TASK,
   MusicBrainzIdPassItemKindSchema,
   MusicBrainzIdPassWindowSchema,
-  type MusicBrainzIdPassItemKind,
 } from '@repo/schemas/musicbrainz-id-pass'
 import { env } from '@/env'
 import { db } from '@/lib/db'
 import { createTaskJob } from '@/services/jobs'
 import { revertMusicBrainzIdPassRun } from '@/services/musicbrainz-id-pass/persist'
-import { planMusicBrainzIdPassWindow } from '@/services/musicbrainz-id-pass/plan'
+import {
+  eachMusicBrainzIdPassWindow,
+  planMusicBrainzIdPassDryRun,
+} from '@/services/musicbrainz-id-pass/plan'
 import { createMusicBrainzIdPassReport } from '@/services/musicbrainz-id-pass/report'
 import { openMusicBrainzIdPassSession } from '@/services/musicbrainz-id-pass/task'
 
@@ -85,28 +87,7 @@ function localDatabaseUrl() {
   return env.MUSICBRAINZ_LOCAL_DATABASE_URL
 }
 
-/** Windows of one kind in item order, until the kind or `--limit` is exhausted. */
-async function eachWindow(
-  args: Args,
-  kind: MusicBrainzIdPassItemKind,
-  step: (window: { after: string | null; limit: number }) => Promise<{
-    items: number
-    next: string | null
-  }>,
-) {
-  let after: string | null = null
-  let seen = 0
-  for (;;) {
-    const limit = Math.min(args.window, (args.limit ?? Infinity) - seen)
-    if (limit < 1) return
-    const done = await step({ after, limit })
-    seen += done.items
-    if (!done.next) return
-    after = done.next
-  }
-}
-
-/** The dry run: the same plan as apply, in a read-only transaction, without jobs. */
+/** The dry run: the same plan as apply, in short read-only transactions, without jobs. */
 async function plan(args: Args) {
   const file = args.report
     ? await open(resolve(args.report), 'wx', 0o600)
@@ -115,24 +96,9 @@ async function plan(args: Args) {
   const report = createMusicBrainzIdPassReport({ heldMbid: args.heldMbid })
   const started = performance.now()
   try {
-    await db.transaction(async (tx) => {
-      await tx.execute(
-        sql`set transaction isolation level repeatable read, read only`,
-      )
-      for (const kind of args.kinds)
-        await eachWindow(args, kind, async ({ after, limit }) => {
-          const planned = await planMusicBrainzIdPassWindow(tx, session, {
-            runId: 'plan',
-            kind,
-            after,
-            limit,
-            nameFallback: args.nameFallback,
-            heldMbid: args.heldMbid,
-          })
-          report.add(planned)
-          return { items: planned.items.length, next: planned.next }
-        })
-    })
+    await planMusicBrainzIdPassDryRun(db, session, args, (planned) =>
+      report.add(planned),
+    )
     const result = report.result(performance.now() - started)
     if (file) await file.writeFile(`${JSON.stringify(result, null, 2)}\n`)
     return {
@@ -187,7 +153,7 @@ async function apply(args: Args, runId: string) {
       written: {},
     }
     totals[kind] = total
-    await eachWindow(args, kind, async ({ after, limit }) => {
+    await eachMusicBrainzIdPassWindow(args, async ({ after, limit }) => {
       const job = await createTaskJob(MUSICBRAINZ_ID_PASS_TASK, null, {
         taskOptions: {
           runId,

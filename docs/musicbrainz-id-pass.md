@@ -253,12 +253,12 @@ corepack pnpm --filter @repo/server musicbrainz-local:id-pass <command> [options
 
 It needs the app database configured as for other server commands and `MUSICBRAINZ_LOCAL_DATABASE_URL` pointing at the local database (see [setup](musicbrainz-local-database.md#requirements-and-setup)).
 
-| Command                         | Effect                                                                                                                                                      |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `plan [--report <file>]`        | Dry run in a read-only transaction: reads the library, writes nothing and creates no jobs. Prints a summary; `--report` writes the full JSON report.        |
-| `apply --run <id>`              | Creates one task job per window until each kind is exhausted, printing a line per window. Stops at the first job that does not succeed.                     |
-| `status --run <id>`             | The run's jobs by status, its evidence rows, its working IDs by provider and reference type, the earlier IDs it replaced, and its rows later runs replaced. |
-| `revert --run <id> [--confirm]` | Without `--confirm`, counts what the revert would remove and rolls back. With it, removes the run.                                                          |
+| Command                         | Effect                                                                                                                                                                                                                          |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plan [--report <file>]`        | Dry run: reads each window of the library in its own read-only transaction, closed before the local database resolves the window; writes nothing and creates no jobs. Prints a summary; `--report` writes the full JSON report. |
+| `apply --run <id>`              | Creates one task job per window until each kind is exhausted, printing a line per window. Stops at the first job that does not succeed.                                                                                         |
+| `status --run <id>`             | The run's jobs by status, its evidence rows, its working IDs by provider and reference type, the earlier IDs it replaced, and its rows later runs replaced.                                                                     |
+| `revert --run <id> [--confirm]` | Without `--confirm`, counts what the revert would remove and rolls back. With it, removes the run.                                                                                                                              |
 
 | Option            | Default              | Meaning                                                                                       |
 | ----------------- | -------------------- | --------------------------------------------------------------------------------------------- |
