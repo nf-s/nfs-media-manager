@@ -905,8 +905,12 @@ async function rememberUndoneMatches(
       .onConflictDoNothing()
 }
 
-async function applyChange(id: string, direction: ChangeDirection) {
-  return db.transaction(async (tx) => {
+async function applyChange(
+  id: string,
+  direction: ChangeDirection,
+  transaction?: Transaction,
+) {
+  const apply = async (tx: Transaction) => {
     await lockLibraryTrackWrites(tx)
     const [change] = await tx
       .select()
@@ -1057,12 +1061,13 @@ async function applyChange(id: string, direction: ChangeDirection) {
       .set({ undoneAt: direction === 'undo' ? new Date() : null })
       .where(eq(libraryChange.id, id))
     return getLibraryChange(id, tx)
-  })
+  }
+  return transaction ? apply(transaction) : db.transaction(apply)
 }
 
 /** Puts back everything the change moved. */
-export async function undoLibraryChange(id: string) {
-  return applyChange(id, 'undo')
+export async function undoLibraryChange(id: string, transaction?: Transaction) {
+  return applyChange(id, 'undo', transaction)
 }
 
 /** Makes an undone change again. */

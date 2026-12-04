@@ -1,0 +1,170 @@
+import { and, eq } from 'drizzle-orm'
+import { nanoid } from 'nanoid'
+import {
+  SimilarMatchRequestSchema,
+  type SimilarMatchRequest,
+  type SimilarMatchUndo,
+} from '@repo/schemas/tidal'
+import { db } from '@/lib/db'
+import { ServerError } from '@/lib/error'
+import { libraryChange, similarMatchDecision, tidalSimilar } from '@/schemas/db'
+import type { ChangeTransaction } from './library-change-effect'
+import { undoLibraryChange } from './library-changes'
+import { findStoredLastfmMatchReview } from './lastfm-similar'
+import { similarMatchDecisionEffect } from './similar-match-decision-effect'
+import {
+  activeSimilarMatchDecision,
+  readSimilarMatchScrobbles,
+  similarMatchIdentity,
+} from './similar-match-decisions'
+import { findStoredTidalMatchReview } from './tidal-similar'
+import { lockTrackMerge, recordTrackMerge } from './track-merges'
+
+const reviewReader = {
+  lastfm: findStoredLastfmMatchReview,
+  tidal: findStoredTidalMatchReview,
+}
+const updated: { updated: true } = { updated: true }
+const decisionKey = [
+  similarMatchDecision.source,
+  similarMatchDecision.seedTrackId,
+  similarMatchDecision.suggestionKey,
+]
+
+function changed(): never {
+  throw new ServerError({
+    statusCode: 409,
+    message: 'This recommendation match has changed. Refresh and try again.',
+  })
+}
+
+function identityOf(
+  seedTrackId: string,
+  { source, key: suggestionKey }: SimilarMatchRequest | SimilarMatchUndo,
+) {
+  return { source, seedTrackId, suggestionKey }
+}
+
+async function activeDecision(
+  tx: ChangeTransaction,
+  identity: ReturnType<typeof identityOf>,
+) {
+  const [decision] = await tx
+    .select({
+      revision: similarMatchDecision.revision,
+      mergeChangeId: similarMatchDecision.mergeChangeId,
+    })
+    .from(similarMatchDecision)
+    .leftJoin(
+      libraryChange,
+      eq(libraryChange.id, similarMatchDecision.mergeChangeId),
+    )
+    .where(and(similarMatchIdentity(identity), activeSimilarMatchDecision()))
+  return decision
+}
+
+async function validateSelection(
+  tx: ChangeTransaction,
+  seedId: string,
+  input: SimilarMatchRequest,
+) {
+  const validated = SimilarMatchRequestSchema.safeParse(input)
+  if (!validated.success) changed()
+  const { source, key, expectedChangeId, trackIds, targetId } = validated.data
+  const identity = identityOf(seedId, validated.data)
+  const previous = await activeDecision(tx, identity)
+  if ((previous?.revision ?? null) !== expectedChangeId) changed()
+  if (previous?.mergeChangeId)
+    throw new ServerError({
+      statusCode: 409,
+      message:
+        'Undo the existing recommendation merge before choosing new entries.',
+    })
+
+  // A provider refresh can replace this page independently of library writes.
+  const [page] = await tx
+    .select({ id: tidalSimilar.mediaItemId })
+    .from(tidalSimilar)
+    .where(
+      and(
+        eq(tidalSimilar.mediaItemId, seedId),
+        eq(tidalSimilar.provider, source),
+        eq(tidalSimilar.kind, 'track'),
+      ),
+    )
+    .for('share')
+  if (!page) changed()
+  const review = await reviewReader[source](tx, seedId, key)
+  if (!review) changed()
+  const candidates = new Set(review.candidates.map(({ id }) => id))
+  if (trackIds.some((id) => !candidates.has(id))) changed()
+  return {
+    identity,
+    basis: review.basis,
+    value: review.value,
+    targetId,
+    trackIds,
+  }
+}
+
+export async function planSimilarTrackMatch(
+  seedId: string,
+  input: SimilarMatchRequest,
+) {
+  return db.transaction(async (tx) => {
+    await lockTrackMerge(tx, true)
+    const { trackIds } = await validateSelection(tx, seedId, input)
+    return { scrobbles: await readSimilarMatchScrobbles(tx, trackIds) }
+  })
+}
+
+export async function saveSimilarTrackMatch(
+  seedId: string,
+  input: SimilarMatchRequest,
+) {
+  return db.transaction(async (tx) => {
+    await lockTrackMerge(tx, true)
+    const { identity, basis, value, targetId, trackIds } =
+      await validateSelection(tx, seedId, input)
+    const mergeChangeId =
+      trackIds.length > 1
+        ? await recordTrackMerge(
+            tx,
+            { targetId, trackIds, follow: false, reviewed: true },
+            similarMatchDecisionEffect.entry(identity, trackIds),
+          )
+        : null
+    const values = {
+      targetId,
+      trackIds,
+      basis,
+      value,
+      mergeChangeId,
+      revision: mergeChangeId ?? nanoid(),
+    }
+    await tx
+      .insert(similarMatchDecision)
+      .values({ ...identity, ...values })
+      .onConflictDoUpdate({ target: decisionKey, set: values })
+    return updated
+  })
+}
+
+export async function undoSimilarTrackMatch(
+  seedId: string,
+  input: SimilarMatchUndo,
+) {
+  return db.transaction(async (tx) => {
+    await lockTrackMerge(tx, true)
+    const identity = identityOf(seedId, input)
+    const decision = await activeDecision(tx, identity)
+    if (!decision || decision.revision !== input.expectedChangeId) changed()
+    if (decision.mergeChangeId)
+      await undoLibraryChange(decision.mergeChangeId, tx)
+    else
+      await tx
+        .delete(similarMatchDecision)
+        .where(similarMatchIdentity(identity))
+    return updated
+  })
+}

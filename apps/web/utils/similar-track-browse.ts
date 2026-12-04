@@ -16,18 +16,25 @@ import {
   type ListeningPeriod,
 } from '@repo/schemas/listening'
 import { parseMusicalKey } from '@repo/schemas/musical-keys'
+import {
+  spotifyTrackUri,
+  type LibraryTrackSource,
+} from '@repo/schemas/playback-items'
 import { normalizeTagName } from '@repo/schemas/tags'
 import {
+  SimilarProviderSchema,
   isLastfmSimilarItem,
   similarItemKey,
   tidalSuggestionTitle,
   type SimilarItem,
+  type SimilarMatchCandidate,
 } from '@repo/schemas/tidal'
 import {
   getTrackBrowseValues,
   TrackQuerySchema,
   type TrackListItem,
 } from '@repo/schemas/tracks'
+import { z } from 'zod'
 import { initialSortDirection, textValues } from './browse-items'
 import type { FilterSuggestion } from './browse-suggestions'
 import { readLibraryScope } from './library-scope'
@@ -38,6 +45,91 @@ export type SimilarBrowseRow = {
   item: SimilarItem
   track: TrackListItem
   detailId?: string
+}
+
+const similarMatchOriginSchema = z.object({
+  similarMatchSeed: z.string().min(1).max(500),
+  similarMatchSource: SimilarProviderSchema,
+  similarMatchKey: z.string().min(1).max(1000),
+})
+
+/** The recommendation behind a track opened from either provider's list. */
+export function similarMatchOriginView(seedId: string, item: SimilarItem) {
+  if (!item.matchReview) return undefined
+  return {
+    similarMatchSeed: seedId,
+    similarMatchSource: isLastfmSimilarItem(item) ? 'lastfm' : 'tidal',
+    similarMatchKey: similarItemKey(item),
+  }
+}
+
+export function readSimilarMatchOrigin(params: URLSearchParams) {
+  return similarMatchOriginSchema.safeParse({
+    similarMatchSeed: params.get('similarMatchSeed'),
+    similarMatchSource: params.get('similarMatchSource'),
+    similarMatchKey: params.get('similarMatchKey'),
+  }).data
+}
+
+export function hasUnresolvedSimilarMatches(item: SimilarItem) {
+  const review = item.matchReview
+  return Boolean(review && !review.decision && review.candidates.length > 1)
+}
+
+export function similarCandidatePlaybackTrack(
+  candidate: SimilarMatchCandidate,
+): LibraryTrackSource {
+  return {
+    id: candidate.id,
+    title: candidate.title,
+    artists: candidate.artist ? [candidate.artist] : [],
+    album: null,
+    albumName: candidate.albumName,
+    artworkUrl: candidate.artworkUrl,
+    spotifyTrackId: candidate.spotifyTrackId,
+  }
+}
+
+/** A different edition used for playback must carry its own recording and release identity. */
+export function similarPlaybackTrack({
+  item,
+  track,
+  detailId,
+}: SimilarBrowseRow): LibraryTrackSource {
+  const review = item.matchReview
+  if (review && (review.decision || !spotifyTrackUri(track.spotifyTrackId))) {
+    const available = review.candidates.filter(
+      (candidate) =>
+        spotifyTrackUri(candidate.spotifyTrackId) &&
+        (!review.decision || review.decision.trackIds.includes(candidate.id)),
+    )
+    const edition =
+      available.find(({ id }) => id === review.targetId) ?? available[0]
+    if (edition)
+      return edition.id === detailId &&
+        edition.spotifyTrackId === track.spotifyTrackId
+        ? { ...track, id: detailId }
+        : similarCandidatePlaybackTrack(edition)
+  }
+  // A manual recommendation match can play a different release from the
+  // mapped track. Its playback identity belongs to the chosen Spotify track.
+  if (
+    isLastfmSimilarItem(item) &&
+    item.spotifySource === 'manual' &&
+    item.spotify
+  ) {
+    const chosen = item.spotify
+    return {
+      title: chosen.title,
+      artists: chosen.artists,
+      album: null,
+      albumName: chosen.albumName,
+      artworkUrl: chosen.artworkUrl,
+      spotifyTrackId: chosen.spotifyId,
+      spotifyAlbumId: chosen.spotifyAlbumId,
+    }
+  }
+  return { ...track, id: detailId }
 }
 
 /** Last.fm's similarity score of a Last.fm suggestion (SIMILAR-09). */
@@ -54,7 +146,7 @@ export function similarGenres(item: SimilarItem): string[] {
   return isLastfmSimilarItem(item) ? [] : item.genres
 }
 
-function similarBrowseRow(item: SimilarItem): SimilarBrowseRow {
+export function similarBrowseRow(item: SimilarItem): SimilarBrowseRow {
   const lastfm = isLastfmSimilarItem(item)
   const { track: stored, library, spotify } = item
   const tidal = lastfm ? null : item
@@ -354,7 +446,11 @@ export function filterSimilarBrowseRows(
     (sortBy === 'recommendation'
       ? 'asc'
       : initialSortDirection(fields.get(sortBy)))
-  const scoped = withinLibraryScope(rows, params)
+  const withinScope = withinLibraryScope(rows, params)
+  const scoped =
+    params.get('multipleMatches') === 'true'
+      ? withinScope.filter(({ item }) => hasUnresolvedSimilarMatches(item))
+      : withinScope
   const now = new Date()
   const rules =
     listening?.rules.map(({ period, min, max }) => ({

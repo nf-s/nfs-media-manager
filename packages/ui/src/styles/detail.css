@@ -302,6 +302,39 @@
 .dtl-dialog-body .ds-kv .ds-select {
   width: 100%;
 }
+.dtl-similar-match-identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ds-3);
+  min-width: 0;
+}
+.dtl-similar-match-candidate {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--ds-4);
+  padding-block: var(--ds-4);
+  border-bottom: 1px solid var(--ds-line-soft);
+}
+.dtl-similar-match-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--ds-3);
+  flex-wrap: wrap;
+}
+@media (max-width: 700px) {
+  .dtl-similar-match-candidate {
+    gap: var(--ds-3);
+  }
+  .dtl-similar-match-actions {
+    position: sticky;
+    bottom: 0;
+    background: var(--ds-surface);
+    padding-block: var(--ds-3);
+  }
+}
 .dtl-identity {
   display: grid;
   gap: var(--ds-1);

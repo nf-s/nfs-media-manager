@@ -3,11 +3,14 @@ import { normalizedTagSql } from '@/lib/tag-sql'
 import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
+  SimilarMatchCandidateSchema,
   TidalSimilarItemSchema,
   TidalSimilarTrackSchema,
   normalizeSimilarGenres,
   type LastfmSimilarItem,
   type LastfmSuggestion,
+  type SimilarMatchCandidate,
+  type SimilarMatchReview,
   type SpotifyCodeLookupSource,
   type TidalSimilarItem,
   type TidalSimilarKind,
@@ -45,6 +48,8 @@ import { linkedTrackScrobbles } from './browse-listening'
 import { listedEntry } from './library-playlist-entries'
 import { effectiveRecordingMbid } from './effective-recording-mbid'
 import { tagAncestorKeys } from './tag-hierarchy'
+import { playableSpotifyId } from './recording-groups'
+import type { SimilarMatchDecision } from './similar-match-decisions'
 import { trackTagsForItems } from './tracks'
 import { verifiedTrackKey, verifiedTrackNumber } from './track-facts'
 import {
@@ -101,9 +106,11 @@ function toItem(row: z.infer<typeof LibraryRowSchema>): SimilarLibraryItem {
 function collect(rows: unknown[]) {
   const items = new Map<string, SimilarLibraryItem>()
   const ambiguous = new Set<string>()
+  const candidateIds = new Map<string, Set<string>>()
   for (const row of z
     .array(LibraryRowSchema.extend({ conflicting: z.boolean().optional() }))
     .parse(rows)) {
+    if (!row.conflicting) addCandidate(candidateIds, row.code, row.id)
     if (ambiguous.has(row.code)) continue
     const existing = items.get(row.code)
     if (row.conflicting || (existing && existing.id !== row.id)) {
@@ -111,7 +118,11 @@ function collect(rows: unknown[]) {
       ambiguous.add(row.code)
     } else if (!existing) items.set(row.code, toItem(row))
   }
-  return { items, ambiguous }
+  return { items, ambiguous, candidateIds }
+}
+
+function addCandidate(ids: Map<string, Set<string>>, key: string, id: string) {
+  ids.set(key, (ids.get(key) ?? new Set()).add(id))
 }
 
 const LibraryMembershipRowSchema = LibraryRowSchema.extend({
@@ -121,6 +132,7 @@ const LibraryMembershipRowSchema = LibraryRowSchema.extend({
   inferred: z.boolean().optional(),
   core_conflict: z.boolean().optional(),
   core_spotify: z.boolean().optional(),
+  reference_excluded: z.boolean().optional(),
 })
 
 function collectMembership(rows: unknown[]) {
@@ -128,6 +140,8 @@ function collectMembership(rows: unknown[]) {
   const hidden = new Set<string>()
   const ambiguous = new Set<string>()
   const evidence = new Map<string, TidalSimilarItem['libraryMatch']>()
+  const candidateIds = new Map<string, Set<string>>()
+  const excludedIds = new Map<string, Set<string>>()
   type OwnerEvidence = {
     inferred: boolean
     conflict: boolean
@@ -135,6 +149,12 @@ function collectMembership(rows: unknown[]) {
   }
   const ownersByCode = new Map<string, Map<string, OwnerEvidence>>()
   for (const row of z.array(LibraryMembershipRowSchema).parse(rows)) {
+    if (row.reference_excluded || row.core_conflict) {
+      addCandidate(excludedIds, row.code, row.id)
+      if (row.reference_excluded) continue
+    }
+    if (!row.hidden && row.in_library && !row.core_conflict)
+      addCandidate(candidateIds, row.code, row.id)
     if (!row.hidden) {
       const owners =
         ownersByCode.get(row.code) ?? new Map<string, OwnerEvidence>()
@@ -161,7 +181,15 @@ function collectMembership(rows: unknown[]) {
       if (match) evidence.set(row.code, match)
     }
   }
-  return { visible, hidden, evidence, ownersByCode, ambiguous }
+  return {
+    visible,
+    hidden,
+    evidence,
+    ownersByCode,
+    ambiguous,
+    candidateIds,
+    excludedIds,
+  }
 }
 
 /**
@@ -277,6 +305,10 @@ export async function libraryMembershipByTidalId(
           select r.external_id as code, r.metadata->'libraryMatch' as matched_by, m.id, m.title,
             r.metadata->>'inferredByCore' is not distinct from 'true' as inferred,
             r.metadata->>'coreIdentityConflict' is not distinct from 'true' as core_conflict,
+            (r.metadata->>'verified' is not distinct from 'false'
+              or r.metadata->>'rejected' is not distinct from 'true'
+              or r.metadata->>'selection' is not distinct from 'alternate'
+              or r.metadata->>'superseded' is not distinct from 'true') as reference_excluded,
             ${coreSpotify} as core_spotify,
             coalesce(m.artwork_url, am.artwork_url) as artwork_url,
             lt.spotify_track_id as spotify_id, am.id as album_id,
@@ -288,8 +320,6 @@ export async function libraryMembershipByTidalId(
           left join media_item am on am.id = lt.album_media_item_id
           where r.provider = 'tidal' and r.reference_type = 'track'
             and r.external_id = any(${ids}::text[])
-            and r.metadata->>'verified' is distinct from 'false'
-            and r.metadata->>'rejected' is distinct from 'true'
           order by m.created_at, m.id`)
       : await database.execute(sql`
           select r.external_id as code, r.metadata->'libraryMatch' as matched_by, m.id, m.title, m.artwork_url,
@@ -357,12 +387,26 @@ export type MappedSimilarItem = TidalSimilarItem & {
   sonovaultResponseId: string | null
 }
 
+type ReviewEvidence = Pick<SimilarMatchReview, 'basis' | 'value'> & {
+  trackIds: string[]
+}
+
+type ReviewSeed = {
+  key: string
+  evidence?: ReviewEvidence
+}
+
+type TidalMappedReviewItem = MappedSimilarItem & {
+  reviewEvidence?: ReviewEvidence
+}
+
 /** The stored suggestions with what each maps to now. */
 export async function mapSuggestions(
   database: Pick<typeof db, 'select' | 'execute'>,
   kind: TidalSimilarKind,
   suggestions: readonly TidalSuggestion[],
-): Promise<MappedSimilarItem[]> {
+  includeReview = false,
+): Promise<TidalMappedReviewItem[]> {
   const keyOf = (suggestion: TidalSuggestion) =>
     suggestion.code ? codeKey(kind, suggestion.code) : null
   const keys = [...new Set(suggestions.flatMap((item) => keyOf(item) ?? []))]
@@ -437,6 +481,39 @@ export async function mapSuggestions(
         : spotifyLibrary && spotifyId
           ? { basis: 'spotify-id', value: spotifyId }
           : null
+    let reviewEvidence: ReviewEvidence | undefined
+    if (includeReview && kind === 'track' && !library) {
+      const excluded = byTidalId.excludedIds.get(suggestion.tidalId)
+      const exactIds = [
+        ...(byTidalId.candidateIds.get(suggestion.tidalId) ?? []),
+      ].filter((id) => !excluded?.has(id))
+      if (exactIds.length > 1) {
+        reviewEvidence = {
+          basis: 'tidal-id',
+          value: suggestion.tidalId,
+          trackIds: exactIds,
+        }
+      } else if (
+        key &&
+        suggestion.code &&
+        !byTidalId.hidden.has(suggestion.tidalId) &&
+        !catalogCoreMatched &&
+        !coreSpotifyCorroborated &&
+        !activeOwner?.conflict &&
+        !suggestion.catalogCoreMatched &&
+        !byTidalId.ambiguous.has(suggestion.tidalId)
+      ) {
+        const codeIds = [...(byCode.candidateIds.get(key) ?? [])].filter(
+          (id) => !excluded?.has(id),
+        )
+        if (codeIds.length > 1)
+          reviewEvidence = {
+            basis: 'isrc',
+            value: suggestion.code,
+            trackIds: codeIds,
+          }
+      }
+    }
     return {
       ...suggestion,
       catalogMediaItemId,
@@ -455,8 +532,163 @@ export async function mapSuggestions(
       spotifySource: lookup?.source ?? null,
       sonovaultResponseId:
         lookup?.source === 'sonovault' ? lookup.responseId : null,
+      ...(reviewEvidence ? { reviewEvidence } : {}),
     }
   })
+}
+
+const ReviewCandidateRowsSchema = z.array(
+  SimilarMatchCandidateSchema.omit({ preferred: true }).extend({
+    available: z.boolean(),
+  }),
+)
+
+/** One batch for the reviews on a page. Selected IDs may be retained by a merge. */
+export async function similarMatchReviews(
+  database: Reader,
+  seeds: readonly ReviewSeed[],
+  saved: ReadonlyMap<string, SimilarMatchDecision> = new Map(),
+): Promise<Map<string, SimilarMatchReview>> {
+  const ids = [
+    ...new Set(
+      seeds.flatMap(({ key, evidence }) => [
+        ...(evidence?.trackIds ?? []),
+        ...(saved.get(key)?.trackIds ?? []),
+      ]),
+    ),
+  ]
+  if (!ids.length) return new Map()
+  const rows = ReviewCandidateRowsSchema.parse(
+    (
+      await database.execute(sql`
+    select m.id, m.title,
+      coalesce((select string_agg(a.name, ', ' order by c.billing_order, a.name, a.id)
+        from media_credit c join artist a on a.id = c.artist_id
+        where c.media_item_id = m.id and c.role = 'artist'), '') as artist,
+      coalesce(lt.album_name, am.title) as "albumName",
+      ${isoTimestamp(sql`coalesce(m.release_date, am.release_date)`)} as "releaseDate",
+      nullif(greatest(coalesce(lt.duration_sec,
+        ${albumTrackDurationExpression(sql`m.id`, sql`lt.album_media_item_id`)}), 0), 0) as "durationSec",
+      lt.scrobble_count as scrobbles, lt.spotify_track_id as "spotifyTrackId",
+      coalesce(m.artwork_url, am.artwork_url) as "artworkUrl", lt.isrc,
+      ${visible('m')} as available
+    from library_track lt
+    join media_item m on m.id = lt.media_item_id and m.media_type = 'track'
+    left join media_item am on am.id = lt.album_media_item_id
+    where lt.media_item_id = any(${sql.param(ids)}::text[])
+    order by lt.version_shown desc,
+      ${playableSpotifyId(sql`lt.spotify_track_id`)} desc,
+      (lt.album_media_item_id is not null) desc,
+      coalesce(am.release_date, m.release_date) asc nulls last, m.id`)
+    ).rows,
+  )
+  const reviews = new Map<string, SimilarMatchReview>()
+  for (const { key, evidence } of seeds) {
+    const recorded = saved.get(key)
+    const kept = rows.find(
+      (row) => row.id === recorded?.targetId && row.available,
+    )
+    // The review keeps the merge revision so it can reach the journal's undo checks.
+    const decision =
+      recorded && (kept || recorded.mergeChangeId)
+        ? {
+            targetId: recorded.targetId,
+            trackIds: recorded.trackIds,
+            changeId: recorded.changeId,
+            ...(recorded.scrobbles == null
+              ? {}
+              : { scrobbles: recorded.scrobbles }),
+          }
+        : null
+    const matched = evidence?.trackIds ?? []
+    const selected = new Set(decision?.trackIds)
+    const eligible = new Set(matched)
+    const options = rows.filter(
+      ({ id, available }) =>
+        selected.has(id) || (available && eligible.has(id)),
+    )
+    const preferred = options.find(({ available }) => available)
+    const targets = options.filter(
+      ({ id, available }) => available && (!decision || selected.has(id)),
+    )
+    const targetId =
+      kept?.id ??
+      targets.find(({ spotifyTrackId }) => spotifyTrackUri(spotifyTrackId))
+        ?.id ??
+      targets[0]?.id ??
+      decision?.targetId
+    const basis = decision ? recorded?.basis : evidence?.basis
+    const value = decision ? recorded?.value : evidence?.value
+    if (!targetId || !basis || !value || (!decision && options.length < 2))
+      continue
+    const candidates = options.map(
+      ({ available, ...candidate }): SimilarMatchCandidate => ({
+        ...candidate,
+        spotifyTrackId:
+          available && spotifyTrackUri(candidate.spotifyTrackId)
+            ? candidate.spotifyTrackId
+            : null,
+        preferred: candidate.id === preferred?.id,
+      }),
+    )
+    reviews.set(key, {
+      basis,
+      value,
+      candidates,
+      targetId,
+      decision,
+    })
+  }
+  return reviews
+}
+
+/** Apply an owner's choice to the response after any automatic evidence writes. */
+export function presentSimilarTrack(
+  track: TidalSimilarItem['track'],
+  matchReview: SimilarMatchReview | undefined,
+  listeningTimes?: number[],
+): {
+  track?: TidalSimilarItem['track']
+  matchReview?: SimilarMatchReview
+  state?: 'library'
+  library?: SimilarLibraryItem
+  libraryMatch?: NonNullable<TidalSimilarItem['libraryMatch']>
+} {
+  if (!matchReview) return track ? { track } : {}
+  if (
+    !matchReview.decision ||
+    !track?.inLibrary ||
+    track.id !== matchReview.decision.targetId
+  )
+    return { track, matchReview }
+  const lastListeningTime = listeningTimes?.at(-1)
+  return {
+    track: {
+      ...track,
+      scrobbles: matchReview.decision.scrobbles ?? track.scrobbles,
+      ...(listeningTimes && {
+        listeningTimes,
+        lastListenedAt:
+          lastListeningTime === undefined
+            ? null
+            : new Date(lastListeningTime).toISOString(),
+      }),
+    },
+    matchReview,
+    state: 'library',
+    library: {
+      id: track.id,
+      title: track.title,
+      artworkUrl: track.artworkUrl,
+      spotifyId: spotifyTrackUri(track.spotifyTrackId)
+        ? track.spotifyTrackId
+        : null,
+      album: track.album,
+      albumName: track.albumName,
+      trackCount: null,
+    },
+    libraryMatch: { basis: matchReview.basis, value: matchReview.value },
+  }
 }
 
 const SimilarTrackRowsSchema = z.array(
@@ -736,7 +968,12 @@ const LastfmCandidateRowsSchema = z.array(
 )
 type LastfmCandidate = z.infer<typeof LastfmCandidateRowsSchema>[number]
 const LastfmSourceRowsSchema = z.array(
-  z.object({ artist_key: z.string(), track_key: z.string(), id: z.string() }),
+  z.object({
+    artist_key: z.string(),
+    track_key: z.string(),
+    id: z.string(),
+    manual: z.boolean(),
+  }),
 )
 const LastfmRejectionRowsSchema = z.array(
   z.object({
@@ -795,7 +1032,8 @@ async function lastfmScrobbleOwners(
         where l.username > a.username order by l.username limit 1)
       from accounts a where a.username is not null
     )
-    select distinct l.artist_key, l.track_key, l.track_media_item_id as id
+    select distinct l.artist_key, l.track_key, l.track_media_item_id as id,
+      ${table === 'lastfm_track_source' ? sql`l.manually_matched` : sql`false`} as manual
     from jsonb_to_recordset(${wanted}::jsonb) r(artist_key text, track_key text)
     cross join accounts a
     join ${sql.identifier(table)} l on l.username = a.username
@@ -827,8 +1065,10 @@ async function lastfmScrobbleOwners(
     const key = nameKey(row)
     rejected.set(key, (rejected.get(key) ?? new Set()).add(row.record_id))
   }
+  const sourceRows = LastfmSourceRowsSchema.parse(sources.rows)
   return {
-    owners: byName(LastfmSourceRowsSchema.parse(sources.rows)),
+    owners: byName(sourceRows),
+    manual: byName(sourceRows.filter((row) => row.manual)),
     linked: byName(LastfmSourceRowsSchema.parse(links.rows)),
     rejected,
   }
@@ -949,6 +1189,7 @@ export type MappedLastfmItem = LastfmSuggestion &
   Pick<LastfmSimilarItem, 'state' | 'library' | 'libraryMatch'> & {
     trackId: string | null
     trackSpotifyId: string | null
+    reviewEvidence?: ReviewEvidence
   }
 
 /**
@@ -959,15 +1200,15 @@ export type MappedLastfmItem = LastfmSuggestion &
  * manual links and names kept separate, a track that can play before a
  * Last.fm-only one; then by the scrobble matcher's artist and title keys,
  * leaving out Last.fm-only tracks as scrobble linking does, library tracks before
- * catalog tracks, leaving out matches the owner undid. Several matches are
- * settled by duration or left unmapped. Worked out on each read.
+ * catalog tracks, leaving out matches the owner undid. A tie between library
+ * editions can be reviewed when neither a manual owner nor duration settles it.
  */
 export async function mapLastfmSuggestions(
   database: Reader,
   suggestions: readonly LastfmSuggestion[],
 ): Promise<MappedLastfmItem[]> {
   if (!suggestions.length) return []
-  const [{ owners, linked, rejected }, named] = await Promise.all([
+  const [{ owners, manual, linked, rejected }, named] = await Promise.all([
     lastfmScrobbleOwners(database, suggestions.map(lastfmName)),
     lastfmNameCandidates(database, suggestions),
   ])
@@ -991,8 +1232,10 @@ export async function mapLastfmSuggestions(
     const artist = suggestion.artists[0] ?? ''
     const value = `${artist} – ${suggestion.title}`
     const ownerIds = owners.get(key) ?? new Set<string>()
+    const manualIds = manual.get(key)
     const linkedIds = linked.get(key) ?? new Set<string>()
     let found: LastfmCandidate | undefined
+    let reviewCandidates: LastfmCandidate[] = []
     let basis: 'lastfm-scrobble' | 'track-name' = 'lastfm-scrobble'
     if (ownerIds.size || linkedIds.size) {
       // A recorded name is not matched by name again, even when its tracks
@@ -1008,9 +1251,18 @@ export async function mapLastfmSuggestions(
         },
       )
       found = settleByDuration(
-        preferredLinkedTracks(candidates, ownerIds),
+        manualIds
+          ? candidates.filter(({ id }) => manualIds.has(id))
+          : preferredLinkedTracks(candidates, ownerIds),
         suggestion.durationSec,
       )
+      if (!manualIds)
+        reviewCandidates = candidates.filter(
+          (candidate) =>
+            candidate.in_library &&
+            !lastfmOnly(candidate) &&
+            !rejected.get(key)?.has(candidate.id),
+        )
     } else {
       basis = 'track-name'
       const notRejected = (ids: readonly string[]) =>
@@ -1024,6 +1276,7 @@ export async function mapLastfmSuggestions(
         albumIds: [],
       }
       const inLibrary = notRejected(libraryMatch(scrobbled)?.trackIds ?? [])
+      reviewCandidates = inLibrary
       found = settleByDuration(
         inLibrary.length
           ? inLibrary
@@ -1031,6 +1284,12 @@ export async function mapLastfmSuggestions(
         suggestion.durationSec,
       )
     }
+    const reviewEvidence =
+      reviewCandidates.length > 1 &&
+      !settleByDuration(reviewCandidates, suggestion.durationSec)
+        ? { basis, value, trackIds: reviewCandidates.map(({ id }) => id) }
+        : undefined
+    if (reviewEvidence) found = undefined
     const library = found?.in_library
       ? toItem({ ...found, code: found.id })
       : null
@@ -1041,6 +1300,7 @@ export async function mapLastfmSuggestions(
       libraryMatch: found ? { basis, value } : null,
       trackId: found?.id ?? null,
       trackSpotifyId: found?.spotify_id ?? null,
+      ...(reviewEvidence ? { reviewEvidence } : {}),
     }
   })
 }

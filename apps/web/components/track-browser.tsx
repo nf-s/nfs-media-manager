@@ -128,7 +128,7 @@ import {
   listeningScrobblesKey,
   parseListeningParams,
 } from '@/utils/listening-filters'
-import { RangeEditor } from './browse-controls'
+import { BrowseFilterPill, RangeEditor } from './browse-controls'
 import { TagLocationSection } from './tag-location-section'
 import { ListeningControls, ListeningFilterPills } from './listening-controls'
 import {
@@ -199,6 +199,7 @@ import {
   filterSimilarBrowseRows,
   similarBrowseListeningCounts,
   similarBrowseRows,
+  similarPlaybackTrack,
   similarMatchField,
   type SimilarBrowseRow,
 } from '@/utils/similar-track-browse'
@@ -589,6 +590,9 @@ function TrackBrowse({
     (recommendations && searchParams.get('limitResults')) || undefined,
   )
   const limitResults = limitResult.success ? limitResult.data : undefined
+  const multipleMatches = Boolean(
+    recommendations && searchParams.get('multipleMatches') === 'true',
+  )
   const tagLevels = parseTagLevelsParam(searchParams.get('tagLevels'))
   const tagLevelsParam = formatTagLevelsParam(tagLevels)
   const q = searchParams.get('q') ?? ''
@@ -667,7 +671,7 @@ function TrackBrowse({
       : undefined
   const queryKey = JSON.stringify({
     ...(recommendations
-      ? { similarTo: recommendations.seedId, limitResults }
+      ? { similarTo: recommendations.seedId, limitResults, multipleMatches }
       : {}),
     ...catalogParams,
     q,
@@ -737,7 +741,9 @@ function TrackBrowse({
       q: null,
       filters: null,
       ranges: null,
-      ...(recommendations ? { limitResults: null, tagLevels: null } : {}),
+      ...(recommendations
+        ? { limitResults: null, multipleMatches: null, tagLevels: null }
+        : {}),
       listening: null,
       ...(scope ? {} : clearCreatorScope),
     })
@@ -890,7 +896,7 @@ function TrackBrowse({
         )
       : undefined
   const similarPlayback = similarSlots?.map(({ row }) =>
-    libraryTrackPlayable({ ...row.track, id: row.detailId }),
+    libraryTrackPlayable(similarPlaybackTrack(row)),
   )
   const { slots, padTop, padBottom } = query
   const total = similarSlots?.length ?? query.total
@@ -1297,6 +1303,7 @@ function TrackBrowse({
     Number(Boolean(q)) +
     Number(Boolean(creatorFilter)) +
     Number(limitResults !== undefined) +
+    Number(multipleMatches) +
     filters.length +
     ranges.length +
     (listening?.rules.length ?? 0)
@@ -1314,6 +1321,14 @@ function TrackBrowse({
           onChange={changeLibraryScope}
           defaultScope={recommendations ? 'all' : undefined}
         />
+        {multipleMatches && (
+          <BrowseFilterPill
+            removeLabel="Remove Multiple matches filter"
+            onRemove={() => setParams({ multipleMatches: null })}
+          >
+            Multiple matches
+          </BrowseFilterPill>
+        )}
         <TrackBrowseFilterChips
           q={q}
           creator={creatorFilter}
@@ -1409,6 +1424,23 @@ function TrackBrowse({
           }
           filters={
             <>
+              {recommendations && (
+                <label className="ds-checkrow">
+                  <input
+                    type="checkbox"
+                    className="ds-check"
+                    checked={multipleMatches}
+                    onChange={(event) =>
+                      setParams({
+                        multipleMatches: event.currentTarget.checked
+                          ? 'true'
+                          : null,
+                      })
+                    }
+                  />
+                  Multiple matches
+                </label>
+              )}
               {smart && <SmartPlaylistsSection smart={smart} />}
               {view === 'table' && (
                 <BrowseColumnsSection>

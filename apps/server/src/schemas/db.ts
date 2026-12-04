@@ -30,7 +30,10 @@ import type {
   ArtistProviderId,
 } from '@repo/schemas/artist-profiles'
 import type { LibraryChangeDetails } from '@repo/schemas/library-changes'
-import type { SpotifyCodeLookupSource } from '@repo/schemas/tidal'
+import type {
+  SimilarMatchReview,
+  SpotifyCodeLookupSource,
+} from '@repo/schemas/tidal'
 export * from './auth'
 import { user } from './auth'
 import { normalizedTagSql } from '../lib/tag-sql'
@@ -2541,6 +2544,30 @@ export const libraryChange = pgTable(
       table.id,
     ),
     index('library_change_batch_idx').on(table.batchId, table.createdAt),
+  ],
+)
+
+/** The latest review of one stored recommendation in one track's Similar tab. */
+export const similarMatchDecision = pgTable(
+  'similar_match_decision',
+  {
+    source: text('source', { enum: ['tidal', 'lastfm'] }).notNull(),
+    seedTrackId: text('seed_track_id').notNull(),
+    suggestionKey: text('suggestion_key').notNull(),
+    targetId: text('target_id').notNull(),
+    trackIds: text('track_ids').array().notNull(),
+    basis: text('basis').$type<SimilarMatchReview['basis']>().notNull(),
+    value: text('value').notNull(),
+    revision: text('revision').notNull(),
+    mergeChangeId: text('merge_change_id').references(() => libraryChange.id, {
+      onDelete: 'cascade',
+    }),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.source, table.seedTrackId, table.suggestionKey],
+    }),
+    uniqueIndex('similar_match_decision_merge_uidx').on(table.mergeChangeId),
   ],
 )
 

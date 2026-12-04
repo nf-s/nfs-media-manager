@@ -19,6 +19,12 @@ import {
 } from '@repo/schemas/library-changes'
 import { ListeningHistogramSchema } from '@repo/schemas/listening'
 import {
+  SimilarMatchPlanSchema,
+  SimilarMatchRequestSchema,
+  SimilarMatchResultSchema,
+  SimilarMatchUndoSchema,
+} from '@repo/schemas/tidal'
+import {
   TrackDetailSchema,
   TrackFilterOptionSchema,
   TrackListeningHistogramQuerySchema,
@@ -89,8 +95,104 @@ import {
   listSpotifyTrackPlaylistAdditions,
   queueSpotifyTrackPlaylistAddition,
 } from '@/services/spotify-track-playlist-additions'
+import {
+  planSimilarTrackMatch,
+  saveSimilarTrackMatch,
+  undoSimilarTrackMatch,
+} from '@/services/similar-track-review'
 
 const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
+
+const similarMatchParams = z.object({ id: TrackMatchIdSchema })
+const similarMatchRequest = {
+  params: similarMatchParams,
+  body: {
+    content: { 'application/json': { schema: SimilarMatchRequestSchema } },
+    required: true,
+  },
+}
+const similarMatchErrors = {
+  401: jsonErrorResponse('Unauthorized'),
+  403: jsonErrorResponse('Forbidden'),
+  409: jsonErrorResponse('Recommendation match has changed'),
+  422: validationErrorResponse,
+  503: jsonErrorResponse(
+    'Library is busy',
+    createResponseSchema(TrackMergeBusySchema),
+  ),
+}
+const similarMatchChanged = {
+  description: 'Updated the recommendation match',
+  content: {
+    'application/json': {
+      schema: createResponseSchema(SimilarMatchResultSchema),
+    },
+  },
+}
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/:id/similar/match/plan',
+    middleware: [authMiddleware(), mutationOriginMiddleware()],
+    request: similarMatchRequest,
+    responses: {
+      ...similarMatchErrors,
+      200: {
+        description: 'Distinct listening events for the selected entries',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SimilarMatchPlanSchema),
+          },
+        },
+      },
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await planSimilarTrackMatch(c.req.valid('param').id, c.req.valid('json')),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/:id/similar/match',
+    middleware: [authMiddleware(), mutationOriginMiddleware()],
+    request: similarMatchRequest,
+    responses: { ...similarMatchErrors, 200: similarMatchChanged },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await saveSimilarTrackMatch(c.req.valid('param').id, c.req.valid('json')),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/:id/similar/match/undo',
+    middleware: [authMiddleware(), mutationOriginMiddleware()],
+    request: {
+      params: similarMatchParams,
+      body: {
+        content: { 'application/json': { schema: SimilarMatchUndoSchema } },
+        required: true,
+      },
+    },
+    responses: { ...similarMatchErrors, 200: similarMatchChanged },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await undoSimilarTrackMatch(c.req.valid('param').id, c.req.valid('json')),
+      200,
+    ),
+)
 
 app.openapi(
   createRoute({

@@ -54,7 +54,7 @@ type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
 const LockTimeoutSchema = z.object({ code: z.literal('55P03') })
 
-async function lockTrackMerge(tx: Transaction, interactive: boolean) {
+export async function lockTrackMerge(tx: Transaction, interactive: boolean) {
   if (!interactive) return lockLibraryTrackWrites(tx)
 
   // Wait in the same queue as other library writes. Only this wait is bounded.
@@ -579,101 +579,117 @@ function followDetails(
  * plan with cautions must have been reviewed.
  */
 export async function mergeTracks(
-  {
-    reviewed,
-    ...selection
-  }: TrackMergeSelection & Pick<TrackMergeRequest, 'reviewed'>,
+  selection: TrackMergeSelection & Pick<TrackMergeRequest, 'reviewed'>,
   { interactive = false } = {},
 ): Promise<LibraryChange> {
   return db.transaction(async (tx) => {
     await lockTrackMerge(tx, interactive)
-    const { plan, follows } = await readTrackMerge(tx, selection, true)
-    if (plan.cautions.length && !reviewed)
-      throw new ServerError({
-        statusCode: 409,
-        message: 'Review this merge before it is made.',
-      })
-    const { targetId } = plan
-    const merged = plan.tracks.filter((track) => track.outcome === 'merge')
-    const versions = plan.tracks.filter((track) => track.outcome === 'version')
-    const records = await readChangeRecords(
-      tx,
-      'track',
-      plan.tracks.map((track) => track.id),
-    )
-    const draft = await beginTrackChange(tx, {
-      trackIds: merged.map((track) => track.id),
-    })
-    const effects: ChangeEffectEntry[] = []
-    const joined = versions.length
-      ? await joinTrackVersions(
-          tx,
-          targetId,
-          versions.map((track) => track.id),
-          merged.map((track) => track.id),
-        )
-      : { effect: null, trackIds: [] }
-    if (joined.effect) effects.push(joined.effect)
-    for (const track of merged)
-      effects.push(
-        ...(await transferTrackMemberships(tx, track.id, targetId, true)),
-      )
-    await assignScrobbleNames(
-      tx,
-      draft.before.map(({ username, artist_key, track_key }) => ({
-        username,
-        artist_key,
-        track_key,
-      })),
-      merged.map((track) => track.id),
-      targetId,
-      true,
-    )
-    await relinkTrackRecords(tx, [targetId, ...joined.trackIds])
-    const moved: AlbumNameMove[] = []
-    for (const { account, albumId, names, follow } of follows)
-      moved.push(await moveAlbumNames(tx, account, names, albumId, follow))
-    for (const move of moved) effects.push(...move.effects)
-    const forgotten = await clearKeptSeparate(
-      tx,
-      'track',
-      plan.tracks.map((track) => track.id),
-    )
-    if (forgotten) effects.push(forgotten)
-    await refreshTrackDuplicates(tx, {
-      trackIds: [
-        ...new Set([
-          ...plan.tracks.map((track) => track.id),
-          ...plan.also.titles.flatMap((name) => [
-            name.fromTrackId,
-            name.toTrackId,
-          ]),
-        ]),
-      ],
-    })
-    const changeId = await recordTrackChange(
-      tx,
-      joinTrackDrafts([draft, ...moved.map((move) => move.draft)]),
-      {
-        action: 'merge',
-        target: records.find((record) => record.id === targetId) ?? null,
-        sources: records.filter((record) => record.id !== targetId),
-        details: followDetails(
-          mergeDetails(
-            effects,
-            joined.effect ? versions.map((track) => track.title) : [],
-          ),
-          follows,
-          moved,
-        ),
-        effects,
-      },
-    )
-    if (!changeId)
-      throw new ServerError({
-        statusCode: 409,
-        message: 'The selected tracks are one record already.',
-      })
+    const changeId = await recordTrackMerge(tx, selection)
     return getLibraryChange(changeId, tx)
   })
+}
+
+/** Apply a track merge under the caller's library writer lock. */
+export async function recordTrackMerge(
+  tx: Transaction,
+  {
+    reviewed,
+    ...selection
+  }: TrackMergeSelection & Pick<TrackMergeRequest, 'reviewed'>,
+  similarMatch?: ChangeEffectEntry,
+): Promise<string> {
+  const { plan, follows } = await readTrackMerge(tx, selection, true)
+  if (plan.cautions.length && !reviewed)
+    throw new ServerError({
+      statusCode: 409,
+      message: 'Review this merge before it is made.',
+    })
+  const { targetId } = plan
+  const merged = similarMatch
+    ? []
+    : plan.tracks.filter((track) => track.outcome === 'merge')
+  const versions = plan.tracks.filter((track) =>
+    similarMatch ? track.id !== targetId : track.outcome === 'version',
+  )
+  const records = await readChangeRecords(
+    tx,
+    'track',
+    plan.tracks.map((track) => track.id),
+  )
+  const draft = await beginTrackChange(tx, {
+    trackIds: merged.map((track) => track.id),
+  })
+  const effects: ChangeEffectEntry[] = []
+  const joined = versions.length
+    ? await joinTrackVersions(
+        tx,
+        targetId,
+        versions.map((track) => track.id),
+        merged.map((track) => track.id),
+        { selectedOnly: similarMatch !== undefined },
+      )
+    : { effect: null, trackIds: [] }
+  if (joined.effect) effects.push(joined.effect)
+  for (const track of merged)
+    effects.push(
+      ...(await transferTrackMemberships(tx, track.id, targetId, true)),
+    )
+  await assignScrobbleNames(
+    tx,
+    draft.before.map(({ username, artist_key, track_key }) => ({
+      username,
+      artist_key,
+      track_key,
+    })),
+    merged.map((track) => track.id),
+    targetId,
+    true,
+  )
+  await relinkTrackRecords(tx, [targetId, ...joined.trackIds])
+  const moved: AlbumNameMove[] = []
+  for (const { account, albumId, names, follow } of follows)
+    moved.push(await moveAlbumNames(tx, account, names, albumId, follow))
+  for (const move of moved) effects.push(...move.effects)
+  const forgotten = await clearKeptSeparate(
+    tx,
+    'track',
+    plan.tracks.map((track) => track.id),
+  )
+  if (forgotten) effects.push(forgotten)
+  if (similarMatch) effects.push(similarMatch)
+  await refreshTrackDuplicates(tx, {
+    trackIds: [
+      ...new Set([
+        ...plan.tracks.map((track) => track.id),
+        ...plan.also.titles.flatMap((name) => [
+          name.fromTrackId,
+          name.toTrackId,
+        ]),
+      ]),
+    ],
+  })
+  const changeId = await recordTrackChange(
+    tx,
+    joinTrackDrafts([draft, ...moved.map((move) => move.draft)]),
+    {
+      action: 'merge',
+      target: records.find((record) => record.id === targetId) ?? null,
+      sources: records.filter((record) => record.id !== targetId),
+      details: followDetails(
+        mergeDetails(
+          effects,
+          joined.effect ? versions.map((track) => track.title) : [],
+        ),
+        follows,
+        moved,
+      ),
+      effects,
+    },
+  )
+  if (!changeId)
+    throw new ServerError({
+      statusCode: 409,
+      message: 'The selected tracks are one record already.',
+    })
+  return changeId
 }

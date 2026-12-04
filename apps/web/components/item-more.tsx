@@ -6,7 +6,7 @@ import type { LibraryPlaylistLibrary } from '@repo/schemas/library-playlists'
 import { RowMoreMenu, type DetailMenuItem } from './action-menu'
 import { useDetailInspector } from './detail-inspector-context'
 import { LibraryPlaylistPicker } from './library-playlist-picker'
-import { detailPageHref, type DetailTarget } from '@/utils/detail-inspector'
+import { detailPageHref } from '@/utils/detail-inspector'
 import { itemSubject, libraryDetailKinds } from '@/utils/library-playlists'
 
 /**
@@ -69,6 +69,7 @@ export function itemMoreMenuItems({
 export function ItemMore({
   library,
   item,
+  detailView,
   playlist,
   place,
   variant,
@@ -76,6 +77,7 @@ export function ItemMore({
 }: {
   library: LibraryPlaylistLibrary
   item: { id: string; title: string }
+  detailView?: Record<string, string>
   playlist?: ItemMorePlaylist
   extraItems?: readonly DetailMenuItem[]
   place?: 'tile' | 'row'
@@ -85,9 +87,11 @@ export function ItemMore({
   const anchor = useRef<HTMLElement | null>(null)
   const [picking, setPicking] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
-  const target: DetailTarget = {
+  const view = detailView && new URLSearchParams(detailView)
+  const target = {
     kind: libraryDetailKinds[library],
     id: item.id,
+    view: view?.toString(),
   }
   const items = itemMoreMenuItems({
     playlist,
@@ -97,7 +101,7 @@ export function ItemMore({
     },
     open: inspector
       ? (button) => inspector.open(target, button)
-      : detailPageHref(target),
+      : detailPageHref(target, view),
   })
   return (
     <>

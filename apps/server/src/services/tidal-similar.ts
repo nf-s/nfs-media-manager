@@ -77,11 +77,17 @@ import {
   libraryItemsByCode,
   libraryMembershipByTidalId,
   librarySimilarGenres,
+  presentSimilarTrack,
+  similarMatchReviews,
   similarTrackDetails,
   mapSuggestions,
   spotifyLookups,
   type MappedSimilarItem,
 } from './similar-library-matches'
+import {
+  readSimilarMatchDecisions,
+  type SimilarMatchDecision,
+} from './similar-match-decisions'
 import { codeKey } from './spotify-code-search'
 import {
   lookupSimilarAlbumGenres,
@@ -1180,6 +1186,27 @@ export async function findStoredTidalSuggestion(
   return mapped ?? null
 }
 
+/** Current review candidates for a stored TIDAL suggestion, under the caller's transaction. */
+export async function findStoredTidalMatchReview(
+  database: Reader,
+  seedId: string,
+  suggestionKey: string,
+) {
+  const found = await readStoredTidalSuggestion(
+    database,
+    'track',
+    seedId,
+    suggestionKey,
+  )
+  if (!found) return null
+  const [item] = await mapSuggestions(database, 'track', [found.item], true)
+  if (!item?.reviewEvidence) return null
+  const reviews = await similarMatchReviews(database, [
+    { key: suggestionKey, evidence: item.reviewEvidence },
+  ])
+  return reviews.get(suggestionKey) ?? null
+}
+
 /** A saved page can predate Core or the introduction of a matching local item. */
 export async function findStoredTidalSuggestionForAdd(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
@@ -1226,7 +1253,19 @@ async function presentSimilarItems(
   target: NonNullable<Awaited<ReturnType<typeof similarTarget>>>,
   browse: boolean,
 ) {
-  const mapped = await mapSuggestions(database, kind, target.items)
+  const reviewable = kind === 'track' && target.readAt !== null
+  const [mapped, decisions] = await Promise.all([
+    mapSuggestions(database, kind, target.items, reviewable),
+    reviewable
+      ? readSimilarMatchDecisions(
+          database,
+          PROVIDER,
+          target.id,
+          target.items.map(({ tidalId }) => tidalId),
+          browse,
+        )
+      : new Map<string, SimilarMatchDecision>(),
+  ])
   // Imports can identify a library release after this Similar page was saved.
   // Already linked results and in-flight previews stay on the read-only path.
   const newlyLinked = mapped.filter(
@@ -1259,8 +1298,18 @@ async function presentSimilarItems(
     })
   }
   if (kind === 'album') return mapSimilarGenres(database, kind, mapped, target)
+  const reviews = await similarMatchReviews(
+    database,
+    mapped.map((item) => ({
+      key: item.tidalId,
+      evidence: item.reviewEvidence,
+    })),
+    decisions,
+  )
   const idOf = (item: TidalSimilarItem) =>
-    item.library?.id ?? item.catalogMediaItemId
+    reviews.get(item.tidalId)?.targetId ??
+    item.library?.id ??
+    item.catalogMediaItemId
   const ids = [...new Set(mapped.flatMap((item) => idOf(item) ?? []))]
   const [items, tracks] = await Promise.all([
     mapSimilarGenres(database, kind, mapped, target),
@@ -1269,7 +1318,14 @@ async function presentSimilarItems(
   return items.map((item) => {
     const id = idOf(item)
     const track = id ? tracks.get(id) : undefined
-    return track ? { ...item, track } : item
+    return {
+      ...item,
+      ...presentSimilarTrack(
+        track,
+        reviews.get(item.tidalId),
+        decisions.get(item.tidalId)?.listeningTimes,
+      ),
+    }
   })
 }
 

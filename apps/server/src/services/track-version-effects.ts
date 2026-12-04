@@ -62,7 +62,11 @@ const VersionRowsSchema = z.array(
 )
 
 /** The stored version group of each given track that is in the library. */
-export async function readVersionStates(reader: ChangeReader, ids: string[]) {
+export async function readVersionStates(
+  reader: ChangeReader,
+  ids: string[],
+  shownInGroups: string[] = [],
+) {
   if (!ids.length) return new Map<string, VersionState>()
   return new Map(
     VersionRowsSchema.parse(
@@ -70,7 +74,12 @@ export async function readVersionStates(reader: ChangeReader, ids: string[]) {
         await reader.execute(sql`
           select media_item_id as id, version_group_id as group_id,
             version_shown as shown
-          from library_track where media_item_id in (${idList(ids)})`)
+          from library_track where media_item_id in (${idList(ids)})
+          ${
+            shownInGroups.length
+              ? sql`or (version_shown and version_group_id in (${idList(shownInGroups)}))`
+              : sql``
+          }`)
       ).rows,
     ).map((row) => [row.id, { groupId: row.group_id, shown: row.shown }]),
   )
@@ -106,16 +115,22 @@ const trackVersions = defineChangeEffect({
   type: 'track-versions',
   payload: z.object({ steps: z.array(VersionStepSchema) }),
   async blocker(reader, { steps }, direction) {
-    const current = await readVersionStates(
-      reader,
-      steps.map((step) => step.id),
-    )
+    const ids = steps.map(({ id }) => id)
+    const shownInGroups = steps.flatMap(({ before, after }) => {
+      const destination = direction === 'undo' ? before : after
+      return destination.shown && destination.groupId
+        ? [destination.groupId]
+        : []
+    })
+    const current = await readVersionStates(reader, ids, shownInGroups)
     for (const step of steps) {
       const state = current.get(step.id)
       if (!state) return TRACK_GONE
       if (!sameState(state, direction === 'undo' ? step.after : step.before))
         return VERSIONS_MOVED
     }
+    // An untouched version can have become the shown entry while these were away.
+    if (current.size > new Set(ids).size) return VERSIONS_MOVED
     return null
   },
   async apply(tx, { steps }, direction) {

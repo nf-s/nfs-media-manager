@@ -18,6 +18,7 @@ type TrackIdentity = {
   id?: string
   title: string
   artworkUrl: string | null
+  detailView?: Record<string, string>
 }
 
 type TrackViewProps = {
@@ -31,6 +32,7 @@ function trackTitle(track: TrackIdentity, className?: string) {
     <DetailLink
       kind="track"
       id={track.id}
+      view={track.detailView}
       className={className}
       title={track.title}
     >
@@ -50,7 +52,7 @@ function trackThumb(track: TrackIdentity) {
       kind="track"
       src={track.artworkUrl}
       title={track.title}
-      target={{ kind: 'track', id: track.id }}
+      target={{ kind: 'track', id: track.id, view: track.detailView }}
     />
   ) : (
     <MediaThumb kind="track" src={track.artworkUrl} />
@@ -175,7 +177,7 @@ export function TrackCard({
             kind="track"
             src={track.artworkUrl}
             title={track.title}
-            target={{ kind: 'track', id: track.id }}
+            target={{ kind: 'track', id: track.id, view: track.detailView }}
             overlay={play}
           />
         ) : (

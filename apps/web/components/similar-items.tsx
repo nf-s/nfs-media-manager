@@ -1,6 +1,7 @@
 'use client'
 
 import { ReadButton } from '@/components/read-button'
+import { useRouter } from 'next/navigation'
 import {
   useEffect,
   useRef,
@@ -81,6 +82,7 @@ import { formatCount, formatDate, formatItemCount } from '@repo/ui/lib/format'
 import { gridCardMin, type BrowseView } from '@/utils/media-grid'
 import { useNestedGridDensity } from '@/hooks/useGridDensity'
 import { fetchApiData } from '@/utils/api'
+import { detailPageHref } from '@/utils/detail-inspector'
 import { pageItems, property } from '@/utils/detail-placeholder'
 import { trackDetailOptions } from '@/utils/detail-queries'
 import { LASTFM_SYNC_POLL_MS } from '@/utils/lastfm-sync'
@@ -142,9 +144,17 @@ import {
   collectionSimilarKey,
   collectionSimilarPath,
 } from '@/utils/collection-similar'
-import { similarGenres, similarMatchField } from '@/utils/similar-track-browse'
+import {
+  hasUnresolvedSimilarMatches,
+  readSimilarMatchOrigin,
+  similarGenres,
+  similarMatchField,
+  similarMatchOriginView,
+  similarPlaybackTrack,
+} from '@/utils/similar-track-browse'
+import { SimilarTrackMatchReviewAction } from './similar-track-match-review'
 import { browseStateKeys } from '@/utils/embedded-browse'
-import { useDetailView } from './detail-inspector-context'
+import { useDetailInspector, useDetailView } from './detail-inspector-context'
 
 const plural = { album: 'albums', track: 'tracks' }
 const libraryMatchLabels = {
@@ -224,10 +234,12 @@ export function useTidalSimilar(
   kind: TidalSimilarKind,
   id: string,
   refreshing = false,
+  enabled = true,
 ) {
   const { apiBaseUrl } = useConfig()
   return useQuery({
     queryKey: similarKey(kind, id),
+    enabled,
     queryFn: async ({ client, queryKey, signal }) => {
       const similar = await fetchApiData(
         apiBaseUrl,
@@ -257,10 +269,11 @@ export function useTidalSimilar(
  * The track's stored Last.fm similar tracks, mapped to library tracks and
  * Spotify, polled while its read or the lookup the read queued is at work.
  */
-export function useLastfmSimilar(id: string) {
+export function useLastfmSimilar(id: string, enabled = true) {
   const { apiBaseUrl } = useConfig()
   return useQuery({
     queryKey: lastfmSimilarKey(id),
+    enabled,
     queryFn: ({ signal }) =>
       fetchApiData(apiBaseUrl, lastfmSimilarPath(id), LastfmSimilarSchema, {
         signal,
@@ -586,7 +599,55 @@ function similarItemId(item: TidalSimilarItem) {
   return item.track?.id ?? item.library?.id ?? item.catalogMediaItemId
 }
 
+/** Use the originating recommendation's decision in its chosen track's Overview. */
+export function useSimilarTrackOverviewMatch(trackId: string) {
+  const { params } = useDetailView()
+  const origin = readSimilarMatchOrigin(params)
+  const view = params.toString()
+  const router = useRouter()
+  const inspector = useDetailInspector()
+  const lastfm = origin?.similarMatchSource === 'lastfm'
+  const seedId = origin?.similarMatchSeed ?? ''
+  const tidalList = useTidalSimilar(
+    'track',
+    seedId,
+    false,
+    origin?.similarMatchSource === 'tidal',
+  )
+  const lastfmList = useLastfmSimilar(seedId, lastfm)
+  const items = lastfm ? lastfmList.data?.items : tidalList.data?.items
+  const item =
+    origin &&
+    items?.find((entry) => similarItemKey(entry) === origin.similarMatchKey)
+  const targetId =
+    item?.track?.id ?? item?.library?.id ?? item?.matchReview?.targetId
+
+  // The selected track owns the overview, playback and listening facts. Replacing
+  // this step in the detail trail keeps Back pointed at the recommendation list.
+  useEffect(() => {
+    if (!targetId || targetId === trackId) return
+    if (inspector?.active) {
+      const { active } = inspector
+      if (active.kind === 'track' && active.id === trackId)
+        inspector.replace({ ...active, id: targetId, view }, active)
+      return
+    }
+    router.replace(
+      detailPageHref(
+        { kind: 'track', id: targetId },
+        new URLSearchParams(view),
+      ),
+      { scroll: false },
+    )
+  }, [inspector, router, targetId, trackId, view])
+
+  return item?.matchReview && targetId === trackId
+    ? { seedId, item, scrobbles: item.matchReview.decision?.scrobbles }
+    : null
+}
+
 function SimilarTrack({
+  seedId,
   row,
   view,
   compact,
@@ -604,6 +665,7 @@ function SimilarTrack({
   evidence = [],
   spotifySearch,
 }: SimilarTrackRowOptions & {
+  seedId: string
   detailId: string | undefined
   libraryAction: ReactNode
   inLibrary: boolean
@@ -613,8 +675,13 @@ function SimilarTrack({
   spotifySearch?: SpotifySearchSuggestion
 }) {
   const { item } = row
+  const lastfm = isLastfmSimilarItem(item)
   const stored = item.track
-  const track = { ...row.track, id: detailId }
+  const track = {
+    ...row.track,
+    id: detailId,
+    detailView: similarMatchOriginView(seedId, item),
+  }
   const { title } = track
   const reference =
     stored?.albumLinkStrategy !== undefined && stored.spotifyMatch !== undefined
@@ -629,12 +696,14 @@ function SimilarTrack({
     track.albumName ??
     track.album?.title ??
     (reference?.openBySpotify ? 'Album' : null)
-  const playable = libraryTrackPlayable(track)
+  const playbackTrack = similarPlaybackTrack({ ...row, detailId })
+  const playable = libraryTrackPlayable(playbackTrack)
   const unavailable = !playable && (
     <span className="ds-cell-note">Unavailable</span>
   )
+  const useLibrarySpotifySearch = !lastfm || !hasUnresolvedSimilarMatches(item)
   const matchAction =
-    inLibrary && detailId ? (
+    inLibrary && detailId && useLibrarySpotifySearch ? (
       <TrackSpotifyMatchAction
         track={{
           ...track,
@@ -667,7 +736,12 @@ function SimilarTrack({
   if (item.library && item.libraryMatch) {
     menuItems.push({
       label: 'Library match',
-      detail: { kind: 'track', id: item.library.id, tab: 'sources' },
+      detail: {
+        kind: 'track',
+        id: item.library.id,
+        tab: 'sources',
+        view: track.detailView,
+      },
       title: `Matched by ${libraryMatchLabels[item.libraryMatch.basis]} ${item.libraryMatch.value}`,
     })
   }
@@ -676,7 +750,6 @@ function SimilarTrack({
   if (genres.length && genreSource)
     menuItems.push({ label: 'Genre source', detail: genreSource })
   menuItems.push(...evidence)
-  const lastfm = isLastfmSimilarItem(item)
   const links = serviceLinks([
     ...trackServiceLinks(track, stored?.lastfmSource),
     lastfm
@@ -695,6 +768,7 @@ function SimilarTrack({
       <ItemMore
         library="tracks"
         item={{ id: detailId, title }}
+        detailView={track.detailView}
         extraItems={menuItems}
       />
     ) : (
@@ -702,6 +776,13 @@ function SimilarTrack({
     )
   const titleActions = (
     <>
+      {item.matchReview && (
+        <SimilarTrackMatchReviewAction
+          seedId={seedId}
+          item={item}
+          playbackSource={createPlaybackSource}
+        />
+      )}
       {matchAction}
       {libraryAction}
       {(view === 'list' ||
@@ -712,7 +793,7 @@ function SimilarTrack({
   )
   const play = (
     <LibraryTrackPlayButton
-      track={track}
+      track={playbackTrack}
       place={view === 'grid' ? 'tile' : 'row'}
       source={playbackSource}
       more={more}
@@ -898,6 +979,7 @@ export function SimilarRow(
     return (
       <SimilarTrack
         {...props.options}
+        seedId={itemId}
         detailId={detailId}
         libraryAction={libraryAction}
         inLibrary={inLibrary}
@@ -1653,6 +1735,7 @@ export function LastfmSimilarBody({
             <SimilarTrack
               key={similarItemKey(item)}
               {...options}
+              seedId={similar.itemId}
               detailId={options.row.detailId}
               // Last.fm suggestions offer no Add to Library (SIMILAR-08).
               libraryAction={null}

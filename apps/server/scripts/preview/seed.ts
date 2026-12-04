@@ -3796,6 +3796,130 @@ async function main() {
     })
   }
 
+  // Two saved recommendations with multiple library editions for manual match review.
+  const reviewSeed = 'pv-similar-match-seed'
+  await db.insert(schema.mediaItem).values({
+    id: reviewSeed,
+    slug: reviewSeed,
+    mediaType: 'track',
+    title: 'Side Street',
+  })
+  await db.insert(schema.libraryTrack).values({
+    mediaItemId: reviewSeed,
+    albumName: 'Between Stations',
+    durationSec: 281,
+  })
+  await credit(reviewSeed, ['Latch Point'])
+  await db.insert(schema.providerReference).values({
+    id: 'pv-match-seed-tidal',
+    mediaItemId: reviewSeed,
+    provider: 'tidal',
+    referenceType: 'track',
+    externalId: '990091',
+  })
+  const reviewRecordings = [
+    {
+      title: 'Low Haze',
+      artist: 'Arc Vale',
+      code: 'XZDEM2600001',
+      tidalId: '990092',
+      durationSec: 244,
+      albums: ['Low Haze EP', 'Night Pressings'],
+    },
+    {
+      title: 'Soft Signal',
+      artist: 'Parallel Rooms',
+      code: 'XZDEM2600003',
+      tidalId: '990093',
+      durationSec: 226,
+      albums: ['Soft Signal', 'After Hours', 'Collected Singles'],
+    },
+  ]
+  for (const recording of reviewRecordings) {
+    const { title, artist, code, durationSec } = recording
+    for (const [i, albumName] of recording.albums.entries()) {
+      const id = `pv-match-${recording.tidalId}-${i}`
+      await db.insert(schema.mediaItem).values({
+        id,
+        slug: id,
+        mediaType: 'track',
+        title,
+        artworkUrl: artwork(albumName),
+        sourceLabel: 'spotify',
+        releaseDate: new Date(Date.UTC(2021 + i, 5, 1)),
+      })
+      await db.insert(schema.libraryTrack).values({
+        mediaItemId: id,
+        albumName,
+        spotifyTrackId: spotifyId(id),
+        durationSec,
+        isrc: code,
+        versionShown: i === 0,
+        scrobbleCount: 1,
+      })
+      await credit(id, [artist])
+      await db.insert(schema.providerReference).values({
+        id: id + '-code',
+        mediaItemId: id,
+        provider: 'spotify',
+        referenceType: 'isrc',
+        externalId: code,
+      })
+      await db.insert(schema.lastfmTrackLink).values({
+        username: LISTENER,
+        artistKey: artist.toLowerCase(),
+        trackKey: title.toLowerCase(),
+        trackMediaItemId: id,
+        strategy: 'exact',
+      })
+    }
+    await db.insert(schema.lastfmScrobble).values({
+      id: `pv-event-${recording.tidalId}`,
+      username: LISTENER,
+      artistKey: artist.toLowerCase(),
+      trackKey: title.toLowerCase(),
+      artistName: artist,
+      trackName: title,
+      listenedAt: daysAgo(3),
+    })
+  }
+  await db.insert(schema.tidalSimilar).values([
+    {
+      mediaItemId: reviewSeed,
+      kind: 'track',
+      provider: 'tidal',
+      readAt: daysAgo(2),
+      items: reviewRecordings.map(
+        ({ title, artist, code, tidalId, durationSec }) => ({
+          title,
+          artists: [artist],
+          code,
+          tidalId,
+          durationSec,
+          url: `https://tidal.com/browse/track/${tidalId}`,
+          version: null,
+          releaseDate: null,
+        }),
+      ),
+    },
+    {
+      mediaItemId: reviewSeed,
+      kind: 'track',
+      provider: 'lastfm',
+      readAt: daysAgo(2),
+      items: parseLastfmSimilarTracks({
+        similartracks: {
+          track: reviewRecordings.map(({ title, artist, durationSec }) => ({
+            name: title,
+            artist: { name: artist },
+            match: 0.9,
+            duration: durationSec,
+            url: `https://www.last.fm/music/${encodeURIComponent(artist)}/_/${encodeURIComponent(title)}`,
+          })),
+        },
+      }),
+    },
+  ])
   console.log('jobs:', jobCount)
   await db.$client.end()
 }

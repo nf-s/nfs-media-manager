@@ -262,6 +262,138 @@ async function mockBrowserPlayback(
   return { loadSdk, reportDeviceTrack, starts }
 }
 
+test('ambiguous recommendations play before review and keep manual matches and selected merges after reload', async ({
+  page,
+  isMobile,
+}) => {
+  test.setTimeout(150_000)
+  const seed = 'pv-similar-match-seed'
+  const response = await page.request.get(
+    `${webOrigin}/api/v1/tidal/similar/tracks/${seed}`,
+  )
+  expect(response.ok()).toBeTruthy()
+  const saved = z
+    .object({ data: TidalSimilarSchema })
+    .parse(await response.json()).data
+  const recordings = saved.items.flatMap(
+    (item) =>
+      item.matchReview?.candidates.flatMap((candidate) =>
+        candidate.spotifyTrackId
+          ? [{ id: candidate.spotifyTrackId, title: candidate.title }]
+          : [],
+      ) ?? [],
+  )
+  const { loadSdk, starts } = await mockBrowserPlayback(page, recordings)
+  loadSdk()
+  const path = (source: string) =>
+    '/tracks?inspect=' +
+    encodeURIComponent(
+      JSON.stringify([
+        {
+          kind: 'track',
+          id: seed,
+          view: `tab=similar&similarSource=${source}&view=table`,
+        },
+      ]),
+    )
+  await page.goto(path('tidal'), { waitUntil: 'domcontentloaded' })
+  const panel = page.getByRole('tabpanel', { name: 'Similar', exact: true })
+  const low = panel
+    .getByRole('row')
+    .filter({ has: page.getByRole('link', { name: 'Low Haze', exact: true }) })
+  const dialog = page.getByRole('dialog')
+  const action = low.getByRole('button', {
+    name: /Multiple matches for Low Haze/,
+  })
+  await expect(action).toHaveText('2')
+  await expect(action).toBeInViewport({ ratio: 1 })
+  if (!isMobile) await low.hover()
+  const first = saved.items.find((i) => i.title === 'Low Haze')?.matchReview
+  const primary = first?.candidates.find((c) => c.id === first.targetId)
+  if (!primary?.spotifyTrackId)
+    throw Error('Missing the preferred playable fixture edition')
+  const play = low.getByRole('button', { name: 'Play Low Haze', exact: true })
+  await expect(play).toBeInViewport({ ratio: 1 })
+  await play.click()
+  await expect
+    .poll(() => starts[0]?.[0])
+    .toBe(`spotify:track:${primary.spotifyTrackId}`)
+  await action.click()
+  await expect(dialog.getByRole('checkbox')).toHaveCount(2)
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await low.getByRole('link', { name: 'Low Haze', exact: true }).first().click()
+  const overview = page.getByRole('tabpanel', { name: 'Overview', exact: true })
+  await overview
+    .getByRole('button', { name: /Multiple matches for Low Haze/ })
+    .click()
+  const release = 'Night Pressings'
+  await dialog.getByRole('checkbox', { name: new RegExp(release) }).check()
+  await dialog.getByRole('button', { name: 'Match this entry' }).click()
+  await expect(
+    overview.getByRole('button', {
+      name: /Review verified match for Low Haze/,
+    }),
+  ).toBeVisible()
+  await expect(page.getByText(release, { exact: true }).first()).toBeVisible()
+  await page.goto(path('tidal'), { waitUntil: 'domcontentloaded' })
+  const verified = low.getByRole('button', {
+    name: /Review verified match for Low Haze/,
+  })
+  await expect(verified).toBeVisible()
+  await panel
+    .getByRole('button', { name: 'Filters, columns and grid size' })
+    .click()
+  const filters = page.getByRole('dialog', { name: 'Filters and view' })
+  await filters.getByRole('checkbox', { name: 'Multiple matches' }).check()
+  await filters.getByRole('button', { name: 'Close filters' }).click()
+  await expect(low).toHaveCount(0)
+  await expect(
+    panel.getByRole('button', { name: /Multiple matches for Soft Signal/ }),
+  ).toBeVisible()
+  await panel
+    .getByRole('button', { name: 'Remove Multiple matches filter' })
+    .click()
+  await page.reload()
+  await verified.click()
+  await expect(
+    dialog.getByRole('checkbox', { name: new RegExp(release) }),
+  ).toBeChecked()
+  await dialog.getByRole('button', { name: 'Undo match' }).click()
+  await expect(action).toHaveText('2')
+
+  await page.goto(path('lastfm'), { waitUntil: 'domcontentloaded' })
+  const row = panel.getByRole('row').filter({
+    has: page.getByRole('link', { name: 'Soft Signal', exact: true }).first(),
+  })
+  const matches = row.getByRole('button', {
+    name: /Multiple matches for Soft Signal/,
+  })
+  await expect(matches).toHaveText('3')
+  await matches.click()
+  await dialog.getByRole('checkbox', { name: /After Hours/ }).check()
+  await dialog.getByRole('checkbox', { name: /Collected Singles/ }).check()
+  await dialog.getByRole('button', { name: /Review merge/ }).click()
+  await dialog
+    .getByLabel('Keep entry')
+    .selectOption({ label: 'Collected Singles' })
+  await expect(dialog.getByText(/1 distinct listening event/)).toBeVisible()
+  await dialog
+    .getByRole('button', { name: 'Merge 2 entries and match' })
+    .click()
+  const merged = row.getByRole('button', {
+    name: /Review verified match for Soft Signal/,
+  })
+  await expect(merged).toBeVisible()
+  await page.reload()
+  await merged.click()
+  await expect(dialog.getByText('Kept separate')).toBeVisible()
+  await expect(
+    dialog.getByText('Collected Singles', { exact: true }),
+  ).toBeVisible()
+  await dialog.getByRole('button', { name: 'Undo merge' }).click()
+  await expect(matches).toHaveText('3')
+})
+
 test('playing a Similar track keeps the recommendations as the playback source', async ({
   page,
   isMobile,

@@ -1,16 +1,21 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { libraryTrackPlayable } from '@repo/schemas/playback-items'
 import {
   LastfmSimilarItemSchema,
+  SimilarMatchReviewSchema,
   TidalSimilarItemSchema,
 } from '@repo/schemas/tidal'
 import {
   filterSimilarBrowseRows,
   getSimilarBrowseValues,
+  readSimilarMatchOrigin,
   similarBrowseFacets,
   similarBrowseListeningCounts,
   similarBrowseRows,
   similarMatchField,
+  similarMatchOriginView,
+  similarPlaybackTrack,
 } from './similar-track-browse'
 
 const providerOnly = TidalSimilarItemSchema.parse({
@@ -376,4 +381,192 @@ test('a Last.fm suggestion matched by hand plays the chosen Spotify track, not t
     LastfmSimilarItemSchema.parse({ ...item, spotifySource: 'spotify' }),
   ])
   assert.equal(found?.track.spotifyTrackId, catalogId)
+})
+
+const unreviewed = SimilarMatchReviewSchema.parse({
+  targetId: 'catalog-track',
+  basis: 'isrc',
+  value: 'XZDEM2600170',
+  decision: null,
+  candidates: ['catalog-track', 'second-edition'].map((id) => ({
+    id,
+    title: 'Dawn',
+    artist: 'Synthetic duo',
+    albumName: 'Horizon',
+    artworkUrl: null,
+    durationSec: 241,
+    releaseDate: null,
+    spotifyTrackId: null,
+    scrobbles: 3,
+    isrc: 'XZDEM2600170',
+    preferred: id === 'catalog-track',
+  })),
+})
+
+test('a verified Last.fm choice plays an included library version before the manual Spotify fallback', () => {
+  const [kept, version] = unreviewed.candidates
+  assert.ok(kept && version)
+  const includedId = '0000000000000000000095'
+  const manualId = '0000000000000000000096'
+  const review = {
+    ...unreviewed,
+    candidates: [
+      kept,
+      {
+        ...version,
+        id: 'unselected-edition',
+        spotifyTrackId: '0000000000000000000097',
+      },
+      { ...version, spotifyTrackId: includedId },
+    ],
+  }
+  const item = LastfmSimilarItemSchema.parse({
+    ...lastfm('synthetic duo/dawn', 'Dawn', 0.7),
+    state: 'library',
+    track: catalog.track,
+    spotify: {
+      spotifyId: manualId,
+      url: `https://open.spotify.com/track/${manualId}`,
+      title: 'Dawn (Spotify Match)',
+      artists: ['Synthetic duo'],
+      albumName: 'Dawn (Single)',
+      spotifyAlbumId: null,
+      artworkUrl: null,
+      durationSec: 200,
+      trackCount: null,
+    },
+    spotifySource: 'manual',
+    matchReview: review,
+  })
+  const decision = {
+    targetId: kept.id,
+    trackIds: [kept.id, version.id],
+    changeId: 'reviewed',
+  }
+  const [provisional, merged, matched] = similarBrowseRows([
+    item,
+    { ...item, matchReview: { ...review, decision } },
+    {
+      ...item,
+      matchReview: {
+        ...review,
+        decision: { ...decision, trackIds: [kept.id] },
+      },
+    },
+  ])
+  assert.ok(provisional && merged && matched)
+  assert.equal(similarPlaybackTrack(provisional).spotifyTrackId, manualId)
+  assert.equal(similarPlaybackTrack(merged).id, version.id)
+  assert.equal(similarPlaybackTrack(merged).spotifyTrackId, includedId)
+  assert.equal(similarPlaybackTrack(matched).spotifyTrackId, manualId)
+})
+
+test('an unresolved Last.fm tie plays the manual Spotify edition without the provisional library identity', () => {
+  assert.ok(catalog.track)
+  const manualId = '0000000000000000000098'
+  const albumId = '0000000000000000000099'
+  const provisionalSpotifyId = '0000000000000000000100'
+  const item = LastfmSimilarItemSchema.parse({
+    ...lastfm('synthetic duo/dawn', 'Dawn', 0.7),
+    state: 'library',
+    track: {
+      ...catalog.track,
+      spotifyTrackId: provisionalSpotifyId,
+      artworkUrl: 'https://example.test/provisional.jpg',
+    },
+    spotify: {
+      spotifyId: manualId,
+      url: `https://open.spotify.com/track/${manualId}`,
+      title: 'Dawn (Spotify Version)',
+      artists: ['Spotify Artist'],
+      albumName: 'Spotify Release',
+      spotifyAlbumId: albumId,
+      artworkUrl: 'https://example.test/spotify.jpg',
+      durationSec: 200,
+      trackCount: null,
+    },
+    spotifySource: 'manual',
+    matchReview: {
+      ...unreviewed,
+      candidates: unreviewed.candidates.map((candidate) =>
+        candidate.preferred
+          ? { ...candidate, spotifyTrackId: provisionalSpotifyId }
+          : candidate,
+      ),
+    },
+  })
+  const [row] = similarBrowseRows([item])
+  assert.ok(row)
+  assert.equal(row.detailId, 'catalog-track')
+  const played = libraryTrackPlayable(similarPlaybackTrack(row))
+  assert.deepEqual(played, {
+    kind: 'track',
+    uri: `spotify:track:${manualId}`,
+    title: 'Dawn (Spotify Version)',
+    artist: 'Spotify Artist',
+    albumId: null,
+    albumUri: `spotify:album:${albumId}`,
+    albumTitle: 'Spotify Release',
+    artworkUrl: 'https://example.test/spotify.jpg',
+    trackCount: 1,
+    credits: [{ id: null, name: 'Spotify Artist' }],
+  })
+})
+
+test('Multiple matches keeps only unresolved ties and combines with existing search', () => {
+  const recommendations = similarBrowseRows([
+    { ...catalog, matchReview: unreviewed },
+    providerOnly,
+    {
+      ...lastfm('synthetic/dawn', 'Dawn', 0.9, 'catalog-track'),
+      matchReview: {
+        ...unreviewed,
+        decision: {
+          targetId: 'catalog-track',
+          trackIds: ['catalog-track'],
+          changeId: 'reviewed',
+        },
+      },
+    },
+  ])
+  const params = new URLSearchParams({ multipleMatches: 'true' })
+  assert.deepEqual(
+    filterSimilarBrowseRows(recommendations, params).map(({ item }) => item),
+    [{ ...catalog, matchReview: unreviewed }],
+  )
+  params.set('q', 'Signal')
+  assert.deepEqual(filterSimilarBrowseRows(recommendations, params), [])
+})
+
+test('a track carries its exact Similar provider and recommendation key through its detail URL', () => {
+  for (const [item, provider, key] of [
+    [{ ...catalog, matchReview: unreviewed }, 'tidal', '189'],
+    [
+      {
+        ...lastfm('synthetic/dawn+after%2Fmix', 'Dawn', 0.9),
+        matchReview: unreviewed,
+      },
+      'lastfm',
+      'synthetic/dawn+after%2Fmix',
+    ],
+  ] satisfies readonly [
+    Parameters<typeof similarMatchOriginView>[1],
+    string,
+    string,
+  ][]) {
+    const view = similarMatchOriginView('seed-track', item)
+    const params = new URLSearchParams(new URLSearchParams(view).toString())
+    assert.deepEqual(readSimilarMatchOrigin(params), {
+      similarMatchSeed: 'seed-track',
+      similarMatchSource: provider,
+      similarMatchKey: key,
+    })
+  }
+  assert.equal(similarMatchOriginView('seed-track', catalog), undefined)
+  assert.equal(
+    readSimilarMatchOrigin(
+      new URLSearchParams({ similarMatchSeed: 'seed-track' }),
+    ),
+    undefined,
+  )
 })

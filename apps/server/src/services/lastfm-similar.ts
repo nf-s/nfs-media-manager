@@ -34,8 +34,11 @@ import { createProviderRequest } from './provider-requests'
 import { saveProviderResponseCapture } from './provider-response-history'
 import {
   mapLastfmSuggestions,
+  presentSimilarTrack,
+  similarMatchReviews,
   similarTrackDetails,
 } from './similar-library-matches'
+import { readSimilarMatchDecisions } from './similar-match-decisions'
 import {
   latestSimilarJob,
   similarJobColumns,
@@ -331,10 +334,13 @@ async function storedPage(database: Reader, id: string) {
       jobId: tidalSimilar.scrapeJobId,
     })
     .from(tidalSimilar)
+    .innerJoin(mediaItem, eq(mediaItem.id, tidalSimilar.mediaItemId))
     .where(
       and(
         eq(tidalSimilar.mediaItemId, id),
         eq(tidalSimilar.provider, PROVIDER),
+        eq(mediaItem.mediaType, 'track'),
+        sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
       ),
     )
   if (!row) return null
@@ -355,6 +361,25 @@ async function jobSummary(database: Reader, jobId: string | null) {
   return summarizeSimilarJob(job)
 }
 
+/** Current review candidates for a stored Last.fm suggestion, under the caller's transaction. */
+export async function findStoredLastfmMatchReview(
+  database: Reader,
+  seedId: string,
+  suggestionKey: string,
+) {
+  const page = await storedPage(database, seedId)
+  const suggestion = page?.items.find(
+    ({ lastfmPath }) => lastfmPath === suggestionKey,
+  )
+  if (!suggestion) return null
+  const [item] = await mapLastfmSuggestions(database, [suggestion])
+  if (!item?.reviewEvidence) return null
+  const reviews = await similarMatchReviews(database, [
+    { key: suggestionKey, evidence: item.reviewEvidence },
+  ])
+  return reviews.get(suggestionKey) ?? null
+}
+
 /**
  * The stored list with what each suggestion maps to now, and the job that
  * stored it, or `jobId`: the read just made.
@@ -366,8 +391,32 @@ async function readLastfmSimilar(
 ): Promise<LastfmSimilar> {
   await requireTrack(id)
   const page = await storedPage(db, id)
-  const mapped = await mapLastfmSuggestions(db, page?.items ?? [])
-  const trackIds = [...new Set(mapped.flatMap((item) => item.trackId ?? []))]
+  const suggestions = page?.items ?? []
+  const [mapped, decisions] = await Promise.all([
+    mapLastfmSuggestions(db, suggestions),
+    readSimilarMatchDecisions(
+      db,
+      PROVIDER,
+      id,
+      suggestions.map(({ lastfmPath }) => lastfmPath),
+      browse,
+    ),
+  ])
+  const reviews = await similarMatchReviews(
+    db,
+    mapped.map((item) => ({
+      key: item.lastfmPath,
+      evidence: item.reviewEvidence,
+    })),
+    decisions,
+  )
+  const trackIds = [
+    ...new Set(
+      mapped.flatMap(
+        (item) => reviews.get(item.lastfmPath)?.targetId ?? item.trackId ?? [],
+      ),
+    ),
+  ]
   const readJobId = jobId ?? page?.jobId ?? null
   const [tracks, spotify, job, lookupJob, responseId] = await Promise.all([
     similarTrackDetails(db, trackIds, browse),
@@ -392,8 +441,24 @@ async function readLastfmSimilar(
       page?.jobId && responseId ? { jobId: page.jobId, responseId } : null,
     // The schema leaves out what only the mapping needed.
     items: mapped.map(({ trackId, ...item }, index) => {
-      const track = trackId ? tracks.get(trackId) : undefined
-      return { ...item, ...spotify[index], ...(track ? { track } : {}) }
+      const review = reviews.get(item.lastfmPath)
+      const targetId = review?.targetId ?? trackId
+      const presentation = presentSimilarTrack(
+        targetId ? tracks.get(targetId) : undefined,
+        review,
+        decisions.get(item.lastfmPath)?.listeningTimes,
+      )
+      const verifiedPlays = review?.candidates.some(
+        ({ id, spotifyTrackId }) =>
+          spotifyTrackId !== null && review.decision?.trackIds.includes(id),
+      )
+      return {
+        ...item,
+        ...(verifiedPlays
+          ? { spotify: null, spotifySource: null }
+          : spotify[index]),
+        ...presentation,
+      }
     }),
   })
 }

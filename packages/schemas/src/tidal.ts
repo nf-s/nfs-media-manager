@@ -447,7 +447,69 @@ export const TidalSimilarTrackSchema = TrackListItemSchema.pick({
     .optional(),
 })
 
+/** A library edition that a listener can play or explicitly match to a recommendation. */
+export const SimilarMatchCandidateSchema = z.object({
+  id: trackId,
+  title: z.string(),
+  artist: z.string(),
+  albumName: z.string().nullable(),
+  releaseDate: z.string().nullable(),
+  durationSec: TrackListItemSchema.shape.durationSec,
+  scrobbles: TrackListItemSchema.shape.scrobbles,
+  spotifyTrackId: TrackListItemSchema.shape.spotifyTrackId,
+  artworkUrl: TrackListItemSchema.shape.artworkUrl,
+  isrc: z.string().nullable(),
+  preferred: z.boolean(),
+})
+export type SimilarMatchCandidate = z.infer<typeof SimilarMatchCandidateSchema>
+
+export const SimilarMatchReviewSchema = z.object({
+  candidates: z.array(SimilarMatchCandidateSchema),
+  targetId: trackId,
+  basis: z.enum(['tidal-id', 'isrc', 'lastfm-scrobble', 'track-name']),
+  value: z.string().min(1),
+  decision: z
+    .object({
+      targetId: trackId,
+      trackIds: z.array(trackId),
+      changeId: id.nullable(),
+      scrobbles: z.number().int().nonnegative().optional(),
+    })
+    .nullable(),
+})
+export type SimilarMatchReview = z.infer<typeof SimilarMatchReviewSchema>
+
+const similarMatchIdentity = z.object({
+  source: z.enum(['tidal', 'lastfm']),
+  key: z
+    .string()
+    .min(1)
+    .max(1000)
+    .refine((value) => !value.includes('\0')),
+})
+export const SimilarMatchRequestSchema = similarMatchIdentity
+  .extend({
+    targetId: trackId,
+    trackIds: z.array(trackId).min(1).max(100),
+    expectedChangeId: id.nullable(),
+  })
+  .refine(
+    ({ targetId, trackIds }) =>
+      new Set(trackIds).size === trackIds.length && trackIds.includes(targetId),
+    'Choose distinct entries and a kept entry from the selection.',
+  )
+export type SimilarMatchRequest = z.infer<typeof SimilarMatchRequestSchema>
+export const SimilarMatchUndoSchema = similarMatchIdentity.extend({
+  expectedChangeId: id,
+})
+export type SimilarMatchUndo = z.infer<typeof SimilarMatchUndoSchema>
+export const SimilarMatchResultSchema = z.object({ updated: z.literal(true) })
+export const SimilarMatchPlanSchema = z.object({
+  scrobbles: z.number().int().nonnegative(),
+})
+
 export const TidalSimilarItemSchema = TidalSuggestionSchema.extend({
+  matchReview: SimilarMatchReviewSchema.optional(),
   /** The current track and its credits when the suggestion has a catalog item. */
   track: TidalSimilarTrackSchema.optional(),
   genres: SimilarGenreNamesSchema.default([]),
@@ -674,6 +736,7 @@ export type LastfmSpotifySource = z.infer<typeof LastfmSpotifySourceSchema>
  * was found for it.
  */
 export const LastfmSimilarItemSchema = LastfmSuggestionSchema.extend({
+  matchReview: SimilarMatchReviewSchema.optional(),
   track: TidalSimilarTrackSchema.optional(),
   state: TidalSuggestionStateSchema,
   library: TidalSimilarItemSchema.shape.library,

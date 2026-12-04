@@ -86,7 +86,8 @@ import { TrackSpotifyMatchAction } from './track-spotify-match-action'
 import { TrackTidalSource } from './tidal-track-match'
 import { TrackSonovaultSource } from './sonovault-track-lookup'
 import TrackAppearances from './track-appearances'
-import { SimilarItems } from './similar-items'
+import { SimilarItems, useSimilarTrackOverviewMatch } from './similar-items'
+import { SimilarTrackMatchReviewAction } from './similar-track-match-review'
 import { ProviderSources } from './provider-sources'
 import { useMusicBrainzSourceRows } from './musicbrainz-source-rows'
 
@@ -610,6 +611,7 @@ function TrackOverview({
       ? 'Match to Spotify'
       : 'View source details'
   const tags = trackTagGroups(item)
+  const match = useSimilarTrackOverviewMatch(item.id)
   return (
     <div className="dtl-overview">
       <div className="dtl-main">
@@ -618,7 +620,10 @@ function TrackOverview({
             kind="track"
             id={item.id}
             trendOn="scrobbles"
-            items={trackStats(item)}
+            items={trackStats({
+              ...item,
+              scrobbles: match?.scrobbles ?? item.scrobbles,
+            })}
           />
         </Section>
         <ListeningTrend kind="track" id={item.id} />
@@ -661,6 +666,14 @@ function TrackOverview({
             onFilter={onFilter}
             filterHref={filterHref}
           />
+          {match && (
+            <div className="ds-actions">
+              <SimilarTrackMatchReviewAction
+                seedId={match.seedId}
+                item={match.item}
+              />
+            </div>
+          )}
         </Section>
       </div>
     </div>

@@ -87,6 +87,7 @@ The components page states the rules for each one. The ones that matter most:
 - **One toolbar order:** actions, search, sort picker, direction, view switch, Filters button, count. Grid size and columns are in the Filters drawer.
 - **One chart.** `TrendChart` picks days, weeks, months, quarters or years so each point has enough in it to read as a line.
 - **A filter on a count** is one filter with two views: `Histogram` sets a range by its bars, `Condition` cards state it exactly. It applies on change and is written out as a sentence.
+- **Ambiguous Similar tracks.** Keep the normal Play control beside the title. A ghost button with the Layers icon and a numeric count opens the editions in a detail dialog. Give the button a descriptive accessible name and tooltip. The same action opens from the chosen track's Overview.
 - **No green** in any role.
 
 ## How it is organised

@@ -350,7 +350,7 @@ export function ItemArt({
   kind: ArtworkKind
   src: string | null | undefined
   title: string
-  target: DetailTarget
+  target: DetailTarget & { view?: Record<string, string> }
   overlay?: ReactNode
   badge?: ReactNode
   /** Keep square artwork whole inside a wider frame. */
@@ -385,7 +385,7 @@ export function ItemThumb({
   kind: ArtworkKind
   src: string | null | undefined
   title: string
-  target: DetailTarget
+  target: DetailTarget & { view?: Record<string, string> }
   contain?: boolean
 }) {
   return (

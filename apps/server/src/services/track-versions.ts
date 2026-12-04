@@ -74,18 +74,25 @@ export async function joinTrackVersions(
   targetId: string,
   sourceIds: string[],
   leavingIds: string[] = [],
+  { selectedOnly = false } = {},
 ): Promise<{ effect: ChangeEffectEntry | null; trackIds: string[] }> {
   const stored = (await readVersionStates(tx, [targetId])).get(targetId)
-  const groupId = stored?.groupId ?? nanoid()
+  const storedGroup = await groupTrackIds(tx, stored?.groupId ?? null)
+  const selected = [targetId, ...sourceIds]
+  // An explicit subset gets its own group if the target belonged to a wider one.
+  const separateGroup =
+    selectedOnly && storedGroup.some((id) => !selected.includes(id))
+  const groupId = separateGroup ? nanoid() : (stored?.groupId ?? nanoid())
   const leaving = new Set(leavingIds)
-  const trackIds = [
-    ...new Set([
-      ...(await readRecordingVersions(tx, [targetId, ...sourceIds])).map(
-        (version) => version.id,
-      ),
-      ...(await groupTrackIds(tx, stored?.groupId ?? null)),
-    ]),
-  ].filter((id) => !leaving.has(id))
+  const tracks = selectedOnly
+    ? selected
+    : [
+        ...(await readRecordingVersions(tx, selected)).map(
+          (version) => version.id,
+        ),
+        ...storedGroup,
+      ]
+  const trackIds = [...new Set(tracks)].filter((id) => !leaving.has(id))
   const effect = await storeVersionStates(
     tx,
     trackIds.map((id) => ({ id, state: { groupId, shown: id === targetId } })),

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
-import { eq, sql } from 'drizzle-orm'
+import { eq, inArray, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import {
@@ -360,6 +360,70 @@ describe('SIMILAR-18: manual Spotify search for a Last.fm suggestion', () => {
       },
     ])
     expect(spotifySearches()).toEqual([defaultQuery])
+  }, 30000)
+
+  it('saves a Spotify choice for an unresolved recommendation with two unplayable library editions', async () => {
+    const candidateIds = ['edition-paper-plane-a', 'edition-paper-plane-b']
+    for (const id of candidateIds)
+      await libraryTrack(id, 'Paper Plane', 'Kite Club')
+    const [before] = (await getLastfmSimilar({ id: seed })).items
+    expect(before).toMatchObject({
+      library: null,
+      libraryMatch: null,
+      state: 'unsearched',
+      matchReview: {
+        decision: null,
+        candidates: candidateIds.map((id) => ({ id, spotifyTrackId: null })),
+      },
+    })
+    const editions = () =>
+      fixture
+        .select()
+        .from(schema.libraryTrack)
+        .where(inArray(schema.libraryTrack.mediaItemId, candidateIds))
+        .orderBy(schema.libraryTrack.mediaItemId)
+    const versionsBefore = await editions()
+    const search = await searchLastfmSimilarSpotify(
+      { id: seed, lastfmPath: paperPlane },
+      userId,
+    )
+    expect(search).toMatchObject({
+      lastfmPath: paperPlane,
+      query: defaultQuery,
+    })
+    expect(await editions()).toEqual(versionsBefore)
+    expect(await lookupRows()).toEqual([])
+
+    const list = await matchLastfmSimilarSpotify(
+      {
+        id: seed,
+        lastfmPath: paperPlane,
+        searchId: search.searchId,
+        spotifyTrackId: spotifyId(2),
+      },
+      userId,
+    )
+    expect(list.items[0]).toMatchObject({
+      library: null,
+      libraryMatch: null,
+      state: 'spotify',
+      spotifySource: 'manual',
+      spotify: { spotifyId: spotifyId(2) },
+      matchReview: {
+        decision: null,
+        candidates: candidateIds.map((id) => ({ id, spotifyTrackId: null })),
+      },
+    })
+    expect(await editions()).toEqual(versionsBefore)
+    expect(await fixture.select().from(schema.similarMatchDecision)).toEqual([])
+    expect(await lookupRows()).toMatchObject([
+      {
+        code: paperPlane,
+        spotifyId: spotifyId(2),
+        source: 'manual',
+        responseId: search.searchId,
+      },
+    ])
   }, 30000)
 
   it('changes nothing with a search alone, and plays the chosen track after a search found the exact name', async () => {

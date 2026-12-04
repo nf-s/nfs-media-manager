@@ -35,6 +35,7 @@ export const browseStateKeys: readonly string[] = [
   'includeArchived',
   'editions',
   'limitResults',
+  'multipleMatches',
   'groupRecordings',
   'libraryScope',
   'discoverySources',
