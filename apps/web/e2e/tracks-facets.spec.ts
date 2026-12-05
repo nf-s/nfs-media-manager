@@ -1,13 +1,79 @@
 import { stdout } from 'node:process'
 import { expect, test } from '@playwright/test'
+import { TRACK_SUGGESTION_FRESHNESS_HEADER } from '@repo/schemas/browse'
 import { TrackFilterOptionSchema } from '@repo/schemas/tracks'
 import { z } from 'zod'
-import { apiOrigin, webOrigin } from './preview'
+import { apiOrigin, urlFilters, webOrigin } from './preview'
 
 const FixtureSchema = z.object({ title: z.string().min(1) })
 const FacetResponseSchema = z.object({ data: z.array(TrackFilterOptionSchema) })
 const escapeRegExp = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+test('Tracks identifies cached published suggestions and refreshes them on reopen', async ({
+  page,
+  isMobile,
+}) => {
+  let published = true
+  await page.route('**/api/v1/tracks/facets?*', (route) => {
+    const query = new URL(route.request().url()).searchParams.get('q')
+    const usePublished = !query && published
+    const value = query
+      ? 'Typed Artist'
+      : usePublished
+        ? 'Published Artist'
+        : 'Current Artist'
+    return route.fulfill({
+      headers: usePublished
+        ? { [TRACK_SUGGESTION_FRESHNESS_HEADER]: 'published' }
+        : {},
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: [
+          { field: 'artist', value, label: `Artists: ${value}`, count: 1 },
+        ],
+      },
+    })
+  })
+
+  await page.goto('/tracks')
+  const search = page.getByRole('combobox', {
+    name: 'Search and filter library',
+  })
+  const list = page.getByRole('listbox', { name: 'Filter suggestions' })
+  const notice = page.getByRole('status').filter({
+    hasText: 'Showing suggestions from the last refresh.',
+  })
+  await search.click()
+  const oldOption = list.getByRole('option', {
+    name: /Artists: Published Artist/,
+  })
+  await expect(oldOption).toBeVisible()
+  await expect(notice).toBeVisible({ timeout: 3_000 })
+  await oldOption.click()
+  await expect
+    .poll(() => urlFilters(page))
+    .toMatchObject([{ field: 'artist', value: 'Published Artist' }])
+
+  await search.fill('Typed')
+  await expect(
+    list.getByRole('option', { name: /Artists: Typed Artist/ }),
+  ).toBeVisible()
+  await expect(notice).toHaveCount(0)
+
+  await search.fill('')
+  await expect(notice).toBeVisible()
+  await search.press('Escape')
+  await expect(list).toHaveCount(0)
+  published = false
+  if (isMobile) await search.tap()
+  else await search.press('ArrowDown')
+  await expect(
+    list.getByRole('option', { name: /Artists: Current Artist/ }),
+  ).toBeVisible()
+  await expect(notice).toHaveCount(0)
+})
 
 test('Tracks shows current suggestions before the renamed title is published', async ({
   page,

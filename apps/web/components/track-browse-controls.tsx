@@ -189,6 +189,7 @@ export function TrackBrowseSearch({
             }
           : undefined,
         titlesLoading,
+        suggestionsFromLastRefresh: facets.fromLastRefresh,
         titlesError:
           !recommendations &&
           (facets.isError ||
@@ -199,7 +200,7 @@ export function TrackBrowseSearch({
         placeholder: 'Search titles, artists, albums, playlists...',
         value: draft,
         disabled,
-        onFocus: facets.activate,
+        onOpen: facets.activate,
         onValueChange: setDraft,
         onAddFilter,
         filterHref,

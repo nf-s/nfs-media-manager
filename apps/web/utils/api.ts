@@ -20,8 +20,8 @@ function sonosPageHeaders(path: string): Record<string, string> {
 
 type ApiRequestInit = RequestInit & {
   errorData?: { status: number; schema: z.ZodType }
-  /** Called once the data is in: from the copy in this browser or from the API (DEVICE-46). */
-  onAnswer?: (source: ApiAnswerSource) => void
+  /** Called after validation. Headers are available for answers from the API. */
+  onAnswer?: (source: ApiAnswerSource, headers?: Headers) => void
 }
 
 export type ApiAnswerSource = 'device' | 'api'
@@ -130,6 +130,6 @@ async function requestApiData<TSchema extends z.ZodTypeAny>(
   const envelope = createEnvelopeSchema(dataSchema).parse(json)
 
   const data = dataSchema.parse(envelope.data)
-  onAnswer?.('api')
+  onAnswer?.('api', response.headers)
   return data
 }

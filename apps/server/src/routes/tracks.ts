@@ -5,6 +5,8 @@ import {
   BrowseFacetQuerySchema,
   BrowseFieldSchema,
   BrowsePageSliceSchema,
+  TrackFacetQuerySchema,
+  TRACK_SUGGESTION_FRESHNESS_HEADER,
 } from '@repo/schemas/browse'
 import { PaginatedDataSchema } from '@repo/schemas/common'
 import {
@@ -63,6 +65,7 @@ import {
   requireOwnerUser,
 } from '@/middlewares/auth'
 import {
+  browseFacetResult,
   listBrowseFields,
   queryBrowseCounts,
   queryListeningHistogram,
@@ -70,7 +73,6 @@ import {
 import {
   getTrackDetail,
   listTrackBrowsePage,
-  listTrackFilterOptions,
   listTrackRecordingVersions,
   listTracks,
   listTracksAtPositions,
@@ -440,10 +442,18 @@ app
       method: 'get',
       path: '/facets',
       middleware: [authMiddleware()],
-      request: { query: BrowseFacetQuerySchema },
+      request: { query: TrackFacetQuerySchema },
       responses: {
         200: {
-          description: 'Track filter options',
+          description:
+            'Track filter options. While a refresh is pending, default library suggestions may come from the last publication. Use fresh=true to require current counts.',
+          headers: {
+            [TRACK_SUGGESTION_FRESHNESS_HEADER]: {
+              description:
+                'Set to published when returning the last publication during a refresh.',
+              schema: { type: 'string', enum: ['published'] },
+            },
+          },
           content: {
             'application/json': {
               schema: createResponseSchema(z.array(TrackFilterOptionSchema)),
@@ -455,12 +465,15 @@ app
         503: jsonErrorResponse('Track suggestions took too long'),
       },
     }),
-    async (c) =>
-      generateJsonResponse(
-        c,
-        await listTrackFilterOptions(c.req.valid('query')),
-        200,
-      ),
+    async (c) => {
+      const { fresh, ...query } = c.req.valid('query')
+      const result = await browseFacetResult('track', query, {
+        allowPublished: fresh !== 'true',
+      })
+      if (result.published)
+        c.header(TRACK_SUGGESTION_FRESHNESS_HEADER, 'published')
+      return generateJsonResponse(c, result.options, 200)
+    },
   )
   .openapi(
     createRoute({

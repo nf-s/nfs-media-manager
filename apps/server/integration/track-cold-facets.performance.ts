@@ -193,15 +193,24 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
     expect(await listBrowseFacets('track', query)).toEqual(beforePublish[index])
 
   const { default: app } = await import('@/app')
-  const request = (q: string, libraryScope?: 'all' | 'outside') =>
+  const request = (
+    q: string,
+    libraryScope?: 'all' | 'outside',
+    fresh = false,
+  ) =>
     app.request(
       '/api/v1/tracks/facets?' +
-        new URLSearchParams({ q, ...(libraryScope ? { libraryScope } : {}) }),
+        new URLSearchParams({
+          q,
+          limitPerField: '25',
+          ...(libraryScope ? { libraryScope } : {}),
+          ...(fresh ? { fresh: 'true' } : {}),
+        }),
       { headers: { cookie: 'session=fixture' } },
     )
   const payload = z.object({ data: z.array(z.unknown()) })
   const read = async (q: string) => {
-    const response = await request(q)
+    const response = await request(q, undefined, true)
     expect(response.status).toBe(200)
     return payload.parse(await response.json()).data
   }
@@ -220,8 +229,8 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
     { field: 'title', value: 'Hidden fixture 1', count: 1 },
   ])
 
-  // A stale vocabulary stays unreadable while a separate connection holds
-  // the table the live query needs. Keep a shorter database deadline in force.
+  // Hold a live facet source beyond the statement deadline. Both focusing
+  // and typing can still use the published default-library vocabulary.
   const blocker = await pool.connect()
   const reader = await pool.connect()
   try {
@@ -232,13 +241,23 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
     } finally {
       reader.release()
     }
+    for (const q of ['', 'f', 'fixture genre 18', 'hidden fixture']) {
+      const saved = await request(q)
+      expect(saved.status).toBe(200)
+      expect(saved.headers.get('X-Media-Suggestion-Freshness')).toBe(
+        'published',
+      )
+      const { data } = payload.parse(await saved.json())
+      if (q === 'hidden fixture') expect(data).toEqual([])
+      else expect(data.length).toBeGreaterThan(0)
+    }
     const scopes: (undefined | 'all' | 'outside')[] = [
       undefined,
       'all',
       'outside',
     ]
     for (const scope of scopes) {
-      const response = await request('fixture genre 18', scope)
+      const response = await request('fixture genre 18', scope, !scope)
       expect(response.status).toBe(503)
       expect(await response.json()).toMatchObject({
         message: 'Track suggestions took too long',
@@ -261,4 +280,11 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
       }),
     ]),
   )
+  await pool.query('update track_facet_state set retry_after = now()')
+  expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(true)
+  const current = await request('hidden fixture')
+  expect(current.headers.has('X-Media-Suggestion-Freshness')).toBe(false)
+  expect(payload.parse(await current.json()).data).toMatchObject([
+    { field: 'title', value: 'Hidden fixture 1', count: 1 },
+  ])
 })

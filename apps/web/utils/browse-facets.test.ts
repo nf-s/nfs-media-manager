@@ -3,6 +3,35 @@ import { test } from 'node:test'
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { browseFacetOptions } from './browse-facets'
 import { clientQueryDefaults } from './query-cache'
+import { TRACK_SUGGESTION_FRESHNESS_HEADER } from '@repo/schemas/browse'
+
+test('returning to a typed term rechecks published suggestions', async (t) => {
+  const client = new QueryClient()
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    requests++
+    return Response.json(
+      { statusCode: 200, message: 'OK', data: [] },
+      {
+        headers:
+          requests === 1
+            ? { [TRACK_SUGGESTION_FRESHNESS_HEADER]: 'published' }
+            : {},
+      },
+    )
+  })
+  const first = browseFacetOptions('', 'tracks', 'first')
+  const second = browseFacetOptions('', 'tracks', 'second')
+  try {
+    await client.fetchQuery(first)
+    await client.fetchQuery(second)
+    await client.fetchQuery(first)
+    await client.fetchQuery(first)
+    assert.equal(requests, 3)
+  } finally {
+    client.clear()
+  }
+})
 
 test('facet searches use their own query keys and cancel superseded requests', async (t) => {
   const client = new QueryClient()

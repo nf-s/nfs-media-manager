@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { TagLevels } from '@repo/schemas/browse'
 import {
   browseFacetOptions,
+  selectBrowseFacets,
   type BrowseFacetCollection,
 } from '@/utils/browse-facets'
 
@@ -39,14 +40,20 @@ export function useBrowseFacets(
       catalogParams,
     ),
     enabled: current,
+    select: (response) => selectBrowseFacets(response),
   })
   return {
     ...result,
-    activate: () => setActivated(true),
+    activate: () => {
+      setActivated(true)
+      if (current && result.data?.fromLastRefresh)
+        void result.refetch({ cancelRefetch: false })
+    },
     search,
     isDebouncing,
     isPending: active && result.isPending,
     isError: current && result.isError,
-    data: current ? result.data : undefined,
+    data: current ? result.data?.options : undefined,
+    fromLastRefresh: current && result.data?.fromLastRefresh === true,
   }
 }

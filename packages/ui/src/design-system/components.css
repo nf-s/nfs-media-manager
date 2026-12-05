@@ -2449,6 +2449,20 @@ a:focus-visible > .ds-logo[data-none] {
     max-height: calc(var(--ds-h-touch) * 7);
   }
 }
+/* The page stays interactive under toast messages and between stacked toasts. */
+.ds-toaster,
+.ds-toaster [data-sonner-toast] {
+  pointer-events: none;
+}
+.ds-toaster
+  [data-sonner-toast][data-mounted='true'][data-visible='true'][data-removed='false']:is(
+    [data-front='true'],
+    [data-expanded='true']
+  )
+  > button {
+  pointer-events: auto;
+}
+
 .ds-notice {
   display: flex;
   align-items: center;

@@ -2,6 +2,7 @@ import { queryOptions } from '@tanstack/react-query'
 import { z } from 'zod'
 import {
   BrowseFacetQuerySchema,
+  TRACK_SUGGESTION_FRESHNESS_HEADER,
   formatBrowseFilterValue,
   formatTagLevelsParam,
   type TagLevels,
@@ -30,6 +31,7 @@ function facetEndpoint(collection: BrowseFacetCollection): {
 }
 
 type FacetOption = z.infer<typeof FilmFilterOptionSchema>
+type FacetResult = FacetOption[] | { publishedOptions: FacetOption[] }
 const FacetUnavailableSchema = z.object({ statusCode: z.literal(503) })
 
 /** The server labels a key in Camelot; show it in the chosen notation. */
@@ -40,6 +42,13 @@ function withKeyLabel(option: FacetOption): FacetOption {
     ...option,
     label: `${field}${formatBrowseFilterValue(option.field, option.value)}`,
   }
+}
+
+/** Applied on read, so cached suggestions follow a change of notation. */
+export function selectBrowseFacets(result: FacetResult) {
+  const fromLastRefresh = !Array.isArray(result)
+  const options = fromLastRefresh ? result.publishedOptions : result
+  return { options: options.map(withKeyLabel), fromLastRefresh }
 }
 
 export function browseFacetOptions(
@@ -57,6 +66,7 @@ export function browseFacetOptions(
   const query = BrowseFacetQuerySchema.parse({ q: search.trim().slice(0, 200) })
   const endpoint = facetEndpoint(collection)
   const levels = formatTagLevelsParam(tagLevels)
+  const trackSuggestions = collection === 'tracks' && !matches
   const params = new URLSearchParams({
     q: query.q ?? '',
     limitPerField: String(query.limitPerField),
@@ -76,20 +86,33 @@ export function browseFacetOptions(
         ? [catalogParams]
         : []),
     ],
-    queryFn: ({ signal }) =>
-      fetchApiData(
+    queryFn: async ({ signal }): Promise<FacetResult> => {
+      let fromLastRefresh = false
+      const options = await fetchApiData(
         apiBaseUrl,
         `/api/v1/${endpoint.path}${matches ? '/match-diagnostics' : ''}/facets?${params}`,
         z.array(FilmFilterOptionSchema),
-        { signal },
-      ),
-    // Applied on read, so cached suggestions follow a change of notation.
-    select: (options: FacetOption[]) => options.map(withKeyLabel),
+        {
+          signal,
+          onAnswer: (_, headers) => {
+            fromLastRefresh =
+              trackSuggestions &&
+              headers?.get(TRACK_SUGGESTION_FRESHNESS_HEADER) === 'published'
+          },
+        },
+      )
+      return fromLastRefresh ? { publishedOptions: options } : options
+    },
+    select: (result) => selectBrowseFacets(result).options,
     ...clientQueryDefaults,
     // Let the user change or retry the search after the server's deadline.
     // Preserve the default retry count for other failures.
-    ...(collection === 'tracks' && !matches
+    ...(trackSuggestions
       ? {
+          staleTime: ({ state }: { state: { data?: FacetResult } }) =>
+            state.data && !Array.isArray(state.data)
+              ? 0
+              : clientQueryDefaults.staleTime,
           retry: (failureCount: number, error: unknown) =>
             failureCount < 3 &&
             !FacetUnavailableSchema.safeParse(error).success,

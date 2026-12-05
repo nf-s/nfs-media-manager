@@ -906,6 +906,53 @@ test('persistent catalog contention explains the missing details and offers retr
   expect(writes).toEqual([])
 })
 
+test('a persistent playback notice can be dismissed and leaves the page interactive', async ({
+  page,
+  isMobile,
+}) => {
+  const playing = { ...item('track', 83, 'Recording'), title: 'Busy recording' }
+  await mockPlayback(page, playback(playing), new Set())
+  await page.route(`${webOrigin}/api/v1/playback/catalog`, (route) =>
+    route.fulfill({
+      status: 503,
+      json: {
+        statusCode: 503,
+        message: 'The library is busy. Try again shortly.',
+        data: { reason: 'catalog-write-busy' },
+      },
+    }),
+  )
+
+  await page.goto('/tracks')
+  const notice = page.locator('[data-sonner-toast]').filter({
+    hasText: 'Could not save playback details.',
+  })
+  await expect(notice).toBeVisible()
+  await expect
+    .poll(() =>
+      notice.locator('[data-content]').evaluate((content) => {
+        const { x, y, width, height } = content.getBoundingClientRect()
+        const target = document.elementFromPoint(x + width / 2, y + height / 2)
+        return Boolean(target && !target.closest('[data-sonner-toast]'))
+      }),
+    )
+    .toBe(true)
+
+  const search = page.getByRole('combobox', {
+    name: 'Search and filter library',
+  })
+  await search.click()
+  await expect(search).toBeFocused()
+  await expect(notice).toBeVisible()
+  const dismiss = notice.getByRole('button', { name: 'Dismiss notification' })
+  await expect(dismiss).toBeVisible()
+  if (isMobile) await dismiss.tap()
+  else await dismiss.click()
+  await expect(notice).toHaveCount(0)
+  await search.fill('Fixture')
+  await expect(search).toHaveValue('Fixture')
+})
+
 for (const fixture of playerParentTracks) {
   test(`retained Spotify release evidence in the player for ${fixture.title}`, async ({
     page,

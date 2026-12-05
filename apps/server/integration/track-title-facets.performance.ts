@@ -102,7 +102,7 @@ it('keeps authenticated Track suggestions exact across title edits and publicati
 
   async function readLive(q: string, options?: Record<string, string>) {
     logQuery.mockClear()
-    const result = await read(q, options)
+    const result = await read(q, { ...options, fresh: 'true' })
     expect(ranLiveAggregation()).toBe(true)
     return result
   }

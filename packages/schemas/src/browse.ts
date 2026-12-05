@@ -101,6 +101,10 @@ export const BrowseFacetQuerySchema = z.object({
   tagLevels: TagLevelsParamSchema,
 })
 export type BrowseFacetQuery = z.infer<typeof BrowseFacetQuerySchema>
+export const TRACK_SUGGESTION_FRESHNESS_HEADER = 'X-Media-Suggestion-Freshness'
+export const TrackFacetQuerySchema = BrowseFacetQuerySchema.extend({
+  fresh: z.enum(['true', 'false']).optional(),
+})
 /** Albums and Films: suggestions count archived items when the list includes them. */
 export const ArchivableBrowseFacetQuerySchema = BrowseFacetQuerySchema.extend({
   includeArchived: z.enum(['true', 'false']).optional(),

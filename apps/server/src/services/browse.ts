@@ -205,7 +205,10 @@ const recordingPageCache = createDatabaseReadCache<RecordingGroupRow[]>({
   maxEntries: 32,
   maxValueBytes: 32 * 1024,
 })
-const facetCache = createDatabaseReadCache<FacetRow[]>({
+const facetCache = createDatabaseReadCache<{
+  rows: FacetRow[]
+  published: boolean
+}>({
   maxEntries: 4,
   maxValueBytes: 512 * 1024,
 })
@@ -2519,6 +2522,7 @@ const CachedFacetsSchema = z.object({
   rows: z.array(FacetRowSchema),
   skip_foreground_refresh: z.boolean().optional(),
   title_overlay_ready: z.boolean().optional(),
+  published: z.boolean().optional(),
 })
 const musicTagFacetFields = ['genre', 'albumTag', 'artistTag']
 const tagFacetFields = [...musicTagFacetFields, 'trackTag', 'keyword']
@@ -2886,15 +2890,26 @@ function redundantTrackFacetSource(
   const denseSets = standardScope || isBroadFacetQuery(query)
   return sql`redundant_lastfm_tracks as materialized (${redundantLastfmTrackIds(undefined, { denseSets })})`
 }
+type BrowseFacetOptions = {
+  includeLastfmSourceRows?: boolean
+  fields?: BrowseField[]
+  /** Albums and Films: count archived items, as the list does with Include archived. */
+  includeArchived?: boolean
+  allowPublished?: boolean
+}
+
 export async function listBrowseFacets(
   mediaType: MediaType,
   input: Partial<BrowseFacetQuery> = {},
-  options: {
-    includeLastfmSourceRows?: boolean
-    fields?: BrowseField[]
-    /** Albums and Films: count archived items, as the list does with Include archived. */
-    includeArchived?: boolean
-  } = {},
+  options: BrowseFacetOptions = {},
+) {
+  return (await browseFacetResult(mediaType, input, options)).options
+}
+
+export async function browseFacetResult(
+  mediaType: MediaType,
+  input: Partial<BrowseFacetQuery>,
+  options: BrowseFacetOptions,
 ) {
   const query = BrowseFacetQuerySchema.parse(input)
   const fields = (options.fields ?? (await listBrowseFields(mediaType))).filter(
@@ -2903,13 +2918,13 @@ export async function listBrowseFacets(
   const providerNames = fields.some((field) => field.key === 'provider')
     ? await providerDisplayNames()
     : new Map<string, string>()
-  const rows = await measureRequestPhase('facets', () =>
+  const { rows, published } = await measureRequestPhase('facets', () =>
     facetCache(
       JSON.stringify([mediaType, fields, query, options, [...providerNames]]),
       () => queryBrowseFacets(mediaType, fields, query, options, providerNames),
     ),
   )
-  return rows
+  const suggestions = rows
     .map((row) => ({
       ...row,
       // A tag value is its normalized name and a provider value its ID; the
@@ -2923,6 +2938,7 @@ export async function listBrowseFacets(
       }`,
     }))
     .sort(compareBrowseFacets)
+  return { options: suggestions, published }
 }
 
 function facetValueMatches(
@@ -3300,8 +3316,9 @@ function readFacetVocabularyQuery(
   fields: BrowseField[],
   query: BrowseFacetQuery,
   providerNames: ReadonlyMap<string, string>,
-  useTitleOverlay = false,
+  mode: 'current' | 'titleOverlay' | 'published' = 'current',
 ) {
+  const useTitleOverlay = mode === 'titleOverlay'
   const { state, value, dirty, ready } = vocabulary
   const limit = facetFieldLimit(query, fields.length)
   // A request that already sees an active lease or a maintenance-only state
@@ -3314,13 +3331,19 @@ function readFacetVocabularyQuery(
       ) end as skip_foreground_refresh`
       : sql``
   const titleOverlayReady =
-    vocabulary.library === 'track' && !useTitleOverlay
+    vocabulary.library === 'track' && mode === 'current'
       ? sql`, case when ready then false
           else ${canOverlayTrackTitleFacets(vocabulary)} end as title_overlay_ready`
       : sql``
   const generationReady = useTitleOverlay
     ? canOverlayTrackTitleFacets(vocabulary)
-    : sql`${compatibleFacetVocabulary(vocabulary)} and not exists (select 1 from ${dirty})`
+    : mode === 'published'
+      ? compatibleFacetVocabulary(vocabulary)
+      : sql`${compatibleFacetVocabulary(vocabulary)} and not exists (select 1 from ${dirty})`
+  const published =
+    mode === 'published'
+      ? sql`, ready and exists (select 1 from ${dirty}) as published`
+      : sql``
   const facets = fields.map((field) => {
     if (useTitleOverlay && field.key === 'title')
       return readTrackTitleFacetOverlay(field, query, limit, value)
@@ -3357,7 +3380,7 @@ function readFacetVocabularyQuery(
     )
     select ready, case when ready
       then coalesce((select jsonb_agg(facet) from (${sql.join(facets, sql` union all `)}) facet), '[]'::jsonb)
-      else '[]'::jsonb end as rows ${skipForegroundRefresh} ${titleOverlayReady}
+      else '[]'::jsonb end as rows ${skipForegroundRefresh} ${titleOverlayReady} ${published}
     from ${ready}`
 }
 
@@ -3587,6 +3610,7 @@ async function readFacetsFromVocabulary(
   fields: BrowseField[],
   query: BrowseFacetQuery,
   providerNames: ReadonlyMap<string, string>,
+  allowPublished: boolean,
 ) {
   const statement = readFacetVocabularyQuery(
     vocabulary,
@@ -3605,7 +3629,7 @@ async function readFacetsFromVocabulary(
     )
   try {
     const result = await measureRequestPhase('facetRead', read)
-    if (result.ready) return result.rows
+    if (result.ready) return result
     if (result.title_overlay_ready) {
       const overlay = await measureRequestPhase('facetTitleOverlay', async () =>
         CachedFacetsSchema.parse(
@@ -3616,7 +3640,7 @@ async function readFacetsFromVocabulary(
                 fields,
                 query,
                 providerNames,
-                true,
+                'titleOverlay',
               ),
               true,
             )
@@ -3624,10 +3648,31 @@ async function readFacetsFromVocabulary(
         ),
       )
       // Recheck the generation and journal in the same snapshot as the rows.
-      if (overlay.ready) return overlay.rows
+      if (overlay.ready) return overlay
       // Maintenance can publish between the eligibility check and overlay read.
       const published = await measureRequestPhase('facetRead', read)
-      if (published.ready) return published.rows
+      if (published.ready) return published
+    }
+    // A dirty generation remains available during the scheduler's atomic
+    // replacement. Check compatibility and read its rows in one snapshot.
+    if (allowPublished && vocabulary.library === 'track') {
+      const saved = await measureRequestPhase('facetRead', async () =>
+        CachedFacetsSchema.parse(
+          (
+            await executeFacetQuery(
+              readFacetVocabularyQuery(
+                vocabulary,
+                fields,
+                query,
+                providerNames,
+                'published',
+              ),
+              true,
+            )
+          ).rows[0],
+        ),
+      )
+      if (saved.ready) return saved
     }
     // Selective queries can use indexed live rows until a broad query builds the vocabulary.
     if (
@@ -3638,7 +3683,7 @@ async function readFacetsFromVocabulary(
       ))
     ) {
       const refreshed = await measureRequestPhase('facetRead', read)
-      if (refreshed.ready) return refreshed.rows
+      if (refreshed.ready) return refreshed
     }
   } catch (error) {
     if (!canReadDatabaseWithoutCache(error)) throw error
@@ -3649,14 +3694,10 @@ async function queryBrowseFacets(
   mediaType: MediaType,
   fields: BrowseField[],
   query: BrowseFacetQuery,
-  options: {
-    includeLastfmSourceRows?: boolean
-    fields?: BrowseField[]
-    includeArchived?: boolean
-  },
+  options: BrowseFacetOptions,
   providerNames: ReadonlyMap<string, string>,
-): Promise<FacetRow[]> {
-  if (!fields.length) return []
+) {
+  if (!fields.length) return { rows: [], published: false }
   const vocabulary =
     !options.includeArchived &&
     !options.fields &&
@@ -3668,10 +3709,16 @@ async function queryBrowseFacets(
           : undefined
       : undefined
   const cached = vocabulary
-    ? await readFacetsFromVocabulary(vocabulary, fields, query, providerNames)
+    ? await readFacetsFromVocabulary(
+        vocabulary,
+        fields,
+        query,
+        providerNames,
+        options.allowPublished === true,
+      )
     : undefined
   const rows =
-    cached ??
+    cached?.rows ??
     (await measureRequestPhase('facetLive', async () => {
       const statement = browseFacetQuery(
         mediaType,
@@ -3725,10 +3772,11 @@ async function queryBrowseFacets(
       ),
     ],
   )
-  return rows.map((row) => {
+  const withSubtags = rows.map((row) => {
     const count = tagFacetFields.includes(row.field)
       ? subtags.get(row.value)
       : undefined
     return count === undefined ? row : { ...row, subtags: count }
   })
+  return { rows: withSubtags, published: cached?.published === true }
 }

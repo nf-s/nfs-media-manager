@@ -29,6 +29,7 @@ export type BrowseFilterAutocompleteProps = {
   itemKind?: DetailTarget['kind']
   titlesLoading: boolean
   titlesError: boolean
+  suggestionsFromLastRefresh?: boolean
   placeholder: string
   emptyMessage?: string
   value: string
@@ -47,6 +48,7 @@ export type BrowseFilterAutocompleteProps = {
   /** No filter or title suggestions: the menu lists only the text and AI actions, while there is text. */
   textActionsOnly?: boolean
   onFocus?: () => void
+  onOpen?: () => void
 }
 
 type SearchMenuOption =
@@ -129,6 +131,7 @@ export default function BrowseFilterAutocomplete({
   itemKind,
   titlesLoading,
   titlesError,
+  suggestionsFromLastRefresh,
   placeholder,
   value,
   onValueChange,
@@ -145,6 +148,7 @@ export default function BrowseFilterAutocomplete({
   hideSuggestions = false,
   textActionsOnly = false,
   onFocus,
+  onOpen,
 }: BrowseFilterAutocompleteProps) {
   const id = useId()
   const [open, setOpen] = useState(false)
@@ -167,6 +171,10 @@ export default function BrowseFilterAutocomplete({
     !hideSuggestions &&
     !disabled &&
     (!textActionsOnly || menuOptions.length > 0)
+  function openMenu() {
+    if (!open) onOpen?.()
+    setOpen(true)
+  }
   function workspaceProps(option: SearchMenuOption | undefined) {
     if (option?.kind === 'text' && searchHref) {
       const text = value.trim()
@@ -259,9 +267,10 @@ export default function BrowseFilterAutocomplete({
           placeholder={placeholder}
           value={value}
           onFocus={() => {
-            setOpen(true)
+            openMenu()
             onFocus?.()
           }}
+          onClick={onOpen ? openMenu : undefined}
           onChange={(event) => {
             onValueChange(event.target.value)
             setOpen(true)
@@ -280,12 +289,12 @@ export default function BrowseFilterAutocomplete({
             }
             if (event.key === 'ArrowDown') {
               event.preventDefault()
-              setOpen(true)
+              openMenu()
               highlight(Math.min(active + 1, menuOptions.length - 1))
             }
             if (event.key === 'ArrowUp') {
               event.preventDefault()
-              setOpen(true)
+              openMenu()
               highlight(Math.max(-1, active - 1))
             }
             if (event.key === 'Enter') {
@@ -310,6 +319,11 @@ export default function BrowseFilterAutocomplete({
       </div>
       {menuVisible && (
         <div className="ds-pop browse-menu">
+          {suggestionsFromLastRefresh && (
+            <p role="status" className="ds-pop-head">
+              Showing suggestions from the last refresh.
+            </p>
+          )}
           <div id={`${id}-list`} role="listbox" aria-label="Filter suggestions">
             {titlesLoading && (
               <p role="status" className="ds-pop-head">

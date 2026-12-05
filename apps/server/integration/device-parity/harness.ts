@@ -22,7 +22,10 @@ import {
   type UnsupportedReason,
 } from '@repo/library-source'
 import { openBetterSqliteDriver } from '@repo/library-source/better-sqlite3'
-import { LIBRARY_PLAYLIST_FILTER_FIELD } from '@repo/schemas/browse'
+import {
+  LIBRARY_PLAYLIST_FILTER_FIELD,
+  TRACK_SUGGESTION_FRESHNESS_HEADER,
+} from '@repo/schemas/browse'
 import type { JsonValue } from '@repo/schemas/common'
 import { DeviceFeedStateSchema } from '@repo/schemas/device'
 import { env } from '@/env'
@@ -416,9 +419,20 @@ export async function compareRead(
   path: string,
 ): Promise<{ outcome: Outcome; data: unknown } | undefined> {
   report.compared += 1
-  const response = await apiRequest(path)
-  const body: unknown = await response.json()
   const read: LibraryRead | undefined = resolveLibraryRead(path)
+  let response = await apiRequest(path)
+  if (
+    read?.method === 'trackFacets' &&
+    response.headers.get(TRACK_SUGGESTION_FRESHNESS_HEADER) === 'published'
+  ) {
+    // The synced device counts current rows, even during a vocabulary refresh.
+    const current = new URL(path, parityOrigin)
+    current.searchParams.set('fresh', 'true')
+    response = await apiRequest(current.pathname + current.search)
+    if (response.headers.has(TRACK_SUGGESTION_FRESHNESS_HEADER))
+      report.fail(path, 'fresh=true returned an older publication')
+  }
+  const body: unknown = await response.json()
   // The item read's path is no API route (DEVICE-35): compareItemRead
   // checks it against the API's list item, which this path cannot give.
   if (read?.method === 'item') {
