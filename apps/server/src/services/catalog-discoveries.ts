@@ -1016,6 +1016,7 @@ export async function observeCatalogMedia(
   pendingSpotifyCredits?: SpotifyRecordingCredit[],
   preloaded?: Awaited<ReturnType<typeof resolveDiscoveryReferences>>,
   preloadedWithoutNative?: { id?: string },
+  { preserveNativeRecording = false } = {},
 ): Promise<string> {
   // Share the lock used by existing Spotify recording, merge and track writers.
   await measureCatalogWriteLock(() =>
@@ -1038,14 +1039,27 @@ export async function observeCatalogMedia(
       typeof resolved === 'string' ? undefined : resolved?.blocked,
     )
 
-  const outside =
-    !existingId ||
-    Boolean(
-      await tx.$count(
-        mediaItem,
-        and(eq(mediaItem.id, id), eq(mediaItem.inLibrary, false)),
+  const retainedProjection =
+    preserveNativeRecording &&
+    existingId &&
+    spotifyTrack &&
+    media.externalId &&
+    (await tx.$count(
+      libraryTrack,
+      and(
+        eq(libraryTrack.mediaItemId, id),
+        eq(libraryTrack.spotifyTrackId, media.externalId),
       ),
-    )
+    ))
+  const outside =
+    !retainedProjection &&
+    (!existingId ||
+      Boolean(
+        await tx.$count(
+          mediaItem,
+          and(eq(mediaItem.id, id), eq(mediaItem.inLibrary, false)),
+        ),
+      ))
   if (outside) {
     const blockedProjection =
       typeof resolved === 'object' && resolved.blockedSpotifyTrack
@@ -1064,16 +1078,17 @@ export async function observeCatalogMedia(
   const creditMatches = await observeCredits(tx, id, media, origin, outside)
 
   const existingNativeTrack =
-    spotifyTrack &&
-    !outside &&
-    media.externalId &&
-    (await tx.$count(
-      libraryTrack,
-      and(
-        eq(libraryTrack.mediaItemId, id),
-        eq(libraryTrack.spotifyTrackId, media.externalId),
-      ),
-    ))
+    retainedProjection ||
+    (spotifyTrack &&
+      !outside &&
+      media.externalId &&
+      (await tx.$count(
+        libraryTrack,
+        and(
+          eq(libraryTrack.mediaItemId, id),
+          eq(libraryTrack.spotifyTrackId, media.externalId),
+        ),
+      )))
   const reference = catalogReferenceValues(id, media)
   if (reference && !existingNativeTrack)
     await tx

@@ -3,7 +3,6 @@ import {
   type CloudJobCoordinators,
 } from '@/services/cloud-job-contract'
 import { processQueuedJobById } from '@/services/jobs'
-import { recoverCloudJobById } from '@/services/cloud-job-store'
 
 export interface CloudQueueMessage {
   body: unknown
@@ -29,17 +28,21 @@ export async function consumeCloudJobMessage(
       message.ack()
       return
     }
+    let interrupted = false
     try {
       await processQueuedJobById(body.jobId, body.provider, {
-        canContinue: () => coordinator.isActive(body),
+        canContinue: async () => (await coordinator.activeUntil(body)) !== null,
+        activeUntil: () => coordinator.activeUntil(body),
         recordOutcome: (outcome) => coordinator.recordOutcome(body, outcome),
       })
     } catch {
       // processJob has already awaited all provider I/O before rejecting.
-      // Fail closed, preserving the original ID and all committed results.
-      await recoverCloudJobById(body.jobId, body.provider)
+      // Only the coordinator can recover this exact slot after an error.
+      interrupted = true
     }
-    await coordinator.finish(body)
+    // Releasing the slot wakes dispatch, including for the same job if its
+    // checkpoint and queued status committed before this invocation ended.
+    await coordinator.finish(body, interrupted)
     message.ack()
   } catch {
     message.retry({ delaySeconds: 30 })

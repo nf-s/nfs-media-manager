@@ -1,19 +1,25 @@
 import { randomUUID } from 'node:crypto'
+import '@hono/zod-openapi'
 import pg from 'pg'
+import { z } from 'zod'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { and, eq } from 'drizzle-orm'
+import { and, asc, eq } from 'drizzle-orm'
+import { JobSchema, BulkCancelJobsResultSchema } from '@repo/schemas/job'
 import { ProviderResponseSchema } from '@repo/schemas/provider-response'
 import {
   SPOTIFY_PLAYLIST_IMPORT_TASK,
   SPOTIFY_PLAYLIST_LISTING_TASK,
+  SPOTIFY_PLAYLIST_PAGE_SIZE,
   PlaylistBrowseQuerySchema,
   PlaylistDetailQuerySchema,
 } from '@repo/schemas/tracks'
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
 import { spotifyPlugin } from '@/plugins/builtin/spotify'
+import { createOpenAPIApp, createResponseSchema } from '@/lib/openapi'
+import { createProviderResponseRecorder } from '@/lib/provider-response-history'
 
 const database = `spotify_playlist_responses_${randomUUID().replaceAll('-', '')}`
 const connection = {
@@ -59,9 +65,23 @@ import { getJob, processQueuedJobs } from '@/services/jobs'
 import {
   getJobProviderResponse,
   listJobProviderResponses,
+  saveProviderResponseCapture,
 } from '@/services/provider-response-history'
+import {
+  CloudJobCoordinator,
+  type CloudJobCoordinatorState,
+} from '@/services/cloud-job-coordinator'
+import type { CloudJobMessage } from '@/services/cloud-job-contract'
+import { consumeCloudJobMessage } from '@/services/cloud-job-queue'
+import {
+  getCloudProviderDispatchPolicy,
+  listCloudQueuedJobIds,
+  recoverCloudJobById,
+} from '@/services/cloud-job-store'
+import { withJobDispatchWakeup } from '@/services/job-dispatch-context'
 import { queueSpotifyPlaylistListing } from '@/services/spotify-playlist-listing'
 import { queueSpotifyPlaylistImports } from '@/services/spotify-playlists'
+import { playlistGroupKey } from '@/services/spotify-playlist-state'
 import { listPlaylistBrowsePage } from '@/services/playlist-directory'
 import { getPlaylistDetail, getTrackDetail } from '@/services/tracks'
 import { observePlaybackCatalog } from '@/services/playback-catalog'
@@ -187,9 +207,15 @@ describe('Spotify playlist job responses', () => {
       { playlists: [{ spotifyId: PLAYLIST, name: 'Fixture Mix' }] },
       USER_ID,
     )
-    await processQueuedJobs()
-    const imported = await jobFor(SPOTIFY_PLAYLIST_IMPORT_TASK)
-    expect(imported.status).toBe('succeeded')
+    const imported = await vi.waitFor(
+      async () => {
+        await processQueuedJobs()
+        const job = await jobFor(SPOTIFY_PLAYLIST_IMPORT_TASK)
+        expect(job.status, job.errorMessage ?? undefined).toBe('succeeded')
+        return job
+      },
+      { interval: 100, timeout: 10_000 },
+    )
     const page = await listJobProviderResponses(imported.id, {
       page: 1,
       size: 10,
@@ -564,4 +590,365 @@ it('records ISRCs from an addition job’s playlist reread against the returned 
   } finally {
     if (savedRequest) request.mockImplementation(savedRequest)
   }
+})
+
+it('resumes a cancelled owner retry from retained legacy Spotify pages without Spotify requests', async () => {
+  const originalId = 'legacy-playlist-response-fixture'
+  const spotifyId = 'retainedplaylist'.padEnd(22, '0')
+  const name = 'Retained response playlist'
+  const ownerName = 'Fixture playlist curator'
+  const snapshotId = 'legacy-response-snapshot'
+  const earliest = '2024-02-29T08:00:00.000Z'
+  const firstDate = '2024-03-02T09:00:00.000Z'
+  const tailDate = '2024-03-03T11:30:00.000Z'
+  const lead = {
+    ...entry,
+    added_at: firstDate,
+    item: {
+      ...entry.item,
+      id: 'archivedlead'.padEnd(22, '0'),
+      name: 'Archived lead recording',
+    },
+  }
+  const tail = {
+    ...entry,
+    added_at: tailDate,
+    item: {
+      ...entry.item,
+      id: 'archivedtail'.padEnd(22, '0'),
+      name: 'Archived final recording',
+    },
+  }
+  const firstPage = [
+    lead,
+    { item: { type: 'episode', name: 'Skipped fixture episode' } },
+    ...Array.from({ length: SPOTIFY_PLAYLIST_PAGE_SIZE - 2 }, (_, index) => ({
+      ...entry,
+      item: {
+        ...entry.item,
+        id: `archivedmiddle${String(index).padStart(2, '0')}`.padEnd(22, '0'),
+        name: `Archived middle recording ${index}`,
+      },
+    })),
+  ]
+  const secondPage = [{ ...lead, added_at: earliest }, { item: null }, tail]
+  const total = firstPage.length + secondPage.length
+  const base = `https://api.spotify.com/v1/playlists/${spotifyId}`
+  const pageUrl = (offset: number) =>
+    `${base}/items?limit=${SPOTIFY_PLAYLIST_PAGE_SIZE}&offset=${offset}`
+  const date = (second: number) => new Date(Date.UTC(2024, 2, 4, 0, 0, second))
+  await databaseClient.insert(schema.scrapeJob).values({
+    id: originalId,
+    provider: 'spotify',
+    status: 'failed',
+    requestedByUserId: USER_ID,
+    scope: { mediaType: 'track', mediaItemIds: [], limit: 1 },
+    createdAt: date(0),
+    startedAt: date(1),
+    finishedAt: date(5),
+    errorMessage: 'Fixture worker was interrupted after reading the playlist.',
+    options: {
+      task: SPOTIFY_PLAYLIST_IMPORT_TASK,
+      groupKey: playlistGroupKey(spotifyId),
+      source: 'spotify',
+      userId: USER_ID,
+      spotifyId,
+      name,
+      ownerName,
+      snapshotId,
+      description: null,
+      artworkUrl: null,
+      progress: { pagesRead: 2, totalPages: 2 },
+    },
+  })
+  const capture = createProviderResponseRecorder(
+    (response) =>
+      saveProviderResponseCapture({
+        jobId: originalId,
+        provider: 'spotify',
+        attempt: 1,
+        capture: response,
+      }),
+    [],
+  )('task')
+  const retain = async (url: string, data: unknown, second: number) => {
+    const save = capture(new URL(url), {
+      headers: { authorization: 'Bearer fixture-legacy-archive' },
+    })
+    if (!save) throw new Error('Expected a retainable legacy Spotify request')
+    await save({
+      status: 200,
+      contentType: 'application/json',
+      receivedAt: date(second).toISOString(),
+      body: { state: 'captured', text: JSON.stringify(data) },
+    })
+  }
+  await retain(
+    base,
+    {
+      id: spotifyId,
+      name,
+      owner: { id: 'fixture-legacy-owner', display_name: ownerName },
+      snapshot_id: snapshotId,
+      items: { total },
+    },
+    2,
+  )
+  await retain(
+    pageUrl(0),
+    {
+      total,
+      offset: 0,
+      next: pageUrl(firstPage.length),
+      items: firstPage,
+    },
+    3,
+  )
+  await retain(
+    pageUrl(firstPage.length),
+    {
+      total,
+      offset: firstPage.length,
+      next: null,
+      items: secondPage,
+    },
+    4,
+  )
+  const archived = await databaseClient.query.providerResponse.findMany({
+    where: eq(schema.providerResponse.jobId, originalId),
+    orderBy: asc(schema.providerResponse.ordinal),
+  })
+  const [header, firstResponse, secondResponse] = archived
+  if (
+    archived.length !== 3 ||
+    header?.body.state !== 'captured' ||
+    !firstResponse ||
+    !secondResponse
+  )
+    throw new Error('Expected the legacy playlist header and both item pages')
+  expect(JSON.parse(header.body.text)).toEqual({
+    id: spotifyId,
+    name,
+    snapshot_id: snapshotId,
+    items: { total },
+  })
+  expect(header.body.text).not.toContain(ownerName)
+
+  const api = createOpenAPIApp()
+  api.use('*', async (c, next) => {
+    c.set('user', {
+      id: USER_ID,
+      email: 'responses@example.com',
+      name: 'Playlist owner',
+    })
+    c.set('session', null)
+    await next()
+  })
+  const { default: jobsRoutes } = await import('@/routes/jobs')
+  api.route('/api/v1/scrape/jobs', jobsRoutes)
+  const replays: CloudJobMessage[] = []
+  let state: CloudJobCoordinatorState | undefined
+  let alarmAt: number | null = null
+  const outcomes = vi.fn()
+  const coordinator = new CloudJobCoordinator({
+    storage: {
+      load: async () => structuredClone(state),
+      save: async (next, alarm) => {
+        state = structuredClone(next)
+        alarmAt = alarm
+      },
+    },
+    send: async (message) => {
+      replays.push(message)
+    },
+    policy: getCloudProviderDispatchPolicy,
+    queued: listCloudQueuedJobIds,
+    recover: recoverCloudJobById,
+  })
+  const post = (path: string, input: Record<string, unknown>) =>
+    api.request(`/api/v1/scrape/jobs${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+  const retry = async (id: string) => {
+    const response = await withJobDispatchWakeup(
+      {
+        resume: (provider) => coordinator.resume(provider),
+        wake: (provider) => coordinator.wake(provider),
+      },
+      () => post(`/${id}/retry`, {}),
+    )
+    const body = await response.json()
+    expect(response.status, JSON.stringify(body)).toBe(200)
+    return createResponseSchema(JobSchema).parse(body).data
+  }
+  const runSlice = async (id: string) => {
+    expect(alarmAt).not.toBeNull()
+    await coordinator.alarm()
+    const body = replays.shift()
+    expect(body).toMatchObject({ jobId: id, provider: 'spotify' })
+    const ack = vi.fn()
+    const redelivery = vi.fn()
+    await consumeCloudJobMessage(
+      { body, ack, retry: redelivery },
+      {
+        getByName: () => ({
+          begin: (message) => coordinator.begin(message),
+          activeUntil: (message) => coordinator.activeUntil(message),
+          finish: (message, interrupted) =>
+            coordinator.finish(message, interrupted),
+          recordOutcome: (message, outcome) => {
+            outcomes(outcome)
+            return coordinator.recordOutcome(message, outcome)
+          },
+        }),
+      },
+    )
+    expect(ack).toHaveBeenCalledOnce()
+    expect(redelivery).not.toHaveBeenCalled()
+    const job = await getJob(id)
+    if (!job) throw new Error('Missing fixture playlist retry')
+    return job
+  }
+  const browse = () =>
+    listPlaylistBrowsePage(PlaylistBrowseQuerySchema.parse({ q: name }))
+  const write = () =>
+    databaseClient.query.spotifyPlaylistImportWrite.findFirst({
+      where: eq(schema.spotifyPlaylistImportWrite.jobId, originalId),
+    })
+
+  await databaseClient
+    .delete(schema.providerRequestState)
+    .where(eq(schema.providerRequestState.provider, 'spotify'))
+  const calls = request.mock.calls.length
+  await coordinator.setPaused('spotify', false)
+  const first = await retry(originalId)
+  expect(first).toMatchObject({
+    status: 'queued',
+    options: { retryOf: originalId },
+  })
+  await coordinator.setPaused('spotify', false, [first.id])
+  let stage = await write()
+  for (let slice = 0; slice < 12 && stage?.phase !== 'publish'; slice++) {
+    const job = await runSlice(first.id)
+    expect(job, job.errorMessage ?? undefined).toMatchObject({
+      status: 'queued',
+      finishedAt: null,
+    })
+    stage = await write()
+  }
+  expect(stage).toMatchObject({
+    phase: 'publish',
+    trackCount: firstPage.length,
+    skipped: 2,
+  })
+  expect((await browse()).items).toEqual([])
+  const cancelled = await post('/cancel', { jobIds: [first.id] })
+  expect(cancelled.status).toBe(200)
+  expect(
+    createResponseSchema(BulkCancelJobsResultSchema).parse(
+      await cancelled.json(),
+    ).data,
+  ).toMatchObject({ cancelled: 1 })
+  await coordinator.alarm()
+  expect(replays).toEqual([])
+  expect(await getJob(first.id)).toMatchObject({ status: 'cancelled' })
+  expect((await browse()).items).toEqual([])
+
+  const second = await retry(first.id)
+  expect(second).toMatchObject({
+    status: 'queued',
+    options: { retryOf: first.id },
+  })
+  await coordinator.setPaused('spotify', false, [second.id])
+  expect((await runSlice(second.id)).status).toBe('queued')
+  expect(await write()).toMatchObject({ phase: 'published' })
+  expect((await browse()).items).toHaveLength(1)
+  expect((await runSlice(second.id)).status).toBe('queued')
+  const published = await write()
+  const { batchId } = z.object({ batchId: z.string() }).parse(published?.links)
+  expect((await post('/cancel', { jobIds: [second.id] })).status).toBe(200)
+  await coordinator.alarm()
+  expect(replays).toEqual([])
+  const final = await retry(second.id)
+  await coordinator.setPaused('spotify', false, [final.id])
+  let resumed = final
+  for (let slice = 0; slice < 12 && resumed.status === 'queued'; slice++) {
+    resumed = await runSlice(final.id)
+  }
+  expect(resumed, resumed.errorMessage ?? undefined).toMatchObject({
+    status: 'succeeded',
+    options: { trackCount: firstPage.length },
+  })
+  const [visible] = (await browse()).items
+  if (!visible) throw new Error('Expected a searchable imported playlist')
+  expect(visible).toMatchObject({ name, ownerName, inLibrary: true })
+  const detail = await getPlaylistDetail(
+    visible.id,
+    PlaylistDetailQuerySchema.parse({}),
+  )
+  const repeatPosition = firstPage.length + 1
+  expect(detail.items.items.map(({ position }) => position)).toEqual([
+    1,
+    ...Array.from({ length: firstPage.length - 2 }, (_, index) => index + 3),
+    repeatPosition,
+    total,
+  ])
+  expect(detail.items.items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        position: 1,
+        addedAt: firstDate,
+        track: expect.objectContaining({
+          spotifyTrackId: lead.item.id,
+          dateAdded: earliest,
+        }),
+      }),
+      expect.objectContaining({
+        position: repeatPosition,
+        addedAt: earliest,
+        track: expect.objectContaining({
+          spotifyTrackId: lead.item.id,
+          dateAdded: earliest,
+        }),
+      }),
+      expect.objectContaining({
+        position: total,
+        addedAt: tailDate,
+        track: expect.objectContaining({
+          spotifyTrackId: tail.item.id,
+          dateAdded: tailDate,
+        }),
+      }),
+    ]),
+  )
+  const evidence = await databaseClient.query.catalogObservation.findMany({
+    where: and(
+      eq(schema.catalogObservation.subjectId, visible.id),
+      eq(schema.catalogObservation.targetKind, 'track'),
+      eq(schema.catalogObservation.operation, 'playlist-contents'),
+    ),
+    orderBy: asc(schema.catalogObservation.position),
+  })
+  expect(evidence).toHaveLength(total - 2)
+  expect(evidence[0]).toMatchObject({
+    position: 1,
+    page: 1,
+    responseId: firstResponse.id,
+    jobId: originalId,
+  })
+  expect(evidence.at(-2)).toMatchObject({
+    position: repeatPosition,
+    page: 2,
+    responseId: secondResponse.id,
+    jobId: originalId,
+  })
+  expect(await write()).toMatchObject({
+    phase: 'published',
+    trackCount: firstPage.length,
+    links: { batchId, phase: 'done' },
+  })
+  expect(outcomes).not.toHaveBeenCalled()
+  expect(request.mock.calls).toHaveLength(calls)
 })

@@ -91,9 +91,10 @@ async function readRows(
 export async function readRejections(
   reader: ChangeReader,
   username: string,
+  names?: RejectedName[],
 ): Promise<Map<string, Set<string>>> {
   const rejected = new Map<string, Set<string>>()
-  for (const row of await readRows(reader, username)) {
+  for (const row of await readRows(reader, username, names)) {
     const key = nameKey(row.artistKey, row.trackKey)
     rejected.set(key, (rejected.get(key) ?? new Set()).add(row.recordId))
   }
@@ -107,8 +108,9 @@ export async function readRejections(
 export async function readRejectionTest(
   reader: ChangeReader,
   username: string,
+  names?: RejectedName[],
 ): Promise<(artistKey: string, trackKey: string, trackId: string) => boolean> {
-  const rejected = await readRejections(reader, username)
+  const rejected = await readRejections(reader, username, names)
   return (artistKey, trackKey, trackId) =>
     rejected.get(nameKey(artistKey, trackKey))?.has(trackId) ?? false
 }

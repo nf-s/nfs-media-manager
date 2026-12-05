@@ -15,12 +15,12 @@ export type CloudJobOutcome = z.infer<typeof CloudJobOutcomeSchema>
 
 export interface CloudJobCoordinatorClient {
   begin(message: CloudJobMessage): Promise<boolean>
-  isActive(message: CloudJobMessage): Promise<boolean>
+  activeUntil(message: CloudJobMessage): Promise<number | null>
   recordOutcome(
     message: CloudJobMessage,
     outcome: CloudJobOutcome,
   ): Promise<void>
-  finish(message: CloudJobMessage): Promise<void>
+  finish(message: CloudJobMessage, interrupted?: boolean): Promise<void>
 }
 
 export interface CloudJobCoordinators {

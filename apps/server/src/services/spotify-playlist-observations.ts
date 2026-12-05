@@ -101,10 +101,12 @@ export async function observeSpotifyPlaylistPageBatch(
   playlistId: string,
   page: PlaylistPage,
   evidence: Evidence,
+  options?: { preserveNativeRecording: boolean },
 ) {
   await observeSpotifyCatalogEntries(
     tx,
     playlistObservations(playlistId, page, evidence),
     'playlist-import',
+    options,
   )
 }

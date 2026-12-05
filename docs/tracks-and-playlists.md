@@ -26,14 +26,16 @@ Choose rows from the stored list and import, up to 100 at a time; each one becom
 
 The Import column shows Imported, Needs update or Not imported, or the job state (Queued, Running, Failed, Cancelled) while a job exists. A running listing shows Running with its page count, and "Listed 2026-11-16 14:20" when done.
 
-An import of a playlist first reads the playlist's details: one request that gives its current version and, only for a playlist the account owns or collaborates on, its item count. A playlist the account can no longer read fails without requesting its tracks. Otherwise the import reads the whole playlist in pages of 50 through the Spotify request gate (one request at a time, at least 1500 ms apart), then stores it in a single transaction:
+An import first reads the playlist's current version and item count. Spotify supplies the count for playlists the account owns or collaborates on. If the account has lost access, the job fails before requesting tracks. The job reads pages of 50 through the Spotify request gate, one request at a time and at least 1500 ms apart. It checkpoints the pages, matches recordings and saves their details in batches. A single transaction then publishes the complete membership and Spotify snapshot together.
 
 - The playlist's tracks are replaced by what Spotify returned, in playlist order with each track's added date.
 - A recording stays in Tracks while it has an album, playlist, Last.fm or Spotify track search source.
 - A track's **Added** date is the earliest known manual addition, playlist addition or first scrobble from its imported Last.fm membership.
 - A playlist whose Spotify snapshot has not changed since the last import is not read again; the import still counts as a completed check. Liked Songs has no snapshot and is always read.
 
-Importing the same playlist again updates it. The job records how many Spotify pages it has read and how many it expects. After the last page, Jobs shows when the import is waiting for the library, matching recordings, writing track details and membership, or recording source evidence. Track and page counts advance as batches finish. A separate log entry confirms that the transaction committed. Album linking and listening-history updates then appear as their own stages. If a save fails, the transaction rolls back and the job retains its last stage.
+Jobs shows page and track progress and records when the new membership is available. Until publication, the previous playlist stays visible. The job finishes after it links albums and updates affected listening history.
+
+Use **Retry** on the failed or cancelled job to reuse its complete saved capture and continue from its last committed batch. An older job with a full set of retained Spotify responses can also be retried from those pages. If a download stopped partway through a named playlist, Retry checks its Spotify snapshot before downloading the remaining pages. A changed snapshot starts a new download. Liked Songs has no snapshot, so an incomplete download starts again. Starting a new import checks Spotify for the current version.
 
 ### Schedule
 

@@ -2,22 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { consumeCloudJobMessage } from '@/services/cloud-job-queue'
 import type { CloudJobCoordinatorClient } from '@/services/cloud-job-contract'
 
-const mocks = vi.hoisted(() => ({ process: vi.fn(), recover: vi.fn() }))
+const mocks = vi.hoisted(() => ({ process: vi.fn() }))
 vi.mock('@/services/jobs', () => ({ processQueuedJobById: mocks.process }))
-vi.mock('@/services/cloud-job-store', () => ({
-  recoverCloudJobById: mocks.recover,
-}))
 
 beforeEach(() => {
   vi.resetAllMocks()
   mocks.process.mockResolvedValue(undefined)
-  mocks.recover.mockResolvedValue(undefined)
 })
 
 function fixture() {
   const coordinator: CloudJobCoordinatorClient = {
     begin: vi.fn(async () => true),
-    isActive: vi.fn(async () => true),
+    activeUntil: vi.fn(async () => Date.now() + 60_000),
     recordOutcome: vi.fn(async () => {}),
     finish: vi.fn(async () => {}),
   }
@@ -64,10 +60,11 @@ describe('Queue consumer', () => {
       'fixture',
       expect.objectContaining({
         canContinue: expect.any(Function),
+        activeUntil: expect.any(Function),
         recordOutcome: expect.any(Function),
       }),
     )
-    expect(f.coordinator.finish).toHaveBeenCalledOnce()
+    expect(f.coordinator.finish).toHaveBeenCalledWith(f.message.body, false)
     expect(f.message.ack).toHaveBeenCalledOnce()
   })
 
@@ -75,7 +72,7 @@ describe('Queue consumer', () => {
     const f = fixture()
     mocks.process.mockRejectedValue(new Error('Persistence failed'))
     await consumeCloudJobMessage(f.message, f.coordinators)
-    expect(mocks.recover).toHaveBeenCalledWith('job', 'fixture')
+    expect(f.coordinator.finish).toHaveBeenCalledWith(f.message.body, true)
     expect(mocks.process).toHaveBeenCalledOnce()
     expect(f.message.ack).toHaveBeenCalledOnce()
   })
@@ -83,11 +80,13 @@ describe('Queue consumer', () => {
   it('leaves durable ownership intact if recovery fails', async () => {
     const f = fixture()
     mocks.process.mockRejectedValue(new Error('Database unavailable'))
-    mocks.recover.mockRejectedValue(new Error('Database unavailable'))
+    f.coordinator.finish = vi.fn(async () => {
+      throw new Error('Database unavailable')
+    })
     await consumeCloudJobMessage(f.message, f.coordinators)
     expect(f.message.retry).toHaveBeenCalledWith({ delaySeconds: 30 })
     expect(f.message.ack).not.toHaveBeenCalled()
-    expect(f.coordinator.finish).not.toHaveBeenCalled()
+    expect(f.coordinator.finish).toHaveBeenCalledWith(f.message.body, true)
   })
 
   it('retries transport failures without calling the provider', async () => {

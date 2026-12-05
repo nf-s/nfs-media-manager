@@ -71,6 +71,9 @@ function jobContext(jobId = 'fixture-job', requestedByUserId = owner) {
       if (!active) throw new Error('Job cancelled')
     }),
     isActive: vi.fn(async () => active),
+    checkpoint: async () => {
+      throw new Error('Unexpected checkpoint in saved-album sync')
+    },
     progress: vi.fn<TaskJobContext['progress']>(),
     activity: vi.fn<TaskJobContext['activity']>(),
     log: vi.fn<TaskJobContext['log']>(),

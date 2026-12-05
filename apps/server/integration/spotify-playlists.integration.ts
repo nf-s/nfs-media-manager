@@ -2389,7 +2389,7 @@ describe('Spotify playlist imports', () => {
         options: {
           progress: { pagesRead: 1, totalPages: 1 },
           activity: {
-            stage: 'Recording playlist source evidence',
+            stage: 'Saving track details and source evidence',
             done: 0,
             total: 1,
           },
@@ -2455,9 +2455,8 @@ describe('Spotify playlist imports', () => {
     for (const stage of [
       'Reading playlist tracks',
       'Matching playlist tracks to the library',
-      'Saving track details',
+      'Saving track details and source evidence',
       'Saving playlist membership',
-      'Recording playlist source evidence',
       'Playlist membership and source evidence saved.',
       'Linking tracks to albums',
     ])

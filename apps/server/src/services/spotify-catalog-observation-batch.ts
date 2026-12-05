@@ -54,6 +54,7 @@ export async function observeSpotifyCatalogEntriesIndividually(
   tx: Transaction,
   entries: SpotifyCatalogEntry[],
   pendingSpotifyCredits?: SpotifyRecordingCredit[],
+  preserveNativeRecording = false,
 ) {
   const ids = new Map<string, string>()
   const codes: Parameters<typeof recordSpotifyCatalogCodes>[1][number][] = []
@@ -66,6 +67,9 @@ export async function observeSpotifyCatalogEntriesIndividually(
       { ...recording.media, albumId: albumId ?? recording.media.albumId },
       recording.origin,
       pendingSpotifyCredits,
+      undefined,
+      undefined,
+      { preserveNativeRecording },
     )
     if (recording.media.externalId) ids.set(recording.media.externalId, trackId)
     codes.push({
@@ -124,6 +128,7 @@ async function resolveObservations(
   tx: Transaction,
   entries: SpotifyCatalogEntry[],
   source: BatchSource,
+  preserveNativeRecording: boolean,
 ) {
   const trackIds = [
     ...new Set(
@@ -229,7 +234,10 @@ async function resolveObservations(
     if (source !== 'playlist-import' && seenTracks.has(id)) return
     seenTracks.add(id)
     const storedTrack = track || extra?.stored
-    const outside = !storedTrack?.inLibrary
+    // An admitting playlist publishes membership after its recording details.
+    // Collect evidence without overwriting those details while admission waits.
+    const outside =
+      !storedTrack?.inLibrary && !(preserveNativeRecording && track)
     const credits = media.credits ?? []
     const writableNative =
       outside && media.playable !== false && storedTrack?.externalId === null
@@ -348,6 +356,7 @@ export async function observeSpotifyCatalogEntries(
   tx: Transaction,
   entries: SpotifyCatalogEntry[],
   source: BatchSource,
+  { preserveNativeRecording = false } = {},
 ) {
   const ids = new Map<string, string>()
   if (entries.length) {
@@ -356,7 +365,14 @@ export async function observeSpotifyCatalogEntries(
     )
     const pendingSpotifyCredits: SpotifyRecordingCredit[] | undefined =
       source === 'playlist-import' ? [] : undefined
-    await observeEntries(tx, entries, source, ids, pendingSpotifyCredits)
+    await observeEntries(
+      tx,
+      entries,
+      source,
+      ids,
+      preserveNativeRecording,
+      pendingSpotifyCredits,
+    )
     if (pendingSpotifyCredits)
       await reconcileSpotifyRecordingCredits(tx, pendingSpotifyCredits)
   }
@@ -368,15 +384,26 @@ async function observeEntries(
   entries: SpotifyCatalogEntry[],
   source: BatchSource,
   ids: Map<string, string>,
+  preserveNativeRecording: boolean,
   pendingSpotifyCredits?: SpotifyRecordingCredit[],
 ): Promise<void> {
-  if (await tryObserveBatch(tx, entries, source, ids, pendingSpotifyCredits))
+  if (
+    await tryObserveBatch(
+      tx,
+      entries,
+      source,
+      ids,
+      preserveNativeRecording,
+      pendingSpotifyCredits,
+    )
+  )
     return
   if (entries.length === 1) {
     const result = await observeSpotifyCatalogEntriesIndividually(
       tx,
       entries,
       pendingSpotifyCredits,
+      preserveNativeRecording,
     )
     for (const [externalId, id] of result) ids.set(externalId, id)
     return
@@ -389,6 +416,7 @@ async function observeEntries(
     entries.slice(0, middle),
     source,
     ids,
+    preserveNativeRecording,
     pendingSpotifyCredits,
   )
   await observeEntries(
@@ -396,6 +424,7 @@ async function observeEntries(
     entries.slice(middle),
     source,
     ids,
+    preserveNativeRecording,
     pendingSpotifyCredits,
   )
 }
@@ -405,6 +434,7 @@ async function tryObserveBatch(
   entries: SpotifyCatalogEntry[],
   source: BatchSource,
   ids: Map<string, string>,
+  preserveNativeRecording: boolean,
   pendingSpotifyCredits?: SpotifyRecordingCredit[],
 ) {
   const creditCount = entries.reduce(
@@ -416,7 +446,12 @@ async function tryObserveBatch(
   )
   // Keep bulk artist writes below PostgreSQL's parameter limit for unusual credit lists.
   if (creditCount > 4_000) return false
-  const observations = await resolveObservations(tx, entries, source)
+  const observations = await resolveObservations(
+    tx,
+    entries,
+    source,
+    preserveNativeRecording,
+  )
   if (!observations) return false
   const resolvedCredits = await resolveCredits(tx, observations)
   if (!resolvedCredits) return false

@@ -395,6 +395,46 @@ describe('durable provider dispatch', () => {
     expect(f.state()?.slots[0]?.token).toBe(f.message(1).token)
   })
 
+  it.each([false, true])(
+    'reoffers a checkpointed job under a new slot even if the original delivery is interrupted (%s)',
+    async (interrupted) => {
+      const f = fixture(1)
+      await f.coordinator.setPaused('fixture', false, ['job-0'])
+      await f.coordinator.alarm()
+      const first = f.message()
+      await f.coordinator.begin(first)
+      expect(await f.coordinator.activeUntil(first)).toBe(
+        1000 + CLOUD_JOB_LEASE_MS,
+      )
+      f.records.set(first.jobId, 'running')
+      await f.coordinator.recordOutcome(first, 'failure')
+      await f.coordinator.finish(first)
+
+      f.records.set(first.jobId, 'queued')
+      await f.coordinator.alarm()
+      const slice = f.message(1)
+      await f.coordinator.begin(slice)
+      expect(slice.jobId).toBe(first.jobId)
+      f.records.set(slice.jobId, 'queued')
+      if (interrupted) {
+        // The original invocation disappeared after committing the requeue.
+        f.advance(CLOUD_JOB_LEASE_MS)
+      } else {
+        await f.coordinator.finish(slice)
+      }
+      await f.recreate().alarm()
+      const next = f.message(2)
+      expect(next.jobId).toBe(slice.jobId)
+      expect(next.token).not.toBe(slice.token)
+      expect(await f.coordinator.begin(slice)).toBe(false)
+      expect(await f.coordinator.begin(next)).toBe(true)
+      f.records.set(next.jobId, 'running')
+      await f.coordinator.finish(slice, true)
+      expect(f.records.get(next.jobId)).toBe('running')
+      expect(f.state()).toMatchObject({ failures: 1 })
+    },
+  )
+
   it('re-offers unclaimed jobs with a new token, fencing late queue messages', async () => {
     const f = fixture(1)
     await f.coordinator.setPaused('fixture', false)

@@ -1,4 +1,4 @@
-import { and, count, eq, isNull, max } from 'drizzle-orm'
+import { and, count, eq, isNull, max, sum } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import type { z } from 'zod'
 import type { PaginationQuerySchema } from '@repo/schemas/common'
@@ -389,6 +389,26 @@ export async function nextTaskResponseOrdinal(
       ),
     )
   return (row?.last ?? 0) + 1
+}
+
+export async function continueTaskResponseCapture(jobId: string) {
+  const [row] = await db
+    .select({
+      last: max(providerResponse.ordinal),
+      bytes: sum(providerResponse.retainedBytes),
+    })
+    .from(providerResponse)
+    .where(
+      and(
+        eq(providerResponse.jobId, jobId),
+        isNull(providerResponse.jobItemId),
+        eq(providerResponse.attempt, 1),
+      ),
+    )
+  return {
+    firstOrdinal: (row?.last ?? 0) + 1,
+    previouslyRetainedBytes: Number(row?.bytes ?? 0),
+  }
 }
 
 /**

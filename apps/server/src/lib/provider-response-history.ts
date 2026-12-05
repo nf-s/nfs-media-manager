@@ -90,6 +90,8 @@ type RecorderOptions = {
    * same task job attempt numbers its responses after the job's own.
    */
   firstOrdinal?: number
+  /** Bytes already retained before resuming this task attempt. */
+  previouslyRetainedBytes?: number
 }
 
 function requestSecrets(
@@ -247,7 +249,7 @@ export function createProviderResponseRecorder(
   options: RecorderOptions = {},
 ) {
   let ordinal = (options.firstOrdinal ?? 1) - 1
-  let retainedBytes = 0
+  let retainedBytes = options.previouslyRetainedBytes ?? 0
   let limitReported = false
   let failure: ProviderResponseStorageError | undefined
   function assertStored() {
@@ -492,6 +494,11 @@ type ReplayOptions = {
 
 const nativeKey = (key: string) =>
   createHash('sha256').update('native:').update(key).digest('hex')
+
+/** Fingerprint an ordinary retained GET with no traffic headers or options. */
+export function providerGetResponseKey(url: URL) {
+  return requestDescriptor([url, { method: 'GET' }], [])?.identity.key
+}
 
 /** Fingerprint a separately retained worker GET for the SDK replay gate. */
 export function nativeProviderReplayRequestKey(

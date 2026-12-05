@@ -1570,6 +1570,112 @@ export const scrapeJob = pgTable(
   ],
 )
 
+// A validated playlist download and the cursor for its next Spotify request.
+export const spotifyPlaylistCapture = pgTable('spotify_playlist_capture', {
+  jobId: text('job_id')
+    .primaryKey()
+    .references(() => scrapeJob.id, { onDelete: 'cascade' }),
+  target: jsonb('target').$type<JsonValue>().notNull(),
+  startedAt: timestamp('started_at', { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+  nextOffset: integer('next_offset').default(0).notNull(),
+  total: integer('total'),
+  pagesRead: integer('pages_read').default(0).notNull(),
+  complete: boolean('complete').default(false).notNull(),
+  legacyResponseIds: text('legacy_response_ids').array(),
+})
+
+export const spotifyPlaylistCapturePage = pgTable(
+  'spotify_playlist_capture_page',
+  {
+    jobId: text('job_id')
+      .notNull()
+      .references(() => spotifyPlaylistCapture.jobId, { onDelete: 'cascade' }),
+    page: integer('page').notNull(),
+    data: jsonb('data').$type<JsonValue>().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.jobId, table.page] })],
+)
+
+// Publication is recorded here so a job can resume after the final commit.
+export const spotifyPlaylistImportWrite = pgTable(
+  'spotify_playlist_import_write',
+  {
+    jobId: text('job_id')
+      .primaryKey()
+      .references(() => spotifyPlaylistCapture.jobId, { onDelete: 'cascade' }),
+    playlistId: text('playlist_id').notNull(),
+    phase: text('phase', {
+      enum: [
+        'collect',
+        'reference',
+        'core',
+        'album',
+        'details',
+        'publish',
+        'published',
+      ],
+    })
+      .default('collect')
+      .notNull(),
+    cursor: integer('cursor').default(0).notNull(),
+    invalid: integer('invalid').default(0).notNull(),
+    skipped: integer('skipped').default(0).notNull(),
+    trackCount: integer('track_count').default(0).notNull(),
+    removed: integer('removed').default(0).notNull(),
+    priorTracks: jsonb('prior_tracks').$type<{ id: string; title: string }[]>(),
+    links: jsonb('links').$type<JsonValue>(),
+  },
+)
+
+// First occurrence, earliest date, and recording decision for each native ID.
+export const spotifyPlaylistImportTrack = pgTable(
+  'spotify_playlist_import_track',
+  {
+    jobId: text('job_id')
+      .notNull()
+      .references(() => spotifyPlaylistImportWrite.jobId, {
+        onDelete: 'cascade',
+      }),
+    spotifyId: text('spotify_id').notNull(),
+    firstPage: integer('first_page').notNull(),
+    firstPosition: integer('first_position').notNull(),
+    addedAt: timestamp('added_at'),
+    data: jsonb('data').$type<JsonValue>().notNull(),
+    candidateId: text('candidate_id'),
+    match: text('match', {
+      enum: ['exact', 'reference', 'core', 'album', 'blocked'],
+    }),
+    priorTrack: jsonb('prior_track').$type<{ id: string; title: string }>(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.jobId, table.spotifyId] }),
+    uniqueIndex('spotify_playlist_import_track_position_idx').on(
+      table.jobId,
+      table.firstPosition,
+    ),
+    index('spotify_playlist_import_track_page_idx').on(
+      table.jobId,
+      table.firstPage,
+    ),
+  ],
+)
+
+export const spotifyPlaylistLinkPage = pgTable(
+  'spotify_playlist_link_page',
+  {
+    captureJobId: text('capture_job_id')
+      .notNull()
+      .references(() => spotifyPlaylistCapture.jobId, { onDelete: 'cascade' }),
+    page: integer('page').notNull(),
+    names: jsonb('names')
+      .$type<{ artistKey: string; trackKey: string }[]>()
+      .notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.captureJobId, table.page] })],
+)
+
 export const scrapeJobItem = pgTable(
   'scrape_job_item',
   {

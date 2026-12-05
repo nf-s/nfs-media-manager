@@ -239,7 +239,7 @@ const SpotifyEntryKindSchema = z.object({
   id: z.string().nullable().optional(),
   name: z.string().nullable().optional(),
 })
-const SpotifyTrackMentionSchema = z.object({
+export const SpotifyTrackMentionSchema = z.object({
   type: z.literal('track').optional(),
   name: z
     .string()

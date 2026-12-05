@@ -38,7 +38,10 @@ import {
   recordProviderFailure,
   recordProviderSuccess,
 } from './provider-requests'
-import { saveProviderResponseCapture } from './provider-response-history'
+import {
+  continueTaskResponseCapture,
+  saveProviderResponseCapture,
+} from './provider-response-history'
 
 /** Where a connection returns to: saved albums, playlists, podcasts or the player. */
 const SpotifyReturnToSchema = z.enum([
@@ -193,6 +196,7 @@ export async function spotifyOperation<T>(
   execute: (request: SpotifyRequest) => Promise<T>,
   jobId?: string,
   assertActive?: () => Promise<void>,
+  options?: { continueCapture: true },
 ): Promise<T> {
   let controlFailure: { error: unknown } | undefined
   const checkActive = assertActive
@@ -218,6 +222,12 @@ export async function spotifyOperation<T>(
                 capture,
               }),
             providerResponseSecretValues(await configuredSecrets()),
+            undefined,
+            undefined,
+            undefined,
+            options?.continueCapture
+              ? await continueTaskResponseCapture(jobId)
+              : {},
           )
     const result = await execute(
       createProviderRequest(spotifyPlugin, checkActive, {
@@ -225,6 +235,7 @@ export async function spotifyOperation<T>(
       }),
     )
     recorder?.assertStored()
+    await checkActive?.()
     await recordProviderSuccess('spotify')
     return result
   } catch (error) {
@@ -234,6 +245,7 @@ export async function spotifyOperation<T>(
       error instanceof ProviderResponseStorageError
     )
       throw error
+    await checkActive?.()
     await recordProviderFailure(spotifyPlugin, error)
     throw unavailable(
       error instanceof ProviderRequestError

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
-import { inArray } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import {
@@ -18,9 +18,20 @@ import {
   type MediaProviderPlugin,
 } from '@repo/media-plugin-sdk'
 import { CreateJobSchema } from '@repo/schemas/job'
+import { SPOTIFY_PLAYLIST_IMPORT_TASK } from '@repo/schemas/tracks'
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
-import type { QueuedJobExecution } from '@/services/jobs'
+import type {
+  QueuedJobExecution,
+  TaskJobContext,
+  TaskJobResult,
+} from '@/services/jobs'
+import {
+  CLOUD_JOB_LEASE_MS,
+  CloudJobCoordinator,
+  type CloudJobCoordinatorState,
+} from '@/services/cloud-job-coordinator'
+import type { CloudJobMessage } from '@/services/cloud-job-contract'
 
 const database = `concurrent_jobs_test_${randomUUID().replaceAll('-', '')}`
 const connection = {
@@ -34,6 +45,7 @@ const pool = new pg.Pool({ ...connection, database })
 const databaseClient = drizzle(pool, { schema })
 const execute = vi.fn<NonNullable<MediaProviderPlugin['scrapeMediaItem']>>()
 const network = vi.fn<typeof fetch>()
+const runPlaylist = vi.fn<(context: TaskJobContext) => Promise<TaskJobResult>>()
 const plugin: MediaProviderPlugin = {
   manifest: {
     id: 'fixture-concurrent',
@@ -76,6 +88,10 @@ vi.mock('@/plugins/registry', () => ({
 }))
 vi.mock('@/lib/provider-secrets', () => ({
   resolveProviderSecrets: () => ({}),
+}))
+vi.mock('@/services/spotify-playlists', async (loadOriginal) => ({
+  ...(await loadOriginal<typeof import('@/services/spotify-playlists')>()),
+  runSpotifyPlaylistImport: runPlaylist,
 }))
 
 function holdRequests() {
@@ -123,6 +139,7 @@ beforeAll(async () => {
 })
 beforeEach(async () => {
   vi.resetModules()
+  runPlaylist.mockReset()
   plugin.manifest.rateLimit.concurrentRequests = true
   plugin.manifest.rateLimit.maxConcurrent = 3
   plugin.manifest.rateLimit.minTimeMs = 25
@@ -173,6 +190,313 @@ async function createFixtureJob(start = 0, provider = plugin.manifest.id) {
     null,
   )
 }
+
+async function playlistRun() {
+  const id = 'fixture-playlist-import'
+  await databaseClient.insert(schema.scrapeJob).values({
+    id,
+    provider: 'spotify',
+    scope: {},
+    options: { task: SPOTIFY_PLAYLIST_IMPORT_TASK },
+  })
+  return {
+    id,
+    stored: () =>
+      databaseClient.query.scrapeJob.findFirst({
+        where: eq(schema.scrapeJob.id, id),
+        with: { logs: true },
+      }),
+  }
+}
+
+describe('checkpointed playlist dispatch', () => {
+  it('preserves one row, progress and the first start across queue invocations', async () => {
+    const jobs = await import('@/services/jobs')
+    const { id, stored } = await playlistRun()
+    const progress = { pagesRead: 2, totalPages: 4 }
+    runPlaylist
+      .mockImplementationOnce(async (context) => {
+        const checkpoint = await context.checkpoint(async (tx) => {
+          await jobs.logJob(id, 'info', 'Saved a fixture checkpoint', {}, tx)
+          return progress
+        }, progress)
+        expect(checkpoint).toEqual(progress)
+        return { outcome: 'continue' }
+      })
+      .mockResolvedValueOnce({
+        outcome: 'complete',
+        message: 'Fixture finished',
+      })
+    const control = {
+      canContinue: async () => true,
+      activeUntil: async () => Date.now() + 60_000,
+      recordOutcome: vi.fn(),
+    }
+
+    await jobs.processQueuedJobById(id, 'spotify', control)
+    const first = await stored()
+    expect(first).toMatchObject({
+      id,
+      status: 'queued',
+      finishedAt: null,
+      options: { progress },
+    })
+    expect(first?.startedAt).toBeInstanceOf(Date)
+    expect(first?.logs.map((log) => log.message)).toContain(
+      'Saved a fixture checkpoint',
+    )
+    expect(control.recordOutcome).not.toHaveBeenCalled()
+
+    await jobs.processQueuedJobById(id, 'spotify', control)
+    await jobs.processQueuedJobById(id, 'spotify', control)
+    const finished = await stored()
+    expect(finished).toMatchObject({
+      id,
+      status: 'succeeded',
+      startedAt: first?.startedAt,
+      options: { progress },
+    })
+    expect(finished?.finishedAt).toBeInstanceOf(Date)
+    expect(
+      finished?.logs.filter((log) => log.message === 'Started job for spotify'),
+    ).toHaveLength(1)
+    expect(await databaseClient.select().from(schema.scrapeJob)).toHaveLength(1)
+    expect(runPlaylist).toHaveBeenCalledTimes(2)
+    expect(control.recordOutcome).toHaveBeenCalledExactlyOnceWith('success')
+  })
+
+  it('drains a checkpointed continuation through the local dispatcher', async () => {
+    const jobs = await import('@/services/jobs')
+    const { stored } = await playlistRun()
+    runPlaylist
+      .mockResolvedValueOnce({ outcome: 'continue' })
+      .mockResolvedValueOnce({
+        outcome: 'complete',
+        message: 'Fixture finished',
+      })
+    await jobs.processQueuedJobs()
+    expect(await stored()).toMatchObject({ status: 'succeeded' })
+    expect(runPlaylist).toHaveBeenCalledTimes(2)
+    expect(network).not.toHaveBeenCalled()
+  })
+
+  it('records upstream success on a download and preserves it during local continuation and completion', async () => {
+    const jobs = await import('@/services/jobs')
+    const { id, stored } = await playlistRun()
+    runPlaylist
+      .mockResolvedValueOnce({ outcome: 'continue', noProviderRequests: false })
+      .mockResolvedValueOnce({ outcome: 'continue' })
+      .mockResolvedValueOnce({
+        outcome: 'complete',
+        message: 'Saved',
+        noProviderRequests: true,
+      })
+    const control = {
+      canContinue: async () => true,
+      activeUntil: async () => Date.now() + 60_000,
+      recordOutcome: vi.fn(),
+    }
+    await jobs.processQueuedJobById(id, 'spotify', control)
+    expect(control.recordOutcome).toHaveBeenCalledExactlyOnceWith('success')
+    await jobs.processQueuedJobById(id, 'spotify', control)
+    await jobs.processQueuedJobById(id, 'spotify', control)
+    expect((await stored())?.status).toBe('succeeded')
+    expect(control.recordOutcome).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves user cancellation after the checkpoint commits', async () => {
+    const jobs = await import('@/services/jobs')
+    const { id, stored } = await playlistRun()
+    const progress = { pagesRead: 2, totalPages: 4 }
+    runPlaylist.mockImplementationOnce(async (context) => {
+      await context.checkpoint(async () => {}, progress)
+      await jobs.bulkCancelJobs({ jobIds: [id], confirmRunning: true }, null)
+      return { outcome: 'continue' }
+    })
+    const control = { canContinue: async () => true, recordOutcome: vi.fn() }
+    await jobs.processQueuedJobById(id, 'spotify', control)
+    await jobs.processQueuedJobById(id, 'spotify', control)
+    expect(await stored()).toMatchObject({
+      status: 'cancelled',
+      options: { progress },
+    })
+    expect(control.recordOutcome).not.toHaveBeenCalled()
+    expect(runPlaylist).toHaveBeenCalledOnce()
+  })
+
+  it('leaves a provider failure terminal even after committing a checkpoint', async () => {
+    const jobs = await import('@/services/jobs')
+    const { id, stored } = await playlistRun()
+    const progress = { pagesRead: 2, totalPages: 4 }
+    runPlaylist.mockImplementationOnce(async (context) => {
+      await context.checkpoint(async () => {}, progress)
+      return { outcome: 'failed', error: new Error('Fixture provider failed') }
+    })
+    const control = { canContinue: async () => true, recordOutcome: vi.fn() }
+    await jobs.processQueuedJobById(id, 'spotify', control)
+    await jobs.processQueuedJobById(id, 'spotify', control)
+    expect(await stored()).toMatchObject({
+      status: 'failed',
+      options: { progress },
+    })
+    expect(control.recordOutcome).toHaveBeenCalledExactlyOnceWith('failure')
+    expect(runPlaylist).toHaveBeenCalledOnce()
+  })
+
+  it('rolls back writes if the hosted slot expires inside the checkpoint', async () => {
+    const jobs = await import('@/services/jobs')
+    const { id, stored } = await playlistRun()
+    const deadline = Date.now() + 60_000
+    const clock = vi.spyOn(Date, 'now')
+    runPlaylist.mockImplementationOnce(async (context) => {
+      await context.checkpoint(
+        async (tx) => {
+          await jobs.logJob(id, 'info', 'Expired fixture checkpoint', {}, tx)
+          clock.mockReturnValue(deadline)
+        },
+        { pagesRead: 2, totalPages: 4 },
+      )
+      return { outcome: 'continue' }
+    })
+    const control = {
+      canContinue: async () => true,
+      activeUntil: async () => deadline,
+      recordOutcome: vi.fn(),
+    }
+    try {
+      await expect(
+        jobs.processQueuedJobById(id, 'spotify', control),
+      ).rejects.toThrow('Job dispatch ownership has ended')
+    } finally {
+      clock.mockRestore()
+    }
+    const job = await stored()
+    expect(job?.status).toBe('running')
+    expect(job?.options.progress).toBeUndefined()
+    expect(job?.logs.map((log) => log.message)).not.toContain(
+      'Expired fixture checkpoint',
+    )
+    expect(control.recordOutcome).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { outcome: 'stopped' },
+    { outcome: 'failed', error: new Error('Stale provider failure') },
+    { outcome: 'complete', message: 'Stale success' },
+  ] satisfies TaskJobResult[])(
+    'fences a stale $outcome after a new slot reclaims the same job',
+    async (staleResult) => {
+      const { listCloudQueuedJobIds, recoverCloudJobById } =
+        await import('@/services/cloud-job-store')
+      const { consumeCloudJobMessage } =
+        await import('@/services/cloud-job-queue')
+      const { id, stored } = await playlistRun()
+      let state: CloudJobCoordinatorState | undefined
+      let now = Date.now()
+      const messages: CloudJobMessage[] = []
+      const recover = vi.fn(recoverCloudJobById)
+      const coordinator = new CloudJobCoordinator({
+        storage: {
+          load: async () => structuredClone(state),
+          save: async (next) => {
+            state = structuredClone(next)
+          },
+        },
+        send: async (message) => {
+          messages.push(message)
+        },
+        policy: async () => ({
+          maxConcurrent: 1,
+          blocked: false,
+          wakeAt: null,
+        }),
+        queued: listCloudQueuedJobIds,
+        recover,
+        now: () => now,
+      })
+      const outcomes = vi.spyOn(coordinator, 'recordOutcome')
+      const control = { getByName: () => coordinator }
+      let releaseOld = () => {}
+      let releaseNew = () => {}
+      const oldFinishes = new Promise<void>((resolve) => {
+        releaseOld = resolve
+      })
+      const newFinishes = new Promise<void>((resolve) => {
+        releaseNew = resolve
+      })
+      runPlaylist
+        .mockImplementationOnce(async () => {
+          await oldFinishes
+          return staleResult
+        })
+        .mockImplementationOnce(async () => {
+          await newFinishes
+          return { outcome: 'complete', message: 'Current delivery finished' }
+        })
+      await coordinator.setPaused('spotify', false, [id])
+      await coordinator.alarm()
+      const oldBody = messages.shift()
+      if (!oldBody) throw new Error('Expected an original dispatch')
+      const oldDelivery = { body: oldBody, ack: vi.fn(), retry: vi.fn() }
+      const oldRun = consumeCloudJobMessage(oldDelivery, control)
+      let newRun: Promise<void> | undefined
+      try {
+        await vi.waitFor(() => expect(runPlaylist).toHaveBeenCalledOnce())
+        // Inject a committed requeue whose original invocation has not yet
+        // received its result, then allow recovery to re-offer the job.
+        await databaseClient
+          .update(schema.scrapeJob)
+          .set({ status: 'queued' })
+          .where(eq(schema.scrapeJob.id, id))
+        now += CLOUD_JOB_LEASE_MS
+        await coordinator.alarm()
+        const newBody = messages.shift()
+        if (!newBody) throw new Error('Expected a replacement dispatch')
+        expect(newBody.jobId).toBe(oldBody.jobId)
+        expect(newBody.token).not.toBe(oldBody.token)
+        const newDelivery = { body: newBody, ack: vi.fn(), retry: vi.fn() }
+        newRun = consumeCloudJobMessage(newDelivery, control)
+        await vi.waitFor(() => expect(runPlaylist).toHaveBeenCalledTimes(2))
+        const current = await stored()
+        expect(current).toMatchObject({ status: 'running' })
+
+        releaseOld()
+        await oldRun
+        expect(oldDelivery.ack).toHaveBeenCalledOnce()
+        expect(oldDelivery.retry).not.toHaveBeenCalled()
+        expect(await stored()).toEqual(current)
+        expect(recover).toHaveBeenCalledExactlyOnceWith(id, 'spotify')
+        expect(outcomes).not.toHaveBeenCalled()
+
+        releaseNew()
+        await newRun
+        expect(await stored()).toMatchObject({ status: 'succeeded' })
+        expect(outcomes).toHaveBeenCalledExactlyOnceWith(newBody, 'success')
+      } finally {
+        releaseOld()
+        releaseNew()
+        await Promise.all([oldRun, newRun])
+      }
+    },
+  )
+
+  it('passes a control error returned by a task through to the dispatcher', async () => {
+    const jobs = await import('@/services/jobs')
+    const { id, stored } = await playlistRun()
+    const error = new jobs.JobExecutionControlError('Fixture dispatch failed')
+    runPlaylist.mockResolvedValueOnce({ outcome: 'failed', error })
+    const control = { canContinue: async () => true, recordOutcome: vi.fn() }
+    await expect(
+      jobs.processQueuedJobById(id, 'spotify', control),
+    ).rejects.toBe(error)
+    expect(await stored()).toMatchObject({
+      status: 'running',
+      errorMessage: null,
+      finishedAt: null,
+    })
+    expect(control.recordOutcome).not.toHaveBeenCalled()
+  })
+})
 
 async function createFixtureJobs(
   count = 6,

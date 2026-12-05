@@ -329,10 +329,10 @@ import {
 
 let workerRunning = false
 
-type JobTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+export type JobTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
-// Original IDs never run again: retries always create a new job. The row lock
-// fences every worker write against cancellation, including provider persistence.
+// The row lock fences worker writes against cancellation, including provider
+// persistence. Explicit retries create a new job ID.
 export async function withRunningJob(
   jobId: string,
   write: (
@@ -375,14 +375,14 @@ export type JobActivityProgress = {
   unit?: string
 }
 
-function jobActivityWriter(jobId: string) {
+function jobActivityWriter(jobId: string, withJob = withRunningJob) {
   // The current count is saved as work advances. Persist milestone log rows
   // at most twice per minute per stage, except when the full count is reached.
   let lastMilestoneAt = 0
   let activeStage: string | undefined
   const activity = async (stage: string, progress?: JobActivityProgress) => {
     let stageEvent: Parameters<typeof writeRequestLog>[0] | undefined
-    await withRunningJob(
+    await withJob(
       jobId,
       async (tx, job) => {
         const now = new Date()
@@ -588,6 +588,7 @@ async function nextQueuedJob(
 type ProviderExecution = {
   failures: number
   stopped: boolean
+  ownsWorker?: () => boolean
   /** Set for a job run in the request: how long a request waits for a slot. */
   maxSlotWaitMs?: number
   /** When a job run in the request stopped at a cooldown or a busy slot. */
@@ -638,13 +639,39 @@ function providerSafetyRefusal(
 
 export interface QueuedJobExecution {
   canContinue(): Promise<boolean>
+  activeUntil?(): Promise<number | null>
   recordOutcome(outcome: CloudJobOutcome): Promise<void>
 }
 
-class JobExecutionControlError extends Error {}
+export class JobExecutionControlError extends Error {}
+
+async function getDispatchDeadline(control?: QueuedJobExecution) {
+  if (!control) return Infinity
+  try {
+    if (control.activeUntil) return await control.activeUntil()
+    return (await control.canContinue()) ? Infinity : null
+  } catch (cause) {
+    throw new JobExecutionControlError('Cloud job ownership check failed', {
+      cause,
+    })
+  }
+}
+
+function assertDispatchLease(
+  deadline: number | null,
+  execution: ProviderExecution,
+) {
+  if (
+    deadline === null ||
+    Date.now() >= deadline ||
+    execution.ownsWorker?.() === false
+  ) {
+    throw new JobExecutionControlError('Job dispatch ownership has ended')
+  }
+}
 
 // The Queue/DO owns the provider slot; the conditional Postgres transition is
-// still the sole authority to execute an original job ID at most once.
+// still the sole authority to execute a queued job or one of its continuations.
 export async function processQueuedJobById(
   jobId: string,
   provider: string,
@@ -673,6 +700,7 @@ export async function processQueuedJobById(
 
 export async function processQueuedJobs(
   shouldDispatch: () => boolean = () => true,
+  ownsWorker: () => boolean = () => true,
 ): Promise<void> {
   if (workerRunning) return
   workerRunning = true
@@ -729,6 +757,7 @@ export async function processQueuedJobs(
         const execution = providers.get(nextJob.provider) ?? {
           failures: 0,
           stopped: false,
+          ownsWorker,
         }
         if (!shouldDispatch()) break
         providers.set(nextJob.provider, execution)
@@ -777,6 +806,32 @@ async function processJob(
   execution: ProviderExecution,
   control?: QueuedJobExecution,
 ): Promise<void> {
+  const task = getJobTask(nextJob.options)
+  if (task !== null && taskJobs.get(task)?.continueSameJob) {
+    const deadline = await getDispatchDeadline(control)
+    const claimed = await db.transaction(async (tx) => {
+      const [job] = await tx
+        .select()
+        .from(scrapeJob)
+        .where(eq(scrapeJob.id, nextJob.id))
+        .for('update')
+      if (job?.status !== 'queued') return
+      assertDispatchLease(deadline, execution)
+      const now = new Date()
+      await tx
+        .update(scrapeJob)
+        .set({
+          status: 'running',
+          startedAt: job.startedAt ?? now,
+          updatedAt: now,
+        })
+        .where(eq(scrapeJob.id, nextJob.id))
+      assertDispatchLease(deadline, execution)
+      return { ...job, items: nextJob.items }
+    })
+    if (claimed) await runClaimedJob(claimed, plugin, execution, control)
+    return
+  }
   const [claimed] = await db
     .update(scrapeJob)
     .set({
@@ -1671,13 +1726,16 @@ async function runClaimedJob(
 
 // Task work has a provider and a task name instead of a media item.
 // It still runs through the provider's dispatcher, cooldowns and cancellation.
-export type TaskJobResult = LastfmSyncJobResult & {
+export type TaskJobResult = (
+  | LastfmSyncJobResult
+  | { outcome: 'continue'; message?: string }
+) & {
   failureClassification?: 'not-found' | 'ambiguous'
   metadata?: Record<string, JsonValue>
   options?: Record<string, JsonValue>
   /** The scope a continuation job needs to resume its own checkpoint. */
   nextOptions?: Record<string, JsonValue>
-  /** A completed check with no upstream calls must preserve provider failure tracking. */
+  /** Local completion preserves provider failures. A live continuation explicitly passes false. */
   noProviderRequests?: boolean
   /** Reason shown when the task stops itself. */
   stoppedMessage?: string
@@ -1694,12 +1752,19 @@ export interface TaskJobContext extends LastfmSyncJobContext {
   maxSlotWaitMs?: number
   /** Records how far the job has read, in `options.progress`. */
   progress(progress: JobProgress): Promise<void>
+  /** Saves a checkpoint and optional progress under the running job's lock. */
+  checkpoint<T>(
+    write: (tx: JobTransaction) => Promise<T>,
+    progress?: JobProgress,
+  ): Promise<T>
   activity(stage: string, progress?: JobActivityProgress): Promise<void>
 }
 
 type TaskJobDefinition = {
   provider: string | ((options: Record<string, JsonValue>) => string | null)
   runsInRequest?: boolean
+  /** Checkpointed work returns to the queue under its original job ID. */
+  continueSameJob?: boolean
   /**
    * Reads and writes only the app's own database and sends no provider
    * request, so a halt or cooldown of its provider does not refuse it.
@@ -1923,6 +1988,7 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     SPOTIFY_PLAYLIST_IMPORT_TASK,
     {
       provider: 'spotify',
+      continueSameJob: true,
       prepare: prepareSpotifyPlaylistImport,
       run: runSpotifyPlaylistImport,
     },
@@ -2629,7 +2695,27 @@ async function processTaskJob(
   execution: ProviderExecution,
   control?: QueuedJobExecution,
 ): Promise<void> {
-  const { activity, activeStage } = jobActivityWriter(nextJob.id)
+  const definition = taskJobs.get(task)
+  const sameJob = definition?.continueSameJob === true
+  const withOwnedJob: typeof withRunningJob = async (jobId, write, lock) => {
+    // Recovery can be holding the dispatcher lock while waiting for this row.
+    // Read this delivery's lease first, then check it around writes under the row lock.
+    const deadline = await getDispatchDeadline(control)
+    return withRunningJob(
+      jobId,
+      async (tx, job) => {
+        assertDispatchLease(deadline, execution)
+        await write(tx, job)
+        assertDispatchLease(deadline, execution)
+      },
+      lock,
+    )
+  }
+  const withCurrentJob = sameJob ? withOwnedJob : withRunningJob
+  const { activity, activeStage } = jobActivityWriter(
+    nextJob.id,
+    withCurrentJob,
+  )
   const finish = async (
     status: 'succeeded' | 'failed' | 'cancelled',
     level: 'info' | 'warn' | 'error',
@@ -2638,7 +2724,7 @@ async function processTaskJob(
     write?: (tx: JobTransaction) => Promise<void>,
     measurePersistence = false,
   ) => {
-    const saved = await withRunningJob(nextJob.id, async (tx, job) => {
+    const saved = await withCurrentJob(nextJob.id, async (tx, job) => {
       const finishedAt = new Date()
       const resultMetadata = { ...metadata, ...retryResponseLogData() }
       await tx
@@ -2690,7 +2776,6 @@ async function processTaskJob(
     return saved
   }
 
-  const definition = taskJobs.get(task)
   if (
     !definition ||
     !plugin ||
@@ -2700,9 +2785,10 @@ async function processTaskJob(
     await finish('failed', 'error', 'No handler is loaded for this job task.')
     return
   }
-  await withRunningJob(nextJob.id, (tx) =>
-    logJob(nextJob.id, 'info', `Started job for ${nextJob.provider}`, {}, tx),
-  )
+  if (!sameJob || nextJob.startedAt === null)
+    await withCurrentJob(nextJob.id, (tx) =>
+      logJob(nextJob.id, 'info', `Started job for ${nextJob.provider}`, {}, tx),
+    )
   const stoppedMessage =
     'Stopped to protect provider limits. No retry scheduled.'
   const assertActive = async () => {
@@ -2711,8 +2797,11 @@ async function processTaskJob(
       columns: { status: true },
     })
     if (job?.status !== 'running') throw new Error('Job is no longer running')
-    if (execution.stopped) throw new Error(stoppedMessage)
-    if (!control) return
+    if (sameJob)
+      assertDispatchLease(await getDispatchDeadline(control), execution)
+    if (execution.stopped || execution.ownsWorker?.() === false)
+      throw new Error(stoppedMessage)
+    if (sameJob || !control) return
     let active: boolean
     try {
       active = await control.canContinue()
@@ -2726,6 +2815,31 @@ async function processTaskJob(
       throw new Error(stoppedMessage)
     }
   }
+  const saveProgress = async (tx: JobTransaction, progress: JobProgress) => {
+    const value = JSON.stringify({
+      progress: JobProgressSchema.parse(progress),
+    })
+    await tx
+      .update(scrapeJob)
+      .set({
+        options: sql`${scrapeJob.options} || ${value}::jsonb`,
+        updatedAt: new Date(),
+      })
+      .where(eq(scrapeJob.id, nextJob.id))
+  }
+  const checkpoint = async <T>(
+    write: (tx: JobTransaction) => Promise<T>,
+    progress?: JobProgress,
+  ): Promise<T> => {
+    let saved: { value: T } | undefined
+    await withOwnedJob(nextJob.id, async (tx) => {
+      if (execution.stopped) throw new Error(stoppedMessage)
+      saved = { value: await write(tx) }
+      if (progress) await saveProgress(tx, progress)
+    })
+    if (!saved) throw new Error('Job is no longer running')
+    return saved.value
+  }
 
   let handlerThrew = false
   const result = await definition
@@ -2733,6 +2847,7 @@ async function processTaskJob(
       {
         jobId: nextJob.id,
         requestedByUserId: nextJob.requestedByUserId,
+        checkpoint,
         ...(execution.maxSlotWaitMs === undefined
           ? {}
           : { maxSlotWaitMs: execution.maxSlotWaitMs }),
@@ -2748,23 +2863,12 @@ async function processTaskJob(
           }
         },
         log: async (level, message) => {
-          await withRunningJob(nextJob.id, (tx) =>
+          await withCurrentJob(nextJob.id, (tx) =>
             logJob(nextJob.id, level, message, {}, tx),
           )
         },
         progress: async (progress) => {
-          const value = JSON.stringify({
-            progress: JobProgressSchema.parse(progress),
-          })
-          await withRunningJob(nextJob.id, async (tx) => {
-            await tx
-              .update(scrapeJob)
-              .set({
-                options: sql`${scrapeJob.options} || ${value}::jsonb`,
-                updatedAt: new Date(),
-              })
-              .where(eq(scrapeJob.id, nextJob.id))
-          })
+          await withCurrentJob(nextJob.id, (tx) => saveProgress(tx, progress))
         },
       },
       nextJob.options,
@@ -2843,6 +2947,7 @@ async function processTaskJob(
       await control?.recordOutcome(execution.stopped ? 'stopped' : 'failure')
   }
   if (result.outcome === 'failed') {
+    if (result.error instanceof JobExecutionControlError) throw result.error
     await fail(
       result.error,
       result.metadata,
@@ -2851,13 +2956,32 @@ async function processTaskJob(
     )
     return
   }
+  if (result.outcome === 'continue' && sameJob) {
+    if (execution.stopped) {
+      await finish('cancelled', 'warn', stoppedMessage)
+      return
+    }
+    const queued = await withOwnedJob(nextJob.id, async (tx) => {
+      await tx
+        .update(scrapeJob)
+        .set({ status: 'queued', updatedAt: new Date() })
+        .where(eq(scrapeJob.id, nextJob.id))
+    })
+    if (queued && result.noProviderRequests === false) {
+      execution.failures = 0
+      await control?.recordOutcome('success')
+    }
+    // The hosted slot finish wakes the coordinator. The local dispatcher
+    // refills its active set after this invocation returns.
+    return
+  }
 
   let continued = false
   if (result.persist) await activity('Saving job results')
   const saved = await finish(
     'succeeded',
     'info',
-    result.message,
+    result.message ?? 'Queued the next job to continue.',
     result.metadata ?? {},
     async (tx) => {
       if (result.options)
@@ -2887,6 +3011,7 @@ async function processTaskJob(
     },
     result.persist !== undefined,
   ).catch(async (error: unknown) => {
+    if (error instanceof JobExecutionControlError) throw error
     if (!result.persist) throw error
     await fail(
       error instanceof PinnedSeriesWriteConflict
@@ -4083,7 +4208,7 @@ async function cancelActiveJobsInTransaction(
   if (!jobIds.length) return
   const reason =
     status === 'queued'
-      ? 'Cancelled by user before execution. No requests scheduled.'
+      ? 'Cancelled by user. No further requests scheduled.'
       : 'Cancelled by user. In-flight results will be discarded.'
   const now = new Date()
   const cancelled = await tx

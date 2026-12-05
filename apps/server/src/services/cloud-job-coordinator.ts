@@ -215,20 +215,23 @@ export class CloudJobCoordinator {
     })
   }
 
-  isActive(input: CloudJobMessage): Promise<boolean> {
+  async isActive(input: CloudJobMessage): Promise<boolean> {
+    return (await this.activeUntil(input)) !== null
+  }
+
+  activeUntil(input: CloudJobMessage): Promise<number | null> {
     return this.exclusive(async () => {
       const message = CloudJobMessageSchema.parse(input)
       const state = await this.state(message.provider)
+      if (!state || state.stopped) return null
       return (
-        state !== null &&
-        !state.stopped &&
-        state.slots.some(
+        state.slots.find(
           (slot) =>
             slot.token === message.token &&
             slot.jobId === message.jobId &&
             slot.phase === 'running' &&
             slot.expiresAt > this.now(),
-        )
+        )?.expiresAt ?? null
       )
     })
   }
@@ -259,7 +262,7 @@ export class CloudJobCoordinator {
     })
   }
 
-  finish(input: CloudJobMessage): Promise<void> {
+  finish(input: CloudJobMessage, interrupted = false): Promise<void> {
     return this.exclusive(async () => {
       const message = CloudJobMessageSchema.parse(input)
       const state = await this.state(message.provider)
@@ -269,6 +272,10 @@ export class CloudJobCoordinator {
           entry.token === message.token && entry.jobId === message.jobId,
       )
       if (!slot || slot.phase !== 'running') return
+      // Recovery must belong to this exact slot. An old delivery's error
+      // must not close a newer slice that already reclaimed the same job ID.
+      if (interrupted)
+        await this.dependencies.recover(slot.jobId, state.provider)
       state.slots = state.slots.filter((entry) => entry !== slot)
       await this.save(state, this.now() + 1)
     })

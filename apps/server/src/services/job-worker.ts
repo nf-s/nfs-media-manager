@@ -256,7 +256,10 @@ export async function startJobWorker({
         })
       }
     }
-    processing = processQueuedJobs(() => !stopping)
+    processing = processQueuedJobs(
+      () => !stopping,
+      () => !failed,
+    )
       .catch(fatal)
       .finally(() => {
         processing = undefined

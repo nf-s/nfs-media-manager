@@ -227,6 +227,8 @@ const evidence = new WeakMap<CatalogMedia, CoreMatch>()
 export const discoveryCoreEvidence = (media: CatalogMedia) =>
   evidence.get(media)
 const inferredOwners = new WeakMap<CatalogMedia, string>()
+export const discoveryCoreTarget = (media: CatalogMedia) =>
+  inferredOwners.get(media)
 const conflicts = new WeakSet<CatalogMedia>()
 export const discoveryCoreBlocked = (media: CatalogMedia) =>
   conflicts.has(media)

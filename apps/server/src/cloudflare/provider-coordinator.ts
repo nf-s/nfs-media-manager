@@ -90,9 +90,13 @@ export class ProviderCoordinator extends DurableObject<CloudflareBindings> {
     return this.coordinator.begin(message)
   }
 
-  isActive(message: CloudJobMessage): Promise<boolean> {
-    if (!env.SCRAPING_ENABLED) return Promise.resolve(false)
-    return this.coordinator.isActive(message)
+  activeUntil(message: CloudJobMessage): Promise<number | null> {
+    if (!env.SCRAPING_ENABLED) return Promise.resolve(null)
+    return this.coordinator.activeUntil(message)
+  }
+
+  async isActive(message: CloudJobMessage): Promise<boolean> {
+    return (await this.activeUntil(message)) !== null
   }
 
   recordOutcome(
@@ -102,8 +106,10 @@ export class ProviderCoordinator extends DurableObject<CloudflareBindings> {
     return this.coordinator.recordOutcome(message, outcome)
   }
 
-  finish(message: CloudJobMessage): Promise<void> {
-    return this.coordinator.finish(message)
+  finish(message: CloudJobMessage, interrupted = false): Promise<void> {
+    return interrupted
+      ? withCloudDatabase(() => this.coordinator.finish(message, true))
+      : this.coordinator.finish(message)
   }
 
   alarm(): Promise<void> {

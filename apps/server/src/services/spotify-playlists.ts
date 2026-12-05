@@ -1,5 +1,5 @@
 import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
-import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import { EnrichmentResultSchema } from '@repo/schemas/job'
@@ -14,53 +14,47 @@ import {
 } from '@repo/schemas/tracks'
 import { db } from '@/lib/db'
 import { baseTitleKey } from '@/lib/lastfm-album-matching'
+import { createStableId } from '@/lib/media-utils'
 import {
-  createStableId,
-  parseOptionalDate,
-  slugifyParts,
-} from '@/lib/media-utils'
-import {
-  SpotifyIdSchema,
-  SpotifyPlaylistSchema,
   SpotifyTrackEntriesPageSchema,
   normalizeSpotifyTrackEntry,
-  spotifyArtworkUrl,
   spotifyJson,
-  spotifyTrackMention,
   type SpotifyLibraryTrack,
   type SpotifyRequest,
 } from '@/lib/spotify-api'
-import {
-  libraryTrack,
-  catalogObservation,
-  mediaItem,
-  playlist,
-  playlistItem,
-} from '@/schemas/db'
+import { libraryTrack, mediaItem, playlist } from '@/schemas/db'
 import {
   spotifyTrackBilling,
   replaceSpotifyArtistCredits,
 } from './spotify-artist-credits'
+import { resolveCatalogReferences } from './catalog-discoveries'
 import {
-  observeCatalogOccurrence,
-  resolveCatalogReferences,
-} from './catalog-discoveries'
-import {
-  discoveryCoreBasis,
   discoveryCoreBlocked,
-  markCoreSpotifyProjections,
-  recordDiscoveryCoreMatch,
   resolveSpotifyRecordingGaps,
 } from './catalog-core-discoveries'
 import { latestCatalogResponseId } from './music-catalog-observations'
-import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
-import { getLastfmAccount } from './lastfm-scrobbles'
-import { loadPlaylistSummaries } from './playlist-directory'
 import {
-  lockLibraryTrackWrites,
-  removeOrphanTracks,
-} from './album-library-tracks'
-import { spotifyOperation, spotifyPlaylistToken } from './spotify-oauth'
+  createTaskJob,
+  JobExecutionControlError,
+  type TaskJobContext,
+  type TaskJobResult,
+} from './jobs'
+import { advanceSpotifyPlaylistImportWrites } from './spotify-playlist-import-writes'
+import { advanceSpotifyPlaylistLinks } from './spotify-playlist-links'
+import { loadPlaylistSummaries } from './playlist-directory'
+import { lockLibraryTrackWrites } from './album-library-tracks'
+import {
+  LikedTargetSchema,
+  PlaylistImportOptionsSchema as OptionsSchema,
+  PlaylistTargetSchema,
+  TargetSchema,
+  pagesFor,
+  prepareSpotifyPlaylistPages,
+  spotifyPlaylistOccurrences,
+  spotifyPlaylistOverLimit as overLimit,
+  type PlaylistPage,
+  type PlaylistTarget,
+} from './spotify-playlist-pages'
 import {
   LIKED_SONGS_KEY,
   LIKED_SONGS_NAME,
@@ -68,54 +62,26 @@ import {
   PLAYLIST_KEY_PREFIX,
   latestSpotifyJobs,
   playlistGroupKey,
-  playlistUrl,
   readSpotifyPlaylistListing,
   refused,
   requirePlaylistAccess,
   storedSummary,
 } from './spotify-playlist-state'
-import { recordTrackIsrcs } from './track-isrcs'
-import { refreshTrackLinks } from './track-links'
-import { observeSpotifyPlaylistPageBatch } from './spotify-playlist-observations'
 
 const WRITE_BATCH = 500
-const StoredSpotifyArtistCreditsSchema = z.array(
-  z.object({ id: SpotifyIdSchema, name: z.string() }),
-)
-const StoredSpotifyArtistBillingSchema = z.array(
-  z.object({ id: SpotifyIdSchema.optional(), name: z.string() }),
-)
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
-const PlaylistTargetSchema = z.object({
-  source: z.literal('spotify'),
-  spotifyId: SpotifyIdSchema,
-  name: z.string().min(1).max(500),
-  ownerName: z.string().nullable(),
-  description: z.string().nullable(),
-  artworkUrl: z.string().url().nullable(),
-  snapshotId: z.string().nullable(),
-  observeOnly: z.boolean().optional(),
-})
-const LikedTargetSchema = z.object({ source: z.literal('spotify-liked') })
-const TargetSchema = z.discriminatedUnion('source', [
-  PlaylistTargetSchema,
-  LikedTargetSchema,
-])
-const Queued = { userId: z.string().min(1), groupKey: z.string().min(1) }
-const OptionsSchema = z.discriminatedUnion('source', [
-  PlaylistTargetSchema.extend(Queued),
-  LikedTargetSchema.extend(Queued),
-])
-export type PlaylistTarget = z.infer<typeof TargetSchema>
+export type { PlaylistTarget, PlaylistPage } from './spotify-playlist-pages'
+export {
+  markPlaylistNotEditable,
+  pagesFor,
+  readSpotifyPlaylist,
+  spotifyPlaylistOccurrences,
+} from './spotify-playlist-pages'
 
 const groupKey = (target: PlaylistTarget) =>
   playlistGroupKey(target.source === 'spotify' ? target.spotifyId : null)
-
-/** Pages Spotify returns for a list of `total` entries; an empty list is one page. */
-export const pagesFor = (total: number) =>
-  Math.max(1, Math.ceil(total / SPOTIFY_PLAYLIST_PAGE_SIZE))
 
 /**
  * The import target of a stored playlist, for an import the app queues
@@ -181,8 +147,15 @@ export async function prepareSpotifyPlaylistImport(
 ) {
   if (!userId) throw refused('Sign in to import Spotify playlists.')
   const target = TargetSchema.parse(input)
-  await requirePlaylistAccess(userId)
-  return { ...target, userId, groupKey: groupKey(target) }
+  const savedPagesOnly =
+    target.source === 'spotify' && input.savedPagesOnly === true
+  if (!savedPagesOnly) await requirePlaylistAccess(userId)
+  return {
+    ...target,
+    userId,
+    groupKey: groupKey(target),
+    ...(savedPagesOnly ? { savedPagesOnly: true } : {}),
+  }
 }
 
 /**
@@ -238,77 +211,13 @@ export async function queueSpotifyPlaylistImports(
   })
 }
 
-/** Marks a playlist the account can no longer change or read. */
-export async function markPlaylistNotEditable(spotifyId: string) {
-  await db
-    .update(playlist)
-    .set({ spotifyEditable: false })
-    .where(eq(playlist.spotifyId, spotifyId))
-}
-
-/**
- * Reads a playlist's details. Spotify includes its items only for a playlist
- * the account owns or collaborates on, so their absence means the contents
- * must not be requested.
- */
-export async function readSpotifyPlaylist(
-  request: SpotifyRequest,
-  token: string,
-  spotifyId: string,
-) {
-  const data = SpotifyPlaylistSchema.parse(
-    await spotifyJson(request, token, `playlists/${spotifyId}`),
-  )
-  if (data.id !== spotifyId) throw refused('Spotify returned another playlist.')
-  return {
-    name: data.name.trim().slice(0, 500) || 'Untitled playlist',
-    ownerName: data.owner?.display_name?.trim() || null,
-    description: data.description?.trim() || null,
-    artworkUrl: spotifyArtworkUrl(data.images),
-    snapshotId: data.snapshot_id ?? null,
-    readable: data.items !== undefined,
-    total: data.items?.total ?? 0,
-  }
-}
-
-type PlaylistOccurrence = { position: number } & (
-  | { track: SpotifyLibraryTrack; mention?: never }
-  | {
-      track?: never
-      mention: NonNullable<ReturnType<typeof spotifyTrackMention>>
-    }
-)
-export type PlaylistPage = {
-  page: number
-  total: number
-  responseId?: string
-  entries: PlaylistOccurrence[]
-}
 type Fetched = {
   entries: SpotifyLibraryTrack[]
   skipped: number
   pages: PlaylistPage[]
 }
 
-export function spotifyPlaylistOccurrences(
-  items: z.infer<typeof SpotifyTrackEntriesPageSchema>['items'],
-  offset: number,
-) {
-  return items.flatMap((entry, index): PlaylistOccurrence[] => {
-    const position = offset + index + 1
-    const normalized = normalizeSpotifyTrackEntry(entry)
-    if (normalized.track) return [{ position, track: normalized.track }]
-    const mention = spotifyTrackMention(entry)
-    return mention ? [{ position, mention }] : []
-  })
-}
-
 export { observeSpotifyPlaylistPage } from './spotify-playlist-observations'
-
-const overLimit = (action: string) =>
-  refused(
-    `The playlist has more than ${SPOTIFY_PLAYLIST_ITEM_LIMIT.toLocaleString('en')} tracks, which is more than one import reads. ${action}`,
-  )
 
 /**
  * Reads every entry of a playlist or of the saved tracks in pages of 50,
@@ -409,185 +318,6 @@ export async function readSpotifyTrackEntries(
     skipped: skipped + invalid,
     pages: observations,
   }
-}
-
-type Imported =
-  | { unchanged: true; spotifyId: string; admitTracks: boolean }
-  | ({ unchanged: false; target: PlaylistTarget } & Fetched)
-
-/**
- * Asks Spotify for a playlist's current version first, so an unchanged
- * playlist costs one request and a playlist the account can no longer read
- * is never requested.
- */
-async function fetchTracks(
-  context: TaskJobContext,
-  options: z.infer<typeof OptionsSchema>,
-): Promise<Imported | null> {
-  return spotifyOperation(async (request) => {
-    const token = await spotifyPlaylistToken(options.userId, request)
-    if (options.source === 'spotify-liked') {
-      const fetched = await readSpotifyTrackEntries(
-        context,
-        request,
-        token,
-        'me/tracks',
-        null,
-      )
-      return fetched && { unchanged: false, target: options, ...fetched }
-    }
-    const current = await readSpotifyPlaylist(request, token, options.spotifyId)
-    if (!current.readable) {
-      await markPlaylistNotEditable(options.spotifyId)
-      throw refused(NOT_IMPORTABLE)
-    }
-    const [stored] = await db
-      .select({ snapshotId: playlist.snapshotId })
-      .from(playlist)
-      .where(eq(playlist.spotifyId, options.spotifyId))
-    if (stored?.snapshotId && stored.snapshotId === current.snapshotId)
-      return {
-        unchanged: true,
-        spotifyId: options.spotifyId,
-        admitTracks: !options.observeOnly,
-      }
-    if (current.total > SPOTIFY_PLAYLIST_ITEM_LIMIT)
-      throw overLimit('Nothing was imported.')
-    const fetched = await readSpotifyTrackEntries(
-      context,
-      request,
-      token,
-      `playlists/${options.spotifyId}/items`,
-      current.total,
-    )
-    return (
-      fetched && {
-        unchanged: false,
-        target: {
-          source: 'spotify',
-          spotifyId: options.spotifyId,
-          name: current.name,
-          ownerName: current.ownerName,
-          description: current.description,
-          artworkUrl: current.artworkUrl,
-          snapshotId: current.snapshotId,
-          observeOnly: options.observeOnly,
-        },
-        ...fetched,
-      }
-    )
-  }, context.jobId)
-}
-
-async function uniquePlaylistName(
-  tx: Transaction,
-  playlistId: string,
-  name: string,
-  ownerName: string | null,
-) {
-  const taken = new Set(
-    (
-      await tx
-        .select({ name: playlist.name })
-        .from(playlist)
-        .where(and(eq(playlist.kind, 'playlist'), ne(playlist.id, playlistId)))
-    ).map((row) => row.name),
-  )
-  if (!taken.has(name)) return name
-  const owned = ownerName ? `${name} (${ownerName})` : null
-  if (owned && !taken.has(owned)) return owned
-  for (let suffix = 2; ; suffix += 1)
-    if (!taken.has(`${name} (${suffix})`)) return `${name} (${suffix})`
-}
-
-async function resolvePlaylist(tx: Transaction, target: PlaylistTarget) {
-  const [stored] = await tx
-    .select({ id: playlist.id, source: playlist.source })
-    .from(playlist)
-    .where(
-      target.source === 'spotify'
-        ? eq(playlist.spotifyId, target.spotifyId)
-        : eq(playlist.source, LIKED_SONGS_KEY),
-    )
-  const name = target.source === 'spotify' ? target.name : LIKED_SONGS_NAME
-  // A playlist that came with the legacy library keeps its album members.
-  const [legacy] = stored?.source
-    ? []
-    : await tx
-        .select({ id: playlist.id })
-        .from(playlist)
-        .where(
-          and(
-            eq(playlist.name, name),
-            eq(playlist.kind, 'playlist'),
-            isNull(playlist.source),
-            isNull(playlist.catalogProvider),
-          ),
-        )
-  const id =
-    legacy?.id ?? stored?.id ?? createStableId('playlist', groupKey(target))
-  if (legacy && stored && stored.id !== id) {
-    await tx
-      .update(catalogObservation)
-      .set({ targetId: id })
-      .where(
-        and(
-          eq(catalogObservation.targetKind, 'playlist'),
-          eq(catalogObservation.targetId, stored.id),
-        ),
-      )
-    await tx
-      .update(catalogObservation)
-      .set({ subjectId: id })
-      .where(
-        and(
-          eq(catalogObservation.subjectKind, 'playlist'),
-          eq(catalogObservation.subjectId, stored.id),
-        ),
-      )
-    await observeCatalogOccurrence(
-      tx,
-      { kind: 'playlist', id },
-      {
-        provider: 'spotify',
-        operation: 'playlist-identity',
-        occurrenceKey: stored.id,
-        subjectKind: 'playlist',
-        subjectId: stored.id,
-      },
-    )
-    await tx.delete(playlist).where(eq(playlist.id, stored.id))
-  }
-  const now = new Date()
-  const values = {
-    name: legacy
-      ? name
-      : await uniquePlaylistName(
-          tx,
-          id,
-          name,
-          target.source === 'spotify' ? target.ownerName : null,
-        ),
-    source: target.source,
-    addedToLibrary: true,
-    catalogProvider: target.source === 'spotify' ? 'spotify' : null,
-    catalogExternalId: target.source === 'spotify' ? target.spotifyId : null,
-    spotifyId: target.source === 'spotify' ? target.spotifyId : null,
-    ownerName: target.source === 'spotify' ? target.ownerName : null,
-    description: target.source === 'spotify' ? target.description : null,
-    artworkUrl: target.source === 'spotify' ? target.artworkUrl : null,
-    spotifyUrl:
-      target.source === 'spotify' ? playlistUrl(target.spotifyId) : null,
-    snapshotId: target.source === 'spotify' ? target.snapshotId : null,
-    importedAt: now,
-    checkedAt: now,
-    spotifyEditable: true,
-  }
-  await tx
-    .insert(playlist)
-    .values({ id, kind: 'playlist', ...values })
-    .onConflictDoUpdate({ target: playlist.id, set: values })
-  return id
 }
 
 export const spotifyTrackItemId = (spotifyTrackId: string) =>
@@ -721,17 +451,13 @@ type SpotifyTrackMatchInput = Pick<
   'spotifyTrackId' | 'spotifyAlbumId' | 'title' | 'artists' | 'albumName'
 > & { durationSec?: number | null }
 
-/** Resolve recording identities at the import boundary, under the library writer lock. */
-export async function resolveSpotifyImportRecordings(
+/** Exact projections and admissible native references before resolving claim conflicts. */
+export async function resolveSpotifyImportReferences(
   tx: Transaction,
-  tracks: (SpotifyTrackMatchInput & {
-    durationSec: number | null
-    isrc: string | null
-  })[],
+  tracks: SpotifyTrackMatchInput[],
 ) {
   const ids = new Map<string, string>()
   const blocked = new Set<string>()
-  const preserved = new Set<string>()
   const candidates = new Map<string, string[]>()
   for (let start = 0; start < tracks.length; start += WRITE_BATCH) {
     const batch = tracks.slice(start, start + WRITE_BATCH)
@@ -782,15 +508,35 @@ export async function resolveSpotifyImportRecordings(
           sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
         ),
       )
-    for (const { id } of available) {
-      const [native, other] = candidates.get(id) ?? []
-      if (native && !other) {
-        ids.set(native, id)
-        preserved.add(id)
-      }
+    const availableIds = new Set(available.map(({ id }) => id))
+    for (const [id, natives] of candidates) {
+      if (availableIds.has(id)) continue
+      candidates.delete(id)
+      for (const native of natives) blocked.add(native)
     }
-    for (const natives of candidates.values())
-      for (const native of natives) if (!ids.has(native)) blocked.add(native)
+  }
+  return { ids, candidates, blocked }
+}
+
+/** Resolve recording identities at the import boundary, under the library writer lock. */
+export async function resolveSpotifyImportRecordings(
+  tx: Transaction,
+  tracks: (SpotifyTrackMatchInput & {
+    durationSec: number | null
+    isrc: string | null
+  })[],
+) {
+  const { ids, candidates, blocked } = await resolveSpotifyImportReferences(
+    tx,
+    tracks,
+  )
+  const preserved = new Set<string>()
+  for (const [id, natives] of candidates) {
+    const [native, other] = natives
+    if (native && !other) {
+      ids.set(native, id)
+      preserved.add(id)
+    } else for (const candidate of natives) blocked.add(candidate)
   }
   const discoveries = await resolveSpotifyRecordingGaps(
     tx,
@@ -818,6 +564,10 @@ export async function refreshTrackAddedDates(
   tx: Transaction,
   trackIds?: string[],
 ) {
+  if (trackIds?.length === 0) return
+  const targets = trackIds
+    ? sql`any(${sql.param(trackIds)}::text[])`
+    : undefined
   await tx.execute(sql`
     update library_track lt set date_added = dates.added_at
     from library_track base
@@ -825,17 +575,17 @@ export async function refreshTrackAddedDates(
       select media_item_id, min(added_at) as added from (
         select media_item_id, added_at from playlist_item
         where admits_to_library
-        ${trackIds ? sql`and ${inArray(playlistItem.mediaItemId, trackIds)}` : sql``}
+        ${targets ? sql`and media_item_id = ${targets}` : sql``}
         union all
         select l.track_media_item_id, s.listened_at
         from lastfm_track_source l join lastfm_scrobble s
           on s.username = l.username and s.artist_key = l.artist_key and s.track_key = l.track_key
-        ${trackIds ? sql`where ${inArray(sql`l.track_media_item_id`, trackIds)}` : sql``}
+        ${targets ? sql`where l.track_media_item_id = ${targets}` : sql``}
         union all
         select t.track_media_item_id, a.date_added
         from track t join album a on a.media_item_id = t.album_media_item_id
         join media_item saved on saved.id = a.media_item_id and saved.in_library
-        ${trackIds ? sql`where ${inArray(sql`t.track_media_item_id`, trackIds)}` : sql``}
+        ${targets ? sql`where t.track_media_item_id = ${targets}` : sql``}
       ) dates group by media_item_id
     ) m on m.media_item_id = base.media_item_id
     join media_item mi on mi.id = base.media_item_id
@@ -849,7 +599,7 @@ export async function refreshTrackAddedDates(
       ) end as added_at
     ) dates
     where lt.media_item_id = base.media_item_id
-      ${trackIds ? sql`and ${inArray(sql`lt.media_item_id`, trackIds)}` : sql``}
+      ${targets ? sql`and lt.media_item_id = ${targets}` : sql``}
       and lt.date_added is distinct from dates.added_at`)
 }
 
@@ -873,328 +623,29 @@ export async function replaceSpotifyTrackCredits(
   )
 }
 
-async function storeImport(
-  target: PlaylistTarget,
-  tracks: SpotifyLibraryTrack[],
-  pages: PlaylistPage[],
-  context: TaskJobContext,
-) {
-  const { jobId } = context
-  await context.activity('Waiting for library writes')
-  return db.transaction(async (tx) => {
-    // One import writes at a time, so two cannot both judge a track orphaned.
-    await lockLibraryTrackWrites(tx)
-    await context.activity('Matching playlist tracks to the library')
-    const playlistId = await resolvePlaylist(tx, target)
-    const artistCreditsSource = {
-      source: target.source,
-      playlistId,
-      jobId,
-      recordedAt: new Date().toISOString(),
-    }
-    const observeOnly =
-      target.source === 'spotify' && target.observeOnly === true
-    const {
-      ids: knownIds,
-      discoveries: coreInputs,
-      preserved,
-    } = await resolveSpotifyImportRecordings(tx, tracks)
-    await markCoreSpotifyProjections(
-      tx,
-      coreInputs.flatMap((media) => {
-        const id = knownIds.get(media.externalId)
-        return id && discoveryCoreBasis(media, id)
-          ? [{ kind: 'track', id, externalId: media.externalId }]
-          : []
-      }),
-    )
-    const idForTrack = (id: string) =>
-      knownIds.get(id) ?? spotifyTrackItemId(id)
-    await context.activity('Saving track details', {
-      done: 0,
-      total: tracks.length,
-      unit: 'tracks',
-    })
-    for (let start = 0; start < tracks.length; start += WRITE_BATCH) {
-      await context.assertActive()
-      const batch = tracks.slice(start, start + WRITE_BATCH)
-      const isConfirmed = sql<boolean>`
-        ${mediaItem.metadata} #>> '{spotifyTrackSearch,spotifyTrackId}' = ${libraryTrack.spotifyTrackId}
-      `
-      const hasCoreEvidence = sql<boolean>`(${mediaItem.sourceLabel} is distinct from 'spotify' and exists (
-        select 1 from musicbrainz_core_match core where core.media_item_id = ${mediaItem.id}
-      ))`
-      const known = await tx
-        .select({
-          id: mediaItem.id,
-          spotifyTrackId: libraryTrack.spotifyTrackId,
-          confirmed: sql<boolean>`coalesce(${isConfirmed}, false)`,
-          hasCoreEvidence,
-          hasArtists: sql<boolean>`exists (select from media_credit c where c.media_item_id = ${mediaItem.id} and c.role = 'artist')`,
-          artistCredits: sql<unknown>`${mediaItem.metadata}->'spotifyArtistCredits'`,
-          artistBilling: sql<unknown>`${mediaItem.metadata}->'spotifyArtistBilling'`,
-        })
-        .from(libraryTrack)
-        .innerJoin(mediaItem, eq(mediaItem.id, libraryTrack.mediaItemId))
-        .where(
-          and(
-            inArray(
-              mediaItem.id,
-              batch.map(({ spotifyTrackId }) => idForTrack(spotifyTrackId)),
-            ),
-            or(
-              isConfirmed,
-              hasCoreEvidence,
-              inArray(
-                mediaItem.id,
-                batch
-                  .map((track) => idForTrack(track.spotifyTrackId))
-                  .filter((id) => preserved.has(id)),
-              ),
-              inArray(
-                libraryTrack.spotifyTrackId,
-                batch
-                  .filter(({ artistCredits }) => !artistCredits.length)
-                  .map(({ spotifyTrackId }) => spotifyTrackId),
-              ),
-            ),
-          ),
-        )
-      const confirmedIds = new Set(
-        known.filter(({ confirmed }) => confirmed).map(({ id }) => id),
-      )
-      const priorBilling = new Map(known.map((track) => [track.id, track]))
-      const bridged = new Set(
-        batch.flatMap(({ spotifyTrackId }) => {
-          const id = idForTrack(spotifyTrackId)
-          return preserved.has(id) || priorBilling.get(id)?.hasCoreEvidence
-            ? [id]
-            : []
-        }),
-      )
-      const preserveReviewed = inArray(mediaItem.id, [
-        ...bridged,
-        ...confirmedIds,
-      ])
-      const preserveRecording = inArray(libraryTrack.mediaItemId, [...bridged])
-      const items = batch.map((track): typeof mediaItem.$inferInsert => {
-        const id = idForTrack(track.spotifyTrackId)
-        return {
-          id,
-          mediaType: 'track',
-          inLibrary: !observeOnly,
-          slug: slugifyParts(track.title, id),
-          title: track.title,
-          artworkUrl: track.artworkUrl,
-          releaseDate: parseOptionalDate(track.releaseDate),
-          sourceLabel: 'spotify',
-          metadata: track.artistCredits.length
-            ? {
-                spotifyArtistCredits: track.artistCredits,
-                spotifyArtistBilling: track.artistBilling ?? null,
-                spotifyArtistCreditsSource: artistCreditsSource,
-              }
-            : {},
-        }
-      })
-      await tx
-        .insert(mediaItem)
-        .values(items)
-        .onConflictDoUpdate({
-          target: mediaItem.id,
-          set: {
-            title: sql`case when ${preserveReviewed} then ${mediaItem.title} else excluded.title end`,
-            artworkUrl: sql`case when ${preserveReviewed} then ${mediaItem.artworkUrl} else excluded.artwork_url end`,
-            sourceLabel: sql`case when ${preserveReviewed} then ${mediaItem.sourceLabel} else excluded.source_label end`,
-            metadata: sql`case when ${inArray(mediaItem.id, [...bridged])} then ${mediaItem.metadata}
-              else coalesce(${mediaItem.metadata}, '{}'::jsonb) || excluded.metadata end`,
-            releaseDate: sql`case when ${preserveReviewed} then ${mediaItem.releaseDate} else excluded.release_date end`,
-            updatedAt: new Date(),
-            inLibrary: sql`${mediaItem.inLibrary} or excluded.in_library`,
-          },
-        })
-      await recordTrackIsrcs(
-        tx,
-        batch.map((track) => ({
-          mediaItemId: idForTrack(track.spotifyTrackId),
-          isrc: track.isrc,
-          provider: 'spotify',
-          source: { kind: 'spotify-playlist-import', jobId },
-        })),
-      )
-      // The playlist records provider evidence and membership for all tracks.
-      // A confirmed ID already has its own library metadata and display credits.
-      const imports = batch.filter(
-        (track) => !confirmedIds.has(idForTrack(track.spotifyTrackId)),
-      )
-      if (imports.length) {
-        await tx
-          .insert(libraryTrack)
-          .values(
-            imports.map((track) => ({
-              mediaItemId: idForTrack(track.spotifyTrackId),
-              spotifyTrackId: track.spotifyTrackId,
-              isrc: track.isrc,
-              durationSec: track.durationSec,
-              spotifyUrl: `https://open.spotify.com/track/${track.spotifyTrackId}`,
-              albumName: track.albumName,
-              spotifyAlbumId: track.spotifyAlbumId,
-            })),
-          )
-          .onConflictDoUpdate({
-            target: libraryTrack.mediaItemId,
-            set: {
-              spotifyTrackId: sql`excluded.spotify_track_id`,
-              spotifyUrl: sql`excluded.spotify_url`,
-              isrc: sql`case when ${preserveRecording} then coalesce(${libraryTrack.isrc}, excluded.isrc) else coalesce(excluded.isrc, ${libraryTrack.isrc}) end`,
-              durationSec: sql`case when ${preserveRecording} then coalesce(${libraryTrack.durationSec}, excluded.duration_sec) else excluded.duration_sec end`,
-              albumName: sql`case when ${preserveRecording} then coalesce(${libraryTrack.albumName}, excluded.album_name) else excluded.album_name end`,
-              spotifyAlbumId: sql`case when ${preserveRecording} then coalesce(${libraryTrack.spotifyAlbumId}, excluded.spotify_album_id) else excluded.spotify_album_id end`,
-              updatedAt: new Date(),
-            },
-          })
-        await replaceSpotifyTrackCredits(
-          tx,
-          imports
-            .filter((track) => {
-              const id = idForTrack(track.spotifyTrackId)
-              return !bridged.has(id) || !priorBilling.get(id)?.hasArtists
-            })
-            .map((track) => {
-              const id = idForTrack(track.spotifyTrackId)
-              const prior = priorBilling.get(id)
-              const stored = StoredSpotifyArtistCreditsSchema.safeParse(
-                prior?.artistCredits,
-              ).data
-              const billing = StoredSpotifyArtistBillingSchema.safeParse(
-                prior?.artistBilling,
-              ).data
-              const storedNames = [
-                ...new Set((billing ?? stored)?.map(({ name }) => name)),
-              ]
-              const useStored =
-                !track.artistCredits.length &&
-                prior?.spotifyTrackId === track.spotifyTrackId &&
-                storedNames.length === track.artists.length &&
-                storedNames.every(
-                  (name, index) => name === track.artists[index],
-                )
-              return {
-                id,
-                artists: track.artists,
-                artistCredits: useStored ? stored : track.artistCredits,
-                artistBilling: useStored ? billing : track.artistBilling,
-              }
-            }),
-        )
-      }
-      await context.activity('Saving track details', {
-        done: start + batch.length,
-        total: tracks.length,
-        unit: 'tracks',
-      })
-    }
-    await context.activity('Saving playlist membership')
-    const admittingTrackIds = observeOnly
-      ? new Set(
-          (
-            await tx
-              .select({ id: playlistItem.mediaItemId })
-              .from(playlistItem)
-              .where(
-                and(
-                  eq(playlistItem.playlistId, playlistId),
-                  eq(playlistItem.admitsToLibrary, true),
-                ),
-              )
-          ).map(({ id }) => id),
-        )
-      : null
-    await tx.execute(sql`
-      delete from playlist_item pi using library_track lt
-      where pi.playlist_id = ${playlistId}
-        and lt.media_item_id = pi.media_item_id`)
-    for (let start = 0; start < tracks.length; start += WRITE_BATCH)
-      await tx.insert(playlistItem).values(
-        tracks.slice(start, start + WRITE_BATCH).map((track, index) => ({
-          playlistId,
-          mediaItemId: idForTrack(track.spotifyTrackId),
-          position: start + index + 1,
-          admitsToLibrary:
-            admittingTrackIds?.has(idForTrack(track.spotifyTrackId)) ?? true,
-          addedAt: parseOptionalDate(track.addedAt),
-        })),
-      )
-    const snapshot = target.source === 'spotify' ? target.snapshotId : null
-    await observeCatalogOccurrence(
-      tx,
-      { kind: 'playlist', id: playlistId },
-      {
-        provider: 'spotify',
-        operation: 'playlist-contents',
-        occurrenceKey: snapshot ?? jobId,
-        jobId,
-        details: {
-          snapshot,
-          version: jobId,
-          complete: true,
-          total: pages[0]?.total ?? 0,
-        },
-      },
-    )
-    await context.activity('Recording playlist source evidence', {
-      done: 0,
-      total: pages.length,
-      unit: 'pages',
-    })
-    for (const [index, page] of pages.entries()) {
-      await context.assertActive()
-      await observeSpotifyPlaylistPageBatch(tx, playlistId, page, {
-        jobId,
-        snapshot,
-        complete: true,
-      })
-      await context.activity('Recording playlist source evidence', {
-        done: index + 1,
-        total: pages.length,
-        unit: 'pages',
-      })
-    }
-    for (const media of coreInputs)
-      await recordDiscoveryCoreMatch(
-        tx,
-        media,
-        idForTrack(media.externalId),
-        jobId,
-      )
-    await context.activity('Checking tracks removed from playlists')
-    const removed = await removeOrphanTracks(tx)
-    await context.activity('Updating track added dates')
-    await refreshTrackAddedDates(tx)
-    await context.assertActive()
-    return { playlistId, removed }
-  })
-}
-
 /**
  * One import job: reads every track of a playlist or of Liked Songs, replaces
  * the stored playlist with them, then relinks tracks to albums and scrobbles.
- * Nothing is stored unless every page was read. An unchanged playlist only
- * records the check.
+ * Validated pages and write checkpoints survive interruption. Membership and
+ * the snapshot publish together. An unchanged playlist only records the check.
  */
 export async function runSpotifyPlaylistImport(
   context: TaskJobContext,
   input: Record<string, unknown>,
 ): Promise<TaskJobResult> {
+  let preparing = true
   try {
     const options = OptionsSchema.parse(input)
     await context.assertActive()
-    await context.activity('Checking the Spotify playlist')
-    const fetched = await fetchTracks(context, options)
-    if (!fetched || !(await context.isActive())) return { outcome: 'stopped' }
-    if (fetched.unchanged) {
+    const fetched = await prepareSpotifyPlaylistPages(context, options)
+    preparing = false
+    if (fetched.kind === 'stopped') return { outcome: 'stopped' }
+    if (fetched.kind === 'checking-saved-pages') return { outcome: 'continue' }
+    if (fetched.kind === 'waiting')
+      return { outcome: 'continue', noProviderRequests: false }
+    if (fetched.kind === 'unchanged') {
       await context.activity('Checking stored playlist membership')
-      const added = await db.transaction(async (tx) => {
+      const added = await context.checkpoint(async (tx) => {
         await lockLibraryTrackWrites(tx)
         const [stored] = await tx
           .update(playlist)
@@ -1222,18 +673,23 @@ export async function runSpotifyPlaylistImport(
           : 'The playlist has not changed since the last import.',
       }
     }
-    const stored = await storeImport(
-      fetched.target,
-      fetched.entries,
-      fetched.pages,
-      context,
-    )
-    await context.log('info', 'Playlist membership and source evidence saved.')
-    await refreshTrackLinks(
-      await getLastfmAccount(),
-      'playlist-import',
-      context.activity,
-    )
+    // Start a new invocation after the last provider page. The writer and
+    // each later relink slice get their own CPU and wall-clock budgets.
+    if (fetched.downloaded)
+      return { outcome: 'continue', noProviderRequests: false }
+    const stored = await advanceSpotifyPlaylistImportWrites(context, fetched)
+    if (stored.kind === 'continue') return { outcome: 'continue' }
+    if (stored.kind === 'superseded')
+      throw new Error('A newer import has already updated this playlist.')
+    if (
+      !(await advanceSpotifyPlaylistLinks(
+        context,
+        fetched.captureJobId,
+        stored.playlistId,
+      ))
+    ) {
+      return { outcome: 'continue' }
+    }
     const name =
       fetched.target.source === 'spotify'
         ? fetched.target.name
@@ -1242,11 +698,11 @@ export async function runSpotifyPlaylistImport(
       outcome: 'complete',
       message: [
         fetched.target.source === 'spotify' && fetched.target.observeOnly
-          ? `Read ${fetched.entries.length} tracks from ${name}.`
-          : `Imported ${fetched.entries.length} tracks from ${name}.`,
-        ...(fetched.skipped
+          ? `Read ${stored.trackCount} tracks from ${name}.`
+          : `Imported ${stored.trackCount} tracks from ${name}.`,
+        ...(stored.skipped
           ? [
-              `${fetched.skipped} entries were skipped: local files, episodes or unavailable tracks.`,
+              `${stored.skipped} entries were skipped: local files, episodes or unavailable tracks.`,
             ]
           : []),
         ...(stored.removed
@@ -1255,11 +711,15 @@ export async function runSpotifyPlaylistImport(
       ].join(' '),
       options: {
         playlistId: stored.playlistId,
-        trackCount: fetched.entries.length,
+        trackCount: stored.trackCount,
+        captureJobId: fetched.captureJobId,
       },
+      noProviderRequests: true,
     }
   } catch (error) {
-    if (!(await context.isActive())) return { outcome: 'stopped' }
+    if (error instanceof JobExecutionControlError) throw error
+    await context.assertActive()
+    if (!preparing || input.savedPagesOnly === true) throw error
     return { outcome: 'failed', error }
   }
 }

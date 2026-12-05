@@ -1,4 +1,4 @@
-import { inArray, sql } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import {
   TrackAlbumLinkStrategySchema,
@@ -6,6 +6,9 @@ import {
   type TrackScrobbleNameKey,
 } from '@repo/schemas/tracks'
 import { db } from '@/lib/db'
+import { albumNameKey } from '@/lib/album-import-candidates'
+import { artistKeys, baseTitleKey, plainKey } from '@/lib/lastfm-album-matching'
+import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
 import { refreshArtistListeningTotals } from './artist-listening'
 import { importLastfmLibraryTracks } from './lastfm-library-tracks'
 import {
@@ -19,6 +22,8 @@ import {
   createScrobbleTrackMatcher,
   createTrackAlbumMatcher,
   isLastfmOnlyTrack,
+  trackBaseKey,
+  trackVersionKey,
 } from '@/lib/track-matching'
 
 const WRITE_BATCH = 1000
@@ -51,6 +56,7 @@ const TrackRowsSchema = z.array(
     artists: z.array(z.string()),
   }),
 )
+type TrackRow = z.infer<typeof TrackRowsSchema>[number]
 const ScrobbledRowsSchema = z.array(
   z.object({
     artist_key: z.string(),
@@ -60,6 +66,7 @@ const ScrobbledRowsSchema = z.array(
     album_ids: z.array(z.string()),
   }),
 )
+type ScrobbledRow = z.infer<typeof ScrobbledRowsSchema>[number]
 const LinkRowsSchema = z.array(
   z.object({
     artist_key: z.string(),
@@ -76,7 +83,16 @@ const lastfmOnly = (track: z.infer<typeof TrackRowsSchema>[number]) =>
   })
 
 /** Library tracks with their titles, credited artists and album links. */
-export async function libraryTracks(database: Pick<typeof db, 'execute'>) {
+export async function libraryTracks(
+  database: Pick<typeof db, 'execute'>,
+  {
+    excludeLastfmOnly = false,
+    candidates,
+  }: {
+    excludeLastfmOnly?: boolean
+    candidates?: SQL
+  } = {},
+) {
   return TrackRowsSchema.parse(
     (
       await database.execute(sql`
@@ -92,9 +108,137 @@ export async function libraryTracks(database: Pick<typeof db, 'execute'>) {
             from media_credit c join artist a on a.id = c.artist_id
             where c.media_item_id = lt.media_item_id and c.role = 'artist'), '{}') as artists
         from library_track lt join media_item mi on mi.id = lt.media_item_id
-        where mi.in_library`)
+        ${candidates ? sql`join (${candidates}) candidate on candidate.id = lt.media_item_id` : sql``}
+        where mi.in_library
+        ${
+          excludeLastfmOnly
+            ? sql`and (mi.source_label is distinct from 'lastfm' or exists (
+          select from track t join media_item a on a.id = t.album_media_item_id and a.in_library
+          where t.track_media_item_id = lt.media_item_id))`
+            : sql``
+        }`)
     ).rows,
   )
+}
+
+function ids(values: readonly string[]) {
+  return sql`any(${sql.param(values)}::text[])`
+}
+
+const ArtistRowsSchema = z.array(z.object({ id: z.string(), name: z.string() }))
+const IdRowsSchema = z.array(z.object({ id: z.string() }))
+
+/** A conservative SQL prefilter. The matchers still compare full Unicode keys. */
+function possibleTextMatch(value: SQL, keys: readonly string[]) {
+  if (!keys.length) return sql`false`
+  if (keys.includes('')) return sql`true`
+  const words = new Set<string>()
+  const symbols = new Set<string>()
+  const unicodeLetters = new Set<string>()
+  for (const key of keys) {
+    const tokens = key.match(/[a-z0-9]+/g) ?? []
+    const [longest] = tokens.sort((left, right) => right.length - left.length)
+    if (longest) {
+      words.add(longest)
+      continue
+    }
+    const letter = [...key].find((character) => /[\p{L}\p{N}]/u.test(character))
+    if (letter) {
+      // Include the original cases. PostgreSQL's collation can differ from JS.
+      unicodeLetters.add(letter)
+      for (const upper of letter.toUpperCase()) unicodeLetters.add(upper)
+    } else {
+      const [symbol] = key.trim()
+      if (symbol) symbols.add(symbol)
+      else return sql`true`
+    }
+  }
+  const decomposed = sql`normalize(${value}, NFKD)`
+  const clauses: SQL[] = []
+  if (words.size) {
+    // Required Latin fragments can come from compatibility decompositions,
+    // ligatures, or ampersands. Dropping all other non-ASCII characters also
+    // keeps fragments joined through any combining mark.
+    let folded = sql`translate(lower(${decomposed} collate "C"),
+      ${"ÆŒØẞĐÐŁÞ'"}, 'æœøßđðłþ')`
+    for (const letter of 'æœøßđðłþ')
+      folded = sql`replace(${folded}, ${letter}, ${plainKey(letter)})`
+    const ascii = sql`regexp_replace(replace(${folded}, '&', ' and '),
+      ${'[^\x01-\x7f]'}, '', 'g')`
+    clauses.push(sql`${ascii} ~ ${[...words].join('|')}`)
+  }
+  for (const literal of unicodeLetters)
+    clauses.push(sql`position(${literal} in ${decomposed}) > 0`)
+  for (const symbol of symbols)
+    clauses.push(sql`position(${symbol} in ${value}) > 0`)
+  return sql`(${sql.join(clauses, sql` or `)})`
+}
+
+async function matchingArtists(tx: Transaction, names: string[]) {
+  const namesFor = (name: string) => [albumNameKey(name), ...artistKeys(name)]
+  const wanted = new Set(names.flatMap(namesFor))
+  const artists = ArtistRowsSchema.parse(
+    (
+      await tx.execute(sql`select a.id, a.name from artist a
+      where ${possibleTextMatch(sql`a.name`, [...wanted].map(plainKey))}`)
+    ).rows,
+  )
+  return artists
+    .filter(({ name }) => namesFor(name).some((key) => wanted.has(key)))
+    .map(({ id }) => id)
+}
+
+async function canonicalTrackIds(tx: Transaction, trackIds: readonly string[]) {
+  return IdRowsSchema.parse(
+    (
+      await tx.execute(sql`
+      select distinct coalesce(a.media_item_id, requested.id) id
+      from unnest(${sql.param(trackIds)}::text[]) requested(id)
+      left join catalog_media_alias a on a.alias_id = requested.id`)
+    ).rows,
+  ).map(({ id }) => id)
+}
+
+function uniqueValues<T>(items: readonly T[], get: (item: T) => string | null) {
+  const values = new Set<string>()
+  for (const item of items) {
+    const value = get(item)
+    if (value !== null) values.add(value)
+  }
+  return [...values]
+}
+
+async function albumCandidates(tx: Transaction, tracks: TrackRow[]) {
+  const artistIds = ids(
+    await matchingArtists(
+      tx,
+      tracks.flatMap(({ artists }) => artists),
+    ),
+  )
+  const albumIds = ids(
+    uniqueValues(tracks, ({ spotify_album_id }) => spotify_album_id),
+  )
+  const trackIds = ids(
+    uniqueValues(tracks, ({ spotify_track_id }) => spotify_track_id),
+  )
+  const albumTitles = uniqueValues(tracks, ({ album_name }) =>
+    album_name ? baseTitleKey(album_name) : null,
+  )
+  const trackTitles = uniqueValues(tracks, ({ title }) =>
+    trackVersionKey(title),
+  )
+  return sql`
+    select r.media_item_id id from provider_reference r
+    where (r.reference_type = 'spotify' or (r.provider = 'spotify' and r.reference_type = 'album'))
+      and r.external_id = ${albumIds}
+    union select a.media_item_id from album a
+      where a.spotify_url is not null and ${spotifyAlbumIdSql(sql`a.spotify_url`)} = ${albumIds}
+    union select t.album_media_item_id from track t where t.external_id = ${trackIds}
+    union select m.id from media_credit c join media_item m on m.id = c.media_item_id
+    where c.role = 'artist' and c.artist_id = ${artistIds} and m.media_type = 'album'
+      and (${possibleTextMatch(sql`m.title`, albumTitles)} or exists (
+        select from track t where t.album_media_item_id = m.id
+          and ${possibleTextMatch(sql`t.title`, trackTitles)}))`
 }
 
 /**
@@ -103,14 +247,31 @@ export async function libraryTracks(database: Pick<typeof db, 'execute'>) {
  * tracks; a track whose album left the library is unlinked.
  */
 export async function linkTracksToAlbums(batchId: string | null = null) {
-  await db.transaction(async (tx) => {
-    await lockLibraryTrackWrites(tx)
-    await reconcileSpotifyAlbumRecordings(tx, undefined, batchId)
-    const tracks = await libraryTracks(tx)
-    if (!tracks.length) return
-    const albums = AlbumRowsSchema.parse(
-      (
-        await tx.execute(sql`
+  await db.transaction((tx) => writeTrackAlbumLinks(tx, batchId))
+}
+
+export async function writeTrackAlbumLinks(
+  tx: Transaction,
+  batchId: string | null,
+  trackIds?: readonly string[],
+) {
+  if (trackIds?.length === 0) return
+  await lockLibraryTrackWrites(tx)
+  const before = trackIds && (await canonicalTrackIds(tx, trackIds))
+  await reconcileSpotifyAlbumRecordings(tx, undefined, batchId, before)
+  // Reconciliation can give an album position to the target of a merge.
+  const after = before && (await canonicalTrackIds(tx, before))
+  const tracks = await libraryTracks(tx, {
+    excludeLastfmOnly: true,
+    candidates: after
+      ? sql`select unnest(${sql.param(after)}::text[]) id`
+      : undefined,
+  })
+  if (!tracks.length) return
+  const candidates = after && (await albumCandidates(tx, tracks))
+  const albums = AlbumRowsSchema.parse(
+    (
+      await tx.execute(sql`
         select mi.id, mi.title,
           to_char(mi.release_date, 'YYYY-MM-DD') as release_date,
           al.spotify_url,
@@ -127,62 +288,63 @@ export async function linkTracksToAlbums(batchId: string | null = null) {
               'title', t.title, 'externalId', t.external_id))
             from track t where t.album_media_item_id = mi.id), '[]'::jsonb) as tracks
         from media_item mi join album al on al.media_item_id = mi.id
+        ${candidates ? sql`join (${candidates}) candidate on candidate.id = mi.id` : sql``}
         where mi.media_type = 'album'
           and mi.in_library
           and mi.metadata->>'legacyHidden' is distinct from 'true'`)
-      ).rows,
-    )
-    const match = createTrackAlbumMatcher(
-      albums.map((album) => {
-        const linked = album.spotify_url
-          ? spotifyAlbumId(album.spotify_url)
-          : null
-        return {
-          id: album.id,
-          title: album.title,
-          releaseDate: album.release_date,
-          artists: album.artists,
-          spotifyAlbumIds: [
-            ...album.spotify_album_ids,
-            ...(linked ? [linked] : []),
-          ],
-          tracks: album.tracks,
-        }
-      }),
-    )
-    const changes = tracks
-      .filter((track) => !lastfmOnly(track))
-      .flatMap((track) => {
-        if (
-          track.strategy === 'album-track-list' &&
-          track.album_id &&
-          track.listed_album_ids.includes(track.album_id)
-        ) {
-          return []
-        }
-        const result = match({
-          spotifyTrackId: track.spotify_track_id,
-          spotifyAlbumId: track.spotify_album_id,
-          title: track.title,
-          albumName: track.album_name,
-          artists: track.artists,
-        })
-        const listedAlbum = [
-          track.album_id,
-          result?.albumId,
-          ...track.listed_album_ids,
-        ].find((id) => id != null && track.listed_album_ids.includes(id))
-        const albumId = listedAlbum ?? result?.albumId ?? null
-        const strategy = listedAlbum
-          ? 'album-track-list'
-          : (result?.strategy ?? null)
-        return albumId === track.album_id && strategy === track.strategy
-          ? []
-          : [{ id: track.id, album_id: albumId, strategy }]
+    ).rows,
+  )
+  const match = createTrackAlbumMatcher(
+    albums.map((album) => {
+      const linked = album.spotify_url
+        ? spotifyAlbumId(album.spotify_url)
+        : null
+      return {
+        id: album.id,
+        title: album.title,
+        releaseDate: album.release_date,
+        artists: album.artists,
+        spotifyAlbumIds: [
+          ...album.spotify_album_ids,
+          ...(linked ? [linked] : []),
+        ],
+        tracks: album.tracks,
+      }
+    }),
+  )
+  const changes = tracks
+    .filter((track) => !lastfmOnly(track))
+    .flatMap((track) => {
+      if (
+        track.strategy === 'album-track-list' &&
+        track.album_id &&
+        track.listed_album_ids.includes(track.album_id)
+      ) {
+        return []
+      }
+      const result = match({
+        spotifyTrackId: track.spotify_track_id,
+        spotifyAlbumId: track.spotify_album_id,
+        title: track.title,
+        albumName: track.album_name,
+        artists: track.artists,
       })
-    for (let start = 0; start < changes.length; start += WRITE_BATCH) {
-      // An album deleted since it was read is skipped; the next relink unlinks it.
-      await tx.execute(sql`
+      const listedAlbum = [
+        track.album_id,
+        result?.albumId,
+        ...track.listed_album_ids,
+      ].find((id) => id != null && track.listed_album_ids.includes(id))
+      const albumId = listedAlbum ?? result?.albumId ?? null
+      const strategy = listedAlbum
+        ? 'album-track-list'
+        : (result?.strategy ?? null)
+      return albumId === track.album_id && strategy === track.strategy
+        ? []
+        : [{ id: track.id, album_id: albumId, strategy }]
+    })
+  for (let start = 0; start < changes.length; start += WRITE_BATCH) {
+    // An album deleted since it was read is skipped; the next relink unlinks it.
+    await tx.execute(sql`
       update library_track lt
       set album_media_item_id = r.album_id, album_link_strategy = r.strategy,
         updated_at = now()
@@ -191,8 +353,7 @@ export async function linkTracksToAlbums(batchId: string | null = null) {
       )}::jsonb) as r(id text, album_id text, strategy text)
       where lt.media_item_id = r.id and (r.album_id is null or exists (
         select 1 from album a where a.media_item_id = r.album_id))`)
-    }
-  })
+  }
 }
 
 const linkKey = (row: {
@@ -200,6 +361,37 @@ const linkKey = (row: {
   track_key: string
   track_id: string
 }) => JSON.stringify([row.artist_key, row.track_key, row.track_id])
+
+async function scrobbleCandidates(tx: Transaction, scrobbles: ScrobbledRow[]) {
+  const artists = ids(
+    await matchingArtists(
+      tx,
+      scrobbles.map(({ artist_name }) => artist_name),
+    ),
+  )
+  const albums = ids([
+    ...new Set(scrobbles.flatMap(({ album_ids }) => album_ids)),
+  ])
+  const titles = uniqueValues(scrobbles, ({ track_name }) =>
+    plainKey(track_name),
+  )
+  const versions = uniqueValues(scrobbles, ({ track_name }) =>
+    trackVersionKey(track_name),
+  )
+  const albumTitles = uniqueValues(scrobbles, ({ track_name }) =>
+    trackBaseKey(track_name),
+  )
+  const plausibleAlbumTitle = possibleTextMatch(sql`m.title`, albumTitles)
+  return sql`
+    select m.id from media_credit c join media_item m on m.id = c.media_item_id
+      where c.role = 'artist' and c.artist_id = ${artists} and m.in_library
+        and m.media_type = 'track'
+        and ${possibleTextMatch(sql`m.title`, [...titles, ...versions])}
+    union select m.id from library_track lt join media_item m on m.id = lt.media_item_id
+      where lt.album_media_item_id = ${albums} and m.in_library and ${plausibleAlbumTitle}
+    union select m.id from track t join media_item m on m.id = t.track_media_item_id
+      where t.album_media_item_id = ${albums} and m.in_library and ${plausibleAlbumTitle}`
+}
 
 /**
  * Recomputes which scrobbled artist and track names count towards each
@@ -248,8 +440,7 @@ export async function writeScrobbleTrackLinks(
       ({ artistKey, trackKey }) =>
         !manualNames.has(JSON.stringify([artistKey, trackKey])),
     )
-  const tracks = needsAutomaticMatching ? await libraryTracks(tx) : []
-  const scrobbled = tracks.length
+  const scrobbled = needsAutomaticMatching
     ? ScrobbledRowsSchema.parse(
         (
           await tx.execute(sql`
@@ -261,7 +452,16 @@ export async function writeScrobbleTrackLinks(
             from lastfm_scrobble s where s.username = ${account} ${nameFilter}
             group by s.artist_key, s.track_key`)
         ).rows,
+      ).filter(
+        ({ artist_key, track_key }) =>
+          !manualNames.has(JSON.stringify([artist_key, track_key])),
       )
+    : []
+  const tracks = scrobbled.length
+    ? await libraryTracks(tx, {
+        excludeLastfmOnly: true,
+        candidates: names ? await scrobbleCandidates(tx, scrobbled) : undefined,
+      })
     : []
   const match = createScrobbleTrackMatcher(
     tracks
@@ -278,12 +478,9 @@ export async function writeScrobbleTrackLinks(
       ),
   )
   // A match the owner undid or separated credits no plays.
-  const rejected = await readRejectionTest(tx, account)
+  const rejected = await readRejectionTest(tx, account, names)
   const wanted = new Map(
     scrobbled.flatMap((row) => {
-      // A manual choice stays exclusive even when the scrobble differs.
-      if (manualNames.has(JSON.stringify([row.artist_key, row.track_key])))
-        return []
       const result = match({
         artistName: row.artist_name,
         trackName: row.track_name,
@@ -419,6 +616,8 @@ export async function refreshTrackListeningTotals(
   tx: Transaction,
   trackIds?: string[],
 ) {
+  if (trackIds?.length === 0) return
+  const wanted = trackIds ? ids(trackIds) : undefined
   await tx.execute(sql`
       update library_track lt
       set scrobble_count = coalesce(c.count, 0), last_listened_at = c.last
@@ -429,11 +628,11 @@ export async function refreshTrackListeningTotals(
         from lastfm_track_link l
         join lastfm_scrobble s on s.username = l.username
           and s.artist_key = l.artist_key and s.track_key = l.track_key
-        ${trackIds ? sql`where ${inArray(sql`l.track_media_item_id`, trackIds)}` : sql``}
+        ${wanted ? sql`where l.track_media_item_id = ${wanted}` : sql``}
         group by l.track_media_item_id
       ) c on c.id = base.media_item_id
       where lt.media_item_id = base.media_item_id
-        ${trackIds ? sql`and ${inArray(sql`lt.media_item_id`, trackIds)}` : sql``}
+        ${wanted ? sql`and lt.media_item_id = ${wanted}` : sql``}
         and (lt.scrobble_count <> coalesce(c.count, 0)
           or lt.last_listened_at is distinct from c.last)`)
 }

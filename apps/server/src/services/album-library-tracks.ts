@@ -697,7 +697,25 @@ export async function reconcileSpotifyAlbumRecordings(
   database: Transaction,
   albumId?: string,
   batchId: string | null = null,
+  trackIds?: readonly string[],
 ) {
+  if (trackIds?.length === 0) return
+  const targets = trackIds
+    ? sql`any(${sql.param(trackIds)}::text[])`
+    : undefined
+  // Limit the releases before computing candidate counts; a contender on one
+  // of those releases still has to be counted even if it is outside the page.
+  const releaseScope = targets
+    ? sql`and spotify_id in (
+        select r.spotify_id from (
+          select release.album_id from (${spotifyAlbumReleaseIds()}) release
+          where release.spotify_id in (
+            select lt.spotify_album_id from library_track lt where lt.media_item_id = ${targets})
+          union
+          select t.album_media_item_id from track t where t.track_media_item_id = ${targets}
+        ) albums cross join lateral (${spotifyAlbumReleaseIds(sql`albums.album_id`)}) r
+      )`
+    : sql``
   let pairs = DuplicateTracksSchema.parse(
     (
       await database.execute(sql`
@@ -705,7 +723,7 @@ export async function reconcileSpotifyAlbumRecordings(
           select min(album_id) as album_id, spotify_id
           from (${spotifyAlbumReleaseIds(albumId)}) releases
           join media_item member_album on member_album.id = releases.album_id and member_album.in_library
-          where spotify_id is not null
+          where spotify_id is not null ${releaseScope}
           group by spotify_id having count(*) = 1
         ), candidates as (
           select source.media_item_id as source_id, target.media_item_id as target_id,
@@ -761,7 +779,8 @@ export async function reconcileSpotifyAlbumRecordings(
             and not ${independentTrackData(sql`legacy.id`)}
         )
         select source_id, target_id, album_id, spotify_id from candidates
-        where source_matches = 1 and target_matches = 1 and eligible_target`)
+        where source_matches = 1 and target_matches = 1 and eligible_target
+          ${targets ? sql`and (source_id = ${targets} or target_id = ${targets})` : sql``}`)
     ).rows,
   )
   if (!pairs.length) return
@@ -908,13 +927,11 @@ async function mergeSpotifyAlbumRecordings(
 export async function removeOrphanTracks(
   database: Transaction,
   ids?: string[],
+  { deferDuplicateRefresh = false } = {},
 ) {
   if (ids?.length === 0) return 0
   const candidates = ids
-    ? sql`and mi.id in (${sql.join(
-        ids.map((id) => sql`${id}`),
-        sql`, `,
-      )})`
+    ? sql`and mi.id = any(${sql.param(ids)}::text[])`
     : sql``
   // An album correction still needs both recordings after either list is put back.
   const inTracklistHistory = sql`exists (
@@ -933,20 +950,36 @@ export async function removeOrphanTracks(
       or exists (select 1 from catalog_media_alias a where a.media_item_id = mi.id)
       or exists (select 1 from playlist_item pi where pi.media_item_id = mi.id)
       or ${inTracklistHistory})`
-  const demoted = await database.execute(
-    sql`update media_item mi set in_library = false
-      where mi.in_library and ${orphan} and ${retained} returning mi.id`,
-  )
+  const demoted = await database.execute(sql`
+    with demoted as (
+      update media_item mi set in_library = false
+      where mi.in_library and ${orphan} and ${retained} returning mi.id
+    )
+    ${
+      deferDuplicateRefresh
+        ? sql`,
+      dirty as (
+        insert into track_duplicate_dirty (transaction_id)
+        select txid_current() where exists (select 1 from demoted)
+        on conflict do nothing
+      )
+      select count(*)::int as count from demoted`
+        : sql`select id from demoted`
+    }`)
   const removed = await database.execute(sql`with removed as (
     delete from media_item mi where ${orphan} and not ${retained} returning in_library
   ) select count(*) filter (where in_library)::int as members from removed`)
+  const members = z
+    .object({ members: z.number() })
+    .parse(removed.rows[0]).members
+  if (deferDuplicateRefresh)
+    return (
+      z.object({ count: z.number() }).parse(demoted.rows[0]).count + members
+    )
   const demotedIds = z.array(z.object({ id: z.string() })).parse(demoted.rows)
   if (demotedIds.length)
     await refreshTrackDuplicates(database, {
       trackIds: demotedIds.map(({ id }) => id),
     })
-  return (
-    demotedIds.length +
-    z.object({ members: z.number() }).parse(removed.rows[0]).members
-  )
+  return demotedIds.length + members
 }

@@ -450,19 +450,41 @@ export async function importLastfmTrackSources(
   tx: Transaction,
   account: string,
   scope?: { name: TrackScrobbleNameKey; separate?: boolean },
-  { batchId = null }: { batchId?: string | null } = {},
+  {
+    batchId = null,
+    names,
+  }: {
+    batchId?: string | null
+    /** An automatic relink can revisit just the names affected by a playlist. */
+    names?: TrackScrobbleNameKey[]
+  } = {},
 ) {
+  if (names?.length === 0) return
   // Share the playlist writer's lock so cleanup cannot remove new memberships.
   await lockLibraryTrackWrites(tx)
-  const nameFilter = scope
-    ? sql`and artist_key = ${scope.name.artistKey} and track_key = ${scope.name.trackKey}`
-    : sql``
+  const selectedNames = names?.map(({ artistKey, trackKey }) => [
+    artistKey,
+    trackKey,
+  ])
+  const nameSelection = sql`(artist_key, track_key) in (
+    select value->>0, value->>1 from jsonb_array_elements(${JSON.stringify(selectedNames ?? [])}::jsonb))`
+  const nameFilter = selectedNames
+    ? sql`and ${nameSelection}`
+    : scope
+      ? sql`and artist_key = ${scope.name.artistKey} and track_key = ${scope.name.trackKey}`
+      : sql``
   const relatedArtist =
     scope &&
     (splitScrobbleCredit(scope.name.artistKey)?.primary ?? scope.name.artistKey)
-  const relatedNames = scope
-    ? sql`and ((artist_key = ${scope.name.artistKey} and track_key = ${scope.name.trackKey}) or artist_key = ${relatedArtist})`
-    : sql``
+  const relatedArtists = names?.flatMap(({ artistKey }) => {
+    const split = splitScrobbleCredit(artistKey)
+    return split ? [split.primary] : []
+  })
+  const relatedNames = selectedNames
+    ? sql`and (${nameSelection} or artist_key = any(${sql.param([...new Set(relatedArtists)])}::text[]))`
+    : scope
+      ? sql`and ((artist_key = ${scope.name.artistKey} and track_key = ${scope.name.trackKey}) or artist_key = ${relatedArtist})`
+      : sql``
   const owners = new Map(
     OwnerRowsSchema.parse(
       (
@@ -481,7 +503,31 @@ export async function importLastfmTrackSources(
       group by artist_key, track_key`)
     ).rows,
   )
-  const candidates = await readCandidates(tx)
+  const nameKeys = new Set(
+    selectedNames?.map(([artist, title]) => JSON.stringify([artist, title])),
+  )
+  const selected = names
+    ? groups.filter((group) =>
+        nameKeys.has(JSON.stringify([group.artist_key, group.track_key])),
+      )
+    : scope
+      ? groups.filter(
+          (group) =>
+            group.artist_key === scope.name.artistKey &&
+            group.track_key === scope.name.trackKey,
+        )
+      : groups
+  const candidates = await readCandidates(
+    tx,
+    names
+      ? sql`and (
+    lower(btrim(regexp_replace(mi.title, '[[:space:]]+', ' ', 'g'))) = any(
+      ${sql.param(selected.map((group) => albumNameKey(group.track_name)))}::text[])
+    or exists (select from track pos where pos.track_media_item_id=mi.id and
+      pos.album_media_item_id = any(${sql.param([...new Set(selected.flatMap((group) => group.album_ids))])}::text[]))
+  )`
+      : sql``,
+  )
   const manual = new Map(
     ManualRowsSchema.parse(
       (
@@ -509,7 +555,7 @@ export async function importLastfmTrackSources(
           join media_item recording on recording.id = lt.media_item_id
           join scrape_job j on coalesce(j.options->>'acceptedTrackId', j.options->>'trackId') = s.track_media_item_id
             and j.options->>'acceptedSpotifyTrackId' = lt.spotify_track_id
-          where s.username = ${account} and not s.manually_matched
+          where s.username = ${account} and not s.manually_matched ${names ? nameFilter : sql``}
             and recording.metadata->>'legacyHidden' is distinct from 'true'
             and j.provider = 'spotify' and j.status = 'succeeded'
             and j.options->>'task' = ${sql.raw(`'${SPOTIFY_TRACK_SEARCH_TASK}'`)}
@@ -533,14 +579,7 @@ export async function importLastfmTrackSources(
   )
   const exactMatches = findExactMatches(candidates)
   const albumAlias = createAlbumTrackAliasMatcher(candidates, groups, manual)
-  const rejected = await readRejectionTest(tx, account)
-  const selected = scope
-    ? groups.filter(
-        (group) =>
-          group.artist_key === scope.name.artistKey &&
-          group.track_key === scope.name.trackKey,
-      )
-    : groups
+  const rejected = await readRejectionTest(tx, account, names)
   const coreMedia = new Map(
     selected.flatMap((group) => {
       const ids = new Set(group.recording_mbids)
@@ -731,8 +770,16 @@ export async function importLastfmTrackSources(
       and not exists (select 1 from lastfm_scrobble s where s.username = l.username
         and s.artist_key = l.artist_key and s.track_key = l.track_key)`)
   if (!scope) {
-    await removeOrphanTracks(tx)
-    await refreshTrackAddedDates(tx)
+    const affected = names
+      ? [
+          ...new Set([
+            ...records.map((record) => record.id),
+            ...[...owners.values()].map((owner) => owner.track_id),
+          ]),
+        ]
+      : undefined
+    await removeOrphanTracks(tx, affected)
+    await refreshTrackAddedDates(tx, affected)
     await recordImportMoves(tx, account, moves, archived, batchId)
     return
   }
