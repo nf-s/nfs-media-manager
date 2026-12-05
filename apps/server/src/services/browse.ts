@@ -282,6 +282,7 @@ const trackRankSortFields = new Set([
   'releaseDate',
   'dateAdded',
   'durationSec',
+  'bpm',
 ])
 const boundedTrackPageSortFields = new Set([
   'artist',
