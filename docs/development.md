@@ -132,6 +132,15 @@ corepack pnpm --filter web test:browser
 
 Playwright tests in `apps/web/e2e` run against the preview at desktop width and at phone width (375 × 812). A preview already running on the checkout's default ports is reused; otherwise the run starts one and removes it at the end. `tracks-browse.spec.ts` covers Tracks Browse and `metadata-selection.spec.ts` the track Metadata selection: a field filter through the shared search control, selecting rows, and a reload that keeps the filter from the URL. The tests use Playwright's Chromium; if it is missing, run `corepack pnpm --filter web exec playwright install chromium`. They are not part of CI yet.
 
+The Browse range tests need 1,002 ordered synthetic rows in each table. Start a disposable preview with `corepack pnpm preview`. Use the `preview.env` in its printed logs directory for the seed command below. The seed verifies the database is a preview database. Run these commands from the repository root while the preview is running.
+
+```sh
+MEDIA_MANAGER_ENV_FILE=/path/to/preview.env corepack pnpm --filter @repo/server exec tsx integration/fixtures/seed-browse-range-preview.ts
+BROWSE_RANGE_FIXTURE=1 corepack pnpm --filter web exec playwright test browse-range-selection.spec.ts browse-range-playlist.spec.ts browse-range-merge.spec.ts
+```
+
+The browser checks cover range directions, exclusions, the selected IDs, merge review and Undo, and a 1,001-item playlist round trip. The playlist browser test intercepts queue submission. Server integration tests exercise the real queue against a disposable database with mocked providers.
+
 ## Provider development
 
 Use the registry and [plugin SDK workflow](local-plugins.md). Validate untrusted inputs at the boundary. Route handlers validate/authenticate, call services and return results. Providers must use the shared request gate; no direct networking, hidden retries or broad automatic runs. The one exception is the [Sonos](sonos.md) Control API, whose calls a listener is waiting on: they use the gate module's `createDirectProviderRequest`, which keeps the provider's halt, cooldown and failure records but skips the durable reservation, pacing and request count. It refuses any provider with a request budget.

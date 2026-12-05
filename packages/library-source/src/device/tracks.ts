@@ -378,6 +378,7 @@ export const trackQueryKeys: QueryKeys<TrackQuery> = {
   discoverySources: 'served',
   discoverySourceMode: 'served',
   discoverySourceScope: 'served',
+  eligibleOnly: 'api',
   creatorId: 'served',
   groupRecordings: 'served',
   limitResults: 'served',

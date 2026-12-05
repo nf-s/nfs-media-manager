@@ -11,6 +11,7 @@ import {
 } from 'react'
 import {
   useMutation,
+  useQuery,
   useQueryClient,
   type QueryClient,
 } from '@tanstack/react-query'
@@ -20,6 +21,9 @@ import type {
   LibraryChangeAction,
 } from '@repo/schemas/library-changes'
 import { Notice } from '@repo/ui/components/ds/feedback'
+import { Select } from '@repo/ui/components/ds/toolbar'
+import { BrowseSelectionIdentitiesResultSchema } from '@repo/schemas/browse-selection'
+import { fetchApiData } from '@/utils/api'
 import {
   Button,
   mutationFeedback,
@@ -27,6 +31,7 @@ import {
 } from '@repo/ui/components/ui/button'
 import { TableSelectionResult } from '@repo/ui/components/ui/table'
 import { formatCount, formatItemCount } from '@repo/ui/lib/format'
+import type { BrowseSelection } from '@/hooks/useBrowseSelection'
 import {
   describeRowSelection,
   emptyRowSelection,
@@ -43,6 +48,12 @@ import {
   toggleLibraryChange,
 } from '@/utils/library-changes'
 import { errorMessage, invalidateScrobbleLinks } from './lastfm-sync'
+import {
+  BrowseSelectionDialog,
+  BrowseSelectionEvidence,
+  BrowseSelectionFooter,
+  type BrowseSelectionNavigation,
+} from './browse-selection'
 import { useConfig } from './providers'
 import { SecondaryTableSelectionBar } from './secondary-table'
 
@@ -612,6 +623,7 @@ export type MergeQueueSnapshot<Plan> = {
   reviews: readonly {
     key: string
     plan: Plan
+    browseOrder?: readonly string[]
     follow?: boolean
     error?: string
   }[]
@@ -754,7 +766,7 @@ export function createMergeQueue<Plan>(
     /** Queued, running, under review or finished: its actions are off. */
     busy,
     /** Plans the merge in turn, then makes it or opens its review. Resolves when that is done. */
-    merge(key: string, request: MergeRequest) {
+    merge(key: string, request: MergeRequest, browseOrder?: readonly string[]) {
       if (busy(key)) return Promise.resolve()
       return enqueue({
         key,
@@ -769,7 +781,9 @@ export function createMergeQueue<Plan>(
             return adapter.merge(apiBaseUrl, { ...request, reviewed: false })
           }
           setItem(key, { status: 'review', action: 'merge' })
-          publish({ reviews: [...snapshot.reviews, { key, plan }] })
+          publish({
+            reviews: [...snapshot.reviews, { key, plan, browseOrder }],
+          })
           return null
         },
       })
@@ -799,6 +813,11 @@ export function createMergeQueue<Plan>(
       if (!review) return Promise.resolve()
       publish({ reviews: snapshot.reviews.filter((entry) => entry !== review) })
       const request = { ...adapter.request(review.plan), follow }
+      if (review.browseOrder) {
+        const remaining = new Set(request.ids)
+        const ordered = review.browseOrder.filter((id) => remaining.delete(id))
+        request.ids = [...ordered, ...remaining]
+      }
       return enqueue({
         key,
         ids: request.ids,
@@ -1080,13 +1099,15 @@ export function MergeBar<Plan>({
   total,
   adapter,
   actions,
+  browse,
 }: {
-  selection: RowSelection
+  selection: RowSelection | BrowseSelection
   /** How many rows the table lists. */
   total?: number
   adapter: MergeAdapter<Plan>
   /** Other actions on the selection, such as Add to playlist, before Merge. */
   actions?: ReactNode
+  browse?: BrowseSelectionNavigation & { mergeLimit?: number }
 }) {
   const client = useQueryClient()
   const [changes, setChanges] = useState<LibraryChange[]>([])
@@ -1115,79 +1136,143 @@ export function MergeBar<Plan>({
   })
   const progress = describeMergeProgress(merges.snapshot.waiting.length)
   const [lastKey, setLastKey] = useState<string | null>(null)
+  const [reviewIdentity, setReviewIdentity] = useState<string | null>(null)
   const lastAction = lastKey ? merges.status(lastKey) : undefined
   const lastFeedback = mergeQueueFeedback(lastAction, 'merge')
+  const browseSelection = 'resolve' in selection ? selection : undefined
+  const mergeLimit = browse?.mergeLimit ?? 50
+  const plural = browseSelection?.table.split('/').at(-1) ?? 'rows'
+  const disabled = selection.matching || selection.count < 2
+  function submit(ids: string[], keepId?: string) {
+    const key = ids.join(' ')
+    setLastKey(key)
+    void merges.queue.merge(
+      key,
+      { ids, keepId },
+      browseSelection ? ids : undefined,
+    )
+    selection.clear()
+    setReviewIdentity(null)
+  }
+  function requestMerge() {
+    setError(null)
+    if ('resolve' in selection) setReviewIdentity(selection.identity)
+    else submit([...selection.ids])
+  }
+  const merge = (
+    <Button
+      variant="primary"
+      disabled={disabled}
+      title={
+        selection.matching
+          ? browseSelection
+            ? 'Merge requires an explicit range or individually selected rows'
+            : mergeNeedsTickedRows
+          : selection.count < 2
+            ? adapter.wording.selectMore
+            : undefined
+      }
+      onClick={() => void requestMerge()}
+    >
+      Merge
+    </Button>
+  )
+  const status = (
+    <>
+      {progress && <span role="status">{progress}</span>}
+      {error && <span role="alert">{error}</span>}
+    </>
+  )
   return (
     <>
-      <SecondaryTableSelectionBar
-        selectedCount={selection.count}
-        total={total}
-        hideWhenEmpty
-      >
-        {selection.count > 0 ? (
-          <>
-            <SelectMatchingOffer selection={selection} total={total} />
-            {progress && <span role="status">{progress}</span>}
-            {error && <span role="alert">{error}</span>}
-            <span className="ds-actions ds-toolbar-end">
+      {browseSelection && browse && (
+        <BrowseSelectionFooter
+          selection={browseSelection}
+          {...browse}
+          actions={
+            <>
               {actions}
-              <Button
-                variant="primary"
-                disabled={selection.matching || selection.count < 2}
-                title={
-                  selection.matching
-                    ? mergeNeedsTickedRows
-                    : selection.count < 2
-                      ? adapter.wording.selectMore
-                      : undefined
+              {merge}
+            </>
+          }
+          status={status}
+          hasResult={Boolean(lastFeedback || error || changes.length)}
+        />
+      )}
+      {(!browseSelection || selection.count === 0) && (
+        <SecondaryTableSelectionBar
+          selectedCount={browseSelection ? 0 : selection.count}
+          total={total}
+          hideWhenEmpty
+        >
+          {selection.count > 0 && !('resolve' in selection) ? (
+            <>
+              <SelectMatchingOffer selection={selection} total={total} />
+              {status}
+              <span className="ds-actions ds-toolbar-end">
+                {actions}
+                {merge}
+                <Button
+                  icon
+                  aria-label="Clear selection"
+                  onClick={() => {
+                    selection.clear()
+                    setError(null)
+                  }}
+                >
+                  <X className="ds-i" aria-hidden="true" />
+                </Button>
+              </span>
+            </>
+          ) : (
+            <>
+              {lastFeedback && !error && lastAction?.status !== 'done' && (
+                <Button disabled feedback={lastFeedback}>
+                  Merge
+                </Button>
+              )}
+              <LibraryChangeReport
+                progress={
+                  lastFeedback && merges.snapshot.waiting.length === 1
+                    ? null
+                    : progress
                 }
-                onClick={() => {
-                  setError(null)
-                  const key = selection.ids.join(' ')
-                  setLastKey(key)
-                  void merges.queue.merge(key, {
-                    ids: [...selection.ids],
-                  })
-                  selection.clear()
-                }}
-              >
-                Merge
-              </Button>
-              <Button
-                icon
-                aria-label="Clear selection"
-                onClick={() => {
-                  selection.clear()
-                  setError(null)
-                }}
-              >
-                <X className="ds-i" aria-hidden="true" />
-              </Button>
-            </span>
-          </>
-        ) : (
-          <>
-            {lastFeedback && !error && lastAction?.status !== 'done' && (
-              <Button disabled feedback={lastFeedback}>
-                Merge
-              </Button>
-            )}
-            <LibraryChangeReport
-              progress={
-                lastFeedback && merges.snapshot.waiting.length === 1
-                  ? null
-                  : progress
-              }
-              change={null}
-              describe={adapter.describe}
-              error={error}
-              onChanged={updateReceipt}
-              onError={setError}
-              onDismiss={() => setError(null)}
-            />
-          </>
+                change={null}
+                describe={adapter.describe}
+                error={error}
+                onChanged={updateReceipt}
+                onError={setError}
+                onDismiss={() => setError(null)}
+              />
+            </>
+          )}
+        </SecondaryTableSelectionBar>
+      )}
+      {browseSelection &&
+        browse &&
+        reviewIdentity === browseSelection.identity &&
+        browseSelection.count > mergeLimit && (
+          <MergeLimitDialog
+            selection={browseSelection}
+            browse={browse}
+            plural={plural}
+            limit={mergeLimit}
+            onClose={() => setReviewIdentity(null)}
+          />
         )}
-      </SecondaryTableSelectionBar>
+      {browseSelection &&
+        browse &&
+        reviewIdentity === browseSelection.identity &&
+        browseSelection.count >= 2 &&
+        browseSelection.count <= mergeLimit && (
+          <BrowseMergeReview
+            selection={browseSelection}
+            plural={plural}
+            identityLabel={browse.identityLabel}
+            onClose={() => setReviewIdentity(null)}
+            onMerge={submit}
+          />
+        )}
       {changes.map((change) => (
         <SecondaryTableSelectionBar
           key={change.id}
@@ -1210,5 +1295,167 @@ export function MergeBar<Plan>({
       ))}
       {merges.dialog}
     </>
+  )
+}
+
+function BrowseMergeReview({
+  selection,
+  plural,
+  identityLabel,
+  onClose,
+  onMerge,
+}: {
+  selection: BrowseSelection
+  plural: string
+  identityLabel: string
+  onClose: () => void
+  onMerge: (ids: string[], keepId: string) => void
+}) {
+  const { apiBaseUrl } = useConfig()
+  const instance = useId()
+  const [chosen, setChosen] = useState<string>()
+  const records = useQuery({
+    queryKey: ['browse-merge-review', instance, selection.identity],
+    queryFn: async ({ signal }) => {
+      const ids = await selection.resolve()
+      const { items } = await fetchApiData(
+        apiBaseUrl,
+        '/api/v1/browse-selection/identities',
+        BrowseSelectionIdentitiesResultSchema,
+        {
+          method: 'POST',
+          body: JSON.stringify({ table: selection.table, ids }),
+          signal,
+        },
+      )
+      const titles = Object.fromEntries(
+        items.map(({ id, title }) => [id, title]),
+      )
+      if (ids.some((id) => !Object.hasOwn(titles, id))) {
+        throw new Error(
+          'The selected records changed. Refresh Browse and select them again.',
+        )
+      }
+      return { ids, titles }
+    },
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+  })
+  const keep = chosen ?? records.data?.ids[0]
+  const label = selection.table === 'albums' ? 'Primary edition' : 'Shown as'
+  return (
+    <BrowseSelectionDialog title={`Merge ${plural}`} onClose={onClose}>
+      <p>
+        {formatCount(selection.count)} {plural} selected
+      </p>
+      <label>
+        {label}{' '}
+        <Select
+          aria-label={label}
+          value={keep ?? ''}
+          disabled={!records.data}
+          onChange={(event) => setChosen(event.currentTarget.value)}
+        >
+          {records.data?.ids.map((id) => (
+            <option key={id} value={id}>
+              {records.data.titles[id]}
+            </option>
+          ))}
+        </Select>
+      </label>
+      {records.data && (
+        <BrowseSelectionEvidence
+          table={selection.table}
+          label="Selected IDs"
+          ids={records.data.ids}
+          titles={records.data.titles}
+          identityLabel={identityLabel}
+        />
+      )}
+      {records.error && (
+        <Notice
+          tone="danger"
+          action={<Button onClick={() => void records.refetch()}>Retry</Button>}
+        >
+          {errorMessage(records.error, 'Could not read the selected records.')}
+        </Notice>
+      )}
+      <div className="ds-selection-form-actions">
+        <Button onClick={onClose}>Cancel</Button>
+        <Button
+          variant="primary"
+          disabled={!keep || !records.data}
+          onClick={() => {
+            if (records.data && keep) onMerge(records.data.ids, keep)
+          }}
+        >
+          Merge
+        </Button>
+      </div>
+    </BrowseSelectionDialog>
+  )
+}
+
+function MergeLimitDialog({
+  selection,
+  browse,
+  plural,
+  limit,
+  onClose,
+}: {
+  selection: BrowseSelection
+  browse: BrowseSelectionNavigation
+  plural: string
+  limit: number
+  onClose: () => void
+}) {
+  const [ids, setIds] = useState<string[]>()
+  const [error, setError] = useState<string>()
+  return (
+    <BrowseSelectionDialog title={`Merge ${plural}`} onClose={onClose}>
+      <p>
+        {formatCount(selection.count)} {plural} selected
+      </p>
+      <p className="ds-muted">
+        Merge accepts up to {formatCount(limit)} {plural} at once. Narrow the
+        selection to continue.
+      </p>
+      {ids ? (
+        <BrowseSelectionEvidence
+          table={selection.table}
+          label="Selected IDs"
+          ids={ids}
+          identityLabel={browse.identityLabel}
+          initiallyOpen
+        />
+      ) : (
+        <Button
+          type="button"
+          variant="link"
+          onClick={() => {
+            setError(undefined)
+            void selection
+              .resolve()
+              .then(setIds, (failure: unknown) =>
+                setError(
+                  errorMessage(failure, 'Could not resolve the selected IDs.'),
+                ),
+              )
+          }}
+        >
+          Selected IDs ({formatCount(selection.count)})
+        </Button>
+      )}
+      {error && <Notice tone="danger">{error}</Notice>}
+      <div className="ds-selection-form-actions">
+        <Button type="button" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button type="button" variant="primary" disabled>
+          Merge
+        </Button>
+      </div>
+    </BrowseSelectionDialog>
   )
 }

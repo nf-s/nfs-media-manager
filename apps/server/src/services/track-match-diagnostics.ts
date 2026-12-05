@@ -182,18 +182,25 @@ function playabilityCondition(
 }
 
 /** Apply the worklist's recording coverage rules again when queuing or accepting a search. */
+export function tracksNeedingSpotifyMatchIds(conditions: SQL) {
+  return sql`
+    with targets as materialized (
+      select media_item.id, media_item.source_label, library_track.spotify_track_id
+      ${trackTables} where ${visibleTracks} and ${conditions}
+        and not ${playableSpotifyId(sql`library_track.spotify_track_id`)}
+    ), ${spotifyAlternates(sql`select * from targets`, { useTargetTitles: true })}
+    select targets.id from targets left join spotify_alternates coverage using (id)
+    where coverage.id is null`
+}
+
 export async function listTracksNeedingSpotifyMatch(
   database: Pick<typeof db, 'execute'>,
   trackIds: string[],
 ): Promise<string[]> {
   if (!trackIds.length) return []
-  const result = await database.execute(sql`
-    with targets as materialized (
-      select media_item.id, media_item.source_label, library_track.spotify_track_id
-      ${trackTables} where ${visibleTracks} and ${inArray(trackId, trackIds)}
-    ), ${spotifyAlternates(sql`select * from targets`, { useTargetTitles: true })}
-    select targets.id from targets left join spotify_alternates coverage using (id)
-    where not ${playableSpotifyId(sql`targets.spotify_track_id`)} and coverage.id is null`)
+  const result = await database.execute(
+    tracksNeedingSpotifyMatchIds(inArray(trackId, trackIds)),
+  )
   return z
     .array(z.object({ id: z.string() }))
     .parse(result.rows)

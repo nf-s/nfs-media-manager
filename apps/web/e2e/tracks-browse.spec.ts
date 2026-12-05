@@ -226,7 +226,7 @@ test('Tracks Browse filters by a field, selects rows and keeps the filter on rel
   expect(matching).toBeGreaterThan(1)
   expect(matching).toBeLessThan(total)
 
-  await selectRows(page, 2, matching)
+  await selectRows(page, 2)
 
   await page.reload()
   expect(urlFilters(page)).toEqual([{ field: 'artist', value: 'Halden Row' }])
@@ -238,7 +238,7 @@ test('Tracks Browse filters by a field, selects rows and keeps the filter on rel
       `${matching.toLocaleString('en')} of ${total.toLocaleString('en')} tracks`,
     ),
   ).toBeVisible()
-  await selectRows(page, 1, matching)
+  await selectRows(page, 1)
 })
 
 test('Tracks Browse ignores listen and playback discovery filters in saved links', async ({

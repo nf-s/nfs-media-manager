@@ -20,6 +20,7 @@ import {
   SubscriptionPublishedPrecisionSchema,
   SubscriptionRangeFieldSchema,
   SubscriptionSourceDetailSchema,
+  SubscriptionSourceBrowsePageSchema,
   SubscriptionSourceIdSchema,
   SubscriptionSourceListSchema,
   SubscriptionSourceQuerySchema,
@@ -42,9 +43,14 @@ import {
   type SubscriptionItemQuery,
   type SubscriptionLibrary,
   type SubscriptionSort,
+  type SubscriptionSourceBrowseQuery,
   type SubscriptionType,
 } from '@repo/schemas/subscriptions'
 import { rangeCondition } from '@/lib/browse-range'
+import {
+  readBrowseSelectionRows,
+  type BrowseSelectionPositions,
+} from '@/lib/browse-selection'
 import { db } from '@/lib/db'
 import { createDatabaseReadCache } from '@/lib/database-read-cache'
 import { lotRadioAbout, lotRadioTracklistText } from '@/lib/mix-description'
@@ -210,6 +216,7 @@ type SubscriptionItemRow = z.infer<typeof ItemRowsSchema>[number]
 /** A page of stored items from subscribed sources. */
 type SubscriptionItemSearch = {
   scope?: CatalogScopeQuery
+  eligibleOnly?: boolean
   /** Reads rows of this library only; a read by ID leaves it out. */
   library?: SubscriptionLibrary
   /** Web-search syntax over the stored search text. */
@@ -242,6 +249,13 @@ async function subscriptionSearchQueries(search: SubscriptionItemSearch) {
       )[0]?.nodes === 0)
   const pattern = `%${(text ?? '').replace(/[\\%_]/g, '\\$&')}%`
   const ranked = literal ? null : match
+  const eligibility: SQL[] = []
+  if (search.eligibleOnly) {
+    const { mixBrowseSourceEligibility } = await import('./browse-source-sql')
+    eligibility.push(
+      await mixBrowseSourceEligibility(sql`i.id`, sql`i.url`, sql`i.type`),
+    )
+  }
   const where = sql.join(
     [
       catalogScopeCondition(
@@ -253,6 +267,7 @@ async function subscriptionSearchQueries(search: SubscriptionItemSearch) {
       ...(search.library
         ? [inSubscriptionLibrary(sql`i.type`, search.library)]
         : []),
+      ...eligibility,
       ...(literal
         ? [
             sql`(i.title ilike ${pattern} or s.title ilike ${pattern}${
@@ -330,6 +345,14 @@ async function subscriptionSearchQueries(search: SubscriptionItemSearch) {
       ${order} limit ${size} offset ${offset}`)
     return IdRowsSchema.parse(result.rows).map((row) => row.id)
   }
+  function readSelection(selection: BrowseSelectionPositions) {
+    const prefix = candidateIds ? sql`with ${matchingIds}` : sql``
+    return readBrowseSelectionRows(
+      sql`select i.id, row_number() over (${order}) as rank ${pageMembers}`,
+      selection,
+      prefix,
+    )
+  }
   async function readPageWithCount() {
     // Count and page share a snapshot. The count reads no display payload and
     // still returns a row when the requested page has no matches.
@@ -347,7 +370,14 @@ async function subscriptionSearchQueries(search: SubscriptionItemSearch) {
     const result = await db.execute(sql`${prefix} ${count}`)
     return TotalRowsSchema.parse(result.rows)[0]?.total ?? 0
   }
-  return { members, readPage, readIds, readCount, readPageWithCount }
+  return {
+    members,
+    readPage,
+    readIds,
+    readSelection,
+    readCount,
+    readPageWithCount,
+  }
 }
 
 function subscriptionItem(row: SubscriptionItemRow): SubscriptionItem {
@@ -534,6 +564,7 @@ function subscriptionBrowseSearch(
   return {
     library,
     scope: query,
+    eligibleOnly: library === 'mixes' && query.eligibleOnly === 'true',
     text: query.q,
     fields: query.fields,
     conditions,
@@ -739,6 +770,16 @@ export async function querySubscriptionSelectionIds(
   return readIds(limit)
 }
 
+export async function querySubscriptionBrowseSelectionRows(
+  query: SubscriptionItemQuery,
+  selection: BrowseSelectionPositions,
+) {
+  const { readSelection } = await subscriptionSearchQueries(
+    subscriptionBrowseSearch(query),
+  )
+  return readSelection(selection)
+}
+
 /** PL-02: Browse of `library` at the In library scope can list item `id`. */
 export function listedInSubscriptionLibrary(
   library: SubscriptionLibrary,
@@ -781,10 +822,10 @@ export async function countSubscriptionBrowseItems(
   const { members, readCount } = await subscriptionSearchQueries(
     subscriptionBrowseSearch(query),
   )
-  const totalCount = await countCache(
-    JSON.stringify(dialect.sqlToQuery(members)),
-    readCount,
-  )
+  const totalCount =
+    query.library === 'mixes' && query.eligibleOnly === 'true'
+      ? await readCount()
+      : await countCache(JSON.stringify(dialect.sqlToQuery(members)), readCount)
   return { totalCount }
 }
 
@@ -796,6 +837,7 @@ export async function countSubscriptionBrowseItems(
 export async function subscriptionBrowseCounts(query: SubscriptionItemQuery) {
   const filtered =
     Boolean(query.q) ||
+    query.eligibleOnly === 'true' ||
     query.filters.length > 0 ||
     query.ranges.length > 0 ||
     query.sourceId !== undefined
@@ -805,6 +847,7 @@ export async function subscriptionBrowseCounts(query: SubscriptionItemQuery) {
       ? countSubscriptionBrowseItems({
           ...query,
           q: undefined,
+          eligibleOnly: undefined,
           filters: [],
           ranges: [],
           sourceId: undefined,
@@ -926,57 +969,151 @@ const SourceRowsSchema = z.array(
   }),
 )
 
+type SourceLookup = {
+  library?: SubscriptionLibrary
+  type?: SubscriptionType
+  id?: string
+} & CatalogScopeQuery
+
+const sourceColumns = sql`s.id, s.type, s.title, s.handle, s.description, s.thumbnail_url,
+  s.subscribed, ${subscriptionSourceMembership} as in_library,
+  s.url, s.subscriber_count, s.item_total, s.history_complete,
+  stats.stored, extract(epoch from stats.latest)::float8 as latest`
+
+function sourceStats(input: CatalogScopeQuery) {
+  return sql`cross join lateral (
+    select count(*) as stored, max(i.published_at) as latest
+    from subscription_item i where i.source_id = s.id and
+      ${catalogScopeCondition(sql`i.id`, subscriptionItemMembership, input, 'subscription-item')}
+  ) stats`
+}
+
+function sourceScope(input: SourceLookup) {
+  return sql`${catalogScopeCondition(sql`s.id`, subscriptionSourceMembership, input, 'subscription-source')}
+    ${input.library ? sql`and ${inSubscriptionLibrary(sql`s.type`, input.library)}` : sql``}
+    ${input.type ? sql`and s.type = ${input.type}` : sql``}
+    ${input.id === undefined ? sql`` : sql`and s.id = ${input.id}`}`
+}
+
+function subscriptionSource(row: z.infer<typeof SourceRowsSchema>[number]) {
+  const shared = {
+    inLibrary: row.in_library,
+    subscribed: row.subscribed,
+    id: row.id,
+    title: row.title,
+    description: row.description,
+    thumbnailUrl: row.thumbnail_url,
+    url: subscriptionSourceUrl(row.type, row.id, row.url),
+    storedItems: row.stored,
+    latestItemAt: isoSeconds(row.latest),
+    historyComplete: row.history_complete,
+  }
+  return row.type === 'youtube'
+    ? {
+        type: row.type,
+        ...shared,
+        handle: row.handle,
+        subscriberCount: row.subscriber_count,
+      }
+    : { type: row.type, ...shared, itemTotal: row.item_total }
+}
+
 /** Sources with their stored item counts; a read by ID leaves the library out. */
-async function readSubscriptionSources(
-  input: {
-    library?: SubscriptionLibrary
-    type?: SubscriptionType
-    id?: string
-  } & CatalogScopeQuery,
-) {
+async function readSubscriptionSources(input: SourceLookup) {
   const rows = SourceRowsSchema.parse(
     (
       await db.execute(sql`
-        select s.id, s.type, s.title, s.handle, s.description, s.thumbnail_url,
-          s.subscribed, ${subscriptionSourceMembership} as in_library,
-          s.url, s.subscriber_count, s.item_total, s.history_complete,
-          stats.stored, extract(epoch from stats.latest)::float8 as latest
-        from subscription_source s
-        cross join lateral (
-          select count(*) as stored, max(i.published_at) as latest
-          from subscription_item i where i.source_id = s.id and
-            ${catalogScopeCondition(sql`i.id`, subscriptionItemMembership, input, 'subscription-item')}
-        ) stats
-        where ${catalogScopeCondition(sql`s.id`, subscriptionSourceMembership, input, 'subscription-source')}
-          ${input.library ? sql`and ${inSubscriptionLibrary(sql`s.type`, input.library)}` : sql``}
-          ${input.type ? sql`and s.type = ${input.type}` : sql``}
-          ${input.id === undefined ? sql`` : sql`and s.id = ${input.id}`}
+        select ${sourceColumns} from subscription_source s ${sourceStats(input)}
+        where ${sourceScope(input)}
         order by lower(s.title), s.id`)
     ).rows,
   )
   return SubscriptionSourceListSchema.parse({
-    items: rows.map((row) => {
-      const shared = {
-        inLibrary: row.in_library,
-        subscribed: row.subscribed,
-        id: row.id,
-        title: row.title,
-        description: row.description,
-        thumbnailUrl: row.thumbnail_url,
-        url: subscriptionSourceUrl(row.type, row.id, row.url),
-        storedItems: row.stored,
-        latestItemAt: isoSeconds(row.latest),
-        historyComplete: row.history_complete,
-      }
-      return row.type === 'youtube'
-        ? {
-            type: row.type,
-            ...shared,
-            handle: row.handle,
-            subscriberCount: row.subscriber_count,
-          }
-        : { type: row.type, ...shared, itemTotal: row.item_total }
-    }),
+    items: rows.map(subscriptionSource),
+  })
+}
+
+function sourceBrowse(query: SubscriptionSourceBrowseQuery) {
+  const handle = sql`case when s.type = 'youtube' then s.handle end`
+  const where = sql`${sourceScope(query)}
+    ${query.q ? sql`and position(lower(${query.q}) in lower(s.title || ' ' || coalesce(${handle}, ''))) > 0` : sql``}
+    ${query.types.length ? sql`and s.type = any(${sql.param(query.types)}::text[])` : sql``}
+    ${query.history.length === 1 ? sql`and s.history_complete = ${query.history[0] === 'complete'}` : sql``}`
+  const typeNames = sql.join(
+    subscriptionLibraryTypes[query.library].map(
+      (type) => sql`when ${type} then ${subscriptionTypeLabels[type]}`,
+    ),
+    sql` `,
+  )
+  const sortValues = {
+    title: sql`lower(s.title)`,
+    type: sql`lower(case s.type ${typeNames} end)`,
+    storedItems: sql`stats.stored`,
+    latestItemAt: sql`stats.latest`,
+    size: sql`case when s.type = 'youtube' then s.subscriber_count else s.item_total end`,
+    description: sql`lower(s.description)`,
+    handle: sql`lower(${handle})`,
+    historyComplete: sql`s.history_complete`,
+  }
+  const ascending =
+    query.sortBy === 'historyComplete'
+      ? query.direction === 'desc'
+      : query.direction === 'asc'
+  const order = sql`order by ${sortValues[query.sortBy]} ${ascending ? sql`asc` : sql`desc`} nulls last, lower(s.title), s.id`
+  const stats =
+    query.sortBy === 'storedItems' || query.sortBy === 'latestItemAt'
+      ? sourceStats(query)
+      : sql``
+  return { where, order, stats }
+}
+
+export function querySubscriptionSourceSelectionRows(
+  query: SubscriptionSourceBrowseQuery,
+  selection: BrowseSelectionPositions,
+) {
+  const { where, order, stats } = sourceBrowse(query)
+  return readBrowseSelectionRows(
+    sql`select s.id, row_number() over (${order}) as rank
+    from subscription_source s ${stats} where ${where}`,
+    selection,
+  )
+}
+
+export async function listSubscriptionSourceBrowsePage(
+  query: SubscriptionSourceBrowseQuery,
+) {
+  const { where, order, stats } = sourceBrowse(query)
+  const narrowed = Boolean(
+    query.q || query.types.length || query.history.length,
+  )
+  const { rows } = await db.execute(sql`
+    with matching as materialized (select s.id from subscription_source s where ${where}),
+    page as (
+      select s.id, row_number() over (${order}) as rank
+      from matching join subscription_source s on s.id = matching.id ${stats}
+      ${order} limit ${query.size} offset ${(query.page - 1) * query.size}
+    )
+    select ${sourceColumns}, totals.total
+      ${narrowed && query.page === 1 ? sql`, (select count(*)::int from subscription_source s where ${sourceScope(query)}) as unfiltered` : sql``}
+      from (select count(*)::int as total from matching) totals
+      left join (page join subscription_source s on s.id = page.id ${sourceStats(query)}) on true
+      order by page.rank
+  `)
+  const { total: totalCount, unfiltered } = z
+    .object({
+      total: z.number(),
+      unfiltered: z.number().optional(),
+    })
+    .parse(rows[0])
+  return SubscriptionSourceBrowsePageSchema.parse({
+    items: SourceRowsSchema.parse(rows.filter((row) => row.id !== null)).map(
+      subscriptionSource,
+    ),
+    page: query.page,
+    size: query.size,
+    hasMore: query.page * query.size < totalCount,
+    totalCount,
+    unfilteredCount: unfiltered,
   })
 }
 

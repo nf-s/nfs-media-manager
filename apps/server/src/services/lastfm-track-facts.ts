@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import { isProviderItemNotFoundError } from '@repo/media-plugin-sdk'
@@ -374,11 +374,33 @@ type LastfmTrackTarget = {
   active: boolean
 }
 
-const activeStatsTrackIds = sql`select jsonb_array_elements_text(j.options->'trackIds')
+export const activeStatsTrackIds = sql`select jsonb_array_elements_text(j.options->'trackIds')
   from scrape_job j
   where j.provider = ${LASTFM_TRACK_FACT_PROVIDER}
     and j.options->>'task' = ${LASTFM_TRACK_STATS_TASK}
     and j.status in ('queued', 'running')`
+
+export function lastfmTrackCreditNames(id: SQL) {
+  return sql`coalesce((select array_agg(a.name order by c.billing_order, a.name)
+    from media_credit c join artist a on a.id = c.artist_id
+    where c.media_item_id = ${id} and c.role = 'artist'), '{}')`
+}
+
+export function lastfmMostScrobbledName(id: SQL) {
+  return sql`select s.artist_name, s.track_name
+    from (
+      select l.username, l.artist_key, l.track_key from lastfm_track_link l
+      where l.track_media_item_id = ${id}
+      union
+      select l.username, l.artist_key, l.track_key from lastfm_track_source l
+      where l.track_media_item_id = ${id}
+    ) names
+    join lastfm_scrobble s on s.username = names.username
+      and s.artist_key = names.artist_key and s.track_key = names.track_key
+    group by s.artist_name, s.track_name
+    order by count(*) desc, s.artist_name, s.track_name
+    limit 1`
+}
 
 /**
  * What to ask Last.fm for each track: the name its scrobbles were recorded
@@ -393,9 +415,7 @@ export async function readLastfmTrackTargets(
     (
       await database.execute(sql`
         select lt.media_item_id as id, mi.title, mi.source_label,
-          coalesce((select array_agg(a.name order by c.billing_order, a.name)
-            from media_credit c join artist a on a.id = c.artist_id
-            where c.media_item_id = lt.media_item_id and c.role = 'artist'), '{}') as artists,
+          ${lastfmTrackCreditNames(sql`lt.media_item_id`)} as artists,
           named.artist_name as scrobbled_artist, named.track_name as scrobbled_track,
           to_char(greatest(
             (select f.fetched_at from track_fact f
@@ -411,21 +431,7 @@ export async function readLastfmTrackTargets(
           lt.media_item_id in (${activeStatsTrackIds}) as active
         from library_track lt
         join media_item mi on mi.id = lt.media_item_id
-        left join lateral (
-          select s.artist_name, s.track_name
-          from (
-            select l.username, l.artist_key, l.track_key from lastfm_track_link l
-            where l.track_media_item_id = lt.media_item_id
-            union
-            select l.username, l.artist_key, l.track_key from lastfm_track_source l
-            where l.track_media_item_id = lt.media_item_id
-          ) names
-          join lastfm_scrobble s on s.username = names.username
-            and s.artist_key = names.artist_key and s.track_key = names.track_key
-          group by s.artist_name, s.track_name
-          order by count(*) desc, s.artist_name, s.track_name
-          limit 1
-        ) named on true
+        left join lateral (${lastfmMostScrobbledName(sql`lt.media_item_id`)}) named on true
         where lt.media_item_id in (${sql.join(
           trackIds.map((id) => sql`${id}`),
           sql`, `,

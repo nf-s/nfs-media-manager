@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { MusicBrainzCoreSeriesCreditsSchema } from './album-artist-credits'
 import { BrowseCountSchema, BrowsePageSliceSchema } from './browse'
+import { BrowseEligibilityQuerySchema } from './catalog'
 import { PaginatedDataSchema } from './common'
 import {
   CollectionBrowseFiltersSchema,
@@ -81,6 +82,7 @@ export type AlbumCollectionBrowseSort = z.infer<
 >
 
 export const AlbumCollectionBrowseQuerySchema = CollectionQuerySchema.extend({
+  ...BrowseEligibilityQuerySchema.shape,
   ...CollectionBrowseFiltersSchema.shape,
   includeLibraryMembership: z.enum(['true', 'false']).optional(),
   sortBy: AlbumCollectionBrowseSortSchema.default('name'),

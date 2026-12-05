@@ -150,20 +150,23 @@ describe('playlist API', () => {
     mocks.count.mockResolvedValue({ totalCount: 1 })
     mocks.list.mockResolvedValue([])
     expect((await send('GET', `/browse-page?${params}`)).status).toBe(200)
-    expect(mocks.page).toHaveBeenCalledExactlyOnceWith(parsed)
+    expect(mocks.page).toHaveBeenCalledExactlyOnceWith(parsed, 'user-1')
     expect(mocks.count).not.toHaveBeenCalled()
     expect((await send('GET', `/browse-count?${params}`)).status).toBe(200)
-    expect(mocks.count).toHaveBeenCalledExactlyOnceWith(parsed)
+    expect(mocks.count).toHaveBeenCalledExactlyOnceWith(parsed, 'user-1')
     expect(mocks.page).toHaveBeenCalledTimes(1)
     const legacy = await send('GET', '/')
     expect(legacy.status).toBe(200)
     expect(await legacy.json()).toMatchObject({ data: [] })
-    expect(mocks.list).toHaveBeenCalledExactlyOnceWith({
-      sortBy: 'name',
-      direction: 'asc',
-      page: 1,
-      size: 100,
-    })
+    expect(mocks.list).toHaveBeenCalledExactlyOnceWith(
+      {
+        sortBy: 'name',
+        direction: 'asc',
+        page: 1,
+        size: 100,
+      },
+      'user-1',
+    )
   })
 
   it('rejects invalid input and other origins before service work', async () => {

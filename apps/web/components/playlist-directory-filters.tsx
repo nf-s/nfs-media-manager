@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Filter } from 'lucide-react'
 import { LibraryPlaylistTypeSchema } from '@repo/schemas/browse'
 import {
@@ -417,13 +417,16 @@ export function PlaylistFilterSection({
 export function PlaylistFilterChips({
   active,
   state,
+  children,
 }: {
   active: FilterColumn[]
   state: DirectoryFilters
+  children?: ReactNode
 }) {
-  if (!active.length) return null
+  if (!active.length && !children) return null
   return (
     <div className="ops-chips" role="group" aria-label="Active filters">
+      {children}
       {active.map(({ key, label }) => (
         <BrowseFilterPill
           key={key}

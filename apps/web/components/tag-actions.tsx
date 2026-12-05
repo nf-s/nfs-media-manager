@@ -26,13 +26,15 @@ import {
 export default function TagActions({
   tags,
   parentsOpen = false,
+  mode = 'all',
   onParentsToggle,
   onComplete,
   onPendingChange,
 }: {
-  tags: Tag[]
+  tags: Pick<Tag, 'id' | 'name' | 'mediaType' | 'hidden'>[]
   /** Offers parent tag changes for the selection; the caller shows the form. */
   parentsOpen?: boolean
+  mode?: 'all' | 'manage' | 'merge'
   onParentsToggle?: () => void
   onComplete: (ids: string[], message: string, feedback: ButtonFeedback) => void
   onPendingChange?: (pending: boolean) => void
@@ -135,21 +137,29 @@ export default function TagActions({
   return (
     <div className="dtl-stack" aria-label="Tag management">
       <div className="ds-actions dtl-wrap">
-        <Button
-          disabled={pending || !mediaType || !tags.some((tag) => !tag.hidden)}
-          onClick={() => visibility.mutate(true)}
-          feedback={visibilityFeedback(true)}
-        >
-          Hide
-        </Button>
-        <Button
-          disabled={pending || !mediaType || !tags.some((tag) => tag.hidden)}
-          onClick={() => visibility.mutate(false)}
-          feedback={visibilityFeedback(false)}
-        >
-          Unhide
-        </Button>
-        {tags.length > 1 && (
+        {mode !== 'merge' && (
+          <>
+            <Button
+              disabled={
+                pending || !mediaType || !tags.some((tag) => !tag.hidden)
+              }
+              onClick={() => visibility.mutate(true)}
+              feedback={visibilityFeedback(true)}
+            >
+              Hide
+            </Button>
+            <Button
+              disabled={
+                pending || !mediaType || !tags.some((tag) => tag.hidden)
+              }
+              onClick={() => visibility.mutate(false)}
+              feedback={visibilityFeedback(false)}
+            >
+              Unhide
+            </Button>
+          </>
+        )}
+        {mode !== 'manage' && tags.length > 1 && tags.length <= 101 && (
           <>
             <Select
               aria-label="Tag name to keep"
@@ -187,7 +197,7 @@ export default function TagActions({
           </Button>
         )}
       </div>
-      {tags.length > 101 && (
+      {mode !== 'manage' && tags.length > 101 && (
         <p className="ds-help">
           Merge supports up to 101 tags at a time. Hide and unhide apply to the
           entire selection.
@@ -199,7 +209,8 @@ export default function TagActions({
             Merge {tags.length - 1} tags into{' '}
             <strong>{formatTagName(target.name)}</strong> in the{' '}
             {mediaType === 'album' ? 'album' : 'film'} library only? Original
-            names and sources are retained; future imports use this name.{' '}
+            names and sources are retained. Future imports use this name. This
+            merge cannot be undone.{' '}
             {tags.some((tag) => tag.hidden) &&
               'The merged tag will stay hidden until explicitly unhidden.'}
           </p>

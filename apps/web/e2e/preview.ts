@@ -51,14 +51,15 @@ export async function readCount(page: Page, pattern: RegExp) {
 }
 
 /** Ticks the first rows that can be selected and checks the selection bar. */
-export async function selectRows(page: Page, count: number, of: number) {
+export async function selectRows(page: Page, count: number, of?: number) {
   const boxes = page
-    .getByRole('checkbox', { name: /^Select (?!all |loaded )/ })
+    .getByRole('checkbox', { name: /^Select (?!all |loaded |visible )/ })
     .and(page.locator(':enabled'))
   for (let index = 0; index < count; index += 1) await boxes.nth(index).check()
-  await expect(
-    page.getByText(
-      new RegExp(`^${count} selected of ${of.toLocaleString('en')}\\b`),
-    ),
-  ).toBeVisible()
+  const label = count.toLocaleString('en') + ' selected'
+  const status =
+    of === undefined
+      ? page.getByRole('button', { name: label, exact: true })
+      : page.getByText(new RegExp(`^${label} of ${of.toLocaleString('en')}\\b`))
+  await expect(status).toBeVisible()
 }

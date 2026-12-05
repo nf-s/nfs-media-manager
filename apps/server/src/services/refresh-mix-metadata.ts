@@ -22,6 +22,7 @@ import {
   subscriptionSource,
 } from '@/schemas/db'
 import { observeCatalogOccurrences } from './catalog-discoveries'
+import { withRunningJob, type TaskJobContext, type TaskJobResult } from './jobs'
 import { createProviderRequest } from './provider-requests'
 import { saveProviderResponseCapture } from './provider-response-history'
 import {
@@ -65,7 +66,10 @@ function lotRadioField(
   return { names: current, detail: detailWasApplied ? current : null }
 }
 
-function episodeUrl(value: string | null, station: 'rinse' | 'lotradio') {
+export function stationEpisodeUrl(
+  value: string | null,
+  station: 'rinse' | 'lotradio',
+) {
   if (!value || !URL.canParse(value)) return null
   const url = new URL(value)
   const path =
@@ -82,8 +86,13 @@ function episodeUrl(value: string | null, station: 'rinse' | 'lotradio') {
     : null
 }
 
-/** Refresh the station metadata for one saved episode and retain the provider read. */
-export async function refreshMixMetadata(id: string) {
+export const MixMetadataStationSchema = z.enum(['rinse', 'lotradio'])
+const MixRefreshJobSchema = z.object({
+  station: MixMetadataStationSchema,
+  mixId: RefreshMixMetadataParamsSchema.shape.id,
+})
+
+async function readMixRefreshTarget(id: string) {
   if (!RefreshMixMetadataParamsSchema.safeParse({ id }).success)
     throw new ServerError({
       statusCode: 422,
@@ -109,24 +118,36 @@ export async function refreshMixMetadata(id: string) {
       statusCode: 404,
       message: 'The saved mix was not found at the requested station.',
     })
-  const station = item.type
-  const url = episodeUrl(item.url, station)
+  const station = MixMetadataStationSchema.parse(item.type)
+  const url = stationEpisodeUrl(item.url, station)
   if (!url)
     throw new ServerError({
       statusCode: 422,
       message: 'The saved mix has no valid station episode URL.',
     })
 
-  const jobId = nanoid()
-  await db.insert(scrapeJob).values({
-    id: jobId,
-    provider: station,
-    scope: { mediaType: null, mediaItemIds: [], limit: 1 },
-    options: { task, mixId: id },
-    status: 'running',
-    startedAt: new Date(),
-  })
+  return { id, station, url, item }
+}
 
+export async function prepareMixMetadataRefresh(
+  _userId: string | null,
+  input: Record<string, unknown>,
+) {
+  const parsed = MixRefreshJobSchema.parse(input)
+  const { station } = await readMixRefreshTarget(parsed.mixId)
+  if (station !== parsed.station)
+    throw new ServerError({
+      statusCode: 422,
+      message: 'The mix belongs to a different station.',
+    })
+  return { ...parsed, groupKey: parsed.mixId }
+}
+
+async function refreshMixInJob(
+  jobId: string,
+  { id, station, url, item }: Awaited<ReturnType<typeof readMixRefreshTarget>>,
+  context?: TaskJobContext,
+) {
   const record = createProviderResponseRecorder(
     (capture) =>
       saveProviderResponseCapture({
@@ -140,9 +161,13 @@ export async function refreshMixMetadata(id: string) {
     undefined,
     mixStationCapturePolicy(station),
   )
-  const request = createProviderRequest(mixStationPlugins[station], undefined, {
-    beginResponseCapture: record('task'),
-  })
+  const request = createProviderRequest(
+    mixStationPlugins[station],
+    context?.assertActive,
+    {
+      beginResponseCapture: record('task'),
+    },
+  )
   const responses = () =>
     db
       .select({ id: providerResponse.id, state: providerResponse.bodyState })
@@ -200,7 +225,9 @@ export async function refreshMixMetadata(id: string) {
           'The station returned no verified episode metadata with a saved response.',
       })
 
-    const updated = await db.transaction(async (tx) => {
+    const persist = async (
+      tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+    ) => {
       const [current] = await tx
         .select({
           title: subscriptionItem.title,
@@ -315,26 +342,77 @@ export async function refreshMixMetadata(id: string) {
         },
         lotRadioRefreshFields,
       )
-      await tx
-        .update(scrapeJob)
-        .set({ status: 'succeeded', finishedAt: new Date() })
-        .where(eq(scrapeJob.id, jobId))
+      if (!context)
+        await tx
+          .update(scrapeJob)
+          .set({ status: 'succeeded', finishedAt: new Date() })
+          .where(eq(scrapeJob.id, jobId))
       return changed
-    })
-    return { jobId, updated }
+    }
+    if (context) {
+      await context.assertActive()
+      let updated = false
+      const saved = await withRunningJob(jobId, async (tx) => {
+        updated = await persist(tx)
+      })
+      return saved ? updated : undefined
+    }
+    return await db.transaction(persist)
   } catch (error) {
     const saved = await responses()
     await db.transaction(async (tx) => {
       await observe(tx, `${task}-failed`, saved)
-      await tx
-        .update(scrapeJob)
-        .set({
-          status: 'failed',
-          finishedAt: new Date(),
-          errorMessage: 'The single-mix refresh did not update the episode.',
-        })
-        .where(eq(scrapeJob.id, jobId))
+      if (!context)
+        await tx
+          .update(scrapeJob)
+          .set({
+            status: 'failed',
+            finishedAt: new Date(),
+            errorMessage: 'The single-mix refresh did not update the episode.',
+          })
+          .where(eq(scrapeJob.id, jobId))
     })
+    throw error
+  }
+}
+
+export async function runMixMetadataRefresh(
+  context: TaskJobContext,
+  input: Record<string, unknown>,
+): Promise<TaskJobResult> {
+  const parsed = MixRefreshJobSchema.parse(input)
+  const target = await readMixRefreshTarget(parsed.mixId)
+  if (target.station !== parsed.station)
+    return {
+      outcome: 'failed',
+      error: new Error('The mix belongs to a different station.'),
+    }
+  const updated = await refreshMixInJob(context.jobId, target, context)
+  return updated === undefined
+    ? { outcome: 'stopped' }
+    : {
+        outcome: 'complete',
+        message: 'Station metadata read.',
+        metadata: { updated },
+      }
+}
+
+/** Refresh the station metadata for one saved episode and retain the provider read. */
+export async function refreshMixMetadata(id: string) {
+  const target = await readMixRefreshTarget(id)
+  const jobId = nanoid()
+  await db.insert(scrapeJob).values({
+    id: jobId,
+    provider: target.station,
+    scope: { mediaType: null, mediaItemIds: [], limit: 1 },
+    options: { task, station: target.station, mixId: id },
+    status: 'running',
+    startedAt: new Date(),
+  })
+  try {
+    const updated = await refreshMixInJob(jobId, target)
+    return { jobId, updated: updated ?? false }
+  } catch (error) {
     if (error instanceof ProviderRequestError) {
       const throttled = error.code === 'rate-limit' || error.code === 'cooldown'
       throw new ServerError({

@@ -161,6 +161,7 @@ test('the default columns are Playlist, Type, Source, the count, Saved view and 
         ).replace(/<[^>]+>/g, ''),
     )
     assert.deepEqual(labels, [
+      '',
       'Playlist',
       'Type',
       'Source',
@@ -202,14 +203,13 @@ test('Type, Source, count and Saved view for each kind of row', () => {
     playlistPage([importedRow, libraryRow('tracks'), smartRow('tracks')]),
     [['tracks', 'browse-count', smartCount.toString()], { totalCount: 7 }],
   ])
-  const [, importedType, importedSource, importedCount, importedView] = cellsOf(
-    rowOf(html, 'Synthetic mix'),
-  )
+  const [, , importedType, importedSource, importedCount, importedView] =
+    cellsOf(rowOf(html, 'Synthetic mix'))
   assert.deepEqual(
     [importedType, importedSource, importedCount, importedView],
     ['Playlist', 'Spotify', '12', '–'],
   )
-  const [, type, source, count, view, updated] = cellsOf(
+  const [, , type, source, count, view, updated] = cellsOf(
     rowOf(html, 'Late Shift'),
   )
   assert.deepEqual(
@@ -217,7 +217,7 @@ test('Type, Source, count and Saved view for each kind of row', () => {
     ['Playlist', 'Library', '52', '–', '2026-11-28'],
   )
   const smart = rowOf(html, 'Ambient, Newest First')
-  const [, smartType, smartSource, smartTotal, smartText] = cellsOf(smart)
+  const [, , smartType, smartSource, smartTotal, smartText] = cellsOf(smart)
   assert.deepEqual(
     [smartType, smartSource, smartTotal, smartText],
     ['Smart playlist', 'Library', '7', 'Tag: Ambient · Added, newest first'],
@@ -422,7 +422,7 @@ test('Films, Subscriptions and Mixes list their own playlists with no import con
     ])
       assert.doesNotMatch(html, new RegExp(`/>${label}</label>`))
     const playlistCells = cellsOf(rowOf(html, 'Weekend shortlist'))
-    assert.deepEqual(playlistCells.slice(1, 4), ['Playlist', 'Library', '6'])
+    assert.deepEqual(playlistCells.slice(2, 5), ['Playlist', 'Library', '6'])
     assert.match(rowOf(html, 'Saved search'), new RegExp(view))
     // No Play or Add to queue for libraries the app cannot play.
     assert.doesNotMatch(html, /aria-label="Play /)

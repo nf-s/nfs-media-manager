@@ -459,7 +459,30 @@ test('the channels list links names to details and counts to filtered Browse', a
   }
   const html = render(
     <SubscriptionChannels />,
-    [[['subscriptions', 'sources', ''], sources]],
+    [
+      [
+        [
+          'subscriptions',
+          'sources',
+          new URLSearchParams({
+            library: 'subscriptions',
+            q: '',
+            sortBy: 'title',
+            direction: 'asc',
+            types: '[]',
+            history: '[]',
+          }).toString(),
+          1,
+        ],
+        {
+          ...sources,
+          page: 1,
+          size: 100,
+          hasMore: false,
+          totalCount: sources.items.length,
+        },
+      ],
+    ],
     '',
     '/subscriptions/channels',
   )
@@ -471,7 +494,7 @@ test('the channels list links names to details and counts to filtered Browse', a
   )
   assert.match(
     html,
-    /<td data-sticky="edge" style="--ds-sticky-left:0px"><span class="ds-cell-id">/,
+    /<td data-sticky="edge" style="--ds-sticky-left:36px"><span class="ds-cell-id">/,
   )
   assert.match(html, /<td>YouTube<\/td>/)
   assert.match(html, /<td>Podcast<\/td>/)
@@ -886,7 +909,30 @@ test('the shows list is the channels table for Mixes with stations and stored mi
   }
   const html = render(
     <SubscriptionChannels library="mixes" />,
-    [[['mixes', 'sources', 'library=mixes'], sources]],
+    [
+      [
+        [
+          'mixes',
+          'sources',
+          new URLSearchParams({
+            library: 'mixes',
+            q: 'breakfast',
+            sortBy: 'title',
+            direction: 'asc',
+            types: '[]',
+            history: '[]',
+          }).toString(),
+          1,
+        ],
+        {
+          ...sources,
+          page: 1,
+          size: 100,
+          hasMore: false,
+          totalCount: sources.items.length,
+        },
+      ],
+    ],
     'q=breakfast',
     '/mixes/shows',
   )
@@ -1165,9 +1211,9 @@ test('the Subscriptions and Mixes tables have the checkbox column; Grid and List
   )
   assert.match(
     table,
-    /<th scope="col" data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select loaded items"/,
+    /<th scope="col" data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select visible rows"/,
   )
-  assert.match(table, /aria-label="Select Bread basics"/)
+  assert.match(table, /aria-label="Select row 1, Bread basics"/)
   // The bar shows only for a selection; Select all matching follows the count.
   assert.doesNotMatch(table, /ds-selectbar/)
   assert.match(
@@ -1180,14 +1226,17 @@ test('the Subscriptions and Mixes tables have the checkbox column; Grid and List
     'view=table',
     '/mixes',
   )
-  assert.match(mixes, /aria-label="Select loaded mixes"/)
+  assert.match(mixes, /aria-label="Select visible rows"/)
   for (const view of ['grid', 'list']) {
     const html = render(
       <SubscriptionBrowser />,
       browseData(`view=${view}`, 2),
       `view=${view}`,
     )
-    assert.doesNotMatch(html, /Select loaded|Select all matching|Select Bread/)
+    assert.doesNotMatch(
+      html,
+      /Select visible rows|Select all matching|Select row 1, Bread/,
+    )
   }
 })
 

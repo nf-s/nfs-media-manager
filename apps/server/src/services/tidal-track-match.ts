@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import { requireTrackSelectionScope } from './catalog-scope'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
@@ -104,6 +104,79 @@ const jobColumns = {
 }
 type MatchJob = Pick<typeof scrapeJob.$inferSelect, keyof typeof jobColumns>
 
+export const matchIsrc = sql<
+  string | null
+>`coalesce(nullif(btrim(${libraryTrack.isrc}), ''),
+  (select min(r.external_id) from provider_reference r
+    where r.media_item_id = ${mediaItem.id} and r.reference_type = 'isrc'
+      and r.metadata->>'verified' is distinct from 'false'
+      and r.metadata->>'rejected' is distinct from 'true' and r.metadata->>'superseded' is distinct from 'true'
+      and ${validIsrcSql(sql`r.external_id`)} is not null
+    having count(distinct ${validIsrcSql(sql`r.external_id`)}) = 1))`
+
+export function unmatchedTidalTrack(id: SQL) {
+  return sql`not exists (select 1 from provider_reference r where r.media_item_id = ${id}
+    and r.provider = ${PROVIDER} and r.reference_type = 'track'
+    and r.metadata->>'selection' is distinct from 'alternate'
+    and r.metadata->>'rejected' is distinct from 'true'
+    and r.metadata->>'superseded' is distinct from 'true'
+    and r.metadata->>'verified' is distinct from 'false')
+    and not exists (select 1 from scrape_job j where j.provider = ${PROVIDER}
+    and j.status in ('queued', 'running') and j.options->>'task' = ${TIDAL_TRACK_MATCH_TASK}
+    and j.options->>'trackId' = ${id})`
+}
+
+export async function tidalMatchableTracks(
+  ids: string[],
+  database: Pick<typeof db, 'select'> = db,
+) {
+  if (!ids.length) return []
+  return (
+    await database
+      .select({ id: mediaItem.id, title: mediaItem.title, isrc: matchIsrc })
+      .from(mediaItem)
+      .innerJoin(libraryTrack, eq(libraryTrack.mediaItemId, mediaItem.id))
+      .where(
+        and(
+          inArray(mediaItem.id, ids),
+          eq(mediaItem.mediaType, 'track'),
+          sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
+          unmatchedTidalTrack(sql`${mediaItem.id}`),
+        ),
+      )
+  ).flatMap((row) => {
+    const isrc = validIsrc(row.isrc)
+    return isrc ? [{ ...row, isrc }] : []
+  })
+}
+
+function tidalMatchOptions(
+  userId: string | null,
+  trackId: string,
+  title: string,
+  isrc: string,
+) {
+  return MatchOptionsSchema.parse({
+    trackId,
+    isrc,
+    groupKey: createStableId(
+      TIDAL_TRACK_MATCH_TASK,
+      JSON.stringify([userId, trackId]),
+    ),
+    trackTitle: title.trim().slice(0, 500),
+  })
+}
+
+export async function prepareBrowseTidalTrackMatch(
+  database: Pick<typeof db, 'select'>,
+  userId: string,
+  ids: string[],
+) {
+  return (await tidalMatchableTracks(ids, database)).map(
+    ({ id, title, isrc }) => tidalMatchOptions(userId, id, title, isrc),
+  )
+}
+
 /** A visible library track, its ISRC and the UPCs of its library albums. */
 export async function matchTarget(
   database: Pick<typeof db, 'select'>,
@@ -116,13 +189,7 @@ export async function matchTarget(
         (select t.duration_sec from track t
           where t.track_media_item_id = ${mediaItem.id} and t.duration_sec is not null
           order by t.created_at, t.id limit 1))`,
-      isrc: sql<string | null>`coalesce(nullif(btrim(${libraryTrack.isrc}), ''),
-        (select min(r.external_id) from provider_reference r
-          where r.media_item_id = ${mediaItem.id} and r.reference_type = 'isrc'
-            and r.metadata->>'verified' is distinct from 'false'
-            and r.metadata->>'rejected' is distinct from 'true' and r.metadata->>'superseded' is distinct from 'true'
-            and ${validIsrcSql(sql`r.external_id`)} is not null
-          having count(distinct ${validIsrcSql(sql`r.external_id`)}) = 1))`,
+      isrc: matchIsrc,
       upcs: sql<string[]>`coalesce((select array_agg(distinct r.external_id)
         from provider_reference r
         where r.reference_type in ('upc','ean') and r.external_id ~ '^[0-9]{8,14}$'
@@ -170,15 +237,7 @@ export async function prepareTidalTrackMatch(
       statusCode: 409,
       message: 'The track has no ISRC.',
     })
-  return MatchOptionsSchema.parse({
-    trackId,
-    isrc: target.isrc,
-    groupKey: createStableId(
-      TIDAL_TRACK_MATCH_TASK,
-      JSON.stringify([userId, trackId]),
-    ),
-    trackTitle: target.title.slice(0, 500),
-  })
+  return tidalMatchOptions(userId, trackId, target.title, target.isrc)
 }
 
 type Choice = {

@@ -63,6 +63,22 @@ export function browseWindow({
   const bottomRow = extra.length ? rowAt(bottom) : Math.ceil(bottom / rowHeight)
   const visibleEndRow =
     extra.length && rowTop(bottomRow) < bottom ? bottomRow + 1 : bottomRow
+  // The sticky table head covers content while scrolling. Keep the page window
+  // above conservative, but report the actual data rows for visible selection.
+  const dataTop = Math.max(0, scrollTop)
+  const dataBottom = dataTop + Math.max(0, viewportHeight - headerHeight)
+  const dataTopRow = extra.length
+    ? rowAt(dataTop)
+    : Math.floor(dataTop / rowHeight)
+  const firstDataRow =
+    dataTop >= rowTop(dataTopRow) + rowHeight ? dataTopRow + 1 : dataTopRow
+  const dataBottomRow = extra.length
+    ? rowAt(dataBottom)
+    : Math.ceil(dataBottom / rowHeight)
+  const dataEndRow =
+    extra.length && rowTop(dataBottomRow) < dataBottom
+      ? dataBottomRow + 1
+      : dataBottomRow
   const startRow = Math.max(0, firstVisible - 4)
   const endRow = Math.min(
     rows,
@@ -84,6 +100,11 @@ export function browseWindow({
     start,
     end,
     firstVisibleIndex: firstVisible * columns,
+    firstVisibleDataIndex: Math.min(total, firstDataRow * columns),
+    visibleDataEnd: Math.min(
+      total,
+      Math.max(firstDataRow, dataEndRow) * columns,
+    ),
     visibleEnd: Math.min(
       total,
       Math.max(firstVisible + 1, visibleEndRow) * columns,

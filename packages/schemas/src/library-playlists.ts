@@ -326,6 +326,16 @@ export type LibraryPlaylistDuplicates = z.infer<
 >
 
 /** PL-14: what a selection holds before it is added. */
+export const LibraryPlaylistEligibleInputSchema = z
+  .object({
+    library: LibraryPlaylistLibrarySchema,
+    ids: z.array(ItemIdSchema).min(1).max(LIBRARY_PLAYLIST_SELECTION_MAX),
+  })
+  .strict()
+export const LibraryPlaylistEligibleSchema = z.object({
+  ids: z.array(ItemIdSchema),
+})
+
 export const LibraryPlaylistEntryCheckInputSchema = z
   .object({ selection: LibraryPlaylistSelectionSchema })
   .strict()
@@ -358,6 +368,7 @@ export const LibraryPlaylistEntryAdditionInputSchema = z
   .object({
     selection: LibraryPlaylistSelectionSchema,
     duplicates: LibraryPlaylistDuplicatesSchema,
+    includeIds: z.boolean().optional(),
   })
   .strict()
 export type LibraryPlaylistEntryAdditionInput = z.infer<
@@ -370,6 +381,7 @@ export const LibraryPlaylistEntryAdditionSchema = z.object({
   skipped: z.number().int().nonnegative(),
   /** Present items added again with `again`. */
   repeated: z.number().int().nonnegative(),
+  ids: z.array(ItemIdSchema).optional(),
   /** Undoes the addition. */
   batchId: z.string(),
 })

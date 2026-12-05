@@ -37,6 +37,15 @@ export const PaginationQuerySchema = z.object({
 
 export const DirectionSchema = z.enum(['asc', 'desc'])
 
+export function readJsonQuery(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  try {
+    return JSON.parse(value)
+  } catch {
+    return value
+  }
+}
+
 export const CreatorIdSchema = z.string().min(1).max(200)
 export const PersonRoleSchema = z.enum(['director', 'actor'])
 export type PersonRole = z.infer<typeof PersonRoleSchema>

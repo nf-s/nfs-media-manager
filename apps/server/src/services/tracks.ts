@@ -9,6 +9,7 @@ import { spotifyIdPattern } from '@repo/schemas/playback'
 import {
   PlaylistAlbumSchema,
   PlaylistDetailSchema,
+  PlaylistDetailQuerySchema,
   PlaylistRemovalSchema,
   TrackAlbumLinkStrategySchema,
   TrackDetailSchema,
@@ -684,7 +685,7 @@ function playlistEntrySortExpression(key: PlaylistEntrySort): SQL {
 }
 
 function playlistEntriesQuery(
-  id: string,
+  id: string | SQL,
   query: PlaylistDetailQuery,
   pattern: string,
   direction: SQL,
@@ -714,11 +715,11 @@ function playlistEntriesQuery(
         and operation = 'playlist-contents' and details->'complete' = 'true'::jsonb
       order by observed_at desc, id desc limit 1
     )
-    select p.playlist_id, p.media_item_id, p.position, p.added_at
-    from playlist_item p
-    where p.playlist_id = ${id}
+    select stored_entry.playlist_id, stored_entry.media_item_id, stored_entry.position, stored_entry.added_at
+    from playlist_item stored_entry
+    where stored_entry.playlist_id = ${id}
       and (not exists (select 1 from latest)
-        or not exists (select 1 from library_track lt where lt.media_item_id = p.media_item_id))
+        or not exists (select 1 from library_track lt where lt.media_item_id = stored_entry.media_item_id))
     union all
     select o.subject_id, coalesce(o.media_item_id, o.target_id), o.position,
       (o.details->>'addedAt')::timestamptz at time zone 'UTC'
@@ -746,6 +747,23 @@ function playlistEntriesQuery(
       ${isoTimestamp(sql`pi.added_at`)} as added_at`,
     order: sql`${entryOrder}, lt.media_item_id is null, pi.position, pi.media_item_id`,
   }
+}
+
+/** IDs from the same imported playlist members the detail view opens. */
+export function importedPlaylistBrowseMembers(
+  playlistId: SQL,
+  library: 'tracks' | 'albums',
+) {
+  if (library === 'albums')
+    return sql`select album_id as id, position from (${playlistAlbumMembers}) members`
+  const { members } = playlistEntriesQuery(
+    playlistId,
+    PlaylistDetailQuerySchema.parse({ kind: 'track' }),
+    '',
+    sql`asc`,
+    null,
+  )
+  return sql`select pi.media_item_id as id, pi.position ${members}`
 }
 
 function groupedPlaylistAlbumSort(key: PlaylistEntrySort): SQL {

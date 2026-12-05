@@ -329,6 +329,18 @@ async function readAlbumTargets(
   })
 }
 
+/** Existing-album lookups supported by the paid adapter and due to run now. */
+export async function dueSonovaultAlbumIds(ids: string[], now: Date) {
+  return (await readAlbumTargets(db, ids))
+    .filter(
+      (album) =>
+        !album.active &&
+        (album.tracks.length > 0 || album.directReleaseId) &&
+        dueForLookup(album, true, now),
+    )
+    .map(({ id }) => id)
+}
+
 /**
  * Whether an album is due a lookup: never looked up, a miss over 30 days old
  * or asked to be tried again, or a refresh.

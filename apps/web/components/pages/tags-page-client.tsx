@@ -1,7 +1,17 @@
 'use client'
 
+import { useTableBrowseSelection } from '@/hooks/useTableBrowseSelection'
+import {
+  BrowseSelectAllMatching,
+  BrowseSelectRow,
+  BrowseSelectVisible,
+  BrowseSelectionFooter,
+  browseSelectableRow,
+} from '@/components/browse-selection'
+import { BrowseTagActions } from '@/components/browse-tag-actions'
+
 import { ReadButton } from '@/components/read-button'
-import { Fragment, useDeferredValue, useEffect, useRef, useState } from 'react'
+import { Fragment, useDeferredValue, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { ListFilter } from 'lucide-react'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
@@ -18,7 +28,6 @@ import {
   TableState,
 } from '@repo/ui/components/ui/table'
 import { Skeleton } from '@repo/ui/components/ds/feedback'
-import { Button, type ButtonFeedback } from '@repo/ui/components/ui/button'
 import {
   PageHead,
   Select,
@@ -30,7 +39,6 @@ import {
 import { EMPTY_VALUE, formatCount, formatItemCount } from '@repo/ui/lib/format'
 import { useConfig } from '@/components/providers'
 import { fetchApiData } from '@/utils/api'
-import { updateJobSelection } from '@/utils/job-selection'
 import MetadataSourceControl from '@/components/metadata-source-control'
 import { DetailLink } from '@/components/detail-link'
 import {
@@ -40,8 +48,6 @@ import {
 import { detailPageHref, tagDetailId } from '@/utils/detail-inspector'
 import { browseFilterHref } from '@/utils/browse-items'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
-import TagActions from '@/components/tag-actions'
-import TagParentActions from '@/components/tag-parent-actions'
 import { useMediaScope } from '@/components/media-scope'
 import {
   SecondaryCell,
@@ -50,7 +56,6 @@ import {
   SecondaryTableScroll,
   SecondaryTableHead,
   SecondaryTableSearch,
-  SecondaryTableSelectionBar,
   useTableColumns,
 } from '@/components/secondary-table'
 
@@ -109,16 +114,15 @@ export default function TagsPageClient({
   const placement =
     !hidden && params.get('placement') === 'unplaced' ? 'unplaced' : 'any'
   const withItems = params.get('withItems') === 'true'
-  const [selected, setSelected] = useState<string[]>([])
-  const [anchor, setAnchor] = useState<string | null>(null)
-  const [pending, setPending] = useState(false)
-  const [parentsOpen, setParentsOpen] = useState(false)
-  const [outcome, setOutcome] = useState<{
-    message: string
-    feedback: ButtonFeedback
-  } | null>(null)
-  const selectAll = useRef<HTMLInputElement>(null)
-  const shift = useRef(false)
+  const browseParams = new URLSearchParams({
+    mediaType,
+    q: query,
+    sortBy,
+    direction,
+    visibility: hidden ? 'hidden' : 'visible',
+    placement,
+    ...(withItems ? { withItems: 'true' } : {}),
+  })
   const tags = useVirtualTable({
     queryKey: [
       'tags',
@@ -134,25 +138,16 @@ export default function TagsPageClient({
     loadPage: (page, size, signal) =>
       fetchApiData(
         apiBaseUrl,
-        `/api/v1/tags?${new URLSearchParams({ mediaType, q: query, sortBy, direction, visibility: hidden ? 'hidden' : 'visible', placement, ...(withItems ? { withItems: 'true' } : {}), page: String(page), size: String(size) })}`,
+        `/api/v1/tags?${new URLSearchParams({ ...Object.fromEntries(browseParams), page: String(page), size: String(size) })}`,
         TagPageSchema,
         { signal },
       ),
   })
-  const items = tags.loadedSlots.map(({ item }) => item)
-  const selectedTags = items.filter((tag) => selected.includes(tag.id))
-  const orderedIds = items.map((tag) => tag.id)
-  const allSelected =
-    items.length > 0 && items.every((tag) => selected.includes(tag.id))
-  useEffect(() => {
-    setSelected([])
-    setAnchor(null)
-    setOutcome(null)
-  }, [mediaType, hidden, placement, withItems, query, sortBy, direction])
-  useEffect(() => {
-    if (selectAll.current)
-      selectAll.current.indeterminate = selectedTags.length > 0 && !allSelected
-  }, [selectedTags.length, allSelected])
+  const selection = useTableBrowseSelection(
+    mediaType === 'album' ? 'albums/tags' : 'films/tags',
+    browseParams,
+    tags,
+  )
   function updateParams(key: string, value: string) {
     const next = new URLSearchParams(window.location.search)
     next.set('mediaType', mediaType)
@@ -164,14 +159,6 @@ export default function TagsPageClient({
     )
   }
   const tagScope = mediaType === 'film' ? 'film' : 'album'
-  function completeSelection(
-    ids: string[],
-    message: string,
-    feedback: ButtonFeedback,
-  ) {
-    setSelected((current) => current.filter((id) => !ids.includes(id)))
-    setOutcome({ message, feedback })
-  }
   function openTag(id: string) {
     inspector?.open({ kind: 'tag', id: tagDetailId(tagScope, id) })
   }
@@ -182,11 +169,7 @@ export default function TagsPageClient({
       <Toolbar>
         <ToolbarToggle
           pressed={withItems}
-          disabled={pending}
           onPressedChange={(pressed) => {
-            setSelected([])
-            setAnchor(null)
-            setOutcome(null)
             updateParams('withItems', pressed ? 'true' : '')
           }}
           icon={<ListFilter className="ds-i" data-size="sm" aria-hidden />}
@@ -203,11 +186,7 @@ export default function TagsPageClient({
           placeholder="Search tags or original names..."
           maxLength={200}
           value={search}
-          disabled={pending}
           onChange={(value) => {
-            setSelected([])
-            setAnchor(null)
-            setOutcome(null)
             updateParams('q', value)
           }}
         />
@@ -215,11 +194,7 @@ export default function TagsPageClient({
           <Select
             aria-label="Hierarchy placement"
             value={placement}
-            disabled={pending}
             onChange={(event) => {
-              setSelected([])
-              setAnchor(null)
-              setOutcome(null)
               updateParams(
                 'placement',
                 event.target.value === 'unplaced' ? 'unplaced' : '',
@@ -237,18 +212,9 @@ export default function TagsPageClient({
             <Skeleton width={56} height={12} />
           )}
         </ToolbarCount>
+        <BrowseSelectAllMatching selection={selection} noun={TAGS} />
         {columns.controls && <ToolbarEnd>{columns.controls}</ToolbarEnd>}
       </Toolbar>
-      {parentsOpen && selectedTags.length > 0 && (
-        <div className="ds-panelpad sec-form">
-          <TagParentActions
-            key={selectedTags.map((tag) => tag.id).join(',')}
-            tags={selectedTags}
-            onPendingChange={setPending}
-            onComplete={completeSelection}
-          />
-        </div>
-      )}
       <SecondaryTableFrame>
         <SecondaryTableScroll
           ref={tags.scroller}
@@ -262,19 +228,7 @@ export default function TagsPageClient({
             <thead>
               <tr>
                 <TableHead sticky={0}>
-                  <input
-                    ref={selectAll}
-                    type="checkbox"
-                    className="ds-check"
-                    aria-label={`Select all ${items.length} loaded tags`}
-                    title="Select all loaded tags"
-                    checked={allSelected}
-                    disabled={pending || !items.length}
-                    onChange={(event) => {
-                      setSelected(event.target.checked ? orderedIds : [])
-                      setAnchor(null)
-                    }}
-                  />
+                  <BrowseSelectVisible selection={selection} />
                 </TableHead>
                 {columns.visible('name') && (
                   <SecondaryTableHead
@@ -283,7 +237,6 @@ export default function TagsPageClient({
                     sortBy={sortBy}
                     direction={direction}
                     onSort={sort}
-                    disabled={pending}
                     sticky={CHECK_WIDTH}
                     stickyEdge
                     resizer={columns.resizer('name')}
@@ -297,7 +250,6 @@ export default function TagsPageClient({
                     direction={direction}
                     onSort={sort}
                     align="end"
-                    disabled={pending}
                     resizer={columns.resizer('mediaCount')}
                   />
                 )}
@@ -309,7 +261,6 @@ export default function TagsPageClient({
                     direction={direction}
                     onSort={sort}
                     align="end"
-                    disabled={pending}
                     resizer={columns.resizer('trackCount')}
                   />
                 )}
@@ -321,7 +272,6 @@ export default function TagsPageClient({
                     direction={direction}
                     onSort={sort}
                     align="end"
-                    disabled={pending}
                     resizer={columns.resizer('sourceCount')}
                   />
                 )}
@@ -345,7 +295,6 @@ export default function TagsPageClient({
                     sortBy={sortBy}
                     direction={direction}
                     onSort={sort}
-                    disabled={pending}
                     resizer={columns.resizer('mergedNames')}
                   />
                 )}
@@ -374,35 +323,19 @@ export default function TagsPageClient({
               <SecondaryVirtualRows
                 window={tags}
                 colSpan={1 + columns.count}
-                renderRow={(tag) => (
-                  <TableRow key={tag.id} selected={selected.includes(tag.id)}>
+                renderRow={(tag, index) => (
+                  <TableRow
+                    key={tag.id}
+                    aria-rowindex={index + 2}
+                    {...browseSelectableRow(selection, index, tag.id)}
+                    selected={selection.has(index, tag.id)}
+                  >
                     <TableCell sticky={0}>
-                      <input
-                        type="checkbox"
-                        className="ds-check"
-                        aria-label={`Select ${formatTagName(tag.name)}`}
-                        checked={selected.includes(tag.id)}
-                        disabled={pending}
-                        onClick={(event) => {
-                          shift.current = event.shiftKey
-                        }}
-                        onKeyDown={(event) => {
-                          shift.current = event.shiftKey
-                        }}
-                        onChange={(event) => {
-                          setSelected(
-                            updateJobSelection(
-                              selected,
-                              orderedIds,
-                              tag.id,
-                              anchor,
-                              shift.current,
-                              event.target.checked,
-                            ),
-                          )
-                          setAnchor(tag.id)
-                          shift.current = false
-                        }}
+                      <BrowseSelectRow
+                        selection={selection}
+                        index={index}
+                        id={tag.id}
+                        title={formatTagName(tag.name)}
                       />
                     </TableCell>
                     {columns.visible('name') && (
@@ -545,39 +478,18 @@ export default function TagsPageClient({
             </tbody>
           </table>
         </SecondaryTableScroll>
-        {(selectedTags.length > 0 || outcome) && (
-          <SecondaryTableSelectionBar
-            selectedCount={selectedTags.length}
-            total={items.length}
-          >
-            {selectedTags.length > 0 && (
-              <TagActions
-                key={selectedTags.map((tag) => tag.id).join(',')}
-                tags={selectedTags}
-                parentsOpen={parentsOpen}
-                onParentsToggle={() => setParentsOpen(!parentsOpen)}
-                onPendingChange={setPending}
-                onComplete={completeSelection}
-              />
-            )}
-            {outcome && (
-              <>
-                <Button disabled feedback={outcome.feedback}>
-                  {outcome.feedback.label}
-                </Button>
-                {outcome.message && (
-                  <span
-                    role={
-                      outcome.feedback.phase === 'done' ? undefined : 'alert'
-                    }
-                  >
-                    {outcome.message}
-                  </span>
-                )}
-              </>
-            )}
-          </SecondaryTableSelectionBar>
-        )}
+        <BrowseSelectionFooter
+          selection={selection}
+          onGoToRow={tags.goToRow}
+          identityLabel="Tag"
+          actions={
+            <BrowseTagActions
+              selection={selection}
+              mediaType={mediaType}
+              hidden={hidden}
+            />
+          }
+        />
       </SecondaryTableFrame>
     </section>
   )

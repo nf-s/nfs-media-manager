@@ -1,12 +1,22 @@
 'use client'
 
+import { useTableBrowseSelection } from '@/hooks/useTableBrowseSelection'
+import {
+  BrowseSelectAllMatching,
+  BrowseSelectRow,
+  BrowseSelectVisible,
+  BrowseSelectionFooter,
+  browseSelectableRow,
+} from '@/components/browse-selection'
+import { rowSelectionWidth } from '@/components/merge-bar'
+
 import Link from 'next/link'
 import { ResultFeedbackScope } from './result-feedback'
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
-import { useQuery } from '@tanstack/react-query'
+import { useVirtualTable } from '@/hooks/useVirtualTable'
 import {
-  SubscriptionSourceListSchema,
+  SubscriptionSourceBrowsePageSchema,
   subscriptionLibraryLabels,
   subscriptionLibraryTypes,
   subscriptionTypeLabels,
@@ -17,6 +27,7 @@ import { Button } from '@repo/ui/components/ui/button'
 import {
   TableBody,
   TableCell,
+  TableHead,
   TableHeader,
   TableRow,
   TableState,
@@ -38,10 +49,8 @@ import {
   libraryScopeQuery,
   libraryScopeUpdates,
   readLibraryScope,
-  type LibraryScopeState,
 } from '@/utils/library-scope'
 import {
-  filterSubscriptionSources,
   formatSubscriptionSourceSize,
   parseSubscriptionType,
   parseSubscriptionTypes,
@@ -59,6 +68,7 @@ import {
   SecondaryTableHead,
   SecondaryTableSearch,
   SecondaryTableToolbar,
+  SecondaryVirtualRows,
   useTableColumns,
 } from './secondary-table'
 import { RetryButton } from './browse-items'
@@ -86,31 +96,6 @@ const sourceColumnsFor: Record<
 > = {
   subscriptions: sourceColumns('subscriptions'),
   mixes: sourceColumns('mixes'),
-}
-
-function useSubscriptionSources(
-  library: SubscriptionLibrary,
-  scope: LibraryScopeState,
-) {
-  const { apiBaseUrl } = useConfig()
-  const params = new URLSearchParams({
-    ...subscriptionLibraryParams(library),
-    ...libraryScopeQuery(scope),
-  })
-  return useQuery({
-    queryKey: [
-      subscriptionLibraryPages[library].collection,
-      'sources',
-      params.toString(),
-    ],
-    queryFn: ({ signal }) =>
-      fetchApiData(
-        apiBaseUrl,
-        `/api/v1/subscriptions/sources${params.size ? `?${params}` : ''}`,
-        SubscriptionSourceListSchema,
-        { signal },
-      ),
-  })
 }
 
 const emptyHelp: Record<SubscriptionLibrary, string> = {
@@ -145,7 +130,7 @@ function SourceCell({
   switch (column) {
     case 'title':
       return (
-        <TableCell sticky={0} stickyEdge>
+        <TableCell sticky={rowSelectionWidth} stickyEdge>
           <span className="ds-cell-id">
             <MediaThumb
               kind={library === 'mixes' ? 'album' : 'person'}
@@ -242,31 +227,6 @@ function SourceCell({
   }
 }
 
-function SourceRow({
-  source,
-  columns,
-  selected,
-  library,
-}: {
-  source: SubscriptionSource
-  columns: readonly { key: SubscriptionSourceSort }[]
-  selected: boolean
-  library: SubscriptionLibrary
-}) {
-  return (
-    <TableRow selected={selected}>
-      {columns.map((column) => (
-        <SourceCell
-          key={column.key}
-          source={source}
-          column={column.key}
-          library={library}
-        />
-      ))}
-    </TableRow>
-  )
-}
-
 /** Subscribed channels and podcasts, or a station's shows in Mixes. */
 export default function SubscriptionChannels({
   library = 'subscriptions',
@@ -283,13 +243,16 @@ export default function SubscriptionChannels({
   const shownColumns = columns
     .order(sourceColumns)
     .filter((column) => columns.visible(column.key))
-  const layout = columns.layout(shownColumns.map((column) => column.key))
+  const layout = columns.layout([
+    rowSelectionWidth,
+    ...shownColumns.map((column) => column.key),
+  ])
   const search = useSearchParams()
   const inspector = useDetailInspector()
   const selectedId =
     inspector?.root?.kind === page.sourceKind ? inspector.root.id : null
   const libraryScope = readLibraryScope(search)
-  const sources = useSubscriptionSources(library, libraryScope)
+  const { apiBaseUrl } = useConfig()
   const sortBy = subscriptionSourceSort(search.get('sortBy'), library)
   const direction = search.get('direction') === 'desc' ? 'desc' : 'asc'
   const type = parseSubscriptionType(search.get('type'), library)
@@ -317,15 +280,35 @@ export default function SubscriptionChannels({
       direction: sortBy === key && direction === 'asc' ? 'desc' : 'asc',
     })
   }
-  const all = sources.data?.items ?? []
-  const items = filterSubscriptionSources(all, {
+  const sourceParams = new URLSearchParams({
+    ...subscriptionLibraryParams(library),
+    ...libraryScopeQuery(libraryScope),
+    library,
     q,
-    type: null,
-    types,
-    history,
     sortBy,
     direction,
+    types: JSON.stringify(types),
+    history: JSON.stringify(history),
   })
+  const sources = useVirtualTable({
+    queryKey: [page.collection, 'sources', sourceParams.toString()],
+    loadPage: (pageNumber, size, signal) => {
+      const params = new URLSearchParams(sourceParams)
+      params.set('page', String(pageNumber))
+      params.set('size', String(size))
+      return fetchApiData(
+        apiBaseUrl,
+        `/api/v1/subscriptions/sources/browse-page?${params}`,
+        SubscriptionSourceBrowsePageSchema,
+        { signal },
+      )
+    },
+  })
+  const selection = useTableBrowseSelection(
+    library === 'mixes' ? 'mixes/shows' : 'subscriptions/channels',
+    sourceParams,
+    sources,
+  )
   const narrowed = Boolean(q || types.length || history.length)
   const noun = page.sources
   const tableLabel = library === 'mixes' ? 'Shows' : 'Channels and podcasts'
@@ -333,10 +316,7 @@ export default function SubscriptionChannels({
   return (
     <section className="bi-workspace" aria-label={page.sourcesTitle}>
       <PageHead title={page.sourcesTitle} />
-      <ResultFeedbackScope
-        identity={JSON.stringify([library, libraryScopeQuery(libraryScope)])}
-        result={sources}
-      >
+      <ResultFeedbackScope identity={sourceParams.toString()} result={sources}>
         <SecondaryTableToolbar
           libraryScope={{
             value: libraryScope,
@@ -351,21 +331,26 @@ export default function SubscriptionChannels({
             />
           }
           count={
-            sources.data ? (
+            sources.hasTotal ? (
               formatItemCount(
-                items.length,
+                sources.total,
                 noun,
-                narrowed ? all.length : undefined,
+                sources.firstPage?.unfilteredCount,
               )
             ) : (
               <Skeleton className="bi-count-skeleton" width={64} height={10} />
             )
+          }
+          countAction={
+            <BrowseSelectAllMatching selection={selection} noun={noun} />
           }
           columns={columns.controls}
         />
       </ResultFeedbackScope>
       {/* The table is the only scroller and takes the height the toolbar leaves. */}
       <SecondaryTableScroll
+        ref={sources.scroller}
+        onScroll={sources.onScroll}
         className="min-h-0 flex-1"
         role="region"
         aria-label={tableLabel}
@@ -375,6 +360,9 @@ export default function SubscriptionChannels({
           {layout.colgroup}
           <TableHeader>
             <TableRow>
+              <TableHead sticky={0}>
+                <BrowseSelectVisible selection={selection} />
+              </TableHead>
               {shownColumns.map((column) => (
                 <SecondaryTableHead
                   key={column.key}
@@ -384,7 +372,9 @@ export default function SubscriptionChannels({
                   direction={direction}
                   onSort={sort}
                   align={column.numeric ? 'end' : undefined}
-                  sticky={column.key === 'title' ? 0 : undefined}
+                  sticky={
+                    column.key === 'title' ? rowSelectionWidth : undefined
+                  }
                   stickyEdge={column.key === 'title'}
                   resizer={columns.resizer(column.key)}
                   filter={
@@ -422,24 +412,14 @@ export default function SubscriptionChannels({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {sources.isPending &&
-              Array.from({ length: 8 }, (_, index) => (
-                <TableRow key={index} aria-hidden="true" data-placeholder="">
-                  {Array.from({ length: columns.count }, (_, cell) => (
-                    <TableCell key={cell}>
-                      <Skeleton height={10} width="70%" />
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))}
-            {!sources.isPending && !items.length && (
-              <TableState colSpan={columns.count} error={sources.isError}>
+            {(sources.isError || (sources.hasTotal && !sources.total)) && (
+              <TableState colSpan={columns.count + 1} error={sources.isError}>
                 {sources.isError ? (
                   <>
                     Could not load {noun.other}.{' '}
-                    <RetryButton onClick={() => sources.refetch()} />
+                    <RetryButton onClick={() => sources.retry()} />
                   </>
-                ) : all.length ? (
+                ) : narrowed ? (
                   <>
                     No {noun.other} match.{' '}
                     <Button
@@ -460,18 +440,46 @@ export default function SubscriptionChannels({
                 )}
               </TableState>
             )}
-            {items.map((source) => (
-              <SourceRow
-                key={source.id}
-                source={source}
-                columns={shownColumns}
-                selected={source.id === selectedId}
-                library={library}
-              />
-            ))}
+            <SecondaryVirtualRows
+              window={sources}
+              colSpan={1 + columns.count}
+              renderRow={(source, index) => (
+                <TableRow
+                  key={source.id}
+                  aria-rowindex={index + 2}
+                  style={{ height: sources.rowHeight }}
+                  {...browseSelectableRow(selection, index, source.id)}
+                  selected={
+                    source.id === selectedId || selection.has(index, source.id)
+                  }
+                >
+                  <TableCell sticky={0}>
+                    <BrowseSelectRow
+                      selection={selection}
+                      index={index}
+                      id={source.id}
+                      title={source.title}
+                    />
+                  </TableCell>
+                  {shownColumns.map((column) => (
+                    <SourceCell
+                      key={column.key}
+                      source={source}
+                      column={column.key}
+                      library={library}
+                    />
+                  ))}
+                </TableRow>
+              )}
+            />
           </TableBody>
         </table>
       </SecondaryTableScroll>
+      <BrowseSelectionFooter
+        selection={selection}
+        onGoToRow={sources.goToRow}
+        identityLabel={library === 'mixes' ? 'Show' : 'Name'}
+      />
     </section>
   )
 }

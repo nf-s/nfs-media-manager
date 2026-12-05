@@ -27,6 +27,10 @@ import {
   type PlaylistSummary,
 } from '@repo/schemas/tracks'
 import { createDatabaseReadCache } from '@/lib/database-read-cache'
+import {
+  readBrowseSelectionRows,
+  type BrowseSelectionPositions,
+} from '@/lib/browse-selection'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { checksumJson } from '@/lib/media-utils'
@@ -479,8 +483,20 @@ export async function loadPlaylistSummaries(
   })
 }
 
-export async function listPlaylistBrowsePage(query: PlaylistBrowseQuery) {
-  if (query.library) return listDirectoryPage(query, query.library)
+async function playlistSyncEligibility(
+  query: PlaylistBrowseQuery,
+  userId: string | null,
+) {
+  if (query.eligibleOnly !== 'true') return sql`true`
+  const { eligibleSpotifyPlaylistSyncIds } = await import('./browse-sources')
+  return sql`p.id = any(${sql.param(await eligibleSpotifyPlaylistSyncIds(userId))}::text[])`
+}
+
+export async function listPlaylistBrowsePage(
+  query: PlaylistBrowseQuery,
+  userId: string | null = null,
+) {
+  if (query.library) return listDirectoryPage(query, query.library, userId)
   const sort = importedSortColumn(query)
   const direction = query.direction === 'asc' ? sql`asc` : sql`desc`
   const rows = z.array(z.object({ id: z.string() })).parse(
@@ -489,7 +505,7 @@ export async function listPlaylistBrowsePage(query: PlaylistBrowseQuery) {
     select p.id
     from playlist p
     ${importJobsJoin(query, true)}
-    where ${playlistDirectoryFilter(query)}
+    where ${playlistDirectoryFilter(query)} and ${await playlistSyncEligibility(query, userId)}
     order by ${sort} ${direction} nulls last, lower(p.name), p.id
     limit ${query.size + 1} offset ${(query.page - 1) * query.size}
   `)
@@ -506,13 +522,16 @@ export async function listPlaylistBrowsePage(query: PlaylistBrowseQuery) {
   })
 }
 
-export async function countPlaylists(query: PlaylistBrowseQuery) {
-  if (query.library) return countDirectory(query, query.library)
+export async function countPlaylists(
+  query: PlaylistBrowseQuery,
+  userId: string | null = null,
+): Promise<{ totalCount: number }> {
+  if (query.library) return countDirectory(query, query.library, userId)
   const [matching] = CountRowsSchema.parse(
     (
       await db.execute(sql`
     select count(*) as count from playlist p ${importJobsJoin(query)}
-    where ${playlistDirectoryFilter(query)}
+    where ${playlistDirectoryFilter(query)} and ${await playlistSyncEligibility(query, userId)}
   `)
     ).rows,
   )
@@ -878,12 +897,14 @@ export function librarySummary(
  * playlists and smart playlists as one list, searched, sorted and paged in
  * one statement. Imported rows are hydrated as on the imported-only page.
  */
-async function listDirectoryPage(
+async function orderedPlaylistDirectory(
   query: PlaylistBrowseQuery,
   library: LibraryPlaylistLibrary,
+  userId: string | null,
 ) {
-  if (library === 'albums') await ensureLegacySavedViews()
-  const smart = await libraryDirectoryRead(query, library)
+  const eligibleOnly =
+    query.eligibleOnly === 'true' && listsImportedPlaylists(library)
+  if (library === 'albums' && !eligibleOnly) await ensureLegacySavedViews()
   const direction = query.direction === 'asc' ? sql`asc` : sql`desc`
   const imported = listsImportedPlaylists(library)
     ? sql`select 'imported' as origin, p.id, p.name, null as library,
@@ -892,10 +913,47 @@ async function listDirectoryPage(
         ${importedSortColumn(query)} as sort_value
       from playlist p
       ${importJobsJoin(query, true)}
-      where ${playlistDirectoryFilter(query)}
-      union all`
+      where ${playlistDirectoryFilter(query)} and ${await playlistSyncEligibility(query, userId)}`
     : sql``
-  const order = sql`order by sort_value ${direction} nulls last, lower(name), id`
+  const order = sql`order by sort_value ${direction} nulls last, lower(name), id, origin`
+  if (eligibleOnly) return { directory: imported, order }
+  const smart = await libraryDirectoryRead(query, library)
+  const directory = sql`${listsImportedPlaylists(library) ? sql`${imported} union all` : sql``}
+    select 'library' as origin, lp.id, lp.name, lp.library, lp.type,
+      lp.view, lp.created_at, lp.updated_at, ${smart.count} as smart_count,
+      ${librarySortColumn(query.sortBy, smart.count)} as sort_value
+    from library_playlist lp ${smart.join}
+    where ${smart.where}`
+  return { directory, order }
+}
+
+export async function queryPlaylistBrowseSelectionRows(
+  query: PlaylistBrowseQuery,
+  library: LibraryPlaylistLibrary,
+  selection: BrowseSelectionPositions,
+  userId: string | null = null,
+) {
+  const { directory, order } = await orderedPlaylistDirectory(
+    query,
+    library,
+    userId,
+  )
+  return readBrowseSelectionRows(
+    sql`select id, row_number() over (${order}) as rank from (${directory}) directory`,
+    selection,
+  )
+}
+
+async function listDirectoryPage(
+  query: PlaylistBrowseQuery,
+  library: LibraryPlaylistLibrary,
+  userId: string | null,
+) {
+  const { directory, order } = await orderedPlaylistDirectory(
+    query,
+    library,
+    userId,
+  )
   const rows = DirectoryRowsSchema.parse(
     (
       await db.execute(sql`
@@ -906,14 +964,7 @@ async function listDirectoryPage(
         select count(*)::int from library_playlist_entry e where ${listedEntry(sql`page.id`)}
       ) else smart_count end as entry_count
     from (
-      select * from (
-        ${imported}
-        select 'library' as origin, lp.id, lp.name, lp.library, lp.type,
-          lp.view, lp.created_at, lp.updated_at, ${smart.count} as smart_count,
-          ${librarySortColumn(query.sortBy, smart.count)} as sort_value
-        from library_playlist lp ${smart.join}
-        where ${smart.where}
-      ) directory
+      select * from (${directory}) directory
       ${order}
       limit ${query.size + 1} offset ${(query.page - 1) * query.size}
     ) page
@@ -959,7 +1010,19 @@ async function listDirectoryPage(
 async function countDirectory(
   query: PlaylistBrowseQuery,
   library: LibraryPlaylistLibrary,
+  userId: string | null,
 ) {
+  if (query.eligibleOnly === 'true' && listsImportedPlaylists(library)) {
+    const [matching] = CountRowsSchema.parse(
+      (
+        await db.execute(sql`
+      select count(*) as count from playlist p ${importJobsJoin(query)}
+      where ${playlistDirectoryFilter(query)} and ${await playlistSyncEligibility(query, userId)}
+    `)
+      ).rows,
+    )
+    return { totalCount: matching?.count ?? 0 }
+  }
   if (library === 'albums') await ensureLegacySavedViews()
   const smart = await libraryDirectoryRead(query, library)
   const imported = listsImportedPlaylists(library)
@@ -979,8 +1042,9 @@ async function countDirectory(
 
 export async function listPlaylists(
   query = PlaylistBrowseQuerySchema.parse({}),
+  userId: string | null = null,
 ) {
-  return (await listPlaylistBrowsePage(query)).items
+  return (await listPlaylistBrowsePage(query, userId)).items
 }
 
 export async function getPlaylistSummary(id: string) {

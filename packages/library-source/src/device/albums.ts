@@ -269,6 +269,7 @@ export const albumQueryKeys: QueryKeys<AlbumQuery> = {
   discoverySources: 'served',
   discoverySourceMode: 'served',
   discoverySourceScope: 'served',
+  eligibleOnly: 'api',
   creatorId: 'served',
   includeArchived: 'served',
   editions: 'served',

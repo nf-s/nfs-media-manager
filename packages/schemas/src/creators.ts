@@ -1,5 +1,8 @@
 import { z } from 'zod'
-import { CatalogScopeQuerySchema } from './catalog'
+import {
+  BrowseEligibilityQuerySchema,
+  CatalogScopeQuerySchema,
+} from './catalog'
 import {
   ArtistProviderIdSchema,
   ArtistIdentifierSchema,
@@ -121,6 +124,7 @@ const CreatorQuerySchema = PaginationQuerySchema.extend({
 
 const ArtistSortKeySchema = ArtistBrowseSortSchema
 export const ArtistQuerySchema = CreatorQuerySchema.extend({
+  ...BrowseEligibilityQuerySchema.shape,
   sortBy: ArtistSortKeySchema.default('name'),
   filters: ArtistBrowseFiltersParamSchema,
   ranges: ArtistBrowseRangesParamSchema,

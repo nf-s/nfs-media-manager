@@ -1,5 +1,20 @@
 'use client'
 
+import {
+  BrowseSourceFilter,
+  BrowseSourceFilterPill,
+} from './browse-source-filter'
+
+import { useTableBrowseSelection } from '@/hooks/useTableBrowseSelection'
+import {
+  BrowseSelectAllMatching,
+  BrowseSelectRow,
+  BrowseSelectVisible,
+  BrowseSelectionFooter,
+  browseSelectableRow,
+} from '@/components/browse-selection'
+import { rowSelectionWidth } from '@/components/merge-bar'
+
 import { ResultSection } from './result-feedback'
 
 import { ReadButton } from '@/components/read-button'
@@ -248,14 +263,19 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
     options: options.data?.seriesTypes ?? [],
     onChange: (value) => updateView({ seriesType: value }),
   }
+  const eligibleOnly = album && view.params.get('eligibleOnly') === 'true'
   const matchParams = {
+    ...(eligibleOnly ? { eligibleOnly: 'true' } : {}),
     q,
     ...scopeParams,
     ...(filters.sources ? { sources: filters.sources } : {}),
     ...(seriesType ? { seriesType } : {}),
   }
   const shown = columns.filter((column) => table.visible(column.key))
-  const layout = table.layout(shown.map((column) => column.key))
+  const layout = table.layout([
+    rowSelectionWidth,
+    ...shown.map((column) => column.key),
+  ])
   const inspector = useDetailInspector()
   const selectedId =
     inspector?.root?.kind === 'collection' &&
@@ -303,6 +323,11 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
       )
     },
   })
+  const selection = useTableBrowseSelection(
+    album ? 'albums/collections' : 'films/collections',
+    new URLSearchParams({ ...matchParams, sortBy, direction }),
+    query,
+  )
   /** A new sort starts ascending for names and descending for counts and dates. */
   function onSort(key: CollectionBrowseSort) {
     setDirection(
@@ -353,15 +378,28 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
           />
         }
         filterPanel={{
-          count: Number(activeSources.length > 0) + Number(Boolean(seriesType)),
+          count:
+            Number(activeSources.length > 0) +
+            Number(Boolean(seriesType)) +
+            Number(eligibleOnly),
           controls: (
-            <CollectionFilterSections
-              apiBaseUrl={apiBaseUrl}
-              endpoint={endpoint}
-              mediaType={mediaType}
-              source={sourceFilter}
-              type={typeFilter}
-            />
+            <>
+              {album && (
+                <BrowseSourceFilter
+                  checked={eligibleOnly}
+                  onChange={(checked) =>
+                    updateView({ eligibleOnly: checked ? 'true' : null })
+                  }
+                />
+              )}
+              <CollectionFilterSections
+                apiBaseUrl={apiBaseUrl}
+                endpoint={endpoint}
+                mediaType={mediaType}
+                source={sourceFilter}
+                type={typeFilter}
+              />
+            </>
           ),
         }}
         count={
@@ -385,10 +423,21 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
             'Counting collections...'
           )
         }
+        countAction={
+          <BrowseSelectAllMatching
+            selection={selection}
+            noun={{ one: 'collection', other: 'collections' }}
+          />
+        }
         columns={table.controls}
       />
-      {(activeSources.length > 0 || seriesType) && (
+      {(activeSources.length > 0 || seriesType || eligibleOnly) && (
         <FilterLine>
+          {eligibleOnly && (
+            <BrowseSourceFilterPill
+              onRemove={() => updateView({ eligibleOnly: null })}
+            />
+          )}
           {activeSources.map((id) => (
             <BrowseFilterPill
               key={id}
@@ -452,6 +501,9 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
           {layout.colgroup}
           <TableHeader>
             <TableRow>
+              <TableHead sticky={0}>
+                <BrowseSelectVisible selection={selection} />
+              </TableHead>
               {shown.map((column) =>
                 column.key === 'source' || column.key === 'seriesType' ? (
                   <TableHead
@@ -482,7 +534,9 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
                     direction={direction}
                     onSort={onSort}
                     align={column.key === countKey ? 'end' : undefined}
-                    sticky={column.key === 'name' ? 0 : undefined}
+                    sticky={
+                      column.key === 'name' ? rowSelectionWidth : undefined
+                    }
                     stickyEdge={column.key === 'name'}
                     resizer={table.resizer(column.key)}
                   />
@@ -492,7 +546,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
           </TableHeader>
           <TableBody>
             {query.hasTotal && !query.total && (
-              <TableState colSpan={table.count}>
+              <TableState colSpan={1 + table.count}>
                 {q || filters.sources || seriesType
                   ? 'No matching collections.'
                   : `No stored ${mediaType} collections.`}
@@ -500,16 +554,27 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
             )}
             <SecondaryVirtualRows
               window={query}
-              colSpan={table.count}
+              colSpan={1 + table.count}
               renderRow={(row, index) => (
                 <TableRow
                   key={row.id}
                   data-selected={row.id === selectedId || undefined}
-                  selected={row.id === selectedId}
+                  {...browseSelectableRow(selection, index, row.id)}
+                  selected={
+                    row.id === selectedId || selection.has(index, row.id)
+                  }
                   aria-rowindex={index + 2}
                 >
+                  <TableCell sticky={0}>
+                    <BrowseSelectRow
+                      selection={selection}
+                      index={index}
+                      id={row.id}
+                      title={row.name}
+                    />
+                  </TableCell>
                   {table.visible('name') && (
-                    <TableCell sticky={0} stickyEdge>
+                    <TableCell sticky={rowSelectionWidth} stickyEdge>
                       <SecondaryCell text={row.name}>
                         {row.series?.entityType &&
                         !['release', 'release_group'].includes(
@@ -622,6 +687,11 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
           </TableBody>
         </table>
       </SecondaryTableScroll>
+      <BrowseSelectionFooter
+        selection={selection}
+        onGoToRow={query.goToRow}
+        identityLabel="Collection"
+      />
     </ResultSection>
   )
 }

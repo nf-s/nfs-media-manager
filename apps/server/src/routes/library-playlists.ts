@@ -6,6 +6,8 @@ import {
   LibraryPlaylistBatchParamsSchema,
   LibraryPlaylistCreatedSchema,
   LibraryPlaylistDetailSchema,
+  LibraryPlaylistEligibleInputSchema,
+  LibraryPlaylistEligibleSchema,
   LibraryPlaylistEntriesPageSchema,
   LibraryPlaylistEntriesQuerySchema,
   LibraryPlaylistEntryAdditionInputSchema,
@@ -41,6 +43,7 @@ import {
   checkLibraryPlaylistEntries,
   createLibraryPlaylist,
   deleteLibraryPlaylist,
+  eligiblePlaylistIds,
   getLibraryPlaylist,
   listLibraryPlaylistEntries,
   listLibraryPlaylistMemberships,
@@ -73,6 +76,29 @@ const writeMiddleware = [authMiddleware(), mutationOriginMiddleware()]
 
 /** Mounted at `/library-playlists`. */
 const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
+  .openapi(
+    createRoute({
+      method: 'post',
+      path: '/eligible',
+      middleware: writeMiddleware,
+      request: { body: jsonBody(LibraryPlaylistEligibleInputSchema) },
+      responses: {
+        200: ok(
+          'Selected IDs eligible for this library’s playlists',
+          LibraryPlaylistEligibleSchema,
+        ),
+        ...writeErrors,
+      },
+    }),
+    async (c) => {
+      const { library, ids } = c.req.valid('json')
+      return generateJsonResponse(
+        c,
+        await eligiblePlaylistIds(library, ids),
+        200,
+      )
+    },
+  )
   .openapi(
     createRoute({
       method: 'get',
@@ -303,13 +329,14 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
       },
     }),
     async (c) => {
-      const { selection, duplicates } = c.req.valid('json')
+      const { selection, duplicates, includeIds } = c.req.valid('json')
       return generateJsonResponse(
         c,
         await addLibraryPlaylistEntries(
           c.req.valid('param').id,
           selection,
           duplicates,
+          includeIds,
         ),
         200,
       )

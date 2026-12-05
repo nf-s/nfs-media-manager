@@ -464,6 +464,7 @@ export function checkLibraryPlaylistEntries(
   apiBaseUrl: string,
   id: string,
   selection: LibraryPlaylistSelection,
+  signal?: AbortSignal,
 ) {
   return fetchApiData(
     apiBaseUrl,
@@ -474,6 +475,7 @@ export function checkLibraryPlaylistEntries(
       body: JSON.stringify(
         LibraryPlaylistEntryCheckInputSchema.parse({ selection }),
       ),
+      signal,
     },
   )
 }
@@ -484,6 +486,7 @@ export function addLibraryPlaylistEntries(
   id: string,
   selection: LibraryPlaylistSelection,
   duplicates: LibraryPlaylistDuplicates,
+  includeIds?: boolean,
 ) {
   return fetchApiData(
     apiBaseUrl,
@@ -495,6 +498,7 @@ export function addLibraryPlaylistEntries(
         LibraryPlaylistEntryAdditionInputSchema.parse({
           selection,
           duplicates,
+          includeIds,
         }),
       ),
     },

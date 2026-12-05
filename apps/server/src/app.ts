@@ -48,7 +48,9 @@ import lastfm from '@/routes/lastfm'
 import youtube from '@/routes/youtube'
 import subscriptions from '@/routes/subscriptions'
 import media from '@/routes/media'
+import browseSelection from '@/routes/browse-selection'
 import providers from '@/routes/providers'
+import browseSources from '@/routes/browse-sources'
 import tags from '@/routes/tags'
 import libraryChanges from '@/routes/library-changes'
 import ratingsExplorer from '@/routes/ratings-explorer'
@@ -163,6 +165,7 @@ v1ApiBase.route('/albums', albums)
 v1ApiBase.route('/films', films)
 v1ApiBase.route('/ratings', ratingsExplorer)
 v1ApiBase.route('/tracks', tracks)
+v1ApiBase.route('/browse-selection', browseSelection)
 v1ApiBase.route('/playlists', playlists)
 v1ApiBase.route('/library-playlists', libraryPlaylists)
 v1ApiBase.route('/collections', filmCollections)
@@ -175,6 +178,7 @@ v1ApiBase.route('/media', media)
 v1ApiBase.route('/catalog/spotify-album-reference', spotifyAlbumReference)
 v1ApiBase.route('/catalog', catalog)
 v1ApiBase.route('/providers', providers)
+v1ApiBase.route('/browse-sources', browseSources)
 v1ApiBase.route('/scrape/jobs', jobs)
 v1ApiBase.route('/imports', imports)
 v1ApiBase.route('/album-imports', albumImports)

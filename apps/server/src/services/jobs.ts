@@ -154,6 +154,7 @@ import {
   artistProviderCurrentState,
   artistProviderSnapshot,
   libraryImport,
+  mediaItem,
   providerCurrentState,
   scrapeJob,
   scrapeJobItem,
@@ -244,18 +245,30 @@ import {
   runMixStationSyncJob,
 } from '@/services/mix-station-sync'
 import {
+  MixMetadataStationSchema,
+  prepareMixMetadataRefresh,
+  runMixMetadataRefresh,
+} from '@/services/refresh-mix-metadata'
+import {
   prepareSpotifyTrackPlaylistAddition,
   runSpotifyTrackPlaylistAddition,
 } from '@/services/spotify-track-playlist-additions'
 import {
+  prepareBrowseSpotifyTrackSearch,
   prepareSpotifyTrackSearch,
   runSpotifyTrackSearch,
   validateQueuedSpotifyTrackSearch,
 } from '@/services/spotify-track-search'
 import {
+  prepareBrowseTidalTrackMatch,
   prepareTidalTrackMatch,
   runTidalTrackMatch,
 } from '@/services/tidal-track-match'
+import { prepareSpotifyCatalogTrackSearch } from '@/services/manual-add'
+import {
+  filmSourceEligibility,
+  supportsSelectedMediaJobs,
+} from '@/services/browse-source-sql'
 import { prepareTidalSimilar, runTidalSimilar } from '@/services/tidal-similar'
 import {
   prepareCollectionSimilar,
@@ -1976,6 +1989,15 @@ const taskJobs = new Map<string, TaskJobDefinition>([
       run: (context) => runSpotifyPodcastSyncJob(context),
     },
   ],
+  [
+    MIX_METADATA_REFRESH_TASK,
+    {
+      provider: (options) =>
+        MixMetadataStationSchema.safeParse(options.station).data ?? null,
+      prepare: prepareMixMetadataRefresh,
+      run: runMixMetadataRefresh,
+    },
+  ],
   ...MixStationSchema.options.map((station): [string, TaskJobDefinition] => [
     MIX_STATION_SYNC_TASKS[station],
     {
@@ -2025,14 +2047,12 @@ const SimilarScopeSchema = z.object({
   itemId: z.string().min(1),
 })
 
-async function insertTaskJob(
-  tx: JobTransaction,
+function taskJobRow(
   provider: string,
   options: Record<string, JsonValue>,
   userId: string | null,
-  message: string,
   inRequest = false,
-): Promise<string> {
+): typeof scrapeJob.$inferInsert & { id: string } {
   const jobId = nanoid()
   // An ID pass window is scoped to the kind of item it reads.
   const idPassKind =
@@ -2042,6 +2062,7 @@ async function insertTaskJob(
     idPassKind === 'artist' ||
     options.task === ARTIST_ENRICHMENT_TASK ||
     options.task === SPOTIFY_ARTIST_ALBUMS_TASK ||
+    options.task === MIX_METADATA_REFRESH_TASK ||
     SUBSCRIPTION_SYNC_TASKS.some((task) => task === options.task) ||
     MIX_SYNC_TASKS.some((task) => task === options.task)
   const trackSearch =
@@ -2080,7 +2101,7 @@ async function insertTaskJob(
         ? LastfmTrackStatsParamsSchema.parse({ trackIds: options.trackIds })
             .trackIds
         : null
-  await tx.insert(scrapeJob).values({
+  return {
     id: jobId,
     provider,
     // A job run in the request is never queued, so no dispatcher can take it.
@@ -2102,9 +2123,90 @@ async function insertTaskJob(
     options,
     confirmBroadRun: false,
     requestedByUserId: userId,
-  })
+  }
+}
+
+async function insertTaskJob(
+  tx: JobTransaction,
+  provider: string,
+  options: Record<string, JsonValue>,
+  userId: string | null,
+  message: string,
+  inRequest = false,
+): Promise<string> {
+  const row = taskJobRow(provider, options, userId, inRequest)
+  await tx.insert(scrapeJob).values(row)
+  const jobId = row.id
   await logJob(jobId, 'info', message, {}, tx)
   return jobId
+}
+
+/** Queue explicit track matches with the normal task options and one write fence. */
+export async function queueSelectedTrackSourceJobs(
+  task: typeof SPOTIFY_TRACK_SEARCH_TASK | typeof TIDAL_TRACK_MATCH_TASK,
+  ids: string[],
+  userId: string,
+  batchId: string,
+) {
+  const provider = task === SPOTIFY_TRACK_SEARCH_TASK ? 'spotify' : 'tidal'
+  const plugin = await getScrapePlugin(provider)
+  const safety = await getProviderSafety(provider)
+  if (safety.halted || safety.cooldownUntil)
+    throw providerSafetyRefusal(plugin, safety)
+  if (!plugin)
+    throw new ServerError({
+      statusCode: 422,
+      message: 'Provider is unavailable.',
+    })
+  if (task === SPOTIFY_TRACK_SEARCH_TASK)
+    await prepareSpotifyCatalogTrackSearch(userId)
+  const queued = await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(614104)`)
+    const activeId = sql<string>`${scrapeJob.options}->>'trackId'`
+    const active = await tx
+      .selectDistinct({ id: activeId })
+      .from(scrapeJob)
+      .where(
+        and(
+          eq(scrapeJob.provider, provider),
+          inArray(scrapeJob.status, ['queued', 'running']),
+          sql`${scrapeJob.options}->>'task' = ${task}`,
+          sql`${activeId} = any(${sql.param(ids)}::text[])`,
+        ),
+      )
+    const occupied = new Set(active.map(({ id }) => id))
+    const selected = ids.filter((id) => !occupied.has(id))
+    const options =
+      task === SPOTIFY_TRACK_SEARCH_TASK
+        ? await prepareBrowseSpotifyTrackSearch(tx, userId, selected)
+        : await prepareBrowseTidalTrackMatch(tx, userId, selected)
+    const jobs = options.map((option) => ({
+      trackId: option.trackId,
+      row: taskJobRow(
+        provider,
+        { task, ...option, batchId, browseSourceBatch: true },
+        userId,
+      ),
+    }))
+    for (let start = 0; start < jobs.length; start += 500) {
+      const chunk = jobs.slice(start, start + 500)
+      await tx.insert(scrapeJob).values(chunk.map(({ row }) => row))
+      await tx.insert(scrapeJobLog).values(
+        chunk.map(({ row }) => ({
+          id: nanoid(),
+          jobId: row.id,
+          level: 'info',
+          message: `Queued for ${provider}`,
+        })),
+      )
+    }
+    return jobs.map(({ row, trackId }) => ({
+      id: row.id,
+      targetIds: [trackId],
+    }))
+  })
+  if (queued.length) await wakeJobProvider(provider)
+  return queued
 }
 
 async function linkCreatedJobRetry(
@@ -2144,6 +2246,7 @@ export async function createTaskJob(
     scheduledAt?: number
     taskOptions?: Record<string, JsonValue>
     skipActive?: boolean
+    queueForBrowse?: boolean
     localPinnedSeriesLease?: () => Promise<boolean>
   } = {},
 ): Promise<Job> {
@@ -2197,7 +2300,8 @@ export async function createTaskJob(
   const inRequest =
     localLease !== undefined ||
     definition.runsInRequest === true ||
-    plugin?.manifest.runsInRequest === true
+    (plugin?.manifest.runsInRequest === true &&
+      !(scheduling.queueForBrowse === true && task === TIDAL_TRACK_MATCH_TASK))
   const trackSearch =
     task === SPOTIFY_TRACK_SEARCH_TASK
       ? SpotifyTrackSearchParamsSchema.parse(prepared)
@@ -2213,6 +2317,7 @@ export async function createTaskJob(
     ...(typeof batchId === 'string' ? { batchId } : {}),
     ...(dispatchPriority ? { dispatchPriority } : {}),
     ...(localLease ? { localPinnedSeriesImport: true } : {}),
+    ...(scheduling.queueForBrowse ? { browseSourceBatch: true } : {}),
   }
 
   let created = false
@@ -2303,6 +2408,30 @@ export async function createTaskJob(
           ? undefined
           : SpotifyTrackSearchFreshnessSchema.optional().parse(input.freshness),
       })
+    if (
+      scheduling.queueForBrowse &&
+      (task === LASTFM_TRACK_STATS_TASK ||
+        task === SONOVAULT_TRACK_LOOKUP_TASK) &&
+      Array.isArray(prepared.trackIds)
+    ) {
+      const [overlap] = await tx
+        .select({ id: scrapeJob.id })
+        .from(scrapeJob)
+        .where(
+          and(
+            eq(scrapeJob.provider, provider),
+            inArray(scrapeJob.status, ['queued', 'running']),
+            sql`${scrapeJob.options}->>'task' = ${task}`,
+            sql`${scrapeJob.options}->'trackIds' ?| ${sql.param(prepared.trackIds)}::text[]`,
+          ),
+        )
+        .limit(1)
+      if (overlap)
+        throw new ServerError({
+          statusCode: 409,
+          message: 'Part of the selection already has active work.',
+        })
+    }
     // If a sibling finished before the active-job read, its profile is visible
     // here. If it is still active, the branch below won't enqueue a second job.
     if (original && artistId !== null) {
@@ -2794,7 +2923,7 @@ async function requireMediaJobProviderSafety(
 }
 
 function activeMediaJobs(
-  tx: JobTransaction,
+  tx: Pick<JobTransaction, 'select'>,
   provider: string,
   mediaItemIds: string[],
 ) {
@@ -3026,6 +3155,126 @@ export async function queueSpotifyAlbumLookupJobs(
   return { batchId, queued: receipt.queued, skipped, warnings }
 }
 
+async function mediaJobTargets(
+  database: Pick<typeof db, 'query'>,
+  plugin: MediaProviderPlugin,
+  ids: string[],
+  force = false,
+) {
+  const selectedItems = (
+    await database.query.mediaItem.findMany({
+      where: (table, operators) => operators.inArray(table.id, ids),
+      with: {
+        album: { columns: { spotifyUrl: true } },
+        providerReferences: true,
+        credits: { with: { artist: true } },
+      },
+    })
+  ).flatMap((item) => {
+    const mediaType = scrapeMediaType(item.mediaType)
+    return mediaType ? [{ ...item, mediaType }] : []
+  })
+  const spotifyHints = await readAlbumSpotifyUrlHints(
+    plugin.manifest.id === 'spotify' ||
+      (plugin.manifest.id === 'tidal' && !force)
+      ? selectedItems.flatMap((item) =>
+          item.mediaType === 'album' && item.album?.spotifyUrl
+            ? [
+                {
+                  id: item.id,
+                  spotifyUrl: item.album.spotifyUrl,
+                  references: item.providerReferences,
+                },
+              ]
+            : [],
+        )
+      : [],
+  )
+  return selectedItems.map((item) => {
+    const hint = spotifyHints.get(item.id)
+    return {
+      id: item.id,
+      mediaType: item.mediaType,
+      identifiable: canIdentifyMedia(plugin.manifest, {
+        ...item,
+        artists: item.credits
+          .filter((credit) => credit.role === 'artist')
+          .map((credit) => credit.artist.name),
+        providerReferences: hint
+          ? [...item.providerReferences, hint]
+          : item.providerReferences,
+      }),
+    }
+  })
+}
+
+export async function eligibleSelectedMediaSourceIds(
+  plugin: MediaProviderPlugin,
+  mediaType: 'album' | 'film',
+  ids: string[],
+  database: Pick<typeof db, 'query' | 'select'> = db,
+) {
+  if (!ids.length || !supportsSelectedMediaJobs(plugin, mediaType)) return []
+  if (mediaType === 'film')
+    return (
+      await database
+        .select({ id: mediaItem.id })
+        .from(mediaItem)
+        .where(
+          and(
+            inArray(mediaItem.id, ids),
+            eq(mediaItem.mediaType, 'film'),
+            filmSourceEligibility(sql`${mediaItem.id}`, plugin),
+          ),
+        )
+    ).map(({ id }) => id)
+  const [targets, active] = await Promise.all([
+    mediaJobTargets(database, plugin, ids),
+    activeMediaJobs(database, plugin.manifest.id, ids),
+  ])
+  const occupied = new Set(active.map(({ mediaItemId }) => mediaItemId))
+  return targets
+    .filter(
+      (item) =>
+        item.mediaType === mediaType &&
+        item.identifiable &&
+        !occupied.has(item.id),
+    )
+    .map(({ id }) => id)
+}
+
+/** A confirmed Browse action queues one bounded media job per reviewed ID. */
+export async function queueSelectedMediaSourceJobs(
+  plugin: MediaProviderPlugin,
+  mediaType: 'album' | 'film',
+  ids: string[],
+  userId: string,
+  batchId: string,
+) {
+  await requireMediaJobProviderSafety(plugin, false)
+  const jobs = await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(614104)`)
+    const eligible = new Set(
+      await eligibleSelectedMediaSourceIds(plugin, mediaType, ids, tx),
+    )
+    const selected = ids.filter((id) => eligible.has(id))
+    const jobs = selected.map(
+      (mediaItemId): NewMediaJob => ({
+        id: nanoid(),
+        provider: plugin.manifest.id,
+        scope: { mediaItemIds: [mediaItemId], mediaType, limit: 1 },
+        options: { batchId, browseSourceBatch: true },
+        confirmBroadRun: true,
+        requestedByUserId: userId,
+      }),
+    )
+    await insertMediaJobs(tx, jobs, false)
+    return jobs.map(({ id, scope }) => ({ id, targetIds: scope.mediaItemIds }))
+  })
+  if (jobs.length) await wakeJobProvider(plugin.manifest.id)
+  return jobs
+}
+
 export async function createJob(
   input: CreateJobInput,
   userId: string | null,
@@ -3098,51 +3347,14 @@ export async function createJob(
   )
 
   const jobId = nanoid()
-  const selectedItems = (
-    await db.query.mediaItem.findMany({
-      where: (table, operators) => operators.inArray(table.id, mediaItemIds),
-      with: {
-        album: { columns: { spotifyUrl: true } },
-        providerReferences: true,
-        credits: { with: { artist: true } },
-      },
-    })
-  ).flatMap((item) => {
-    // Library tracks are not scraped; one fails the selection check below.
-    const mediaType = scrapeMediaType(item.mediaType)
-    return mediaType ? [{ ...item, mediaType }] : []
-  })
-  const spotifyHints = await readAlbumSpotifyUrlHints(
-    plugin.manifest.id === 'spotify' ||
-      (plugin.manifest.id === 'tidal' && parsedInput.options.force !== true)
-      ? selectedItems.flatMap((item) =>
-          item.mediaType === 'album' && item.album?.spotifyUrl
-            ? [
-                {
-                  id: item.id,
-                  spotifyUrl: item.album.spotifyUrl,
-                  references: item.providerReferences,
-                },
-              ]
-            : [],
-        )
-      : [],
+  const selectedItems = await mediaJobTargets(
+    db,
+    plugin,
+    mediaItemIds,
+    parsedInput.options.force === true,
   )
   const identifierTypes = plugin.manifest.identifierTypes ?? []
-  if (
-    selectedItems.some((item) => {
-      const hint = spotifyHints.get(item.id)
-      return !canIdentifyMedia(plugin.manifest, {
-        ...item,
-        artists: item.credits
-          .filter((credit) => credit.role === 'artist')
-          .map((credit) => credit.artist.name),
-        providerReferences: hint
-          ? [...item.providerReferences, hint]
-          : item.providerReferences,
-      })
-    })
-  )
+  if (selectedItems.some((item) => !item.identifiable))
     throw new ServerError({
       statusCode: 422,
       message: `Needs ${identifierTypes.join(' or ')} ID. Add an identifier before scraping.`,
@@ -4049,6 +4261,9 @@ export async function retryJob(
       skipExistingRetry,
       confirmRunning,
       taskOptions: retryOptions,
+      queueForBrowse:
+        task === TIDAL_TRACK_MATCH_TASK &&
+        original.options.browseSourceBatch === true,
     })
   if (
     !isRetryableJobStatus(original.status) ||

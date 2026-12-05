@@ -64,7 +64,7 @@ export default function TagParentActions({
   onComplete,
   onPendingChange,
 }: {
-  tags: Tag[]
+  tags: (Pick<Tag, 'id' | 'mediaType'> & Partial<Pick<Tag, 'parents'>>)[]
   disabled?: boolean
   onComplete: (ids: string[], message: string, feedback: ButtonFeedback) => void
   onPendingChange?: (pending: boolean) => void
@@ -207,7 +207,12 @@ export default function TagParentActions({
           Move under
         </Button>
         <Button
-          disabled={busy || !tags.some((tag) => tag.parents.length > 0)}
+          disabled={
+            busy ||
+            !tags.some(
+              (tag) => tag.parents === undefined || tag.parents.length > 0,
+            )
+          }
           onClick={() => run('replace', null)}
           feedback={feedback('replace', null)}
         >

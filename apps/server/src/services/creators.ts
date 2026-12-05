@@ -37,6 +37,10 @@ import { uniqueMusicTags } from '@repo/schemas/music-tags'
 import { TrackQuerySchema } from '@repo/schemas/tracks'
 import { memberScope, type CatalogScopeQuery } from '@repo/schemas/catalog'
 import { db } from '@/lib/db'
+import {
+  readBrowseSelectionRows,
+  type BrowseSelectionPositions,
+} from '@/lib/browse-selection'
 import { ServerError } from '@/lib/error'
 import {
   album,
@@ -400,7 +404,7 @@ function personSummary(
   })
 }
 
-export async function listPeople(query: PersonQuery) {
+function peopleBrowse(query: PersonQuery) {
   const directory = personDirectory(query.q, query.role, undefined, query).as(
     'directory',
   )
@@ -411,16 +415,40 @@ export async function listPeople(query: PersonQuery) {
     directorCount: sql`${directory.directorCount}`,
     actorCount: sql`${directory.actorCount}`,
   }
+  const ordering = [
+    order(sortColumns[query.sortBy], query.direction),
+    sql`lower(${directory.name})`,
+    asc(directory.id),
+  ]
+  return { directory, ordering }
+}
+
+export function queryPeopleBrowseSelectionRows(
+  query: PersonQuery,
+  selection: BrowseSelectionPositions,
+) {
+  const { directory, ordering } = peopleBrowse(query)
+  return readBrowseSelectionRows(
+    db
+      .select({
+        id: directory.id,
+        rank: sql`row_number() over (order by ${sql.join(ordering, sql`, `)})`.as(
+          'rank',
+        ),
+      })
+      .from(directory),
+    selection,
+  )
+}
+
+export async function listPeople(query: PersonQuery) {
+  const { directory, ordering } = peopleBrowse(query)
   const [[total], rows] = await Promise.all([
     db.select({ value: count() }).from(directory),
     db
       .select()
       .from(directory)
-      .orderBy(
-        order(sortColumns[query.sortBy], query.direction),
-        sql`lower(${directory.name})`,
-        asc(directory.id),
-      )
+      .orderBy(...ordering)
       .limit(query.size)
       .offset((query.page - 1) * query.size),
   ])

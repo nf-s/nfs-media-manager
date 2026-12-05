@@ -101,7 +101,11 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
       },
     }),
     async (c) =>
-      generateJsonResponse(c, await listPlaylists(c.req.valid('query')), 200),
+      generateJsonResponse(
+        c,
+        await listPlaylists(c.req.valid('query'), userId(c)),
+        200,
+      ),
   )
   .openapi(
     createRoute({
@@ -126,7 +130,7 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
     async (c) =>
       generateJsonResponse(
         c,
-        await listPlaylistBrowsePage(c.req.valid('query')),
+        await listPlaylistBrowsePage(c.req.valid('query'), userId(c)),
         200,
       ),
   )
@@ -151,7 +155,11 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
       },
     }),
     async (c) =>
-      generateJsonResponse(c, await countPlaylists(c.req.valid('query')), 200),
+      generateJsonResponse(
+        c,
+        await countPlaylists(c.req.valid('query'), userId(c)),
+        200,
+      ),
   )
   .openapi(
     createRoute({

@@ -204,12 +204,13 @@ export function spotifyTrackSearchQuery(title: string, artist: string) {
     : ''
 }
 
-async function trackSearchTarget(
+async function trackSearchTargets(
   database: Pick<typeof db, 'select'>,
-  trackId: string,
+  trackIds: string[],
 ) {
-  const [track] = await database
+  const tracks = await database
     .select({
+      trackId: mediaItem.id,
       title: mediaItem.title,
       sourceLabel: mediaItem.sourceLabel,
       artists: spotifySearchArtistNames(sql`${mediaItem.id}`),
@@ -219,25 +220,68 @@ async function trackSearchTarget(
     .innerJoin(libraryTrack, eq(libraryTrack.mediaItemId, mediaItem.id))
     .where(
       and(
-        eq(mediaItem.id, trackId),
+        inArray(mediaItem.id, trackIds),
         eq(mediaItem.mediaType, 'track'),
         sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
       ),
     )
-  if (!track) return undefined
-  const numbered =
-    track.sourceLabel === 'lastfm'
-      ? parseTrackNumberPrefix(track.title.trim())
-      : undefined
-  return {
-    trackTitle: track.title.trim(),
-    trackArtists: track.artists,
-    durationSec: track.durationSec,
-    query: spotifyTrackSearchQuery(
-      numbered?.title ?? track.title,
-      track.artists[0] ?? '',
-    ),
-  }
+  return tracks.map((track) => {
+    const numbered =
+      track.sourceLabel === 'lastfm'
+        ? parseTrackNumberPrefix(track.title.trim())
+        : undefined
+    return {
+      trackId: track.trackId,
+      trackTitle: track.title.trim(),
+      trackArtists: track.artists,
+      durationSec: track.durationSec,
+      query: spotifyTrackSearchQuery(
+        numbered?.title ?? track.title,
+        track.artists[0] ?? '',
+      ),
+    }
+  })
+}
+
+async function trackSearchTarget(
+  database: Pick<typeof db, 'select'>,
+  trackId: string,
+) {
+  const [target] = await trackSearchTargets(database, [trackId])
+  return target
+}
+
+export async function browseSpotifyTrackSearchTargets(
+  database: Pick<typeof db, 'select'>,
+  ids: string[],
+) {
+  return (await trackSearchTargets(database, ids)).filter(
+    ({ query }) => query.length > 0,
+  )
+}
+
+function trackSearchGroupKey(userId: string | null, trackId: string) {
+  return createStableId(
+    SPOTIFY_TRACK_SEARCH_TASK,
+    JSON.stringify([userId, trackId]),
+  )
+}
+
+/** The normal queued search options for each explicit track, under the track write lock. */
+export async function prepareBrowseSpotifyTrackSearch(
+  tx: Transaction,
+  userId: string,
+  ids: string[],
+) {
+  await lockLibraryTrackWrites(tx)
+  const eligible = await listTracksNeedingSpotifyMatch(tx, ids)
+  return (await browseSpotifyTrackSearchTargets(tx, eligible)).map((target) =>
+    SearchOptionsSchema.parse({
+      ...target,
+      trackTitle: target.trackTitle.slice(0, 500),
+      groupKey: trackSearchGroupKey(userId, target.trackId),
+    }),
+  )
 }
 
 async function needsMatch(
@@ -802,10 +846,7 @@ export async function prepareSpotifyTrackSearch(
       statusCode: 404,
       message: 'Library track not found.',
     })
-  const groupKey = createStableId(
-    SPOTIFY_TRACK_SEARCH_TASK,
-    JSON.stringify([userId, trackId]),
-  )
+  const groupKey = trackSearchGroupKey(userId, trackId)
   const sonovault =
     input.sonovaultTrackId === undefined
       ? undefined
@@ -826,7 +867,6 @@ export async function prepareSpotifyTrackSearch(
   const market = SearchOptionsSchema.shape.market.parse(input.market)
   await prepareSpotifyCatalogTrackSearch(userId, market)
   return SearchOptionsSchema.parse({
-    trackId,
     groupKey,
     ...target,
     ...(sonovault

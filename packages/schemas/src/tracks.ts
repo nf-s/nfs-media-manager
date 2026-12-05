@@ -1,5 +1,8 @@
 import { z } from 'zod'
-import { CatalogScopeQuerySchema } from './catalog'
+import {
+  BrowseEligibilityQuerySchema,
+  CatalogScopeQuerySchema,
+} from './catalog'
 import { musicDisplayTags } from './music-tags'
 import { CamelotKeySchema, KeyNotationSchema } from './musical-keys'
 import { spotifyIdPattern } from './playback'
@@ -20,6 +23,7 @@ import {
   ExternalLinkSchema,
   PaginatedDataSchema,
   PaginationQuerySchema,
+  readJsonQuery,
 } from './common'
 import {
   JobActivityStageSchema,
@@ -463,6 +467,7 @@ const TrackFiltersParamSchema = z.preprocess(
 
 export const TrackQuerySchema = PaginationQuerySchema.extend({
   ...CatalogScopeQuerySchema.shape,
+  ...BrowseEligibilityQuerySchema.shape,
   creatorId: CreatorIdSchema.optional(),
   groupRecordings: z
     .union([
@@ -650,15 +655,6 @@ export const PlaylistBrowseSortSchema = z.enum([
 ])
 export type PlaylistBrowseSort = z.infer<typeof PlaylistBrowseSortSchema>
 
-function readJsonQuery(value: unknown): unknown {
-  if (typeof value !== 'string') return value
-  try {
-    return JSON.parse(value)
-  } catch {
-    return value
-  }
-}
-
 function columnRange<T extends z.ZodType<number | string>>(bound: T) {
   return z
     .object({ min: bound.optional(), max: bound.optional() })
@@ -706,6 +702,7 @@ function isPlaylistTimeZone(value: string) {
 
 export const PlaylistBrowseQuerySchema = PaginationQuerySchema.extend({
   ...CatalogScopeQuerySchema.shape,
+  ...BrowseEligibilityQuerySchema.shape,
   q: z.string().trim().max(200).optional(),
   name: z.string().trim().max(200).optional(),
   owner: z.string().trim().max(200).optional(),

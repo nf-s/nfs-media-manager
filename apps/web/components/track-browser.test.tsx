@@ -296,11 +296,11 @@ test('Tracks Table rows can be ticked for a merge; Grid and List cannot', async 
   )
   assert.match(
     html,
-    /<thead><tr><th scope="col" data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select loaded tracks"\/><\/th><th /,
+    /<thead><tr><th scope="col" data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select visible rows"\/><\/th><th /,
   )
   assert.match(
     html,
-    /<tr data-item-index="0" aria-rowindex="2"><td data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select Example Song"\/><\/td><td data-sticky="edge" style="--ds-sticky-left:36px"/,
+    /<tr data-item-index="0" aria-rowindex="2"><td data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select row 1, Example Song"\/><\/td><td data-sticky="edge" style="--ds-sticky-left:36px"/,
   )
   // The Title header pins where its cells do, after the selection column.
   assert.match(
@@ -314,10 +314,7 @@ test('Tracks Table rows can be ticked for a merge; Grid and List cannot', async 
     /<tr aria-hidden="true" data-placeholder=""><td><\/td><td><div class="ds-skel"/,
   )
   // The Merge bar is attached under the scroll area and hidden until a row is ticked.
-  assert.match(
-    html,
-    /<\/table><\/div><div class="ds-selectbar sec-selectbar"><\/div>/,
-  )
+  assert.match(html, /<\/table><\/div><div class="ds-selection-footer">/)
   const embedded = await renderEmbedded('tab=tracks&view=table')
   assert.match(
     embedded,
@@ -325,7 +322,11 @@ test('Tracks Table rows can be ticked for a merge; Grid and List cannot', async 
   )
   for (const view of ['grid', 'list']) {
     const other = await render(`view=${view}`)
-    assert.doesNotMatch(other, /Select loaded tracks|Select Example Song/, view)
+    assert.doesNotMatch(
+      other,
+      /Select visible rows|Select row 1, Example Song/,
+      view,
+    )
     assert.doesNotMatch(other, /ds-selectbar/, view)
   }
 })
@@ -626,12 +627,9 @@ test('Tracks has no Possible duplicates view: no toggle, and the URL parameter c
   const table = await renderTracks('duplicates=true&view=table', {
     items: [member('track-a', 'Harbour Lights')],
   })
-  assert.match(table, /aria-label="Select Harbour Lights"/)
+  assert.match(table, /aria-label="Select row 1, Harbour Lights"/)
   assert.match(table, /aria-rowcount="2"/)
-  assert.match(
-    table,
-    /<\/table><\/div><div class="ds-selectbar sec-selectbar"><\/div>/,
-  )
+  assert.match(table, /<\/table><\/div><div class="ds-selection-footer">/)
   assert.doesNotMatch(table, /Possible duplicates|data-group/)
 })
 

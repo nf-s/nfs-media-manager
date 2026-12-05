@@ -31,6 +31,10 @@ import {
   type SetTagVisibilityResult,
 } from '@repo/schemas/tags'
 import { db } from '@/lib/db'
+import {
+  readBrowseSelectionRows,
+  type BrowseSelectionPositions,
+} from '@/lib/browse-selection'
 import { ServerError } from '@/lib/error'
 import { createDatabaseReadCache } from '@/lib/database-read-cache'
 import { scrapeMediaType } from '@/lib/scrape-media-type'
@@ -506,10 +510,7 @@ async function queryTagPage(
   )
 }
 
-async function readTagPage(
-  query: TagListQuery,
-  tagId?: string,
-): Promise<TagPage> {
+function tagBrowseGroups(query: TagListQuery, tagId?: string) {
   const pattern = `%${(query.q ?? '').trim().replace(/[\\%_]/g, '\\$&')}%`
   // Join distinct matching IDs once; correlated membership subplans can degrade
   // to repeated scans when a broad search outgrows PostgreSQL's hash budget.
@@ -581,6 +582,41 @@ async function readTagPage(
   }
   const sortValue = sortFields[query.sortBy]
   const order = query.direction === 'asc' ? asc : desc
+  const ordering = [
+    sql`${order(sortValue)} nulls last`,
+    asc(groups.name),
+    asc(groups.id),
+  ]
+  return { groups, groupWhere, sortValue, order, ordering }
+}
+
+export function queryTagBrowseSelectionRows(
+  query: TagListQuery,
+  selection: BrowseSelectionPositions,
+) {
+  const { groups, groupWhere, ordering } = tagBrowseGroups(query)
+  return readBrowseSelectionRows(
+    db
+      .select({
+        id: groups.id,
+        rank: sql`row_number() over (order by ${sql.join(ordering, sql`, `)})`.as(
+          'rank',
+        ),
+      })
+      .from(groups)
+      .where(groupWhere),
+    selection,
+  )
+}
+
+async function readTagPage(
+  query: TagListQuery,
+  tagId?: string,
+): Promise<TagPage> {
+  const { groups, groupWhere, sortValue, order, ordering } = tagBrowseGroups(
+    query,
+    tagId,
+  )
   // Compute only the selected sort aggregate before pagination. Other details
   // still read only the selected page.
   const pageGroups = db
@@ -595,11 +631,7 @@ async function readTagPage(
     })
     .from(groups)
     .where(groupWhere)
-    .orderBy(
-      sql`${order(sortValue)} nulls last`,
-      asc(groups.name),
-      asc(groups.id),
-    )
+    .orderBy(...ordering)
     .limit(query.size)
     .offset((query.page - 1) * query.size)
     .as('page_groups')

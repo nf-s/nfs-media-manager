@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   BrowseFacetQuerySchema,
   BrowseFilterSchema,
+  BrowsePageSliceSchema,
   BrowseRangesParamSchema,
   LIBRARY_PLAYLIST_FILTER_FIELD,
   type BrowseField,
@@ -11,9 +12,13 @@ import {
   DirectionSchema,
   PaginatedDataSchema,
   PaginationQuerySchema,
+  readJsonQuery,
 } from './common'
 import { JobStatusSchema } from './job'
-import { CatalogScopeQuerySchema } from './catalog'
+import {
+  BrowseEligibilityQuerySchema,
+  CatalogScopeQuerySchema,
+} from './catalog'
 import {
   YOUTUBE_SYNC_TASK,
   YoutubeChannelIdSchema,
@@ -295,6 +300,52 @@ export type SubscriptionSourceQuery = z.infer<
 export const SubscriptionSourceListSchema = z.object({
   items: z.array(SubscriptionSourceSchema),
 })
+export const SubscriptionSourceSortSchema = z.enum([
+  'title',
+  'type',
+  'storedItems',
+  'latestItemAt',
+  'size',
+  'description',
+  'handle',
+  'historyComplete',
+])
+export type SubscriptionSourceSort = z.infer<
+  typeof SubscriptionSourceSortSchema
+>
+export const SubscriptionSourceBrowseQuerySchema = PaginationQuerySchema.extend(
+  {
+    ...SubscriptionLibraryQuerySchema.shape,
+    q: z.string().trim().max(200).optional(),
+    sortBy: SubscriptionSourceSortSchema.default('title'),
+    direction: DirectionSchema.default('asc'),
+    types: z
+      .preprocess(readJsonQuery, z.array(SubscriptionTypeSchema).max(5))
+      .default([]),
+    history: z
+      .preprocess(
+        readJsonQuery,
+        z.array(z.enum(['complete', 'reading'])).max(2),
+      )
+      .default([]),
+  },
+).refine(
+  (query) =>
+    query.types.every((type) => subscriptionLibraryOf(type) === query.library),
+  {
+    message: 'Type is not part of this library',
+    path: ['types'],
+  },
+)
+export type SubscriptionSourceBrowseQuery = z.infer<
+  typeof SubscriptionSourceBrowseQuerySchema
+>
+export const SubscriptionSourceBrowsePageSchema = BrowsePageSliceSchema(
+  SubscriptionSourceSchema,
+).extend({
+  totalCount: z.int().nonnegative(),
+  unfilteredCount: z.int().nonnegative().optional(),
+})
 export const SubscriptionSourceParamsSchema = z.object({
   id: SubscriptionSourceIdSchema,
 })
@@ -567,6 +618,7 @@ const SubscriptionFiltersParamSchema = z.preprocess(
 
 export const SubscriptionItemQuerySchema = PaginationQuerySchema.extend({
   ...CatalogScopeQuerySchema.shape,
+  ...BrowseEligibilityQuerySchema.shape,
   /** Which library to read; a row belongs to exactly one. */
   library: SubscriptionLibrarySchema.default('subscriptions'),
   /** Restricts the query to one channel or podcast by its stored identifier. */

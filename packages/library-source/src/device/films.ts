@@ -216,6 +216,7 @@ export const filmQueryKeys: QueryKeys<FilmQuery> = {
   discoverySources: 'served',
   discoverySourceMode: 'served',
   discoverySourceScope: 'served',
+  eligibleOnly: 'api',
   creatorId: 'served',
   creatorRole: 'served',
   includeArchived: 'served',

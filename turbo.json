@@ -49,6 +49,10 @@
     "test:unit": {
       "inputs": [".env*"],
       "persistent": true
+    },
+    "test:browser": {
+      "cache": false,
+      "env": ["BROWSE_RANGE_FIXTURE", "PREVIEW_WEB_PORT", "PREVIEW_API_PORT"]
     }
   },
   "globalEnv": [

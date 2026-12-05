@@ -103,6 +103,23 @@ function libraryItemListed(library: LibraryPlaylistLibrary, id: SQL) {
   }
 }
 
+/** The reviewed subset Add to playlist can accept, in the original order. */
+export async function eligiblePlaylistIds(
+  library: LibraryPlaylistLibrary,
+  ids: string[],
+) {
+  const eligible = await db.execute(sql`select input.id from
+    unnest(${sql.param([...new Set(ids)])}::text[]) with ordinality input(id, position)
+    where ${libraryItemExists(library, sql`input.id`)} and ${libraryItemListed(library, sql`input.id`)}
+    order by input.position`)
+  return {
+    ids: z
+      .array(z.object({ id: z.string() }))
+      .parse(eligible.rows)
+      .map((row) => row.id),
+  }
+}
+
 const playlistIdColumn = sql`${libraryPlaylist.id}`
 const entryCount = sql<number>`(select count(*)::int from library_playlist_entry e
   where ${listedEntry(playlistIdColumn)})`
@@ -286,6 +303,7 @@ const AdditionRowsSchema = z.array(
     unlisted: z.coerce.number(),
     present: z.coerce.number(),
     added: z.coerce.number(),
+    ids: z.array(z.string()).nullable(),
   }),
 )
 
@@ -315,6 +333,7 @@ async function appendEntries(
   playlist: Pick<PlaylistRow, 'id' | 'library'>,
   ids: string[],
   duplicates: LibraryPlaylistDuplicates,
+  includeIds = false,
 ): Promise<LibraryPlaylistEntryAddition> {
   const batchId = nanoid()
   const column = usesMediaItems(playlist.library)
@@ -341,10 +360,11 @@ async function appendEntries(
       from selected s cross join last_position l
       where (select outside + unlisted from counts) = 0
         and (${duplicates === 'again'}::boolean or not s.present)
-      returning 1
+      returning ${column} as item_id, position
     )
     select counts.outside, counts.unlisted, counts.present,
-      (select count(*) from inserted) as added
+      (select count(*) from inserted) as added,
+      ${includeIds ? sql`(select coalesce(json_agg(item_id order by position), '[]'::json) from inserted)` : sql`null`} as ids
     from counts`)
   const [row] = AdditionRowsSchema.parse(result.rows)
   if (!row) throw new Error('The addition returned no counts')
@@ -352,6 +372,7 @@ async function appendEntries(
   if (row.added > 0) await touchPlaylist(tx, playlist.id)
   return {
     added: row.added,
+    ...(row.ids ? { ids: row.ids } : {}),
     skipped: duplicates === 'skip' ? row.present : 0,
     repeated: duplicates === 'again' ? row.present : 0,
     batchId,
@@ -544,13 +565,14 @@ export async function addLibraryPlaylistEntries(
   id: string,
   selection: LibraryPlaylistSelection,
   duplicates: LibraryPlaylistDuplicates,
+  includeIds = false,
 ) {
   const current = await readPlaylist(id)
   requireEntries(current)
   const ids = await resolveLibraryPlaylistSelection(current.library, selection)
   return writePlaylist(id, async (tx, playlist) => {
     requireEntries(playlist)
-    return appendEntries(tx, playlist, ids, duplicates)
+    return appendEntries(tx, playlist, ids, duplicates, includeIds)
   })
 }
 

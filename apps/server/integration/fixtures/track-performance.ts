@@ -231,5 +231,31 @@ export function createTrackPerformanceFixture(
     return observed
   }
 
-  return { name, connection, pool, database, logQuery, checkBudget }
+  /** Shared blocks the select statements of one read touch. */
+  async function sharedBlocksOf(read: () => Promise<unknown>) {
+    logQuery.mockClear()
+    await read()
+    let blocks = 0
+    for (const [query, params] of logQuery.mock.calls.filter(([query]) =>
+      /^\s*(select|with)\b/i.test(query),
+    )) {
+      const result = await pool.query(
+        `explain (analyze, buffers, timing off, format json) ${query}`,
+        params,
+      )
+      const plan = ExplainSchema.parse(result.rows)[0]['QUERY PLAN'][0].Plan
+      blocks += plan['Shared Hit Blocks'] + plan['Shared Read Blocks']
+    }
+    return blocks
+  }
+
+  return {
+    name,
+    connection,
+    pool,
+    database,
+    logQuery,
+    checkBudget,
+    sharedBlocksOf,
+  }
 }

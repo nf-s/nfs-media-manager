@@ -40,6 +40,11 @@ import {
 import { PersonRoleSchema } from '@repo/schemas/common'
 import { formatTagName } from '@repo/schemas/tags'
 import { rangeCondition, timestampRangeCondition } from '@/lib/browse-range'
+import { eligibleTrackBrowseSourceCondition } from './browse-track-source-filter'
+import {
+  albumBrowseSourceEligibility,
+  filmBrowseSourceEligibility,
+} from './browse-source-sql'
 import { db } from '@/lib/db'
 import { measureRequestPhase, setRequestBrowseProfile } from '@/lib/request-log'
 import { ServerError } from '@/lib/error'
@@ -1462,6 +1467,59 @@ async function browseQueries(
   options: BrowseQueryOptions = {},
   versionId?: string,
 ) {
+  if (query.eligibleOnly === 'true' && mediaType === 'film')
+    return baseBrowseQueries(
+      mediaType,
+      query,
+      {
+        ...options,
+        conditions: [
+          ...(options.conditions ?? []),
+          sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
+          await filmBrowseSourceEligibility(sql`${mediaItem.id}`),
+        ],
+      },
+      versionId,
+    )
+  if (query.eligibleOnly === 'true' && mediaType === 'album')
+    return baseBrowseQueries(
+      mediaType,
+      query,
+      {
+        ...options,
+        conditions: [
+          ...(options.conditions ?? []),
+          sql`${mediaItem.metadata}->>'legacyHidden' is distinct from 'true'`,
+          await albumBrowseSourceEligibility(
+            sql`${mediaItem.id}`,
+            sql`${mediaItem.title}`,
+            query,
+          ),
+        ],
+      },
+      versionId,
+    )
+  if (
+    query.eligibleOnly === 'true' &&
+    mediaType === 'track' &&
+    versionId === undefined
+  )
+    return baseBrowseQueries(mediaType, query, {
+      ...options,
+      conditions: [
+        ...(options.conditions ?? []),
+        await eligibleTrackBrowseSourceCondition(sql`${mediaItem.id}`),
+      ],
+    })
+  return baseBrowseQueries(mediaType, query, options, versionId)
+}
+
+async function baseBrowseQueries(
+  mediaType: MediaType,
+  query: AlbumQuery | FilmQuery | TrackQuery,
+  options: BrowseQueryOptions = {},
+  versionId?: string,
+) {
   const fields = await listBrowseFields(mediaType)
   const listeningFilter = 'listening' in query ? query.listening : undefined
   const listeningPeriod =
@@ -2359,6 +2417,7 @@ function unfilteredBrowseQuery<Query extends BrowseQuery>(
 ): Query | null {
   const filtered =
     Boolean(query.q) ||
+    query.eligibleOnly === 'true' ||
     query.filters.length > 0 ||
     query.ranges.length > 0 ||
     query.creatorId !== undefined ||
@@ -2366,6 +2425,7 @@ function unfilteredBrowseQuery<Query extends BrowseQuery>(
   if (!filtered) return null
   return {
     ...query,
+    eligibleOnly: undefined,
     q: undefined,
     filters: [],
     ranges: [],

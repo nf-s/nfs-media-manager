@@ -158,6 +158,7 @@ export const playlistQueryKeys: QueryKeys<PlaylistBrowseQuery> = {
   discoverySources: 'served',
   discoverySourceMode: 'served',
   discoverySourceScope: 'served',
+  eligibleOnly: 'api',
   q: 'served',
   name: 'served',
   owner: 'served',

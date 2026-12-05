@@ -34,8 +34,12 @@ export const onlyInLibraryMessage =
  * library, so it resolves at the In library scope. At the Outside scope the
  * view shows none of them, and the selection is refused.
  */
-function readBrowseIds({ library, query }: LibraryBrowseQuery, limit: number) {
-  const libraryScope = 'library'
+export function readLibraryPlaylistViewIds(
+  { library, query }: LibraryBrowseQuery,
+  limit: number,
+  libraryOnly = false,
+) {
+  const libraryScope = libraryOnly ? 'library' : query.libraryScope
   switch (library) {
     case 'albums':
       return queryBrowseSelectionIds('album', { ...query, libraryScope }, limit)
@@ -64,9 +68,10 @@ export async function resolveLibraryPlaylistSelection(
   const query = parseLibraryPlaylistView(library, selection.query)
   if (query.query.libraryScope === 'outside')
     throw new ServerError({ statusCode: 422, message: onlyInLibraryMessage })
-  const ids = await readBrowseIds(
+  const ids = await readLibraryPlaylistViewIds(
     query,
     LIBRARY_PLAYLIST_SELECTION_MAX + excluded.size + 1,
+    true,
   )
   const selected = [...new Set(ids.filter((id) => !excluded.has(id)))]
   if (selected.length > LIBRARY_PLAYLIST_SELECTION_MAX)

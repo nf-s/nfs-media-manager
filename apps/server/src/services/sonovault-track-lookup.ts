@@ -32,7 +32,7 @@ import { MusicBrainzIdSchema } from '@repo/schemas/musicbrainz-core'
 import { LASTFM_SIMILAR_TASK, TIDAL_SIMILAR_TASK } from '@repo/schemas/tidal'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
-import { validIsrc } from '@/lib/isrc'
+import { validIsrc, validIsrcSql } from '@/lib/isrc'
 import { createStableId } from '@/lib/media-utils'
 import {
   createProviderResponseRecorder,
@@ -53,6 +53,7 @@ import {
   type SonovaultTrack,
 } from '@/lib/sonovault-api'
 import { trackVersionKey } from '@/lib/track-matching'
+import { trimTrackSourceText } from '@/lib/track-source-text'
 import { getScrapePlugin } from '@/plugins/registry'
 import {
   catalogObservation,
@@ -174,6 +175,90 @@ const trackLookupReferences = z.array(
   }),
 )
 
+function sonovaultTrackReferences(id: SQL) {
+  return sql`select r.provider, r.reference_type as type, btrim(r.external_id) as id,
+    (r.metadata->>'verified' is distinct from 'false'
+      and r.metadata->>'rejected' is distinct from 'true'
+      and r.metadata->>'superseded' is distinct from 'true'
+      and r.metadata->>'inferredByCore' is distinct from 'true'
+      and (r.provider <> ${PROVIDER} or coalesce(r.metadata->>'verified' = 'true', false))) as accepted
+    from provider_reference r where r.media_item_id = ${id}
+      and ((r.provider = ${PROVIDER} and r.reference_type in ${directTrackIds.map(({ alias }) => alias)})
+        or (r.provider in ${directTrackIds.map(({ provider }) => provider)} and r.reference_type = 'track')
+        or (r.provider <> ${PROVIDER} and r.reference_type = 'isrc'))`
+}
+
+function activeSonovaultTrackLookup(id: SQL) {
+  return sql`exists (select 1 from scrape_job j
+    where j.provider = ${PROVIDER} and j.options->>'task' = ${SONOVAULT_TRACK_LOOKUP_TASK}
+      and j.status in ('queued', 'running') and j.options->'trackIds' ? ${id})`
+}
+
+/** Resolve the same first unambiguous ordinary identity as the point reader. */
+function sonovaultBrowseLookupInput(id: SQL, spotifyId: SQL, isrc: SQL) {
+  const types = sql.join(
+    directTrackIds.map(
+      ({ inputType, provider, alias, pattern }, index) =>
+        sql`(${index}::int, ${inputType}::text, ${provider}::text, ${alias}::text, ${pattern.source}::text)`,
+    ),
+    sql`, `,
+  )
+  const spotify = trimTrackSourceText(spotifyId)
+  const primary = validIsrcSql(isrc)
+  const code = validIsrcSql(sql`r.id`)
+  return sql`with refs as materialized (${sonovaultTrackReferences(id)}),
+    types(priority, input_type, provider, alias, pattern) as (values ${types}),
+    candidates as (
+      select t.priority, t.input_type, r.id as input from types t join refs r on
+        (r.provider = t.provider and t.provider <> ${PROVIDER} and r.type = 'track')
+          or (r.provider = ${PROVIDER} and r.type = t.alias)
+      where r.accepted and r.id collate "C" ~ t.pattern
+      union all select t.priority, t.input_type, ${spotify}
+      from types t where t.input_type = 'spotify_id' and ${spotify} collate "C" ~ t.pattern
+        and not exists (select from refs r where r.provider = t.provider and r.type = 'track'
+          and r.id = ${spotify} and not r.accepted)
+    ), resolved as materialized (
+      select input_type, min(input) as input from candidates
+      group by priority, input_type having count(distinct input) = 1
+      order by priority limit 1
+    ), isrcs as (
+      select case
+        when ${primary} is not null and (
+          bool_or(r.accepted and ${code} = ${primary}) is true
+          or bool_or(${code} = ${primary}) is not true
+        ) then ${primary}
+        when count(distinct ${code}) filter (where r.accepted) = 1
+          then min(${code}) filter (where r.accepted)
+        end as input
+      from refs r where r.type = 'isrc'
+    )
+    select input_type, input from resolved
+    union all
+    select 'isrc', input from isrcs where input is not null
+      and not exists (select from resolved) and ${effectiveRecordingMbid(id)} is null`
+}
+
+export function sonovaultBrowseEligibleTrackIds(now: Date, conditions: SQL) {
+  const id = sql`m.id`
+  const input = sonovaultBrowseLookupInput(
+    id,
+    sql`lt.spotify_track_id`,
+    sql`lt.isrc`,
+  )
+  const missingBefore = missRetryCutoff(now).toISOString()
+  const refreshBefore = refreshCutoff(now).toISOString()
+  return sql`select m.id from library_track lt join media_item m on m.id = lt.media_item_id
+    cross join lateral (${input}) chosen
+    left join sonovault_track_lookup stored on stored.media_item_id = m.id
+    where m.media_type = 'track' and m.metadata->>'legacyHidden' is distinct from 'true'
+      and ${conditions}
+      and chosen.input_type in ('spotify_id', 'isrc') and not ${activeSonovaultTrackLookup(id)}
+      and (stored.media_item_id is null or case when stored.status = 'not_found' then
+        stored.input_type is distinct from chosen.input_type or stored.input is distinct from chosen.input
+          or stored.looked_up_at < ${missingBefore}::timestamp
+        else stored.looked_up_at < ${refreshBefore}::timestamp end)`
+}
+
 function ordinaryTrackLookupInput(
   track: {
     spotifyTrackId: string | null
@@ -288,20 +373,8 @@ export async function readSonovaultTargets(
         ? sql<string | null>`${effectiveRecordingMbid(mediaItem.id)}`
         : sql<string | null>`null`,
       lookupReferences: withOrdinaryLookup
-        ? sql<unknown>`(
-            select coalesce(jsonb_agg(jsonb_build_object(
-              'provider', r.provider, 'type', r.reference_type, 'id', btrim(r.external_id),
-              'accepted', (r.metadata->>'verified' is distinct from 'false'
-                and r.metadata->>'rejected' is distinct from 'true'
-                and r.metadata->>'superseded' is distinct from 'true'
-                and r.metadata->>'inferredByCore' is distinct from 'true'
-                and (r.provider <> ${PROVIDER} or coalesce(r.metadata->>'verified' = 'true', false)))
-            )), '[]'::jsonb)
-            from provider_reference r where r.media_item_id = ${mediaItem.id}
-              and ((r.provider = ${PROVIDER} and r.reference_type in ${directTrackIds.map(({ alias }) => alias)})
-                or (r.provider in ${directTrackIds.map(({ provider }) => provider)} and r.reference_type = 'track')
-                or (r.provider <> ${PROVIDER} and r.reference_type = 'isrc'))
-          )`
+        ? sql<unknown>`(select coalesce(jsonb_agg(to_jsonb(ref)), '[]'::jsonb)
+            from (${sonovaultTrackReferences(sql`${mediaItem.id}`)}) ref)`
         : sql<unknown>`null`,
       referenceIsrc: sql<
         string | null
@@ -320,11 +393,7 @@ export async function readSonovaultTargets(
         sql`${mediaItem.id}`,
         sql`${libraryTrack.isrc}`,
       )} then ${sonovaultTrackLookup.primaryIsrc} end`,
-      active: sql<boolean>`exists (select 1 from scrape_job j
-          where j.provider = ${PROVIDER}
-            and j.options->>'task' = ${SONOVAULT_TRACK_LOOKUP_TASK}
-            and j.status in ('queued', 'running')
-            and j.options->'trackIds' ? ${mediaItem.id})`,
+      active: sql<boolean>`${activeSonovaultTrackLookup(sql`${mediaItem.id}`)}`,
     })
     .from(mediaItem)
     .innerJoin(libraryTrack, eq(libraryTrack.mediaItemId, mediaItem.id))

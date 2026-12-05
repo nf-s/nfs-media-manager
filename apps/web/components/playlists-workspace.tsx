@@ -1,5 +1,20 @@
 'use client'
 
+import {
+  BrowseSourceFilter,
+  BrowseSourceFilterPill,
+} from './browse-source-filter'
+
+import { useTableBrowseSelection } from '@/hooks/useTableBrowseSelection'
+import {
+  BrowseSelectAllMatching,
+  BrowseSelectRow,
+  BrowseSelectVisible,
+  BrowseSelectionFooter,
+  browseSelectableRow,
+} from '@/components/browse-selection'
+import { rowSelectionWidth } from '@/components/merge-bar'
+
 import { ResultSection } from './result-feedback'
 
 import { ReadButton } from '@/components/read-button'
@@ -310,7 +325,14 @@ export default function PlaylistsWorkspace() {
       : null
   // A new key, so the PL-50 default columns apply to choices saved before.
   const columns = useTableColumns('playlist-directory', playlistColumns)
+  const eligibleOnly = imports && host.params.get('eligibleOnly') === 'true'
+  const setEligibleOnly = (checked: boolean) =>
+    host.update((params) => {
+      if (checked) params.set('eligibleOnly', 'true')
+      else params.delete('eligibleOnly')
+    })
   const filters = {
+    ...(eligibleOnly ? { eligibleOnly: 'true' } : {}),
     q,
     library,
     ...directory.params,
@@ -368,13 +390,19 @@ export default function PlaylistsWorkspace() {
       setDirection('asc')
     }
   }
+  const selection = useTableBrowseSelection(
+    `${library}/playlists`,
+    new URLSearchParams({ ...filters, sortBy, direction }),
+    query,
+  )
   const sorting = { sortBy, direction, onSort: sort }
   const shown = playlistColumns.filter((column) => columns.visible(column.key))
-  const layout = columns.layout(
-    shown.map((column) =>
+  const layout = columns.layout([
+    rowSelectionWidth,
+    ...shown.map((column) =>
       column.key === 'actions' ? ACTIONS_WIDTH : column.key,
     ),
-  )
+  ])
   return (
     <ResultSection
       className="sec-page"
@@ -443,7 +471,11 @@ export default function PlaylistsWorkspace() {
         )}
         {outcome && <Notice>{outcome.message}</Notice>}
       </div>
-      <PlaylistFilterChips active={active} state={directory} />
+      <PlaylistFilterChips active={active} state={directory}>
+        {eligibleOnly && (
+          <BrowseSourceFilterPill onRemove={() => setEligibleOnly(false)} />
+        )}
+      </PlaylistFilterChips>
       <Toolbar>
         <SecondaryTableSearch
           label="Search playlists"
@@ -464,12 +496,26 @@ export default function PlaylistsWorkspace() {
             'Counting playlists...'
           )}
         </ToolbarCount>
+        <BrowseSelectAllMatching
+          selection={selection}
+          noun={{ one: 'playlist', other: 'playlists' }}
+        />
         <ToolbarEnd>
           <LibraryScopeToggle value={scope} onChange={onScope} />
           <BrowseFilterPanel
             short
-            count={active.length + libraryScopeFilterCount(scope)}
+            count={
+              active.length +
+              libraryScopeFilterCount(scope) +
+              Number(eligibleOnly)
+            }
           >
+            {imports && (
+              <BrowseSourceFilter
+                checked={eligibleOnly}
+                onChange={setEligibleOnly}
+              />
+            )}
             <PlaylistFilterSection
               columns={filterColumns}
               state={directory}
@@ -496,6 +542,9 @@ export default function PlaylistsWorkspace() {
           {layout.colgroup}
           <TableHeader>
             <TableRow>
+              <TableHead sticky={0}>
+                <BrowseSelectVisible selection={selection} />
+              </TableHead>
               {shown.map((column) =>
                 column.key === 'savedView' ? (
                   <TableHead
@@ -521,7 +570,9 @@ export default function PlaylistsWorkspace() {
                     sortKey={column.key}
                     label={column.label}
                     align={NUMERIC.has(column.key) ? 'end' : undefined}
-                    sticky={column.key === 'name' ? 0 : undefined}
+                    sticky={
+                      column.key === 'name' ? rowSelectionWidth : undefined
+                    }
                     stickyEdge={column.key === 'name'}
                     resizer={columns.resizer(column.key)}
                     filter={
@@ -539,7 +590,7 @@ export default function PlaylistsWorkspace() {
           </TableHeader>
           <TableBody>
             {query.hasTotal && query.total === 0 && (
-              <TableState colSpan={columns.count}>
+              <TableState colSpan={1 + columns.count}>
                 {q || active.length || libraryScopeFilterCount(scope) ? (
                   'No playlists match.'
                 ) : imports ? (
@@ -554,7 +605,7 @@ export default function PlaylistsWorkspace() {
             )}
             <SecondaryVirtualRows
               window={query}
-              colSpan={columns.count}
+              colSpan={1 + columns.count}
               renderRow={(playlist, index) => {
                 const kind = playlistRowKind(playlist)
                 return (
@@ -562,10 +613,22 @@ export default function PlaylistsWorkspace() {
                     key={playlist.id}
                     aria-rowindex={index + 2}
                     style={{ height: query.rowHeight }}
-                    selected={playlist.id === selectedId}
+                    {...browseSelectableRow(selection, index, playlist.id)}
+                    selected={
+                      playlist.id === selectedId ||
+                      selection.has(index, playlist.id)
+                    }
                   >
+                    <TableCell sticky={0}>
+                      <BrowseSelectRow
+                        selection={selection}
+                        index={index}
+                        id={playlist.id}
+                        title={playlist.name}
+                      />
+                    </TableCell>
                     {columns.visible('name') && (
-                      <TableCell sticky={0} stickyEdge>
+                      <TableCell sticky={rowSelectionWidth} stickyEdge>
                         <span className="ds-cell-id">
                           <MediaThumb
                             kind="playlist"
@@ -785,6 +848,11 @@ export default function PlaylistsWorkspace() {
           </TableBody>
         </table>
       </SecondaryTableScroll>
+      <BrowseSelectionFooter
+        selection={selection}
+        onGoToRow={query.goToRow}
+        identityLabel="Playlist"
+      />
       <ResultLineSlot place="content" />
     </ResultSection>
   )

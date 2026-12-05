@@ -1,5 +1,15 @@
 'use client'
 
+import { useTableBrowseSelection } from '@/hooks/useTableBrowseSelection'
+import {
+  BrowseSelectAllMatching,
+  BrowseSelectRow,
+  BrowseSelectVisible,
+  BrowseSelectionFooter,
+  browseSelectableRow,
+} from '@/components/browse-selection'
+import { rowSelectionWidth } from '@/components/merge-bar'
+
 import { ResultFeedbackScope } from './result-feedback'
 import { ReadButton } from '@/components/read-button'
 import {
@@ -87,6 +97,7 @@ export function CreatorLibraryTable<Row extends { id: string }>({
   label,
   defaultSort,
   workspace = false,
+  selectionTitle,
   filters,
   filterPanel,
   card,
@@ -99,6 +110,7 @@ export function CreatorLibraryTable<Row extends { id: string }>({
   label: string
   defaultSort: { key: string; direction: 'asc' | 'desc' }
   workspace?: boolean
+  selectionTitle?: (row: Row) => string
   filters?: Record<string, string>
   filterPanel?: { controls: ReactNode; count: number }
   card?: (row: Row) => CreatorLibraryCard
@@ -180,6 +192,13 @@ export function CreatorLibraryTable<Row extends { id: string }>({
       return fetchApiData(apiBaseUrl, `${path}?${page}`, schema, { signal })
     },
   })
+  const selection = useTableBrowseSelection(
+    'films/people',
+    params,
+    query,
+    presentation,
+  )
+  const checkWidth = selectionTitle ? rowSelectionWidth : 0
   const inspector = useDetailInspector()
   const selectedId =
     workspace && inspector?.root?.kind === kind ? inspector.root.id : undefined
@@ -187,7 +206,10 @@ export function CreatorLibraryTable<Row extends { id: string }>({
   const visible = table
     .order(columns)
     .filter((column) => table.visible(column.key))
-  const layout = table.layout(visible.map((column) => column.key))
+  const layout = table.layout([
+    ...(selectionTitle ? [rowSelectionWidth] : []),
+    ...visible.map((column) => column.key),
+  ])
   const narrowed = Boolean(
     search ||
     (filters && Object.keys(filters).length) ||
@@ -267,6 +289,14 @@ export function CreatorLibraryTable<Row extends { id: string }>({
         <SecondaryTableToolbar
           search={searchControl}
           count={count}
+          countAction={
+            selectionTitle && (
+              <BrowseSelectAllMatching
+                selection={selection}
+                noun={{ one: 'person', other: 'people' }}
+              />
+            )
+          }
           columns={table.controls}
           libraryScope={scopeControls}
         />
@@ -321,13 +351,18 @@ export function CreatorLibraryTable<Row extends { id: string }>({
             {layout.colgroup}
             <TableHeader>
               <TableRow>
+                {selectionTitle && (
+                  <TableHead sticky={0}>
+                    <BrowseSelectVisible selection={selection} />
+                  </TableHead>
+                )}
                 {visible.map((column, index) =>
                   column.sortable === false ? (
                     <TableHead
                       key={column.key}
                       className={column.className}
                       align={column.align}
-                      sticky={index === 0 ? 0 : undefined}
+                      sticky={index === 0 ? checkWidth : undefined}
                       stickyEdge={index === 0}
                       resizer={table.resizer(column.key)}
                     >
@@ -354,7 +389,7 @@ export function CreatorLibraryTable<Row extends { id: string }>({
                       }
                       className={column.className}
                       align={column.align}
-                      sticky={index === 0 ? 0 : undefined}
+                      sticky={index === 0 ? checkWidth : undefined}
                       stickyEdge={index === 0}
                       filter={column.filter}
                       resizer={table.resizer(column.key)}
@@ -365,24 +400,43 @@ export function CreatorLibraryTable<Row extends { id: string }>({
             </TableHeader>
             <TableBody>
               {total === 0 && (
-                <TableState colSpan={visible.length}>{empty}</TableState>
+                <TableState
+                  colSpan={visible.length + Number(Boolean(selectionTitle))}
+                >
+                  {empty}
+                </TableState>
               )}
               <SecondaryVirtualRows
                 window={query}
-                colSpan={visible.length}
+                colSpan={visible.length + Number(Boolean(selectionTitle))}
                 renderRow={(row, index) => (
                   <TableRow
                     key={row.id}
                     data-selected={row.id === selectedId || undefined}
-                    selected={row.id === selectedId}
+                    {...(selectionTitle &&
+                      browseSelectableRow(selection, index, row.id))}
+                    selected={
+                      row.id === selectedId ||
+                      Boolean(selectionTitle && selection.has(index, row.id))
+                    }
                     aria-rowindex={index + 2}
                   >
+                    {selectionTitle && (
+                      <TableCell sticky={0}>
+                        <BrowseSelectRow
+                          selection={selection}
+                          index={index}
+                          id={row.id}
+                          title={selectionTitle(row)}
+                        />
+                      </TableCell>
+                    )}
                     {visible.map((column, columnIndex) => (
                       <TableCell
                         key={column.key}
                         className={column.className}
                         align={column.align}
-                        sticky={columnIndex === 0 ? 0 : undefined}
+                        sticky={columnIndex === 0 ? checkWidth : undefined}
                         stickyEdge={columnIndex === 0}
                       >
                         {column.render(row)}
@@ -394,6 +448,13 @@ export function CreatorLibraryTable<Row extends { id: string }>({
             </TableBody>
           </table>
         </SecondaryTableScroll>
+      )}
+      {selectionTitle && presentation === 'table' && (
+        <BrowseSelectionFooter
+          selection={selection}
+          onGoToRow={query.goToRow}
+          identityLabel="Person"
+        />
       )}
     </ResultFeedbackScope>
   )

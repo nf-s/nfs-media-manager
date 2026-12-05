@@ -1,5 +1,20 @@
 'use client'
 
+import {
+  BrowseSourceFilter,
+  BrowseSourceFilterPill,
+} from './browse-source-filter'
+
+import { useTableBrowseSelection } from '@/hooks/useTableBrowseSelection'
+import {
+  BrowseSelectAllMatching,
+  BrowseSelectRow,
+  BrowseSelectVisible,
+  BrowseSelectionFooter,
+  browseSelectableRow,
+} from '@/components/browse-selection'
+import { BrowseAddToPlaylist } from './browse-add-to-playlist'
+
 import { ResultSection } from './result-feedback'
 import { ReadButton } from '@/components/read-button'
 import { useRestoreBrowsePreferences } from './workspace-tab-context'
@@ -471,7 +486,11 @@ function MediaBrowse({
   const { embedded } = host
   const searchParams = host.params
   const libraryScope = readLibraryScope(searchParams)
-  const catalogParams = libraryScopeQuery(libraryScope)
+  const eligibleOnly = !embedded && searchParams.get('eligibleOnly') === 'true'
+  const catalogParams = {
+    ...libraryScopeQuery(libraryScope),
+    ...(eligibleOnly ? { eligibleOnly: 'true' } : {}),
+  }
   const restoreBrowsePreferences = useRestoreBrowsePreferences()
   const [ready, setReady] = useState(embedded)
   const [draft, setDraft] = useState('')
@@ -663,6 +682,7 @@ function MediaBrowse({
   }
   function clearFilters() {
     setParams({
+      eligibleOnly: null,
       ...clearLibraryScope,
       q: null,
       filters: null,
@@ -822,6 +842,17 @@ function MediaBrowse({
   })
   const { total, slots, padTop, padBottom } = query
   // Table rows can be ticked to add to a playlist, and albums for a merge.
+  const rangeSelection = useTableBrowseSelection(
+    collection,
+    params,
+    query,
+    view,
+  )
+  const browse = {
+    identityLabel: 'Title',
+    onGoToRow: (index: number) =>
+      scroller.current?.scrollTo({ top: index * tableRowHeight }),
+  }
   const loadedIds = slots.flatMap(({ item }) => (item ? [item.id] : []))
   // Another search, filter, sort, scope or view lists other items.
   const selection = useRowSelection(loadedIds, {
@@ -1343,6 +1374,7 @@ function MediaBrowse({
   // The creator a list inside a detail is held to is not a filter.
   const creatorFilter = scope ? undefined : creator
   const activeFilterCount =
+    Number(eligibleOnly) +
     Number(Boolean(q)) +
     Number(Boolean(creatorFilter)) +
     filters.length +
@@ -1353,6 +1385,11 @@ function MediaBrowse({
   const hasActiveFilters = activeFilterCount + scopeFilterCount > 0
   const activeFilters: ReactNode = hasActiveFilters ? (
     <>
+      {eligibleOnly && (
+        <BrowseSourceFilterPill
+          onRemove={() => setParams({ eligibleOnly: null })}
+        />
+      )}
       <LibraryScopePills value={libraryScope} onChange={changeLibraryScope} />
       {creatorFilter && (
         <CreatorScopeChip
@@ -1575,6 +1612,14 @@ function MediaBrowse({
           }
           filters={
             <>
+              {!embedded && (
+                <BrowseSourceFilter
+                  checked={eligibleOnly}
+                  onChange={(value) =>
+                    setParams({ eligibleOnly: value ? 'true' : null })
+                  }
+                />
+              )}
               {smart && <SmartPlaylistsSection smart={smart} />}
               {view === 'table' && (
                 <BrowseColumnsSection>
@@ -1679,9 +1724,12 @@ function MediaBrowse({
             )
           }
           countAction={
-            view === 'table' && (
+            view === 'table' &&
+            (embedded ? (
               <SelectAllMatching selection={selection} noun={noun} />
-            )
+            ) : (
+              <BrowseSelectAllMatching selection={rangeSelection} noun={noun} />
+            ))
           }
           end={
             (countActions || host.browseHref) && (
@@ -1972,12 +2020,16 @@ function MediaBrowse({
                 <TableHeader>
                   <TableRow>
                     <TableHead sticky={0}>
-                      <RowSelectAll
-                        selection={selection}
-                        label={`Select loaded ${noun.other}`}
-                        matchingLabel={`Select all matching ${noun.other}`}
-                        disabled={!loadedIds.length}
-                      />
+                      {embedded ? (
+                        <RowSelectAll
+                          selection={selection}
+                          label={`Select loaded ${noun.other}`}
+                          matchingLabel={`Select all matching ${noun.other}`}
+                          disabled={!loadedIds.length}
+                        />
+                      ) : (
+                        <BrowseSelectVisible selection={rangeSelection} />
+                      )}
                     </TableHead>
                     {columns.map((field, column) => (
                       <BrowseSortHead
@@ -2010,19 +2062,33 @@ function MediaBrowse({
                       <TableRow
                         key={item.id}
                         data-item-index={index}
+                        {...(!embedded &&
+                          browseSelectableRow(rangeSelection, index, item.id))}
                         data-selected={item.id === selectedId}
                         selected={
-                          item.id === selectedId || selection.has(item.id)
+                          item.id === selectedId ||
+                          (embedded
+                            ? selection.has(item.id)
+                            : rangeSelection.has(index, item.id))
                         }
                         data-state={isPlaying(item) ? 'playing' : undefined}
                         aria-rowindex={index + 2}
                       >
                         <TableCell sticky={0}>
-                          <RowSelectRow
-                            selection={selection}
-                            id={item.id}
-                            title={item.title}
-                          />
+                          {embedded ? (
+                            <RowSelectRow
+                              selection={selection}
+                              id={item.id}
+                              title={item.title}
+                            />
+                          ) : (
+                            <BrowseSelectRow
+                              selection={rangeSelection}
+                              index={index}
+                              id={item.id}
+                              title={item.title}
+                            />
+                          )}
                         </TableCell>
                         {columns.map((field, column) =>
                           field.key === 'title' ? (
@@ -2079,11 +2145,36 @@ function MediaBrowse({
           {!embedded && (
             <ResultLineSlot
               place="content"
-              hidden={view === 'table' && selection.count > 0}
+              hidden={view === 'table' && rangeSelection.count > 0}
             />
           )}
           {view === 'table' &&
-            (mediaType === 'album' ? (
+            (!embedded ? (
+              mediaType === 'album' ? (
+                <MergeBar
+                  selection={rangeSelection}
+                  browse={browse}
+                  adapter={albumMergeAdapter}
+                  actions={
+                    <BrowseAddToPlaylist
+                      selection={rangeSelection}
+                      library={collection}
+                    />
+                  }
+                />
+              ) : (
+                <BrowseSelectionFooter
+                  selection={rangeSelection}
+                  {...browse}
+                  actions={
+                    <BrowseAddToPlaylist
+                      selection={rangeSelection}
+                      library={collection}
+                    />
+                  }
+                />
+              )
+            ) : mediaType === 'album' ? (
               <MergeBar
                 selection={selection}
                 total={query.hasTotal ? total : undefined}

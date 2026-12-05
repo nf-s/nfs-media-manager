@@ -1325,6 +1325,128 @@ a:focus-visible > .ds-logo[data-none] {
 .ds-selectbar .ds-check {
   accent-color: var(--ds-surface);
 }
+/* Browse table range navigation, selection actions and the record evidence they open. */
+.ds-selection-footer {
+  flex: none;
+  min-width: 0;
+}
+.ds-selection-footer .ds-selectbar,
+.ds-selection-actions {
+  flex-wrap: wrap;
+}
+.ds-selection-actions {
+  margin-inline-start: auto;
+}
+.ds-selection-position {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ds-4);
+  padding: var(--ds-2) var(--ds-gutter);
+  border-top: 1px solid var(--ds-line-soft);
+  color: var(--ds-ink-3);
+  font-size: var(--ds-text-sm);
+}
+.ds-selection-hint {
+  margin: 0;
+  padding: var(--ds-3) var(--ds-gutter);
+  color: var(--ds-ink-3);
+  font-size: var(--ds-text-sm);
+}
+.ds-selection-dialog {
+  max-width: calc(100vw - var(--ds-6));
+}
+.ds-selection-dialog .ds-crumbs {
+  font-size: var(--ds-text-lg);
+}
+.ds-selection-dialog .dtl-dialog-body {
+  gap: var(--ds-5);
+}
+.ds-selection-dialog p {
+  margin: 0;
+}
+.ds-selection-jump {
+  display: grid;
+  gap: var(--ds-5);
+}
+.ds-selection-form-row,
+.ds-selection-form-actions,
+.ds-selection-evidence-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--ds-4);
+  flex-wrap: wrap;
+}
+.ds-selection-form-row .ds-input {
+  width: auto;
+}
+.ds-selection-form-actions {
+  justify-content: flex-end;
+}
+.ds-selection-source-list {
+  display: grid;
+}
+.ds-selection-source {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--ds-5);
+  padding-block: var(--ds-4);
+  border-bottom: 1px solid var(--ds-line-soft);
+}
+.ds-selection-source small {
+  display: block;
+  color: var(--ds-ink-3);
+  font-size: var(--ds-text-sm);
+}
+.ds-selection-source label {
+  cursor: pointer;
+}
+.ds-selection-source:has(:disabled) label {
+  cursor: default;
+  color: var(--ds-ink-3);
+}
+.ds-selection-evidence {
+  min-width: 0;
+}
+.ds-selection-evidence summary {
+  cursor: pointer;
+  color: var(--ds-accent);
+}
+.ds-selection-evidence-table {
+  max-height: calc(var(--ds-row) * 6);
+  margin-top: var(--ds-4);
+}
+.ds-selection-evidence .ds-table td {
+  font-size: var(--ds-text-sm);
+}
+.ds-selection-record-id {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.ds-selection-evidence-nav {
+  justify-content: space-between;
+  padding-top: var(--ds-4);
+  color: var(--ds-ink-3);
+  font-size: var(--ds-text-sm);
+}
+@media (max-width: 700px) {
+  .ds-selection-footer .ds-selectbar {
+    gap: var(--ds-3);
+    padding: var(--ds-4);
+  }
+  .ds-selection-footer .ds-btn {
+    min-height: var(--ds-h-md);
+  }
+  .ds-selection-actions {
+    margin-inline-start: 0;
+  }
+  .ds-selection-source {
+    gap: var(--ds-4);
+  }
+}
 /* Select all N matching after the count. Phones keep the toolbar's link
    instead, so the bar's actions stay on one line */
 @media (max-width: 700px) {

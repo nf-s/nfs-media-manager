@@ -141,7 +141,7 @@ test('Albums Table rows can be ticked for a merge, with the title pinned after t
   )
   assert.match(
     html,
-    /<thead><tr><th scope="col" data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select loaded albums"\/><\/th><th /,
+    /<thead><tr><th scope="col" data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select visible rows"\/><\/th><th /,
   )
   assert.match(
     html,
@@ -149,13 +149,10 @@ test('Albums Table rows can be ticked for a merge, with the title pinned after t
   )
   assert.match(
     html,
-    /<tr data-item-index="0" data-selected="false" aria-rowindex="2"><td data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select Harbour Lights"\/><\/td><td data-sticky="edge" style="--ds-sticky-left:36px">/,
+    /<tr data-item-index="0" data-selected="false" aria-rowindex="2"><td data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select row 1, Harbour Lights"\/><\/td><td data-sticky="edge" style="--ds-sticky-left:36px">/,
   )
   // The Merge bar sits under the scroll area and is hidden until a row is ticked.
-  assert.match(
-    html,
-    /<\/table><\/div><div class="ds-selectbar sec-selectbar"><\/div>/,
-  )
+  assert.match(html, /<\/table><\/div><div class="ds-selection-footer">/)
 })
 
 test('an Albums row says how many editions it stands for, and an edition row says it is one', async () => {
@@ -173,17 +170,20 @@ test('an Albums row says how many editions it stands for, and an edition row say
     /Harbour Lights \(Deluxe\)<\/a><span class="ds-muted">Edition<\/span>/,
   )
   // The flag is part of the query: these rows were cached under it.
-  assert.match(rows, /aria-label="Select Harbour Lights \(Deluxe\)"/)
+  assert.match(rows, /aria-label="Select row 2, Harbour Lights \(Deluxe\)"/)
 })
 
 test('Albums and Films Grid and List have no selection', async () => {
   for (const view of ['grid', 'list']) {
     const other = await render('album', `view=${view}`, [album])
-    assert.doesNotMatch(other, /Select loaded albums|Select Harbour Lights/)
+    assert.doesNotMatch(
+      other,
+      /Select visible rows|Select row 1, Harbour Lights/,
+    )
     assert.doesNotMatch(other, /ds-selectbar/)
     const films = await render('film', `view=${view}`, [film])
     assert.match(films, /Harbour Film/)
-    assert.doesNotMatch(films, /Select loaded films|Select Harbour Film/)
+    assert.doesNotMatch(films, /Select visible rows|Select row 1, Harbour Film/)
     assert.doesNotMatch(films, /ds-selectbar/)
   }
 })
@@ -192,9 +192,9 @@ test('the Films table has the checkbox column and no bar until a row is ticked',
   const films = await render('film', 'view=table', [film])
   assert.match(
     films,
-    /<thead><tr><th scope="col" data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select loaded films"/,
+    /<thead><tr><th scope="col" data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select visible rows"/,
   )
-  assert.match(films, /aria-label="Select Harbour Film"/)
+  assert.match(films, /aria-label="Select row 1, Harbour Film"/)
   assert.match(films, /data-sticky="edge" style="--ds-sticky-left:36px"/)
   // Films has no Merge; the bar, with Add to playlist, shows for a selection.
   assert.doesNotMatch(films, /ds-selectbar|>Merge</)

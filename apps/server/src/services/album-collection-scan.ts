@@ -11,6 +11,7 @@ import {
   AlbumCollectionQuerySchema,
   discogsListId,
 } from '@repo/schemas/album-collections'
+import type { SourceNavigationLink } from '@repo/schemas/tags'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { createStableId, nativeCollectionId } from '@/lib/media-utils'
@@ -31,7 +32,7 @@ import {
   providerSecret,
   scrapeJob,
 } from '@/schemas/db'
-import { getAlbumCollection } from './collections'
+import { albumCollectionSourceDetails, getAlbumCollection } from './collections'
 import {
   createTaskJob,
   logJob,
@@ -76,7 +77,9 @@ const groupLimit = 10_000
 const chunkBudgetMs = 8 * 60 * 1000
 
 function idFromSource(template: string, url: string, name: string) {
-  const parts = template.split('{id}')
+  const parts = template
+    .replaceAll('{name}', encodeURIComponent(name))
+    .split('{id}')
   if (parts.length !== 2) return
   const [before, after] = parts
   if (before === undefined || after === undefined) return
@@ -93,6 +96,45 @@ function idFromSource(template: string, url: string, name: string) {
   } catch {
     return
   }
+}
+
+function verifiedCollectionExternalId(
+  plugin: MediaProviderPlugin,
+  name: string,
+  links: SourceNavigationLink[],
+) {
+  const { manifest } = plugin
+  const template = manifest.sourceNavigation?.collectionUrlTemplate
+  if (!template) return
+  const ids = new Set(
+    links.flatMap((link) => {
+      if (link.provider !== manifest.id) return []
+      const id = idFromSource(template, link.url, name)
+      return id ? [id] : []
+    }),
+  )
+  return ids.size === 1 ? [...ids][0] : undefined
+}
+
+export async function verifiedLegacyAlbumCollectionIds(
+  plugin: MediaProviderPlugin,
+  collections: Parameters<typeof albumCollectionSourceDetails>[0],
+) {
+  if (
+    !plugin.manifest.sourceNavigation?.collectionUrlTemplate ||
+    !collections.length
+  )
+    return []
+  const details = await albumCollectionSourceDetails(collections)
+  return collections
+    .filter((row) =>
+      verifiedCollectionExternalId(
+        plugin,
+        row.name,
+        details.get(row.id)?.sourceLinks ?? [],
+      ),
+    )
+    .map(({ id }) => id)
 }
 
 async function collectionScanTargets(collectionId: string) {
@@ -135,17 +177,14 @@ async function collectionScanTargets(collectionId: string) {
       includeSources: 'true',
     }),
   )
-  return plugins.flatMap(({ manifest }) => {
-    const template = manifest.sourceNavigation?.collectionUrlTemplate
-    if (!template) return []
-    const ids = new Set(
-      detail.sourceLinks
-        .filter((link) => link.provider === manifest.id)
-        .map((link) => idFromSource(template, link.url, collection.name))
-        .filter((id) => id !== undefined),
+  return plugins.flatMap((plugin) => {
+    const { manifest } = plugin
+    const externalId = verifiedCollectionExternalId(
+      plugin,
+      collection.name,
+      detail.sourceLinks,
     )
-    const [externalId] = ids
-    return ids.size === 1 && externalId
+    return externalId
       ? [{ id: manifest.id, label: manifest.displayName, externalId }]
       : []
   })

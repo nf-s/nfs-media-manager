@@ -1,5 +1,20 @@
 'use client'
 
+import {
+  BrowseSourceFilter,
+  BrowseSourceFilterPill,
+} from './browse-source-filter'
+
+import { useTableBrowseSelection } from '@/hooks/useTableBrowseSelection'
+import {
+  BrowseSelectAllMatching,
+  BrowseSelectRow,
+  BrowseSelectVisible,
+  BrowseSelectionFooter,
+  browseSelectableRow,
+} from '@/components/browse-selection'
+import { BrowseAddToPlaylist } from './browse-add-to-playlist'
+
 import { ResultSection } from './result-feedback'
 import { useRestoreBrowsePreferences } from './workspace-tab-context'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
@@ -292,7 +307,14 @@ function SubscriptionBrowse({
   // The source a list inside a detail is held to is not a filter.
   const sourceFilter = scope ? undefined : sourceId
   const libraryScope = readLibraryScope(searchParams)
-  const catalogParams = libraryScopeQuery(libraryScope)
+  const eligibleOnly =
+    !embedded &&
+    library === 'mixes' &&
+    searchParams.get('eligibleOnly') === 'true'
+  const catalogParams = {
+    ...libraryScopeQuery(libraryScope),
+    ...(eligibleOnly ? { eligibleOnly: 'true' } : {}),
+  }
   const { params, sortBy, direction } = subscriptionBrowseQuery(state, library)
   for (const [key, value] of Object.entries(catalogParams))
     params.set(key, value)
@@ -392,6 +414,7 @@ function SubscriptionBrowse({
   }
   function clearFilters() {
     setParams({
+      eligibleOnly: null,
       q: null,
       fields: null,
       filters: null,
@@ -497,6 +520,12 @@ function SubscriptionBrowse({
   })
   const { total, slots, padTop, padBottom } = query
   // Table rows can be ticked to add to a playlist (PL-33).
+  const rangeSelection = useTableBrowseSelection(library, params, query, view)
+  const browse = {
+    identityLabel: 'Title',
+    onGoToRow: (index: number) =>
+      scroller.current?.scrollTo({ top: index * tableRowHeight }),
+  }
   const loadedIds = slots.flatMap(({ item }) => (item ? [item.id] : []))
   const selection = useRowSelection(loadedIds, {
     identity: scrollIdentity,
@@ -752,6 +781,7 @@ function SubscriptionBrowse({
 
   const showFieldsChip = Boolean(q) && state.fields === 'title'
   const activeFilterCount =
+    Number(eligibleOnly) +
     Number(Boolean(q)) +
     Number(showFieldsChip) +
     Number(Boolean(sourceFilter)) +
@@ -760,6 +790,11 @@ function SubscriptionBrowse({
   const filterPills =
     activeFilterCount > 0 ? (
       <>
+        {eligibleOnly && (
+          <BrowseSourceFilterPill
+            onRemove={() => setParams({ eligibleOnly: null })}
+          />
+        )}
         {sourceFilter && (
           <BrowseFilterPill
             mode="required"
@@ -897,6 +932,14 @@ function SubscriptionBrowse({
           }}
           filters={
             <>
+              {!embedded && library === 'mixes' && (
+                <BrowseSourceFilter
+                  checked={eligibleOnly}
+                  onChange={(value) =>
+                    setParams({ eligibleOnly: value ? 'true' : null })
+                  }
+                />
+              )}
               {smart && <SmartPlaylistsSection smart={smart} />}
               {view === 'table' && (
                 <BrowseColumnsSection>
@@ -976,9 +1019,15 @@ function SubscriptionBrowse({
             />
           }
           countAction={
-            view === 'table' && (
+            view === 'table' &&
+            (embedded ? (
               <SelectAllMatching selection={selection} noun={page.items} />
-            )
+            ) : (
+              <BrowseSelectAllMatching
+                selection={rangeSelection}
+                noun={page.items}
+              />
+            ))
           }
           end={
             host.browseHref && (
@@ -1166,12 +1215,16 @@ function SubscriptionBrowse({
               <TableHeader>
                 <TableRow>
                   <TableHead sticky={0}>
-                    <RowSelectAll
-                      selection={selection}
-                      label={`Select loaded ${page.items.other}`}
-                      matchingLabel={`Select all matching ${page.items.other}`}
-                      disabled={!loadedIds.length}
-                    />
+                    {embedded ? (
+                      <RowSelectAll
+                        selection={selection}
+                        label={`Select loaded ${page.items.other}`}
+                        matchingLabel={`Select all matching ${page.items.other}`}
+                        disabled={!loadedIds.length}
+                      />
+                    ) : (
+                      <BrowseSelectVisible selection={rangeSelection} />
+                    )}
                   </TableHead>
                   {columns.map((field) => (
                     <BrowseItemsHead
@@ -1202,18 +1255,32 @@ function SubscriptionBrowse({
                     <TableRow
                       key={item.id}
                       data-item-index={index}
+                      {...(!embedded &&
+                        browseSelectableRow(rangeSelection, index, item.id))}
                       data-state={item.id === playingId ? 'playing' : undefined}
                       selected={
-                        item.id === selectedId || selection.has(item.id)
+                        item.id === selectedId ||
+                        (embedded
+                          ? selection.has(item.id)
+                          : rangeSelection.has(index, item.id))
                       }
                       aria-rowindex={index + 2}
                     >
                       <TableCell sticky={0}>
-                        <RowSelectRow
-                          selection={selection}
-                          id={item.id}
-                          title={item.title}
-                        />
+                        {embedded ? (
+                          <RowSelectRow
+                            selection={selection}
+                            id={item.id}
+                            title={item.title}
+                          />
+                        ) : (
+                          <BrowseSelectRow
+                            selection={rangeSelection}
+                            index={index}
+                            id={item.id}
+                            title={item.title}
+                          />
+                        )}
                       </TableCell>
                       {columns.map((field) => (
                         <TableCell
@@ -1261,10 +1328,22 @@ function SubscriptionBrowse({
         {!embedded && (
           <ResultLineSlot
             place="content"
-            hidden={view === 'table' && selection.count > 0}
+            hidden={view === 'table' && rangeSelection.count > 0}
           />
         )}
-        {view === 'table' && (
+        {view === 'table' && !embedded && (
+          <BrowseSelectionFooter
+            selection={rangeSelection}
+            {...browse}
+            actions={
+              <BrowseAddToPlaylist
+                selection={rangeSelection}
+                library={library}
+              />
+            }
+          />
+        )}
+        {view === 'table' && embedded && (
           <SelectionBar
             selection={selection}
             total={query.hasTotal ? total : undefined}

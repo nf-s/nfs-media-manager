@@ -24,6 +24,11 @@ import {
   ListeningHistogramSchema,
 } from '@repo/schemas/listening'
 import { rangeCondition } from '@/lib/browse-range'
+import {
+  readBrowseSelectionRows,
+  selectionPositions,
+  type BrowseSelectionPositions,
+} from '@/lib/browse-selection'
 import { db } from '@/lib/db'
 import { createDatabaseReadCache } from '@/lib/database-read-cache'
 import { getBuiltinProviderCatalog } from '@/lib/provider-catalog'
@@ -53,6 +58,7 @@ import { normalizedTagSql, normalizeTagName } from './tag-state'
 import { catalogScopeCondition } from './catalog-scope'
 import { memberScope, type CatalogScopeQuery } from '@repo/schemas/catalog'
 import { artistFamilyAdded, artistFamilyObserved } from './artist-names'
+import { artistBrowseSourceEligibility } from './browse-source-sql'
 
 type Query = ArtistQuery | ArtistMetadataQuery
 const id = sql`a.id`
@@ -510,6 +516,7 @@ export function artistBrowseIdsQuery(
   limit = query.limitResults,
   offset?: number,
   now = new Date(),
+  eligibility?: SQL,
 ): SQL {
   const paginate = limit !== undefined || offset !== undefined
   const listening = createArtistBrowseListening(
@@ -521,10 +528,41 @@ export function artistBrowseIdsQuery(
     ? sql`, ${listening.sort} as "listeningScrobbles"`
     : sql``
   return sql`select a.id${sorted} from ${candidates(query, paginate, listening)}
-    where ${membership(query, listening)}
+    where ${membership(query, listening)} ${eligibility ? sql`and ${eligibility}` : sql``}
     ${paginate ? sql`order by ${ordering(query, listening)}` : sql``}
     ${limit === undefined ? sql`` : sql`limit ${limit}`}
     ${offset === undefined ? sql`` : sql`offset ${offset}`}`
+}
+
+export async function queryArtistBrowseSelectionRows(
+  query: ArtistQuery,
+  selection: BrowseSelectionPositions,
+) {
+  const listening = createArtistBrowseListening(
+    query.listening,
+    listeningSortPeriod(query),
+  )
+  const limit = query.limitResults
+  const capped =
+    limit === undefined
+      ? selection
+      : selectionPositions(
+          selection.ranges.flatMap(({ first, last }) =>
+            first < limit ? [[first, Math.min(last, limit - 1)]] : [],
+          ),
+          selection.count,
+        )
+  if (!capped.count) return []
+  const eligibility =
+    query.eligibleOnly === 'true'
+      ? await artistBrowseSourceEligibility(id)
+      : undefined
+  return readBrowseSelectionRows(
+    sql`select a.id, row_number() over (order by ${ordering(query, listening)}) as rank
+      from ${candidates(query, true, listening)} where ${membership(query, listening)}
+      ${eligibility ? sql`and ${eligibility}` : sql``}`,
+    capped,
+  )
 }
 
 async function readArtistBrowsePage(query: Query) {
@@ -533,10 +571,25 @@ async function readArtistBrowsePage(query: Query) {
     query.limitResults === undefined
       ? query.size + 1
       : Math.max(0, Math.min(query.size + 1, query.limitResults - offset))
-  const result = remaining
-    ? await db.execute(artistBrowseIdsQuery(query, remaining, offset))
-    : { rows: [] }
-  const rows = IdSchema.parse(result.rows)
+  const eligibility =
+    query.eligibleOnly === 'true'
+      ? await artistBrowseSourceEligibility(id)
+      : undefined
+  const rows = remaining
+    ? IdSchema.parse(
+        (
+          await db.execute(
+            artistBrowseIdsQuery(
+              query,
+              remaining,
+              offset,
+              new Date(),
+              eligibility,
+            ),
+          )
+        ).rows,
+      )
+    : []
   const items = rows.slice(0, query.size)
   const listeningScrobbles = listeningSortPeriod(query)
     ? new Map(items.map((row) => [row.id, row.listeningScrobbles ?? 0]))
@@ -581,17 +634,24 @@ export async function countArtistBrowse(query: Query, now = new Date()) {
       })),
     },
   }
-  const total = await countCache(JSON.stringify(filters), async () => {
+  const eligibility =
+    query.eligibleOnly === 'true'
+      ? await artistBrowseSourceEligibility(id)
+      : undefined
+  const readCount = async () => {
     const result = await db.execute(
       sql`select count(*)::int as count from ${candidates(query, false, listening)}
-        where ${membership(query, listening)}`,
+        where ${membership(query, listening)} ${eligibility ? sql`and ${eligibility}` : sql``}`,
     )
     return (
       z
         .array(z.object({ count: z.number().int().nonnegative() }))
         .parse(result.rows)[0]?.count ?? 0
     )
-  })
+  }
+  const total = eligibility
+    ? await readCount()
+    : await countCache(JSON.stringify(filters), readCount)
   return {
     totalCount:
       limitResults === undefined ? total : Math.min(total, limitResults),
@@ -606,6 +666,7 @@ export async function countArtistBrowse(query: Query, now = new Date()) {
 export async function artistBrowseCounts(query: ArtistQuery) {
   const filtered =
     Boolean(query.q) ||
+    query.eligibleOnly === 'true' ||
     query.filters.length > 0 ||
     query.ranges.length > 0 ||
     query.playlistIds.length > 0 ||
@@ -616,6 +677,7 @@ export async function artistBrowseCounts(query: ArtistQuery) {
       ? countArtistBrowse({
           ...query,
           q: undefined,
+          eligibleOnly: undefined,
           filters: [],
           ranges: [],
           playlistIds: [],

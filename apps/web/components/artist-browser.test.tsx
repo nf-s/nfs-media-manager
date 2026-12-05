@@ -258,11 +258,11 @@ test('Artists Table rows can be ticked for a merge; Grid and List cannot', async
   )
   assert.match(
     html,
-    /<thead><tr><th scope="col" data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select loaded artists"\/><\/th><th /,
+    /<thead><tr><th scope="col" data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select visible rows"\/><\/th><th /,
   )
   assert.match(
     html,
-    /<tr data-item-index="0" aria-rowindex="2"><td data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select Example Artist"\/><\/td><td data-sticky="edge" style="--ds-sticky-left:36px"/,
+    /<tr data-item-index="0" aria-rowindex="2"><td data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select row 1, Example Artist"\/><\/td><td data-sticky="edge" style="--ds-sticky-left:36px"/,
   )
   assert.doesNotMatch(html, /<th [^>]*data-sticky="edge"[^>]*left:0px/)
   // Unloaded rows keep the selection column empty.
@@ -271,15 +271,12 @@ test('Artists Table rows can be ticked for a merge; Grid and List cannot', async
     /<tr aria-hidden="true" data-placeholder=""><td><\/td><td><div class="ds-skel"/,
   )
   // The Merge bar is attached under the scroll area and hidden until a row is ticked.
-  assert.match(
-    html,
-    /<\/table><\/div><div class="ds-selectbar sec-selectbar"><\/div>/,
-  )
+  assert.match(html, /<\/table><\/div><div class="ds-selection-footer">/)
   for (const view of ['grid', 'list']) {
     const other = await render(`view=${view}`)
     assert.doesNotMatch(
       other,
-      /Select loaded artists|Select Example Artist/,
+      /Select visible rows|Select row 1, Example Artist/,
       view,
     )
     assert.doesNotMatch(other, /ds-selectbar/, view)

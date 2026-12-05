@@ -50,6 +50,29 @@ test('table offsets include the sticky header, and rows fill the entire extent',
   )
 })
 
+test('visible selection skips the row covered by the sticky header and any parts', () => {
+  const table = {
+    total: 1200,
+    columns: 1,
+    rowHeight: 32,
+    headerHeight: 28,
+    scrollTop: 32000,
+    viewportHeight: 124,
+  }
+  const distant = browseWindow(table)
+  assert.equal(distant.firstVisibleIndex, 999)
+  assert.equal(distant.firstVisibleDataIndex, 1000)
+  assert.equal(distant.visibleDataEnd, 1003)
+
+  const versions = browseWindow({
+    ...table,
+    scrollTop: 32032,
+    extraRowHeights: new Map([[1000, 64]]),
+  })
+  assert.equal(versions.firstVisibleDataIndex, 1001)
+  assert.equal(versions.visibleDataEnd, 1002)
+})
+
 test('secondary tables use their actual page size and retain expanded row height offscreen', () => {
   const extraRowHeights = new Map([
     [5, 200],

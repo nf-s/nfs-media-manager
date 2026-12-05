@@ -168,6 +168,7 @@ export const artistQueryKeys: QueryKeys<ArtistQuery> = {
   discoverySources: 'served',
   discoverySourceMode: 'served',
   discoverySourceScope: 'served',
+  eligibleOnly: 'api',
   q: 'served',
   direction: 'served',
   sortBy: 'served',

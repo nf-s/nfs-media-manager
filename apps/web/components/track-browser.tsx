@@ -1,5 +1,22 @@
 'use client'
 
+import {
+  BrowseSourceFilter,
+  BrowseSourceFilterPill,
+} from './browse-source-filter'
+
+import { useTableBrowseSelection } from '@/hooks/useTableBrowseSelection'
+import {
+  BrowseSelectAllMatching,
+  BrowseSelectRow,
+  BrowseSelectVisible,
+  BrowseSelectChild,
+  browseSelectableRow,
+} from '@/components/browse-selection'
+import { BrowseAddToPlaylist } from './browse-add-to-playlist'
+import { MergeBar } from './merge-bar'
+import { interactiveTrackMergeAdapter } from './track-merge-review'
+
 import { ResultSection } from './result-feedback'
 import { useRestoreBrowsePreferences } from './workspace-tab-context'
 import { TrackArtistLinks } from './creator-links'
@@ -556,7 +573,12 @@ function TrackBrowse({
       : searchParams,
     'track',
   )
-  const catalogParams = libraryScopeQuery(libraryScope)
+  const eligibleOnly =
+    !embedded && !recommendations && searchParams.get('eligibleOnly') === 'true'
+  const catalogParams = {
+    ...libraryScopeQuery(libraryScope),
+    ...(eligibleOnly ? { eligibleOnly: 'true' } : {}),
+  }
   const restoreBrowsePreferences = useRestoreBrowsePreferences()
   const [adding, setAdding] = useState(false)
   const [ready, setReady] = useState(embedded)
@@ -737,6 +759,7 @@ function TrackBrowse({
   }
   function clearFilters() {
     setParams({
+      eligibleOnly: null,
       ...clearLibraryScope,
       q: null,
       filters: null,
@@ -911,6 +934,17 @@ function TrackBrowse({
     if (expandedSlot && !expandedVisible) collapseVersions()
   }, [collapseVersions, expandedSlot, expandedVisible])
   // The loaded table rows in order, with open release versions under their track.
+  const rangeSelection = useTableBrowseSelection('tracks', params, query, view)
+  const primaryTable = !embedded && !recommendations
+  const browse = {
+    identityLabel: 'Title',
+    onGoToRow: (index: number) =>
+      scroller.current?.scrollTo({
+        top:
+          index * tableRowHeight +
+          (expanded && index > expanded.index ? versionsHeight : 0),
+      }),
+  }
   const loadedIds = [
     ...new Set(
       similarSlots
@@ -1189,17 +1223,45 @@ function TrackBrowse({
     part = false,
   ) {
     const open = item.id === selectedId && (!part || expanded?.id !== item.id)
+    const child = part && item.id !== expanded?.id
+    const picked = primaryTable
+      ? child
+        ? rangeSelection.hasChild(item.id)
+        : rangeSelection.has(index, item.id)
+      : selection.has(item.id)
     return (
       <TableRow
         key={item.id}
         data-item-index={part ? undefined : index}
         data-open={open ? '' : undefined}
-        selected={open || selection.has(item.id)}
+        {...(primaryTable &&
+          !child &&
+          browseSelectableRow(rangeSelection, index, item.id))}
+        selected={open || picked}
         aria-rowindex={rowIndex}
         part={part}
       >
         <TableCell sticky={0}>
-          <RowSelectRow selection={selection} id={item.id} title={item.title} />
+          {!primaryTable ? (
+            <RowSelectRow
+              selection={selection}
+              id={item.id}
+              title={item.title}
+            />
+          ) : child ? (
+            <BrowseSelectChild
+              selection={rangeSelection}
+              id={item.id}
+              title={item.title}
+            />
+          ) : (
+            <BrowseSelectRow
+              selection={rangeSelection}
+              index={index}
+              id={item.id}
+              title={item.title}
+            />
+          )}
         </TableCell>
         {columns.map((field) => (
           <TableCell
@@ -1300,6 +1362,7 @@ function TrackBrowse({
   // The creator a list inside a detail is held to is not a filter.
   const creatorFilter = scope ? undefined : creator
   const activeFilterCount =
+    Number(eligibleOnly) +
     Number(Boolean(q)) +
     Number(Boolean(creatorFilter)) +
     Number(limitResults !== undefined) +
@@ -1316,6 +1379,11 @@ function TrackBrowse({
   const filterPills =
     filterCount > 0 ? (
       <>
+        {eligibleOnly && (
+          <BrowseSourceFilterPill
+            onRemove={() => setParams({ eligibleOnly: null })}
+          />
+        )}
         <LibraryScopePills
           value={libraryScope}
           onChange={changeLibraryScope}
@@ -1424,6 +1492,14 @@ function TrackBrowse({
           }
           filters={
             <>
+              {!embedded && !recommendations && (
+                <BrowseSourceFilter
+                  checked={eligibleOnly}
+                  onChange={(value) =>
+                    setParams({ eligibleOnly: value ? 'true' : null })
+                  }
+                />
+              )}
               {recommendations && (
                 <label className="ds-checkrow">
                   <input
@@ -1552,9 +1628,12 @@ function TrackBrowse({
           }
           countAction={
             !recommendations &&
-            view === 'table' && (
+            view === 'table' &&
+            (primaryTable ? (
+              <BrowseSelectAllMatching selection={rangeSelection} noun={noun} />
+            ) : (
               <SelectAllMatching selection={selection} noun={noun} />
-            )
+            ))
           }
           end={
             recommendations
@@ -1724,16 +1803,20 @@ function TrackBrowse({
                 <TableHeader>
                   <TableRow>
                     <TableHead sticky={0}>
-                      <RowSelectAll
-                        selection={selection}
-                        label={
-                          recommendations
-                            ? 'Select similar tracks'
-                            : 'Select loaded tracks'
-                        }
-                        matchingLabel="Select all matching tracks"
-                        disabled={!loadedIds.length}
-                      />
+                      {primaryTable ? (
+                        <BrowseSelectVisible selection={rangeSelection} />
+                      ) : (
+                        <RowSelectAll
+                          selection={selection}
+                          label={
+                            recommendations
+                              ? 'Select similar tracks'
+                              : 'Select loaded tracks'
+                          }
+                          matchingLabel="Select all matching tracks"
+                          disabled={!loadedIds.length}
+                        />
+                      )}
                     </TableHead>
                     {columns.map((field) => (
                       <BrowseItemsHead
@@ -1835,10 +1918,26 @@ function TrackBrowse({
           {!embedded && (
             <ResultLineSlot
               place="content"
-              hidden={view === 'table' && selection.count > 0}
+              hidden={
+                view === 'table' &&
+                (primaryTable ? rangeSelection.count : selection.count) > 0
+              }
             />
           )}
-          {view === 'table' && (
+          {view === 'table' && primaryTable && (
+            <MergeBar
+              selection={rangeSelection}
+              browse={browse}
+              adapter={interactiveTrackMergeAdapter}
+              actions={
+                <BrowseAddToPlaylist
+                  selection={rangeSelection}
+                  library="tracks"
+                />
+              }
+            />
+          )}
+          {view === 'table' && !primaryTable && (
             <TrackMergeBar
               selection={selection}
               total={hasTotal ? total : undefined}

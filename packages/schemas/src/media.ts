@@ -1,5 +1,8 @@
 import { z } from 'zod'
-import { CatalogScopeQuerySchema } from './catalog'
+import {
+  BrowseEligibilityQuerySchema,
+  CatalogScopeQuerySchema,
+} from './catalog'
 import { SourceNavigationLinkSchema } from './tags'
 import { AlbumProviderDetailsSchema } from './album-provider-details'
 import { MusicBrainzCoreSeriesCreditsSchema } from './album-artist-credits'
@@ -83,6 +86,7 @@ export const FilmFilterOptionSchema = FilmBrowseFilterSchema.extend({
 
 export const AlbumQuerySchema = PaginationQuerySchema.extend({
   ...CatalogScopeQuerySchema.shape,
+  ...BrowseEligibilityQuerySchema.shape,
   creatorId: CreatorIdSchema.optional(),
   includeArchived: z.enum(['true', 'false']).optional(),
   /** List editions as rows of their own, not only the first album of a record. */
@@ -110,6 +114,7 @@ export type AlbumListeningHistogramQuery = z.infer<
 
 export const FilmQuerySchema = PaginationQuerySchema.extend({
   ...CatalogScopeQuerySchema.shape,
+  ...BrowseEligibilityQuerySchema.shape,
   creatorId: CreatorIdSchema.optional(),
   creatorRole: PersonRoleSchema.optional(),
   includeArchived: z.enum(['true', 'false']).optional(),

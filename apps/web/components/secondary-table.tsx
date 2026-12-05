@@ -508,6 +508,7 @@ export function SecondaryTableToolbar({
   filters,
   filterPanel,
   count,
+  countAction,
   columns,
   libraryScope,
 }: {
@@ -515,6 +516,7 @@ export function SecondaryTableToolbar({
   filters?: ReactNode
   filterPanel?: { count: number; controls: ReactNode }
   count?: ReactNode
+  countAction?: ReactNode
   columns?: ReactNode
   libraryScope?: LibraryScopeControl
 }) {
@@ -576,6 +578,7 @@ export function SecondaryTableToolbar({
         </BrowseFilterPanel>
       )}
       {count != null && <ToolbarCount>{count}</ToolbarCount>}
+      {countAction}
       {columns && <ToolbarEnd>{columns}</ToolbarEnd>}
     </Toolbar>
   )

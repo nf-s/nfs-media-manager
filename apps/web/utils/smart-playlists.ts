@@ -220,6 +220,7 @@ export function browseViewHasCriteria(
       Array.isArray(listening.rules) &&
       listening.rules.length) ||
     query.creatorId ||
+    query.eligibleOnly === 'true' ||
     query.limitResults ||
     query.tag,
   )

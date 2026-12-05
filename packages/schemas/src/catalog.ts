@@ -2,6 +2,9 @@ import { z } from 'zod'
 import { PaginationQuerySchema } from './common'
 
 export const LibraryScopeSchema = z.enum(['library', 'outside', 'all'])
+export const BrowseEligibilityQuerySchema = z.object({
+  eligibleOnly: z.enum(['true', 'false']).optional(),
+})
 export const CatalogNativeKindSchema = z.enum([
   'artist',
   'person',

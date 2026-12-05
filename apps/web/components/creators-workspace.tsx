@@ -64,6 +64,7 @@ export function PeopleWorkspace() {
     <section className="bi-workspace" aria-label="People">
       <PageHead title="People" />
       <CreatorLibraryTable
+        selectionTitle={(person) => person.name}
         workspace
         kind="person"
         queryKey={['people']}

@@ -1,5 +1,18 @@
 'use client'
 
+import {
+  BrowseSourceFilter,
+  BrowseSourceFilterPill,
+} from './browse-source-filter'
+
+import { useTableBrowseSelection } from '@/hooks/useTableBrowseSelection'
+import {
+  BrowseSelectAllMatching,
+  BrowseSelectRow,
+  BrowseSelectVisible,
+  browseSelectableRow,
+} from '@/components/browse-selection'
+
 import { ResultSection } from './result-feedback'
 import { useRestoreBrowsePreferences } from './workspace-tab-context'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
@@ -121,13 +134,7 @@ import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { DetailLink } from './detail-link'
 import { FilteredProviderLinks } from './service-icon-links'
 import { artistMergeAdapter } from './artist-merge-review'
-import {
-  MergeBar,
-  RowSelectAll,
-  RowSelectRow,
-  rowSelectionWidth,
-  useRowSelection,
-} from './merge-bar'
+import { MergeBar, rowSelectionWidth } from './merge-bar'
 import {
   ActiveFiltersSection,
   BrowseItemsCount,
@@ -155,7 +162,11 @@ export default function ArtistBrowser() {
   const { apiBaseUrl } = useConfig()
   const searchParams = useSearchParams()
   const libraryScope = readLibraryScope(searchParams)
-  const catalogParams = libraryScopeQuery(libraryScope)
+  const eligibleOnly = searchParams.get('eligibleOnly') === 'true'
+  const catalogParams = {
+    ...libraryScopeQuery(libraryScope),
+    ...(eligibleOnly ? { eligibleOnly: 'true' } : {}),
+  }
   const restoreBrowsePreferences = useRestoreBrowsePreferences()
   const [ready, setReady] = useState(false)
   const [draft, setDraft] = useState('')
@@ -297,6 +308,7 @@ export default function ArtistBrowser() {
   }
   function clearFilters() {
     setParams({
+      eligibleOnly: null,
       ...clearLibraryScope,
       q: null,
       filters: null,
@@ -411,13 +423,11 @@ export default function ArtistBrowser() {
     itemSchema: ArtistSummarySchema,
   })
   const { total, slots, padTop, padBottom } = query
-  const loadedIds = slots.flatMap(({ item }) => (item ? [item.id] : []))
-  const selection = useRowSelection(loadedIds)
-  // Another search, filter, sort or view lists other artists.
-  const [selectionIdentity, setSelectionIdentity] = useState(scrollIdentity)
-  if (selectionIdentity !== scrollIdentity) {
-    setSelectionIdentity(scrollIdentity)
-    selection.clear()
+  const selection = useTableBrowseSelection('artists', params, query, view)
+  const browse = {
+    identityLabel: 'Artist',
+    onGoToRow: (index: number) =>
+      scroller.current?.scrollTo({ top: index * tableRowHeight }),
   }
   const tableWidths = [
     rowSelectionWidth,
@@ -623,6 +633,7 @@ export default function ArtistBrowser() {
   }
 
   const activeFilterCount =
+    Number(eligibleOnly) +
     Number(Boolean(q)) +
     Number(playlistIds.length > 0) +
     Number(Boolean(limitResults)) +
@@ -634,6 +645,11 @@ export default function ArtistBrowser() {
   const filterPills =
     filterCount > 0 ? (
       <>
+        {eligibleOnly && (
+          <BrowseSourceFilterPill
+            onRemove={() => setParams({ eligibleOnly: null })}
+          />
+        )}
         <LibraryScopePills value={libraryScope} onChange={changeLibraryScope} />
         {playlistIds.length > 0 && (
           <BrowseFilterPill
@@ -762,6 +778,12 @@ export default function ArtistBrowser() {
           filterCount={activeFilterCount}
           filters={
             <>
+              <BrowseSourceFilter
+                checked={eligibleOnly}
+                onChange={(value) =>
+                  setParams({ eligibleOnly: value ? 'true' : null })
+                }
+              />
               {view === 'table' && (
                 <BrowseColumnsSection>
                   <ColumnChoices
@@ -830,6 +852,11 @@ export default function ArtistBrowser() {
             value: density,
             onChange: (next) => setParams({ density: next }),
           }}
+          countAction={
+            view === 'table' && (
+              <BrowseSelectAllMatching selection={selection} noun={noun} />
+            )
+          }
           count={
             <BrowseItemsCount
               query={query}
@@ -974,11 +1001,7 @@ export default function ArtistBrowser() {
               <TableHeader>
                 <TableRow>
                   <TableHead sticky={0}>
-                    <RowSelectAll
-                      selection={selection}
-                      label="Select loaded artists"
-                      disabled={!loadedIds.length}
-                    />
+                    <BrowseSelectVisible selection={selection} />
                   </TableHead>
                   {columns.map((field) => (
                     <BrowseItemsHead
@@ -1008,13 +1031,15 @@ export default function ArtistBrowser() {
                     <TableRow
                       key={item.id}
                       data-item-index={index}
+                      {...browseSelectableRow(selection, index, item.id)}
                       selected={
-                        item.id === selectedId || selection.has(item.id)
+                        item.id === selectedId || selection.has(index, item.id)
                       }
                       aria-rowindex={index + 2}
                     >
                       <TableCell sticky={0}>
-                        <RowSelectRow
+                        <BrowseSelectRow
+                          index={index}
                           selection={selection}
                           id={item.id}
                           title={item.name}
@@ -1066,6 +1091,7 @@ export default function ArtistBrowser() {
         </TableScroll>
         {view === 'table' && (
           <MergeBar
+            browse={browse}
             selection={selection}
             total={query.hasTotal ? total : undefined}
             adapter={artistMergeAdapter}

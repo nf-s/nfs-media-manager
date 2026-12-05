@@ -22,6 +22,8 @@ import {
   SubscriptionItemQuerySchema,
   SubscriptionItemSchema,
   SubscriptionLibraryQuerySchema,
+  SubscriptionSourceBrowsePageSchema,
+  SubscriptionSourceBrowseQuerySchema,
   SubscriptionSourceDetailSchema,
   SubscriptionSourceListSchema,
   SubscriptionSourceParamsSchema,
@@ -53,6 +55,7 @@ import {
   listSubscriptionItems,
   listSubscriptionMatchDiagnostics,
   listSubscriptionSources,
+  listSubscriptionSourceBrowsePage,
   setSubscriptionItemWatched,
 } from '@/services/subscription-library'
 import {
@@ -245,6 +248,29 @@ app.openapi(
     generateJsonResponse(
       c,
       await listSubscriptionSources(c.req.valid('query')),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/sources/browse-page',
+    middleware: [authMiddleware()],
+    request: { query: SubscriptionSourceBrowseQuerySchema },
+    responses: {
+      200: json(
+        'A sorted page of channels, podcasts or shows',
+        SubscriptionSourceBrowsePageSchema,
+      ),
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await listSubscriptionSourceBrowsePage(c.req.valid('query')),
       200,
     ),
 )
