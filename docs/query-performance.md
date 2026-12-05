@@ -42,6 +42,12 @@ The suite builds a synthetic library, refreshes planner statistics, runs the ser
 
 The Spotify search fixture stores ten catalog results with their albums, credits and provider evidence. Batching reduced the first save from 228 database statements to 20. Replaying the same results took 19. The regression test also covers an unavailable recording that appears again with a release identifier. [Spotify search persistence test](../apps/server/integration/spotify-search-persistence.performance.ts)
 
+### Album release-date filters
+
+Ordinary Albums Browse reads its toolbar totals independently of the page. A release-date range, alone or with Tags or Album Tags chips, uses one aggregate for the matching and scope totals. Both totals use the same database snapshot. Scope filters, archived visibility and edition visibility apply to both. A repeat on the same snapshot reuses the cached totals even if the page or order changes. The combined Albums list uses its cached exact matching total, with the date bounds in the matching count's predicate.
+
+Album Tags resolves tag IDs before reading membership. Automatic Tags with a release-date range restricts release tags, artist credits and the count of visible release tags to Album candidates in the date range and library scope. The original alias, descendant and artist fallback rules still determine each match. The fixture exercises all three library scopes, linked editions, archived Albums, missing dates, aliases, excluded chips, and ordered first pages with shared-block budgets. [Album first-page and count test](../apps/server/integration/album-first-page.performance.ts)
+
 ### Continuous production monitoring
 
 CI also runs the packaged API Worker locally with production settings and synthetic bindings. The build must start and serve its healthcheck before the checks pass. This catches module initialization failures that TypeScript and a bundle-only build can miss.

@@ -97,19 +97,27 @@ export function trackIdsWithTag(
 export function albumIdsWithTag(
   name: string,
   levels: readonly TagLevel[] | undefined,
+  candidateAlbums?: SQL,
 ) {
   const release = sql`select mt.media_item_id from media_item_tag mt
     where mt.tag_id = any(array(select id from location_tags))`
-  if (!levels)
-    return sql`with location_tags as materialized (${matchingTagIds(name)})
-      ${release}
+  if (!levels) {
+    const candidates = candidateAlbums
+      ? sql`select id from location_albums`
+      : undefined
+    const albums = candidateAlbums
+      ? sql`, location_albums as materialized (${candidateAlbums})`
+      : sql``
+    return sql`with location_tags as materialized (${matchingTagIds(name)})${albums}
+      ${release}${candidates ? sql` and mt.media_item_id in (${candidates})` : sql``}
       union all
       select artist_items.media_item_id
-      from (${mediaIdsWithArtistTag(name, 'album')}) artist_items
+      from (${mediaIdsWithArtistTag(name, 'album', candidates)}) artist_items
       where not exists (
-        select 1 from (${albumsWithEnoughTags()}) dense
+        select 1 from (${albumsWithEnoughTags(candidates)}) dense
         where dense.media_item_id = artist_items.media_item_id
       )`
+  }
 
   const sets: SQL[] = []
   if (levels.includes('track'))
@@ -127,7 +135,11 @@ export function albumIdsWithTag(
 }
 
 /** Resolve the requested canonical labels back to raw profile keys before reading snapshots. */
-export function mediaIdsWithArtistTag(name: string, mediaType?: 'album'): SQL {
+export function mediaIdsWithArtistTag(
+  name: string,
+  mediaType?: 'album',
+  candidateAlbums?: SQL,
+): SQL {
   const names = matchingTagNames(name, 'album')
   return sql`with wanted(key) as (${names}), targets as (
       select id from tag where media_type = 'album' and ${normalizedTagSql(sql`name`)} in (select key from wanted)
@@ -142,8 +154,9 @@ export function mediaIdsWithArtistTag(name: string, mediaType?: 'album'): SQL {
       ), c.key) in (select key from wanted)
     )
     select c.media_item_id from media_credit c
-    ${mediaType ? sql`join media_item m on m.id = c.media_item_id and m.media_type = ${mediaType}` : sql``}
+    ${mediaType && !candidateAlbums ? sql`join media_item m on m.id = c.media_item_id and m.media_type = ${mediaType}` : sql``}
     where c.role = 'artist'
+      ${candidateAlbums ? sql`and c.media_item_id in (${candidateAlbums})` : sql``}
       and c.artist_id in (
         select state.artist_id from artist_provider_current_state state
         join artist_provider_snapshot s on s.id = state.latest_snapshot_id
@@ -328,17 +341,21 @@ export function firstArtistTag(mediaId: SQL): SQL {
   return sql`(select min(a.name) from (${artistTagRows(mediaId)}) a)`
 }
 
-export function releaseTagMemberships(albumId?: SQL): SQL {
+export function releaseTagMemberships(
+  albumId?: SQL,
+  candidateAlbums?: SQL,
+): SQL {
   const nameKey = normalizedTagSql(sql`t.name`)
   return sql`select mt.media_item_id, min(t.name) as name, ${nameKey} as name_key
     from media_item_tag mt join tag t on t.id = mt.tag_id
     where t.media_type = 'album' and not t.hidden and ${nameKey} <> ''
     ${albumId ? sql`and mt.media_item_id = ${albumId}` : sql``}
+    ${candidateAlbums ? sql`and mt.media_item_id in (${candidateAlbums})` : sql``}
     group by mt.media_item_id, name_key`
 }
 
-export function albumsWithEnoughTags(): SQL {
-  return sql`select media_item_id from (${releaseTagMemberships()}) release_tags
+export function albumsWithEnoughTags(candidateAlbums?: SQL): SQL {
+  return sql`select media_item_id from (${releaseTagMemberships(undefined, candidateAlbums)}) release_tags
     group by media_item_id having count(*) >= ${artistTagFallbackThreshold}`
 }
 

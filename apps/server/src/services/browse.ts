@@ -464,8 +464,8 @@ export function matchesValue(
       key === 'albumTag' ? ['album'] : tagLevels,
       sql`${libraryTrack.mediaItemId}`,
     )
-  if (mediaType === 'album' && key === 'genre')
-    return sql`coalesce(${mediaItem.id} in (${albumIdsWithTag(normalizeTagName(value), tagLevels)}), false)`
+  if (mediaType === 'album' && (key === 'genre' || key === 'albumTag'))
+    return sql`coalesce(${mediaItem.id} in (${albumIdsWithTag(normalizeTagName(value), key === 'albumTag' ? ['album'] : tagLevels)}), false)`
   if (key === 'genre' || key === 'keyword' || key === 'albumTag') {
     // Resolve merged names once for this library, not once per media/tag pair.
     const name = normalizeTagName(value)
@@ -1707,27 +1707,50 @@ async function baseBrowseQueries(
       ? storedBrowseSearchMatch(stored, search, sql`${mediaItem.id}`)
       : sql`${mediaItem.id} in (${browseTextSearchIds(mediaType, fields, search, sharedArtistTags)})`,
   )
+  const fieldConditions = (
+    extraMatch?: (filter: BrowseFilter) => SQL | undefined,
+  ) =>
+    browseFieldConditions(
+      mediaType,
+      filters,
+      filterRanges,
+      byKey,
+      extraMatch,
+      tagLevels,
+    )
   const whereWithFilters = (
     extraMatch?: (filter: BrowseFilter) => SQL | undefined,
     searches = searchConditions,
-  ) =>
-    and(
-      ...conditions,
-      ...browseFieldConditions(
-        mediaType,
-        filters,
-        filterRanges,
-        byKey,
-        extraMatch,
-        tagLevels,
-      ),
-      ...searches,
-    )
+  ) => and(...conditions, ...fieldConditions(extraMatch), ...searches)
+  const releaseDateRanges = filterRanges.filter(
+    ({ field }) => field === 'releaseDate',
+  )
+  const albumTagCandidates =
+    mediaType === 'album' &&
+    !tagLevels &&
+    releaseDateRanges.length &&
+    filters.some(({ field }) => field === 'genre')
+      ? db
+          .select({ id: mediaItem.id })
+          .from(mediaItem)
+          .where(
+            and(
+              eq(mediaItem.mediaType, 'album'),
+              query.libraryScope === 'all'
+                ? undefined
+                : eq(mediaItem.inLibrary, query.libraryScope !== 'outside'),
+              ...browseFieldConditions(mediaType, [], releaseDateRanges, byKey),
+            ),
+          )
+          .getSQL()
+      : undefined
   const groupedPlaylistOnly =
     groupedTrackQuery &&
     versionId === undefined &&
     playlistOnlyTrackQuery(groupedTrackQuery)
-  const where = whereWithFilters((filter) => {
+  const matches = fieldConditions((filter) => {
+    if (albumTagCandidates && filter.field === 'genre')
+      return sql`coalesce(${mediaItem.id} in (${albumIdsWithTag(normalizeTagName(filter.value), undefined, albumTagCandidates)}), false)`
     // A broad playlist can match most of the library. Keep its membership
     // as a set so the plan does not probe each playlist member by ID.
     if (groupedPlaylistOnly && filter.field === 'playlist')
@@ -1757,6 +1780,7 @@ async function baseBrowseQueries(
         sql`${mediaItem.id}`,
       )
   })
+  const where = and(...conditions, ...matches, ...searchConditions)
   const orderRows =
     versionId || (mediaType === 'track' && query.creatorId)
       ? undefined
@@ -1847,6 +1871,38 @@ async function baseBrowseQueries(
         : visibleTrack,
   )
   const countSource = countedListening?.source(listeningSubject)
+  const canReadAlbumRangeCounts =
+    mediaType === 'album' &&
+    !options.conditions?.length &&
+    !query.creatorId &&
+    !countedListening &&
+    !('tag' in query && query.tag) &&
+    filters.every(({ field }) => field === 'genre' || field === 'albumTag') &&
+    !searchConditions.length &&
+    filterRanges.length > 0 &&
+    filterRanges.every(({ field }) => field === 'releaseDate')
+  // Both toolbar totals can use one scan and one snapshot. The combined list
+  // only needs the matching total and can keep the timestamp in its WHERE.
+  const albumRangeCounts = canReadAlbumRangeCounts
+    ? () => {
+        const totals = db
+          .select({
+            totalCount: sql<number>`count(*) filter (where ${and(...matches)})::int`,
+            unfilteredCount: sql<number>`count(*)::int`,
+          })
+          .from(mediaItem)
+          .where(and(...conditions))
+        return readBrowseTotal(
+          query,
+          totals.getSQL(),
+          groupedCountsCache,
+          async () => {
+            const [counts] = await totals
+            return counts ?? { totalCount: 0, unfilteredCount: 0 }
+          },
+        )
+      }
+    : undefined
   const base = ({
     rank = sql<number>`0`,
     ordinal,
@@ -1896,6 +1952,13 @@ async function baseBrowseQueries(
       sql`${countSource ?? sql``} ${countWhere}`,
       countCache,
       async () => {
+        if (canReadAlbumRangeCounts) {
+          const [row] = await db
+            .select({ value: sql<number>`count(*)::int` })
+            .from(mediaItem)
+            .where(countWhere)
+          return row?.value ?? 0
+        }
         const query = database
           .select({ value: sql<number>`count(*)::int` })
           .from(mediaItem)
@@ -2256,6 +2319,7 @@ async function baseBrowseQueries(
   return {
     offset,
     readCount,
+    albumRangeCounts,
     readLibraryListeningCounts: undefined,
     readPage,
     readPositions,
@@ -2749,6 +2813,8 @@ export async function queryBrowseCounts(
       })
       if (filtered.readLibraryListeningCounts)
         return filtered.readLibraryListeningCounts()
+      if ('albumRangeCounts' in filtered && filtered.albumRangeCounts)
+        return filtered.albumRangeCounts()
       const [totalCount, scope] = await Promise.all([
         filtered.readCount(),
         unfiltered

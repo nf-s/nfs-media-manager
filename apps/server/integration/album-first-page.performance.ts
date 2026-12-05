@@ -48,7 +48,7 @@ beforeAll(async () => {
       insert into artist (id, name)
       select 'artist-' || n, 'Fixture artist ' || lpad(n::text, 5, '0')
         from generate_series(1, 12000) n;
-      insert into media_item (id, slug, media_type, title, metadata, in_library)
+      insert into media_item (id, slug, media_type, title, metadata, in_library, release_date)
       select 'album-' || n, 'album-' || n, 'album',
         'Fixture album ' || lpad((n % 20000)::text, 5, '0'),
         jsonb_build_object('legacyHidden', n % 83 = 0, 'browse',
@@ -56,7 +56,8 @@ beforeAll(async () => {
           case when n % 4 <> 0 then jsonb_build_object('${coreSeriesCreditsMetadataKey}', jsonb_build_object('credits', jsonb_build_array(
             jsonb_build_object('name', 'Catalogue artist ' || n, 'billingOrder', 0, 'musicbrainzId', '00000000-0000-4000-8000-000000000001'),
             jsonb_build_object('name', 'Guest artist ' || n, 'billingOrder', 1, 'musicbrainzId', '00000000-0000-4000-8000-000000000002')
-          ))) else '{}'::jsonb end, n % 40 = 0
+          ))) else '{}'::jsonb end, n % 40 = 0,
+        case when n % 13 <> 0 then make_date(1995 + n % 27, 1, 1) end
       from generate_series(1, 160000) n;
       insert into album (media_item_id, date_added, edition_of_id)
       select 'album-' || n,
@@ -117,6 +118,256 @@ it('bounds page ID reads for broad Album Added and Artist orders', async () => {
     }
   }
 })
+
+async function expectReadBudget(label: string, maxBlocks: number) {
+  const reads = logQuery.mock.calls.filter(
+    ([sql]) => !sql.includes('pg_current_snapshot'),
+  )
+  expect(reads, label).toHaveLength(1)
+  const [statement, values] = reads[0] ?? []
+  if (!statement) throw new Error('Expected one Album read')
+  const { rows } = await pool.query(
+    'explain (analyze, buffers, timing off, format json) ' + statement,
+    values,
+  )
+  const [
+    {
+      'QUERY PLAN': [result],
+    },
+  ] = ExplainSchema.parse(rows)
+  const { Plan: plan } = result
+  const blocks = plan['Shared Hit Blocks'] + plan['Shared Read Blocks']
+  const tempBlocks = plan['Temp Read Blocks'] + plan['Temp Written Blocks']
+  process.stdout.write(
+    `${label}: ${blocks}/${maxBlocks} blocks, ${tempBlocks} temp, ${result['Execution Time'].toFixed(1)} ms\n`,
+  )
+  expect(blocks, label).toBeLessThan(maxBlocks)
+  expect(tempBlocks, label).toBe(0)
+  return statement
+}
+
+it('bounds independent Album totals and page selection for release dates and tags', async () => {
+  await pool.query(`
+    insert into tag (id, media_type, name) values
+      ('period-root', 'album', 'Fixture period'),
+      ('period-child', 'album', 'Fixture period child'),
+      ('period-alias', 'album', 'Fixture period old'),
+      ('period-other', 'album', 'Fixture other'),
+      ('period-third', 'album', 'Fixture third');
+    insert into tag_identity (media_type, normalized_name, kind, tag_id)
+      select media_type, lower(name), 'general', id from tag;
+    insert into tag_alias (source_tag_id, target_tag_id) values ('period-alias','period-root');
+    insert into tag_ancestor (media_type, descendant_key, ancestor_key)
+      values ('album', 'fixture period child', 'fixture period');
+    insert into media_item_tag (media_item_id, tag_id)
+      select 'album-' || n, 'period-child' from generate_series(1,160000) n where n % 3 = 0
+      union all
+      select 'album-' || n, 'period-other' from generate_series(1,160000) n where n % 7 = 0
+      union all
+      select 'album-' || n, 'period-third' from generate_series(1,160000) n where n % 11 = 0;
+    insert into artist_provider_snapshot (id, artist_id, provider, payload, normalized_data)
+      select 'period-profile-' || n, 'artist-' || n, 'lastfm', '{}', '{"tags":["Fixture period old"]}'::jsonb
+      from generate_series(1,12000) n where n % 5 < 2;
+    insert into artist_provider_current_state (artist_id, provider, latest_snapshot_id)
+      select artist_id, provider, id from artist_provider_snapshot where id like 'period-profile-%';
+  `)
+  await pool.query('vacuum analyze')
+  const { queryBrowsePageIds, queryBrowseCount, queryBrowseCounts } =
+    await import('@/services/browse')
+  const { listAlbumBrowsePage, listAlbums } = await import('@/services/media')
+  const releaseRange = {
+    field: 'releaseDate',
+    min: Date.UTC(2009, 0, 1),
+    max: Date.UTC(2019, 11, 31),
+    includeMissing: false,
+  }
+  const ranges = JSON.stringify([releaseRange])
+  const matchesTag = (n: number) => n % 3 === 0
+  const matchesGenre = (n: number) =>
+    matchesTag(n) ||
+    (((n % 12000) + 1) % 5 < 2 && (n % 7 !== 0 || n % 11 !== 0))
+  const cases = [
+    {
+      field: undefined,
+      mode: undefined,
+      match: () => true,
+      sortBy: 'releaseDate',
+      max: 13_000,
+    },
+    {
+      field: 'genre',
+      mode: 'required',
+      match: matchesGenre,
+      sortBy: 'scrobbles',
+      max: 65_000,
+    },
+    {
+      field: 'genre',
+      mode: 'exclude',
+      match: (n: number) => !matchesGenre(n),
+      sortBy: 'scrobbles',
+      max: 65_000,
+    },
+    {
+      field: 'albumTag',
+      mode: 'any',
+      match: matchesTag,
+      sortBy: 'scrobbles',
+      max: 16_000,
+    },
+  ] as const
+  const visible = Array.from({ length: 160000 }, (_, n) => n + 1).filter(
+    (n) => n % 83 !== 0 && n % 17 !== 0,
+  )
+  for (const libraryScope of ['library', 'all', 'outside'] as const) {
+    const scoped = visible.filter(
+      (n) =>
+        libraryScope === 'all' ||
+        (n % 40 === 0) === (libraryScope === 'library'),
+    )
+    for (const { field, mode, match, sortBy, max } of cases) {
+      const query = AlbumQuerySchema.parse({
+        libraryScope,
+        size: 100,
+        ranges,
+        sortBy,
+        filters: field
+          ? JSON.stringify([{ field, mode, value: 'Fixture period old' }])
+          : undefined,
+      })
+      const orderValue =
+        sortBy === 'releaseDate'
+          ? (n: number) => n % 27
+          : (n: number) => n % 150
+      const matches = scoped
+        .filter((n) => n % 13 !== 0 && n % 27 >= 14 && n % 27 <= 24 && match(n))
+        .map((n) => ({ id: 'album-' + n, value: orderValue(n) }))
+        .sort((a, b) => b.value - a.value || (a.id < b.id ? -1 : 1))
+      const label =
+        `${libraryScope} ${field ?? 'release date'} ${mode ?? ''}`.trimEnd()
+      logQuery.mockClear()
+      expect(
+        await queryBrowseCounts('album', { ...query, sortBy: 'dateAdded' }),
+        label,
+      ).toEqual({ totalCount: matches.length, unfilteredCount: scoped.length })
+      expect(logQuery, label).toHaveBeenCalledTimes(3)
+      const countSql = await expectReadBudget(`${label} count`, max)
+      expect(countSql).toContain('count(*) filter')
+
+      logQuery.mockClear()
+      expect(await queryBrowseCounts('album', { ...query, page: 2 })).toEqual({
+        totalCount: matches.length,
+        unfilteredCount: scoped.length,
+      })
+      expect(logQuery, label).toHaveBeenCalledTimes(1)
+      expect(logQuery.mock.calls[0]?.[0]).toContain('pg_current_snapshot')
+
+      logQuery.mockClear()
+      expect(await queryBrowsePageIds('album', query), label).toMatchObject({
+        ids: matches.slice(0, query.size).map(({ id }) => id),
+        hasMore: matches.length > query.size,
+      })
+      const pageSql = await expectReadBudget(`${label} page`, max)
+      expect(logQuery, label).toHaveBeenCalledTimes(1)
+      expect(pageSql).not.toContain('count(*) filter')
+      if (field === 'albumTag')
+        expect(pageSql).toContain(
+          'tag_id = any(array(select id from location_tags))',
+        )
+      if (field) continue
+
+      const page = await listAlbumBrowsePage(query)
+      logQuery.mockClear()
+      const combined = await listAlbums(query)
+      expect(combined).toEqual({
+        items: page.items,
+        totalCount: matches.length,
+        pageCount: Math.ceil(matches.length / query.size),
+      })
+      expect(
+        logQuery.mock.calls.filter(([sql]) =>
+          sql.startsWith('select count(*)::int'),
+        ),
+      ).toHaveLength(1)
+      expect(
+        logQuery.mock.calls.filter(([sql]) =>
+          sql.includes('pg_current_snapshot'),
+        ),
+      ).toHaveLength(2)
+      logQuery.mockClear()
+      expect(
+        await queryBrowseCount('album', { ...query, sortBy: 'scrobbles' }),
+      ).toEqual({
+        totalCount: matches.length,
+      })
+      expect(logQuery).toHaveBeenCalledTimes(1)
+      expect(logQuery.mock.calls[0]?.[0]).toContain('pg_current_snapshot')
+    }
+  }
+
+  const library = AlbumQuerySchema.parse({ ranges })
+  const before = await queryBrowseCounts('album', library)
+  // This Album enters the date range after an edit and becomes an edition
+  // after its merge. The default scope hides it, and explicit editions show it.
+  await pool.query(
+    "update media_item set release_date = '2011-01-01' where id = 'album-40'",
+  )
+  expect((await queryBrowseCounts('album', library)).totalCount).toBe(
+    before.totalCount + 1,
+  )
+  const includesEditions = {
+    ...library,
+    editions: 'true',
+  } satisfies typeof library
+  await pool.query(
+    "update album set edition_of_id = 'album-80' where media_item_id = 'album-40'",
+  )
+  expect(await queryBrowseCounts('album', library)).toEqual({
+    totalCount: before.totalCount,
+    unfilteredCount: before.unfilteredCount - 1,
+  })
+  const libraryMembers = Array.from({ length: 4000 }, (_, n) => (n + 1) * 40)
+  const dated = (n: number) =>
+    n === 40 || (n % 13 !== 0 && n % 27 >= 14 && n % 27 <= 24)
+  const unarchived = libraryMembers.filter((n) => n % 83 !== 0)
+  expect(await queryBrowseCounts('album', includesEditions)).toEqual({
+    totalCount: unarchived.filter(dated).length,
+    unfilteredCount: unarchived.length,
+  })
+  expect(
+    await queryBrowseCounts('album', {
+      ...includesEditions,
+      includeArchived: 'true',
+    }),
+  ).toEqual({
+    totalCount: libraryMembers.filter(dated).length,
+    unfilteredCount: libraryMembers.length,
+  })
+  const tagNavigation = AlbumQuerySchema.parse({
+    ranges,
+    tag: 'Fixture period old',
+  })
+  const tagScope = visible.filter(
+    (n) => n % 40 === 0 && n !== 40 && matchesGenre(n),
+  )
+  expect(await queryBrowseCounts('album', tagNavigation)).toEqual({
+    totalCount: tagScope.filter(dated).length,
+    unfilteredCount: tagScope.length,
+  })
+  const withMissing = AlbumQuerySchema.parse({
+    ranges: JSON.stringify([{ ...releaseRange, includeMissing: true }]),
+  })
+  const missing = visible.filter((n) => n % 40 === 0 && n % 13 === 0).length
+  expect((await queryBrowseCounts('album', withMissing)).totalCount).toBe(
+    before.totalCount + missing,
+  )
+  expect(
+    await queryBrowseCounts('album', { ...withMissing, limitResults: 25 }),
+  ).toEqual({
+    totalCount: 25,
+    unfilteredCount: before.unfilteredCount - 1,
+  })
+}, 360_000)
 
 it('preserves Album first-page order, filters and exact count', async () => {
   await pool.query(`
