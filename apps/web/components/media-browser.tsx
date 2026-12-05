@@ -986,8 +986,12 @@ function MediaBrowse({
     performanceScreen: embedded
       ? undefined
       : mediaType === 'album'
-        ? 'albums'
-        : 'films',
+        ? ratings
+          ? 'album-ratings'
+          : 'albums'
+        : ratings
+          ? 'film-ratings'
+          : 'films',
     apiBaseUrl,
     collection,
     identity: queryKey,

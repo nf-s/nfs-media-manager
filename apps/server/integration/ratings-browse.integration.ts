@@ -112,6 +112,21 @@ beforeAll(async () => {
       { mediaItemId: 'album-c', editionOfId: 'album-a' },
       { mediaItemId: 'album-d' },
     ])
+  await database.insert(schema.providerReference).values({
+    id: 'fixture-spotify-ref',
+    mediaItemId: 'album-b',
+    provider: 'spotify',
+    referenceType: 'spotify',
+    externalId: 'fixture-spotify-id',
+    metadata: { fixture: 'outer-reference-only' },
+  })
+  await database.insert(schema.externalLink).values({
+    id: 'fixture-spotify-link',
+    mediaItemId: 'album-b',
+    provider: 'spotify',
+    label: 'Fixture link',
+    url: 'https://open.spotify.com/album/fixture-spotify-id',
+  })
   await database.insert(schema.lastfmScrobble).values(
     ['album-a', 'album-b', 'album-b'].map((albumMediaItemId, index) => ({
       id: `play-${index}`,
@@ -240,6 +255,14 @@ it('preserves Album scores and reference rank while narrowing by listening and h
     listeningSort: JSON.stringify({ kind: 'all' }),
   }
   const defaultPage = await listAlbumBrowsePage(AlbumQuerySchema.parse(view))
+  expect(defaultPage.items[0]?.ratings?.album).toEqual({
+    trackCount: 0,
+    spotifyUrl: null,
+    links: [{ url: 'https://open.spotify.com/album/fixture-spotify-id' }],
+    providerReferences: [
+      { referenceType: 'spotify', externalId: 'fixture-spotify-id' },
+    ],
+  })
   expect(
     defaultPage.items.map(({ id, listeningScrobbles }) => [
       id,

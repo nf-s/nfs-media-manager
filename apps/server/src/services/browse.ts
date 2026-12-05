@@ -30,10 +30,7 @@ import {
   type AlbumQuery,
   type FilmQuery,
 } from '@repo/schemas/media'
-import {
-  RatingsRankingRequestSchema,
-  type RatingsRankingRow,
-} from '@repo/schemas/ratings-explorer'
+import { RatingsRankingRequestSchema } from '@repo/schemas/ratings-explorer'
 import {
   TrackQuerySchema,
   TrackSourceSchema,
@@ -80,6 +77,8 @@ import { inLibraryPlaylist } from './library-playlist-entries'
 import {
   ratingsBrowseMembership,
   ratingsBrowseResults,
+  readRatingsBrowsePage,
+  type RatingsBrowsePageRow,
 } from './ratings-explorer'
 import {
   createBrowseListening,
@@ -2438,6 +2437,12 @@ function recordBrowseShape(query: BrowseQuery) {
     ),
     creatorScoped: Boolean(query.creatorId),
     sortField: query.sortBy,
+    ratingsDisplay:
+      'ratings' in query && query.ratings
+        ? query.ratings.adjustedSort
+          ? 'adjusted'
+          : 'native'
+        : undefined,
     filterFields: query.filters.map((chip) => chip.field),
     // The location only changes Tags filters and the Tags sort.
     tagLevels:
@@ -2508,14 +2513,31 @@ export async function queryBrowsePageIds(
   query: BrowseQuery,
 ): Promise<{
   ids: string[]
-  ratings?: ReadonlyMap<string, RatingsRankingRow>
+  ratings?: ReadonlyMap<string, RatingsBrowsePageRow>
   listeningScrobbles?: ReadonlyMap<string, number>
   recordingGroups?: ReadonlyMap<string, RecordingGroup>
   hasMore: boolean
 }> {
   recordBrowseShape(query)
   const ratings = ratingsRequest(mediaType, query)
-  if (ratings) return queryRatingsPage(ratings, query)
+  if (ratings) {
+    const { rows, hasMore } = await readRatingsBrowsePage(
+      ratings,
+      (query.page - 1) * query.size,
+      query.size,
+    )
+    const ids = rows.map(({ id }) => id)
+    return {
+      ids,
+      ratings: new Map(rows.map((row) => [row.id, row])),
+      listeningScrobbles: await ratingsPageListening(
+        ratings.library,
+        query,
+        ids,
+      ),
+      hasMore,
+    }
+  }
   const { offset, readPage } = await browseQueries(mediaType, query)
   const remaining =
     query.limitResults === undefined

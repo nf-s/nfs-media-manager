@@ -12,6 +12,10 @@ Library search keeps case-insensitive substring matching: every word must match 
 
 ### Film and album ratings
 
+The signed-in Ratings tables read `/api/v1/albums/browse-page` and `/api/v1/films/browse-page` with a scoring configuration. Reference normalization and rank use the same cohort across pages. The page checks one additional row for `hasMore`, hydrates the displayed rows through Browse, and leaves exact totals to `browse-count`. The ranked page transaction disables JIT to avoid compiling provider predicates and sets 16 MB of work memory for the ranking windows. Ordinary Albums and Films Browse continue to sort their stored source values through the ordinary page query.
+
+Compare `ids` and `hydrate` in API request logs. `browse.ratingsDisplay` identifies requests with a scoring configuration and distinguishes native and adjusted source ordering. Built-in derived sort keys have bounded `sortField` values. Installation-specific field keys still appear as `other`. The browser reports Ratings document loads under `album-ratings` and `film-ratings` separately from ordinary Browse.
+
 `POST /api/v1/ratings/ranking` uses stored Browse fields. One statement computes source distributions over visible library items, applies the display filters and scoring rules, and returns the exact total and one sorted page. A page defaults to 40 items and is capped at 100. The response contains only the source definitions and values needed to display and explain those rows. Opening a calculation uses the page already in memory. A weight drag commits once when released, and search is debounced. Neither action contacts a provider.
 
 The ratings performance fixture exercises 1,500 and 12,000 synthetic films, a deep page after an edit, and 1,000 sparse albums. It checks statement count, logical reads, temporary blocks and response size. It also replays the film query with and without the exact count and records both execution times. The 40-row film payload must stay below 80,000 bytes and grow by less than 15 percent between the two fixture sizes.

@@ -5,7 +5,7 @@ import {
   type BrowseQueryOptions,
 } from './browse'
 import type { ArchivableBrowseFacetQuery } from '@repo/schemas/browse'
-import type { RatingsRankingRow } from '@repo/schemas/ratings-explorer'
+import type { RatingsBrowsePageRow } from './ratings-explorer'
 import { getCollectionSourceLinks } from './source-navigation'
 import { lockFilmReferenceWrites } from './film-reference-state'
 import { withStoredTrailerLinks } from './stored-trailers'
@@ -444,7 +444,7 @@ export async function listAlbumBrowsePage(query: AlbumQuery) {
 export async function loadAlbums(
   ids: string[],
   listeningScrobbles: ReadonlyMap<string, number> | undefined,
-  ratings?: ReadonlyMap<string, RatingsRankingRow>,
+  ratings?: ReadonlyMap<string, RatingsBrowsePageRow>,
 ) {
   if (!ids.length) return []
 
@@ -487,18 +487,44 @@ export async function loadAlbums(
       ),
       rejections.get(record.id) ?? [],
     )
+    const rating = ratings?.get(record.id)
+    const artistTagNames = artistTags.get(record.id) ?? []
     const item: AlbumListItem = {
       ...common,
       sourceArtistCredits: readCoreSeriesArtistCredits(
         record.metadata?.[coreSeriesCreditsMetadataKey],
       ),
-      artistTags: artistTags.get(record.id) ?? [],
+      artistTags: artistTagNames,
       playlists: withTrackPlaylists(
         common.playlists,
         trackPlaylists.get(record.id),
       ),
       mediaType: 'album',
-      ...(ratings?.has(record.id) ? { ratings: ratings.get(record.id) } : {}),
+      ...(rating && {
+        ratings: {
+          ...rating,
+          artworkUrl: common.artworkUrl,
+          credits: common.credits.filter(({ role }) => role === 'artist'),
+          tags: common.tags.map(({ name }) => name),
+          artistTags: artistTagNames,
+          watched: null,
+          album: {
+            trackCount: record.album.trackCount,
+            spotifyUrl: record.album.spotifyUrl ?? null,
+            links: common.links
+              .filter(({ url }) =>
+                url.toLowerCase().includes('open.spotify.com'),
+              )
+              .map(({ url }) => ({ url })),
+            providerReferences: common.providerReferences
+              .filter(({ referenceType }) => referenceType === 'spotify')
+              .map(({ referenceType, externalId }) => ({
+                referenceType,
+                externalId,
+              })),
+          },
+        },
+      }),
       ...(listeningScrobbles
         ? { listeningScrobbles: listeningScrobbles.get(record.id) ?? 0 }
         : {}),
@@ -546,7 +572,7 @@ export async function listFilmBrowsePage(query: FilmQuery) {
 
 export async function loadFilms(
   ids: string[],
-  ratings?: ReadonlyMap<string, RatingsRankingRow>,
+  ratings?: ReadonlyMap<string, RatingsBrowsePageRow>,
 ) {
   if (!ids.length) return []
 
@@ -568,17 +594,29 @@ export async function loadFilms(
       return []
     }
 
+    const rating = ratings?.get(record.id)
+    const common = buildCommonPayload(
+      {
+        ...record,
+        mediaType: 'film',
+        metadata: { ...record.film.metadata, ...record.metadata },
+      },
+      filmGenreTagIds(record.tags, record.genreOccurrenceIds),
+    )
     const item: FilmListItem = {
-      ...buildCommonPayload(
-        {
-          ...record,
-          mediaType: 'film',
-          metadata: { ...record.film.metadata, ...record.metadata },
-        },
-        filmGenreTagIds(record.tags, record.genreOccurrenceIds),
-      ),
+      ...common,
       mediaType: 'film',
-      ...(ratings?.has(record.id) ? { ratings: ratings.get(record.id) } : {}),
+      ...(rating && {
+        ratings: {
+          ...rating,
+          artworkUrl: common.artworkUrl,
+          credits: common.credits.filter(({ role }) => role === 'director'),
+          tags: common.tags.map(({ name }) => name),
+          watched: record.film.watched,
+          album: null,
+          artistTags: [],
+        },
+      }),
       dateAdded: record.inLibrary
         ? (record.film.dateAdded ?? record.createdAt).toISOString()
         : undefined,

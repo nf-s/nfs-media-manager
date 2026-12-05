@@ -535,6 +535,16 @@ const rankingReadSchema = RatingsRankingPageSchema.omit({
   positions: z.array(z.number().nonnegative().int()).default([]),
 })
 
+const ratingsBrowsePageRowSchema = RatingsRankingRowSchema.omit({
+  artworkUrl: true,
+  credits: true,
+  tags: true,
+  artistTags: true,
+  album: true,
+  watched: true,
+})
+export type RatingsBrowsePageRow = z.infer<typeof ratingsBrowsePageRowSchema>
+
 export async function rankRatings(
   request: RatingsRankingRequest,
   itemId?: string,
@@ -568,7 +578,7 @@ export async function ratingsBrowseResults(
       positions: result.positions,
     }
   }
-  const { counts, order, cap, displaying } = await rankingPageCtes(
+  const { ctes, order, cap, displaying } = await rankingPageCtes(
     request,
     sources,
     options,
@@ -580,7 +590,7 @@ export async function ratingsBrowseResults(
           ${cap === undefined ? sql`` : sql`order by ${order} limit ${cap}`}
         ) capped where id in (select id from media_item where in_library)) as "memberTotal"`
       : sql``
-  const result = await db.execute(sql`${counts}
+  const result = await db.execute(sql`${ctes}
     select ${rankingTotals()},
       coalesce((select jsonb_agg(id order by ${order}) from page), '[]'::jsonb) as ids
       ${positionsProjection(options)}
@@ -591,6 +601,49 @@ export async function ratingsBrowseResults(
       ids: z.array(z.string()),
       rows: z.array(RatingsRankingRowSchema).default([]),
       memberTotal: z.number().nonnegative().int().optional(),
+    })
+    .parse(result.rows[0])
+}
+
+export async function readRatingsBrowsePage(
+  request: RatingsRankingRequest,
+  offset: number,
+  limit: number,
+) {
+  const sources = await rankingSources(request)
+  const options = { offset, limit }
+  const { ctes, order, browse, includeRank } = await rankingPageCtes(
+    request,
+    sources,
+    options,
+    undefined,
+    true,
+  )
+  const statement = rankingRows(
+    ctes,
+    order,
+    request,
+    sources,
+    includeRank,
+    browse,
+    sql`(select count(*) > ${limit} from page_window) as "hasMore"`,
+    false,
+  )
+  const result = await db.transaction(
+    async (tx) => {
+      // Compiling the provider predicates can take longer than the ranking.
+      // Percentile windows also spill at 4 MB on the dense film fixture.
+      await tx.execute(
+        sql`select set_config('jit','off',true), set_config('work_mem','16MB',true)`,
+      )
+      return tx.execute(statement)
+    },
+    { accessMode: 'read only' },
+  )
+  return z
+    .object({
+      rows: z.array(ratingsBrowsePageRowSchema),
+      hasMore: z.boolean(),
     })
     .parse(result.rows[0])
 }
@@ -634,6 +687,7 @@ async function rankingPageCtes(
   sources: Source[],
   options: RatingPageOptions,
   itemId?: string,
+  pageOnly = false,
 ) {
   const browse = await ratingsBrowse(
     request,
@@ -659,6 +713,18 @@ async function rankingPageCtes(
     browse && itemId !== undefined
       ? sql``
       : ratingsRangeFilter(request, sources)
+  const scoring = scoringCtes(request, sources, browse, itemId, rank)
+  if (pageOnly) {
+    const remaining = Math.max(0, (cap ?? Infinity) - options.offset)
+    const ctes = sql`with ${scoring}, eligible as (select * from combined ${filter}),
+      page_window as materialized (
+        select * from eligible where ${displaying}
+        order by ${order} limit ${Math.min(options.limit + 1, remaining)} offset ${options.offset}
+      ), page as materialized (
+        select * from page_window order by ${order} limit ${options.limit}
+      )`
+    return { browse, ctes, order, includeRank, cap, displaying }
+  }
   const exact = scored
     ? sql`count(*) filter (where score is not null)::int`
     : sql`count(*)::int`
@@ -667,7 +733,7 @@ async function rankingPageCtes(
       ? ratingsPageSelection(options, order, cap)
       : sql`select * from eligible ${scored ? sql`where ${displaying}` : sql``}
       order by ${order} limit ${Math.min(options.limit, Math.max(0, (cap ?? Infinity) - options.offset))} offset ${options.offset}`
-  const counts = sql`with ${scoringCtes(request, sources, browse, itemId, rank)},
+  const ctes = sql`with ${scoring},
     library_stats as (${ratingsLibraryStats(sources)}),
     eligible as materialized (select * from combined ${filter}), counts as (
       select count(*)::int as matches, count(*) filter (where score is null)::int as unscored,
@@ -679,7 +745,7 @@ async function rankingPageCtes(
           : sql``
       }
       ${page})`
-  return { browse, counts, order, includeRank, cap, displaying }
+  return { browse, ctes, order, includeRank, cap, displaying }
 }
 
 async function readRanking(
@@ -688,16 +754,41 @@ async function readRanking(
   options: RatingPageOptions,
   itemId?: string,
 ) {
-  const { browse, counts, order, includeRank } = await rankingPageCtes(
+  const { browse, ctes, order, includeRank } = await rankingPageCtes(
     request,
     sources,
     options,
     itemId,
   )
+  const result = await db.execute(
+    rankingRows(
+      ctes,
+      order,
+      request,
+      sources,
+      includeRank,
+      browse,
+      sql`${rankingTotals()} ${positionsProjection(options)}`,
+    ),
+  )
+  return rankingReadSchema.parse(result.rows[0])
+}
+
+function rankingRows(
+  ctes: SQL,
+  order: SQL,
+  request: RatingsRankingRequest,
+  sources: Source[],
+  includeRank: boolean,
+  browse: RatingBrowse | undefined,
+  metadata: SQL,
+  hydrate = true,
+) {
   const keys = sql`${sql.param(sources.map((s) => s.key))}::text[]`
   const isAlbum = request.library === 'album'
-  const album = isAlbum
-    ? sql`(select jsonb_build_object(
+  const album =
+    isAlbum && hydrate
+      ? sql`(select jsonb_build_object(
     'trackCount', a.track_count, 'spotifyUrl', a.spotify_url,
     'links', (select coalesce(jsonb_agg(jsonb_build_object('url', l.url) order by l.provider, l.id), '[]')
       from external_link l where l.media_item_id = p.id and l.url ilike '%open.spotify.com%'),
@@ -705,15 +796,19 @@ async function readRanking(
         'externalId', r.external_id) order by r.provider, r.id), '[]')
       from provider_reference r where r.media_item_id = p.id and r.reference_type = 'spotify')
     ) from album a where a.media_item_id = p.id)`
-    : sql`null::jsonb`
-  const artistTags = isAlbum
-    ? sql`left join (${artistTagsForItems(sql`any(array(select id from page))`)})
+      : sql`null::jsonb`
+  const artistTags =
+    isAlbum && hydrate
+      ? sql`left join (${artistTagsForItems(sql`any(array(select id from page))`)})
     artist_tags on artist_tags.media_item_id = p.id`
-    : sql``
-  const result = await db.execute(sql`${counts}, enriched as (
-      select p.*, m.artwork_url, ${album} as album_data,
+      : sql``
+  const plays = isAlbum
+    ? storedBrowseNumber('scrobbles', 'album', sql`m.metadata->'browse'`)
+    : sql`null::numeric`
+  const enriched = hydrate
+    ? sql`select p.*, m.artwork_url, ${album} as album_data,
         ${isAlbum ? sql`null::boolean` : sql`(select f.watched from film f where f.media_item_id = p.id)`} as watched,
-        ${isAlbum ? storedBrowseNumber('scrobbles', 'album', sql`m.metadata->'browse'`) : sql`null::numeric`} as plays,
+        ${plays} as plays,
         (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'role', c.role,
           'billingOrder', c.billing_order) order by c.billing_order, a.name, a.id), '[]')
         from media_credit c join artist a on a.id = c.artist_id
@@ -723,15 +818,22 @@ async function readRanking(
             and o.media_item_id = p.id and ${isAlbum ? sql`o.source = 'rym'` : sql`o.kind = 'genre'`})
             ${isAlbum ? sql`` : sql`or t.kind = 'genre'`} then 0
             when trim(t.name) ~ '^(?:[0-9]{4}|[0-9]{2})s?$' then 2 else 1 end, t.name), '[]')
-        from media_item_tag mt join tag t on t.id = mt.tag_id where mt.media_item_id = p.id and not t.hidden) as tags,
+          from media_item_tag mt join tag t on t.id = mt.tag_id where mt.media_item_id = p.id and not t.hidden) as tags,
         ${isAlbum ? sql`coalesce(artist_tags.tags, '[]'::jsonb)` : sql`'[]'::jsonb`} as artist_tags
-      from page p join media_item m on m.id = p.id ${artistTags}
-    )
-    select ${rankingTotals()} ${positionsProjection(options)},
+      from page p join media_item m on m.id = p.id ${artistTags}`
+    : sql`select p.*, ${plays} as plays from page p
+      ${isAlbum ? sql`join media_item m on m.id = p.id` : sql``}`
+  return sql`${ctes}, enriched as (${enriched})
+    select ${metadata},
       coalesce(jsonb_agg(jsonb_build_object(
       'id', id, 'title', title, 'year', year, 'score', score, 'core', core, 'spread', spread,
-      'artworkUrl', artwork_url, 'credits', credits, 'tags', tags, 'artistTags', artist_tags, 'album', album_data,
-      'watched', watched, 'plays', plays,
+      ${
+        hydrate
+          ? sql`'artworkUrl', artwork_url, 'credits', credits, 'tags', tags,
+        'artistTags', artist_tags, 'album', album_data, 'watched', watched,`
+          : sql``
+      }
+      'plays', plays,
       'counted', counted, 'criticGap', critic_gap, 'personalGap', mine - score,
       ${includeRank ? sql`'rank', reference_rank,` : sql``}
       ${browse ? sql`'furthest', ${furthestRatingSource(sources)},` : sql``}
@@ -740,8 +842,7 @@ async function readRanking(
         'adjusted', adj, 'votes', v, 'center', c, 'status', status) order by pos), '[]'::jsonb)
         from unnest(${keys}, raw, adjusted, votes, centers, statuses)
           with ordinality as observation(key, val, adj, v, c, status, pos))
-    ) order by ${order}), '[]'::jsonb) as rows from enriched`)
-  return rankingReadSchema.parse(result.rows[0])
+    ) order by ${order}), '[]'::jsonb) as rows from enriched`
 }
 
 export async function summarizeRatingsSources(

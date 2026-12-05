@@ -81,6 +81,100 @@ async function measureExactCount(page: RatingsRankingPage) {
   )
 }
 
+async function measureRankedSorts(library: 'film' | 'album') {
+  const { queryBrowseCounts, queryBrowsePageIds } =
+    await import('@/services/browse')
+  const { AlbumQuerySchema, FilmQuerySchema } =
+    await import('@repo/schemas/media')
+  const source = library === 'film' ? 'ratingImdbValue' : 'ratingRymValue'
+  const schema = library === 'film' ? FilmQuerySchema : AlbumQuerySchema
+  for (const [sortBy, adjustedSort] of [
+    ['score', false],
+    [source, false],
+    [source, true],
+    ['releaseDate', false],
+    ['position', false],
+  ] satisfies [string, boolean][]) {
+    const query = schema.parse({
+      sortBy,
+      size: '100',
+      limitResults: '101',
+      ratings: JSON.stringify({ adjustedSort }),
+    })
+    logQuery.mockClear()
+    const start = performance.now()
+    const page = await queryBrowsePageIds(library, query)
+    const duration = performance.now() - start
+    expect(page.ids).toHaveLength(100)
+    expect(page.hasMore).toBe(true)
+    const read = logQuery.mock.calls.filter(([sql]) =>
+      /^\s*(select|with)\b/i.test(sql),
+    )
+    expect(read).toHaveLength(2)
+    const [settings, statement] = read
+    if (!settings || !statement)
+      throw new Error('Expected configuration and one ranked read')
+    expect(settings[0]).toContain("set_config('jit','off',true)")
+    expect(statement[0]).not.toContain('library_stats')
+    expect(statement[0]).not.toContain('counts as')
+    if (!statement)
+      throw new Error('Expected a recorded Browse ranking statement')
+    const [sql, params] = statement
+    const connection = await pool.connect()
+    try {
+      await connection.query('begin')
+      await connection.query("set local work_mem = '4MB'")
+      await connection.query('set local jit = on')
+      await connection.query(...settings)
+      const result = await connection.query(
+        'explain (analyze, timing off, format json, buffers) ' + sql,
+        params,
+      )
+      const explain = ExplainSchema.parse(result.rows)[0]['QUERY PLAN'][0]
+      const blocks =
+        explain.Plan['Shared Hit Blocks'] + explain.Plan['Shared Read Blocks']
+      const temp =
+        explain.Plan['Temp Read Blocks'] + explain.Plan['Temp Written Blocks']
+      expect(temp).toBe(0)
+      process.stdout.write(
+        `Browse ${library} ${sortBy} adjusted=${adjustedSort}: ${duration.toFixed(1)} ms to service rows, ${explain['Execution Time'].toFixed(1)} ms in SQL; ${blocks} shared, ${temp} temp blocks\n`,
+      )
+      // The sparse album fixture checks Metacritic acceptance against the
+      // stored item predicate. Its 8,000-item cohort can touch more than
+      // 13,000 blocks even when the page no longer loads relations here.
+      expect(blocks).toBeLessThanOrEqual(library === 'film' ? 2100 : 15500)
+    } finally {
+      await connection.query('rollback')
+      connection.release()
+    }
+    const last = await queryBrowsePageIds(library, { ...query, page: 2 })
+    expect(last.hasMore).toBe(false)
+    expect(last.ids).toHaveLength(1)
+    expect(page.ids).not.toContain(last.ids[0])
+    expect((await queryBrowseCounts(library, query)).totalCount).toBe(101)
+    const rows = [
+      ...(page.ratings?.values() ?? []),
+      ...(last.ratings?.values() ?? []),
+    ]
+    expect(rows).toHaveLength(101)
+    expect(rows.every((row) => row.score !== null)).toBe(true)
+    if (sortBy === source) {
+      const values = rows.map((row) => {
+        const rating = row.ratings.find((value) => value.key === source)
+        return adjustedSort ? rating?.adjusted : rating?.raw
+      })
+      expect(
+        values.every(
+          (value, i) =>
+            value !== undefined &&
+            value !== null &&
+            (i === 0 || value <= (values[i - 1] ?? -1)),
+        ),
+      ).toBe(true)
+    }
+  }
+}
+
 it('bounds the ranking page at two film library sizes and after a rating edit', async () => {
   const { rankRatings, ratingsBrowseResults } =
     await import('@/services/ratings-explorer')
@@ -179,6 +273,7 @@ it('bounds the ranking page at two film library sizes and after a rating edit', 
       )
       expect(idsOnly.ids).toEqual(rankedPage.ids)
       expect(idsOnly.rows).toEqual([])
+      await measureRankedSorts('film')
       // Searching also scans 165 credit blocks for director names.
       const filters = {
         ...requestSources,
@@ -347,5 +442,12 @@ it('bounds sparse album rankings with unrated rows and missing source values', a
   const bytes = Buffer.byteLength(JSON.stringify(hydrated))
   process.stdout.write(`40 populated album rows: ${bytes} response bytes\n`)
   expect(bytes).toBeLessThan(60_000)
+  await pool.query(`update media_item set metadata = jsonb_build_object('browse',
+    (metadata->'browse') || jsonb_build_object(
+      'ratingRymValue', (substring(id from '[0-9]+$')::int % 39 + 10) / 10.0,
+      'ratingRymVotes', 15))
+    where media_type = 'album' and metadata->'browse' ? 'ratingDiscogsValue';
+    analyze media_item`)
+  await measureRankedSorts('album')
   expect(fetch).not.toHaveBeenCalled()
 })

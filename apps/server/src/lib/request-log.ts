@@ -72,6 +72,7 @@ interface RequestBrowseProfile {
   creatorScoped?: boolean
   sort: 'added' | 'title' | 'plays' | 'other'
   sortField?: string
+  ratingsDisplay?: 'native' | 'adjusted'
   filterFields?: string[]
   rangeFields?: string[]
   /** Where Tags filters and the Tags sort read tags: `auto` or `track,album`. */
@@ -343,6 +344,16 @@ const publicBrowseFields = new Set([
   LIBRARY_PLAYLIST_FILTER_FIELD,
 ])
 
+const ratingsSortFields = new Set([
+  'score',
+  'spread',
+  'counted',
+  'position',
+  'furthest',
+  'criticGap',
+  'personalGap',
+])
+
 function logBrowseField(key: string) {
   return publicBrowseFields.has(key) ? key : 'other'
 }
@@ -362,6 +373,7 @@ export function setRequestBrowseProfile({
   creatorScoped,
   sort,
   sortField,
+  ratingsDisplay,
   filterFields,
   rangeFields,
   tagLevels,
@@ -387,7 +399,12 @@ export function setRequestBrowseProfile({
       searchTerms,
       creatorScoped,
       sort,
-      sortField: sortField && logBrowseField(sortField),
+      sortField:
+        sortField &&
+        (ratingsDisplay && ratingsSortFields.has(sortField)
+          ? sortField
+          : logBrowseField(sortField)),
+      ratingsDisplay,
       filterFields: logBrowseFields(filterFields),
       rangeFields: logBrowseFields(rangeFields),
       tagLevels,
