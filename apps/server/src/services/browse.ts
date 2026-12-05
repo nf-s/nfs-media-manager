@@ -2528,6 +2528,7 @@ function trackMusicFacetSources(
   ownTags = false,
   scope: CatalogScopeQuery = {},
   includeOwnCounts = false,
+  compactArtistProfiles = false,
 ) {
   const visibility = includeLastfmSourceRows
     ? sql``
@@ -2535,17 +2536,63 @@ function trackMusicFacetSources(
   const inheritedValue = ownTags
     ? sql`label.id not in (select label_id from browse_track_sonovault_values)`
     : sql`true`
+  const artistIds = compactArtistProfiles
+    ? sql`distinct p.profile_id order by p.profile_id`
+    : sql`c.artist_id order by c.artist_id`
+  const artistId = compactArtistProfiles ? sql`p.profile_id` : sql`c.artist_id`
+  const artistProfileJoin = compactArtistProfiles
+    ? sql`
+        left join browse_track_artist_profiles p on p.artist_id = c.artist_id`
+    : sql``
+  const artistTagMap = compactArtistProfiles
+    ? // Each profile points to its slice of one integer array. Resolving
+      // repeated credit sets can then read the labels without JSON conversion.
+      sql`with profiles as materialized (
+        select distinct profile_id, tag_values from browse_track_artist_profiles
+      ), ends as (
+        select profile_id, sum(cardinality(tag_values)) over (order by profile_id)::int as last
+        from profiles
+      )
+      select (
+        select array_agg(label_id order by profile_id)
+        from profiles cross join lateral unnest(tag_values) labels(label_id)
+      ) as labels, (
+        select array_prepend(0, array_agg(last order by profile_id)) from ends
+      ) as offsets`
+    : sql`select jsonb_object_agg(artist_id, tag_values) as labels
+      from (
+        select artist_id, array_agg(distinct label_id) as tag_values
+        from browse_artist_facet_keys join browse_track_facet_labels using (value)
+        group by artist_id
+      ) artist_tags`
+  const creditedTagValues = compactArtistProfiles
+    ? sql`unnest(tags.labels[tags.offsets[credit.artist_id] + 1:tags.offsets[credit.artist_id + 1]])`
+    : sql`jsonb_array_elements_text(tags.labels -> credit.artist_id)`
   const sources = [
     sql`browse_track_facet_labels as materialized (
       select value, row_number() over ()::int as label_id
       from (select value from browse_artist_facet_keys union select value from browse_release_facet_keys) labels
     )`,
+    // Identical sets of visible artist tags contribute the same counts.
+    // Combine them before resolving the tag union for each credit set.
+    ...(compactArtistProfiles
+      ? [
+          sql`browse_track_artist_profiles as materialized (
+            select artist_id, dense_rank() over (order by tag_values)::int as profile_id, tag_values
+            from (
+              select artist_id, array_agg(distinct label_id order by label_id) as tag_values
+              from browse_artist_facet_keys join browse_track_facet_labels using (value)
+              group by artist_id
+            ) profiles
+          )`,
+        ]
+      : []),
     sql`browse_track_facet_members as materialized (
         select m.id, lt.album_media_item_id as album_id,
           ${ownTags ? sql`lt.has_own_tags` : sql`false`} as has_own,
-          array_agg(c.artist_id order by c.artist_id) filter (where c.artist_id is not null) as artist_ids
+          array_agg(${artistIds}) filter (where ${artistId} is not null) as artist_ids
         from media_item m join library_track lt on lt.media_item_id = m.id
-        left join media_credit c on c.media_item_id = m.id and c.role = 'artist'
+        left join media_credit c on c.media_item_id = m.id and c.role = 'artist'${artistProfileJoin}
         where m.media_type = 'track' and m.metadata->>'legacyHidden' is distinct from 'true' ${visibility}
           and ${catalogScopeCondition(sql`m.id`, sql`m.in_library`, scope, 'track')}
           and (exists (select 1 from browse_artist_facet_keys)
@@ -2553,12 +2600,7 @@ function trackMusicFacetSources(
         group by m.id, lt.album_media_item_id, lt.has_own_tags
     )`,
     sql`browse_track_facet_tags_by_artist as (
-      select jsonb_object_agg(artist_id, tag_values) as labels
-      from (
-        select artist_id, array_agg(distinct label_id) as tag_values
-        from browse_artist_facet_keys join browse_track_facet_labels using (value)
-        group by artist_id
-      ) artist_tags
+      ${artistTagMap}
     )`,
     // Resolve labels for each credit set separately so a diverse catalog does
     // not sort one large relation of every credit and each of its artist tags.
@@ -2568,7 +2610,7 @@ function trackMusicFacetSources(
         select credits.artist_ids, array(
           select distinct label.value::int
           from unnest(credits.artist_ids) credit(artist_id)
-          cross join lateral jsonb_array_elements_text(tags.labels -> credit.artist_id) label(value)
+          cross join lateral ${creditedTagValues} label(value)
           order by label.value::int
         ) as tag_values
         from (select distinct artist_ids from browse_track_facet_members) credits
@@ -2911,15 +2953,16 @@ function browseFacetQuery(
   const countOwnTrackTags =
     !singleTagLevel(query.tagLevels) &&
     musicFields.some((field) => field.key === 'genre')
-  // The live Auto and multi-level counts already deduplicate each track's
-  // own tags. Reuse those counts instead of joining the catalogue again.
-  const reuseOwnTrackTags =
+  const compactArtistProfiles =
+    mediaType === 'track' &&
     !completeVocabulary &&
-    countOwnTrackTags &&
-    trackTagFields.length > 0 &&
     !options.includeLastfmSourceRows &&
     !options.fields &&
     memberScope(query, 'track')
+  // The live Auto and multi-level counts already deduplicate each track's
+  // own tags. Reuse those counts instead of joining the catalogue again.
+  const reuseOwnTrackTags =
+    compactArtistProfiles && countOwnTrackTags && trackTagFields.length > 0
   // Restrict expansion to labels wanted by any of the requested tag fields.
   const matches = or(
     ...[...musicFields, ...trackTagFields].map(
@@ -2935,6 +2978,7 @@ function browseFacetQuery(
           countOwnTrackTags,
           query,
           reuseOwnTrackTags,
+          compactArtistProfiles,
         ),
       )
     } else sources.push(releaseFacetKeysSource(matches))
@@ -2998,7 +3042,10 @@ function browseFacetQuery(
         : visibility,
       musicTagFacet ||
         trackTagFacet ||
-        (mediaType === 'album' && field.key === 'playlist')
+        (mediaType === 'album' && field.key === 'playlist') ||
+        (compactArtistProfiles &&
+          isBroadFacetQuery(query) &&
+          !uniqueValuePerItem)
         ? 'deduplicateRows'
         : uniqueValuePerItem
           ? 'uniqueRows'

@@ -1,7 +1,19 @@
 import '@hono/zod-openapi'
 import { expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import type { BrowseFacetQuery } from '@repo/schemas/browse'
 import { createTrackPerformanceFixture } from './fixtures/track-performance'
+
+const FacetPlanSchema = z.object({
+  Plans: z
+    .array(
+      z.object({
+        'Subplan Name': z.string().optional(),
+        'Actual Rows': z.number(),
+      }),
+    )
+    .default([]),
+})
 
 const { pool, database, checkBudget, logQuery } =
   createTrackPerformanceFixture()
@@ -67,6 +79,11 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
     insert into track_tag (media_item_id, tag_id, sonovault, verified)
     select 'track-' || n, 'cold-genre-' || label, true, true
     from generate_series(2, 20000, 2) n cross join generate_series(17, 22) label;
+    insert into artist (id, name) values ('facet-uncategorized', 'Unlabelled Collaborator');
+    insert into media_credit (media_item_id, artist_id, role, billing_order)
+    values ('track-1', 'facet-uncategorized', 'artist', 2);
+    insert into track_tag (media_item_id, tag_id, owner)
+    values ('track-1', 'cold-genre-1', 'added');
     insert into track_facet_state (singleton, builder, maintenance_only)
     values (true, current_user, true)
     on conflict (singleton) do update set maintenance_only = true;
@@ -86,15 +103,35 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
     await pool.query(`vacuum analyze ${table}`)
 
   const cases = [
-    { q: '', blocks: 42_000 },
-    { q: 'f', blocks: 42_000 },
-    { q: 'fixture genre 17', blocks: 42_000 },
+    { q: '', blocks: 42_000, maxCreditSets: 9_000 },
+    { q: 'f', blocks: 42_000, maxCreditSets: 9_000 },
+    { q: 'fixture genre 17', blocks: 42_000, maxCreditSets: 3 },
   ]
   const cold = []
-  for (const { q, blocks } of cases) {
+  for (const { q, blocks, maxCreditSets } of cases) {
     const label = q ? `cold facets for ${q}` : 'cold facets on focus'
-    const suggestions = await checkBudget(label, blocks, 13, () =>
-      listBrowseFacets('track', { q, limitPerField: 50 }),
+    let creditSets: number | undefined
+    const suggestions = await checkBudget(
+      label,
+      blocks,
+      13,
+      () => listBrowseFacets('track', { q, limitPerField: 50 }),
+      undefined,
+      (plan) => {
+        const sets = FacetPlanSchema.parse(plan).Plans.find(
+          (node) =>
+            node['Subplan Name'] === 'CTE browse_track_facet_artist_sets',
+        )
+        if (sets) creditSets = sets['Actual Rows']
+      },
+    )
+    if (creditSets === undefined)
+      throw new Error('Expected the artist-tag plan')
+    process.stdout.write(
+      `${label}: ${creditSets}/${maxCreditSets} credited tag sets\n`,
+    )
+    expect(creditSets, label + ' credited tag sets').toBeLessThanOrEqual(
+      maxCreditSets,
     )
     const statements = logQuery.mock.calls.map(([sql]) => sql)
     const setting = statements.findIndex(
@@ -123,11 +160,37 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
     cold.push(suggestions)
   }
 
+  const inherited = { q: 'fixture genre 01' }
+  const combined = {
+    ...inherited,
+    tagLevels: ['track', 'artist'],
+  } satisfies Partial<BrowseFacetQuery>
+  const beforePublish = []
+  for (const query of [inherited, combined]) {
+    const suggestions = await listBrowseFacets('track', query)
+    expect(suggestions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          field: 'genre',
+          value: 'fixture genre 01',
+          count: 20_000,
+        }),
+        expect.objectContaining({
+          field: 'trackTag',
+          value: 'fixture genre 01',
+          count: 1,
+        }),
+      ]),
+    )
+    beforePublish.push(suggestions)
+  }
   expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(true)
   for (const [index, { q }] of cases.entries())
     expect(await listBrowseFacets('track', { q, limitPerField: 50 })).toEqual(
       cold[index],
     )
+  for (const [index, query] of [inherited, combined].entries())
+    expect(await listBrowseFacets('track', query)).toEqual(beforePublish[index])
 
   const { default: app } = await import('@/app')
   const request = (q: string, libraryScope?: 'all' | 'outside') =>
