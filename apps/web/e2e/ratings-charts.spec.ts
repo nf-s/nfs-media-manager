@@ -4,10 +4,8 @@ import {
   RatingsComparePageSchema,
   RatingsCompareRequestSchema,
 } from '@repo/schemas/ratings-charts'
-import {
-  RatingsRankingPageSchema,
-  RatingsRankingRequestSchema,
-} from '@repo/schemas/ratings-explorer'
+import { BrowsePageSliceSchema } from '@repo/schemas/browse'
+import { AlbumListItemSchema, FilmListItemSchema } from '@repo/schemas/media'
 import { z } from 'zod'
 
 for (const library of ['film', 'album']) {
@@ -37,12 +35,23 @@ for (const library of ['film', 'album']) {
             r.request().method() === 'POST' &&
             r.url().endsWith('/ratings/' + view),
         )
+      const rankedPage = () =>
+        page.waitForResponse(
+          (r) =>
+            new URL(r.url()).pathname ===
+              '/api/v1/' + library + 's/browse-page' &&
+            new URL(r.url()).searchParams.has('ratings'),
+        )
       const [ranking] = await Promise.all([
-        next('ranking'),
+        rankedPage(),
         page.goto('/' + library + 's/ratings'),
       ])
       const { data: rank } = z
-        .object({ data: RatingsRankingPageSchema })
+        .object({
+          data: BrowsePageSliceSchema(
+            z.union([AlbumListItemSchema, FilmListItemSchema]),
+          ),
+        })
         .parse(await ranking.json())
       const views = page.getByRole('group', { name: 'Ratings view' })
       async function followDrill(
@@ -54,7 +63,9 @@ for (const library of ['film', 'album']) {
           release = resolve
         })
         await page.route(
-          '**/ratings/' + view,
+          view === 'ranking'
+            ? '**/' + library + 's/browse-page?**'
+            : '**/ratings/' + view,
           async (route) => {
             await held
             await route.continue()
@@ -68,7 +79,7 @@ for (const library of ['film', 'album']) {
           await click()
           await expect(destination).toHaveAttribute('data-feedback', 'pending')
           await expect(
-            page.locator('.ratings-page [data-feedback="pending"]'),
+            page.locator('.browse-page [data-feedback="pending"]'),
           ).toHaveCount(1)
         } finally {
           release()
@@ -92,15 +103,18 @@ for (const library of ['film', 'album']) {
       if (!row) throw new Error('The disposable preview needs a divided item')
       const readsBeforeOpen = reads.length
       await page
-        .getByRole('table', { name: 'Most divided', exact: true })
-        .getByRole('button', { name: row.title, exact: true })
+        .getByRole('table', { name: 'Largest disagreements', exact: true })
+        .getByRole('button', {
+          name: 'Rating calculation for ' + row.title,
+          exact: true,
+        })
         .first()
         .click()
       const calculation = page.getByLabel('Rating calculation', { exact: true })
       await expect(calculation).toBeVisible()
       const extra = reads.slice(readsBeforeOpen)
       expect(extra).toEqual(
-        rank.rows.some((item) => item.id === row.id) ? [] : ['calculation'],
+        rank.items.some((item) => item.id === row.id) ? [] : ['calculation'],
       )
       await calculation
         .getByRole('button', { name: 'Close calculation' })
@@ -139,7 +153,9 @@ for (const library of ['film', 'album']) {
       if (!first) throw new Error('The disposable preview needs a paired item')
       await chart.getByRole('option').first().click({ force: true })
       await expect(
-        page.locator('.ds-rating-picked').getByRole('button', { name: 'Open' }),
+        page
+          .locator('.ds-rating-picked')
+          .getByRole('button', { name: 'Calculation' }),
       ).toBeVisible()
       await chart.focus()
       await chart.press('Home')
@@ -147,6 +163,14 @@ for (const library of ['film', 'album']) {
       await expect(page.locator('.ds-rating-picked')).toContainText(first.title)
       expect(reads.slice(start)).toEqual(['compare'])
       await chart.press('Enter')
+      await expect(
+        page.getByRole('button', { name: 'Close details' }),
+      ).toBeVisible()
+      await page.getByRole('button', { name: 'Close details' }).click()
+      await page
+        .locator('.ds-rating-picked')
+        .getByRole('button', { name: 'Calculation' })
+        .click()
       await expect(calculation).toBeVisible()
       await page.keyboard.press('Escape')
       await expect(calculation).toHaveCount(0)
@@ -183,14 +207,16 @@ for (const library of ['film', 'album']) {
       await views.getByRole('button', { name: 'Agreement' }).click()
       await expect(matrix).toBeVisible()
       const [sorted] = await Promise.all([
-        next('ranking'),
+        rankedPage(),
         followDrill('ranking', () =>
-          page.getByRole('button', { name: 'See all: Most divided' }).click(),
+          page
+            .getByRole('button', { name: 'See all: Largest disagreements' })
+            .click(),
         ),
       ])
-      expect(
-        RatingsRankingRequestSchema.parse(sorted.request().postDataJSON()),
-      ).toMatchObject({ sort: 'spread', direction: 'desc' })
+      const sortedParams = new URL(sorted.url()).searchParams
+      expect(sortedParams.get('sortBy')).toBe('spread')
+      expect(sortedParams.get('direction')).toBe('desc')
       expect(unexpected).toEqual([])
       info.annotations.push({
         type: 'Chart response bytes',

@@ -161,7 +161,10 @@ export function useSmartPlaylistBrowse({
   const open = openSmartPlaylist(library, id, openRead)
   /** Changes the Browse URL only while it is still this library's Browse. */
   const updateBrowse = (apply: (params: URLSearchParams) => void) => {
-    if (window.location.pathname === libraryBrowsePaths[library])
+    if (
+      window.location.pathname ===
+      (host.pageHref ?? libraryBrowsePaths[library])
+    )
       host.update(apply)
   }
   return {

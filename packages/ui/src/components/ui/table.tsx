@@ -358,6 +358,14 @@ export function TableSelectionBar({
   return <div className={cn('ds-selectbar', className)} {...props} />
 }
 
+export function TableSelectionPosition(
+  props: React.HTMLAttributes<HTMLDivElement>,
+) {
+  return (
+    <div {...props} className={cn('ds-selection-position', props.className)} />
+  )
+}
+
 /** What the last action from the selection bar changed, shown in the bar. */
 export function TableSelectionResult({
   icon,

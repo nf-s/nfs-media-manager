@@ -42,11 +42,11 @@ export function readLibraryPlaylistViewIds(
   const libraryScope = libraryOnly ? 'library' : query.libraryScope
   switch (library) {
     case 'albums':
-      return queryBrowseSelectionIds('album', { ...query, libraryScope }, limit)
+      return queryBrowseSelectionIds('album', query, limit, libraryOnly)
     case 'tracks':
       return queryBrowseSelectionIds('track', { ...query, libraryScope }, limit)
     case 'films':
-      return queryBrowseSelectionIds('film', { ...query, libraryScope }, limit)
+      return queryBrowseSelectionIds('film', query, limit, libraryOnly)
     case 'subscriptions':
     case 'mixes':
       return querySubscriptionSelectionIds({ ...query, libraryScope }, limit)

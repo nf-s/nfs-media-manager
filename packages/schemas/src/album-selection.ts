@@ -9,13 +9,17 @@ import {
   selectionQueryFields,
 } from './film-selection'
 
-export const AlbumSelectionQuerySchema = AlbumQuerySchema.extend({
-  ...selectionQueryFields,
-  sortBy: AlbumQuerySchema.shape.sortBy.default('dateAdded'),
-}).refine(
-  selectionProviderRequired,
-  'Choose a provider for legacy freshness sorting or filtering',
-)
+export const AlbumSelectionQuerySchema = AlbumQuerySchema.omit({
+  ratings: true,
+})
+  .extend({
+    ...selectionQueryFields,
+    sortBy: AlbumQuerySchema.shape.sortBy.default('dateAdded'),
+  })
+  .refine(
+    selectionProviderRequired,
+    'Choose a provider for legacy freshness sorting or filtering',
+  )
 export const AlbumSelectionItemSchema = AlbumListItemSchema.extend({
   ...selectionItemFields,
 })

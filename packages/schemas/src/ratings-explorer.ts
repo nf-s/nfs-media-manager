@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { BrowseFieldSchema } from './browse'
+import { BrowseFieldSchema, LibraryPlaylistViewSchema } from './browse'
 import { CreditSchema, DirectionSchema, MediaTypeSchema } from './common'
 
 const key = BrowseFieldSchema.shape.key
@@ -57,6 +57,11 @@ export type RatingsRange = z.infer<typeof range>
 export const RatingsSourcesRequestSchema = z
   .strictObject({
     library: MediaTypeSchema,
+    browse: LibraryPlaylistViewSchema.refine(
+      (params) => !Object.hasOwn(params, 'ratings'),
+      'Browse parameters cannot include Ratings settings',
+    ).optional(),
+    adjustedSort: z.boolean().optional(),
     search: z.string().trim().max(200).default(''),
     tag: z.string().trim().max(200).default(''),
     tagField: z.literal('artistTag').optional(),
@@ -107,12 +112,18 @@ export const RatingsSourcesRequestSchema = z
       })
   })
 export type RatingsSourcesRequest = z.infer<typeof RatingsSourcesRequestSchema>
+/** Settings carried by a ranked Album or Film Browse query and saved view. */
+export const RatingsBrowseConfigSchema = z.strictObject({
+  settings: RatingsSourcesRequestSchema.shape.settings,
+  scoredOnly: RatingsSourcesRequestSchema.shape.scoredOnly,
+  ranges: RatingsSourcesRequestSchema.shape.ranges,
+  adjustedSort: z.boolean().default(false),
+})
 export const RatingsRankingRequestSchema =
   RatingsSourcesRequestSchema.safeExtend({
     offset: integer.max(2_147_483_647).default(0),
     limit: z.number().int().min(1).max(100).default(40),
     sort: key.default('score'),
-    adjustedSort: z.boolean().optional(),
     direction: DirectionSchema.default('desc'),
   })
 export type RatingsRankingRequest = z.infer<typeof RatingsRankingRequestSchema>
@@ -207,6 +218,8 @@ export const RatingsRankingRowSchema = z.object({
   year: z.number().int().nullable(),
   score: adjusted,
   spread: z.number().nonnegative().nullable(),
+  rank: z.number().int().positive().nullable().optional(),
+  furthest: key.nullable().optional(),
   criticGap: z.number().nullable(),
   personalGap: z.number().nullable(),
   counted: integer,

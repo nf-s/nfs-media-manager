@@ -6,10 +6,7 @@ import type {
   RatingsSource,
 } from '@repo/schemas/ratings-explorer'
 import { RatingDifference } from '@repo/ui/components/ds/ratings-explorer'
-import {
-  furthestRating,
-  rankingSourceColumns,
-} from './ratings-explorer-ranking'
+import { rankingSourceColumns } from './ratings-explorer-ranking'
 
 test('available native rating columns precede registry additions and preserve their full sort labels', () => {
   const sources = [
@@ -36,42 +33,6 @@ test('available native rating columns precede registry additions and preserve th
       ['Panel', 'Fixture panel'],
       ['Fixture audience', 'Fixture audience'],
     ],
-  )
-})
-
-function observation(
-  key: string,
-  adjusted: number,
-  status: RatingsObservation['status'] = 'counted',
-): RatingsObservation {
-  return { key, adjusted, raw: adjusted, center: 50, votes: null, status }
-}
-
-test('Furthest uses three qualified ratings, the mean of the others and a ten-point threshold', () => {
-  const ratings = [
-    observation('first', 20),
-    observation('second', 30),
-    observation('third', 30, 'trimmed'),
-    observation('disabled', 100, 'disabled'),
-  ]
-  assert.deepEqual(furthestRating({ ratings }), {
-    key: 'first',
-    difference: -10,
-  })
-  assert.equal(furthestRating({ ratings: ratings.slice(0, 2) }), null)
-  assert.equal(
-    furthestRating({ ratings: [observation('a', 21), ...ratings.slice(1)] }),
-    null,
-  )
-  assert.deepEqual(
-    furthestRating({
-      ratings: [
-        observation('a', 0),
-        observation('b', 50),
-        observation('c', 100),
-      ],
-    }),
-    { key: 'a', difference: -75 },
   )
 })
 

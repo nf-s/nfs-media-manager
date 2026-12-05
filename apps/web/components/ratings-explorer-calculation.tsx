@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { X } from 'lucide-react'
 import type {
   RatingsRankingRequest,
@@ -23,6 +23,7 @@ import {
 } from '@repo/ui/components/ui/table'
 import { EMPTY_VALUE, formatCount } from '@repo/ui/lib/format'
 import { DetailLink } from './detail-link'
+import { useDetailInspector } from './detail-inspector-context'
 import { MediaInspector } from './media-inspector'
 import {
   combinationLabels,
@@ -103,15 +104,20 @@ export function RatingsCalculation({
   onClose: () => void
 }) {
   const inspector = useRef<HTMLElement>(null)
+  const details = useDetailInspector()
+  const [followingSource, setFollowingSource] = useState(false)
+  const viewingSource = followingSource && Boolean(details?.active)
   useEffect(() => {
+    if (viewingSource) return
     const previous = document.activeElement
     inspector.current?.focus({ preventScroll: true })
     return () => {
       if (previous instanceof HTMLElement && previous.isConnected)
         previous.focus({ preventScroll: true })
     }
-  }, [])
+  }, [viewingSource])
   useEffect(() => {
+    if (viewingSource) return
     function escape(event: KeyboardEvent) {
       if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault()
@@ -120,7 +126,7 @@ export function RatingsCalculation({
     }
     document.addEventListener('keydown', escape)
     return () => document.removeEventListener('keydown', escape)
-  }, [onClose])
+  }, [onClose, viewingSource])
   function follow(event: MouseEvent<HTMLAnchorElement>) {
     if (
       event.button === 0 &&
@@ -129,7 +135,7 @@ export function RatingsCalculation({
       !event.metaKey &&
       !event.altKey
     )
-      onClose()
+      setFollowingSource(true)
   }
   const fields = row.ratings.flatMap((observation) => {
     const source = sources.find((s) => s.key === observation.key)
@@ -154,6 +160,7 @@ export function RatingsCalculation({
       : [],
   )
   const shortfall = Math.max(0, settings.minSources - row.counted)
+  if (viewingSource) return null
   return (
     <>
       <div className="inspector-backdrop" onClick={onClose} />

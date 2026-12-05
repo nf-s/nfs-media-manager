@@ -1,10 +1,40 @@
-/* The ranking keeps its own scroll window below the scoring controls. */
-.ratings-panels {
-  max-height: 50%;
-  overflow: auto;
-  flex-shrink: 0;
+.ratings-controls,
+.ratings-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ds-3) var(--ds-5);
 }
-.ratings-views,
+.ratings-controls {
+  padding: var(--ds-3) var(--ds-gutter);
+  border-block: thin solid var(--ds-line-soft);
+}
+.ratings-legend {
+  font-size: var(--ds-text-xs);
+  color: var(--ds-ink-3);
+}
+.ratings-controls .ds-checkrow {
+  margin-inline-start: auto;
+}
+.ratings-phone-key {
+  display: none;
+}
+@media (max-width: 700px) {
+  .ratings-desktop-key {
+    display: none;
+  }
+  .ratings-phone-key {
+    display: block;
+  }
+  .ratings-controls .ds-checkrow {
+    margin-inline-start: 0;
+  }
+}
+@media (min-width: 701px) {
+  .sec-drawer.browse-drawer:has(.ratings-options) {
+    width: min(var(--ds-inspector), calc(100vw - var(--ds-3) * 2));
+  }
+}
 .ratings-options {
   padding: var(--ds-3) var(--ds-gutter);
 }
@@ -52,18 +82,6 @@
 .ratings-fields > .ratings-field {
   max-width: 100%;
   flex: 1 1 calc(var(--ds-9) * 5);
-}
-.ratings-key {
-  margin: 0;
-  padding: 0 var(--ds-gutter) var(--ds-4);
-}
-.ratings-page > .ds-toolbar {
-  flex-wrap: wrap;
-}
-.ratings-page > .ds-filterline {
-  flex-wrap: wrap;
-  max-height: 20%;
-  overflow: auto;
 }
 .ratings-sources {
   padding: 0 var(--ds-gutter) var(--ds-6);

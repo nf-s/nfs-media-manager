@@ -1,7 +1,10 @@
 import { expect, it, vi } from 'vitest'
 import type { MediaProviderPlugin } from '@repo/media-plugin-sdk'
 import { RatingsSourcesRequestSchema } from '@repo/schemas/ratings-explorer'
-import { ratingsPointLimit } from '@repo/schemas/ratings-charts'
+import {
+  ratingsPointGroupPageSize,
+  ratingsPointLimit,
+} from '@repo/schemas/ratings-charts'
 import { ratingsAgreement, ratingsCompare } from '@/services/ratings-charts'
 import { rankRatings } from '@/services/ratings-explorer'
 import { createTrackPerformanceFixture } from './fixtures/track-performance'
@@ -232,8 +235,9 @@ it('bounds agreement and compare at 12,000 dense film ratings', async () => {
   const agreement = await checkBudget('12k Film agreement', 1500, 1, () =>
     ratingsAgreement(base),
   )
+  const axes = { ...base, x: 'ratingRt', y: 'ratingMetascore' }
   const compare = await checkBudget('12k Film compare', 1500, 1, () =>
-    ratingsCompare({ ...base, x: 'ratingRt', y: 'ratingMetascore' }),
+    ratingsCompare(axes),
   )
   expect(agreement.total).toBe(12000)
   expect(compare.count).toBe(12000)
@@ -249,4 +253,28 @@ it('bounds agreement and compare at 12,000 dense film ratings', async () => {
   ).toBeCloseTo(compare.correlation ?? 0, 10)
   reportBytes('12k Film agreement', agreement, 20_000)
   reportBytes('12k Film compare', compare, 100_000)
+  const point = compare.points[0]
+  if (!point) throw new Error('Expected a plotted point')
+  expect(point.score).toEqual(expect.any(Number))
+  const expected = Array.from({ length: 12000 }, (_, i) => i + 1)
+    .filter((i) => i % 101 === point.xRaw)
+    .map((i) => 'dense-' + i)
+    .sort()
+  const group = await checkBudget('12k Film compare overlap', 1500, 1, () =>
+    ratingsCompare({
+      ...axes,
+      pointId: point.id,
+      pointOffset: ratingsPointGroupPageSize,
+    }),
+  )
+  expect(group.pointGroup?.total).toBe(expected.length)
+  expect(group.pointGroup?.rows.map(({ id }) => id)).toEqual(
+    expected.slice(ratingsPointGroupPageSize, 2 * ratingsPointGroupPageSize),
+  )
+  expect(
+    group.pointGroup?.rows.some(
+      ({ id }) => !compare.points.some((point) => point.id === id),
+    ),
+  ).toBe(true)
+  reportBytes('12k Film compare overlap', group, 100_000)
 })

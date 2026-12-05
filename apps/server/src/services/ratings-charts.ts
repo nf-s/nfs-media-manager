@@ -2,6 +2,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import {
   RatingsAgreementPageSchema,
   RatingsComparePageSchema,
+  ratingsPointGroupPageSize,
   ratingsPointLimit,
   type RatingsCompareRequest,
 } from '@repo/schemas/ratings-charts'
@@ -10,21 +11,15 @@ import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import {
   attachRatingsCoverage,
-  histogramDimensions,
+  furthestRatingSource,
+  ratingsBrowse,
+  ratingsChartItems,
+  ratingsChartRequest,
   ratingsLibraryStats,
   rankingSources,
   scoringCtes,
-  selectedRanges,
   type Source,
 } from './ratings-explorer'
-
-function chartFilter(request: RatingsSourcesRequest, sources: Source[]) {
-  if (!request.ranges.length) return sql``
-  const predicates = selectedRanges(request, histogramDimensions(sources)).map(
-    ({ bucket, first, last }) => sql`${bucket} between ${first} and ${last}`,
-  )
-  return sql`where ${sql.join(predicates, sql` and `)}`
-}
 
 // Use the same eligibility rule in pair cells, bias measures, and source
 // axes. A zero scoring weight omits a source from the combined score only.
@@ -40,21 +35,30 @@ function pearson(x: SQL, y: SQL) {
     then greatest(-1, least(1, ${r})) end`
 }
 
-function leaderList(value: SQL, order: SQL, filter = sql`true`) {
+function leaderList(
+  value: SQL,
+  order: SQL,
+  filter = sql`true`,
+  furthest?: SQL,
+) {
   return sql`(select coalesce(jsonb_agg(to_jsonb(l) order by l.value ${order}, l.id), '[]'::jsonb)
-    from (select id, title, score, ${value} as value from items
+    from (select id, title, score, ${value} as value
+      ${furthest ? sql`, ${furthest} as furthest` : sql``} from items
       where ${value} is not null and ${filter} order by value ${order}, id limit 8) l)`
 }
 
-export async function ratingsAgreement(request: RatingsSourcesRequest) {
+export async function ratingsAgreement(input: RatingsSourcesRequest) {
+  const request = ratingsChartRequest(input)
   const sources = await rankingSources(request)
+  const browse = await ratingsBrowse(request, sources)
   const keys = sql`${sql.param(sources.map((s) => s.key))}::text[]`
   const scale = sql`${sql.param(sources.map((s) => s.scale))}::numeric[]`
   const publicSources = sql`${sql.param(sources.map((s) => s.group !== 'personal'))}::boolean[]`
   const result =
-    await db.execute(sql`with ${scoringCtes(request, sources)}, items as materialized (
+    await db.execute(sql`with ${scoringCtes(request, sources, browse)}, chart_items as (${ratingsChartItems(request, sources, browse)}),
+  items as materialized (
     select id, title, score, spread, critic_gap, mine - score as personal_gap,
-      counted, raw, adjusted, statuses from matching ${chartFilter(request, sources)}
+      counted, raw, adjusted, statuses from chart_items
   ), pairs as (
     select left_rating.pos as a, right_rating.pos as b, count(*)::int as count,
       ${pearson(sql`left_rating.value`, sql`right_rating.value`)} as correlation
@@ -92,7 +96,7 @@ export async function ratingsAgreement(request: RatingsSourcesRequest) {
     (select coalesce(jsonb_agg(jsonb_build_object('key', key, 'items', coalesce(bias.items, 0),
       'runs', runs, 'strays', strays, 'furthest', furthest) order by registry.pos), '[]'::jsonb)
       from unnest(${keys}) with ordinality as registry(key,pos) left join bias using(pos)) as bias,
-    jsonb_build_object('divided', ${leaderList(sql`spread`, sql`desc`, sql`counted >= 3`)},
+    jsonb_build_object('divided', ${leaderList(sql`spread`, sql`desc`, sql`counted >= 3`, browse ? furthestRatingSource(sources) : undefined)},
       'criticsHigher', ${leaderList(sql`critic_gap`, sql`desc`)},
       'audiencesHigher', ${leaderList(sql`critic_gap`, sql`asc`)},
       'personalHigher', ${leaderList(sql`personal_gap`, sql`desc`)},
@@ -137,8 +141,20 @@ function pointList(order: SQL, limit: number) {
     from (select points.*, ${order} as ordinal from points order by ordinal, id limit ${limit}) p)`
 }
 
-export async function ratingsCompare(request: RatingsCompareRequest) {
+function comparePointGroup(pointId: string, offset: number) {
+  return sql`(with overlapping as materialized (
+    select * from points where (x, y) = (select x, y from points where id = ${pointId})
+  ) select jsonb_build_object(
+    'total', (select count(*)::int from overlapping),
+    'rows', (select coalesce(jsonb_agg(to_jsonb(evidence) order by id), '[]'::jsonb)
+      from (select * from overlapping order by id limit ${ratingsPointGroupPageSize} offset ${offset}) evidence)
+  ))`
+}
+
+export async function ratingsCompare(input: RatingsCompareRequest) {
+  const request = ratingsChartRequest(input)
   const sources = await rankingSources(request)
+  const browse = await ratingsBrowse(request, sources)
   const x =
     request.x ??
     sources.find((s) => s.group === 'audience')?.key ??
@@ -152,10 +168,15 @@ export async function ratingsCompare(request: RatingsCompareRequest) {
   const across = axis(x, sources)
   const up = axis(y, sources)
   const bothRated = across.rated && up.rated
+  const pointGroup =
+    request.pointId === undefined
+      ? sql``
+      : sql`, ${comparePointGroup(request.pointId, request.pointOffset ?? 0)} as "pointGroup"`
   const result =
-    await db.execute(sql`with ${scoringCtes(request, sources)}, axes as materialized (
-    select id, title, year, ${across.value} as x, ${up.value} as y,
-      ${across.raw} as "xRaw", ${up.raw} as "yRaw" from matching ${chartFilter(request, sources)}
+    await db.execute(sql`with ${scoringCtes(request, sources, browse)}, chart_items as (${ratingsChartItems(request, sources, browse)}),
+  axes as materialized (
+    select id, title, year, score, ${across.value} as x, ${up.value} as y,
+      ${across.raw} as "xRaw", ${up.raw} as "yRaw" from chart_items
   ), points as materialized (select * from axes where x is not null and y is not null),
   stats as (select (select count(*)::int from axes) as total, count(*)::int as count,
     ${pearson(sql`x`, sql`y`)} as correlation,
@@ -164,7 +185,7 @@ export async function ratingsCompare(request: RatingsCompareRequest) {
     ${pointList(sql`md5(id)`, ratingsPointLimit)} as points,
     ${bothRated ? pointList(sql`x - y`, 8) : sql`'[]'::jsonb`} as "yHigher",
     ${bothRated ? pointList(sql`y - x`, 8) : sql`'[]'::jsonb`} as "xHigher" from points)
-    select stats.*, library.* from stats cross join (${ratingsLibraryStats(sources)}) library`)
+    select stats.*, library.* ${pointGroup} from stats cross join (${ratingsLibraryStats(sources)}) library`)
   const row = result.rows[0]
   return RatingsComparePageSchema.parse({
     ...row,

@@ -85,14 +85,18 @@ export function FilterPanelSection({
   )
 }
 
-function FilterDialog({
+export function FilterDialog({
   id,
   open,
+  title = 'Filters and view',
+  closeLabel = 'Close filters',
   children,
   onClose,
 }: {
   id: string
   open: boolean
+  title?: string
+  closeLabel?: string
   children: ReactNode
   onClose: () => void
 }) {
@@ -131,13 +135,13 @@ function FilterDialog({
       <div className="ds-inspector">
         <div className="ds-inspector-bar">
           <h2 id={titleId} className="browse-drawer-title">
-            Filters and view
+            {title}
           </h2>
           <Button
             type="button"
             variant="ghost"
             icon
-            aria-label="Close filters"
+            aria-label={closeLabel}
             onClick={onClose}
           >
             <X className="ds-i" aria-hidden />

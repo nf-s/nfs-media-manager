@@ -53,8 +53,19 @@ type VirtualBrowseOptions = {
 /** The parameters of a Browse count: the page's, less order and paging. */
 function browseCountParams(params: URLSearchParams) {
   const countParams = new URLSearchParams(params)
-  for (const key of ['sortBy', 'direction', 'listeningSort', 'page', 'size'])
-    countParams.delete(key)
+  countParams.delete('page')
+  countParams.delete('size')
+  // Membership in the top N depends on which items come first.
+  if (
+    !(
+      params.has('ratings') &&
+      params.has('limitResults') &&
+      params.has('libraryOnly')
+    )
+  ) {
+    for (const key of ['sortBy', 'direction', 'listeningSort'])
+      countParams.delete(key)
+  }
   countParams.sort()
   return countParams
 }
@@ -137,7 +148,8 @@ export function useInLibraryBrowseCount({
   const scope = params.get('libraryScope') ?? 'library'
   const outside = scope === 'outside'
   const scoped = scope !== 'library' && !outside
-  params.set('libraryScope', 'library')
+  if (params.has('ratings')) params.set('libraryOnly', 'true')
+  else params.set('libraryScope', 'library')
   const countOptions = browseCountOptions({ ...options, params })
   const count = useQuery({
     ...countOptions,
@@ -265,6 +277,7 @@ function useBrowsePages<Item extends z.ZodTypeAny>(
     }),
     /** The count without the page's filters, for `12 of 128`. */
     unfilteredTotal: count.data?.unfilteredCount,
+    unscored: count.data?.unscored,
     countError:
       !count.isFetching &&
       ((!rows.hasTotal && count.isError) ||

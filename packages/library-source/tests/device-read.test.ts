@@ -67,6 +67,30 @@ describe('a store that cannot answer', () => {
 
 const allTime = encodeURIComponent(JSON.stringify({ kind: 'all' }))
 
+it('lets the API provide Ratings rows and counts even with an ordinary Browse sort', async () => {
+  const device = await open()
+  for (const path of [
+    'albums',
+    'albums/browse-page',
+    'albums/browse-count',
+    'films',
+    'films/browse-page',
+    'films/browse-count',
+    `albums/listening-histogram?period=${allTime}`,
+  ]) {
+    const [route, query] = path.split('?')
+    const params = new URLSearchParams(query)
+    params.set('ratings', '{}')
+    params.set('sortBy', 'title')
+    const request = resolveLibraryRead(`/api/v1/${route}?${params}`)
+    expect(request, path).toBeDefined()
+    if (request === undefined) continue
+    expect(reason(await read(device.source, request)), path).toBe(
+      'unimplemented-field',
+    )
+  }
+})
+
 /** Every read with a text parameter, as the web client asks for it. */
 const nulPaths = [
   'tracks?q=hum%00',

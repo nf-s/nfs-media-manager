@@ -1,13 +1,17 @@
 import { expect, test } from '@playwright/test'
-import { RatingsRankingPageSchema } from '@repo/schemas/ratings-explorer'
+import { BrowsePageSliceSchema } from '@repo/schemas/browse'
+import { AlbumListItemSchema } from '@repo/schemas/media'
 import { PlaybackSyncInputSchema } from '@repo/schemas/playback'
 import { albumSpotifyUri } from '../utils/album-links'
 import { webOrigin } from './preview'
 
 test('album ranking keeps the identity visible and uses page evidence and playback data', async ({
   page,
+  isMobile,
 }) => {
+  if (!isMobile) await page.setViewportSize({ width: 1_000, height: 800 })
   const reads: string[] = []
+  const details: string[] = []
   let connected = false
   await page.addInitScript(() => {
     class FixturePlayer {
@@ -97,29 +101,45 @@ test('album ranking keeps the identity visible and uses page evidence and playba
     else await route.fulfill({ status: 204 })
   })
   page.on('request', (r) => {
-    const path = new URL(r.url()).pathname
+    const { pathname: path, searchParams } = new URL(r.url())
     if (
-      path.startsWith('/api/v1/ratings/') ||
-      /^\/api\/v1\/(albums|artists)\/[^/]+/.test(path)
+      path === '/api/v1/ratings/calculation' ||
+      (path === '/api/v1/albums/browse-page' && searchParams.has('ratings'))
     )
       reads.push(path)
+    if (
+      /^\/api\/v1\/albums\/[^/]+$/.test(path) &&
+      !/\/(browse-page|browse-count|fields)$/.test(path)
+    )
+      details.push(path)
   })
   const [response] = await Promise.all([
-    page.waitForResponse((r) => r.url().endsWith('/api/v1/ratings/ranking')),
+    page.waitForResponse((r) => {
+      const url = new URL(r.url())
+      return (
+        url.pathname === '/api/v1/albums/browse-page' &&
+        url.searchParams.has('ratings')
+      )
+    }),
     page.goto('/albums/ratings'),
   ])
-  const pageData = RatingsRankingPageSchema.parse((await response.json()).data)
-  const album = pageData.rows.find(
-    (row) => row.album && albumSpotifyUri(row.album),
+  expect(response.ok()).toBe(true)
+  const pageData = BrowsePageSliceSchema(AlbumListItemSchema).parse(
+    (await response.json()).data,
   )
-  if (!album?.album) throw new Error('Expected a rated, playable preview album')
-  const expectedUri = albumSpotifyUri(album.album)
-  const table = page.getByRole('table', { name: 'Album rankings' })
+  const album = pageData.items.find(
+    (row) => row.ratings && albumSpotifyUri(row),
+  )
+  if (!album) throw new Error('Expected a rated, playable preview album')
+  const expectedUri = albumSpotifyUri(album)
+  const table = page
+    .getByRole('region', { name: 'albums table' })
+    .getByRole('table')
   const row = table
     .getByRole('row')
     .filter({ has: page.getByRole('link', { name: album.title, exact: true }) })
     .first()
-  const identity = row.getByRole('cell').first()
+  const identity = row.getByRole('cell').nth(1)
   const play = row.getByRole('button', {
     name: 'Play ' + album.title,
   })
@@ -130,7 +150,7 @@ test('album ranking keeps the identity visible and uses page evidence and playba
   await expect(play).toBeDisabled()
   await expect(queue).toBeDisabled()
   await expect(identity.locator('.ds-thumb')).toBeVisible()
-  expect(await identity.locator('a').count()).toBeGreaterThanOrEqual(3)
+  expect(await identity.locator('a').count()).toBe(2)
   const initial = await identity.boundingBox()
   await table.evaluate((t) => t.parentElement?.scrollTo({ left: 400 }))
   await expect
@@ -147,7 +167,8 @@ test('album ranking keeps the identity visible and uses page evidence and playba
     page.getByLabel('Rating calculation', { exact: true }),
   ).toBeVisible()
   await page.getByRole('button', { name: 'Close calculation' }).click()
-  expect(reads).toEqual(['/api/v1/ratings/ranking'])
+  expect(reads).toEqual(['/api/v1/albums/browse-page'])
+  expect(details).toEqual([])
 
   connected = true
   await page.reload()
@@ -158,11 +179,14 @@ test('album ranking keeps the identity visible and uses page evidence and playba
   await expect.poll(() => queued.has(expectedUri ?? '')).toBe(true)
   await play.click()
   await expect.poll(() => played).toEqual([expectedUri])
-  expect(reads).toEqual(['/api/v1/ratings/ranking', '/api/v1/ratings/ranking'])
+  expect(reads).toEqual([
+    '/api/v1/albums/browse-page',
+    '/api/v1/albums/browse-page',
+  ])
 
   await identity.getByRole('link', { name: album.title, exact: true }).click()
   await expect
-    .poll(() => reads.some((path) => path === '/api/v1/albums/' + album.id))
+    .poll(() => details.some((path) => path === '/api/v1/albums/' + album.id))
     .toBe(true)
   expect(new URL(page.url()).origin).toBe(webOrigin)
 })

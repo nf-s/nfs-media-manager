@@ -10,6 +10,10 @@ import { EntityRelationshipSourceSchema } from './entity-relationships'
 import { TrackListItemSchema } from './tracks'
 import { JobStatusSchema } from './job'
 import {
+  RatingsRankingRowSchema,
+  RatingsBrowseConfigSchema,
+} from './ratings-explorer'
+import {
   ListeningFilterParamSchema,
   ListeningHistogramPeriodParamSchema,
   ListeningPeriodParamSchema,
@@ -35,6 +39,7 @@ import {
   PlaylistMembershipSchema,
   ProviderReferenceSchema,
   ProviderReferenceOverrideSchema,
+  readJsonQuery,
   TagSchema,
 } from './common'
 
@@ -84,6 +89,11 @@ export const FilmFilterOptionSchema = FilmBrowseFilterSchema.extend({
   subtags: z.number().int().positive().optional(),
 })
 
+const RatingsBrowseParamSchema = z.preprocess(
+  readJsonQuery,
+  RatingsBrowseConfigSchema.optional(),
+)
+
 export const AlbumQuerySchema = PaginationQuerySchema.extend({
   ...CatalogScopeQuerySchema.shape,
   ...BrowseEligibilityQuerySchema.shape,
@@ -96,6 +106,7 @@ export const AlbumQuerySchema = PaginationQuerySchema.extend({
   tag: z.string().optional(),
   filters: AlbumBrowseFiltersParamSchema,
   ranges: BrowseRangesParamSchema,
+  ratings: RatingsBrowseParamSchema,
   /** Where Tags filters and the Tags sort read tags; Auto when left out. */
   tagLevels: TagLevelsParamSchema,
   listening: ListeningFilterParamSchema,
@@ -124,6 +135,7 @@ export const FilmQuerySchema = PaginationQuerySchema.extend({
   sourceKind: z.string().optional(),
   filters: FilmBrowseFiltersParamSchema,
   ranges: BrowseRangesParamSchema,
+  ratings: RatingsBrowseParamSchema,
   listening: ListeningFilterParamSchema.refine(
     (value) => value === undefined,
     'Listening controls are only available for albums',
@@ -135,6 +147,12 @@ export const FilmQuerySchema = PaginationQuerySchema.extend({
   sortBy: FilmSortSchema.default('releaseDate'),
   direction: DirectionSchema.default('desc'),
 })
+
+const libraryCountScope = { libraryOnly: z.literal('true').optional() }
+export const AlbumBrowseCountQuerySchema =
+  AlbumQuerySchema.extend(libraryCountScope)
+export const FilmBrowseCountQuerySchema =
+  FilmQuerySchema.extend(libraryCountScope)
 
 const MediaBaseSchema = z.object({
   inLibrary: z.boolean().optional(),
@@ -164,6 +182,7 @@ export const AlbumTrackEntrySchema = z.object({
 
 export const AlbumListItemSchema = MediaBaseSchema.extend({
   mediaType: z.literal('album'),
+  ratings: RatingsRankingRowSchema.optional(),
   sourceArtistCredits: MusicBrainzCoreSeriesCreditsSchema.optional(),
   artistTags: z.array(z.string()).default([]),
   listeningScrobbles: z.number().int().nonnegative().optional(),
@@ -205,6 +224,7 @@ export const AlbumDetailSchema = AlbumListItemSchema.extend({
 
 export const FilmListItemSchema = MediaBaseSchema.extend({
   mediaType: z.literal('film'),
+  ratings: RatingsRankingRowSchema.optional(),
   dateAdded: z.string().optional(),
   dateAddedSource: z.string().optional(),
   runtimeMinutes: z.number().int().nonnegative().nullable(),

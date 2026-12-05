@@ -1,10 +1,8 @@
 'use client'
 
-import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type {
   RatingsRange,
-  RatingsSource,
   RatingsSourcesPage,
   RatingsSourcesRequest,
 } from '@repo/schemas/ratings-explorer'
@@ -38,12 +36,10 @@ function value(n?: number | null) {
 export function RatingsSources({
   request,
   ready,
-  onSources,
   onSelect,
 }: {
   request: RatingsSourcesRequest
   ready: boolean
-  onSources: (sources: RatingsSource[]) => void
   onSelect: (dimension: string, selection?: RatingSelection) => void
 }) {
   const { apiBaseUrl } = useConfig()
@@ -55,9 +51,6 @@ export function RatingsSources({
     retry: false,
   })
   const page = query.data
-  useEffect(() => {
-    if (page) onSources(page.sources)
-  }, [page, onSources])
   const library = request.library
   function distribution(hist: Distribution) {
     const { dimension, bins } = hist

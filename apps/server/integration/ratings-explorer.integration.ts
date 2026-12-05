@@ -14,8 +14,11 @@ import { env } from '@/env'
 import * as schema from '@/schemas/db'
 import {
   rankRatings,
+  ratingsBrowseMembership,
+  ratingsBrowseResults,
   summarizeRatingsSources,
 } from '@/services/ratings-explorer'
+import { ratingsAgreement, ratingsCompare } from '@/services/ratings-charts'
 
 const name = 'ratings_explorer_' + randomUUID().replaceAll('-', '')
 const connection = {
@@ -467,6 +470,192 @@ it('keeps legal zeros and ties, rejects malformed data and distinguishes missing
 })
 
 const libraries: RatingsRankingRequest['library'][] = ['album', 'film']
+it('keeps Film Browse filters, ranking, range selection and charts on the same matching IDs', async () => {
+  for (const [id, imdb, rt] of [
+    ['alpha', 4, 40],
+    ['beta', 5, 50],
+    ['gamma', 6, 60],
+    ['omega', 8, 80],
+  ]) {
+    await film(String(id), {
+      ratingImdbValue: imdb,
+      ratingImdbVotes: 20,
+      ratingRt: rt,
+    })
+  }
+  await pool.query(`
+    insert into film (media_item_id, watched) select id, true from media_item;
+    update media_item set title = 'Shared ' || id,
+      release_date = case id when 'gamma' then '2020-01-01'::date else '2021-01-01'::date end;
+    insert into tag (id,media_type,name,kind) values ('genre','film','Fixture Drama','genre');
+    insert into media_item_tag (media_item_id,tag_id)
+      select id, 'genre' from media_item where id <> 'omega'
+  `)
+  const full = await page({ browse: {}, sort: 'position', direction: 'asc' })
+  expect(full.rows.map(({ id, rank }) => [id, rank])).toEqual([
+    ['omega', 1],
+    ['gamma', 2],
+    ['beta', 3],
+    ['alpha', 4],
+  ])
+  const request = RatingsRankingRequestSchema.parse({
+    library: 'film',
+    browse: {
+      q: 'shared',
+      filters: JSON.stringify([
+        { field: 'genre', value: 'Fixture Drama', mode: 'required' },
+      ]),
+      ranges: JSON.stringify([{ field: 'ratingImdbValue', min: 5 }]),
+      limitResults: '1',
+      sortBy: 'releaseDate',
+      direction: 'asc',
+    },
+    sort: 'releaseDate',
+    direction: 'asc',
+  })
+  const filtered = await ratingsBrowseResults(request, { offset: 0, limit: 1 })
+  expect(filtered).toMatchObject({
+    libraryTotal: 4,
+    total: 1,
+    ids: ['gamma'],
+    rows: [full.rows[1]],
+  })
+  expect(
+    await ratingsBrowseResults(request, {
+      offset: 0,
+      limit: 2,
+      positions: [1, 0, 0],
+      idsOnly: true,
+    }),
+  ).toMatchObject({ total: 1, ids: ['gamma'], positions: [0], rows: [] })
+  expect(
+    await ratingsBrowseResults(request, {
+      offset: 1,
+      limit: 3,
+      idsOnly: true,
+    }),
+  ).toMatchObject({ total: 1, ids: [] })
+  expect(await summarizeRatingsSources(request)).toMatchObject({
+    total: 1,
+    libraryTotal: 4,
+  })
+  expect(await ratingsAgreement(request)).toMatchObject({
+    total: 1,
+    libraryTotal: 4,
+    pairs: [{ x: 'ratingImdbValue', y: 'ratingRt', count: 1 }],
+  })
+  expect(
+    await ratingsCompare({ ...request, x: 'score', y: 'year' }),
+  ).toMatchObject({
+    total: 1,
+    count: 1,
+    points: [{ id: 'gamma', x: full.rows[1]?.score, y: 2020 }],
+  })
+  expect((await rankRatings(request, 'omega')).rows[0]).toMatchObject({
+    id: 'omega',
+    score: full.rows[0]?.score,
+  })
+  expect(
+    (await database.execute(await ratingsBrowseMembership(request))).rows,
+  ).toEqual([{ id: 'gamma' }])
+})
+
+it('keeps Album scoring scope, explicit positions, furthest sources and member-only actions consistent', async () => {
+  await pool.query(`
+    insert into media_item (id,slug,title,media_type,in_library,metadata) values
+      ('parent','parent','Parent','album',true,'{"browse":{"ratingDiscogsValue":2,"ratingDiscogsVotes":20,"ratingMetacriticValue":90,"ratingMetacriticVotes":20,"plugin.fixture.score":45}}'),
+      ('edition','edition','Edition','album',true,'{"browse":{"ratingDiscogsValue":4,"ratingDiscogsVotes":20,"ratingMetacriticValue":45,"ratingMetacriticVotes":20}}'),
+      ('outside','outside','Outside','album',false,'{"browse":{"ratingDiscogsValue":3,"ratingDiscogsVotes":20,"ratingMetacriticValue":55,"ratingMetacriticVotes":20}}'),
+      ('archived','archived','Archived','album',true,'{"legacyHidden":true,"browse":{"ratingDiscogsValue":5,"ratingDiscogsVotes":20}}');
+    insert into album (media_item_id) select id from media_item where id <> 'edition';
+    insert into album (media_item_id, edition_of_id) values ('edition','parent');
+  `)
+  const makeRequest = (browse: Record<string, string>) =>
+    RatingsRankingRequestSchema.parse({
+      library: 'album',
+      scoredOnly: false,
+      sort: 'ratingDiscogsValue',
+      direction: 'desc',
+      browse,
+    })
+  const base = await rankRatings(makeRequest({}))
+  expect(base).toMatchObject({
+    libraryTotal: 1,
+    total: 1,
+    rows: [{ id: 'parent', score: 50 }],
+  })
+  const all = makeRequest({
+    libraryScope: 'all',
+    includeArchived: 'true',
+    editions: 'true',
+    limitResults: '3',
+  })
+  const ordering = await ratingsBrowseResults(all, { offset: 0, limit: 4 })
+  expect(ordering).toMatchObject({
+    libraryTotal: 4,
+    total: 3,
+    ids: ['archived', 'edition', 'outside'],
+  })
+  expect(
+    await ratingsBrowseResults(all, {
+      offset: 0,
+      limit: 4,
+      idsOnly: true,
+      libraryOnly: true,
+    }),
+  ).toMatchObject({
+    total: 3,
+    ids: ['archived', 'edition'],
+  })
+  expect(
+    await ratingsBrowseResults(all, {
+      offset: 0,
+      limit: 4,
+      idsOnly: true,
+      positions: [3, 2, 1],
+      libraryOnly: true,
+    }),
+  ).toMatchObject({ ids: ['edition'], positions: [1] })
+  const furthest = await rankRatings({
+    ...all,
+    browse: { ...all.browse, limitResults: '4' },
+    sort: 'furthest',
+    direction: 'asc',
+  })
+  expect(furthest.rows[0]).toMatchObject({
+    id: 'parent',
+    furthest: 'ratingDiscogsValue',
+  })
+  expect(
+    await ratingsAgreement({
+      ...all,
+      browse: { ...all.browse, limitResults: '4' },
+    }),
+  ).toMatchObject({
+    lists: { divided: [{ id: 'parent', furthest: 'ratingDiscogsValue' }] },
+  })
+  expect(
+    await ratingsBrowseResults(all, {
+      offset: 0,
+      limit: 0,
+      idsOnly: true,
+      libraryOnly: true,
+    }),
+  ).toMatchObject({ total: 3, memberTotal: 2, ids: [] })
+  expect((await rankRatings(all, 'outside')).rows[0]).toMatchObject({
+    id: 'outside',
+    score: ordering.rows[2]?.score,
+  })
+  expect(
+    (await rankRatings(makeRequest({ libraryScope: 'outside' }), 'outside'))
+      .rows[0],
+  ).toMatchObject({
+    id: 'outside',
+    score: 50,
+  })
+  expect((await rankRatings(makeRequest({}), 'outside')).rows).toEqual([])
+})
+
 it.each(libraries)(
   'excludes vote placeholders from the %s population while retaining vote evidence',
   async (library) => {

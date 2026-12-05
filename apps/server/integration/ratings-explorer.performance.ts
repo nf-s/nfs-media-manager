@@ -82,7 +82,8 @@ async function measureExactCount(page: RatingsRankingPage) {
 }
 
 it('bounds the ranking page at two film library sizes and after a rating edit', async () => {
-  const { rankRatings } = await import('@/services/ratings-explorer')
+  const { rankRatings, ratingsBrowseResults } =
+    await import('@/services/ratings-explorer')
   const request = RatingsRankingRequestSchema.parse({
     library: 'film',
     limit: 40,
@@ -147,6 +148,37 @@ it('bounds the ranking page at two film library sizes and after a rating edit', 
     })
     sourcesSizes.push(sources.bytes)
     if (count === 12000) {
+      const browse = { ...request, browse: {} }
+      const rankedPage = await checkBudget(
+        'Dense film Browse ranking and reference position',
+        1000 + request.limit * 8,
+        1,
+        async () => {
+          const start = performance.now()
+          const page = await ratingsBrowseResults(browse, request)
+          process.stdout.write(
+            `Film Browse ranking: ${Buffer.byteLength(JSON.stringify(page.rows))} row bytes, ${(performance.now() - start).toFixed(1)} ms to service rows including exact total\n`,
+          )
+          return page
+        },
+      )
+      expect(rankedPage.total).toBe(count)
+      expect(rankedPage.ids).toEqual(result.rows.map(({ id }) => id))
+      expect(rankedPage.rows.map(({ rank }) => rank)).toEqual(
+        Array.from({ length: request.limit }, (_, index) => index + 1),
+      )
+      const idsOnly = await checkBudget(
+        'Dense film Browse ranked selection',
+        1000,
+        1,
+        () =>
+          ratingsBrowseResults(browse, {
+            ...request,
+            idsOnly: true,
+          }),
+      )
+      expect(idsOnly.ids).toEqual(rankedPage.ids)
+      expect(idsOnly.rows).toEqual([])
       // Searching also scans 165 credit blocks for director names.
       const filters = {
         ...requestSources,

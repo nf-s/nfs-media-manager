@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
 import {
   hashKey,
   keepPreviousData,
@@ -12,6 +12,7 @@ import type {
   RatingsComparePage,
   RatingsComparePoint,
 } from '@repo/schemas/ratings-charts'
+import { ratingsPointGroupPageSize } from '@repo/schemas/ratings-charts'
 import type {
   RatingsSourcesRequest,
   RatingsSource,
@@ -48,6 +49,9 @@ import {
   type ChartAxes,
 } from '@/utils/ratings-explorer-charts-api'
 import { useConfig } from './providers'
+import { DetailLink } from './detail-link'
+import { useDetailInspector } from './detail-inspector-context'
+import { Info } from 'lucide-react'
 import { RatingsCalculation, nativeScore } from './ratings-explorer-calculation'
 import { normalizationLabels } from './ratings-explorer-scoring'
 import { ReadButton } from './read-button'
@@ -82,7 +86,12 @@ function EvidenceTable({
   aside?: ReactNode
   library: RatingsSourcesRequest['library']
   columns: string[]
-  rows: { id: string; title: string; values: ReactNode[] }[]
+  rows: {
+    id: string
+    title: string
+    values: ReactNode[]
+    score: number | null
+  }[]
   onOpen: OpenItem
 }) {
   return (
@@ -97,33 +106,42 @@ function EvidenceTable({
                 {c}
               </TableHead>
             ))}
+            <TableHead align="end">Score</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {rows.map((row) => (
-            <TableRow key={row.id} onClick={() => onOpen(row.id)}>
+            <TableRow key={row.id}>
               <TableCell>
-                <Button
-                  variant="link"
+                <DetailLink
+                  kind={library}
+                  id={row.id}
                   className="ds-cell-title"
                   title={row.title}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    onOpen(row.id)
-                  }}
                 >
                   {row.title}
-                </Button>
+                </DetailLink>
               </TableCell>
               {row.values.map((value, i) => (
                 <TableCell key={i} align="end">
                   {value}
                 </TableCell>
               ))}
+              <TableCell align="end">
+                <Button
+                  variant="link"
+                  size="xs"
+                  onClick={() => onOpen(row.id)}
+                  aria-label={'Rating calculation for ' + row.title}
+                >
+                  {row.score === null ? EMPTY_VALUE : Math.round(row.score)}
+                  <Info className="ds-i" data-size="sm" aria-hidden />
+                </Button>
+              </TableCell>
             </TableRow>
           ))}
           {!rows.length && (
-            <TableState colSpan={columns.length + 1}>
+            <TableState colSpan={columns.length + 2}>
               No items have both.
             </TableState>
           )}
@@ -142,21 +160,21 @@ const agreementLists: {
 }[] = [
   {
     key: 'divided',
-    title: 'Most divided',
+    title: 'Largest disagreements',
     note: 'Largest spread among items with three or more counted ratings.',
     sort: 'spread',
     direction: 'desc',
   },
   {
     key: 'criticsHigher',
-    title: 'Critics above audiences',
+    title: 'Critics rate higher',
     note: 'Critics’ average minus audiences’ average.',
     sort: 'criticGap',
     direction: 'desc',
   },
   {
     key: 'audiencesHigher',
-    title: 'Audiences above critics',
+    title: 'Audiences rate higher',
     note: 'The same gap, from the other end.',
     sort: 'criticGap',
     direction: 'asc',
@@ -290,16 +308,29 @@ function Agreement({
               title={list.title}
               note={list.note}
               library={library}
-              columns={[list.sort === 'spread' ? 'Spread' : 'Gap', 'Score']}
-              rows={page.lists[list.key].map((row) => ({
-                ...row,
-                values: [
-                  list.sort === 'spread'
-                    ? Math.round(row.value)
-                    : signed(row.value),
-                  row.score === null ? EMPTY_VALUE : Math.round(row.score),
-                ],
-              }))}
+              columns={
+                list.sort === 'spread' ? ['Spread', 'Furthest'] : ['Gap']
+              }
+              rows={page.lists[list.key].map((row) => {
+                const furthest = page.sources.find(
+                  (source) => source.key === row.furthest,
+                )
+                return {
+                  ...row,
+                  values: [
+                    list.sort === 'spread'
+                      ? Math.round(row.value)
+                      : signed(row.value),
+                    ...(list.sort === 'spread'
+                      ? [
+                          furthest
+                            ? shortSource(furthest, library)
+                            : EMPTY_VALUE,
+                        ]
+                      : []),
+                  ],
+                }
+              })}
               aside={
                 <Button
                   size="xs"
@@ -353,6 +384,28 @@ function Compare({
   onOpen: OpenItem
 }) {
   const [selected, setSelected] = useState<string | null>(null)
+  const [pointOffset, setPointOffset] = useState(0)
+  const inspector = useDetailInspector()
+  const { apiBaseUrl } = useConfig()
+  const groupRequest = {
+    ...request,
+    x: page.x,
+    y: page.y,
+    pointId: selected ?? undefined,
+    pointOffset,
+  }
+  const sampled = page.count > page.points.length
+  const groupQuery = useQuery({
+    queryKey: [
+      request.library + 's',
+      'ratings-explorer',
+      'compare-point',
+      groupRequest,
+    ],
+    queryFn: ({ signal }) => fetchCompare(apiBaseUrl, groupRequest, signal),
+    enabled: sampled && selected !== null && !pending,
+    ...clientQueryDefaults,
+  })
   const compareAction = useResultAction('Ratings view-compare')
   const options: RatingAxis[] = [
     { key: 'score', label: 'Score' },
@@ -378,6 +431,38 @@ function Compare({
     (axis) => axis.key !== 'year' && axis.key !== 'spread',
   )
   const picked = page.points.find((point) => point.id === selected)
+  const overlapping = sampled
+    ? (groupQuery.data?.pointGroup?.rows ?? [])
+    : picked
+      ? page.points.filter(
+          (point) => point.x === picked.x && point.y === picked.y,
+        )
+      : []
+  const overlapCount = sampled
+    ? (groupQuery.data?.pointGroup?.total ?? 0)
+    : overlapping.length
+  function pick(id: string | null) {
+    setPointOffset(0)
+    setSelected(id)
+  }
+  const evidenceTable = (title: string, points: RatingsComparePoint[]) => (
+    <EvidenceTable
+      key={title}
+      title={title}
+      library={request.library}
+      columns={[acrossName, upName, ...(bothRated ? ['Gap'] : [])]}
+      rows={points.map((point) => ({
+        ...point,
+        score: point.score ?? null,
+        values: [
+          valueFor(point, 'x', x, page.sources),
+          valueFor(point, 'y', y, page.sources),
+          ...(bothRated ? [signed(point.y - point.x)] : []),
+        ],
+      }))}
+      onOpen={onOpen}
+    />
+  )
   const axisControl = (label: string, key: 'x' | 'y', current: RatingAxis) => (
     <label className="ds-actions">
       <span className="ds-label">{label}</span>
@@ -446,8 +531,8 @@ function Compare({
                 points={page.points}
                 selected={picked?.id ?? null}
                 bothRated={bothRated}
-                onSelect={setSelected}
-                onOpen={onOpen}
+                onSelect={pick}
+                onOpen={(id) => inspector?.open({ kind: request.library, id })}
               />
               {page.count > page.points.length && (
                 <p className="ds-help">
@@ -474,7 +559,13 @@ function Compare({
               <div className="ds-rating-picked" role="status">
                 {picked ? (
                   <>
-                    <strong>{picked.title}</strong>
+                    <DetailLink
+                      kind={request.library}
+                      id={picked.id}
+                      className="ds-cell-title"
+                    >
+                      {picked.title}
+                    </DetailLink>
                     <span className="ds-muted">{picked.year}</span>
                     <span>
                       {x.label} {valueFor(picked, 'x', x, page.sources)}
@@ -483,7 +574,7 @@ function Compare({
                       {y.label} {valueFor(picked, 'y', y, page.sources)}
                     </span>
                     <Button size="xs" onClick={() => onOpen(picked.id)}>
-                      Open
+                      Calculation
                     </Button>
                   </>
                 ) : (
@@ -492,31 +583,78 @@ function Compare({
                   </span>
                 )}
               </div>
+              {picked && overlapCount > 1 && (
+                <>
+                  {evidenceTable(
+                    formatCount(overlapCount) + ' items at this point',
+                    overlapping,
+                  )}
+                  {sampled && overlapCount > ratingsPointGroupPageSize && (
+                    <div className="ds-actions">
+                      <Button
+                        size="xs"
+                        disabled={pointOffset === 0}
+                        onClick={() =>
+                          setPointOffset((n) =>
+                            Math.max(0, n - ratingsPointGroupPageSize),
+                          )
+                        }
+                      >
+                        Previous
+                      </Button>
+                      <span>
+                        {formatCount(pointOffset + 1)}–
+                        {formatCount(pointOffset + overlapping.length)} of{' '}
+                        {formatCount(overlapCount)}
+                      </span>
+                      <Button
+                        size="xs"
+                        disabled={
+                          pointOffset + overlapping.length >= overlapCount
+                        }
+                        onClick={() =>
+                          setPointOffset((n) => n + ratingsPointGroupPageSize)
+                        }
+                      >
+                        Next
+                      </Button>
+                    </div>
+                  )}
+                </>
+              )}
+              {picked && sampled && groupQuery.isError && (
+                <Notice
+                  tone="danger"
+                  action={
+                    <ReadButton read={() => groupQuery.refetch()}>
+                      Retry
+                    </ReadButton>
+                  }
+                >
+                  Could not load items at this point.
+                </Notice>
+              )}
             </div>
-            {bothRated && (
-              <div className="ds-rating-chart-stack">
-                {[
-                  { axis: y, rows: page.yHigher },
-                  { axis: x, rows: page.xHigher },
-                ].map(({ axis, rows }, i) => (
-                  <EvidenceTable
-                    key={i}
-                    title={axis.label + ' higher'}
-                    library={request.library}
-                    columns={[acrossName, upName, 'Gap']}
-                    rows={rows.map((point) => ({
-                      ...point,
-                      values: [
-                        valueFor(point, 'x', x, page.sources),
-                        valueFor(point, 'y', y, page.sources),
-                        signed(point.y - point.x),
-                      ],
-                    }))}
-                    onOpen={onOpen}
-                  />
-                ))}
-              </div>
-            )}
+            <div className="ds-rating-chart-stack">
+              {bothRated ? (
+                <>
+                  {evidenceTable(
+                    y.label + ' higher',
+                    page.yHigher
+                      .filter((point) => point.y > point.x)
+                      .slice(0, 5),
+                  )}
+                  {evidenceTable(
+                    x.label + ' higher',
+                    page.xHigher
+                      .filter((point) => point.x > point.y)
+                      .slice(0, 5),
+                  )}
+                </>
+              ) : (
+                evidenceTable('Matching items', page.points.slice(0, 10))
+              )}
+            </div>
           </div>
         </>
       )}
@@ -525,6 +663,7 @@ function Compare({
 }
 
 export function RatingsCharts({
+  browseIdentity,
   view,
   request,
   ready,
@@ -532,8 +671,8 @@ export function RatingsCharts({
   onAxes,
   onCompare,
   onRanking,
-  onSources,
 }: {
+  browseIdentity: string
   view: ChartView
   request: RatingsSourcesRequest
   ready: boolean
@@ -541,7 +680,6 @@ export function RatingsCharts({
   onAxes: (axes: Pair) => void
   onCompare: (axes: Pair) => void
   onRanking: RankingSort
-  onSources: (sources: RatingsSource[]) => void
 }) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
@@ -563,9 +701,6 @@ export function RatingsCharts({
   })
   const active = view === 'agreement' ? agreement : compare
   const sources = active.data?.sources
-  useEffect(() => {
-    if (sources && !active.isPlaceholderData) onSources(sources)
-  }, [sources, active.isPlaceholderData, onSources])
   const identity = hashKey(ratingChartsKey(view, request, axes))
   const [selection, setSelection] = useState<{
     id: string
@@ -584,7 +719,14 @@ export function RatingsCharts({
     queryFn: ({ signal }) =>
       id === null
         ? null
-        : fetchChartCalculation(client, apiBaseUrl, request, id, signal),
+        : fetchChartCalculation(
+            client,
+            browseIdentity,
+            apiBaseUrl,
+            request,
+            id,
+            signal,
+          ),
     ...clientQueryDefaults,
     enabled: id !== null,
     retry: false,

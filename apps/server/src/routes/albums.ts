@@ -13,6 +13,7 @@ import { ListeningHistogramSchema } from '@repo/schemas/listening'
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import { z } from 'zod'
 import {
+  AlbumBrowseCountQuerySchema,
   AlbumDetailSchema,
   AlbumFilterOptionSchema,
   AlbumListeningHistogramQuerySchema,
@@ -409,7 +410,7 @@ app.openapi(
     method: 'get',
     path: '/browse-count',
     middleware: [authMiddleware()],
-    request: { query: AlbumQuerySchema },
+    request: { query: AlbumBrowseCountQuerySchema },
     responses: {
       200: {
         description: 'Exact count for the current browse filters',
@@ -423,12 +424,14 @@ app.openapi(
       422: validationErrorResponse,
     },
   }),
-  async (c) =>
-    generateJsonResponse(
+  async (c) => {
+    const { libraryOnly, ...query } = c.req.valid('query')
+    return generateJsonResponse(
       c,
-      await queryBrowseCounts('album', c.req.valid('query')),
+      await queryBrowseCounts('album', query, libraryOnly === 'true'),
       200,
-    ),
+    )
+  },
 )
 
 app.openapi(

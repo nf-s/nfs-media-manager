@@ -1129,8 +1129,8 @@ a:focus-visible > .ds-logo[data-none] {
   }
   /* Reserve the larger share of the phone for the rating being compared. The
      scroll area's matching cap keeps focused actions clear of the pinned cell. */
-  .ds-table[data-pin-identity],
-  .ds-table-wrap[data-pin-identity] {
+  .ds-table[data-pin-identity]:not([data-pin-identity='ratings']),
+  .ds-table-wrap[data-pin-identity]:not([data-pin-identity='ratings']) {
     --ds-col-max: 40vw;
   }
   .ds-table:not([data-pin-identity]) td[data-sticky] {
@@ -1336,6 +1336,16 @@ a:focus-visible > .ds-logo[data-none] {
 }
 .ds-selection-actions {
   margin-inline-start: auto;
+}
+.ds-selection-position {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ds-4);
+  padding: var(--ds-2) var(--ds-gutter);
+  border-top: 1px solid var(--ds-line-soft);
+  color: var(--ds-ink-3);
+  font-size: var(--ds-text-sm);
 }
 .ds-selection-hint {
   margin: 0;

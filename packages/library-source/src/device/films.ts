@@ -226,6 +226,7 @@ export const filmQueryKeys: QueryKeys<FilmQuery> = {
   sourceKind: 'served',
   filters: 'served',
   ranges: 'served',
+  ratings: 'api',
   listening: 'served',
   listeningSort: 'served',
   sortBy: 'served',

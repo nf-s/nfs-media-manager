@@ -36,6 +36,8 @@ export type BrowseHost = {
   update: (apply: (params: URLSearchParams) => void, close?: boolean) => void
   /** Names the list's column widths in browser storage. */
   storage: string
+  /** The current primary Browse page, for lists that have one. */
+  pageHref?: string
   /** The Browse page that shows this list with the same settings. */
   browseHref?: string
 }
@@ -72,6 +74,7 @@ export function usePageBrowse(
       }
     },
     storage: collection,
+    pageHref: pathname,
   }
 }
 

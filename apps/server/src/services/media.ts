@@ -5,6 +5,7 @@ import {
   type BrowseQueryOptions,
 } from './browse'
 import type { ArchivableBrowseFacetQuery } from '@repo/schemas/browse'
+import type { RatingsRankingRow } from '@repo/schemas/ratings-explorer'
 import { getCollectionSourceLinks } from './source-navigation'
 import { lockFilmReferenceWrites } from './film-reference-state'
 import { withStoredTrailerLinks } from './stored-trailers'
@@ -418,23 +419,21 @@ export async function listAlbums(
   query: AlbumQuery,
   options: BrowseQueryOptions = {},
 ): Promise<{ items: AlbumListItem[]; totalCount: number; pageCount: number }> {
-  const { ids, totalCount, pageCount, listeningScrobbles } =
+  const { ids, totalCount, pageCount, listeningScrobbles, ratings } =
     await queryBrowseIds('album', query, options)
   return {
-    items: await loadAlbums(ids, listeningScrobbles),
+    items: await loadAlbums(ids, listeningScrobbles, ratings),
     totalCount,
     pageCount,
   }
 }
 
 export async function listAlbumBrowsePage(query: AlbumQuery) {
-  const { ids, listeningScrobbles, hasMore } = await measureRequestPhase(
-    'ids',
-    () => queryBrowsePageIds('album', query),
-  )
+  const { ids, listeningScrobbles, hasMore, ratings } =
+    await measureRequestPhase('ids', () => queryBrowsePageIds('album', query))
   return {
     items: await measureRequestPhase('hydrate', () =>
-      loadAlbums(ids, listeningScrobbles),
+      loadAlbums(ids, listeningScrobbles, ratings),
     ),
     page: query.page,
     size: query.size,
@@ -445,6 +444,7 @@ export async function listAlbumBrowsePage(query: AlbumQuery) {
 export async function loadAlbums(
   ids: string[],
   listeningScrobbles: ReadonlyMap<string, number> | undefined,
+  ratings?: ReadonlyMap<string, RatingsRankingRow>,
 ) {
   if (!ids.length) return []
 
@@ -498,6 +498,7 @@ export async function loadAlbums(
         trackPlaylists.get(record.id),
       ),
       mediaType: 'album',
+      ...(ratings?.has(record.id) ? { ratings: ratings.get(record.id) } : {}),
       ...(listeningScrobbles
         ? { listeningScrobbles: listeningScrobbles.get(record.id) ?? 0 }
         : {}),
@@ -523,27 +524,30 @@ export async function listFilms(
   query: FilmQuery,
   options: BrowseQueryOptions = {},
 ): Promise<{ items: FilmListItem[]; totalCount: number; pageCount: number }> {
-  const { ids, totalCount, pageCount } = await queryBrowseIds(
+  const { ids, totalCount, pageCount, ratings } = await queryBrowseIds(
     'film',
     query,
     options,
   )
-  return { items: await loadFilms(ids), totalCount, pageCount }
+  return { items: await loadFilms(ids, ratings), totalCount, pageCount }
 }
 
 export async function listFilmBrowsePage(query: FilmQuery) {
-  const { ids, hasMore } = await measureRequestPhase('ids', () =>
+  const { ids, hasMore, ratings } = await measureRequestPhase('ids', () =>
     queryBrowsePageIds('film', query),
   )
   return {
-    items: await measureRequestPhase('hydrate', () => loadFilms(ids)),
+    items: await measureRequestPhase('hydrate', () => loadFilms(ids, ratings)),
     page: query.page,
     size: query.size,
     hasMore,
   }
 }
 
-export async function loadFilms(ids: string[]) {
+export async function loadFilms(
+  ids: string[],
+  ratings?: ReadonlyMap<string, RatingsRankingRow>,
+) {
   if (!ids.length) return []
 
   const records = await db.query.mediaItem.findMany({
@@ -574,6 +578,7 @@ export async function loadFilms(ids: string[]) {
         filmGenreTagIds(record.tags, record.genreOccurrenceIds),
       ),
       mediaType: 'film',
+      ...(ratings?.has(record.id) ? { ratings: ratings.get(record.id) } : {}),
       dateAdded: record.inLibrary
         ? (record.film.dateAdded ?? record.createdAt).toISOString()
         : undefined,

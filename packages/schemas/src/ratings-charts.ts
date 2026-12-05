@@ -20,6 +20,7 @@ const leaders = z
       title: z.string(),
       score: numberOrNull,
       value: z.number(),
+      furthest: key.nullable().optional(),
     }),
   )
   .max(8)
@@ -54,6 +55,8 @@ export const RatingsCompareRequestSchema =
   RatingsSourcesRequestSchema.safeExtend({
     x: key.optional(),
     y: key.optional(),
+    pointId: id.max(512).optional(),
+    pointOffset: count.max(2_147_483_647).optional(),
   })
 export type RatingsCompareRequest = z.infer<typeof RatingsCompareRequestSchema>
 
@@ -65,9 +68,11 @@ export const RatingsComparePointSchema = z.object({
   y: z.number(),
   xRaw: numberOrNull,
   yRaw: numberOrNull,
+  score: numberOrNull.optional(),
 })
 export type RatingsComparePoint = z.infer<typeof RatingsComparePointSchema>
 export const ratingsPointLimit = 512
+export const ratingsPointGroupPageSize = 40
 export const RatingsComparePageSchema = z.object({
   sources,
   libraryTotal: count,
@@ -84,6 +89,12 @@ export const RatingsComparePageSchema = z.object({
   points: z.array(RatingsComparePointSchema).max(ratingsPointLimit),
   yHigher: z.array(RatingsComparePointSchema).max(8),
   xHigher: z.array(RatingsComparePointSchema).max(8),
+  pointGroup: z
+    .object({
+      total: count,
+      rows: z.array(RatingsComparePointSchema).max(ratingsPointGroupPageSize),
+    })
+    .optional(),
 })
 export type RatingsComparePage = z.infer<typeof RatingsComparePageSchema>
 

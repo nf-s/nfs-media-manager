@@ -13,20 +13,18 @@ import {
 export const minColumnWidth = 70
 export const maxColumnWidth = 650
 
-function clampWidth(width: number) {
-  return Math.max(minColumnWidth, Math.min(maxColumnWidth, width))
-}
-
 /**
  * A sortable browse column header with a width handle. Arrow keys on the
  * handle change the width in 10px steps; dragging changes it freely.
  */
 export function BrowseSortHead({
   label,
+  title,
   active,
   direction,
   onSort,
   width,
+  minWidth = minColumnWidth,
   onWidthChange,
   onWidthCommit,
   align,
@@ -34,10 +32,12 @@ export function BrowseSortHead({
   stickyEdge,
 }: {
   label: string
+  title?: string
   active: boolean
   direction: 'asc' | 'desc'
   onSort: () => void
   width: number
+  minWidth?: number
   onWidthChange: (width: number) => void
   onWidthCommit: (width: number) => void
   align?: 'end'
@@ -46,6 +46,8 @@ export function BrowseSortHead({
 }) {
   const drag = useRef<{ x: number; width: number; next: number } | null>(null)
   const sort = useResultAction('column-' + label)
+  const clampWidth = (width: number) =>
+    Math.max(minWidth, Math.min(maxColumnWidth, width))
   return (
     <TableHead
       align={align}
@@ -59,7 +61,7 @@ export function BrowseSortHead({
         'aria-label': `Resize ${label}`,
         'aria-orientation': 'vertical',
         'aria-valuenow': width,
-        'aria-valuemin': minColumnWidth,
+        'aria-valuemin': minWidth,
         'aria-valuemax': maxColumnWidth,
         tabIndex: 0,
         onKeyDown: (event) => {
@@ -87,6 +89,7 @@ export function BrowseSortHead({
       }}
     >
       <TableSortButton
+        title={title}
         direction={active ? direction : undefined}
         feedback={sort.feedback}
         onClick={() => {

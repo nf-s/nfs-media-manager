@@ -805,7 +805,8 @@ export function smartPlaylistHref(
 ) {
   const params = new URLSearchParams(view)
   params.set(SMART_PLAYLIST_PARAM, id)
-  return `${libraryBrowsePaths[library]}?${params}`
+  const path = libraryBrowsePaths[library]
+  return `${path}${view.ratings && (library === 'albums' || library === 'films') ? '/ratings' : ''}?${params}`
 }
 
 /**

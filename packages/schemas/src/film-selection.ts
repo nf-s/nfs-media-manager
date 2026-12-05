@@ -69,13 +69,15 @@ export const selectionProviderRequired = (query: {
   !!query.provider ||
   (query.sortBy !== 'lastScrapedAt' && query.olderThanDays === undefined)
 
-export const FilmSelectionQuerySchema = FilmQuerySchema.extend({
-  ...selectionQueryFields,
-  sortBy: FilmQuerySchema.shape.sortBy.default('dateAdded'),
-}).refine(
-  selectionProviderRequired,
-  'Choose a provider for legacy freshness sorting or filtering',
-)
+export const FilmSelectionQuerySchema = FilmQuerySchema.omit({ ratings: true })
+  .extend({
+    ...selectionQueryFields,
+    sortBy: FilmQuerySchema.shape.sortBy.default('dateAdded'),
+  })
+  .refine(
+    selectionProviderRequired,
+    'Choose a provider for legacy freshness sorting or filtering',
+  )
 export const ProviderScrapeAttemptSchema = z.object({
   status: z.enum(['running', 'succeeded', 'failed', 'cancelled']),
   startedAt: z.string().datetime(),

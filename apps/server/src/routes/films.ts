@@ -8,6 +8,7 @@ import { listBrowseFields, queryBrowseCounts } from '@/services/browse'
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import { z } from 'zod'
 import {
+  FilmBrowseCountQuerySchema,
   FilmDetailSchema,
   FilmFilterOptionSchema,
   FilmListItemSchema,
@@ -138,7 +139,7 @@ app.openapi(
     method: 'get',
     path: '/browse-count',
     middleware: [authMiddleware()],
-    request: { query: FilmQuerySchema },
+    request: { query: FilmBrowseCountQuerySchema },
     responses: {
       200: {
         description: 'Exact count for the current browse filters',
@@ -152,12 +153,14 @@ app.openapi(
       422: validationErrorResponse,
     },
   }),
-  async (c) =>
-    generateJsonResponse(
+  async (c) => {
+    const { libraryOnly, ...query } = c.req.valid('query')
+    return generateJsonResponse(
       c,
-      await queryBrowseCounts('film', c.req.valid('query')),
+      await queryBrowseCounts('film', query, libraryOnly === 'true'),
       200,
-    ),
+    )
+  },
 )
 
 app

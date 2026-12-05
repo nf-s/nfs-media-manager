@@ -1,17 +1,16 @@
-import { hashKey, type QueryClient } from '@tanstack/react-query'
 import {
   RatingsAgreementPageSchema,
   RatingsCalculationSchema,
   RatingsComparePageSchema,
   type RatingsCompareRequest,
 } from '@repo/schemas/ratings-charts'
-import {
-  RatingsRankingRequestSchema,
-  type RatingsRankingRow,
-  type RatingsSourcesRequest,
+import type {
+  RatingsRankingRow,
+  RatingsSourcesRequest,
 } from '@repo/schemas/ratings-explorer'
-import { fetchApiData } from './api'
+import type { QueryClient } from '@tanstack/react-query'
 import { clientCacheStaleTime } from './query-cache'
+import { fetchApiData } from './api'
 
 export type ChartView = 'agreement' | 'compare'
 export type ChartAxes = Pick<RatingsCompareRequest, 'x' | 'y'>
@@ -60,31 +59,22 @@ export function fetchCompare(
   )
 }
 
-/** A ranking page already contains the calculation for every displayed item. */
 export function fetchChartCalculation(
   client: QueryClient,
+  browseIdentity: string,
   url: string,
   request: RatingsSourcesRequest,
   id: string,
   signal: AbortSignal,
 ) {
-  const pages = client.getQueriesData<{ items: RatingsRankingRow[] }>({
-    queryKey: [request.library + 's', 'ratings-explorer'],
-    predicate(query) {
-      if (
-        query.isStaleByTime(clientCacheStaleTime) ||
-        typeof query.queryKey[3] !== 'number'
-      )
-        return false
-      const result = RatingsRankingRequestSchema.safeParse(query.queryKey[2])
-      if (!result.success) return false
-      // Display filters determine membership. Each member's calculation uses
-      // the library-wide normalization and the same scoring settings.
-      return hashKey([result.data.settings]) === hashKey([request.settings])
-    },
+  const pages = client.getQueriesData<{
+    items: { ratings?: RatingsRankingRow }[]
+  }>({
+    queryKey: [request.library + 's', 'browse', browseIdentity],
+    predicate: (query) => !query.isStaleByTime(clientCacheStaleTime),
   })
   for (const [, page] of pages) {
-    const row = page?.items.find((item) => item.id === id)
+    const row = page?.items.find((item) => item.ratings?.id === id)?.ratings
     if (row) return Promise.resolve(row)
   }
   return fetchApiData(

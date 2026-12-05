@@ -11,7 +11,9 @@ const inspectorParam = 'inspect'
 export const userDetailId = 'account'
 const browseDetailKinds = {
   '/albums': 'album',
+  '/albums/ratings': 'album',
   '/films': 'film',
+  '/films/ratings': 'film',
   '/tracks': 'track',
   '/subscriptions': 'subscription',
   '/mixes': 'mix',
@@ -293,7 +295,9 @@ const libraries = {
   subscriptions: { path: '/subscriptions', label: 'Subscriptions' },
   shows: { path: '/mixes/shows', label: 'Shows' },
   mixes: { path: '/mixes', label: 'Mixes' },
+  albumRatings: { path: '/albums/ratings', label: 'Ratings' },
   albums: { path: '/albums', label: 'Albums' },
+  filmRatings: { path: '/films/ratings', label: 'Ratings' },
   films: { path: '/films', label: 'Films' },
   tracks: { path: '/tracks', label: 'Tracks' },
   artists: { path: '/artists', label: 'Artists' },

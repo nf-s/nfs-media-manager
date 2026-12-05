@@ -2,18 +2,26 @@ import { sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import {
   RatingsRankingPageSchema,
+  RatingsRankingRowSchema,
   RatingsSourcesPageSchema,
   type RatingsRankingPage,
   type RatingsRankingRequest,
+  type RatingsRankingRow,
   type RatingsSettings,
   type RatingsSource,
   type RatingsSourcesPage,
   type RatingsSourcesRequest,
 } from '@repo/schemas/ratings-explorer'
+import { parseLibraryBrowseView } from '@repo/schemas/library-playlists'
+import { ratingSourcesForFields } from '@repo/schemas/ratings-sources'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { artistTagsForItems } from './music-tags'
-import { listBrowseFields, matchesValue } from './browse'
+import {
+  listBrowseFields,
+  matchesValue,
+  ratingsBrowseExpressions,
+} from './browse'
 import {
   rejectedAlbumMetacriticIds,
   storedBrowseNumber,
@@ -36,20 +44,6 @@ const positiveAudienceFields = new Set([
   'ratingRymValue',
   'ratingDiscogsValue',
 ])
-const criticsFields = new Set([
-  'ratingMetascore',
-  'ratingRt',
-  'ratingMetacriticValue',
-])
-
-function group(key: string): RatingsSource['group'] {
-  if (key === personal) return 'personal'
-  if (criticsFields.has(key)) return 'critics'
-  if (positiveAudienceFields.has(key) || key === 'ratingRtAudience')
-    return 'audience'
-  return 'other'
-}
-
 export async function rankingSources(
   request: RatingsSourcesRequest,
 ): Promise<Source[]> {
@@ -58,37 +52,22 @@ export async function rankingSources(
     request.settings.sources.map((setting) => [setting.key, setting]),
   )
   const sources: Source[] = []
-  const seen = new Set<string>()
-  for (const field of fields) {
-    if (field.type !== 'number' || seen.has(field.key)) continue
-    const rating =
-      field.rating ??
-      (field.key === personal && request.library === 'film'
-        ? { scale: 10, votesKey: undefined }
-        : undefined)
-    if (!rating) continue
-    seen.add(field.key)
-    const setting = overrides.get(field.key)
+  for (const source of ratingSourcesForFields(request.library, fields)) {
+    const setting = overrides.get(source.key)
     const minVotes = setting?.minVotes ?? 0
-    if (minVotes > 0 && !rating.votesKey)
+    if (minVotes > 0 && !source.hasVotes)
       throw new ServerError({
         statusCode: 422,
         message: 'This rating has no vote count',
       })
     sources.push({
-      key: field.key,
-      label: field.label,
-      shortLabel: field.rating?.shortLabel,
-      scale: rating.scale,
-      hasVotes: Boolean(rating.votesKey),
-      votesKey: rating.votesKey,
-      group: group(field.key),
+      ...source,
       zeroIsMissing:
-        field.key === personal || positiveAudienceFields.has(field.key),
-      weight: setting?.weight ?? (field.key === personal ? 0 : 1),
+        source.key === personal || positiveAudienceFields.has(source.key),
+      weight: setting?.weight ?? (source.key === personal ? 0 : 1),
       minVotes,
     })
-    overrides.delete(field.key)
+    overrides.delete(source.key)
   }
   if (overrides.size)
     throw new ServerError({ statusCode: 422, message: 'Unknown rating source' })
@@ -137,7 +116,11 @@ function numericArray(expressions: SQL[]) {
 
 // Source keys only enter bound JSON field expressions. Array positions come
 // from the registry and preserve its order, including on exact scoring ties.
-function cohort(request: RatingsSourcesRequest, sources: Source[]) {
+function cohort(
+  request: RatingsSourcesRequest,
+  sources: Source[],
+  browse: RatingBrowse | undefined,
+) {
   const metacriticAccepted =
     request.library === 'album'
       ? sql`media_item.id not in (${rejectedAlbumMetacriticIds()})`
@@ -166,13 +149,16 @@ function cohort(request: RatingsSourcesRequest, sources: Source[]) {
       then ${value} end`
   })
   return sql`select media_item.id, media_item.title, extract(year from media_item.release_date)::int as year,
-    ${displayFilter(request)} as matches, ${numericArray(clean)} as raw, verified.votes
-    from media_item cross join lateral (
+    ${browse?.matches ?? displayFilter(request)} as matches, ${numericArray(clean)} as raw, verified.votes
+    ${browse?.sort ? sql`, ${browse.sort} as browse_sort` : sql``}
+    from media_item ${browse?.join ?? sql``} cross join lateral (
       select media_item.metadata->'browse' as fields offset 0
     ) b cross join lateral (
       select ${numericArray(raw)} as vals, ${numericArray(votes)} as votes offset 0
     ) stored cross join lateral (select ${numericArray(validVotes)} as votes offset 0) verified
-    where media_item.media_type = ${request.library} and media_item.in_library
+    where ${
+      browse?.reference ??
+      sql`media_item.media_type = ${request.library} and media_item.in_library
       and media_item.metadata->>'legacyHidden' is distinct from 'true'
       ${
         request.library === 'album'
@@ -180,6 +166,7 @@ function cohort(request: RatingsSourcesRequest, sources: Source[]) {
         select media_item_id from album where edition_of_id is not null)`
           : sql``
       }`
+    }`
 }
 
 function normalized(settings: RatingsSettings, sources: Source[]) {
@@ -272,8 +259,26 @@ function scoreItem(settings: RatingsSettings, sources: Source[]) {
     from classified`
 }
 
-function sortExpression(request: RatingsRankingRequest, sources: Source[]) {
-  switch (request.sort) {
+function furthestPosition() {
+  return sql`(select position from (
+    select position, abs(count(*) over () * value - sum(value) over ()) as deviation
+    from unnest(adjusted, statuses) with ordinality as observation(value, status, position)
+    where status in ('counted', 'trimmed')
+  ) deviations where deviation > 0 and counted >= 3 order by deviation desc, position limit 1)`
+}
+
+export function furthestRatingSource(sources: Source[]) {
+  return sql`(${sql.param(sources.map(({ key }) => key))}::text[])[${furthestPosition()}]`
+}
+
+type RatingSort = Pick<RatingsRankingRequest, 'sort' | 'direction'>
+
+function sortExpression(
+  request: RatingsSourcesRequest,
+  sources: Source[],
+  sort: string,
+) {
+  switch (sort) {
     case 'score':
       return sql`score`
     case 'spread':
@@ -284,39 +289,111 @@ function sortExpression(request: RatingsRankingRequest, sources: Source[]) {
       return sql`year`
     case 'title':
       return sql`lower(title)`
+    case 'position':
+      return sql`reference_rank`
+    case 'furthest':
+      return sql`lower((${sql.param(sources.map((source) => source.label))}::text[])[${furthestPosition()}])`
     case 'criticGap':
       return sql`critic_gap`
     case 'personalGap':
       if (request.library === 'film') return sql`mine - score`
       break
     default: {
-      const index = sources.findIndex((source) => source.key === request.sort)
+      const index = sources.findIndex((source) => source.key === sort)
       if (index >= 0)
         return request.adjustedSort
           ? sql`adjusted[${index + 1}]`
           : sql`raw[${index + 1}]`
     }
   }
+}
+
+function unknownSort(): never {
   throw new ServerError({
     statusCode: 422,
     message: 'Unknown rating sort field',
   })
 }
 
+function orderBy(value: SQL, direction: RatingSort['direction']) {
+  return sql`${value} ${direction === 'asc' ? sql`asc` : sql`desc`} nulls last, id asc`
+}
+
+type RatingBrowse = Awaited<ReturnType<typeof ratingsBrowse>>
+
+export async function ratingsBrowse(
+  request: RatingsSourcesRequest,
+  sources: Source[],
+  sorting?: RatingSort,
+  scopeOnly = false,
+) {
+  if (!request.browse) return undefined
+  const parsed = parseLibraryBrowseView(
+    request.library === 'film' ? 'films' : 'albums',
+    request.browse,
+  )
+  if (!parsed.success)
+    throw new ServerError({
+      statusCode: 422,
+      message: parsed.issues.join(', '),
+    })
+  const { library, query } = parsed.data
+  if (library !== 'albums' && library !== 'films')
+    throw new ServerError({ message: 'Unsupported Ratings Browse library' })
+  const limit = scopeOnly ? undefined : query.limitResults
+  const sort = sorting?.sort ?? request.browse.sortBy ?? 'score'
+  const hasOrder = !scopeOnly && (sorting !== undefined || limit !== undefined)
+  // Let the shared Browse registry provide ordinary field ordering. Ratings
+  // sources and calculated fields use the scoring projection instead.
+  const value =
+    hasOrder && sort !== 'title'
+      ? sortExpression(request, sources, sort)
+      : undefined
+  const useBrowseSort = hasOrder && !value
+  const expressions = await ratingsBrowseExpressions(
+    request.library,
+    { ...request.browse, sortBy: useBrowseSort ? sort : 'title' },
+    { scopeOnly, sort: useBrowseSort },
+  )
+  return {
+    reference: expressions.reference,
+    matches: expressions.matches,
+    join: expressions.join,
+    sort: useBrowseSort ? expressions.sort : undefined,
+    rank: hasOrder && sort === 'position',
+    limit,
+    order: orderBy(
+      value ?? sql`browse_sort`,
+      sorting?.direction ?? query.direction,
+    ),
+  }
+}
+
 export function scoringCtes(
   request: RatingsSourcesRequest,
   sources: Source[],
+  browse?: RatingBrowse,
   itemId?: string,
+  includeRank = false,
 ) {
-  return sql`cohort as materialized (${cohort(request, sources)}),
+  const rank = itemId === undefined && (includeRank || browse?.rank)
+  const scored = sql`select n.*, s.*, s.critics - s.audience as critic_gap,
+    case when s.counted >= ${request.settings.minSources} then
+      (s.core * s.observed_weight + s.missing_sum) / nullif(s.observed_weight + s.missing_weight, 0)
+    end as score
+    from normalized n cross join lateral (${scoreItem(request.settings, sources)}) s
+    ${rank ? sql`` : sql`where n.matches`}
+    ${itemId === undefined ? sql`` : sql`and n.id = ${itemId}`}`
+  const combined = rank
+    ? sql`select * from (
+      select scored.*, case when score is not null then
+        row_number() over (order by score desc nulls last, id)::int end as reference_rank
+      from (${scored}) scored
+    ) ranked where matches`
+    : scored
+  return sql`cohort as materialized (${cohort(request, sources, browse)}),
     normalized as (${normalized(request.settings, sources)}),
-    combined as (
-      select n.*, s.*, s.critics - s.audience as critic_gap, case when s.counted >= ${request.settings.minSources} then
-        (s.core * s.observed_weight + s.missing_sum) / nullif(s.observed_weight + s.missing_weight, 0)
-        end as score
-      from normalized n cross join lateral (${scoreItem(request.settings, sources)}) s where n.matches
-      ${itemId === undefined ? sql`` : sql`and n.id = ${itemId}`}
-    ), matching as (
+    combined as (${combined}), matching as (
       select * from combined ${request.scoredOnly ? sql`where score is not null` : sql``}
     )`
 }
@@ -404,18 +481,219 @@ export function selectedRanges(
   })
 }
 
+function ratingsRangeFilter(request: RatingsSourcesRequest, sources: Source[]) {
+  if (!request.ranges.length) return sql``
+  const predicates = selectedRanges(request, histogramDimensions(sources)).map(
+    (r) => sql`${r.bucket} between ${r.first} and ${r.last}`,
+  )
+  return sql`where ${sql.join(predicates, sql` and `)}`
+}
+
+type RatingPageOptions = {
+  offset: number
+  limit: number
+  positions?: number[]
+  idsOnly?: boolean
+  libraryOnly?: boolean
+}
+
+function ratingsPageSelection(
+  options: RatingPageOptions,
+  order: SQL,
+  cap?: number,
+) {
+  const { offset, limit, positions, libraryOnly } = options
+  const whereMember = libraryOnly
+    ? sql`where id in (select id from media_item where in_library)`
+    : sql``
+  if (positions) {
+    const ranks = positions
+      .filter((position) => position < (cap ?? Infinity))
+      .map((position) => position + 1)
+    const deepest = ranks.reduce((max, rank) => Math.max(max, rank), 0)
+    return sql`select positioned.*, (display_rank - 1)::int as browse_position from (
+      select displayed.*, row_number() over (order by ${order}) as display_rank
+      from displayed
+    ) positioned where display_rank <= ${deepest}
+      and display_rank = any(${sql.param(ranks)}::bigint[])
+      ${libraryOnly ? sql`and id in (select id from media_item where in_library)` : sql``}
+      order by browse_position limit ${limit}`
+  }
+  if (libraryOnly && cap !== undefined)
+    return sql`select * from (
+      select * from displayed order by ${order} limit ${cap}
+    ) capped ${whereMember} order by ${order} limit ${limit} offset ${offset}`
+  return sql`select * from displayed ${whereMember}
+    order by ${order} limit ${limit} offset ${offset}`
+}
+
+const rankingReadSchema = RatingsRankingPageSchema.omit({
+  sources: true,
+}).extend({
+  recorded: z.array(z.number().int().nonnegative()),
+  rows: z.array(RatingsRankingRowSchema),
+  positions: z.array(z.number().nonnegative().int()).default([]),
+})
+
 export async function rankRatings(
   request: RatingsRankingRequest,
   itemId?: string,
 ): Promise<RatingsRankingPage> {
   const sources = await rankingSources(request)
-  const ranges = request.ranges.length
-    ? selectedRanges(request, histogramDimensions(sources))
-    : []
-  const predicates = ranges.map(
-    (r) => sql`${r.bucket} between ${r.first} and ${r.last}`,
+  const result = await readRanking(request, sources, request, itemId)
+  return RatingsRankingPageSchema.parse({
+    ...result,
+    sources: attachRatingsCoverage(sources, result.recorded),
+  })
+}
+
+export async function ratingsBrowseResults(
+  request: RatingsRankingRequest,
+  options: RatingPageOptions,
+): Promise<{
+  ids: string[]
+  positions: number[]
+  rows: RatingsRankingRow[]
+  total: number
+  libraryTotal: number
+  unscored: number
+  memberTotal?: number
+}> {
+  const sources = await rankingSources(request)
+  if (!options.idsOnly) {
+    const result = await readRanking(request, sources, options)
+    return {
+      ...result,
+      ids: result.rows.map(({ id }) => id),
+      positions: result.positions,
+    }
+  }
+  const { counts, order, cap, displaying } = await rankingPageCtes(
+    request,
+    sources,
+    options,
   )
-  const order = sql`${sortExpression(request, sources)} ${request.direction === 'asc' ? sql`asc` : sql`desc`} nulls last, id asc`
+  const memberTotal =
+    options.libraryOnly && options.limit === 0
+      ? sql`, (select count(*)::int from (
+          select id from eligible where ${displaying}
+          ${cap === undefined ? sql`` : sql`order by ${order} limit ${cap}`}
+        ) capped where id in (select id from media_item where in_library)) as "memberTotal"`
+      : sql``
+  const result = await db.execute(sql`${counts}
+    select ${rankingTotals()},
+      coalesce((select jsonb_agg(id order by ${order}) from page), '[]'::jsonb) as ids
+      ${positionsProjection(options)}
+      ${memberTotal}`)
+  return rankingReadSchema
+    .omit({ rows: true })
+    .extend({
+      ids: z.array(z.string()),
+      rows: z.array(RatingsRankingRowSchema).default([]),
+      memberTotal: z.number().nonnegative().int().optional(),
+    })
+    .parse(result.rows[0])
+}
+
+function positionsProjection(options: RatingPageOptions) {
+  return options.positions
+    ? sql`, coalesce((select jsonb_agg(browse_position order by browse_position) from page), '[]'::jsonb) as positions`
+    : sql``
+}
+
+function rankingTotals() {
+  return sql`(select library_total from library_stats) as "libraryTotal", (select recorded from library_stats) as recorded,
+    (select matches from counts) as "matchingTotal", (select unscored from counts) as unscored,
+    (select total from counts) as total`
+}
+
+export async function ratingsBrowseMembership(request: RatingsRankingRequest) {
+  const sources = await rankingSources(request)
+  const browse = await ratingsBrowse(request, sources)
+  return sql`with ${scoringCtes(request, sources, browse)}
+    select id from (${ratingsChartItems(request, sources, browse)}) ranked_items`
+}
+
+export function ratingsChartRequest<T extends RatingsSourcesRequest>(
+  request: T,
+): T {
+  return request.browse ? { ...request, scoredOnly: false } : request
+}
+
+export function ratingsChartItems(
+  request: RatingsSourcesRequest,
+  sources: Source[],
+  browse: RatingBrowse,
+) {
+  return sql`select * from matching ${ratingsRangeFilter(request, sources)}
+    ${browse?.limit === undefined ? sql`` : sql`order by ${browse.order} limit ${browse.limit}`}`
+}
+
+async function rankingPageCtes(
+  request: RatingsRankingRequest,
+  sources: Source[],
+  options: RatingPageOptions,
+  itemId?: string,
+) {
+  const browse = await ratingsBrowse(
+    request,
+    sources,
+    request,
+    itemId !== undefined,
+  )
+  const order =
+    itemId !== undefined
+      ? sql`id asc`
+      : (browse?.order ??
+        orderBy(
+          sortExpression(request, sources, request.sort) ?? unknownSort(),
+          request.direction,
+        ))
+  const includeRank =
+    !options.idsOnly && browse !== undefined && itemId === undefined
+  const rank = includeRank || request.sort === 'position'
+  const cap = browse?.limit
+  const scored = request.scoredOnly && !(browse && itemId !== undefined)
+  const displaying = scored ? sql`score is not null` : sql`true`
+  const filter =
+    browse && itemId !== undefined
+      ? sql``
+      : ratingsRangeFilter(request, sources)
+  const exact = scored
+    ? sql`count(*) filter (where score is not null)::int`
+    : sql`count(*)::int`
+  const page =
+    options.positions || options.libraryOnly
+      ? ratingsPageSelection(options, order, cap)
+      : sql`select * from eligible ${scored ? sql`where ${displaying}` : sql``}
+      order by ${order} limit ${Math.min(options.limit, Math.max(0, (cap ?? Infinity) - options.offset))} offset ${options.offset}`
+  const counts = sql`with ${scoringCtes(request, sources, browse, itemId, rank)},
+    library_stats as (${ratingsLibraryStats(sources)}),
+    eligible as materialized (select * from combined ${filter}), counts as (
+      select count(*)::int as matches, count(*) filter (where score is null)::int as unscored,
+      ${cap === undefined ? exact : sql`least(${exact}, ${cap})`} as total from eligible
+    ), page as materialized (
+      ${
+        options.positions || options.libraryOnly
+          ? sql`with displayed as (select * from eligible where ${displaying})`
+          : sql``
+      }
+      ${page})`
+  return { browse, counts, order, includeRank, cap, displaying }
+}
+
+async function readRanking(
+  request: RatingsRankingRequest,
+  sources: Source[],
+  options: RatingPageOptions,
+  itemId?: string,
+) {
+  const { browse, counts, order, includeRank } = await rankingPageCtes(
+    request,
+    sources,
+    options,
+    itemId,
+  )
   const keys = sql`${sql.param(sources.map((s) => s.key))}::text[]`
   const isAlbum = request.library === 'album'
   const album = isAlbum
@@ -432,16 +710,7 @@ export async function rankRatings(
     ? sql`left join (${artistTagsForItems(sql`any(array(select id from page))`)})
     artist_tags on artist_tags.media_item_id = p.id`
     : sql``
-  const result =
-    await db.execute(sql`with ${scoringCtes(request, sources, itemId)}, library_stats as (${ratingsLibraryStats(sources)}),
-    eligible as materialized (
-      select * from combined ${predicates.length ? sql`where ${sql.join(predicates, sql` and `)}` : sql``}
-    ), counts as (
-      select count(*)::int as matches, count(*) filter (where score is null)::int as unscored from eligible
-    ), page as materialized (select * from eligible
-      ${request.scoredOnly ? sql`where score is not null` : sql``}
-      order by ${order} limit ${request.limit} offset ${request.offset}),
-    enriched as (
+  const result = await db.execute(sql`${counts}, enriched as (
       select p.*, m.artwork_url, ${album} as album_data,
         ${isAlbum ? sql`null::boolean` : sql`(select f.watched from film f where f.media_item_id = p.id)`} as watched,
         ${isAlbum ? storedBrowseNumber('scrobbles', 'album', sql`m.metadata->'browse'`) : sql`null::numeric`} as plays,
@@ -458,31 +727,29 @@ export async function rankRatings(
         ${isAlbum ? sql`coalesce(artist_tags.tags, '[]'::jsonb)` : sql`'[]'::jsonb`} as artist_tags
       from page p join media_item m on m.id = p.id ${artistTags}
     )
-    select (select library_total from library_stats) as "libraryTotal", (select recorded from library_stats) as recorded,
-      (select matches from counts) as "matchingTotal", (select unscored from counts) as unscored,
-      (select ${request.scoredOnly ? sql`matches - unscored` : sql`matches`} from counts) as total,
+    select ${rankingTotals()} ${positionsProjection(options)},
       coalesce(jsonb_agg(jsonb_build_object(
       'id', id, 'title', title, 'year', year, 'score', score, 'core', core, 'spread', spread,
       'artworkUrl', artwork_url, 'credits', credits, 'tags', tags, 'artistTags', artist_tags, 'album', album_data,
       'watched', watched, 'plays', plays,
       'counted', counted, 'criticGap', critic_gap, 'personalGap', mine - score,
+      ${includeRank ? sql`'rank', reference_rank,` : sql``}
+      ${browse ? sql`'furthest', ${furthestRatingSource(sources)},` : sql``}
       'observedWeight', observed_weight, 'missingWeight', missing_weight, 'missingSum', missing_sum,
       'ratings', (select coalesce(jsonb_agg(jsonb_build_object('key', key, 'raw', val,
         'adjusted', adj, 'votes', v, 'center', c, 'status', status) order by pos), '[]'::jsonb)
         from unnest(${keys}, raw, adjusted, votes, centers, statuses)
           with ordinality as observation(key, val, adj, v, c, status, pos))
     ) order by ${order}), '[]'::jsonb) as rows from enriched`)
-  const row = result.rows[0]
-  return RatingsRankingPageSchema.parse({
-    ...row,
-    sources: attachRatingsCoverage(sources, row?.recorded),
-  })
+  return rankingReadSchema.parse(result.rows[0])
 }
 
 export async function summarizeRatingsSources(
-  request: RatingsSourcesRequest,
+  input: RatingsSourcesRequest,
 ): Promise<RatingsSourcesPage> {
+  const request = ratingsChartRequest(input)
   const sources = await rankingSources(request)
+  const browse = await ratingsBrowse(request, sources)
   // Native dimensions lead the array in registry order, aligned with statuses.
   const dimensions = histogramDimensions(sources)
   const ranges = selectedRanges(request, dimensions)
@@ -490,7 +757,16 @@ export async function summarizeRatingsSources(
     (r) => sql`case when bins[${r.position}] between
     ${r.first} and ${r.last} then null else ${r.position}::int end`,
   )
-  const matches = sql`cardinality(failed) = 0`
+  const matchesAll = sql`cardinality(failed) = 0`
+  const acceptsDimension = (position: number) =>
+    sql`(${matchesAll} or failed = array[${position}::int])`
+  const completedRank = (condition: SQL) =>
+    sql`count(*) filter (where ${condition}) over (order by source_order)`
+  const limit = browse?.limit
+  const matches =
+    limit === undefined
+      ? matchesAll
+      : sql`${matchesAll} and result_rank <= ${limit}`
   const coverage = sources.map(
     (source, i) => sql`jsonb_build_object(
     'key', ${source.key}::text,
@@ -501,27 +777,37 @@ export async function summarizeRatingsSources(
   // that histogram's range failed. Keep one row per item during aggregation:
   // expanding and sorting (items × dimensions) spills even for a modest library.
   const histograms = dimensions.map(({ dimension, bins }, i) => {
-    const accepts = ranges.some((r) => r.position === i + 1)
-      ? sql`(${matches} or failed = array[${i + 1}::int])`
-      : matches
+    const selected = ranges.findIndex((r) => r.position === i + 1)
+    const accepts =
+      selected === -1
+        ? matches
+        : limit === undefined
+          ? acceptsDimension(i + 1)
+          : sql`${acceptsDimension(i + 1)} and histogram_ranks[${selected + 1}] <= ${limit}`
     const counts = bins.map(
       (bin, j) => sql`jsonb_build_object(
       'lower', ${bin.lower}, 'upper', ${bin.upper}, 'upperInclusive', ${bin.upperInclusive}::boolean,
       'count', count(*) filter (where ${accepts} and bins[${i + 1}] = ${j}))`,
     )
     const source = sources[i]
+    const typicalVotes = !source?.hasVotes
+      ? sql`null`
+      : browse
+        ? sql`percentile_disc(0.5) within group (order by votes[${i + 1}] desc)
+          filter (where ${accepts} and raw[${i + 1}] is not null)`
+        : sql`(select medians[${i + 1}] from vote_medians)`
     const quartiles = source
       ? sql`, 'quartiles',
       percentile_disc(array[0.75,0.5,0.25]) within group (order by raw[${i + 1}] desc)
         filter (where ${accepts} and raw[${i + 1}] is not null),
-      'typicalVotes', (select medians[${i + 1}] from vote_medians)`
+      'typicalVotes', ${typicalVotes}`
       : sql``
     return sql`jsonb_build_object('dimension', ${dimension}::text,
       'population', count(*) filter (where ${accepts}),
       'bins', jsonb_build_array(${sql.join(counts, sql`, `)}) ${quartiles})`
   })
   const result =
-    await db.execute(sql`with ${scoringCtes(request, sources)}, vote_medians as materialized (
+    await db.execute(sql`with ${scoringCtes(request, sources, browse)}, vote_medians as materialized (
       select ${numericArray(
         sources.map((s, i) =>
           s.hasVotes
@@ -535,10 +821,27 @@ export async function summarizeRatingsSources(
         dimensions.map((d) => d.bucket),
         sql`, `,
       )}] as bins,
-        score is not null as scored, statuses, counted, spread, raw from matching offset 0
+        score is not null as scored, statuses, counted, spread, raw
+        ${browse ? sql`, votes` : sql``}
+        ${limit === undefined ? sql`` : sql`, row_number() over (order by ${browse?.order}) as source_order`}
+        from matching offset 0
     ), ranged as (
       select binned.*, array_remove(array[${sql.join(failures, sql`, `)}]::int[], null) as failed
       from binned offset 0
+    ), capped as (
+      select ranged.*
+        ${
+          limit === undefined
+            ? sql``
+            : sql`, ${completedRank(matchesAll)} as result_rank,
+        array[${sql.join(
+          ranges.map(({ position }) =>
+            completedRank(acceptsDimension(position)),
+          ),
+          sql`, `,
+        )}]::bigint[] as histogram_ranks`
+        }
+      from ranged
     )
     select count(*) filter (where ${matches})::int as total,
       (select count(*)::int from cohort) as "libraryTotal",
@@ -547,7 +850,7 @@ export async function summarizeRatingsSources(
       percentile_disc(0.5) within group (order by counted desc) filter (where ${matches}) as "medianCounted",
       (percentile_disc(0.5) within group (order by spread desc) filter (where ${matches}))::float8 as "medianSpread",
       jsonb_build_array(${sql.join(coverage, sql`, `)}) as coverage,
-      jsonb_build_array(${sql.join(histograms, sql`, `)}) as histograms from ranged`)
+      jsonb_build_array(${sql.join(histograms, sql`, `)}) as histograms from capped`)
   const summary = result.rows[0]
   return RatingsSourcesPageSchema.parse({
     ...summary,

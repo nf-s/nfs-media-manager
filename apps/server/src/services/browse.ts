@@ -15,6 +15,7 @@ import {
   BrowseFacetQuerySchema,
   LIBRARY_PLAYLIST_FILTER_FIELD,
   compareBrowseFacets,
+  formatTagLevelsParam,
   type BrowseFacetQuery,
   type BrowseField,
   type BrowseFilter,
@@ -23,7 +24,16 @@ import {
   type TagLevels,
 } from '@repo/schemas/browse'
 import { parseMusicalKey } from '@repo/schemas/musical-keys'
-import type { AlbumQuery, FilmQuery } from '@repo/schemas/media'
+import {
+  AlbumQuerySchema,
+  FilmQuerySchema,
+  type AlbumQuery,
+  type FilmQuery,
+} from '@repo/schemas/media'
+import {
+  RatingsRankingRequestSchema,
+  type RatingsRankingRow,
+} from '@repo/schemas/ratings-explorer'
 import {
   TrackQuerySchema,
   TrackSourceSchema,
@@ -67,6 +77,10 @@ import { listLoadedScrapePlugins } from '@/plugins/registry'
 import { normalizedTagSql, normalizeTagName } from './tag-state'
 import { tagAncestorRows, visibleSubtagCounts } from './tag-hierarchy'
 import { inLibraryPlaylist } from './library-playlist-entries'
+import {
+  ratingsBrowseMembership,
+  ratingsBrowseResults,
+} from './ratings-explorer'
 import {
   createBrowseListening,
   listeningRuleProfile,
@@ -194,7 +208,10 @@ const countCache = createDatabaseReadCache<number>({
   maxEntries: 128,
   maxValueBytes: 64,
 })
-const GroupedCountsSchema = BrowseCountSchema.required()
+const GroupedCountsSchema = BrowseCountSchema.pick({
+  totalCount: true,
+  unfilteredCount: true,
+}).required()
 const groupedCountsCache = createDatabaseReadCache<
   z.infer<typeof GroupedCountsSchema>
 >({
@@ -1526,6 +1543,33 @@ async function browseQueries(
   return baseBrowseQueries(mediaType, query, options, versionId)
 }
 
+function browseScopeConditions(
+  mediaType: MediaType,
+  query: BrowseQuery,
+  scope: CatalogScopeQuery = query,
+) {
+  const conditions = [
+    eq(mediaItem.mediaType, mediaType),
+    catalogScopeCondition(
+      sql`${mediaItem.id}`,
+      sql`${mediaItem.inLibrary}`,
+      scope,
+      mediaType === 'track' ? 'track' : undefined,
+    ),
+  ]
+  if (!('includeArchived' in query) || query.includeArchived !== 'true')
+    conditions.push(unarchivedMedia)
+  // An edition is listed under the first album of its record unless asked
+  // for, as rows or by an Edition filter.
+  if (
+    mediaType === 'album' &&
+    (!('editions' in query) || query.editions !== 'true') &&
+    !query.filters.some((filter) => filter.field === 'edition')
+  )
+    conditions.push(notAlbumEdition)
+  return conditions
+}
+
 async function baseBrowseQueries(
   mediaType: MediaType,
   query: AlbumQuery | FilmQuery | TrackQuery,
@@ -1578,15 +1622,7 @@ async function baseBrowseQueries(
     mediaType === 'track' && 'groupRecordings' in query && query.groupRecordings
       ? query
       : undefined
-  const conditions: SQL[] = [
-    eq(mediaItem.mediaType, mediaType),
-    catalogScopeCondition(
-      sql`${mediaItem.id}`,
-      sql`${mediaItem.inLibrary}`,
-      query,
-      mediaType === 'track' ? 'track' : undefined,
-    ),
-  ]
+  const conditions = browseScopeConditions(mediaType, query)
   // A playlist member already has a library identity.
   const hideRedundant =
     mediaType === 'track' &&
@@ -1627,16 +1663,6 @@ async function baseBrowseQueries(
     conditions.push(creatorCredit)
   }
   conditions.push(...(options.conditions ?? []))
-  if (!('includeArchived' in query) || query.includeArchived !== 'true')
-    conditions.push(unarchivedMedia)
-  // An edition is listed under the first album of its record unless asked
-  // for, as rows or by an Edition filter.
-  if (
-    mediaType === 'album' &&
-    (!('editions' in query) || query.editions !== 'true') &&
-    !query.filters.some((filter) => filter.field === 'edition')
-  )
-    conditions.push(notAlbumEdition)
   const filters = [...query.filters]
   const tagLevels = 'tagLevels' in query ? query.tagLevels : undefined
   if ('tag' in query && query.tag)
@@ -2216,6 +2242,18 @@ async function baseBrowseQueries(
         ),
     )
   }
+
+  function ratingsExpressions(includeSort: boolean) {
+    const matches = base({ primary: includeSort ? sort : undefined }).where(
+      pageWhere,
+    )
+    return {
+      join: sql`left join (${matches}) ratings_browse_matches
+        on ratings_browse_matches.id = ${mediaItem.id}`,
+      matches: sql`ratings_browse_matches.id is not null`,
+      sort: includeSort ? sql`ratings_browse_matches.primary_value` : sql`null`,
+    }
+  }
   return {
     offset,
     readCount,
@@ -2225,6 +2263,7 @@ async function baseBrowseQueries(
     readVersions: undefined,
     refreshStoredOrder: undefined,
     readHistogram: listening?.sort ? readHistogram : undefined,
+    ratingsExpressions,
   }
 }
 
@@ -2240,6 +2279,130 @@ export async function refreshRecordingBrowseOrderForMaintenance(
 }
 
 type BrowseQuery = AlbumQuery | FilmQuery | TrackQuery
+
+/** Keep display filters out of the population used to normalize scores. */
+export async function ratingsBrowseExpressions(
+  library: 'album' | 'film',
+  params: Record<string, string>,
+  { scopeOnly = false, sort = false } = {},
+): Promise<{ reference: SQL; join: SQL; matches: SQL; sort: SQL }> {
+  const schema = library === 'album' ? AlbumQuerySchema : FilmQuerySchema
+  const parsed = schema.safeParse(params)
+  if (!parsed.success)
+    throw new ServerError({
+      statusCode: 422,
+      message: 'Invalid Ratings Browse query.',
+      data: { issues: parsed.error.issues },
+    })
+  const query = parsed.data
+  const reference = sql.join(
+    browseScopeConditions(library, query, { libraryScope: query.libraryScope }),
+    sql` and `,
+  )
+  const filtered =
+    unfilteredBrowseQuery(query) ||
+    query.tag ||
+    query.discoverySources ||
+    ('sourceKind' in query && query.sourceKind)
+  if (scopeOnly || (!sort && !filtered))
+    return { reference, join: sql``, matches: sql`true`, sort: sql`null` }
+
+  const browse = await browseQueries(library, {
+    ...query,
+    sortBy: sort ? query.sortBy : 'title',
+    listeningSort:
+      sort && query.sortBy === 'listeningScrobbles'
+        ? query.listeningSort
+        : undefined,
+  })
+  if ('ratingsExpressions' in browse)
+    return { reference, ...browse.ratingsExpressions(sort) }
+  throw new ServerError({ message: 'Invalid Ratings Browse library.' })
+}
+
+function ratingsRequest(mediaType: MediaType, query: BrowseQuery) {
+  if (mediaType === 'track' || !('ratings' in query) || !query.ratings) return
+  const browse = Object.fromEntries(
+    Object.entries(query).flatMap(
+      ([key, value]: [string, unknown]): [string, string][] => {
+        if (
+          key === 'ratings' ||
+          key === 'page' ||
+          key === 'size' ||
+          value === undefined
+        )
+          return []
+        if (key === 'tagLevels' && 'tagLevels' in query) {
+          const levels = formatTagLevelsParam(query.tagLevels)
+          return levels ? [[key, levels]] : []
+        }
+        return [
+          [
+            key,
+            typeof value === 'object' ? JSON.stringify(value) : String(value),
+          ],
+        ]
+      },
+    ),
+  )
+  const request = RatingsRankingRequestSchema.safeParse({
+    ...query.ratings,
+    library: mediaType,
+    browse,
+    direction: query.direction,
+    sort: query.sortBy,
+  })
+  if (!request.success)
+    throw new ServerError({
+      statusCode: 422,
+      message: 'Invalid Ratings Browse query.',
+      data: { issues: request.error.issues },
+    })
+  return request.data
+}
+
+async function ratingsPageListening(
+  mediaType: MediaType,
+  query: BrowseQuery,
+  ids: string[],
+) {
+  if (mediaType !== 'album' || !ids.length) return
+  const listeningSort =
+    'listeningSort' in query ? query.listeningSort : undefined
+  const period =
+    listeningSort ??
+    (query.sortBy === 'listeningScrobbles' ? defaultListeningPeriod : undefined)
+  const listening = createBrowseListening(undefined, period)
+  const source = listening?.source('album')
+  if (!source || !listening?.sort) return
+  const { rows } =
+    await db.execute(sql`select id, ${listening.sort} as "listeningScrobbles"
+    from ${source} where id = any(${sql.param(ids)}::text[])`)
+  return new Map(
+    TrackPageRowsSchema.parse(rows).map((row) => [
+      row.id,
+      row.listeningScrobbles ?? 0,
+    ]),
+  )
+}
+
+async function queryRatingsPage(
+  request: NonNullable<ReturnType<typeof ratingsRequest>>,
+  query: BrowseQuery,
+) {
+  const offset = (query.page - 1) * query.size
+  const { ids, rows, total } = await ratingsBrowseResults(request, {
+    offset,
+    limit: query.size,
+  })
+  return {
+    ids,
+    ratings: new Map(rows.map((row) => [row.id, row])),
+    listeningScrobbles: await ratingsPageListening(request.library, query, ids),
+    hasMore: offset + query.size < total,
+    totalCount: total,
+  }
+}
 
 function recordBrowseShape(query: BrowseQuery) {
   const grouped = 'groupRecordings' in query && query.groupRecordings === true
@@ -2301,6 +2464,23 @@ export async function queryBrowseIds(
   options: BrowseQueryOptions = {},
 ) {
   if (mediaType === 'track') recordBrowseShape(query)
+  const ratings = ratingsRequest(mediaType, query)
+  if (ratings) {
+    const {
+      ids,
+      ratings: rows,
+      listeningScrobbles,
+      totalCount,
+    } = await measureRequestPhase('ids', () => queryRatingsPage(ratings, query))
+    return {
+      ids,
+      ratings: rows,
+      listeningScrobbles,
+      recordingGroups: undefined,
+      totalCount,
+      pageCount: Math.ceil(totalCount / query.size),
+    }
+  }
   const { offset, readCount, readPage } = await browseQueries(
     mediaType,
     query,
@@ -2322,12 +2502,20 @@ export async function queryBrowseIds(
   }
 }
 
-/** One extra ID determines whether the page can continue without an exact count. */
+/** Ordinary Browse reads one extra ID to determine whether there is another page. */
 export async function queryBrowsePageIds(
   mediaType: MediaType,
   query: BrowseQuery,
-) {
+): Promise<{
+  ids: string[]
+  ratings?: ReadonlyMap<string, RatingsRankingRow>
+  listeningScrobbles?: ReadonlyMap<string, number>
+  recordingGroups?: ReadonlyMap<string, RecordingGroup>
+  hasMore: boolean
+}> {
   recordBrowseShape(query)
+  const ratings = ratingsRequest(mediaType, query)
+  if (ratings) return queryRatingsPage(ratings, query)
   const { offset, readPage } = await browseQueries(mediaType, query)
   const remaining =
     query.limitResults === undefined
@@ -2351,10 +2539,22 @@ export async function queryBrowseSelectionIds(
   mediaType: MediaType,
   query: BrowseQuery,
   limit: number,
+  libraryOnly = false,
 ) {
   const size = Math.min(limit, query.limitResults ?? limit)
+  const ratings = ratingsRequest(mediaType, query)
+  if (ratings)
+    return (
+      await ratingsBrowseResults(ratings, {
+        offset: 0,
+        limit: size,
+        idsOnly: true,
+        libraryOnly,
+      })
+    ).ids
   const { readPage } = await browseQueries(mediaType, {
     ...query,
+    libraryScope: libraryOnly ? 'library' : query.libraryScope,
     page: 1,
     size,
   })
@@ -2388,14 +2588,28 @@ export async function queryListeningHistogram(
   period: ListeningPeriod,
 ): Promise<ListeningHistogram> {
   const edges = listeningHistogramEdges[mediaType]
-  const { readHistogram } = await browseQueries(mediaType, {
+  const histogramQuery = {
     ...query,
     listening: undefined,
     listeningSort: period,
     sortBy: 'listeningScrobbles',
     limitResults: undefined,
     page: 1,
+  }
+  const ratings = ratingsRequest(mediaType, {
+    ...histogramQuery,
+    sortBy: 'title',
   })
+  const membership = ratings
+    ? await ratingsBrowseMembership(ratings)
+    : undefined
+  const { readHistogram } = await browseQueries(
+    mediaType,
+    histogramQuery,
+    membership
+      ? { conditions: [sql`${mediaItem.id} in (${membership})`] }
+      : undefined,
+  )
   if (!readHistogram)
     throw new ServerError({ statusCode: 422, message: 'Choose a period' })
   return { edges: [...edges], counts: await readHistogram(edges) }
@@ -2406,7 +2620,21 @@ export async function queryBrowsePositions(
   mediaType: MediaType,
   query: BrowseQuery,
   positions: number[],
-) {
+): Promise<BrowsePosition[]> {
+  const ratings = ratingsRequest(mediaType, query)
+  if (ratings) {
+    if (!positions.length) return []
+    const result = await ratingsBrowseResults(ratings, {
+      offset: 0,
+      limit: positions.length,
+      positions,
+      idsOnly: true,
+    })
+    return result.ids.flatMap((id, index) => {
+      const position = result.positions[index]
+      return position === undefined ? [] : [{ id, position }]
+    })
+  }
   const { readPositions } = await browseQueries(mediaType, query)
   return readPositions(positions)
 }
@@ -2416,6 +2644,15 @@ export async function queryBrowseCount(
   query: BrowseQuery,
   options: BrowseQueryOptions = {},
 ) {
+  const ratings = ratingsRequest(mediaType, { ...query, sortBy: 'score' })
+  if (ratings) {
+    const { total } = await ratingsBrowseResults(ratings, {
+      offset: 0,
+      limit: 0,
+      idsOnly: true,
+    })
+    return { totalCount: total }
+  }
   const { readCount } = await browseQueries(mediaType, query, options)
   return { totalCount: await readCount(options.preferStoredRecordingTotal) }
 }
@@ -2452,14 +2689,40 @@ function unfilteredBrowseQuery<Query extends BrowseQuery>(
 export async function queryBrowseCounts(
   mediaType: MediaType,
   query: BrowseQuery,
+  libraryOnly = false,
 ) {
   recordBrowseShape(query)
-  const unfiltered = unfilteredBrowseQuery(query)
+  const ratings = ratingsRequest(
+    mediaType,
+    libraryOnly && query.limitResults !== undefined
+      ? query
+      : { ...query, sortBy: 'score' },
+  )
+  if (ratings) {
+    const { total, libraryTotal, unscored, memberTotal } =
+      await measureRequestPhase('count', () =>
+        ratingsBrowseResults(ratings, {
+          offset: 0,
+          limit: 0,
+          idsOnly: true,
+          libraryOnly,
+        }),
+      )
+    return {
+      totalCount: memberTotal ?? total,
+      unfilteredCount: libraryTotal,
+      unscored,
+    }
+  }
+  const matchingQuery: BrowseQuery = libraryOnly
+    ? { ...query, libraryScope: 'library' }
+    : query
+  const unfiltered = unfilteredBrowseQuery(matchingQuery)
   const { totalCount, unfilteredCount } = await measureRequestPhase(
     'count',
     async () => {
       const filtered = await browseQueries(mediaType, {
-        ...query,
+        ...matchingQuery,
         limitResults: undefined,
       })
       if (filtered.readLibraryListeningCounts)

@@ -14,6 +14,8 @@ import {
   browseSelectableRow,
 } from '@/components/browse-selection'
 import { BrowseAddToPlaylist } from './browse-add-to-playlist'
+import { BrowseSelectionDialog } from './browse-selection-dialog'
+import type { RatingsBrowseControls } from './ratings-explorer'
 
 import { ResultSection } from './result-feedback'
 import { ReadButton } from '@/components/read-button'
@@ -30,9 +32,11 @@ import {
 } from '@/utils/creator-browse'
 import { useDetailInspector } from './detail-inspector-context'
 import {
+  detailLocation,
   detailPageHref,
   sameDetail,
   tagDetailId,
+  withoutDetailEntries,
 } from '@/utils/detail-inspector'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { fitDetailList } from '@/utils/detail-list-space'
@@ -50,7 +54,9 @@ import { useQuery } from '@tanstack/react-query'
 import { z } from 'zod'
 import { normalizeTagName } from '@repo/schemas/tags'
 import { Button } from '@repo/ui/components/ui/button'
+import { Input } from '@repo/ui/components/ui/input'
 import { BrowseActions } from '@repo/ui/components/ds/play'
+import { PageHead } from '@repo/ui/components/ds/toolbar'
 import {
   TableBody,
   TableCell,
@@ -58,6 +64,7 @@ import {
   TableHeader,
   TableRow,
   TableColumns,
+  TableSelectionPosition,
   columnsWidth,
 } from '@repo/ui/components/ui/table'
 import { Card, CardGrid, CardTitle } from '@repo/ui/components/ds/card'
@@ -76,7 +83,11 @@ import {
   Rating,
 } from '@repo/ui/components/ds/pill'
 import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
-import { formatItemCount, formatRuntime } from '@repo/ui/lib/format'
+import {
+  formatCount,
+  formatItemCount,
+  formatRuntime,
+} from '@repo/ui/lib/format'
 import {
   defaultListeningPeriod,
   type ListeningFilter,
@@ -132,6 +143,7 @@ import {
   type LibraryScopeState,
 } from '@/utils/library-scope'
 import { useProviderDisplayName } from '@/hooks/useProviderDisplayName'
+import { ratingsSourceHeaders } from '@/utils/ratings-explorer-labels'
 import {
   listRowHeight,
   tableHeaderHeight,
@@ -159,6 +171,7 @@ import {
   BrowsePlaceholderRow,
   BrowseSortHead,
   BrowseSpacerRow,
+  minColumnWidth,
 } from './browse-table'
 import { DetailLink } from './detail-link'
 import {
@@ -225,6 +238,7 @@ import {
   matchingSubject,
   playlistLibraryForView,
   selectionSubject,
+  smartPlaylistHref,
   suggestedPlaylistName,
 } from '@/utils/library-playlists'
 
@@ -233,7 +247,8 @@ type MediaItem = AlbumListItem | FilmListItem
 const PageSchema = PaginatedDataSchema(
   z.union([AlbumListItemSchema, FilmListItemSchema]),
 )
-const WidthsSchema = z.record(z.string(), z.number().min(70).max(650))
+const ratingsMinColumnWidth = 40
+const ratingsSelectionWidth = 32
 
 /** Default table columns, in the design library's one order. */
 export const defaultAlbumColumns = [
@@ -369,11 +384,12 @@ function parseFilters(value: string | null): BrowseFilter[] {
 function mediaColumnFields(
   fields: readonly BrowseField[],
   mediaType: 'album' | 'film',
+  leading: readonly string[] = [],
 ) {
-  const ordered = orderFields(
-    fields,
-    mediaType === 'album' ? albumFieldOrder : filmFieldOrder,
-  )
+  const ordered = orderFields(fields, [
+    ...leading,
+    ...(mediaType === 'album' ? albumFieldOrder : filmFieldOrder),
+  ])
   return [
     ...ordered.filter((field) => !pillColumns.has(field.key)),
     ...ordered.filter((field) => pillColumns.has(field.key)),
@@ -392,6 +408,104 @@ function isMissing(value: BrowseValues[string] | undefined) {
 /** A field's header and rating label: ratings use their short source. */
 function columnLabel(field: BrowseField) {
   return field.rating ? ratingSource(field.rating, field.label) : field.label
+}
+
+const ratingHeaders = new Map(
+  Object.entries({
+    artist: 'Artist',
+    director: 'Director',
+    position: '#',
+    counted: 'Counted',
+    criticGap: 'Crit − aud',
+    personalGap: 'Mine − score',
+    ...Object.fromEntries(ratingsSourceHeaders),
+  }),
+)
+
+const ratingWidths = new Map(
+  Object.entries({
+    genre: 180,
+    artist: 126,
+    director: 126,
+    score: 68,
+    spread: 56,
+    counted: 62,
+    releaseDate: 97,
+    dateAdded: 97,
+    ratingImdbPersonal: 49,
+    ratingRt: 49,
+    ratingTrakt: 49,
+  }),
+)
+
+function ratingsColumnWidth(field: BrowseField) {
+  const label = ratingHeaders.get(field.key)
+  return (
+    ratingWidths.get(field.key) ??
+    (label ? Math.max(50, (label.length + 1) * 8 + 12) : undefined)
+  )
+}
+
+function focusRankedRow(scroller: HTMLDivElement | null, index: number) {
+  const checkbox = scroller?.querySelector<HTMLInputElement>(
+    `[data-item-index="${index}"] input[type="checkbox"]`,
+  )
+  checkbox?.focus({ preventScroll: true })
+  return Boolean(checkbox)
+}
+
+function RatingsRowPosition({
+  first,
+  last,
+  total,
+  onJump,
+}: {
+  first: number
+  last: number
+  total: number
+  onJump: (index: number) => void
+}) {
+  const [open, setOpen] = useState(false)
+  return (
+    <TableSelectionPosition>
+      <span>
+        Rows {formatCount(first)}–{formatCount(last)} of {formatCount(total)}
+      </span>
+      <Button
+        type="button"
+        variant="link"
+        size="xs"
+        onClick={() => setOpen(true)}
+      >
+        Go to row
+      </Button>
+      {open && (
+        <BrowseSelectionDialog title="Go to row" onClose={() => setOpen(false)}>
+          <form
+            className="browse-form"
+            onSubmit={(event) => {
+              event.preventDefault()
+              const row = Number(new FormData(event.currentTarget).get('row'))
+              if (!Number.isInteger(row) || row < 1 || row > total) return
+              setOpen(false)
+              onJump(row - 1)
+            }}
+          >
+            <p className="ds-muted">1–{formatCount(total)}</p>
+            <label className="ds-label">
+              Row number
+              <Input type="number" name="row" min={1} max={total} required />
+            </label>
+            <div className="ds-actions">
+              <Button type="submit" variant="primary">
+                Go to row
+              </Button>
+            </div>
+          </form>
+        </BrowseSelectionDialog>
+      )}
+    </TableSelectionPosition>
+  )
 }
 
 /** What an album's row stands for: its other editions, or that it is an edition. */
@@ -415,6 +529,22 @@ export default function MediaBrowser({
     <MediaBrowse
       mediaType={mediaType}
       host={usePageBrowse(mediaType === 'album' ? 'albums' : 'films')}
+    />
+  )
+}
+
+export function RatingsMediaBrowser({
+  library,
+  ratings,
+}: {
+  library: 'album' | 'film'
+  ratings: RatingsBrowseControls
+}) {
+  return (
+    <MediaBrowse
+      mediaType={library}
+      host={usePageBrowse(`${library}s/ratings`)}
+      ratings={ratings}
     />
   )
 }
@@ -467,6 +597,7 @@ function MediaBrowse({
   filterPanel,
   countActions,
   beforeResults,
+  ratings,
 }: {
   mediaType: 'album' | 'film'
   host: BrowseHost
@@ -475,6 +606,7 @@ function MediaBrowse({
   filterPanel?: { controls: ReactNode; count: number }
   countActions?: ReactNode
   beforeResults?: ReactNode
+  ratings?: RatingsBrowseControls
 }) {
   const collection = mediaType === 'album' ? 'albums' : 'films'
   const noun =
@@ -485,6 +617,9 @@ function MediaBrowse({
   const playback = usePlayback()
   const { embedded } = host
   const searchParams = host.params
+  const pageHref = host.pageHref ?? `/${collection}`
+  const ranked = !ratings || ratings.report === 'ranking'
+  const minimumWidth = ratings ? ratingsMinColumnWidth : minColumnWidth
   const libraryScope = readLibraryScope(searchParams)
   const eligibleOnly = !embedded && searchParams.get('eligibleOnly') === 'true'
   const catalogParams = {
@@ -505,6 +640,7 @@ function MediaBrowse({
   const [viewport, setViewport] = useState({ width: 1000, height: 800 })
   const [widths, setWidths] = useState<Record<string, number>>({})
   const scroller = useRef<HTMLDivElement>(null)
+  const pendingRowFocus = useRef<{ identity: string; index: number }>(undefined)
   const frame = useRef<HTMLDivElement>(null)
   const browser = useRef<HTMLElement>(null)
   const inspector = useDetailInspector()
@@ -536,15 +672,17 @@ function MediaBrowse({
   const editions =
     mediaType === 'album' && searchParams.get('editions') === 'true'
   const limitResults = searchParams.get('limitResults')
+  const defaultSort = mediaType === 'album' ? 'dateAdded' : 'releaseDate'
   const sortBy = canonicalBrowseKey(
-    searchParams.get('sortBy') ??
-      (mediaType === 'album' ? 'dateAdded' : 'releaseDate'),
+    searchParams.get('sortBy') ?? (ratings ? 'score' : defaultSort),
   )
+  const ratingsQueryConfig = ratings?.queryConfig(sortBy)
   const direction = searchParams.get('direction') === 'asc' ? 'asc' : 'desc'
   const view = parseBrowseView(
     searchParams.get('view'),
-    defaultBrowseView(mediaType),
+    ratings ? 'table' : defaultBrowseView(mediaType),
   )
+  const selectionWidth = ratings ? ratingsSelectionWidth : rowSelectionWidth
   const details = parseCardDetails(searchParams.get('overlays'))
   const density = useGridDensity(searchParams.get('density'))
   const selectedId =
@@ -562,18 +700,30 @@ function MediaBrowse({
   const baseFields =
     fieldsQuery.data ??
     (mediaType === 'album' ? albumBrowseFields : filmBrowseFields)
-  const fields: BrowseField[] =
-    mediaType === 'album'
-      ? [...baseFields, listeningScrobblesField(listeningPeriod)]
-      : baseFields
+  const fields = Array.from(
+    new Map(
+      [
+        ...baseFields,
+        ...(mediaType === 'album'
+          ? [listeningScrobblesField(listeningPeriod)]
+          : []),
+        ...(ratings?.fields ?? []),
+      ].map((field) => [field.key, field]),
+    ).values(),
+  )
   const columnKeys = [
     ...new Set([
       'title',
       ...(searchParams.get('columns')?.split(',').map(canonicalBrowseKey) ??
+        ratings?.defaultColumns ??
         (mediaType === 'album' ? defaultAlbumColumns : defaultFilmColumns)),
     ]),
   ]
-  const columnFields = mediaColumnFields(fields, mediaType)
+  const columnFields = mediaColumnFields(
+    fields,
+    mediaType,
+    ratings?.defaultColumns,
+  )
   const columnOrder = parseColumnOrder(searchParams.get('columnOrder'))
   const orderedFields = orderColumns(columnFields, columnOrder, 'title')
   const columns = orderedFields.filter((field) =>
@@ -583,9 +733,11 @@ function MediaBrowse({
     view === 'table' && columnKeys.includes('provider'),
   )
   const sortField = fields.find((field) => field.key === sortBy)
+  const smartParams = new URLSearchParams(searchParams)
+  if (ratings) smartParams.set('ratings', ratings.config)
   const smart = useSmartPlaylistBrowse({
     library: playlistLibraryForView(mediaType),
-    host,
+    host: { ...host, params: smartParams },
     order: { sortBy, direction },
     fields,
     suggestedName: suggestedPlaylistName(filters, q),
@@ -614,6 +766,7 @@ function MediaBrowse({
     listeningSort: requestedListeningPeriod,
     ...(editions ? { editions } : {}),
     ...(tagLevelsParam ? { tagLevels: tagLevelsParam } : {}),
+    ...(ratingsQueryConfig ? { ratings: ratingsQueryConfig } : {}),
     ...creator,
   })
   // A compact card is too narrow for tags or a value beside the year.
@@ -625,7 +778,7 @@ function MediaBrowse({
     density,
     tagsBelowArtwork: showTags,
   })
-  const scrollIdentity = `${collection}:${queryKey}:${view}`
+  const scrollIdentity = `${collection}:${queryKey}:${view}:${ratings?.report ?? ''}`
   const previousScrollTop = scroll.identity === scrollIdentity ? scroll.top : 0
   const scrollTop =
     view === 'grid' && gridLayout?.identity === scrollIdentity
@@ -634,6 +787,14 @@ function MediaBrowse({
 
   function setParams(updates: Record<string, string | null>, close = false) {
     host.update((params) => {
+      if (
+        ratings &&
+        !ranked &&
+        ['view', 'sortBy', 'direction', 'columns', 'columnOrder'].some(
+          (key) => key in updates,
+        )
+      )
+        params.set('report', 'ranking')
       for (const [key, value] of Object.entries(updates)) {
         if (value === null || value === '') params.delete(key)
         else params.set(key, value)
@@ -645,7 +806,7 @@ function MediaBrowse({
       ? filters
       : [...filters, filter]
   }
-  const browseHref = host.browseHref ?? `/${collection}?${searchParams}`
+  const browseHref = host.browseHref ?? `${pageHref}?${searchParams}`
   function filterHref(filter: BrowseFilter) {
     return browseFilterHref(browseHref, withFilter(filter))
   }
@@ -724,22 +885,23 @@ function MediaBrowse({
 
   useEffect(() => {
     try {
-      // The saved Browse state belongs to the Browse page.
       const saved = embedded
         ? null
-        : restoreSavedBrowse(window.localStorage, collection)
-      if (saved) restoreBrowsePreferences(`/${collection}?${saved}`)
-      const parsed = WidthsSchema.safeParse(
-        JSON.parse(
-          window.localStorage.getItem(`widths:${host.storage}`) ?? '{}',
-        ),
-      )
+        : restoreSavedBrowse(window.localStorage, host.storage)
+      if (saved) restoreBrowsePreferences(`${pageHref}?${saved}`)
+      const parsed = z
+        .record(z.string(), z.number().min(minimumWidth).max(650))
+        .safeParse(
+          JSON.parse(
+            window.localStorage.getItem(`widths:${host.storage}`) ?? '{}',
+          ),
+        )
       if (parsed.success) setWidths(parsed.data)
     } catch {
       /* Ignore unavailable storage or malformed saved preferences. */
     }
     setReady(true)
-  }, [collection, embedded, host.storage, restoreBrowsePreferences])
+  }, [embedded, host.storage, minimumWidth, pageHref, restoreBrowsePreferences])
   useEffect(() => {
     const element = scroller.current
     if (!element) return
@@ -818,6 +980,8 @@ function MediaBrowse({
   if (listening) params.set('listening', JSON.stringify(listening))
   if (requestedListeningPeriod)
     params.set('listeningSort', JSON.stringify(requestedListeningPeriod))
+  if (ratingsQueryConfig) params.set('ratings', ratingsQueryConfig)
+  const reportState = ranked ? undefined : ratings?.reportState(params)
   const query = useVirtualBrowse({
     performanceScreen: embedded
       ? undefined
@@ -828,7 +992,7 @@ function MediaBrowse({
     collection,
     identity: queryKey,
     params,
-    enabled: ready,
+    enabled: ready && ranked,
     columns: view === 'grid' ? gridColumns : 1,
     rowHeight,
     scrollTop,
@@ -841,12 +1005,20 @@ function MediaBrowse({
           : tableHeaderHeight,
   })
   const { total, slots, padTop, padBottom } = query
+  useEffect(() => {
+    const jump = pendingRowFocus.current
+    if (
+      jump?.identity === scrollIdentity &&
+      focusRankedRow(scroller.current, jump.index)
+    )
+      pendingRowFocus.current = undefined
+  }, [scrollIdentity, slots])
   // Table rows can be ticked to add to a playlist, and albums for a merge.
   const rangeSelection = useTableBrowseSelection(
     collection,
     params,
     query,
-    view,
+    ranked ? view : 'report',
   )
   const loadedIds = slots.flatMap(({ item }) => (item ? [item.id] : []))
   // Another search, filter, sort, scope or view lists other items.
@@ -1018,17 +1190,19 @@ function MediaBrowse({
       else document.removeEventListener('keydown', onKeyDown)
     }
   })
+  const titleWidth = ratings ? (mediaType === 'album' ? 236 : 190) : 280
   const widthFor = (field: BrowseField) =>
     widths[field.key] ??
     (field.key === 'title'
-      ? 280
-      : pillColumns.has(field.key)
-        ? 220
-        : field.type === 'text'
-          ? 180
-          : field.rating
-            ? 84
-            : 110)
+      ? titleWidth
+      : (ratings && ratingsColumnWidth(field)) ||
+        (pillColumns.has(field.key)
+          ? 220
+          : field.type === 'text'
+            ? 180
+            : field.rating
+              ? 84
+              : 110))
 
   function filterValues(
     item: MediaItem,
@@ -1080,7 +1254,21 @@ function MediaBrowse({
     )
   }
 
+  function ratingValue(item: MediaItem, key: string) {
+    const row = item.ratings
+    if (
+      ratings &&
+      row &&
+      (ratings.fields.some((field) => field.key === key) ||
+        row.ratings.some((source) => source.key === key))
+    )
+      return ratings.renderCell(key, row)
+    return undefined
+  }
+
   function renderValue(item: MediaItem, field: BrowseField) {
+    const rating = ratingValue(item, field.key)
+    if (rating !== undefined) return rating
     if (field.key === 'collection')
       return (
         <CollectionLinks
@@ -1145,17 +1333,15 @@ function MediaBrowse({
 
   /** The rating a card or row shows: the sorted one, or the headline one. */
   function shownRating(item: MediaItem) {
-    const values = getBrowseValues(item)
-    const sorted = sortField?.rating ? sortField : undefined
-    const field =
-      sorted ?? fields.find((field) => field.key === headlineRating[mediaType])
+    const field = listRatingField
+    if (ratings && field) return renderValue(item, field)
     if (!field?.rating) return null
-    const rating = getProviderRating(field, values)
+    const rating = getProviderRating(field, getBrowseValues(item))
     return (
       <Rating
         source={ratingSource(field.rating, field.label)}
         value={rating ? ratingScore(rating) : null}
-        sorted={Boolean(sorted)}
+        sorted={field.key === sortBy}
         title={field.label}
       />
     )
@@ -1163,8 +1349,15 @@ function MediaBrowse({
 
   /** The sorted value, when the card does not already show it. */
   function sortedValue(item: MediaItem) {
-    if (!sortField || sortField.rating || sortsShownOnCard.has(sortBy))
+    if (
+      !sortField ||
+      sortField.rating ||
+      sortBy === 'score' ||
+      sortsShownOnCard.has(sortBy)
+    )
       return null
+    const rating = ratingValue(item, sortBy)
+    if (rating !== undefined) return rating
     const value = getBrowseValues(item)[sortBy]
     return (
       <span
@@ -1184,6 +1377,16 @@ function MediaBrowse({
 
   function cardMeta(item: MediaItem) {
     const year = item.releaseDate?.slice(0, 4)
+    if (ratings)
+      return (
+        <>
+          <span>{year ?? <EmptyValue />}</span>
+          {details.includes('ratings') && ratingValue(item, 'score')}
+          {!compactCards &&
+            details.includes('sort') &&
+            (sortField?.rating ? shownRating(item) : sortedValue(item))}
+        </>
+      )
     const value =
       !compactCards &&
       ((details.includes('sort') && sortedValue(item)) ||
@@ -1200,6 +1403,11 @@ function MediaBrowse({
   }
 
   function albumPlaybackSource(item: AlbumListItem, index: number) {
+    const viewParams = new URLSearchParams(searchParams)
+    if (ratings) {
+      viewParams.delete('report')
+      viewParams.set('ratings', ratings.config)
+    }
     const source = (length: number) =>
       createBrowsePlaybackSource({
         apiBaseUrl,
@@ -1207,8 +1415,13 @@ function MediaBrowse({
         params,
         href:
           host.browseHref ??
-          `/albums?${searchParams.size ? searchParams : params}`,
-        label: 'Albums',
+          (ratings
+            ? detailLocation(
+                pageHref,
+                withoutDetailEntries(pageHref, viewParams),
+              )
+            : `${pageHref}?${searchParams.size ? searchParams : params}`),
+        label: ratings ? 'Album ratings' : 'Albums',
         total: length,
         startIndex: index,
         initialItem: item,
@@ -1315,7 +1528,8 @@ function MediaBrowse({
     sortField &&
     sortField.type === 'number' &&
     !sortField.rating &&
-    sortField.key !== 'runtimeMinutes'
+    sortField.key !== 'runtimeMinutes' &&
+    (!ratings || !['score', 'position'].includes(sortBy))
       ? sortField
       : fields.find(
           (field) =>
@@ -1326,18 +1540,24 @@ function MediaBrowse({
     sortField && sortField.type === 'date' && sortField.key !== 'releaseDate'
       ? sortField
       : fields.find((field) => field.key === 'dateAdded')
-  const listRatingField = sortField?.rating
-    ? sortField
-    : fields.find((field) => field.key === headlineRating[mediaType])
+  const listRatingField =
+    sortField?.rating || (ratings && sortBy === 'ratingImdbPersonal')
+      ? sortField
+      : fields.find((field) => field.key === headlineRating[mediaType])
   function listMeta(item: MediaItem) {
     const values = getBrowseValues(item)
     const number = listNumberField ? values[listNumberField.key] : undefined
     const date = listDateField ? values[listDateField.key] : undefined
     return (
       <>
+        {ratings && !grid.mobile && (
+          <RowValue kind="rating">{ratingValue(item, 'score')}</RowValue>
+        )}
         <RowValue kind="rating">{shownRating(item)}</RowValue>
         <RowValue kind="num">
-          {listNumberField && typeof number === 'number' ? (
+          {listNumberField && ratings ? (
+            renderValue(item, listNumberField)
+          ) : listNumberField && typeof number === 'number' ? (
             listNumberField.key === 'runtimeMinutes' ? (
               formatRuntime(number)
             ) : (
@@ -1475,13 +1695,14 @@ function MediaBrowse({
 
   return (
     <ResultSection
-      identity={queryKey}
-      result={query}
+      identity={ratings ? `${ratings.report}:${queryKey}` : queryKey}
+      result={reportState ?? query}
       className={embedded ? undefined : 'browse-page'}
       aria-label={collection}
       ref={browser}
     >
       <div className={embedded ? undefined : 'browse-column'}>
+        {ratings && <PageHead title="Ratings" />}
         <BrowseToolbar
           libraryScope={{ value: libraryScope, onChange: changeLibraryScope }}
           addActions={
@@ -1509,6 +1730,16 @@ function MediaBrowse({
                 smartPlaylists: playlistSuggestions.smartPlaylists,
                 onOpenSmartPlaylist: smart
                   ? (playlist) => {
+                      if (playlist.view.ratings && !ratings) {
+                        window.location.assign(
+                          smartPlaylistHref(
+                            smart.library,
+                            playlist.id,
+                            playlist.view,
+                          ),
+                        )
+                        return
+                      }
                       smart.choose(playlist)
                       setDraft('')
                     }
@@ -1697,7 +1928,9 @@ function MediaBrowse({
             onChange: (next) => setParams({ density: next }),
           }}
           count={
-            query.countError ? (
+            !ranked ? (
+              reportState?.count
+            ) : query.countError ? (
               <ReadButton
                 type="button"
                 variant="link"
@@ -1719,6 +1952,7 @@ function MediaBrowse({
             )
           }
           countAction={
+            ranked &&
             view === 'table' &&
             (embedded ? (
               <SelectAllMatching selection={selection} noun={noun} />
@@ -1743,6 +1977,10 @@ function MediaBrowse({
           compact={embedded}
           activeFilters={activeFilters}
         />
+        {ratings?.toolbar(params, {
+          libraryTotal: query.unfilteredTotal,
+          unscored: query.unscored,
+        })}
         {railSlot && (activeFilters || smart?.open)
           ? createPortal(
               <>
@@ -1773,12 +2011,25 @@ function MediaBrowse({
         <DetailListFrame framed={embedded} frame={frame}>
           <div
             className={`browse-scroller${embedded ? ` ${embeddedScrollClass}` : ''}`}
-            data-view={view}
+            data-view={ranked ? view : undefined}
             data-touch={grid.mobile ? '' : undefined}
+            data-pin-identity={
+              ratings && ranked && view === 'table' ? 'ratings' : undefined
+            }
             data-inspector-scroll={embedded ? '' : undefined}
+            style={
+              ratings && ranked && view === 'table'
+                ? {
+                    scrollPaddingInlineStart: columnsWidth([
+                      selectionWidth,
+                      widths.title ?? titleWidth,
+                    ]),
+                  }
+                : undefined
+            }
             ref={scroller}
             role="region"
-            aria-label={`${collection} ${view}`}
+            aria-label={`${collection} ${ranked ? view : ratings?.report}`}
             tabIndex={0}
             onScroll={(event) => {
               setScroll({
@@ -1789,7 +2040,7 @@ function MediaBrowse({
               if (sideways !== scrolledSideways) setScrolledSideways(sideways)
             }}
           >
-            {query.isError && (
+            {ranked && query.isError && (
               <div className="browse-notice">
                 <Notice
                   tone="danger"
@@ -1804,10 +2055,14 @@ function MediaBrowse({
               </div>
             )}
             <span className="sr-only" role="status">
-              {query.isFetching ? 'Loading items' : ''}
+              {ranked && query.isFetching ? 'Loading items' : ''}
             </span>
-            {emptyState}
-            {view === 'grid' ? (
+            {ranked && emptyState}
+            {!ranked ? (
+              ready ? (
+                ratings?.renderReports(params, queryKey)
+              ) : null
+            ) : view === 'grid' ? (
               <div
                 className="browse-extent"
                 style={{
@@ -1905,16 +2160,12 @@ function MediaBrowse({
                   <ListHead
                     title={mediaType === 'album' ? 'Album' : 'Film'}
                     tags="Tags"
-                    playWidth={mediaType === 'album' ? 50 : 24}
+                    playWidth={mediaType === 'album' ? (ratings ? 76 : 50) : 24}
                     meta={
                       <>
+                        {ratings && <RowValue kind="rating">Score</RowValue>}
                         <RowValue kind="rating">
-                          {listRatingField?.rating
-                            ? ratingSource(
-                                listRatingField.rating,
-                                listRatingField.label,
-                              )
-                            : ''}
+                          {listRatingField && columnLabel(listRatingField)}
                         </RowValue>
                         <RowValue kind="num">{listNumberField?.label}</RowValue>
                         <RowValue kind="date">{listDateField?.label}</RowValue>
@@ -1969,6 +2220,11 @@ function MediaBrowse({
                             />
                           }
                           meta={listMeta(item)}
+                          action={
+                            ratings && grid.mobile
+                              ? (ratingValue(item, 'score') ?? null)
+                              : undefined
+                          }
                         />
                       ) : (
                         <div
@@ -1990,20 +2246,23 @@ function MediaBrowse({
             ) : (
               <table
                 className="ds-table"
+                data-density={ratings ? 'compact' : undefined}
+                data-pin-identity={ratings ? 'ratings' : undefined}
                 data-layout="fixed"
                 data-scrolled={scrolledSideways ? '' : undefined}
                 aria-rowcount={query.hasTotal ? total + 1 : undefined}
                 style={{
                   minWidth: columnsWidth([
-                    rowSelectionWidth,
+                    selectionWidth,
                     ...columns.map((field) => widthFor(field)),
                   ]),
                 }}
               >
                 <TableColumns
                   widths={[
-                    rowSelectionWidth,
+                    selectionWidth,
                     ...columns.map((field, column) =>
+                      !ratings &&
                       column === columns.length - 1 &&
                       pillColumns.has(field.key) &&
                       widths[field.key] === undefined
@@ -2029,11 +2288,16 @@ function MediaBrowse({
                     {columns.map((field, column) => (
                       <BrowseSortHead
                         key={field.key}
-                        label={columnLabel(field)}
+                        label={
+                          (ratings && ratingHeaders.get(field.key)) ||
+                          columnLabel(field)
+                        }
+                        title={ratings ? field.label : undefined}
                         active={sortBy === field.key}
                         direction={direction}
                         onSort={() => sort(field.key)}
                         width={widthFor(field)}
+                        minWidth={minimumWidth}
                         onWidthChange={(width) =>
                           setWidths({ ...widths, [field.key]: width })
                         }
@@ -2041,7 +2305,7 @@ function MediaBrowse({
                           saveWidths({ ...widths, [field.key]: width })
                         }
                         align={field.type === 'text' ? undefined : 'end'}
-                        sticky={column === 0 ? rowSelectionWidth : undefined}
+                        sticky={column === 0 ? selectionWidth : undefined}
                         stickyEdge={column === 0}
                       />
                     ))}
@@ -2089,9 +2353,7 @@ function MediaBrowse({
                           field.key === 'title' ? (
                             <TableCell
                               key={field.key}
-                              sticky={
-                                column === 0 ? rowSelectionWidth : undefined
-                              }
+                              sticky={column === 0 ? selectionWidth : undefined}
                               stickyEdge={column === 0}
                             >
                               <span className="ds-cell-id">
@@ -2137,13 +2399,48 @@ function MediaBrowse({
               </table>
             )}
           </div>
+          {ratings &&
+            ranked &&
+            view === 'table' &&
+            query.hasTotal &&
+            total > 0 && (
+              <RatingsRowPosition
+                key={queryKey}
+                first={Math.min(total, query.firstVisibleDataIndex + 1)}
+                last={Math.max(
+                  Math.min(total, query.firstVisibleDataIndex + 1),
+                  query.visibleDataEnd,
+                )}
+                total={total}
+                onJump={(index) => {
+                  pendingRowFocus.current = { identity: scrollIdentity, index }
+                  scroller.current?.scrollTo({
+                    top: Math.max(
+                      0,
+                      index * tableRowHeight -
+                        (viewport.height - tableHeaderHeight - tableRowHeight) /
+                          2,
+                    ),
+                  })
+                  // The dialog restores its trigger's focus when it closes.
+                  requestAnimationFrame(() => {
+                    if (
+                      pendingRowFocus.current?.identity === scrollIdentity &&
+                      focusRankedRow(scroller.current, index)
+                    )
+                      pendingRowFocus.current = undefined
+                  })
+                }}
+              />
+            )}
           {!embedded && (
             <ResultLineSlot
               place="content"
               hidden={view === 'table' && rangeSelection.count > 0}
             />
           )}
-          {view === 'table' &&
+          {ranked &&
+            view === 'table' &&
             (!embedded ? (
               mediaType === 'album' ? (
                 <MergeBar

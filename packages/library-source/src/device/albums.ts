@@ -278,6 +278,7 @@ export const albumQueryKeys: QueryKeys<AlbumQuery> = {
   tag: 'served',
   filters: 'served',
   ranges: 'served',
+  ratings: 'api',
   tagLevels: 'served',
   listening: 'served',
   listeningSort: 'served',
