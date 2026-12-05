@@ -69,7 +69,7 @@ describe('Soundcharts OAuth', () => {
       'https://account.soundcharts.com/oauth/token',
       {
         method: 'POST',
-        redirect: 'error',
+        redirect: 'manual',
         signal: expect.any(AbortSignal),
         headers: {
           Accept: 'application/json',
@@ -84,6 +84,28 @@ describe('Soundcharts OAuth', () => {
       soundchartsToken({ ...secrets, clientSecret: 'rotated-test-secret' }),
     ).resolves.toBe('second-fixture-token')
     expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects an OAuth redirect without reading its body or following the location', async () => {
+    const response = new Response('unused fixture body', {
+      status: 307,
+      headers: { Location: 'https://redirect.example.invalid/' },
+    })
+    const readToken = vi.spyOn(response, 'json')
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(response)
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(
+      soundchartsToken({
+        clientId: 'redirect-client',
+        clientSecret: 'fixture',
+      }),
+    ).rejects.toMatchObject({
+      code: 'request-failed',
+      message: 'Soundcharts OAuth failed (HTTP 307).',
+    })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(readToken).not.toHaveBeenCalled()
   })
 
   it('reports unauthorized OAuth and 429 without including the returned body', async () => {

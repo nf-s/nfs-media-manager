@@ -43,7 +43,7 @@ async function exchangeToken(clientId: string, clientSecret: string) {
   // Token traffic stays outside the catalogue request and evidence pipeline.
   const response = await fetch(AUTH_URL, {
     method: 'POST',
-    redirect: 'error',
+    redirect: 'manual',
     signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
     headers: {
       Accept: 'application/json',
