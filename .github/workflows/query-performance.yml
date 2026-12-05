@@ -19,6 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         postgres: [17, 18]
+        shard: [1/3, 2/3, 3/3]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -64,4 +65,4 @@ jobs:
           pnpm --filter @repo/schemas build
           pnpm --filter @repo/media-plugin-sdk build
       - name: PostgreSQL query performance budgets
-        run: pnpm --filter @repo/server test:performance
+        run: pnpm --filter @repo/server test:performance --shard=${{ matrix.shard }}

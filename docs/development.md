@@ -51,7 +51,7 @@ corepack pnpm --filter @repo/server test:integration
 corepack pnpm --filter @repo/ui check:design
 ```
 
-Integration tests create and drop uniquely named temporary databases on the configured PostgreSQL server. The test database role needs `CREATEDB`. Provider requests are mocked and outbound fetches are blocked. CI runs three integration shards concurrently, each with its own disposable PostgreSQL service. The `checks` job succeeds only after every integration shard and the unit tests and typechecks pass.
+Integration tests create and drop uniquely named temporary databases on the configured PostgreSQL server. The test database role needs `CREATEDB`. Provider requests are mocked and outbound fetches are blocked. CI runs five integration shards concurrently, each with its own disposable PostgreSQL service. The `checks` job succeeds only after every integration shard and the unit tests and typechecks pass.
 
 `check:design` runs the design-system checks, which the unit tests and typechecks job runs first. They read the source only, need no build and take under a second:
 

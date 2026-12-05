@@ -24,13 +24,13 @@ env:
 
 jobs:
   integration:
-    name: Server integration (${{ matrix.shard }}/3)
+    name: Server integration (${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1/5, 2/5, 3/5, 4/5, 5/5]
     services:
       postgres:
         image: postgres:17
@@ -60,7 +60,7 @@ jobs:
           pnpm --filter @repo/schemas build
           pnpm --filter @repo/media-plugin-sdk build
       - name: Server integration tests
-        run: pnpm --filter @repo/server test:integration --shard=${{ matrix.shard }}/3
+        run: pnpm --filter @repo/server test:integration --shard=${{ matrix.shard }}
 
   unit-and-types:
     name: Unit tests and typechecks
