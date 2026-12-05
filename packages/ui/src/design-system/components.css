@@ -1096,52 +1096,38 @@ a:focus-visible > .ds-logo[data-none] {
 .ds-table tbody tr[aria-selected='true'] td:first-child {
   box-shadow: inset 2px 0 0 var(--ds-accent);
 }
-/* Sticky columns: selection and identity stay put while the rest scrolls */
-.ds-table [data-sticky] {
-  position: sticky;
-  left: var(--ds-sticky-left, 0);
-  z-index: 1;
-  background: inherit;
+/* Only wide, fine-pointer layouts pin columns or reserve space for them
+   during keyboard focus. Touch tables scroll as a whole in both orientations. */
+@media (width > 700px) and (pointer: fine) {
+  .ds-table [data-sticky] {
+    position: sticky;
+    left: var(--ds-sticky-left, 0);
+    z-index: 1;
+    background: inherit;
+  }
+  .ds-table th[data-sticky] {
+    z-index: 3;
+    background: var(--ds-surface);
+  }
+  .ds-table [data-sticky='end'] {
+    left: auto;
+    right: 0;
+    z-index: 2;
+  }
+  .ds-table th[data-sticky='end'] {
+    z-index: 4;
+  }
+  .ds-table[data-scrolled] [data-sticky='edge'] {
+    box-shadow: var(--ds-shadow-edge);
+  }
+  .ds-table-scroll-inset {
+    scroll-padding-inline-start: var(--ds-table-pinned-width);
+  }
 }
-.ds-table th[data-sticky] {
-  z-index: 3;
-  background: var(--ds-surface);
-}
-.ds-table [data-sticky='end'] {
-  left: auto;
-  right: 0;
-  z-index: 2;
-}
-.ds-table th[data-sticky='end'] {
-  z-index: 4;
-}
-.ds-table[data-scrolled] [data-sticky='edge'] {
-  box-shadow: var(--ds-shadow-edge);
-}
-/* Phone: no column stays in place. The whole table scrolls sideways, so the
-   first column never covers the others; headings still stay at the top. No
-   column is wider than two thirds of the screen, so part of the next one
-   always shows. Column widths read this through `columnWidth` in the table
-   component. */
+/* Narrow columns leave part of the next column visible. */
 @media (max-width: 700px) {
   .ds-table {
     --ds-col-max: 66vw;
-  }
-  /* Reserve the larger share of the phone for the rating being compared. The
-     scroll area's matching cap keeps focused actions clear of the pinned cell. */
-  .ds-table[data-pin-identity]:not([data-pin-identity='ratings']),
-  .ds-table-wrap[data-pin-identity]:not([data-pin-identity='ratings']) {
-    --ds-col-max: 40vw;
-  }
-  .ds-table:not([data-pin-identity]) td[data-sticky] {
-    position: static;
-  }
-  .ds-table:not([data-pin-identity]) th[data-sticky] {
-    right: auto;
-    left: auto;
-  }
-  .ds-table[data-scrolled]:not([data-pin-identity]) [data-sticky='edge'] {
-    box-shadow: none;
   }
 }
 .ds-th-sort {

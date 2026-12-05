@@ -5,7 +5,7 @@ import { PlaybackSyncInputSchema } from '@repo/schemas/playback'
 import { albumSpotifyUri } from '../utils/album-links'
 import { webOrigin } from './preview'
 
-test('album ranking keeps the identity visible and uses page evidence and playback data', async ({
+test('album ranking opens score evidence after scrolling and uses page playback data', async ({
   page,
   isMobile,
 }) => {
@@ -151,13 +151,10 @@ test('album ranking keeps the identity visible and uses page evidence and playba
   await expect(queue).toBeDisabled()
   await expect(identity.locator('.ds-thumb')).toBeVisible()
   expect(await identity.locator('a').count()).toBe(2)
-  const initial = await identity.boundingBox()
   await table.evaluate((t) => t.parentElement?.scrollTo({ left: 400 }))
   await expect
     .poll(() => table.evaluate((t) => t.parentElement?.scrollLeft))
     .toBeGreaterThan(0)
-  const scrolled = await identity.boundingBox()
-  expect(scrolled?.x).toBe(initial?.x)
   await row
     .getByRole('button', {
       name: 'Combined score calculation for ' + album.title,

@@ -7,7 +7,8 @@ import { Button, ButtonFeedbackLabel, type ButtonFeedback } from './button'
  * The one table. Header 28px, rows 32px, identity column first, numbers
  * right-aligned. `align="end"` right-aligns a column; `sticky` pins it at the
  * given left offset and `stickyEdge` marks the last left-pinned column.
- * `stickyEnd` pins a trailing action column to the right.
+ * `stickyEnd` pins a trailing action column to the right. All three options
+ * apply only above 700px with a fine primary pointer.
  *
  * Column widths: `layout="fixed"` with `TableColumns` gives every column a set
  * width, so loading rows never move the columns. A header's `resizer` is the
@@ -70,7 +71,7 @@ Table.displayName = 'Table'
 /**
  * A column's width as CSS: its own width in pixels, and never more than
  * `--ds-col-max` where the table sets one. On a phone that keeps one column,
- * above all the pinned first one, from taking the screen.
+ * including the title, from taking the screen.
  */
 export function columnWidth(width: number) {
   return `min(${width}px, var(--ds-col-max, ${width}px))`

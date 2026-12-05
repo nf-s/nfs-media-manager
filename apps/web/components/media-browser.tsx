@@ -1191,6 +1191,15 @@ function MediaBrowse({
     }
   })
   const titleWidth = ratings ? (mediaType === 'album' ? 236 : 190) : 280
+  const tableScrollStyle: Record<string, string> | undefined =
+    ratings && ranked && view === 'table'
+      ? {
+          '--ds-table-pinned-width': columnsWidth([
+            selectionWidth,
+            widths.title ?? titleWidth,
+          ]),
+        }
+      : undefined
   const widthFor = (field: BrowseField) =>
     widths[field.key] ??
     (field.key === 'title'
@@ -2010,23 +2019,11 @@ function MediaBrowse({
         {beforeResults}
         <DetailListFrame framed={embedded} frame={frame}>
           <div
-            className={`browse-scroller${embedded ? ` ${embeddedScrollClass}` : ''}`}
+            className={`browse-scroller${embedded ? ` ${embeddedScrollClass}` : ''}${tableScrollStyle ? ' ds-table-scroll-inset' : ''}`}
             data-view={ranked ? view : undefined}
             data-touch={grid.mobile ? '' : undefined}
-            data-pin-identity={
-              ratings && ranked && view === 'table' ? 'ratings' : undefined
-            }
             data-inspector-scroll={embedded ? '' : undefined}
-            style={
-              ratings && ranked && view === 'table'
-                ? {
-                    scrollPaddingInlineStart: columnsWidth([
-                      selectionWidth,
-                      widths.title ?? titleWidth,
-                    ]),
-                  }
-                : undefined
-            }
+            style={tableScrollStyle}
             ref={scroller}
             role="region"
             aria-label={`${collection} ${ranked ? view : ratings?.report}`}
@@ -2247,7 +2244,6 @@ function MediaBrowse({
               <table
                 className="ds-table"
                 data-density={ratings ? 'compact' : undefined}
-                data-pin-identity={ratings ? 'ratings' : undefined}
                 data-layout="fixed"
                 data-scrolled={scrolledSideways ? '' : undefined}
                 aria-rowcount={query.hasTotal ? total + 1 : undefined}

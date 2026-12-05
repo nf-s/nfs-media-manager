@@ -26,31 +26,6 @@
   color: var(--ink);
   font-size: 11px;
 }
-.film-selection-table :is(th, td):nth-child(-n + 2):not(.table-state) {
-  position: sticky;
-  z-index: 1;
-  background: var(--ds-surface);
-}
-.film-selection-table :is(th, td):first-child:not(.table-state) {
-  left: 0;
-}
-.film-selection-table :is(th, td):nth-child(2) {
-  left: 28px;
-  font-weight: 500;
-  box-shadow: inset -1px 0 0 var(--line);
-}
-.film-selection-table th:nth-child(-n + 2):not(.table-state) {
-  z-index: 3;
-}
-.film-selection-table tbody tr:hover > td:nth-child(-n + 2) {
-  background: var(--ds-hover);
-}
-.film-selection-table tbody tr[data-selected] > td:nth-child(-n + 2) {
-  background: var(--ds-selected);
-}
-.film-selection-table tbody tr[data-selected] > td:first-child {
-  box-shadow: inset 2px 0 0 var(--ds-accent);
-}
 .muted {
   color: var(--ds-ink-3);
   font-size: 12px;
