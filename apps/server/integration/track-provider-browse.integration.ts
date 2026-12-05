@@ -163,17 +163,16 @@ const ids = (result: { items: { id: string }[] }) =>
 const providerFilter = (value: string, mode?: string) =>
   JSON.stringify([{ field: 'provider', value, ...(mode ? { mode } : {}) }])
 
-async function suggestions(q: string) {
+async function suggestions(q: string, freshness?: 'current') {
   const { default: app } = await import('@/app')
-  const response = await app.request(
-    `/api/v1/tracks/facets?${new URLSearchParams({ q })}`,
-    {
-      headers: {
-        cookie: 'session=fixture',
-        origin: 'https://web.example.test',
-      },
+  const query = new URLSearchParams({ q })
+  if (freshness === 'current') query.set('fresh', 'true')
+  const response = await app.request(`/api/v1/tracks/facets?${query}`, {
+    headers: {
+      cookie: 'session=fixture',
+      origin: 'https://web.example.test',
     },
-  )
+  })
   expect(response.status).toBe(200)
   const body: {
     data: { field: string; value: string; count: number; label: string }[]
@@ -477,7 +476,7 @@ describe('the Provider field on Tracks', () => {
         )
       ).ids,
     ).toEqual(['track-1'])
-    expect(await suggestions('musicbrainz')).toEqual([
+    expect(await suggestions('musicbrainz', 'current')).toEqual([
       { value: 'musicbrainz', count: 1, label: 'Provider: MusicBrainz API' },
     ])
     const { renderMedia } = await import('@/services/device-rows/media')
@@ -495,7 +494,10 @@ describe('the Provider field on Tracks', () => {
     expect(await refreshTrackFacetVocabularyForMaintenance()).toBe(true)
     await pool.query(`update provider_reference set metadata = '{"rejected":true}'
       where id = 'cross-provider-recording-1'`)
-    expect(await suggestions('musicbrainz')).toEqual([])
+    expect(await suggestions('musicbrainz')).toEqual([
+      { value: 'musicbrainz', count: 1, label: 'Provider: MusicBrainz API' },
+    ])
+    expect(await suggestions('musicbrainz', 'current')).toEqual([])
 
     await fixture.insert(schema.lastfmTrackSource).values({
       username: 'fixture',
@@ -513,7 +515,7 @@ describe('the Provider field on Tracks', () => {
       trackMbid: recordingId,
       listenedAt: new Date('2026-01-01T00:00:00Z'),
     })
-    expect(await suggestions('musicbrainz')).toEqual([
+    expect(await suggestions('musicbrainz', 'current')).toEqual([
       { value: 'musicbrainz', count: 1, label: 'Provider: MusicBrainz API' },
     ])
     await pool.query(`update track_facet_state set retry_after = '-infinity'`)
@@ -524,7 +526,7 @@ describe('the Provider field on Tracks', () => {
     await pool.query(
       `update lastfm_scrobble set track_mbid = null where id = 'historical-recording'`,
     )
-    expect(await suggestions('musicbrainz')).toEqual([])
+    expect(await suggestions('musicbrainz', 'current')).toEqual([])
     expect(
       (
         await pool.query(
@@ -542,7 +544,7 @@ describe('the Provider field on Tracks', () => {
       referenceType: 'recording',
       externalId: recordingId,
     })
-    expect(await suggestions('musicbrainz')).toEqual([
+    expect(await suggestions('musicbrainz', 'current')).toEqual([
       { value: 'musicbrainz', count: 1, label: 'Provider: MusicBrainz API' },
     ])
     expect(
@@ -601,7 +603,7 @@ describe('the Provider field on Tracks', () => {
           url: `https://musicbrainz.org/recording/${recordingId}`,
         },
       ])
-    expect(await suggestions('musicbrainz')).toEqual([
+    expect(await suggestions('musicbrainz', 'current')).toEqual([
       { value: 'musicbrainz', count: 2, label: 'Provider: MusicBrainz API' },
     ])
   })

@@ -247,6 +247,9 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
       expect(saved.headers.get('X-Media-Suggestion-Freshness')).toBe(
         'published',
       )
+      expect(saved.headers.get('Access-Control-Expose-Headers')).toContain(
+        'X-Media-Suggestion-Freshness',
+      )
       const { data } = payload.parse(await saved.json())
       if (q === 'hidden fixture') expect(data).toEqual([])
       else expect(data.length).toBeGreaterThan(0)

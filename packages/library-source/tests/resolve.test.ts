@@ -717,6 +717,16 @@ describe('resolveLibraryRead on the web client’s paths', () => {
     ).toMatchObject({ method: 'trackPositions', query: { positions: [3, 1] } })
   })
 
+  it('uses the server for explicitly current track suggestions', () => {
+    const path = '/api/v1/tracks/facets?q=fixture'
+    expect(resolveLibraryRead(`${path}&fresh=false`)).toStrictEqual(
+      resolveLibraryRead(path),
+    )
+    expect(resolveLibraryRead(`${path}&fresh=true`)).toBeUndefined()
+    expect(resolveLibraryRead(`${path}&fresh=invalid`)).toBeUndefined()
+    expect(resolveLibraryRead(`${path}&fresh=true&fresh=false`)).toBeUndefined()
+  })
+
   it('reads the query string as the API’s router does', () => {
     // A trailing slash (the API is not strict), an escaped path segment, a fragment, names without values.
     expect(resolveLibraryRead('/api/v1/tracks/browse-page/?q=a')).toStrictEqual(

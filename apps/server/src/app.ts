@@ -4,7 +4,6 @@ import { Scalar } from '@scalar/hono-api-reference'
 import { compress } from 'hono/compress'
 import { cors } from 'hono/cors'
 import { secureHeaders } from 'hono/secure-headers'
-import { TRACK_SUGGESTION_FRESHNESS_HEADER } from '@repo/schemas/browse'
 import { SONOS_PLAYBACK_CLIENT_HEADER } from '@repo/schemas/playback'
 import { SONOS_PAGE_HEADER, SONOS_REASON_HEADER } from '@repo/schemas/sonos'
 import { env } from '@/env'
@@ -102,12 +101,7 @@ const trustedCors = cors({
   ],
   allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
   credentials: true,
-  exposeHeaders: [
-    'Content-Type',
-    'Authorization',
-    'Retry-After',
-    TRACK_SUGGESTION_FRESHNESS_HEADER,
-  ],
+  exposeHeaders: ['Content-Type', 'Authorization', 'Retry-After'],
 })
 // Device clients send a device key, never cookies, so no credentials.
 const deviceCors = cors({

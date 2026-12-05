@@ -2,6 +2,7 @@ import type { z } from 'zod'
 import {
   ArchivableBrowseFacetQuerySchema,
   BrowseFacetQuerySchema,
+  TrackFacetQuerySchema,
 } from '@repo/schemas/browse'
 import { CreatorIdSchema } from '@repo/schemas/common'
 import {
@@ -69,7 +70,7 @@ function readQueryInput(search: string): QueryInput | undefined {
 function parsed<Query>(
   schema: z.ZodType<Query>,
   input: QueryInput | undefined,
-  read: (query: Query) => LibraryRead,
+  read: (query: Query) => LibraryRead | undefined,
 ): LibraryRead | undefined {
   if (input === undefined) return undefined
   const result = schema.safeParse(input)
@@ -105,10 +106,9 @@ const staticRoutes: Record<LibraryReadRoute, RouteRead> = {
       query,
     })),
   'tracks/facets': (input) =>
-    parsed(BrowseFacetQuerySchema, input, (query) => ({
-      method: 'trackFacets',
-      query,
-    })),
+    parsed(TrackFacetQuerySchema, input, ({ fresh, ...query }) =>
+      fresh === 'true' ? undefined : { method: 'trackFacets', query },
+    ),
   'tracks/listening-histogram': (input) =>
     parsed(TrackListeningHistogramQuerySchema, input, (query) => ({
       method: 'trackHistogram',

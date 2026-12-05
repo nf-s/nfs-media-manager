@@ -470,8 +470,16 @@ app
       const result = await browseFacetResult('track', query, {
         allowPublished: fresh !== 'true',
       })
-      if (result.published)
+      if (result.published) {
         c.header(TRACK_SUGGESTION_FRESHNESS_HEADER, 'published')
+        c.header(
+          'Access-Control-Expose-Headers',
+          TRACK_SUGGESTION_FRESHNESS_HEADER,
+          {
+            append: true,
+          },
+        )
+      }
       return generateJsonResponse(c, result.options, 200)
     },
   )
