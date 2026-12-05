@@ -1,3 +1,4 @@
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
 import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import {
   albumDisplayArtists,
@@ -824,7 +825,7 @@ export async function undoSeriesRankMatch(
   const relation = row.relationId
   return db.transaction(async (tx) => {
     // Serialize with collection imports and explicit Core choices.
-    await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+    await lockLibraryTrackWrites(tx)
     const inserted = await tx
       .insert(musicBrainzSeriesMatchVeto)
       .values({ seriesId, relationId: relation, groupId, albumId })

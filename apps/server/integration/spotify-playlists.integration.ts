@@ -14,6 +14,7 @@ import {
   vi,
 } from 'vitest'
 import { AlbumQuerySchema } from '@repo/schemas/media'
+import { LIBRARY_JOB_PROVIDER } from '@repo/schemas/job'
 import {
   PlaylistDetailQuerySchema,
   PlaylistBrowseQuerySchema,
@@ -22,6 +23,7 @@ import {
   SPOTIFY_PLAYLIST_ADD_ALBUM_TASK,
   SPOTIFY_PLAYLIST_IMPORT_TASK,
   SPOTIFY_PLAYLIST_ITEM_LIMIT,
+  SPOTIFY_PLAYLIST_RECONCILIATION_TASK,
   TrackQuerySchema,
 } from '@repo/schemas/tracks'
 import { env } from '@/env'
@@ -62,11 +64,21 @@ vi.mock('@/lib/db', () => ({
     return databaseClient
   },
 }))
-vi.mock('@/plugins/registry', () => ({
-  getScrapePlugin: async (id: string) =>
-    id === 'spotify' ? spotifyPlugin : id === 'lastfm' ? lastfmPlugin : null,
-  listLoadedScrapePlugins: async () => [],
-}))
+vi.mock('@/plugins/registry', async (importOriginal) => {
+  const { getScrapePlugin } =
+    await importOriginal<typeof import('@/plugins/registry')>()
+  return {
+    getScrapePlugin: async (id: string) =>
+      id === 'spotify'
+        ? spotifyPlugin
+        : id === 'lastfm'
+          ? lastfmPlugin
+          : id === LIBRARY_JOB_PROVIDER
+            ? getScrapePlugin(id)
+            : null,
+    listLoadedScrapePlugins: async () => [],
+  }
+})
 vi.mock('@/lib/provider-secrets', () => ({
   resolveProviderSecrets: () => ({
     apiKey: 'fixture-key',
@@ -105,7 +117,12 @@ import {
   queueSpotifyPlaylistAddition,
 } from '@/services/spotify-playlist-additions'
 import { queueDueSpotifyPlaylistSyncs } from '@/services/spotify-playlist-sync'
-import { getJob, processQueuedJobs, retryJob } from '@/services/jobs'
+import {
+  getJob,
+  processQueuedJobById,
+  processQueuedJobs,
+  retryJob,
+} from '@/services/jobs'
 import {
   getPlaylistDetail,
   getTrackDetail,
@@ -2458,9 +2475,16 @@ describe('Spotify playlist imports', () => {
       'Saving track details and source evidence',
       'Saving playlist membership',
       'Playlist membership and source evidence saved.',
-      'Linking tracks to albums',
     ])
       expect(timeline).toContain(stage)
+    expect(timeline).not.toContain('Linking tracks to albums')
+    const [links] = await tasks(SPOTIFY_PLAYLIST_RECONCILIATION_TASK)
+    expect(links?.status).toEqual('succeeded')
+    expect(
+      (await getJob(links?.id ?? ''))?.logs
+        .map(({ message }) => message)
+        .join('\n'),
+    ).toContain('Linking tracks to albums')
     expect(
       (await getSpotifyPlaylists(USER_ID)).playlists[0]?.job,
     ).toMatchObject({ status: 'succeeded', progress: done })
@@ -2503,6 +2527,27 @@ describe('Spotify playlist imports', () => {
     ).toMatchObject({ nextScheduledAt: null, job: { status: 'queued' } })
     await new Promise((resolve) => setTimeout(resolve, 5))
     request.mockClear()
+    const waiting = (await tasks(SPOTIFY_PLAYLIST_IMPORT_TASK)).find(
+      (job) => job.status === 'queued',
+    )
+    if (!waiting) throw new Error('Missing scheduled playlist check')
+    const blocker = await pool.connect()
+    try {
+      await blocker.query('select pg_advisory_lock(614106)')
+      const recordOutcome = vi.fn(async () => undefined)
+      await processQueuedJobById(waiting.id, 'spotify', {
+        canContinue: async () => true,
+        recordOutcome,
+      })
+      expect(await getJob(waiting.id)).toMatchObject({
+        status: 'queued',
+        options: { unchangedPlaylist: { snapshotId: 'owned-1' } },
+      })
+      expect(recordOutcome).toHaveBeenCalledWith('success')
+    } finally {
+      await blocker.query('select pg_advisory_unlock(614106)')
+      blocker.release()
+    }
     await processQueuedJobs()
     // Unchanged: one request for the playlist and none for its tracks.
     expect(requestedPaths()).toEqual([`/v1/playlists/${OWNED}`])

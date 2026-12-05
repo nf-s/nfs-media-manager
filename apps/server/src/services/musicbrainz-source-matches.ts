@@ -1,3 +1,4 @@
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
 import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
@@ -858,7 +859,7 @@ export async function chooseLiveRecording(
         'The MusicBrainz recording ID changed. Search and choose it again.',
     })
   await db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+    await lockLibraryTrackWrites(tx)
     await tx
       .update(providerReference)
       .set({

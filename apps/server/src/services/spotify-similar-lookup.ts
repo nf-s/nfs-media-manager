@@ -1,3 +1,4 @@
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
 import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
@@ -122,8 +123,7 @@ export async function storeSpotifyCodeLookup(input: {
     searchedAt: input.sonovault?.fetchedAt ?? new Date(),
   }
   await db.transaction(async (tx) => {
-    if (input.itemId && input.kind === 'track')
-      await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+    if (input.itemId && input.kind === 'track') await lockLibraryTrackWrites(tx)
     await tx
       .insert(spotifyCodeLookup)
       .values({

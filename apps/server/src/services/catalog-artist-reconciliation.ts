@@ -1,3 +1,4 @@
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
@@ -45,7 +46,7 @@ export async function reconcileArtistPair(
   sharedBilling?: { trackId: string; position: number },
 ) {
   if (sourceId === targetId) return false
-  if (apply) await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+  if (apply) await lockLibraryTrackWrites(tx)
   const active = await tx.execute(
     sql`select id, catalog_provider, catalog_external_id from artist where id in (${sourceId},${targetId}) and merged_into_id is null order by id ${apply ? sql`for update` : sql``}`,
   )
@@ -112,7 +113,7 @@ export async function reconcileSimilarArtistCredits(
     )
   )
     return 0
-  await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+  await lockLibraryTrackWrites(tx)
   const pairs = await similarRecordingArtistEvidence(
     tx,
     items,
@@ -159,7 +160,7 @@ export async function reconcileExactCatalogArtists(
   database = db,
 ) {
   return database.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+    await lockLibraryTrackWrites(tx)
     const rows =
       await tx.execute(sql`select distinct n.id as source, p.provider, n.catalog_external_id as external_id
       from artist n join artist_provider_current_state s on s.provider=n.catalog_provider
@@ -282,7 +283,7 @@ export async function repairScopedSpotifyCredits(
   let reconciled = 0
   for (const candidate of await scopedSpotifyEvidence(database)) {
     const merged = await database.transaction(async (tx) => {
-      if (apply) await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+      if (apply) await lockLibraryTrackWrites(tx)
       const row = apply
         ? (await scopedSpotifyEvidence(tx, candidate.id)).find(
             (r) =>
@@ -439,7 +440,7 @@ export async function repairStoredSimilarArtists(
   const dryRun = Symbol('artist repair dry run')
   try {
     await database.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+      await lockLibraryTrackWrites(tx)
       const { pages } = await readStoredSimilarPages(tx, 'artist-credits')
       const items = pages.flatMap((page) => page.items)
       const codes = [

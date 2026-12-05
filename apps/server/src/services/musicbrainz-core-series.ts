@@ -1,3 +1,4 @@
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
 import {
   and,
   asc,
@@ -218,7 +219,7 @@ export async function backfillCoreSeriesPage(
 ) {
   const { after, limit, apply } = CoreSeriesBackfillPageSchema.parse(options)
   return db.transaction(async (tx) => {
-    if (apply) await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+    if (apply) await lockLibraryTrackWrites(tx)
     const page = await acceptedAlbumSeries(tx)
       .where(after ? gt(mediaItem.id, after) : undefined)
       .orderBy(asc(mediaItem.id))

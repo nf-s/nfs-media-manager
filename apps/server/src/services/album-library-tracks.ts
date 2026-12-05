@@ -22,7 +22,11 @@ import {
 } from './catalog-core-discoveries'
 import type { db } from '@/lib/db'
 import { createStableId } from '@/lib/media-utils'
-import { measureCatalogWriteLock } from '@/lib/request-log'
+import { lockLibraryTrackWrites } from './library-write-coordination'
+export {
+  lockLibraryTrackWrites,
+  tryLockLibraryTrackWrites,
+} from './library-write-coordination'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
 import {
   isInteractiveSpotifyTrackSearchResponse,
@@ -73,9 +77,6 @@ import { moveTrackMemberships } from './track-version-effects'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 const WRITE_BATCH = 500
-const libraryTrackWriteLock = sql`614106`
-
-const LibraryTrackWriteLockRowSchema = z.object({ acquired: z.boolean() })
 const ResolvedTracksSchema = z.array(
   z.object({ entry_id: z.string(), recording_id: z.string() }),
 )
@@ -124,25 +125,6 @@ export const AlbumFallbackArtistCreditCorrectionSchema = z.object({
 export type AlbumFallbackArtistCreditCorrection = z.infer<
   typeof AlbumFallbackArtistCreditCorrectionSchema
 >
-
-/** Share the library-track writer lock with imports, retention and merges. */
-export async function lockLibraryTrackWrites(database: Transaction) {
-  // The worker holds 614105 for its entire session on a separate connection.
-  await measureCatalogWriteLock(() =>
-    database.execute(
-      sql`select pg_advisory_xact_lock(${libraryTrackWriteLock})`,
-    ),
-  )
-}
-
-export async function tryLockLibraryTrackWrites(database: Transaction) {
-  const result = await measureCatalogWriteLock(() =>
-    database.execute(
-      sql`select pg_try_advisory_xact_lock(${libraryTrackWriteLock}) as acquired`,
-    ),
-  )
-  return LibraryTrackWriteLockRowSchema.parse(result.rows[0]).acquired
-}
 
 async function resolveAlbumTracklistOwners(
   database: Transaction,

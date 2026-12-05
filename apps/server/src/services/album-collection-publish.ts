@@ -1,3 +1,4 @@
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
 import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type {
@@ -2007,7 +2008,7 @@ export async function publishAlbumCollectionScan(
   }
 
   if (releases.some(({ group }) => group.tags?.length)) await lockTagWrites(tx)
-  await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+  await lockLibraryTrackWrites(tx)
   const prior = await replayCounts(tx, input)
   if (prior) return prior
   await claimCollection(tx, input)

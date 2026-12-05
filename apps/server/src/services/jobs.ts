@@ -15,6 +15,7 @@ import {
   isRetryableJobStatus,
   isUnfinishedJobItem,
   JobProgressSchema,
+  LIBRARY_JOB_PROVIDER,
   type CreateJobInput,
   type BulkRetryJobsInput,
   type BulkRetryJobsResult,
@@ -43,6 +44,7 @@ import {
   SPOTIFY_PLAYLIST_ADD_ALBUM_TASK,
   SPOTIFY_PLAYLIST_IMPORT_TASK,
   SPOTIFY_PLAYLIST_LISTING_TASK,
+  SPOTIFY_PLAYLIST_RECONCILIATION_TASK,
 } from '@repo/schemas/tracks'
 import { SPOTIFY_PLAYLIST_ADD_TRACK_TASK } from '@repo/schemas/track-playlist-additions'
 import {
@@ -225,7 +227,9 @@ import {
 } from '@/services/lastfm-track-facts'
 import {
   prepareSpotifyPlaylistImport,
+  prepareSpotifyPlaylistReconciliation,
   runSpotifyPlaylistImport,
+  runSpotifyPlaylistReconciliation,
 } from '@/services/spotify-playlists'
 import {
   prepareSpotifyPlaylistListing,
@@ -379,6 +383,60 @@ export async function logJob(
     message,
     metadata,
   })
+}
+
+async function saveTaskJobEnd(
+  tx: JobTransaction,
+  job: Pick<typeof scrapeJob.$inferSelect, 'id' | 'options'>,
+  status: 'succeeded' | 'failed' | 'cancelled',
+  level: 'info' | 'warn' | 'error',
+  message: string,
+  metadata: Record<string, JsonValue>,
+  options?: Record<string, JsonValue>,
+) {
+  const finishedAt = new Date()
+  await tx
+    .update(scrapeJob)
+    .set({
+      status,
+      errorMessage: status === 'succeeded' ? null : message,
+      finishedAt,
+      updatedAt: finishedAt,
+      ...(options ? { options: { ...job.options, ...options } } : {}),
+    })
+    .where(eq(scrapeJob.id, job.id))
+  const logId = nanoid()
+  await tx.insert(scrapeJobLog).values({
+    id: logId,
+    jobId: job.id,
+    level,
+    message,
+    metadata: { ...metadata, ...jobActivityEnding(job.options, finishedAt) },
+  })
+  return logId
+}
+
+/** Ends a task inside its last checkpoint, while its running row is locked. */
+export async function completeTaskJobCheckpoint(
+  tx: JobTransaction,
+  jobId: string,
+  message: string,
+  options: Record<string, JsonValue>,
+) {
+  const [job] = await tx
+    .select({ id: scrapeJob.id, options: scrapeJob.options })
+    .from(scrapeJob)
+    .where(and(eq(scrapeJob.id, jobId), eq(scrapeJob.status, 'running')))
+  if (!job) throw new Error('Job is no longer running')
+  await saveTaskJobEnd(
+    tx,
+    job,
+    'succeeded',
+    'info',
+    message,
+    retryResponseLogData(),
+    options,
+  )
 }
 
 export type JobActivityProgress = {
@@ -1741,6 +1799,7 @@ async function runClaimedJob(
 export type TaskJobResult = (
   | LastfmSyncJobResult
   | { outcome: 'continue'; message?: string }
+  | { outcome: 'checkpoint-complete' }
 ) & {
   failureClassification?: 'not-found' | 'ambiguous'
   metadata?: Record<string, JsonValue>
@@ -2022,6 +2081,16 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     },
   ],
   [
+    SPOTIFY_PLAYLIST_RECONCILIATION_TASK,
+    {
+      provider: LIBRARY_JOB_PROVIDER,
+      local: true,
+      continueSameJob: true,
+      prepare: prepareSpotifyPlaylistReconciliation,
+      run: runSpotifyPlaylistReconciliation,
+    },
+  ],
+  [
     SPOTIFY_PLAYLIST_LISTING_TASK,
     {
       provider: 'spotify',
@@ -2151,9 +2220,10 @@ function taskJobRow(
   // An ID pass window is scoped to the kind of item it reads.
   const idPassKind =
     options.task === MUSICBRAINZ_ID_PASS_TASK ? options.kind : undefined
-  // Artist, subscription and mix tasks have no album or film media item scope.
+  // These tasks have no album or film media item scope.
   const nonMediaTask =
     idPassKind === 'artist' ||
+    options.task === SPOTIFY_PLAYLIST_RECONCILIATION_TASK ||
     options.task === SOUNDCHARTS_SNAPSHOT_TASK ||
     options.task === ARTIST_ENRICHMENT_TASK ||
     options.task === SPOTIFY_ARTIST_ALBUMS_TASK ||
@@ -2238,6 +2308,28 @@ async function insertTaskJob(
   const jobId = row.id
   await logJob(jobId, 'info', message, {}, tx)
   return jobId
+}
+
+/** The capture ID remains stable across retries of the publishing import. */
+export async function enqueueSpotifyPlaylistReconciliation(
+  tx: JobTransaction,
+  userId: string | null,
+  input: { captureJobId: string; playlistId: string; playlistName: string },
+) {
+  const task = SPOTIFY_PLAYLIST_RECONCILIATION_TASK
+  const row = taskJobRow(
+    LIBRARY_JOB_PROVIDER,
+    { task, ...input, groupKey: input.captureJobId },
+    userId,
+  )
+  const id = `${task}:${input.captureJobId}`
+  const [queued] = await tx
+    .insert(scrapeJob)
+    .values({ ...row, id })
+    .onConflictDoNothing({ target: scrapeJob.id })
+    .returning({ id: scrapeJob.id })
+  if (queued) await logJob(id, 'info', 'Queued for library', {}, tx)
+  return id
 }
 
 /** Queue explicit track matches with the normal task options and one write fence. */
@@ -2353,6 +2445,11 @@ export async function createTaskJob(
   const definition = taskJobs.get(task)
   if (!definition)
     throw new ServerError({ statusCode: 422, message: 'Unknown job task' })
+  if (task === SPOTIFY_PLAYLIST_RECONCILIATION_TASK && !scheduling.retryOf)
+    throw new ServerError({
+      statusCode: 422,
+      message: 'Playlist links are queued when the playlist is saved.',
+    })
   const input = { ...scheduling.taskOptions }
   delete input.activity
   delete input.providerReplaySteps
@@ -2783,28 +2880,15 @@ async function processTaskJob(
     measurePersistence = false,
   ) => {
     const saved = await withCurrentJob(nextJob.id, async (tx, job) => {
-      const finishedAt = new Date()
       const resultMetadata = { ...metadata, ...retryResponseLogData() }
-      await tx
-        .update(scrapeJob)
-        .set({
-          status,
-          errorMessage: status === 'succeeded' ? null : message,
-          finishedAt,
-          updatedAt: finishedAt,
-        })
-        .where(eq(scrapeJob.id, nextJob.id))
-      const logId = nanoid()
-      await tx.insert(scrapeJobLog).values({
-        id: logId,
-        jobId: nextJob.id,
+      const logId = await saveTaskJobEnd(
+        tx,
+        job,
+        status,
         level,
         message,
-        metadata: {
-          ...resultMetadata,
-          ...jobActivityEnding(job.options, finishedAt),
-        },
-      })
+        resultMetadata,
+      )
       await write?.(tx)
       if (measurePersistence) {
         // Result handlers can read the succeeded job and its diagnostics in
@@ -2937,6 +3021,7 @@ async function processTaskJob(
       return { outcome: 'failed', error }
     })
 
+  if (result.outcome === 'checkpoint-complete') return
   if (result.outcome === 'stopped') {
     // A user cancellation has already closed the job; this covers a dispatcher stop.
     await finish('cancelled', 'warn', result.stoppedMessage ?? stoppedMessage)
@@ -3819,6 +3904,7 @@ export async function jobSortField(query: JobListQuery) {
     when ${SPOTIFY_PLAYLIST_IMPORT_TASK} then
       case when ${table.options}->>'source' = 'spotify-liked' then 'Spotify Liked Songs import'
       else concat('Spotify playlist import', case when nullif(btrim(${table.options}->>'name'), '') is not null then concat(' · ', ${table.options}->>'name') else '' end) end
+    when ${SPOTIFY_PLAYLIST_RECONCILIATION_TASK} then concat_ws(' · ', 'Update album and listening links', nullif(btrim(${table.options}->>'playlistName'), ''))
     when ${SPOTIFY_PLAYLIST_ADD_TRACK_TASK} then concat('Add track to Spotify playlist',
       case when nullif(btrim(${table.options}->>'trackTitle'), '') is not null and nullif(btrim(${table.options}->>'playlistName'), '') is not null
         then concat(' · ', ${table.options}->>'trackTitle', ' to ', ${table.options}->>'playlistName') else '' end)
@@ -3853,6 +3939,7 @@ export async function jobSortField(query: JobListQuery) {
   const fields = {
     provider: sql`lower(case ${table.provider}
       when 'google-custom-search' then 'Google Custom Search (legacy)'
+      when ${LIBRARY_JOB_PROVIDER} then 'Library'
       ${sql.join(
         providerNames.map(
           (plugin) =>

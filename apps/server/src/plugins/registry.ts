@@ -5,6 +5,7 @@ import {
   isMediaProviderPlugin,
   type MediaProviderPlugin,
 } from '@repo/media-plugin-sdk'
+import { LIBRARY_JOB_PROVIDER } from '@repo/schemas/job'
 import { env } from '@/env'
 import { bundledPlugins } from '@/plugins/bundled'
 import { findWorkspaceRootPath } from '@/lib/load-workspace-env'
@@ -25,6 +26,19 @@ interface LoadedPlugin {
 
 let pluginCache: Map<string, LoadedPlugin> | null = null
 const workspaceRoot = findWorkspaceRootPath(process.cwd()) ?? process.cwd()
+
+// Local jobs have a separate slot from external requests. This internal
+// dispatch identity does not need a connection or a Providers settings page.
+const libraryJobPlugin: MediaProviderPlugin = {
+  manifest: {
+    id: LIBRARY_JOB_PROVIDER,
+    displayName: 'Library',
+    description: 'Background library updates',
+    mediaTypes: [],
+    rateLimit: { maxConcurrent: 1, minTimeMs: 0 },
+    secrets: [],
+  },
+}
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -57,6 +71,7 @@ async function loadExternalPlugins(): Promise<Map<string, LoadedPlugin>> {
     for (const plugin of bundledPlugins) {
       if (
         !isMediaProviderPlugin(plugin) ||
+        plugin.manifest.id === LIBRARY_JOB_PROVIDER ||
         loaded.has(plugin.manifest.id) ||
         getBuiltinProviderCatalog().some(
           (entry) => entry.id === plugin.manifest.id,
@@ -86,6 +101,7 @@ async function loadExternalPlugins(): Promise<Map<string, LoadedPlugin>> {
     }
 
     if (
+      candidate.manifest.id === LIBRARY_JOB_PROVIDER ||
       loaded.has(candidate.manifest.id) ||
       getBuiltinProviderCatalog().some(
         (provider) => provider.id === candidate.manifest.id,
@@ -129,6 +145,7 @@ export async function listProviderCatalog(): Promise<ProviderCatalogEntry[]> {
 export async function getScrapePlugin(
   providerId: string,
 ): Promise<MediaProviderPlugin | null> {
+  if (providerId === LIBRARY_JOB_PROVIDER) return libraryJobPlugin
   const builtinPlugin = getBuiltinScrapePlugin(providerId)
 
   if (builtinPlugin) {

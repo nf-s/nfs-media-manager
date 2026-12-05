@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
@@ -282,9 +282,6 @@ it('publishes bounded write checkpoints, membership and capture evidence across 
     await databaseClient.select().from(schema.trackDuplicateDirty),
   ).toHaveLength(0)
 
-  expect(
-    await advanceSpotifyPlaylistImportWrites(taskContext(retryJobId), capture),
-  ).toEqual({ kind: 'continue' })
   const readback = {
     kind: 'published',
     playlistId,
@@ -292,6 +289,9 @@ it('publishes bounded write checkpoints, membership and capture evidence across 
     removed: 1,
     skipped: 0,
   }
+  expect(
+    await advanceSpotifyPlaylistImportWrites(taskContext(retryJobId), capture),
+  ).toEqual(readback)
   readPage.mockRejectedValue(new Error('Staged pages are no longer needed'))
   expect(
     await advanceSpotifyPlaylistImportWrites(taskContext(retryJobId), capture),
@@ -336,9 +336,12 @@ it('publishes bounded write checkpoints, membership and capture evidence across 
       )
       .map(({ position }) => position),
   ).toEqual([1, 203])
-  expect(await state()).toMatchObject({
-    priorTracks: [{ id: oldTrack, title: oldTrack }],
-  })
+  expect((await state())?.priorTracks).toEqual(
+    expect.arrayContaining([
+      { id: oldTrack, title: oldTrack },
+      { id: spotifyTrackItemId(nativeId('T', 0)), title: 'Recording 0' },
+    ]),
+  )
   const saved = await databaseClient.query.scrapeJobLog.findMany({
     where: eq(schema.scrapeJobLog.jobId, retryJobId),
   })
@@ -537,7 +540,7 @@ it('scopes album and listening relinks while preserving the general match rules'
   const read = () =>
     databaseClient.query.lastfmTrackLink.findMany({
       where: eq(schema.lastfmTrackLink.username, account),
-      orderBy: schema.lastfmTrackLink.trackKey,
+      orderBy: sql`${schema.lastfmTrackLink.trackKey} collate "C"`,
     })
   await databaseClient.transaction((tx) =>
     writeScrobbleTrackLinks(

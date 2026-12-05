@@ -1,7 +1,10 @@
 import { and, count, eq, gte, inArray, lt, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
-import { CloudDispatchJobIdsSchema } from '@repo/schemas/job'
+import {
+  CloudDispatchJobIdsSchema,
+  LIBRARY_JOB_PROVIDER,
+} from '@repo/schemas/job'
 import type { MediaProviderPlugin } from '@repo/media-plugin-sdk'
 import { db } from '@/lib/db'
 import { dispatchPriorityOrder } from '@/lib/job-dispatch-order'
@@ -17,6 +20,7 @@ import {
 import { fixedRequestWindow, hourlyBudget } from '@/lib/request-policy'
 import { getProviderBudgetStatus } from '@/services/provider-requests'
 import type { CloudProviderDispatchPolicy } from '@/services/cloud-job-coordinator'
+import { wakeJobProvider } from './job-dispatch-context'
 
 const PageSizeSchema = z.number().int().min(1).max(100)
 
@@ -46,6 +50,12 @@ export async function listCloudQueuedJobIds(
     limit: PageSizeSchema.parse(limit),
   })
   return jobs.map((job) => job.id)
+}
+
+/** Recover a library job whose transaction committed before dispatch woke. */
+export async function wakeQueuedLibraryJobs(): Promise<void> {
+  const [jobId] = await listCloudQueuedJobIds(LIBRARY_JOB_PROVIDER, [], 1)
+  if (jobId) await wakeJobProvider(LIBRARY_JOB_PROVIDER)
 }
 
 // Bounded reconciliation closes the Postgres commit -> DO wake delivery gap.

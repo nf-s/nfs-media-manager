@@ -35,7 +35,9 @@ Every five minutes, between dispatches, the worker queues what the owner's sched
 
 Bulk Spotify track search queues one job per selected recording. The worker rechecks Spotify coverage before making a request, observes the provider’s concurrency and cooldown settings, and saves the candidate list in the job. At completion it ranks compatible recordings using the stored release evidence, library matches, artist credits, track popularity and original result order. It links the first candidate that can receive the match, honoring manual source decisions. Saved searches use the same rules when replayed. The job history records successful bulk searches even when Spotify returns no tracks. A manual search from a recording uses the same request gate and saves its candidates directly on the track for review.
 
-Spotify playlist imports can return their current job to the queue between batches. The next delivery has a fresh execution budget and continues from the committed database checkpoint. Progress and the original start time stay on the same job. Jobs records a single completion after playlist publication and listening-history updates.
+Spotify playlist imports can return their current job to the queue between batches. The next delivery has a fresh execution budget and continues from the committed database checkpoint. Publishing membership and the snapshot completes the import and queues a separate Library job for album and listening-history links in the same transaction. A retry of that job resumes its own checkpoint and uses the saved capture.
+
+Catalogue writers share one exclusive lock and record their transaction ID in `library_write_revision`. Playlist detail and reconciliation writes check that revision when committing a batch. If a foreground edit has changed it, the worker rolls back the batch and retries. A long batch also checks whether the current catalogue writer is waiting on one of its rows. In that case the importer aborts its own transaction so the edit can proceed. Progress and source evidence advance only with committed writes.
 
 ## Jobs run in the request
 

@@ -1,7 +1,7 @@
 import { SPOTIFY_PLAYLIST_ADD_TRACK_TASK } from '@repo/schemas/track-playlist-additions'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { Job } from '@repo/schemas/job'
+import { LIBRARY_JOB_PROVIDER, type Job } from '@repo/schemas/job'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
 import {
   LASTFM_SCROBBLE_SYNC_TASK,
@@ -10,6 +10,7 @@ import {
 import {
   SPOTIFY_PLAYLIST_ADD_ALBUM_TASK,
   SPOTIFY_PLAYLIST_LISTING_TASK,
+  SPOTIFY_PLAYLIST_RECONCILIATION_TASK,
 } from '@repo/schemas/tracks'
 import {
   MIX_STATION_SYNC_TASKS,
@@ -281,7 +282,7 @@ test('Spotify podcast syncs are titled task jobs that resume on retry', () => {
   assert.equal(canRetryJob({ ...sync, status: 'succeeded' }), false)
 })
 
-test('Spotify playlist listings and album additions are titled, retryable task jobs', () => {
+test('playlist listings, additions and link updates are titled, retryable task jobs', () => {
   const listing: Job = {
     ...scrobbleSync,
     id: 'playlist-listing',
@@ -322,7 +323,20 @@ test('Spotify playlist listings and album additions are titled, retryable task j
     jobTaskTitle({ options: { task: SPOTIFY_PLAYLIST_ADD_TRACK_TASK } }),
     'Add track to Spotify playlist',
   )
-  for (const job of [listing, addition, trackAddition]) {
+  const links: Job = {
+    ...listing,
+    id: 'playlist-links',
+    provider: LIBRARY_JOB_PROVIDER,
+    options: {
+      task: SPOTIFY_PLAYLIST_RECONCILIATION_TASK,
+      playlistName: 'Synthetic mix',
+    },
+  }
+  assert.equal(
+    jobTaskTitle(links),
+    'Update album and listening links · Synthetic mix',
+  )
+  for (const job of [listing, addition, trackAddition, links]) {
     assert.equal(canRetryJob(job), true)
     assert.equal(canRetryJob({ ...job, status: 'succeeded' }), false)
     assert.equal(canDismissJob(job), true)

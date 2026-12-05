@@ -1,3 +1,4 @@
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
 import {
   spotifyAlbumIdSql,
   spotifyAlbumReferenceSql,
@@ -22,7 +23,6 @@ import {
 import { DIRECT_PROVIDER_RESPONSE_SOURCE } from '@repo/schemas/provider-response'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
-import { measureCatalogWriteLock } from '@/lib/request-log'
 import { catalogNativeAddition } from '@/schemas/db'
 import { createStableId, slugifyParts } from '@/lib/media-utils'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
@@ -86,7 +86,7 @@ export async function setCatalogMediaAlias(
   aliasId: string,
   targetId: string,
 ) {
-  await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+  await lockLibraryTrackWrites(tx)
   const id = await resolveCatalogMediaId(tx, targetId)
   if (aliasId === id) return
   await tx
@@ -107,7 +107,7 @@ export async function setCatalogMediaAlias(
 }
 
 export async function clearCatalogMediaAlias(tx: Transaction, aliasId: string) {
-  await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+  await lockLibraryTrackWrites(tx)
   await tx
     .delete(catalogMediaAlias)
     .where(eq(catalogMediaAlias.aliasId, aliasId))
@@ -1019,9 +1019,7 @@ export async function observeCatalogMedia(
   { preserveNativeRecording = false } = {},
 ): Promise<string> {
   // Share the lock used by existing Spotify recording, merge and track writers.
-  await measureCatalogWriteLock(() =>
-    tx.execute(sql`select pg_advisory_xact_lock(614106)`),
-  )
+  await lockLibraryTrackWrites(tx)
   const resolved = await existingMedia(
     tx,
     media,
@@ -1167,7 +1165,7 @@ export async function promoteCatalogMediaInTransaction(
 
 export async function promoteCatalogMedia(id: string, ownerId: string) {
   return db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+    await lockLibraryTrackWrites(tx)
     return promoteCatalogMediaInTransaction(
       tx,
       await resolveCatalogMediaId(tx, id),
@@ -1192,7 +1190,7 @@ export async function promoteNativeResource(
   return db.transaction(async (tx) => {
     let id = requestedId
     if (table === artist) {
-      await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+      await lockLibraryTrackWrites(tx)
       id = await currentArtistId(tx, requestedId)
     }
     const where = and(

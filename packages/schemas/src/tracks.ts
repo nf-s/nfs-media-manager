@@ -41,6 +41,10 @@ import { YoutubeSyncScheduleSchema } from './youtube'
 /** `scrape_job.options.task` of the job that imports one Spotify playlist. */
 export const SPOTIFY_PLAYLIST_IMPORT_TASK = 'spotify-playlist-import'
 
+/** Local album and listening links for a published Spotify playlist capture. */
+export const SPOTIFY_PLAYLIST_RECONCILIATION_TASK =
+  'spotify-playlist-reconciliation'
+
 /** `scrape_job.options.task` of the job that reads the account's playlist list. */
 export const SPOTIFY_PLAYLIST_LISTING_TASK = 'spotify-playlist-listing'
 

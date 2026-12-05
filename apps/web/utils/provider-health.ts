@@ -1,5 +1,6 @@
 import { queryOptions } from '@tanstack/react-query'
 import { z } from 'zod'
+import { LIBRARY_JOB_PROVIDER } from '@repo/schemas/job'
 import {
   ProviderOverviewSchema,
   ProviderSummarySchema,
@@ -30,6 +31,7 @@ export function providerDisplayName(
   providers: readonly ProviderSummary[] | undefined,
   id: string,
 ) {
+  if (id === LIBRARY_JOB_PROVIDER) return 'Library'
   return (
     providers?.find((item) => item.id === id)?.displayName ??
     (id === 'google-custom-search' ? 'Google Custom Search (legacy)' : id)

@@ -1631,6 +1631,14 @@ export const spotifyPlaylistCapturePage = pgTable(
 )
 
 // Publication is recorded here so a job can resume after the final commit.
+// One committed writer transaction ID validates speculative playlist checkpoints.
+export const libraryWriteRevision = pgTable('library_write_revision', {
+  singleton: boolean('singleton').primaryKey().default(true),
+  revision: bigint('revision', { mode: 'bigint' })
+    .notNull()
+    .default(sql`0`),
+})
+
 export const spotifyPlaylistImportWrite = pgTable(
   'spotify_playlist_import_write',
   {
@@ -1652,6 +1660,7 @@ export const spotifyPlaylistImportWrite = pgTable(
       .default('collect')
       .notNull(),
     cursor: integer('cursor').default(0).notNull(),
+    detailOffset: integer('detail_offset').default(0).notNull(),
     invalid: integer('invalid').default(0).notNull(),
     skipped: integer('skipped').default(0).notNull(),
     trackCount: integer('track_count').default(0).notNull(),

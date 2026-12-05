@@ -207,7 +207,7 @@ const RowsSchema = z.array(z.object({ row: z.string() }))
 
 /** Job records, and markers and caches that triggers and maintenance keep. */
 const unrelatedTables =
-  /^(scrape_job|scrape_job_item|scrape_job_log|provider_request_state|provider_request_event)$|_dirty$|_state$/
+  /^(scrape_job|scrape_job_item|scrape_job_log|provider_request_state|provider_request_event|library_write_revision)$|_dirty$|_state$/
 
 /**
  * Every row of every table, or of every table but job records and derived

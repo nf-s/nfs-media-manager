@@ -1,4 +1,5 @@
-import { and, desc, eq, sql } from 'drizzle-orm'
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
+import { and, desc, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { isProviderItemNotFoundError } from '@repo/media-plugin-sdk'
 import {
@@ -296,7 +297,7 @@ async function savePage(
       .where(eq(scrapeJob.id, context.jobId))
       .for('update')
     if (job?.status !== 'running') return null
-    await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+    await lockLibraryTrackWrites(tx)
     const target = await loadTarget(scope.artistId, tx)
     if (target.spotifyArtistId !== scope.spotifyArtistId)
       throw new ServerError({

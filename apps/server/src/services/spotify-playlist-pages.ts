@@ -140,7 +140,12 @@ type Preparation =
   | { kind: 'waiting' }
   | { kind: 'checking-saved-pages' }
   | { kind: 'stopped' }
-  | { kind: 'unchanged'; spotifyId: string; admitTracks: boolean }
+  | {
+      kind: 'unchanged'
+      spotifyId: string
+      snapshotId: string
+      admitTracks: boolean
+    }
 type Completion = {
   jobId: string
   target: PlaylistTarget
@@ -863,6 +868,7 @@ async function finishReading(
             return {
               kind: 'unchanged',
               spotifyId: options.spotifyId,
+              snapshotId: stored.snapshotId,
               admitTracks: !options.observeOnly,
             }
           }

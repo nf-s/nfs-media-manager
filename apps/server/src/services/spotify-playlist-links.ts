@@ -11,12 +11,15 @@ import {
   spotifyPlaylistLinkPage,
 } from '@/schemas/db'
 import { refreshArtistListeningTotals } from './artist-listening'
-import { lockLibraryTrackWrites } from './album-library-tracks'
 import { effectiveRecordingLookupIds } from './effective-recording-mbid'
 import type { TaskJobContext } from './jobs'
 import { importLastfmTrackSources } from './lastfm-library-tracks'
 import { getLastfmAccount } from './lastfm-scrobbles'
 import { closeChangeBatch, openChangeBatch } from './library-changes'
+import {
+  isLibraryWriteConflict,
+  withOptimisticLibraryWrites,
+} from './library-write-coordination'
 import { writeScrobbleTrackLinks, writeTrackAlbumLinks } from './track-links'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -26,8 +29,10 @@ const linkCursor = z.object({
   account: z.string().nullable(),
   page: z.number().int().nonnegative(),
   pageCount: z.number().int().nonnegative(),
+  nameOffset: z.number().int().nonnegative().default(0),
   after: z.string().nullable(),
 })
+type LinkCursor = z.infer<typeof linkCursor>
 
 const stageLabel = {
   albums: 'Linking tracks to albums',
@@ -39,6 +44,8 @@ const stageLabel = {
 }
 
 const namesPerPage = 100
+const namesPerSourcePass = 25
+const namesPerListenPass = 50
 const titlesPerPlan = 1000
 const tracksPerAlbumPass = 100
 const titles = z.array(z.object({ title: z.string() }))
@@ -55,27 +62,33 @@ function titleKeys(title: string) {
   ]
 }
 
-function changedTracks(captureId: string, playlistId: string) {
+function changedTracks(captureId: string) {
   const previous = sql`select value->>'id' id, value->>'title' title
     from spotify_playlist_import_write w cross join lateral jsonb_array_elements(w.prior_tracks) value
     where w.job_id = ${captureId}`
-  const members = sql`select pi.media_item_id id from playlist_item pi
-    join library_track lt on lt.media_item_id = pi.media_item_id where pi.playlist_id = ${playlistId}`
-  return { previous, members }
+  // Another import can publish this playlist before this capture finishes.
+  // Use its saved recordings and titles even if their membership has changed.
+  const captured = sql`select lt.media_item_id id, staged.data->>'title' title
+    from spotify_playlist_import_track staged
+    left join library_track lt on lt.spotify_track_id = staged.spotify_id
+    where staged.job_id = ${captureId}`
+  const ids = sql`select id from (${captured}) captured where id is not null
+    union select id from (${previous}) previous`
+  return { previous, captured, ids }
 }
 
 async function planListeningPages(
   tx: Transaction,
   captureId: string,
-  playlistId: string,
   account: string,
-  cursor: z.infer<typeof linkCursor>,
+  cursor: LinkCursor,
 ) {
-  const { previous, members } = changedTracks(captureId, playlistId)
+  const { previous, captured, ids } = changedTracks(captureId)
   const changed = titles.parse(
     (
       await tx.execute(sql`
-    select m.title from media_item m join (${members}) t on t.id=m.id
+    select m.title from media_item m join (${ids}) t on t.id = m.id
+    union select title from (${captured}) captured where title is not null
     union select title from (${previous}) prior`)
     ).rows,
   )
@@ -99,8 +112,9 @@ async function planListeningPages(
   // Names can also match by recording identity, by an album's track list or
   // through their prior owner/version. Revisit those even if the title changed.
   const pages = await tx.execute(sql`
-    with affected as materialized (
-      ${members} union select id from (${previous}) old
+    with original as materialized (${ids}), affected as materialized (
+      select id from original
+      union select a.media_item_id from catalog_media_alias a join original on original.id = a.alias_id
     ), albums as materialized (
       select t.album_media_item_id id from track t join affected a on a.id=t.track_media_item_id
       union select lt.album_media_item_id from library_track lt join affected a on a.id=lt.media_item_id
@@ -140,7 +154,6 @@ async function planListeningPages(
 export async function advanceSpotifyPlaylistLinks(
   context: TaskJobContext,
   captureId: string,
-  playlistId: string,
 ) {
   const target = eq(spotifyPlaylistImportWrite.jobId, captureId)
   const [row] = await db
@@ -157,117 +170,136 @@ export async function advanceSpotifyPlaylistLinks(
       : undefined,
   )
   const account = await getLastfmAccount()
-  return context.checkpoint(async (tx) => {
-    await lockLibraryTrackWrites(tx)
-    const [stored] = await tx
-      .select({ links: spotifyPlaylistImportWrite.links })
-      .from(spotifyPlaylistImportWrite)
-      .where(and(target, eq(spotifyPlaylistImportWrite.phase, 'published')))
-      .for('update')
-    if (!stored)
-      throw new Error('The playlist import has not published its membership.')
-    let cursor = linkCursor.nullable().parse(stored.links)
-    if (cursor?.phase === 'done') return true
-    if (!cursor) {
-      const batchId = await openChangeBatch(tx, 'playlist-import')
-      cursor = {
-        phase: 'albums',
-        batchId,
-        account,
-        page: 0,
-        pageCount: 0,
-        after: null,
+  try {
+    return await context.checkpoint(async (tx) => {
+      const [stored] = await tx
+        .select({ links: spotifyPlaylistImportWrite.links })
+        .from(spotifyPlaylistImportWrite)
+        .where(and(target, eq(spotifyPlaylistImportWrite.phase, 'published')))
+        .for('update')
+      if (!stored)
+        throw new Error('The playlist import has not published its membership.')
+      const current = linkCursor.nullable().parse(stored.links)
+      if (current?.phase === 'done') return true
+      const advance = async () => {
+        const cursor = await advanceLinkCursor(tx, captureId, account, current)
+        await tx
+          .update(spotifyPlaylistImportWrite)
+          .set({
+            links: cursor,
+            ...(cursor.phase === 'done' ? { priorTracks: null } : {}),
+          })
+          .where(target)
+        return cursor.phase === 'done'
       }
-    }
-    if (cursor.phase === 'albums') {
-      const { previous, members } = changedTracks(captureId, playlistId)
-      const ids = z
-        .array(z.object({ id: z.string() }))
-        .parse(
-          (
-            await tx.execute(sql`
-        select id from (${members} union select id from (${previous}) old) changed
+      // Planning only writes this capture's work pages. Recheck the library
+      // during each subsequent slice, when its matching decisions are applied.
+      return current?.phase === 'plan'
+        ? advance()
+        : withOptimisticLibraryWrites(tx, advance)
+    })
+  } catch (error) {
+    if (isLibraryWriteConflict(error)) return false
+    throw error
+  }
+}
+
+async function advanceLinkCursor(
+  tx: Transaction,
+  captureId: string,
+  account: string | null,
+  current: LinkCursor | null,
+) {
+  const cursor: LinkCursor = current ?? {
+    phase: 'albums',
+    batchId: await openChangeBatch(tx, 'playlist-import'),
+    account,
+    page: 0,
+    pageCount: 0,
+    nameOffset: 0,
+    after: null,
+  }
+  if (cursor.phase === 'albums') {
+    const { ids: affected } = changedTracks(captureId)
+    const ids = z
+      .array(z.object({ id: z.string() }))
+      .parse(
+        (
+          await tx.execute(sql`
+        select id from (${affected}) changed
         ${cursor.after === null ? sql`` : sql`where id > ${cursor.after}`}
         order by id limit ${tracksPerAlbumPass}`)
-          ).rows,
-        )
-        .map((row) => row.id)
-      if (ids.length) await writeTrackAlbumLinks(tx, cursor.batchId, ids)
-      cursor.after = ids.at(-1) ?? null
-      if (ids.length < tracksPerAlbumPass) {
-        cursor.after = null
-        cursor.phase = cursor.account ? 'plan' : 'totals'
-      }
-    } else if (
-      cursor.phase === 'plan' &&
-      account &&
-      account === cursor.account
-    ) {
-      const plan = await planListeningPages(
-        tx,
-        captureId,
-        playlistId,
-        account,
-        cursor,
+        ).rows,
       )
-      cursor.pageCount += plan.pages
-      cursor.after = plan.after
-      if (cursor.after === null)
-        cursor.phase = cursor.pageCount ? 'sources' : 'totals'
-    } else if (
-      (cursor.phase === 'sources' || cursor.phase === 'listens') &&
-      account &&
-      account === cursor.account
-    ) {
-      const [batch] = await tx
-        .select({ names: spotifyPlaylistLinkPage.names })
-        .from(spotifyPlaylistLinkPage)
-        .where(
-          and(
-            eq(spotifyPlaylistLinkPage.captureJobId, captureId),
-            eq(spotifyPlaylistLinkPage.page, cursor.page),
-          ),
-        )
-      if (!batch)
-        throw new Error('Missing playlist listening-history checkpoint.')
-      if (cursor.phase === 'sources') {
-        await importLastfmTrackSources(tx, account, undefined, {
-          batchId: cursor.batchId,
-          names: batch.names,
-        })
-      } else {
-        await writeScrobbleTrackLinks(tx, account, batch.names)
-      }
+      .map((row) => row.id)
+    if (ids.length) await writeTrackAlbumLinks(tx, cursor.batchId, ids)
+    cursor.after = ids.at(-1) ?? null
+    if (ids.length < tracksPerAlbumPass) {
+      cursor.after = null
+      cursor.phase = cursor.account ? 'plan' : 'totals'
+    }
+  } else if (cursor.phase === 'plan' && account && account === cursor.account) {
+    const plan = await planListeningPages(tx, captureId, account, cursor)
+    cursor.pageCount += plan.pages
+    cursor.after = plan.after
+    if (cursor.after === null)
+      cursor.phase = cursor.pageCount ? 'sources' : 'totals'
+  } else if (
+    (cursor.phase === 'sources' || cursor.phase === 'listens') &&
+    account &&
+    account === cursor.account
+  ) {
+    const [batch] = await tx
+      .select({ names: spotifyPlaylistLinkPage.names })
+      .from(spotifyPlaylistLinkPage)
+      .where(
+        and(
+          eq(spotifyPlaylistLinkPage.captureJobId, captureId),
+          eq(spotifyPlaylistLinkPage.page, cursor.page),
+        ),
+      )
+    if (!batch)
+      throw new Error('Missing playlist listening-history checkpoint.')
+    const limit =
+      cursor.phase === 'sources' ? namesPerSourcePass : namesPerListenPass
+    const names = batch.names.slice(
+      cursor.nameOffset,
+      cursor.nameOffset + limit,
+    )
+    if (cursor.phase === 'sources') {
+      await importLastfmTrackSources(tx, account, undefined, {
+        batchId: cursor.batchId,
+        names,
+      })
+    } else {
+      await writeScrobbleTrackLinks(tx, account, names)
+    }
+    cursor.nameOffset += names.length
+    if (cursor.nameOffset >= batch.names.length) {
+      cursor.nameOffset = 0
       cursor.page++
       if (cursor.page === cursor.pageCount) {
         cursor.phase = cursor.phase === 'sources' ? 'listens' : 'totals'
         cursor.page = 0
       }
-    } else if (cursor.phase === 'totals') {
-      await refreshArtistListeningTotals(tx)
-      await closeChangeBatch(tx, cursor.batchId)
-      await tx
-        .delete(spotifyPlaylistLinkPage)
-        .where(eq(spotifyPlaylistLinkPage.captureJobId, captureId))
-      await tx
-        .delete(spotifyPlaylistImportTrack)
-        .where(eq(spotifyPlaylistImportTrack.jobId, captureId))
-      await tx
-        .delete(spotifyPlaylistCapturePage)
-        .where(eq(spotifyPlaylistCapturePage.jobId, captureId))
-      cursor.phase = 'done'
-    } else {
-      throw new Error(
-        'The listening-history account changed during this playlist import.',
-      )
     }
+  } else if (cursor.phase === 'totals') {
+    await refreshArtistListeningTotals(tx)
+    await closeChangeBatch(tx, cursor.batchId)
     await tx
-      .update(spotifyPlaylistImportWrite)
-      .set({
-        links: cursor,
-        ...(cursor.phase === 'done' ? { priorTracks: null } : {}),
-      })
-      .where(target)
-    return cursor.phase === 'done'
-  })
+      .delete(spotifyPlaylistLinkPage)
+      .where(eq(spotifyPlaylistLinkPage.captureJobId, captureId))
+    await tx
+      .delete(spotifyPlaylistImportTrack)
+      .where(eq(spotifyPlaylistImportTrack.jobId, captureId))
+    await tx
+      .delete(spotifyPlaylistCapturePage)
+      .where(eq(spotifyPlaylistCapturePage.jobId, captureId))
+    cursor.phase = 'done'
+  } else {
+    throw new Error(
+      'The listening-history account changed during this playlist import.',
+    )
+  }
+  return cursor
 }

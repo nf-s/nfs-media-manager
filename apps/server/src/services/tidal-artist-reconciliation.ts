@@ -1,3 +1,4 @@
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
 import { and, asc, eq, gt, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/lib/db'
@@ -235,7 +236,7 @@ export async function repairMatchedTidalArtists(
   const dryRun = Symbol('dry run')
   try {
     await database.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+      await lockLibraryTrackWrites(tx)
       let after: string | undefined
       while (true) {
         const rows = await tx

@@ -1,3 +1,4 @@
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
 import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
 import { and, asc, eq, inArray, or, sql, type SQLWrapper } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
@@ -406,7 +407,7 @@ async function saveMatch(
   )
     return false
   const target = targetColumn(scope)
-  await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+  await lockLibraryTrackWrites(tx)
   if (
     status === 'automatic' &&
     (await conflictsWithNativeIdentities(
@@ -608,7 +609,7 @@ export async function dismissCoreMatch(
   scope: MusicBrainzCoreScope,
   updatedAt: string,
 ) {
-  await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+  await lockLibraryTrackWrites(tx)
   const [changed] = await tx
     .update(musicBrainzCoreMatch)
     .set({

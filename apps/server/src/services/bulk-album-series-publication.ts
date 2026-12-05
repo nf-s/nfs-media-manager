@@ -1,3 +1,4 @@
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
@@ -108,7 +109,7 @@ export async function publishBulkAlbumSeriesWave(input: {
     .transaction(async (tx) => {
       if (input.kind === 'new-shadows')
         await tx.execute(sql`set local lock_timeout = '250ms'`)
-      await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+      await lockLibraryTrackWrites(tx)
       if (input.kind === 'new-shadows') {
         // Album edits and some provider writes do not take the catalogue advisory lock.
         // Reserve the matching inputs before reading them. NOWAIT avoids holding one

@@ -1,6 +1,6 @@
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
 import { eq, inArray, sql } from 'drizzle-orm'
 import type { db } from '@/lib/db'
-import { measureCatalogWriteLock } from '@/lib/request-log'
 import {
   artist,
   libraryTrack,
@@ -360,9 +360,7 @@ export async function observeSpotifyCatalogEntries(
 ) {
   const ids = new Map<string, string>()
   if (entries.length) {
-    await measureCatalogWriteLock(() =>
-      tx.execute(sql`select pg_advisory_xact_lock(614106)`),
-    )
+    await lockLibraryTrackWrites(tx)
     const pendingSpotifyCredits: SpotifyRecordingCredit[] | undefined =
       source === 'playlist-import' ? [] : undefined
     await observeEntries(

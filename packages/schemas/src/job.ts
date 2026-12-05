@@ -6,6 +6,9 @@ import {
   ProviderWaitingSchema,
 } from './provider'
 
+/** Dispatch lane for database-only library jobs. */
+export const LIBRARY_JOB_PROVIDER = 'library'
+
 export const JobStatusSchema = z.enum([
   'queued',
   'running',

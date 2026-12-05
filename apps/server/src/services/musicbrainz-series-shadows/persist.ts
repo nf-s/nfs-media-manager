@@ -1,3 +1,4 @@
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
 import { type SQL, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
@@ -56,7 +57,7 @@ export async function persistMusicBrainzSeriesShadowsPlan(
 ): Promise<MusicBrainzSeriesShadowsWrites> {
   const written = emptyMusicBrainzSeriesShadowsWrites()
   if (!plan.create.length) return written
-  await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+  await lockLibraryTrackWrites(tx)
   for (let start = 0; start < plan.create.length; start += batchSize) {
     const batch = plan.create.slice(start, start + batchSize)
     const library = await readMusicBrainzSeriesShadowsLibrary(

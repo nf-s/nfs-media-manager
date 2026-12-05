@@ -33,9 +33,9 @@ An import first reads the playlist's current version and item count. Spotify sup
 - A track's **Added** date is the earliest known manual addition, playlist addition or first scrobble from its imported Last.fm membership.
 - A playlist whose Spotify snapshot has not changed since the last import is not read again; the import still counts as a completed check. Liked Songs has no snapshot and is always read.
 
-Jobs shows page and track progress and records when the new membership is available. Until publication, the previous playlist stays visible. The job finishes after it links albums and updates affected listening history.
+Jobs shows page and track progress. The previous playlist stays visible until the import finishes. The new playlist is ready as soon as its membership and snapshot are saved. Jobs lists **Update album and listening links** separately. That background job updates links using stored data and can run while Spotify imports another playlist.
 
-Use **Retry** on the failed or cancelled job to reuse its complete saved capture and continue from its last committed batch. An older job with a full set of retained Spotify responses can also be retried from those pages. If a download stopped partway through a named playlist, Retry checks its Spotify snapshot before downloading the remaining pages. A changed snapshot starts a new download. Liked Songs has no snapshot, so an incomplete download starts again. Starting a new import checks Spotify for the current version.
+Use **Retry** on a failed or cancelled import to reuse its complete saved capture and continue from its last committed batch. An older job with a full set of retained Spotify responses can also be retried from those pages. If a download stopped partway through a named playlist, Retry checks its Spotify snapshot before downloading the remaining pages. A changed snapshot starts a new download. Liked Songs has no snapshot, so an incomplete download starts again. Starting a new import checks Spotify for the current version. Retry a failed or cancelled links job to continue its updates from the last saved step.
 
 ### Schedule
 

@@ -2,7 +2,7 @@ import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
-import { EnrichmentResultSchema } from '@repo/schemas/job'
+import { EnrichmentResultSchema, LIBRARY_JOB_PROVIDER } from '@repo/schemas/job'
 import {
   SPOTIFY_PLAYLIST_IMPORT_TASK,
   SPOTIFY_PLAYLIST_ITEM_LIMIT,
@@ -22,7 +22,13 @@ import {
   type SpotifyLibraryTrack,
   type SpotifyRequest,
 } from '@/lib/spotify-api'
-import { libraryTrack, mediaItem, playlist } from '@/schemas/db'
+import {
+  libraryTrack,
+  mediaItem,
+  playlist,
+  scrapeJob,
+  spotifyPlaylistImportWrite,
+} from '@/schemas/db'
 import {
   spotifyTrackBilling,
   replaceSpotifyArtistCredits,
@@ -34,15 +40,21 @@ import {
 } from './catalog-core-discoveries'
 import { latestCatalogResponseId } from './music-catalog-observations'
 import {
+  completeTaskJobCheckpoint,
   createTaskJob,
+  enqueueSpotifyPlaylistReconciliation,
   JobExecutionControlError,
   type TaskJobContext,
   type TaskJobResult,
 } from './jobs'
+import { wakeJobProvider } from './job-dispatch-context'
 import { advanceSpotifyPlaylistImportWrites } from './spotify-playlist-import-writes'
 import { advanceSpotifyPlaylistLinks } from './spotify-playlist-links'
 import { loadPlaylistSummaries } from './playlist-directory'
-import { lockLibraryTrackWrites } from './album-library-tracks'
+import {
+  isLibraryWriteConflict,
+  withOptimisticLibraryWrites,
+} from './library-write-coordination'
 import {
   LikedTargetSchema,
   PlaylistImportOptionsSchema as OptionsSchema,
@@ -623,12 +635,82 @@ export async function replaceSpotifyTrackCredits(
   )
 }
 
-/**
- * One import job: reads every track of a playlist or of Liked Songs, replaces
- * the stored playlist with them, then relinks tracks to albums and scrobbles.
- * Validated pages and write checkpoints survive interruption. Membership and
- * the snapshot publish together. An unchanged playlist only records the check.
- */
+const ReconciliationOptionsSchema = z.object({
+  captureJobId: z.string().min(1),
+  playlistId: z.string().min(1),
+  playlistName: z.string().min(1),
+})
+
+const UnchangedPlaylistSchema = z.object({
+  kind: z.literal('unchanged'),
+  spotifyId: z.string().min(1),
+  snapshotId: z.string().min(1),
+  admitTracks: z.boolean(),
+})
+const ChangedAdmissionRowsSchema = z.array(
+  z.object({ id: z.string(), promoted: z.boolean() }),
+)
+
+async function saveUnchangedPlaylist(
+  tx: Transaction,
+  checked: z.infer<typeof UnchangedPlaylistSchema>,
+) {
+  const [stored] = await tx
+    .update(playlist)
+    .set({ checkedAt: new Date(), spotifyEditable: true })
+    .where(
+      and(
+        eq(playlist.spotifyId, checked.spotifyId),
+        eq(playlist.snapshotId, checked.snapshotId),
+      ),
+    )
+    .returning({ id: playlist.id })
+  if (!stored || !checked.admitTracks) return stored ? 0 : null
+  const result = await tx.execute(sql`
+    with admitted as (
+      update playlist_item pi set admits_to_library = true
+      from library_track lt where pi.playlist_id = ${stored.id}
+        and pi.media_item_id = lt.media_item_id and not pi.admits_to_library
+      returning pi.media_item_id as id
+    ), promoted as (
+      update media_item mi set in_library = true
+      from playlist_item pi join library_track lt on lt.media_item_id = pi.media_item_id
+      where pi.playlist_id = ${stored.id} and mi.id = lt.media_item_id
+        and not mi.in_library and mi.metadata->>'legacyHidden' is distinct from 'true'
+      returning mi.id
+    )
+    select id, false as promoted from admitted
+    union all
+    select id, true as promoted from promoted`)
+  const changed = ChangedAdmissionRowsSchema.parse(result.rows)
+  await refreshTrackAddedDates(tx, [...new Set(changed.map(({ id }) => id))])
+  return changed.filter(({ promoted }) => promoted).length
+}
+
+export async function prepareSpotifyPlaylistReconciliation(
+  _userId: string | null,
+  input: Record<string, unknown>,
+) {
+  const options = ReconciliationOptionsSchema.parse(input)
+  return { ...options, groupKey: options.captureJobId }
+}
+
+export async function runSpotifyPlaylistReconciliation(
+  context: TaskJobContext,
+  input: Record<string, unknown>,
+): Promise<TaskJobResult> {
+  const { captureJobId } = ReconciliationOptionsSchema.parse(input)
+  await context.assertActive()
+  if (!(await advanceSpotifyPlaylistLinks(context, captureJobId)))
+    return { outcome: 'continue' }
+  return {
+    outcome: 'complete',
+    message: 'Updated playlist album and listening links.',
+    noProviderRequests: true,
+  }
+}
+
+/** The complete capture, ready import and follow-up job publish together. */
 export async function runSpotifyPlaylistImport(
   context: TaskJobContext,
   input: Record<string, unknown>,
@@ -637,7 +719,17 @@ export async function runSpotifyPlaylistImport(
   try {
     const options = OptionsSchema.parse(input)
     await context.assertActive()
-    const fetched = await prepareSpotifyPlaylistPages(context, options)
+    const savedCheck = UnchangedPlaylistSchema.safeParse(
+      input.unchangedPlaylist,
+    ).data
+    const pending =
+      options.source === 'spotify' &&
+      context.requestedByUserId === options.userId &&
+      savedCheck?.spotifyId === options.spotifyId
+        ? savedCheck
+        : undefined
+    const fetched =
+      pending ?? (await prepareSpotifyPlaylistPages(context, options))
     preparing = false
     if (fetched.kind === 'stopped') return { outcome: 'stopped' }
     if (fetched.kind === 'checking-saved-pages') return { outcome: 'continue' }
@@ -645,81 +737,114 @@ export async function runSpotifyPlaylistImport(
       return { outcome: 'continue', noProviderRequests: false }
     if (fetched.kind === 'unchanged') {
       await context.activity('Checking stored playlist membership')
-      const added = await context.checkpoint(async (tx) => {
-        await lockLibraryTrackWrites(tx)
-        const [stored] = await tx
-          .update(playlist)
-          .set({ checkedAt: new Date(), spotifyEditable: true })
-          .where(eq(playlist.spotifyId, fetched.spotifyId))
-          .returning({ id: playlist.id })
-        if (!fetched.admitTracks || !stored) return 0
-        const admissions = await tx.execute(sql`
-          update playlist_item pi set admits_to_library = true
-          from library_track lt where pi.playlist_id = ${stored.id}
-            and pi.media_item_id = lt.media_item_id and not pi.admits_to_library`)
-        const result = await tx.execute(sql`
-          update media_item mi set in_library = true
-          from playlist_item pi join library_track lt on lt.media_item_id = pi.media_item_id
-          where pi.playlist_id = ${stored.id} and mi.id = lt.media_item_id
-            and not mi.in_library and mi.metadata->>'legacyHidden' is distinct from 'true'`)
-        if (result.rowCount || admissions.rowCount)
-          await refreshTrackAddedDates(tx)
-        return result.rowCount ?? 0
-      })
+      let added: number | null
+      try {
+        added = await context.checkpoint((tx) =>
+          withOptimisticLibraryWrites(tx, () =>
+            saveUnchangedPlaylist(tx, fetched),
+          ),
+        )
+      } catch (error) {
+        if (!isLibraryWriteConflict(error)) throw error
+        if (!pending)
+          await context.checkpoint(async (tx) => {
+            await tx
+              .update(scrapeJob)
+              .set({
+                options: sql`${scrapeJob.options} || ${JSON.stringify({ unchangedPlaylist: fetched })}::jsonb`,
+              })
+              .where(eq(scrapeJob.id, context.jobId))
+          })
+        return {
+          outcome: 'continue',
+          noProviderRequests: pending !== undefined,
+        }
+      }
+      if (added === null) {
+        if (pending)
+          await context.checkpoint(async (tx) => {
+            await tx
+              .update(scrapeJob)
+              .set({
+                options: sql`${scrapeJob.options} - 'unchangedPlaylist'`,
+              })
+              .where(eq(scrapeJob.id, context.jobId))
+          })
+        return {
+          outcome: 'continue',
+          noProviderRequests: pending !== undefined,
+        }
+      }
       return {
         outcome: 'complete',
         message: added
           ? `Added ${added} stored playlist tracks to the library.`
           : 'The playlist has not changed since the last import.',
+        noProviderRequests: pending !== undefined,
       }
     }
-    // Start a new invocation after the last provider page. The writer and
-    // each later relink slice get their own CPU and wall-clock budgets.
+    // Start a new invocation after the last provider page so each writer
+    // slice gets its own CPU and wall-clock budget.
     if (fetched.downloaded)
       return { outcome: 'continue', noProviderRequests: false }
-    const stored = await advanceSpotifyPlaylistImportWrites(context, fetched)
-    if (stored.kind === 'continue') return { outcome: 'continue' }
-    if (stored.kind === 'superseded')
-      throw new Error('A newer import has already updated this playlist.')
-    if (
-      !(await advanceSpotifyPlaylistLinks(
-        context,
-        fetched.captureJobId,
-        stored.playlistId,
-      ))
-    ) {
-      return { outcome: 'continue' }
-    }
     const name =
       fetched.target.source === 'spotify'
         ? fetched.target.name
         : LIKED_SONGS_NAME
-    return {
-      outcome: 'complete',
-      message: [
-        fetched.target.source === 'spotify' && fetched.target.observeOnly
-          ? `Read ${stored.trackCount} tracks from ${name}.`
-          : `Imported ${stored.trackCount} tracks from ${name}.`,
-        ...(stored.skipped
-          ? [
-              `${stored.skipped} entries were skipped: local files, episodes or unavailable tracks.`,
-            ]
-          : []),
-        ...(stored.removed
-          ? [`${stored.removed} tracks left the track library.`]
-          : []),
-      ].join(' '),
-      options: {
-        playlistId: stored.playlistId,
-        trackCount: stored.trackCount,
-        captureJobId: fetched.captureJobId,
+    let wakeReconciliation = false
+    const stored = await advanceSpotifyPlaylistImportWrites(
+      context,
+      fetched,
+      async (tx, published) => {
+        const { captureJobId } = fetched
+        const { playlistId, trackCount, skipped, removed } = published
+        const [finishedLinks] = await tx
+          .select({ jobId: spotifyPlaylistImportWrite.jobId })
+          .from(spotifyPlaylistImportWrite)
+          .where(
+            and(
+              eq(spotifyPlaylistImportWrite.jobId, captureJobId),
+              sql`${spotifyPlaylistImportWrite.links}->>'phase' = 'done'`,
+            ),
+          )
+        const reconciliationJobId = finishedLinks
+          ? null
+          : await enqueueSpotifyPlaylistReconciliation(
+              tx,
+              context.requestedByUserId,
+              { captureJobId, playlistId, playlistName: name },
+            )
+        const message = [
+          fetched.target.source === 'spotify' && fetched.target.observeOnly
+            ? `Read ${trackCount} tracks from ${name}.`
+            : `Imported ${trackCount} tracks from ${name}.`,
+          ...(skipped
+            ? [
+                `${skipped} entries were skipped: local files, episodes or unavailable tracks.`,
+              ]
+            : []),
+          ...(removed ? [`${removed} tracks left the track library.`] : []),
+        ].join(' ')
+        await completeTaskJobCheckpoint(tx, context.jobId, message, {
+          playlistId,
+          trackCount,
+          captureJobId,
+          ...(reconciliationJobId ? { reconciliationJobId } : {}),
+        })
+        wakeReconciliation = reconciliationJobId !== null
       },
-      noProviderRequests: true,
-    }
+    )
+    if (stored.kind === 'continue') return { outcome: 'continue' }
+    if (stored.kind === 'superseded')
+      throw new Error('A newer import has already updated this playlist.')
+    // The job is already durable. Scheduled dispatch recovers a missed wake.
+    if (wakeReconciliation)
+      await wakeJobProvider(LIBRARY_JOB_PROVIDER).catch(() => undefined)
+    return { outcome: 'checkpoint-complete' }
   } catch (error) {
     if (error instanceof JobExecutionControlError) throw error
-    await context.assertActive()
     if (!preparing || input.savedPagesOnly === true) throw error
+    await context.assertActive()
     return { outcome: 'failed', error }
   }
 }

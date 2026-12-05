@@ -6,12 +6,17 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { and, asc, eq } from 'drizzle-orm'
-import { JobSchema, BulkCancelJobsResultSchema } from '@repo/schemas/job'
+import {
+  JobSchema,
+  BulkCancelJobsResultSchema,
+  LIBRARY_JOB_PROVIDER,
+} from '@repo/schemas/job'
 import { ProviderResponseSchema } from '@repo/schemas/provider-response'
 import {
   SPOTIFY_PLAYLIST_IMPORT_TASK,
   SPOTIFY_PLAYLIST_LISTING_TASK,
   SPOTIFY_PLAYLIST_PAGE_SIZE,
+  SPOTIFY_PLAYLIST_RECONCILIATION_TASK,
   PlaylistBrowseQuerySchema,
   PlaylistDetailQuerySchema,
 } from '@repo/schemas/tracks'
@@ -37,11 +42,19 @@ vi.mock('@/lib/db', () => ({
     return databaseClient
   },
 }))
-vi.mock('@/plugins/registry', () => ({
-  getScrapePlugin: async (id: string) =>
-    id === 'spotify' ? spotifyPlugin : null,
-  listLoadedScrapePlugins: async () => [spotifyPlugin],
-}))
+vi.mock('@/plugins/registry', async (importOriginal) => {
+  const { getScrapePlugin } =
+    await importOriginal<typeof import('@/plugins/registry')>()
+  return {
+    getScrapePlugin: async (id: string) =>
+      id === 'spotify'
+        ? spotifyPlugin
+        : id === LIBRARY_JOB_PROVIDER
+          ? getScrapePlugin(id)
+          : null,
+    listLoadedScrapePlugins: async () => [spotifyPlugin],
+  }
+})
 vi.mock('@/lib/provider-secrets', () => ({
   resolveProviderSecrets: () => ({
     clientId: 'offline-spotify-client',
@@ -61,7 +74,11 @@ vi.mock('@/services/spotify-oauth', async (importOriginal) => ({
   spotifyPlaylistToken: async () => 'fixture-access-token',
   spotifyPlaylistChangeToken: async () => 'fixture-access-token',
 }))
-import { getJob, processQueuedJobs } from '@/services/jobs'
+import {
+  getJob,
+  processQueuedJobById,
+  processQueuedJobs,
+} from '@/services/jobs'
 import {
   getJobProviderResponse,
   listJobProviderResponses,
@@ -74,9 +91,11 @@ import {
 import type { CloudJobMessage } from '@/services/cloud-job-contract'
 import { consumeCloudJobMessage } from '@/services/cloud-job-queue'
 import {
+  cloudProviderStartsPaused,
   getCloudProviderDispatchPolicy,
   listCloudQueuedJobIds,
   recoverCloudJobById,
+  wakeQueuedLibraryJobs,
 } from '@/services/cloud-job-store'
 import { withJobDispatchWakeup } from '@/services/job-dispatch-context'
 import { queueSpotifyPlaylistListing } from '@/services/spotify-playlist-listing'
@@ -750,6 +769,7 @@ it('resumes a cancelled owner retry from retained legacy Spotify pages without S
   let state: CloudJobCoordinatorState | undefined
   let alarmAt: number | null = null
   const outcomes = vi.fn()
+  const wakeLibrary = vi.fn(async () => undefined)
   const coordinator = new CloudJobCoordinator({
     storage: {
       load: async () => structuredClone(state),
@@ -771,14 +791,22 @@ it('resumes a cancelled owner retry from retained legacy Spotify pages without S
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(input),
     })
-  const retry = async (id: string) => {
-    const response = await withJobDispatchWakeup(
+  const withDispatch = <T>(callback: () => T) =>
+    withJobDispatchWakeup(
       {
-        resume: (provider) => coordinator.resume(provider),
-        wake: (provider) => coordinator.wake(provider),
+        resume: async (provider) => {
+          if (provider === LIBRARY_JOB_PROVIDER) await wakeLibrary()
+          else await coordinator.resume(provider)
+        },
+        wake: async (provider) => {
+          if (provider === LIBRARY_JOB_PROVIDER) await wakeLibrary()
+          else await coordinator.wake(provider)
+        },
       },
-      () => post(`/${id}/retry`, {}),
+      callback,
     )
+  const retry = async (id: string) => {
+    const response = await withDispatch(() => post(`/${id}/retry`, {}))
     const body = await response.json()
     expect(response.status, JSON.stringify(body)).toBe(200)
     return createResponseSchema(JobSchema).parse(body).data
@@ -790,20 +818,22 @@ it('resumes a cancelled owner retry from retained legacy Spotify pages without S
     expect(body).toMatchObject({ jobId: id, provider: 'spotify' })
     const ack = vi.fn()
     const redelivery = vi.fn()
-    await consumeCloudJobMessage(
-      { body, ack, retry: redelivery },
-      {
-        getByName: () => ({
-          begin: (message) => coordinator.begin(message),
-          activeUntil: (message) => coordinator.activeUntil(message),
-          finish: (message, interrupted) =>
-            coordinator.finish(message, interrupted),
-          recordOutcome: (message, outcome) => {
-            outcomes(outcome)
-            return coordinator.recordOutcome(message, outcome)
-          },
-        }),
-      },
+    await withDispatch(() =>
+      consumeCloudJobMessage(
+        { body, ack, retry: redelivery },
+        {
+          getByName: () => ({
+            begin: (message) => coordinator.begin(message),
+            activeUntil: (message) => coordinator.activeUntil(message),
+            finish: (message, interrupted) =>
+              coordinator.finish(message, interrupted),
+            recordOutcome: (message, outcome) => {
+              outcomes(outcome)
+              return coordinator.recordOutcome(message, outcome)
+            },
+          }),
+        },
+      ),
     )
     expect(ack).toHaveBeenCalledOnce()
     expect(redelivery).not.toHaveBeenCalled()
@@ -862,24 +892,86 @@ it('resumes a cancelled owner retry from retained legacy Spotify pages without S
     options: { retryOf: first.id },
   })
   await coordinator.setPaused('spotify', false, [second.id])
-  expect((await runSlice(second.id)).status).toBe('queued')
-  expect(await write()).toMatchObject({ phase: 'published' })
+  wakeLibrary.mockRejectedValueOnce(new Error('Fixture wake failed'))
+  const ready = await runSlice(second.id)
+  expect(ready, ready.errorMessage ?? undefined).toMatchObject({
+    status: 'succeeded',
+    options: { trackCount: firstPage.length, captureJobId: originalId },
+  })
+  expect(await write()).toMatchObject({ phase: 'published', links: null })
   expect((await browse()).items).toHaveLength(1)
-  expect((await runSlice(second.id)).status).toBe('queued')
+  expect(wakeLibrary).toHaveBeenCalledOnce()
+  const { reconciliationJobId } = z
+    .object({ reconciliationJobId: z.string() })
+    .parse(ready.options)
+  expect(await getJob(reconciliationJobId)).toMatchObject({
+    provider: LIBRARY_JOB_PROVIDER,
+    status: 'queued',
+    options: {
+      task: SPOTIFY_PLAYLIST_RECONCILIATION_TASK,
+      captureJobId: originalId,
+      playlistName: name,
+    },
+  })
+  expect(await listCloudQueuedJobIds(LIBRARY_JOB_PROVIDER, [], 10)).toContain(
+    reconciliationJobId,
+  )
+  await withDispatch(wakeQueuedLibraryJobs)
+  expect(wakeLibrary).toHaveBeenCalledTimes(2)
+  expect(await cloudProviderStartsPaused(LIBRARY_JOB_PROVIDER)).toBe(false)
+  expect((await coordinator.getStatus('spotify'))?.slots).toEqual([])
+  const tryCancelImport = await post('/cancel', { jobIds: [second.id] })
+  expect(
+    createResponseSchema(BulkCancelJobsResultSchema).parse(
+      await tryCancelImport.json(),
+    ).data,
+  ).toMatchObject({ cancelled: 0 })
   const published = await write()
-  const { batchId } = z.object({ batchId: z.string() }).parse(published?.links)
-  expect((await post('/cancel', { jobIds: [second.id] })).status).toBe(200)
+  expect(published?.links).toBeNull()
   await coordinator.alarm()
   expect(replays).toEqual([])
-  const final = await retry(second.id)
-  await coordinator.setPaused('spotify', false, [final.id])
-  let resumed = final
-  for (let slice = 0; slice < 12 && resumed.status === 'queued'; slice++) {
-    resumed = await runSlice(final.id)
+  await databaseClient
+    .insert(schema.providerRequestState)
+    .values({
+      provider: 'spotify',
+      halted: true,
+    })
+    .onConflictDoUpdate({
+      target: schema.providerRequestState.provider,
+      set: { halted: true },
+    })
+  expect(await getCloudProviderDispatchPolicy('spotify')).toMatchObject({
+    blocked: true,
+  })
+  expect(
+    await getCloudProviderDispatchPolicy(LIBRARY_JOB_PROVIDER),
+  ).toMatchObject({ blocked: false })
+  const runLinks = (id: string) =>
+    processQueuedJobById(id, LIBRARY_JOB_PROVIDER, {
+      canContinue: async () => true,
+      recordOutcome: async (outcome) => {
+        outcomes(outcome)
+      },
+    })
+  await runLinks(reconciliationJobId)
+  const { batchId } = z
+    .object({ batchId: z.string() })
+    .parse((await write())?.links)
+  expect(
+    (await post('/cancel', { jobIds: [reconciliationJobId] })).status,
+  ).toBe(200)
+  const final = await retry(reconciliationJobId)
+  expect(final.options).toMatchObject({
+    retryOf: reconciliationJobId,
+    captureJobId: originalId,
+  })
+  let resumed = await getJob(final.id)
+  for (let slice = 0; slice < 12 && resumed?.status === 'queued'; slice++) {
+    await runLinks(final.id)
+    resumed = await getJob(final.id)
   }
-  expect(resumed, resumed.errorMessage ?? undefined).toMatchObject({
+  expect(resumed, resumed?.errorMessage ?? undefined).toMatchObject({
     status: 'succeeded',
-    options: { trackCount: firstPage.length },
   })
   const [visible] = (await browse()).items
   if (!visible) throw new Error('Expected a searchable imported playlist')

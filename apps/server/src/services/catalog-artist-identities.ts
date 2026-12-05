@@ -1,3 +1,4 @@
+import { lockLibraryTrackWrites } from '@/services/library-write-coordination'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { db } from '@/lib/db'
@@ -75,7 +76,7 @@ export async function repairLibrarySpotifyArtists(
     if (!source || !name) continue
     const merged = await database.transaction(async (tx) => {
       if (apply) {
-        await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+        await lockLibraryTrackWrites(tx)
         const current = await librarySpotifyOwners(
           tx,
           new Map([[row.external_id, row.name]]),

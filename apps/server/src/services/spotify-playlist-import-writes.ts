@@ -10,10 +10,11 @@ import {
   spotifyPlaylistImportTrack,
   spotifyPlaylistImportWrite,
 } from '@/schemas/db'
+import { removeOrphanTracks } from './album-library-tracks'
 import {
-  lockLibraryTrackWrites,
-  removeOrphanTracks,
-} from './album-library-tracks'
+  isLibraryWriteConflict,
+  withOptimisticLibraryWrites,
+} from './library-write-coordination'
 import {
   discoveryCoreBasis,
   discoveryCoreBlocked,
@@ -61,6 +62,7 @@ type MatchPhase = 'reference' | 'core' | 'album'
 
 const MATCH_BATCH = 200
 const COLLECT_PAGE_BATCH = 3
+const DETAIL_BATCH = 5
 
 async function uniquePlaylistName(
   tx: Transaction,
@@ -194,13 +196,22 @@ async function publishPlaylist(
 }
 
 function loadWriteState(database: Pick<Transaction, 'select'>, jobId: string) {
-  const { phase, cursor, playlistId, invalid, skipped, trackCount, removed } =
-    spotifyPlaylistImportWrite
+  const {
+    phase,
+    cursor,
+    detailOffset,
+    playlistId,
+    invalid,
+    skipped,
+    trackCount,
+    removed,
+  } = spotifyPlaylistImportWrite
   return database
     .select({
       jobId: spotifyPlaylistImportWrite.jobId,
       phase,
       cursor,
+      detailOffset,
       playlistId,
       invalid,
       skipped,
@@ -427,6 +438,10 @@ async function writePage(
       and(
         eq(spotifyPlaylistImportTrack.jobId, state.jobId),
         eq(spotifyPlaylistImportTrack.firstPage, page.page),
+        inArray(
+          spotifyPlaylistImportTrack.firstPosition,
+          page.entries.map(({ position }) => position),
+        ),
       ),
     )
   const tracks = rows.map(({ data }) =>
@@ -466,6 +481,30 @@ async function writePage(
   const stillAvailable = new Set(
     available.filter(({ spotifyId }) => !spotifyId).map(({ id }) => id),
   )
+  // A manual correction can happen between staging and this page. A staged
+  // claim still has to be admissible under the current references/album.
+  const pending = rows.filter(
+    ({ spotifyId, candidateId }) =>
+      candidateId && stillAvailable.has(candidateId) && !ids.has(spotifyId),
+  )
+  const pendingIds = new Set(pending.map(({ spotifyId }) => spotifyId))
+  const currentRefs = await resolveSpotifyImportReferences(
+    tx,
+    tracks.filter(({ spotifyTrackId }) => pendingIds.has(spotifyTrackId)),
+  )
+  const referenceOwners = new Map(
+    [...currentRefs.candidates].flatMap(([id, nativeIds]) =>
+      nativeIds.map((native): [string, string] => [native, id]),
+    ),
+  )
+  const albumIds = new Set(
+    pending.filter((row) => row.match === 'album').map((row) => row.spotifyId),
+  )
+  const albumOwners = await resolveSpotifyTrackIds(
+    tx,
+    tracks.filter(({ spotifyTrackId }) => albumIds.has(spotifyTrackId)),
+    { choosingOneCandidate: true },
+  )
   const preserved = new Set<string>()
   const pendingCore = new Map<string, string>(
     rows.flatMap(({ spotifyId, candidateId, match }) =>
@@ -487,6 +526,15 @@ async function writePage(
   )
   for (const { spotifyId, candidateId, match } of rows) {
     if (ids.has(spotifyId) || !candidateId || !stillAvailable.has(candidateId))
+      continue
+    if (currentRefs.blocked.has(spotifyId) || match === 'exact') continue
+    const referenceOwner = referenceOwners.get(spotifyId)
+    if (
+      (match === 'reference' || referenceOwner) &&
+      referenceOwner !== candidateId
+    )
+      continue
+    if (match === 'album' && albumOwners.get(spotifyId) !== candidateId)
       continue
     if (match === 'core' && coreOwners.get(spotifyId) !== candidateId) continue
     ids.set(spotifyId, candidateId)
@@ -569,6 +617,10 @@ async function publishMembership(
     from playlist_item pi join library_track lt on lt.media_item_id = pi.media_item_id
     join media_item mi on mi.id = lt.media_item_id
     where pi.playlist_id = any(${sql.param(formerPlaylists)}::text[])
+    union
+    select mi.id, mi.title from spotify_playlist_import_track staged
+    join library_track lt on lt.spotify_track_id = staged.spotify_id
+    join media_item mi on mi.id = lt.media_item_id where staged.job_id = ${state.jobId}
     union
     select prior_track->>'id', prior_track->>'title'
     from spotify_playlist_import_track
@@ -663,6 +715,7 @@ async function publishMembership(
     removed,
     priorTracks,
   })
+  return publishedResult({ ...state, playlistId: id, removed })
 }
 
 type Published = {
@@ -695,9 +748,19 @@ type WriteResult = Published | { kind: 'continue' } | { kind: 'superseded' }
 export async function advanceSpotifyPlaylistImportWrites(
   context: TaskJobContext,
   capture: Capture,
+  onPublished?: (tx: Transaction, result: Published) => Promise<void>,
 ): Promise<WriteResult> {
   const [previous] = await loadWriteState(db, capture.captureJobId)
-  if (previous?.phase === 'published') return publishedResult(previous)
+  async function published(tx: Transaction, result: Published) {
+    await onPublished?.(tx, result)
+    return result
+  }
+  if (previous?.phase === 'published') {
+    const result = publishedResult(previous)
+    return onPublished
+      ? context.checkpoint((tx) => published(tx, result))
+      : result
+  }
   const phase = previous?.phase ?? 'collect'
   const cursor = previous?.cursor ?? 0
   const pages: NormalizedSpotifyPlaylistPage[] = []
@@ -723,48 +786,87 @@ export async function advanceSpotifyPlaylistImportWrites(
     await context.activity('Saving playlist membership')
   else await context.activity('Matching playlist tracks to the library')
 
-  return context.checkpoint(async (tx) => {
-    await lockLibraryTrackWrites(tx)
-    const [current] = await loadWriteState(tx, capture.captureJobId)
-    if (current?.phase === 'published') return publishedResult(current)
-    if (
-      current?.phase !== previous?.phase ||
-      current?.cursor !== previous?.cursor
-    )
-      return { kind: 'continue' }
-    const target = await identifyPlaylist(tx, capture.target)
-    if (
-      target.stored?.importedAt &&
-      target.stored.importedAt > capture.startedAt
-    )
-      return { kind: 'superseded' }
-    const [state] = current
-      ? [current]
-      : await tx
-          .insert(spotifyPlaylistImportWrite)
-          .values({ jobId: capture.captureJobId, playlistId: target.id })
-          .returning()
-    if (!state) throw new Error('Unable to prepare playlist writes')
-    const nextPage = cursor + pages.length
-    if (state.phase === 'collect')
-      await collectTracks(tx, state, pages, nextPage === capture.pageCount)
-    else if (state.phase === 'details') {
-      for (const page of pages) await writePage(tx, state, capture, page)
-      await saveWriteState(tx, state, {
-        cursor: nextPage,
-        phase: nextPage === capture.pageCount ? 'publish' : state.phase,
-      })
-    } else if (state.phase === 'publish') {
-      await publishMembership(tx, state, capture, target)
-      await logJob(
-        context.jobId,
-        'info',
-        'Playlist membership and source evidence saved.',
-        {},
-        tx,
+  const checkpoint = (offset: number) =>
+    context.checkpoint(async (tx): Promise<WriteResult> => {
+      const [current] = await loadWriteState(tx, capture.captureJobId).for(
+        'update',
       )
-    } else if (state.phase !== 'published')
-      await matchTracks(tx, state, state.phase)
+      if (current?.phase === 'published')
+        return published(tx, publishedResult(current))
+      if (
+        current?.phase !== previous?.phase ||
+        current?.cursor !== previous?.cursor ||
+        (current?.detailOffset ?? 0) !== offset
+      )
+        return { kind: 'continue' }
+      const advance = async (): Promise<WriteResult> => {
+        const target = await identifyPlaylist(tx, capture.target)
+        if (
+          target.stored?.importedAt &&
+          target.stored.importedAt > capture.startedAt
+        )
+          return { kind: 'superseded' }
+        const [state] = current
+          ? [current]
+          : await tx
+              .insert(spotifyPlaylistImportWrite)
+              .values({ jobId: capture.captureJobId, playlistId: target.id })
+              .onConflictDoNothing()
+              .returning()
+        if (!state) return { kind: 'continue' }
+        const nextPage = cursor + pages.length
+        if (state.phase === 'collect')
+          await collectTracks(tx, state, pages, nextPage === capture.pageCount)
+        else if (state.phase === 'details') {
+          const page = pages[0]
+          if (page) {
+            await writePage(tx, state, capture, {
+              ...page,
+              entries: page.entries.slice(offset, offset + DETAIL_BATCH),
+            })
+            if (offset + DETAIL_BATCH < page.entries.length) {
+              await saveWriteState(tx, state, {
+                detailOffset: offset + DETAIL_BATCH,
+              })
+              return { kind: 'continue' }
+            }
+          }
+          await saveWriteState(tx, state, {
+            detailOffset: 0,
+            cursor: nextPage,
+            phase: nextPage === capture.pageCount ? 'publish' : state.phase,
+          })
+        } else if (state.phase === 'publish') {
+          const result = await publishMembership(tx, state, capture, target)
+          await logJob(
+            context.jobId,
+            'info',
+            'Playlist membership and source evidence saved.',
+            {},
+            tx,
+          )
+          return published(tx, result)
+        } else if (state.phase !== 'published')
+          await matchTracks(tx, state, state.phase)
+        return { kind: 'continue' }
+      }
+      // Collect and match only update the capture's private staging rows.
+      return phase === 'details' || phase === 'publish'
+        ? withOptimisticLibraryWrites(tx, advance)
+        : advance()
+    })
+  try {
+    // Amortize queue delivery overhead while committing between small batches.
+    let offset = previous?.detailOffset ?? 0
+    const end = phase === 'details' ? (pages[0]?.entries.length ?? 0) : 0
+    do {
+      const step = await checkpoint(offset)
+      if (step.kind !== 'continue') return step
+      offset += DETAIL_BATCH
+    } while (offset < end)
     return { kind: 'continue' }
-  })
+  } catch (error) {
+    if (isLibraryWriteConflict(error)) return { kind: 'continue' }
+    throw error
+  }
 }

@@ -14,6 +14,7 @@ import {
   SPOTIFY_PLAYLIST_ADD_ALBUM_TASK,
   SPOTIFY_PLAYLIST_IMPORT_TASK,
   SPOTIFY_PLAYLIST_LISTING_TASK,
+  SPOTIFY_PLAYLIST_RECONCILIATION_TASK,
 } from '@repo/schemas/tracks'
 import {
   MIX_STATION_SYNC_TASKS,
@@ -115,6 +116,10 @@ export function isSpotifyTrackSearchJob(job: Pick<Job, 'options'>): boolean {
 
 export function isPlaylistImportJob(job: Pick<Job, 'options'>): boolean {
   return getJobTask(job.options) === SPOTIFY_PLAYLIST_IMPORT_TASK
+}
+
+function isPlaylistReconciliationJob(job: Pick<Job, 'options'>): boolean {
+  return getJobTask(job.options) === SPOTIFY_PLAYLIST_RECONCILIATION_TASK
 }
 
 export function isPlaylistListingJob(job: Pick<Job, 'options'>): boolean {
@@ -289,6 +294,11 @@ export function jobTaskTitle(
       ? `Spotify playlist import · ${name}`
       : 'Spotify playlist import'
   }
+  if (isPlaylistReconciliationJob(job))
+    return named(
+      'Update album and listening links',
+      subjectName(job, job.options.playlistName),
+    )
   if (isPlaylistListingJob(job)) return 'Spotify playlist list'
   if (isSavedAlbumListingJob(job)) return 'Spotify saved album list'
   if (isAlbumCollectionScanJob(job)) return 'Album collection scan'
@@ -349,6 +359,7 @@ export function canRetryJob(job: Job): boolean {
       isSpotifyTrackSearchJob(job) ||
       isArtistJob(job) ||
       isPlaylistImportJob(job) ||
+      isPlaylistReconciliationJob(job) ||
       isPlaylistListingJob(job) ||
       isSavedAlbumListingJob(job) ||
       isAlbumCollectionScanJob(job) ||

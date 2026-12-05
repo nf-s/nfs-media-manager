@@ -22,6 +22,7 @@ import { generateJsonResponse } from '@/lib/response'
 import { logApiRequest, setRequestLogRoute } from '@/lib/request-log'
 import { getScrapePlugin, listLoadedScrapePlugins } from '@/plugins/registry'
 import { consumeCloudJobMessage } from '@/services/cloud-job-queue'
+import { wakeQueuedLibraryJobs } from '@/services/cloud-job-store'
 import { publishDeviceChanges } from '@/services/device-feed'
 import { withJobDispatchWakeup } from '@/services/job-dispatch-context'
 import { withDispatchStatusReader } from '@/services/dispatch-status'
@@ -371,11 +372,13 @@ export default {
         }
       }
     })
-    const [maintained, dispatched] = await Promise.allSettled([
-      maintenance,
-      dispatch,
-    ])
+    const libraryDispatch = env.SCRAPING_ENABLED
+      ? run(bindings, wakeQueuedLibraryJobs)
+      : Promise.resolve()
+    const [maintained, dispatched, libraryDispatched] =
+      await Promise.allSettled([maintenance, dispatch, libraryDispatch])
     if (dispatched.status === 'rejected') throw dispatched.reason
     if (maintained.status === 'rejected') throw maintained.reason
+    if (libraryDispatched.status === 'rejected') throw libraryDispatched.reason
   },
 } satisfies ExportedHandler<CloudflareBindings>
