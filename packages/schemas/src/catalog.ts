@@ -5,6 +5,11 @@ export const LibraryScopeSchema = z.enum(['library', 'outside', 'all'])
 export const BrowseEligibilityQuerySchema = z.object({
   eligibleOnly: z.enum(['true', 'false']).optional(),
 })
+
+export const CatalogWriteBusySchema = z.object({
+  reason: z.literal('catalog-write-busy'),
+})
+
 export const CatalogNativeKindSchema = z.enum([
   'artist',
   'person',

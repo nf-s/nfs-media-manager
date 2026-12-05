@@ -6776,6 +6776,89 @@ function fixtureAlbumSource(songs: PlayableItem[]): PlaybackSource {
   }
 }
 
+test('Next within a grouped Connect album keeps later manual additions queued', async () => {
+  const songs = [sourceTrack(0), sourceTrack(1), sourceTrack(2)]
+  const setup = harness(undefined, undefined, {
+    serverConnect: true,
+    resolveAlbumTracks: async () => songs,
+  })
+  await setup.engine.selectDevice({ kind: 'remote', device: speaker })
+  setup.engine.play(album)
+  await settle()
+  setup.engine.enqueue(track)
+  assert.equal(setup.engine.getState().playingAlbum?.uri, album.uri)
+  assert.ok(setup.engine.saved()?.session?.albumKey)
+  assert.deepEqual(setup.engine.saved()?.session?.sent, [album])
+  setup.remote.device = speaker
+  setup.remote.snapshot = { ...playing(0, 5_000), contextUri: album.uri }
+  await advance(700)
+  setup.engine.next()
+  await settle()
+  assert.deepEqual(setup.sent('next '), ['next speaker'])
+  assert.equal(setup.engine.getState().queue[0]?.item, track)
+  setup.remote.snapshot = { ...playing(1, 2_000), contextUri: album.uri }
+  await advance(4_000)
+  await setup.engine.expandPlayingAlbum(album.uri)
+  assert.equal(setup.sent('play ').length, 1)
+  const saved = setup.engine.saved()
+  assert.equal(saved?.expandedAlbum?.key, saved?.session?.albumKey)
+  assert.equal(setup.engine.getState().playingAlbum, undefined)
+  assert.deepEqual(
+    saved?.queue.map((entry) => entry.item),
+    [songs[2], track],
+  )
+  setup.engine.dispose()
+})
+
+test('expanding a repeated album recording uses the browser track window or the current device’s disc position', async () => {
+  const songs = [
+    sourceTrack(0),
+    sourceTrack(1),
+    sourceTrack(0),
+    sourceTrack(3),
+  ].map((item, i) => ({ ...item, discNumber: 1, trackNumber: i + 1 }))
+  const repeated = songs[0]
+  const second = songs[1]
+  assert.ok(repeated && second)
+  for (const fromWindow of [true, false]) {
+    const setup = harness(undefined, undefined, {
+      resolveAlbumTracks: async () => songs,
+    })
+    const observed = {
+      context: album.uri,
+      track: repeated.uri,
+      position: 5_000,
+    }
+    await playLocally(setup, album, observed)
+    if (fromWindow) {
+      const state = sdkState(observed)
+      setup.local.state = {
+        ...state,
+        track_window: {
+          ...state.track_window,
+          next_tracks: [{ uri: second.uri }],
+        },
+      }
+      setup.emit('player_state_changed', setup.local.state)
+    } else {
+      setup.remote.device = { ...speaker, id: 'browser' }
+      setup.remote.snapshot = remoteSnapshot({
+        contextUri: album.uri,
+        trackUri: repeated.uri,
+        discNumber: 1,
+        trackNumber: 3,
+      })
+    }
+    await setup.engine.expandPlayingAlbum(album.uri)
+    assert.deepEqual(
+      setup.engine.getState().queue.map((entry) => entry.item),
+      songs.slice(fromWindow ? 1 : 3),
+    )
+    assert.equal(setup.sent('play ').length, 1)
+    setup.engine.dispose()
+  }
+})
+
 /** The queue read, skips and start sent to the speaker, in order. */
 function startCommands(calls: string[]) {
   return calls

@@ -5,6 +5,7 @@ import {
   givenIndex,
   moveEntry,
   playRequest,
+  playbackReportsTrack,
   playedThrough,
   positionAt,
   queueContinues,
@@ -155,6 +156,8 @@ export type PlaybackState = {
   startAccepted?: boolean
   connectManaged?: boolean
   albumFirst?: boolean
+  /** Whole album presented under Playing while the dock follows its song. */
+  playingAlbum?: PlayableItem
   queueSync?: 'pending' | 'saved' | 'unconfirmed'
   transfer?: {
     target: SelectableTarget
@@ -358,10 +361,36 @@ function albumSourceTrack(
   )
 }
 
+/** Disc and track numbers distinguish repeated recordings on a release. */
+function playingAlbumTrack(
+  tracks: PlayableItem[],
+  shown: PlaybackSnapshot | null,
+) {
+  if (!shown) return -1
+  const matches = tracks.flatMap((track, index) =>
+    playbackReportsTrack(shown, track.uri) ? [index] : [],
+  )
+  if (matches.length === 1) return matches[0] ?? -1
+  const part = matches.find((at) => {
+    const track = tracks[at]
+    return (
+      track?.discNumber != null &&
+      track.discNumber === shown.discNumber &&
+      track.trackNumber === shown.trackNumber
+    )
+  })
+  if (part !== undefined) return part
+  const adjacent = matches.filter(
+    (at) => shown.nextTrackUri && tracks[at + 1]?.uri === shown.nextTrackUri,
+  )
+  return adjacent.length === 1 ? (adjacent[0] ?? -1) : -1
+}
+
 export function connectAlbumFirst(saved: SavedPlayback) {
+  if (saved.expandedAlbum) return false
+  if (saved.current?.kind === 'album') return true
   if (!saved.connectRun) return false
-  if (saved.session?.item.kind === 'album' || saved.current?.kind === 'album')
-    return true
+  if (saved.session?.item.kind === 'album') return true
   const source = saved.source
   const current = source?.history.at(-1)
   return Boolean(
@@ -435,6 +464,7 @@ function sameShown(shown: PlaybackSnapshot | null, after: PlaybackSnapshot) {
     shown.paused === after.paused &&
     shown.durationMs === after.durationMs &&
     shown.contextUri === after.contextUri &&
+    shown.nextTrackUri === after.nextTrackUri &&
     shown.trackName === after.trackName &&
     shown.artists === after.artists &&
     shown.artworkUrl === after.artworkUrl &&
@@ -531,6 +561,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
   let session: PlaybackSession | null = null
   // The server's snapshot seeds the plan. Direct reads update the dock only.
   let connectRun: string | undefined
+  let expandedAlbum: SavedPlayback['expandedAlbum']
   let connectSnapshot: PlaybackSnapshot | null = null
   let retainedConnectSource: SavedSource | null = null
   let connectTransfer = false
@@ -723,6 +754,11 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     const before = state.target
     const previousSnapshot = state.snapshot
     state = { ...state, ...patch }
+    const logical = session?.item ?? state.current
+    state.playingAlbum =
+      !expandedAlbum && state.current && logical?.kind === 'album'
+        ? logical
+        : undefined
     if (patch.target && !sameDevice(before, patch.target))
       (trace ?? traceAttempt())?.('device', {
         ...diagnosticContext(),
@@ -792,6 +828,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
 
   function clearConnect() {
     connectRun = undefined
+    expandedAlbum = undefined
     connectSnapshot = null
     retainedConnectSource = null
   }
@@ -1150,17 +1187,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         return
       }
       const queue = [...state.queue]
-      queue.splice(
-        position,
-        1,
-        ...tracks.map((item, index) => {
-          const trackKey = `${entry.key}~${index}`
-          return {
-            key: trackKey.length <= 100 ? trackKey : `queue-${++sequence}`,
-            item,
-          }
-        }),
-      )
+      queue.splice(position, 1, ...albumTrackEntries(entry.key, tracks, 0))
       set({
         queue,
         failure: null,
@@ -1172,6 +1199,96 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         reportFailure('Could not load the album tracks. Try again.')
     } finally {
       exploding.delete(key)
+    }
+  }
+
+  function albumTrackEntries(
+    key: string,
+    tracks: PlayableItem[],
+    from: number,
+  ) {
+    return tracks.slice(from).map((item, offset) => {
+      const trackKey = `${key}~${from + offset}`
+      return {
+        key: trackKey.length <= 100 ? trackKey : `queue-${++sequence}`,
+        item,
+      }
+    })
+  }
+
+  async function expandPlayingAlbum(uri: string) {
+    const album = state.playingAlbum
+    if (!album || album.uri !== uri || state.starting) return
+    const activeKey = session?.albumKey
+    const started = run
+    const requestedRun = connectRun
+    const requestKey =
+      activeKey ?? `current-${requestedRun?.slice(0, 80) ?? started}`
+    if (exploding.has(requestKey)) return
+    const stillPlaying = () =>
+      !disposed &&
+      state.playingAlbum?.uri === uri &&
+      (requestedRun
+        ? connectRun === requestedRun && session?.albumKey === activeKey
+        : run === started)
+    exploding.add(requestKey)
+    try {
+      const tracks = await options.resolveAlbumTracks?.(album)
+      if (!stillPlaying()) return
+      if (!tracks?.length || tracks.some((item) => item.kind !== 'track'))
+        return reportFailure('No playable album tracks could be loaded.')
+      const shown = state.snapshot
+      let position = playingAlbumTrack(tracks, shown)
+      if (position < 0 && shown && state.target.kind === 'local' && localId) {
+        const live = await api.state()
+        if (!stillPlaying() || shown.trackUri !== state.snapshot?.trackUri)
+          return
+        if (
+          live.device?.id === localId &&
+          live.snapshot?.contextUri === uri &&
+          live.snapshot.trackUri === shown.trackUri
+        )
+          position = playingAlbumTrack(tracks, live.snapshot)
+      }
+      const current = tracks[position]
+      if (!shown || !current)
+        return reportFailure(
+          'The current track could not be identified in this album. Try again when the player shows the track.',
+        )
+      if (state.queue.length + tracks.length - position - 1 > QUEUE_LIMIT)
+        return reportFailure(
+          'There is not enough room in the queue for these tracks.',
+        )
+      const key = requestedRun ? requestKey : `queue-${++sequence}`
+      if (connectRun) {
+        expandedAlbum = { uri, key }
+      } else {
+        const given: PlaybackSession = {
+          ...startSession(current, now()),
+          phase: 'playing',
+          sent: tracks.slice(position),
+          anchorUri: shown.trackUri,
+        }
+        if (resume) resume = { ...resume, item: current, given }
+        else session = given
+        currentFromSource = false
+      }
+      set({
+        current,
+        queue: [
+          ...albumTrackEntries(key, tracks, position + 1),
+          ...state.queue,
+        ],
+        albumFirst: false,
+        failure: null,
+        announcement: `Expanded album: ${album.title}`,
+      })
+      refreshDeviceQueue()
+    } catch {
+      if (stillPlaying())
+        reportFailure('Could not load the album tracks. Try again.')
+    } finally {
+      exploding.delete(requestKey)
     }
   }
 
@@ -1932,6 +2049,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     // Starting the item the device is already on plays that same track.
     const replaced = heard !== item.uri && heardFor !== item.uri ? heard : null
     session = startSession(item, now(), replaced)
+    expandedAlbum = undefined
     used = true
     latest = null
     skippedAt = null
@@ -1993,8 +2111,21 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       if (started !== run || disposed) return
       const managed =
         manage && options.serverConnect && target.kind === 'remote'
-      const following = managed ? connectFollowing() : followingFor(item)
-      if (session) session = { ...session, sent: [item, ...following] }
+      const following =
+        item.kind === 'album'
+          ? []
+          : managed
+            ? connectFollowing()
+            : followingFor(item)
+      if (session)
+        session = {
+          ...session,
+          sent: [item, ...following],
+          ...(managed &&
+            item.kind === 'album' && {
+              albumKey: `album-${crypto.randomUUID()}`,
+            }),
+        }
       const play = async () => {
         if (started !== run || disposed) return
         report?.('command', { reason: 'pending' })
@@ -3508,6 +3639,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       session: active
         ? {
             item: active.item,
+            albumKey: active.albumKey,
             sent,
             index,
             anchorUri: active.anchorUri,
@@ -3531,6 +3663,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       source: kept,
       listen,
       ...(connectRun ? { connectRun } : {}),
+      ...(connectRun && expandedAlbum ? { expandedAlbum } : {}),
     }
   }
 
@@ -3907,6 +4040,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     session = storedSession
       ? {
           item: storedSession.item,
+          albumKey: storedSession.albumKey,
           sent: storedSession.sent,
           index: storedSession.index,
           anchorUri: storedSession.anchorUri,
@@ -3933,6 +4067,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         : null
     const target = restoredTarget(restored.target)
     connectRun = target.kind === 'remote' ? restored.connectRun : undefined
+    expandedAlbum = connectRun ? restored.expandedAlbum : undefined
     connectSnapshot = connectRun ? shown : null
     retainedConnectSource = connectRun && !active ? kept : null
     if (connectRun) currentFromSource = restored.currentFromSource
@@ -4126,6 +4261,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     connectStarting,
     leaveConnectQueue,
     explodeAlbum,
+    expandPlayingAlbum,
     reportFailure,
     setSonosPolling,
     followSonos,
@@ -4437,7 +4573,8 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         const due = state.queue[0]?.item ?? active?.upcoming[0]?.item
         const canSkip =
           (latest && !due) ||
-          (session?.item.kind === 'album' &&
+          (!expandedAlbum &&
+            session?.item.kind === 'album' &&
             (session.sent[0]?.kind === 'album' ||
               Boolean(nativeNext) ||
               !due)) ||

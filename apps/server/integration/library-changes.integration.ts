@@ -339,7 +339,8 @@ it('lets an interactive merge retry after the library writer releases its lock',
     const busy = {
       response: {
         statusCode: 503,
-        message: 'The library is busy. Try the merge again.',
+        message:
+          'Another update is saving changes to the library. Try the merge again.',
         data: { reason: 'library-busy' },
       },
     }

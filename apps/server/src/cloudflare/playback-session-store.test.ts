@@ -183,6 +183,88 @@ it('restores a Connect journal larger than a single storage value after eviction
   expect(fixture.alarm).toBeNull()
 })
 
+it('wakes a deferred Connect alarm for an expansion saved as a browser closes', async () => {
+  const fixture = durableObject()
+  const state = connectState('fixture-run')
+  const expandedAlbum = {
+    uri: `spotify:album:${'A'.repeat(22)}`,
+    key: 'album-entry',
+  }
+  reconcile.mockResolvedValueOnce(30_000).mockResolvedValueOnce(null)
+  const store = fixture.open()
+  await store.sync(account, { ...client, revision: 0, claim: false, state })
+  await store.alarm()
+  expect(fixture.alarm).toBe(31_000)
+  fixture.clock.now = 2000
+  await store.release(account, {
+    clientId: client.clientId,
+    revision: 1,
+    state: { ...state, expandedAlbum },
+  })
+  expect(fixture.alarm).toBe(2000)
+  await fixture.open().alarm()
+  expect(reconcile.mock.calls[1]?.[1].expandedAlbum).toEqual(expandedAlbum)
+})
+
+it('carries an active album and already accepted tracks to a new Spotify device', async () => {
+  const fixture = durableObject()
+  const run = 'fixture-run'
+  const before = connectState(run)
+  const journal = queuedJournal(run, ['First', 'Second'])
+  journal.current = journal.native.shift() ?? null
+  const album: PlayableItem = {
+    ...queuedTrack('Album'),
+    kind: 'album',
+    uri: `spotify:album:${'A'.repeat(22)}`,
+  }
+  const state: SavedPlayback = {
+    ...before,
+    session: {
+      item: album,
+      albumKey: 'album-entry',
+      sent: [],
+      index: 0,
+      anchorUri: null,
+    },
+  }
+  reconcile
+    .mockImplementationOnce(async (_account, state, _journal, commit) => {
+      expect(await commit(state, journal)).toBe(true)
+      return 30_000
+    })
+    .mockResolvedValueOnce(null)
+  const store = fixture.open()
+  await store.sync(account, { ...client, revision: 0, claim: false, state })
+  await store.alarm()
+  fixture.clock.now = 2000
+  const transferRun = 'transfer-fixture'
+  await store.sync(account, {
+    ...client,
+    revision: 1,
+    claim: false,
+    state: {
+      ...state,
+      connectRun: transferRun,
+      target: {
+        kind: 'spotify',
+        browser: null,
+        device: {
+          id: 'fixture-other-speaker',
+          name: 'Other speaker',
+          type: 'Speaker',
+          volume: null,
+        },
+      },
+    },
+  })
+  await fixture.open().alarm()
+  expect(reconcile.mock.calls[1]?.[2]).toEqual({
+    ...journal,
+    run: transferRun,
+    beganAt: 2000,
+  })
+})
+
 it('keeps what ended Connect queues left in Spotify’s queue until a new start takes it', async () => {
   const fixture = durableObject()
   reconcile.mockImplementation(async (_account, state, _journal, commit) => {

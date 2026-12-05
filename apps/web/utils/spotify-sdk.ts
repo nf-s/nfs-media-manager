@@ -117,6 +117,9 @@ export function sdkPlayback(
   const track = parsed.success ? parsed.data.track_window.current_track : null
   if (!parsed.success || !track) return null
   const artwork = track.album?.images[0]?.url
+  const next = z
+    .object({ uri: z.string() })
+    .safeParse(parsed.data.track_window.next_tracks[0])
   return {
     trackUri: track.uri,
     linkedFromUri: track.linked_from,
@@ -136,6 +139,7 @@ export function sdkPlayback(
     paused: parsed.data.paused,
     contextUri: parsed.data.context?.uri || null,
     hasNext: parsed.data.track_window.next_tracks.length > 0,
+    ...(next.success && { nextTrackUri: next.data.uri }),
     trackNumber: null,
     discNumber: null,
     at,

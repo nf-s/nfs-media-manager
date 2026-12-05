@@ -1,6 +1,7 @@
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import { bodyLimit } from 'hono/body-limit'
 import { createMiddleware } from 'hono/factory'
+import { CatalogWriteBusySchema } from '@repo/schemas/catalog'
 import {
   ConnectLeaveInputSchema,
   ConnectLeftoversInputSchema,
@@ -185,7 +186,10 @@ app.openapi(
       403: jsonErrorResponse('Forbidden'),
       413: jsonErrorResponse('Playback state exceeds the size limit'),
       422: validationErrorResponse,
-      503: jsonErrorResponse('Library writes are busy. Retry the request.'),
+      503: jsonErrorResponse(
+        'Library writes are busy. Retry the request.',
+        createResponseSchema(CatalogWriteBusySchema),
+      ),
     },
   }),
   async (c) =>

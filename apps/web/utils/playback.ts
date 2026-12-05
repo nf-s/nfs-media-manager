@@ -140,6 +140,7 @@ export function withVerifiedPlaybackTrack(
 /** The item this app started, followed until it finishes or something else takes over. */
 export type PlaybackSession = {
   item: PlayableItem
+  albumKey?: string
   phase: 'starting' | 'playing'
   startedAt: number
   /** For a track item, the URI Spotify actually played for it. */

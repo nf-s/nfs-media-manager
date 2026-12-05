@@ -166,8 +166,16 @@ export function createSessionApi(apiBaseUrl: string): SessionApi {
 function savedKey(state: SavedPlayback | null) {
   if (!state) return 'null'
   if (state.connectRun) {
-    const { connectRun, queue, sequence, shuffle, source } = state
-    return JSON.stringify({ connectRun, queue, sequence, shuffle, source })
+    const { connectRun, queue, sequence, shuffle, source, expandedAlbum } =
+      state
+    return JSON.stringify({
+      connectRun,
+      queue,
+      sequence,
+      shuffle,
+      source,
+      expandedAlbum,
+    })
   }
   const shown = state.snapshot
   return JSON.stringify({
@@ -239,11 +247,23 @@ function rebaseConnectState(
     JSON.stringify(before.target) !== JSON.stringify(edited.target)
   if (!stored) return newRun || moved ? edited : stored
   const current = newRun || moved ? edited : stored
+  const expansion = edited.expandedAlbum
+  const expanding = expansion && expansion.key !== before?.expandedAlbum?.key
+  const sameAlbum =
+    edited.connectRun === stored.connectRun &&
+    stored.session?.item.uri === expansion?.uri &&
+    stored.session?.albumKey === edited.session?.albumKey
+  const editedQueue =
+    expanding && !sameAlbum
+      ? edited.queue.filter(
+          (entry) => !entry.key.startsWith(`${expansion.key}~`),
+        )
+      : edited.queue
   let sequence = Math.max(stored.sequence, edited.sequence)
   const occupied = new Set(stored.queue.map(({ key }) => key))
   const queue = mergeOrdered(
     before?.queue ?? [],
-    edited.queue,
+    editedQueue,
     stored.queue,
     ({ key }) => key,
     (entry) =>
@@ -298,6 +318,7 @@ function rebaseConnectState(
   }
   return {
     ...current,
+    ...(expanding && sameAlbum ? { expandedAlbum: expansion } : {}),
     queue,
     sequence,
     source,
@@ -449,6 +470,13 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
       shuffle: stored.shuffle,
       connectManaged: Boolean(stored.connectRun),
       albumFirst: connectAlbumFirst(stored),
+      playingAlbum: stored.expandedAlbum
+        ? undefined
+        : session?.item.kind === 'album'
+          ? session.item
+          : stored.current?.kind === 'album'
+            ? stored.current
+            : undefined,
       // Until this page sees the device itself, the driver's last report.
       snapshot:
         (snapshot &&
@@ -851,6 +879,7 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
     ),
     removeFromQueue: drive(engine.removeFromQueue),
     explodeAlbum: drive(engine.explodeAlbum),
+    expandPlayingAlbum: drive(engine.expandPlayingAlbum),
     moveInQueue: drive(engine.moveInQueue),
     clearQueue: drive(engine.clearQueue),
     async leaveConnectQueue() {

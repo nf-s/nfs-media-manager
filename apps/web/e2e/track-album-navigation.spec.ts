@@ -516,7 +516,8 @@ test('a legacy Spotify track can retry opening its album and inspect both stored
     },
   )
   const lookups: unknown[] = []
-  const failure = 'The library is busy. Try again shortly.'
+  const failure =
+    'Another update is saving changes to the library. Try again shortly.'
   let releaseFailure: () => void = () => {}
   const failedResponse = new Promise<void>((resolve) => {
     releaseFailure = resolve

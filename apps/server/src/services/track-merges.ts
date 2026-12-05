@@ -72,7 +72,8 @@ export async function lockTrackMerge(tx: Transaction, interactive: boolean) {
       throw error
     throw new ServerError({
       statusCode: 503,
-      message: 'The library is busy. Try the merge again.',
+      message:
+        'Another update is saving changes to the library. Try the merge again.',
       data: { reason: 'library-busy' },
     })
   }

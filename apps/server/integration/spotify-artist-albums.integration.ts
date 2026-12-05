@@ -880,7 +880,9 @@ it('returns a bounded busy response behind a catalog writer and retries both req
         for (const response of responses)
           expect(await response.json()).toMatchObject({
             statusCode: 503,
-            message: 'The library is busy. Try again shortly.',
+            message:
+              'Another update is saving changes to the library. Try again shortly.',
+            data: { reason: 'catalog-write-busy' },
           })
         return responses.map(({ status }) => status)
       },

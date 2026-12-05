@@ -26,7 +26,9 @@ export async function lockInteractiveCatalogWrites(
       throw error
     throw new ServerError({
       statusCode: 503,
-      message: 'The library is busy. Try again shortly.',
+      message:
+        'Another update is saving changes to the library. Try again shortly.',
+      data: { reason: 'catalog-write-busy' },
       cause: error,
     })
   }

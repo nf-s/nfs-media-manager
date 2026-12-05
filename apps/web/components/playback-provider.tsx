@@ -79,6 +79,7 @@ export type PlaybackControls = Pick<
   | 'play'
   | 'enqueue'
   | 'explodeAlbum'
+  | 'expandPlayingAlbum'
   | 'leaveConnectQueue'
   | 'playFromQueue'
   | 'removeFromQueue'
@@ -125,6 +126,7 @@ const disabledControls: PlaybackControls = {
   play: () => undefined,
   enqueue: () => undefined,
   explodeAlbum: async () => undefined,
+  expandPlayingAlbum: async () => undefined,
   leaveConnectQueue: async () => undefined,
   playFromQueue: () => undefined,
   removeFromQueue: () => undefined,

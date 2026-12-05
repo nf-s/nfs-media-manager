@@ -441,7 +441,9 @@ test('one change stands for several so one refresh covers them', () => {
 })
 
 test('a busy track merge restores the same review and follow choice for a manual retry', async () => {
-  const busy = new Error('The library is busy. Try the merge again.')
+  const busy = new Error(
+    'Another update is saving changes to the library. Try the merge again.',
+  )
   const requests: unknown[] = []
   const adapter: MergeAdapter<TrackMergePlan> = {
     ...trackMergeAdapter,

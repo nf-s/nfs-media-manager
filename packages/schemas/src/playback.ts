@@ -29,6 +29,8 @@ export const PlayableItemSchema = z.object({
   albumTitle: TextSchema,
   artworkUrl: LinkSchema.nullable(),
   trackCount: z.number().int().nonnegative().nullable(),
+  discNumber: z.number().int().positive().optional(),
+  trackNumber: z.number().int().positive().optional(),
   /** The library track, when the item is one. */
   trackId: z.string().max(200).optional(),
   /** The credited artists with their library IDs, for links. */
@@ -70,6 +72,8 @@ export const PlaybackSnapshotSchema = z.object({
   contextUri: UriSchema.nullable(),
   /** Whether more tracks follow in the context; null when the source cannot say. */
   hasNext: z.boolean().nullable(),
+  /** Next song in the SDK track window, when it identifies a repeated album track. */
+  nextTrackUri: UriSchema.optional(),
   trackNumber: z.number().int().nullable(),
   discNumber: z.number().int().nullable(),
   /** Clock time of the observation, in milliseconds. */
@@ -175,17 +179,20 @@ export const SourceDescriptorSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('browse'),
     collection: z.enum(['albums', 'tracks']),
+    groupAlbums: z.boolean().optional(),
     /** The captured browse query string. */
     params: LinkSchema,
   }),
   z.object({
     type: z.literal('playlist'),
+    groupAlbums: z.boolean().optional(),
     id: z.string().min(1).max(200),
     params: LinkSchema,
   }),
   /** A playlist made in the app, played from its entries in position order. */
   z.object({
     type: z.literal('library-playlist'),
+    groupAlbums: z.boolean().optional(),
     id: z.string().min(1).max(200),
     library: z.enum(['albums', 'tracks']),
   }),
@@ -309,6 +316,10 @@ export const SavedPlaybackSchema = z.object({
   version: z.literal(1),
   /** Identifies the explicit start that gave the server control of a Connect device. */
   connectRun: ConnectRunSchema.optional(),
+  /** A current album explicitly expanded while the server is following its device. */
+  expandedAlbum: z
+    .object({ uri: UriSchema, key: QueueEntrySchema.shape.key })
+    .optional(),
   /** Clock time of the save, in milliseconds. */
   savedAt: z.number().nonnegative(),
   queue: z.array(QueueEntrySchema).max(2000),
@@ -320,6 +331,8 @@ export const SavedPlaybackSchema = z.object({
   session: z
     .object({
       item: PlayableItemSchema,
+      /** Identifies this occurrence of the currently playing album. */
+      albumKey: QueueEntrySchema.shape.key.optional(),
       sent: z.array(PlayableItemSchema).max(200),
       index: z.number().int().nonnegative(),
       anchorUri: UriSchema.nullable(),

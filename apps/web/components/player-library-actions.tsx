@@ -124,7 +124,24 @@ export function usePlayerLibraryMembership(
       item ? [[`${item.kind}:${item.spotifyId}`, item]] : [],
     ),
   )
-  const catalog = [...identified].sort(([a], [b]) => a.localeCompare(b))
+  // Locally linked queue rows do not need new catalog identities. A track
+  // with Spotify album evidence can still supply its native release.
+  const saved = new Set(
+    operation === 'playback-queue'
+      ? items.flatMap((item) => {
+          const exact = item?.catalog[0]
+          if (!item?.mediaItemId || !exact) return []
+          const match = playbackItemMembership(item, lookup.data)
+          return match.status === 'saved' &&
+            match.mediaItemId === item.mediaItemId
+            ? [`${item.kind}:${exact.externalId}`]
+            : []
+        })
+      : [],
+  )
+  const catalog = [...identified]
+    .filter(([key, item]) => item.album?.spotifyId || !saved.has(key))
+    .sort(([a], [b]) => a.localeCompare(b))
   const queries = useQueries({
     queries: Array.from(
       { length: Math.ceil(catalog.length / 50) },
@@ -132,6 +149,7 @@ export function usePlayerLibraryMembership(
         const batch = catalog.slice(chunk * 50, (chunk + 1) * 50)
         return {
           queryKey: ['playback-catalog', operation, batch],
+          enabled: operation !== 'playback-queue' || !lookup.isPending,
           queryFn: async ({ signal }: { signal: AbortSignal }) => {
             const result = await recordPlaybackCatalog(
               apiBaseUrl,

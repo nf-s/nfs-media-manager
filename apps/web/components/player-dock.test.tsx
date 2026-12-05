@@ -246,8 +246,9 @@ test('the queue links to the saved source and places ten upcoming tracks after q
   assert.doesNotMatch(html, /Source track 11|Source track 12/)
   // A queued entry can be played now, moved and removed.
   assert.match(html, /aria-label="Play Queued album now"/)
-  assert.match(html, /aria-label="Explode album Queued album into tracks"/)
-  assert.doesNotMatch(html, /aria-label="Explode album Source track/)
+  assert.match(html, /aria-label="More actions for Queued album"/)
+  assert.match(html, /Expand to tracks<\/button>/)
+  assert.doesNotMatch(html, /aria-label="More actions for Source track/)
   assert.match(html, /aria-label="Move Queued album up"[^>]* disabled=""/)
   assert.match(html, /aria-label="Remove Queued album from queue"/)
   assert.doesNotMatch(html, /aria-label="Move Queued album to queue"/)

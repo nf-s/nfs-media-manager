@@ -66,6 +66,34 @@ export function connectRun(state: SavedPlayback | null): string | undefined {
     : undefined
 }
 
+export function hasNewAlbumExpansion(
+  before: SavedPlayback | null,
+  after: SavedPlayback | null,
+) {
+  const previous = before?.expandedAlbum
+  const next = after?.expandedAlbum
+  return (
+    next !== undefined &&
+    (next.key !== previous?.key || next.uri !== previous?.uri)
+  )
+}
+
+export function transfersConnectAlbum(
+  before: SavedPlayback | null,
+  after: SavedPlayback | null,
+) {
+  const current = before?.session
+  const incoming = after?.session
+  return (
+    current?.albumKey !== undefined &&
+    incoming != null &&
+    connectRun(before) !== undefined &&
+    connectRun(after)?.startsWith('transfer-') === true &&
+    current.albumKey === incoming.albumKey &&
+    current.item.uri === incoming.item.uri
+  )
+}
+
 export function leaveConnectPlayback(
   stored: PlaybackSessionRecord,
   { run }: ConnectLeaveInput,

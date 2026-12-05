@@ -28,7 +28,11 @@ import {
   type PlaybackSource,
 } from './playback'
 import { browsePageSize } from './virtual-browse'
-import { tracksInAlbum } from '@repo/schemas/playback-items'
+import {
+  albumPlayable,
+  albumPlaybackItems,
+  tracksInAlbum,
+} from '@repo/schemas/playback-items'
 
 const AlbumPageSchema = PaginatedDataSchema(AlbumListItemSchema)
 const TrackPageSchema = BrowsePageSliceSchema(TrackListItemSchema)
@@ -60,6 +64,8 @@ export function albumTrackView(value: string | null, id: string) {
 }
 
 type SourceOptions = {
+  /** Older saved sources address individual tracks within each album row. */
+  groupAlbums?: boolean
   apiBaseUrl: string
   params: URLSearchParams
   href: string
@@ -92,16 +98,15 @@ function cached<K, V>(limit: number, load: (key: K) => Promise<V>) {
   }
 }
 
-function albumLoader(apiBaseUrl: string) {
-  return cached(ALBUM_CACHE_SIZE, async (id: string) =>
-    tracksInAlbum(
-      await fetchApiData(
-        apiBaseUrl,
-        `/api/v1/albums/${encodeURIComponent(id)}`,
-        AlbumDetailSchema,
-      ),
-    ),
-  )
+function albumLoader(apiBaseUrl: string, groupAlbums: boolean) {
+  return cached(ALBUM_CACHE_SIZE, async (id: string) => {
+    const album = await fetchApiData(
+      apiBaseUrl,
+      `/api/v1/albums/${encodeURIComponent(id)}`,
+      AlbumDetailSchema,
+    )
+    return groupAlbums ? albumPlaybackItems(album) : tracksInAlbum(album)
+  })
 }
 
 function pageQuery(params: URLSearchParams, page: number) {
@@ -137,6 +142,7 @@ function trackBrowsePages(
 export function createBrowsePlaybackSource({
   apiBaseUrl,
   collection,
+  groupAlbums = collection === 'albums',
   params,
   href,
   label,
@@ -150,7 +156,7 @@ export function createBrowsePlaybackSource({
   readTrackPage?: ReturnType<typeof trackBrowsePages>
 }): PlaybackSource {
   const captured = new URLSearchParams(params)
-  const albums = albumLoader(apiBaseUrl)
+  const albums = albumLoader(apiBaseUrl, groupAlbums)
   const pages = cached(PAGE_CACHE_SIZE, async (page: number) => {
     const query = pageQuery(captured, page)
     if (collection === 'albums')
@@ -165,7 +171,10 @@ export function createBrowsePlaybackSource({
   })
   const playables = async (item: AlbumListItem | TrackListItem | undefined) => {
     if (!item) return []
-    if (item.mediaType === 'album') return albums(item.id)
+    if (item.mediaType === 'album') {
+      const album = groupAlbums && albumPlayable(item)
+      return album ? [album] : albums(item.id)
+    }
     const playable = libraryTrackPlayable(item)
     return playable ? [playable] : []
   }
@@ -211,7 +220,12 @@ export function createBrowsePlaybackSource({
     length: total,
     startIndex,
     kind: collection === 'albums' ? 'album' : 'list',
-    descriptor: { type: 'browse', collection, params: captured.toString() },
+    descriptor: {
+      type: 'browse',
+      collection,
+      params: captured.toString(),
+      ...(groupAlbums && { groupAlbums }),
+    },
     async load(index) {
       if (!validIndex(index, total)) return []
       return playables(
@@ -284,12 +298,13 @@ export function createPlaylistPlaybackSource({
   total,
   startIndex,
   initialEntry,
+  groupAlbums = true,
 }: SourceOptions & {
   id: string
   initialEntry?: PlaylistEntry
 }): PlaybackSource {
   const captured = new URLSearchParams(params)
-  const albums = albumLoader(apiBaseUrl)
+  const albums = albumLoader(apiBaseUrl, groupAlbums)
   const pages = cached(PAGE_CACHE_SIZE, async (page: number) => {
     const result = await fetchApiData(
       apiBaseUrl,
@@ -304,7 +319,12 @@ export function createPlaylistPlaybackSource({
     length: total,
     startIndex,
     kind: 'list',
-    descriptor: { type: 'playlist', id, params: captured.toString() },
+    descriptor: {
+      type: 'playlist',
+      id,
+      params: captured.toString(),
+      ...(groupAlbums && { groupAlbums }),
+    },
     async load(index) {
       if (!validIndex(index, total)) return []
       const entry =
@@ -334,12 +354,13 @@ export function createLibraryPlaylistPlaybackSource({
   total,
   startIndex,
   initialItem,
+  groupAlbums = library === 'albums',
 }: Omit<SourceOptions, 'params'> & {
   id: string
   library: PlayableLibrary
   initialItem?: AlbumListItem | TrackListItem
 }): PlaybackSource {
-  const albums = albumLoader(apiBaseUrl)
+  const albums = albumLoader(apiBaseUrl, groupAlbums)
   const pages = cached(PAGE_CACHE_SIZE, async (page: number) => {
     const result = await fetchApiData(
       apiBaseUrl,
@@ -358,7 +379,12 @@ export function createLibraryPlaylistPlaybackSource({
     length: total,
     startIndex,
     kind: library === 'albums' ? 'album' : 'list',
-    descriptor: { type: 'library-playlist', id, library },
+    descriptor: {
+      type: 'library-playlist',
+      id,
+      library,
+      ...(groupAlbums && { groupAlbums }),
+    },
     async load(index) {
       if (!validIndex(index, total)) return []
       const item =
@@ -368,7 +394,10 @@ export function createLibraryPlaylistPlaybackSource({
               index % browsePageSize
             ]
       if (!item) return []
-      if (item.mediaType === 'album') return albums(item.id)
+      if (item.mediaType === 'album') {
+        const album = groupAlbums && albumPlayable(item)
+        return album ? [album] : albums(item.id)
+      }
       const playable = libraryTrackPlayable(item)
       return playable ? [playable] : []
     },
@@ -381,7 +410,11 @@ export function createAlbumPlaybackSource(
   href: string,
   selection?: readonly AlbumDetail['tracks'][number][],
 ): PlaybackSource {
-  return albumTracksSource(album.title, href, tracksInAlbum(album, selection))
+  return albumTracksSource(
+    album.title,
+    href,
+    selection ? tracksInAlbum(album, selection) : albumPlaybackItems(album),
+  )
 }
 
 function albumTracksSource(
@@ -449,6 +482,7 @@ export function restorePlaybackSource(
       apiBaseUrl,
       id: descriptor.id,
       library: descriptor.library,
+      groupAlbums: descriptor.groupAlbums === true,
       href,
       label,
       total: saved.length,
@@ -456,6 +490,7 @@ export function restorePlaybackSource(
     })
   const options = {
     apiBaseUrl,
+    groupAlbums: descriptor.groupAlbums === true,
     params: new URLSearchParams(descriptor.params),
     href,
     label,

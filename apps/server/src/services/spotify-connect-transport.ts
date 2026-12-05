@@ -120,6 +120,8 @@ export function connectAlbumItemTrack(
     artworkUrl: album.artworkUrl,
     credits: album.credits,
     trackCount: 1,
+    discNumber: track.disc,
+    trackNumber: track.number,
   }
 }
 

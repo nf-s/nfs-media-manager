@@ -23,9 +23,11 @@ import {
   canDispatchSonos,
   connectRun,
   EMPTY_PLAYBACK_SESSION,
+  hasNewAlbumExpansion,
   leaveConnectPlayback,
   releasePlaybackSession,
   syncPlaybackSession,
+  transfersConnectAlbum,
   type PlaybackReleaseResult,
   type PlaybackSessionRecord,
 } from './playback-session'
@@ -210,13 +212,24 @@ export function createMemoryPlaybackSessions(
     if (account.connect?.run !== after) {
       clearTimeout(account.timer)
       account.timer = undefined
-      account.leftovers = connectLeftovers(
-        account.leftovers,
-        account.connect?.journal ?? null,
-      )
+      const prior = account.connect?.journal ?? null
+      const carried =
+        prior?.current && transfersConnectAlbum(previous.state, record.state)
+          ? prior
+          : null
+      if (!carried)
+        account.leftovers = connectLeftovers(account.leftovers, prior)
       account.connect = after
-        ? { run: after, journal: emptyConnectJournal() }
+        ? {
+            run: after,
+            journal: carried
+              ? { ...carried, run: after, beganAt: now() }
+              : emptyConnectJournal(),
+          }
         : null
+    } else if (after && hasNewAlbumExpansion(previous.state, record.state)) {
+      clearTimeout(account.timer)
+      account.timer = undefined
     }
     schedule(userId, account, 0)
   }

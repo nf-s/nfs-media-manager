@@ -11,6 +11,7 @@ import {
 } from '@repo/schemas/playback'
 import { CatalogMembershipInputSchema } from '@repo/schemas/manual-add'
 import { AlbumDetailSchema } from '@repo/schemas/media'
+import { albumPlayable, tracksInAlbum } from '@repo/schemas/playback-items'
 import { playerParentTracks } from '../../server/scripts/preview/player-parent-fixtures'
 import { webOrigin } from './preview'
 
@@ -50,7 +51,7 @@ function actionPosition(action: Locator) {
 
 async function mockPlayback(
   page: Page,
-  state: SavedPlayback,
+  state: SavedPlayback | null,
   saved: Set<string>,
   {
     promoting,
@@ -213,13 +214,220 @@ function openQueue(page: Page, isMobile: boolean, playing: PlayableItem) {
 
 const savedActionName = /is in your library/
 
-test('Explode album preserves the queue order and Leave queue hands the speaker back to Spotify', async ({
+async function mockBrowserDevice(page: Page) {
+  await page.addInitScript(() => {
+    class FixturePlayer {
+      private listeners = new Map<string, (payload: unknown) => void>()
+      private state: unknown = null
+      private onState = (event: Event) => {
+        if (!(event instanceof CustomEvent)) return
+        this.state = event.detail
+        this.listeners.get('player_state_changed')?.(this.state)
+      }
+      addListener(event: string, listener: (payload: unknown) => void) {
+        this.listeners.set(event, listener)
+        return true
+      }
+      async connect() {
+        window.addEventListener('fixture-spotify-state', this.onState)
+        this.listeners.get('ready')?.({ device_id: 'fixture-browser' })
+        return true
+      }
+      async getCurrentState() {
+        return this.state
+      }
+      async activateElement() {}
+      disconnect() {
+        window.removeEventListener('fixture-spotify-state', this.onState)
+      }
+    }
+    Object.defineProperty(window, 'Spotify', {
+      value: { Player: FixturePlayer },
+    })
+  })
+}
+
+test('a playing album finishes before the next album starts, and can be expanded', async ({
+  page,
+  isMobile,
+}) => {
+  const response = await page.request.get(
+    `${webOrigin}/api/v1/albums/pv-album-01`,
+  )
+  const { data } = await response.json()
+  const detail = AlbumDetailSchema.parse(data)
+  const album = albumPlayable(detail)
+  const tracks = tracksInAlbum(detail)
+  const first = tracks[0]
+  const last = tracks.at(-1)
+  if (!album || !first || !last || first === last)
+    throw new Error('Expected a playable album with several tracks')
+  const albumUri = album.uri
+  const albumTitle = album.title
+
+  await mockPlayback(page, null, new Set())
+  await mockBrowserDevice(page)
+  let revision = 0
+  let saved: SavedPlayback | null = null
+  await page.route(`${webOrigin}/api/v1/playback/session`, async (route) => {
+    const input = PlaybackSyncInputSchema.parse(route.request().postDataJSON())
+    const changed = input.revision !== revision
+    if (!changed && input.state !== undefined) {
+      saved = input.state
+      revision++
+    }
+    await route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          revision,
+          role: 'driver',
+          driver: { clientId: input.clientId, name: input.clientName },
+          changed,
+          state: changed ? saved : null,
+        },
+      },
+    })
+  })
+  await page.route(
+    `${webOrigin}/api/v1/spotify/playback/album-tracks`,
+    (route) =>
+      route.fulfill({ json: { statusCode: 200, message: 'OK', data: tracks } }),
+  )
+
+  const duration = 180_000
+  const starts: unknown[] = []
+  let contextUri: string | null = null
+  function report(track: PlayableItem, position: number, paused = false) {
+    return page.evaluate(
+      (state) =>
+        window.dispatchEvent(
+          new CustomEvent('fixture-spotify-state', { detail: state }),
+        ),
+      {
+        context: contextUri ? { uri: contextUri } : null,
+        paused,
+        position,
+        duration,
+        track_window: {
+          current_track: {
+            uri: track.uri,
+            name: track.title,
+            album: { uri: albumUri, name: albumTitle },
+            artists: [{ name: track.artist }],
+          },
+          next_tracks: track === last ? [] : [{}],
+        },
+      },
+    )
+  }
+  await page.route('https://api.spotify.com/v1/**', async (route) => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname === '/v1/me/player/play' && request.method() === 'PUT') {
+      const command: unknown = request.postDataJSON()
+      starts.push(command)
+      contextUri =
+        typeof command === 'object' &&
+        command &&
+        'context_uri' in command &&
+        typeof command.context_uri === 'string'
+          ? command.context_uri
+          : null
+      await report(first, 1_000)
+      await route.fulfill({ status: 204 })
+    } else if (pathname.endsWith('/devices')) {
+      await route.fulfill({ json: { devices: [] } })
+    } else {
+      await route.fulfill({ status: 204 })
+    }
+  })
+
+  await page.goto(`/albums/${detail.id}`)
+  await page
+    .getByRole('button', { name: `Play ${album.title}`, exact: true })
+    .click()
+  await expect.poll(() => starts.length).toBe(1)
+  await page
+    .getByRole('button', { name: `Add ${album.title} to queue`, exact: true })
+    .click()
+  await expect
+    .poll(() => saved?.queue.map(({ item }) => item.uri))
+    .toEqual([album.uri])
+  const queueTrigger = page.getByRole('button', {
+    name: isMobile ? /^Open player:/ : /^Queue: /,
+  })
+  await queueTrigger.click()
+  const sheet = isMobile
+    ? page.locator('.player-sheet-body')
+    : page.getByRole('region', { name: 'Queue', exact: true })
+  const contents = sheet.locator('.queue-contents')
+  const playing = contents.locator('section').filter({
+    has: page.getByRole('heading', { name: 'Playing', exact: true }),
+  })
+  const queued = contents
+    .locator('section')
+    .filter({ has: page.getByRole('heading', { name: /^Queued/ }) })
+  await expect(
+    queued.getByRole('heading', { name: 'Queued after this album' }),
+  ).toBeVisible()
+  await expect(playing.locator('.queue-row')).toHaveCount(1)
+  const expand = playing.getByRole('button', {
+    name: `More actions for ${album.title}`,
+    exact: true,
+  })
+  await expect(expand).toBeVisible()
+  await expect(queued.locator('.queue-row')).toHaveCount(1)
+  await (
+    isMobile
+      ? page.getByRole('button', { name: 'Close player', exact: true })
+      : queueTrigger
+  ).click()
+  await expect(sheet).toBeHidden()
+
+  for (const track of tracks) {
+    await report(track, duration - 1)
+    await expect
+      .poll(() => ({
+        playing: saved?.snapshot?.trackUri,
+        queue: saved?.queue.map(({ item }) => item.uri),
+      }))
+      .toEqual({ playing: track.uri, queue: [album.uri] })
+    expect(starts).toHaveLength(1)
+  }
+  await report(last, 0, true)
+  await expect.poll(() => starts.length).toBe(2)
+  expect(starts[1]).toEqual({ context_uri: album.uri })
+  await expect.poll(() => saved?.snapshot?.trackUri).toBe(first.uri)
+  await queueTrigger.click()
+  await expect(
+    queued.getByRole('heading', { name: 'Queued after this album' }),
+  ).toBeVisible()
+  await expect(queued.locator('.queue-row')).toHaveCount(0)
+
+  await expand.click()
+  await page
+    .getByRole('menuitem', { name: 'Expand to tracks', exact: true })
+    .click()
+  await expect(
+    queued.getByRole('heading', { name: 'Queued', exact: true }),
+  ).toBeVisible()
+  await expect(queued.locator('.queue-row')).toHaveCount(tracks.length - 1)
+  await expect
+    .poll(() => saved?.queue.map(({ item }) => item.uri))
+    .toEqual(tracks.slice(1).map(({ uri }) => uri))
+  expect(starts).toHaveLength(2)
+})
+
+test('queued albums expand in place and can be moved between tracks', async ({
   page,
   isMobile,
 }) => {
   const playing = item('track', 801, 'Playing')
   const album = item('album', 802, 'Queued album')
   const after = item('track', 803, 'After the album')
+  const inserted = item('album', 806, 'Album to insert')
   const tracks = [
     item('track', 804, 'First album track'),
     item('track', 805, 'Second album track'),
@@ -244,6 +452,7 @@ test('Explode album preserves the queue order and Leave queue hands the speaker 
     },
     queue: [
       { key: 'album', item: album },
+      { key: 'inserted', item: inserted },
       { key: 'after', item: after },
     ],
   }
@@ -304,17 +513,46 @@ test('Explode album preserves the queue order and Leave queue hands the speaker 
     ? page.locator('.player-sheet-body')
     : page.getByRole('region', { name: 'Queue', exact: true })
   const contents = sheet.locator('.queue-contents')
-  await contents.getByRole('button', { name: /^Explode album / }).click()
   const queuedRows = contents
     .locator('section')
     .filter({ has: page.getByRole('heading', { name: /^Queued/ }) })
     .locator('.queue-row')
-  await expect(queuedRows).toHaveCount(3)
-  for (const [index, track] of [...tracks, after].entries())
-    await expect(queuedRows.nth(index)).toContainText(track.title)
+  async function expectOrder(items: PlayableItem[]) {
+    await expect(queuedRows).toHaveCount(items.length)
+    for (const [index, entry] of items.entries())
+      await expect(queuedRows.nth(index)).toContainText(entry.title)
+  }
+  await expectOrder([album, inserted, after])
+  await queuedRows
+    .first()
+    .getByRole('button', {
+      name: `More actions for ${album.title}`,
+      exact: true,
+    })
+    .click()
+  await page
+    .getByRole('menuitem', { name: 'Expand to tracks', exact: true })
+    .click()
+  await expectOrder([...tracks, inserted, after])
+  const [first, second] = tracks
+  if (!first || !second) throw new Error('Expected two album tracks')
+  await queuedRows
+    .nth(2)
+    .getByRole('button', {
+      name: `Move ${inserted.title} up`,
+      exact: true,
+    })
+    .click()
+  const reordered = [first, inserted, second, after]
+  await expectOrder(reordered)
   await expect
     .poll(() => saved?.queue.map(({ item }) => item.uri))
-    .toEqual([...tracks, after].map((track) => track.uri))
+    .toEqual(reordered.map((entry) => entry.uri))
+  await page.reload()
+  await page
+    .getByRole('button', { name: isMobile ? /^Open player:/ : /^Queue: / })
+    .click()
+  await expectOrder(reordered)
   await contents
     .getByRole('button', { name: 'Leave queue', exact: true })
     .click()
@@ -535,7 +773,7 @@ test('playback opens the shadow recording with its album, artwork and artist', a
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#667788"/></svg>',
     }),
   )
-  await mockPlayback(
+  const { writes } = await mockPlayback(
     page,
     {
       ...playback(playing),
@@ -549,6 +787,10 @@ test('playback opens the shadow recording with its album, artwork and artist', a
     { useCatalogServer: true },
   )
   const attempts: PlaybackCatalogInput[] = []
+  let releaseWriter = () => {}
+  const writerReleased = new Promise<void>((resolve) => {
+    releaseWriter = resolve
+  })
   await page.route(`${webOrigin}/api/v1/playback/catalog`, async (route) => {
     const body = PlaybackCatalogInputSchema.parse(
       route.request().postDataJSON(),
@@ -556,12 +798,16 @@ test('playback opens the shadow recording with its album, artwork and artist', a
     if (!body.items.some(({ spotifyId }) => spotifyId === externalId(playing)))
       return route.fallback()
     attempts.push(body)
-    if (attempts.length > 1) return route.fallback()
+    if (attempts.length > 1) {
+      await writerReleased
+      return route.fallback()
+    }
     await route.fulfill({
       status: 503,
       json: {
         statusCode: 503,
         message: 'The library is busy. Try again shortly.',
+        data: { reason: 'catalog-write-busy' },
       },
     })
   })
@@ -577,16 +823,19 @@ test('playback opens the shadow recording with its album, artwork and artist', a
   }
 
   await page.goto('/tracks')
-  const retryNotice = page.locator('[data-sonner-toast]').filter({
-    hasText: 'The library is busy. Playback details could not be saved.',
-  })
-  await expect(retryNotice).toBeVisible()
-  expect(attempts).toHaveLength(1)
-  await retryNotice.getByRole('button', { name: 'Retry', exact: true }).click()
+  try {
+    await expect.poll(() => attempts.length).toBe(2)
+    await expect(
+      page.getByText('Could not save playback details.'),
+    ).toHaveCount(0)
+    expect(attempts.slice(0, 2)).toEqual([attempts[0], attempts[0]])
+    expect(writes).toEqual([])
+  } finally {
+    releaseWriter()
+  }
   const dock = await nowPlaying(false)
   const title = dock.getByRole('link', { name: playing.title, exact: true })
   await expect(title).toHaveAttribute('data-workspace-href', /^\/tracks\//)
-  expect(attempts.slice(0, 2)).toEqual([attempts[0], attempts[0]])
   await title.click()
   const detail = page.locator('.dtl-detail > header').last()
   await expect(
@@ -608,6 +857,53 @@ test('playback opens the shadow recording with its album, artwork and artist', a
   await expect(
     page.getByRole('heading', { name: playing.artist }),
   ).toBeVisible()
+})
+
+test('persistent catalog contention explains the missing details and offers retry', async ({
+  page,
+  isMobile,
+}) => {
+  const playing = { ...item('track', 83, 'Recording'), title: 'Busy recording' }
+  const { writes } = await mockPlayback(page, playback(playing), new Set())
+  const attempts: unknown[] = []
+  await page.route(`${webOrigin}/api/v1/playback/catalog`, (route) => {
+    attempts.push(route.request().postDataJSON())
+    if (attempts.length > 2) return route.fallback()
+    return route.fulfill({
+      status: 503,
+      json: {
+        statusCode: 503,
+        message: 'The library is busy. Try again shortly.',
+        data: { reason: 'catalog-write-busy' },
+      },
+    })
+  })
+
+  await page.goto('/tracks')
+  const notice = page.locator('[data-sonner-toast]').filter({
+    hasText: 'Could not save playback details.',
+  })
+  await expect(notice).toContainText(
+    'Another library update is in progress. Playback can continue.',
+  )
+  expect(attempts).toHaveLength(2)
+  await notice.getByRole('button', { name: 'Retry', exact: true }).click()
+  if (isMobile)
+    await page
+      .getByRole('button', { name: `Open player: ${playing.title}` })
+      .click()
+  const now = page.locator(
+    isMobile ? '.player-sheet-body > .player-text' : '.player-now',
+  )
+  await expect(
+    now.getByRole('link', { name: playing.title, exact: true }),
+  ).toHaveAttribute(
+    'data-workspace-href',
+    `/tracks/catalog-${externalId(playing)}`,
+  )
+  await expect(notice).toHaveCount(0)
+  expect(attempts).toEqual([attempts[0], attempts[0], attempts[0]])
+  expect(writes).toEqual([])
 })
 
 for (const fixture of playerParentTracks) {
@@ -809,9 +1105,15 @@ test('queue titles leave room for controls and saving clears the library action'
   const relinked = item('track', 7, 'Relinked recording')
   const release = item('album', 2, 'Playing album')
   const queued = item('album', 3, 'Queued album')
-  const savedAlbum = item('album', 4, 'Saved album')
+  const savedAlbum = {
+    ...item('album', 4, 'Saved album'),
+    albumId: 'catalog-0000000000000000000004',
+  }
   const upcoming = item('track', 5, 'Upcoming track')
-  const savedTrack = item('track', 6, 'Saved track')
+  const savedTrack = {
+    ...item('track', 6, 'Saved track'),
+    trackId: 'catalog-0000000000000000000006',
+  }
   const stale = { ...item('track', 8, 'Previous track'), trackId: 'previous' }
   const state: SavedPlayback = {
     ...playback(stale),
@@ -974,6 +1276,8 @@ test('queue titles leave room for controls and saving clears the library action'
   await expect(
     upcomingRow.getByRole('button', { name: /^Add track to library/ }),
   ).toBeEnabled()
+  expect(observed.has(externalId(savedAlbum))).toBe(false)
+  expect(observed.has(externalId(savedTrack))).toBe(false)
   await expect(
     panel.getByRole('button', { name: savedActionName }),
   ).toHaveCount(0)

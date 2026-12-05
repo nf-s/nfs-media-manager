@@ -185,3 +185,9 @@ export function tracksInAlbum(
   const playable = albumPlayable(album)
   return playable ? [playable] : []
 }
+
+/** A whole album is one item. A release without an album URI can still supply tracks. */
+export function albumPlaybackItems(album: AlbumDetail): PlayableItem[] {
+  const item = albumPlayable(album)
+  return item ? [item] : tracksInAlbum(album)
+}

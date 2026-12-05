@@ -23,11 +23,13 @@ import {
   canDispatchSonos,
   connectRun,
   EMPTY_PLAYBACK_SESSION,
+  hasNewAlbumExpansion,
   leaveConnectPlayback,
   PlaybackDriverSchema,
   PlaybackSessionSonosSchema,
   releasePlaybackSession,
   syncPlaybackSession,
+  transfersConnectAlbum,
   type PlaybackSessionRecord,
 } from '@/services/playback-session'
 import {
@@ -476,7 +478,11 @@ export class PlaybackSessionStore extends DurableObject<CloudflareBindings> {
     if (before && before !== after) await tx.put(retiredKey(before), true)
     const connect = await this.readConnect(tx)
     if (connect && connect.run === after) {
-      if (connect.dueAt !== null) return
+      if (
+        connect.dueAt !== null &&
+        !hasNewAlbumExpansion(previous.state, next.state)
+      )
+        return
       await this.writeConnect(tx, { ...connect, dueAt: Date.now() })
     } else if (after && userId) {
       await this.writeConnect(tx, {
@@ -484,8 +490,19 @@ export class PlaybackSessionStore extends DurableObject<CloudflareBindings> {
         run: after,
         dueAt: Date.now(),
       })
-      await this.keepLeftovers(tx)
-      await writeParts(tx, CONNECT_JOURNAL_KEY, emptyConnectJournal())
+      const prior = transfersConnectAlbum(previous.state, next.state)
+        ? await readParts(tx, CONNECT_JOURNAL_KEY, ConnectJournalSchema)
+        : null
+      if (prior?.current) {
+        await writeParts(tx, CONNECT_JOURNAL_KEY, {
+          ...prior,
+          run: after,
+          beganAt: Date.now(),
+        })
+      } else {
+        await this.keepLeftovers(tx)
+        await writeParts(tx, CONNECT_JOURNAL_KEY, emptyConnectJournal())
+      }
     } else if (connect) {
       await this.clearConnect(tx)
     } else return

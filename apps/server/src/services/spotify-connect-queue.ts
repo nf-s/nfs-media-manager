@@ -29,7 +29,8 @@ import {
 } from './spotify-connect-transport'
 
 const OriginSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('context') }),
+  z.object({ kind: z.literal('context'), key: z.string().max(100).optional() }),
+  z.object({ kind: z.literal('start'), key: z.string().max(100) }),
   z.object({ kind: z.literal('manual'), key: z.string().max(100) }),
   z.object({ kind: z.literal('source'), track: SourceTrackSchema }),
 ])
@@ -49,6 +50,7 @@ export const ConnectJournalSchema = z.object({
   current: OccurrenceSchema.nullable(),
   context: z.array(OccurrenceSchema).max(CONNECT_ALBUM_LIMIT),
   contextAlbum: PlayableItemSchema.nullable().default(null),
+  contextExpanded: z.boolean().default(false),
   contextUri: z.string().max(200).nullable().default(null),
   native: z.array(OccurrenceSchema).max(200),
   autoplay: z
@@ -76,6 +78,7 @@ export const ConnectJournalSchema = z.object({
     })
     .nullable(),
   protectedSourceIndex: z.number().int().nonnegative().nullable(),
+  editingAlbumKey: z.string().max(100).nullable().default(null),
   filling: z.boolean(),
 })
 export type ConnectJournal = z.infer<typeof ConnectJournalSchema>
@@ -87,6 +90,7 @@ export function emptyConnectJournal(): ConnectJournal {
     current: null,
     context: [],
     contextAlbum: null,
+    contextExpanded: false,
     contextUri: null,
     native: [],
     autoplay: [],
@@ -94,12 +98,14 @@ export function emptyConnectJournal(): ConnectJournal {
     pending: null,
     album: null,
     protectedSourceIndex: null,
+    editingAlbumKey: null,
     filling: true,
   }
 }
 
 const BUFFER = 10
 const REFILL_AT = 5
+const ALBUM_APPEND_WINDOW_MS = 15_000
 const START_GRACE_MS = 12_000
 const QUEUE_READBACK_MS = 30_000
 const DEVICE_MISSING_MS = 90_000
@@ -160,7 +166,19 @@ function key(track: SourceTrack) {
 function originKey(origin: Origin) {
   if (origin.kind === 'manual') return `queue:${origin.key}`
   if (origin.kind === 'source') return `source:${key(origin.track)}`
+  if (origin.kind === 'start') return `start:${origin.key}`
   return 'context'
+}
+
+function albumKey(origin: Origin) {
+  return origin.kind === 'source' ? originKey(origin) : origin.key
+}
+
+function contextAlbumKey(saved: SavedPlayback, journal: ConnectJournal) {
+  return (
+    saved.session?.albumKey ??
+    `current-${journal.run?.slice(0, 80) ?? journal.beganAt}`
+  )
 }
 
 function itemOccurrence(item: PlayableItem, origin: Origin): Occurrence {
@@ -172,15 +190,32 @@ function albumOccurrences(
   origin: Origin,
   tracks: ConnectAlbumTrack[],
 ) {
-  return tracks.map(
-    (track, part): Occurrence => ({
-      item: connectAlbumItemTrack(item, track),
-      origin,
-      albumTrack: track,
-      part,
-      last: part === tracks.length - 1,
-    }),
+  return tracks.map((track, part) =>
+    albumOccurrence(item, origin, track, part, tracks.length),
   )
+}
+
+function albumOccurrence(
+  album: PlayableItem,
+  origin: Origin,
+  track: ConnectAlbumTrack,
+  part: number,
+  length: number,
+): Occurrence {
+  return {
+    item: connectAlbumItemTrack(album, track),
+    origin,
+    albumTrack: track,
+    part,
+    last: part === length - 1,
+  }
+}
+
+async function resolveAlbum(api: SpotifyConnectTransport, item: PlayableItem) {
+  return (await api.albumTracks(item)).map((track) => ({
+    ...track,
+    title: track.title.slice(0, 300),
+  }))
 }
 
 function sameTrack(observation: ConnectQueueTrack, occurrence: Occurrence) {
@@ -268,6 +303,7 @@ async function initialize(
   const session = saved.session
   if (!session) return 'start-track'
   const anchor = sourceAlbumAnchor(saved)
+  const sent = session.sent.slice(session.index)
   if (
     session.item.kind === 'album' &&
     session.queuedThrough === undefined &&
@@ -307,7 +343,6 @@ async function initialize(
     }
   }
 
-  const sent = session.sent.slice(session.index)
   const initial = sent[0] ?? session.item
   if (initial.kind !== 'track') return 'start-track'
   const current = itemOccurrence(initial, { kind: 'context' })
@@ -435,13 +470,18 @@ function locate(
 /** Exploded rows inherit the original album entry and zero-based playable part. */
 function synchronizeExploded(saved: SavedPlayback, journal: ConnectJournal) {
   const originalKeys = new Set(saved.queue.map(({ key }) => key))
+  const active = journal.current?.origin
+  function removed(key: string) {
+    return (
+      !originalKeys.has(key) &&
+      (active?.kind !== 'manual' ||
+        active.key !== key ||
+        saved.queue.some((entry) => expandedPart(entry.key, key) !== null))
+    )
+  }
   function remap(occurrence: Occurrence): Occurrence {
     const { origin, part } = occurrence
-    if (
-      origin.kind !== 'manual' ||
-      part === undefined ||
-      originalKeys.has(origin.key)
-    )
+    if (origin.kind !== 'manual' || part === undefined || !removed(origin.key))
       return occurrence
     const key = `${origin.key}~${part}`
     const row = saved.queue.find((entry) => entry.key === key)
@@ -462,7 +502,7 @@ function synchronizeExploded(saved: SavedPlayback, journal: ConnectJournal) {
   if (
     current?.origin.kind === 'manual' &&
     current.part !== undefined &&
-    !originalKeys.has(current.origin.key)
+    removed(current.origin.key)
   ) {
     const played = new Set(
       Array.from(
@@ -482,6 +522,87 @@ function synchronizeExploded(saved: SavedPlayback, journal: ConnectJournal) {
       pending: journal.pending
         ? { ...journal.pending, occurrence: remap(journal.pending.occurrence) }
         : null,
+    },
+  }
+}
+
+function expandedPart(key: string, albumKey: string): number | null {
+  const prefix = `${albumKey}~`
+  if (!key.startsWith(prefix)) return null
+  const part = key.slice(prefix.length)
+  return /^\d{1,4}$/.test(part) ? Number(part) : null
+}
+
+function expandedAlbumKey(key: string) {
+  return /^(.+)~\d{1,4}$/.exec(key)?.[1] ?? null
+}
+
+/** Release the active group while retaining any tracks Spotify already owns. */
+function releaseAlbum(saved: SavedPlayback, journal: ConnectJournal) {
+  const expansion = saved.expandedAlbum
+  const { current } = journal
+  if (!expansion || !current) return { saved, journal }
+  const natural = current.origin.kind === 'context'
+  const activeKey = natural
+    ? contextAlbumKey(saved, journal)
+    : albumKey(current.origin)
+  const next = { ...saved, expandedAlbum: undefined }
+  if (
+    expansion.key !== activeKey ||
+    expansion.uri !== current.item.albumUri ||
+    current.part === undefined
+  )
+    return { saved: next, journal }
+
+  const currentPart = current.part
+  const currentOrigin = current.origin
+  const currentOriginKey = originKey(currentOrigin)
+  const expansionKey = expansion.key
+  const queue = saved.queue.filter((entry) => {
+    if (currentOrigin.kind === 'manual' && entry.key === currentOrigin.key)
+      return false
+    const part = expandedPart(entry.key, expansionKey)
+    return part === null || part > currentPart
+  })
+  const keys = new Set(queue.map(({ key }) => key))
+  function remap(occurrence: Occurrence): Occurrence {
+    const { part, origin } = occurrence
+    if (part === undefined || originKey(origin) !== currentOriginKey)
+      return occurrence
+    const key = `${expansionKey}~${part}`
+    return {
+      ...occurrence,
+      part: undefined,
+      last: true,
+      origin:
+        origin.kind === 'context'
+          ? { kind: 'context', key: keys.has(key) ? key : undefined }
+          : keys.has(key)
+            ? { kind: 'manual', key }
+            : { kind: 'start', key: expansionKey },
+    }
+  }
+  return {
+    saved: {
+      ...next,
+      queue,
+      currentFromSource: false,
+      source:
+        currentOrigin.kind === 'source'
+          ? markSource(saved.source, currentOrigin.track)
+          : saved.source,
+    },
+    journal: {
+      ...journal,
+      current: remap(current),
+      context: natural ? journal.context.map(remap) : journal.context,
+      contextExpanded: natural || journal.contextExpanded,
+      native: journal.native.map(remap),
+      pending: journal.pending
+        ? { ...journal.pending, occurrence: remap(journal.pending.occurrence) }
+        : null,
+      protectedSourceIndex: null,
+      editingAlbumKey: expansionKey,
     },
   }
 }
@@ -507,15 +628,14 @@ function publish(
   played: Occurrence[],
 ) {
   let { queue, source } = saved
-  for (const occurrence of played) {
-    const { origin, last } = occurrence
-    if (!last) continue
-    if (origin.kind === 'manual')
+  const { current } = journal
+  if (!current) return saved
+  for (const occurrence of [...played, current]) {
+    const { origin } = occurrence
+    if (origin.kind === 'manual' || (origin.kind === 'context' && origin.key))
       queue = queue.filter((entry) => entry.key !== origin.key)
     if (origin.kind === 'source') source = markSource(source, origin.track)
   }
-  const { current } = journal
-  if (!current) return saved
   const currentItem =
     journal.contextAlbum &&
     current.origin.kind === 'context' &&
@@ -525,12 +645,22 @@ function publish(
           title: snapshot.trackName,
         })
       : current.item
-  const nativeAlbum =
-    current.part !== undefined &&
-    current.albumTrack &&
-    current.origin.kind !== 'context'
-      ? playingNativeAlbum(saved, current.origin, currentItem)
-      : null
+  const activeAlbum =
+    journal.contextAlbum &&
+    !journal.contextExpanded &&
+    current.origin.kind === 'context'
+      ? journal.contextAlbum
+      : current.part !== undefined &&
+          current.albumTrack &&
+          current.origin.kind !== 'context'
+        ? playingNativeAlbum(saved, current.origin, currentItem)
+        : null
+  const activeKey =
+    activeAlbum && current.origin.kind === 'context'
+      ? contextAlbumKey(saved, journal)
+      : activeAlbum
+        ? albumKey(current.origin)
+        : undefined
   return {
     ...saved,
     savedAt: Date.now(),
@@ -542,10 +672,8 @@ function publish(
       current.origin.kind === 'source' ||
       (current.origin.kind === 'context' && saved.currentFromSource),
     session: {
-      item:
-        journal.contextAlbum && current.origin.kind === 'context'
-          ? journal.contextAlbum
-          : (nativeAlbum ?? currentItem),
+      item: activeAlbum ?? currentItem,
+      albumKey: activeKey,
       sent: [
         currentItem,
         ...[...journal.native, ...journal.context]
@@ -660,13 +788,32 @@ function providerErrorDelay(error: unknown) {
 
 function pollDelay(snapshot: PlaybackSnapshot, journal: ConnectJournal) {
   if (snapshot.paused) return PAUSED_CHECK_MS
-  const remaining =
-    snapshot.durationMs - snapshot.positionMs - (Date.now() - snapshot.at)
+  const remaining = remainingTime(snapshot)
   const limit =
     journal.context.length <= 1 && journal.native.length <= REFILL_AT
       ? 7_000
       : PLAYING_CHECK_MS
   return Math.min(limit, Math.max(NEXT_CHECK_MS, remaining - 3_000))
+}
+
+function remainingTime(snapshot: PlaybackSnapshot) {
+  return snapshot.durationMs - snapshot.positionMs - (Date.now() - snapshot.at)
+}
+
+function holdingAlbum(saved: SavedPlayback, journal: ConnectJournal) {
+  const editing = journal.editingAlbumKey
+  return (
+    (journal.contextExpanded && journal.context.length > 0) ||
+    (editing !== null &&
+      saved.queue.some(({ key }) => expandedPart(key, editing) !== null)) ||
+    [journal.current, ...journal.native].some(
+      (row) =>
+        row &&
+        ((row.part !== undefined && row.origin.kind !== 'context') ||
+          (row.origin.kind === 'manual' &&
+            expandedAlbumKey(row.origin.key) !== null)),
+    )
+  )
 }
 
 /** The only Spotify write here is append. A durable intent precedes each request. */
@@ -709,7 +856,12 @@ export async function runConnectQueue(
 
   async function leave(reason: ConnectLeaveReason) {
     await save(
-      { ...saved, connectRun: undefined, session: null },
+      {
+        ...saved,
+        connectRun: undefined,
+        expandedAlbum: undefined,
+        session: null,
+      },
       emptyConnectJournal(),
       reason,
     )
@@ -717,7 +869,8 @@ export async function runConnectQueue(
   }
 
   const withinStart = () =>
-    !journal.current && Date.now() - journal.beganAt < START_GRACE_MS
+    (!journal.current || journal.run?.startsWith('transfer-')) &&
+    Date.now() - journal.beganAt < START_GRACE_MS
   async function waitingForStart(reason: ConnectLeaveReason) {
     if (!withinStart()) return leave(reason)
     return (await save(saved, journal)) ? NEXT_CHECK_MS : null
@@ -757,7 +910,8 @@ export async function runConnectQueue(
     if (!queue.current || !playing || !reportsMatch(queue.current, playing))
       return pollDelay(snapshot, journal)
 
-    const exploded = synchronizeExploded(saved, journal)
+    const released = releaseAlbum(saved, journal)
+    const exploded = synchronizeExploded(released.saved, released.journal)
     const added = exploded.journal.pending
       ? locate(exploded.journal, snapshot, queue, true)
       : null
@@ -799,10 +953,14 @@ export async function runConnectQueue(
       return Date.now() - journal.pending.at >= QUEUE_READBACK_MS
         ? leave('queue-unconfirmed')
         : NEXT_CHECK_MS
-    if (snapshot.paused || journal.context.length > 0)
-      return pollDelay(snapshot, journal)
     if (
-      journal.native.length >= BUFFER ||
+      snapshot.paused ||
+      (journal.context.length > 0 && !journal.contextExpanded)
+    )
+      return pollDelay(snapshot, journal)
+    const albumWindow = holdingAlbum(saved, journal)
+    if (
+      journal.native.length >= (albumWindow ? 1 : BUFFER) ||
       (!journal.filling && journal.native.length > REFILL_AT)
     ) {
       if (
@@ -829,39 +987,80 @@ export async function runConnectQueue(
     }
     const next = nextOrigin(saved, journal)
     if (!next) return pollDelay(snapshot, journal)
+    const nextExpandedKey =
+      next.origin.kind === 'manual' ? expandedAlbumKey(next.origin.key) : null
+    const editableAlbum =
+      albumWindow || next.item.kind === 'album' || nextExpandedKey !== null
+    if (editableAlbum && journal.native.length > 0)
+      return pollDelay(snapshot, journal)
+    if (
+      journal.context.length > 0 &&
+      (next.origin.kind === 'source' ||
+        (next.origin.kind === 'manual' &&
+          journal.context.some(
+            ({ origin }) =>
+              origin.kind === 'context' && origin.key === albumKey(next.origin),
+          )))
+    )
+      return pollDelay(snapshot, journal)
     let occurrence = itemOccurrence(next.item, next.origin)
     if (next.item.kind === 'album') {
       if (
         !journal.album ||
         originKey(journal.album.origin) !== originKey(next.origin)
       ) {
-        const tracks = (await api.albumTracks(next.item)).map((track) => ({
-          ...track,
-          title: track.title.slice(0, 300),
-        }))
+        const tracks = await resolveAlbum(api, next.item)
         const album = { origin: next.origin, item: next.item, tracks }
         if (!(await save(saved, { ...journal, album }))) return null
         // Album lookups can span pages. Verify playback again before writing.
         return NEXT_CHECK_MS
       }
-      const albumTrack = albumOccurrences(
+      const tracks = journal.album.tracks
+      const offset =
+        next.part === 0 && next.item.startUri
+          ? Math.max(
+              0,
+              tracks.findIndex(
+                ({ uri, linkedFromUri }) =>
+                  uri === next.item.startUri ||
+                  linkedFromUri === next.item.startUri,
+              ),
+            )
+          : next.part
+      const albumTrack = tracks[offset]
+      if (!albumTrack) return pollDelay(snapshot, journal)
+      occurrence = albumOccurrence(
         next.item,
         next.origin,
-        journal.album.tracks,
-      )[next.part]
-      if (!albumTrack) return pollDelay(snapshot, journal)
-      occurrence = albumTrack
+        albumTrack,
+        offset,
+        tracks.length,
+      )
     }
     if (!ConnectTrackUriSchema.safeParse(occurrence.item.uri).success)
       return leave('unavailable')
-    if (
-      snapshot.durationMs - snapshot.positionMs - (Date.now() - snapshot.at) <
-      NEXT_CHECK_MS
-    )
-      return NEXT_CHECK_MS
+    const remaining = remainingTime(snapshot)
+    if (remaining < NEXT_CHECK_MS) return NEXT_CHECK_MS
+    if (editableAlbum) {
+      if (remaining > ALBUM_APPEND_WINDOW_MS)
+        return Math.max(
+          NEXT_CHECK_MS,
+          Math.min(
+            pollDelay(snapshot, journal),
+            remaining - ALBUM_APPEND_WINDOW_MS,
+          ),
+        )
+    }
 
     const pending = { occurrence, at: Date.now(), accepted: false }
-    if (!(await save(saved, { ...journal, pending, filling: true })))
+    if (
+      !(await save(saved, {
+        ...journal,
+        pending,
+        editingAlbumKey: nextExpandedKey ?? journal.editingAlbumKey,
+        filling: true,
+      }))
+    )
       return null
     try {
       await api.append(deviceId, occurrence.item.uri)

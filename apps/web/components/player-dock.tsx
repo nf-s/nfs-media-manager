@@ -43,6 +43,7 @@ import {
   type ButtonFeedback,
 } from '@repo/ui/components/ui/button'
 import { DetailLink } from './detail-link'
+import { RowMoreMenu } from './action-menu'
 import { SpotifyAlbumReferenceLink } from './spotify-album-reference-link'
 import { MediaInspector } from './media-inspector'
 import { ItemMore } from './item-more'
@@ -349,6 +350,7 @@ function NowPlaying({
   onNavigate,
   touch,
   inQueue = false,
+  groupedAlbum,
 }: {
   shown: ReturnType<typeof references>
   playing: ReturnType<typeof playingLibraryItems>
@@ -356,11 +358,21 @@ function NowPlaying({
   onNavigate?: () => void
   touch?: boolean
   inQueue?: boolean
+  groupedAlbum?: PlayableItem
 }) {
   const { track, artists, album, artistLabel } = shown
-  const title = playing.track ? track : album
-  const titleItem = playing.track ?? playing.album
-  const release = playing.track ? playing.album : null
+  const primaryAlbum = groupedAlbum && queuedLibraryItem(groupedAlbum)
+  const title = primaryAlbum
+    ? libraryReference(primaryAlbum, membership)
+    : playing.track
+      ? track
+      : album
+  const titleItem = primaryAlbum ?? playing.track ?? playing.album
+  const secondary = primaryAlbum
+    ? playing.track
+    : playing.track
+      ? playing.album
+      : null
   const hasArtists = artists.length > 0 || Boolean(artistLabel)
   const LibraryControl = inQueue ? QueueLibrarySlot : PlayerLibraryAction
   // More is for a library track: one the player finds saved in the library.
@@ -395,7 +407,7 @@ function NowPlaying({
           />
         )}
       </span>
-      {(hasArtists || release) && (
+      {(hasArtists || secondary) && (
         <span className="player-identity-line">
           <span>
             <PlayerArtists
@@ -403,12 +415,17 @@ function NowPlaying({
               fallback={artistLabel}
               onNavigate={onNavigate}
             />
-            {hasArtists && release && ' · '}
-            {release && <PlayerLink to={album} onNavigate={onNavigate} />}
+            {hasArtists && secondary && ' · '}
+            {secondary && (
+              <PlayerLink
+                to={primaryAlbum ? track : album}
+                onNavigate={onNavigate}
+              />
+            )}
           </span>
-          {release && (
+          {secondary && (
             <LibraryControl
-              item={release}
+              item={secondary}
               membership={membership}
               touch={touch}
             />
@@ -894,7 +911,7 @@ type QueueSection = 'queue' | 'upcoming'
 type QueueActionOrigin = {
   section: QueueSection
   key: string
-  button: 'play' | 'remove' | 'enqueue' | 'explode'
+  button: 'play' | 'remove' | 'enqueue'
 }
 
 function useQueueAction(actionKey: 'queue:play' | 'queue:edit') {
@@ -1125,6 +1142,31 @@ function QueueRows({
   )
 }
 
+function ExpandAlbumMenu({
+  title,
+  disabled,
+  expand,
+}: {
+  title: string
+  disabled: boolean
+  expand: () => void
+}) {
+  return (
+    <RowMoreMenu
+      title={title}
+      variant="ghost"
+      items={[
+        {
+          label: 'Expand to tracks',
+          icon: <ListMusic size={14} aria-hidden="true" />,
+          disabled,
+          onSelect: expand,
+        },
+      ]}
+    />
+  )
+}
+
 function QueueRowActions({
   section,
   entry,
@@ -1204,17 +1246,12 @@ function QueueRowActions({
         </Button>
       )}
       {queued && entry.item.kind === 'album' && (
-        <Button
-          type="button"
-          icon
-          variant="ghost"
-          aria-label={`Explode album ${title} into tracks`}
-          title="Explode album into tracks"
-          feedback={edit.forButton(section, key, 'explode')}
+        <ExpandAlbumMenu
+          title={title}
           disabled={edit.pending}
-          onClick={() =>
+          expand={() =>
             edit.run(
-              { section, key, button: 'explode' },
+              undefined,
               queueButtonRequest(
                 (next, previous) => {
                   const existing = new Set(previous.queue.map((row) => row.key))
@@ -1232,9 +1269,7 @@ function QueueRowActions({
               () => controls.explodeAlbum(key),
             )
           }
-        >
-          <ListMusic size={14} aria-hidden="true" />
-        </Button>
+        />
       )}
       <Button
         type="button"
@@ -1298,6 +1333,7 @@ function QueueContents({
   onNavigate: () => void
 }) {
   const { target, sharing } = view
+  const playingAlbum = view.playingAlbum
   const drag = useQueueDrag()
   const upcoming = view.upcoming.slice(0, UPCOMING_SHOWN)
   /** A source track dragged over the empty queue becomes its first entry. */
@@ -1389,14 +1425,38 @@ function QueueContents({
                 membership={playing.membership}
                 onNavigate={onNavigate}
                 inQueue
+                groupedAlbum={playingAlbum}
               />
             </span>
+            {playingAlbum && (
+              <ExpandAlbumMenu
+                title={playingAlbum.title}
+                disabled={
+                  edit.pending || view.starting || !view.snapshot?.trackUri
+                }
+                expand={() =>
+                  edit.run(
+                    undefined,
+                    queueButtonRequest(
+                      (next) => !next.playingAlbum,
+                      'Album expanded',
+                      'Loading album tracks…',
+                    ),
+                    () => controls.expandPlayingAlbum(playingAlbum.uri),
+                  )
+                }
+              />
+            )}
           </div>
         </section>
       )}
       <section>
         <div className="queue-heading">
-          <h3>{view.albumFirst ? 'Queued after this album' : 'Queued'}</h3>
+          <h3>
+            {playingAlbum || view.albumFirst
+              ? 'Queued after this album'
+              : 'Queued'}
+          </h3>
           <div className="queue-feedback-slot">
             <span className="queue-feedback" role="status">
               {editReceipt && (

@@ -42,6 +42,7 @@ vi.mock('../spotify-connect-source', () => ({
 
 const deviceId = 'fixture-speaker'
 const albumUri = `spotify:album:${'A'.repeat(22)}`
+const otherAlbumUri = `spotify:album:${'B'.repeat(22)}`
 
 function track(number: number): PlayableItem {
   return {
@@ -145,6 +146,7 @@ function spotify(
   let paused = false
   let restricted = false
   let current = playing
+  let positionMs = 30_000
   let ordered = true
   let foreign: PlayableItem[] = []
   let autoplay: PlayableItem[] = []
@@ -177,7 +179,7 @@ function spotify(
         artistLinks: [],
         artworkUrl: null,
         durationMs: 180_000,
-        positionMs: 30_000,
+        positionMs,
         paused,
         contextUri,
         hasNext: null,
@@ -203,7 +205,15 @@ function spotify(
       if (!item) throw new Error('Unexpected track')
       native.push(item)
     }),
-    albumTracks: vi.fn(async () => albumTracks),
+    albumTracks: vi.fn(async ({ uri }) =>
+      uri === otherAlbumUri
+        ? albumTracks.map((row, index) => ({
+            ...row,
+            uri: track(index + 4).uri,
+            title: track(index + 4).title,
+          }))
+        : albumTracks,
+    ),
   }
   mocks.open.mockResolvedValue(api)
   return {
@@ -212,6 +222,9 @@ function spotify(
     native,
     setPaused(value: boolean) {
       paused = value
+    },
+    nearEnd() {
+      positionMs = 170_000
     },
     setRestricted() {
       restricted = true
@@ -251,6 +264,101 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('server-managed Spotify Connect', () => {
+  it('plays a managed album and manual additions ahead of Autoplay while the browser is closed', async () => {
+    const speaker = spotify(track(1), tracks(2, 2), albumUri)
+    speaker.setAutoplay(tracks(30, 3))
+    const playback = account(album(), [track(9)])
+    const session = playback.saved.session
+    if (!session) throw new Error('Missing fixture session')
+    playback.setSaved({
+      ...playback.saved,
+      session: { ...session, albumKey: 'current-fixture' },
+    })
+
+    await playback.wakeTimes(4)
+    expect(speaker.api.append).not.toHaveBeenCalled()
+    expect(playback.saved.session?.item).toEqual(album())
+    expect(playback.saved.session?.albumKey).toBe('current-fixture')
+    speaker.advance()
+    await playback.wakeTimes(2)
+    expect(speaker.api.append).not.toHaveBeenCalled()
+    speaker.advance()
+    await playback.wakeTimes(3)
+    expect(speaker.native).toEqual([track(9)])
+    speaker.advance()
+    await playback.wake()
+    expect(playback.saved.queue).toEqual([])
+    speaker.advance()
+    await playback.wake()
+    expect(speaker.heard).toEqual(
+      [1, 2, 3, 9, 30].map((index) => track(index).uri),
+    )
+    expect(playback.left).toBe('unknown-track')
+  })
+
+  it('keeps a foreign queue track separate from the AutoPlay tail of a managed album', async () => {
+    const speaker = spotify(track(1), tracks(2, 2), albumUri)
+    speaker.setAutoplay(tracks(30, 3))
+    const playback = account(album(), [track(9)])
+    await playback.wakeTimes(2)
+    speaker.addForeign(track(8))
+    speaker.nearEnd()
+    await playback.wakeTimes(3)
+    expect(speaker.api.append).not.toHaveBeenCalled()
+    speaker.advance()
+    await playback.wake()
+    expect(playback.left).toBe('unknown-track')
+    expect(playback.saved.queue).toMatchObject([{ item: track(9) }])
+  })
+
+  it('applies a current album expansion saved before the first alarm without changing paused playback', async () => {
+    const speaker = spotify(track(1), tracks(2, 2), albumUri)
+    speaker.setAutoplay(tracks(30, 3))
+    speaker.setPaused(true)
+    const playback = account(album())
+    const session = playback.saved.session
+    if (!session) throw new Error('Missing fixture session')
+    const key = 'current-fixture'
+    playback.setSaved({
+      ...playback.saved,
+      expandedAlbum: { uri: albumUri, key },
+      session: { ...session, albumKey: key },
+      queue: [
+        { key: `${key}~1`, item: track(2) },
+        { key: 'fixture:insert', item: { ...album(), uri: otherAlbumUri } },
+        { key: `${key}~2`, item: track(3) },
+      ],
+    })
+
+    await playback.wakeTimes(3)
+    expect(playback.saved.connectRun).toBe('fixture-start')
+    expect(playback.saved.expandedAlbum).toBeUndefined()
+    expect(playback.saved.session?.item).toMatchObject(track(1))
+    expect(playback.saved.snapshot).toMatchObject({
+      paused: true,
+      positionMs: 30_000,
+    })
+    expect(speaker.api.append).not.toHaveBeenCalled()
+    speaker.setPaused(false)
+    speaker.nearEnd()
+    await playback.wakeTimes(2)
+    expect(speaker.native).toEqual([])
+    speaker.advance()
+    for (const number of [4, 5, 6]) {
+      await playback.wakeTimes(3)
+      expect(speaker.native.map(({ uri }) => uri)).toEqual([track(number).uri])
+      speaker.advance()
+      await playback.wake()
+    }
+    expect(speaker.native).toEqual([])
+    speaker.advance()
+    await playback.wake()
+    expect(speaker.heard).toEqual(
+      [1, 2, 4, 5, 6, 3].map((index) => track(index).uri),
+    )
+    expect(playback.saved.queue).toEqual([])
+  })
+
   it('lets a two-disc context finish before three additions while every browser stays closed', async () => {
     const speaker = spotify(track(1), tracks(2, 2), albumUri)
     speaker.setAutoplay(tracks(30, 3))
@@ -278,6 +386,37 @@ describe('server-managed Spotify Connect', () => {
     expect(playback.saved.connectRun).toBeUndefined()
     expect(playback.left).toBe('unknown-track')
     expect(speaker.api.append).toHaveBeenCalledTimes(3)
+  })
+
+  it('inserts between natural album context tracks without appending them again', async () => {
+    const speaker = spotify(track(1), tracks(2, 2), albumUri)
+    const playback = account(album())
+    await playback.wakeTimes(2)
+    const key = playback.saved.session?.albumKey
+    if (!key) throw new Error('Missing natural album identity')
+    playback.setSaved({
+      ...playback.saved,
+      expandedAlbum: { uri: albumUri, key },
+      queue: [
+        { key: `${key}~1`, item: track(2) },
+        { key: 'fixture:insert', item: track(9) },
+        { key: `${key}~2`, item: track(3) },
+      ],
+    })
+    speaker.nearEnd()
+    await playback.wakeTimes(2)
+    expect(speaker.native).toEqual([])
+    speaker.advance()
+    await playback.wakeTimes(3)
+    expect(speaker.native).toEqual([track(9)])
+    speaker.advance()
+    await playback.wakeTimes(2)
+    speaker.advance()
+    await playback.wakeTimes(2)
+    expect(speaker.api.append).toHaveBeenCalledTimes(1)
+    expect(speaker.heard).toEqual([1, 2, 9, 3].map((index) => track(index).uri))
+    expect(playback.saved.queue).toEqual([])
+    expect(playback.saved.session?.item.kind).toBe('track')
   })
 
   it('keeps ten upcoming tracks and starts another refill at five, not six', async () => {
@@ -388,41 +527,90 @@ describe('server-managed Spotify Connect', () => {
     )
   })
 
+  it('consumes a grouped source album as it starts and continues its edited tracks before the next source row', async () => {
+    const speaker = spotify(track(8))
+    const playback = account(track(8))
+    const grouped = { index: 0, position: 0, item: album() }
+    const next = { index: 1, position: 0, item: track(9) }
+    playback.setSaved({
+      ...playback.saved,
+      source: {
+        kind: 'album',
+        label: 'Fixture albums',
+        href: '/',
+        length: 2,
+        startIndex: 0,
+        descriptor: {
+          type: 'browse',
+          collection: 'albums',
+          params: '',
+          groupAlbums: true,
+        },
+        remaining: [],
+        played: [],
+        skipped: [],
+        exhausted: [],
+        history: [],
+        upcoming: [grouped, next],
+      },
+    })
+    speaker.nearEnd()
+    await playback.wakeTimes(4)
+    speaker.advance()
+    await playback.wake()
+    const key = 'source:0:0'
+    expect(playback.saved.session?.albumKey).toBe(key)
+    expect(playback.saved.source?.upcoming).toEqual([next])
+    expect(playback.saved.source?.history).toEqual([grouped])
+    playback.setSaved({
+      ...playback.saved,
+      expandedAlbum: { uri: albumUri, key },
+      queue: [{ key: `${key}~2`, item: track(3) }],
+    })
+    for (const number of [2, 3, 9]) {
+      await playback.wakeTimes(3)
+      expect(speaker.native.map(({ uri }) => uri)).toEqual([track(number).uri])
+      speaker.advance()
+      await playback.wake()
+    }
+    expect(playback.saved.source?.history).toEqual([grouped, next])
+    expect(speaker.api.albumTracks).toHaveBeenCalledTimes(1)
+  })
+
   it('resolves and plays a queued album as one occurrence ahead of later manual tracks', async () => {
     const speaker = spotify(track(8))
     const playback = account(track(8), [album(), track(9)])
-    await playback.wakeTimes(7)
-    expect(speaker.native.map((item) => item.uri)).toEqual(
-      [1, 2, 3, 9].map((number) => track(number).uri),
-    )
+    speaker.nearEnd()
+    for (const number of [1, 2, 3, 9]) {
+      await playback.wakeTimes(3)
+      expect(speaker.native.map(({ uri }) => uri)).toEqual([track(number).uri])
+      speaker.advance()
+      await playback.wake()
+      expect(playback.saved.queue.map(({ key }) => key)).toEqual(
+        number === 9 ? [] : ['fixture:1'],
+      )
+    }
     expect(speaker.api.albumTracks).toHaveBeenCalledTimes(1)
-    speaker.advance()
-    await playback.wake()
-    expect(playback.saved.queue.map((entry) => entry.key)).toEqual([
-      'fixture:0',
-      'fixture:1',
-    ])
-    speaker.advance()
-    speaker.advance()
-    await playback.wake()
-    expect(playback.saved.queue.map((entry) => entry.key)).toEqual([
-      'fixture:1',
-    ])
   })
 
   it('keeps the active album in the session when another occurrence is already staged', async () => {
     const speaker = spotify(track(8))
     const playback = account(track(8), [album(), album(), track(9)])
-    await playback.wakeTimes(11)
-    expect(speaker.native.map(({ uri }) => uri)).toEqual(
-      [1, 2, 3, 1, 2, 3, 9].map((number) => track(number).uri),
-    )
+    speaker.nearEnd()
     for (let index = 0; index < 6; index++) {
+      await playback.wakeTimes(3)
+      expect(speaker.native.map(({ uri }) => uri)).toEqual([
+        track((index % 3) + 1).uri,
+      ])
       speaker.advance()
       await playback.wake()
       expect(playback.saved.session?.item.kind).toBe('album')
+      expect(playback.saved.session?.albumKey).toBe(
+        index < 3 ? 'fixture:0' : 'fixture:1',
+      )
       expect(playback.saved.current?.kind).toBe('track')
     }
+    await playback.wakeTimes(3)
     speaker.advance()
     await playback.wake()
     expect(playback.saved.session?.item.kind).toBe('track')
@@ -432,11 +620,13 @@ describe('server-managed Spotify Connect', () => {
   it('explodes a staged album without resending its buffered tracks or showing its played prefix', async () => {
     const speaker = spotify(track(8))
     const playback = account(track(8), [album(), track(9)])
-    await playback.wakeTimes(7)
+    speaker.nearEnd()
+    await playback.wakeTimes(4)
     speaker.advance()
-    await playback.wake()
+    await playback.wakeTimes(2)
     playback.setSaved({
       ...playback.saved,
+      expandedAlbum: { uri: albumUri, key: 'fixture:0' },
       queue: [
         ...tracks(1, 3).map((item, index) => ({
           key: `fixture:0~${index}`,
@@ -451,12 +641,8 @@ describe('server-managed Spotify Connect', () => {
       'fixture:0~2',
       'fixture:1',
     ])
-    expect(speaker.native.map(({ uri }) => uri)).toEqual([
-      track(2).uri,
-      track(3).uri,
-      track(9).uri,
-    ])
-    expect(speaker.api.append).toHaveBeenCalledTimes(4)
+    expect(speaker.native.map(({ uri }) => uri)).toEqual([track(2).uri])
+    expect(speaker.api.append).toHaveBeenCalledTimes(2)
     speaker.advance()
     await playback.wake()
     expect(playback.saved.queue.map(({ key }) => key)).toEqual([

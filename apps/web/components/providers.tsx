@@ -6,13 +6,17 @@ import {
   QueryCache,
   QueryClient,
   QueryClientProvider,
+  type Query,
 } from '@tanstack/react-query'
 import { usePathname } from 'next/navigation'
 import { createContext, useContext, useLayoutEffect } from 'react'
 import type { LibraryActionKind } from '@repo/ui/components/ds/library-action'
 import { observeDocumentBrowsePath } from '@/hooks/useBrowsePerformance'
 import { clientQueryDefaults } from '@/utils/query-cache'
-import { offerPlaybackCatalogRetry } from '@/utils/playback-catalog'
+import {
+  isPlaybackCatalogBusy,
+  offerPlaybackCatalogRetry,
+} from '@/utils/playback-catalog'
 import { initializeKeyNotation } from '@/utils/key-notation'
 import { startDeviceStore } from '@/utils/device-store/bootstrap'
 import { trackListFetches } from '@/utils/library-writes'
@@ -109,6 +113,25 @@ function handleError(data: unknown): void {
 }
 
 const playbackCatalogNotices = new WeakMap<object, string | number>()
+const busyPlaybackSaves = new Set<Query<unknown, unknown>>()
+let busyPlaybackNotice: string | number | undefined
+
+function clearBusyPlaybackSave(query: Query<unknown, unknown>) {
+  if (
+    !busyPlaybackSaves.delete(query) ||
+    busyPlaybackSaves.size ||
+    busyPlaybackNotice === undefined
+  )
+    return
+  toast.dismiss(busyPlaybackNotice)
+  busyPlaybackNotice = undefined
+}
+
+async function retryBusyPlaybackSaves() {
+  busyPlaybackNotice = undefined
+  for (const query of [...busyPlaybackSaves])
+    await query.fetch().catch(() => undefined)
+}
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -117,6 +140,16 @@ export const queryClient = new QueryClient({
   queryCache: new QueryCache({
     onError: (error, query) => {
       if (query.queryKey[0] === 'playback-catalog') {
+        if (isPlaybackCatalogBusy(error)) {
+          if (query.queryKey[1] === 'playback-queue') return
+          busyPlaybackSaves.add(query)
+          busyPlaybackNotice ??= offerPlaybackCatalogRetry(
+            error,
+            retryBusyPlaybackSaves,
+          )
+          return
+        }
+        clearBusyPlaybackSave(query)
         const notice = offerPlaybackCatalogRetry(
           error,
           () => void query.fetch().catch(() => undefined),
@@ -126,6 +159,7 @@ export const queryClient = new QueryClient({
       } else handleError(error)
     },
     onSuccess: (_, query) => {
+      clearBusyPlaybackSave(query)
       const notice = playbackCatalogNotices.get(query)
       if (notice === undefined) return
       toast.dismiss(notice)

@@ -1,3 +1,4 @@
+import { CatalogWriteBusySchema } from '@repo/schemas/catalog'
 import {
   PlaybackCatalogArtworkSchema,
   PlaybackCatalogInputSchema,
@@ -114,24 +115,40 @@ export function queuedPlaybackCatalog(item: PlayableItem) {
   return parsed.success ? parsed.data : null
 }
 
-export function recordPlaybackCatalog(
+const CATALOG_RETRY_DELAY_MS = 1_000
+
+export async function recordPlaybackCatalog(
   apiBaseUrl: string,
   operation: PlaybackCatalogInput['operation'],
   items: PlaybackCatalogItem[],
   signal?: AbortSignal,
 ) {
-  return fetchApiData(
-    apiBaseUrl,
-    '/api/v1/playback/catalog',
-    PlaybackCatalogResultSchema,
-    {
-      method: 'POST',
-      signal,
-      body: JSON.stringify(
-        PlaybackCatalogInputSchema.parse({ operation, items }),
-      ),
-    },
+  const body = JSON.stringify(
+    PlaybackCatalogInputSchema.parse({ operation, items }),
   )
+  const save = () =>
+    fetchApiData(
+      apiBaseUrl,
+      '/api/v1/playback/catalog',
+      PlaybackCatalogResultSchema,
+      {
+        method: 'POST',
+        signal,
+        body,
+        errorData: { status: 503, schema: CatalogWriteBusySchema },
+      },
+    )
+  try {
+    return await save()
+  } catch (error) {
+    if (!isPlaybackCatalogBusy(error)) throw error
+    signal?.throwIfAborted()
+    await new Promise<void>((resolve) =>
+      setTimeout(resolve, CATALOG_RETRY_DELAY_MS),
+    )
+    signal?.throwIfAborted()
+    return save()
+  }
 }
 
 export function isPlaybackCatalogBusy(error: unknown) {
@@ -139,7 +156,12 @@ export function isPlaybackCatalogBusy(error: unknown) {
     error &&
     typeof error === 'object' &&
     'statusCode' in error &&
-    error.statusCode === 503,
+    error.statusCode === 503 &&
+    (('data' in error &&
+      CatalogWriteBusySchema.safeParse(error.data).success) ||
+      // A browser can reach an earlier API while the two Workers roll out.
+      ('message' in error &&
+        error.message === 'The library is busy. Try again shortly.')),
   )
 }
 
@@ -149,12 +171,14 @@ export function offerPlaybackCatalogRetry(
   retry: () => void,
   id?: string | number,
 ) {
-  return toast.error(
-    isPlaybackCatalogBusy(error)
-      ? 'The library is busy. Playback details could not be saved.'
-      : 'Could not save playback details.',
-    { id, duration: Infinity, action: { label: 'Retry', onClick: retry } },
-  )
+  return toast.error('Could not save playback details.', {
+    id,
+    description: isPlaybackCatalogBusy(error)
+      ? 'Another library update is in progress. Playback can continue.'
+      : undefined,
+    duration: Infinity,
+    action: { label: 'Retry', onClick: retry },
+  })
 }
 
 /** Queue and recovery reads do not have a mounted query to hold failed writes. */
@@ -166,6 +190,7 @@ export function createPlaybackCatalogRecorder(apiBaseUrl: string) {
     { operation: Operation; item: PlaybackCatalogItem }
   >()
   let notice: string | number | undefined
+  let recording = Promise.resolve()
 
   function retry() {
     notice = undefined
@@ -192,22 +217,26 @@ export function createPlaybackCatalogRecorder(apiBaseUrl: string) {
     for (let offset = 0; offset < pending.length; offset += 50) {
       const batch = pending.slice(offset, offset + 50)
       const submitted = batch.map(([, item]) => item)
-      void recordPlaybackCatalog(apiBaseUrl, operation, submitted).then(
-        () => {
-          for (const [key] of batch) failed.delete(key)
-          if (notice !== undefined && !failed.size) {
-            toast.dismiss(notice)
-            notice = undefined
-          }
-        },
-        (error: unknown) => {
-          for (const [key, item] of batch) {
-            seen.delete(key)
-            failed.set(key, { operation, item })
-          }
-          notice = offerPlaybackCatalogRetry(error, retry, notice)
-        },
-      )
+      // Queue and recovery batches share the same writer lock.
+      recording = recording
+        .then(() => recordPlaybackCatalog(apiBaseUrl, operation, submitted))
+        .then(
+          () => {
+            for (const [key] of batch) failed.delete(key)
+            if (notice !== undefined && !failed.size) {
+              toast.dismiss(notice)
+              notice = undefined
+            }
+          },
+          (error: unknown) => {
+            const busy = isPlaybackCatalogBusy(error)
+            for (const [key, item] of batch) {
+              seen.delete(key)
+              if (!busy) failed.set(key, { operation, item })
+            }
+            if (!busy) notice = offerPlaybackCatalogRetry(error, retry, notice)
+          },
+        )
     }
   }
   return observe

@@ -1,6 +1,7 @@
 import { AlbumQuerySchema, type AlbumListItem } from '@repo/schemas/media'
 import type { PlayableItem, SavedSource } from '@repo/schemas/playback'
 import {
+  albumPlaybackItems,
   libraryTrackPlayable,
   tracksInAlbum,
 } from '@repo/schemas/playback-items'
@@ -77,7 +78,10 @@ function sourceReader(descriptor: SavedSource['descriptor']) {
     if (!row) return []
     if (row.mediaType === 'album') {
       const album = await getAlbumDetail(row.id)
-      return album ? tracksInAlbum(album) : []
+      if (!album) return []
+      return descriptor.groupAlbums
+        ? albumPlaybackItems(album)
+        : tracksInAlbum(album)
     }
     const track = libraryTrackPlayable(row)
     return track ? [track] : []

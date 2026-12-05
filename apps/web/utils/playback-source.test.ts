@@ -337,7 +337,7 @@ test('tracks spread over a grouped list keep the group query for their positions
   assert.equal(albums.loadScattered, undefined)
 })
 
-test('album rows expand stored tracks in position order and cache their detail', async (t) => {
+test('album rows stay grouped and older saved sources retain their track positions', async (t) => {
   const paths: string[] = []
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
     const url = new URL(String(input))
@@ -350,18 +350,22 @@ test('album rows expand stored tracks in position order and cache their detail',
     label: 'Albums',
     href: '/albums',
   })
-  const tracks = await source.load(0)
+  const [item] = await source.load(0)
+  assert.equal(item?.kind, 'album')
+  assert.equal(item.uri, `spotify:album:${albumId}`)
+  await source.load(0)
+  assert.deepEqual(paths, ['/api/v1/albums'])
+  const legacy = restorePlaybackSource(options.apiBaseUrl, {
+    ...source,
+    descriptor: { type: 'browse', collection: 'albums', params: '' },
+  })
   assert.deepEqual(
-    tracks.map((item) => item.title),
+    (await legacy.load(0)).map((track) => track.title),
     ['First', 'Second'],
   )
-  assert.ok(tracks.every((item) => item.kind === 'track'))
-  assert.equal(tracks[0]?.albumId, album.id)
-  await source.load(0)
-  assert.deepEqual(paths, ['/api/v1/albums', '/api/v1/albums/fixture-album'])
 })
 
-test('an album source uses captured tracks and falls back to album context only without playable tracks', async (t) => {
+test('a whole album starts in album context and a release without an album URI uses its playable tracks', async (t) => {
   const network = t.mock.method(globalThis, 'fetch', async () => {
     throw new Error('Unexpected request')
   })
@@ -371,16 +375,24 @@ test('an album source uses captured tracks and falls back to album context only 
   const first = await source.load(0)
   assert.deepEqual(
     first.map((item) => item.title),
-    ['First', 'Second'],
+    [album.title],
   )
   first.splice(0, 1)
-  assert.equal((await source.load(0)).length, 2)
+  assert.equal((await source.load(0)).length, 1)
   assert.deepEqual(await source.load(1), [])
   const fallback = createAlbumPlaybackSource(
     { ...album, tracks: [] },
     '/albums',
   )
   assert.equal((await fallback.load(0))[0]?.uri, `spotify:album:${albumId}`)
+  const tracksOnly = createAlbumPlaybackSource(
+    { ...album, spotifyUrl: null },
+    '/albums',
+  )
+  assert.deepEqual(
+    (await tracksOnly.load(0)).map((track) => track.title),
+    ['First', 'Second'],
+  )
   const unplayable = createAlbumPlaybackSource(
     { ...album, tracks: [], spotifyUrl: null },
     '/albums',
@@ -500,7 +512,7 @@ test('a saved Similar tracks source keeps the selected start and captured row or
   assert.equal(network.mock.callCount(), 0)
 })
 
-test('playlist sources keep captured sorting and filters and expand legacy albums', async (t) => {
+test('playlist sources keep captured sorting and filters and play a saved album as one item', async (t) => {
   const initialEntry: PlaylistEntry = {
     kind: 'track',
     position: 400,
@@ -566,7 +578,7 @@ test('playlist sources keep captured sorting and filters and expand legacy album
   assert.equal(calls.length, 0)
   assert.deepEqual(
     (await source.load(500)).map((item) => item.title),
-    ['First', 'Second'],
+    [album.title],
   )
   assert.equal(calls[0]?.pathname, '/api/v1/playlists/fixture-playlist')
   assert.equal(calls[0]?.searchParams.get('page'), '6')
@@ -683,10 +695,9 @@ test('a library playlist plays its entries in position order and restores from i
     startIndex: 0,
   })
   assert.equal(albums.kind, 'album')
-  // An album entry plays the album's stored tracks.
-  assert.ok((await albums.load(0)).length > 0)
-  assert.ok(
-    calls.some((url) => url.pathname === '/api/v1/albums/fixture-album'),
+  assert.deepEqual(
+    (await albums.load(0)).map((item) => item.kind),
+    ['album'],
   )
 
   // A saved session with the source reads back and resumes from it.
