@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { writeRequestLog } from '@/lib/request-log'
 import {
   refreshAlbumFacetVocabularyForMaintenance,
+  refreshFilmFacetVocabularyForMaintenance,
   refreshRecordingBrowseOrderForMaintenance,
   refreshTrackFacetVocabularyForMaintenance,
 } from '@/services/browse'
@@ -35,6 +36,7 @@ async function refreshCache(
   event:
     | { event: 'database.facet-maintenance' }
     | { event: 'database.album-facet-maintenance' }
+    | { event: 'database.film-facet-maintenance' }
     | { event: 'database.duplicate-maintenance' }
     | { event: 'database.device-feed-maintenance' }
     | { event: 'database.browse-search-maintenance' }
@@ -103,6 +105,11 @@ export async function runDatabaseMaintenance(scheduledTime: number) {
       refreshCache(
         { event: 'database.album-facet-maintenance' },
         refreshAlbumFacetVocabularyForMaintenance,
+      ),
+    () =>
+      refreshCache(
+        { event: 'database.film-facet-maintenance' },
+        refreshFilmFacetVocabularyForMaintenance,
       ),
     () => runRecordingOrderMaintenance('scheduled'),
     () =>

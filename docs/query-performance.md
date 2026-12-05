@@ -320,9 +320,11 @@ On 60,000 synthetic tracks, a fresh application process served empty suggestions
 
 Album autocomplete uses its own ranked vocabulary. It counts editions and excludes archived albums by default. Suggestions with Include archived use the live query. A Tags location counts the Tags field live and reads the other fields from the vocabulary. The live playlist aggregate deduplicates album and playlist-name pairs before counting, since an album can be in a playlist directly and through several tracks.
 
+Film autocomplete stores its own ranked vocabulary for visible library films. Scheduled maintenance publishes the vocabulary and records outcomes under `database.film-facet-maintenance`. Cold or dirty reads, archived or outside-library scopes, and requests for a subset of fields use current live results. A Film request does not initiate a build.
+
 Live Album requests across the standard fields and vocabulary reads that embed location-specific Tags counts disable PostgreSQL JIT for the read transaction. A typed term can leave an expensive field unrestricted when the term matches its label. Retained Core artist credits validate each billing position before using an anti join to exclude positions occupied by linked credits.
 
-Stored results use transactionally maintained invalidation markers. Relevant source writes mark the cache dirty in the same transaction. Readers use a single snapshot to check freshness and select results. A rebuild publishes atomically and can clear only the committed markers it observed. Reads during rebuilds and cooldowns can use the live query.
+Stored results use transactionally maintained invalidation markers. Relevant source writes mark the cache dirty in the same transaction. Album and Film markers follow the affected library for shared item, credit and provider-reference writes. Readers use a single snapshot to check freshness and select results. A rebuild publishes atomically and can clear only the committed markers it observed. Reads during rebuilds and cooldowns can use the live query.
 
 ### Deep Track pages
 

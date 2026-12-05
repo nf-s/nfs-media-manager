@@ -11,6 +11,7 @@ const {
   refreshDuplicates,
   refreshFacets,
   refreshAlbumFacets,
+  refreshFilmFacets,
   refreshOrder,
   refreshBrowseSearch,
   refreshResourceSearch,
@@ -21,6 +22,7 @@ const {
   refreshDuplicates: vi.fn(),
   refreshFacets: vi.fn(),
   refreshAlbumFacets: vi.fn(),
+  refreshFilmFacets: vi.fn(),
   refreshOrder: vi.fn(),
   refreshBrowseSearch: vi.fn(),
   refreshResourceSearch: vi.fn(),
@@ -30,6 +32,7 @@ vi.mock('@/lib/request-log', () => ({ writeRequestLog: log }))
 vi.mock('@/services/browse', () => ({
   refreshTrackFacetVocabularyForMaintenance: refreshFacets,
   refreshAlbumFacetVocabularyForMaintenance: refreshAlbumFacets,
+  refreshFilmFacetVocabularyForMaintenance: refreshFilmFacets,
   refreshRecordingBrowseOrderForMaintenance: refreshOrder,
 }))
 vi.mock('@/services/track-duplicates', () => ({
@@ -57,6 +60,7 @@ describe('scheduled database monitoring', () => {
     async (published, outcome) => {
       refreshFacets.mockResolvedValue(published)
       refreshAlbumFacets.mockResolvedValue(published)
+      refreshFilmFacets.mockResolvedValue(published)
       refreshOrder.mockResolvedValue(published)
       refreshDuplicates.mockResolvedValue(published)
       refreshBrowseSearch.mockResolvedValue(published)
@@ -77,6 +81,11 @@ describe('scheduled database monitoring', () => {
         },
         {
           event: 'database.album-facet-maintenance',
+          outcome,
+          durationMs: expect.any(Number),
+        },
+        {
+          event: 'database.film-facet-maintenance',
           outcome,
           durationMs: expect.any(Number),
         },
@@ -119,6 +128,7 @@ describe('scheduled database monitoring', () => {
     expect(execute).not.toHaveBeenCalled()
     expect(refreshFacets).toHaveBeenCalledOnce()
     expect(refreshAlbumFacets).toHaveBeenCalledOnce()
+    expect(refreshFilmFacets).toHaveBeenCalledOnce()
     expect(refreshOrder).toHaveBeenCalledOnce()
     expect(refreshDuplicates).toHaveBeenCalledOnce()
     expect(refreshBrowseSearch).toHaveBeenCalledOnce()
@@ -132,6 +142,11 @@ describe('scheduled database monitoring', () => {
       },
       {
         event: 'database.album-facet-maintenance',
+        outcome: 'skipped',
+        durationMs: expect.any(Number),
+      },
+      {
+        event: 'database.film-facet-maintenance',
         outcome: 'skipped',
         durationMs: expect.any(Number),
       },
@@ -170,6 +185,7 @@ describe('scheduled database monitoring', () => {
     await expect(runDatabaseMaintenance(dailyTick)).rejects.toBe(failure)
     expect(refreshFacets).not.toHaveBeenCalled()
     expect(refreshAlbumFacets).not.toHaveBeenCalled()
+    expect(refreshFilmFacets).not.toHaveBeenCalled()
     expect(refreshOrder).not.toHaveBeenCalled()
     expect(refreshDuplicates).not.toHaveBeenCalled()
     expect(refreshBrowseSearch).not.toHaveBeenCalled()

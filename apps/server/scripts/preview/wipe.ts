@@ -48,5 +48,7 @@ export async function wipePreviewTables(db: Database) {
     values (gen_random_uuid()::text, 0)`)
   // The search index's, as migration 0086 inserts it: not yet built.
   await db.execute(sql`insert into resource_search_state (id) values (true)`)
+  await db.execute(sql`insert into film_facet_state (singleton, builder, maintenance_only)
+    values (true, '', true)`)
   return tables.length
 }

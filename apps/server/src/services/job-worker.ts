@@ -11,6 +11,7 @@ import { refreshBrowseSearchForMaintenance } from '@/services/browse-search-inde
 import { refreshResourceSearchForMaintenance } from '@/services/resource-search-index'
 import {
   refreshAlbumFacetVocabularyForMaintenance,
+  refreshFilmFacetVocabularyForMaintenance,
   refreshRecordingBrowseOrderForMaintenance,
   refreshTrackFacetVocabularyForMaintenance,
 } from '@/services/browse'
@@ -226,6 +227,12 @@ export async function startJobWorker({
             .then(() =>
               refreshAlbumFacetVocabularyForMaintenance().catch(() => {
                 console.error('Albums autocomplete maintenance failed.')
+                return false
+              }),
+            )
+            .then(() =>
+              refreshFilmFacetVocabularyForMaintenance().catch(() => {
+                console.error('Films autocomplete maintenance failed.')
                 return false
               }),
             ),

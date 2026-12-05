@@ -535,6 +535,31 @@ export const albumFacetValue = pgTable(
   (table) => [primaryKey({ columns: [table.field, table.rank] })],
 )
 
+export const filmFacetDirty = pgTable('film_facet_dirty', {
+  transactionId: bigint('transaction_id', { mode: 'bigint' }).primaryKey(),
+})
+
+export const filmFacetState = pgTable('film_facet_state', {
+  singleton: boolean('singleton').primaryKey(),
+  builder: text('builder').notNull(),
+  ready: boolean('ready').default(false).notNull(),
+  maintenanceOnly: boolean('maintenance_only').default(false).notNull(),
+  retryAfter: timestamp('retry_after', { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+})
+
+export const filmFacetValue = pgTable(
+  'film_facet_value',
+  {
+    field: text('field').notNull(),
+    rank: bigint('rank', { mode: 'bigint' }).notNull(),
+    value: text('value').notNull(),
+    count: integer('count').notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.field, table.rank] })],
+)
+
 /** Numbers the device feed; every write takes the next value under one lock. */
 export const deviceRowSeq = pgSequence('device_row_seq')
 

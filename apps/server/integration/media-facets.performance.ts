@@ -1,5 +1,6 @@
 import '@hono/zod-openapi'
 import { randomUUID } from 'node:crypto'
+import { coreSeriesCreditsMetadataKey } from '@repo/schemas/album-artist-credits'
 import {
   albumBrowseFields,
   BrowseCountSchema,
@@ -488,4 +489,222 @@ it('loads the first Film page from live Genre and Source options without reading
       option.count,
     )
   }
+}, 120000)
+
+it('keeps a published Album vocabulary current after unrelated media writes', async () => {
+  const { default: albums } = await import('@/routes/albums')
+  const { refreshAlbumFacetVocabularyForMaintenance } =
+    await import('@/services/browse')
+  const publish = async () => {
+    await pool.query("update album_facet_state set retry_after = '-infinity'")
+    expect(await refreshAlbumFacetVocabularyForMaintenance()).toBe(true)
+  }
+  await pool.query(
+    `update media_item set metadata = jsonb_build_object($1::text, $2::jsonb) where id = 'album-1'`,
+    [
+      coreSeriesCreditsMetadataKey,
+      JSON.stringify({
+        credits: [
+          {
+            billingOrder: 4,
+            name: 'Vocabulary retained original',
+            musicbrainzId: '10000000-0000-4000-8000-000000000001',
+          },
+        ],
+      }),
+    ],
+  )
+  await publish()
+
+  const before = await albums.request('/facets', { headers })
+  expect(before.status).toBe(200)
+  const fromVocabulary = FacetsSchema.parse(await before.json())
+  expect(fromVocabulary.data.length).toBeGreaterThan(1)
+  const unrelatedWrites = [
+    "update film set watched = not watched where media_item_id = 'film-1'",
+    "update provider_reference set external_id = 'tt9320' where id = 'imdb-1'",
+    "update media_credit set artist_id = 'person-26000' where media_item_id = 'film-1' and role = 'director'",
+    "insert into provider_reference (id, media_item_id, provider, reference_type, external_id) values ('track-vocabulary-control', 'track-80001', 'fixture', 'fixture', 'fixture')",
+  ]
+  for (const write of unrelatedWrites) {
+    await pool.query(write)
+    logQuery.mockClear()
+    const after = await albums.request('/facets', { headers })
+    expect(after.status).toBe(200)
+    expect(FacetsSchema.parse(await after.json())).toEqual(fromVocabulary)
+    expect(
+      logQuery.mock.calls.some(([statement]) =>
+        statement.includes('ready_album_facet_vocabulary'),
+      ),
+    ).toBe(true)
+    expect(
+      logQuery.mock.calls.some(([sql]) => sql.includes('values_for_field')),
+      write,
+    ).toBe(false)
+  }
+
+  await pool.query(
+    `update media_item
+    set metadata = jsonb_set(metadata, array[$1, 'credits', '0', 'name'], to_jsonb('Vocabulary retained updated'::text))
+    where id = 'album-1'`,
+    [coreSeriesCreditsMetadataKey],
+  )
+  logQuery.mockClear()
+  const afterAlbumEdit = await albums.request('/facets?q=Vocabulary+retained', {
+    headers,
+  })
+  expect(afterAlbumEdit.status).toBe(200)
+  expect(FacetsSchema.parse(await afterAlbumEdit.json()).data).toEqual([
+    expect.objectContaining({
+      field: 'artist',
+      value: 'Vocabulary retained updated',
+      count: 1,
+    }),
+  ])
+  expect(
+    logQuery.mock.calls.some(([sql]) => sql.includes('values_for_field')),
+  ).toBe(true)
+  await publish()
+  await pool.query(
+    "update media_credit set billing_order = 4 where media_item_id = 'album-1' and billing_order = 0",
+  )
+  const afterBillingEdit = await albums.request(
+    '/facets?q=Vocabulary+retained',
+    { headers },
+  )
+  expect(afterBillingEdit.status).toBe(200)
+  expect(FacetsSchema.parse(await afterBillingEdit.json()).data).toEqual([])
+}, 120000)
+
+it('serves Film suggestions from a current vocabulary and uses live rows after edits or outside the library', async () => {
+  const { default: films } = await import('@/routes/films')
+  const { refreshFilmFacetVocabularyForMaintenance } =
+    await import('@/services/browse')
+  const { mergeTags } = await import('@/services/tags')
+
+  const publish = async () => {
+    await pool.query("update film_facet_state set retry_after = '-infinity'")
+    expect(await refreshFilmFacetVocabularyForMaintenance()).toBe(true)
+  }
+
+  const read = async (query: string, saved: boolean) => {
+    logQuery.mockClear()
+    const started = performance.now()
+    const response = await films.request('/facets?' + query, { headers })
+    expect(response.status).toBe(200)
+    const result = FacetsSchema.parse(await response.json())
+    const calls = logQuery.mock.calls.slice()
+    expect(
+      calls.some(([statement]) => statement.includes('values_for_field')),
+    ).toBe(!saved)
+    expect(
+      calls.some(([statement]) =>
+        statement.includes('insert into film_facet_value'),
+      ),
+    ).toBe(false)
+    return { result, calls, elapsed: performance.now() - started }
+  }
+
+  await pool.query(`
+    insert into tag (id, media_type, name, kind) values
+      ('vocabulary-genre-old', 'film', 'Vocabulary original genre', 'genre'),
+      ('vocabulary-genre-new', 'film', 'Vocabulary replacement genre', 'genre');
+    insert into media_item_tag (media_item_id, tag_id) values
+      ('film-1', 'vocabulary-genre-old');
+  `)
+
+  const queries = ['', 'fi', 'Orchard Needle', 'Vocabulary original genre']
+  const cold = new Map<string, Awaited<ReturnType<typeof read>>>()
+  for (const q of queries) {
+    cold.set(q, await read(new URLSearchParams({ q }).toString(), false))
+  }
+  await publish()
+  for (const q of queries) {
+    const saved = await read(new URLSearchParams({ q }).toString(), true)
+    const baseline = cold.get(q)
+    if (!baseline) throw new Error('Missing cold Film result')
+    expect(saved.result).toEqual(baseline.result)
+    const statement = saved.calls.find(([sql]) =>
+      sql.includes('ready_film_facet_vocabulary'),
+    )
+    if (!statement) throw new Error('Missing Film vocabulary read')
+    await expectBudget(`film vocabulary (${q || 'broad'})`, statement, {
+      shared: 2600,
+      temp: 1,
+    })
+    process.stdout.write(
+      `film API (${q || 'broad'}): ${baseline.elapsed.toFixed(1)} ms cold, ${saved.elapsed.toFixed(1)} ms saved\n`,
+    )
+  }
+  const archived = await read('includeArchived=true&q=Common+Country', false)
+  expect(archived.result.data).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        field: 'country',
+        value: 'Common Country',
+        count: 12000,
+      }),
+    ]),
+  )
+  const outside = await read(
+    'libraryScope=outside&q=Vocabulary+original+genre',
+    false,
+  )
+  expect(outside.result.data).toEqual([])
+
+  await pool.query(
+    "update media_item set title = 'Vocabulary fresh film' where id = 'film-1'",
+  )
+  const renamed = await read('q=Vocabulary+fresh+film', false)
+  expect(renamed.result.data).toEqual([
+    expect.objectContaining({
+      field: 'title',
+      value: 'Vocabulary fresh film',
+      count: 1,
+    }),
+  ])
+  await publish()
+  await mergeTags(
+    {
+      mediaType: 'film',
+      sourceIds: ['vocabulary-genre-old'],
+      targetId: 'vocabulary-genre-new',
+    },
+    null,
+  )
+  expect(
+    (await read('q=Vocabulary+original+genre', false)).result.data,
+  ).toEqual([])
+  expect(
+    (await read('q=Vocabulary+replacement+genre', false)).result.data,
+  ).toEqual([
+    expect.objectContaining({
+      field: 'genre',
+      value: 'vocabulary replacement genre',
+      count: 1,
+    }),
+  ])
+  await publish()
+  expect((await read('q=Vocabulary+fresh+film', true)).result).toEqual(
+    renamed.result,
+  )
+  await pool.query(
+    'alter table film_facet_value rename to fixture_missing_film_facet_value',
+  )
+  try {
+    expect((await read('q=Vocabulary+fresh+film', false)).result).toEqual(
+      renamed.result,
+    )
+  } finally {
+    await pool.query(
+      'alter table fixture_missing_film_facet_value rename to film_facet_value',
+    )
+  }
+  await pool.query(
+    "update media_item set in_library = false where id = 'film-1'",
+  )
+  expect((await read('q=Vocabulary+fresh+film', false)).result.data).toEqual([])
+  expect(
+    (await read('libraryScope=outside&q=Vocabulary+fresh+film', false)).result,
+  ).toEqual(renamed.result)
 }, 120000)

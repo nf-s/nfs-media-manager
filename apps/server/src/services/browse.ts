@@ -3534,7 +3534,7 @@ function facetFieldLimit(query: BrowseFacetQuery, fieldCount: number) {
 }
 
 function facetVocabularyBuild(
-  library: 'track' | 'album',
+  library: MediaType,
   fields: BrowseField[],
   trackVisibility?: SQL,
 ) {
@@ -3544,7 +3544,7 @@ function facetVocabularyBuild(
   from (${browseFacetQuery(library, fields, BrowseFacetQuerySchema.parse({}), { trackVisibility }, true)}) facet`
 }
 
-function facetVocabulary(library: 'track' | 'album', fields: BrowseField[]) {
+function facetVocabulary(library: MediaType, fields: BrowseField[]) {
   const build = facetVocabularyBuild(library, fields)
   const checksum = checksumJson(dialect.sqlToQuery(build))
   // Earlier Workers do not consume the title journal when they publish.
@@ -3587,13 +3587,16 @@ const trackMaintenanceFacetBuilds = [
   facetVocabularyBuild('track', fields, trackMaintenanceVisibility),
 )
 
-function albumFacetVocabulary(fields: BrowseField[]) {
+function mediaFacetVocabulary(
+  library: 'album' | 'film',
+  fields: BrowseField[],
+) {
   // Providers can share a key. Its counts are stored once, while each field
   // descriptor still applies its own label and limit when read.
   const distinctFields = [
     ...new Map(fields.map((field) => [field.key, field])).values(),
   ]
-  return facetVocabulary('album', distinctFields)
+  return facetVocabulary(library, distinctFields)
 }
 
 function compatibleFacetVocabulary({ state, builder }: FacetVocabulary) {
@@ -3932,7 +3935,14 @@ export async function refreshAlbumFacetVocabularyForMaintenance(): Promise<boole
   const fields = (await listBrowseFields('album')).filter(
     (field) => field.type === 'text' && field.filterable,
   )
-  return refreshFacetVocabulary(albumFacetVocabulary(fields), true)
+  return refreshFacetVocabulary(mediaFacetVocabulary('album', fields), true)
+}
+
+export async function refreshFilmFacetVocabularyForMaintenance(): Promise<boolean> {
+  const fields = (await listBrowseFields('film')).filter(
+    (field) => field.type === 'text' && field.filterable,
+  )
+  return refreshFacetVocabulary(mediaFacetVocabulary('film', fields), true)
 }
 
 async function executeFacetQuery(
@@ -3981,6 +3991,9 @@ async function readFacetsFromVocabulary(
   try {
     const result = await measureRequestPhase('facetRead', read)
     if (result.ready) return result
+    // The scheduled Film build owns the write work. A cold or dirty
+    // suggestion can answer from the current Film rows immediately.
+    if (vocabulary.library === 'film') return
     if (result.title_overlay_ready) {
       const overlay = await measureRequestPhase('facetTitleOverlay', async () =>
         CachedFacetsSchema.parse(
@@ -4055,8 +4068,8 @@ async function queryBrowseFacets(
     memberScope(query, mediaType === 'track' ? 'track' : undefined)
       ? mediaType === 'track' && !options.includeLastfmSourceRows
         ? trackFacetVocabulary
-        : mediaType === 'album'
-          ? albumFacetVocabulary(fields)
+        : mediaType !== 'track'
+          ? mediaFacetVocabulary(mediaType, fields)
           : undefined
       : undefined
   const cached = vocabulary

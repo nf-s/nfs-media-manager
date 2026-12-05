@@ -65,6 +65,12 @@ beforeEach(() => {
     // Subtag counts follow each facet read; this library has no hierarchy.
     if (text.includes('a.ancestor_key as key')) return { rows: [] }
     facetReads += 1
+    if (text.includes('ready_film_facet_vocabulary'))
+      return {
+        rows: [
+          { ready: true, rows: [{ field: 'genre', value: 'drama', count: 2 }] },
+        ],
+      }
     return { rows: [{ field: 'genre', value: 'drama', count: 2 }] }
   })
 })
@@ -158,6 +164,9 @@ describe('bounded browse reads', () => {
 
   it('limits every field independently and searches literal values before grouping', async () => {
     const { listBrowseFacets, listBrowseFields } = await import('../browse')
+    const fields = (await listBrowseFields('film')).filter(
+      (field) => field.type === 'text' && field.filterable,
+    )
     let captured: SQL | undefined
     mocks.execute.mockImplementation(async (query: SQL) => {
       if (dialect.sqlToQuery(query).sql.includes('pg_current_snapshot'))
@@ -169,12 +178,9 @@ describe('bounded browse reads', () => {
       captured = query
       return { rows: [] }
     })
-    await listBrowseFacets('film', { q: '50%_ needle' })
+    await listBrowseFacets('film', { q: '50%_ needle' }, { fields })
     if (!captured) throw new Error('Expected facet SQL')
     const query = dialect.sqlToQuery(captured)
-    const fields = (await listBrowseFields('film')).filter(
-      (field) => field.type === 'text' && field.filterable,
-    )
     expect(query.sql.match(/limit \$/g)).toHaveLength(fields.length)
     expect(query.params.filter((param) => param === 25)).toHaveLength(
       fields.length,

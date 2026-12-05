@@ -146,6 +146,7 @@ type RequestEvent =
       event:
         | 'database.facet-maintenance'
         | 'database.album-facet-maintenance'
+        | 'database.film-facet-maintenance'
         | 'database.recording-order-maintenance'
         | 'database.duplicate-maintenance'
         | 'database.device-feed-maintenance'
