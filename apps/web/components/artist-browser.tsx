@@ -424,11 +424,6 @@ export default function ArtistBrowser() {
   })
   const { total, slots, padTop, padBottom } = query
   const selection = useTableBrowseSelection('artists', params, query, view)
-  const browse = {
-    identityLabel: 'Artist',
-    onGoToRow: (index: number) =>
-      scroller.current?.scrollTo({ top: index * tableRowHeight }),
-  }
   const tableWidths = [
     rowSelectionWidth,
     ...columns.map((field) => widths.widthFor(field)),
@@ -1091,7 +1086,7 @@ export default function ArtistBrowser() {
         </TableScroll>
         {view === 'table' && (
           <MergeBar
-            browse={browse}
+            browse={{ identityLabel: 'Artist' }}
             selection={selection}
             total={query.hasTotal ? total : undefined}
             adapter={artistMergeAdapter}

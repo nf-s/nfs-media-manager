@@ -848,11 +848,7 @@ export default function PlaylistsWorkspace() {
           </TableBody>
         </table>
       </SecondaryTableScroll>
-      <BrowseSelectionFooter
-        selection={selection}
-        onGoToRow={query.goToRow}
-        identityLabel="Playlist"
-      />
+      <BrowseSelectionFooter selection={selection} identityLabel="Playlist" />
       <ResultLineSlot place="content" />
     </ResultSection>
   )

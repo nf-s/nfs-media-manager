@@ -480,7 +480,6 @@ export default function TagsPageClient({
         </SecondaryTableScroll>
         <BrowseSelectionFooter
           selection={selection}
-          onGoToRow={tags.goToRow}
           identityLabel="Tag"
           actions={
             <BrowseTagActions

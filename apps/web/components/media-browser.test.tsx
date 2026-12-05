@@ -152,7 +152,7 @@ test('Albums Table rows can be ticked for a merge, with the title pinned after t
     /<tr data-item-index="0" data-selected="false" aria-rowindex="2"><td data-sticky="" style="--ds-sticky-left:0px"><input type="checkbox" class="ds-check" aria-label="Select row 1, Harbour Lights"\/><\/td><td data-sticky="edge" style="--ds-sticky-left:36px">/,
   )
   // The Merge bar sits under the scroll area and is hidden until a row is ticked.
-  assert.match(html, /<\/table><\/div><div class="ds-selection-footer">/)
+  assert.doesNotMatch(html, /ds-selection-footer|Go to row|Tick a row/)
 })
 
 test('an Albums row says how many editions it stands for, and an edition row says it is one', async () => {

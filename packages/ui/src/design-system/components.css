@@ -1325,7 +1325,7 @@ a:focus-visible > .ds-logo[data-none] {
 .ds-selectbar .ds-check {
   accent-color: var(--ds-surface);
 }
-/* Browse table range navigation, selection actions and the record evidence they open. */
+/* Browse table selection actions and their record evidence. */
 .ds-selection-footer {
   flex: none;
   min-width: 0;
@@ -1336,16 +1336,6 @@ a:focus-visible > .ds-logo[data-none] {
 }
 .ds-selection-actions {
   margin-inline-start: auto;
-}
-.ds-selection-position {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ds-4);
-  padding: var(--ds-2) var(--ds-gutter);
-  border-top: 1px solid var(--ds-line-soft);
-  color: var(--ds-ink-3);
-  font-size: var(--ds-text-sm);
 }
 .ds-selection-hint {
   margin: 0;
@@ -1364,10 +1354,6 @@ a:focus-visible > .ds-logo[data-none] {
 }
 .ds-selection-dialog p {
   margin: 0;
-}
-.ds-selection-jump {
-  display: grid;
-  gap: var(--ds-5);
 }
 .ds-selection-form-row,
 .ds-selection-form-actions,

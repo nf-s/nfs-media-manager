@@ -86,7 +86,6 @@ export function useBrowseSelection({
     selection: emptySelection(),
     receipt: null,
   }))
-  const [focus, setFocus] = useState<{ identity: string; index: number }>()
   const current = useRef(stored)
   const resolution = useRef<Resolution>(undefined)
   const resolvedRows = useRef(new Map<string, Row>())
@@ -283,15 +282,6 @@ export function useBrowseSelection({
       total !== undefined && count > 0 && count < total && !state.matching,
     rangeMode: state.rangeMode,
     receipt: stored.receipt,
-    focusRow(index: number) {
-      setFocus({ identity, index })
-    },
-    shouldFocusRow(index: number) {
-      return focus?.identity === identity && focus.index === index
-    },
-    clearRowFocus() {
-      setFocus(undefined)
-    },
     has(index: number, id?: string) {
       const frozen = id ? knownIds(state)?.get(index) : undefined
       return (

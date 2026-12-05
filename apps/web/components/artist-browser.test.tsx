@@ -271,7 +271,7 @@ test('Artists Table rows can be ticked for a merge; Grid and List cannot', async
     /<tr aria-hidden="true" data-placeholder=""><td><\/td><td><div class="ds-skel"/,
   )
   // The Merge bar is attached under the scroll area and hidden until a row is ticked.
-  assert.match(html, /<\/table><\/div><div class="ds-selection-footer">/)
+  assert.doesNotMatch(html, /ds-selection-footer|Go to row|Tick a row/)
   for (const view of ['grid', 'list']) {
     const other = await render(`view=${view}`)
     assert.doesNotMatch(

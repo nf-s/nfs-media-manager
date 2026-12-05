@@ -477,7 +477,6 @@ export default function SubscriptionChannels({
       </SecondaryTableScroll>
       <BrowseSelectionFooter
         selection={selection}
-        onGoToRow={sources.goToRow}
         identityLabel={library === 'mixes' ? 'Show' : 'Name'}
       />
     </section>

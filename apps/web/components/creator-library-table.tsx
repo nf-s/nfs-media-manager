@@ -450,11 +450,7 @@ export function CreatorLibraryTable<Row extends { id: string }>({
         </SecondaryTableScroll>
       )}
       {selectionTitle && presentation === 'table' && (
-        <BrowseSelectionFooter
-          selection={selection}
-          onGoToRow={query.goToRow}
-          identityLabel="Person"
-        />
+        <BrowseSelectionFooter selection={selection} identityLabel="Person" />
       )}
     </ResultFeedbackScope>
   )

@@ -936,15 +936,6 @@ function TrackBrowse({
   // The loaded table rows in order, with open release versions under their track.
   const rangeSelection = useTableBrowseSelection('tracks', params, query, view)
   const primaryTable = !embedded && !recommendations
-  const browse = {
-    identityLabel: 'Title',
-    onGoToRow: (index: number) =>
-      scroller.current?.scrollTo({
-        top:
-          index * tableRowHeight +
-          (expanded && index > expanded.index ? versionsHeight : 0),
-      }),
-  }
   const loadedIds = [
     ...new Set(
       similarSlots
@@ -1927,7 +1918,7 @@ function TrackBrowse({
           {view === 'table' && primaryTable && (
             <MergeBar
               selection={rangeSelection}
-              browse={browse}
+              browse={{ identityLabel: 'Title' }}
               adapter={interactiveTrackMergeAdapter}
               actions={
                 <BrowseAddToPlaylist

@@ -11,6 +11,7 @@ import {
 } from '@repo/schemas/browse-sources'
 import { apiOrigin, webOrigin } from './preview'
 import { idAt } from '../../server/integration/fixtures/browse-range-selection'
+import { browseRow, scrollToBrowseRow } from './browse-range-table'
 
 test.skip(
   process.env.BROWSE_RANGE_FIXTURE !== '1',
@@ -38,19 +39,15 @@ test('add a scrolled range, open its playlist and scrape its actual members', as
   await page.goto(
     '/tracks?q=Range+fixture&view=table&sortBy=title&direction=asc&groupRecordings=false',
   )
-  const first = page.getByRole('checkbox', {
-    name: /^Select row 1, Range fixture/i,
-  })
-  await first.click()
+  const first = browseRow(page, 1)
+  await expect(first).toHaveAccessibleName(/range fixture/i)
+  if (isMobile) await first.tap()
+  else await first.click()
   if (isMobile)
     await page.getByRole('button', { name: 'Select range', exact: true }).tap()
-  await page.getByRole('button', { name: 'Go to row', exact: true }).click()
-  const jump = page.getByRole('dialog', { name: 'Go to row' })
-  await jump.getByRole('spinbutton').fill('1001')
-  await jump.getByRole('button', { name: 'Go to row', exact: true }).click()
-  const last = page.getByRole('checkbox', {
-    name: /^Select row 1,001, Range fixture/i,
-  })
+  await scrollToBrowseRow(page, 1001, isMobile)
+  const last = browseRow(page, 1001)
+  await expect(last).toHaveAccessibleName(/range fixture/i)
   await expect(first).toHaveCount(0)
   if (isMobile) await last.tap()
   else await last.click({ modifiers: ['Shift'] })

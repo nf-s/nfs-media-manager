@@ -4,7 +4,6 @@ import { useState, type MouseEvent, type ReactNode } from 'react'
 import { Check, X } from 'lucide-react'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { Button } from '@repo/ui/components/ui/button'
-import { Input } from '@repo/ui/components/ui/input'
 import {
   TableSelectionBar,
   TableSelectionResult,
@@ -80,8 +79,6 @@ export function BrowseSelectRow({
     <BrowseSelectionCheckbox
       aria-label={`Select row ${formatCount(index + 1)}, ${title}`}
       checked={selection.has(index, id)}
-      focus={selection.shouldFocusRow(index)}
-      onFocus={selection.clearRowFocus}
       onClick={(event) => event.stopPropagation()}
       onChange={(event) =>
         selection.toggle(
@@ -139,65 +136,6 @@ export function browseSelectableRow(
   }
 }
 
-export type BrowseSelectionNavigation = {
-  onGoToRow: (index: number) => void
-  identityLabel: string
-}
-
-function GoToRow({
-  first,
-  total,
-  onGoToRow,
-  onClose,
-}: {
-  first: number
-  total: number
-  onGoToRow: (index: number) => void
-  onClose: () => void
-}) {
-  const [row, setRow] = useState(String(first + 1))
-  return (
-    <BrowseSelectionDialog title="Go to row" onClose={onClose}>
-      <form
-        className="ds-selection-jump"
-        onSubmit={(event) => {
-          event.preventDefault()
-          const position = Number(row)
-          if (!Number.isInteger(position) || position < 1 || position > total)
-            return
-          onGoToRow(position - 1)
-          onClose()
-        }}
-      >
-        <label className="ds-selection-form-row">
-          Row
-          <Input
-            aria-label="Row number"
-            type="number"
-            inputMode="numeric"
-            min={1}
-            max={total}
-            required
-            autoFocus
-            value={row}
-            onFocus={(event) => event.currentTarget.select()}
-            onChange={(event) => setRow(event.target.value)}
-          />
-          <span>of {formatCount(total)}</span>
-        </label>
-        <div className="ds-selection-form-actions">
-          <Button type="button" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="primary">
-            Go to row
-          </Button>
-        </div>
-      </form>
-    </BrowseSelectionDialog>
-  )
-}
-
 function SelectionReceipt({
   receipt,
   identityLabel,
@@ -249,43 +187,27 @@ function SelectionReceipt({
   )
 }
 
-export function BrowseSelectionFooter({
-  selection,
-  onGoToRow,
-  identityLabel,
-  actions,
-  status,
-  hasResult = false,
-}: BrowseSelectionNavigation & {
+type SelectionFooterProps = {
   selection: BrowseSelection
+  identityLabel: string
   actions?: ReactNode
   status?: ReactNode
-  /** A caller renders its own result below this footer when the selection clears. */
-  hasResult?: boolean
-}) {
-  return (
-    <SelectionFooter
-      key={selection.identity}
-      {...{ selection, onGoToRow, identityLabel, actions, status, hasResult }}
-    />
-  )
+}
+
+export function BrowseSelectionFooter(props: SelectionFooterProps) {
+  const { selection } = props
+  if (selection.count === 0 && !selection.receipt) return null
+  return <SelectionFooter key={selection.identity} {...props} />
 }
 
 function SelectionFooter({
   selection,
-  onGoToRow,
   identityLabel,
   actions,
   status,
-  hasResult,
-}: BrowseSelectionNavigation & {
-  selection: BrowseSelection
-  actions?: ReactNode
-  status?: ReactNode
-  hasResult: boolean
-}) {
-  const { visible, total, count, receipt } = selection
-  const [dialog, setDialog] = useState<'jump' | 'receipt' | 'ids'>()
+}: SelectionFooterProps) {
+  const { total, count, receipt } = selection
+  const [dialog, setDialog] = useState<'receipt' | 'ids'>()
   const [evidence, setEvidence] = useState<
     { ids: string[] } | { error: string }
   >()
@@ -307,22 +229,6 @@ function SelectionFooter({
       <span className="sr-only" aria-live="polite">
         {label}
       </span>
-      <div className="ds-selection-position">
-        <span>
-          {visible
-            ? `Rows ${formatCount(visible[0] + 1)}–${formatCount(visible[1] + 1)}${total === undefined ? '' : ` of ${formatCount(total)}`}`
-            : '0 rows'}
-        </span>
-        <Button
-          type="button"
-          variant="link"
-          size="xs"
-          disabled={!total}
-          onClick={() => setDialog('jump')}
-        >
-          Go to row
-        </Button>
-      </div>
       {count > 0 ? (
         <TableSelectionBar>
           <Button
@@ -368,49 +274,34 @@ function SelectionFooter({
             </Button>
           </span>
         </TableSelectionBar>
-      ) : receipt ? (
-        <TableSelectionBar>
-          <TableSelectionResult
-            icon={<Check className="ds-i" aria-hidden="true" />}
-          >
-            {receipt.message}
-          </TableSelectionResult>
-          <span className="ds-actions ds-selection-actions">
-            <Button type="button" onClick={() => setDialog('receipt')}>
-              View details
-            </Button>
-            <Button
-              type="button"
-              icon
-              aria-label="Dismiss"
-              onClick={selection.dismissReceipt}
-            >
-              <X className="ds-i" aria-hidden="true" />
-            </Button>
-          </span>
-        </TableSelectionBar>
       ) : (
-        !hasResult && (
-          <p className="ds-selection-hint">
-            Tick a row, then Shift-click another or use Select range.
-          </p>
+        receipt && (
+          <TableSelectionBar>
+            <TableSelectionResult
+              icon={<Check className="ds-i" aria-hidden="true" />}
+            >
+              {receipt.message}
+            </TableSelectionResult>
+            <span className="ds-actions ds-selection-actions">
+              <Button type="button" onClick={() => setDialog('receipt')}>
+                View details
+              </Button>
+              <Button
+                type="button"
+                icon
+                aria-label="Dismiss"
+                onClick={selection.dismissReceipt}
+              >
+                <X className="ds-i" aria-hidden="true" />
+              </Button>
+            </span>
+          </TableSelectionBar>
         )
       )}
       {selection.rangeMode && (
         <p className="ds-selection-hint" role="status">
-          Tap the last row of the range, or use Go to row to reach it.
+          Tap the last row of the range.
         </p>
-      )}
-      {dialog === 'jump' && total !== undefined && (
-        <GoToRow
-          first={visible?.[0] ?? 0}
-          total={total}
-          onGoToRow={(index) => {
-            selection.focusRow(index)
-            onGoToRow(index)
-          }}
-          onClose={close}
-        />
       )}
       {dialog === 'ids' && (
         <BrowseSelectionDialog title={label} onClose={close}>

@@ -848,11 +848,6 @@ function MediaBrowse({
     query,
     view,
   )
-  const browse = {
-    identityLabel: 'Title',
-    onGoToRow: (index: number) =>
-      scroller.current?.scrollTo({ top: index * tableRowHeight }),
-  }
   const loadedIds = slots.flatMap(({ item }) => (item ? [item.id] : []))
   // Another search, filter, sort, scope or view lists other items.
   const selection = useRowSelection(loadedIds, {
@@ -2153,7 +2148,7 @@ function MediaBrowse({
               mediaType === 'album' ? (
                 <MergeBar
                   selection={rangeSelection}
-                  browse={browse}
+                  browse={{ identityLabel: 'Title' }}
                   adapter={albumMergeAdapter}
                   actions={
                     <BrowseAddToPlaylist
@@ -2165,7 +2160,7 @@ function MediaBrowse({
               ) : (
                 <BrowseSelectionFooter
                   selection={rangeSelection}
-                  {...browse}
+                  identityLabel="Title"
                   actions={
                     <BrowseAddToPlaylist
                       selection={rangeSelection}

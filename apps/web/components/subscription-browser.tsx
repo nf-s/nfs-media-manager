@@ -521,11 +521,6 @@ function SubscriptionBrowse({
   const { total, slots, padTop, padBottom } = query
   // Table rows can be ticked to add to a playlist (PL-33).
   const rangeSelection = useTableBrowseSelection(library, params, query, view)
-  const browse = {
-    identityLabel: 'Title',
-    onGoToRow: (index: number) =>
-      scroller.current?.scrollTo({ top: index * tableRowHeight }),
-  }
   const loadedIds = slots.flatMap(({ item }) => (item ? [item.id] : []))
   const selection = useRowSelection(loadedIds, {
     identity: scrollIdentity,
@@ -1334,7 +1329,7 @@ function SubscriptionBrowse({
         {view === 'table' && !embedded && (
           <BrowseSelectionFooter
             selection={rangeSelection}
-            {...browse}
+            identityLabel="Title"
             actions={
               <BrowseAddToPlaylist
                 selection={rangeSelection}

@@ -314,7 +314,7 @@ test('Tracks Table rows can be ticked for a merge; Grid and List cannot', async 
     /<tr aria-hidden="true" data-placeholder=""><td><\/td><td><div class="ds-skel"/,
   )
   // The Merge bar is attached under the scroll area and hidden until a row is ticked.
-  assert.match(html, /<\/table><\/div><div class="ds-selection-footer">/)
+  assert.doesNotMatch(html, /ds-selection-footer|Go to row|Tick a row/)
   const embedded = await renderEmbedded('tab=tracks&view=table')
   assert.match(
     embedded,
@@ -629,7 +629,7 @@ test('Tracks has no Possible duplicates view: no toggle, and the URL parameter c
   })
   assert.match(table, /aria-label="Select row 1, Harbour Lights"/)
   assert.match(table, /aria-rowcount="2"/)
-  assert.match(table, /<\/table><\/div><div class="ds-selection-footer">/)
+  assert.doesNotMatch(table, /ds-selection-footer|Go to row|Tick a row/)
   assert.doesNotMatch(table, /Possible duplicates|data-group/)
 })
 

@@ -52,7 +52,6 @@ import {
   BrowseSelectionDialog,
   BrowseSelectionEvidence,
   BrowseSelectionFooter,
-  type BrowseSelectionNavigation,
 } from './browse-selection'
 import { useConfig } from './providers'
 import { SecondaryTableSelectionBar } from './secondary-table'
@@ -1107,7 +1106,7 @@ export function MergeBar<Plan>({
   adapter: MergeAdapter<Plan>
   /** Other actions on the selection, such as Add to playlist, before Merge. */
   actions?: ReactNode
-  browse?: BrowseSelectionNavigation & { mergeLimit?: number }
+  browse?: { identityLabel: string; mergeLimit?: number }
 }) {
   const client = useQueryClient()
   const [changes, setChanges] = useState<LibraryChange[]>([])
@@ -1139,6 +1138,7 @@ export function MergeBar<Plan>({
   const [reviewIdentity, setReviewIdentity] = useState<string | null>(null)
   const lastAction = lastKey ? merges.status(lastKey) : undefined
   const lastFeedback = mergeQueueFeedback(lastAction, 'merge')
+  const pendingFeedback = lastAction?.status === 'done' ? null : lastFeedback
   const browseSelection = 'resolve' in selection ? selection : undefined
   const mergeLimit = browse?.mergeLimit ?? 50
   const plural = browseSelection?.table.split('/').at(-1) ?? 'rows'
@@ -1196,10 +1196,10 @@ export function MergeBar<Plan>({
             </>
           }
           status={status}
-          hasResult={Boolean(lastFeedback || error || changes.length)}
         />
       )}
-      {(!browseSelection || selection.count === 0) && (
+      {(!browseSelection ||
+        (selection.count === 0 && (progress || error || pendingFeedback))) && (
         <SecondaryTableSelectionBar
           selectedCount={browseSelection ? 0 : selection.count}
           total={total}
@@ -1226,8 +1226,8 @@ export function MergeBar<Plan>({
             </>
           ) : (
             <>
-              {lastFeedback && !error && lastAction?.status !== 'done' && (
-                <Button disabled feedback={lastFeedback}>
+              {pendingFeedback && !error && (
+                <Button disabled feedback={pendingFeedback}>
                   Merge
                 </Button>
               )}
@@ -1254,7 +1254,7 @@ export function MergeBar<Plan>({
         browseSelection.count > mergeLimit && (
           <MergeLimitDialog
             selection={browseSelection}
-            browse={browse}
+            identityLabel={browse.identityLabel}
             plural={plural}
             limit={mergeLimit}
             onClose={() => setReviewIdentity(null)}
@@ -1399,13 +1399,13 @@ function BrowseMergeReview({
 
 function MergeLimitDialog({
   selection,
-  browse,
+  identityLabel,
   plural,
   limit,
   onClose,
 }: {
   selection: BrowseSelection
-  browse: BrowseSelectionNavigation
+  identityLabel: string
   plural: string
   limit: number
   onClose: () => void
@@ -1426,7 +1426,7 @@ function MergeLimitDialog({
           table={selection.table}
           label="Selected IDs"
           ids={ids}
-          identityLabel={browse.identityLabel}
+          identityLabel={identityLabel}
           initiallyOpen
         />
       ) : (

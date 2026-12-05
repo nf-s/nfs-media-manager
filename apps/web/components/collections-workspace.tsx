@@ -687,11 +687,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
           </TableBody>
         </table>
       </SecondaryTableScroll>
-      <BrowseSelectionFooter
-        selection={selection}
-        onGoToRow={query.goToRow}
-        identityLabel="Collection"
-      />
+      <BrowseSelectionFooter selection={selection} identityLabel="Collection" />
     </ResultSection>
   )
 }

@@ -6,6 +6,11 @@ import {
   type BrowseSelectionTable,
 } from '@repo/schemas/browse-selection'
 import { idAt } from '../../server/integration/fixtures/browse-range-selection'
+import {
+  browseRow as row,
+  browseTableScroller,
+  scrollToBrowseRow,
+} from './browse-range-table'
 
 // These cases use the enlarged synthetic fixture instead of the usual preview seed.
 test.skip(
@@ -37,10 +42,6 @@ const pages: Record<BrowseSelectionTable, string> = {
 }
 
 const rowNumber = (number: number) => number.toLocaleString('en')
-const row = (page: Page, number: number) =>
-  page.getByRole('checkbox', {
-    name: new RegExp(`^Select row ${rowNumber(number)}, `, 'i'),
-  })
 const selectionResponse = z.object({ data: BrowseSelectionResultSchema })
 
 const searchBoxes: Partial<Record<BrowseSelectionTable, string>> = {
@@ -70,14 +71,20 @@ async function narrowResults(page: Page, table: BrowseSelectionTable) {
   await search.press('Enter')
 }
 
-async function goToRow(page: Page, number: number) {
-  await page.getByRole('button', { name: 'Go to row', exact: true }).click()
-  const jump = page.getByRole('dialog', { name: 'Go to row' })
-  await jump
-    .getByRole('spinbutton', { name: 'Row number' })
-    .fill(String(number))
-  await jump.getByRole('button', { name: 'Go to row', exact: true }).click()
-  await expect(row(page, number)).toBeVisible()
+async function expectNoPersistentControls(page: Page) {
+  await expect(
+    page.getByRole('button', { name: 'Go to row', exact: true }),
+  ).toHaveCount(0)
+  await expect(page.getByText(/^Rows \d[\d,]*[–-]\d/)).toHaveCount(0)
+  await expect(page.getByText(/^Tick a row, then Shift-click/)).toHaveCount(0)
+}
+
+async function expectIdleSelection(page: Page) {
+  await expectNoPersistentControls(page)
+  await expect(page.locator('.ds-selection-footer')).toHaveCount(0)
+  await expect(
+    page.getByRole('button', { name: 'Clear selection', exact: true }),
+  ).toHaveCount(0)
 }
 
 async function inspectSelection(
@@ -130,41 +137,37 @@ for (const table of BrowseSelectionTableSchema.options) {
     const anchor = row(page, 1)
     const end = row(page, 1001)
     await expect(anchor).toHaveAccessibleName(/range fixture/i)
+    await expect(
+      page.getByRole('button', { name: 'Select all matching', exact: true }),
+    ).toBeEnabled()
+    await expectIdleSelection(page)
+    const scroller = browseTableScroller(page)
+    const scrollHeight = () =>
+      scroller.evaluate((element) => element.clientHeight)
+    const idleHeight = await scrollHeight()
     if (isMobile) {
       await anchor.tap()
       await page
         .getByRole('button', { name: 'Select range', exact: true })
         .tap()
+      await expect(
+        page.getByText('Tap the last row of the range.', { exact: true }),
+      ).toBeVisible()
     } else {
       await anchor.click()
     }
     await expect(
-      page.getByRole('button', { name: 'Go to row', exact: true }),
-    ).toBeEnabled()
-    if (isMobile) {
-      const box = await anchor.boundingBox()
-      if (!box) throw new Error('The touch anchor must be visible')
-      const gestures = await page.context().newCDPSession(page)
-      try {
-        await gestures.send('Input.synthesizeScrollGesture', {
-          x: Math.round(box.x + box.width / 2),
-          y: Math.round(box.y + box.height / 2),
-          yDistance: -40_000,
-          speed: 40_000,
-          gestureSourceType: 'touch',
-          preventFling: true,
-        })
-      } finally {
-        await gestures.detach()
-      }
-    } else {
-      await anchor.hover()
-      await page.mouse.wheel(0, 100_000)
-    }
-    await expect(end).toBeVisible()
+      page.getByRole('button', { name: '1 selected', exact: true }),
+    ).toBeVisible()
+    await expectNoPersistentControls(page)
+    await expect.poll(scrollHeight).toBeLessThan(idleHeight)
+    await scrollToBrowseRow(page, 1001, isMobile)
     await expect(anchor).toHaveCount(0)
     if (isMobile) await end.tap()
     else await end.click({ modifiers: ['Shift'] })
+    await expect(
+      page.getByText('Tap the last row of the range.', { exact: true }),
+    ).toHaveCount(0)
     const expected = Array.from({ length: 1001 }, (_, i) => idAt(table, i))
     expect(await inspectSelection(page, 1001, resolved)).toEqual(expected)
 
@@ -181,7 +184,7 @@ for (const table of BrowseSelectionTableSchema.options) {
       await dialog.getByRole('button', { name: 'Close', exact: true }).click()
     }
 
-    await goToRow(page, 501)
+    await scrollToBrowseRow(page, 501, isMobile)
     if (isMobile) await row(page, 501).tap()
     else await row(page, 501).click()
     expect(await inspectSelection(page, 1000, resolved)).toEqual(
@@ -191,13 +194,15 @@ for (const table of BrowseSelectionTableSchema.options) {
     await page
       .getByRole('button', { name: 'Clear selection', exact: true })
       .click()
-    await goToRow(page, 1001)
+    await expectIdleSelection(page)
+    await expect.poll(scrollHeight).toBe(idleHeight)
+    await scrollToBrowseRow(page, 1001, isMobile)
     await end.click()
     if (isMobile)
       await page
         .getByRole('button', { name: 'Select range', exact: true })
         .tap()
-    await goToRow(page, 1)
+    await scrollToBrowseRow(page, 1, isMobile)
     await expect(end).toHaveCount(0)
     if (isMobile) await anchor.tap()
     else await anchor.click({ modifiers: ['Shift'] })
@@ -210,6 +215,7 @@ for (const table of BrowseSelectionTableSchema.options) {
     await expect(
       page.getByRole('button', { name: '1,001 selected', exact: true }),
     ).toHaveCount(0)
+    await expectIdleSelection(page)
     await anchor.click()
     await expect(
       page.getByRole('button', { name: '1 selected', exact: true }),
@@ -218,6 +224,7 @@ for (const table of BrowseSelectionTableSchema.options) {
     await expect(
       page.getByRole('button', { name: '1 selected', exact: true }),
     ).toHaveCount(0)
+    await expectIdleSelection(page)
   })
 }
 

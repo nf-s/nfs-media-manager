@@ -148,7 +148,6 @@ function useTableViewport(
 
   return {
     scroller,
-    goToRow: (index: number) => element?.scrollTo({ top: index * rowHeight }),
     viewportHeight: viewport.height,
     scrollTop,
     columns,
