@@ -312,7 +312,7 @@ describe('library query index coverage', () => {
     const facets = await listSubscriptionFacets({ q: 'Needle' })
     expect(facets.filter((facet) => facet.field === 'title')).toHaveLength(10)
     expect(facets.filter((facet) => facet.field === 'source')).toHaveLength(10)
-    const plan = await explainServiceQuery('values_for_field')
+    const plan = await explainServiceQuery('from subscription_item i')
     expectIndex(plan, 'subscription_item_title_search_idx')
     expectIndex(plan, 'subscription_source_title_search_idx')
   })

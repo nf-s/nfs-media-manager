@@ -417,8 +417,8 @@ const textValues: Record<z.infer<typeof SubscriptionTextFieldSchema>, SQL> = {
 const textArrays: Partial<
   Record<z.infer<typeof SubscriptionTextFieldSchema>, SQL>
 > = {
-  artist: sql`jsonb_array_elements_text(i.artists)`,
-  genre: sql`jsonb_array_elements_text(i.tags)`,
+  artist: sql`i.artists`,
+  genre: sql`i.tags`,
 }
 
 /**
@@ -1024,6 +1024,40 @@ const facetFields = (library: SubscriptionLibrary) =>
     (field) => field.type === 'text' && field.filterable,
   )
 
+type SubscriptionFacetField = {
+  key: z.infer<typeof SubscriptionTextFieldSchema>
+  patterns: string[]
+}
+
+function facetValuesWhere(value: SQL, { patterns }: SubscriptionFacetField) {
+  return and(
+    sql`${value} is not null and ${value} <> ''`,
+    ...patterns.map((pattern) => sql`${value} ilike ${pattern}`),
+  )
+}
+
+/** Group low-cardinality values together before emitting one row per field. */
+function scalarFacetCounts(fields: SubscriptionFacetField[], members: SQL) {
+  const columns = sql.join(
+    fields.map(({ key }) => sql.identifier(key)),
+    sql`, `,
+  )
+  const dimensions = fields.map(
+    ({ key }) => sql`${textValues[key]} as ${sql.identifier(key)}`,
+  )
+  const values = fields.map((field) => {
+    const value = sql`bucket.${sql.identifier(field.key)}`
+    return sql`select ${field.key}::text as field, ${value} as value
+        where ${facetValuesWhere(value, field)}`
+  })
+  return sql`select choice.field, min(choice.value) as value, sum(bucket.items)::int as count
+    from (select ${columns}, count(*) as items
+      from (select ${sql.join(dimensions, sql`, `)} ${members}) visible
+      group by ${columns}) bucket
+    cross join lateral (${sql.join(values, sql` union all `)}) choice
+    group by choice.field, lower(choice.value)`
+}
+
 async function queryFacets(query: SubscriptionFacetQuery) {
   const fields = facetFields(query.library)
   const limit = Math.min(
@@ -1031,55 +1065,75 @@ async function queryFacets(query: SubscriptionFacetQuery) {
     Math.max(1, Math.floor(1000 / fields.length)),
   )
   const words = (query.q ?? '').toLowerCase().split(/\s+/).filter(Boolean)
-  const queries = fields.map((field) => {
+  const facetInputs = fields.map((field): SubscriptionFacetField => {
     const key = SubscriptionTextFieldSchema.parse(field.key)
     // A word in the field's label, such as "channel", selects the field
     // instead of filtering its values.
-    const matches = words
-      .filter(
-        (word) =>
-          key === 'title' || !`${field.label}:`.toLowerCase().includes(word),
-      )
-      .map((word) => sql`value ilike ${`%${word.replace(/[\\%_]/g, '\\$&')}%`}`)
-    const search = matches.length ? sql`and ${and(...matches)}` : sql``
-    const mixGenres = key === 'genre' && query.library === 'mixes'
-    const values = mixGenres
-      ? sql`jsonb_array_elements_text(coalesce(fallback.tags, i.tags))`
-      : textArrays[key]
-    // Broad array facets deduplicate within each item, so their library-wide
-    // aggregate can count rows. Selective facets filter before deduplicating.
-    const arrayValues = values
-      ? matches.length
-        ? sql`cross join lateral ${values} item_values(value)`
-        : sql`cross join lateral (
-          select min(value) as value from ${values} raw(value) group by lower(value)
-        ) item_values`
-      : sql``
-    // Each scalar value already appears at most once per item.
-    const count =
-      values && matches.length ? sql`count(distinct id)` : sql`count(*)`
-    // Values differing only in case are one filter, as filters ignore case.
-    return sql`(select ${key}::text as field, min(value) as value,
-        ${count}::int as count
-      from (select i.id, ${textValues[key]} as value
-        from subscription_item i
-        join subscription_source s on s.id = i.source_id
-        ${
-          mixGenres
-            ? sql`left join (select id, jsonb_agg(name) as tags
-          from (${inheritedMixTags()}) inherited group by id) fallback on fallback.id = i.id`
-            : sql``
-        }
-        ${arrayValues}
-        where ${catalogScopeCondition(sql`i.id`, subscriptionItemMembership, query, 'subscription-item')}
-          and ${inSubscriptionLibrary(sql`i.type`, query.library)}) values_for_field
-      where value is not null and value <> '' ${search}
-      group by lower(value)
-      order by case when lower(value) = ${query.q?.toLowerCase() ?? ''} then 0 else 1 end,
-        count desc, min(value) asc
-      limit ${limit})`
+    return {
+      key,
+      patterns: words
+        .filter(
+          (word) =>
+            key === 'title' || !`${field.label}:`.toLowerCase().includes(word),
+        )
+        .map((word) => `%${word.replace(/[\\%_]/g, '\\$&')}%`),
+    }
   })
-  const result = await db.execute(sql.join(queries, sql` union all `))
+  const membership = sql`from subscription_item i
+    join subscription_source s on s.id = i.source_id`
+  const scope = sql`${catalogScopeCondition(sql`i.id`, subscriptionItemMembership, query, 'subscription-item')}
+    and ${inSubscriptionLibrary(sql`i.type`, query.library)}`
+  const order = sql`case when lower(value) = ${query.q?.toLowerCase() ?? ''} then 0 else 1 end,
+    count desc, value asc`
+  // For title and typed channel suggestions, let PostgreSQL match the
+  // indexed column before it joins and groups the visible items.
+  const readSeparately = ({ key, patterns }: SubscriptionFacetField) =>
+    key === 'title' || (key === 'source' && patterns.length > 0)
+  const scalar = scalarFacetCounts(
+    facetInputs.filter(
+      (field) => !textArrays[field.key] && !readSeparately(field),
+    ),
+    sql`${membership} where ${scope}`,
+  )
+  const limitField = (counts: SQL) =>
+    sql`(select field, value, count from (${counts}) counts order by ${order} limit ${limit})`
+  const queries = facetInputs.flatMap((field) => {
+    const { key } = field
+    if (readSeparately(field)) {
+      const value = textValues[key]
+      return [
+        limitField(sql`select ${key}::text as field, min(${value}) as value, count(*)::int as count
+        ${membership} where ${scope} and ${facetValuesWhere(value, field)}
+        group by lower(${value})`),
+      ]
+    }
+    const arrays = textArrays[key]
+    if (!arrays) return []
+    const mixGenres = key === 'genre' && query.library === 'mixes'
+    const tags = mixGenres ? sql`coalesce(fallback.tags, ${arrays})` : arrays
+    const fallback = mixGenres
+      ? sql`left join (select id, jsonb_agg(name) as tags
+        from (${inheritedMixTags()}) inherited group by id) fallback on fallback.id = i.id`
+      : sql``
+    // Items with identical arrays contribute the same values. Expand each
+    // array once and count the items behind it once per case-insensitive value.
+    return [
+      limitField(sql`select ${key}::text as field, min(item_values.value) as value,
+        sum(bucket.items)::int as count
+      from (select ${tags} as tags, count(*) as items
+        ${membership} ${fallback} where ${scope} and ${tags} <> '[]'::jsonb group by 1) bucket
+      cross join lateral (
+        select min(raw.value) as value from jsonb_array_elements_text(bucket.tags) raw(value)
+        where ${facetValuesWhere(sql`raw.value`, field)} group by lower(raw.value)
+      ) item_values
+      group by lower(item_values.value)`),
+    ]
+  })
+  const result = await db.execute(sql`select field, value, count from (
+      select *, row_number() over (partition by field order by ${order}) as position
+      from (${scalar}) counts
+    ) ranked where position <= ${limit}
+    union all ${sql.join(queries, sql` union all `)}`)
   return z.array(FacetRowSchema).parse(result.rows)
 }
 
