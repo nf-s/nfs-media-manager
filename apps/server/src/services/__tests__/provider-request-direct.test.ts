@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PgTable } from 'drizzle-orm/pg-core'
 import {
+  ProviderItemAmbiguousError,
   ProviderRequestError,
   type MediaProviderPlugin,
   type PluginRateLimit,
@@ -17,6 +18,7 @@ import {
   logSonosBlocked,
 } from '@/lib/sonos-request-log'
 import { sonosPlugin } from '@/plugins/builtin/sonos'
+import { soundchartsPlugin } from '@/plugins/builtin/soundcharts'
 import { providerRequestEvent, providerRequestState } from '@/schemas/db'
 
 const mocks = vi.hoisted(() => ({
@@ -629,6 +631,79 @@ describe('Sonos request logs', () => {
       loggedResult('oauth.refresh', { status: 429, outcome: 'http_error' }),
     ])
   })
+})
+
+describe('Soundcharts catalogue request limits', () => {
+  const recordingUrl =
+    'https://customer.api.soundcharts.com/api/v2.25/song/by-isrc/AAXYZ2600001'
+
+  it('refuses an exhausted local budget without sending a catalogue request', async () => {
+    state.requests = new Array<number>(12).fill(Date.now() - 1_000)
+    const request = createProviderRequest(soundchartsPlugin)
+    const result = await failure(request(recordingUrl))
+    expect(result).toMatchObject({
+      code: 'cooldown',
+      diagnostics: { source: 'local-budget' },
+    })
+    expect(mocks.fetch).not.toHaveBeenCalled()
+  })
+
+  it('halts outgoing catalogue requests after HTTP 401', async () => {
+    mocks.fetch.mockResolvedValueOnce(new Response(null, { status: 401 }))
+    const request = createProviderRequest(soundchartsPlugin)
+    const result = await failure(request(recordingUrl))
+    expect(result).toMatchObject({
+      code: 'access-denied',
+      diagnostics: { httpStatus: 401 },
+    })
+    expect(state.halted).toBe(true)
+  })
+
+  it('records HTTP 410 as conflicting recording evidence without counting a provider failure', async () => {
+    mocks.fetch.mockResolvedValueOnce(
+      Response.json(
+        { errors: [{ key: 'ambiguous', code: 410 }] },
+        { status: 410 },
+      ),
+    )
+    const request = createProviderRequest(soundchartsPlugin)
+    await expect(request(recordingUrl)).rejects.toBeInstanceOf(
+      ProviderItemAmbiguousError,
+    )
+    expect(state.failureCount).toBe(0)
+    expect(state.halted).toBe(false)
+    expect(state.cooldownUntil).toBeNull()
+  })
+
+  it.each([
+    ['0', true, 'Soundcharts catalogue quota exhausted (HTTP 429)'],
+    ['7', false, 'Provider rate limit reached (HTTP 429)'],
+  ])(
+    'classifies HTTP 429 with quota remaining %s',
+    async (remaining, quotaError, message) => {
+      mocks.fetch.mockResolvedValueOnce(
+        new Response(null, {
+          status: 429,
+          headers: { 'x-quota-remaining': remaining, 'retry-after': '900' },
+        }),
+      )
+      const request = createProviderRequest(soundchartsPlugin)
+      const url =
+        'https://customer.api.soundcharts.com/api/v2.20/playlist/example/tracks/latest'
+      const result = await failure(request(url))
+      expect(result).toMatchObject({
+        code: 'rate-limit',
+        message,
+        diagnostics: {
+          quotaError,
+          quotaHeaders: { 'x-quota-remaining': Number(remaining) },
+        },
+      })
+      expect(state.cooldownUntil?.getTime()).toBe(Date.now() + 900_000)
+      await failure(request(url))
+      expect(mocks.fetch).toHaveBeenCalledOnce()
+    },
+  )
 })
 
 describe('direct provider requests', () => {

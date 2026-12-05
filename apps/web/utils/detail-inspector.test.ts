@@ -71,6 +71,35 @@ test('Spotify search details retain the saved response identity in drawer and st
   }
 })
 
+test('public playlist links keep the seed and retain the ordinary playlist address', () => {
+  const workspace = new URLSearchParams({ q: 'Fixture' })
+  const track: DetailEntry = {
+    kind: 'track',
+    id: 'fixture-track',
+    view: 'tab=appearances',
+  }
+  const publicPlaylist: DetailEntry = {
+    kind: 'public-playlist',
+    id: 'fixture-list',
+    view: 'seedTrackId=fixture-track',
+  }
+  const inspector = detailEntryParams('/tracks', workspace, [
+    track,
+    publicPlaylist,
+  ])
+  assert.deepEqual(detailEntries('/tracks', inspector), [track, publicPlaylist])
+  const href = detailPageHref(
+    publicPlaylist,
+    new URLSearchParams(publicPlaylist.view),
+  )
+  assert.equal(href, '/playlists/public/fixture-list?seedTrackId=fixture-track')
+  assert.equal(isWorkspaceHref(href), true)
+  assert.equal(
+    detailPageHref({ kind: 'playlist', id: 'fixture-list' }),
+    '/playlists/fixture-list',
+  )
+})
+
 test('malformed Spotify search details do not reach the drawer resolver', () => {
   const target = spotifySearchDetailTarget({
     kind: 'artist',

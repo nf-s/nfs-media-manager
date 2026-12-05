@@ -56,7 +56,7 @@ export async function listTrackAppearances(
       select o.subject_id, o.details->>'version', false
       from subject s join catalog_observation o on o.media_item_id = s.media_item_id
       where o.target_kind = 'track' and o.subject_kind = 'playlist'
-        and o.operation = 'playlist-contents' and o.relationship_role = 'playlist_entry'
+        and o.provider = 'spotify' and o.operation = 'playlist-contents' and o.relationship_role = 'playlist_entry'
         and o.position is not null
     ), playlists as (
       select distinct p.id, p.name as title from playlist_candidates candidate
@@ -65,7 +65,7 @@ export async function listTrackAppearances(
         select details->>'version' as version, true as complete
         from catalog_observation
         where target_kind = 'playlist' and target_id = p.id
-          and operation = 'playlist-contents' and details->'complete' = 'true'::jsonb
+          and provider = 'spotify' and operation = 'playlist-contents' and details->'complete' = 'true'::jsonb
         order by observed_at desc, id desc limit 1
       ) latest on true
       where (candidate.legacy and latest.complete is null) or candidate.version = latest.version

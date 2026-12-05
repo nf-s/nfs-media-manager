@@ -1,0 +1,336 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  ProviderItemAmbiguousError,
+  type MediaPluginTestContext,
+} from '@repo/media-plugin-sdk'
+import {
+  fetchSoundchartsPlacements,
+  fetchSoundchartsRecording,
+  fetchSoundchartsSnapshot,
+  soundchartsPlugin,
+  soundchartsToken,
+} from '../soundcharts'
+
+const recordingId = '11111111-1111-c111-8111-111111111111'
+const playlistId = '22222222-2222-4222-8222-222222222222'
+const spotifyId = 'Abcdefghijklmnopqrst01'
+const appleId = 'pl.ab1234567890'
+const isrc = 'AAXYZ2600001'
+const token = 'fixture-token'
+const date = '2026-12-03T01:00:00+00:00'
+
+function respond(body: unknown) {
+  return vi
+    .fn<MediaPluginTestContext['request']>()
+    .mockResolvedValue(Response.json(body))
+}
+
+const playlist = {
+  uuid: playlistId,
+  name: 'Night Signals',
+  platform: 'spotify',
+  identifier: spotifyId,
+  latestTrackCount: 4,
+}
+const track = {
+  uuid: recordingId,
+  name: 'Reading Room (Evening Mix)',
+  creditName: 'Sample Artist',
+}
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('Soundcharts OAuth', () => {
+  it('coalesces concurrent exchanges and replaces cached tokens when credentials rotate', async () => {
+    const secrets = { clientId: 'test-client', clientSecret: 'test-secret' }
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          access_token: token,
+          token_type: 'bearer',
+          expires_in: 3600,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          access_token: 'second-fixture-token',
+          token_type: 'Bearer',
+          expires_in: 3600,
+        }),
+      )
+    vi.stubGlobal('fetch', fetch)
+    const gatedRequest = vi.fn<MediaPluginTestContext['request']>()
+    await Promise.all([
+      expect(soundchartsToken(secrets)).resolves.toBe(token),
+      soundchartsPlugin.testConnection?.({ secrets, request: gatedRequest }),
+    ])
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      'https://account.soundcharts.com/oauth/token',
+      {
+        method: 'POST',
+        redirect: 'error',
+        signal: expect.any(AbortSignal),
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Authorization: `Basic ${Buffer.from('test-client:test-secret').toString('base64')}`,
+        },
+        body: 'grant_type=client_credentials',
+      },
+    )
+    expect(gatedRequest).not.toHaveBeenCalled()
+    await expect(
+      soundchartsToken({ ...secrets, clientSecret: 'rotated-test-secret' }),
+    ).resolves.toBe('second-fixture-token')
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports unauthorized OAuth and 429 without including the returned body', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(
+          new Response('fixture-sensitive-error', { status: 401 }),
+        )
+        .mockResolvedValueOnce(
+          new Response('fixture-sensitive-error', {
+            status: 429,
+            headers: { 'Retry-After': '600' },
+          }),
+        ),
+    )
+    const secrets = {
+      clientId: 'denied-test-client',
+      clientSecret: 'test-secret',
+    }
+    await expect(soundchartsToken(secrets)).rejects.toMatchObject({
+      code: 'access-denied',
+      message: 'Soundcharts OAuth credentials were refused.',
+    })
+    await expect(soundchartsToken(secrets)).rejects.toMatchObject({
+      code: 'rate-limit',
+      message: 'Soundcharts OAuth is rate limited.',
+      retryAt: expect.any(Number),
+    })
+  })
+})
+
+describe('Soundcharts catalogue', () => {
+  it('prefers the exact Spotify recording and corroborates ISRC by version, artist and duration', async () => {
+    const object = { ...track, duration: 260, isrc: { value: isrc } }
+    const exact = respond({ object })
+    const seed = {
+      isrc,
+      title: track.name,
+      artists: [track.creditName],
+      durationSec: 260,
+    }
+    await expect(
+      fetchSoundchartsRecording(exact, token, { ...seed, spotifyId }),
+    ).resolves.toBe(recordingId)
+    expect(exact).toHaveBeenCalledWith(
+      new URL(
+        `https://customer.api.soundcharts.com/api/v2.25/song/by-platform/spotify/${spotifyId}`,
+      ),
+      {
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      },
+      { notFoundOn404: true },
+    )
+    const byIsrc = respond({ object })
+    await expect(
+      fetchSoundchartsRecording(byIsrc, token, { ...seed, spotifyId: null }),
+    ).resolves.toBe(recordingId)
+    expect(byIsrc.mock.calls[0]?.[0]).toEqual(
+      new URL(
+        `https://customer.api.soundcharts.com/api/v2.25/song/by-isrc/${isrc}`,
+      ),
+    )
+
+    const conflicts = [
+      { ...seed, title: 'Reading Room (Daytime Mix)' },
+      { ...seed, artists: ['A Different Artist'] },
+      { ...seed, durationSec: 270 },
+      { ...seed, isrc: 'AAXYZ2600002' },
+    ]
+    for (const conflict of conflicts)
+      await expect(
+        fetchSoundchartsRecording(respond({ object }), token, {
+          ...conflict,
+          spotifyId: null,
+        }),
+      ).rejects.toBeInstanceOf(ProviderItemAmbiguousError)
+  })
+
+  it('reads one page per platform and keeps the provider date and exact storefront', async () => {
+    const request = respond({
+      related: track,
+      items: [{ playlist, position: 2, positionDate: date }],
+      page: { offset: 40, limit: 20, total: 41 },
+    })
+    const spotify = await fetchSoundchartsPlacements(
+      request,
+      token,
+      recordingId,
+      'spotify',
+      40,
+    )
+    expect(spotify).toMatchObject({
+      total: 41,
+      nextOffset: null,
+      placements: [
+        {
+          providerPlaylistId: playlistId,
+          platformPlaylistId: spotifyId,
+          territory: null,
+          reportedPosition: 2,
+          reportedTrackCount: 4,
+          sourceObservedAt: new Date(date),
+        },
+      ],
+    })
+    expect(request.mock.calls[0]?.[0]).toEqual(
+      new URL(
+        `https://customer.api.soundcharts.com/api/v2.20/song/${recordingId}/playlist/current/spotify?currentOnly=1&type=curators_listeners&offset=40&limit=20`,
+      ),
+    )
+    const applePlaylist = {
+      ...playlist,
+      platform: 'apple-music',
+      countryCode: 'AU',
+      identifier: appleId,
+    }
+    const apple = respond({
+      related: track,
+      items: [{ playlist: applePlaylist }],
+      page: {
+        offset: 0,
+        limit: 1,
+        next: 'page-link-is-not-followed',
+        total: 3,
+      },
+    })
+    await expect(
+      fetchSoundchartsPlacements(apple, token, recordingId, 'apple-music', 0),
+    ).resolves.toMatchObject({
+      nextOffset: 1,
+      placements: [
+        {
+          platformPlaylistId: appleId,
+          territory: 'AU',
+          reportedPosition: null,
+        },
+      ],
+    })
+    expect(apple.mock.calls[0]?.[0]).toEqual(
+      new URL(
+        `https://customer.api.soundcharts.com/api/v2.20/song/${recordingId}/playlist/current/apple-music?currentOnly=1&type=all&countryCode=AU&offset=0&limit=20`,
+      ),
+    )
+    const wrongMarket = respond({
+      related: track,
+      items: [{ playlist: { ...applePlaylist, countryCode: 'US' } }],
+      page: { offset: 0, limit: 20, total: 1 },
+    })
+    await expect(
+      fetchSoundchartsPlacements(
+        wrongMarket,
+        token,
+        recordingId,
+        'apple-music',
+        0,
+      ),
+    ).rejects.toThrow('storefront')
+  })
+
+  it('distinguishes empty discovery from a malformed or truncated page', async () => {
+    await expect(
+      fetchSoundchartsPlacements(
+        respond({
+          related: track,
+          items: [],
+          page: { offset: 0, limit: 20, total: 0 },
+        }),
+        token,
+        recordingId,
+        'spotify',
+        0,
+      ),
+    ).resolves.toEqual({ total: 0, nextOffset: null, placements: [] })
+    await expect(
+      fetchSoundchartsPlacements(
+        respond({
+          related: track,
+          items: [],
+          page: { offset: 0, limit: 20, total: 1 },
+        }),
+        token,
+        recordingId,
+        'spotify',
+        0,
+      ),
+    ).rejects.toThrow('incomplete')
+  })
+
+  it('keeps ordered repeats and unresolved entries and uses the snapshot count', async () => {
+    const request = respond({
+      related: { playlist, date },
+      items: [
+        { position: 3, song: track },
+        { position: 1, song: track },
+        {
+          position: 2,
+          song: { name: 'Unidentified entry', creditName: 'Unknown' },
+        },
+      ],
+      page: { offset: 0, limit: 3, total: 3 },
+    })
+    const snapshot = await fetchSoundchartsSnapshot(
+      request,
+      token,
+      playlistId,
+      'spotify',
+    )
+    expect(snapshot).toMatchObject({
+      sourceObservedAt: new Date(date),
+      entries: [
+        { position: 1, recordingId },
+        { position: 2, recordingId: null, title: 'Unidentified entry' },
+        { position: 3, recordingId },
+      ],
+    })
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects incomplete snapshots and accepts complete empty snapshots', async () => {
+    const inquire = (body: unknown) =>
+      fetchSoundchartsSnapshot(respond(body), token, playlistId, 'spotify')
+    const related = { playlist, date }
+    const items = [{ position: 1, song: track }]
+    await expect(
+      inquire({ related, items, page: { offset: 0, total: 2 } }),
+    ).rejects.toThrow('incomplete')
+    await expect(
+      inquire({
+        related,
+        items,
+        page: { offset: 0, total: 1, next: 'unexpected-page' },
+      }),
+    ).rejects.toThrow('incomplete')
+    await expect(
+      inquire({
+        related,
+        items: [{ position: 2, song: null }],
+        page: { offset: 0, total: 1 },
+      }),
+    ).rejects.toThrow('incomplete')
+    await expect(
+      inquire({ related, items: [], page: { offset: 0, total: 0 } }),
+    ).resolves.toMatchObject({ entries: [] })
+  })
+})

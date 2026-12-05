@@ -29,6 +29,7 @@ import {
   playerParentTracks,
 } from './player-parent-fixtures'
 import { assertPreviewDatabase } from './preview-database'
+import { seedSoundcharts } from './soundcharts'
 import { wipePreviewTables } from './wipe'
 
 assertPreviewDatabase(env)
@@ -2975,6 +2976,10 @@ async function main() {
         })
         .onConflictDoNothing()
   }
+
+  const soundchartsSeed = standalone[2]
+  if (soundchartsSeed)
+    await seedSoundcharts(soundchartsSeed, USER_ID, at(MINUTE))
 
   // -------------------------------------------------- MusicBrainz series
   const series = [

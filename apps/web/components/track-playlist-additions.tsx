@@ -18,10 +18,12 @@ function MatchedTrack({
   trackId,
   onResolved,
   children,
+  more,
 }: {
   trackId: string
   onResolved: (id: string) => void
   children: ReactNode
+  more?: ReactNode
 }) {
   const { additions, additionList, playlists } = usePlaylistAdditions(
     'track',
@@ -38,7 +40,15 @@ function MatchedTrack({
     (playlists.data ?? []).map((playlist) => [playlist.id, playlist.name]),
   )
   return (
-    <Section title={TITLE} aside={adding.action}>
+    <Section
+      title={TITLE}
+      aside={
+        <>
+          {more}
+          {adding.action}
+        </>
+      }
+    >
       {children}
       {adding.notice}
       {additions.isError && (
@@ -76,14 +86,16 @@ export default function TrackAppearanceSection({
   track,
   onResolved,
   children,
+  more,
 }: {
   track: Pick<TrackListItem, 'id' | 'spotifyTrackId'>
   onResolved: (id: string) => void
   children: ReactNode
+  more?: ReactNode
 }) {
   if (!track.spotifyTrackId)
     return (
-      <Section title={TITLE}>
+      <Section title={TITLE} aside={more}>
         {children}
         <p className="ds-help">
           Match this track to Spotify to add it to a playlist.
@@ -91,7 +103,12 @@ export default function TrackAppearanceSection({
       </Section>
     )
   return (
-    <MatchedTrack key={track.id} trackId={track.id} onResolved={onResolved}>
+    <MatchedTrack
+      key={track.id}
+      trackId={track.id}
+      onResolved={onResolved}
+      more={more}
+    >
       {children}
     </MatchedTrack>
   )

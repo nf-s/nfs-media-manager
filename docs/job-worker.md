@@ -119,6 +119,14 @@ every dispatch. An exhausted request counts as one provider
 failure. Access denials, quota responses and writes retain their existing
 safeguards.
 
+## Soundcharts public playlists
+
+Track → Appears in reads current public playlist placements. Opening a public playlist reads its latest complete track list. These are separate Soundcharts jobs. The first placement request resolves the track from a verified recording identifier. Each platform page costs one catalogue request, and opening a playlist costs one more. A warm open uses the stored result for 24 hours. Concurrent opens share the active job. Further placement pages are fetched on demand.
+
+Configure the Client ID and Client secret in Providers → Soundcharts and set an hourly or daily request budget appropriate to the account. The worker also requires scraping to be enabled. The server exchanges the encrypted credentials for a short-lived OAuth token. The job's response history holds the catalogue evidence. [Soundcharts authentication](https://developers.soundcharts.com/api/authorization)
+
+Spotify placements cover current curator and listener playlists. Apple Music placements use the Australian storefront. A placement records the position Soundcharts reported at the time. A later complete snapshot shows the actual length and each occurrence of the selected recording. Unresolved tracks keep their source position and text. An incomplete refresh keeps the last complete list available. An individual track can be added to the library, and tracks with an eligible playback ID can be played or queued. [Placement endpoint](https://developers.soundcharts.com/api/reference/song/get-playlist-entries) · [Latest track list](https://developers.soundcharts.com/api/reference/playlist/get-tracklisting-latest)
+
 ## Hosted local worker delivery
 
 The [MusicBrainz lookup service](musicbrainz-local-database.md#hosted-lookups) is not the local worker. It answers lookups from the Mac's local MusicBrainz copy inside the hosted request, with no task, poll or review hold. The provider request gate does not apply to it: it sends nothing to a third party, and its own session cap protects the passes running on the same database.

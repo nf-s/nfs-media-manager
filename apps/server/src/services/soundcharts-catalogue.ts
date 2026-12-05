@@ -1,0 +1,627 @@
+import { and, desc, eq, or, sql } from 'drizzle-orm'
+import { z } from 'zod'
+import type {
+  SoundchartsPlacementPage,
+  SoundchartsPlatform,
+  SoundchartsPlaylist,
+} from '@repo/schemas/soundcharts'
+import { db } from '@/lib/db'
+import { ServerError } from '@/lib/error'
+import { createStableId } from '@/lib/media-utils'
+import { catalogMediaAlias, catalogObservation, scrapeJob } from '@/schemas/db'
+import { lockLibraryTrackWrites } from './album-library-tracks'
+import {
+  observeCatalogOccurrences,
+  resolveCatalogMediaId,
+  type CatalogOccurrence,
+  type CatalogOrigin,
+} from './catalog-discoveries'
+import {
+  observeSoundchartsPlaylists,
+  readSoundchartsSource,
+  resolvePlaylistAddress,
+  soundchartsProvider,
+  soundchartsSourceSchema,
+  type SoundchartsSource,
+} from './soundcharts-playlists'
+import {
+  observeSoundchartsRecordings,
+  persistSoundchartsSeed,
+  readSoundchartsRecordingId,
+  soundchartsEntrySchema,
+  type SoundchartsEntry,
+  type SoundchartsEvidence,
+} from './soundcharts-recordings'
+import { loadTracks } from './tracks'
+
+export {
+  getSoundchartsSeed,
+  persistSoundchartsSeed,
+} from './soundcharts-recordings'
+
+type Observation = typeof catalogObservation.$inferSelect
+type Reader = Pick<typeof db, 'select'>
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+type PlacementPage = Omit<
+  SoundchartsPlacementPage,
+  'configured' | 'job' | 'stale'
+> & { itemId: string; recordingId: string | null }
+type PlaylistResult = Omit<
+  SoundchartsPlaylist,
+  'configured' | 'job' | 'stale'
+> & { checkedAt: string | null }
+type Placement = NonNullable<SoundchartsPlaylist['placement']>
+
+const placementOperation = 'soundcharts-placement'
+const pageOperation = 'soundcharts-placement-page'
+const contentsOperation = 'playlist-contents'
+const completeRole = 'playlist_snapshot'
+const entryRole = 'playlist_entry'
+const snapshotPageSize = 100
+const VersionSchema = z.object({ version: z.string(), responseId: z.string() })
+const PlacementPageDetails = VersionSchema.extend({
+  nextOffset: z.number().int().nonnegative().nullable(),
+})
+const PlacementDetails = VersionSchema.extend(
+  soundchartsSourceSchema.shape,
+).extend({
+  reportedCount: z.number().int().nonnegative().nullable(),
+  sourceObservedAt: z.iso.datetime().nullish(),
+})
+const SnapshotDetails = VersionSchema.extend({
+  complete: z.literal(true),
+  total: z.number().int().nonnegative(),
+  sourceObservedAt: z.iso.datetime().nullable(),
+})
+const EntryDetails = soundchartsEntrySchema.extend({
+  trackId: z.string().nullable(),
+})
+
+type PlacementInput = {
+  providerPlaylistId: string
+  platformPlaylistId: string | null
+  title: string
+  curator: string | null
+  artworkUrl: string | null
+  sourceUrl: string | null
+  territory: string | null
+  reportedPosition: number | null
+  reportedTrackCount: number | null
+  sourceObservedAt?: Date
+}
+type PlacementPageInput = SoundchartsEvidence & {
+  itemId: string
+  recordingId: string | null
+  platform: SoundchartsPlatform
+  offset: number
+  total: number
+  nextOffset: number | null
+  lookupResponseId?: string
+  placements: PlacementInput[]
+}
+type SnapshotInput = SoundchartsEvidence & {
+  playlistId: string
+  sourceObservedAt?: Date
+  entries: SoundchartsEntry[]
+}
+
+function soundchartsObservation(operation: string) {
+  return and(
+    eq(catalogObservation.provider, soundchartsProvider),
+    eq(catalogObservation.operation, operation),
+  )
+}
+
+function generation(jobId: string) {
+  return sql`${catalogObservation.details}->>'version' = ${jobId}`
+}
+
+function origin(input: SoundchartsEvidence, operation: string): CatalogOrigin {
+  return {
+    provider: soundchartsProvider,
+    operation,
+    occurrenceKey: input.jobId,
+    observedAt: input.observedAt,
+    jobId: input.jobId,
+    responseId: input.responseId,
+  }
+}
+
+/** Make a cold job shareable as soon as its verified identity is published. */
+export async function bindSoundchartsPlacementJob(
+  jobId: string,
+  recordingId: string,
+  lookup?: Omit<SoundchartsEvidence, 'jobId'> & { itemId: string },
+) {
+  await db.transaction(async (tx) => {
+    if (lookup)
+      await persistSoundchartsSeed({ ...lookup, recordingId, jobId }, tx)
+    await tx
+      .update(scrapeJob)
+      .set({
+        options: sql`${scrapeJob.options} || ${JSON.stringify({ recordingId })}::jsonb`,
+      })
+      .where(eq(scrapeJob.id, jobId))
+  })
+}
+
+export async function getSoundchartsPlaylistSource(address: string) {
+  const playlistId = await resolvePlaylistAddress(db, address)
+  if (!playlistId) return null
+  const source = await readSoundchartsSource(db, playlistId)
+  return source
+    ? {
+        playlistId,
+        platform: source.platform,
+        providerPlaylistId: source.providerPlaylistId,
+        territory: source.storefront,
+      }
+    : null
+}
+
+export async function publishSoundchartsPlacements(
+  input: PlacementPageInput,
+  transaction?: Transaction,
+) {
+  const sources = input.placements.map((item) =>
+    soundchartsSourceSchema.parse({
+      providerPlaylistId: item.providerPlaylistId,
+      platform: input.platform,
+      platformPlaylistId: item.platformPlaylistId,
+      storefront: item.territory,
+      name: item.title,
+      curator: item.curator,
+      artworkUrl: item.artworkUrl,
+      sourceUrl: item.sourceUrl,
+    }),
+  )
+  const publish = async (tx: Transaction) => {
+    await lockLibraryTrackWrites(tx)
+    const itemId = await resolveCatalogMediaId(tx, input.itemId)
+    const [stored] = await tx
+      .select({ id: catalogObservation.id })
+      .from(catalogObservation)
+      .where(
+        and(
+          soundchartsObservation(pageOperation),
+          eq(catalogObservation.mediaItemId, itemId),
+          generation(input.jobId),
+        ),
+      )
+      .limit(1)
+    if (stored) return
+    if (input.recordingId && input.lookupResponseId)
+      await persistSoundchartsSeed(
+        {
+          ...input,
+          recordingId: input.recordingId,
+          responseId: input.lookupResponseId,
+        },
+        tx,
+      )
+    const details = {
+      version: input.jobId,
+      responseId: input.responseId,
+      recordingId: input.recordingId,
+    }
+    const sourceOrigin = origin(input, placementOperation)
+    const observed = await observeSoundchartsPlaylists(
+      tx,
+      sources,
+      sourceOrigin,
+    )
+    const placements = observed.flatMap(
+      ({ source, playlistId }, index): CatalogOccurrence[] => {
+        const placement = input.placements[index]
+        if (!placement) return []
+        return [
+          {
+            target: { kind: 'playlist', id: playlistId },
+            origin: {
+              ...sourceOrigin,
+              occurrenceKey: `${input.jobId}:${index}`,
+              subjectKind: 'track',
+              subjectId: itemId,
+              relationshipRole: 'playlist_placement',
+              page: input.offset,
+              position: placement.reportedPosition ?? undefined,
+              details: {
+                ...details,
+                ...source,
+                reportedCount: placement.reportedTrackCount,
+                row: index,
+                sourceObservedAt:
+                  placement.sourceObservedAt?.toISOString() ?? null,
+              },
+            },
+          },
+        ]
+      },
+    )
+    await observeCatalogOccurrences(tx, [
+      ...placements,
+      {
+        target: { kind: 'track', id: itemId },
+        origin: {
+          ...sourceOrigin,
+          operation: pageOperation,
+          subjectKind: 'track',
+          subjectId: itemId,
+          page: input.offset,
+          details: {
+            ...details,
+            platform: input.platform,
+            nextOffset: input.nextOffset,
+            total: input.total,
+          },
+        },
+      },
+    ])
+  }
+  await (transaction ? publish(transaction) : db.transaction(publish))
+}
+
+function completionMarker(playlistId: string) {
+  return and(
+    soundchartsObservation(contentsOperation),
+    eq(catalogObservation.targetKind, 'playlist'),
+    eq(catalogObservation.targetId, playlistId),
+    eq(catalogObservation.relationshipRole, completeRole),
+  )
+}
+
+/** Store a complete ordered snapshot as one transaction, including successful empty snapshots. */
+export async function publishSoundchartsSnapshot(
+  input: SnapshotInput,
+  transaction?: Transaction,
+) {
+  const entries = soundchartsEntrySchema
+    .array()
+    .max(10_000)
+    .parse(input.entries)
+  if (entries.some(({ position }, index) => position !== index + 1))
+    throw new Error('Soundcharts did not return a complete ordered playlist.')
+  const publish = async (tx: Transaction) => {
+    await lockLibraryTrackWrites(tx)
+    const playlistId = await resolvePlaylistAddress(tx, input.playlistId)
+    const source = playlistId
+      ? await readSoundchartsSource(tx, playlistId)
+      : null
+    if (!playlistId || !source)
+      throw new Error('Soundcharts playlist source is unavailable.')
+    const [stored] = await tx
+      .select({ id: catalogObservation.id })
+      .from(catalogObservation)
+      .where(and(completionMarker(playlistId), generation(input.jobId)))
+      .limit(1)
+    if (stored) return
+    const snapshotOrigin = {
+      ...origin(input, contentsOperation),
+      subjectKind: 'playlist',
+      subjectId: playlistId,
+    }
+    const linkedTracks = await observeSoundchartsRecordings(
+      tx,
+      source.platform,
+      entries,
+      snapshotOrigin,
+    )
+    const version = { version: input.jobId, responseId: input.responseId }
+    const observations = entries.flatMap(
+      (entry, index): CatalogOccurrence[] => {
+        const trackId = linkedTracks[index] ?? null
+        const entryOrigin = {
+          ...snapshotOrigin,
+          relationshipRole: entryRole,
+          position: entry.position,
+          details: { ...entry, ...version, trackId },
+        }
+        const occurrence = {
+          target: {
+            kind: 'playlist-entry',
+            id: createStableId(
+              'playlist-entry',
+              `${input.jobId}:${entry.position}`,
+            ),
+          },
+          origin: entryOrigin,
+        }
+        // The occurrence survives if a linked track is later merged or removed.
+        return trackId
+          ? [
+              occurrence,
+              {
+                target: { kind: 'track', id: trackId },
+                origin: entryOrigin,
+              },
+            ]
+          : [occurrence]
+      },
+    )
+    await observeCatalogOccurrences(tx, [
+      ...observations,
+      {
+        target: { kind: 'playlist', id: playlistId },
+        origin: {
+          ...snapshotOrigin,
+          relationshipRole: completeRole,
+          details: {
+            ...version,
+            total: entries.length,
+            complete: true,
+            sourceObservedAt: input.sourceObservedAt?.toISOString() ?? null,
+          },
+        },
+      },
+    ])
+  }
+  await (transaction ? publish(transaction) : db.transaction(publish))
+}
+
+const byGeneration = [
+  desc(catalogObservation.observedAt),
+  desc(catalogObservation.jobId),
+  desc(catalogObservation.id),
+]
+
+function playlistSource(
+  playlistId: string,
+  source: SoundchartsSource,
+): SoundchartsPlaylist['source'] {
+  return {
+    playlistId,
+    platform: source.platform,
+    storefront: source.storefront,
+    name: source.name,
+    curator: source.curator,
+    artworkUrl: source.artworkUrl,
+    sourceUrl: source.sourceUrl,
+  }
+}
+
+function placementResult(placement: Observation): Placement {
+  const detail = PlacementDetails.parse(placement.details)
+  return {
+    ...playlistSource(placement.targetId, detail),
+    position: placement.position,
+    reportedCount: detail.reportedCount,
+    observedAt: detail.sourceObservedAt ?? placement.observedAt.toISOString(),
+    jobId: placement.jobId ?? detail.version,
+    responseId: placement.responseId ?? detail.responseId,
+  }
+}
+
+export async function getSoundchartsPlacements(
+  id: string,
+  platform: SoundchartsPlatform,
+  offset: number,
+): Promise<PlacementPage> {
+  return db.transaction(
+    async (tx) => {
+      const itemId = await resolveCatalogMediaId(tx, id)
+      const recordingId = await readSoundchartsRecordingId(tx, itemId)
+      const [marker] = await tx
+        .select()
+        .from(catalogObservation)
+        .where(
+          and(
+            soundchartsObservation(pageOperation),
+            recordingId
+              ? sql`${catalogObservation.details}->>'recordingId' = ${recordingId}`
+              : eq(catalogObservation.mediaItemId, itemId),
+            eq(catalogObservation.page, offset),
+            sql`${catalogObservation.details}->>'platform' = ${platform}`,
+          ),
+        )
+        .orderBy(...byGeneration)
+        .limit(1)
+      if (!marker)
+        return {
+          itemId,
+          recordingId,
+          observedAt: null,
+          nextOffset: null,
+          items: [],
+        }
+      const detail = PlacementPageDetails.parse(marker.details)
+      const rows = marker.subjectId
+        ? await tx
+            .select()
+            .from(catalogObservation)
+            .where(
+              and(
+                soundchartsObservation(placementOperation),
+                eq(catalogObservation.subjectKind, 'track'),
+                eq(catalogObservation.subjectId, marker.subjectId),
+                generation(detail.version),
+              ),
+            )
+            .orderBy(sql`(${catalogObservation.details}->>'row')::int`)
+        : []
+      const items = new Map<string, Placement>()
+      for (const row of rows) {
+        const item = placementResult(row)
+        if (!items.has(item.playlistId)) items.set(item.playlistId, item)
+      }
+      return {
+        itemId,
+        recordingId,
+        observedAt: marker.observedAt.toISOString(),
+        nextOffset: detail.nextOffset,
+        items: [...items.values()],
+      }
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  )
+}
+
+async function readSeedPlacement(
+  reader: Reader,
+  playlistId: string,
+  seedId: string,
+  recordingId: string | null,
+) {
+  const aliases = reader
+    .select({ id: catalogMediaAlias.aliasId })
+    .from(catalogMediaAlias)
+    .where(eq(catalogMediaAlias.mediaItemId, seedId))
+  const [placement] = await reader
+    .select()
+    .from(catalogObservation)
+    .where(
+      and(
+        soundchartsObservation(placementOperation),
+        eq(catalogObservation.targetKind, 'playlist'),
+        eq(catalogObservation.targetId, playlistId),
+        eq(catalogObservation.subjectKind, 'track'),
+        recordingId
+          ? sql`${catalogObservation.details}->>'recordingId' = ${recordingId}`
+          : or(
+              eq(catalogObservation.subjectId, seedId),
+              sql`${catalogObservation.subjectId} in (${aliases})`,
+            ),
+      ),
+    )
+    .orderBy(...byGeneration)
+    .limit(1)
+  return placement ? placementResult(placement) : null
+}
+
+export async function getSoundchartsPlaylist(
+  address: string,
+  seedTrackId: string | undefined,
+  offset = 0,
+  version?: string,
+): Promise<PlaylistResult | null> {
+  return db.transaction(
+    async (tx) => {
+      const playlistId = await resolvePlaylistAddress(tx, address)
+      if (!playlistId) return null
+      const storedSource = await readSoundchartsSource(tx, playlistId)
+      if (!storedSource) return null
+      const source = playlistSource(playlistId, storedSource)
+      const seedId = seedTrackId
+        ? await resolveCatalogMediaId(tx, seedTrackId)
+        : null
+      const seedRecordingId = seedId
+        ? await readSoundchartsRecordingId(tx, seedId)
+        : null
+      const placement = seedId
+        ? await readSeedPlacement(tx, playlistId, seedId, seedRecordingId)
+        : null
+      const [marker] = await tx
+        .select()
+        .from(catalogObservation)
+        .where(
+          and(
+            completionMarker(playlistId),
+            version ? generation(version) : undefined,
+          ),
+        )
+        .orderBy(...byGeneration)
+        .limit(1)
+      if (!marker) {
+        if (version)
+          throw new ServerError({
+            statusCode: 404,
+            message: 'Playlist snapshot not found',
+          })
+        return { source, placement, snapshot: null, checkedAt: null }
+      }
+      const details = SnapshotDetails.parse(marker.details)
+      const entryFilter = and(
+        soundchartsObservation(contentsOperation),
+        eq(catalogObservation.targetKind, 'playlist-entry'),
+        eq(catalogObservation.subjectKind, 'playlist'),
+        eq(catalogObservation.subjectId, playlistId),
+        generation(details.version),
+      )
+      const aliasJoin = sql`${catalogMediaAlias.aliasId} = ${catalogObservation.details}->>'trackId'`
+      const trackId = sql<
+        string | null
+      >`coalesce(${catalogMediaAlias.mediaItemId}, ${catalogObservation.details}->>'trackId')`
+      const rows = await tx
+        .select({
+          details: catalogObservation.details,
+          trackId,
+        })
+        .from(catalogObservation)
+        .leftJoin(catalogMediaAlias, aliasJoin)
+        .where(entryFilter)
+        .orderBy(catalogObservation.position)
+        .limit(snapshotPageSize)
+        .offset(offset)
+      const ordered = rows.map((row) => ({
+        entry: EntryDetails.parse(row.details),
+        id: row.trackId,
+      }))
+      const ids = [...new Set(ordered.flatMap(({ id }) => id ?? []))]
+      const tracks = await loadTracks(ids, undefined, tx)
+      const byId = new Map(tracks.map((track) => [track.id, track]))
+      const recordingId = sql`${catalogObservation.details}->>'recordingId'`
+      const seedPositions = seedId
+        ? (
+            await tx
+              .select({ position: catalogObservation.position })
+              .from(catalogObservation)
+              .leftJoin(catalogMediaAlias, aliasJoin)
+              .where(
+                and(
+                  entryFilter,
+                  seedRecordingId
+                    ? or(
+                        sql`${recordingId} = ${seedRecordingId}`,
+                        sql`${recordingId} is null and ${trackId} = ${seedId}`,
+                      )
+                    : sql`${trackId} = ${seedId}`,
+                ),
+              )
+              .orderBy(catalogObservation.position)
+          ).flatMap(({ position }) => position ?? [])
+        : []
+      return {
+        source,
+        placement,
+        checkedAt: marker.observedAt.toISOString(),
+        snapshot: {
+          observedAt:
+            details.sourceObservedAt ?? marker.observedAt.toISOString(),
+          jobId: marker.jobId ?? details.version,
+          responseId: marker.responseId ?? details.responseId,
+          seedPositions,
+          total: details.total,
+          nextOffset:
+            offset + snapshotPageSize < details.total
+              ? offset + snapshotPageSize
+              : null,
+          entries: ordered.map(({ entry, id }) => {
+            const track = id ? byId.get(id) : undefined
+            return {
+              position: entry.position,
+              title: entry.title,
+              artist: entry.artist,
+              track: track
+                ? {
+                    id: track.id,
+                    title: track.title,
+                    album: track.album,
+                    albumName: track.albumName,
+                    artworkUrl: track.artworkUrl ?? entry.artworkUrl,
+                    durationSec: track.durationSec ?? entry.durationSec,
+                    spotifyTrackId: track.spotifyTrackId,
+                    playbackSpotifyTrackId: track.playbackSpotifyTrackId,
+                    inLibrary: track.inLibrary === true,
+                    artists:
+                      track.artists.length || !entry.artist
+                        ? track.artists
+                        : [entry.artist],
+                  }
+                : null,
+            }
+          }),
+        },
+      }
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  )
+}

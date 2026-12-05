@@ -24,6 +24,7 @@ import {
 import MediaDetail from './media-detail'
 import TrackDetail from './track-detail'
 import PlaylistDetail from './playlist-detail'
+import { PublicPlaylistDetail } from './public-playlist-detail'
 import { LibraryPlaylistDetail } from './library-playlist-detail'
 import { CollectionEntries } from './collection-detail'
 import { MusicBrainzSeriesAlbumDetail } from './musicbrainz-series-album-detail'
@@ -77,6 +78,7 @@ const labels = {
   film: 'Film details',
   track: 'Track details',
   playlist: 'Playlist details',
+  'public-playlist': 'Public playlist details',
   'library-playlist': 'Playlist details',
   subscription: 'Subscription details',
   mix: 'Mix details',
@@ -373,6 +375,8 @@ function InspectorContent({
         tag && <TagDetail id={tag.id} mediaType={tag.mediaType} />
       ) : target.kind === 'playlist' ? (
         <PlaylistInspectorContent id={target.id} {...options.playlist} />
+      ) : target.kind === 'public-playlist' ? (
+        <PublicPlaylistDetail id={target.id} />
       ) : target.kind === 'library-playlist' ? (
         <LibraryPlaylistDetail id={target.id} />
       ) : target.kind === 'collection' ? (

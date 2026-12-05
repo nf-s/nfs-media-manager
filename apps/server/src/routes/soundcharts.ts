@@ -1,0 +1,157 @@
+import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
+import { z } from 'zod'
+import { JobSchema } from '@repo/schemas/job'
+import {
+  SoundchartsIdSchema,
+  SoundchartsFetchQuerySchema,
+  SoundchartsPlacementPageSchema,
+  SoundchartsPlacementsQuerySchema,
+  SoundchartsPlaylistSchema,
+  SoundchartsSnapshotQuerySchema,
+} from '@repo/schemas/soundcharts'
+import {
+  createOpenAPIApp,
+  createResponseSchema,
+  jsonErrorResponse,
+  validationErrorResponse,
+  type AppEnv,
+} from '@/lib/openapi'
+import { generateJsonResponse } from '@/lib/response'
+import { authMiddleware, requireOwnerUser } from '@/middlewares/auth'
+import {
+  fetchPublicPlaylist,
+  fetchPublicPlaylistPlacements,
+  readPublicPlaylist,
+  readPublicPlaylistPlacements,
+} from '@/services/soundcharts'
+
+const track = z.object({ itemId: SoundchartsIdSchema })
+const playlist = z.object({ playlistId: SoundchartsIdSchema })
+const placements = '/tracks/{itemId}/placements'
+const snapshot = '/playlists/{playlistId}/snapshot'
+const auth = authMiddleware()
+const fetchResponses = {
+  200: {
+    description: 'Playlist discovery job',
+    content: {
+      'application/json': { schema: createResponseSchema(JobSchema) },
+    },
+  },
+  401: jsonErrorResponse('Unauthorized'),
+  404: jsonErrorResponse('Item not found'),
+  422: validationErrorResponse,
+  429: jsonErrorResponse('Soundcharts request limit reached'),
+}
+const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: placements,
+    middleware: [auth],
+    request: { params: track, query: SoundchartsPlacementsQuerySchema },
+    responses: {
+      200: {
+        description: 'Cached public playlist placements',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SoundchartsPlacementPageSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Track not found'),
+    },
+  }),
+  async (c) => {
+    const { platform, offset } = c.req.valid('query')
+    return generateJsonResponse(
+      c,
+      await readPublicPlaylistPlacements(
+        c.req.valid('param').itemId,
+        platform,
+        offset,
+      ),
+      200,
+    )
+  },
+)
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: placements,
+    middleware: [auth],
+    request: {
+      params: track,
+      query: SoundchartsPlacementsQuerySchema.extend(
+        SoundchartsFetchQuerySchema.shape,
+      ),
+    },
+    responses: fetchResponses,
+  }),
+  async (c) => {
+    const { platform, offset, refresh } = c.req.valid('query')
+    return generateJsonResponse(
+      c,
+      await fetchPublicPlaylistPlacements(
+        c.req.valid('param').itemId,
+        platform,
+        offset,
+        requireOwnerUser(c).id,
+        refresh === 'true',
+      ),
+      200,
+    )
+  },
+)
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: snapshot,
+    middleware: [auth],
+    request: { params: playlist, query: SoundchartsSnapshotQuerySchema },
+    responses: {
+      200: {
+        description: 'Latest complete public playlist snapshot',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SoundchartsPlaylistSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Playlist not found'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await readPublicPlaylist(
+        c.req.valid('param').playlistId,
+        c.req.valid('query').seedTrackId,
+        c.req.valid('query').offset,
+        c.req.valid('query').version,
+      ),
+      200,
+    ),
+)
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: snapshot,
+    middleware: [auth],
+    request: { params: playlist, query: SoundchartsFetchQuerySchema },
+    responses: fetchResponses,
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await fetchPublicPlaylist(
+        c.req.valid('param').playlistId,
+        requireOwnerUser(c).id,
+        c.req.valid('query').refresh === 'true',
+      ),
+      200,
+    ),
+)
+
+export default app

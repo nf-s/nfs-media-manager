@@ -8,6 +8,7 @@ import { lastfmPlugin } from '@/plugins/builtin/lastfm'
 import { discogsPlugin } from '@/plugins/builtin/discogs'
 import { serplyPlugin } from '@/plugins/builtin/serply'
 import { tidalPlugin } from '@/plugins/builtin/tidal'
+import { soundchartsPlugin } from '@/plugins/builtin/soundcharts'
 import { sonovaultPlugin } from '@/plugins/builtin/sonovault'
 import { youtubePlugin } from '@/plugins/builtin/youtube'
 import { sonosPlugin } from '@/plugins/builtin/sonos'
@@ -27,6 +28,7 @@ const builtinScrapePlugins = [
   discogsPlugin,
   serplyPlugin,
   tidalPlugin,
+  soundchartsPlugin,
   sonovaultPlugin,
   youtubePlugin,
   sonosPlugin,

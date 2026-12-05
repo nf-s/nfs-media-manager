@@ -266,7 +266,7 @@ test('unmatched Last.fm tracks show recorded metadata, listening and an actionab
   const tabs = [...html.matchAll(/role="tab"[^>]*>([^<]+)</g)].map(
     (match) => match[1],
   )
-  assert.deepEqual(tabs, ['Overview', 'Similar', 'Sources'])
+  assert.deepEqual(tabs, ['Overview', 'Appears in', 'Similar', 'Sources'])
   assert.match(html, /<h3>Listening<\/h3>/)
   assert.match(html, /<h3>Appears in<\/h3>/)
   assert.doesNotMatch(html, /<h3>Discoveries<\/h3>/)

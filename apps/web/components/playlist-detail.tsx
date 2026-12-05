@@ -124,6 +124,7 @@ import {
 } from './track-entries-table'
 import { useConfig } from './providers'
 import { ProviderSources } from './provider-sources'
+import { PublicPlaylistDetail } from './public-playlist-detail'
 import { CatalogDiscoveries, CatalogLibraryAction } from './catalog-detail'
 import { jobButtonFeedback, useJobBatchFeedback } from './job-button-feedback'
 import { useNestedMediaView } from './nested-media-view'
@@ -1184,6 +1185,7 @@ export default function PlaylistDetailView({
       />
     )
   const playlist = summary.data
+  if (playlist.publicSnapshot) return <PublicPlaylistDetail id={playlist.id} />
   return (
     <article className="dtl-detail">
       {summary.isRefetchError && (

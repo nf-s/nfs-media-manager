@@ -2,6 +2,7 @@
 
 import { ReadButton } from '@/components/read-button'
 import { useQuery } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
 import { Disc3, ListMusic, Music2 } from 'lucide-react'
 import { TrackAppearancesSchema } from '@repo/schemas/catalog'
 import type { TrackDetail } from '@repo/schemas/tracks'
@@ -32,10 +33,14 @@ export default function TrackAppearances({
   item,
   albumAddition,
   onResolved,
+  more,
+  publicPreview,
 }: {
   item: TrackDetail
   albumAddition: ReturnType<typeof useTrackAlbumAddition>
   onResolved: (id: string) => void
+  more?: ReactNode
+  publicPreview: { pending: boolean; rows: ReactNode }
 }) {
   const { apiBaseUrl } = useConfig()
   const query = useQuery({
@@ -83,7 +88,7 @@ export default function TrackAppearances({
     )
   return (
     <>
-      <TrackAppearanceSection track={item} onResolved={onResolved}>
+      <TrackAppearanceSection track={item} onResolved={onResolved} more={more}>
         {albumAddition.exactId && recordedRelease}
         {(rows.length > 0 || playlists.length > 0) && (
           <List compact>
@@ -126,7 +131,9 @@ export default function TrackAppearances({
             <LibraryPlaylistMembershipRows playlists={playlists} />
           </List>
         )}
-        {(query.isPending || memberships.isPending) && <Skeleton />}
+        {(query.isPending ||
+          memberships.isPending ||
+          (publicPreview.pending && !publicPreview.rows)) && <Skeleton />}
         {memberships.isError && (
           <MembershipsError retry={() => memberships.refetch()} />
         )}
@@ -134,9 +141,12 @@ export default function TrackAppearances({
           memberships.isSuccess &&
           rows.length === 0 &&
           playlists.length === 0 &&
+          !publicPreview.pending &&
+          !publicPreview.rows &&
           !(recordedRelease && albumAddition.exactId) && (
             <p className="ds-help">No known appearances.</p>
           )}
+        {publicPreview.rows}
         {query.isError && (
           <Notice
             tone="danger"

@@ -77,6 +77,7 @@ import {
 } from './track-facts'
 import { getPlaylistSummary, playlistAlbumMembers } from './playlist-directory'
 import { setPlaylistSyncSchedule } from './spotify-playlist-sync'
+import { readSoundchartsSource } from './soundcharts-playlists'
 
 /** The visible tags in Browse of the returned page's tracks, read once (TTAG-14). */
 export function trackTagsForItems(ids: SQL) {
@@ -712,7 +713,7 @@ function playlistEntriesQuery(
     with latest as (
       select details->>'version' as version from catalog_observation
       where target_kind = 'playlist' and target_id = ${id}
-        and operation = 'playlist-contents' and details->'complete' = 'true'::jsonb
+        and provider = 'spotify' and operation = 'playlist-contents' and details->'complete' = 'true'::jsonb
       order by observed_at desc, id desc limit 1
     )
     select stored_entry.playlist_id, stored_entry.media_item_id, stored_entry.position, stored_entry.added_at
@@ -725,7 +726,7 @@ function playlistEntriesQuery(
       (o.details->>'addedAt')::timestamptz at time zone 'UTC'
     from latest join catalog_observation o on o.details->>'version' = latest.version
     where o.subject_kind = 'playlist' and o.subject_id = ${id}
-      and o.operation = 'playlist-contents' and o.target_kind = 'track'
+      and o.provider = 'spotify' and o.operation = 'playlist-contents' and o.target_kind = 'track'
       and o.relationship_role = 'playlist_entry' and o.position is not null
   ) pi
     join media_item mi on mi.id = pi.media_item_id
@@ -863,6 +864,10 @@ export async function getPlaylistDetail(
   )
   return PlaylistDetailSchema.parse({
     ...summary,
+    ...(summary.inLibrary === false &&
+    (await readSoundchartsSource(db, summary.id))
+      ? { publicSnapshot: true }
+      : {}),
     items: {
       page: query.page,
       size: query.size,

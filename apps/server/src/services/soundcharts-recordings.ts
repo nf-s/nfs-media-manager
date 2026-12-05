@@ -1,0 +1,488 @@
+import { and, eq, inArray, sql } from 'drizzle-orm'
+import { z } from 'zod'
+import type { SoundchartsPlatform } from '@repo/schemas/soundcharts'
+import { db } from '@/lib/db'
+import { ServerError } from '@/lib/error'
+import { validIsrc, validIsrcSql } from '@/lib/isrc'
+import { SpotifyIdSchema } from '@/lib/spotify-api'
+import {
+  catalogMediaAlias,
+  libraryTrack,
+  mediaItem,
+  providerReference,
+} from '@/schemas/db'
+import {
+  lockLibraryTrackWrites,
+  removeOrphanTracks,
+} from './album-library-tracks'
+import {
+  catalogReferenceValues,
+  newCatalogMediaId,
+  observeCatalogOccurrence,
+  resolveCatalogMediaId,
+  resolveCatalogReferences,
+  setCatalogMediaAlias,
+  writeOutsideCatalogMedia,
+  type CatalogMedia,
+  type CatalogOrigin,
+} from './catalog-discoveries'
+import { readKeptSeparate } from './keep-separate-effects'
+import {
+  soundchartsProvider,
+  soundchartsProviderId,
+} from './soundcharts-playlists'
+import { creditedArtists } from './tracks'
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+type Reader = Pick<typeof db, 'select'>
+export type SoundchartsEvidence = {
+  observedAt: Date
+  jobId: string
+  responseId: string
+}
+
+export const soundchartsEntrySchema = z.object({
+  position: z.number().int().positive(),
+  recordingId: soundchartsProviderId.nullable(),
+  title: z.string().nullable(),
+  artist: z.string().nullable(),
+  artworkUrl: z.string().url().nullable(),
+  durationSec: z.number().int().nonnegative().nullable(),
+  platformTrackId: z.string().nullish(),
+  isrc: z.string().nullish(),
+})
+export type SoundchartsEntry = z.infer<typeof soundchartsEntrySchema>
+const recordingRef = { provider: soundchartsProvider, referenceType: 'track' }
+const validReference = sql`${providerReference.metadata}->>'verified' is distinct from 'false'
+  and ${providerReference.metadata}->>'rejected' is distinct from 'true'
+  and ${providerReference.metadata}->>'superseded' is distinct from 'true'`
+
+/** Library merges can leave the reference at its old address. Count distinct surviving tracks. */
+async function resolveSoundchartsReferences(
+  tx: Transaction,
+  recordings: CatalogMedia[],
+) {
+  const matches = await resolveCatalogReferences(tx, recordings)
+  const ids = [
+    ...new Set(
+      [...matches.values()].flatMap(({ references, blocked }) => [
+        ...references,
+        ...blocked,
+      ]),
+    ),
+  ]
+  if (!ids.length) return matches
+  const aliases = await tx
+    .select()
+    .from(catalogMediaAlias)
+    .where(sql`${catalogMediaAlias.aliasId} = any(${sql.param(ids)}::text[])`)
+  const byAlias = new Map(
+    aliases.map(({ aliasId, mediaItemId }) => [aliasId, mediaItemId]),
+  )
+  for (const match of matches.values()) {
+    match.blocked = new Set(
+      [...match.blocked].map((id) => byAlias.get(id) ?? id),
+    )
+    match.references = new Set(
+      [...match.references]
+        .map((id) => byAlias.get(id) ?? id)
+        .filter((id) => !match.blocked.has(id)),
+    )
+  }
+  return matches
+}
+
+export async function readSoundchartsRecordingId(
+  reader: Reader,
+  itemId: string,
+) {
+  const aliases = reader
+    .select({ id: catalogMediaAlias.aliasId })
+    .from(catalogMediaAlias)
+    .where(eq(catalogMediaAlias.mediaItemId, itemId))
+  const rows = await reader
+    .select({ id: providerReference.externalId })
+    .from(providerReference)
+    .where(
+      and(
+        sql`(${providerReference.mediaItemId} = ${itemId} or ${providerReference.mediaItemId} in (${aliases}))`,
+        eq(providerReference.provider, recordingRef.provider),
+        eq(providerReference.referenceType, recordingRef.referenceType),
+      ),
+    )
+    .groupBy(providerReference.externalId)
+    .having(sql`bool_and(${validReference})`)
+    .limit(2)
+  return rows.length === 1
+    ? (soundchartsProviderId.safeParse(rows[0]?.id).data ?? null)
+    : null
+}
+
+const SeedSchema = z.object({
+  itemId: z.string(),
+  title: z.string(),
+  artists: z.array(z.object({ name: z.string() })),
+  durationSec: z.number().nullable(),
+  spotifyId: z.string().nullable(),
+  primaryIsrc: z.string().nullable(),
+  codes: z.array(z.string()),
+})
+
+export async function getSoundchartsSeed(id: string) {
+  const itemId = await resolveCatalogMediaId(db, id)
+  const result = await db.execute(sql`
+    select m.id as "itemId", m.title, ${creditedArtists(sql`m.id`, 'artist')} as artists,
+      lt.duration_sec as "durationSec", case when not exists (
+        select 1 from provider_reference where media_item_id = m.id and provider = 'spotify'
+          and reference_type in ('track', 'spotify-track', 'spotify_track', 'spotify')
+          and external_id = lt.spotify_track_id and not (${validReference})
+      ) then lt.spotify_track_id end as "spotifyId", case when not exists (
+        select 1 from provider_reference where media_item_id = m.id and reference_type = 'isrc'
+          and external_id = ${validIsrcSql(sql`lt.isrc`)} and not (${validReference})
+      ) then lt.isrc end as "primaryIsrc", array(
+        select distinct external_id from provider_reference where media_item_id = m.id
+          and reference_type = 'isrc' and ${validReference}
+      ) as codes
+    from media_item m join library_track lt on lt.media_item_id = m.id
+    where m.id = ${itemId} and m.media_type = 'track'
+  `)
+  if (!result.rows[0])
+    throw new ServerError({ statusCode: 404, message: 'Track not found' })
+  const seed = SeedSchema.parse(result.rows[0])
+  const isrcs = [
+    ...new Set(seed.codes.map(validIsrc).filter((code) => code !== null)),
+  ]
+  const primary = validIsrc(seed.primaryIsrc)
+  return {
+    itemId,
+    title: seed.title,
+    durationSec: seed.durationSec,
+    artists: seed.artists.map(({ name }) => name),
+    spotifyId: SpotifyIdSchema.safeParse(seed.spotifyId).data ?? null,
+    isrc:
+      isrcs.length === 1 && (!primary || primary === isrcs[0])
+        ? (isrcs[0] ?? null)
+        : isrcs.length === 0
+          ? primary
+          : null,
+    recordingId: await readSoundchartsRecordingId(db, itemId),
+  }
+}
+
+export async function persistSoundchartsSeed(
+  input: SoundchartsEvidence & { itemId: string; recordingId: string },
+  transaction?: Transaction,
+) {
+  const persist = async (tx: Transaction) => {
+    await lockLibraryTrackWrites(tx)
+    const id = await resolveCatalogMediaId(tx, input.itemId)
+    const externalId = soundchartsProviderId.parse(input.recordingId)
+    const recording: CatalogMedia = {
+      ...recordingRef,
+      kind: 'track',
+      title: '',
+      externalId,
+      referenceMetadata: {
+        source: 'soundcharts-recording',
+        jobId: input.jobId,
+        responseId: input.responseId,
+      },
+    }
+    const origin = {
+      provider: soundchartsProvider,
+      operation: 'soundcharts-recording',
+      occurrenceKey: externalId,
+      observedAt: input.observedAt,
+      jobId: input.jobId,
+      responseId: input.responseId,
+    }
+    const reference = catalogReferenceValues(id, recording)
+    if (reference)
+      await tx.insert(providerReference).values(reference).onConflictDoNothing()
+    const shadowId = await reconcileSoundchartsShadow(
+      tx,
+      id,
+      externalId,
+      recording,
+      origin,
+    )
+    await observeCatalogOccurrence(
+      tx,
+      { kind: 'track', id },
+      {
+        ...origin,
+        details: { recordingId: externalId, ...(shadowId ? { shadowId } : {}) },
+      },
+    )
+  }
+  await (transaction ? persist(transaction) : db.transaction(persist))
+}
+
+async function reconcileSoundchartsShadow(
+  tx: Transaction,
+  targetId: string,
+  recordingId: string,
+  recording: CatalogMedia,
+  origin: CatalogOrigin,
+) {
+  const shadowId = newCatalogMediaId(recording, origin)
+  if (shadowId === targetId) return
+  // Only the provisional row created from this exact UUID can become an alias.
+  const { rows } = await tx.execute(sql`
+    select 1
+    from media_item shadow join library_track lt on lt.media_item_id = shadow.id
+    join media_item target on target.id = ${targetId} and target.media_type = 'track' and target.in_library
+    where shadow.id = ${shadowId} and shadow.media_type = 'track'
+      and shadow.source_label = ${soundchartsProvider} and not shadow.in_library
+      and lt.spotify_track_id is null and lt.album_media_item_id is null and lt.version_group_id is null
+      and not exists (select 1 from catalog_media_alias a where a.alias_id = shadow.id or a.media_item_id = shadow.id)
+      and not exists (select 1 from provider_reference_override r where r.media_item_id = shadow.id)
+      and not exists (
+        select 1 from provider_reference where media_item_id = shadow.id
+          and not (provider = ${soundchartsProvider} and reference_type = 'track' and external_id = ${recordingId} and ${validReference})
+      )
+  `)
+  if (!rows.length) return
+  if ((await readSoundchartsRecordingId(tx, targetId)) !== recordingId) return
+  const match = (await resolveSoundchartsReferences(tx, [recording])).get(
+    recordingId,
+  )
+  if (
+    match?.references.size !== 2 ||
+    !match.references.has(shadowId) ||
+    !match.references.has(targetId)
+  )
+    return
+  if (
+    (await readKeptSeparate(tx, 'track', [shadowId], { others: true })).length
+  )
+    return
+  await setCatalogMediaAlias(tx, shadowId, targetId)
+  await removeOrphanTracks(tx, [shadowId])
+  return shadowId
+}
+
+function nativeTrackId(entry: SoundchartsEntry, platform: SoundchartsPlatform) {
+  return platform === 'spotify'
+    ? (SpotifyIdSchema.safeParse(entry.platformTrackId).data ?? null)
+    : entry.platformTrackId && /^\d+$/.test(entry.platformTrackId)
+      ? entry.platformTrackId
+      : null
+}
+
+const IsrcMatchSchema = z.object({
+  id: z.string(),
+  isrc: z.string(),
+  title: z.string(),
+  duration: z.number().nullable(),
+  artists: z.array(z.object({ name: z.string() })),
+})
+type IsrcMatch = z.infer<typeof IsrcMatchSchema>
+
+async function loadIsrcMatches(tx: Transaction, entries: SoundchartsEntry[]) {
+  const codes = [
+    ...new Set(entries.flatMap((entry) => validIsrc(entry.isrc) ?? [])),
+  ]
+  const byCode = new Map<string, IsrcMatch[]>()
+  if (!codes.length) return byCode
+  const { rows } = await tx.execute(sql`
+    select distinct m.id, r.external_id as isrc, m.title, lt.duration_sec as duration,
+      ${creditedArtists(sql`m.id`, 'artist')} as artists
+    from provider_reference r join media_item m on m.id = r.media_item_id
+    join library_track lt on lt.media_item_id = m.id
+    where r.reference_type = 'isrc' and r.external_id = any(${sql.param(codes)}::text[])
+      and r.metadata->>'verified' is distinct from 'false' and r.metadata->>'rejected' is distinct from 'true'
+      and r.metadata->>'superseded' is distinct from 'true' and m.metadata->>'legacyHidden' is distinct from 'true'
+  `)
+  for (const match of IsrcMatchSchema.array().parse(rows)) {
+    const matches = byCode.get(match.isrc)
+    if (matches) matches.push(match)
+    else byCode.set(match.isrc, [match])
+  }
+  return byCode
+}
+
+function recordingText(value: string) {
+  return value.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+function corroboratesIsrc(entry: SoundchartsEntry, match: IsrcMatch) {
+  return (
+    entry.title &&
+    entry.artist &&
+    entry.durationSec !== null &&
+    match.duration !== null &&
+    recordingText(entry.title) === recordingText(match.title) &&
+    recordingText(entry.artist) ===
+      recordingText(match.artists.map(({ name }) => name).join(', ')) &&
+    Math.abs(entry.durationSec - match.duration) <= 3
+  )
+}
+
+function singleReference(
+  match: { references: Set<string>; blocked: Set<string> } | undefined,
+) {
+  const accepted =
+    match && [...match.references].filter((id) => !match.blocked.has(id))
+  return accepted?.length === 1 ? accepted[0] : undefined
+}
+
+/** Resolve exact native IDs, then known Soundcharts IDs and corroborated ISRCs, without admitting tracks. */
+export async function observeSoundchartsRecordings(
+  tx: Transaction,
+  platform: SoundchartsPlatform,
+  entries: SoundchartsEntry[],
+  origin: CatalogOrigin,
+) {
+  const recordingMedia: CatalogMedia[] = entries.map((entry) => ({
+    ...recordingRef,
+    kind: 'track',
+    externalId: entry.recordingId,
+    title: entry.title ?? '',
+    artworkUrl: entry.artworkUrl,
+    durationSec: entry.durationSec,
+  }))
+  const nativeMedia: CatalogMedia[] = entries.map((entry) => ({
+    provider: platform,
+    referenceType: 'track',
+    kind: 'track',
+    externalId: nativeTrackId(entry, platform),
+    title: entry.title ?? '',
+    artworkUrl: entry.artworkUrl,
+    durationSec: entry.durationSec,
+  }))
+  const spotifyIds =
+    platform === 'spotify'
+      ? [...new Set(nativeMedia.flatMap((item) => item.externalId ?? []))]
+      : []
+  const recordingMatches = await resolveSoundchartsReferences(
+    tx,
+    recordingMedia,
+  )
+  const nativeMatches = await resolveCatalogReferences(tx, nativeMedia)
+  const spotifyTracks = spotifyIds.length
+    ? await tx
+        .select({
+          id: libraryTrack.mediaItemId,
+          spotifyId: libraryTrack.spotifyTrackId,
+        })
+        .from(libraryTrack)
+        .where(inArray(libraryTrack.spotifyTrackId, spotifyIds))
+    : []
+  const isrcMatches = await loadIsrcMatches(tx, entries)
+  const storedSpotify = new Map(
+    spotifyTracks.map(({ id, spotifyId }) => [spotifyId, id]),
+  )
+  const newMedia = new Map<string, CatalogMedia>()
+  const projectedRecordingIds = new Map<string, string>()
+  const projectedNativeIds = new Map<string, string>()
+  const references = new Map<
+    string,
+    NonNullable<ReturnType<typeof catalogReferenceValues>>
+  >()
+  const linked = entries.map((entry, index) => {
+    const recording = recordingMedia[index]
+    const native = nativeMedia[index]
+    if (!recording || !native) return null
+    const recordingId = recording.externalId
+    const nativeId = native.externalId
+    const recordingMatch = recordingId
+      ? recordingMatches.get(recordingId)
+      : undefined
+    const nativeMatch = nativeId ? nativeMatches.get(nativeId) : undefined
+    const stored = nativeId ? storedSpotify.get(nativeId) : undefined
+    const nativeOwner =
+      stored && !nativeMatch?.blocked.has(stored)
+        ? stored
+        : singleReference(nativeMatch)
+    const knownRecording = singleReference(recordingMatch)
+    const code = validIsrc(entry.isrc)
+    const corroborated = code
+      ? isrcMatches.get(code)?.filter((match) => corroboratesIsrc(entry, match))
+      : undefined
+    const verifiedCodeOwner =
+      corroborated?.length === 1 ? corroborated[0]?.id : undefined
+    const priorNative = nativeId ? projectedNativeIds.get(nativeId) : undefined
+    const priorRecording = recordingId
+      ? projectedRecordingIds.get(recordingId)
+      : undefined
+    // Conflicting or rejected evidence must not fill a playback ID or collapse tracks.
+    const blockedNative = Boolean(
+      nativeMatch?.blocked.size ||
+      (nativeMatch && nativeMatch.references.size > 1),
+    )
+    const blockedRecording = Boolean(
+      recordingMatch?.blocked.size ||
+      (recordingMatch && recordingMatch.references.size > 1),
+    )
+    let id = [
+      nativeOwner,
+      priorNative,
+      knownRecording,
+      priorRecording,
+      verifiedCodeOwner,
+    ].find(
+      (candidate) =>
+        candidate &&
+        !nativeMatch?.blocked.has(candidate) &&
+        !recordingMatch?.blocked.has(candidate),
+    )
+    if (
+      !id &&
+      !knownRecording &&
+      entry.title &&
+      !blockedRecording &&
+      (recordingId || (nativeId && !blockedNative))
+    ) {
+      const media = nativeId && !blockedNative ? native : recording
+      id = newCatalogMediaId(media, origin)
+      newMedia.set(id, media)
+    }
+    if (!id) return null
+    if (
+      recordingId &&
+      !blockedRecording &&
+      (!knownRecording || knownRecording === id)
+    ) {
+      const reference = catalogReferenceValues(id, recording)
+      if (reference) references.set(reference.id, reference)
+      projectedRecordingIds.set(recordingId, id)
+    }
+    // A previously resolved recording may have several editions. Only a native identity on
+    // the same existing track, or the exact ID that created a new shadow, is playable here.
+    if (
+      nativeId &&
+      !blockedNative &&
+      (nativeOwner === id || newMedia.get(id)?.externalId === nativeId)
+    ) {
+      const reference = catalogReferenceValues(id, native)
+      if (reference) references.set(reference.id, reference)
+      projectedNativeIds.set(nativeId, id)
+    }
+    return id
+  })
+  const shadows = [...newMedia].map(([id, media]) => ({ id, media }))
+  const refs = [...references.values()]
+  for (let start = 0; start < shadows.length; start += 500)
+    await writeOutsideCatalogMedia(tx, shadows.slice(start, start + 500))
+  for (let start = 0; start < refs.length; start += 500)
+    await tx
+      .insert(providerReference)
+      .values(refs.slice(start, start + 500))
+      .onConflictDoNothing()
+  return linked.map((id, index) => {
+    if (id) return id
+    const nativeId = nativeMedia[index]?.externalId
+    const recordingId = recordingMedia[index]?.externalId
+    const projected =
+      (nativeId ? projectedNativeIds.get(nativeId) : undefined) ??
+      (recordingId ? projectedRecordingIds.get(recordingId) : undefined)
+    if (
+      !projected ||
+      (nativeId && nativeMatches.get(nativeId)?.blocked.has(projected)) ||
+      (recordingId && recordingMatches.get(recordingId)?.blocked.has(projected))
+    )
+      return null
+    return projected
+  })
+}

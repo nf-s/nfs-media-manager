@@ -27,6 +27,7 @@ const DetailTargetSchema = z.object({
     'film',
     'track',
     'playlist',
+    'public-playlist',
     'library-playlist',
     'subscription',
     'mix',
@@ -194,6 +195,7 @@ function legacyDetail(pathname: string, params: URLSearchParams) {
       'playlistGaps',
       'coverage',
     ],
+    'public-playlist': [],
     'library-playlist': [],
     collection: ['collection', 'tab'],
     artist: [],
@@ -269,6 +271,7 @@ export const detailKindNames: Record<DetailTarget['kind'], string> = {
   film: 'Film',
   track: 'Track',
   playlist: 'Playlist',
+  'public-playlist': 'Playlist',
   'library-playlist': 'Playlist',
   subscription: 'Subscription',
   mix: 'Mix',
@@ -317,6 +320,7 @@ const kindLibraries: Record<DetailTarget['kind'], LibraryPage> = {
   film: libraries.films,
   track: libraries.tracks,
   playlist: libraries.playlists,
+  'public-playlist': libraries.playlists,
   'library-playlist': libraries.playlists,
   subscription: libraries.subscriptions,
   mix: libraries.mixes,
@@ -434,6 +438,8 @@ export function detailPageHref(target: DetailTarget, view?: URLSearchParams) {
   const id = encodeURIComponent(target.id)
   if (target.kind === 'library-playlist')
     return detailLocation(`/playlists/library/${id}`, new URLSearchParams(view))
+  if (target.kind === 'public-playlist')
+    return detailLocation(`/playlists/public/${id}`, new URLSearchParams(view))
   if (target.kind === 'collection') {
     const params = new URLSearchParams(view)
     if (target.mediaType === 'album') params.set('mediaType', 'album')

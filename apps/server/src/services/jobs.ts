@@ -45,6 +45,18 @@ import {
   SPOTIFY_PLAYLIST_LISTING_TASK,
 } from '@repo/schemas/tracks'
 import { SPOTIFY_PLAYLIST_ADD_TRACK_TASK } from '@repo/schemas/track-playlist-additions'
+import {
+  SOUNDCHARTS_CACHE_MS,
+  SOUNDCHARTS_PLACEMENTS_TASK,
+  SOUNDCHARTS_SNAPSHOT_TASK,
+} from '@repo/schemas/soundcharts'
+import {
+  prepareSoundchartsPlacements,
+  soundchartsPlacementJobSubject,
+  runSoundchartsPlacements,
+  prepareSoundchartsSnapshot,
+  runSoundchartsSnapshot,
+} from './soundcharts-worker'
 import { SPOTIFY_ARTIST_ALBUMS_TASK } from '@repo/schemas/spotify-artist-albums'
 import { SPOTIFY_SAVED_ALBUM_TASK } from '@repo/schemas/spotify'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
@@ -1792,6 +1804,22 @@ const taskDispatchPriority = new Map<string, number>([
 
 const taskJobs = new Map<string, TaskJobDefinition>([
   [
+    SOUNDCHARTS_PLACEMENTS_TASK,
+    {
+      provider: 'soundcharts',
+      prepare: prepareSoundchartsPlacements,
+      run: runSoundchartsPlacements,
+    },
+  ],
+  [
+    SOUNDCHARTS_SNAPSHOT_TASK,
+    {
+      provider: 'soundcharts',
+      prepare: prepareSoundchartsSnapshot,
+      run: runSoundchartsSnapshot,
+    },
+  ],
+  [
     ALBUM_COLLECTION_SCAN_TASK,
     {
       provider: (options) =>
@@ -2126,6 +2154,7 @@ function taskJobRow(
   // Artist, subscription and mix tasks have no album or film media item scope.
   const nonMediaTask =
     idPassKind === 'artist' ||
+    options.task === SOUNDCHARTS_SNAPSHOT_TASK ||
     options.task === ARTIST_ENRICHMENT_TASK ||
     options.task === SPOTIFY_ARTIST_ALBUMS_TASK ||
     options.task === MIX_METADATA_REFRESH_TASK ||
@@ -2149,13 +2178,17 @@ function taskJobRow(
     options.task === SONOVAULT_ALBUM_LOOKUP_TASK
       ? SonovaultAlbumLookupParamsSchema.parse(options)
       : null
-  const scopeItem = similar
-    ? { id: similar.itemId, mediaType: similar.kind }
-    : trackSearch
-      ? { id: trackSearch.trackId, mediaType: 'track' }
-      : albumLookup
-        ? { id: albumLookup.albumId, mediaType: 'album' }
-        : null
+  const scopeItem: { id: string; mediaType: 'track' | 'album' } | null =
+    options.task === SOUNDCHARTS_PLACEMENTS_TASK &&
+    typeof options.itemId === 'string'
+      ? { id: options.itemId, mediaType: 'track' }
+      : similar
+        ? { id: similar.itemId, mediaType: similar.kind }
+        : trackSearch
+          ? { id: trackSearch.trackId, mediaType: 'track' }
+          : albumLookup
+            ? { id: albumLookup.albumId, mediaType: 'album' }
+            : null
   // A Sonovault lookup is one bulk request for up to 100 tracks.
   const lookupTracks =
     options.task === SONOVAULT_TRACK_LOOKUP_TASK
@@ -2314,6 +2347,7 @@ export async function createTaskJob(
     skipActive?: boolean
     queueForBrowse?: boolean
     localPinnedSeriesLease?: () => Promise<boolean>
+    useCachedSoundchartsResult?: boolean
   } = {},
 ): Promise<Job> {
   const definition = taskJobs.get(task)
@@ -2435,14 +2469,15 @@ export async function createTaskJob(
         )
     }
     // The indexed artist ID is also stored on jobs without a group key.
+    const groupTarget =
+      task === SOUNDCHARTS_PLACEMENTS_TASK
+        ? soundchartsPlacementJobSubject(prepared)
+        : typeof prepared.groupKey === 'string'
+          ? sql`${scrapeJob.options}->>'groupKey' = ${prepared.groupKey}`
+          : undefined
     const activeTarget =
       artistId === null
-        ? and(
-            sql`${scrapeJob.options}->>'task' = ${task}`,
-            typeof prepared.groupKey === 'string'
-              ? sql`${scrapeJob.options}->>'groupKey' = ${prepared.groupKey}`
-              : undefined,
-          )
+        ? and(sql`${scrapeJob.options}->>'task' = ${task}`, groupTarget)
         : sql`${scrapeJob.options}->>'task' = ${sql.raw(`'${ARTIST_ENRICHMENT_TASK}'`)}
             and ${scrapeJob.options}->>'artistId' = ${artistId}`
     const [active] = await tx
@@ -2578,6 +2613,29 @@ export async function createTaskJob(
           statusCode: 409,
           message: 'The artist snapshot is no longer current.',
         })
+    }
+    // A second open can arrive after the first job has already published its
+    // result. Reuse that completed job under the same enqueue lock.
+    if (
+      scheduling.useCachedSoundchartsResult &&
+      (task === SOUNDCHARTS_PLACEMENTS_TASK ||
+        task === SOUNDCHARTS_SNAPSHOT_TASK)
+    ) {
+      const [recent] = await tx
+        .select({ id: scrapeJob.id })
+        .from(scrapeJob)
+        .where(
+          and(
+            eq(scrapeJob.provider, provider),
+            eq(scrapeJob.status, 'succeeded'),
+            sql`${scrapeJob.options}->>'task' = ${task}`,
+            groupTarget,
+            sql`${scrapeJob.finishedAt} > ${new Date(Date.now() - SOUNDCHARTS_CACHE_MS).toISOString()}::timestamptz`,
+          ),
+        )
+        .orderBy(desc(scrapeJob.finishedAt))
+        .limit(1)
+      if (recent) return recent.id
     }
     if (
       task === SPOTIFY_SAVED_ALBUM_TASK &&

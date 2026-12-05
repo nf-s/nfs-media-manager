@@ -7,6 +7,7 @@ export const startPageHref = '/search'
 // this set so opening a workspace tab never starts a download or auth flow.
 const appPagePaths = [
   /^\/(?:albums|artists|collections|films|jobs|people|playlists|providers|subscriptions|tracks)(?:\/[^/]+)?$/,
+  /^\/playlists\/public\/[^/]+$/,
   /^\/channels\/[^/]+$/,
   /^\/mixes(?:\/[^/]+|\/shows\/[^/]+)?$/,
   /^\/imports(?:\/(?:albums|csv|lastfm|legacy|lotradio|nfo|nts|rinse|spotify-playlists|spotify-podcasts|spotify|youtube))?$/,

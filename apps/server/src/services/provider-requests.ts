@@ -3,7 +3,9 @@ import { and, count, eq, gt, gte, lt, min, sql } from 'drizzle-orm'
 import {
   PluginRequestTimeoutSchema,
   ProviderRequestError,
+  ProviderItemAmbiguousError,
   ProviderItemNotFoundError,
+  isProviderItemAmbiguousError,
   isProviderItemNotFoundError,
   sanitizeProviderResponseBody,
   type MediaProviderPlugin,
@@ -621,7 +623,12 @@ export async function recordProviderFailure(
   transient?: TransientDisposition,
   sonosLimit?: SonosRateLimit,
 ) {
-  if (isProviderItemNotFoundError(error)) return
+  if (
+    isProviderItemNotFoundError(error) ||
+    (plugin.manifest.id === 'soundcharts' &&
+      isProviderItemAmbiguousError(error))
+  )
+    return
   if (error instanceof ProviderRequestError && error.recorded && !transient)
     return
   const provider = plugin.manifest.id
@@ -1354,10 +1361,14 @@ export function createProviderRequest(
         const transientStatus = [502, 503, 504].includes(response.status)
         const transientQuota =
           retryPolicy !== null && transientStatus && quota?.exhausted === true
+        const soundchartsQuotaExhausted =
+          plugin.manifest.id === 'soundcharts' &&
+          response.status === 429 &&
+          unsignedHeaderInteger(response.headers.get('x-quota-remaining')) === 0
         const diagnostics = responseDiagnostics(
           response,
           responseReceivedAt,
-          apiLimit || transientQuota,
+          apiLimit || transientQuota || soundchartsQuotaExhausted,
         )
         const attachEvidence = (error: Error) => {
           retainResponseEvidence = async () => {
@@ -1433,6 +1444,19 @@ export function createProviderRequest(
           attachEvidence(error)
           throw error
         }
+        if (
+          plugin.manifest.id === 'soundcharts' &&
+          response.status === 410 &&
+          /^https:\/\/customer\.api\.soundcharts\.com\/api\/v2\.25\/song\/by-(?:isrc|platform)\//.test(
+            String(url),
+          )
+        ) {
+          const error = new ProviderItemAmbiguousError(
+            'Soundcharts found conflicting recordings for this identifier (HTTP 410).',
+          )
+          attachEvidence(error)
+          throw error
+        }
         const limited = response.status === 429 || apiLimit || transientQuota
         const denied = response.status === 401 || response.status === 403
         const now = Date.now()
@@ -1483,11 +1507,13 @@ export function createProviderRequest(
               ? retryAfterTime(retryAfter, responseReceivedAt, errorBackoff)
               : null))
         const error = new ProviderRequestError(
-          limited
-            ? response.status === 429
-              ? 'Provider rate limit reached (HTTP 429)'
-              : `Provider quota error (HTTP ${response.status})`
-            : `Provider request failed (HTTP ${response.status})`,
+          soundchartsQuotaExhausted
+            ? 'Soundcharts catalogue quota exhausted (HTTP 429)'
+            : limited
+              ? response.status === 429
+                ? 'Provider rate limit reached (HTTP 429)'
+                : `Provider quota error (HTTP ${response.status})`
+              : `Provider request failed (HTTP ${response.status})`,
           limited ? 'rate-limit' : denied ? 'access-denied' : 'request-failed',
           until,
           false,
@@ -1520,7 +1546,10 @@ export function createProviderRequest(
         ? pairedProviderResponseCapture(error)
         : undefined
       if (pairedError) archiveResponse.receivedAt = new Date().toISOString()
-      if (isProviderItemNotFoundError(error)) {
+      if (
+        isProviderItemNotFoundError(error) ||
+        isProviderItemAmbiguousError(error)
+      ) {
         await retainResponseEvidence?.()
         throw error
       }

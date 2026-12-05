@@ -1,0 +1,335 @@
+import { and, eq, or, sql } from 'drizzle-orm'
+import { z } from 'zod'
+import {
+  isProviderItemAmbiguousError,
+  isProviderItemNotFoundError,
+  ProviderRequestError,
+} from '@repo/media-plugin-sdk'
+import { ProviderRequestBudgetSchema } from '@repo/schemas/provider'
+import {
+  SOUNDCHARTS_PLACEMENTS_TASK,
+  SOUNDCHARTS_SNAPSHOT_TASK,
+  SoundchartsIdSchema,
+  SoundchartsPlacementsQuerySchema,
+} from '@repo/schemas/soundcharts'
+import { env } from '@/env'
+import { db } from '@/lib/db'
+import { ServerError } from '@/lib/error'
+import { createStableId } from '@/lib/media-utils'
+import {
+  createProviderResponseRecorder,
+  ProviderResponseStorageError,
+  providerResponseSecretValues,
+} from '@/lib/provider-response-history'
+import {
+  fetchSoundchartsPlacements,
+  fetchSoundchartsRecording,
+  fetchSoundchartsSnapshot,
+  SOUNDCHARTS_PROVIDER,
+  soundchartsPlugin,
+  soundchartsToken,
+} from '@/plugins/builtin/soundcharts'
+import { providerRequestState, providerSecret, scrapeJob } from '@/schemas/db'
+import type { TaskJobContext, TaskJobResult } from './jobs'
+import { providerOperation } from './manual-add'
+import { latestCatalogResponseId } from './music-catalog-observations'
+import { createProviderRequest } from './provider-requests'
+import {
+  nextTaskResponseOrdinal,
+  saveProviderResponseCapture,
+} from './provider-response-history'
+import {
+  getSoundchartsPlaylistSource,
+  getSoundchartsSeed,
+  bindSoundchartsPlacementJob,
+  publishSoundchartsPlacements,
+  publishSoundchartsSnapshot,
+} from './soundcharts-catalogue'
+
+const PlacementsOptionsSchema = SoundchartsPlacementsQuerySchema.extend({
+  itemId: SoundchartsIdSchema,
+})
+const SnapshotOptionsSchema = z.object({ playlistId: SoundchartsIdSchema })
+
+const PlacementSubjectSchema = PlacementsOptionsSchema.extend({
+  recordingId: SoundchartsIdSchema.nullable(),
+})
+
+export function soundchartsPlacementJobSubject(input: Record<string, unknown>) {
+  const { itemId, platform, offset, recordingId } =
+    PlacementSubjectSchema.parse(input)
+  const sameItem = sql`${scrapeJob.options}->>'itemId' = ${itemId}`
+  return and(
+    sql`${scrapeJob.options}->>'platform' = ${platform}`,
+    sql`${scrapeJob.options}->>'offset' = ${String(offset)}`,
+    recordingId
+      ? or(
+          sql`${scrapeJob.options}->>'recordingId' = ${recordingId}`,
+          and(sql`${scrapeJob.options}->>'recordingId' is null`, sameItem),
+        )
+      : sameItem,
+  )
+}
+
+export async function soundchartsFetchConfigured(): Promise<boolean> {
+  if (!env.SCRAPING_ENABLED) return false
+  const [credentials, [state]] = await Promise.all([
+    db
+      .select({ key: providerSecret.key })
+      .from(providerSecret)
+      .where(eq(providerSecret.provider, SOUNDCHARTS_PROVIDER)),
+    db
+      .select({ budget: providerRequestState.requestBudgetOverride })
+      .from(providerRequestState)
+      .where(eq(providerRequestState.provider, SOUNDCHARTS_PROVIDER)),
+  ])
+  const keys = new Set(credentials.map(({ key }) => key))
+  return (
+    soundchartsPlugin.manifest.secrets.every(({ key }) => keys.has(key)) &&
+    ProviderRequestBudgetSchema.safeParse(state?.budget).success
+  )
+}
+
+async function requireSoundchartsFetch() {
+  if (!(await soundchartsFetchConfigured()))
+    throw new ServerError({
+      statusCode: 422,
+      message:
+        'Enable scraping and configure Soundcharts credentials and a request budget in Providers.',
+    })
+}
+
+async function requireSeed(itemId: string) {
+  const seed = await getSoundchartsSeed(itemId)
+  if (!seed.recordingId && !seed.spotifyId && !seed.isrc)
+    throw new ServerError({
+      statusCode: 409,
+      message: 'This track has no Spotify recording ID or ISRC.',
+    })
+  return seed
+}
+
+async function requirePlaylist(playlistId: string) {
+  const source = await getSoundchartsPlaylistSource(playlistId)
+  if (!source)
+    throw new ServerError({
+      statusCode: 404,
+      message: 'Soundcharts playlist not found.',
+    })
+  return source
+}
+
+export async function prepareSoundchartsPlacements(
+  _userId: string | null,
+  input: Record<string, unknown>,
+) {
+  await requireSoundchartsFetch()
+  const options = PlacementsOptionsSchema.parse(input)
+  const seed = await requireSeed(options.itemId)
+  return {
+    ...options,
+    itemId: seed.itemId,
+    recordingId: seed.recordingId,
+    groupKey: createStableId(
+      SOUNDCHARTS_PLACEMENTS_TASK,
+      JSON.stringify([
+        seed.recordingId ?? seed.itemId,
+        options.platform,
+        options.offset,
+      ]),
+    ),
+  }
+}
+
+export async function prepareSoundchartsSnapshot(
+  _userId: string | null,
+  input: Record<string, unknown>,
+) {
+  await requireSoundchartsFetch()
+  const { playlistId } = SnapshotOptionsSchema.parse(input)
+  const source = await requirePlaylist(playlistId)
+  return {
+    playlistId: source.playlistId,
+    groupKey: createStableId(SOUNDCHARTS_SNAPSHOT_TASK, source.playlistId),
+  }
+}
+
+type Request = ReturnType<typeof createProviderRequest>
+
+function readSoundcharts<T>(
+  context: TaskJobContext,
+  execute: (request: Request, token: string) => Promise<T>,
+) {
+  return providerOperation(
+    SOUNDCHARTS_PROVIDER,
+    async ({ secrets }, plugin) => {
+      await context.assertActive()
+      const token = await soundchartsToken(secrets)
+      const firstOrdinal = await nextTaskResponseOrdinal(context.jobId)
+      const recorder = createProviderResponseRecorder(
+        (capture) =>
+          saveProviderResponseCapture({
+            jobId: context.jobId,
+            provider: SOUNDCHARTS_PROVIDER,
+            attempt: 1,
+            capture,
+          }),
+        [...providerResponseSecretValues(secrets), token],
+        undefined,
+        undefined,
+        undefined,
+        { firstOrdinal },
+      )
+      const request = createProviderRequest(plugin, context.assertActive, {
+        beginResponseCapture: recorder('task'),
+      })
+      const result = await execute(request, token)
+      recorder.assertStored()
+      return result
+    },
+    context.assertActive,
+    'fetching public playlists',
+  )
+}
+
+async function requireResponse(jobId: string) {
+  const responseId = await latestCatalogResponseId(
+    db,
+    jobId,
+    SOUNDCHARTS_PROVIDER,
+  )
+  if (!responseId) throw new ProviderResponseStorageError()
+  return responseId
+}
+
+async function taskFailure(
+  context: TaskJobContext,
+  error: unknown,
+): Promise<TaskJobResult> {
+  if (!(await context.isActive())) return { outcome: 'stopped' }
+  const reason: unknown =
+    error instanceof ServerError && error.cause ? error.cause : error
+  if (isProviderItemNotFoundError(reason))
+    return {
+      outcome: 'failed',
+      error: reason,
+      failureClassification: 'not-found',
+    }
+  if (isProviderItemAmbiguousError(reason))
+    return {
+      outcome: 'failed',
+      error: reason,
+      failureClassification: 'ambiguous',
+    }
+  if (reason instanceof ProviderRequestError)
+    return { outcome: 'failed', error: reason }
+  return { outcome: 'failed', error }
+}
+
+export async function runSoundchartsPlacements(
+  context: TaskJobContext,
+  input: Record<string, unknown>,
+): Promise<TaskJobResult> {
+  try {
+    const { itemId, platform, offset } = PlacementsOptionsSchema.parse(input)
+    await requireSoundchartsFetch()
+    const seed = await requireSeed(itemId)
+    const observedAt = new Date()
+    const { page, recordingId, responseId } = await readSoundcharts(
+      context,
+      async (request, token) => {
+        let recordingId = seed.recordingId
+        if (!recordingId) {
+          await context.activity('Finding the recording in Soundcharts')
+          recordingId = await fetchSoundchartsRecording(request, token, seed)
+          const lookupResponseId = await requireResponse(context.jobId)
+          await context.assertActive()
+          await bindSoundchartsPlacementJob(context.jobId, recordingId, {
+            itemId: seed.itemId,
+            responseId: lookupResponseId,
+            observedAt,
+          })
+        } else if (input.recordingId !== recordingId) {
+          await bindSoundchartsPlacementJob(context.jobId, recordingId)
+        }
+        await context.activity('Reading public playlists')
+        const page = await fetchSoundchartsPlacements(
+          request,
+          token,
+          recordingId,
+          platform,
+          offset,
+        )
+        return {
+          page,
+          recordingId,
+          responseId: await requireResponse(context.jobId),
+        }
+      },
+    )
+    await context.assertActive()
+    return {
+      outcome: 'complete',
+      message: `Soundcharts returned ${page.placements.length} playlist placements.`,
+      persist: (tx) =>
+        publishSoundchartsPlacements(
+          {
+            ...page,
+            itemId: seed.itemId,
+            platform,
+            offset,
+            recordingId,
+            jobId: context.jobId,
+            observedAt,
+            responseId,
+          },
+          tx,
+        ),
+    }
+  } catch (error) {
+    return taskFailure(context, error)
+  }
+}
+
+export async function runSoundchartsSnapshot(
+  context: TaskJobContext,
+  input: Record<string, unknown>,
+): Promise<TaskJobResult> {
+  try {
+    const { playlistId } = SnapshotOptionsSchema.parse(input)
+    await requireSoundchartsFetch()
+    const source = await requirePlaylist(playlistId)
+    const observedAt = new Date()
+    await context.activity('Reading the public playlist track list')
+    const { snapshot, responseId } = await readSoundcharts(
+      context,
+      async (request, token) => {
+        const snapshot = await fetchSoundchartsSnapshot(
+          request,
+          token,
+          source.providerPlaylistId,
+          source.platform,
+        )
+        return { snapshot, responseId: await requireResponse(context.jobId) }
+      },
+    )
+    await context.assertActive()
+    return {
+      outcome: 'complete',
+      message: `Saved ${snapshot.entries.length} public playlist entries.`,
+      persist: (tx) =>
+        publishSoundchartsSnapshot(
+          {
+            ...snapshot,
+            playlistId: source.playlistId,
+            jobId: context.jobId,
+            observedAt,
+            responseId,
+          },
+          tx,
+        ),
+    }
+  } catch (error) {
+    return taskFailure(context, error)
+  }
+}

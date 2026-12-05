@@ -86,15 +86,20 @@ import { TrackSpotifyMatchAction } from './track-spotify-match-action'
 import { TrackTidalSource } from './tidal-track-match'
 import { TrackSonovaultSource } from './sonovault-track-lookup'
 import TrackAppearances from './track-appearances'
+import {
+  PublicPlaylistAppearances,
+  usePublicPlaylistPreview,
+} from './public-playlist-appearances'
 import { SimilarItems, useSimilarTrackOverviewMatch } from './similar-items'
 import { SimilarTrackMatchReviewAction } from './similar-track-match-review'
 import { ProviderSources } from './provider-sources'
 import { useMusicBrainzSourceRows } from './musicbrainz-source-rows'
 
 type OnFilter = (filter: BrowseFilter, keepOpen?: boolean) => void
-type TrackTab = 'overview' | 'similar' | 'sources'
+type TrackTab = 'overview' | 'appearances' | 'similar' | 'sources'
 const trackTabs: readonly [TrackTab, ...TrackTab[]] = [
   'overview',
+  'appearances',
   'similar',
   'sources',
 ]
@@ -597,6 +602,8 @@ function TrackOverview({
   onResolved,
   showSources,
   sourcesHref,
+  showAppearances,
+  appearancesHref,
 }: {
   item: TrackDetail
   albumAddition: ReturnType<typeof useTrackAlbumAddition>
@@ -605,6 +612,8 @@ function TrackOverview({
   onResolved: (id: string) => void
   showSources: () => void
   sourcesHref: string
+  showAppearances: () => void
+  appearancesHref: string
 }) {
   const sourcesLabel =
     item.spotifyMatch === 'unmatched' && !item.spotifyAlternate
@@ -612,6 +621,7 @@ function TrackOverview({
       : 'View source details'
   const tags = trackTagGroups(item)
   const match = useSimilarTrackOverviewMatch(item.id)
+  const playlistPreview = usePublicPlaylistPreview(item.id)
   return (
     <div className="dtl-overview">
       <div className="dtl-main">
@@ -631,6 +641,20 @@ function TrackOverview({
           item={item}
           albumAddition={albumAddition}
           onResolved={onResolved}
+          publicPreview={playlistPreview}
+          more={
+            <Button
+              {...workspaceTabLinkProps(
+                appearancesHref,
+                'View all appearances',
+              )}
+              variant="link"
+              size="xs"
+              onClick={showAppearances}
+            >
+              View all appearances
+            </Button>
+          }
         />
       </div>
       <div className="dtl-side">
@@ -930,6 +954,7 @@ function TrackDetailContent({
         onChange={setTab}
         tabs={[
           { value: 'overview', label: 'Overview' },
+          { value: 'appearances', label: 'Appears in' },
           { value: 'similar', label: 'Similar' },
           { value: 'sources', label: 'Sources' },
         ]}
@@ -943,7 +968,12 @@ function TrackDetailContent({
             onResolved={openResolvedTrack}
             showSources={() => setTab('sources')}
             sourcesHref={tabHref('sources')}
+            showAppearances={() => setTab('appearances')}
+            appearancesHref={tabHref('appearances')}
           />
+        </TabsContent>
+        <TabsContent value="appearances">
+          <PublicPlaylistAppearances trackId={item.id} />
         </TabsContent>
         <TabsContent value="similar">
           <SimilarItems key={item.id} kind="track" id={item.id} />

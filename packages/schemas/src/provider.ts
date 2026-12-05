@@ -10,6 +10,7 @@ export const ProviderQuotaHeadersSchema = z
     'x-ratelimit-limit': QuotaHeaderValueSchema.optional(),
     'x-ratelimit-remaining': QuotaHeaderValueSchema.optional(),
     'x-ratelimit-reset': QuotaHeaderValueSchema.optional(),
+    'x-quota-remaining': QuotaHeaderValueSchema.optional(),
     'x-discogs-ratelimit': QuotaHeaderValueSchema.optional(),
     'x-discogs-ratelimit-used': QuotaHeaderValueSchema.optional(),
     'x-discogs-ratelimit-remaining': QuotaHeaderValueSchema.optional(),

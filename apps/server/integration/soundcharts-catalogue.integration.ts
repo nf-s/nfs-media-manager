@@ -1,0 +1,518 @@
+import { randomUUID } from 'node:crypto'
+import { and, eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import pg from 'pg'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import {
+  PlaylistBrowseQuerySchema,
+  PlaylistDetailQuerySchema,
+} from '@repo/schemas/tracks'
+import { env } from '@/env'
+import * as schema from '@/schemas/db'
+
+const database = `soundcharts_${randomUUID().replaceAll('-', '')}`
+const connection = {
+  host: env.DATABASE_HOST,
+  port: env.DATABASE_PORT,
+  user: env.DATABASE_USER,
+  password: env.DATABASE_PASSWORD,
+}
+const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
+const pool = new pg.Pool({ ...connection, database })
+const fixture = drizzle(pool, { schema })
+let created = false
+
+vi.mock('@/lib/db', () => ({
+  get db() {
+    return fixture
+  },
+}))
+
+import { observeCatalogOccurrence } from '@/services/catalog-discoveries'
+import {
+  countPlaylists,
+  getPlaylistSummary,
+} from '@/services/playlist-directory'
+import {
+  getSoundchartsPlacements,
+  getSoundchartsPlaylist,
+  getSoundchartsPlaylistSource,
+  getSoundchartsSeed,
+  persistSoundchartsSeed,
+  publishSoundchartsPlacements,
+  publishSoundchartsSnapshot,
+} from '@/services/soundcharts-catalogue'
+import { listTrackAppearances } from '@/services/track-appearances'
+import { getPlaylistDetail } from '@/services/tracks'
+
+const native = (label: string) => label.padEnd(22, '0')
+const timestamp = new Date('2026-04-19T12:30:00Z')
+const earlier = new Date('2026-04-18T12:30:00Z')
+const responseBody = '{"marker":"retained synthetic reply"}'
+const firstTrack = 'synthetic-library-recording-one'
+const secondTrack = 'synthetic-library-recording-two'
+const ownedId = 'synthetic-owned-playlist'
+const firstRecording = randomUUID()
+const secondRecording = randomUUID()
+
+beforeAll(async () => {
+  vi.stubGlobal('fetch', () => {
+    throw new Error('Network forbidden')
+  })
+  await admin.connect()
+  await admin.query(`create database ${database}`)
+  created = true
+  await migrate(fixture, { migrationsFolder: './drizzle' })
+  await fixture.insert(schema.mediaItem).values(
+    [firstTrack, secondTrack].map((id) => ({
+      id,
+      slug: id,
+      title: id,
+      mediaType: 'track',
+      inLibrary: true,
+    })),
+  )
+  await fixture.insert(schema.libraryTrack).values([
+    { mediaItemId: firstTrack, spotifyTrackId: native('nativeTrack1') },
+    { mediaItemId: secondTrack, spotifyTrackId: native('nativeTrack2') },
+  ])
+  const seed = await evidence()
+  await persistSoundchartsSeed({
+    ...seed,
+    itemId: firstTrack,
+    recordingId: firstRecording,
+  })
+  await fixture.insert(schema.playlist).values({
+    id: ownedId,
+    kind: 'playlist',
+    name: 'Synthetic import',
+    spotifyId: native('owned'),
+    catalogProvider: 'spotify',
+    catalogExternalId: native('owned'),
+    source: 'spotify',
+    addedToLibrary: true,
+    spotifyEditable: true,
+    syncSchedule: 'weekly',
+  })
+  await fixture
+    .insert(schema.playlistItem)
+    .values({ playlistId: ownedId, mediaItemId: firstTrack, position: 1 })
+  await fixture.transaction(async (tx) => {
+    await observeCatalogOccurrence(
+      tx,
+      { kind: 'playlist', id: ownedId },
+      {
+        provider: 'spotify',
+        operation: 'playlist-contents',
+        occurrenceKey: 'owned-fixture',
+        observedAt: earlier,
+        details: { version: 'owned-fixture', complete: true, total: 1 },
+      },
+    )
+    await observeCatalogOccurrence(
+      tx,
+      { kind: 'track', id: firstTrack },
+      {
+        provider: 'spotify',
+        operation: 'playlist-contents',
+        occurrenceKey: 'owned-fixture:1',
+        observedAt: earlier,
+        subjectKind: 'playlist',
+        subjectId: ownedId,
+        relationshipRole: 'playlist_entry',
+        position: 1,
+        details: { version: 'owned-fixture' },
+      },
+    )
+  })
+})
+
+afterAll(async () => {
+  await pool.end()
+  if (created) await admin.query(`drop database ${database}`)
+  await admin.end()
+  vi.unstubAllGlobals()
+})
+
+async function evidence(observedAt = timestamp) {
+  const jobId = randomUUID()
+  const responseId = randomUUID()
+  await fixture.insert(schema.scrapeJob).values({
+    id: jobId,
+    provider: 'soundcharts',
+    status: 'succeeded',
+    scope: {},
+    options: {},
+  })
+  await fixture.insert(schema.providerResponse).values({
+    id: responseId,
+    jobId,
+    provider: 'soundcharts',
+    attempt: 1,
+    ordinal: 1,
+    phase: 'task',
+    method: 'GET',
+    status: 200,
+    bodyState: 'captured',
+    retainedBytes: responseBody.length,
+    body: { state: 'captured', text: responseBody },
+  })
+  return { jobId, responseId, observedAt }
+}
+
+function placement(
+  providerPlaylistId: string,
+  platformPlaylistId: string | null,
+  territory: string | null = null,
+) {
+  return {
+    providerPlaylistId,
+    platformPlaylistId,
+    title: 'Synthetic evening list',
+    territory,
+    curator: 'Synthetic curator',
+    artworkUrl: null,
+    sourceUrl: null,
+    reportedPosition: 9,
+    reportedTrackCount: 12,
+    sourceObservedAt: earlier,
+  }
+}
+
+type PlacementRequest = Parameters<typeof publishSoundchartsPlacements>[0]
+async function discover(
+  placements: PlacementRequest['placements'],
+  {
+    itemId = firstTrack,
+    platform = 'spotify',
+    offset = 0,
+    recordingId = firstRecording,
+    nextOffset = null,
+  }: Partial<PlacementRequest> = {},
+) {
+  const raw = await evidence()
+  await publishSoundchartsPlacements({
+    ...raw,
+    itemId,
+    recordingId,
+    platform,
+    offset,
+    total: placements.length + offset,
+    nextOffset,
+    placements,
+  })
+  return getSoundchartsPlacements(itemId, platform, offset)
+}
+
+function entry(
+  position: number,
+  recordingId: string | null,
+  title: string | null,
+  platformTrackId?: string,
+) {
+  return {
+    position,
+    recordingId,
+    platformTrackId,
+    title,
+    artist: 'Synthetic artist',
+    artworkUrl: null,
+    durationSec: 130,
+  }
+}
+
+it('shares exact playlist identities across seeds and preserves platform, paging and evidence dates', async () => {
+  const uuid = randomUUID()
+  const raw = placement(uuid, native('platformPlaylist'))
+  const sameName = placement(randomUUID(), native('nativePlaylist2'))
+  const first = await discover([raw, sameName], { nextOffset: 2 })
+  const second = await discover([raw], {
+    itemId: secondTrack,
+    recordingId: secondRecording,
+  })
+  expect(first.items).toHaveLength(2)
+  expect(first.items[0]?.playlistId).toBe(second.items[0]?.playlistId)
+  expect(first.items[1]?.playlistId).not.toBe(first.items[0]?.playlistId)
+  expect(first.items.map(({ name }) => name)).toEqual([raw.title, raw.title])
+  expect(first.items[0]?.observedAt).toBe(earlier.toISOString())
+  expect(first.observedAt).toBe(timestamp.toISOString())
+  expect(first.nextOffset).toBe(2)
+  expect(await getSoundchartsPlacements(firstTrack, 'spotify', 2)).toEqual({
+    itemId: firstTrack,
+    recordingId: firstRecording,
+    observedAt: null,
+    items: [],
+    nextOffset: null,
+  })
+  expect(await discover([], { offset: 2 })).toEqual({
+    itemId: firstTrack,
+    recordingId: firstRecording,
+    observedAt: timestamp.toISOString(),
+    items: [],
+    nextOffset: null,
+  })
+  const apple = await discover([placement(uuid, 'pl.synthetic', 'AU')], {
+    platform: 'apple-music',
+  })
+  expect(apple.items[0]).toMatchObject({
+    platform: 'apple-music',
+    storefront: 'AU',
+  })
+  expect(apple.items[0]?.playlistId).not.toBe(first.items[0]?.playlistId)
+})
+
+it('preserves exact repeated positions, unresolved text and independently linked raw evidence without admission', async () => {
+  const [before, directoryBefore] = await Promise.all([
+    fixture.$count(schema.mediaItem, eq(schema.mediaItem.inLibrary, true)),
+    countPlaylists(PlaylistBrowseQuerySchema.parse({})),
+  ])
+  const seed = await evidence()
+  await persistSoundchartsSeed({
+    ...seed,
+    itemId: firstTrack,
+    recordingId: firstRecording,
+  })
+  expect(await getSoundchartsSeed(firstTrack)).toMatchObject({
+    recordingId: firstRecording,
+    spotifyId: native('nativeTrack1'),
+  })
+  const { items } = await discover(
+    [placement(randomUUID(), native('outside'))],
+    { offset: 10 },
+  )
+  const discovery = items[0]
+  if (!discovery) throw new Error('No synthetic placement')
+  const raw = await evidence()
+  const unknown = randomUUID()
+  const entries = [
+    entry(1, firstRecording, 'First appearance'),
+    entry(2, null, 'Unverified text'),
+    entry(3, firstRecording, 'Repeated appearance'),
+    entry(4, unknown, 'New recording', native('nativeTrack4')),
+  ]
+  await publishSoundchartsSnapshot({
+    ...raw,
+    playlistId: discovery.playlistId,
+    entries,
+    sourceObservedAt: earlier,
+  })
+  const detail = await getSoundchartsPlaylist(discovery.playlistId, firstTrack)
+  expect(detail?.placement?.position).toBe(9)
+  expect(detail?.checkedAt).toBe(timestamp.toISOString())
+  expect(detail?.snapshot).toMatchObject({
+    observedAt: earlier.toISOString(),
+    responseId: raw.responseId,
+    jobId: raw.jobId,
+    seedPositions: [1, 3],
+    entries: [
+      { position: 1, track: { id: firstTrack, inLibrary: true } },
+      { position: 2, title: 'Unverified text', track: null },
+      { position: 3, track: { id: firstTrack, inLibrary: true } },
+      {
+        position: 4,
+        track: { inLibrary: false, spotifyTrackId: native('nativeTrack4') },
+      },
+    ],
+  })
+  const response = await fixture.query.providerResponse.findFirst({
+    where: and(
+      eq(schema.providerResponse.id, raw.responseId),
+      eq(schema.providerResponse.jobId, raw.jobId),
+    ),
+  })
+  expect(response?.body).toEqual({ state: 'captured', text: responseBody })
+  expect(
+    await fixture.$count(
+      schema.mediaItem,
+      eq(schema.mediaItem.inLibrary, true),
+    ),
+  ).toBe(before)
+  expect(
+    await fixture.$count(
+      schema.playlistItem,
+      eq(schema.playlistItem.playlistId, discovery.playlistId),
+    ),
+  ).toBe(0)
+  expect(await countPlaylists(PlaylistBrowseQuerySchema.parse({}))).toEqual(
+    directoryBefore,
+  )
+  expect(await getPlaylistSummary(discovery.playlistId)).toMatchObject({
+    inLibrary: false,
+  })
+  const shadow = detail?.snapshot?.entries[3]?.track
+  if (!shadow) throw new Error('Missing projected shadow')
+  await fixture
+    .delete(schema.mediaItem)
+    .where(eq(schema.mediaItem.id, shadow.id))
+  const afterRemoval = await getSoundchartsPlaylist(
+    discovery.playlistId,
+    firstTrack,
+  )
+  expect(afterRemoval?.snapshot?.entries[3]).toMatchObject({
+    position: 4,
+    title: 'New recording',
+    track: null,
+  })
+})
+
+it('retains successful generations and ignores replay or incomplete input', async () => {
+  const { items } = await discover(
+    [placement(randomUUID(), native('racing'))],
+    { offset: 1 },
+  )
+  const playlistId = items[0]?.playlistId
+  if (!playlistId) throw new Error('No synthetic playlist')
+  const [newer, older, malformed] = await Promise.all([
+    evidence(),
+    evidence(earlier),
+    evidence(),
+  ])
+  await Promise.all([
+    publishSoundchartsSnapshot({
+      ...newer,
+      playlistId,
+      entries: [entry(1, null, 'Current snapshot')],
+    }),
+    publishSoundchartsSnapshot({
+      ...older,
+      playlistId,
+      entries: [entry(1, null, 'Earlier snapshot')],
+    }),
+  ])
+  await publishSoundchartsSnapshot({ ...newer, playlistId, entries: [] })
+  await expect(
+    publishSoundchartsSnapshot({
+      ...malformed,
+      playlistId,
+      entries: [entry(2, null, 'Missing first position')],
+    }),
+  ).rejects.toThrow('complete ordered playlist')
+  expect(
+    (await getSoundchartsPlaylist(playlistId, undefined))?.snapshot?.entries,
+  ).toMatchObject([{ position: 1, title: 'Current snapshot' }])
+  const empty = await evidence(new Date('2026-04-20T12:30:00Z'))
+  await publishSoundchartsSnapshot({ ...empty, playlistId, entries: [] })
+  expect(
+    (await getSoundchartsPlaylist(playlistId, undefined))?.snapshot,
+  ).toMatchObject({ entries: [], jobId: empty.jobId })
+  const history = await fixture.$count(
+    schema.catalogObservation,
+    and(
+      eq(schema.catalogObservation.targetId, playlistId),
+      eq(schema.catalogObservation.relationshipRole, 'playlist_snapshot'),
+    ),
+  )
+  expect(history).toBe(3)
+})
+
+it('pages one retained version while a refresh publishes a newer version', async () => {
+  const { items } = await discover([placement(randomUUID(), native('paged'))], {
+    offset: 6,
+  })
+  const playlistId = items[0]?.playlistId
+  if (!playlistId) throw new Error('No synthetic playlist')
+  const original = await evidence(earlier)
+  const entries = Array.from({ length: 107 }, (_, index) =>
+    entry(
+      index + 1,
+      index === 0 || index === 105 ? firstRecording : null,
+      `Synthetic entry ${index + 1}`,
+    ),
+  )
+  await publishSoundchartsSnapshot({ ...original, playlistId, entries })
+  const first = await getSoundchartsPlaylist(playlistId, firstTrack)
+  expect(first?.snapshot).toMatchObject({
+    total: 107,
+    nextOffset: 100,
+    seedPositions: [1, 106],
+  })
+  expect(first?.snapshot?.entries).toHaveLength(100)
+  const refreshed = await evidence()
+  await publishSoundchartsSnapshot({ ...refreshed, playlistId, entries: [] })
+  expect(
+    (await getSoundchartsPlaylist(playlistId, firstTrack))?.snapshot?.jobId,
+  ).toBe(refreshed.jobId)
+  const second = await getSoundchartsPlaylist(
+    playlistId,
+    firstTrack,
+    100,
+    first?.snapshot?.jobId,
+  )
+  expect(second?.snapshot).toMatchObject({
+    total: 107,
+    nextOffset: null,
+    seedPositions: [1, 106],
+    jobId: original.jobId,
+  })
+  expect(second?.snapshot?.entries.map(({ position }) => position)).toEqual([
+    101, 102, 103, 104, 105, 106, 107,
+  ])
+  await expect(
+    getSoundchartsPlaylist(playlistId, firstTrack, 0, randomUUID()),
+  ).rejects.toThrow('Playlist snapshot not found')
+})
+
+it('reconciles a provisional identity to an owned import and retains independent views and permissions', async () => {
+  const uuid = randomUUID()
+  const { items } = await discover([placement(uuid, null)], { offset: 3 })
+  const provisional = items[0]?.playlistId
+  if (!provisional) throw new Error('No provisional playlist')
+  const oldSnapshot = await evidence(earlier)
+  await publishSoundchartsSnapshot({
+    ...oldSnapshot,
+    playlistId: provisional,
+    entries: [entry(1, null, 'Previous public snapshot')],
+  })
+  const verified = await discover([placement(uuid, native('owned'))], {
+    offset: 4,
+  })
+  expect(verified.items[0]?.playlistId).toBe(ownedId)
+  expect((await getSoundchartsPlaylistSource(provisional))?.playlistId).toBe(
+    ownedId,
+  )
+  expect(
+    (await getSoundchartsPlaylist(provisional, undefined))?.snapshot?.jobId,
+  ).toBe(oldSnapshot.jobId)
+  expect(
+    (await getSoundchartsPlacements(firstTrack, 'spotify', 3)).items[0]
+      ?.playlistId,
+  ).toBe(ownedId)
+  expect(await getPlaylistSummary(provisional)).toMatchObject({ id: ownedId })
+  const raw = await evidence()
+  await publishSoundchartsSnapshot({
+    ...raw,
+    playlistId: ownedId,
+    entries: [entry(1, null, 'Soundcharts-only track', native('nativeTrack2'))],
+  })
+  expect(
+    (await getSoundchartsPlaylist(ownedId, secondTrack))?.snapshot
+      ?.seedPositions,
+  ).toEqual([1])
+  const spotifyDetail = await getPlaylistDetail(
+    ownedId,
+    PlaylistDetailQuerySchema.parse({}),
+  )
+  expect(spotifyDetail.items.items).toMatchObject([
+    { position: 1, track: { id: firstTrack } },
+  ])
+  expect((await listTrackAppearances(firstTrack)).items).toContainEqual({
+    id: ownedId,
+    title: 'Synthetic import',
+    kind: 'playlist',
+    relationship: 'playlist',
+  })
+  expect(
+    (await listTrackAppearances(secondTrack)).items.map(({ id }) => id),
+  ).not.toContain(ownedId)
+  expect(
+    await fixture.query.playlist.findFirst({
+      where: eq(schema.playlist.id, ownedId),
+    }),
+  ).toMatchObject({
+    source: 'spotify',
+    addedToLibrary: true,
+    spotifyEditable: true,
+    syncSchedule: 'weekly',
+  })
+})

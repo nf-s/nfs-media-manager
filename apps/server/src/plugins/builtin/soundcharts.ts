@@ -1,0 +1,459 @@
+import { createHash } from 'node:crypto'
+import { z } from 'zod'
+import {
+  ProviderItemAmbiguousError,
+  ProviderItemNotFoundError,
+  ProviderRequestError,
+  type MediaPluginTestContext,
+  type MediaProviderPlugin,
+} from '@repo/media-plugin-sdk'
+import { PlaybackIsrcSchema } from '@repo/schemas/playback'
+import type { SoundchartsPlatform } from '@repo/schemas/soundcharts'
+import { plainKey, artistNameKey } from '@/lib/lastfm-album-matching'
+import { retryAfterTime } from '@/lib/request-policy'
+import { SpotifyIdSchema } from '@/lib/spotify-api'
+
+export const SOUNDCHARTS_PROVIDER = 'soundcharts'
+export const SOUNDCHARTS_PLACEMENT_LIMIT = 20
+const SNAPSHOT_TRACK_LIMIT = 10_000
+const AUTH_URL = 'https://account.soundcharts.com/oauth/token'
+const CATALOGUE_ORIGIN = 'https://customer.api.soundcharts.com'
+const TOKEN_EXPIRY_MARGIN_MS = 60_000
+const AUTH_TIMEOUT_MS = 10_000
+const RATE_LIMIT_COOLDOWN_MS = 5 * 60_000
+
+const TokenSchema = z.object({
+  access_token: z
+    .string()
+    .min(1)
+    .max(8192)
+    .regex(/^[\w~+/.=-]+$/),
+  token_type: z.string().refine((value) => value.toLowerCase() === 'bearer'),
+  expires_in: z.number().int().positive().max(86400),
+})
+
+let tokenCache: {
+  key: string
+  expiresAt: number | null
+  exchange: Promise<string>
+} | null = null
+
+async function exchangeToken(clientId: string, clientSecret: string) {
+  const startedAt = Date.now()
+  // Token traffic stays outside the catalogue request and evidence pipeline.
+  const response = await fetch(AUTH_URL, {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
+    },
+    body: new URLSearchParams({ grant_type: 'client_credentials' }).toString(),
+  }).catch(() => {
+    throw new ProviderRequestError(
+      'Soundcharts OAuth request failed.',
+      'request-failed',
+    )
+  })
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined)
+    const status = response.status
+    if (status === 401 || status === 403)
+      throw new ProviderRequestError(
+        'Soundcharts OAuth credentials were refused.',
+        'access-denied',
+      )
+    if (status === 429)
+      throw new ProviderRequestError(
+        'Soundcharts OAuth is rate limited.',
+        'rate-limit',
+        retryAfterTime(
+          response.headers.get('retry-after'),
+          Date.now(),
+          RATE_LIMIT_COOLDOWN_MS,
+        ),
+      )
+    throw new ProviderRequestError(
+      `Soundcharts OAuth failed (HTTP ${status}).`,
+      'request-failed',
+    )
+  }
+  const raw: unknown = await response.json().catch(() => undefined)
+  const parsed = TokenSchema.safeParse(raw)
+  if (!parsed.success)
+    throw new ProviderRequestError(
+      'Soundcharts returned an invalid OAuth response.',
+      'request-failed',
+    )
+  return {
+    token: parsed.data.access_token,
+    expiresAt:
+      startedAt +
+      parsed.data.expires_in * 1000 -
+      Math.min(TOKEN_EXPIRY_MARGIN_MS, parsed.data.expires_in * 500),
+  }
+}
+
+export async function soundchartsToken(secrets: Record<string, string>) {
+  const clientId = secrets.clientId?.trim()
+  const clientSecret = secrets.clientSecret?.trim()
+  if (!clientId || !clientSecret)
+    throw new Error('Soundcharts client credentials are missing.')
+  const key = createHash('sha256')
+    .update(JSON.stringify([clientId, clientSecret]))
+    .digest('hex')
+  if (
+    tokenCache?.key === key &&
+    (tokenCache.expiresAt === null || tokenCache.expiresAt > Date.now())
+  )
+    return tokenCache.exchange
+  const exchange = exchangeToken(clientId, clientSecret).then(
+    ({ token, expiresAt }) => {
+      if (tokenCache?.exchange === exchange) tokenCache.expiresAt = expiresAt
+      return token
+    },
+    (error: unknown) => {
+      if (tokenCache?.exchange === exchange) tokenCache = null
+      throw error
+    },
+  )
+  tokenCache = { key, expiresAt: null, exchange }
+  return exchange
+}
+
+export const soundchartsPlugin: MediaProviderPlugin = {
+  manifest: {
+    id: SOUNDCHARTS_PROVIDER,
+    displayName: 'Soundcharts',
+    description:
+      'Public playlists containing a recording and their ordered tracks',
+    siteUrl: 'https://soundcharts.com',
+    mediaTypes: [],
+    rateLimit: {
+      maxConcurrent: 1,
+      maxRequestsPerHour: 12,
+      minTimeMs: 1500,
+      requestTimeoutMs: 30000,
+      rateLimitCooldownMs: RATE_LIMIT_COOLDOWN_MS,
+      configurableRequestBudget: true,
+    },
+    secrets: [
+      { key: 'clientId', label: 'Client ID', required: true },
+      { key: 'clientSecret', label: 'Client secret', required: true },
+    ],
+  },
+  async testConnection({ secrets }) {
+    await soundchartsToken(secrets)
+  },
+}
+
+type Request = MediaPluginTestContext['request']
+
+async function catalogueJson(request: Request, token: string, url: URL) {
+  const response = await request(
+    url,
+    {
+      headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+    },
+    { notFoundOn404: true },
+  )
+  const raw: unknown = await response.json().catch(() => undefined)
+  return raw
+}
+
+// Accept an absent optional field and reject structurally malformed data.
+const TextSchema = z.string().trim().max(2048)
+// Some Soundcharts UUIDs use older version nibbles, but keep the GUID format.
+export const SoundchartsProviderIdSchema = z
+  .guid()
+  .transform((uuid) => uuid.toLowerCase())
+const PositivePosition = z.number().int().positive()
+const CountSchema = z.number().int().nonnegative()
+const DurationSchema = z.number().nonnegative().max(86_400)
+const NoErrorsSchema = z.array(z.unknown()).length(0).nullish()
+const ProviderDateSchema = z.iso.datetime({ offset: true })
+const SongSummarySchema = z.object({
+  uuid: TextSchema.nullish().transform(
+    (value) => SoundchartsProviderIdSchema.safeParse(value).data ?? null,
+  ),
+  name: TextSchema.nullish(),
+  creditName: TextSchema.nullish(),
+  imageUrl: TextSchema.nullish(),
+  duration: DurationSchema.nullish(),
+})
+const SongSchema = z.object({
+  object: SongSummarySchema.extend({
+    uuid: SoundchartsProviderIdSchema,
+    name: TextSchema.min(1),
+    isrc: z.object({ value: TextSchema }).nullish(),
+    artists: z.array(z.object({ name: TextSchema.min(1) })).nullish(),
+  }),
+  errors: NoErrorsSchema,
+})
+
+type Seed = {
+  spotifyId: string | null
+  isrc: string | null
+  title: string
+  artists: string[]
+  durationSec: number | null
+}
+
+/** A known Spotify ID resolves directly. An ISRC also needs recording metadata. */
+export async function fetchSoundchartsRecording(
+  request: Request,
+  token: string,
+  seed: Seed,
+) {
+  const spotifyId = SpotifyIdSchema.safeParse(seed.spotifyId).data
+  const isrc = PlaybackIsrcSchema.safeParse(seed.isrc?.toUpperCase()).data
+  if (!spotifyId && !isrc)
+    throw new ProviderItemNotFoundError(
+      'This track has no Spotify recording ID or ISRC.',
+    )
+  const lookup = spotifyId
+    ? `by-platform/spotify/${spotifyId}`
+    : `by-isrc/${isrc}`
+  const raw = await catalogueJson(
+    request,
+    token,
+    new URL(`/api/v2.25/song/${lookup}`, CATALOGUE_ORIGIN),
+  )
+  const parsed = SongSchema.safeParse(raw)
+  if (!parsed.success)
+    throw new Error('Soundcharts returned an invalid recording response.')
+  const song = parsed.data.object
+  if (spotifyId) return song.uuid
+  const artists = (
+    song.artists?.length
+      ? song.artists.map((artist) => artist.name)
+      : [song.creditName ?? '']
+  ).map(artistNameKey)
+  if (
+    song.isrc?.value.toUpperCase() !== isrc ||
+    plainKey(song.name) !== plainKey(seed.title) ||
+    !seed.artists.some((artist) => artists.includes(artistNameKey(artist))) ||
+    (seed.durationSec !== null &&
+      song.duration &&
+      Math.abs(seed.durationSec - song.duration) > 3)
+  )
+    throw new ProviderItemAmbiguousError(
+      'Soundcharts could not verify the recording for this ISRC.',
+    )
+  return song.uuid
+}
+
+const PlaylistSchema = z.object({
+  uuid: SoundchartsProviderIdSchema,
+  name: TextSchema.min(1),
+  identifier: TextSchema.nullish(),
+  platform: z.enum(['spotify', 'apple-music']),
+  countryCode: TextSchema.nullish(),
+  latestTrackCount: CountSchema.nullish(),
+  imageUrl: TextSchema.nullish(),
+  url: TextSchema.nullish(),
+  curatorName: TextSchema.nullish(),
+})
+
+const PageSchema = z.object({
+  offset: CountSchema,
+  limit: CountSchema.optional(),
+  next: TextSchema.nullish(),
+  total: CountSchema,
+})
+
+const PlacementsSchema = z.object({
+  related: SongSummarySchema.extend({ uuid: SoundchartsProviderIdSchema }),
+  items: z
+    .array(
+      z.object({
+        playlist: PlaylistSchema,
+        position: CountSchema.nullish(),
+        positionDate: ProviderDateSchema.nullish(),
+      }),
+    )
+    .max(SOUNDCHARTS_PLACEMENT_LIMIT),
+  page: PageSchema,
+  errors: NoErrorsSchema,
+})
+
+function publicUrl(value: string | null | undefined) {
+  const url = value ? URL.parse(value) : null
+  return url?.protocol === 'https:' && !url.username && !url.password
+    ? url
+    : null
+}
+
+function playlistIdentity(playlist: z.infer<typeof PlaylistSchema>) {
+  const source = publicUrl(playlist.url)
+  if (playlist.platform === 'spotify') {
+    const fromUrl =
+      source?.host === 'open.spotify.com'
+        ? /^\/playlist\/([A-Za-z0-9]{22})\/?$/.exec(source.pathname)?.[1]
+        : undefined
+    const identifier = SpotifyIdSchema.safeParse(playlist.identifier).data
+    const id =
+      identifier && fromUrl && identifier !== fromUrl
+        ? null
+        : (identifier ?? fromUrl)
+    return {
+      platformPlaylistId: id ?? null,
+      sourceUrl: id ? `https://open.spotify.com/playlist/${id}` : null,
+    }
+  }
+  const fromUrl =
+    source?.host === 'music.apple.com'
+      ? /^\/au\/playlist\/(?:[^/]+\/)?(pl\.[A-Za-z0-9.-]+)\/?$/.exec(
+          source.pathname,
+        )?.[1]
+      : undefined
+  const identifier = /^pl\.[A-Za-z0-9.-]+$/.test(playlist.identifier ?? '')
+    ? playlist.identifier
+    : null
+  const id =
+    identifier && fromUrl && identifier !== fromUrl
+      ? null
+      : (identifier ?? fromUrl)
+  return {
+    platformPlaylistId: id ?? null,
+    sourceUrl: id ? `https://music.apple.com/au/playlist/${id}` : null,
+  }
+}
+
+function assertPlaylistScope(
+  playlist: z.infer<typeof PlaylistSchema>,
+  platform: SoundchartsPlatform,
+) {
+  if (
+    playlist.platform !== platform ||
+    (platform === 'apple-music' &&
+      playlist.countryCode &&
+      playlist.countryCode.toUpperCase() !== 'AU')
+  )
+    throw new Error(
+      'Soundcharts returned a playlist outside the requested platform or storefront.',
+    )
+}
+
+export async function fetchSoundchartsPlacements(
+  request: Request,
+  token: string,
+  recordingId: string,
+  platform: SoundchartsPlatform,
+  offset: number,
+) {
+  const id = SoundchartsProviderIdSchema.parse(recordingId)
+  const url = new URL(
+    `/api/v2.20/song/${id}/playlist/current/${platform}`,
+    CATALOGUE_ORIGIN,
+  )
+  url.searchParams.set('currentOnly', '1')
+  url.searchParams.set(
+    'type',
+    platform === 'spotify' ? 'curators_listeners' : 'all',
+  )
+  if (platform === 'apple-music') url.searchParams.set('countryCode', 'AU')
+  url.searchParams.set('offset', String(offset))
+  url.searchParams.set('limit', String(SOUNDCHARTS_PLACEMENT_LIMIT))
+  const parsed = PlacementsSchema.safeParse(
+    await catalogueJson(request, token, url),
+  )
+  if (!parsed.success)
+    throw new Error(
+      'Soundcharts returned an invalid playlist placement response.',
+    )
+  const { related, items, page } = parsed.data
+  const expectedLength = Math.min(
+    page.limit ?? SOUNDCHARTS_PLACEMENT_LIMIT,
+    Math.max(0, page.total - offset),
+  )
+  if (
+    related.uuid !== id ||
+    page.offset !== offset ||
+    items.length !== expectedLength ||
+    (items.length === 0 && offset < page.total)
+  )
+    throw new Error(
+      'Soundcharts returned an incomplete playlist placement page.',
+    )
+  const nextOffset = offset + items.length
+  return {
+    total: page.total,
+    nextOffset: nextOffset < page.total ? nextOffset : null,
+    placements: items.map(({ playlist, position, positionDate }) => {
+      assertPlaylistScope(playlist, platform)
+      return {
+        providerPlaylistId: playlist.uuid,
+        ...playlistIdentity(playlist),
+        title: playlist.name,
+        curator: playlist.curatorName || null,
+        artworkUrl: publicUrl(playlist.imageUrl)?.href ?? null,
+        territory: platform === 'apple-music' ? 'AU' : null,
+        reportedPosition: position || null,
+        reportedTrackCount: playlist.latestTrackCount ?? null,
+        ...(positionDate ? { sourceObservedAt: new Date(positionDate) } : {}),
+      }
+    }),
+  }
+}
+
+const TracklistSchema = z.object({
+  related: z.object({
+    playlist: PlaylistSchema,
+    date: ProviderDateSchema.nullish(),
+  }),
+  items: z
+    .array(
+      z.object({
+        position: PositivePosition.max(SNAPSHOT_TRACK_LIMIT),
+        song: SongSummarySchema.nullish(),
+      }),
+    )
+    .max(SNAPSHOT_TRACK_LIMIT),
+  page: PageSchema.nullish(),
+  errors: NoErrorsSchema,
+})
+
+/** The latest endpoint returns a whole list. Partial coverage cannot publish. */
+export async function fetchSoundchartsSnapshot(
+  request: Request,
+  token: string,
+  playlistId: string,
+  platform: SoundchartsPlatform,
+) {
+  const id = SoundchartsProviderIdSchema.parse(playlistId)
+  const url = new URL(
+    `/api/v2.20/playlist/${id}/tracks/latest`,
+    CATALOGUE_ORIGIN,
+  )
+  const parsed = TracklistSchema.safeParse(
+    await catalogueJson(request, token, url),
+  )
+  if (!parsed.success)
+    throw new Error('Soundcharts returned an invalid playlist snapshot.')
+  const { related, items, page } = parsed.data
+  assertPlaylistScope(related.playlist, platform)
+  const ordered = [...items].sort(
+    (left, right) => left.position - right.position,
+  )
+  if (
+    related.playlist.uuid !== id ||
+    (page && (page.offset !== 0 || page.next)) ||
+    (page?.total ?? related.playlist.latestTrackCount) !== ordered.length ||
+    ordered.some(({ position }, index) => position !== index + 1)
+  )
+    throw new Error('Soundcharts returned an incomplete playlist snapshot.')
+  return {
+    ...(related.date ? { sourceObservedAt: new Date(related.date) } : {}),
+    entries: ordered.map(({ position, song }) => ({
+      position,
+      recordingId: song?.uuid ?? null,
+      title: song?.name || null,
+      artist: song?.creditName || null,
+      artworkUrl: publicUrl(song?.imageUrl)?.href ?? null,
+      durationSec: song?.duration ? Math.round(song.duration) : null,
+    })),
+  }
+}

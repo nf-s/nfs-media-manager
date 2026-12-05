@@ -827,6 +827,8 @@ export const PlaylistEntrySchema = z.discriminatedUnion('kind', [
 export type PlaylistEntry = z.infer<typeof PlaylistEntrySchema>
 
 export const PlaylistDetailSchema = PlaylistSummarySchema.extend({
+  /** This outside-library playlist opens its ordered public source snapshot. */
+  publicSnapshot: z.boolean().optional(),
   items: PaginatedDataSchema(PlaylistEntrySchema),
 })
 export type PlaylistDetail = z.infer<typeof PlaylistDetailSchema>
