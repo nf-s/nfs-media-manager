@@ -183,6 +183,9 @@ export function storedBrowseField(
   return sql`(case when ${accepted} then ${value} end)`
 }
 
+const validFilmReference = sql`((r.reference_type = 'imdb' and r.external_id ~ '^tt[0-9]+$')
+  or (r.reference_type = 'tmdb' and r.external_id ~ '^[0-9]+$'))`
+
 export function valueExpression(key: string, mediaType: MediaType): SQL {
   const trackValue = mediaType === 'track' ? trackValueExpression(key) : null
   if (trackValue) return trackValue
@@ -202,7 +205,7 @@ export function valueExpression(key: string, mediaType: MediaType): SQL {
     case 'watched':
       return sql`to_jsonb(case when ${film.watched} then 'Yes'::text else 'No'::text end)`
     case 'identification':
-      return sql`to_jsonb(case when exists (select 1 from provider_reference r where r.media_item_id = ${mediaItem.id} and ((r.reference_type = 'imdb' and r.external_id ~ '^tt[0-9]+$') or (r.reference_type = 'tmdb' and r.external_id ~ '^[0-9]+$'))) then 'Identified'::text else 'Needs ID'::text end)`
+      return sql`to_jsonb(case when exists (select 1 from provider_reference r where r.media_item_id = ${mediaItem.id} and ${validFilmReference}) then 'Identified'::text else 'Needs ID'::text end)`
     case 'artist':
     case 'director':
     case 'actor':
@@ -554,6 +557,17 @@ export function textRows(
     return sql`select media_item.id, media_item.title as value from media_item where ${visible}`
   if (key === 'summary')
     return sql`select media_item.id, media_item.summary as value from media_item where ${visible}`
+  if (mediaType === 'film' && key === 'identification') {
+    const identified = sql`exists (
+      select 1 from provider_reference r
+      where r.media_item_id = media_item.id and ${validFilmReference}
+    )`
+    // The literal labels let a typed search skip an entire membership branch.
+    return sql`select media_item.id, 'Identified'::text as value from media_item
+      where ${visible} and ${identified}
+      union all select media_item.id, 'Needs ID'::text from media_item
+      where ${visible} and not ${identified}`
+  }
   if (['artist', 'director', 'actor', 'writer'].includes(key)) {
     // For the items of a derivation the role is a filter and not an index
     // condition: PostgreSQL 18 prices a primary-key lookup by item and role as
@@ -643,6 +657,15 @@ export function textRows(
   }
   if (key === 'genre' || key === 'keyword' || key === 'albumTag') {
     const tagType = mediaType === 'track' ? 'album' : mediaType
+    // The Film label lookup stays inline so typed matches can use the name index.
+    if (mediaType === 'film' && options.rollUpTags)
+      return sql`select media_item.id, labels.value from (
+        select t.id as tag_id, ${tagName} as value from tag t
+        where t.media_type = 'film' and not t.hidden
+        union all select tag_id, ancestor_key from (${tagAncestorRows('film')}) ancestors
+      ) labels
+      join media_item_tag mt using (tag_id)
+      join media_item on media_item.id = mt.media_item_id where ${visible}`
     // A track is listed under the tags of its library album.
     const membership =
       mediaType === 'track'

@@ -238,23 +238,24 @@ const rymTagIds = (albumIds: string[]) =>
   occurrenceTagIds(albumIds, eq(tagOccurrence.source, 'rym'))
 
 /**
- * The genres of each film, by film ID. A keyword merged into a genre counts,
+ * A film's preferred tag IDs. A keyword with a merged genre occurrence counts,
  * as does a genre stored before occurrences were recorded.
  */
-async function filmGenreTagIds(
-  records: Array<{ id: string; tags: CommonTag[] }>,
-) {
-  const byFilm = await occurrenceTagIds(
-    records.map((record) => record.id),
-    eq(tagOccurrence.kind, 'genre'),
-  )
-  for (const record of records) {
-    const tags = byFilm.get(record.id) ?? new Set<string>()
-    for (const item of record.tags)
-      if (item.tag.kind === 'genre') tags.add(item.tagId)
-    byFilm.set(record.id, tags)
-  }
-  return byFilm
+function filmGenreTagIds(items: CommonTag[], occurrenceIds: Iterable<string>) {
+  const ids = new Set(occurrenceIds)
+  for (const item of items) if (item.tag.kind === 'genre') ids.add(item.tagId)
+  return ids
+}
+
+function filmGenreOccurrences(id: SQL) {
+  return db
+    .select({
+      ids: sql`coalesce(array_agg(distinct ${tagOccurrence.tagId}), '{}'::text[])`,
+    })
+    .from(tagOccurrence)
+    .where(
+      and(eq(tagOccurrence.mediaItemId, id), eq(tagOccurrence.kind, 'genre')),
+    )
 }
 
 function mapLinks(items: CommonLink[]): AlbumListItem['links'] {
@@ -547,13 +548,17 @@ export async function loadFilms(ids: string[]) {
 
   const records = await db.query.mediaItem.findMany({
     where: (table, operators) => operators.inArray(table.id, ids),
+    extras: (table) => ({
+      genreOccurrenceIds: sql<
+        string[]
+      >`${filmGenreOccurrences(sql`${table.id}`)}`.as('genre_occurrence_ids'),
+    }),
     with: {
       film: true,
       ...commonMediaRelations,
     },
   })
 
-  const genreTags = await filmGenreTagIds(records)
   const items = reorderRecords(records, ids).flatMap((record) => {
     if (!record.film) {
       return []
@@ -566,7 +571,7 @@ export async function loadFilms(ids: string[]) {
           mediaType: 'film',
           metadata: { ...record.film.metadata, ...record.metadata },
         },
-        genreTags.get(record.id),
+        filmGenreTagIds(record.tags, record.genreOccurrenceIds),
       ),
       mediaType: 'film',
       dateAdded: record.inLibrary
@@ -750,6 +755,10 @@ export async function getFilmDetail(id: string): Promise<FilmDetail | null> {
     return null
   }
 
+  const genreOccurrences = await occurrenceTagIds(
+    [id],
+    eq(tagOccurrence.kind, 'genre'),
+  )
   const filmDetail: FilmDetail = {
     collectionSources: await getCollectionSourceLinks(
       id,
@@ -762,7 +771,7 @@ export async function getFilmDetail(id: string): Promise<FilmDetail | null> {
         mediaType: 'film',
         metadata: { ...record.film.metadata, ...record.metadata },
       },
-      (await filmGenreTagIds([record])).get(id),
+      filmGenreTagIds(record.tags, genreOccurrences.get(id) ?? []),
     ),
     mediaType: 'film',
     dateAdded: record.inLibrary

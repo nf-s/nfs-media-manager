@@ -646,7 +646,7 @@ it('keeps Album suggestions exact and bounded across playlist fan-out, editions 
   expect(await listAlbumFilterOptions(retainedSearch)).toEqual(liveRetained)
 }, 120000)
 
-it('avoids compiling stale typed Album suggestions on a dense library', async () => {
+it('keeps typed and broad Album suggestions bounded with distinct artist tag lists', async () => {
   await pool.query(`
     insert into artist (id, name)
       select 'dense-facet-artist-' || n, 'Dense facet artist ' || n from generate_series(1, 15000) n;
@@ -696,6 +696,27 @@ it('avoids compiling stale typed Album suggestions on a dense library', async ()
     expect(
       statements.filter((statement) => statement === 'set local jit = off'),
     ).toHaveLength(query.tagLevels ? 2 : 1)
+  }
+  for (const q of ['', 'Common tag']) {
+    logQuery.mockClear()
+    expect(
+      await listAlbumFilterOptions({
+        q,
+        libraryScope: 'all',
+        limitPerField: 25,
+      }),
+    ).toContainEqual(
+      expect.objectContaining({
+        field: 'artistTag',
+        value: 'common tag',
+        count: 18000,
+      }),
+    )
+    const catalogue = loggedQuery((sql) =>
+      sql.trimStart().startsWith('with browse_artist_facet_keys'),
+    )
+    expect(catalogue[0]).not.toContain('profile_lists')
+    await expectOneProfileExpansion(catalogue)
   }
 }, 120000)
 

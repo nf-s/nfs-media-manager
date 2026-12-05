@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/db', () => ({
   db: {
     execute: mocks.execute,
+    transaction: (run: (tx: { execute: typeof mocks.execute }) => unknown) =>
+      run({ execute: mocks.execute }),
     select: (selection: object) => {
       const builder = {
         from: () => builder,
@@ -53,6 +55,7 @@ beforeEach(() => {
   mocks.rows.mockResolvedValue([{ id: 'film-1' }])
   mocks.execute.mockImplementation(async (query: SQL) => {
     const text = dialect.sqlToQuery(query).sql
+    if (text === 'set local jit = off') return { rows: [] }
     if (text.includes('pg_current_snapshot'))
       return {
         rows: [

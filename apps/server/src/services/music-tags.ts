@@ -175,6 +175,13 @@ function projectedArtistTags(
   profiles: SQL,
   scope: 'all' | 'page' | 'genres' = 'all',
 ): SQL {
+  return projectedArtistTagRows(profileTagRows(profiles), scope)
+}
+
+function projectedArtistTagRows(
+  tags: SQL,
+  scope: 'all' | 'page' | 'genres' = 'all',
+): SQL {
   const genreKeys =
     scope === 'genres'
       ? sql`any(array(select normalized_name from normalized_labels))`
@@ -184,7 +191,7 @@ function projectedArtistTags(
       ? sql`left join lateral (${canonicalTagRows('album', sql`l.normalized_name`)}) canonical on true`
       : sql`left join (${canonicalTagRows('album', genreKeys)}) canonical using (normalized_name)`
   return sql`with artist_labels as materialized (
-    select distinct artist_id, name from (${profileTagRows(profiles)}) tags
+    select distinct artist_id, name from (${tags}) tags
   ), normalized_labels as materialized (
     select name, ${normalizedTagSql(sql`name`)} as normalized_name
     from (select distinct name from artist_labels) names
@@ -265,19 +272,56 @@ export function artistTagMemberships(
 }
 
 /** Resolve displayed tag keys and their ancestors before joining media credits. */
-export function artistTagFacetKeys(mediaType: 'album' | 'track'): SQL {
-  const profiles =
-    mediaType === 'album'
-      ? sql`${currentArtistProfiles} where state.artist_id in (
-          select c.artist_id from media_credit c join media_item m on m.id = c.media_item_id
-          where c.role = 'artist' and m.media_type = 'album'
-            and m.metadata->>'legacyHidden' is distinct from 'true')`
-      : currentArtistProfiles
+export function artistTagFacetKeys(profiles = currentArtistProfiles): SQL {
   return sql`with projected as materialized (${projectedArtistTags(profiles)})
     select artist_id, name_key as value from projected
     union all
     select p.artist_id, a.ancestor_key from projected p
     join (${tagAncestorKeys('album')}) a on a.descendant_key = p.name_key`
+}
+
+export function albumArtistTagFacetKeys(
+  matches: SQL | undefined,
+  scope: SQL,
+  groupProfiles: boolean,
+): SQL {
+  const eligibleArtists = sql`select distinct c.artist_id
+    from media_credit c join media_item m on m.id = c.media_item_id
+    where c.role = 'artist' and m.media_type = 'album' and ${scope}`
+  // On wide reads, project the profiles directly and filter before the facet
+  // keys are materialized.
+  if (!matches || !groupProfiles) {
+    const profiles = sql`${currentArtistProfiles}
+      where state.artist_id in (${eligibleArtists})`
+    const condition = matches ? sql`where ${matches}` : sql``
+    return sql`select artist_id, value from (${artistTagFacetKeys(profiles)}) keys ${condition}`
+  }
+
+  const tags = sql`select list.list_id as artist_id, provider_tag.name from profile_lists list
+    cross join lateral jsonb_array_elements_text(case when jsonb_typeof(list.tags) = 'array'
+      then list.tags else '[]'::jsonb end) provider_tag(name)`
+  // Project each distinct provider tag list before expanding it to artists.
+  // A typed miss can stop at the lists without creating artist/label pairs.
+  return sql`with eligible_artists as materialized (${eligibleArtists}),
+    profiles as materialized (
+      select distinct state.artist_id, s.normalized_data->'tags' as tags
+      from artist_provider_current_state state
+      join eligible_artists a using (artist_id)
+      join artist_provider_snapshot s on s.id = state.latest_snapshot_id
+      where s.normalized_data ? 'tags'
+    ), profile_lists as materialized (
+      select tags, row_number() over () as list_id from (select distinct tags from profiles) lists
+    ), projected as materialized (${projectedArtistTagRows(tags)}),
+    matching_lists as materialized (
+      select artist_id as list_id, value from (
+        select artist_id, name_key as value from projected
+        union
+        select p.artist_id, a.ancestor_key from projected p
+        join (${tagAncestorKeys('album')}) a on a.descendant_key = p.name_key
+      ) labels where ${matches}
+    )
+    select p.artist_id, m.value from matching_lists m
+    join profile_lists list using (list_id) join profiles p using (tags)`
 }
 
 export function firstArtistTag(mediaId: SQL): SQL {

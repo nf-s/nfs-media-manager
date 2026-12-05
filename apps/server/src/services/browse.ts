@@ -67,6 +67,7 @@ import {
 import {
   albumIdsWithTag,
   albumsWithEnoughTags,
+  albumArtistTagFacetKeys,
   artistTagFacetKeys,
   artistTagLabels,
   mediaIdsWithArtistTag,
@@ -2560,11 +2561,10 @@ function releaseFacetKeysSource(matches?: SQL) {
   )`
 }
 
-function musicFacetSources(mediaType: 'album' | 'track', matches?: SQL) {
-  const condition = matches ? sql`where ${matches}` : sql``
+function musicFacetSources(artistKeys: SQL, matches?: SQL) {
   return [
     sql`browse_artist_facet_keys as materialized (
-      select artist_id, value from (${artistTagFacetKeys(mediaType)}) keys ${condition}
+      ${artistKeys}
     )`,
     releaseFacetKeysSource(matches),
   ]
@@ -3024,14 +3024,17 @@ function browseFacetQuery(
   const reuseOwnTrackTags =
     compactArtistProfiles && countOwnTrackTags && trackTagFields.length > 0
   // Restrict expansion to labels wanted by any of the requested tag fields.
+  const matchConditions = [...musicFields, ...trackTagFields].map((field) =>
+    facetValueMatches(field, query),
+  )
   const matches = or(
-    ...[...musicFields, ...trackTagFields].map(
-      (field) => facetValueMatches(field, query) ?? sql`true`,
-    ),
+    ...matchConditions.map((condition) => condition ?? sql`true`),
   )
   if (mediaType === 'track' && (musicFields.length || trackTagFields.length)) {
     if (musicFields.length) {
-      sources.push(...musicFacetSources(mediaType, matches))
+      const condition = matches ? sql`where ${matches}` : sql``
+      const artistKeys = sql`select artist_id, value from (${artistTagFacetKeys()}) keys ${condition}`
+      sources.push(...musicFacetSources(artistKeys, matches))
       sources.push(
         ...trackMusicFacetSources(
           options.includeLastfmSourceRows,
@@ -3043,7 +3046,22 @@ function browseFacetQuery(
       )
     } else sources.push(releaseFacetKeysSource(matches))
   } else if (mediaType === 'album' && musicFields.length) {
-    sources.push(...musicFacetSources(mediaType, matches))
+    const scope = catalogScopeCondition(sql`m.id`, sql`m.in_library`, query)
+    const artistScope = options.includeArchived
+      ? scope
+      : sql`${scope} and m.metadata->>'legacyHidden' is distinct from 'true'`
+    // Wide catalogue scans can match enough distinct profile lists for the
+    // grouping and re-expansion to cost more than reading the profiles directly.
+    const groupArtistProfiles =
+      memberScope(query) &&
+      !isBroadFacetQuery(query) &&
+      matchConditions.every(Boolean)
+    sources.push(
+      ...musicFacetSources(
+        albumArtistTagFacetKeys(matches, artistScope, groupArtistProfiles),
+        matches,
+      ),
+    )
   }
   const queries = fields.map((field) => {
     const musicTagFacet = music && musicTagFacetFields.includes(field.key)
@@ -3091,7 +3109,8 @@ function browseFacetQuery(
         ? ['album', 'albumLink', 'hasTrackTags', 'spotifyMatch'].includes(
             field.key,
           )
-        : ['source', 'edition'].includes(field.key))
+        : ['source', 'edition'].includes(field.key) ||
+          (mediaType === 'film' && field.key === 'identification'))
     return browseFacetRows(
       field,
       source,
@@ -3518,7 +3537,9 @@ async function queryBrowseFacets(
         !options.fields &&
         !options.includeLastfmSourceRows
       const skipCompilation =
-        (mediaType === 'album' && (broad || !options.fields)) || liveTracks
+        (mediaType === 'album' && (broad || !options.fields)) ||
+        (mediaType === 'film' && broad && !options.fields) ||
+        liveTracks
       try {
         const result = await executeFacetQuery(
           statement,
