@@ -18,6 +18,7 @@ import {
   type SonosStateReason,
 } from '@repo/schemas/sonos'
 import { env } from '@/env'
+import { ServerError } from '@/lib/error'
 import type { DeviceFeedInterruption } from '@/services/device-feed'
 import { ProviderResponseStorageError } from '@/lib/provider-response-history'
 import type { SonosRateLimit } from '@/lib/sonos-rate-limit'
@@ -258,19 +259,21 @@ export function recordCatalogRequestFailure(error: unknown) {
   const current = context.getStore()
   if (!current || !catalogRoutes.has(current.details.route)) return
 
+  if (error instanceof ServerError && error.cause !== undefined)
+    error = error.cause
   let failure: CatalogFailure = 'other'
   if (error instanceof ProviderResponseStorageError)
     failure = 'provider-evidence'
   else if (error instanceof ZodError) failure = 'data-validation'
-  else if (error instanceof DrizzleQueryError) {
-    const cause = error.cause
+  else {
+    const cause = error instanceof DrizzleQueryError ? error.cause : error
     const code =
       cause && typeof cause === 'object' && 'code' in cause ? cause.code : null
     if (code === '55P03') failure = 'lock-timeout'
     else if (code === '57014') failure = 'query-cancelled'
     else if (code === '40P01' || code === '40001')
       failure = 'transaction-conflict'
-    else failure = 'database'
+    else if (error instanceof DrizzleQueryError) failure = 'database'
   }
   current.catalogFailure = failure
 }

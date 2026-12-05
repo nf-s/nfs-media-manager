@@ -72,7 +72,7 @@ import { applyProviderResultInTransaction } from './provider-state'
 import { createProviderRequest } from './provider-requests'
 import { saveProviderResponseCapture } from './provider-response-history'
 import { recordSpotifyCatalogCodes } from './spotify-catalog-codes'
-import { lockTagWrites } from './tag-state'
+import { lockInteractiveCatalogWrites } from './catalog-write-lock'
 import { spotifySearchRecordingId } from './track-match-diagnostics'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -293,7 +293,7 @@ async function resolveStoredParent(
   },
 ): Promise<StoredParent> {
   return db.transaction(async (tx) => {
-    await lockLibraryTrackWrites(tx)
+    await lockInteractiveCatalogWrites(tx)
     const parent = await readStoredParentReference(
       tx,
       input,
@@ -740,7 +740,7 @@ async function loadTrackParent(trackId: string, spotifyTrackId: string) {
       responseId: null,
       snapshotId,
     }
-    await lockLibraryTrackWrites(tx)
+    await lockInteractiveCatalogWrites(tx)
     const latest = await trackReference(tx, trackId)
     if (latest?.spotifyTrackId === spotifyTrackId) {
       await recordSpotifyCatalogCodes(tx, [
@@ -887,8 +887,9 @@ export async function loadSpotifyAlbumDetails(
     const result = normalizeSpotifyAlbum(details.data)
     // Follow the normal provider write lock order. A full refresh or identity
     // correction may have finished while the interactive read was in flight.
-    if (result.normalized.tags.length) await lockTagWrites(tx)
-    await lockLibraryTrackWrites(tx)
+    await lockInteractiveCatalogWrites(tx, {
+      tags: result.normalized.tags.length > 0,
+    })
     const current = await readLinkedAlbum(tx, mediaItemId)
     if (!current?.spotifyIds.includes(releaseId)) throw releaseUnavailable()
     if (await albumIsCached(tx, mediaItemId, releaseId)) return
@@ -1077,7 +1078,7 @@ export async function addStoredSpotifyAlbum(
   return withLookupLock(`albums/${releaseId}`, async (tx) => {
     // Check under the write lock, then release it before any provider request.
     const cached = await db.transaction(async (writer) => {
-      await lockLibraryTrackWrites(writer)
+      await lockInteractiveCatalogWrites(writer)
       const album = await readLinkedAlbum(writer, mediaItemId)
       if (!album?.spotifyIds.includes(releaseId)) throw releaseUnavailable()
       const complete = await hasCompleteStoredSpotifyTrackList(
@@ -1098,8 +1099,9 @@ export async function addStoredSpotifyAlbum(
       releaseId,
     )
     const albumResult = normalizeSpotifyAlbum(data)
-    if (albumResult.normalized.tags.length) await lockTagWrites(tx)
-    await lockLibraryTrackWrites(tx)
+    await lockInteractiveCatalogWrites(tx, {
+      tags: albumResult.normalized.tags.length > 0,
+    })
     const current = await readLinkedAlbum(tx, mediaItemId)
     if (!current?.spotifyIds.includes(releaseId)) throw releaseUnavailable()
     const result = await promoteCatalogMediaInTransaction(

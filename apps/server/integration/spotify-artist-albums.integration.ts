@@ -17,6 +17,7 @@ import { parseSpotifyArtistAlbumPage } from '@/lib/spotify-artist-albums'
 import { spotifyTokenFixture } from '@/plugins/builtin/__tests__/fixtures/spotify'
 import { spotifyPlugin } from '@/plugins/builtin/spotify'
 import { observePlaybackCatalog } from '@/services/playback-catalog'
+import { observeCatalogMedia } from '@/services/catalog-discoveries'
 import * as spotifyOAuth from '@/services/spotify-oauth'
 import { resolveConnectAlbumTracks } from '@/services/spotify-connect-transport'
 import * as schema from '@/schemas/db'
@@ -797,7 +798,7 @@ it('reads a fresh first page after a continuation proves the saved one is stale'
   ).toBe(3)
 }, 20_000)
 
-it('identifies catalog requests cancelled while waiting for the write lock and allows a clean retry', async () => {
+it('returns a bounded busy response behind a catalog writer and retries both requests', async () => {
   const { default: app } = await import('@/app')
   const [trustedOrigin] = env.TRUSTED_ORIGINS
   if (!trustedOrigin) throw new Error('The fixture requires a trusted origin.')
@@ -828,8 +829,8 @@ it('identifies catalog requests cancelled while waiting for the write lock and a
   const info = vi.spyOn(console, 'info').mockImplementation(() => {})
   request.mockClear()
   try {
-    for (const { path, body } of attempts) {
-      const send = () => {
+    const requests = attempts.map(({ path, body }) => {
+      return () => {
         const input = new Request(`http://localhost:4000${path}`, {
           method: 'POST',
           headers: {
@@ -841,39 +842,89 @@ it('identifies catalog requests cancelled while waiting for the write lock and a
         })
         return logApiRequest(input, () => app.fetch(input))
       }
-      const response = await fixture.transaction(async (tx) => {
-        await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
-        const blocked = send()
+    })
+    let waiting: Promise<Response[]> | undefined
+    const [albumStatus, playbackStatus] = await fixture.transaction(
+      async (tx) => {
+        await observeCatalogMedia(
+          tx,
+          {
+            kind: 'album',
+            title: 'Synthetic holder release',
+            provider: 'spotify',
+            referenceType: 'spotify',
+            externalId: 'cataloglockholder00000',
+          },
+          {
+            provider: 'spotify',
+            operation: 'playback',
+            occurrenceKey: 'synthetic-holder',
+          },
+        )
+        waiting = Promise.all(requests.map((send) => send()))
         await vi.waitFor(async () => {
           const { rows } = await tx.execute(sql`
-            select pg_cancel_backend(pid) as cancelled from pg_locks
-            where locktype = 'advisory' and classid = 0 and objid = 614106
-              and not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
-          `)
-          expect(rows).toEqual([{ cancelled: true }])
+          select count(*)::int as waiters from pg_locks
+          where locktype = 'advisory' and classid = 0 and objid = 614106
+            and not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+        `)
+          expect(rows).toEqual([{ waiters: 2 }])
         })
-        return blocked
-      })
-      expect(response.status).toBe(500)
-      expect((await send()).status).toBe(200)
-    }
+        // A waiter may finish while the writer still holds the lock.
+        // Release the writer after the observation window even on the old code.
+        const cutoff = AbortSignal.timeout(6500)
+        const held = new Promise<Response[]>((resolve) =>
+          cutoff.addEventListener('abort', () => resolve([]), { once: true }),
+        )
+        const responses = await Promise.race([waiting, held])
+        for (const response of responses)
+          expect(await response.json()).toMatchObject({
+            statusCode: 503,
+            message: 'The library is busy. Try again shortly.',
+          })
+        return responses.map(({ status }) => status)
+      },
+    )
+    await waiting
+    expect([albumStatus, playbackStatus]).toEqual([503, 503])
+    expect(
+      await fixture.$count(
+        schema.mediaItem,
+        eq(schema.mediaItem.title, 'Catalog contention fixture'),
+      ),
+    ).toBe(0)
+    const retried = await Promise.all(requests.map((send) => send()))
+    expect(retried.map(({ status }) => status)).toEqual([200, 200])
+    const responses = await Promise.all(
+      retried.map((response) => response.json()),
+    )
+    const replayed = await Promise.all(
+      requests.map(async (send) => (await send()).json()),
+    )
+    expect(replayed).toEqual(responses)
+    expect(
+      await fixture.$count(
+        schema.mediaItem,
+        eq(schema.mediaItem.title, 'Catalog contention fixture'),
+      ),
+    ).toBe(1)
     expect(request).not.toHaveBeenCalled()
     expect(info.mock.calls.map(([line]) => JSON.parse(line))).toEqual(
-      attempts.flatMap(({ path }) => [
-        expect.objectContaining({
-          event: 'api.request',
-          route: path,
-          status: 500,
-          drizzleStatementCount: 3,
-          catalogFailure: 'query-cancelled',
-          phases: expect.objectContaining({
-            catalogWriteLock: expect.objectContaining({
-              drizzleStatementCount: 1,
+      expect.arrayContaining(
+        attempts.map(({ path }) =>
+          expect.objectContaining({
+            event: 'api.request',
+            route: path,
+            status: 503,
+            catalogFailure: 'lock-timeout',
+            phases: expect.objectContaining({
+              catalogWriteLock: expect.objectContaining({
+                drizzleStatementCount: 1,
+              }),
             }),
           }),
-        }),
-        expect.not.objectContaining({ catalogFailure: expect.anything() }),
-      ]),
+        ),
+      ),
     )
     expect(JSON.stringify(info.mock.calls)).not.toContain(trackId)
     expect(JSON.stringify(info.mock.calls)).not.toContain(
@@ -882,7 +933,7 @@ it('identifies catalog requests cancelled while waiting for the write lock and a
   } finally {
     info.mockRestore()
   }
-})
+}, 12_000)
 
 it('writes a new and repeated 20-entry artist release page in bounded database work', async () => {
   const sourceId = 'artist-page-writer'
@@ -1459,6 +1510,80 @@ function albumRequest(
     throw new Error('Unexpected offline provider request')
   }
 }
+
+it('uses already-retained Spotify evidence after the projection lock is busy', async () => {
+  const { default: app } = await import('@/app')
+  const [origin] = env.TRUSTED_ORIGINS
+  if (!origin) throw new Error('The fixture requires a trusted origin.')
+  const release = 'catalogbusyprojection0'
+  const title = 'Synthetic projection release'
+  const albumId = await seedParentAlbum(
+    'busy-projection-release',
+    release,
+    false,
+  )
+  const trackId = await seedParentTrack('busy-projection-track', {
+    spotifyAlbumId: release,
+  })
+  await fixture.delete(schema.providerRequestState)
+  request.mockClear()
+  const holderReady = Promise.withResolvers<void>()
+  const releaseHolder = Promise.withResolvers<void>()
+  let holder: Promise<void> | undefined
+  const readAlbum = albumRequest(release, title)
+  request.mockImplementation(async (input, init) => {
+    if (new URL(String(input)).pathname === `/v1/albums/${release}`) {
+      holder = fixture.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(614106)`)
+        holderReady.resolve()
+        await releaseHolder.promise
+      })
+      await holderReady.promise
+    }
+    return readAlbum(input, init)
+  })
+  const send = () =>
+    app.request('/api/v1/catalog/spotify-album-reference', {
+      method: 'POST',
+      headers: {
+        origin,
+        cookie: 'session=fixture',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ trackId, spotifyAlbumId: release }),
+    })
+  try {
+    const timeout = await send()
+    expect(timeout.status).toBe(503)
+    expect(await directSpotifyResponses(albumId)).toMatchObject([
+      { request: { url: `https://api.spotify.com/v1/albums/${release}` } },
+    ])
+    expect(
+      await fixture.$count(
+        schema.providerCurrentState,
+        eq(schema.providerCurrentState.mediaItemId, albumId),
+      ),
+    ).toBe(0)
+  } finally {
+    releaseHolder.resolve()
+    await holder
+  }
+  const retried = await send()
+  expect(retried.status).toBe(200)
+  expect(await retried.json()).toMatchObject({ data: { mediaItemId: albumId } })
+  expect(spotifyApiPaths()).toEqual([`/v1/albums/${release}`])
+  expect(
+    await fixture.$count(
+      schema.providerCurrentState,
+      eq(schema.providerCurrentState.mediaItemId, albumId),
+    ),
+  ).toBe(1)
+  expect(
+    await fixture.query.mediaItem.findFirst({
+      where: eq(schema.mediaItem.id, albumId),
+    }),
+  ).toMatchObject({ inLibrary: false })
+}, 15_000)
 
 it('opens a linked local album and prefers a different exact known edition over a title link', async () => {
   const localId = await seedParentAlbum('local-album-for-parent')

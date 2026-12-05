@@ -44,6 +44,7 @@ spotifyAlbumReference.openapi(
       422: validationErrorResponse,
       429: jsonErrorResponse('Spotify is busy'),
       502: jsonErrorResponse('Spotify could not confirm the release'),
+      503: jsonErrorResponse('Library writes are busy. Retry the request.'),
     },
   }),
   async (c) =>

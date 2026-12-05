@@ -1,5 +1,9 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import type { PlayableItem, SavedPlayback } from '@repo/schemas/playback'
+import type {
+  PlayableItem,
+  PlaybackCatalogInput,
+  SavedPlayback,
+} from '@repo/schemas/playback'
 import {
   PlaybackCatalogInputSchema,
   PlaybackCatalogResultSchema,
@@ -544,8 +548,25 @@ test('playback opens the shadow recording with its album, artwork and artist', a
     new Set(),
     { useCatalogServer: true },
   )
-  async function nowPlaying() {
-    await page.goto('/tracks')
+  const attempts: PlaybackCatalogInput[] = []
+  await page.route(`${webOrigin}/api/v1/playback/catalog`, async (route) => {
+    const body = PlaybackCatalogInputSchema.parse(
+      route.request().postDataJSON(),
+    )
+    if (!body.items.some(({ spotifyId }) => spotifyId === externalId(playing)))
+      return route.fallback()
+    attempts.push(body)
+    if (attempts.length > 1) return route.fallback()
+    await route.fulfill({
+      status: 503,
+      json: {
+        statusCode: 503,
+        message: 'The library is busy. Try again shortly.',
+      },
+    })
+  })
+  async function nowPlaying(navigate = true) {
+    if (navigate) await page.goto('/tracks')
     if (isMobile)
       await page
         .getByRole('button', { name: `Open player: ${playing.title}` })
@@ -555,9 +576,17 @@ test('playback opens the shadow recording with its album, artwork and artist', a
     )
   }
 
-  const dock = await nowPlaying()
+  await page.goto('/tracks')
+  const retryNotice = page.locator('[data-sonner-toast]').filter({
+    hasText: 'The library is busy. Playback details could not be saved.',
+  })
+  await expect(retryNotice).toBeVisible()
+  expect(attempts).toHaveLength(1)
+  await retryNotice.getByRole('button', { name: 'Retry', exact: true }).click()
+  const dock = await nowPlaying(false)
   const title = dock.getByRole('link', { name: playing.title, exact: true })
   await expect(title).toHaveAttribute('data-workspace-href', /^\/tracks\//)
+  expect(attempts.slice(0, 2)).toEqual([attempts[0], attempts[0]])
   await title.click()
   const detail = page.locator('.dtl-detail > header').last()
   await expect(

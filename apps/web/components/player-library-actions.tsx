@@ -16,7 +16,10 @@ import {
   useLibraryAddition,
 } from '@/hooks/use-library-addition'
 import { addCatalogMedia } from '@/utils/catalog-api'
-import { recordPlaybackCatalog } from '@/utils/playback-catalog'
+import {
+  isPlaybackCatalogBusy,
+  recordPlaybackCatalog,
+} from '@/utils/playback-catalog'
 import {
   catalogLookups,
   playbackItemMembership,
@@ -150,6 +153,10 @@ export function usePlayerLibraryMembership(
             }
             return result
           },
+          retry: (count: number, error: unknown) =>
+            typeof window !== 'undefined' &&
+            count < 3 &&
+            !isPlaybackCatalogBusy(error),
           staleTime: Infinity,
         }
       },

@@ -12,6 +12,7 @@ import { createContext, useContext, useLayoutEffect } from 'react'
 import type { LibraryActionKind } from '@repo/ui/components/ds/library-action'
 import { observeDocumentBrowsePath } from '@/hooks/useBrowsePerformance'
 import { clientQueryDefaults } from '@/utils/query-cache'
+import { offerPlaybackCatalogRetry } from '@/utils/playback-catalog'
 import { initializeKeyNotation } from '@/utils/key-notation'
 import { startDeviceStore } from '@/utils/device-store/bootstrap'
 import { trackListFetches } from '@/utils/library-writes'
@@ -107,12 +108,29 @@ function handleError(data: unknown): void {
   )
 }
 
+const playbackCatalogNotices = new WeakMap<object, string | number>()
+
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: clientQueryDefaults,
   },
   queryCache: new QueryCache({
-    onError: handleError,
+    onError: (error, query) => {
+      if (query.queryKey[0] === 'playback-catalog') {
+        const notice = offerPlaybackCatalogRetry(
+          error,
+          () => void query.fetch().catch(() => undefined),
+          playbackCatalogNotices.get(query),
+        )
+        playbackCatalogNotices.set(query, notice)
+      } else handleError(error)
+    },
+    onSuccess: (_, query) => {
+      const notice = playbackCatalogNotices.get(query)
+      if (notice === undefined) return
+      toast.dismiss(notice)
+      playbackCatalogNotices.delete(query)
+    },
   }),
   mutationCache: new MutationCache({
     onError: handleError,

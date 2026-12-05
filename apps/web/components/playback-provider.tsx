@@ -35,7 +35,7 @@ import {
   type SonosRoomRef,
 } from '@/utils/playback-engine'
 import { restorePlaybackSource } from '@/utils/playback-source'
-import { recordPlaybackCatalog } from '@/utils/playback-catalog'
+import { createPlaybackCatalogRecorder } from '@/utils/playback-catalog'
 import {
   createPlaybackDiagnostics,
   type PlaybackEvent,
@@ -233,7 +233,6 @@ function createEngine(
   recordDiagnostic: (event: PlaybackEvent) => void,
   needsObservation: () => boolean,
 ) {
-  const seenCatalog = new Set<string>()
   // The access token is held in memory only and never written to storage.
   let cached: { accessToken: string; expiresAt: number } | null = null
   let pending: Promise<string> | null = null
@@ -287,27 +286,11 @@ function createEngine(
     },
     recordDiagnostic,
     needsObservation,
-    api: createPlayerApi(token, fetch, (operation, items) => {
-      const unique = new Map(
-        items.map((item) => [`${operation}:${JSON.stringify(item)}`, item]),
-      )
-      const pending = [...unique]
-        .filter(([key]) => !seenCatalog.has(key))
-        .slice(0, 50)
-      if (!pending.length) return
-      for (const [key] of pending) seenCatalog.add(key)
-      while (seenCatalog.size > 500) {
-        const oldest = seenCatalog.values().next().value
-        if (oldest) seenCatalog.delete(oldest)
-      }
-      void recordPlaybackCatalog(
-        apiBaseUrl,
-        operation,
-        pending.map(([, item]) => item),
-      ).catch(() => {
-        for (const [key] of pending) seenCatalog.delete(key)
-      })
-    }),
+    api: createPlayerApi(
+      token,
+      fetch,
+      createPlaybackCatalogRecorder(apiBaseUrl),
+    ),
     token,
     loadSdk: loadSpotifySdk,
     playerName: PLAYER_NAME,

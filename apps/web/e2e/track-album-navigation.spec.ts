@@ -516,7 +516,7 @@ test('a legacy Spotify track can retry opening its album and inspect both stored
     },
   )
   const lookups: unknown[] = []
-  const failure = 'Spotify is temporarily unavailable. Try again.'
+  const failure = 'The library is busy. Try again shortly.'
   let releaseFailure: () => void = () => {}
   const failedResponse = new Promise<void>((resolve) => {
     releaseFailure = resolve
@@ -531,8 +531,8 @@ test('a legacy Spotify track can retry opening its album and inspect both stored
     if (lookups.length === 1) {
       await failedResponse
       await route.fulfill({
-        status: 502,
-        json: { statusCode: 502, message: failure },
+        status: 503,
+        json: { statusCode: 503, message: failure },
       })
       return
     }

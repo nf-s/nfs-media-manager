@@ -185,6 +185,7 @@ app.openapi(
       403: jsonErrorResponse('Forbidden'),
       413: jsonErrorResponse('Playback state exceeds the size limit'),
       422: validationErrorResponse,
+      503: jsonErrorResponse('Library writes are busy. Retry the request.'),
     },
   }),
   async (c) =>

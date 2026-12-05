@@ -7,6 +7,7 @@ import {
   type PlaybackCatalogInput,
   type PlaybackCatalogItem,
 } from '@repo/schemas/playback'
+import { toast } from '@repo/ui/components/ui/sonner'
 import { fetchApiData } from './api'
 import {
   playbackReportsTrack,
@@ -131,4 +132,83 @@ export function recordPlaybackCatalog(
       ),
     },
   )
+}
+
+export function isPlaybackCatalogBusy(error: unknown) {
+  return Boolean(
+    error &&
+    typeof error === 'object' &&
+    'statusCode' in error &&
+    error.statusCode === 503,
+  )
+}
+
+/** Keep the original batch available after the player or queue changes. */
+export function offerPlaybackCatalogRetry(
+  error: unknown,
+  retry: () => void,
+  id?: string | number,
+) {
+  return toast.error(
+    isPlaybackCatalogBusy(error)
+      ? 'The library is busy. Playback details could not be saved.'
+      : 'Could not save playback details.',
+    { id, duration: Infinity, action: { label: 'Retry', onClick: retry } },
+  )
+}
+
+/** Queue and recovery reads do not have a mounted query to hold failed writes. */
+export function createPlaybackCatalogRecorder(apiBaseUrl: string) {
+  type Operation = PlaybackCatalogInput['operation']
+  const seen = new Set<string>()
+  const failed = new Map<
+    string,
+    { operation: Operation; item: PlaybackCatalogItem }
+  >()
+  let notice: string | number | undefined
+
+  function retry() {
+    notice = undefined
+    const groups = new Map<Operation, PlaybackCatalogItem[]>()
+    for (const { operation, item } of failed.values()) {
+      const items = groups.get(operation) ?? []
+      items.push(item)
+      groups.set(operation, items)
+    }
+    for (const [operation, items] of groups) observe(operation, items)
+  }
+
+  function observe(operation: Operation, items: PlaybackCatalogItem[]) {
+    const unique = new Map(
+      items.map((item) => [`${operation}:${JSON.stringify(item)}`, item]),
+    )
+    const pending = [...unique].filter(([key]) => !seen.has(key))
+    for (const [key] of pending) seen.add(key)
+    while (seen.size > 500) {
+      const oldest = seen.values().next().value
+      if (oldest === undefined) break
+      seen.delete(oldest)
+    }
+    for (let offset = 0; offset < pending.length; offset += 50) {
+      const batch = pending.slice(offset, offset + 50)
+      const submitted = batch.map(([, item]) => item)
+      void recordPlaybackCatalog(apiBaseUrl, operation, submitted).then(
+        () => {
+          for (const [key] of batch) failed.delete(key)
+          if (notice !== undefined && !failed.size) {
+            toast.dismiss(notice)
+            notice = undefined
+          }
+        },
+        (error: unknown) => {
+          for (const [key, item] of batch) {
+            seen.delete(key)
+            failed.set(key, { operation, item })
+          }
+          notice = offerPlaybackCatalogRetry(error, retry, notice)
+        },
+      )
+    }
+  }
+  return observe
 }

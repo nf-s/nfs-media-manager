@@ -8,6 +8,7 @@ import { db } from '@/lib/db'
 import { artist, libraryTrack, mediaCredit, mediaItem } from '@/schemas/db'
 import { observeNamedArtistIdentities } from './catalog-artist-identities'
 import { observeCatalogMedia } from './catalog-discoveries'
+import { lockInteractiveCatalogWrites } from './catalog-write-lock'
 import { observeSpotifyTrackAndAlbum } from './music-catalog-observations'
 import { playbackRecordingMembers } from './playback-recording-membership'
 import { readPlaybackAlbumParent } from './spotify-album-reference'
@@ -42,6 +43,7 @@ export async function observePlaybackCatalog({
     )
   }
   return db.transaction(async (tx) => {
+    await lockInteractiveCatalogWrites(tx)
     const identities = []
     for (const item of unique.values()) {
       const { spotifyId, kind, title, artworkUrl } = item
