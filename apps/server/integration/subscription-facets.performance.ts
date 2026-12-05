@@ -144,7 +144,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await pool.end()
-  if (created) await admin.query(`drop database "${name}" with (force)`)
+  if (created) await admin.query(`drop database "${name}"`)
   await admin.end()
   vi.unstubAllGlobals()
 })
