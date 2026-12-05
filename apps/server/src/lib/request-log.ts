@@ -47,6 +47,7 @@ type RequestPhase =
   | 'facetRead'
   | 'facetBuild'
   | 'facetLive'
+  | 'facetTitleOverlay'
 
 export interface ListeningRuleProfile {
   count: 'one' | 'multiple'
@@ -418,6 +419,10 @@ export const requestQueryLogger: Logger = {
     const phase = phaseContext.getStore()
     if (phase?.request === current) phase.drizzleStatementCount += 1
   },
+}
+
+export function hasRequestPhase(phase: RequestPhase) {
+  return context.getStore()?.phases[phase] !== undefined
 }
 
 export async function measureRequestPhase<T>(

@@ -15,6 +15,7 @@ import {
   pgTable,
   pgView,
   primaryKey,
+  smallint,
   text,
   timestamp,
   uniqueIndex,
@@ -455,7 +456,30 @@ export const trackDuplicateState = pgTable('track_duplicate_state', {
 
 export const trackFacetDirty = pgTable('track_facet_dirty', {
   transactionId: bigint('transaction_id', { mode: 'bigint' }).primaryKey(),
+  titleOnly: boolean('title_only').default(false).notNull(),
 })
+
+export const trackFacetBlockingDirty = pgTable('track_facet_blocking_dirty', {
+  transactionId: bigint('transaction_id', { mode: 'bigint' }).primaryKey(),
+})
+
+export const trackFacetTitleDelta = pgTable(
+  'track_facet_title_delta',
+  {
+    marker: bigint('marker', { mode: 'bigint' })
+      .primaryKey()
+      .generatedAlwaysAsIdentity(),
+    mediaItemId: text('media_item_id').notNull(),
+    value: text('value').notNull(),
+    shift: smallint('shift').notNull(),
+  },
+  (table) => [
+    check(
+      'track_facet_title_delta_shift_check',
+      sql`${table.shift} in (-1, 1)`,
+    ),
+  ],
+)
 
 export const trackFacetState = pgTable('track_facet_state', {
   singleton: boolean('singleton').primaryKey(),
@@ -475,7 +499,15 @@ export const trackFacetValue = pgTable(
     value: text('value').notNull(),
     count: integer('count').notNull(),
   },
-  (table) => [primaryKey({ columns: [table.field, table.rank] })],
+  (table) => [
+    primaryKey({ columns: [table.field, table.rank] }),
+    index('track_facet_value_title_hash_idx')
+      .on(sql`md5(${table.value})`)
+      .where(sql`${table.field} = 'title'`),
+    index('track_facet_value_lower_title_hash_idx')
+      .on(sql`md5(lower(${table.value}))`)
+      .where(sql`${table.field} = 'title'`),
+  ],
 )
 
 export const albumFacetDirty = pgTable('album_facet_dirty', {

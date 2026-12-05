@@ -54,7 +54,15 @@ import {
 } from '@/lib/database-read-cache'
 import { checksumJson } from '@/lib/media-utils'
 import { providerDisplayNames, providerWordMatch } from './provider-names'
-import { mediaItem, album, film, libraryTrack, mediaCredit } from '@/schemas/db'
+import {
+  mediaItem,
+  album,
+  film,
+  libraryTrack,
+  mediaCredit,
+  trackFacetBlockingDirty,
+  trackFacetTitleDelta,
+} from '@/schemas/db'
 import { listLoadedScrapePlugins } from '@/plugins/registry'
 import { normalizedTagSql, normalizeTagName } from './tag-state'
 import { tagAncestorRows, visibleSubtagCounts } from './tag-hierarchy'
@@ -2510,6 +2518,7 @@ const CachedFacetsSchema = z.object({
   ready: z.boolean(),
   rows: z.array(FacetRowSchema),
   skip_foreground_refresh: z.boolean().optional(),
+  title_overlay_ready: z.boolean().optional(),
 })
 const musicTagFacetFields = ['genre', 'albumTag', 'artistTag']
 const tagFacetFields = [...musicTagFacetFields, 'trackTag', 'keyword']
@@ -3170,11 +3179,14 @@ function facetVocabularyBuild(
 
 function facetVocabulary(library: 'track' | 'album', fields: BrowseField[]) {
   const build = facetVocabularyBuild(library, fields)
+  const checksum = checksumJson(dialect.sqlToQuery(build))
+  // Earlier Workers do not consume the title journal when they publish.
+  const version = library === 'track' ? `title-overlay:${checksum}` : checksum
   return {
     library,
     build,
     // Readers must share the database role and counting rules of the builder.
-    builder: sql`current_user || ':' || ${checksumJson(dialect.sqlToQuery(build))}::text`,
+    builder: sql`current_user || ':' || ${version}::text`,
     dirty: sql.raw(`${library}_facet_dirty`),
     state: sql.raw(`${library}_facet_state`),
     value: sql.raw(`${library}_facet_value`),
@@ -3188,6 +3200,7 @@ const trackVocabularyFields = trackBrowseFields.filter(
   (field) => field.type === 'text' && field.filterable,
 )
 const trackFacetVocabulary = facetVocabulary('track', trackVocabularyFields)
+const maxTrackTitleFacetDelta = 128
 const trackTagVocabularyFields = [...musicTagFacetFields, 'trackTag']
 const trackMaintenanceVisibility = sql`redundant_lastfm_tracks as materialized (
   select id from pg_temp.track_facet_visibility
@@ -3216,13 +3229,80 @@ function albumFacetVocabulary(fields: BrowseField[]) {
   return facetVocabulary('album', distinctFields)
 }
 
+function compatibleFacetVocabulary({ state, builder }: FacetVocabulary) {
+  return sql`exists (
+    select 1 from ${state} where singleton and ready and builder = ${builder}
+  )`
+}
+
+function canOverlayTrackTitleFacets(vocabulary: FacetVocabulary) {
+  // An album can be linked after a journaled title edit starts.
+  return sql`${compatibleFacetVocabulary(vocabulary)}
+    and not exists (select 1 from ${trackFacetBlockingDirty})
+    and (
+      with pending as materialized (
+        select media_item_id from ${trackFacetTitleDelta} limit ${maxTrackTitleFacetDelta + 1}
+      )
+      select case when (select count(*) from pending) between 1 and ${maxTrackTitleFacetDelta}
+        then not exists (
+          select 1 from (select distinct media_item_id from pending) edited
+          where exists (
+            select 1 from album a where a.media_item_id = edited.media_item_id offset 0
+          )
+        ) else false end
+    )`
+}
+
+function readTrackTitleFacetOverlay(
+  field: BrowseField,
+  query: BrowseFacetQuery,
+  limit: number,
+  vocabulary: SQL,
+) {
+  const text = query.q?.toLowerCase() ?? ''
+  const matches = facetValueMatches(field, query)
+  const wanted = matches ? sql`and ${matches}` : sql``
+  // Keep the saved ranking for unaffected titles. Check exact matches
+  // separately so a typed title does not require sorting the whole field.
+  const exact = text
+    ? sql`union all select value, count from (
+        select value, count from ${vocabulary} v
+        where field = 'title' ${wanted}
+          and md5(lower(value)) = md5(${text}::text) and lower(value) = ${text}
+          and not exists (select 1 from changes c where c.value = v.value)
+        order by rank limit ${limit}
+      ) exact`
+    : sql``
+  return sql`(with changes as materialized (
+    select value, sum(shift)::int as shift from ${trackFacetTitleDelta}
+    where true ${wanted}
+    group by value having sum(shift) <> 0
+  ), changed as (
+    select c.value, coalesce((select count from ${vocabulary} v
+      where field = 'title' and md5(v.value) = md5(c.value) and v.value = c.value), 0) + c.shift as count
+    from changes c
+  ), unchanged as (
+    select value, count from (
+      select value, count from ${vocabulary} v
+      where field = 'title' ${wanted} and lower(value) <> ${text}
+        and not exists (select 1 from changes c where c.value = v.value)
+      order by rank limit ${limit}
+    ) ranked
+    ${exact}
+  )
+  select 'title'::text as field, value, count
+  from (select * from changed union all select * from unchanged) candidates
+  where count > 0 ${facetOrder(query, limit)})`
+}
+
 function readFacetVocabularyQuery(
   vocabulary: FacetVocabulary,
   fields: BrowseField[],
   query: BrowseFacetQuery,
   providerNames: ReadonlyMap<string, string>,
+  useTitleOverlay = false,
 ) {
-  const { state, value, dirty, ready, builder } = vocabulary
+  const { state, value, dirty, ready } = vocabulary
   const limit = facetFieldLimit(query, fields.length)
   // A request that already sees an active lease or a maintenance-only state
   // can skip the foreground claim. The live query still reads current rows.
@@ -3233,7 +3313,17 @@ function readFacetVocabularyQuery(
         and (maintenance_only or retry_after > statement_timestamp())
       ) end as skip_foreground_refresh`
       : sql``
+  const titleOverlayReady =
+    vocabulary.library === 'track' && !useTitleOverlay
+      ? sql`, case when ready then false
+          else ${canOverlayTrackTitleFacets(vocabulary)} end as title_overlay_ready`
+      : sql``
+  const generationReady = useTitleOverlay
+    ? canOverlayTrackTitleFacets(vocabulary)
+    : sql`${compatibleFacetVocabulary(vocabulary)} and not exists (select 1 from ${dirty})`
   const facets = fields.map((field) => {
+    if (useTitleOverlay && field.key === 'title')
+      return readTrackTitleFacetOverlay(field, query, limit, value)
     // Album tag locations change only Tags. Count that one field live when
     // a location is selected, using the limit of the full suggestion list.
     if (
@@ -3263,13 +3353,11 @@ function readFacetVocabularyQuery(
       order by ${priority}rank limit ${limit})`
   })
   return sql`with ${ready} as materialized (
-      select exists (
-        select 1 from ${state} where singleton and ready and builder = ${builder}
-      ) and not exists (select 1 from ${dirty}) as ready
+      select ${generationReady} as ready
     )
     select ready, case when ready
       then coalesce((select jsonb_agg(facet) from (${sql.join(facets, sql` union all `)}) facet), '[]'::jsonb)
-      else '[]'::jsonb end as rows ${skipForegroundRefresh}
+      else '[]'::jsonb end as rows ${skipForegroundRefresh} ${titleOverlayReady}
     from ${ready}`
 }
 
@@ -3376,20 +3464,61 @@ async function refreshFacetVocabulary(
           await tx.execute(statement)
         }
 
+        const compactTitles =
+          scheduledTracks &&
+          z
+            .object({ eligible: z.boolean() })
+            .parse(
+              (
+                await tx.execute(
+                  sql`select ${canOverlayTrackTitleFacets(vocabulary)} as eligible`,
+                )
+              ).rows[0],
+            ).eligible
         // Claim visible markers before the build so concurrent writers skip them.
         // Later commits still leave their own markers to invalidate this snapshot.
         await executeWithinBudget(sql`delete from ${dirty} where transaction_id in (
         select transaction_id from ${dirty} for update skip locked)`)
-        // The scheduled batches share visibility from this same snapshot.
-        if (scheduledTracks)
-          await executeWithinBudget(sql`create temporary table pg_temp.track_facet_visibility
-            on commit drop as ${redundantLastfmTrackIdsForMaintenance()}`)
-        await executeWithinBudget(sql`delete from ${value}`)
-        for (const batch of scheduledTracks
-          ? trackMaintenanceFacetBuilds
-          : [build])
+        if (compactTitles) {
+          await executeWithinBudget(sql`create temporary table pg_temp.track_facet_repaired_titles
+            on commit drop as
+            with changes as (
+              select value, sum(shift)::int as shift from ${trackFacetTitleDelta}
+              group by value having sum(shift) <> 0
+            ), repaired as (
+              select coalesce(v.value, c.value) as value,
+                coalesce(v.count, 0) + coalesce(c.shift, 0) as count
+              from (select value, count from ${value} where field = 'title') v
+              full join changes c using (value)
+            )
+            select value, count, row_number() over (order by count desc, value asc) as rank
+            from repaired where count > 0`)
+          await executeWithinBudget(
+            sql`delete from ${value} where field = 'title'`,
+          )
           await executeWithinBudget(sql`insert into ${value} (field, rank, value, count)
-          ${batch}`)
+            select 'title', rank, value, count from pg_temp.track_facet_repaired_titles`)
+        }
+        // A publication consumes only the journal entries visible to its
+        // repeatable-read snapshot, including when it rebuilds every field.
+        if (library === 'track') {
+          await executeWithinBudget(sql`delete from ${trackFacetBlockingDirty} where transaction_id in (
+            select transaction_id from ${trackFacetBlockingDirty} for update skip locked)`)
+          await executeWithinBudget(sql`delete from ${trackFacetTitleDelta}`)
+        }
+        if (!compactTitles) {
+          // The scheduled batches share visibility from this same snapshot.
+          if (scheduledTracks)
+            await executeWithinBudget(sql`create temporary table pg_temp.track_facet_visibility
+              on commit drop as ${redundantLastfmTrackIdsForMaintenance()}`)
+          await executeWithinBudget(sql`delete from ${value}`)
+          for (const batch of scheduledTracks
+            ? trackMaintenanceFacetBuilds
+            : [build])
+            await executeWithinBudget(
+              sql`insert into ${value} (field, rank, value, count) ${batch}`,
+            )
+        }
         const tookTooLong = performance.now() - started >= foregroundFacetBudget
         await executeWithinBudget(sql`update ${state} set ready = true,
         builder = ${builder}, retry_after = clock_timestamp() + interval '5 seconds',
@@ -3477,6 +3606,29 @@ async function readFacetsFromVocabulary(
   try {
     const result = await measureRequestPhase('facetRead', read)
     if (result.ready) return result.rows
+    if (result.title_overlay_ready) {
+      const overlay = await measureRequestPhase('facetTitleOverlay', async () =>
+        CachedFacetsSchema.parse(
+          (
+            await executeFacetQuery(
+              readFacetVocabularyQuery(
+                vocabulary,
+                fields,
+                query,
+                providerNames,
+                true,
+              ),
+              true,
+            )
+          ).rows[0],
+        ),
+      )
+      // Recheck the generation and journal in the same snapshot as the rows.
+      if (overlay.ready) return overlay.rows
+      // Maintenance can publish between the eligibility check and overlay read.
+      const published = await measureRequestPhase('facetRead', read)
+      if (published.ready) return published.rows
+    }
     // Selective queries can use indexed live rows until a broad query builds the vocabulary.
     if (
       broad &&
