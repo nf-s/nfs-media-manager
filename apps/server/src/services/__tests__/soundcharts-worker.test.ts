@@ -92,6 +92,9 @@ function context(): TaskJobContext {
     requestedByUserId: 'test-user',
     assertActive: async () => undefined,
     isActive: async () => true,
+    checkpoint: async () => {
+      throw new Error('Unexpected checkpoint in Soundcharts discovery')
+    },
     log: async () => undefined,
     progress: async () => undefined,
     activity: async () => undefined,
