@@ -126,6 +126,7 @@ import {
 import { useConfig } from './providers'
 import { ProviderSources } from './provider-sources'
 import {
+  PublicPlaylistSourceControls,
   PublicPlaylistSources,
   PublicPlaylistTracks,
   usePublicPlaylist,
@@ -181,6 +182,7 @@ function usePlaylistSummary(id: string) {
 
 export function PlaylistPlayButton({
   captured,
+  capturedComplete = true,
   playlist,
   total,
   compact = true,
@@ -188,6 +190,7 @@ export function PlaylistPlayButton({
   more,
 }: {
   captured?: readonly (PlayableItem | null)[]
+  capturedComplete?: boolean
   playlist: Pick<PlaylistSummary, 'id' | 'name'> &
     Partial<Pick<PlaylistSummary, 'trackCount' | 'albumCount'>>
   total?: number
@@ -294,7 +297,9 @@ export function PlaylistPlayButton({
       setLoading((current) => ({ ...current, [action]: false }))
     }
   }
-  const incomplete = captured !== undefined && captured.length !== knownCount
+  const incomplete =
+    captured !== undefined &&
+    (!capturedComplete || captured.length !== knownCount)
   const disabled = incomplete || !hasEntries || !view.enabled
   const reason = incomplete
     ? 'Waiting for all tracks.'
@@ -983,6 +988,7 @@ function PlaylistDetailHeader({
   playlist,
   play,
   actions,
+  loadedTrackCount,
 }: {
   publicSource?: SoundchartsPlaylist['source']
   playlist: Pick<
@@ -1001,6 +1007,7 @@ function PlaylistDetailHeader({
   >
   play?: ReactNode
   actions?: ReactNode
+  loadedTrackCount?: number
 }) {
   const sourceLabel = publicSource
     ? soundchartsPlatformLabels[publicSource.platform]
@@ -1034,12 +1041,16 @@ function PlaylistDetailHeader({
               }),
             ]
           : []),
-        playlist.presentation === 'tracks' || playlist.trackCount > 0
-          ? formatItemCount(playlist.trackCount, {
+        playlist.presentation === 'tracks' || playlist.trackCount > 0 ? (
+          <>
+            {formatItemCount(playlist.trackCount, {
               one: 'track',
               other: 'tracks',
-            })
-          : null,
+            })}
+            {loadedTrackCount !== undefined &&
+              ` · ${formatCount(loadedTrackCount)} loaded`}
+          </>
+        ) : null,
         playlist.durationSec > 0
           ? formatPlaylistDuration(playlist.durationSec)
           : null,
@@ -1097,6 +1108,11 @@ function PlaylistHeader({
       <PlaylistDetailHeader
         playlist={playlist}
         publicSource={snapshot?.data?.source}
+        loadedTrackCount={
+          snapshot?.data?.snapshot && !snapshot.complete
+            ? snapshot.items.length
+            : undefined
+        }
         play={
           <PlaylistPlayButton
             playlist={playlist}
@@ -1106,12 +1122,16 @@ function PlaylistHeader({
                 : playlist.items.totalCount
             }
             captured={snapshot?.playable}
+            capturedComplete={snapshot?.complete}
             compact={false}
             presentation={presentation}
           />
         }
         actions={
           <>
+            <PublicPlaylistSourceControls
+              control={snapshot?.sourceControl ?? null}
+            />
             <DetailActionsSpacer />
             {playlist.inLibrary !== undefined && (
               <CatalogLibraryAction
@@ -1366,22 +1386,30 @@ export default function PlaylistDetailView({
           <ListeningTrend kind="playlist" id={playlist.id} />
         </TabsContent>
         <TabsContent value="coverage">
-          <PlaylistCoverage
-            publicSource={showSnapshot}
-            id={playlist.id}
-            subject={coverageSubject(detail.params.get(COVERAGE_SUBJECT_PARAM))}
-            onSubjectChange={(subject) =>
-              detail.replace(coverageSubjectParams(detail.params, subject))
-            }
-            onShowGap={(provider, gap) =>
-              detail.replace(
-                gapFilterParams(detail.params, id, {
-                  gap,
-                  provider: provider.provider,
-                }),
-              )
-            }
-          />
+          {snapshot.status}
+          {showSnapshot &&
+          (current?.complete === false || (!current && snapshot.loading)) ? (
+            <Notice>Coverage is available after all tracks load.</Notice>
+          ) : (
+            <PlaylistCoverage
+              publicSource={showSnapshot}
+              id={playlist.id}
+              subject={coverageSubject(
+                detail.params.get(COVERAGE_SUBJECT_PARAM),
+              )}
+              onSubjectChange={(subject) =>
+                detail.replace(coverageSubjectParams(detail.params, subject))
+              }
+              onShowGap={(provider, gap) =>
+                detail.replace(
+                  gapFilterParams(detail.params, id, {
+                    gap,
+                    provider: provider.provider,
+                  }),
+                )
+              }
+            />
+          )}
         </TabsContent>
         <TabsContent value="sources">
           <ProviderSources

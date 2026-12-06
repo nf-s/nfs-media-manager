@@ -843,8 +843,9 @@ function groupedPlaylistAlbumsQuery(
 export async function getPlaylistDetail(
   id: string,
   query: PlaylistDetailQuery,
+  userId?: string,
 ): Promise<PlaylistDetail> {
-  return readPlaylistDetail(await getPlaylistMembership(id), query)
+  return readPlaylistDetail(await getPlaylistMembership(id, userId), query)
 }
 
 export async function readPlaylistDetail(

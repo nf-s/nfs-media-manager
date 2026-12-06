@@ -121,7 +121,15 @@ every dispatch. An exhausted request counts as one provider
 failure. Access denials, quota responses and writes retain their existing
 safeguards.
 
-## Soundcharts public playlists
+## Public playlist sources
+
+Soundcharts supplies discovery. For a public Spotify playlist the owner chooses Social Fetch (default), Groundsocial or Soundcharts. Apple Music keeps the Soundcharts path. The canonical playlist and reader identify the selection. A choice is stored separately from each provider’s 24-hour snapshot. Changing source never asks another provider to fill gaps.
+
+The public Spotify listing task runs one cursor page per dispatch. It captures a privacy-filtered provider response, validates identity, order and total, then writes the page, occurrence evidence and progress under the job lease. A short transaction resolves exact Spotify recording identities for that page. Network waits never take the library lock. A progress marker is visible only for a first load. Publication replaces the marker with a complete snapshot in the transaction that finishes the job. A failed refresh leaves the previous complete version readable. The Jobs log distinguishes reported and estimated credits.
+
+To stop reads, disable scraping or remove the corresponding provider credential and cancel unfinished jobs. Existing listings and choices remain stored. Selecting Soundcharts reuses its own cache.
+
+### Soundcharts discovery and snapshots
 
 Track → Appears in reads current public playlist placements. Opening a public playlist reads its latest complete track list. A fresh cached result is usable for 24 hours. On a cache miss, the server fetches the result during the request that opened the screen. Concurrent opens share the active lookup. Jobs retains the request and response history. The initial placement lookup may need one request to resolve the recording. Each placement or track-list page costs one catalogue request. The app follows track-list pages until it can publish a complete, consistently dated snapshot. Further placement pages are fetched on demand. When a refreshed track list lacks a description or genres, the worker requests playlist metadata once through the same rate limit. Opening a fresh saved result uses stored responses.
 

@@ -3,6 +3,7 @@ import { PlaybackSyncInputSchema } from '@repo/schemas/playback'
 import {
   SoundchartsPlacementPageSchema,
   SoundchartsPlaylistSchema,
+  type PlaylistProvider,
 } from '@repo/schemas/soundcharts'
 import { webOrigin } from './preview'
 
@@ -115,7 +116,7 @@ function ok(route: Route, data: unknown) {
   return route.fulfill({ json: { statusCode: 200, message: 'OK', data } })
 }
 
-async function mockPlayback(page: Page) {
+async function mockPlayback(page: Page, playlistChanges = false) {
   const uri = `spotify:track:${spotifyId}`
   const played: string[] = []
   const queued = new Set<string>()
@@ -165,8 +166,8 @@ async function mockPlayback(page: Page) {
       redirectUri: null,
       playback: true,
       playbackHistory: false,
-      playlists: false,
-      playlistChanges: false,
+      playlists: playlistChanges,
+      playlistChanges,
     }),
   )
   await page.route('**/api/v1/spotify/playback/token', (route) =>
@@ -539,6 +540,7 @@ test('keeps the last complete snapshot visible across a failed refresh and retri
 
 test('shows one continuous version with no playlist paging controls', async ({
   page,
+  isMobile,
 }) => {
   const first = Array.from({ length: 100 }, (_, index) => ({
     ...entryFields(index + 1),
@@ -581,6 +583,7 @@ test('shows one continuous version with no playlist paging controls', async ({
                     title: null,
                     artist: null,
                     track: seedTrack,
+                    responseId: 'fixture-later-soundcharts-response',
                   },
                 ]
               : first,
@@ -597,6 +600,308 @@ test('shows one continuous version with no playlist paging controls', async ({
   await expect(
     page.getByRole('button', { name: /^(Previous|Next) page$/ }),
   ).toHaveCount(0)
+  const row = tracks.getByRole('row', { name: /Fixture Seed Track/ })
+  const more = row.getByRole('button', {
+    name: 'More actions for Fixture Seed Track',
+  })
+  if (isMobile) await more.tap()
+  else {
+    await row.hover()
+    await more.click()
+  }
+  await expect(
+    page.getByRole('menuitem', { name: 'View source' }),
+  ).toHaveAttribute('href', /fixture-later-soundcharts-response/)
+})
+
+test('uses an exact public occurrence while its source loads, and ignores late pages after switching', async ({
+  page,
+  isMobile,
+}) => {
+  const { played, queued, uri } = await mockPlayback(page, true)
+  const title = 'Fixture Discovered Track'
+  const native = {
+    ...snapshot.entries[0],
+    key: 'fixture-native-occurrence',
+    title,
+    artist: 'Fixture Artist',
+    spotifyId,
+    responseId: 'fixture-native-first-response',
+    track: { ...seedTrack, id: shadowId, inLibrary: false },
+  }
+  const conflict = {
+    ...native,
+    key: 'fixture-conflicting-occurrence',
+    position: 2,
+    title: 'Fixture Alternate Edition',
+    track: null,
+  }
+  const destination = { id: 'fixture-destination', name: 'Fixture Destination' }
+  const additions: unknown[] = []
+  await page.route('**/api/v1/library-playlists/recent?*', (route) =>
+    ok(route, { items: [{ source: 'spotify', playlist: destination }] }),
+  )
+  await page.route('**/api/v1/tracks/*/playlist-additions', async (route) => {
+    if (route.request().method() !== 'POST') return ok(route, { additions: [] })
+    const request = route.request()
+    expect(new URL(request.url()).pathname).toContain(`/${conflict.key}/`)
+    additions.push(request.postDataJSON())
+    return ok(route, {
+      trackId: conflict.key,
+      resolvedTrackId: null,
+      playlistId: destination.id,
+      job: {
+        jobId: 'fixture-append',
+        status: 'queued',
+        errorMessage: null,
+        finishedAt: null,
+      },
+    })
+  })
+
+  let selected: PlaylistProvider = 'social-fetch'
+  let started = false
+  let failedSwitch = false
+  let readLatePage = false
+  let resumeLatePage = () => {}
+  const heldPage = new Promise<void>((resolve) => {
+    resumeLatePage = resolve
+  })
+  const updates: (string | null)[] = []
+  const social = {
+    ...snapshot,
+    jobId: 'fixture-social-job',
+    responseId: 'fixture-social-response',
+    provider: 'social-fetch',
+    complete: false,
+    loaded: 3,
+    total: 4,
+    entries: [native, conflict],
+    nextOffset: 2,
+  }
+  const ground = {
+    ...snapshot,
+    jobId: 'fixture-ground-job',
+    responseId: 'fixture-ground-response',
+    provider: 'groundsocial',
+    complete: true,
+    loaded: 2,
+    total: 2,
+    entries: [
+      { ...native, title: 'Fixture Ground Recording' },
+      { ...conflict, title: 'Fixture Ground Recording' },
+    ],
+  }
+  await page.route(
+    `**/api/v1/soundcharts/playlists/${playlistId}/snapshot*`,
+    async (route) => {
+      const { searchParams } = new URL(route.request().url())
+      const provider = searchParams.get('provider')
+      if (route.request().method() === 'POST') {
+        updates.push(provider)
+        started = true
+        if (provider === 'groundsocial') {
+          expect(searchParams.get('refresh')).toBeNull()
+          if (!failedSwitch) {
+            failedSwitch = true
+            return route.abort('failed')
+          }
+          selected = provider
+        }
+      }
+      const late = searchParams.get('offset') === '2'
+      if (late) {
+        expect(searchParams.get('version')).toBe(social.jobId)
+        readLatePage = true
+        await heldPage
+      }
+      return ok(
+        route,
+        SoundchartsPlaylistSchema.parse({
+          configured: true,
+          stale: false,
+          joinRequired: !started,
+          selectedProvider: selected,
+          providers: [
+            { provider: 'social-fetch', unavailableReason: null },
+            { provider: 'groundsocial', unavailableReason: null },
+            {
+              provider: 'soundcharts',
+              unavailableReason: 'Fixture quota exhausted.',
+            },
+          ],
+          source,
+          placement,
+          job:
+            selected === 'social-fetch'
+              ? {
+                  jobId: social.jobId,
+                  status: started ? 'running' : 'queued',
+                  createdAt: observedAt,
+                  finishedAt: null,
+                  errorMessage: null,
+                }
+              : null,
+          snapshot: late
+            ? {
+                ...social,
+                entries: [{ ...conflict, title: 'Fixture Late Social Page' }],
+                nextOffset: null,
+              }
+            : selected === 'groundsocial'
+              ? ground
+              : started
+                ? social
+                : null,
+        }),
+      )
+    },
+  )
+
+  await page.goto(`/playlists/public/${playlistId}?seedTrackId=${seedId}`)
+  const table = page.getByRole('table', { name: 'Tracks', exact: true })
+  const row = table.getByRole('row', { name: new RegExp(title) })
+  try {
+    await expect(row).toBeVisible()
+    await expect.poll(() => readLatePage).toBe(true)
+    await expect(page.getByText('2 of 4 tracks', { exact: true })).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: `Play ${source.name}`, exact: true }),
+    ).toBeDisabled()
+    await expect(
+      page.getByRole('button', {
+        name: `Add ${source.name} to queue`,
+        exact: true,
+      }),
+    ).toBeDisabled()
+    await page.getByRole('tab', { name: 'Coverage' }).click()
+    await expect(
+      page.getByText('Coverage is available after all tracks load.'),
+    ).toBeVisible()
+    await page.getByRole('tab', { name: 'Overview' }).click()
+    const select = page.getByRole('combobox', { name: 'Source', exact: true })
+    await expect(select).toHaveValue('social-fetch')
+    await expect(
+      select.getByRole('option', { name: /Soundcharts.*known matches only/ }),
+    ).toHaveAttribute('disabled', '')
+    await select.focus()
+    expect(updates).toEqual([null])
+
+    const play = row.getByRole('button', { name: `Play ${title}`, exact: true })
+    const queue = row.getByRole('button', {
+      name: `Add ${title} to queue`,
+      exact: true,
+    })
+    const more = row.getByRole('button', { name: `More actions for ${title}` })
+    if (isMobile) {
+      await row.evaluate((element) =>
+        element.scrollIntoView({ block: 'nearest', inline: 'start' }),
+      )
+      const identity = row.getByRole('cell').nth(1)
+      await expect(identity.getByText(title, { exact: true })).toBeInViewport()
+      await expect(
+        identity.getByText('Fixture Artist', { exact: true }),
+      ).toBeInViewport()
+      await expect(play).toBeInViewport()
+      await queue.tap()
+      await play.tap()
+      await more.tap()
+    } else {
+      await row.hover()
+      await queue.click()
+      await play.click()
+      await more.click()
+    }
+    await expect.poll(() => played).toEqual([uri])
+    await expect.poll(() => queued.has(uri)).toBe(true)
+    await expect(
+      page.getByRole('menuitem', { name: 'View source' }),
+    ).toHaveAttribute('href', /fixture-native-first-response/)
+    await page.keyboard.press('Escape')
+
+    const alternate = table.getByRole('row', {
+      name: /Fixture Alternate Edition/,
+    })
+    const alternateMore = alternate.getByRole('button', {
+      name: 'More actions for Fixture Alternate Edition',
+    })
+    if (isMobile) await alternateMore.tap()
+    else {
+      await alternate.hover()
+      await alternateMore.click()
+    }
+    await page
+      .getByRole('menuitem', { name: 'Add to Spotify playlist…' })
+      .click()
+    const picker = page.getByRole('dialog', { name: /Add .* to a playlist/ })
+    await picker
+      .getByRole('button', { name: new RegExp(destination.name) })
+      .click()
+    await expect
+      .poll(() => additions)
+      .toEqual([{ playlistId: destination.id, playlistEntryKey: conflict.key }])
+
+    await select.selectOption('groundsocial')
+    await expect(
+      page.getByText(/Could not load tracks from Groundsocial/),
+    ).toBeVisible()
+    await expect(row).toBeVisible()
+    await page.getByRole('button', { name: 'Retry', exact: true }).click()
+    await expect(
+      table.getByText('Fixture Ground Recording', { exact: true }),
+    ).toHaveCount(2)
+    await expect(
+      page.getByRole('button', { name: `Play ${source.name}`, exact: true }),
+    ).toBeEnabled()
+    resumeLatePage()
+    await expect(table.getByText('Fixture Late Social Page')).toHaveCount(0)
+    await page.reload()
+    await expect(select).toHaveValue('groundsocial')
+    await expect(
+      table.getByText('Fixture Ground Recording', { exact: true }),
+    ).toHaveCount(2)
+    expect(updates).toEqual([null, 'groundsocial', 'groundsocial'])
+
+    if (isMobile) {
+      await page.setViewportSize({ width: 812, height: 375 })
+      const first = table
+        .getByRole('row', { name: /Fixture Ground Recording/ })
+        .first()
+      await first.evaluate((element) =>
+        element.scrollIntoView({ block: 'nearest', inline: 'start' }),
+      )
+      await expect(
+        first.getByText('Fixture Artist', { exact: true }),
+      ).toBeInViewport()
+      const displacements = await first.evaluate((element) => {
+        const scroller = element.closest('.ds-table-wrap')
+        if (!scroller) throw new Error('Missing the table scroll container')
+        scroller.scrollLeft = 0
+        const cells = [...element.querySelectorAll('td')].slice(0, 3)
+        const starting = cells.map((cell) => ({
+          cell,
+          left: cell.getBoundingClientRect().left,
+        }))
+        scroller.scrollLeft = 72
+        const shifts = starting.map(
+          ({ cell, left }) => left - cell.getBoundingClientRect().left,
+        )
+        scroller.scrollLeft = 0
+        return shifts
+      })
+      expect(displacements).toEqual([72, 72, 72])
+      await first
+        .getByRole('button', {
+          name: 'More actions for Fixture Ground Recording',
+        })
+        .tap()
+      await expect(
+        page.getByRole('menuitem', { name: 'View source' }),
+      ).toBeVisible()
+    }
+  } finally {
+    resumeLatePage()
+  }
 })
 
 test('reads the saved public playlist and its response from the preview catalogue', async ({

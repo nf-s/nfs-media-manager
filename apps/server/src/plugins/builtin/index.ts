@@ -9,6 +9,10 @@ import { discogsPlugin } from '@/plugins/builtin/discogs'
 import { serplyPlugin } from '@/plugins/builtin/serply'
 import { tidalPlugin } from '@/plugins/builtin/tidal'
 import { soundchartsPlugin } from '@/plugins/builtin/soundcharts'
+import {
+  groundsocialPlugin,
+  socialFetchPlugin,
+} from '@/plugins/builtin/public-spotify'
 import { sonovaultPlugin } from '@/plugins/builtin/sonovault'
 import { youtubePlugin } from '@/plugins/builtin/youtube'
 import { sonosPlugin } from '@/plugins/builtin/sonos'
@@ -29,6 +33,8 @@ const builtinScrapePlugins = [
   serplyPlugin,
   tidalPlugin,
   soundchartsPlugin,
+  socialFetchPlugin,
+  groundsocialPlugin,
   sonovaultPlugin,
   youtubePlugin,
   sonosPlugin,

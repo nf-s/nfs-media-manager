@@ -107,6 +107,7 @@ export function LibraryPlaylistPicker({
   excludePlaylistId,
   onOpenChange,
   onAdded,
+  playlistEntryKey,
 }: {
   id?: string
   subject: PlaylistSubject
@@ -120,6 +121,7 @@ export function LibraryPlaylistPicker({
   onOpenChange?: (open: boolean) => void
   /** After the items were added, as when a selection is cleared. */
   onAdded?: () => void
+  playlistEntryKey?: string
 }) {
   const ownId = useId()
   const panelId = id ?? ownId
@@ -146,6 +148,7 @@ export function LibraryPlaylistPicker({
   }
   if (!host) return null
   const itemId = singleItemId(subject)
+  const appendSubject = itemId ?? playlistEntryKey
   const mediaType = libraryDetailKinds[subject.library]
   const content = {
     subject,
@@ -176,11 +179,13 @@ export function LibraryPlaylistPicker({
       onDoubleClick={(event) => event.stopPropagation()}
     >
       {open &&
-        (itemId && (mediaType === 'track' || mediaType === 'album') ? (
+        (appendSubject && (mediaType === 'track' || mediaType === 'album') ? (
           <MusicPickerContent
             {...content}
             mediaType={mediaType}
-            itemId={itemId}
+            itemId={appendSubject}
+            playlistEntryKey={playlistEntryKey}
+            spotifyOnly={!itemId}
           />
         ) : (
           <PickerContent {...content} />
@@ -257,19 +262,33 @@ type PickerContentProps = {
 function MusicPickerContent({
   itemId,
   mediaType,
+  playlistEntryKey,
+  spotifyOnly,
   ...content
-}: PickerContentProps & { mediaType: 'album' | 'track'; itemId: string }) {
+}: PickerContentProps & {
+  mediaType: 'album' | 'track'
+  itemId: string
+  playlistEntryKey?: string
+  spotifyOnly: boolean
+}) {
   const report = useReportResult()
-  const { additionList, playlists } = usePlaylistAdditions(mediaType, itemId)
+  const { additionList, playlists } = usePlaylistAdditions(
+    mediaType,
+    itemId,
+    undefined,
+    !spotifyOnly,
+  )
   const spotify = useAddToPlaylist(
     mediaType,
     itemId,
     additionList,
     playlists.data,
+    playlistEntryKey,
   )
   return (
     <PickerContent
       {...content}
+      spotifyOnly={spotifyOnly}
       spotify={{
         mediaType,
         control: spotify,
@@ -300,7 +319,9 @@ function PickerContent({
   close,
   onAdded,
   spotify,
+  spotifyOnly = false,
 }: PickerContentProps & {
+  spotifyOnly?: boolean
   spotify?: {
     mediaType: 'album' | 'track'
     control: ReturnType<typeof useAddToPlaylist>
@@ -320,7 +341,7 @@ function PickerContent({
   const destinations = spotify?.control.destinations
   const recent = useRecentPlaylists({
     library: subject.library,
-    scope: destinations ? 'both' : 'library',
+    scope: spotifyOnly ? 'spotify' : destinations ? 'both' : 'library',
     itemId,
     excludePlaylistId,
     enabled: !spotify || Boolean(destinations || spotify.control.notice),
@@ -330,6 +351,7 @@ function PickerContent({
   )
   const choices = useVirtualTable({
     queryKey: libraryPlaylistPickerKey(subject.library, q, itemId),
+    enabled: !spotifyOnly,
     pageSize: PAGE_SIZE,
     rowHeight,
     // New playlist… sits above the rows in the same scrolling list.
@@ -570,7 +592,9 @@ function PickerContent({
           )}
         </div>
       )}
-      {spotify && <div className="ds-pop-head">Library playlists</div>}
+      {spotify && !spotifyOnly && (
+        <div className="ds-pop-head">Library playlists</div>
+      )}
       {choices.isError ? (
         <Notice
           tone="danger"
@@ -583,48 +607,52 @@ function PickerContent({
           Could not load playlists.
         </Notice>
       ) : null}
-      <div
-        className="ds-pop-list"
-        ref={choices.scroller}
-        onScroll={choices.onScroll}
-        aria-busy={!choices.hasTotal || choices.isFetching}
-      >
-        <PickerMenuItem
-          icon={<Plus className="ds-i" data-size="sm" aria-hidden />}
-          label="New playlist…"
-          disabled={busy}
-          onSelect={() => {
-            setName(search.trim() || suggestedName)
-            setTakenName(null)
-            setStep({ kind: 'new' })
-          }}
-        />
-        {choices.padTop > 0 && (
-          <div aria-hidden="true" style={{ height: choices.padTop }} />
-        )}
-        {rows.map(({ index, item: playlist }) =>
-          playlist ? (
-            libraryRow(playlist)
-          ) : (
-            <div
-              key={`slot-${index}`}
-              className="ds-pop-slot"
-              aria-hidden="true"
-              style={{ height: choices.rowHeight }}
-            >
-              <Skeleton width="70%" height={12} />
-            </div>
-          ),
-        )}
-        {choices.padBottom > 0 && (
-          <div aria-hidden="true" style={{ height: choices.padBottom }} />
-        )}
-        {q && choices.hasTotal && choices.total === 0 && (
-          <p className="ds-sortpop-none">
-            {spotify ? 'No matching library playlists.' : 'No playlist matches'}
-          </p>
-        )}
-      </div>
+      {!spotifyOnly && (
+        <div
+          className="ds-pop-list"
+          ref={choices.scroller}
+          onScroll={choices.onScroll}
+          aria-busy={!choices.hasTotal || choices.isFetching}
+        >
+          <PickerMenuItem
+            icon={<Plus className="ds-i" data-size="sm" aria-hidden />}
+            label="New playlist…"
+            disabled={busy}
+            onSelect={() => {
+              setName(search.trim() || suggestedName)
+              setTakenName(null)
+              setStep({ kind: 'new' })
+            }}
+          />
+          {choices.padTop > 0 && (
+            <div aria-hidden="true" style={{ height: choices.padTop }} />
+          )}
+          {rows.map(({ index, item: playlist }) =>
+            playlist ? (
+              libraryRow(playlist)
+            ) : (
+              <div
+                key={`slot-${index}`}
+                className="ds-pop-slot"
+                aria-hidden="true"
+                style={{ height: choices.rowHeight }}
+              >
+                <Skeleton width="70%" height={12} />
+              </div>
+            ),
+          )}
+          {choices.padBottom > 0 && (
+            <div aria-hidden="true" style={{ height: choices.padBottom }} />
+          )}
+          {q && choices.hasTotal && choices.total === 0 && (
+            <p className="ds-sortpop-none">
+              {spotify
+                ? 'No matching library playlists.'
+                : 'No playlist matches'}
+            </p>
+          )}
+        </div>
+      )}
       {spotify && (
         <>
           {spotify.control.notice}

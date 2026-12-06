@@ -2,6 +2,7 @@ import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import { z } from 'zod'
 import {
   SoundchartsIdSchema,
+  PlaylistProviderSchema,
   SoundchartsFetchQuerySchema,
   SoundchartsPlacementPageSchema,
   SoundchartsPlacementsQuerySchema,
@@ -134,6 +135,7 @@ app.openapi(
         c.req.valid('query').seedTrackId,
         c.req.valid('query').offset,
         c.req.valid('query').version,
+        requireOwnerUser(c).id,
       ),
       200,
     ),
@@ -145,9 +147,10 @@ app.openapi(
     middleware: [auth],
     request: {
       params: playlist,
-      query: SoundchartsSnapshotQuerySchema.pick({ seedTrackId: true }).extend(
-        SoundchartsFetchQuerySchema.shape,
-      ),
+      query: SoundchartsSnapshotQuerySchema.pick({ seedTrackId: true }).extend({
+        ...SoundchartsFetchQuerySchema.shape,
+        provider: PlaylistProviderSchema.optional(),
+      }),
     },
     responses: {
       ...fetchErrors,
@@ -170,6 +173,7 @@ app.openapi(
         c.req.valid('query').seedTrackId,
         requireOwnerUser(c).id,
         c.req.valid('query').refresh === 'true',
+        c.req.valid('query').provider,
       ),
       200,
     ),

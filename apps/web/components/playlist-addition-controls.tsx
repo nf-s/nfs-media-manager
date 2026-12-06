@@ -160,6 +160,7 @@ export function usePlaylistAdditions(
   mediaType: PlaylistMediaType,
   id: string,
   onTrackResolved?: (trackId: string) => void,
+  enabled = true,
 ) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
@@ -173,6 +174,7 @@ export function usePlaylistAdditions(
   const resolvedCallback = useRef(onTrackResolved)
   resolvedCallback.current = onTrackResolved
   const additions = useQuery({
+    enabled,
     queryKey: [
       mediaType === 'album' ? 'playlist-additions' : 'track-playlist-additions',
       id,
@@ -207,7 +209,7 @@ export function usePlaylistAdditions(
         ? 2000
         : false,
   })
-  const additionList = additions.data?.additions ?? []
+  const additionList = enabled ? (additions.data?.additions ?? []) : []
   const adding = additionList.some((addition) =>
     playlistJobActive(addition.job),
   )
@@ -332,6 +334,7 @@ export function useAddToPlaylist(
   id: string,
   additions: Addition[],
   playlists: PlaylistSummary[] | undefined,
+  playlistEntryKey?: string,
 ): SpotifyPlaylistControl {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
@@ -345,7 +348,12 @@ export function useAddToPlaylist(
         { signal },
       ),
   })
-  const mutationKey = ['add-to-spotify-playlist', mediaType, id]
+  const mutationKey = [
+    'add-to-spotify-playlist',
+    mediaType,
+    id,
+    playlistEntryKey,
+  ]
   const pendingDestinations = useMutationState({
     filters: { mutationKey, exact: true, status: 'pending' },
     select: ({ state: { variables } }) =>
@@ -367,7 +375,10 @@ export function useAddToPlaylist(
           {
             method: 'POST',
             body: JSON.stringify(
-              TrackPlaylistAdditionInputSchema.parse({ playlistId }),
+              TrackPlaylistAdditionInputSchema.parse({
+                playlistId,
+                playlistEntryKey,
+              }),
             ),
           },
         )

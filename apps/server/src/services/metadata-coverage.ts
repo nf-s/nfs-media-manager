@@ -270,9 +270,13 @@ function playlistAlbums({
     where p.id = ${summary.id}`
 }
 
-export async function getPlaylistCoverage(id: string, query: CoverageQuery) {
+export async function getPlaylistCoverage(
+  id: string,
+  query: CoverageQuery,
+  userId?: string,
+) {
   return albumCoverage(
-    playlistAlbums(await getPlaylistMembership(id)),
+    playlistAlbums(await getPlaylistMembership(id, userId)),
     query,
     true,
   )
@@ -307,8 +311,9 @@ export async function albumCoverageGapSelection(
 export async function getPlaylistArtistCoverage(
   id: string,
   query: CoverageQuery,
+  userId?: string,
 ): Promise<Coverage> {
-  const { summary, publicEntries } = await getPlaylistMembership(id)
+  const { summary, publicEntries } = await getPlaylistMembership(id, userId)
   const credits = publicEntries
     ? publicPlaylistArtistCredits(publicEntries)
     : artistPlaylistCredits(undefined, sql`playlist.id = ${summary.id}`)
@@ -380,9 +385,10 @@ export async function getPlaylistArtistCoverage(
 export async function getPlaylistCoverageEntries(
   id: string,
   query: CoverageEntriesQuery,
+  userId?: string,
 ): Promise<CoverageEntries> {
   const { gap, provider, olderThanDays, ...entryQuery } = query
-  const membership = await getPlaylistMembership(id)
+  const membership = await getPlaylistMembership(id, userId)
   const gaps = await albumGaps(playlistAlbums(membership), olderThanDays, {
     stored: true,
   })

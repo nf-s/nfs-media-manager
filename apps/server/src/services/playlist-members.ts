@@ -30,14 +30,15 @@ export const publicPlaylistOnly = sql`p.kind = 'playlist'
 export function latestPublicPlaylistSnapshot(
   playlistId: string | SQL,
   eligible = sql`true`,
+  choiceId?: string,
 ) {
   return sql`
     select details->>'version' as version, (details->>'total')::int as total
     from catalog_observation
     where ${eligible} and target_kind = 'playlist' and target_id = ${playlistId}
-      and provider = 'soundcharts' and operation = 'playlist-contents'
+      and provider in ('soundcharts','social-fetch','groundsocial') and operation = 'playlist-contents'
       and relationship_role = 'playlist_snapshot' and details->'complete' = 'true'::jsonb
-    order by observed_at desc, job_id desc, id desc
+    order by ${choiceId ? sql`(provider = coalesce((select preference.provider from catalog_observation preference where preference.id=${choiceId}), 'social-fetch')) desc,` : sql``} observed_at desc, job_id desc, id desc
     limit 1
   `
 }
@@ -59,7 +60,7 @@ export function publicPlaylistEntries(playlistId: string | SQL, version: SQL) {
       from catalog_observation entry
       left join accepted on accepted.suggestion_key = entry.target_id
       where entry.subject_kind = 'playlist' and entry.subject_id = ${playlistId}
-        and entry.provider = 'soundcharts' and entry.operation = 'playlist-contents'
+        and entry.provider in ('soundcharts','social-fetch','groundsocial') and entry.operation = 'playlist-contents'
         and entry.target_kind = 'playlist-entry' and entry.relationship_role = 'playlist_entry'
         and entry.details->>'version' = ${version} and entry.position is not null
     ), recordings as materialized (

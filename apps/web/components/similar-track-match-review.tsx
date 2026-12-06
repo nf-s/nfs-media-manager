@@ -12,7 +12,6 @@ import {
   isLastfmSimilarItem,
   similarItemKey,
   tidalSuggestionTitle,
-  type BrowsableTrackItem as SimilarItem,
   type SimilarMatchCandidate,
   type SimilarMatchRequest,
   type SimilarMatchReview,
@@ -27,6 +26,7 @@ import { Button } from '@repo/ui/components/ui/button'
 import { toast } from '@repo/ui/components/ui/sonner'
 import { formatCount, formatItemCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
+import { providerLabel } from '@/utils/field-provenance'
 import {
   libraryTrackPlayable,
   type PlayableItem,
@@ -34,9 +34,11 @@ import {
 } from '@/utils/playback'
 import { providerLogoUrl } from '@/utils/provider-logos'
 import {
+  occurrenceSpotifyId,
   similarBrowseRow,
   similarCandidatePlaybackTrack,
   similarPlaybackTrack,
+  type SimilarBrowseItem as SimilarItem,
 } from '@/utils/similar-track-browse'
 import { lastfmSimilarKey, similarKey } from '@/utils/tidal-similar'
 import { formatTrackDuration } from '@/utils/track-browse'
@@ -62,6 +64,8 @@ const distinctEvents = {
 const versions = { one: 'version', other: 'versions' }
 
 function recommendationTitle(item: SimilarItem) {
+  if ('playlistEntryKey' in item && item.occurrence?.title)
+    return item.occurrence.title
   return isLastfmSimilarItem(item) ? item.title : tidalSuggestionTitle(item)
 }
 
@@ -91,6 +95,12 @@ function ReviewPlayback({
   const playable = libraryTrackPlayable(
     similarPlaybackTrack(similarBrowseRow(item)),
   )
+  if (playable && occurrenceSpotifyId(item))
+    return (
+      <>
+        Play uses <strong>{playable.title}</strong> from the Spotify playlist.
+      </>
+    )
   if (
     playable &&
     !playable.trackId &&
@@ -179,7 +189,11 @@ function MatchEvidence({
 }) {
   const lastfm = isLastfmSimilarItem(item)
   const source =
-    'playlistEntryKey' in item ? 'Soundcharts' : lastfm ? 'Last.fm' : 'TIDAL'
+    'playlistEntryKey' in item
+      ? providerLabel(item.occurrenceProvider ?? 'soundcharts')
+      : lastfm
+        ? 'Last.fm'
+        : 'TIDAL'
   const sharedIsrc = review.candidates[0]?.isrc
   const candidatesShareIsrc =
     sharedIsrc && review.candidates.every((entry) => entry.isrc === sharedIsrc)

@@ -11,6 +11,10 @@ import { discogsPlugin } from '@/plugins/builtin/discogs'
 import { serplyPlugin } from '@/plugins/builtin/serply'
 import { tidalPlugin } from '@/plugins/builtin/tidal'
 import { soundchartsPlugin } from '@/plugins/builtin/soundcharts'
+import {
+  socialFetchPlugin,
+  groundsocialPlugin,
+} from '@/plugins/builtin/public-spotify'
 import { sonovaultPlugin } from '@/plugins/builtin/sonovault'
 import { youtubePlugin } from '@/plugins/builtin/youtube'
 import { sonosPlugin } from '@/plugins/builtin/sonos'
@@ -118,15 +122,17 @@ const builtinProviders = [
     supportsLegacyImport: false,
     pluginPath: null,
   },
-  {
-    ...soundchartsPlugin.manifest,
-    surface: 'provider',
-    subscriptions: false,
-    mixes: false,
-    supportsScrape: false,
-    supportsLegacyImport: false,
-    pluginPath: null,
-  },
+  ...[soundchartsPlugin, socialFetchPlugin, groundsocialPlugin].map(
+    ({ manifest }): ProviderCatalogEntry => ({
+      ...manifest,
+      surface: 'provider',
+      subscriptions: false,
+      mixes: false,
+      supportsScrape: false,
+      supportsLegacyImport: false,
+      pluginPath: null,
+    }),
+  ),
   {
     ...sonovaultPlugin.manifest,
     surface: 'provider',

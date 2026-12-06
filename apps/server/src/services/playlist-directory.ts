@@ -1,4 +1,5 @@
 import { sql, type SQL } from 'drizzle-orm'
+import { playlistChoiceId } from './public-playlist-source'
 import { z } from 'zod'
 import {
   LIBRARY_PLAYLIST_FILTER_FIELD,
@@ -106,8 +107,8 @@ export const playlistTrackStats = sql`
   where pi.playlist_id = p.id
 `
 
-const publicPlaylistStats = sql`
-  with snapshot as materialized (${latestPublicPlaylistSnapshot(sql`p.id`, publicPlaylistOnly)}),
+const publicPlaylistStats = (choiceId?: string) => sql`
+  with snapshot as materialized (${latestPublicPlaylistSnapshot(sql`p.id`, publicPlaylistOnly, choiceId)}),
   entries as materialized (
     ${publicPlaylistEntries(sql`p.id`, sql`(select version from snapshot)`)}
   ), albums as materialized (
@@ -415,6 +416,7 @@ async function readPlaylistSummaries(
   ids: string[],
   knownJobs?: Awaited<ReturnType<typeof latestSpotifyJobs>>,
   includePublic = false,
+  userId?: string,
 ) {
   if (!ids.length) return []
   const counts = includePublic
@@ -445,7 +447,7 @@ async function readPlaylistSummaries(
           p.presentation_override
         from playlist p
         cross join lateral (${playlistTrackStats}) stats
-        ${includePublic ? sql`left join lateral (${publicPlaylistStats}) snapshot_stats on true` : sql``}
+        ${includePublic ? sql`left join lateral (${publicPlaylistStats(userId && ids[0] ? playlistChoiceId(userId, ids[0]) : undefined)}) snapshot_stats on true` : sql``}
         where p.id in (${sql.join(
           ids.map((id) => sql`${id}`),
           sql`, `,
@@ -1088,8 +1090,8 @@ export async function getPlaylistSummary(id: string) {
   return (await getPlaylistMembership(id)).summary
 }
 
-export async function getPlaylistMembership(id: string) {
-  const [stored] = await readPlaylistSummaries([id], undefined, true)
+export async function getPlaylistMembership(id: string, userId?: string) {
+  const [stored] = await readPlaylistSummaries([id], undefined, true, userId)
   if (stored) return stored
   const result = await db.execute(sql`
     select target_id as id from catalog_observation
@@ -1100,6 +1102,7 @@ export async function getPlaylistMembership(id: string) {
     alias ? [alias.id] : [],
     undefined,
     true,
+    userId,
   )
   if (!resolved)
     throw new ServerError({ statusCode: 404, message: 'Playlist not found' })

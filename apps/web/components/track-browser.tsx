@@ -371,7 +371,7 @@ export type SimilarTrackRowOptions = {
 }
 
 type TrackRecommendations = {
-  playlist?: { name: string; href: string }
+  playlist?: { name: string; href: string; twoLineRows?: boolean }
   seedId: string
   rows: readonly SimilarBrowseRow[]
   activateMetadata: () => void
@@ -1012,14 +1012,12 @@ function TrackBrowse({
           onFilter: addFilter,
           filterHref,
           createPlaybackSource(selected) {
-            const tracks = [...similarPlayback]
-            tracks[index] = selected
             if (recommendations.playlist) {
               const { name, href } = recommendations.playlist
               return {
                 label: name,
                 href,
-                length: tracks.length,
+                length: similarPlayback.length,
                 startIndex: index,
                 kind: 'list',
                 descriptor: {
@@ -1028,11 +1026,13 @@ function TrackBrowse({
                   params: '',
                 },
                 async load(i) {
-                  const item = tracks[i]
+                  const item = i === index ? selected : similarPlayback[i]
                   return item ? [item] : []
                 },
               }
             }
+            const tracks = [...similarPlayback]
+            tracks[index] = selected
             return createSimilarTracksPlaybackSource(
               recommendations.seedId,
               tracks,
@@ -1764,6 +1764,9 @@ function TrackBrowse({
               <table
                 className="ds-table"
                 data-layout="fixed"
+                data-rows={
+                  recommendations?.playlist?.twoLineRows ? 'two' : undefined
+                }
                 aria-label="Tracks"
                 aria-rowcount={
                   hasTotal

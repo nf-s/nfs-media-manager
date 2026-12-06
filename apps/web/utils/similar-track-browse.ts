@@ -21,12 +21,17 @@ import {
   type LibraryTrackSource,
 } from '@repo/schemas/playback-items'
 import { normalizeTagName } from '@repo/schemas/tags'
+import type {
+  PlaylistProvider,
+  SoundchartsPlaylistEntry,
+} from '@repo/schemas/soundcharts'
 import {
   SimilarProviderSchema,
   isLastfmSimilarItem,
   similarItemKey,
   tidalSuggestionTitle,
-  type BrowsableTrackItem as SimilarItem,
+  type SimilarItem as Recommendation,
+  type PlaylistBrowseItem,
   type SimilarMatchCandidate,
 } from '@repo/schemas/tidal'
 import {
@@ -40,6 +45,14 @@ import type { FilterSuggestion } from './browse-suggestions'
 import { readLibraryScope } from './library-scope'
 import { sortTableRows } from './secondary-table'
 import { parseTrackFilters } from './track-browse'
+
+export type PublicPlaylistBrowseItem = PlaylistBrowseItem & {
+  occurrence?: SoundchartsPlaylistEntry
+  occurrenceProvider?: PlaylistProvider
+  sourceResponseId?: string
+}
+export type SimilarBrowseItem = Recommendation | PublicPlaylistBrowseItem
+type SimilarItem = SimilarBrowseItem
 
 export type SimilarBrowseRow = {
   item: SimilarItem
@@ -76,6 +89,21 @@ export function hasUnresolvedSimilarMatches(item: SimilarItem) {
   return Boolean(review && !review.decision && review.candidates.length > 1)
 }
 
+export function occurrenceSpotifyId(item: SimilarItem) {
+  const occurrence = 'playlistEntryKey' in item ? item.occurrence : undefined
+  const spotifyId = occurrence?.spotifyId
+  return !occurrence?.unavailableReason && spotifyTrackUri(spotifyId)
+    ? spotifyId
+    : undefined
+}
+
+function unavailableOccurrenceSpotifyId(item: SimilarItem) {
+  const occurrence = 'playlistEntryKey' in item ? item.occurrence : undefined
+  return occurrence?.unavailableReason
+    ? (occurrence.spotifyId ?? undefined)
+    : undefined
+}
+
 export function similarCandidatePlaybackTrack(
   candidate: SimilarMatchCandidate,
 ): LibraryTrackSource {
@@ -96,6 +124,19 @@ export function similarPlaybackTrack({
   track,
   detailId,
 }: SimilarBrowseRow): LibraryTrackSource {
+  const nativeId = occurrenceSpotifyId(item)
+  if (nativeId && 'playlistEntryKey' in item) {
+    const albumId = item.occurrence?.spotifyAlbumId
+    const linkedAlbum =
+      albumId && albumId === item.track?.spotifyAlbumId ? track.album : null
+    return {
+      ...track,
+      id: item.track?.spotifyTrackId === nativeId ? detailId : undefined,
+      album: linkedAlbum,
+      spotifyTrackId: nativeId,
+      spotifyAlbumId: albumId,
+    }
+  }
   const review = item.matchReview
   if (
     review &&
@@ -105,8 +146,10 @@ export function similarPlaybackTrack({
   )
     return { ...track, id: detailId }
   if (review && (review.decision || !spotifyTrackUri(track.spotifyTrackId))) {
+    const unavailableId = unavailableOccurrenceSpotifyId(item)
     const available = review.candidates.filter(
       (candidate) =>
+        candidate.spotifyTrackId !== unavailableId &&
         spotifyTrackUri(candidate.spotifyTrackId) &&
         (!review.decision || review.decision.trackIds.includes(candidate.id)),
     )
@@ -163,16 +206,20 @@ export function similarBrowseRow(item: SimilarItem): SimilarBrowseRow {
     stored?.id ??
     library?.id ??
     (tidal && !tidal.hiddenLibraryMatch ? tidal.catalogMediaItemId : undefined)
+  const occurrence = 'playlistEntryKey' in item ? item.occurrence : undefined
   const artistCredits = stored?.artistCredits ?? []
   // The owner's choice for a Last.fm suggestion plays in place of the catalog
   // track it maps to by name; the list sends it only when it wins.
   const chosen = lastfm && item.spotifySource === 'manual' ? spotify : null
+  const unavailableId = unavailableOccurrenceSpotifyId(item)
   const spotifyTrackId =
-    chosen?.spotifyId ??
-    stored?.spotifyTrackId ??
-    library?.spotifyId ??
-    spotify?.spotifyId ??
-    null
+    [
+      occurrenceSpotifyId(item),
+      chosen?.spotifyId,
+      stored?.spotifyTrackId,
+      library?.spotifyId,
+      spotify?.spotifyId,
+    ].find((id) => id != null && id !== unavailableId) ?? null
   const links = new Map(
     (stored?.links ?? []).map((link) => [link.provider, link]),
   )
@@ -197,20 +244,26 @@ export function similarBrowseRow(item: SimilarItem): SimilarBrowseRow {
       mediaType: 'track',
       inLibrary: stored?.inLibrary ?? Boolean(library),
       title:
+        occurrence?.title ??
         stored?.title ??
         library?.title ??
         (tidal ? tidalSuggestionTitle(tidal) : item.title),
-      artists: artistCredits.length
-        ? artistCredits.map(({ name }) => name)
-        : item.artists,
+      artists:
+        occurrence?.artist || occurrence?.artists?.length
+          ? item.artists
+          : artistCredits.length
+            ? artistCredits.map(({ name }) => name)
+            : item.artists,
       artistCredits,
       artworkUrl:
+        occurrence?.artworkUrl ??
         stored?.artworkUrl ??
         library?.artworkUrl ??
         spotify?.artworkUrl ??
         ('playlistEntryKey' in item ? item.artworkUrl : null),
       album: stored?.album ?? library?.album ?? null,
       albumName:
+        occurrence?.album ??
         stored?.albumName ??
         library?.albumName ??
         spotify?.albumName ??
@@ -236,21 +289,30 @@ export function similarBrowseRow(item: SimilarItem): SimilarBrowseRow {
       musicalKey: stored?.musicalKey ?? null,
       lastfmListeners: stored?.lastfmListeners ?? null,
       lastfmScrobbles: stored?.lastfmScrobbles ?? null,
-      dateAdded: stored?.dateAdded ?? null,
+      dateAdded: occurrence?.dateAdded ?? stored?.dateAdded ?? null,
       releaseDate:
         stored?.releaseDate ??
         tidal?.releaseDate ??
         tidal?.linkedAlbums?.[0]?.releaseDate ??
         null,
       durationSec:
-        stored?.durationSec ?? item.durationSec ?? spotify?.durationSec ?? null,
+        occurrence?.durationSec ??
+        stored?.durationSec ??
+        item.durationSec ??
+        spotify?.durationSec ??
+        null,
       scrobbles: stored?.scrobbles ?? 0,
       lastListenedAt: stored?.lastListenedAt ?? null,
       playlists: stored?.playlists ?? [],
       sources: stored?.sources ?? [],
       spotifyTrackId,
       ...('playlistEntryKey' in item
-        ? { playbackSpotifyTrackId: item.playbackSpotifyTrackId }
+        ? {
+            playbackSpotifyTrackId:
+              item.playbackSpotifyTrackId === unavailableId
+                ? undefined
+                : item.playbackSpotifyTrackId,
+          }
         : {}),
       spotifyAlbumId: chosen
         ? chosen.spotifyAlbumId

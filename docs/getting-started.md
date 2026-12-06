@@ -119,6 +119,12 @@ Open **Providers**, choose a service and select **Settings**. Save its required 
 
 Where supported, **Check credentials** makes a small real request. Saving credentials alone does not scrape your collection. Providers without a credential-check endpoint are checked when you explicitly run a lookup. **Settings** also shows limits and configurable budgets; **Overview** shows requests and cooldown clears. A higher app budget cannot increase a service's account quota.
 
+### Public Spotify playlists
+
+Configure Soundcharts in Providers for **Appears in**. To load a public Spotify playlist with its Spotify track IDs, enter the corresponding API key under **Social Fetch** or **Groundsocial**. Enable scraping and set a request budget for each service. Confirm that your use is permitted by the applicable platform and provider terms before enabling reads. Groundsocial’s connection test uses one request.
+
+**Source** defaults to Social Fetch. Choose a different service in the playlist header to save that choice for this playlist. Only the selected service receives listing requests. A saved Soundcharts listing may have fewer playable tracks because playback depends on existing matches. Refresh requests another listing and may use additional credits.
+
 ### Spotify saved albums
 
 Album metadata needs only the client ID and secret. To import your saved albums, also register this exact redirect URI in the Spotify developer dashboard:

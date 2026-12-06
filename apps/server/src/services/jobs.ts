@@ -49,6 +49,8 @@ import {
 import { SPOTIFY_PLAYLIST_ADD_TRACK_TASK } from '@repo/schemas/track-playlist-additions'
 import {
   SOUNDCHARTS_CACHE_MS,
+  SPOTIFY_LISTING_TASK,
+  SpotifyListingProviderSchema,
   SOUNDCHARTS_PLACEMENTS_TASK,
   SOUNDCHARTS_SNAPSHOT_TASK,
 } from '@repo/schemas/soundcharts'
@@ -59,6 +61,10 @@ import {
   prepareSoundchartsSnapshot,
   runSoundchartsSnapshot,
 } from './soundcharts-worker'
+import {
+  prepareSpotifyListing,
+  runSpotifyListing,
+} from './public-spotify-worker'
 import { SPOTIFY_ARTIST_ALBUMS_TASK } from '@repo/schemas/spotify-artist-albums'
 import { SPOTIFY_SAVED_ALBUM_TASK } from '@repo/schemas/spotify'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
@@ -1862,6 +1868,16 @@ const taskDispatchPriority = new Map<string, number>([
 
 const taskJobs = new Map<string, TaskJobDefinition>([
   [
+    SPOTIFY_LISTING_TASK,
+    {
+      provider: (options) =>
+        SpotifyListingProviderSchema.safeParse(options.provider).data ?? null,
+      continueSameJob: true,
+      prepare: prepareSpotifyListing,
+      run: runSpotifyListing,
+    },
+  ],
+  [
     SOUNDCHARTS_PLACEMENTS_TASK,
     {
       provider: 'soundcharts',
@@ -2224,6 +2240,7 @@ function taskJobRow(
     idPassKind === 'artist' ||
     options.task === SPOTIFY_PLAYLIST_RECONCILIATION_TASK ||
     options.task === SOUNDCHARTS_SNAPSHOT_TASK ||
+    options.task === SPOTIFY_LISTING_TASK ||
     options.task === ARTIST_ENRICHMENT_TASK ||
     options.task === SPOTIFY_ARTIST_ALBUMS_TASK ||
     options.task === MIX_METADATA_REFRESH_TASK ||
@@ -2697,6 +2714,7 @@ export async function createTaskJob(
     if (
       scheduling.useCachedSoundchartsResult &&
       (task === SOUNDCHARTS_PLACEMENTS_TASK ||
+        task === SPOTIFY_LISTING_TASK ||
         task === SOUNDCHARTS_SNAPSHOT_TASK)
     ) {
       const [recent] = await tx

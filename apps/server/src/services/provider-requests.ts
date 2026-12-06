@@ -1373,9 +1373,23 @@ export function createProviderRequest(
         }
       }
       let apiLimit = false
+      let privatePlaylist = false
       if (jsonResponse && (response.ok || response.status === 403)) {
         try {
-          apiLimit = hasProviderQuotaError(JSON.parse(body), response.ok)
+          const payload: unknown = JSON.parse(body)
+          apiLimit = hasProviderQuotaError(payload, response.ok)
+          privatePlaylist =
+            response.status === 403 &&
+            options?.notFoundOn404 === true &&
+            (plugin.manifest.id === 'groundsocial' ||
+              plugin.manifest.id === 'social-fetch') &&
+            typeof payload === 'object' &&
+            payload !== null &&
+            'error' in payload &&
+            typeof payload.error === 'object' &&
+            payload.error !== null &&
+            'code' in payload.error &&
+            payload.error.code === 'target_private'
         } catch {
           /* Malformed success bodies reach the adapter; failed responses retain HTTP classification. */
         }
@@ -1461,6 +1475,13 @@ export function createProviderRequest(
             )
           }
         }
+        if (privatePlaylist && !apiLimit) {
+          const error = new ProviderItemNotFoundError(
+            'The Spotify playlist is private.',
+          )
+          attachEvidence(error)
+          throw error
+        }
         if (response.status === 404 && options?.notFoundOn404) {
           const error = new ProviderItemNotFoundError(
             'Provider has no matching item (HTTP 404)',
@@ -1482,7 +1503,12 @@ export function createProviderRequest(
           throw error
         }
         const limited = response.status === 429 || apiLimit || transientQuota
-        const denied = response.status === 401 || response.status === 403
+        const creditsExhausted =
+          response.status === 402 &&
+          (plugin.manifest.id === 'groundsocial' ||
+            plugin.manifest.id === 'social-fetch')
+        const denied =
+          response.status === 401 || response.status === 403 || creditsExhausted
         const now = Date.now()
         const retryAfter = response.headers.get('retry-after')
         const errorBackoff = plugin.manifest.rateLimit.errorBackoffMs ?? 60000
@@ -1531,13 +1557,15 @@ export function createProviderRequest(
               ? retryAfterTime(retryAfter, responseReceivedAt, errorBackoff)
               : null))
         const error = new ProviderRequestError(
-          soundchartsQuotaExhausted
-            ? 'Soundcharts catalogue quota exhausted (HTTP 429)'
-            : limited
-              ? response.status === 429
-                ? 'Provider rate limit reached (HTTP 429)'
-                : `Provider quota error (HTTP ${response.status})`
-              : `Provider request failed (HTTP ${response.status})`,
+          creditsExhausted
+            ? 'Provider credits exhausted (HTTP 402)'
+            : soundchartsQuotaExhausted
+              ? 'Soundcharts catalogue quota exhausted (HTTP 429)'
+              : limited
+                ? response.status === 429
+                  ? 'Provider rate limit reached (HTTP 429)'
+                  : `Provider quota error (HTTP ${response.status})`
+                : `Provider request failed (HTTP ${response.status})`,
           limited ? 'rate-limit' : denied ? 'access-denied' : 'request-failed',
           until,
           false,

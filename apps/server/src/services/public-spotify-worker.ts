@@ -1,0 +1,394 @@
+import { and, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm'
+import { z } from 'zod'
+import { ProviderRequestError } from '@repo/media-plugin-sdk'
+import {
+  SPOTIFY_LISTING_TASK,
+  SoundchartsIdSchema,
+  SpotifyListingProviderSchema,
+} from '@repo/schemas/soundcharts'
+import { db } from '@/lib/db'
+import { ServerError } from '@/lib/error'
+import { createStableId } from '@/lib/media-utils'
+import {
+  createProviderResponseRecorder,
+  ProviderResponseStorageError,
+  providerResponseSecretValues,
+} from '@/lib/provider-response-history'
+import {
+  fetchSpotifyListingPage,
+  spotifyListingCapturePolicy,
+} from '@/plugins/builtin/public-spotify'
+import { catalogObservation, providerResponse, scrapeJob } from '@/schemas/db'
+import {
+  observeCatalogOccurrences,
+  type CatalogOccurrence,
+  type CatalogOrigin,
+} from './catalog-discoveries'
+import type { TaskJobContext, TaskJobResult } from './jobs'
+import { providerOperation } from './manual-add'
+import {
+  createProviderRequest,
+  getProviderBudgetStatus,
+} from './provider-requests'
+import {
+  continueTaskResponseCapture,
+  saveProviderResponseCapture,
+} from './provider-response-history'
+import {
+  listingRequested,
+  playlistSources,
+  publicPlaylistSource,
+} from './public-playlist-source'
+import { observeSpotifyListingRecordings } from './public-spotify-recordings'
+
+const Options = z.object({
+  playlistId: SoundchartsIdSchema,
+  provider: SpotifyListingProviderSchema,
+})
+const Checkpoint = z.object({
+  loaded: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative().max(10000),
+  nextCursor: z.string().nullable(),
+  revision: z.string().nullable(),
+  seen: z.array(z.string()),
+  pages: z.number().int().positive(),
+  credits: z.number().nonnegative(),
+  estimated: z.boolean(),
+  responseId: z.string(),
+  spotifyId: z.string(),
+})
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+type Page = Awaited<ReturnType<typeof fetchSpotifyListingPage>>
+type State = z.infer<typeof Checkpoint>
+
+export async function prepareSpotifyListing(
+  userId: string | null,
+  input: Record<string, unknown>,
+) {
+  const { provider, playlistId } = Options.parse(input)
+  if (!userId)
+    throw new ServerError({
+      statusCode: 401,
+      message: 'Sign in to load a playlist.',
+    })
+  const source = await publicPlaylistSource(db, playlistId, userId)
+  const availability = (await playlistSources(source)).find(
+    (item) => item.provider === provider,
+  )
+  if (
+    !source.spotifyId ||
+    source.selectedProvider !== provider ||
+    availability?.unavailableReason
+  )
+    throw new ServerError({
+      statusCode: 422,
+      message:
+        availability?.unavailableReason ??
+        'Select this playlist source before loading it.',
+    })
+  return {
+    provider,
+    playlistId: source.playlistId,
+    groupKey: createStableId(
+      SPOTIFY_LISTING_TASK,
+      JSON.stringify([provider, source.playlistId]),
+    ),
+  }
+}
+
+export function validateListingProgress(page: Page, prior: State | undefined) {
+  const offset = prior?.loaded ?? 0
+  const loaded = offset + page.entries.length
+  if (
+    (prior &&
+      (prior.total !== page.total || prior.revision !== page.revision)) ||
+    !Number.isInteger(page.total) ||
+    page.total > 10000 ||
+    loaded > page.total ||
+    page.entries.some(
+      (entry, index) => entry.position !== offset + index + 1,
+    ) ||
+    (page.nextCursor === null
+      ? loaded !== page.total
+      : !page.nextCursor ||
+        loaded === page.total ||
+        !page.entries.length ||
+        prior?.seen.includes(page.nextCursor))
+  )
+    throw new Error(
+      'The playlist changed or a page was incomplete. Retry this source.',
+    )
+  return loaded
+}
+
+export async function stageSpotifyListingPage(
+  tx: Transaction,
+  jobId: string,
+  options: z.infer<typeof Options>,
+  page: Page,
+  state: State,
+  responseId: string,
+) {
+  const { playlistId, provider } = options
+  const observedAt = new Date()
+  const offset = state.loaded - page.entries.length
+  const progressId = createStableId('playlist-progress', jobId)
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${'public-listing:' + playlistId},0))`,
+  )
+  const [prior] = await tx
+    .select({ details: catalogObservation.details })
+    .from(catalogObservation)
+    .where(eq(catalogObservation.id, progressId))
+  if (
+    (prior ? Checkpoint.parse(prior.details).loaded : 0) !== offset ||
+    prior?.details?.complete === true
+  )
+    throw new Error('This playlist page has been superseded.')
+  if (!(await listingRequested(tx, playlistId, provider, jobId)))
+    throw new Error('The playlist source changed.')
+  const origin: CatalogOrigin = {
+    provider,
+    operation: 'playlist-contents',
+    occurrenceKey: jobId,
+    jobId,
+    responseId,
+    observedAt,
+    subjectKind: 'playlist',
+    subjectId: playlistId,
+    page: offset,
+  }
+  const tracks = await observeSpotifyListingRecordings(tx, page.entries, origin)
+  const occurrences = page.entries.flatMap(
+    (entry, index): CatalogOccurrence[] => {
+      const trackId = tracks[index] ?? null
+      const key = createStableId(
+        'playlist-entry',
+        JSON.stringify([playlistId, entry.spotifyId ?? jobId, entry.position]),
+      )
+      const item = {
+        ...origin,
+        relationshipRole: 'playlist_entry',
+        position: entry.position,
+        details: {
+          ...entry,
+          artist: entry.artists.join(', ') || null,
+          recordingId: null,
+          version: jobId,
+          responseId,
+          trackId,
+        },
+      }
+      return [
+        { target: { kind: 'playlist-entry', id: key }, origin: item },
+        ...(trackId
+          ? [{ target: { kind: 'track', id: trackId }, origin: item }]
+          : []),
+      ]
+    },
+  )
+  await observeCatalogOccurrences(tx, occurrences)
+  const complete = state.nextCursor === null
+  const details = { ...state, version: jobId, complete, sourceObservedAt: null }
+  const values = {
+    provider,
+    operation: 'playlist-contents',
+    targetKind: 'playlist',
+    targetId: playlistId,
+    subjectKind: 'playlist',
+    subjectId: playlistId,
+    observedAt,
+    jobId,
+    responseId: state.responseId,
+    relationshipRole: complete ? 'playlist_snapshot' : 'playlist_progress',
+    details,
+  }
+  await tx
+    .insert(catalogObservation)
+    .values({ id: progressId, ...values })
+    .onConflictDoUpdate({ target: catalogObservation.id, set: values })
+}
+
+export async function runSpotifyListing(
+  context: TaskJobContext,
+  input: Record<string, unknown>,
+): Promise<TaskJobResult> {
+  try {
+    const options = Options.parse(input)
+    const { playlistId, provider } = options
+    const { jobId, requestedByUserId } = context
+    if (
+      !requestedByUserId ||
+      !(await listingRequested(db, playlistId, provider, jobId))
+    )
+      return { outcome: 'stopped', stoppedMessage: 'Playlist source changed.' }
+    const { spotifyId } = await publicPlaylistSource(
+      db,
+      playlistId,
+      requestedByUserId,
+    )
+    const [saved] = await db
+      .select({ details: catalogObservation.details })
+      .from(catalogObservation)
+      .where(
+        eq(catalogObservation.id, createStableId('playlist-progress', jobId)),
+      )
+    const prior = saved ? Checkpoint.parse(saved.details) : undefined
+    if (!spotifyId || (prior && prior.spotifyId !== spotifyId))
+      throw new Error('Playlist identity changed.')
+    const capture = await continueTaskResponseCapture(jobId)
+    const { page, budget } = await providerOperation(
+      provider,
+      async ({ secrets }, plugin) => {
+        const recorder = createProviderResponseRecorder(
+          (data) =>
+            saveProviderResponseCapture({
+              jobId,
+              provider,
+              attempt: 1,
+              capture: data,
+            }),
+          providerResponseSecretValues(secrets),
+          undefined,
+          undefined,
+          spotifyListingCapturePolicy(provider),
+          capture,
+        )
+        const request = createProviderRequest(plugin, context.assertActive, {
+          beginResponseCapture: recorder('task'),
+        })
+        const read = async () => {
+          const page = await fetchSpotifyListingPage(
+            provider,
+            request,
+            secrets,
+            spotifyId,
+            prior?.nextCursor ?? null,
+            prior?.loaded ?? 0,
+          )
+          validateListingProgress(page, prior)
+          return page
+        }
+        const page = await read().catch(async (error: unknown) => {
+          recorder.assertStored()
+          if (
+            !(error instanceof ProviderRequestError) ||
+            error.code !== 'request-failed' ||
+            (error.diagnostics?.httpStatus !== undefined &&
+              error.diagnostics.httpStatus < 500)
+          )
+            throw error
+          await context.log('warn', 'Retrying the same playlist page once.')
+          await context.assertActive()
+          if (!(await listingRequested(db, playlistId, provider, jobId)))
+            throw error
+          return read()
+        })
+        recorder.assertStored()
+        return {
+          page,
+          budget: await getProviderBudgetStatus(
+            provider,
+            plugin.manifest.rateLimit,
+          ),
+        }
+      },
+      context.assertActive,
+      'loading public Spotify playlists',
+    )
+    const loaded = validateListingProgress(page, prior)
+    const [receipt] = await db
+      .select({ id: providerResponse.id, ordinal: providerResponse.ordinal })
+      .from(providerResponse)
+      .where(
+        and(
+          eq(providerResponse.jobId, jobId),
+          eq(providerResponse.provider, provider),
+          eq(providerResponse.phase, 'task'),
+          eq(providerResponse.bodyState, 'captured'),
+          gte(providerResponse.status, 200),
+          lt(providerResponse.status, 300),
+          gte(providerResponse.ordinal, capture.firstOrdinal),
+        ),
+      )
+      .orderBy(desc(providerResponse.ordinal))
+      .limit(1)
+    if (!receipt) throw new ProviderResponseStorageError()
+    const state: State = {
+      loaded,
+      total: page.total,
+      spotifyId,
+      nextCursor: page.nextCursor,
+      revision: page.revision,
+      seen: [
+        ...(prior?.seen ?? []),
+        ...(page.nextCursor ? [page.nextCursor] : []),
+      ],
+      pages: (prior?.pages ?? 0) + 1,
+      credits:
+        (prior?.credits ?? 0) +
+        (page.creditsCharged ?? 1) +
+        receipt.ordinal -
+        capture.firstOrdinal,
+      estimated:
+        !!prior?.estimated ||
+        page.creditsCharged == null ||
+        receipt.ordinal !== capture.firstOrdinal,
+      responseId: prior?.responseId ?? receipt.id,
+    }
+    const remaining = Math.ceil(
+      (page.total - loaded) / (provider === 'social-fetch' ? 50 : 100),
+    )
+    const progress = {
+      pagesRead: state.pages,
+      totalPages: state.pages + remaining,
+    }
+    const message = `${loaded} of ${page.total} entries · ${state.credits} ${state.estimated ? 'estimated ' : ''}credits`
+    if (!(await listingRequested(db, playlistId, provider, jobId)))
+      return { outcome: 'stopped', stoppedMessage: 'Playlist source changed.' }
+    if (!page.nextCursor)
+      return {
+        outcome: 'complete',
+        message,
+        options: { progress },
+        persist: (tx) =>
+          stageSpotifyListingPage(tx, jobId, options, page, state, receipt.id),
+      }
+    await context.checkpoint(async (tx) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${'listing-budget:' + provider},0))`,
+      )
+      if (budget) {
+        const [reserved] = await tx
+          .select({
+            pages: sql<number>`coalesce(sum((${scrapeJob.options}->'progress'->>'totalPages')::int - (${scrapeJob.options}->'progress'->>'pagesRead')::int),0)::int`,
+          })
+          .from(scrapeJob)
+          .where(
+            and(
+              eq(scrapeJob.provider, provider),
+              inArray(scrapeJob.status, ['queued', 'running']),
+              sql`${scrapeJob.id} <> ${jobId}`,
+              sql`${scrapeJob.options}->>'task' = ${SPOTIFY_LISTING_TASK}`,
+            ),
+          )
+        if (
+          budget.used + remaining + (reserved?.pages ?? 0) >
+          budget.budget.limit
+        )
+          throw new Error(
+            'Insufficient provider budget to finish this playlist.',
+          )
+      }
+      await stageSpotifyListingPage(tx, jobId, options, page, state, receipt.id)
+    }, progress)
+    await context.log('info', message)
+    return { outcome: 'continue', noProviderRequests: false }
+  } catch (error) {
+    if (!(await context.isActive())) return { outcome: 'stopped' }
+    return {
+      outcome: 'failed',
+      error: error instanceof ServerError && error.cause ? error.cause : error,
+    }
+  }
+}

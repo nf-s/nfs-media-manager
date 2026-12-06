@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { libraryTrackPlayable } from '@repo/schemas/playback-items'
+import { SoundchartsPlaylistEntrySchema } from '@repo/schemas/soundcharts'
 import {
   LastfmSimilarItemSchema,
   SimilarMatchReviewSchema,
@@ -16,6 +17,8 @@ import {
   similarMatchField,
   similarMatchOriginView,
   similarPlaybackTrack,
+  similarBrowseRow,
+  type PublicPlaylistBrowseItem,
 } from './similar-track-browse'
 
 const providerOnly = TidalSimilarItemSchema.parse({
@@ -75,6 +78,52 @@ const titles = (params: Record<string, string> = {}) =>
   filterSimilarBrowseRows(rows, new URLSearchParams(params)).map(
     ({ track }) => track.title,
   )
+
+test('plays the supplied Spotify edition and never retries its restricted ID through a library match', () => {
+  const exactId = 'N'.repeat(22)
+  const alternativeId = 'A'.repeat(22)
+  const stored = catalog.track
+  assert.ok(stored)
+  const occurrence = SoundchartsPlaylistEntrySchema.parse({
+    key: 'playlist-entry-1',
+    position: 1,
+    recordingId: null,
+    title: 'Playlist edition',
+    artist: 'Synthetic duo',
+    artworkUrl: null,
+    durationSec: 320,
+    track: null,
+    spotifyId: exactId,
+  })
+  const item: PublicPlaylistBrowseItem = {
+    ...providerOnly,
+    playlistEntryKey: occurrence.key,
+    artworkUrl: null,
+    occurrence,
+    playbackSpotifyTrackId: exactId,
+    track: { ...stored, spotifyTrackId: alternativeId },
+  }
+  const play = (entry: PublicPlaylistBrowseItem) =>
+    libraryTrackPlayable(similarPlaybackTrack(similarBrowseRow(entry)))
+  assert.equal(play(item)?.uri, `spotify:track:${exactId}`)
+  assert.equal(play(item)?.trackId, undefined)
+  const restricted = {
+    ...occurrence,
+    unavailableReason: 'Restricted on Spotify',
+  }
+  assert.equal(
+    play({ ...item, occurrence: restricted })?.uri,
+    `spotify:track:${alternativeId}`,
+  )
+  assert.equal(
+    play({
+      ...item,
+      occurrence: restricted,
+      track: { ...stored, spotifyTrackId: exactId },
+    }),
+    null,
+  )
+})
 
 test('keeps recommendation order by default and routes only catalog identities', () => {
   assert.deepEqual(titles(), ['Signal (Extended mix)', 'Dawn'])

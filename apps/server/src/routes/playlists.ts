@@ -215,7 +215,11 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
     async (c) =>
       generateJsonResponse(
         c,
-        await getPlaylistDetail(c.req.valid('param').id, c.req.valid('query')),
+        await getPlaylistDetail(
+          c.req.valid('param').id,
+          c.req.valid('query'),
+          userId(c),
+        ),
         200,
       ),
   )
@@ -243,7 +247,11 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
     async (c) =>
       generateJsonResponse(
         c,
-        await getPlaylistListeningSeries(c.req.valid('param').id),
+        await getPlaylistListeningSeries(
+          c.req.valid('param').id,
+          undefined,
+          userId(c),
+        ),
         200,
       ),
   )
@@ -274,6 +282,7 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
         await getPlaylistCoverage(
           c.req.valid('param').id,
           c.req.valid('query'),
+          userId(c),
         ),
         200,
       ),
@@ -305,6 +314,7 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
         await getPlaylistArtistCoverage(
           c.req.valid('param').id,
           c.req.valid('query'),
+          userId(c),
         ),
         200,
       ),
@@ -339,6 +349,7 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
         await getPlaylistCoverageEntries(
           c.req.valid('param').id,
           c.req.valid('query'),
+          userId(c),
         ),
         200,
       ),

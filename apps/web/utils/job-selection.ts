@@ -52,9 +52,11 @@ import { SPOTIFY_SAVED_ALBUM_TASK } from '@repo/schemas/spotify'
 import {
   SOUNDCHARTS_PLACEMENTS_TASK,
   SOUNDCHARTS_SNAPSHOT_TASK,
+  SPOTIFY_LISTING_TASK,
   soundchartsPlatformLabels,
   SoundchartsPlatformSchema,
 } from '@repo/schemas/soundcharts'
+import { providerLabel } from './field-provenance'
 
 export function isArtistEnrichmentJob(job: Pick<Job, 'options'>): boolean {
   return getJobTask(job.options) === ARTIST_ENRICHMENT_TASK
@@ -229,7 +231,7 @@ function sonovaultTrackLookupTitle(job: Pick<Job, 'options' | 'subject'>) {
 
 /** Title for a job without media items, or null for media jobs. */
 export function jobTaskTitle(
-  job: Pick<Job, 'options'> & Partial<Pick<Job, 'subject'>>,
+  job: Pick<Job, 'options'> & Partial<Pick<Job, 'subject' | 'provider'>>,
 ): string | null {
   const task = getJobTask(job.options)
   if (task === SONOVAULT_TRACK_LOOKUP_TASK)
@@ -273,6 +275,14 @@ export function jobTaskTitle(
     return named(
       'Soundcharts playlist snapshot',
       subjectName(job, job.options.playlistName),
+    )
+  if (task === SPOTIFY_LISTING_TASK)
+    return named(
+      named(
+        'Load Spotify playlist',
+        subjectName(job, job.options.playlistName),
+      ),
+      job.provider ? providerLabel(job.provider) : null,
     )
   if (
     task === SPOTIFY_SIMILAR_LOOKUP_TASK ||

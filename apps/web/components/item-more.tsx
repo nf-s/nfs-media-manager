@@ -75,13 +75,15 @@ export function ItemMore({
   variant,
   extraItems = [],
   chooseLibraryPlaylist,
+  playlistEntryKey,
 }: {
   library: LibraryPlaylistLibrary
-  item: { id: string; title: string }
+  item: { id?: string; title: string }
   detailView?: Record<string, string>
   playlist?: ItemMorePlaylist
   extraItems?: readonly DetailMenuItem[]
   chooseLibraryPlaylist?: () => void
+  playlistEntryKey?: string
   place?: 'tile' | 'row'
   variant?: 'ghost'
 }) {
@@ -90,7 +92,7 @@ export function ItemMore({
   const [picking, setPicking] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const view = detailView && new URLSearchParams(detailView)
-  const target = {
+  const target = item.id && {
     kind: libraryDetailKinds[library],
     id: item.id,
     view: view?.toString(),
@@ -99,14 +101,16 @@ export function ItemMore({
     anchor.current = button
     setPicking(true)
   }
-  const items = itemMoreMenuItems({
-    playlist,
-    onAdd: chooseLibraryPlaylist ?? openPicker,
-    open: inspector
-      ? (button) => inspector.open(target, button)
-      : detailPageHref(target, view),
-  })
-  if (chooseLibraryPlaylist)
+  const items = target
+    ? itemMoreMenuItems({
+        playlist,
+        onAdd: chooseLibraryPlaylist ?? openPicker,
+        open: inspector
+          ? (button) => inspector.open(target, button)
+          : detailPageHref(target, view),
+      })
+    : []
+  if (chooseLibraryPlaylist || playlistEntryKey)
     items.splice(1, 0, {
       label: 'Add to Spotify playlist…',
       onSelect: openPicker,
@@ -122,7 +126,12 @@ export function ItemMore({
       />
       {picking && (
         <LibraryPlaylistPicker
-          subject={itemSubject(library, item)}
+          subject={
+            item.id
+              ? itemSubject(library, { id: item.id, title: item.title })
+              : { library, selection: { ids: [] }, count: 1, title: item.title }
+          }
+          playlistEntryKey={playlistEntryKey}
           anchor={anchor}
           sheet
           showOnMount

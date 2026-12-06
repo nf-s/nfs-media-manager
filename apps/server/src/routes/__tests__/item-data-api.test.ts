@@ -138,7 +138,11 @@ describe('item data api', () => {
     expect(mocks.albumSeries).toHaveBeenCalledWith('album-1')
     expect(mocks.trackSeries).toHaveBeenCalledWith('track-1')
     expect(mocks.artistSeries).toHaveBeenCalledWith('artist-1')
-    expect(mocks.playlistSeries).toHaveBeenCalledWith('playlist-1')
+    expect(mocks.playlistSeries).toHaveBeenCalledWith(
+      'playlist-1',
+      undefined,
+      'user-1',
+    )
   })
 
   it('returns field provenance for a media item', async () => {
@@ -154,9 +158,13 @@ describe('item data api', () => {
     expect((await get('/api/v1/playlists/playlist-1/coverage')).status).toBe(
       200,
     )
-    expect(mocks.playlistCoverage).toHaveBeenCalledWith('playlist-1', {
-      olderThanDays: 180,
-    })
+    expect(mocks.playlistCoverage).toHaveBeenCalledWith(
+      'playlist-1',
+      {
+        olderThanDays: 180,
+      },
+      'user-1',
+    )
     expect(
       (await get('/api/v1/artists/artist-1/coverage?olderThanDays=30')).status,
     ).toBe(200)
@@ -187,6 +195,7 @@ describe('item data api', () => {
         sortBy: 'position',
         direction: 'asc',
       }),
+      'user-1',
     )
     expect(
       (
@@ -205,6 +214,7 @@ describe('item data api', () => {
         page: 2,
         size: 50,
       }),
+      'user-1',
     )
     for (const query of ['gap=old', 'provider=', 'olderThanDays=0', 'size=101'])
       expect(

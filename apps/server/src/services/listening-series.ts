@@ -175,8 +175,12 @@ export async function getArtistListeningSeries(
  * linked to that album, counted once. A track entry does not bring in the
  * rest of its album.
  */
-export async function getPlaylistListeningSeries(id: string, now = new Date()) {
-  const { summary, publicEntries } = await getPlaylistMembership(id)
+export async function getPlaylistListeningSeries(
+  id: string,
+  now = new Date(),
+  userId?: string,
+) {
+  const { summary, publicEntries } = await getPlaylistMembership(id, userId)
   // An array keeps the entry lookups on the scrobble and link indexes.
   const entries = publicEntries
     ? sql`select distinct media_item_id from (${publicEntries}) entries where media_item_id is not null`

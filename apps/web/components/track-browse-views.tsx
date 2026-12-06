@@ -64,12 +64,20 @@ export function TrackTableTitle({
   titleActions,
   play,
   disclosure,
-}: TrackViewProps & { disclosure?: ReactNode }) {
+  subtitle,
+}: TrackViewProps & { disclosure?: ReactNode; subtitle?: ReactNode }) {
   return (
     <span className="ds-cell-id">
       {disclosure}
       {trackThumb(track)}
-      {trackTitle(track, 'ds-cell-title')}
+      {subtitle ? (
+        <span className="ds-cell-two">
+          {trackTitle(track, 'ds-cell-title')}
+          <span className="ds-cell-sub ds-truncate">{subtitle}</span>
+        </span>
+      ) : (
+        trackTitle(track, 'ds-cell-title')
+      )}
       {titleActions}
       {play}
     </span>

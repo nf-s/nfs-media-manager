@@ -11,6 +11,7 @@ import {
   SoundchartsPlaylistSchema,
 } from '@repo/schemas/soundcharts'
 import app from '@/app'
+import { processQueuedJobById } from '@/services/jobs'
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
 import { persistSoundchartsSeed } from '@/services/soundcharts-catalogue'
@@ -242,7 +243,16 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   const page = '/soundcharts/playlists/' + found.playlistId + '/snapshot'
   const withSeed = page + '?seedTrackId=' + seed
   expect((await read(withSeed, SoundchartsPlaylistSchema)).snapshot).toBeNull()
-  const full = await read(withSeed, SoundchartsPlaylistSchema, 'POST')
+  const initial = await read(withSeed, SoundchartsPlaylistSchema)
+  expect(initial.selectedProvider).toBe('social-fetch')
+  expect(initial.configured).toBe(false)
+  expect((await request(withSeed, 'POST')).status).toBe(422)
+  const full = await read(
+    withSeed + '&provider=soundcharts',
+    SoundchartsPlaylistSchema,
+    'POST',
+  )
+  expect(full.selectedProvider).toBe('soundcharts')
   const job = full.job
   if (!job) throw new Error('Fixture snapshot job missing')
   expect(job.status).toBe('succeeded')
@@ -410,4 +420,178 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
         .body,
     ),
   ).toContain('Fixture rate limit')
+
+  const native = 'c'.repeat(22)
+  const listingKey = 'fixture-social-key'
+  expect(
+    (
+      await request('/providers/social-fetch/secrets', 'PATCH', {
+        values: { apiKey: listingKey },
+      })
+    ).status,
+  ).toBe(200)
+  const calls: string[] = []
+  let failAtEnd = false
+  fetchMock.mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    expect(url.origin).toBe('https://api.socialfetch.dev')
+    expect(url.searchParams.get('playlistId')).toBe(publicList.identifier)
+    const cursor = url.searchParams.get('cursor')
+    calls.push(cursor ?? 'first')
+    if (cursor && failAtEnd)
+      return Response.json(
+        { error: { code: 'target_private' } },
+        { status: 403 },
+      )
+    return Response.json({
+      data: {
+        lookupStatus: 'found',
+        playlist: {
+          playlistId: publicList.identifier,
+          itemCount: 3,
+          owner: 'private-fixture',
+        },
+        items: [
+          {
+            type: 'track',
+            id: native,
+            title: 'Listing edition',
+            artists: [{ displayName: 'Fixture artist' }],
+            playable: true,
+          },
+          ...(cursor ? [] : [null]),
+        ],
+        page: {
+          hasMore: !cursor,
+          nextCursor: cursor ? null : '2',
+          offset: cursor ? 2 : 0,
+        },
+      },
+      meta: { creditsCharged: 1 },
+    })
+  })
+  const loading = await read(
+    withSeed + '&provider=social-fetch',
+    SoundchartsPlaylistSchema,
+    'POST',
+  )
+  expect(loading.snapshot?.provider).toBe('soundcharts')
+  expect(loading.job?.status).toBe('queued')
+  const listing = loading.job
+  if (!listing) throw new Error('Missing playlist listing job')
+  const run = () =>
+    processQueuedJobById(listing.jobId, 'social-fetch', {
+      canContinue: async () => true,
+      recordOutcome: async () => {},
+    })
+  await run()
+  const progress = await read(withSeed, SoundchartsPlaylistSchema)
+  expect(progress.job?.status, progress.job?.errorMessage ?? 'first page').toBe(
+    'queued',
+  )
+  expect(progress.snapshot).toMatchObject({
+    provider: 'social-fetch',
+    loaded: 2,
+    complete: false,
+    total: 3,
+  })
+  expect(progress.snapshot?.entries[0]?.spotifyId).toBe(native)
+  expect(progress.snapshot?.entries[1]?.unavailableReason).toBeTruthy()
+  expect(
+    (await read(withSeed, SoundchartsPlaylistSchema, 'POST')).job?.jobId,
+  ).toBe(listing.jobId)
+  await run()
+  const loaded = await read(withSeed, SoundchartsPlaylistSchema)
+  expect(loaded.job?.status, loaded.job?.errorMessage ?? 'second page').toBe(
+    'succeeded',
+  )
+  expect(loaded.snapshot).toMatchObject({
+    provider: 'social-fetch',
+    loaded: 3,
+    complete: true,
+    total: 3,
+  })
+  expect(loaded.snapshot?.entries.map((row) => row.spotifyId)).toEqual([
+    native,
+    null,
+    native,
+  ])
+  expect(loaded.snapshot?.entries[0]?.track?.inLibrary).toBe(false)
+  expect(loaded.source).toMatchObject(metadata)
+  expect(loaded.source.metadataReceipt).toEqual(saved.source.metadataReceipt)
+  expect(loaded.snapshot?.entries[0]?.key).not.toBe(
+    loaded.snapshot?.entries[2]?.key,
+  )
+  expect(loaded.snapshot?.entries[0]?.responseId).not.toBe(
+    loaded.snapshot?.entries[2]?.responseId,
+  )
+  for (const row of loaded.snapshot?.entries ?? []) {
+    if (!row.responseId) throw new Error('Missing listing evidence')
+    const evidence = JSON.stringify(
+      (await getJobProviderResponse(listing.jobId, row.responseId)).body,
+    )
+    expect(evidence).toContain(native)
+    expect(evidence).not.toContain(listingKey)
+    expect(evidence).not.toContain('private-fixture')
+  }
+  expect(
+    (
+      await read(
+        withSeed + '&provider=soundcharts',
+        SoundchartsPlaylistSchema,
+        'POST',
+      )
+    ).snapshot,
+  ).toEqual(saved.snapshot)
+  expect(
+    (
+      await read(
+        withSeed + '&provider=social-fetch',
+        SoundchartsPlaylistSchema,
+        'POST',
+      )
+    ).snapshot,
+  ).toEqual(loaded.snapshot)
+  expect(calls).toEqual(['first', '2'])
+  const dispatch = async (id: string) =>
+    processQueuedJobById(id, 'social-fetch', {
+      canContinue: async () => true,
+      recordOutcome: async () => {},
+    })
+  const concurrent = await Promise.all(
+    [1, 2].map(() =>
+      read(withSeed + '&refresh=true', SoundchartsPlaylistSchema, 'POST'),
+    ),
+  )
+  const jobId = concurrent[0]?.job?.jobId
+  if (!jobId) throw new Error('Missing fixture refresh job')
+  expect(concurrent[1]?.job?.jobId).toBe(jobId)
+  await dispatch(jobId)
+  expect((await read(withSeed, SoundchartsPlaylistSchema)).snapshot).toEqual(
+    loaded.snapshot,
+  )
+  await read(
+    withSeed + '&provider=soundcharts',
+    SoundchartsPlaylistSchema,
+    'POST',
+  )
+  await dispatch(jobId)
+  expect((await read('/scrape/jobs/' + jobId, JobSchema)).status).toBe(
+    'cancelled',
+  )
+  expect(calls).toEqual(['first', '2', 'first'])
+  const refreshNative = await read(
+    withSeed + '&provider=social-fetch&refresh=true',
+    SoundchartsPlaylistSchema,
+    'POST',
+  )
+  if (!refreshNative.job) throw new Error('Missing fixture recovery job')
+  await dispatch(refreshNative.job.jobId)
+  failAtEnd = true
+  await dispatch(refreshNative.job.jobId)
+  const failed = await read(withSeed, SoundchartsPlaylistSchema)
+  expect(failed.job?.status).toBe('failed')
+  expect(failed.snapshot).toEqual(loaded.snapshot)
+  expect(failed.selectedProvider).toBe('social-fetch')
+  expect(calls).toEqual(['first', '2', 'first', 'first', '2'])
 })

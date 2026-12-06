@@ -232,19 +232,27 @@ describe('playlist API', () => {
   it('passes the playlist, page, schedule and album to the services', async () => {
     mocks.detail.mockResolvedValue({ id: 'p' })
     expect((await send('GET', '/p?page=2&size=50')).status).toBe(200)
-    expect(mocks.detail).toHaveBeenCalledWith('p', {
-      page: 2,
-      size: 50,
-      sortBy: 'position',
-      direction: 'asc',
-    })
+    expect(mocks.detail).toHaveBeenCalledWith(
+      'p',
+      {
+        page: 2,
+        size: 50,
+        sortBy: 'position',
+        direction: 'asc',
+      },
+      'user-1',
+    )
     expect((await send('GET', '/p')).status).toBe(200)
-    expect(mocks.detail).toHaveBeenLastCalledWith('p', {
-      page: 1,
-      size: 100,
-      sortBy: 'position',
-      direction: 'asc',
-    })
+    expect(mocks.detail).toHaveBeenLastCalledWith(
+      'p',
+      {
+        page: 1,
+        size: 100,
+        sortBy: 'position',
+        direction: 'asc',
+      },
+      'user-1',
+    )
 
     mocks.schedule.mockResolvedValue({ id: 'p' })
     expect(
@@ -313,12 +321,16 @@ describe('playlist API', () => {
       (await send('GET', '/p?page=2&size=50&sortBy=title&direction=desc'))
         .status,
     ).toBe(200)
-    expect(mocks.detail).toHaveBeenCalledExactlyOnceWith('p', {
-      page: 2,
-      size: 50,
-      sortBy: 'title',
-      direction: 'desc',
-    })
+    expect(mocks.detail).toHaveBeenCalledExactlyOnceWith(
+      'p',
+      {
+        page: 2,
+        size: 50,
+        sortBy: 'title',
+        direction: 'desc',
+      },
+      'user-1',
+    )
   })
 
   it('returns service refusals with their status', async () => {
@@ -335,14 +347,18 @@ describe('playlist API', () => {
     expect(
       (await send('GET', '/p?q=Album&kind=album&page=2&size=1')).status,
     ).toBe(200)
-    expect(mocks.detail).toHaveBeenCalledExactlyOnceWith('p', {
-      q: 'Album',
-      kind: 'album',
-      page: 2,
-      size: 1,
-      sortBy: 'position',
-      direction: 'asc',
-    })
+    expect(mocks.detail).toHaveBeenCalledExactlyOnceWith(
+      'p',
+      {
+        q: 'Album',
+        kind: 'album',
+        page: 2,
+        size: 1,
+        sortBy: 'position',
+        direction: 'asc',
+      },
+      'user-1',
+    )
   })
   it('passes multiple entry types to the service', async () => {
     mocks.detail.mockResolvedValue({ id: 'p' })
@@ -353,6 +369,7 @@ describe('playlist API', () => {
     expect(mocks.detail).toHaveBeenCalledWith(
       'p',
       expect.objectContaining({ kinds: ['track', 'album'] }),
+      'user-1',
     )
   })
 })

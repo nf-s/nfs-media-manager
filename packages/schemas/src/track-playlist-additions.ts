@@ -4,7 +4,10 @@ import { SpotifyPlaylistJobSchema } from './tracks'
 export const SPOTIFY_PLAYLIST_ADD_TRACK_TASK = 'spotify-playlist-add-track'
 
 export const TrackPlaylistAdditionInputSchema = z
-  .object({ playlistId: z.string().min(1).max(200) })
+  .object({
+    playlistId: z.string().min(1).max(200),
+    playlistEntryKey: z.string().min(1).max(200).optional(),
+  })
   .strict()
 
 /** The latest job adding one library track to an imported Spotify playlist. */

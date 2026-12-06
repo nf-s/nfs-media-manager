@@ -1,0 +1,239 @@
+import { randomUUID } from 'node:crypto'
+import { and, eq, inArray } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { migrate } from 'drizzle-orm/node-postgres/migrator'
+import pg from 'pg'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { env } from '@/env'
+import type { SpotifyListingEntry } from '@/plugins/builtin/public-spotify'
+import * as schema from '@/schemas/db'
+import {
+  newCatalogMediaId,
+  type CatalogOrigin,
+} from '@/services/catalog-discoveries'
+import { observeSpotifyListingRecordings } from '@/services/public-spotify-recordings'
+
+const database = `playlist_recordings_${randomUUID().replaceAll('-', '')}`
+const connection = {
+  host: env.DATABASE_HOST,
+  port: env.DATABASE_PORT,
+  user: env.DATABASE_USER,
+  password: env.DATABASE_PASSWORD,
+}
+const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
+const pool = new pg.Pool({ ...connection, database })
+const fixture = drizzle(pool, { schema })
+let created = false
+
+vi.mock('@/lib/db', () => ({
+  get db() {
+    return fixture
+  },
+}))
+
+beforeAll(async () => {
+  vi.stubGlobal('fetch', () => {
+    throw new Error('Network forbidden')
+  })
+  await admin.connect()
+  await admin.query(`create database ${database}`)
+  created = true
+  await migrate(fixture, { migrationsFolder: './drizzle' })
+})
+
+afterAll(async () => {
+  await pool.end()
+  if (created) await admin.query(`drop database ${database}`)
+  await admin.end()
+  vi.unstubAllGlobals()
+})
+
+const origin: CatalogOrigin = {
+  provider: 'social-fetch',
+  operation: 'playlist-contents',
+  occurrenceKey: 'synthetic-page',
+}
+
+const nativeId = () => randomUUID().replaceAll('-', '').slice(0, 22)
+
+function occurrence(
+  position: number,
+  spotifyId: string | null,
+  options: Partial<SpotifyListingEntry> = {},
+): SpotifyListingEntry {
+  return {
+    position,
+    spotifyId,
+    title: 'Synthetic recording',
+    artists: ['Synthetic artist'],
+    album: null,
+    spotifyAlbumId: null,
+    artworkUrl: null,
+    durationSec: 182,
+    isrc: 'AAXXX2600001',
+    unavailableReason: null,
+    ...options,
+  }
+}
+
+async function observe(entries: SpotifyListingEntry[], source = origin) {
+  return fixture.transaction((tx) =>
+    observeSpotifyListingRecordings(tx, entries, source),
+  )
+}
+
+async function ownedTrack(
+  spotifyTrackId: string | null,
+  title = 'Synthetic recording',
+) {
+  const id = randomUUID()
+  await fixture
+    .insert(schema.mediaItem)
+    .values({ id, title, slug: id, mediaType: 'track', inLibrary: true })
+  await fixture
+    .insert(schema.libraryTrack)
+    .values({ mediaItemId: id, spotifyTrackId, durationSec: 83 })
+  return id
+}
+
+async function reference(id: string, spotifyId: string, metadata = {}) {
+  await fixture.insert(schema.providerReference).values({
+    id: randomUUID(),
+    mediaItemId: id,
+    provider: 'spotify',
+    referenceType: 'track',
+    externalId: spotifyId,
+    metadata,
+  })
+}
+
+it('reuses one native shadow across repeated positions, concurrent pages and providers', async () => {
+  const spotifyId = nativeId()
+  const spotifyAlbumId = nativeId()
+  const missingId = nativeId()
+  const matchingTitle = await ownedTrack(nativeId())
+  const entries = [
+    occurrence(1, spotifyId, { title: null }),
+    occurrence(2, null, { unavailableReason: 'Unavailable' }),
+    occurrence(3, spotifyId, { album: 'Synthetic album', spotifyAlbumId }),
+    occurrence(4, missingId, { unavailableReason: 'Restricted' }),
+  ]
+  const [first, second] = await Promise.all([
+    observe(entries),
+    observe(entries, { ...origin, provider: 'groundsocial' }),
+  ])
+  const shadowId = first[0]
+  if (!shadowId) throw new Error('Missing native shadow')
+  expect(shadowId).not.toBe(matchingTitle)
+  expect(first).toEqual([shadowId, null, shadowId, null])
+  expect(second).toEqual(first)
+  expect(await observe(entries.slice(2))).toEqual([shadowId, null])
+  const rows = await fixture
+    .select({
+      id: schema.mediaItem.id,
+      inLibrary: schema.mediaItem.inLibrary,
+      album: schema.libraryTrack.spotifyAlbumId,
+    })
+    .from(schema.libraryTrack)
+    .innerJoin(
+      schema.mediaItem,
+      eq(schema.mediaItem.id, schema.libraryTrack.mediaItemId),
+    )
+    .where(inArray(schema.libraryTrack.spotifyTrackId, [spotifyId, missingId]))
+  expect(rows).toEqual([
+    { id: shadowId, inLibrary: false, album: spotifyAlbumId },
+  ])
+  const credits = await fixture
+    .select({ name: schema.artist.name })
+    .from(schema.mediaCredit)
+    .innerJoin(schema.artist, eq(schema.artist.id, schema.mediaCredit.artistId))
+    .where(eq(schema.mediaCredit.mediaItemId, shadowId))
+  expect(credits).toEqual([{ name: 'Synthetic artist' }])
+  expect(
+    await fixture
+      .select()
+      .from(schema.catalogAddition)
+      .where(eq(schema.catalogAddition.mediaItemId, shadowId)),
+  ).toEqual([])
+})
+
+it('preserves owned metadata, ignores excluded claims and leaves conflicting identities unresolved', async () => {
+  const exactSpotifyId = nativeId()
+  const excludedSpotifyId = nativeId()
+  const conflictingSpotifyId = nativeId()
+  const exactId = await ownedTrack(exactSpotifyId, 'Local title')
+  const excludedId = await ownedTrack(excludedSpotifyId)
+  const otherId = await ownedTrack(null)
+  const conflictingId = await ownedTrack(conflictingSpotifyId)
+  await reference(otherId, exactSpotifyId, { selection: 'alternate' })
+  await reference(excludedId, excludedSpotifyId, { rejected: true })
+  await reference(conflictingId, conflictingSpotifyId)
+  await reference(otherId, conflictingSpotifyId)
+
+  expect(
+    await observe([
+      occurrence(1, exactSpotifyId),
+      occurrence(2, excludedSpotifyId),
+      occurrence(3, conflictingSpotifyId),
+      occurrence(4, exactSpotifyId, { unavailableReason: 'Unavailable' }),
+    ]),
+  ).toEqual([exactId, null, null, exactId])
+  const [stored] = await fixture
+    .select({
+      title: schema.mediaItem.title,
+      duration: schema.libraryTrack.durationSec,
+      inLibrary: schema.mediaItem.inLibrary,
+    })
+    .from(schema.mediaItem)
+    .innerJoin(
+      schema.libraryTrack,
+      eq(schema.libraryTrack.mediaItemId, schema.mediaItem.id),
+    )
+    .where(eq(schema.mediaItem.id, exactId))
+  expect(stored).toEqual({
+    title: 'Local title',
+    duration: 83,
+    inLibrary: true,
+  })
+  const references = await fixture
+    .select({ metadata: schema.providerReference.metadata })
+    .from(schema.providerReference)
+    .where(
+      and(
+        eq(schema.providerReference.mediaItemId, excludedId),
+        eq(schema.providerReference.externalId, excludedSpotifyId),
+      ),
+    )
+  expect(references).toEqual([{ metadata: { rejected: true } }])
+})
+
+it('resolves agreeing aliases and leaves a reserved address for a different edition alone', async () => {
+  const spotifyId = nativeId()
+  const otherEdition = nativeId()
+  const owner = await ownedTrack(spotifyId)
+  const formerOwner = await ownedTrack(null)
+  await reference(formerOwner, spotifyId)
+  const reservedAddress = newCatalogMediaId(
+    {
+      kind: 'track',
+      title: 'Synthetic recording',
+      provider: 'spotify',
+      referenceType: 'track',
+      externalId: otherEdition,
+    },
+    origin,
+  )
+  await fixture.insert(schema.catalogMediaAlias).values([
+    { aliasId: formerOwner, mediaItemId: owner },
+    { aliasId: reservedAddress, mediaItemId: owner },
+  ])
+  expect(
+    await observe([occurrence(1, spotifyId), occurrence(2, otherEdition)]),
+  ).toEqual([owner, null])
+  expect(
+    await fixture
+      .select()
+      .from(schema.libraryTrack)
+      .where(eq(schema.libraryTrack.spotifyTrackId, otherEdition)),
+  ).toEqual([])
+})

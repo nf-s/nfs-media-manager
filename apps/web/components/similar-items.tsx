@@ -149,6 +149,7 @@ import {
 } from '@/utils/collection-similar'
 import {
   hasUnresolvedSimilarMatches,
+  occurrenceSpotifyId,
   readSimilarMatchOrigin,
   similarGenres,
   similarMatchField,
@@ -668,6 +669,7 @@ export function SimilarTrack({
   inLibrary,
   evidence = [],
   spotifySearch,
+  showArtistWithTitle,
 }: SimilarTrackRowOptions & {
   seedId: string
   detailId: string | undefined
@@ -677,6 +679,7 @@ export function SimilarTrack({
   evidence?: readonly DetailMenuItem[]
   /** A Last.fm suggestion's manual Spotify search, offered while it cannot play. */
   spotifySearch?: SpotifySearchSuggestion
+  showArtistWithTitle?: boolean
 }) {
   const { item } = row
   const playlistEntry = 'playlistEntryKey' in item
@@ -685,6 +688,10 @@ export function SimilarTrack({
   const client = useQueryClient()
   const lastfm = isLastfmSimilarItem(item)
   const stored = item.track
+  const nativeEntryKey =
+    playlistEntry && occurrenceSpotifyId(item)
+      ? item.playlistEntryKey
+      : undefined
   const track = {
     ...row.track,
     id: detailId,
@@ -706,8 +713,16 @@ export function SimilarTrack({
     (reference?.openBySpotify ? 'Album' : null)
   const playbackTrack = similarPlaybackTrack({ ...row, detailId })
   const playable = libraryTrackPlayable(playbackTrack)
+  const unavailableReason = playlistEntry
+    ? item.occurrence?.unavailableReason
+    : undefined
   const unavailable = !playable && (
-    <span className="ds-cell-note">Unavailable</span>
+    <span
+      className="ds-cell-note ds-truncate"
+      title={unavailableReason ?? undefined}
+    >
+      {unavailableReason ?? 'Unavailable'}
+    </span>
   )
   const useLibrarySpotifySearch = !lastfm || !hasUnresolvedSimilarMatches(item)
   const matchAction =
@@ -785,13 +800,14 @@ export function SimilarTrack({
     })
   }
   const more =
-    (inLibrary || playlistEntry) && detailId ? (
+    ((inLibrary || playlistEntry) && detailId) || nativeEntryKey ? (
       <ItemMore
         library="tracks"
         chooseLibraryPlaylist={
-          playlistEntry ? () => setChoosing(true) : undefined
+          playlistEntry && detailId ? () => setChoosing(true) : undefined
         }
         item={{ id: detailId, title }}
+        playlistEntryKey={nativeEntryKey}
         detailView={track.detailView}
         extraItems={menuItems}
       />
@@ -886,7 +902,16 @@ export function SimilarTrack({
     )
   const values: Record<string, ReactNode> = {
     title: (
-      <TrackTableTitle track={track} titleActions={titleActions} play={play} />
+      <TrackTableTitle
+        track={track}
+        titleActions={titleActions}
+        play={play}
+        subtitle={
+          showArtistWithTitle && track.artists.length > 0
+            ? track.artists.join(', ')
+            : undefined
+        }
+      />
     ),
     artist: unavailable ? (
       <span className="ds-cell-lines">

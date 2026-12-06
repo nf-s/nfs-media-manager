@@ -46,6 +46,7 @@ import {
   publishSoundchartsSnapshot,
 } from './soundcharts-catalogue'
 import { soundchartsMetadata } from './soundcharts-playlists'
+import { listingRequested } from './public-playlist-source'
 
 const PlacementsOptionsSchema = SoundchartsPlacementsQuerySchema.extend({
   itemId: SoundchartsIdSchema,
@@ -288,6 +289,8 @@ export async function runSoundchartsPlacements(
   }
 }
 
+class PlaylistSourceChanged extends Error {}
+
 export async function runSoundchartsSnapshot(
   context: TaskJobContext,
   input: Record<string, unknown>,
@@ -296,10 +299,24 @@ export async function runSoundchartsSnapshot(
     const { playlistId } = SnapshotOptionsSchema.parse(input)
     await requireSoundchartsFetch()
     const source = await requirePlaylist(playlistId)
+    const assertSelected = async () => {
+      await context.assertActive()
+      if (
+        source.platform === 'spotify' &&
+        !(await listingRequested(
+          db,
+          source.playlistId,
+          SOUNDCHARTS_PROVIDER,
+          context.jobId,
+        ))
+      )
+        throw new PlaylistSourceChanged('Playlist source changed.')
+    }
+    await assertSelected()
     const observedAt = new Date()
     await context.activity('Reading the public playlist track list')
     const { snapshot, pages, responseId } = await readSoundcharts(
-      context,
+      { ...context, assertActive: assertSelected },
       async (request, token, firstOrdinal) => {
         const positions: { first: number; last: number }[] = []
         const snapshot = await fetchSoundchartsSnapshot(
@@ -372,7 +389,7 @@ export async function runSoundchartsSnapshot(
         }
       },
     )
-    await context.assertActive()
+    await assertSelected()
     return {
       outcome: 'complete',
       message: `Saved ${snapshot.entries.length} public playlist entries.`,
@@ -390,6 +407,8 @@ export async function runSoundchartsSnapshot(
         ),
     }
   } catch (error) {
+    if (error instanceof PlaylistSourceChanged)
+      return { outcome: 'stopped', stoppedMessage: error.message }
     return taskFailure(context, error)
   }
 }

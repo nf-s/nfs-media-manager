@@ -5,6 +5,7 @@ import { LASTFM_TRACK_STATS_TASK } from '@repo/schemas/lastfm'
 import {
   SOUNDCHARTS_PLACEMENTS_TASK,
   SOUNDCHARTS_SNAPSHOT_TASK,
+  SPOTIFY_LISTING_TASK,
 } from '@repo/schemas/soundcharts'
 import { SPOTIFY_TRACK_ALBUM_LOOKUP_TASK } from '@repo/schemas/spotify-album-reference'
 import {
@@ -57,7 +58,8 @@ export function jobSubjectId(options: Record<string, unknown>): string | null {
 }
 
 function jobPlaylistSubjectId(options: Record<string, unknown>) {
-  return getJobTask(options) === SOUNDCHARTS_SNAPSHOT_TASK
+  return getJobTask(options) === SOUNDCHARTS_SNAPSHOT_TASK ||
+    getJobTask(options) === SPOTIFY_LISTING_TASK
     ? text(options.playlistId)
     : null
 }

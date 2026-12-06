@@ -77,6 +77,9 @@ const knownProviders: Record<string, string> = {
   imdb: 'IMDb',
   tidal: 'TIDAL',
   sonovault: 'Sonovault',
+  soundcharts: 'Soundcharts',
+  'social-fetch': 'Social Fetch',
+  groundsocial: 'Groundsocial',
   // Services the local MusicBrainz database links to.
   applemusic: 'Apple Music',
   deezer: 'Deezer',

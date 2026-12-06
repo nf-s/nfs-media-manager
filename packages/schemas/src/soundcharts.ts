@@ -8,6 +8,15 @@ import { TrackListItemSchema } from './tracks'
 
 export const SOUNDCHARTS_PLACEMENTS_TASK = 'soundcharts-placements'
 export const SOUNDCHARTS_SNAPSHOT_TASK = 'soundcharts-playlist-snapshot'
+export const SPOTIFY_LISTING_TASK = 'public-spotify-playlist'
+export const SpotifyListingProviderSchema = z.enum([
+  'social-fetch',
+  'groundsocial',
+])
+export const PlaylistProviderSchema = SpotifyListingProviderSchema.or(
+  z.literal('soundcharts'),
+)
+export type PlaylistProvider = z.infer<typeof PlaylistProviderSchema>
 export const SOUNDCHARTS_CACHE_MS = 24 * 60 * 60 * 1000
 export const SoundchartsPlatformSchema = z.enum(['spotify', 'apple-music'])
 export type SoundchartsPlatform = z.infer<typeof SoundchartsPlatformSchema>
@@ -87,6 +96,13 @@ const linkedTrack = TidalSimilarTrackSchema.extend({
 })
 
 export const SoundchartsPlaylistEntrySchema = z.object({
+  artists: z.array(z.string()).optional(),
+  album: z.string().nullish(),
+  dateAdded: z.string().nullish(),
+  spotifyId: z.string().nullable().optional(),
+  spotifyAlbumId: z.string().nullable().optional(),
+  unavailableReason: z.string().nullable().optional(),
+  responseId: z.string().optional(),
   key: z.string(),
   position: z.number().int().positive(),
   recordingId: z.string().nullable(),
@@ -112,10 +128,23 @@ export const SoundchartsPlacementPageSchema = readState.extend({
   nextOffset: z.number().int().nonnegative().nullable(),
 })
 export const SoundchartsPlaylistSchema = readState.extend({
+  selectedProvider: PlaylistProviderSchema.optional(),
+  joinRequired: z.boolean().optional(),
+  providers: z
+    .array(
+      z.object({
+        provider: PlaylistProviderSchema,
+        unavailableReason: z.string().nullable(),
+      }),
+    )
+    .optional(),
   source,
   placement: placement.nullable(),
   snapshot: z
     .object({
+      provider: PlaylistProviderSchema.optional(),
+      complete: z.boolean().optional(),
+      loaded: z.number().int().nonnegative().optional(),
       observedAt: z.string(),
       jobId: z.string(),
       responseId: z.string(),

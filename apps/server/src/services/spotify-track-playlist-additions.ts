@@ -12,6 +12,8 @@ import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
 import { observeCatalogOccurrence } from './catalog-discoveries'
+import { activeSimilarMatchDecision } from './similar-match-decisions'
+import { soundchartsPlaylistTrackId } from './soundcharts-playlist-track-identity'
 import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
 import { latestSpotifyJobs, refused } from './spotify-playlist-state'
 import {
@@ -20,6 +22,7 @@ import {
 } from './spotify-playlist-additions'
 
 const RequestSchema = z.object({
+  playlistEntryKey: TrackPlaylistAdditionInputSchema.shape.playlistEntryKey,
   trackId: z.string().min(1).max(200),
   playlistId: z.string().min(1).max(200),
 })
@@ -68,7 +71,32 @@ async function resolvedAdditionTrackIds(trackId: string, spotifyIds: string[]) {
 }
 
 /** Uses the same stored recording identity as playback; never searches Spotify. */
-async function trackSpotifyReference(trackId: string) {
+async function trackSpotifyReference(
+  trackId: string,
+  playlistEntryKey?: string,
+) {
+  if (playlistEntryKey) {
+    const result = await db.execute(sql`
+    select e.details->>'spotifyId' as id,e.details->>'title' as title
+    from catalog_observation e
+    left join similar_match_decision on similar_match_decision.source='soundcharts'
+      and similar_match_decision.seed_track_id=e.subject_id and similar_match_decision.suggestion_key=e.target_id
+    left join library_change on library_change.id=similar_match_decision.merge_change_id
+    where e.target_kind='playlist-entry' and e.target_id=${playlistEntryKey}
+      and e.operation='playlist-contents' and e.provider in ('social-fetch','groundsocial')
+      and e.details->>'unavailableReason' is null
+      and coalesce(case when ${activeSimilarMatchDecision()} then similar_match_decision.target_id end,
+        ${soundchartsPlaylistTrackId(sql`e.details->>'trackId'`)},e.target_id)=${trackId}
+    order by e.observed_at desc limit 1`)
+    const row = z
+      .object({ id: SpotifyIdSchema, title: z.string() })
+      .safeParse(result.rows[0])
+    if (!row.success)
+      throw refused(
+        'The playlist entry has changed. Open it again before adding it.',
+      )
+    return { title: row.data.title, spotifyId: row.data.id }
+  }
   const [track] = TrackRowsSchema.parse(
     (
       await db.execute(sql`
@@ -90,13 +118,16 @@ export async function prepareSpotifyTrackPlaylistAddition(
   userId: string | null,
   input: Record<string, unknown>,
 ) {
-  const { trackId, playlistId } = RequestSchema.parse(input)
+  const { trackId, playlistId, playlistEntryKey } = RequestSchema.parse(input)
   const target = await prepareSpotifyPlaylistWrite(userId, playlistId, 'track')
-  const track = await trackSpotifyReference(trackId)
+  const track = await trackSpotifyReference(trackId, playlistEntryKey)
   return {
     ...target,
     trackId,
-    groupKey: `spotify-add-track:${playlistId}:${trackId}`,
+    ...(playlistEntryKey && { playlistEntryKey }),
+    groupKey:
+      `spotify-add-track:${playlistId}:${trackId}` +
+      (playlistEntryKey ? ':' + track.spotifyId : ''),
     spotifyTrackId: track.spotifyId,
     trackTitle: track.title,
   }
@@ -114,7 +145,10 @@ export async function runSpotifyTrackPlaylistAddition(
       options.playlistId,
       'track',
     )
-    const track = await trackSpotifyReference(options.trackId)
+    const track = await trackSpotifyReference(
+      options.trackId,
+      options.playlistEntryKey,
+    )
     if (
       target.spotifyPlaylistId !== options.spotifyPlaylistId ||
       track.spotifyId !== options.spotifyTrackId
@@ -224,9 +258,14 @@ export async function queueSpotifyTrackPlaylistAddition(
   input: z.infer<typeof TrackPlaylistAdditionInputSchema>,
   userId: string,
 ): Promise<TrackPlaylistAddition> {
-  const { playlistId } = TrackPlaylistAdditionInputSchema.parse(input)
+  const { playlistId, playlistEntryKey } =
+    TrackPlaylistAdditionInputSchema.parse(input)
   const job = await createTaskJob(SPOTIFY_PLAYLIST_ADD_TRACK_TASK, userId, {
-    taskOptions: { trackId, playlistId },
+    taskOptions: {
+      trackId,
+      playlistId,
+      ...(playlistEntryKey && { playlistEntryKey }),
+    },
   })
   const options = OptionsSchema.parse(job.options)
   const resolved = await resolvedAdditionTrackIds(trackId, [

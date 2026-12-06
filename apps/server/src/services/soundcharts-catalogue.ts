@@ -2,6 +2,8 @@ import { and, desc, eq, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
   SoundchartsPlacementMetadataSchema,
+  PlaylistProviderSchema,
+  type PlaylistProvider,
   SoundchartsPlaylistMetadataSchema,
   type SoundchartsPlacementMetadata,
   type SoundchartsPlacementPage,
@@ -80,14 +82,22 @@ const PlacementDetails = VersionSchema.extend(soundchartsSourceSchema.shape)
     row: z.number().int().nonnegative().optional(),
   })
 const SnapshotDetails = VersionSchema.extend({
-  complete: z.literal(true),
+  complete: z.boolean(),
+  loaded: z.number().int().nonnegative().optional(),
   total: z.number().int().nonnegative(),
   sourceObservedAt: z.iso.datetime().nullable(),
   playlistMetadata: SoundchartsPlaylistMetadataSchema.optional(),
   playlistMetadataResponseId: z.string().optional(),
 })
 const EntryDetails = soundchartsEntrySchema.extend({
+  artists: z.array(z.string()).optional(),
+  album: z.string().nullish(),
+  addedAt: z.string().nullish(),
   trackId: z.string().nullable(),
+  spotifyId: z.string().nullish(),
+  spotifyAlbumId: z.string().nullish(),
+  unavailableReason: z.string().nullish(),
+  responseId: z.string().optional(),
 })
 
 type PlacementInput = SoundchartsPlaylistMetadata &
@@ -597,7 +607,8 @@ async function readSeedPlacement(
 
 function snapshotOccurrences(playlistId: string) {
   return and(
-    soundchartsObservation(contentsOperation),
+    eq(catalogObservation.operation, contentsOperation),
+    sql`${catalogObservation.provider} in ('soundcharts','social-fetch','groundsocial')`,
     eq(catalogObservation.targetKind, 'playlist-entry'),
     eq(catalogObservation.subjectKind, 'playlist'),
     eq(catalogObservation.subjectId, playlistId),
@@ -628,6 +639,7 @@ export async function findStoredSoundchartsMatchReview(
         eq(catalogObservation.targetId, key),
       ),
     )
+    .orderBy(...byGeneration)
     .limit(1)
     .for('share', { of: catalogObservation })
   if (!row) return
@@ -644,6 +656,8 @@ export async function getSoundchartsPlaylist(
   offset = 0,
   version?: string,
   transaction?: Transaction,
+  selected: PlaylistProvider = 'soundcharts',
+  activeJob?: string,
 ): Promise<PlaylistResult | null> {
   return readSoundchartsCatalogue(
     async (tx) => {
@@ -661,16 +675,32 @@ export async function getSoundchartsPlaylist(
       const placement = seedId
         ? await readSeedPlacement(tx, playlistId, seedId, seedRecordingId)
         : null
+      const complete = eq(catalogObservation.relationshipRole, completeRole)
+      const chosen = eq(catalogObservation.provider, selected)
       const [marker] = await tx
         .select()
         .from(catalogObservation)
         .where(
           and(
-            completionMarker(playlistId),
+            eq(catalogObservation.targetKind, 'playlist'),
+            eq(catalogObservation.targetId, playlistId),
+            eq(catalogObservation.operation, contentsOperation),
+            sql`${catalogObservation.provider} in ('soundcharts','social-fetch','groundsocial')`,
+            or(
+              complete,
+              and(
+                eq(catalogObservation.relationshipRole, 'playlist_progress'),
+                version
+                  ? generation(version)
+                  : activeJob
+                    ? generation(activeJob)
+                    : sql`false`,
+              ),
+            ),
             version ? generation(version) : undefined,
           ),
         )
-        .orderBy(...byGeneration)
+        .orderBy(desc(chosen), desc(complete), ...byGeneration)
         .limit(1)
       if (!marker) {
         if (version)
@@ -681,13 +711,29 @@ export async function getSoundchartsPlaylist(
         return { source, placement, snapshot: null, checkedAt: null }
       }
       const details = SnapshotDetails.parse(marker.details)
+      // A native track list does not replace Soundcharts playlist metadata or its receipt.
+      const metadataMarker =
+        marker.provider === 'soundcharts'
+          ? marker
+          : (
+              await tx
+                .select()
+                .from(catalogObservation)
+                .where(completionMarker(playlistId))
+                .orderBy(...byGeneration)
+                .limit(1)
+            )[0]
+      const metadataDetails = metadataMarker
+        ? SnapshotDetails.parse(metadataMarker.details)
+        : undefined
       const snapshotMetadata =
-        details.playlistMetadata ??
-        (
-          await readSoundchartsPlaylistEvidence(
-            tx,
-            marker.responseId ?? details.responseId,
-          )
+        metadataDetails?.playlistMetadata ??
+        (metadataMarker && metadataDetails
+          ? await readSoundchartsPlaylistEvidence(
+              tx,
+              metadataMarker.responseId ?? metadataDetails.responseId,
+            )
+          : []
         ).find(
           (item) =>
             item.providerPlaylistId === storedSource.providerPlaylistId &&
@@ -695,16 +741,19 @@ export async function getSoundchartsPlaylist(
             !item.placement,
         )?.metadata
       const metadata =
-        snapshotMetadata && marker.observedAt >= storedSource.observedAt
+        snapshotMetadata &&
+        metadataMarker &&
+        metadataMarker.observedAt >= storedSource.observedAt
           ? soundchartsMetadata(snapshotMetadata, source)
           : soundchartsMetadata(source, snapshotMetadata)
-      const metadataReceipt = details.playlistMetadataResponseId
-        ? {
-            jobId: marker.jobId ?? details.version,
-            responseId: details.playlistMetadataResponseId,
-            observedAt: marker.observedAt.toISOString(),
-          }
-        : undefined
+      const metadataReceipt =
+        metadataMarker && metadataDetails?.playlistMetadataResponseId
+          ? {
+              jobId: metadataMarker.jobId ?? metadataDetails.version,
+              responseId: metadataDetails.playlistMetadataResponseId,
+              observedAt: metadataMarker.observedAt.toISOString(),
+            }
+          : undefined
       const entryFilter = and(
         snapshotOccurrences(playlistId),
         generation(details.version),
@@ -721,11 +770,25 @@ export async function getSoundchartsPlaylist(
         entry: EntryDetails.parse(row.details),
         id: row.trackId,
       }))
-      const entries = await hydrateSoundchartsPlaylistTracks(
+      const hydrated = await hydrateSoundchartsPlaylistTracks(
         tx,
         playlistId,
         ordered,
       )
+      const entries = hydrated.map((row, index) => {
+        const entry = ordered[index]?.entry
+        return {
+          ...row,
+          artists: entry?.artists,
+          album: entry?.album,
+          dateAdded: entry?.addedAt,
+          responseId: entry?.responseId,
+          spotifyId: entry?.spotifyId,
+          spotifyAlbumId: entry?.spotifyAlbumId,
+          unavailableReason: entry?.unavailableReason,
+        }
+      })
+      const loaded = details.loaded ?? details.total
       const recordingId = sql`${catalogObservation.details}->>'recordingId'`
       const seedPositions = seedId
         ? (
@@ -749,8 +812,14 @@ export async function getSoundchartsPlaylist(
       return {
         source: { ...source, ...metadata, metadataReceipt },
         placement,
-        checkedAt: marker.observedAt.toISOString(),
+        checkedAt:
+          marker.provider === selected && details.complete
+            ? marker.observedAt.toISOString()
+            : null,
         snapshot: {
+          provider: PlaylistProviderSchema.parse(marker.provider),
+          complete: details.complete,
+          loaded,
           observedAt:
             details.sourceObservedAt ?? marker.observedAt.toISOString(),
           jobId: marker.jobId ?? details.version,
@@ -758,7 +827,7 @@ export async function getSoundchartsPlaylist(
           seedPositions,
           total: details.total,
           nextOffset:
-            offset + snapshotPageSize < details.total
+            offset + snapshotPageSize < loaded
               ? offset + snapshotPageSize
               : null,
           entries,
