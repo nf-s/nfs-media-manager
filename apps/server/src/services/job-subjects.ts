@@ -1,8 +1,11 @@
-import { sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { getJobTask, type Job, type JobSubject } from '@repo/schemas/job'
 import { LASTFM_TRACK_STATS_TASK } from '@repo/schemas/lastfm'
-import { SOUNDCHARTS_PLACEMENTS_TASK } from '@repo/schemas/soundcharts'
+import {
+  SOUNDCHARTS_PLACEMENTS_TASK,
+  SOUNDCHARTS_SNAPSHOT_TASK,
+} from '@repo/schemas/soundcharts'
 import { SPOTIFY_TRACK_ALBUM_LOOKUP_TASK } from '@repo/schemas/spotify-album-reference'
 import {
   SONOVAULT_SIMILAR_LOOKUP_TASK,
@@ -16,6 +19,7 @@ import {
   TIDAL_TRACK_MATCH_TASK,
 } from '@repo/schemas/tidal'
 import { db } from '@/lib/db'
+import { playlist } from '@/schemas/db'
 
 const SubjectRowSchema = z.object({
   id: z.string(),
@@ -52,15 +56,14 @@ export function jobSubjectId(options: Record<string, unknown>): string | null {
   }
 }
 
-/**
- * Adds each task job's subject, its title and credited artists, with one
- * query for all of them, so a job's name says what it is about.
- */
-export async function withJobSubjects(jobs: Job[]): Promise<Job[]> {
-  const ids = [
-    ...new Set(jobs.flatMap((job) => jobSubjectId(job.options) ?? [])),
-  ]
-  if (!ids.length) return jobs
+function jobPlaylistSubjectId(options: Record<string, unknown>) {
+  return getJobTask(options) === SOUNDCHARTS_SNAPSHOT_TASK
+    ? text(options.playlistId)
+    : null
+}
+
+async function readMediaSubjects(ids: string[]) {
+  if (!ids.length) return new Map<string, JobSubject>()
   const rows = z.array(SubjectRowSchema).parse(
     (
       await db.execute(sql`select mi.id, mi.title, (
@@ -74,13 +77,45 @@ export async function withJobSubjects(jobs: Job[]): Promise<Job[]> {
         )})`)
     ).rows,
   )
-  const subjects = new Map(
+  return new Map(
     rows.map((row): [string, JobSubject] => [
       row.id,
       { title: row.title, artists: row.artists },
     ]),
   )
+}
+
+async function readPlaylistSubjects(ids: string[]) {
+  if (!ids.length) return new Map<string, JobSubject>()
+  const rows = await db
+    .select({ id: playlist.id, title: playlist.name })
+    .from(playlist)
+    .where(and(eq(playlist.kind, 'playlist'), inArray(playlist.id, ids)))
+  return new Map(
+    rows.map((row): [string, JobSubject] => [
+      row.id,
+      { title: row.title, artists: null },
+    ]),
+  )
+}
+
+/** Adds current subjects to task jobs using one query per subject kind. */
+export async function withJobSubjects(jobs: Job[]): Promise<Job[]> {
+  const mediaIds = [
+    ...new Set(jobs.flatMap((job) => jobSubjectId(job.options) ?? [])),
+  ]
+  const playlistIds = [
+    ...new Set(jobs.flatMap((job) => jobPlaylistSubjectId(job.options) ?? [])),
+  ]
+  if (!mediaIds.length && !playlistIds.length) return jobs
+  const [subjects, playlists] = await Promise.all([
+    readMediaSubjects(mediaIds),
+    readPlaylistSubjects(playlistIds),
+  ])
   return jobs.map((job) => {
+    const playlistId = jobPlaylistSubjectId(job.options)
+    if (playlistId)
+      return { ...job, subject: playlists.get(playlistId) ?? null }
     const id = jobSubjectId(job.options)
     return id ? { ...job, subject: subjects.get(id) ?? null } : job
   })

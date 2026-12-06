@@ -5,6 +5,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { JobPageSchema, JobSchema } from '@repo/schemas/job'
 import {
   SoundchartsPlacementPageSchema,
   SoundchartsPlaylistSchema,
@@ -244,6 +245,18 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   expect(full.placement?.position).toBe(6)
   expect(full.stale).toBe(false)
   expect(await read(withSeed, SoundchartsPlaylistSchema, 'POST')).toEqual(full)
+  const listed = await read('/scrape/jobs?provider=soundcharts', JobPageSchema)
+  for (const [jobId, title] of [
+    [first.jobId, 'Fixture recording'],
+    [job.jobId, publicList.name],
+  ]) {
+    expect(listed.items.find((item) => item.id === jobId)?.subject?.title).toBe(
+      title,
+    )
+    expect(
+      (await read(`/scrape/jobs/${jobId}`, JobSchema)).subject?.title,
+    ).toBe(title)
+  }
   const evidence = await listJobProviderResponses(first.jobId, {
     page: 1,
     size: 10,

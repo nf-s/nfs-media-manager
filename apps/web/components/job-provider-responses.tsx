@@ -1,8 +1,9 @@
 'use client'
 
 import { ReadButton } from '@/components/read-button'
-import { useId, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { JsonValueSchema } from '@repo/schemas/common'
 import type { Job } from '@repo/schemas/job'
 import {
   ProviderResponsePageSchema,
@@ -22,6 +23,7 @@ import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { fetchApiData } from '@/utils/api'
 import { canCancelJob } from '@/utils/job-selection'
 import { useDetailView } from './detail-inspector-context'
+import JsonTree from './json-tree'
 import { useConfig } from './providers'
 import { SecondaryTableScroll, SecondaryVirtualRows } from './secondary-table'
 
@@ -46,17 +48,39 @@ function requestLabel(row: ProviderResponseSummary) {
   return `Attempt ${formatCount(row.attempt)} · Request ${formatCount(row.ordinal)} · ${row.phase === 'artist' ? 'Artist' : row.phase === 'task' ? 'Task' : 'Media'}`
 }
 
+function responseJson(text: string) {
+  try {
+    return JsonValueSchema.safeParse(JSON.parse(text)).data
+  } catch {
+    return undefined
+  }
+}
+
 export function JobProviderResponseBody({
   body,
+  contentType = null,
 }: {
   body: ProviderResponseBody
+  contentType?: ProviderResponseSummary['contentType']
 }) {
   const [copy, setCopy] = useState<'idle' | 'copying' | 'copied' | 'failed'>(
     'idle',
   )
+  const text = body.state === 'captured' ? body.text : undefined
+  const json = useMemo(
+    () =>
+      text !== undefined &&
+      (contentType
+        ? /(?:\/|\+)json$/i.test(contentType)
+        : /^\s*(?:\{|\[)/.test(text))
+        ? responseJson(text)
+        : undefined,
+    [text, contentType],
+  )
   if (body.state === 'unavailable')
     return <p className="ds-help">{unavailableReasons[body.reason]}</p>
-  if (body.state === 'local') return <LocalResponseArchive receipt={body} />
+  if (body.state === 'local')
+    return <LocalResponseArchive receipt={body} contentType={contentType} />
 
   return (
     <>
@@ -97,15 +121,21 @@ export function JobProviderResponseBody({
           <span className="ds-help">Private fields removed.</span>
         ) : null}
       </div>
-      <pre className="ops-pre">{body.text}</pre>
+      {json === undefined ? (
+        <pre className="ops-pre">{body.text}</pre>
+      ) : (
+        <JsonTree value={json} />
+      )}
     </>
   )
 }
 
 function LocalResponseArchive({
   receipt,
+  contentType,
 }: {
   receipt: Extract<ProviderResponseBody, { state: 'local' }>
+  contentType: ProviderResponseSummary['contentType']
 }) {
   const inputId = useId()
   const [reading, setReading] = useState(false)
@@ -167,7 +197,9 @@ function LocalResponseArchive({
           The selected file could not be verified against this response.
         </Notice>
       )}
-      {opened && <JobProviderResponseBody body={opened} />}
+      {opened && (
+        <JobProviderResponseBody body={opened} contentType={contentType} />
+      )}
     </div>
   )
 }
@@ -256,7 +288,12 @@ function StoredResponse({
             Could not read the saved response.
           </Notice>
         ))}
-      {row && <JobProviderResponseBody body={row.body} />}
+      {row && (
+        <JobProviderResponseBody
+          body={row.body}
+          contentType={row.contentType}
+        />
+      )}
     </Section>
   )
 }

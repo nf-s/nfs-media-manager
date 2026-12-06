@@ -7,6 +7,10 @@ export const SOUNDCHARTS_SNAPSHOT_TASK = 'soundcharts-playlist-snapshot'
 export const SOUNDCHARTS_CACHE_MS = 24 * 60 * 60 * 1000
 export const SoundchartsPlatformSchema = z.enum(['spotify', 'apple-music'])
 export type SoundchartsPlatform = z.infer<typeof SoundchartsPlatformSchema>
+export const soundchartsPlatformLabels: Record<SoundchartsPlatform, string> = {
+  spotify: 'Spotify',
+  'apple-music': 'Apple Music',
+}
 
 export const SoundchartsIdSchema = z.string().trim().min(1).max(200)
 export const SoundchartsPlacementsQuerySchema = z.object({

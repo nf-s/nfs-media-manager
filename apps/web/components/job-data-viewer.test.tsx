@@ -221,7 +221,50 @@ test('a response retry keeps its control and shows pending only there', () => {
   assert.doesNotMatch(html, /Loading saved response/)
 })
 
-test('renders saved text literally, diagnoses unavailable bodies, and identifies worker archives', () => {
+test('saved JSON responses open as a bounded tree with copy and raw JSON controls', () => {
+  const html = renderToStaticMarkup(
+    <JobProviderResponseBody
+      body={{
+        state: 'captured',
+        text: '{"items":[{"title":"Fixture Song"}],"note":"<script>"}',
+      }}
+    />,
+  )
+  assert.match(html, /ops-json-body/)
+  assert.match(html, /&quot;items&quot;: .*\[ 1 items \]/)
+  assert.match(html, /note.*&lt;script&gt;/)
+  assert.match(html, /Copy response/)
+  assert.match(html, /Raw JSON/)
+  assert.doesNotMatch(html, /Fixture Song|<pre|<script>/)
+})
+
+test('JSON media types accept literal values and malformed JSON keeps its saved text', () => {
+  const literal = renderToStaticMarkup(
+    <JobProviderResponseBody
+      body={{ state: 'captured', text: 'null' }}
+      contentType="application/problem+json"
+    />,
+  )
+  assert.match(literal, /ops-json-value[^>]*>null</)
+  assert.doesNotMatch(literal, /<pre/)
+
+  for (const { text, contentType } of [
+    { text: '{malformed', contentType: 'application/json' },
+    { text: '{"line":true}', contentType: 'text/plain' },
+    { text: '<p>Fixture text</p>', contentType: 'text/html' },
+  ]) {
+    const original = renderToStaticMarkup(
+      <JobProviderResponseBody
+        body={{ state: 'captured', text }}
+        contentType={contentType}
+      />,
+    )
+    assert.match(original, /<pre class="ops-pre">/)
+    assert.doesNotMatch(original, /ops-json-body|<p>Fixture text/)
+  }
+})
+
+test('escapes saved values, diagnoses unavailable bodies, and identifies worker archives', () => {
   const renderBody = (
     body: Parameters<typeof JobProviderResponseBody>[0]['body'],
   ) => renderToStaticMarkup(<JobProviderResponseBody body={body} />)

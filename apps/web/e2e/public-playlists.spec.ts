@@ -566,11 +566,35 @@ test('reads the saved public playlist and its response from the preview catalogu
   await inspector.getByRole('link', { name: 'Open response' }).first().click()
   const job = page.getByRole('complementary', { name: 'Job details' })
   await expect(
+    job.getByRole('heading', {
+      name: 'Soundcharts playlist snapshot · Night Transit',
+    }),
+  ).toBeVisible()
+  await expect(
     job.getByRole('heading', { name: 'Provider responses' }),
   ).toBeVisible()
   await expect(
     job.getByRole('heading', { name: 'Attempt 1 · Request 1 · Task' }),
   ).toBeVisible()
+  await expect(
+    job.getByText('Unidentified recording', { exact: false }),
+  ).toHaveCount(0)
+  await job
+    .locator('summary')
+    .filter({ hasText: /^"items": / })
+    .click()
+  await job
+    .locator('summary')
+    .filter({ hasText: /^"1": / })
+    .click()
+  await job
+    .locator('summary')
+    .filter({ hasText: /^"song": / })
+    .click()
+  await expect(
+    job.getByText('Unidentified recording', { exact: false }),
+  ).toBeVisible()
+  await job.getByText('Raw JSON', { exact: true }).click()
   await expect(job.locator('pre')).toContainText('Unidentified recording')
   await job.getByRole('button', { name: 'Back', exact: true }).click()
   await expect(

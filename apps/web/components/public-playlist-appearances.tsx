@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { useQueries } from '@tanstack/react-query'
 import { ListMusic } from 'lucide-react'
 import {
+  soundchartsPlatformLabels,
   SoundchartsPlacementPageSchema,
   type SoundchartsPlacementPage,
   type SoundchartsPlatform,
@@ -23,10 +24,7 @@ import {
 } from './soundcharts-refresh'
 
 const platforms: readonly SoundchartsPlatform[] = ['spotify', 'apple-music']
-export const soundchartsPlatformLabels: Record<SoundchartsPlatform, string> = {
-  spotify: 'Spotify',
-  'apple-music': 'Apple Music',
-}
+export { soundchartsPlatformLabels }
 
 export function soundchartsPlaylistPlatform(
   platform: SoundchartsPlatform,

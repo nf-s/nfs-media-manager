@@ -49,6 +49,12 @@ import { ARTIST_ENRICHMENT_TASK } from '@repo/schemas/artist-profiles'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
 import { SPOTIFY_ARTIST_ALBUMS_TASK } from '@repo/schemas/spotify-artist-albums'
 import { SPOTIFY_SAVED_ALBUM_TASK } from '@repo/schemas/spotify'
+import {
+  SOUNDCHARTS_PLACEMENTS_TASK,
+  SOUNDCHARTS_SNAPSHOT_TASK,
+  soundchartsPlatformLabels,
+  SoundchartsPlatformSchema,
+} from '@repo/schemas/soundcharts'
 
 export function isArtistEnrichmentJob(job: Pick<Job, 'options'>): boolean {
   return getJobTask(job.options) === ARTIST_ENRICHMENT_TASK
@@ -252,6 +258,21 @@ export function jobTaskTitle(
     return named(
       'Last.fm similar tracks',
       subjectName(job, job.options.itemTitle),
+    )
+  if (task === SOUNDCHARTS_PLACEMENTS_TASK) {
+    const platform = SoundchartsPlatformSchema.safeParse(job.options.platform)
+    const label = platform.success
+      ? soundchartsPlatformLabels[platform.data]
+      : null
+    return named(
+      named('Soundcharts playlist placements', label),
+      subjectName(job, job.options.itemTitle),
+    )
+  }
+  if (task === SOUNDCHARTS_SNAPSHOT_TASK)
+    return named(
+      'Soundcharts playlist snapshot',
+      subjectName(job, job.options.playlistName),
     )
   if (
     task === SPOTIFY_SIMILAR_LOOKUP_TASK ||

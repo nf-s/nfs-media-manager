@@ -8,6 +8,10 @@ import { SONOVAULT_TRACK_LOOKUP_TASK } from '@repo/schemas/sonovault'
 import { SONOVAULT_ALBUM_LOOKUP_TASK } from '@repo/schemas/sonovault-album'
 import { SPOTIFY_PLAYLIST_IMPORT_TASK } from '@repo/schemas/tracks'
 import {
+  SOUNDCHARTS_PLACEMENTS_TASK,
+  SOUNDCHARTS_SNAPSHOT_TASK,
+} from '@repo/schemas/soundcharts'
+import {
   batchResult,
   batchStatus,
   batchTarget,
@@ -15,6 +19,7 @@ import {
   formatWhen,
   jobBatchHref,
   jobStatus,
+  jobTitle,
   spotifyTrackSearchResult,
 } from './job-entries'
 import {
@@ -46,6 +51,33 @@ const batch: JobBatchEntry = {
   finishedAt: null,
   waiting: { reason: 'queued', until: null, detail: 'Waiting its turn' },
 }
+
+test('names Soundcharts playlist jobs by operation and subject', () => {
+  assert.equal(
+    jobTitle({
+      options: { task: SOUNDCHARTS_PLACEMENTS_TASK, platform: 'apple-music' },
+      subject: { title: 'Fixture Recording', artists: 'Fixture Artist' },
+      items: [],
+    }),
+    'Soundcharts playlist placements · Apple Music · Fixture Recording — Fixture Artist',
+  )
+  assert.equal(
+    jobTitle({
+      options: { task: SOUNDCHARTS_SNAPSHOT_TASK },
+      subject: { title: 'Fixture Playlist', artists: null },
+      items: [],
+    }),
+    'Soundcharts playlist snapshot · Fixture Playlist',
+  )
+  assert.equal(
+    jobTitle({ options: { task: SOUNDCHARTS_SNAPSHOT_TASK }, items: [] }),
+    'Soundcharts playlist snapshot',
+  )
+  assert.equal(
+    batchTitle({ label: null, task: SOUNDCHARTS_PLACEMENTS_TASK }),
+    'Soundcharts playlist placements',
+  )
+})
 
 test('queued work waits only when a provider blocks it', () => {
   assert.equal(isBlockingWait('queued'), false)
