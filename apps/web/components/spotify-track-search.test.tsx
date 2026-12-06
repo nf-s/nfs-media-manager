@@ -230,7 +230,7 @@ test('saved Spotify results show enough recording details for review before conf
   assert.match(html, /aria-label="Review Catalog recording from Catalog album"/)
   assert.match(
     html,
-    /https:\/\/open.spotify.com\/track\/1234567890ABCDEFGHIJKL/,
+    /https:\/\/open.spotify.com\/search\/Catalog%20recording%20Example%20artist/,
   )
   assert.doesNotMatch(html, /Confirm Spotify match/)
   assert.doesNotMatch(html, /type="search"/)

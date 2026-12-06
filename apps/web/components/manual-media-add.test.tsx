@@ -89,9 +89,14 @@ test('catalog results for each media kind keep title links and reserve Add for m
               mediaType={mediaType}
               initialResult={{
                 ...result,
-                items: result.items.map((item, index) =>
-                  index === 2 ? { ...item, membershipAmbiguous: true } : item,
-                ),
+                items: result.items.map((item, index) => ({
+                  ...item,
+                  ...(index === 2 && { membershipAmbiguous: true }),
+                  ...(mediaType === 'track' && {
+                    url: `https://open.spotify.com/track/${item.externalId}`,
+                    subtitle: 'Example artist · Fixture album',
+                  }),
+                })),
               }}
               onAdded={() => {}}
             />
@@ -99,6 +104,13 @@ test('catalog results for each media kind keep title links and reserve Add for m
         </QueryClientProvider>,
       )
       assert.match(html, /href="[^"]*library-example"[^>]*>Synthetic result 1</)
+      if (mediaType === 'track') {
+        assert.match(
+          html,
+          /href="https:\/\/open\.spotify\.com\/search\/Synthetic%20result%200%20Example%20artist"/,
+        )
+        assert.doesNotMatch(html, /href="https:\/\/open\.spotify\.com\/track\//)
+      }
       assert.ok(
         html.includes(
           `aria-label="Add ${mediaType} to library · Synthetic result 0"`,

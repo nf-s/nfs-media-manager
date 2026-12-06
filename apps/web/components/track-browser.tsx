@@ -171,6 +171,7 @@ import {
 } from './track-recording-versions'
 import { LibraryTrackPlayButton } from './play-controls'
 import { FilteredProviderLinks } from './service-icon-links'
+import { spotifyTrackSearchUrl } from '@/utils/track-links'
 import { rowSelectionWidth } from './merge-bar'
 import { TrackSelectionBar } from './track-merge-bar'
 import { libraryItemMore } from './item-more'
@@ -278,7 +279,11 @@ function trackBrowseProviderLinks(
   return track.links?.length && providers.length ? (
     <FilteredProviderLinks
       providers={providers}
-      links={track.links}
+      links={track.links.map((link) =>
+        link.provider === 'spotify'
+          ? { ...link, url: spotifyTrackSearchUrl(track) }
+          : link,
+      )}
       itemTitle={track.title}
     />
   ) : undefined

@@ -36,6 +36,7 @@ import {
   formatItemCount,
 } from '@repo/ui/lib/format'
 import { spotifyTrackUri } from '@/utils/album-links'
+import { spotifyTrackSearchUrl } from '@/utils/track-links'
 import { fetchApiData } from '@/utils/api'
 import { dispatchFilmSelection } from '@/utils/film-selection'
 import { sonovaultLookupInputLabels } from '@/utils/job-selection'
@@ -478,8 +479,10 @@ export function SonovaultTrackLookupCell({
  */
 export function SonovaultReferences({
   references,
+  track,
 }: {
   references: readonly SonovaultTrackReference[]
+  track: Pick<TrackDetail, 'title' | 'artists'>
 }) {
   const sorted = [...references].sort(
     (a, b) =>
@@ -507,7 +510,10 @@ export function SonovaultReferences({
                     {
                       provider: service.provider,
                       label: service.label,
-                      url: reference.url,
+                      url:
+                        reference.referenceType === 'spotify-track'
+                          ? spotifyTrackSearchUrl(track)
+                          : reference.url,
                     },
                   ]}
                 />
@@ -524,9 +530,11 @@ export function SonovaultReferences({
 export function SonovaultLookupBody({
   state,
   canLookUp,
+  track,
 }: {
   state: SonovaultTrackState
   canLookUp: boolean
+  track: Pick<TrackDetail, 'title' | 'artists'>
 }) {
   const { lookup, references, job } = state
   return (
@@ -570,7 +578,7 @@ export function SonovaultLookupBody({
       </div>
       {lookup?.status === 'matched' && references.length > 0 && (
         <SourceBlock title="Sonovault references">
-          <SonovaultReferences references={references} />
+          <SonovaultReferences references={references} track={track} />
         </SourceBlock>
       )}
     </>
@@ -681,7 +689,13 @@ export function TrackSonovaultSource({ item }: { item: TrackDetail }) {
         }
       >
         {lookup.isPending && <Skeleton height={48} />}
-        {state && <SonovaultLookupBody state={state} canLookUp={canLookUp} />}
+        {state && (
+          <SonovaultLookupBody
+            state={state}
+            canLookUp={canLookUp}
+            track={item}
+          />
+        )}
       </SourceRow>
       {(lookup.isError || queue.isError) && (
         <Notice

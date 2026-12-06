@@ -371,7 +371,7 @@ test('a verified alternate has its own match label, Spotify link and recording d
   assert.match(html, /href="\/tracks\/spotify-alternate\?tab=sources"/)
   assert.match(
     html,
-    /https:\/\/open.spotify.com\/track\/1234567890ABCDEFGHIJKL/,
+    /https:\/\/open.spotify.com\/search\/Stored%20recording%20Example%20artist/,
   )
   assert.match(html, /aria-label="Merge Last.fm names for Stored recording"/)
   assert.doesNotMatch(html, /Unmatched|Album track list/)

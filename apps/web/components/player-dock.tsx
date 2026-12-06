@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { MixDock } from './mix-dock'
 import { DockPopover } from './dock-popover'
 import { useMixPlayer } from './mix-playback-provider'
+import { spotifyTrackSearchUrl } from '@/utils/track-links'
 import {
   Fragment,
   useEffect,
@@ -141,15 +142,31 @@ function percent(value: number, total: number) {
   return `${total > 0 ? Math.min(100, (value / total) * 100) : 0}%`
 }
 
+function playerSpotifyUrl(
+  uri: string | null,
+  title: string,
+  artist?: string | null,
+) {
+  const url = spotifyWebUrl(uri)
+  return url && uri?.startsWith('spotify:track:')
+    ? spotifyTrackSearchUrl({ title, artists: artist ? [artist] : [] })
+    : url
+}
+
 function describe(view: PlaybackView) {
   const { snapshot, current } = view
+  const title = snapshot?.trackName ?? current?.title ?? 'Nothing playing'
   return {
-    title: snapshot?.trackName ?? current?.title ?? 'Nothing playing',
+    title,
     detail: snapshot
       ? [snapshot.artists, snapshot.albumName].filter(Boolean).join(' · ')
       : (current?.artist ?? ''),
     artwork: snapshot?.artworkUrl ?? current?.artworkUrl ?? null,
-    spotifyUrl: spotifyWebUrl(snapshot?.trackUri ?? current?.uri ?? null),
+    spotifyUrl: playerSpotifyUrl(
+      snapshot?.trackUri ?? current?.uri ?? null,
+      title,
+      snapshot?.artists ?? current?.artist,
+    ),
   }
 }
 
@@ -185,7 +202,11 @@ function references(
       ? (current?.credits ?? [])
       : []
   const album = libraryReference(playing.album, membership)
-  const track = libraryReference(playing.track, membership)
+  const track = libraryReference(
+    playing.track,
+    membership,
+    snapshot?.artists ?? current?.artist,
+  )
   const exactTrack =
     playing.track && observedPlaybackItem(playing.track, membership.references)
   const exactAlbum =
@@ -245,13 +266,14 @@ function references(
 function libraryReference(
   item: PlaybackLibraryItem | null,
   membership: PlayerLibraryMembership,
+  artist?: string | null,
 ): Reference {
   if (!item) return { label: '', detail: null, url: null }
   const { mediaItemId } = playerItemIdentity(item, membership)
   return {
     label: item.title,
     detail: mediaItemId ? { kind: item.kind, id: mediaItemId } : null,
-    url: spotifyWebUrl(item.uri),
+    url: playerSpotifyUrl(item.uri, item.title, artist),
   }
 }
 
@@ -831,7 +853,7 @@ function ItemText({
     <span className="player-text">
       <strong title={item.title}>
         <PlayerLink
-          to={libraryReference(library, membership)}
+          to={libraryReference(library, membership, item.artist)}
           onNavigate={onNavigate}
         />
       </strong>

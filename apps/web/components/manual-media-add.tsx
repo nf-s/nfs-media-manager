@@ -31,6 +31,7 @@ import {
   type ManualMediaSearchResult,
 } from '@repo/schemas/manual-add'
 import { SPOTIFY_TRACK_SEARCH_LIMIT } from '@repo/schemas/spotify-track-search'
+import { spotifyTrackSearchUrl } from '@/utils/track-links'
 import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
 import { Input } from '@repo/ui/components/ui/input'
 import { Label } from '@repo/ui/components/ui/label'
@@ -415,7 +416,20 @@ export function ManualMediaSearch({
                   play={
                     <span className="ds-actions">
                       <ServiceIconLinks
-                        links={[{ provider, label: provider, url: item.url }]}
+                        links={[
+                          {
+                            provider,
+                            label: provider,
+                            url:
+                              mediaType === 'track'
+                                ? spotifyTrackSearchUrl({
+                                    title: item.title,
+                                    artists:
+                                      item.subtitle?.split(' · ', 1) ?? [],
+                                  })
+                                : item.url,
+                          },
+                        ]}
                         itemTitle={item.title}
                       />
                       {isLinking ? (

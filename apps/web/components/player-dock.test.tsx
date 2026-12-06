@@ -177,7 +177,7 @@ test('the dock shows the track, transport, queue count, device and Spotify link'
   assert.match(html, /aria-label="Play on: This browser"/)
   assert.match(
     html,
-    new RegExp(`href="https://open.spotify.com/track/${trackId}"`),
+    /href="https:\/\/open\.spotify\.com\/search\/Second%20track%20Example%20artist"/,
   )
   assert.doesNotMatch(html, /role="alert"/)
 })
@@ -337,7 +337,7 @@ test('playback started elsewhere is shown without a library album', () => {
   assert.match(
     html,
     new RegExp(
-      `<strong><a href="https://open.spotify.com/track/${trackId}"[^>]*>Second track</a></strong>`,
+      `<strong><a href="https://open.spotify.com/search/Second%20track%20Example%20artist"[^>]*>Second track</a></strong>`,
     ),
   )
   assert.match(

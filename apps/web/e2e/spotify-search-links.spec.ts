@@ -90,7 +90,29 @@ test('Spotify result credits and releases open details and return to the search'
     ).toHaveValue(track)
   }
   expect(opened).toEqual(['artist', 'album'])
+  const destination = `https://open.spotify.com/search/${encodeURIComponent(`${track} ${artist}`)}`
+  const logo = row.getByRole('link', { name: /Open on Spotify/ })
+  await expect(logo).toHaveAttribute('href', destination)
   await expect(
-    row.getByRole('link', { name: /Open on Spotify/ }),
-  ).toHaveAttribute('href', `https://open.spotify.com/track/${spotifyTrack}`)
+    row.getByRole('link', { name: track, exact: true }),
+  ).toHaveAttribute('href', destination)
+  const commands: string[] = []
+  page.on('request', (request) => {
+    if (
+      request.method() !== 'GET' &&
+      /\/player\/(play|next|queue|pause)/.test(request.url())
+    )
+      commands.push(request.method())
+  })
+  await page
+    .context()
+    .route('https://open.spotify.com/**', (route) =>
+      route.fulfill({ body: 'Spotify search' }),
+    )
+  const openedTab = page.waitForEvent('popup')
+  await logo.click()
+  const tab = await openedTab
+  await expect(tab).toHaveURL(destination)
+  await tab.close()
+  expect(commands).toEqual([])
 })

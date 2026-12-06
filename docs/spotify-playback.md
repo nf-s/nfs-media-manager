@@ -21,6 +21,9 @@ Requirements:
 
 ## Using it
 
+- **Spotify links on tracks** open a search for the title and artist. Direct track links can take over playback on phones. Use **Play** to start a recording.
+- **Next on Spotify Connect** advances one track. If the app has lost its session, it checks the device buffer and follows the matching tracks once Spotify reports the change. An empty buffer starts the next app entry. A manual queue can also start over unrelated playback. None of these actions clears the buffer.
+
 - **Grid tiles** show a visible play button over the artwork. Album and track list/table views also show play controls, and album/playlist track tables use the same controls. Queue actions remain available when playback is connected.
 - **The album drawer** has **Play** and **Add to queue** in its heading. In **Tracks**, a track number starts playback from that row using the table's search and sort order, and each row can queue the single track. Returning to this source reopens Tracks with those settings.
 - **Playing from a view:** starting playback from a browse view or playlist keeps that view as the playback source, with its filters and sort order. Playback continues through the source even after navigating away or changing the visible view. Starting from another view replaces the source. Unmatched tracks are skipped.

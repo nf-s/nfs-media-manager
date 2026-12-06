@@ -91,7 +91,7 @@ import { invalidateManualMediaAddition } from '@/utils/manual-media-add'
 import { clientCacheStaleTime } from '@/utils/query-cache'
 import { libraryTrackPlayable, type PlayableItem } from '@/utils/playback'
 import { trackAlbumReference } from '@/utils/track-album-notices'
-import { trackServiceLinks } from '@/utils/track-links'
+import { spotifyTrackSearchUrl, trackServiceLinks } from '@/utils/track-links'
 import { providerLabel } from '@/utils/field-provenance'
 import { TrackCard, TrackListRow, TrackTableTitle } from './track-browse-views'
 import { BrowseViewSwitch } from './browse-controls'
@@ -1582,7 +1582,7 @@ export function lastfmSpotifyEvidence(
         : lastfmSpotifySources[item.spotifySource]
     items.push({
       label: `Spotify match: ${how}`,
-      href: item.spotify.url,
+      href: spotifyTrackSearchUrl(item.spotify),
       external: true,
     })
     return items

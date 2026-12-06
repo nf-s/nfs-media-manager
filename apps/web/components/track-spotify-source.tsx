@@ -13,6 +13,7 @@ import { Status } from '@repo/ui/components/ds/status'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatAge, formatDateTime } from '@repo/ui/lib/format'
 import { spotifyTrackUri } from '@/utils/album-links'
+import { spotifyTrackSearchUrl } from '@/utils/track-links'
 import { providerLogoUrl } from '@/utils/provider-logos'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { useDetailView } from './detail-inspector-context'
@@ -234,11 +235,11 @@ export function TrackSpotifySource({
             {playback.source === 'spotify' ? 'Spotify' : 'Sonovault'}
             {' · '}
             <a
-              href={`https://open.spotify.com/track/${playback.id}`}
+              href={spotifyTrackSearchUrl(item)}
               target="_blank"
               rel="noreferrer"
             >
-              Open Spotify recording
+              Search Spotify
             </a>
             {playback.jobId && (
               <>

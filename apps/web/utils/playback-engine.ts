@@ -302,6 +302,8 @@ type SourceTrack = { index: number; position: number; item: PlayableItem }
 type Planned =
   | { from: 'queue'; item: PlayableItem; entry: QueueEntry }
   | { from: 'source'; item: PlayableItem; entry: SourceTrack }
+type ManageConnect = boolean | 'next'
+
 type SourceSession = {
   definition: Omit<PlaybackSource, 'length'> & { length: number | undefined }
   ordered?: {
@@ -573,6 +575,11 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
   let latest: PlaybackSnapshot | null = null
   let observation: PlaybackState['observation']
   let skippedAt: number | null = null
+  let skippedBuffer: {
+    run: number
+    deviceId: string
+    tracks: PlayableItem[]
+  } | null = null
   /** The last track a device reported outside a start, and the item it was. */
   let heard: string | null = null
   let heardFor: string | null = null
@@ -1579,7 +1586,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
   function consumeSource(
     active: SourceSession,
     entry: SourceTrack,
-    manage = false,
+    manage: ManageConnect = false,
   ) {
     takeSource(active, entry)
     const ahead =
@@ -1594,7 +1601,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     void start(entry.item, ahead, 0, manage)
   }
 
-  function startSourceNext(manage = false): boolean {
+  function startSourceNext(manage: ManageConnect = false): boolean {
     const active = source
     if (
       !active ||
@@ -2041,7 +2048,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     item: PlayableItem,
     ahead?: Promise<void>,
     from = 0,
-    manage = false,
+    manage: ManageConnect = false,
   ) {
     let target = state.target
     if (!canControl(target)) return
@@ -2164,7 +2171,8 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       if (target.kind === 'remote')
         await sendRemote(async () => {
           if (started !== run || disposed) return
-          if (managed) await skipConnectLeftovers(deviceId, report)
+          if (managed && manage !== 'next')
+            await skipConnectLeftovers(deviceId, report)
           await play()
         })
       else await onLocalDevice(deviceId, play)
@@ -2234,7 +2242,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     }
   }
 
-  function startNext(manage = false): boolean {
+  function startNext(manage: ManageConnect = false): boolean {
     const [next, ...rest] = state.queue
     if (!next) {
       const nextSource = startSourceNext(manage)
@@ -2423,14 +2431,71 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       })
   }
 
+  /** A lost Connect session can still have a playable buffer. Rejoin only
+   * after the device reports the requested step, keeping Next from in sync. */
+  function rejoinSkippedBuffer(
+    after: PlaybackSnapshot,
+    device?: PlaybackTarget | null,
+  ) {
+    const pending = skippedBuffer
+    if (!pending) return
+    if (
+      session ||
+      connectRun ||
+      pending.run !== run ||
+      skippedAt === null ||
+      now() - skippedAt > START_TIMEOUT_MS ||
+      device?.kind !== 'remote' ||
+      device.device.id !== pending.deviceId
+    ) {
+      skippedBuffer = null
+      return
+    }
+    const next = planned()[0]
+    // A queued repeat keeps the URI. A stale report at the old playhead
+    // must not consume it before the recording actually starts again.
+    const restarted =
+      latest &&
+      !after.paused &&
+      after.positionMs <= SUCCESSOR_WITHIN_MS &&
+      after.positionMs + 1_500 < latest.positionMs
+    if (
+      !next ||
+      next.item !== pending.tracks[0] ||
+      !playbackReportsTrack(after, next.item.uri) ||
+      (latest?.trackUri === after.trackUri && !restarted)
+    )
+      return
+    skippedBuffer = null
+    skippedAt = null
+    take(next)
+    currentFromSource = next.from === 'source'
+    session = {
+      ...startSession(next.item, now()),
+      phase: 'playing',
+      anchorUri: after.trackUri,
+      sent: pending.tracks,
+      queuedThrough: pending.tracks.length - 1,
+    }
+    connectRun = `transfer-${crypto.randomUUID()}`
+    connectSnapshot = after
+    latest = after
+    set({
+      current: next.item,
+      connectManaged: true,
+      albumFirst: currentAlbum(next.item),
+    })
+  }
+
   function observe(reported: PlaybackSnapshot, device?: PlaybackTarget | null) {
     const after = withVerifiedPlaybackTrack(
       reported,
       session?.item ?? null,
       session?.verifiedRecordingUri,
     )
-    const before = latest
     if (device) observation = { snapshot: after, target: device }
+    rejoinSkippedBuffer(after, device)
+    const before = latest
     if (
       session?.phase === 'playing' &&
       before &&
@@ -4631,16 +4696,63 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
               Boolean(nativeNext) ||
               !due)) ||
           (nativeNext && nativeNext.uri === (protectedTrack?.item ?? due)?.uri)
-        if (canSkip) {
-          skippedAt = now()
-          set({ failure: null })
-          guard(sendRemote(() => api.next(target.device.id)))
-          schedule(FOLLOW_UP_MS)
-          return
-        }
-        if (active && protectedTrack)
-          consumeSource(active, protectedTrack, true)
-        else startNext(true)
+        const requested = run
+        guard(
+          sendRemote(async () => {
+            if (disposed || requested !== run) return
+            const tracks: PlayableItem[] = []
+            if (!canSkip) {
+              // Spotify can still hold the buffer after the server has given
+              // up ownership. Never drain it to implement a single Next.
+              const queue = await api.queue().catch(() => null)
+              if (
+                disposed ||
+                requested !== run ||
+                state.target.kind !== 'remote' ||
+                state.target.device.id !== target.device.id
+              )
+                return
+              const head = queue?.upcoming[0]
+              const startManual =
+                !session &&
+                !active &&
+                state.queue.length &&
+                head &&
+                head.uri !== due?.uri &&
+                head.linkedFromUri !== due?.uri
+              if (queue && (!head || startManual)) {
+                if (
+                  active &&
+                  active === source &&
+                  protectedTrack &&
+                  active.upcoming.includes(protectedTrack)
+                )
+                  consumeSource(active, protectedTrack, 'next')
+                else startNext('next')
+                return
+              }
+              if (queue && !session && !connectRun) {
+                for (const { item } of planned().slice(0, CONNECT_BUFFER)) {
+                  const row = queue.upcoming[tracks.length]
+                  if (
+                    !row ||
+                    (item.uri !== row.uri && item.uri !== row.linkedFromUri)
+                  )
+                    break
+                  tracks.push(item)
+                }
+              }
+            }
+            set({ failure: null })
+            await api.next(target.device.id)
+            if (disposed || requested !== run) return
+            skippedAt = now()
+            skippedBuffer = tracks.length
+              ? { run, deviceId: target.device.id, tracks }
+              : null
+            schedule(FOLLOW_UP_MS)
+          }),
+        )
         return
       }
       // A Sonos group skips to the next track in its queue when that is the

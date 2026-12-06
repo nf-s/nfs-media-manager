@@ -1131,7 +1131,7 @@ test('a Last.fm suggestion found on Spotify plays and queues with no search icon
   )
   assert.match(
     html,
-    /href="https:\/\/open\.spotify\.com\/track\/0000000000000000000051"[^>]*>Spotify match: Sonovault by ISRC</,
+    /href="https:\/\/open\.spotify\.com\/search\/Sonovault%20song%20Example%20artist"[^>]*>Spotify match: Sonovault by ISRC</,
   )
 })
 

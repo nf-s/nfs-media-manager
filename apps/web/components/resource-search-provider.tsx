@@ -17,6 +17,7 @@ import { ToolbarToggle } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatCount, formatUntil } from '@repo/ui/lib/format'
 import { allArtistsNamedHref, browseSearchHref } from '@/utils/browse-items'
+import { spotifyTrackSearchUrl } from '@/utils/track-links'
 import {
   libraryAdditionUnavailable,
   saveLibraryAddition,
@@ -307,7 +308,7 @@ function ProviderRowLink({
 }
 
 function ProviderResultRow({
-  result,
+  result: original,
   provider,
   snapshotId,
   id,
@@ -319,6 +320,10 @@ function ProviderResultRow({
   id: string
   selected: boolean
 }) {
+  const result =
+    provider.id === 'spotify' && original.kind === 'track'
+      ? { ...original, url: spotifyTrackSearchUrl(original) }
+      : original
   return (
     <ListRow
       id={id}

@@ -6980,6 +6980,128 @@ function startCommands(calls: string[]) {
     .map((call) => call.split(' ').slice(0, 2).join(' '))
 }
 
+for (const count of [0, 6, 10]) {
+  test(`Next after losing the Connect session with ${count} buffered tracks advances once`, async () => {
+    const setup = harness(undefined, undefined, {
+      serverConnect: true,
+      restoreSource,
+      takeConnectLeftovers: async () =>
+        Array.from({ length: count }, (_, index) => sourceTrack(index + 1)),
+    })
+    await playSource(setup, savedFixtureSource(40))
+    const saved = setup.engine.saved()
+    assert.ok(saved)
+    setup.remote.snapshot = playing(0, 5_000)
+    setup.remote.contextTracks = []
+    const queued = Array.from(
+      { length: count },
+      (_, index) => sourceTrack(index + 1).uri,
+    )
+    setup.remote.nativeQueue = queued
+    await setup.engine.restore({
+      ...saved,
+      session: null,
+      connectRun: undefined,
+      snapshot: setup.remote.snapshot,
+    })
+    await settle()
+    const before = setup.calls.length
+    setup.engine.next()
+    await settle()
+    assert.deepEqual(
+      startCommands(setup.calls.slice(before)).filter(
+        (call) => call !== 'queue',
+      ),
+      [count ? 'next speaker' : 'play speaker'],
+    )
+    assert.deepEqual(setup.remote.nativeQueue, queued.slice(1))
+    if (count) {
+      assert.equal(
+        setup.engine.getState().upcoming[0]?.item.uri,
+        sourceTrack(1).uri,
+      )
+      setup.remote.snapshot = playing(1, 500)
+      await advance(1_000)
+      assert.equal(
+        setup.engine.getState().upcoming[0]?.item.uri,
+        sourceTrack(2).uri,
+      )
+      assert.equal(setup.engine.getState().connectManaged, true)
+      assert.deepEqual(
+        setup.engine.saved()?.session?.sent.map((item) => item.uri),
+        queued,
+      )
+      assert.equal(setup.sent('next ').length, 1)
+      assert.equal(setup.sent('play ').length, 1)
+    }
+    setup.engine.dispose()
+  })
+}
+
+test('Next rejoins a buffered repeat only after Spotify reports the restart', async () => {
+  const setup = harness(undefined, undefined, {
+    serverConnect: true,
+    restoreSource,
+  })
+  setup.engine.enqueue(sourceTrack(0))
+  await playSource(setup, savedFixtureSource(4))
+  const saved = setup.engine.saved()
+  assert.ok(saved)
+  setup.remote.snapshot = playing(0, 5_000)
+  await setup.engine.restore({
+    ...saved,
+    session: null,
+    connectRun: undefined,
+    snapshot: setup.remote.snapshot,
+  })
+  await settle()
+  setup.engine.next()
+  await advance(1_000)
+  assert.equal(setup.engine.getState().queue.length, 1)
+  setup.remote.snapshot = playing(0, 500)
+  await advance(4_000)
+  assert.equal(setup.engine.getState().queue.length, 0)
+  assert.equal(setup.engine.getState().connectManaged, true)
+  assert.equal(setup.sent('next ').length, 1)
+  assert.equal(setup.sent('play ').length, 1)
+  setup.engine.dispose()
+})
+
+test('Next starts a manual queue over unrelated Spotify playback without draining it', async () => {
+  const setup = harness(undefined, undefined, { serverConnect: true })
+  await setup.engine.selectDevice({ kind: 'remote', device: speaker })
+  setup.remote.device = speaker
+  setup.remote.snapshot = playing(0, 5_000)
+  setup.remote.nativeQueue = [sourceTrack(8).uri]
+  setup.engine.watch()
+  await advance(5_000)
+  setup.engine.enqueue(track)
+  setup.engine.next()
+  await settle()
+  assert.deepEqual(setup.sent('next '), [])
+  assert.deepEqual(setup.remote.contextTracks, [track.uri])
+  assert.deepEqual(setup.remote.nativeQueue, [sourceTrack(8).uri])
+  setup.engine.dispose()
+})
+
+test('Next sends one skip when the Connect queue cannot be read', async () => {
+  const setup = harness(undefined, undefined, { serverConnect: true })
+  await setup.engine.selectDevice({ kind: 'remote', device: speaker })
+  setup.engine.play(track)
+  await settle()
+  setup.engine.enqueue(sourceTrack(1))
+  setup.remote.failures.push(new PlaybackApiError(502, null))
+  setup.engine.next()
+  await settle()
+  assert.deepEqual(startCommands(setup.calls), [
+    'play speaker',
+    'queue',
+    'next speaker',
+  ])
+  assert.equal(setup.engine.getState().queue.length, 1)
+  setup.engine.dispose()
+})
+
 test('a managed album start skips the tracks an earlier Connect queue left on the speaker', async () => {
   const events: PlaybackEvent[] = []
   const left = [sourceTrack(5), sourceTrack(6), sourceTrack(7)]

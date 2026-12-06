@@ -352,7 +352,7 @@ test('tracks with a Spotify match keep album metadata, playback and every source
   assert.doesNotMatch(html, /Open at Spotify/)
   assert.match(
     html,
-    /href="https:\/\/open.spotify.com\/track\/1234567890ABCDEFGHIJKL"/,
+    /href="https:\/\/open.spotify.com\/search\/Synthetic%20track%20Example%20artist"/,
   )
   assert.match(render(matched, '', 'sources'), /unique artist and title match/)
 })
@@ -479,7 +479,7 @@ test('Spotify Sources opens the exact playback recording and its saved match evi
     assert.match(html, /ZZAAA2600001<\/span> matched by (Spotify|Sonovault)/)
     assert.match(
       html,
-      /href="https:\/\/open\.spotify\.com\/track\/1234567890ABCDEFGHIJKL"/,
+      /href="https:\/\/open\.spotify\.com\/search\/Synthetic%20track%20Example%20artist"/,
     )
     if ('jobId' in evidence)
       assert.match(

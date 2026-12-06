@@ -176,7 +176,7 @@ test('review identifies both records and explains what is retained before confir
   )
   assert.match(
     html,
-    /href="https:\/\/open.spotify.com\/track\/1234567890ABCDEFGHIJKL"/,
+    /href="https:\/\/open.spotify.com\/search\/Fixture%20Song%20-%20Album%20Version%20Fixture%20Artist"/,
   )
   assert.match(html, /keeps its Spotify ID and playlists/)
   assert.match(html, /Later syncs keep this choice/)

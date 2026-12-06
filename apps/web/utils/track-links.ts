@@ -1,5 +1,15 @@
 import type { TrackDetail, TrackListItem } from '@repo/schemas/tracks'
 
+/** Direct Spotify track links can start playback on phones. Search leaves
+ * selection to the listener and keeps the current Connect queue intact. */
+export function spotifyTrackSearchUrl(track: {
+  title: string
+  artists: readonly string[]
+}) {
+  const query = [track.title, track.artists[0]].filter(Boolean).join(' ')
+  return `https://open.spotify.com/search/${encodeURIComponent(query)}`
+}
+
 /** Last.fm's public track page, using the recorded artist and track name. */
 export function lastfmTrackUrl(artist: string, title: string) {
   if (!artist.trim() || !title.trim()) return null
@@ -21,7 +31,13 @@ export function trackServiceLinks(
   )
   return [
     ...(track.spotifyUrl
-      ? [{ provider: 'spotify', label: 'Spotify', url: track.spotifyUrl }]
+      ? [
+          {
+            provider: 'spotify',
+            label: 'Spotify',
+            url: spotifyTrackSearchUrl(track),
+          },
+        ]
       : []),
     ...(lastfm ? [{ provider: 'lastfm', label: 'Last.fm', url: lastfm }] : []),
   ]

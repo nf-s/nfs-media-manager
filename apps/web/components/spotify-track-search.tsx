@@ -78,6 +78,7 @@ import { useJobBatchFeedback } from './job-button-feedback'
 import { useReportResult } from './result-line'
 import { SecondaryTableSelectionBar } from './secondary-table'
 import ServiceIconLinks from './service-icon-links'
+import { spotifyTrackSearchUrl } from '@/utils/track-links'
 
 const TRACKS = { one: 'track', other: 'tracks' }
 const MATCHES = { one: 'match', other: 'matches' }
@@ -613,7 +614,11 @@ function TrackIdentity({
         {track.spotifyUrl && (
           <ServiceIconLinks
             links={[
-              { provider: 'spotify', label: 'Spotify', url: track.spotifyUrl },
+              {
+                provider: 'spotify',
+                label: 'Spotify',
+                url: spotifyTrackSearchUrl(track),
+              },
             ]}
           />
         )}
@@ -890,7 +895,7 @@ export function SpotifyTrackSearchCandidates({
                   {
                     provider: 'spotify',
                     label: 'Spotify',
-                    url: candidate.spotifyUrl,
+                    url: spotifyTrackSearchUrl(candidate),
                   },
                 ]}
               />

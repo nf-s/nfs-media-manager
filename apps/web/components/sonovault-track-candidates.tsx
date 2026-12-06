@@ -37,6 +37,7 @@ import { errorMessage, invalidateScrobbleLinks } from './lastfm-sync'
 import { MediaThumb } from './media-artwork'
 import { useConfig } from './providers'
 import ServiceIconLinks from './service-icon-links'
+import { spotifyTrackSearchUrl } from '@/utils/track-links'
 import { invalidateSpotifySearchJobs } from './spotify-track-search'
 import { TidalTrackIdentity, type TidalReviewTrack } from './tidal-track-match'
 
@@ -323,7 +324,7 @@ function SonovaultCandidates({
                     {
                       provider: 'spotify',
                       label: 'Spotify',
-                      url: candidate.spotifyUrl,
+                      url: spotifyTrackSearchUrl(candidate),
                     },
                   ]}
                 />
