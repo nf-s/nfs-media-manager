@@ -172,6 +172,7 @@ const matched = (
 let sonovaultLines = new Map<string, ReturnType<typeof sonovaultMissLine>>()
 let isrcSearches = new Map<string, unknown[]>()
 let textSearches = new Map<string, unknown[]>()
+let spotifySearchFails = false
 
 const sonovaultHit = (
   code: string,
@@ -238,6 +239,7 @@ function mockProviders() {
     if (url.hostname === 'accounts.spotify.com')
       return Response.json(spotifyTokenFixture)
     if (url.href.startsWith('https://api.spotify.com/v1/search')) {
+      if (spotifySearchFails) throw new Error('Spotify search cut short')
       const q = url.searchParams.get('q') ?? ''
       const items = q.startsWith('isrc:')
         ? (isrcSearches.get(q.slice(5)) ?? [])
@@ -383,6 +385,7 @@ beforeEach(async () => {
   sonovaultLines = new Map()
   isrcSearches = new Map()
   textSearches = new Map()
+  spotifySearchFails = false
   request.mockReset()
   mockProviders()
   musicbrainz.mockReset()
@@ -960,6 +963,35 @@ describe('SIMILAR-14 to SIMILAR-17: Last.fm suggestions identified for playback'
     expect(
       (await storedPage()).map(({ musicbrainz }) => musicbrainz?.status),
     ).toEqual(['matched', 'matched', 'unmatched'])
+  }, 30000)
+
+  it('keeps the second MusicBrainz answers when the Spotify job is cut short', async () => {
+    unavailable = 'timeout'
+    similar = [
+      { name: 'Halogen', artist: 'Halcyon Grid' },
+      { name: 'Lantern Code', artist: 'Halcyon Grid' },
+    ]
+    await refreshLastfmSimilar({ id: seed }, userId)
+    unavailable = null
+    byName.set(
+      'Halcyon Grid|Halogen',
+      matched(recording(40, { spotifyTrackIds: [spotifyId(40)] })),
+    )
+    byName.set(
+      'Halcyon Grid|Lantern Code',
+      matched(recording(41, { isrcs: [isrc(41)] })),
+    )
+    spotifySearchFails = true
+    await runQueued()
+    const [search] = await jobsByTask(SPOTIFY_SIMILAR_LOOKUP_TASK)
+    expect(search?.status).toBe('failed')
+    expect(
+      (await storedPage()).map(({ musicbrainz }) => musicbrainz?.status),
+    ).toEqual(['matched', 'matched'])
+    expect(plays((await getLastfmSimilar({ id: seed })).items)).toEqual([
+      ['Halogen', 'spotify', 'musicbrainz', spotifyId(40)],
+      ['Lantern Code', 'unsearched', null, null],
+    ])
   }, 30000)
 
   it.each(notRetried)(

@@ -869,6 +869,12 @@ export async function runLastfmSpotifyLookup(
         const outcome = outcomes.get(index)
         if (outcome) retried.set(entry.lastfmPath, outcome)
       })
+      // Stored before any search, so a job cut short keeps these answers and
+      // what it found by their ISRCs still maps to the suggestions.
+      await context.assertActive()
+      await db.transaction((tx) =>
+        storeRetriedOutcomes(tx, options.itemId, retried),
+      )
     }
     type Step = { code: string } | { entry: SearchEntry }
     const steps: Step[] = options.codes.map((code) => ({ code }))
@@ -998,7 +1004,6 @@ export async function runLastfmSpotifyLookup(
         searched,
         ...(retried.size ? { musicbrainzRetried: retried.size } : {}),
       },
-      persist: (tx) => storeRetriedOutcomes(tx, options.itemId, retried),
     }
   } catch (error) {
     if (!(await context.isActive())) return { outcome: 'stopped' }
