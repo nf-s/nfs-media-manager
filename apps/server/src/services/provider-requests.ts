@@ -413,12 +413,12 @@ async function reserve(
                 : 'Hourly request budget exhausted',
         }
     }
-    const budget = hourlyBudget(
-      state.requests,
-      now,
-      plugin.manifest.rateLimit.maxRequestsPerHour,
-    )
-    if (budget.retryAt !== null) {
+    const hardHourlyLimit = plugin.manifest.rateLimit.maxRequestsPerHour
+    const budget =
+      hardHourlyLimit === undefined
+        ? null
+        : hourlyBudget(state.requests, now, hardHourlyLimit)
+    if (budget && budget.retryAt !== null) {
       await tx
         .update(providerRequestState)
         .set({
@@ -485,7 +485,9 @@ async function reserve(
     await tx
       .update(providerRequestState)
       .set({
-        requests: [...budget.recent, now],
+        // Configurable budgets use the event log. Only hard hourly limits
+        // need the rolling cache on the provider state row.
+        requests: budget ? [...budget.recent, now] : [],
         nextAllowedAt: new Date(now + plugin.manifest.rateLimit.minTimeMs),
         // Concurrent providers also hold this lock until actual dispatch pacing
         // is durable; their in-flight slots remain in requestLeases afterwards.
@@ -756,19 +758,41 @@ export async function getProviderSafety(
   provider: string,
   database: Pick<typeof db, 'select'> = db,
 ) {
+  const now = Date.now()
+  const recent = database
+    .select({ used: count() })
+    .from(providerRequestEvent)
+    .where(
+      and(
+        eq(providerRequestEvent.provider, provider),
+        gt(providerRequestEvent.requestedAt, new Date(now - HOUR_MS)),
+      ),
+    )
   const [state] = await database
-    .select()
+    .select({
+      halted: providerRequestState.halted,
+      cooldownUntil: providerRequestState.cooldownUntil,
+      failureCount: providerRequestState.failureCount,
+      requests: providerRequestState.requests,
+      lastError: providerRequestState.lastError,
+      uncachedRequestsLastHour:
+        sql`case when ${providerRequestState.requests} = '[]'::jsonb then (${recent}) end`.mapWith(
+          Number,
+        ),
+    })
     .from(providerRequestState)
     .where(eq(providerRequestState.provider, provider))
   return {
     halted: state?.halted ?? false,
     cooldownUntil:
-      state?.cooldownUntil && state.cooldownUntil.getTime() > Date.now()
+      state?.cooldownUntil && state.cooldownUntil.getTime() > now
         ? state.cooldownUntil.toISOString()
         : null,
     consecutiveFailures: state?.failureCount ?? 0,
     requestsLastHour:
-      state?.requests.filter((time) => time > Date.now() - HOUR_MS).length ?? 0,
+      state?.uncachedRequestsLastHour ??
+      state?.requests.filter((time) => time > now - HOUR_MS).length ??
+      0,
     lastError: state?.lastError ?? null,
   }
 }

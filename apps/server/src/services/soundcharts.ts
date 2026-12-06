@@ -12,6 +12,7 @@ import { createTaskJob } from './jobs'
 import {
   getSoundchartsPlacements,
   getSoundchartsPlaylist,
+  readSoundchartsCatalogue,
 } from './soundcharts-catalogue'
 import {
   soundchartsFetchConfigured,
@@ -19,23 +20,24 @@ import {
 } from './soundcharts-worker'
 import { similarJobColumns, summarizeSimilarJob } from './tidal-similar'
 
-async function readState(task: string, subject: SQL | undefined) {
-  const [configured, jobs] = await Promise.all([
-    soundchartsFetchConfigured(),
-    db
-      .select(similarJobColumns)
-      .from(scrapeJob)
-      .where(
-        and(
-          eq(scrapeJob.provider, 'soundcharts'),
-          sql`${scrapeJob.options}->>'task' = ${task}`,
-          subject,
-        ),
-      )
-      .orderBy(desc(scrapeJob.createdAt), desc(scrapeJob.id))
-      .limit(1),
-  ])
-  return { configured, job: summarizeSimilarJob(jobs[0]) }
+async function readLatestJob(
+  reader: Pick<typeof db, 'select'>,
+  task: string,
+  subject: SQL | undefined,
+) {
+  const [job] = await reader
+    .select(similarJobColumns)
+    .from(scrapeJob)
+    .where(
+      and(
+        eq(scrapeJob.provider, 'soundcharts'),
+        sql`${scrapeJob.options}->>'task' = ${task}`,
+        subject,
+      ),
+    )
+    .orderBy(desc(scrapeJob.createdAt), desc(scrapeJob.id))
+    .limit(1)
+  return summarizeSimilarJob(job)
 }
 
 function stale(checkedAt: string | null) {
@@ -49,21 +51,28 @@ export async function readPublicPlaylistPlacements(
   platform: SoundchartsPlatform,
   offset: number,
 ) {
-  const {
-    itemId: canonicalId,
-    recordingId,
-    ...page
-  } = await getSoundchartsPlacements(itemId, platform, offset)
-  const state = await readState(
-    SOUNDCHARTS_PLACEMENTS_TASK,
-    soundchartsPlacementJobSubject({
-      itemId: canonicalId,
-      recordingId,
-      platform,
-      offset,
+  const [configured, result] = await Promise.all([
+    soundchartsFetchConfigured(),
+    readSoundchartsCatalogue(async (tx) => {
+      const {
+        itemId: canonicalId,
+        recordingId,
+        ...page
+      } = await getSoundchartsPlacements(itemId, platform, offset, tx)
+      const job = await readLatestJob(
+        tx,
+        SOUNDCHARTS_PLACEMENTS_TASK,
+        soundchartsPlacementJobSubject({
+          itemId: canonicalId,
+          recordingId,
+          platform,
+          offset,
+        }),
+      )
+      return { ...page, job, stale: stale(page.observedAt) }
     }),
-  )
-  return { ...page, ...state, stale: stale(page.observedAt) }
+  ])
+  return { ...result, configured }
 }
 
 export async function readPublicPlaylist(
@@ -72,49 +81,56 @@ export async function readPublicPlaylist(
   offset = 0,
   version?: string,
 ) {
-  const result = await getSoundchartsPlaylist(
-    playlistId,
-    seedTrackId,
-    offset,
-    version,
-  )
-  if (!result)
-    throw new ServerError({
-      statusCode: 404,
-      message: 'Public playlist not found',
-    })
-  const { checkedAt, ...playlist } = result
-  const state = await readState(
-    SOUNDCHARTS_SNAPSHOT_TASK,
-    sql`${scrapeJob.options}->>'playlistId' = ${playlist.source.playlistId}`,
-  )
-  return {
-    ...playlist,
-    ...state,
-    stale: version === undefined && stale(checkedAt),
-  }
+  const [configured, result] = await Promise.all([
+    soundchartsFetchConfigured(),
+    readSoundchartsCatalogue(async (tx) => {
+      const playlist = await getSoundchartsPlaylist(
+        playlistId,
+        seedTrackId,
+        offset,
+        version,
+        tx,
+      )
+      if (!playlist)
+        throw new ServerError({
+          statusCode: 404,
+          message: 'Public playlist not found',
+        })
+      const { checkedAt, ...page } = playlist
+      const job = await readLatestJob(
+        tx,
+        SOUNDCHARTS_SNAPSHOT_TASK,
+        sql`${scrapeJob.options}->>'playlistId' = ${page.source.playlistId}`,
+      )
+      return { ...page, job, stale: version === undefined && stale(checkedAt) }
+    }),
+  ])
+  return { ...result, configured }
 }
 
-export function fetchPublicPlaylistPlacements(
+export async function fetchPublicPlaylistPlacements(
   itemId: string,
   platform: SoundchartsPlatform,
   offset: number,
   userId: string,
   refresh: boolean,
 ) {
-  return createTaskJob(SOUNDCHARTS_PLACEMENTS_TASK, userId, {
+  await createTaskJob(SOUNDCHARTS_PLACEMENTS_TASK, userId, {
     taskOptions: { itemId, platform, offset },
     useCachedSoundchartsResult: !refresh,
   })
+  return readPublicPlaylistPlacements(itemId, platform, offset)
 }
 
-export function fetchPublicPlaylist(
+export async function fetchPublicPlaylist(
   playlistId: string,
+  seedTrackId: string | undefined,
   userId: string,
   refresh: boolean,
 ) {
-  return createTaskJob(SOUNDCHARTS_SNAPSHOT_TASK, userId, {
+  await createTaskJob(SOUNDCHARTS_SNAPSHOT_TASK, userId, {
     taskOptions: { playlistId },
     useCachedSoundchartsResult: !refresh,
   })
+  return readPublicPlaylist(playlistId, seedTrackId)
 }

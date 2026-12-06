@@ -7,14 +7,17 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
-import { JobSchema } from '@repo/schemas/job'
 import type { SoundchartsPlacementPage } from '@repo/schemas/soundcharts'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { Status } from '@repo/ui/components/ds/status'
 import { Button } from '@repo/ui/components/ui/button'
 import { z } from 'zod'
 import { fetchApiData } from '@/utils/api'
-import { detailNetwork, detailRequestSignal } from '@/utils/detail-request'
+import {
+  detailNetwork,
+  detailRequestSignal,
+  isDetailTimeout,
+} from '@/utils/detail-request'
 import { DetailLink } from './detail-link'
 import { errorMessage } from './lastfm-sync'
 import { useConfig } from './providers'
@@ -22,15 +25,17 @@ import { ReadButton } from './read-button'
 
 type ReadState = Pick<SoundchartsPlacementPage, 'configured' | 'job' | 'stale'>
 const apiFailure = z.object({ statusCode: z.number().int() })
+const SOUNDCHARTS_REQUEST_TIMEOUT_MS = 120_000
 
 function readError(error: unknown, fallback: string) {
+  if (isDetailTimeout(error)) return 'The Soundcharts request timed out.'
   return apiFailure.safeParse(error).success
     ? errorMessage(error, fallback)
     : fallback
 }
 
-function isActive(job: ReadState['job']) {
-  return job?.status === 'queued' || job?.status === 'running'
+function isRunning(job: ReadState['job']) {
+  return job?.status === 'running'
 }
 
 function hasFailed(job: ReadState['job']) {
@@ -60,11 +65,9 @@ export function soundchartsReadOptions<T>(
 export function useSoundchartsRead<T extends ReadState>({
   path,
   schema,
-  refreshPath = path,
 }: {
   path: string
   schema: z.ZodType<T>
-  refreshPath?: string
 }) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
@@ -72,37 +75,31 @@ export function useSoundchartsRead<T extends ReadState>({
   const query = useQuery({
     ...soundchartsReadOptions(apiBaseUrl, path, schema),
     refetchInterval: ({ state }) =>
-      state.status === 'success' && isActive(state.data?.job ?? null)
+      state.status === 'success' && isRunning(state.data?.job ?? null)
         ? 3000
         : false,
   })
-  const { isPending, error, mutate } = useMutation({
+  const { isPending, error, mutate, variables } = useMutation({
     ...detailNetwork,
-    mutationFn: (explicit: boolean) => {
+    mutationFn: ({ path, explicit }: { path: string; explicit: boolean }) => {
       const url = explicit
-        ? `${refreshPath}${refreshPath.includes('?') ? '&' : '?'}refresh=true`
-        : refreshPath
-      return fetchApiData(apiBaseUrl, url, JobSchema, {
+        ? `${path}${path.includes('?') ? '&' : '?'}refresh=true`
+        : path
+      return fetchApiData(apiBaseUrl, url, schema, {
         method: 'POST',
-        signal: detailRequestSignal(),
+        signal: detailRequestSignal(undefined, SOUNDCHARTS_REQUEST_TIMEOUT_MS),
       })
     },
-    onSuccess: (receipt) => {
-      // Keep the saved result visible and start polling immediately after acceptance.
-      client.setQueryData<T>(queryKey, (data) => {
-        if (!data || data.job?.jobId === receipt.id) return data
-        return {
-          ...data,
-          job: {
-            jobId: receipt.id,
-            status: receipt.status,
-            errorMessage: receipt.errorMessage,
-            createdAt: receipt.createdAt,
-            finishedAt: receipt.finishedAt,
-          },
-        }
-      })
-      return client.invalidateQueries({ queryKey, exact: true })
+    onSuccess: async (result, { path }) => {
+      const key = soundchartsReadKey(apiBaseUrl, path)
+      await client.cancelQueries({ queryKey: key, exact: true })
+      client.setQueryData<T>(key, (current) =>
+        current?.job?.jobId === result.job?.jobId &&
+        current?.job?.finishedAt &&
+        isRunning(result.job)
+          ? current
+          : result,
+      )
     },
   })
   const attempted = useRef(new Set<string>())
@@ -110,26 +107,27 @@ export function useSoundchartsRead<T extends ReadState>({
   useEffect(() => {
     if (
       !data?.configured ||
-      !data.stale ||
+      (!data.stale && data.job?.status !== 'queued') ||
       !query.isSuccess ||
       attempted.current.has(path) ||
-      isActive(data.job) ||
+      isRunning(data.job) ||
       hasFailed(data.job)
     )
       return
     attempted.current.add(path)
-    mutate(false)
+    mutate({ path, explicit: false })
   }, [data, query.isSuccess, path, mutate])
 
-  const active = isActive(data?.job ?? null)
+  const currentRequest = variables?.path === path
+  const submitError = currentRequest ? error : null
   return {
     query,
-    requesting: isPending || active,
-    failed: Boolean(error) || hasFailed(data?.job ?? null),
-    submitError: error,
+    requesting: (currentRequest && isPending) || isRunning(data?.job ?? null),
+    failed: Boolean(submitError) || hasFailed(data?.job ?? null),
+    submitError,
     retry: () => {
       attempted.current.add(path)
-      mutate(true)
+      mutate({ path, explicit: true })
     },
   }
 }
@@ -164,11 +162,7 @@ export function SoundchartsFetchStatus({
   if (requesting)
     return (
       <Notice action={jobLink}>
-        <Status state={job?.status === 'queued' ? 'queued' : 'running'}>
-          {job?.status === 'queued'
-            ? `Waiting for ${label}`
-            : `Checking ${label}…`}
-        </Status>
+        <Status state="running">Checking Soundcharts for {label}…</Status>
       </Notice>
     )
   if (failed)

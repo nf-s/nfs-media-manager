@@ -4,13 +4,11 @@ import type {
   MediaProviderPlugin,
 } from '@repo/media-plugin-sdk'
 import { soundchartsPlugin } from '@/plugins/builtin/soundcharts'
-import { providerRequestState } from '@/schemas/db'
 import type { TaskJobContext } from '../jobs'
 
 const mocks = vi.hoisted(() => ({
   env: { SCRAPING_ENABLED: true },
   credentialRows: [{ key: 'clientId' }, { key: 'clientSecret' }],
-  budgetRows: [{ budget: { period: 'day', limit: 8 } }],
   request: vi.fn<MediaPluginTestContext['request']>(),
   responseId: vi.fn<() => Promise<string | undefined>>(),
   getSeed: vi.fn(),
@@ -24,11 +22,8 @@ vi.mock('@/env', () => ({ env: mocks.env }))
 vi.mock('@/lib/db', () => ({
   db: {
     select: () => ({
-      from: (table: unknown) => ({
-        where: async () =>
-          table === providerRequestState
-            ? mocks.budgetRows
-            : mocks.credentialRows,
+      from: () => ({
+        where: async () => mocks.credentialRows,
       }),
     }),
   },
@@ -105,7 +100,6 @@ beforeEach(() => {
   vi.resetAllMocks()
   mocks.env.SCRAPING_ENABLED = true
   mocks.credentialRows = [{ key: 'clientId' }, { key: 'clientSecret' }]
-  mocks.budgetRows = [{ budget: { period: 'day', limit: 8 } }]
   mocks.getSeed.mockResolvedValue(seed)
   mocks.getPlaylist.mockResolvedValue({
     playlistId: 'canonical-list',
@@ -116,14 +110,13 @@ beforeEach(() => {
 })
 
 describe('Soundcharts task worker', () => {
-  it('requires both credentials, an explicit budget and enabled scraping', async () => {
+  it('requires both credentials and enabled scraping without an explicit budget', async () => {
     await expect(soundchartsFetchConfigured()).resolves.toBe(true)
-    mocks.budgetRows = []
-    await expect(soundchartsFetchConfigured()).resolves.toBe(false)
     await expect(
       prepareSoundchartsSnapshot('user', { playlistId }),
-    ).rejects.toThrow('request budget')
-    mocks.budgetRows = [{ budget: { period: 'day', limit: 8 } }]
+    ).resolves.toMatchObject({
+      playlistId: 'canonical-list',
+    })
     mocks.credentialRows = [{ key: 'clientId' }]
     await expect(soundchartsFetchConfigured()).resolves.toBe(false)
     mocks.credentialRows.push({ key: 'clientSecret' })

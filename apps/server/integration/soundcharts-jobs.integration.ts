@@ -5,7 +5,6 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { JobSchema } from '@repo/schemas/job'
 import {
   SoundchartsPlacementPageSchema,
   SoundchartsPlaylistSchema,
@@ -13,7 +12,6 @@ import {
 import app from '@/app'
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
-import { processQueuedJobById } from '@/services/jobs'
 import { persistSoundchartsSeed } from '@/services/soundcharts-catalogue'
 import {
   getJobProviderResponse,
@@ -102,13 +100,6 @@ async function read<T extends z.ZodType>(
   return z.object({ data: shape }).parse(await response.json()).data
 }
 
-async function run(id: string) {
-  await processQueuedJobById(id, 'soundcharts', {
-    canContinue: async () => true,
-    recordOutcome: async () => {},
-  })
-}
-
 beforeAll(async () => {
   await admin.connect()
   await admin.query('create database ' + database)
@@ -143,6 +134,8 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
     clientSecret: 'fixture-soundcharts-secret',
   }
   let partial = false
+  let rateLimited = false
+  let waitForPlacement: (() => Promise<void>) | undefined
   const cataloguePaths: string[] = []
   fetchMock.mockImplementation(async (input) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
@@ -158,7 +151,8 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
       return Response.json({
         object: { uuid: recording, name: 'Fixture recording' },
       })
-    if (url.pathname.includes('/playlist/current/'))
+    if (url.pathname.includes('/playlist/current/')) {
+      await waitForPlacement?.()
       return Response.json({
         related: { uuid: recording },
         items: [
@@ -170,7 +164,14 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
         ],
         page: { offset: 0, limit: 20, total: 1, next: null },
       })
+    }
     if (url.pathname.endsWith('/' + publicList.uuid + '/tracks/latest')) {
+      const offset = Number(url.searchParams.get('offset') ?? 0)
+      if (rateLimited && offset !== 0)
+        return Response.json(
+          { message: 'Fixture rate limit' },
+          { status: 429, headers: { 'Retry-After': '60' } },
+        )
       const song = {
         uuid: recording,
         name: 'Fixture recording',
@@ -178,12 +179,19 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
       }
       return Response.json({
         related: { playlist: publicList, date: '2026-01-02T00:00:00Z' },
-        items: [
-          { position: 1, song },
-          { position: 2, song: { name: 'Source text only' } },
-          { position: 3, song },
-        ],
-        page: { offset: 0, total: partial ? 4 : 3, next: null },
+        items:
+          offset === 0
+            ? [
+                { position: 1, song },
+                { position: 2, song: { name: 'Source text only' } },
+              ]
+            : [{ position: 3, song }],
+        page: {
+          offset,
+          limit: 2,
+          total: partial && offset !== 0 ? 4 : 3,
+          next: offset === 0 ? 'https://example.test/next' : null,
+        },
       })
     }
     throw new Error('Unexpected catalogue request')
@@ -212,38 +220,37 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   )
   expect(fetchMock).not.toHaveBeenCalled()
 
-  const [first, concurrent] = await Promise.all([
-    read(route, JobSchema, 'POST'),
-    read(route, JobSchema, 'POST'),
-  ])
-  expect(concurrent.id).toBe(first.id)
-  await run(first.id)
-  const placements = await read(route, SoundchartsPlacementPageSchema)
+  const placements = await read(route, SoundchartsPlacementPageSchema, 'POST')
+  const first = placements.job
+  if (!first) throw new Error('Fixture placement job missing')
   expect(placements.job?.status).toBe('succeeded')
   const found = placements.items[0]
   if (!found) throw new Error('Fixture placement missing')
   expect(found.position).toBe(6)
-  expect((await read(route, JobSchema, 'POST')).id).toBe(first.id)
+  expect(await read(route, SoundchartsPlacementPageSchema, 'POST')).toEqual(
+    placements,
+  )
   const page = '/soundcharts/playlists/' + found.playlistId + '/snapshot'
   const withSeed = page + '?seedTrackId=' + seed
   expect((await read(withSeed, SoundchartsPlaylistSchema)).snapshot).toBeNull()
-  const job = await read(page, JobSchema, 'POST')
-  await run(job.id)
-  const full = await read(withSeed, SoundchartsPlaylistSchema)
+  const full = await read(withSeed, SoundchartsPlaylistSchema, 'POST')
+  const job = full.job
+  if (!job) throw new Error('Fixture snapshot job missing')
+  expect(job.status).toBe('succeeded')
   expect(full.snapshot?.seedPositions).toEqual([1, 3])
   expect(
     full.snapshot?.entries.map((entry) => entry.track?.id ?? null),
   ).toEqual([seed, null, seed])
   expect(full.placement?.position).toBe(6)
   expect(full.stale).toBe(false)
-  expect((await read(page, JobSchema, 'POST')).id).toBe(job.id)
-  const evidence = await listJobProviderResponses(first.id, {
+  expect(await read(withSeed, SoundchartsPlaylistSchema, 'POST')).toEqual(full)
+  const evidence = await listJobProviderResponses(first.jobId, {
     page: 1,
     size: 10,
   })
   expect(evidence.totalCount).toBe(2)
   const responses = await Promise.all(
-    evidence.items.map((item) => getJobProviderResponse(first.id, item.id)),
+    evidence.items.map((item) => getJobProviderResponse(first.jobId, item.id)),
   )
   expect(JSON.stringify(responses)).toContain(publicList.uuid)
   for (const value of [...Object.values(pair), token, '/oauth/token'])
@@ -251,10 +258,25 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   if (!full.snapshot) throw new Error('Fixture snapshot missing')
   expect(
     JSON.stringify(
-      (await getJobProviderResponse(job.id, full.snapshot.responseId)).body,
+      (await getJobProviderResponse(job.jobId, full.snapshot.responseId)).body,
     ),
   ).toContain('Source text only')
-  expect(cataloguePaths).toHaveLength(3)
+  const snapshotEvidence = await listJobProviderResponses(job.jobId, {
+    page: 1,
+    size: 10,
+  })
+  expect(snapshotEvidence.totalCount).toBe(2)
+  const secondPage = snapshotEvidence.items.find(
+    ({ id }) => id !== full.snapshot?.responseId,
+  )
+  if (!secondPage) throw new Error('Fixture second page response missing')
+  const secondPageBody = (
+    await getJobProviderResponse(job.jobId, secondPage.id)
+  ).body
+  if (secondPageBody.state !== 'captured')
+    throw new Error('Fixture second page response body missing')
+  expect(secondPageBody.text).toContain('"position":3')
+  expect(cataloguePaths).toHaveLength(4)
 
   const edition = 'second-fixture-edition'
   await fixture.insert(schema.mediaItem).values({
@@ -271,43 +293,89 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   await persistSoundchartsSeed({
     itemId: edition,
     recordingId: recording,
-    jobId: first.id,
+    jobId: first.jobId,
     observedAt: new Date(),
     responseId: found.responseId,
   })
   const editionRoute = route.replace(seed, edition)
   const shared = await read(editionRoute, SoundchartsPlacementPageSchema)
   expect(shared.items).toEqual(placements.items)
-  expect(shared.job?.jobId).toBe(first.id)
-  expect((await read(editionRoute, JobSchema, 'POST')).id).toBe(first.id)
+  expect(shared.job?.jobId).toBe(first.jobId)
+  expect(
+    (await read(editionRoute, SoundchartsPlacementPageSchema, 'POST')).job
+      ?.jobId,
+  ).toBe(first.jobId)
   const editionList = await read(
     page + '?seedTrackId=' + edition,
     SoundchartsPlaylistSchema,
   )
   expect(editionList.placement).toEqual(full.placement)
   expect(editionList.snapshot?.seedPositions).toEqual([1, 3])
-  expect(cataloguePaths).toHaveLength(3)
-  const [refresh, sharedRefresh] = await Promise.all([
-    read(route + '&refresh=true', JobSchema, 'POST'),
-    read(editionRoute + '&refresh=true', JobSchema, 'POST'),
-  ])
-  expect(sharedRefresh.id).toBe(refresh.id)
-  expect(
-    (await read(editionRoute, SoundchartsPlacementPageSchema)).job?.jobId,
-  ).toBe(refresh.id)
-  await run(refresh.id)
   expect(cataloguePaths).toHaveLength(4)
+  const placementStarted = Promise.withResolvers<void>()
+  const releasePlacement = Promise.withResolvers<void>()
+  waitForPlacement = () => {
+    placementStarted.resolve()
+    return releasePlacement.promise
+  }
+  const refresh = read(
+    route + '&refresh=true',
+    SoundchartsPlacementPageSchema,
+    'POST',
+  )
+  await Promise.race([placementStarted.promise, refresh])
+  const sharedRefresh = await read(
+    editionRoute + '&refresh=true',
+    SoundchartsPlacementPageSchema,
+    'POST',
+  ).finally(releasePlacement.resolve)
+  const refreshed = await refresh
+  expect(sharedRefresh.job?.status).toBe('running')
+  expect(sharedRefresh.job?.jobId).toBe(refreshed.job?.jobId)
+  expect(refreshed.job?.status).toBe('succeeded')
+  expect(await read(editionRoute, SoundchartsPlacementPageSchema)).toEqual(
+    refreshed,
+  )
+  expect(cataloguePaths).toHaveLength(5)
 
   partial = true
-  const failed = await read(page + '?refresh=true', JobSchema, 'POST')
-  await run(failed.id)
-  const retained = await read(withSeed, SoundchartsPlaylistSchema)
+  const retained = await read(
+    withSeed + '&refresh=true',
+    SoundchartsPlaylistSchema,
+    'POST',
+  )
   expect(retained.job?.status).toBe('failed')
   expect(retained.snapshot).toEqual(full.snapshot)
   partial = false
-  const recovery = await read(page + '?refresh=true', JobSchema, 'POST')
-  await run(recovery.id)
-  expect((await read(withSeed, SoundchartsPlaylistSchema)).job?.status).toBe(
-    'succeeded',
+  const recovery = await read(
+    withSeed + '&refresh=true',
+    SoundchartsPlaylistSchema,
+    'POST',
   )
+  expect(recovery.job?.status).toBe('succeeded')
+
+  rateLimited = true
+  const limited = await request(withSeed + '&refresh=true', 'POST')
+  expect(limited.status).toBe(429)
+  expect(await limited.text()).toContain('Soundcharts is rate limited')
+  const saved = await read(withSeed, SoundchartsPlaylistSchema)
+  expect(saved.snapshot).toEqual(recovery.snapshot)
+  expect(saved.job?.status).toBe('failed')
+  if (!saved.job) throw new Error('Fixture throttled job missing')
+  const throttlingEvidence = await listJobProviderResponses(saved.job.jobId, {
+    page: 1,
+    size: 10,
+  })
+  expect(throttlingEvidence.totalCount).toBe(2)
+  const throttledResponse = throttlingEvidence.items.find(
+    ({ status }) => status === 429,
+  )
+  if (!throttledResponse)
+    throw new Error('Fixture failed page response missing')
+  expect(
+    JSON.stringify(
+      (await getJobProviderResponse(saved.job.jobId, throttledResponse.id))
+        .body,
+    ),
+  ).toContain('Fixture rate limit')
 })

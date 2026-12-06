@@ -345,13 +345,12 @@ export function publicPlaylistSeed(params: URLSearchParams) {
 export function PublicPlaylistDetail({ id }: { id: string }) {
   const detail = useDetailView()
   const seedTrackId = publicPlaylistSeed(detail.params)
-  const refreshPath = `/api/v1/soundcharts/playlists/${encodeURIComponent(id)}/snapshot`
+  const snapshotPath = `/api/v1/soundcharts/playlists/${encodeURIComponent(id)}/snapshot`
   const path = seedTrackId
-    ? `${refreshPath}?${new URLSearchParams({ seedTrackId })}`
-    : refreshPath
+    ? `${snapshotPath}?${new URLSearchParams({ seedTrackId })}`
+    : snapshotPath
   const read = useSoundchartsRead({
     path,
-    refreshPath,
     schema: SoundchartsPlaylistSchema,
   })
   const { data, isPending, refetch } = read.query

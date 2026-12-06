@@ -103,6 +103,7 @@ type SnapshotInput = SoundchartsEvidence & {
   playlistId: string
   sourceObservedAt?: Date
   entries: SoundchartsEntry[]
+  pages?: { first: number; last: number; responseId: string }[]
 }
 
 function soundchartsObservation(operation: string) {
@@ -281,6 +282,25 @@ export async function publishSoundchartsSnapshot(
     .parse(input.entries)
   if (entries.some(({ position }, index) => position !== index + 1))
     throw new Error('Soundcharts did not return a complete ordered playlist.')
+  const pages = input.pages ?? [
+    { first: 1, last: entries.length, responseId: input.responseId },
+  ]
+  let nextPosition = 1
+  for (const { first, last } of pages) {
+    if (
+      first !== nextPosition ||
+      !Number.isInteger(last) ||
+      last < (entries.length ? first : 0) ||
+      last > entries.length
+    )
+      throw new Error('Soundcharts playlist response coverage is incomplete.')
+    nextPosition = last + 1
+  }
+  if (
+    nextPosition !== entries.length + 1 ||
+    (!entries.length && pages.length !== 1)
+  )
+    throw new Error('Soundcharts playlist response coverage is incomplete.')
   const publish = async (tx: Transaction) => {
     await lockLibraryTrackWrites(tx)
     const playlistId = await resolvePlaylistAddress(tx, input.playlistId)
@@ -307,14 +327,16 @@ export async function publishSoundchartsSnapshot(
       snapshotOrigin,
     )
     const version = { version: input.jobId, responseId: input.responseId }
-    const observations = entries.flatMap(
-      (entry, index): CatalogOccurrence[] => {
-        const trackId = linkedTracks[index] ?? null
+    const observations = pages.flatMap(({ first, last, responseId }) =>
+      entries.slice(first - 1, last).flatMap((entry): CatalogOccurrence[] => {
+        const trackId = linkedTracks[entry.position - 1] ?? null
         const entryOrigin = {
           ...snapshotOrigin,
+          responseId,
+          page: first - 1,
           relationshipRole: entryRole,
           position: entry.position,
-          details: { ...entry, ...version, trackId },
+          details: { ...entry, ...version, responseId, trackId },
         }
         const occurrence = {
           target: {
@@ -336,7 +358,7 @@ export async function publishSoundchartsSnapshot(
               },
             ]
           : [occurrence]
-      },
+      }),
     )
     await observeCatalogOccurrences(tx, [
       ...observations,
@@ -391,12 +413,25 @@ function placementResult(placement: Observation): Placement {
   }
 }
 
+export function readSoundchartsCatalogue<T>(
+  read: (tx: Transaction) => Promise<T>,
+  { transaction }: { transaction?: Transaction } = {},
+) {
+  return transaction
+    ? read(transaction)
+    : db.transaction(read, {
+        isolationLevel: 'repeatable read',
+        accessMode: 'read only',
+      })
+}
+
 export async function getSoundchartsPlacements(
   id: string,
   platform: SoundchartsPlatform,
   offset: number,
+  transaction?: Transaction,
 ): Promise<PlacementPage> {
-  return db.transaction(
+  return readSoundchartsCatalogue(
     async (tx) => {
       const itemId = await resolveCatalogMediaId(tx, id)
       const recordingId = await readSoundchartsRecordingId(tx, itemId)
@@ -451,7 +486,9 @@ export async function getSoundchartsPlacements(
         items: [...items.values()],
       }
     },
-    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    {
+      transaction,
+    },
   )
 }
 
@@ -492,8 +529,9 @@ export async function getSoundchartsPlaylist(
   seedTrackId: string | undefined,
   offset = 0,
   version?: string,
+  transaction?: Transaction,
 ): Promise<PlaylistResult | null> {
-  return db.transaction(
+  return readSoundchartsCatalogue(
     async (tx) => {
       const playlistId = await resolvePlaylistAddress(tx, address)
       if (!playlistId) return null
@@ -622,6 +660,8 @@ export async function getSoundchartsPlaylist(
         },
       }
     },
-    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    {
+      transaction,
+    },
   )
 }

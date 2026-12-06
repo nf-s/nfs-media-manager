@@ -9,6 +9,7 @@ import {
   PlaylistDetailQuerySchema,
 } from '@repo/schemas/tracks'
 import { env } from '@/env'
+import { fetchSoundchartsSnapshot } from '@/plugins/builtin/soundcharts'
 import * as schema from '@/schemas/db'
 
 const database = `soundcharts_${randomUUID().replaceAll('-', '')}`
@@ -20,7 +21,15 @@ const connection = {
 }
 const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
 const pool = new pg.Pool({ ...connection, database })
-const fixture = drizzle(pool, { schema })
+let statementParameters: number[] | undefined
+const fixture = drizzle(pool, {
+  schema,
+  logger: {
+    logQuery(_query, parameters) {
+      statementParameters?.push(parameters.length)
+    },
+  },
+})
 let created = false
 
 vi.mock('@/lib/db', () => ({
@@ -135,7 +144,7 @@ afterAll(async () => {
   vi.unstubAllGlobals()
 })
 
-async function evidence(observedAt = timestamp) {
+async function evidence(observedAt = timestamp, text = responseBody) {
   const jobId = randomUUID()
   const responseId = randomUUID()
   await fixture.insert(schema.scrapeJob).values({
@@ -155,8 +164,8 @@ async function evidence(observedAt = timestamp) {
     method: 'GET',
     status: 200,
     bodyState: 'captured',
-    retainedBytes: responseBody.length,
-    body: { state: 'captured', text: responseBody },
+    retainedBytes: Buffer.byteLength(text),
+    body: { state: 'captured', text },
   })
   return { jobId, responseId, observedAt }
 }
@@ -451,6 +460,156 @@ it('pages one retained version while a refresh publishes a newer version', async
   await expect(
     getSoundchartsPlaylist(playlistId, firstTrack, 0, randomUUID()),
   ).rejects.toThrow('Playlist snapshot not found')
+})
+
+it('saves a large Soundcharts track list and links every row to its captured page', async () => {
+  const uuid = randomUUID()
+  const { items } = await discover([placement(uuid, native('large'))], {
+    offset: 7,
+  })
+  const playlistId = items[0]?.playlistId
+  if (!playlistId) throw new Error('No synthetic playlist')
+  const total = 2_038
+  const pageSize = 100
+  const sourceItems = Array.from({ length: total }, (_, index) => {
+    const position = index + 1
+    return {
+      position,
+      song: {
+        uuid:
+          position === 1 || position === total ? firstRecording : randomUUID(),
+        name: `Synthetic recording ${position}`,
+        creditName: 'Synthetic artist',
+        duration: 130,
+      },
+    }
+  })
+  const rawPages = Array.from(
+    { length: Math.ceil(total / pageSize) },
+    (_, index) => {
+      const offset = index * pageSize
+      return JSON.stringify({
+        related: {
+          playlist: {
+            uuid,
+            name: 'Synthetic evening list',
+            platform: 'spotify',
+          },
+          date: earlier.toISOString(),
+        },
+        items: sourceItems.slice(offset, offset + pageSize),
+        page: {
+          offset,
+          total,
+          limit: pageSize,
+          next:
+            offset + pageSize < total
+              ? `/next?offset=${offset + pageSize}`
+              : null,
+        },
+      })
+    },
+  )
+  const [firstBody, ...laterBodies] = rawPages
+  if (!firstBody) throw new Error('Missing synthetic first response')
+  const raw = await evidence(timestamp, firstBody)
+  const laterResponses = laterBodies.map((text) => ({ id: randomUUID(), text }))
+  const responseIds = [raw.responseId, ...laterResponses.map(({ id }) => id)]
+  await fixture.insert(schema.providerResponse).values(
+    laterResponses.map(({ id, text }, index) => ({
+      id,
+      jobId: raw.jobId,
+      provider: 'soundcharts',
+      attempt: 1,
+      ordinal: index + 2,
+      phase: 'task',
+      method: 'GET',
+      status: 200,
+      bodyState: 'captured',
+      retainedBytes: Buffer.byteLength(text),
+      body: { state: 'captured', text },
+    })),
+  )
+  const pages: { first: number; last: number; responseId: string }[] = []
+  const snapshot = await fetchSoundchartsSnapshot(
+    async (url) => {
+      const offset = Number(
+        new URL(String(url)).searchParams.get('offset') ?? 0,
+      )
+      const text = rawPages[offset / pageSize]
+      if (!text) throw new Error('Unexpected synthetic page request')
+      return new Response(text)
+    },
+    'fixture-token',
+    uuid,
+    'spotify',
+    async (range) => {
+      const responseId = responseIds[pages.length]
+      if (!responseId) throw new Error('Missing synthetic response ID')
+      pages.push({ ...range, responseId })
+    },
+  )
+  const measured: number[] = []
+  statementParameters = measured
+  try {
+    await publishSoundchartsSnapshot({ ...snapshot, ...raw, playlistId, pages })
+  } finally {
+    statementParameters = undefined
+  }
+  expect(measured.length).toBeLessThanOrEqual(30)
+  expect(Math.max(...measured)).toBeLessThanOrEqual(8_000)
+
+  const first = await getSoundchartsPlaylist(playlistId, firstTrack)
+  expect(first?.snapshot).toMatchObject({
+    total,
+    responseId: raw.responseId,
+    seedPositions: [1, total],
+    nextOffset: 100,
+  })
+  const last = await getSoundchartsPlaylist(playlistId, firstTrack, 2_000)
+  expect(last?.snapshot?.nextOffset).toBeNull()
+  expect(last?.snapshot?.entries.at(-1)).toMatchObject({
+    position: total,
+    track: { id: firstTrack },
+  })
+  const observed = await fixture
+    .select({
+      position: schema.catalogObservation.position,
+      responseId: schema.catalogObservation.responseId,
+      targetKind: schema.catalogObservation.targetKind,
+      bodyState: schema.providerResponse.bodyState,
+    })
+    .from(schema.catalogObservation)
+    .innerJoin(
+      schema.providerResponse,
+      and(
+        eq(schema.catalogObservation.responseId, schema.providerResponse.id),
+        eq(schema.catalogObservation.jobId, schema.providerResponse.jobId),
+      ),
+    )
+    .where(
+      and(
+        eq(schema.catalogObservation.jobId, raw.jobId),
+        eq(schema.catalogObservation.relationshipRole, 'playlist_entry'),
+      ),
+    )
+  const positions = Array.from({ length: total }, (_, index) => index + 1)
+  for (const kind of ['track', 'playlist-entry']) {
+    expect(
+      observed
+        .filter(({ targetKind }) => targetKind === kind)
+        .map(({ position }) => position)
+        .sort((left, right) => (left ?? 0) - (right ?? 0)),
+    ).toEqual(positions)
+  }
+  expect(
+    observed.find(({ position, responseId, bodyState }) => {
+      const expected = position
+        ? responseIds[Math.floor((position - 1) / pageSize)]
+        : undefined
+      return !expected || responseId !== expected || bodyState !== 'captured'
+    }),
+  ).toBeUndefined()
 })
 
 it('reconciles a provisional identity to an owned import and retains independent views and permissions', async () => {

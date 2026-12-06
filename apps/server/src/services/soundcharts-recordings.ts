@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { SoundchartsPlatform } from '@repo/schemas/soundcharts'
 import { db } from '@/lib/db'
@@ -53,6 +53,8 @@ export const soundchartsEntrySchema = z.object({
 })
 export type SoundchartsEntry = z.infer<typeof soundchartsEntrySchema>
 const recordingRef = { provider: soundchartsProvider, referenceType: 'track' }
+// Keep the writes well below the PostgreSQL bind limit without per-track round trips.
+const recordingWriteBatchSize = 1_000
 const validReference = sql`${providerReference.metadata}->>'verified' is distinct from 'false'
   and ${providerReference.metadata}->>'rejected' is distinct from 'true'
   and ${providerReference.metadata}->>'superseded' is distinct from 'true'`
@@ -367,7 +369,9 @@ export async function observeSoundchartsRecordings(
           spotifyId: libraryTrack.spotifyTrackId,
         })
         .from(libraryTrack)
-        .where(inArray(libraryTrack.spotifyTrackId, spotifyIds))
+        .where(
+          sql`${libraryTrack.spotifyTrackId} = any(${sql.param(spotifyIds)}::text[])`,
+        )
     : []
   const isrcMatches = await loadIsrcMatches(tx, entries)
   const storedSpotify = new Map(
@@ -463,12 +467,15 @@ export async function observeSoundchartsRecordings(
   })
   const shadows = [...newMedia].map(([id, media]) => ({ id, media }))
   const refs = [...references.values()]
-  for (let start = 0; start < shadows.length; start += 500)
-    await writeOutsideCatalogMedia(tx, shadows.slice(start, start + 500))
-  for (let start = 0; start < refs.length; start += 500)
+  for (let start = 0; start < shadows.length; start += recordingWriteBatchSize)
+    await writeOutsideCatalogMedia(
+      tx,
+      shadows.slice(start, start + recordingWriteBatchSize),
+    )
+  for (let start = 0; start < refs.length; start += recordingWriteBatchSize)
     await tx
       .insert(providerReference)
-      .values(refs.slice(start, start + 500))
+      .values(refs.slice(start, start + recordingWriteBatchSize))
       .onConflictDoNothing()
   return linked.map((id, index) => {
     if (id) return id

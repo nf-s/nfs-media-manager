@@ -28,6 +28,7 @@ import { env } from '@/env'
 import { encryptSecretValue } from '@/lib/crypto'
 import * as schema from '@/schemas/db'
 import { mdblistPlugin } from '@/plugins/builtin/mdblist'
+import { soundchartsPlugin } from '@/plugins/builtin/soundcharts'
 
 // Keep explicit test connection settings isolated from local application overrides.
 vi.mock('@/lib/load-workspace-env', () => ({ loadWorkspaceEnv: () => {} }))
@@ -1604,6 +1605,82 @@ describe('opt-in HTTP lookup misses', () => {
 })
 
 describe('persistent provider request safety', () => {
+  it('shares the Soundcharts minute rate across clients without the pilot hourly cap', async () => {
+    const { createProviderRequest, getProviderSafety } =
+      await import('@/services/provider-requests')
+    const provider = soundchartsPlugin.manifest.id
+    const previous = Array.from(
+      { length: 12 },
+      (_, index) => Date.now() - 2000 * (index + 1),
+    )
+    await databaseClient.insert(schema.providerRequestState).values({
+      provider,
+      requests: previous,
+    })
+    await databaseClient.insert(schema.providerRequestEvent).values(
+      previous.map((time) => ({
+        id: randomUUID(),
+        provider,
+        requestedAt: new Date(time),
+      })),
+    )
+    const pending = latch()
+    const starts: number[] = []
+    fetchMock.mockImplementation(async () => {
+      starts.push(Date.now())
+      await pending.promise
+      return Response.json({ ok: true })
+    })
+
+    const requests = [
+      createProviderRequest(soundchartsPlugin)('https://fixture.invalid/one'),
+      createProviderRequest(soundchartsPlugin)('https://fixture.invalid/two'),
+    ]
+    try {
+      await Promise.race([
+        Promise.all(requests),
+        vi.waitFor(() => expect(starts).toHaveLength(2), { timeout: 5000 }),
+      ])
+    } finally {
+      pending.release()
+      await Promise.allSettled(requests)
+    }
+    await Promise.all(requests)
+    const [first = 0, second = 0] = starts
+    expect(second - first).toBeGreaterThanOrEqual(12)
+    expect(soundchartsPlugin.manifest.rateLimit.minTimeMs).toBe(60000 / 5000)
+    const [state] = await databaseClient
+      .select()
+      .from(schema.providerRequestState)
+      .where(eq(schema.providerRequestState.provider, provider))
+    expect(state?.requests).toEqual([])
+    expect(
+      await databaseClient.select().from(schema.providerRequestEvent),
+    ).toHaveLength(14)
+    expect(await getProviderSafety(provider)).toMatchObject({
+      requestsLastHour: 14,
+    })
+  })
+
+  it('still enforces an operator-set Soundcharts request budget using durable history', async () => {
+    const { createProviderRequest } =
+      await import('@/services/provider-requests')
+    const provider = soundchartsPlugin.manifest.id
+    await databaseClient.insert(schema.providerRequestState).values({
+      provider,
+      requestBudgetOverride: { period: 'day', limit: 1 },
+    })
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true }))
+    await createProviderRequest(soundchartsPlugin)('https://fixture.invalid')
+    await expect(
+      createProviderRequest(soundchartsPlugin)('https://fixture.invalid'),
+    ).rejects.toMatchObject({
+      code: 'cooldown',
+      diagnostics: { source: 'local-budget' },
+    })
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
   it('preserves shared start spacing with concurrent requests', async () => {
     const { createProviderRequest } =
       await import('@/services/provider-requests')
@@ -2073,11 +2150,17 @@ describe('persistent provider request safety', () => {
   it('allows a new request after an expired quota cooldown without resetting request history', async () => {
     const { createProviderRequest, recordProviderSuccess, getProviderSafety } =
       await import('@/services/provider-requests')
+    const earlier = Date.now() - 2000
     await databaseClient.insert(schema.providerRequestState).values({
       provider: 'fixture',
       cooldownUntil: new Date(Date.now() - 1000),
       lastError: 'Provider response quota exhausted',
-      requests: [Date.now() - 2000],
+      requests: [earlier],
+    })
+    await databaseClient.insert(schema.providerRequestEvent).values({
+      id: randomUUID(),
+      provider: 'fixture',
+      requestedAt: new Date(earlier),
     })
     fetchMock.mockResolvedValue(
       Response.json(

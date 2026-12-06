@@ -1,6 +1,5 @@
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import { z } from 'zod'
-import { JobSchema } from '@repo/schemas/job'
 import {
   SoundchartsIdSchema,
   SoundchartsFetchQuerySchema,
@@ -30,13 +29,7 @@ const playlist = z.object({ playlistId: SoundchartsIdSchema })
 const placements = '/tracks/{itemId}/placements'
 const snapshot = '/playlists/{playlistId}/snapshot'
 const auth = authMiddleware()
-const fetchResponses = {
-  200: {
-    description: 'Playlist discovery job',
-    content: {
-      'application/json': { schema: createResponseSchema(JobSchema) },
-    },
-  },
+const fetchErrors = {
   401: jsonErrorResponse('Unauthorized'),
   404: jsonErrorResponse('Item not found'),
   422: validationErrorResponse,
@@ -86,7 +79,18 @@ app.openapi(
         SoundchartsFetchQuerySchema.shape,
       ),
     },
-    responses: fetchResponses,
+    responses: {
+      ...fetchErrors,
+      200: {
+        description: 'Current public playlist placements and fetch status',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SoundchartsPlacementPageSchema),
+          },
+        },
+      },
+      409: jsonErrorResponse('Track has no recording identifier'),
+    },
   }),
   async (c) => {
     const { platform, offset, refresh } = c.req.valid('query')
@@ -139,14 +143,31 @@ app.openapi(
     method: 'post',
     path: snapshot,
     middleware: [auth],
-    request: { params: playlist, query: SoundchartsFetchQuerySchema },
-    responses: fetchResponses,
+    request: {
+      params: playlist,
+      query: SoundchartsSnapshotQuerySchema.pick({ seedTrackId: true }).extend(
+        SoundchartsFetchQuerySchema.shape,
+      ),
+    },
+    responses: {
+      ...fetchErrors,
+      200: {
+        description:
+          'Latest complete public playlist snapshot and fetch status',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SoundchartsPlaylistSchema),
+          },
+        },
+      },
+    },
   }),
   async (c) =>
     generateJsonResponse(
       c,
       await fetchPublicPlaylist(
         c.req.valid('param').playlistId,
+        c.req.valid('query').seedTrackId,
         requireOwnerUser(c).id,
         c.req.valid('query').refresh === 'true',
       ),

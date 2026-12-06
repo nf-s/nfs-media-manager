@@ -637,17 +637,6 @@ describe('Soundcharts catalogue request limits', () => {
   const recordingUrl =
     'https://customer.api.soundcharts.com/api/v2.25/song/by-isrc/AAXYZ2600001'
 
-  it('refuses an exhausted local budget without sending a catalogue request', async () => {
-    state.requests = new Array<number>(12).fill(Date.now() - 1_000)
-    const request = createProviderRequest(soundchartsPlugin)
-    const result = await failure(request(recordingUrl))
-    expect(result).toMatchObject({
-      code: 'cooldown',
-      diagnostics: { source: 'local-budget' },
-    })
-    expect(mocks.fetch).not.toHaveBeenCalled()
-  })
-
   it('halts outgoing catalogue requests after HTTP 401', async () => {
     mocks.fetch.mockResolvedValueOnce(new Response(null, { status: 401 }))
     const request = createProviderRequest(soundchartsPlugin)
@@ -681,10 +670,11 @@ describe('Soundcharts catalogue request limits', () => {
   ])(
     'classifies HTTP 429 with quota remaining %s',
     async (remaining, quotaError, message) => {
+      state.failureCount = 4
       mocks.fetch.mockResolvedValueOnce(
         new Response(null, {
           status: 429,
-          headers: { 'x-quota-remaining': remaining, 'retry-after': '900' },
+          headers: { 'x-quota-remaining': remaining, 'retry-after': '60' },
         }),
       )
       const request = createProviderRequest(soundchartsPlugin)
@@ -699,8 +689,13 @@ describe('Soundcharts catalogue request limits', () => {
           quotaHeaders: { 'x-quota-remaining': Number(remaining) },
         },
       })
-      expect(state.cooldownUntil?.getTime()).toBe(Date.now() + 900_000)
-      await failure(request(url))
+      expect(state.cooldownUntil?.getTime()).toBe(Date.now() + 60_000)
+      await expect(
+        createProviderRequest(soundchartsPlugin)(url),
+      ).rejects.toMatchObject({
+        code: 'cooldown',
+        retryAt: Date.now() + 60_000,
+      })
       expect(mocks.fetch).toHaveBeenCalledOnce()
     },
   )

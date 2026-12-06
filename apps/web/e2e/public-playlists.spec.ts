@@ -1,5 +1,4 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
-import { JobSchema } from '@repo/schemas/job'
 import { PlaybackSyncInputSchema } from '@repo/schemas/playback'
 import {
   SoundchartsPlacementPageSchema,
@@ -12,20 +11,7 @@ const playlistId = 'fixture-public-playlist'
 const shadowId = 'fixture-public-recording'
 const spotifyId = 'X'.repeat(22)
 const observedAt = '2026-11-27T12:00:00.000Z'
-const job = JobSchema.parse({
-  id: 'fixture-snapshot-job',
-  provider: 'soundcharts',
-  status: 'queued',
-  createdAt: observedAt,
-  startedAt: null,
-  finishedAt: null,
-  errorMessage: null,
-  scope: {},
-  options: {},
-  confirmBroadRun: false,
-  items: [],
-  logs: [],
-})
+const snapshotJobId = 'fixture-snapshot-job'
 
 const source = {
   playlistId,
@@ -57,7 +43,7 @@ const seedTrack = {
 }
 const snapshot = {
   observedAt,
-  jobId: job.id,
+  jobId: snapshotJobId,
   responseId: 'fixture-snapshot-response',
   seedPositions: [2, 4],
   total: 4,
@@ -220,22 +206,25 @@ async function mockPlacements(page: Page) {
     const platform = searchParams.get('platform')
     const offset = searchParams.get('offset')
     const key = `${platform}:${offset}`
-    if (route.request().method() === 'POST') {
-      refreshes.push(key)
-      return ok(route, {
-        ...job,
-        id: `fixture-placement-${key}`,
-        status: 'succeeded',
-        finishedAt: observedAt,
-      })
+    const posting = route.request().method() === 'POST'
+    if (posting) refreshes.push(key)
+    else {
+      expect(route.request().method()).toBe('GET')
+      reads.push(key)
     }
-    expect(route.request().method()).toBe('GET')
-    reads.push(key)
     return ok(
       route,
       SoundchartsPlacementPageSchema.parse({
         configured: true,
-        job: null,
+        job: posting
+          ? {
+              jobId: `fixture-placement-${key}`,
+              status: 'succeeded',
+              createdAt: observedAt,
+              finishedAt: observedAt,
+              errorMessage: null,
+            }
+          : null,
         stale: offset === '0' && !refreshes.includes(key),
         observedAt,
         items:
@@ -402,22 +391,28 @@ test('opens the exact public snapshot and retains the track through inspector an
 test('keeps the last complete snapshot visible across a failed refresh and retries explicitly', async ({
   page,
 }) => {
-  let status: 'stale' | 'queued' | 'failed' | 'succeeded' = 'stale'
+  let status: 'stale' | 'failed' | 'succeeded' = 'stale'
+  let reads = 0
   const updates: string[] = []
+  let releaseFailure = () => {}
+  const heldFailure = new Promise<void>((resolve) => {
+    releaseFailure = resolve
+  })
   await page.route(
     `**/api/v1/soundcharts/playlists/${playlistId}/snapshot*`,
-    (route) => {
+    async (route) => {
+      const { searchParams } = new URL(route.request().url())
+      expect(searchParams.get('seedTrackId')).toBe(seedId)
       if (route.request().method() === 'POST') {
-        const { searchParams } = new URL(route.request().url())
         updates.push(searchParams.get('refresh') ?? 'automatic')
         if (status === 'stale') {
-          status = 'queued'
-          return ok(route, job)
+          await heldFailure
+          status = 'failed'
+        } else {
+          expect(status).toBe('failed')
+          status = 'succeeded'
         }
-        expect(status).toBe('failed')
-        status = 'succeeded'
-        return ok(route, { ...job, id: 'fixture-retry-job' })
-      }
+      } else reads++
       const result = SoundchartsPlaylistSchema.parse({
         configured: true,
         stale: status !== 'succeeded',
@@ -425,10 +420,11 @@ test('keeps the last complete snapshot visible across a failed refresh and retri
           status === 'stale'
             ? null
             : {
-                jobId: status === 'succeeded' ? 'fixture-retry-job' : job.id,
+                jobId:
+                  status === 'succeeded' ? 'fixture-retry-job' : snapshotJobId,
                 status,
                 createdAt: observedAt,
-                finishedAt: status === 'queued' ? null : observedAt,
+                finishedAt: observedAt,
                 errorMessage: status === 'failed' ? 'Fixture failure' : null,
               },
         source,
@@ -438,13 +434,27 @@ test('keeps the last complete snapshot visible across a failed refresh and retri
             : snapshot,
         placement,
       })
-      if (status === 'queued') status = 'failed'
       return ok(route, result)
     },
   )
   await page.goto(`/playlists/public/${playlistId}?seedTrackId=${seedId}`)
   const table = page.getByRole('table', { name: 'Tracks in source order' })
-  await expect(table).toBeVisible()
+  try {
+    await expect(table).toBeVisible()
+    await expect(
+      page.getByText('Checking Soundcharts for playlist snapshot…'),
+    ).toBeVisible()
+  } finally {
+    releaseFailure()
+  }
+  await expect(
+    page.getByText('Could not refresh playlist snapshot.', { exact: false }),
+  ).toBeVisible()
+  await expect(table.getByText('Fixture Unresolved Recording')).toBeVisible()
+  expect(updates).toEqual(['automatic'])
+  expect(reads).toBe(1)
+
+  await page.reload()
   await expect(
     page.getByText('Could not refresh playlist snapshot.', { exact: false }),
   ).toBeVisible()
@@ -453,6 +463,7 @@ test('keeps the last complete snapshot visible across a failed refresh and retri
   await page.getByRole('button', { name: 'Retry', exact: true }).click()
   await expect(page.getByText('2026-11-29', { exact: true })).toBeVisible()
   expect(updates).toEqual(['automatic', 'true'])
+  expect(reads).toBe(2)
 })
 
 test('pages through one complete version and retains the seed positions for the whole list', async ({
@@ -474,7 +485,7 @@ test('pages through one complete version and retains the seed positions for the 
       const next = searchParams.has('offset')
       if (next) {
         expect(searchParams.get('offset')).toBe('100')
-        expect(searchParams.get('version')).toBe(job.id)
+        expect(searchParams.get('version')).toBe(snapshotJobId)
         nextPageRequested = true
       }
       return ok(

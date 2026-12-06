@@ -131,11 +131,14 @@ export const soundchartsPlugin: MediaProviderPlugin = {
       'Public playlists containing a recording and their ordered tracks',
     siteUrl: 'https://soundcharts.com',
     mediaTypes: [],
+    runsInRequest: true,
     rateLimit: {
-      maxConcurrent: 1,
-      maxRequestsPerHour: 12,
-      minTimeMs: 1500,
+      maxConcurrent: 24,
+      concurrentRequests: true,
+      // The shared gate spaces actual starts, even when responses overlap.
+      minTimeMs: 60_000 / 5_000,
       requestTimeoutMs: 30000,
+      retryAfterIsAuthoritative: true,
       rateLimitCooldownMs: RATE_LIMIT_COOLDOWN_MS,
       configurableRequestBudget: true,
     },
@@ -416,37 +419,69 @@ const TracklistSchema = z.object({
   errors: NoErrorsSchema,
 })
 
-/** The latest endpoint returns a whole list. Partial coverage cannot publish. */
+/** All pages must describe the same snapshot before its tracks can publish. */
 export async function fetchSoundchartsSnapshot(
   request: Request,
   token: string,
   playlistId: string,
   platform: SoundchartsPlatform,
+  onPage?: (positions: { first: number; last: number }) => Promise<void>,
 ) {
   const id = SoundchartsProviderIdSchema.parse(playlistId)
   const url = new URL(
     `/api/v2.20/playlist/${id}/tracks/latest`,
     CATALOGUE_ORIGIN,
   )
-  const parsed = TracklistSchema.safeParse(
-    await catalogueJson(request, token, url),
-  )
-  if (!parsed.success)
-    throw new Error('Soundcharts returned an invalid playlist snapshot.')
-  const { related, items, page } = parsed.data
-  assertPlaylistScope(related.playlist, platform)
-  const ordered = [...items].sort(
-    (left, right) => left.position - right.position,
-  )
-  if (
-    related.playlist.uuid !== id ||
-    (page && (page.offset !== 0 || page.next)) ||
-    (page?.total ?? related.playlist.latestTrackCount) !== ordered.length ||
-    ordered.some(({ position }, index) => position !== index + 1)
-  )
-    throw new Error('Soundcharts returned an incomplete playlist snapshot.')
+  const ordered: z.infer<typeof TracklistSchema>['items'] = []
+  let total: number | undefined
+  let date: string | null = null
+  for (;;) {
+    const parsed = TracklistSchema.safeParse(
+      await catalogueJson(request, token, url),
+    )
+    if (!parsed.success)
+      throw new ProviderRequestError(
+        'Soundcharts returned an invalid playlist snapshot.',
+        'request-failed',
+      )
+    const { related, items, page } = parsed.data
+    assertPlaylistScope(related.playlist, platform)
+    const offset = ordered.length
+    const end = offset + items.length
+    const count = page?.total ?? related.playlist.latestTrackCount
+    if (count != null && count > SNAPSHOT_TRACK_LIMIT)
+      throw new ProviderRequestError(
+        'This Soundcharts playlist exceeds the 10,000-track snapshot limit.',
+        'request-failed',
+      )
+    const more = count != null && end < count
+    const pageDate = related.date ?? null
+    items.sort((left, right) => left.position - right.position)
+    if (
+      related.playlist.uuid !== id ||
+      count == null ||
+      (total !== undefined && (count !== total || date !== pageDate)) ||
+      (page?.offset ?? 0) !== offset ||
+      end > count ||
+      Boolean(page?.next) !== more ||
+      (more && !items.length) ||
+      items.some(({ position }, index) => position !== offset + index + 1)
+    )
+      throw new ProviderRequestError(
+        'Soundcharts returned an incomplete playlist snapshot.',
+        'request-failed',
+      )
+    total = count
+    date = pageDate
+    ordered.push(...items)
+    await onPage?.({ first: offset + 1, last: end })
+    if (end === count) break
+    // Construct the next request against our configured authenticated endpoint.
+    url.searchParams.set('offset', String(end))
+    url.searchParams.set('limit', String(page?.limit || items.length))
+  }
   return {
-    ...(related.date ? { sourceObservedAt: new Date(related.date) } : {}),
+    ...(date ? { sourceObservedAt: new Date(date) } : {}),
     entries: ordered.map(({ position, song }) => ({
       position,
       recordingId: song?.uuid ?? null,

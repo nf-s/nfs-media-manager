@@ -94,6 +94,7 @@ function plugin(
       secrets: [],
       rateLimit: {
         maxConcurrent: 2,
+        maxRequestsPerHour: 140,
         minTimeMs: 250,
         concurrentRequests,
         requestTimeoutMs,

@@ -1,11 +1,10 @@
-import { and, eq, or, sql } from 'drizzle-orm'
+import { and, eq, gte, lt, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
   isProviderItemAmbiguousError,
   isProviderItemNotFoundError,
   ProviderRequestError,
 } from '@repo/media-plugin-sdk'
-import { ProviderRequestBudgetSchema } from '@repo/schemas/provider'
 import {
   SOUNDCHARTS_PLACEMENTS_TASK,
   SOUNDCHARTS_SNAPSHOT_TASK,
@@ -29,7 +28,7 @@ import {
   soundchartsPlugin,
   soundchartsToken,
 } from '@/plugins/builtin/soundcharts'
-import { providerRequestState, providerSecret, scrapeJob } from '@/schemas/db'
+import { providerResponse, providerSecret, scrapeJob } from '@/schemas/db'
 import type { TaskJobContext, TaskJobResult } from './jobs'
 import { providerOperation } from './manual-add'
 import { latestCatalogResponseId } from './music-catalog-observations'
@@ -73,21 +72,12 @@ export function soundchartsPlacementJobSubject(input: Record<string, unknown>) {
 
 export async function soundchartsFetchConfigured(): Promise<boolean> {
   if (!env.SCRAPING_ENABLED) return false
-  const [credentials, [state]] = await Promise.all([
-    db
-      .select({ key: providerSecret.key })
-      .from(providerSecret)
-      .where(eq(providerSecret.provider, SOUNDCHARTS_PROVIDER)),
-    db
-      .select({ budget: providerRequestState.requestBudgetOverride })
-      .from(providerRequestState)
-      .where(eq(providerRequestState.provider, SOUNDCHARTS_PROVIDER)),
-  ])
+  const credentials = await db
+    .select({ key: providerSecret.key })
+    .from(providerSecret)
+    .where(eq(providerSecret.provider, SOUNDCHARTS_PROVIDER))
   const keys = new Set(credentials.map(({ key }) => key))
-  return (
-    soundchartsPlugin.manifest.secrets.every(({ key }) => keys.has(key)) &&
-    ProviderRequestBudgetSchema.safeParse(state?.budget).success
-  )
+  return soundchartsPlugin.manifest.secrets.every(({ key }) => keys.has(key))
 }
 
 async function requireSoundchartsFetch() {
@@ -95,7 +85,7 @@ async function requireSoundchartsFetch() {
     throw new ServerError({
       statusCode: 422,
       message:
-        'Enable scraping and configure Soundcharts credentials and a request budget in Providers.',
+        'Enable scraping and configure Soundcharts credentials in Providers.',
     })
 }
 
@@ -158,7 +148,11 @@ type Request = ReturnType<typeof createProviderRequest>
 
 function readSoundcharts<T>(
   context: TaskJobContext,
-  execute: (request: Request, token: string) => Promise<T>,
+  execute: (
+    request: Request,
+    token: string,
+    firstOrdinal: number,
+  ) => Promise<T>,
 ) {
   return providerOperation(
     SOUNDCHARTS_PROVIDER,
@@ -182,8 +176,9 @@ function readSoundcharts<T>(
       )
       const request = createProviderRequest(plugin, context.assertActive, {
         beginResponseCapture: recorder('task'),
+        maxSlotWaitMs: context.maxSlotWaitMs,
       })
-      const result = await execute(request, token)
+      const result = await execute(request, token, firstOrdinal)
       recorder.assertStored()
       return result
     },
@@ -301,16 +296,45 @@ export async function runSoundchartsSnapshot(
     const source = await requirePlaylist(playlistId)
     const observedAt = new Date()
     await context.activity('Reading the public playlist track list')
-    const { snapshot, responseId } = await readSoundcharts(
+    const { snapshot, pages, responseId } = await readSoundcharts(
       context,
-      async (request, token) => {
+      async (request, token, firstOrdinal) => {
+        const positions: { first: number; last: number }[] = []
         const snapshot = await fetchSoundchartsSnapshot(
           request,
           token,
           source.providerPlaylistId,
           source.platform,
+          async (range) => {
+            positions.push(range)
+          },
         )
-        return { snapshot, responseId: await requireResponse(context.jobId) }
+        // Requests and capture complete in page order. A retry records its reused
+        // response in this run's ordinal range, while failed requests stay in History.
+        const responses = await db
+          .select({ id: providerResponse.id })
+          .from(providerResponse)
+          .where(
+            and(
+              eq(providerResponse.jobId, context.jobId),
+              eq(providerResponse.provider, SOUNDCHARTS_PROVIDER),
+              eq(providerResponse.phase, 'task'),
+              eq(providerResponse.attempt, 1),
+              gte(providerResponse.ordinal, firstOrdinal),
+              gte(providerResponse.status, 200),
+              lt(providerResponse.status, 300),
+            ),
+          )
+          .orderBy(providerResponse.ordinal)
+        const [firstPage] = responses
+        if (!firstPage || responses.length !== positions.length)
+          throw new ProviderResponseStorageError()
+        const pages = positions.map((range, index) => {
+          const page = responses[index]
+          if (!page) throw new ProviderResponseStorageError()
+          return { ...range, responseId: page.id }
+        })
+        return { snapshot, pages, responseId: firstPage.id }
       },
     )
     await context.assertActive()
@@ -325,6 +349,7 @@ export async function runSoundchartsSnapshot(
             jobId: context.jobId,
             observedAt,
             responseId,
+            pages,
           },
           tx,
         ),

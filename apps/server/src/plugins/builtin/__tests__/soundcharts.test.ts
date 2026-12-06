@@ -329,11 +329,76 @@ describe('Soundcharts catalogue', () => {
     expect(request).toHaveBeenCalledTimes(1)
   })
 
+  it('reads successive pages on the catalogue endpoint and preserves source order', async () => {
+    const related = { playlist, date }
+    const request = vi.fn<MediaPluginTestContext['request']>(async (input) => {
+      const url = new URL(String(input))
+      expect(url.origin).toBe('https://customer.api.soundcharts.com')
+      const offset = Number(url.searchParams.get('offset') ?? '0')
+      return Response.json({
+        related,
+        items: [{ position: offset + 1, song: track }],
+        page: {
+          offset,
+          limit: 1,
+          total: 2,
+          next: offset ? null : url.pathname + '?offset=1&limit=1',
+        },
+      })
+    })
+    const result = await fetchSoundchartsSnapshot(
+      request,
+      token,
+      playlistId,
+      'spotify',
+    )
+    expect(result.entries.map((row) => row.position)).toEqual([1, 2])
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    'changed date',
+    'changed total',
+    'repeated offset',
+    'missing position',
+  ])('refuses to publish a multi-page snapshot with a %s', async (fault) => {
+    const request = vi
+      .fn<MediaPluginTestContext['request']>()
+      .mockResolvedValueOnce(
+        Response.json({
+          related: { playlist, date },
+          items: [{ position: 1, song: track }],
+          page: { offset: 0, total: 2, next: '?offset=1' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          related: {
+            playlist,
+            date: fault === 'changed date' ? '2026-12-04T01:00:00Z' : date,
+          },
+          items: [
+            { position: fault === 'missing position' ? 3 : 2, song: null },
+          ],
+          page: {
+            offset: fault === 'repeated offset' ? 0 : 1,
+            total: fault === 'changed total' ? 3 : 2,
+          },
+        }),
+      )
+    await expect(
+      fetchSoundchartsSnapshot(request, token, playlistId, 'spotify'),
+    ).rejects.toThrow('incomplete')
+  })
+
   it('rejects incomplete snapshots and accepts complete empty snapshots', async () => {
     const inquire = (body: unknown) =>
       fetchSoundchartsSnapshot(respond(body), token, playlistId, 'spotify')
     const related = { playlist, date }
     const items = [{ position: 1, song: track }]
+    await expect(
+      inquire({ related, items, page: { offset: 0, total: 10_001 } }),
+    ).rejects.toThrow('10,000-track snapshot limit')
     await expect(
       inquire({ related, items, page: { offset: 0, total: 2 } }),
     ).rejects.toThrow('incomplete')
