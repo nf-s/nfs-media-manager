@@ -46,6 +46,17 @@ const entityUri = (
 const QueueTrackSchema = z.object({
   uri: z.string().min(1).max(200),
   linked_from: EntitySchema.nullish(),
+  name: z.string().max(2000).optional().catch(undefined),
+  duration_ms: z.number().nonnegative().optional().catch(undefined),
+  external_ids: z
+    .object({ isrc: PlaybackSnapshotSchema.shape.isrc })
+    .nullish()
+    .catch(null),
+  artists: z
+    .array(EntitySchema.extend({ name: z.string().max(2000) }))
+    .max(200)
+    .optional()
+    .catch(undefined),
 })
 const QueueSchema = z.object({
   currently_playing: QueueTrackSchema.nullable(),
@@ -58,18 +69,14 @@ const PlayingTrackSchema = QueueTrackSchema.extend({
   duration_ms: z.number().nonnegative(),
   track_number: z.number().int().nullish(),
   disc_number: z.number().int().nullish(),
-  external_ids: z
-    .object({ isrc: PlaybackSnapshotSchema.shape.isrc })
-    .nullish()
-    .catch(null),
-  artists: z
-    .array(EntitySchema.extend({ name: z.string().max(2000) }))
-    .max(200)
-    .optional(),
   album: EntitySchema.extend({
     name: z.string().max(2000),
     images: z.array(z.object({ url: z.string().max(8000) })).optional(),
   }).nullish(),
+})
+
+const MarketTrackSchema = PlayingTrackSchema.extend({
+  is_playable: z.boolean().optional(),
 })
 
 const StateSchema = z.object({
@@ -125,10 +132,25 @@ export function connectAlbumItemTrack(
   }
 }
 
-function queueTrack(row: z.infer<typeof QueueTrackSchema>) {
-  return { uri: row.uri, linkedFromUri: entityUri('track', row.linked_from) }
+export type ConnectQueueTrack = {
+  uri: string
+  linkedFromUri: string | null
+  title?: string
+  artists?: string
+  durationMs?: number
+  isrc?: string
 }
-export type ConnectQueueTrack = ReturnType<typeof queueTrack>
+
+function queueTrack(row: z.infer<typeof QueueTrackSchema>): ConnectQueueTrack {
+  return {
+    uri: row.uri,
+    linkedFromUri: entityUri('track', row.linked_from),
+    title: row.name,
+    artists: row.artists?.map(({ name }) => name).join(', '),
+    durationMs: row.duration_ms,
+    isrc: row.external_ids?.isrc,
+  }
+}
 
 const SLOT_WAIT_MS = 2500
 const ALBUM_PAGE_SIZE = 50
@@ -271,6 +293,21 @@ export async function openSpotifyConnect(userId: string, signal?: AbortSignal) {
         restricted: state.device.is_restricted,
         ordered: state.shuffle_state === false && state.repeat_state === 'off',
         snapshot,
+      }
+    },
+    async recording(uri: string) {
+      const id = ConnectTrackUriSchema.parse(uri).slice('spotify:track:'.length)
+      const response = await send(request, `tracks/${id}`, {
+        market: 'from_token',
+      })
+      const track = MarketTrackSchema.parse(await response.json())
+      if (track.is_playable === false) return null
+      return {
+        uri: track.uri,
+        isrc: track.external_ids?.isrc,
+        title: track.name,
+        artists: track.artists?.map(({ name }) => name).join(', '),
+        durationMs: track.duration_ms,
       }
     },
     async queue() {

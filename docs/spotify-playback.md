@@ -69,6 +69,7 @@ The browser then talks to Spotify directly:
 
 - The Web Playback SDK script loads from `sdk.scdn.co` only when playback is connected. The browser registers as a Spotify device named **Media Manager** the first time it plays or is chosen as **This browser**, not when the page loads.
 - Direct transport commands and device listings use Spotify’s player API. The server reads the selected Connect device and its queue, refreshes the account token and appends tracks through the Spotify provider request gate. A visible page also observes the device to update the dock. The browser SDK supplies playback state for **This browser**.
+- If Connect reports a different track ID without linking it to the requested track, the server checks the requested recording in the account’s market. It recognises the returned ID in the queue. For a playing track it can also verify a matching recording code or, when a code is missing, identical title, artist credits and duration. The saved queue keeps the requested library entry.
 
 The [playback engine](../apps/web/utils/playback-engine.ts) handles user commands, browser playback and Sonos. The [Connect queue service](../apps/server/src/services/spotify-connect-queue.ts) reconciles the external device with the saved plan. It records each append before sending it and checks Spotify’s queue before sending another. The [playback provider](../apps/web/components/playback-provider.tsx) exposes the player to the shell and dock.
 

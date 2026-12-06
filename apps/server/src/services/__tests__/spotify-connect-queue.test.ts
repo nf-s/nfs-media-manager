@@ -140,6 +140,7 @@ function spotify(
   playing: PlayableItem,
   context: PlayableItem[] = [],
   contextUri: string | null = null,
+  linkedFromUri: string | null = null,
 ) {
   const native: PlayableItem[] = []
   let activeDevice = deviceId
@@ -154,6 +155,9 @@ function spotify(
   const wire = (track: PlayableItem) => ({
     uri: track.uri,
     linkedFromUri: null,
+    title: track.title,
+    artists: track.artist,
+    durationMs: 180_000,
   })
   const media = [...tracks(1, 100)]
   const albumTracks = tracks(1, 3).map(
@@ -167,11 +171,23 @@ function spotify(
   )
 
   const api: SpotifyConnectTransport = {
+    recording: vi.fn(async (uri: string) => {
+      const item = media.find((item) => item.uri === uri)
+      return item
+        ? {
+            uri: item.uri,
+            title: item.title,
+            artists: item.artist,
+            durationMs: 180_000,
+            isrc: undefined,
+          }
+        : null
+    }),
     state: vi.fn(async () => {
       const position = albumTracks.find((track) => track.uri === current.uri)
       const snapshot: PlaybackSnapshot = {
         trackUri: current.uri,
-        linkedFromUri: null,
+        linkedFromUri,
         trackName: current.title,
         artists: current.artist,
         albumName: current.albumTitle,
@@ -264,6 +280,124 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('server-managed Spotify Connect', () => {
+  it('keeps advancing Browse when Spotify plays another market edition without linked_from', async () => {
+    const edition = { ...track(1), uri: track(91).uri }
+    const speaker = spotify(edition)
+    const playback = account(track(1))
+    playback.setSaved({
+      ...playback.saved,
+      currentFromSource: true,
+      source: {
+        kind: 'list',
+        label: 'Tracks',
+        href: '/',
+        length: 4,
+        startIndex: 0,
+        descriptor: { type: 'browse', collection: 'tracks', params: '' },
+        remaining: [],
+        played: ['0:0'],
+        skipped: [],
+        exhausted: [],
+        history: [{ index: 0, position: 0, item: track(1) }],
+        upcoming: tracks(2, 3).map((item, index) => ({
+          index: index + 1,
+          position: 0,
+          item,
+        })),
+      },
+    })
+    await playback.wakeTimes(10)
+    expect(playback.left).toBeUndefined()
+    expect(playback.saved.current).toEqual(track(1))
+    expect(playback.saved.snapshot?.verifiedRequestedTrackUri).toBe(
+      track(1).uri,
+    )
+    expect(speaker.api.recording).toHaveBeenCalledTimes(1)
+    expect(speaker.native).toEqual(tracks(2, 3))
+    for (const item of tracks(2, 3)) {
+      speaker.advance()
+      await playback.wake()
+      expect(playback.saved.current).toEqual(item)
+    }
+    expect(playback.saved.source?.upcoming).toEqual([])
+    expect(speaker.api.append).toHaveBeenCalledTimes(3)
+  })
+
+  it('recognises the market URI on queue readback and again when the device advances', async () => {
+    const speaker = spotify(track(1))
+    const playback = account(track(1), tracks(2, 3))
+    await playback.wakeTimes(2)
+    speaker.native[0] = { ...track(2), uri: track(92).uri }
+    vi.mocked(speaker.api.recording).mockResolvedValueOnce({
+      uri: track(92).uri,
+      title: track(2).title,
+      artists: track(2).artist,
+      durationMs: 180_000,
+      isrc: undefined,
+    })
+    await playback.wakeTimes(5)
+    expect(speaker.native.map((item) => item.uri)).toEqual([
+      track(92).uri,
+      track(3).uri,
+      track(4).uri,
+    ])
+    speaker.advance()
+    await playback.wake()
+    expect(playback.saved.current).toEqual(track(2))
+    speaker.native[0] = { ...track(3), uri: track(93).uri }
+    speaker.advance()
+    vi.mocked(speaker.api.queue).mockResolvedValue({
+      current: { uri: track(3).uri, linkedFromUri: null },
+      upcoming: [{ uri: track(4).uri, linkedFromUri: null }],
+    })
+    await playback.wakeTimes(2)
+    expect(playback.saved.current).toEqual(track(3))
+    expect(playback.saved.queue.map((entry) => entry.item)).toEqual([track(4)])
+    expect(speaker.api.append).toHaveBeenCalledTimes(3)
+    expect(speaker.api.recording).toHaveBeenCalledTimes(2)
+  })
+
+  it('checks the recording when queue readback alone uses a different ID', async () => {
+    const speaker = spotify(track(1))
+    const playback = account(track(1), tracks(2, 2))
+    await playback.wakeTimes(2)
+    speaker.native[0] = { ...track(2), uri: track(92).uri }
+    await playback.wakeTimes(12)
+    expect(playback.left).toBeUndefined()
+    expect(speaker.api.append).toHaveBeenCalledTimes(2)
+    expect(speaker.api.recording).toHaveBeenCalledTimes(1)
+    speaker.advance()
+    await playback.wake()
+    expect(playback.saved.current).toEqual(track(2))
+  })
+
+  it('respects an explicit link to a different requested track despite identical metadata', async () => {
+    const speaker = spotify(
+      { ...track(1), uri: track(91).uri },
+      [],
+      null,
+      track(90).uri,
+    )
+    const playback = account(track(1), [track(2)])
+    await playback.wakeTimes(10)
+    expect(playback.left).toBe('start-track')
+    expect(speaker.api.recording).not.toHaveBeenCalled()
+    expect(speaker.api.append).not.toHaveBeenCalled()
+  })
+
+  it('does not take over an unrelated track with the same title', async () => {
+    const speaker = spotify({
+      ...track(91),
+      title: track(1).title,
+      artist: 'Other artist',
+    })
+    const playback = account(track(1), [track(2)])
+    await playback.wakeTimes(10)
+    expect(playback.left).toBe('start-track')
+    expect(speaker.api.append).not.toHaveBeenCalled()
+    expect(playback.saved.queue).toHaveLength(1)
+  })
+
   it('plays a managed album and manual additions ahead of Autoplay while the browser is closed', async () => {
     const speaker = spotify(track(1), tracks(2, 2), albumUri)
     speaker.setAutoplay(tracks(30, 3))

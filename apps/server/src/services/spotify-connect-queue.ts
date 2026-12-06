@@ -36,6 +36,7 @@ const OriginSchema = z.discriminatedUnion('kind', [
 ])
 const OccurrenceSchema = z.object({
   item: PlayableItemSchema,
+  marketUri: ConnectTrackUriSchema.optional(),
   origin: OriginSchema,
   albumTrack: ConnectAlbumTrackSchema.optional(),
   part: z.number().int().nonnegative().optional(),
@@ -224,6 +225,8 @@ function sameTrack(observation: ConnectQueueTrack, occurrence: Occurrence) {
   return (
     observation.uri === uri ||
     observation.linkedFromUri === uri ||
+    (observation.linkedFromUri === null &&
+      observation.uri === occurrence.marketUri) ||
     (linked != null &&
       (observation.uri === linked || observation.linkedFromUri === linked))
   )
@@ -231,7 +234,14 @@ function sameTrack(observation: ConnectQueueTrack, occurrence: Occurrence) {
 
 function snapshotTrack(snapshot: PlaybackSnapshot): ConnectQueueTrack | null {
   return snapshot.trackUri
-    ? { uri: snapshot.trackUri, linkedFromUri: snapshot.linkedFromUri }
+    ? {
+        uri: snapshot.trackUri,
+        linkedFromUri: snapshot.linkedFromUri,
+        title: snapshot.trackName,
+        artists: snapshot.artists,
+        durationMs: snapshot.durationMs,
+        isrc: snapshot.isrc,
+      }
     : null
 }
 
@@ -254,6 +264,37 @@ function sameCurrent(snapshot: PlaybackSnapshot, occurrence: Occurrence) {
     (snapshot.discNumber === position.disc &&
       snapshot.trackNumber === position.number)
   )
+}
+
+/** Spotify can omit linked_from on both the device and the native queue. */
+async function verifyEdition(
+  api: SpotifyConnectTransport,
+  occurrence: Occurrence,
+  observed: ConnectQueueTrack | null,
+) {
+  if (
+    occurrence.albumTrack ||
+    occurrence.marketUri ||
+    !observed ||
+    observed.linkedFromUri !== null ||
+    !ConnectTrackUriSchema.safeParse(observed.uri).success ||
+    !ConnectTrackUriSchema.safeParse(occurrence.item.uri).success
+  )
+    return false
+  const recording = await api.recording(occurrence.item.uri)
+  if (!recording) return false
+  const matches =
+    recording.uri === observed.uri ||
+    (recording.isrc && observed.isrc
+      ? recording.isrc === observed.isrc
+      : recording.artists &&
+        recording.artists === observed.artists &&
+        recording.title === observed.title &&
+        recording.durationMs > 0 &&
+        recording.durationMs === observed.durationMs)
+  if (!matches) return false
+  occurrence.marketUri = observed.uri
+  return true
 }
 
 function sourceAlbumAnchor(saved: SavedPlayback): number | null {
@@ -373,7 +414,8 @@ async function initialize(
   if (
     ![current, ...following].some((occurrence) =>
       sameCurrent(snapshot, occurrence),
-    )
+    ) &&
+    !(await verifyEdition(api, current, snapshotTrack(snapshot)))
   )
     return 'start-track'
   const nativeCount = Math.max(
@@ -666,7 +708,10 @@ function publish(
     savedAt: Date.now(),
     queue,
     source,
-    snapshot,
+    snapshot:
+      current.marketUri === snapshot.trackUri
+        ? { ...snapshot, verifiedRequestedTrackUri: current.item.uri }
+        : snapshot,
     current: currentItem,
     currentFromSource:
       current.origin.kind === 'source' ||
@@ -907,8 +952,37 @@ export async function runConnectQueue(
 
     const queue = await api.queue()
     const playing = snapshotTrack(snapshot)
-    if (!queue.current || !playing || !reportsMatch(queue.current, playing))
+    const reported = queue.current
+    if (!reported || !playing) return pollDelay(snapshot, journal)
+    const known = [
+      journal.current,
+      ...journal.native,
+      ...(journal.pending ? [journal.pending.occurrence] : []),
+      ...journal.context,
+    ]
+    const agree = reportsMatch(reported, playing)
+    const active = known.find((occurrence) => sameCurrent(snapshot, occurrence))
+    if (!active) {
+      const next = known[1]
+      if (
+        next &&
+        (agree || sameTrack(reported, next)) &&
+        (await verifyEdition(api, next, playing))
+      )
+        return (await save(saved, journal)) ? NEXT_CHECK_MS : null
+      return agree ? leave('unknown-track') : pollDelay(snapshot, journal)
+    }
+    if (
+      reported.uri === active.marketUri &&
+      reported.linkedFromUri &&
+      reported.linkedFromUri !== active.item.uri
+    )
+      return leave('unknown-track')
+    if (!agree && !sameTrack(reported, active)) {
+      if (await verifyEdition(api, active, reported))
+        return (await save(saved, journal)) ? NEXT_CHECK_MS : null
       return pollDelay(snapshot, journal)
+    }
 
     const released = releaseAlbum(saved, journal)
     const exploded = synchronizeExploded(released.saved, released.journal)
@@ -918,19 +992,22 @@ export async function runConnectQueue(
     const unchanged = locate(exploded.journal, snapshot, queue, false)
     const located = added && !unchanged ? added : unchanged
     if (!located) {
-      const known = [
-        journal.current,
-        ...journal.native,
-        ...journal.context,
-        ...(journal.pending ? [journal.pending.occurrence] : []),
-      ]
-      if (!known.some((occurrence) => sameCurrent(snapshot, occurrence)))
-        return leave('unknown-track')
       if (
         journal.pending &&
         Date.now() - journal.pending.at >= QUEUE_READBACK_MS
       )
         return leave('queue-unconfirmed')
+      // An append may first appear under its market URI. Save the mapping
+      // and check the complete order again before issuing another append.
+      const pending = journal.pending?.occurrence
+      const candidate = queue.upcoming[journal.native.length]
+      if (
+        pending &&
+        candidate &&
+        !sameTrack(candidate, pending) &&
+        (await verifyEdition(api, pending, candidate))
+      )
+        return (await save(saved, journal)) ? NEXT_CHECK_MS : null
       // Native queue rows do not distinguish external entries from recommendations.
       // Keep tracking while waiting for an unambiguous order and never append here.
       return pollDelay(snapshot, journal)
