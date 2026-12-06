@@ -1835,7 +1835,7 @@
                   '<div class="g-cap">A line of words and controls on its own.</div>',
               )}</div>` +
               g.rules([
-                '<b>Histogram.</b> One bar per range, lowest first; the last bar is open-ended. The number above a bar is how many items fall in it, the label below is its lowest value. Counts and labels wrap inside their bar with tracks aligned. Heights follow the square root of the count, so a small bar is still visible.',
+                '<b>Histogram.</b> One bar per range, lowest first; the last bar is open-ended. The exact count above each bar stays on one line. The label below can wrap. Bars grow to fit their counts and the histogram scrolls sideways when their combined widths exceed the panel. Tracks stay aligned and heights follow the square root of the count.',
                 '<b>The bars are the control.</b> Select one bar, or a first and a last bar, to set a range. Selecting the only selected bar again clears it. Each bar is a button: Tab moves between bars, Space or Enter selects.',
                 '<b>A range that does not sit on bar edges</b> keeps its exact value: bars wholly inside it are selected and a bar it partly covers is shaded. Selecting bars replaces it with a range on bar edges.',
                 '<b>Condition.</b> One outlined card per rule. Line one says how much, line two says when after “during”, then Remove. Words sit between the controls so the card reads as a sentence; no field labels.',

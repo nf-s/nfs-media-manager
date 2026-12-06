@@ -44,7 +44,7 @@ Open in Ranking with native source values, descending score, and both drawers cl
 
 ### Acceptance examples
 
-- Scoring opens as a wide side drawer on desktop and fits inside the viewport on phones. Long source labels, sliders, vote floors and presets fit without overlapping. In Sources, labels stay within their own histogram bar. Calculation text wraps and the Rating inputs table scrolls independently.
+- Scoring opens as a wide side drawer on desktop and fits inside the viewport on phones. Long source labels, sliders, vote floors and presets fit without overlapping. In Sources, each exact histogram count stays within its bar on one line. Calculation text wraps and the Rating inputs table scrolls independently.
 
 - A source reporting 2, 4, 4 and 8 yields percentiles 12.5, 50, 50 and 87.5. Searching down to one of the tied items leaves its 50 unchanged.
 - With scale-only values 80 and 20 weighted 2 and 1, the mean is 60 and the spread is 30. A third, missing source with weight 1 and average 50 changes the default combined score to 58.57. Absolute numbers in the inspector must reproduce the displayed score.

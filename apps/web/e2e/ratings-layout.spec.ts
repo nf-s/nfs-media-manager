@@ -1,8 +1,10 @@
 import { expect, test, type Locator } from '@playwright/test'
 import { BrowseFieldSchema } from '@repo/schemas/browse'
+import { RatingsSourcesPageSchema } from '@repo/schemas/ratings-explorer'
 import { z } from 'zod'
 
 const fieldsResponse = z.object({ data: z.array(BrowseFieldSchema) }).loose()
+const sourcesResponse = z.object({ data: RatingsSourcesPageSchema }).loose()
 
 const viewports = [
   { width: 1440, height: 900, touch: false },
@@ -66,6 +68,25 @@ for (const library of ['films', 'albums']) {
         }
         return route.fulfill({ response, json: envelope })
       })
+      if (width === 320) {
+        await page.route('**/api/v1/ratings/sources', async (route) => {
+          const response = await route.fetch()
+          const envelope = sourcesResponse.parse(await response.json())
+          const score = envelope.data.histograms.find(
+            ({ dimension }) => dimension === 'score',
+          )
+          if (score) {
+            score.bins.forEach((bin, index) => {
+              bin.count = 1_234_567 + index
+            })
+            score.population = score.bins.reduce(
+              (sum, bin) => sum + bin.count,
+              0,
+            )
+          }
+          return route.fulfill({ response, json: envelope })
+        })
+      }
       await page.goto(`/${library}/ratings`)
       const score = page
         .getByRole('button', { name: /^Combined score calculation for / })
@@ -161,6 +182,23 @@ for (const library of ['films', 'albums']) {
           ':scope > *',
         )
         if (mode === 'Sources') {
+          const histogram = report.getByRole('group', {
+            name: 'Score distribution',
+            exact: true,
+          })
+          await expect(histogram).toBeVisible()
+          if (width === 320) {
+            const bar = histogram.getByRole('button', {
+              name: /1,234,567 items/,
+            })
+            await expect(bar.locator('.ds-hist-count')).toHaveText('1,234,567')
+            const last = histogram.getByRole('button', {
+              name: /1,234,576 items/,
+            })
+            await last.scrollIntoViewIfNeeded()
+            await expect(last).toBeInViewport()
+            await last.click({ trial: true })
+          }
           const crossedBars = await report.locator('.ds-hist-bar').evaluateAll(
             (bars) =>
               bars.filter((bar) => {
@@ -175,6 +213,35 @@ for (const library of ['films', 'albums']) {
               }).length,
           )
           expect(crossedBars).toBe(0)
+          const layouts = await report
+            .locator('.ds-hist')
+            .evaluateAll((histograms) =>
+              histograms.map((histogram) => ({
+                splitCounts: Array.from(
+                  histogram.querySelectorAll('.ds-hist-count'),
+                ).filter((count) => {
+                  const range = document.createRange()
+                  range.selectNodeContents(count)
+                  const lines = Array.from(range.getClientRects())
+                    .filter(({ width }) => width > 0)
+                    .map(({ top }) => Math.round(top))
+                  return new Set(lines).size > 1
+                }).length,
+                baselines: new Set(
+                  Array.from(
+                    histogram.querySelectorAll('.ds-hist-track'),
+                    (track) => Math.round(track.getBoundingClientRect().bottom),
+                  ),
+                ).size,
+              })),
+            )
+          expect(layouts.length).toBeGreaterThan(0)
+          expect(
+            layouts.every(
+              ({ splitCounts, baselines }) =>
+                splitCounts === 0 && baselines === 1,
+            ),
+          ).toBe(true)
         }
       }
     })
