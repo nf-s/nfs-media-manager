@@ -22,6 +22,7 @@ export function TrackSpotifyMatchAction(
         track: SearchTrack &
           Pick<TrackListItem, 'inLibrary' | 'spotifyTrackId' | 'spotifyMatch'>
         hasAlternate?: boolean
+        allowShadow?: boolean
         onMatched?: (id: string, automatic?: boolean) => void
       }
     | { suggestion: SpotifySearchSuggestion },
@@ -29,7 +30,7 @@ export function TrackSpotifyMatchAction(
   const [open, setOpen] = useState(false)
   if (
     'track' in props &&
-    (props.track.inLibrary === false ||
+    ((props.track.inLibrary === false && !props.allowShadow) ||
       props.track.spotifyTrackId ||
       props.track.spotifyMatch !== 'unmatched' ||
       props.hasAlternate)

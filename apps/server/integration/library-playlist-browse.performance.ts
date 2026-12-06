@@ -3,6 +3,7 @@ import { AlbumQuerySchema, FilmQuerySchema } from '@repo/schemas/media'
 import { SubscriptionItemQuerySchema } from '@repo/schemas/subscriptions'
 import {
   PlaylistBrowseQuerySchema,
+  PlaylistDetailQuerySchema,
   TrackQuerySchema,
 } from '@repo/schemas/tracks'
 import { createTrackPerformanceFixture } from './fixtures/track-performance'
@@ -239,6 +240,96 @@ it('bounds Playlists directory pages and counts of a library', async () => {
       expect(await countPlaylists(query)).toEqual({ totalCount: rows })
     })
   }
+})
+
+it('bounds a public playlist summary, deep detail page and listening read', async () => {
+  const { getPlaylistSummary, listPlaylistBrowsePage } =
+    await import('@/services/playlist-directory')
+  const { getPlaylistDetail } = await import('@/services/tracks')
+  const { getPlaylistListeningSeries } =
+    await import('@/services/listening-series')
+  const query = PlaylistBrowseQuerySchema.parse({ library: 'tracks' })
+  const baseline = await checkBudget(
+    'Combined directory before public snapshot',
+    48_500,
+    3,
+    () => listPlaylistBrowsePage(query),
+  )
+  const summaryBaseline = await checkBudget(
+    'Imported playlist summary before public snapshot',
+    1_000,
+    2,
+    () => getPlaylistSummary('imported-4'),
+  )
+
+  await pool.query(`
+    insert into playlist (id, name, kind, catalog_provider)
+    values ('public-snapshot', 'A synthetic public playlist', 'playlist', 'soundcharts');
+    insert into catalog_observation (
+      id, target_kind, target_id, provider, operation, subject_kind, subject_id,
+      relationship_role, position, details, observed_at
+    )
+    select 'public-entry-' || generation || '-' || position, 'playlist-entry',
+      'public-entry-' || generation || '-' || position, 'soundcharts',
+      'playlist-contents', 'playlist', 'public-snapshot', 'playlist_entry', position,
+      jsonb_build_object('version', generation::text, 'trackId',
+        case when position % 10 <> 0 then 'track-' || (1 + (position - 1) % 700) end),
+      timestamp '2026-01-01' + generation * interval '1 day'
+    from generate_series(1, 4) generation cross join generate_series(1, 3000) position;
+    insert into catalog_observation (
+      id, target_kind, target_id, provider, operation, relationship_role, details, observed_at
+    )
+    select 'public-version-' || generation, 'playlist', 'public-snapshot', 'soundcharts',
+      'playlist-contents', 'playlist_snapshot',
+      jsonb_build_object('version', generation::text, 'total', 3000, 'complete', true),
+      timestamp '2026-01-01' + generation * interval '1 day'
+    from generate_series(1, 3) generation;
+    insert into catalog_observation (id, target_kind, target_id, provider, operation, subject_kind, subject_id)
+    select 'other-public-entry-' || n, 'playlist-entry', 'other-public-entry-' || n, 'soundcharts',
+      'playlist-contents', 'playlist', 'other-public-playlist-' || (1 + n % 1000)
+    from generate_series(1, 40000) n;
+  `)
+  await pool.query('vacuum analyze catalog_observation')
+
+  await checkBudget(
+    'Combined directory with public snapshot',
+    48_500,
+    3,
+    async () => {
+      expect(await listPlaylistBrowsePage(query)).toEqual(baseline)
+    },
+  )
+  await checkBudget(
+    'Imported playlist summary with public snapshot',
+    1_000,
+    2,
+    async () => {
+      expect(await getPlaylistSummary('imported-4')).toEqual(summaryBaseline)
+    },
+  )
+  const summary = await checkBudget('Public playlist summary', 20_000, 1, () =>
+    getPlaylistSummary('public-snapshot'),
+  )
+  expect(summary).toMatchObject({
+    inLibrary: false,
+    trackCount: 3000,
+    linkedTrackCount: 2700,
+    albumCount: 630,
+  })
+  const detail = await checkBudget('Deep public playlist page', 25_000, 4, () =>
+    getPlaylistDetail(
+      'public-snapshot',
+      PlaylistDetailQuerySchema.parse({ size: 25, page: 100 }),
+    ),
+  )
+  expect(detail.items.totalCount).toBe(2700)
+  expect(detail.items.items).toHaveLength(25)
+  expect(detail.items.items[0]?.position).toBe(2751)
+  await checkBudget('Public playlist listening', 20_000, 2, async () => {
+    expect(await getPlaylistListeningSeries('public-snapshot')).toMatchObject({
+      total: 0,
+    })
+  })
 })
 
 it('bounds reads of a directory filtered by smart counts', async () => {

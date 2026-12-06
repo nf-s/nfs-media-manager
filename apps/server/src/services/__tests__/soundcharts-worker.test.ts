@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ProviderRequestError } from '@repo/media-plugin-sdk'
 import type {
   MediaPluginTestContext,
   MediaProviderPlugin,
@@ -11,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   credentialRows: [{ key: 'clientId' }, { key: 'clientSecret' }],
   request: vi.fn<MediaPluginTestContext['request']>(),
   responseId: vi.fn<() => Promise<string | undefined>>(),
+  snapshotResponses: vi.fn<() => Promise<{ id: string }[]>>(),
   getSeed: vi.fn(),
   getPlaylist: vi.fn(),
   persistSeed: vi.fn(),
@@ -23,7 +25,10 @@ vi.mock('@/lib/db', () => ({
   db: {
     select: () => ({
       from: () => ({
-        where: async () => mocks.credentialRows,
+        where: () =>
+          Object.assign(Promise.resolve(mocks.credentialRows), {
+            orderBy: mocks.snapshotResponses,
+          }),
       }),
     }),
   },
@@ -101,6 +106,7 @@ beforeEach(() => {
   mocks.env.SCRAPING_ENABLED = true
   mocks.credentialRows = [{ key: 'clientId' }, { key: 'clientSecret' }]
   mocks.getSeed.mockResolvedValue(seed)
+  mocks.snapshotResponses.mockResolvedValue([{ id: 'snapshot-response' }])
   mocks.getPlaylist.mockResolvedValue({
     playlistId: 'canonical-list',
     providerPlaylistId: playlistId,
@@ -198,4 +204,50 @@ describe('Soundcharts task worker', () => {
     })
     expect(mocks.publishSnapshot).not.toHaveBeenCalled()
   })
+
+  it.each(['embedded', 'separate', 'unavailable'])(
+    'publishes a complete snapshot with %s playlist metadata',
+    async (source) => {
+      const playlist = {
+        uuid: playlistId,
+        name: 'Example Playlist',
+        platform: 'spotify',
+      }
+      const metadata = {
+        description: 'A synthetic playlist',
+        genres: ['House'],
+      }
+      mocks.request.mockResolvedValueOnce(
+        Response.json({
+          related: {
+            playlist: { ...playlist, ...(source === 'embedded' && metadata) },
+          },
+          items: [],
+          page: { offset: 0, total: 0 },
+        }),
+      )
+      if (source === 'separate') {
+        mocks.request.mockResolvedValueOnce(
+          Response.json({ object: { ...playlist, ...metadata } }),
+        )
+        mocks.responseId.mockResolvedValueOnce('metadata-response')
+      }
+      if (source === 'unavailable')
+        mocks.request.mockRejectedValueOnce(
+          new ProviderRequestError('Fixture rate limit', 'rate-limit'),
+        )
+      const result = await runSoundchartsSnapshot(context(), { playlistId })
+      expect(result).toMatchObject({
+        outcome: 'complete',
+        persist: expect.any(Function),
+      })
+      expect(mocks.request).toHaveBeenCalledTimes(source === 'embedded' ? 1 : 2)
+      if (source !== 'embedded')
+        expect(mocks.request.mock.calls[1]?.[0]).toEqual(
+          new URL(
+            `https://customer.api.soundcharts.com/api/v2.8/playlist/${playlistId}`,
+          ),
+        )
+    },
+  )
 })

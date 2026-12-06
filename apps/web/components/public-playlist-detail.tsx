@@ -1,75 +1,299 @@
 'use client'
 
-import { BrowseSelectVisible } from './browse-selection'
-import { rowSelectionWidth } from './merge-bar'
-import { TrackSelectionBar, SelectableTrackRow } from './track-merge-bar'
-import { useLocalTrackSelection } from '@/hooks/useTrackSelection'
-
-import { useState } from 'react'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Music2 } from 'lucide-react'
+import { lazy, Suspense, useEffect, useMemo, useRef } from 'react'
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
 import {
   SoundchartsIdSchema,
   SoundchartsPlaylistSchema,
   type SoundchartsPlaylist,
+  type SoundchartsPlaylistEntry,
 } from '@repo/schemas/soundcharts'
-import { Thumb } from '@repo/ui/components/ds/artwork'
-import { DetailHeader } from '@repo/ui/components/ds/detail-header'
+import type { PlaylistBrowseItem } from '@repo/schemas/tidal'
 import { KeyValues, Section } from '@repo/ui/components/ds/facts'
-import { Notice, State } from '@repo/ui/components/ds/feedback'
-import { Button } from '@repo/ui/components/ui/button'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@repo/ui/components/ui/table'
-import {
-  EMPTY_VALUE,
-  formatCount,
-  formatDate,
-  formatItemCount,
-  formatTrackLength,
-} from '@repo/ui/lib/format'
-import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
+import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
+import { formatCount, formatDate, formatItemCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import { detailNetwork, detailRequestSignal } from '@/utils/detail-request'
 import { libraryTrackPlayable } from '@/utils/playback'
+import {
+  similarBrowseRow,
+  similarPlaybackTrack,
+} from '@/utils/similar-track-browse'
+import type { DetailMenuItem } from './action-menu'
 import { CatalogLibraryAction } from './catalog-detail'
-import { CreatorDetailState } from './creator-detail-state'
 import { useDetailView } from './detail-inspector-context'
 import { DetailLink } from './detail-link'
-import { TrackRowPlay } from './detail-play'
 import { useConfig } from './providers'
-import {
-  soundchartsPlatformLabels,
-  soundchartsPlaylistPlatform,
-} from './public-playlist-appearances'
+import { soundchartsPlaylistPlatform } from './public-playlist-appearances'
 import { ReadButton } from './read-button'
-import { useTableWidths, type TableColumn } from './secondary-table'
-import ServiceIconLinks from './service-icon-links'
 import {
   soundchartsReadKey,
   SoundchartsFetchStatus,
   useSoundchartsRead,
 } from './soundcharts-refresh'
 
-type Snapshot = NonNullable<SoundchartsPlaylist['snapshot']>
-type Receipt = Pick<Snapshot, 'jobId' | 'responseId' | 'observedAt'>
+const SimilarTrack = lazy(async () => ({
+  default: (await import('./similar-items')).SimilarTrack,
+}))
+const SimilarTrackBrowser = lazy(async () => ({
+  default: (await import('./track-browser')).SimilarTrackBrowser,
+}))
 
-const trackColumns: readonly TableColumn[] = [
-  { key: 'position', label: 'Position', width: 40 },
-  { key: 'track', label: 'Track', width: 168, fill: true },
-  { key: 'actions', label: 'Actions', width: 120, resizable: false },
-]
+export function publicPlaylistSeed(params: URLSearchParams) {
+  return SoundchartsIdSchema.safeParse(params.get('seedTrackId')).data
+}
 
+function browseItem(entry: SoundchartsPlaylistEntry): PlaylistBrowseItem {
+  const { track } = entry
+  return {
+    playlistEntryKey: entry.key,
+    title: track?.title ?? entry.title ?? 'Track unavailable',
+    artists: track?.artists.length
+      ? track.artists
+      : entry.artist
+        ? [entry.artist]
+        : [],
+    artworkUrl: track?.artworkUrl ?? entry.artworkUrl,
+    durationSec: track?.durationSec ?? entry.durationSec,
+    releaseDate: track?.releaseDate ?? null,
+    version: null,
+    code: track?.isrc ?? null,
+    matchReview: entry.matchReview,
+    track: track ?? undefined,
+    playbackSpotifyTrackId: track?.playbackSpotifyTrackId,
+    state: track?.inLibrary
+      ? 'library'
+      : track?.spotifyTrackId
+        ? 'spotify'
+        : 'unsearched',
+    library: null,
+    libraryMatch: null,
+    spotify: null,
+    genres: [],
+    genreArtist: null,
+    genreSource: null,
+    genreEvidence: null,
+  }
+}
+
+/** Only the first read can refresh a snapshot. Subsequent reads stay on its saved version. */
+export function usePublicPlaylist(id: string, enabled: boolean) {
+  const detail = useDetailView()
+  const client = useQueryClient()
+  const { apiBaseUrl } = useConfig()
+  const seed = publicPlaylistSeed(detail.params)
+  const base = `/api/v1/soundcharts/playlists/${encodeURIComponent(id)}/snapshot`
+  const path = seed
+    ? `${base}?${new URLSearchParams({ seedTrackId: seed })}`
+    : base
+  const read = useSoundchartsRead({
+    enabled,
+    path,
+    schema: SoundchartsPlaylistSchema,
+  })
+  const data = enabled ? read.query.data : undefined
+  const first = data?.snapshot
+  const version = first?.jobId
+  const previous = useRef<{ id: string; version?: string } | null>(null)
+  useEffect(() => {
+    if (!data) return
+    if (
+      version &&
+      previous.current?.id === id &&
+      previous.current.version !== version
+    ) {
+      void client.invalidateQueries({ queryKey: ['playlist', id] })
+    }
+    previous.current = { id, version }
+  }, [client, id, version, data])
+  const rest = useInfiniteQuery({
+    ...detailNetwork,
+    queryKey: [...soundchartsReadKey(apiBaseUrl, path), 'entries', version],
+    enabled: !!version && first?.nextOffset != null,
+    initialPageParam: first?.nextOffset ?? 0,
+    retry: false,
+    queryFn: async ({ pageParam, signal }) => {
+      if (!version) throw new Error('Missing snapshot version')
+      const params = new URLSearchParams({ version, offset: String(pageParam) })
+      if (seed) params.set('seedTrackId', seed)
+      const result = await fetchApiData(
+        apiBaseUrl,
+        `${base}?${params}`,
+        SoundchartsPlaylistSchema,
+        { signal: detailRequestSignal(signal) },
+      )
+      if (
+        result.snapshot?.jobId !== version ||
+        (result.snapshot.nextOffset != null &&
+          result.snapshot.nextOffset <= pageParam)
+      )
+        throw new Error('Playlist version changed')
+      return result.snapshot
+    },
+    getNextPageParam: (page) => page.nextOffset,
+  })
+  const { fetchNextPage, hasNextPage, isFetching, isError } = rest
+  useEffect(() => {
+    if (enabled && version && hasNextPage && !isFetching && !isError)
+      void fetchNextPage()
+  }, [enabled, version, hasNextPage, isFetching, isError, fetchNextPage])
+  const items = useMemo(
+    () =>
+      first
+        ? [
+            ...first.entries,
+            ...(rest.data?.pages.flatMap((page) => page.entries) ?? []),
+          ].map(browseItem)
+        : [],
+    [first, rest.data],
+  )
+  const playable = useMemo(
+    () =>
+      items.map((item) =>
+        libraryTrackPlayable(similarPlaybackTrack(similarBrowseRow(item))),
+      ),
+    [items],
+  )
+  const complete = !!first && items.length === first.total
+  const subscribers =
+    data?.source.subscriberCount ?? data?.placement?.subscriberCount
+  return {
+    data,
+    items,
+    playable,
+    stats: [
+      ...(subscribers != null
+        ? [{ label: 'subscribers', value: formatCount(subscribers) }]
+        : []),
+      ...(complete
+        ? [
+            {
+              label: 'in library',
+              value: formatCount(
+                items.filter((item) => item.track?.inLibrary).length,
+              ),
+            },
+            {
+              label: 'playable',
+              value: formatCount(playable.filter(Boolean).length),
+            },
+          ]
+        : []),
+    ],
+    status: enabled ? (
+      <SoundchartsFetchStatus read={read} label="playlist snapshot" />
+    ) : null,
+    more: rest.isError ? (
+      <Notice
+        tone="danger"
+        action={
+          <ReadButton
+            size="xs"
+            read={() =>
+              rest.isFetchNextPageError ? rest.fetchNextPage() : rest.refetch()
+            }
+          >
+            Retry
+          </ReadButton>
+        }
+      >
+        Could not load the remaining tracks.
+      </Notice>
+    ) : null,
+    loading: read.query.isPending,
+  }
+}
+
+export function PublicPlaylistTracks({
+  playlist,
+  name,
+}: {
+  playlist: ReturnType<typeof usePublicPlaylist>
+  name: string
+}) {
+  const detail = useDetailView()
+  const { items, data } = playlist
+  const snapshot = data?.snapshot
+  if (!data) return playlist.loading ? <Skeleton /> : null
+  if (!snapshot)
+    return (
+      <State title="No stored snapshot">
+        {!data.configured && 'Soundcharts is unavailable.'}
+      </State>
+    )
+  const id = data.source.playlistId
+  return (
+    <Section title="Tracks" flush>
+      <Suspense fallback={<Skeleton />}>
+        <SimilarTrackBrowser
+          playlist={{ name, href: detail.workspaceHref(detail.params) }}
+          seedId={id}
+          items={items}
+          readAt={null}
+          count={(visible) => (
+            <>
+              {visible !== snapshot.total && `${formatCount(visible)} of `}
+              {formatItemCount(snapshot.total, {
+                one: 'track',
+                other: 'tracks',
+              })}
+            </>
+          )}
+          end={null}
+        >
+          {(options) => {
+            const { detailId, track } = options.row
+            const evidence: DetailMenuItem[] = []
+            if (detailId)
+              evidence.push({
+                label: 'Appears in',
+                detail: { kind: 'track', id: detailId, tab: 'appearances' },
+              })
+            evidence.push({
+              label: 'View source',
+              detail: {
+                kind: 'job',
+                id: snapshot.jobId,
+                tab: 'data',
+                view: { jobResponse: snapshot.responseId },
+              },
+            })
+            return (
+              <SimilarTrack
+                {...options}
+                seedId={id}
+                detailId={detailId}
+                inLibrary={!!track.inLibrary}
+                libraryAction={
+                  detailId && (
+                    <CatalogLibraryAction
+                      kind="track"
+                      id={detailId}
+                      title={track.title}
+                      inLibrary={!!track.inLibrary}
+                      inline
+                    />
+                  )
+                }
+                evidence={evidence}
+              />
+            )
+          }}
+        </SimilarTrackBrowser>
+      </Suspense>
+      {playlist.more}
+    </Section>
+  )
+}
+
+type Receipt = Pick<
+  NonNullable<SoundchartsPlaylist['snapshot']>,
+  'jobId' | 'responseId' | 'observedAt'
+>
 function DateEvidence({ receipt }: { receipt: Receipt }) {
   return (
     <>
-      {formatDate(receipt.observedAt)}
-      {' · '}
+      {formatDate(receipt.observedAt)} ·{' '}
       <DetailLink
         kind="job"
         id={receipt.jobId}
@@ -82,234 +306,30 @@ function DateEvidence({ receipt }: { receipt: Receipt }) {
   )
 }
 
-function SnapshotTracks({ snapshot }: { snapshot: Snapshot }) {
-  const widths = useTableWidths('public-playlist-tracks', trackColumns)
-  const tracks = useLocalTrackSelection(
-    JSON.stringify([snapshot.jobId, snapshot.entries[0]?.position]),
-    snapshot.entries.map((entry) => entry.track?.id),
-  )
-  const layout = widths.layout([
-    rowSelectionWidth,
-    ...trackColumns.map(({ key }) => key),
-  ])
-  const matched = new Set(snapshot.seedPositions)
-  if (!snapshot.entries.length)
-    return <State title="No tracks in this snapshot" />
-  return (
-    <>
-      <Table rows="two" aria-label="Tracks in source order" {...layout.table}>
-        {layout.colgroup}
-        <TableHeader>
-          <TableRow>
-            <TableHead sticky={0}>
-              <BrowseSelectVisible selection={tracks.selection} />
-            </TableHead>
-            <TableHead
-              align="end"
-              resizer={widths.resizer('position')}
-              aria-label="Position"
-            >
-              #
-            </TableHead>
-            <TableHead resizer={widths.resizer('track')}>Track</TableHead>
-            <TableHead align="end">Actions</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {snapshot.entries.map(({ track, title, artist, position }) => {
-            const match = matched.has(position)
-            const name = track?.title ?? title ?? 'Track unavailable'
-            const by = [
-              match && 'Matched track',
-              track?.artists.join(', ') || artist,
-              track?.durationSec != null &&
-                formatTrackLength(track.durationSec * 1000),
-              !track && title && 'Track unavailable',
-            ]
-              .filter(Boolean)
-              .join(' · ')
-            const identity = (
-              <>
-                <Thumb size={24}>
-                  {track?.artworkUrl ? (
-                    <img
-                      className="ds-artimg"
-                      src={track.artworkUrl}
-                      alt=""
-                      loading="lazy"
-                    />
-                  ) : (
-                    <Music2 className="ds-i" aria-hidden="true" />
-                  )}
-                </Thumb>
-                <span className="ds-cell-two">
-                  <span className="ds-cell-title" title={name}>
-                    {name}
-                  </span>
-                  <span className="ds-cell-sub ds-truncate" title={by}>
-                    {by}
-                  </span>
-                </span>
-              </>
-            )
-            const add = track && (
-              <CatalogLibraryAction
-                kind="track"
-                id={track.id}
-                title={track.title}
-                inLibrary={track.inLibrary}
-                inline
-              />
-            )
-            return (
-              <SelectableTrackRow
-                key={position}
-                tracks={tracks}
-                id={track?.id}
-                title={name}
-                highlighted={match}
-              >
-                <TableCell align="end" className="ds-num ds-muted">
-                  {formatCount(position)}
-                </TableCell>
-                <TableCell>
-                  {track ? (
-                    <DetailLink
-                      kind="track"
-                      id={track.id}
-                      className="ds-cell-id"
-                    >
-                      {identity}
-                    </DetailLink>
-                  ) : (
-                    <span className="ds-cell-id">{identity}</span>
-                  )}
-                </TableCell>
-                <TableCell align="end">
-                  {track && libraryTrackPlayable(track) ? (
-                    <TrackRowPlay track={track} more={add} />
-                  ) : (
-                    add
-                  )}
-                </TableCell>
-              </SelectableTrackRow>
-            )
-          })}
-        </TableBody>
-      </Table>
-      <TrackSelectionBar selection={tracks.selection} />
-    </>
-  )
-}
-
-function SnapshotPages({
-  snapshot,
-  path,
-}: {
-  snapshot: Snapshot
-  path: string
-}) {
-  const { apiBaseUrl } = useConfig()
-  const [pages, setPages] = useState([0])
-  const offset = pages.at(-1) ?? 0
-  const params = new URLSearchParams({
-    offset: String(offset),
-    version: snapshot.jobId,
-  })
-  const pagePath = `${path}${path.includes('?') ? '&' : '?'}${params}`
-  const page = useQuery({
-    ...detailNetwork,
-    queryKey: soundchartsReadKey(apiBaseUrl, pagePath),
-    enabled: offset > 0,
-    placeholderData: keepPreviousData,
-    retry: false,
-    queryFn: ({ signal }) =>
-      fetchApiData(apiBaseUrl, pagePath, SoundchartsPlaylistSchema, {
-        signal: detailRequestSignal(signal),
-      }),
-  })
-  const shown = offset === 0 ? snapshot : (page.data?.snapshot ?? snapshot)
-  const loading = offset > 0 && page.isFetching
-  const failed =
-    offset > 0 && (page.isError || (page.isSuccess && !page.data.snapshot))
-  const next = shown.nextOffset
-  return (
-    <div aria-busy={loading || undefined}>
-      {failed && (
-        <Notice
-          tone="danger"
-          action={
-            <ReadButton size="xs" read={page.refetch}>
-              Retry
-            </ReadButton>
-          }
-        >
-          Could not read this page of the playlist snapshot.
-        </Notice>
-      )}
-      <SnapshotTracks snapshot={shown} />
-      {(offset > 0 || shown.nextOffset !== null) && (
-        <div className="data-picker" aria-label="Playlist track pages">
-          <Button
-            size="xs"
-            disabled={offset === 0}
-            onClick={() => setPages((current) => current.slice(0, -1))}
-          >
-            Previous page
-          </Button>
-          <span className="ds-muted">Page {pages.length}</span>
-          <Button
-            size="xs"
-            disabled={loading || failed || next === null || next <= offset}
-            onClick={() => {
-              if (next !== null)
-                setPages((current) =>
-                  (current.at(-1) ?? 0) < next ? [...current, next] : current,
-                )
-            }}
-          >
-            Next page
-          </Button>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function SourceDetails({
-  data,
-  seedTrackId,
-}: {
-  data: SoundchartsPlaylist
-  seedTrackId?: string
-}) {
+export function PublicPlaylistSources({ data }: { data: SoundchartsPlaylist }) {
   const { source, snapshot, placement } = data
-  const matchedTrack = snapshot?.entries.find((entry) =>
-    snapshot.seedPositions.includes(entry.position),
-  )?.track
-  const placementPosition =
-    placement?.position == null
-      ? EMPTY_VALUE
-      : [
-          formatCount(placement.position),
-          placement.reportedCount !== null
-            ? formatCount(placement.reportedCount)
-            : null,
-        ]
-          .filter(Boolean)
-          .join(' of ')
+  const subscribers = source.subscriberCount ?? placement?.subscriberCount
+  const facts = [
+    [
+      'Platform',
+      soundchartsPlaylistPlatform(source.platform, source.storefront),
+    ],
+    ['Curator', source.curator],
+    ['Type', source.playlistType],
+    ['Country', source.countryCode],
+    ['Last checked', source.lastCrawledAt && formatDate(source.lastCrawledAt)],
+    ['Subscribers', subscribers != null ? formatCount(subscribers) : null],
+    ['Genres', source.genres?.join(', ')],
+    ['Entered', placement?.enteredAt && formatDate(placement.enteredAt)],
+    ['Exited', placement?.exitedAt && formatDate(placement.exitedAt)],
+  ]
   return (
-    <Section title="Source details">
+    <Section title="Soundcharts">
       <KeyValues
         items={[
-          {
-            label: 'Platform',
-            value: soundchartsPlaylistPlatform(
-              source.platform,
-              source.storefront,
-            ),
-          },
-          { label: 'Curator', value: source.curator ?? EMPTY_VALUE },
+          ...facts.flatMap(([label, value]) =>
+            label && value ? [{ label, value }] : [],
+          ),
           ...(snapshot
             ? [
                 {
@@ -318,126 +338,24 @@ function SourceDetails({
                 },
               ]
             : []),
-          ...(matchedTrack
+          ...(source.metadataReceipt
             ? [
                 {
-                  label: 'Matched track',
-                  value: (
-                    <DetailLink
-                      kind="track"
-                      id={matchedTrack.id}
-                      tab="appearances"
-                    >
-                      {matchedTrack.title}
-                    </DetailLink>
-                  ),
-                },
-              ]
-            : []),
-          ...(seedTrackId && snapshot
-            ? [
-                {
-                  label: 'Playlist position',
-                  value: snapshot.seedPositions.length
-                    ? `${snapshot.seedPositions.map((position) => formatCount(position)).join(', ')} of ${formatCount(snapshot.total)}`
-                    : 'Unverified in this snapshot',
+                  label: 'Metadata',
+                  value: <DateEvidence receipt={source.metadataReceipt} />,
                 },
               ]
             : []),
           ...(placement
             ? [
                 {
-                  label: 'Reported position',
-                  value: (
-                    <>
-                      {placementPosition}
-                      {' · '}
-                      <DateEvidence receipt={placement} />
-                    </>
-                  ),
+                  label: 'Placement',
+                  value: <DateEvidence receipt={placement} />,
                 },
               ]
             : []),
-          { label: 'Data source', value: 'Soundcharts' },
         ]}
       />
     </Section>
-  )
-}
-
-export function publicPlaylistSeed(params: URLSearchParams) {
-  const seed = SoundchartsIdSchema.safeParse(params.get('seedTrackId'))
-  return seed.success ? seed.data : undefined
-}
-
-export function PublicPlaylistDetail({ id }: { id: string }) {
-  const detail = useDetailView()
-  const seedTrackId = publicPlaylistSeed(detail.params)
-  const snapshotPath = `/api/v1/soundcharts/playlists/${encodeURIComponent(id)}/snapshot`
-  const path = seedTrackId
-    ? `${snapshotPath}?${new URLSearchParams({ seedTrackId })}`
-    : snapshotPath
-  const read = useSoundchartsRead({
-    path,
-    schema: SoundchartsPlaylistSchema,
-  })
-  const { data, isPending, refetch } = read.query
-  usePlaceholderCrumb({ title: data?.source.name ?? '' })
-  if (!data)
-    return isPending ? (
-      <CreatorDetailState pending retry={refetch} subject="public playlist" />
-    ) : (
-      <SoundchartsFetchStatus read={read} label="public playlist" />
-    )
-  const { source, snapshot } = data
-  return (
-    <article className="dtl-detail">
-      <DetailHeader
-        kind="Public playlist"
-        title={source.name}
-        links={
-          source.sourceUrl && (
-            <ServiceIconLinks
-              itemTitle={source.name}
-              links={[
-                {
-                  provider: source.platform,
-                  label: soundchartsPlatformLabels[source.platform],
-                  url: source.sourceUrl,
-                },
-              ]}
-            />
-          )
-        }
-        by={[
-          source.curator,
-          soundchartsPlaylistPlatform(source.platform, source.storefront),
-        ]
-          .filter(Boolean)
-          .join(' · ')}
-        facts={
-          snapshot
-            ? [
-                formatDate(snapshot.observedAt),
-                formatItemCount(snapshot.total, {
-                  one: 'track',
-                  other: 'tracks',
-                }),
-              ]
-            : []
-        }
-      />
-      <SoundchartsFetchStatus read={read} label="playlist snapshot" />
-      <Section title="Tracks" flush>
-        {snapshot ? (
-          <SnapshotPages key={snapshot.jobId} path={path} snapshot={snapshot} />
-        ) : (
-          <State title="No stored snapshot">
-            {!data.configured && 'Soundcharts is unavailable.'}
-          </State>
-        )}
-      </Section>
-      <SourceDetails data={data} seedTrackId={seedTrackId} />
-    </article>
   )
 }

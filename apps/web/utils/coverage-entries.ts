@@ -91,8 +91,10 @@ export function artistGapHref(
   provider: string,
   gap: CoverageGap,
   olderThanDays: number,
+  publicSource = false,
 ) {
   const params = new URLSearchParams({
+    ...(publicSource ? { libraryScope: 'all' } : {}),
     playlistIds: JSON.stringify([playlistId]),
     freshness: JSON.stringify(artistGapFreshness(provider, gap, olderThanDays)),
   })

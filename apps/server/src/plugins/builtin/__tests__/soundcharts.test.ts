@@ -192,7 +192,21 @@ describe('Soundcharts catalogue', () => {
   it('reads one page per platform and keeps the provider date and exact storefront', async () => {
     const request = respond({
       related: track,
-      items: [{ playlist, position: 2, positionDate: date }],
+      items: [
+        {
+          playlist: {
+            ...playlist,
+            latestSubscriberCount: 0,
+            latestCrawlDate: date,
+            type: 'curators_listeners',
+          },
+          position: 2,
+          positionDate: date,
+          peakPosition: 1,
+          peakPositionDate: date,
+          entryDate: date,
+        },
+      ],
       page: { offset: 40, limit: 20, total: 41 },
     })
     const spotify = await fetchSoundchartsPlacements(
@@ -212,6 +226,12 @@ describe('Soundcharts catalogue', () => {
           territory: null,
           reportedPosition: 2,
           reportedTrackCount: 4,
+          subscriberCount: 0,
+          playlistType: 'curators_listeners',
+          lastCrawledAt: new Date(date).toISOString(),
+          peakPosition: 1,
+          peakPositionAt: new Date(date).toISOString(),
+          enteredAt: new Date(date).toISOString(),
           sourceObservedAt: new Date(date),
         },
       ],
@@ -301,7 +321,15 @@ describe('Soundcharts catalogue', () => {
 
   it('keeps ordered repeats and unresolved entries and uses the snapshot count', async () => {
     const request = respond({
-      related: { playlist, date },
+      related: {
+        playlist: {
+          ...playlist,
+          description: 'Synthetic playlist description',
+          genres: ['House'],
+          latestSubscriberCount: 25,
+        },
+        date,
+      },
       items: [
         { position: 3, song: track },
         { position: 1, song: track },
@@ -320,6 +348,11 @@ describe('Soundcharts catalogue', () => {
     )
     expect(snapshot).toMatchObject({
       sourceObservedAt: new Date(date),
+      playlistMetadata: {
+        description: 'Synthetic playlist description',
+        genres: ['House'],
+        subscriberCount: 25,
+      },
       entries: [
         { position: 1, recordingId },
         { position: 2, recordingId: null, title: 'Unidentified entry' },

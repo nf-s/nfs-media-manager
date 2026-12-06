@@ -466,7 +466,13 @@ export type SimilarMatchCandidate = z.infer<typeof SimilarMatchCandidateSchema>
 export const SimilarMatchReviewSchema = z.object({
   candidates: z.array(SimilarMatchCandidateSchema),
   targetId: trackId,
-  basis: z.enum(['tidal-id', 'isrc', 'lastfm-scrobble', 'track-name']),
+  basis: z.enum([
+    'tidal-id',
+    'isrc',
+    'lastfm-scrobble',
+    'track-name',
+    'version-group',
+  ]),
   value: z.string().min(1),
   decision: z
     .object({
@@ -479,8 +485,15 @@ export const SimilarMatchReviewSchema = z.object({
 })
 export type SimilarMatchReview = z.infer<typeof SimilarMatchReviewSchema>
 
+export const SimilarMatchSourceSchema = z.enum([
+  'tidal',
+  'lastfm',
+  'soundcharts',
+])
+export type SimilarMatchSource = z.infer<typeof SimilarMatchSourceSchema>
+
 const similarMatchIdentity = z.object({
-  source: z.enum(['tidal', 'lastfm']),
+  source: SimilarMatchSourceSchema,
   key: z
     .string()
     .min(1)
@@ -806,13 +819,22 @@ export type LastfmSimilarSpotifyMatchInput = z.infer<
 /** Either source's suggestion as the Similar tab lists it. */
 export type SimilarItem = TidalSimilarItem | LastfmSimilarItem
 
+/** A snapshot uses the same recording data but has its own occurrence identity. */
+export type PlaylistBrowseItem = Omit<TidalSimilarItem, 'tidalId' | 'url'> & {
+  playlistEntryKey: string
+  playbackSpotifyTrackId?: string
+  artworkUrl: string | null
+}
+export type BrowsableTrackItem = SimilarItem | PlaylistBrowseItem
+
 export function isLastfmSimilarItem(
-  item: SimilarItem,
+  item: BrowsableTrackItem,
 ): item is LastfmSimilarItem {
   return 'lastfmPath' in item
 }
 
 /** The key of a suggestion within its list. */
-export function similarItemKey(item: SimilarItem): string {
+export function similarItemKey(item: BrowsableTrackItem): string {
+  if ('playlistEntryKey' in item) return item.playlistEntryKey
   return isLastfmSimilarItem(item) ? item.lastfmPath : item.tidalId
 }

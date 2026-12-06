@@ -20,10 +20,14 @@ const source = {
   storefront: null,
   curator: 'Fixture Curator',
   artworkUrl: null,
-  sourceUrl: null,
+  sourceUrl: 'https://open.spotify.com/playlist/' + 'A'.repeat(22),
+  description: 'Fixture playlist description',
+  subscriberCount: 1247,
+  genres: ['Electronic', 'House'],
 }
 const placement = {
   ...source,
+  subscriberCount: 0,
   position: 1,
   reportedCount: 6,
   observedAt: '2026-11-24T12:00:00.000Z',
@@ -41,6 +45,12 @@ const seedTrack = {
   inLibrary: true,
   durationSec: 250,
 }
+const entryFields = (position: number) => ({
+  key: 'fixture-entry-' + position,
+  recordingId: null,
+  artworkUrl: null,
+  durationSec: null,
+})
 const snapshot = {
   observedAt,
   jobId: snapshotJobId,
@@ -69,8 +79,37 @@ const snapshot = {
       track: null,
     },
     { position: 4, title: null, artist: null, track: seedTrack },
-  ],
+  ].map((entry) => ({ ...entryFields(entry.position), ...entry })),
 }
+
+test.beforeEach(async ({ page }) => {
+  await page.route(`**/api/v1/playlists/${playlistId}?*`, (route) =>
+    ok(route, {
+      id: playlistId,
+      name: source.name,
+      inLibrary: false,
+      ownerName: source.curator,
+      source: null,
+      spotifyUrl: source.sourceUrl,
+      description: null,
+      artworkUrl: null,
+      importedAt: null,
+      trackCount: 4,
+      linkedTrackCount: 0,
+      albumCount: 0,
+      durationSec: 0,
+      publicSnapshot: true,
+      items: { page: 1, size: 1, totalCount: 4, pageCount: 4, items: [] },
+    }),
+  )
+  await page.route(`**/api/v1/playlists/${playlistId}/coverage**`, (route) =>
+    ok(route, {
+      total: route.request().url().endsWith('/artists') ? 3 : 2,
+      olderThanDays: 180,
+      providers: [],
+    }),
+  )
+})
 
 function ok(route: Route, data: unknown) {
   return route.fulfill({ json: { statusCode: 200, message: 'OK', data } })
@@ -298,6 +337,12 @@ test('opens the exact public snapshot and retains the track through inspector an
   await expect(
     page.getByRole('link', { name: 'Fixture Apple Playlist' }),
   ).toBeVisible()
+  await expect(page.getByText(/0 subscribers/).first()).toBeVisible()
+  await expect(
+    page.getByRole('link', {
+      name: 'Open on Spotify: Fixture Public Playlist (opens in a new tab)',
+    }),
+  ).toHaveAttribute('href', source.sourceUrl)
   expect(placementRequests.refreshes).toEqual([])
   await overviewLink.click()
   await expect(page.getByRole('tab', { name: 'Appears in' })).toHaveAttribute(
@@ -313,25 +358,32 @@ test('opens the exact public snapshot and retains the track through inspector an
   await expect(playlist.locator('xpath=../..')).toContainText('#1 of 6')
   await page.getByRole('button', { name: 'More Spotify playlists' }).click()
   await expect(
-    page.getByRole('link', { name: 'More Fixture Playlists' }),
+    page.getByRole('link', { name: 'More Fixture Playlists', exact: true }),
   ).toBeVisible()
   await playlist.click()
 
   const inspector = page.getByRole('complementary', {
     name: 'Public playlist details',
   })
-  const tracks = inspector.getByRole('table', {
-    name: 'Tracks in source order',
-  })
-  await expect(tracks.locator('tbody tr td:nth-child(2)')).toHaveText([
-    '1',
-    '2',
-    '3',
-    '4',
-  ])
+  const tracks = inspector.getByRole('table', { name: 'Tracks', exact: true })
   await expect(
-    tracks.locator('tr[aria-selected="true"] td:nth-child(2)'),
-  ).toHaveText(['2', '4'])
+    inspector.getByText('Fixture playlist description'),
+  ).toBeVisible()
+  await expect(inspector.getByText(/^position$/i)).toHaveCount(0)
+  await expect(tracks.getByRole('columnheader')).toHaveText([
+    '',
+    'Title',
+    'Artists',
+    'Album',
+    'Playlists',
+    'Tags',
+    'Duration',
+    'Scrobbles',
+  ])
+  await expect(tracks.locator('tbody tr')).toHaveCount(4)
+  await expect(
+    tracks.getByText('Fixture Seed Track', { exact: true }),
+  ).toHaveCount(2)
   await expect(tracks.getByText('Fixture Unresolved Recording')).toBeVisible()
   await expect(
     tracks
@@ -342,20 +394,25 @@ test('opens the exact public snapshot and retains the track through inspector an
   await expect(
     inspector.getByRole('button', { name: '2 selected', exact: true }),
   ).toBeVisible()
+  await inspector
+    .getByRole('button', { name: 'Add to playlist', exact: true })
+    .click()
+  const picker = page.getByRole('dialog', { name: 'Add to playlist' })
+  await expect(picker.getByLabel('Destination playlist')).toBeVisible()
+  await picker.getByRole('button', { name: 'Close' }).click()
   await inspector.getByRole('button', { name: 'Clear selection' }).click()
-  await expect(
-    tracks
-      .getByRole('row', { name: /Fixture Unresolved Recording/ })
-      .getByRole('button'),
-  ).toHaveCount(0)
-  await expect(inspector.getByText('2, 4 of 4')).toBeVisible()
-  await expect(inspector.getByText('2026-11-27', { exact: true })).toBeVisible()
+  await inspector.getByRole('tab', { name: 'Coverage' }).click()
+  await expect(inspector.getByText(/2 library albums/)).toBeVisible()
+  await inspector.getByText('Artists', { exact: true }).last().click()
+  await expect(inspector.getByText(/3 artists/)).toBeVisible()
+  await inspector.getByRole('tab', { name: 'Sources' }).click()
   await expect(
     inspector.getByRole('link', { name: 'Open response' }),
   ).toHaveCount(2)
   await expect(
     inspector.getByRole('link', { name: 'Open response' }).first(),
   ).toHaveAttribute('href', /fixture-snapshot-response/)
+  await inspector.getByRole('tab', { name: 'Overview' }).click()
   const shadow = tracks.getByRole('row', { name: /Fixture Discovered Track/ })
   await shadow.hover()
   await shadow
@@ -381,16 +438,20 @@ test('opens the exact public snapshot and retains the track through inspector an
   ).toBeVisible()
   expect(promotions).toBe(1)
 
-  const openPage = inspector.getByRole('link', { name: 'Open page' })
+  const openPage = inspector.locator('a.dtl-bar-open')
   await expect(openPage).toHaveAttribute(
     'href',
-    `/playlists/public/${playlistId}?seedTrackId=${seedId}`,
+    /playlists\/public\/fixture-public-playlist\?seedTrackId=/,
   )
-  await openPage.click()
-  await expect(page).toHaveURL(
-    `${webOrigin}/playlists/public/${playlistId}?seedTrackId=${seedId}`,
-  )
-  await expect(page.getByText('2, 4 of 4')).toBeVisible()
+  if (await openPage.isVisible()) await openPage.click()
+  else {
+    await inspector
+      .getByRole('button', { name: 'More actions', exact: true })
+      .first()
+      .click()
+    await inspector.getByRole('menuitem', { name: 'Open page' }).click()
+  }
+  await expect(page.getByText('Fixture playlist description')).toBeVisible()
   await page.getByRole('link', { name: 'Back to appearances' }).click()
   await expect(page).toHaveURL(`${webOrigin}${trackPage}?tab=appearances`)
   await expect(
@@ -448,7 +509,7 @@ test('keeps the last complete snapshot visible across a failed refresh and retri
     },
   )
   await page.goto(`/playlists/public/${playlistId}?seedTrackId=${seedId}`)
-  const table = page.getByRole('table', { name: 'Tracks in source order' })
+  const table = page.getByRole('table', { name: 'Tracks', exact: true })
   try {
     await expect(table).toBeVisible()
     await expect(
@@ -471,15 +532,16 @@ test('keeps the last complete snapshot visible across a failed refresh and retri
   await expect(table.getByText('Fixture Unresolved Recording')).toBeVisible()
   expect(updates).toEqual(['automatic'])
   await page.getByRole('button', { name: 'Retry', exact: true }).click()
-  await expect(page.getByText('2026-11-29', { exact: true })).toBeVisible()
+  await expect(page.getByText(/Updated 2026-11-29/)).toBeVisible()
   expect(updates).toEqual(['automatic', 'true'])
   expect(reads).toBe(2)
 })
 
-test('pages through one complete version and retains the seed positions for the whole list', async ({
+test('shows one continuous version with no playlist paging controls', async ({
   page,
 }) => {
   const first = Array.from({ length: 100 }, (_, index) => ({
+    ...entryFields(index + 1),
     position: index + 1,
     title: `Fixture Recording ${index + 1}`,
     artist: 'Fixture Artist',
@@ -512,7 +574,15 @@ test('pages through one complete version and retains the seed positions for the 
             seedPositions: [101],
             nextOffset: next ? null : 100,
             entries: next
-              ? [{ position: 101, title: null, artist: null, track: seedTrack }]
+              ? [
+                  {
+                    ...entryFields(101),
+                    position: 101,
+                    title: null,
+                    artist: null,
+                    track: seedTrack,
+                  },
+                ]
               : first,
           },
         }),
@@ -520,19 +590,13 @@ test('pages through one complete version and retains the seed positions for the 
     },
   )
   await page.goto(`/playlists/public/${playlistId}?seedTrackId=${seedId}`)
-  await expect(page.getByText('101 of 101')).toBeVisible()
-  expect(nextPageRequested).toBe(false)
-  await page.getByRole('button', { name: 'Next page' }).click()
-  const tracks = page.getByRole('table', { name: 'Tracks in source order' })
-  await expect(
-    tracks.locator('tr[aria-selected="true"] td:nth-child(2)'),
-  ).toHaveText('101')
+  const tracks = page.getByRole('table', { name: 'Tracks', exact: true })
+  await expect(tracks.getByText('Fixture Seed Track')).toBeVisible()
   expect(nextPageRequested).toBe(true)
-  await expect(page.getByText('101 of 101')).toBeVisible()
-  await page.getByRole('button', { name: 'Previous page' }).click()
+  await expect(tracks.locator('tbody tr')).toHaveCount(101)
   await expect(
-    tracks.getByText('Fixture Recording 100', { exact: true }),
-  ).toBeVisible()
+    page.getByRole('button', { name: /^(Previous|Next) page$/ }),
+  ).toHaveCount(0)
 })
 
 test('reads the saved public playlist and its response from the preview catalogue', async ({
@@ -549,17 +613,15 @@ test('reads the saved public playlist and its response from the preview catalogu
   const inspector = page.getByRole('complementary', {
     name: 'Public playlist details',
   })
-  const table = inspector.getByRole('table', { name: 'Tracks in source order' })
-  await expect(
-    table.locator('tr[aria-selected="true"] td:nth-child(2)'),
-  ).toHaveText(['1', '3'])
+  const table = inspector.getByRole('table', { name: 'Tracks', exact: true })
+  await expect(table.locator('tbody tr')).toHaveCount(4)
   await expect(table.getByText('Unidentified recording')).toBeVisible()
   await expect(
     table.getByRole('link', { name: /^Harbour Signal/ }),
   ).toBeVisible()
-  await expect(inspector.getByText('1, 3 of 4')).toBeVisible()
+  await inspector.getByRole('tab', { name: 'Sources' }).click()
 
-  const openPage = inspector.getByRole('link', { name: 'Open page' })
+  const openPage = inspector.locator('a.dtl-bar-open')
   const href = await openPage.getAttribute('href')
   expect(href).toMatch(/^\/playlists\/public\/[^/]+\?seedTrackId=/)
   const canonical = new URL(href ?? '', webOrigin)
@@ -597,16 +659,15 @@ test('reads the saved public playlist and its response from the preview catalogu
   await job.getByText('Raw JSON', { exact: true }).click()
   await expect(job.locator('pre')).toContainText('Unidentified recording')
   await job.getByRole('button', { name: 'Back', exact: true }).click()
-  await expect(
-    table.locator('tr[aria-selected="true"] td:nth-child(2)'),
-  ).toHaveText(['1', '3'])
+  await inspector.getByRole('tab', { name: 'Overview' }).click()
+  await expect(table.locator('tbody tr')).toHaveCount(4)
   await page.goto(canonical.pathname.replace('/public/', '/'))
   await expect(
     page.getByRole('heading', { name: 'Night Transit', exact: true }),
   ).toBeVisible()
   await expect(
     page
-      .getByRole('table', { name: 'Tracks in source order' })
+      .getByRole('table', { name: 'Tracks', exact: true })
       .getByText('Unidentified recording'),
   ).toBeVisible()
 })

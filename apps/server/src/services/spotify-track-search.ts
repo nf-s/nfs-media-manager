@@ -208,12 +208,20 @@ async function trackSearchTargets(
   database: Pick<typeof db, 'select'>,
   trackIds: string[],
 ) {
+  const artists = spotifySearchArtistNames(sql`${mediaItem.id}`)
   const tracks = await database
     .select({
       trackId: mediaItem.id,
       title: mediaItem.title,
       sourceLabel: mediaItem.sourceLabel,
-      artists: spotifySearchArtistNames(sql`${mediaItem.id}`),
+      artists: sql<string[]>`case
+        when ${mediaItem.sourceLabel} = 'soundcharts' and cardinality(${artists}) = 0
+        then array(select trim(o.details->>'artist') from catalog_observation o
+          where o.media_item_id = ${mediaItem.id} and o.target_kind = 'track'
+            and o.provider = 'soundcharts' and o.operation = 'playlist-contents'
+            and nullif(trim(o.details->>'artist'), '') is not null
+          order by o.observed_at desc, o.id desc limit 1)
+        else ${artists} end`,
       durationSec: libraryTrack.durationSec,
     })
     .from(mediaItem)
@@ -232,6 +240,7 @@ async function trackSearchTargets(
         : undefined
     return {
       trackId: track.trackId,
+      source: track.sourceLabel,
       trackTitle: track.title.trim(),
       trackArtists: track.artists,
       durationSec: track.durationSec,
@@ -495,7 +504,10 @@ function sameSearchTarget(
   return (
     target !== undefined &&
     albumNameKey(target.trackTitle) === albumNameKey(saved.trackTitle) &&
-    sameSpotifySearchArtists(target.trackArtists, saved.trackArtists)
+    (sameSpotifySearchArtists(target.trackArtists, saved.trackArtists) ||
+      (target.source === 'soundcharts' &&
+        !target.trackArtists.length &&
+        !saved.trackArtists.length))
   )
 }
 

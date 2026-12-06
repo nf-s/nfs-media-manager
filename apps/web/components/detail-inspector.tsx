@@ -24,7 +24,6 @@ import {
 import MediaDetail from './media-detail'
 import TrackDetail from './track-detail'
 import PlaylistDetail from './playlist-detail'
-import { PublicPlaylistDetail } from './public-playlist-detail'
 import { LibraryPlaylistDetail } from './library-playlist-detail'
 import { CollectionEntries } from './collection-detail'
 import { MusicBrainzSeriesAlbumDetail } from './musicbrainz-series-album-detail'
@@ -376,7 +375,11 @@ function InspectorContent({
       ) : target.kind === 'playlist' ? (
         <PlaylistInspectorContent id={target.id} {...options.playlist} />
       ) : target.kind === 'public-playlist' ? (
-        <PublicPlaylistDetail id={target.id} />
+        <PlaylistInspectorContent
+          id={target.id}
+          publicSource
+          {...options.playlist}
+        />
       ) : target.kind === 'library-playlist' ? (
         <LibraryPlaylistDetail id={target.id} />
       ) : target.kind === 'collection' ? (
@@ -444,9 +447,10 @@ function SpotifySearchReferenceDetail({ target }: { target: DetailEntry }) {
 }
 
 export function PlaylistInspectorContent({
+  publicSource,
   id,
   filterTracks,
-}: { id: string } & InspectorOptions['playlist']) {
+}: { id: string; publicSource?: boolean } & InspectorOptions['playlist']) {
   const detail = useDetailView()
   function onTabChange(tab: PlaylistTab) {
     const params = new URLSearchParams(detail.params)
@@ -456,6 +460,7 @@ export function PlaylistInspectorContent({
   }
   return (
     <PlaylistDetail
+      publicSource={publicSource}
       id={id}
       tab={parsePlaylistTab(detail.params.get('tab'))}
       onTabChange={onTabChange}

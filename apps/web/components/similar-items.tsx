@@ -1,5 +1,6 @@
 'use client'
 
+import { invalidatePublicPlaylistRows } from '@/utils/library-playlists'
 import { ReadButton } from '@/components/read-button'
 import { useRouter } from 'next/navigation'
 import {
@@ -99,6 +100,8 @@ import {
   type SimilarTrackRowOptions,
 } from './track-browser'
 import { rowSelectionWidth } from './merge-bar'
+import { DestinationDialog } from './browse-add-to-playlist'
+import { useReportResult } from './result-line'
 import { TrackSpotifyMatchAction } from './track-spotify-match-action'
 import type { SpotifySearchSuggestion } from './spotify-track-search'
 import { useNestedMediaView } from './nested-media-view'
@@ -646,7 +649,7 @@ export function useSimilarTrackOverviewMatch(trackId: string) {
     : null
 }
 
-function SimilarTrack({
+export function SimilarTrack({
   seedId,
   row,
   view,
@@ -676,6 +679,10 @@ function SimilarTrack({
   spotifySearch?: SpotifySearchSuggestion
 }) {
   const { item } = row
+  const playlistEntry = 'playlistEntryKey' in item
+  const [choosing, setChoosing] = useState(false)
+  const report = useReportResult()
+  const client = useQueryClient()
   const lastfm = isLastfmSimilarItem(item)
   const stored = item.track
   const track = {
@@ -704,8 +711,17 @@ function SimilarTrack({
   )
   const useLibrarySpotifySearch = !lastfm || !hasUnresolvedSimilarMatches(item)
   const matchAction =
-    inLibrary && detailId && useLibrarySpotifySearch ? (
+    (inLibrary || playlistEntry) &&
+    detailId &&
+    useLibrarySpotifySearch &&
+    !(playlistEntry && playable) ? (
       <TrackSpotifyMatchAction
+        allowShadow={playlistEntry}
+        onMatched={
+          playlistEntry
+            ? () => void invalidatePublicPlaylistRows(client, seedId)
+            : undefined
+        }
         track={{
           ...track,
           id: detailId,
@@ -747,15 +763,19 @@ function SimilarTrack({
     })
   }
   const genres = similarGenres(item)
-  const genreSource = similarGenreLink(item)
+  const genreSource = playlistEntry ? undefined : similarGenreLink(item)
   if (genres.length && genreSource)
     menuItems.push({ label: 'Genre source', detail: genreSource })
   menuItems.push(...evidence)
   const links = serviceLinks([
     ...trackServiceLinks(track, stored?.lastfmSource),
-    lastfm
-      ? { provider: 'lastfm', label: 'Last.fm', url: item.url }
-      : { provider: 'tidal', label: 'TIDAL', url: item.url },
+    ...(playlistEntry
+      ? []
+      : [
+          lastfm
+            ? { provider: 'lastfm', label: 'Last.fm', url: item.url }
+            : { provider: 'tidal', label: 'TIDAL', url: item.url },
+        ]),
   ])
   for (const link of links) {
     menuItems.push({
@@ -765,9 +785,12 @@ function SimilarTrack({
     })
   }
   const more =
-    inLibrary && detailId ? (
+    (inLibrary || playlistEntry) && detailId ? (
       <ItemMore
         library="tracks"
+        chooseLibraryPlaylist={
+          playlistEntry ? () => setChoosing(true) : undefined
+        }
         item={{ id: detailId, title }}
         detailView={track.detailView}
         extraItems={menuItems}
@@ -786,6 +809,19 @@ function SimilarTrack({
       )}
       {matchAction}
       {libraryAction}
+      {choosing && detailId && (
+        <DestinationDialog
+          selection={{
+            identity: detailId,
+            count: 1,
+            resolve: async () => [detailId],
+            complete: (receipt) => report({ text: receipt.message }),
+          }}
+          library="tracks"
+          onClose={() => setChoosing(false)}
+          outsideAction={libraryAction}
+        />
+      )}
       {(view === 'list' ||
         (view === 'table' &&
           !columns.some((field) => field.key === 'artist'))) &&
@@ -806,15 +842,16 @@ function SimilarTrack({
       fallbackHref={(value) => filterHref({ field: 'artist', value })}
     />
   )
-  const tags = genres.length ? (
-    <SimilarGenres item={item} title={title} limit={2} />
-  ) : (
-    <TrackBrowseTags
-      track={row.track}
-      onFilter={onFilter}
-      filterHref={filterHref}
-    />
-  )
+  const tags =
+    !playlistEntry && genres.length ? (
+      <SimilarGenres item={item} title={title} limit={2} />
+    ) : (
+      <TrackBrowseTags
+        track={row.track}
+        onFilter={onFilter}
+        filterHref={filterHref}
+      />
+    )
   if (view === 'grid')
     return (
       <TrackCard
@@ -1447,7 +1484,8 @@ export function SimilarBody({
           }
         >
           {(options) =>
-            isLastfmSimilarItem(options.row.item) ? null : (
+            isLastfmSimilarItem(options.row.item) ||
+            'playlistEntryKey' in options.row.item ? null : (
               <SimilarRow
                 key={options.row.item.tidalId}
                 kind="track"

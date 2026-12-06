@@ -1,0 +1,100 @@
+import { sql, type SQL } from 'drizzle-orm'
+import { activeSimilarMatchDecision } from './similar-match-decisions'
+import { soundchartsPlaylistTrackId } from './soundcharts-playlist-track-identity'
+
+export const playlistAlbumMembers = sql`
+  select pi.media_item_id as album_id, pi.position, pi.added_at from playlist_item pi
+  join album a on a.media_item_id = pi.media_item_id
+  join media_item mi on mi.id = a.media_item_id and mi.in_library
+  where pi.playlist_id = p.id
+  union all
+  select lt.album_media_item_id, pi.position, pi.added_at from playlist_item pi
+  join library_track lt on lt.media_item_id = pi.media_item_id
+  join media_item mi on mi.id = lt.album_media_item_id and mi.in_library
+  where pi.playlist_id = p.id and lt.album_media_item_id is not null
+  union all
+  select t.album_media_item_id, pi.position, pi.added_at from playlist_item pi
+  join track t on t.track_media_item_id = pi.media_item_id
+  join media_item mi on mi.id = t.album_media_item_id and mi.in_library
+  where pi.playlist_id = p.id
+`
+
+export const playlistMember = sql`(p.added_to_library or p.source is not null or exists (${playlistAlbumMembers}))`
+export const visiblePlaylists = sql`p.kind = 'playlist' and (${playlistMember} or p.catalog_provider is not null)`
+
+export const publicPlaylistOnly = sql`p.kind = 'playlist'
+  and p.catalog_provider is not null and p.source is null
+  and not exists (select 1 from playlist_item member where member.playlist_id = p.id)`
+
+/** Use the same complete-generation order as the Soundcharts source snapshot. */
+export function latestPublicPlaylistSnapshot(
+  playlistId: string | SQL,
+  eligible = sql`true`,
+) {
+  return sql`
+    select details->>'version' as version, (details->>'total')::int as total
+    from catalog_observation
+    where ${eligible} and target_kind = 'playlist' and target_id = ${playlistId}
+      and provider = 'soundcharts' and operation = 'playlist-contents'
+      and relationship_role = 'playlist_snapshot' and details->'complete' = 'true'::jsonb
+    order by observed_at desc, job_id desc, id desc
+    limit 1
+  `
+}
+
+/** Each occurrence survives a track merge or removal, and repeats keep their position. */
+export function publicPlaylistEntries(playlistId: string | SQL, version: SQL) {
+  return sql`
+    with accepted as materialized (
+      select similar_match_decision.suggestion_key, similar_match_decision.target_id
+      from similar_match_decision
+      left join library_change on library_change.id = similar_match_decision.merge_change_id
+      where similar_match_decision.source = 'soundcharts'
+        and similar_match_decision.seed_track_id = ${playlistId}
+        and ${activeSimilarMatchDecision()}
+    ), occurrences as materialized (
+      select entry.subject_id as playlist_id, entry.position,
+        coalesce(accepted.target_id, entry.details->>'trackId') as track_address,
+        (entry.details->>'durationSec')::int as duration_sec
+      from catalog_observation entry
+      left join accepted on accepted.suggestion_key = entry.target_id
+      where entry.subject_kind = 'playlist' and entry.subject_id = ${playlistId}
+        and entry.provider = 'soundcharts' and entry.operation = 'playlist-contents'
+        and entry.target_kind = 'playlist-entry' and entry.relationship_role = 'playlist_entry'
+        and entry.details->>'version' = ${version} and entry.position is not null
+    ), recordings as materialized (
+      select addresses.track_address, recording.media_item_id, recording.duration_sec
+      from (select distinct track_address from occurrences where track_address is not null) addresses
+      left join library_track recording
+        on recording.media_item_id = ${soundchartsPlaylistTrackId(sql`addresses.track_address`)}
+    )
+    select occurrence.playlist_id, recordings.media_item_id, occurrence.position,
+      null::timestamp as added_at,
+      coalesce(recordings.duration_sec, occurrence.duration_sec) as duration_sec
+    from occurrences occurrence left join recordings using (track_address)
+  `
+}
+
+export function playlistTrackAlbums(trackId: SQL) {
+  return sql`
+    select album_media_item_id as album_id from library_track
+    where media_item_id = ${trackId} and album_media_item_id is not null
+    union
+    select album_media_item_id from track where track_media_item_id = ${trackId}
+  `
+}
+
+/** Only library albums contribute to the album view and metadata coverage. */
+export function publicPlaylistAlbumMembers(entries: SQL) {
+  return sql`
+    with occurrences as materialized (${entries}),
+    linked_albums as materialized (
+      select recordings.media_item_id, links.album_id
+      from (select distinct media_item_id from occurrences where media_item_id is not null) recordings
+      cross join lateral (${playlistTrackAlbums(sql`recordings.media_item_id`)}) links
+      join media_item item on item.id = links.album_id and item.in_library
+    )
+    select linked_albums.album_id, occurrence.position, occurrence.added_at
+    from occurrences occurrence join linked_albums using (media_item_id)
+  `
+}

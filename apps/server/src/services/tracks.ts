@@ -75,9 +75,13 @@ import {
   verifiedTrackKey,
   verifiedTrackNumber,
 } from './track-facts'
-import { getPlaylistSummary, playlistAlbumMembers } from './playlist-directory'
+import {
+  getPlaylistMembership,
+  getPlaylistSummary,
+  playlistAlbumMembers,
+} from './playlist-directory'
+import { publicPlaylistAlbumMembers } from './playlist-members'
 import { setPlaylistSyncSchedule } from './spotify-playlist-sync'
-import { readSoundchartsSource } from './soundcharts-playlists'
 
 /** The visible tags in Browse of the returned page's tracks, read once (TTAG-14). */
 export function trackTagsForItems(ids: SQL) {
@@ -691,7 +695,17 @@ function playlistEntriesQuery(
   pattern: string,
   direction: SQL,
   albumIds: SQL | null,
+  publicEntries?: SQL,
 ) {
+  const kinds = query.kinds ?? (query.kind ? [query.kind] : [])
+  if (publicEntries && !query.q && !albumIds && query.sortBy === 'position') {
+    const includeTracks = !kinds.length || kinds.includes('track')
+    return {
+      members: sql`from (${publicEntries}) pi where pi.media_item_id is not null and ${includeTracks}`,
+      columns: sql`pi.media_item_id as id, pi.position, 'track' as kind, null::text as added_at`,
+      order: sql`pi.position ${direction}, pi.media_item_id`,
+    }
+  }
   const restrict = albumIds
     ? sql`and (a.media_item_id = any(${albumIds})
         or lt.album_media_item_id = any(${albumIds})
@@ -699,7 +713,6 @@ function playlistEntriesQuery(
           where t.track_media_item_id = lt.media_item_id
             and t.album_media_item_id = any(${albumIds})))`
     : sql``
-  const kinds = query.kinds ?? (query.kind ? [query.kind] : [])
   const kindFilter =
     kinds.length === 1 && kinds.includes('track')
       ? sql`and lt.media_item_id is not null`
@@ -709,7 +722,9 @@ function playlistEntriesQuery(
   const searchFilter = query.q
     ? sql`and (${playlistEntrySearch(pattern)} or coalesce(lt.album_name, am.title) ilike ${pattern})`
     : sql``
-  const members = sql`from (
+  const entries =
+    publicEntries ??
+    sql`
     with latest as (
       select details->>'version' as version from catalog_observation
       where target_kind = 'playlist' and target_id = ${id}
@@ -729,7 +744,8 @@ function playlistEntriesQuery(
       and o.details->>'version' = coalesce((select version from latest), 'local-append')
       and o.provider = 'spotify' and o.operation = 'playlist-contents' and o.target_kind = 'track'
       and o.relationship_role = 'playlist_entry' and o.position is not null
-  ) pi
+  `
+  const members = sql`from (${entries}) pi
     join media_item mi on mi.id = pi.media_item_id
     left join library_track lt on lt.media_item_id = pi.media_item_id
     left join album a on a.media_item_id = pi.media_item_id
@@ -790,6 +806,7 @@ function groupedPlaylistAlbumsQuery(
   pattern: string,
   direction: SQL,
   albumIds: SQL | null,
+  publicEntries?: SQL,
 ) {
   const searchFilter = query.q
     ? sql`and (${playlistEntrySearch(pattern)})`
@@ -798,12 +815,15 @@ function groupedPlaylistAlbumsQuery(
   const kinds = query.kinds ?? (query.kind ? [query.kind] : [])
   const includeAlbums = kinds.length === 0 || kinds.includes('album')
   const restrict = albumIds ? sql`and mi.id = any(${albumIds})` : sql``
+  const albumMembers = publicEntries
+    ? publicPlaylistAlbumMembers(publicEntries)
+    : sql`select members.album_id, members.position, members.added_at
+      from playlist p cross join lateral (${playlistAlbumMembers}) members
+      where p.id = ${id}`
   return {
     members: sql`from (
       select distinct on (album_id) album_id, position, added_at
-      from playlist p
-      cross join lateral (${playlistAlbumMembers}) members
-      where p.id = ${id}
+      from (${albumMembers}) members
       order by album_id, position, added_at nulls last
     ) pi
     join media_item mi on mi.id = pi.album_id
@@ -823,9 +843,15 @@ function groupedPlaylistAlbumsQuery(
 export async function getPlaylistDetail(
   id: string,
   query: PlaylistDetailQuery,
+): Promise<PlaylistDetail> {
+  return readPlaylistDetail(await getPlaylistMembership(id), query)
+}
+
+export async function readPlaylistDetail(
+  { summary, publicEntries }: Awaited<ReturnType<typeof getPlaylistMembership>>,
+  query: PlaylistDetailQuery,
   restrictToAlbumIds?: string[],
 ): Promise<PlaylistDetail> {
-  const summary = await getPlaylistSummary(id)
   const pattern = `%${(query.q ?? '').replace(/[\\%_]/g, '\\$&')}%`
   const direction = query.direction === 'asc' ? sql`asc` : sql`desc`
   const albumIds = restrictToAlbumIds
@@ -839,8 +865,16 @@ export async function getPlaylistDetail(
           pattern,
           direction,
           albumIds,
+          publicEntries,
         )
-      : playlistEntriesQuery(summary.id, query, pattern, direction, albumIds)
+      : playlistEntriesQuery(
+          summary.id,
+          query,
+          pattern,
+          direction,
+          albumIds,
+          publicEntries,
+        )
   const [count] = CountRowsSchema.parse(
     (await db.execute(sql`select count(*) as count ${members}`)).rows,
   )
@@ -865,10 +899,7 @@ export async function getPlaylistDetail(
   )
   return PlaylistDetailSchema.parse({
     ...summary,
-    ...(summary.inLibrary === false &&
-    (await readSoundchartsSource(db, summary.id))
-      ? { publicSnapshot: true }
-      : {}),
+    ...(publicEntries ? { publicSnapshot: true } : {}),
     items: {
       page: query.page,
       size: query.size,

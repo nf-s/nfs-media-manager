@@ -41,6 +41,15 @@ import { listedEntry } from './library-playlist-entries'
 import { ensureLegacySavedViews } from './library-playlist-legacy-views'
 import { listsImportedPlaylists } from './library-playlist-names'
 import {
+  latestPublicPlaylistSnapshot,
+  playlistAlbumMembers,
+  playlistMember,
+  publicPlaylistAlbumMembers,
+  publicPlaylistEntries,
+  publicPlaylistOnly,
+  visiblePlaylists,
+} from './playlist-members'
+import {
   latestSpotifyJobs,
   LIKED_SONGS_KEY,
   PLAYLIST_KEY_PREFIX,
@@ -48,6 +57,8 @@ import {
   storedGroupKey,
 } from './spotify-playlist-state'
 import { countSubscriptionBrowseItems } from './subscription-library'
+
+export { playlistAlbumMembers, playlistMember, visiblePlaylists }
 
 export const isoTimestamp = (column: SQL) =>
   sql`to_char(${column}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
@@ -76,27 +87,12 @@ const PlaylistRowsSchema = z.array(
     presentation: PlaylistPresentationSchema,
     presentation_override: PlaylistPresentationSchema.nullable(),
     duration_sec: z.coerce.number().int(),
+    public_snapshot: z.boolean(),
+    public_version: z.string().nullable(),
   }),
 )
 
 const optionalDate = (value: string | null) => (value ? new Date(value) : null)
-
-export const playlistAlbumMembers = sql`
-  select pi.media_item_id as album_id, pi.position, pi.added_at from playlist_item pi
-  join album a on a.media_item_id = pi.media_item_id
-  join media_item mi on mi.id = a.media_item_id and mi.in_library
-  where pi.playlist_id = p.id
-  union all
-  select lt.album_media_item_id, pi.position, pi.added_at from playlist_item pi
-  join library_track lt on lt.media_item_id = pi.media_item_id
-  join media_item mi on mi.id = lt.album_media_item_id and mi.in_library
-  where pi.playlist_id = p.id and lt.album_media_item_id is not null
-  union all
-  select t.album_media_item_id, pi.position, pi.added_at from playlist_item pi
-  join track t on t.track_media_item_id = pi.media_item_id
-  join media_item mi on mi.id = t.album_media_item_id and mi.in_library
-  where pi.playlist_id = p.id
-`
 
 const playlistAlbumCount = sql`(select count(distinct album_id)::int from (${playlistAlbumMembers}) albums)`
 
@@ -108,6 +104,20 @@ export const playlistTrackStats = sql`
   join library_track lt on lt.media_item_id = pi.media_item_id
   left join media_item album_media on album_media.id = lt.album_media_item_id and album_media.in_library
   where pi.playlist_id = p.id
+`
+
+const publicPlaylistStats = sql`
+  with snapshot as materialized (${latestPublicPlaylistSnapshot(sql`p.id`, publicPlaylistOnly)}),
+  entries as materialized (
+    ${publicPlaylistEntries(sql`p.id`, sql`(select version from snapshot)`)}
+  ), albums as materialized (
+    ${publicPlaylistAlbumMembers(sql`select * from entries`)}
+  )
+  select snapshot.version, snapshot.total as track_count,
+    (select count(distinct position)::int from albums) as linked_track_count,
+    (select coalesce(sum(duration_sec), 0)::int from entries) as duration_sec,
+    (select count(distinct album_id)::int from albums) as album_count
+  from snapshot
 `
 
 // Require at least two recordings, even if every track from a single is present.
@@ -179,8 +189,6 @@ const automaticPlaylistPresentation = sql`case when p.source = 'spotify-liked' t
   from direct_album_stats direct
 ) end`
 
-export const playlistMember = sql`(p.added_to_library or p.source is not null or exists (${playlistAlbumMembers}))`
-export const visiblePlaylists = sql`p.kind = 'playlist' and (${playlistMember} or p.catalog_provider is not null)`
 /** An imported playlist the directory lists by default, as `p`. */
 export const listedImportedPlaylist = sql`(${visiblePlaylists} and ${playlistMember})`
 /**
@@ -403,11 +411,25 @@ function playlistDirectoryFilter(query: PlaylistBrowseQuery) {
   return sql.join(conditions, sql` and `)
 }
 
-export async function loadPlaylistSummaries(
+async function readPlaylistSummaries(
   ids: string[],
   knownJobs?: Awaited<ReturnType<typeof latestSpotifyJobs>>,
-): Promise<PlaylistSummary[]> {
+  includePublic = false,
+) {
   if (!ids.length) return []
+  const counts = includePublic
+    ? sql`coalesce(snapshot_stats.track_count, stats.track_count) as track_count,
+        coalesce(snapshot_stats.linked_track_count, stats.linked_track_count) as linked_track_count,
+        coalesce(snapshot_stats.duration_sec, stats.duration_sec) as duration_sec,
+        coalesce(snapshot_stats.album_count, ${playlistAlbumCount}) as album_count,
+        snapshot_stats.version as public_version,
+        (snapshot_stats.version is not null or (${publicPlaylistOnly} and exists (
+          select 1 from catalog_observation observation
+          where observation.target_kind = 'playlist' and observation.target_id = p.id
+            and observation.provider = 'soundcharts' and observation.operation = 'soundcharts-playlist-source'
+        ))) as public_snapshot`
+    : sql`stats.track_count, stats.linked_track_count, stats.duration_sec,
+        ${playlistAlbumCount} as album_count, null::text as public_version, false as public_snapshot`
   const rows = PlaylistRowsSchema.parse(
     (
       await db.execute(sql`
@@ -418,12 +440,12 @@ export async function loadPlaylistSummaries(
           ${isoTimestamp(playlistAdded)} as created_at,
           ${isoTimestamp(sql`p.checked_at`)} as checked_at,
           p.sync_schedule, p.spotify_editable,
-          stats.track_count, stats.linked_track_count, stats.duration_sec,
-          ${playlistAlbumCount} as album_count,
+          ${counts},
           coalesce(p.presentation_override, ${automaticPlaylistPresentation}) as presentation,
           p.presentation_override
         from playlist p
         cross join lateral (${playlistTrackStats}) stats
+        ${includePublic ? sql`left join lateral (${publicPlaylistStats}) snapshot_stats on true` : sql``}
         where p.id in (${sql.join(
           ids.map((id) => sql`${id}`),
           sql`, `,
@@ -443,7 +465,7 @@ export async function loadPlaylistSummaries(
       source: row.source,
       spotifyId: row.spotify_id,
     })
-    return PlaylistSummarySchema.parse({
+    const summary = PlaylistSummarySchema.parse({
       id: row.id,
       inLibrary: row.in_library,
       name: row.name,
@@ -475,12 +497,27 @@ export async function loadPlaylistSummaries(
         key ? (jobs.get(key)?.job ?? null) : null,
       ),
     })
+    return {
+      summary,
+      publicEntries: row.public_snapshot
+        ? publicPlaylistEntries(row.id, sql`${row.public_version}`)
+        : undefined,
+    }
   })
-  const byId = new Map(summaries.map((summary) => [summary.id, summary]))
+  const byId = new Map(summaries.map((row) => [row.summary.id, row]))
   return ids.flatMap((id) => {
     const summary = byId.get(id)
     return summary ? [summary] : []
   })
+}
+
+export async function loadPlaylistSummaries(
+  ids: string[],
+  knownJobs?: Awaited<ReturnType<typeof latestSpotifyJobs>>,
+): Promise<PlaylistSummary[]> {
+  return (await readPlaylistSummaries(ids, knownJobs)).map(
+    ({ summary }) => summary,
+  )
 }
 
 async function playlistSyncEligibility(
@@ -1048,17 +1085,25 @@ export async function listPlaylists(
 }
 
 export async function getPlaylistSummary(id: string) {
-  const [stored] = await loadPlaylistSummaries([id])
+  return (await getPlaylistMembership(id)).summary
+}
+
+export async function getPlaylistMembership(id: string) {
+  const [stored] = await readPlaylistSummaries([id], undefined, true)
   if (stored) return stored
   const result = await db.execute(sql`
     select target_id as id from catalog_observation
     where target_kind = 'playlist' and subject_kind = 'playlist'
       and operation = 'playlist-identity' and subject_id = ${id} limit 1`)
   const alias = z.object({ id: z.string() }).safeParse(result.rows[0]).data
-  const [summary] = await loadPlaylistSummaries(alias ? [alias.id] : [])
-  if (!summary)
+  const [resolved] = await readPlaylistSummaries(
+    alias ? [alias.id] : [],
+    undefined,
+    true,
+  )
+  if (!resolved)
     throw new ServerError({ statusCode: 404, message: 'Playlist not found' })
-  return summary
+  return resolved
 }
 
 export async function updatePlaylistPresentation(

@@ -3,10 +3,8 @@
 import { useSearchParams } from 'next/navigation'
 import { detailPageHref } from '@/utils/detail-inspector'
 import { DetailPage } from '../detail-frame'
-import {
-  PublicPlaylistDetail,
-  publicPlaylistSeed,
-} from '../public-playlist-detail'
+import { PlaylistInspectorContent } from '../detail-inspector'
+import { publicPlaylistSeed } from '../public-playlist-detail'
 
 export default function PublicPlaylistDetailPageClient({
   playlistId,
@@ -28,7 +26,7 @@ export default function PublicPlaylistDetailPageClient({
           : { href: '/playlists', label: 'Back to playlists' }
       }
     >
-      <PublicPlaylistDetail id={playlistId} />
+      <PlaylistInspectorContent publicSource id={playlistId} />
     </DetailPage>
   )
 }

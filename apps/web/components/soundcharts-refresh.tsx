@@ -63,17 +63,19 @@ export function soundchartsReadOptions<T>(
 }
 
 export function useSoundchartsRead<T extends ReadState>({
+  enabled = true,
   path,
   schema,
 }: {
   path: string
   schema: z.ZodType<T>
+  enabled?: boolean
 }) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
-  const queryKey = soundchartsReadKey(apiBaseUrl, path)
   const query = useQuery({
     ...soundchartsReadOptions(apiBaseUrl, path, schema),
+    enabled,
     refetchInterval: ({ state }) =>
       state.status === 'success' && isRunning(state.data?.job ?? null)
         ? 3000
@@ -106,6 +108,7 @@ export function useSoundchartsRead<T extends ReadState>({
   const { data } = query
   useEffect(() => {
     if (
+      !enabled ||
       !data?.configured ||
       (!data.stale && data.job?.status !== 'queued') ||
       !query.isSuccess ||
@@ -116,7 +119,7 @@ export function useSoundchartsRead<T extends ReadState>({
       return
     attempted.current.add(path)
     mutate({ path, explicit: false })
-  }, [data, query.isSuccess, path, mutate])
+  }, [data, enabled, query.isSuccess, path, mutate])
 
   const currentRequest = variables?.path === path
   const submitError = currentRequest ? error : null

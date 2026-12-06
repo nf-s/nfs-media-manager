@@ -17,6 +17,7 @@ import { Button } from '@repo/ui/components/ui/button'
 import { formatCount, formatDate } from '@repo/ui/lib/format'
 import { DetailLink } from './detail-link'
 import { useConfig } from './providers'
+import ServiceIconLinks from './service-icon-links'
 import {
   SoundchartsFetchStatus,
   soundchartsReadOptions,
@@ -82,11 +83,28 @@ function PlaylistAppearanceRows({
             </RowTitle>
           }
           by={[
+            item.subscriberCount != null &&
+              `${formatCount(item.subscriberCount)} ${item.subscriberCount === 1 ? 'subscriber' : 'subscribers'}`,
             item.curator,
             soundchartsPlaylistPlatform(item.platform, item.storefront),
           ]
             .filter(Boolean)
             .join(' · ')}
+          play={
+            item.platform === 'spotify' &&
+            item.sourceUrl && (
+              <ServiceIconLinks
+                itemTitle={item.name}
+                links={[
+                  {
+                    provider: 'spotify',
+                    label: 'Spotify',
+                    url: item.sourceUrl,
+                  },
+                ]}
+              />
+            )
+          }
           action={
             <span className="ds-cell-two">
               {item.position !== null && (

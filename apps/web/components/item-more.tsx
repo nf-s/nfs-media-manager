@@ -74,12 +74,14 @@ export function ItemMore({
   place,
   variant,
   extraItems = [],
+  chooseLibraryPlaylist,
 }: {
   library: LibraryPlaylistLibrary
   item: { id: string; title: string }
   detailView?: Record<string, string>
   playlist?: ItemMorePlaylist
   extraItems?: readonly DetailMenuItem[]
+  chooseLibraryPlaylist?: () => void
   place?: 'tile' | 'row'
   variant?: 'ghost'
 }) {
@@ -93,16 +95,22 @@ export function ItemMore({
     id: item.id,
     view: view?.toString(),
   }
+  function openPicker(button: HTMLElement) {
+    anchor.current = button
+    setPicking(true)
+  }
   const items = itemMoreMenuItems({
     playlist,
-    onAdd: (button) => {
-      anchor.current = button
-      setPicking(true)
-    },
+    onAdd: chooseLibraryPlaylist ?? openPicker,
     open: inspector
       ? (button) => inspector.open(target, button)
       : detailPageHref(target, view),
   })
+  if (chooseLibraryPlaylist)
+    items.splice(1, 0, {
+      label: 'Add to Spotify playlist…',
+      onSelect: openPicker,
+    })
   return (
     <>
       <RowMoreMenu

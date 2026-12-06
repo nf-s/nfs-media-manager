@@ -1,12 +1,13 @@
 import { eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
+import { SimilarMatchSourceSchema } from '@repo/schemas/tidal'
 import { similarMatchDecision } from '@/schemas/db'
 import { defineChangeEffect } from './library-change-effect'
 
 export const similarMatchDecisionEffect = defineChangeEffect({
   type: 'similar-match-decision',
   payload: z.object({
-    source: z.enum(['tidal', 'lastfm']),
+    source: SimilarMatchSourceSchema,
     seedTrackId: z.string(),
     suggestionKey: z.string(),
   }),

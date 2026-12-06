@@ -50,6 +50,7 @@ import {
 import { trackSpotifyMatchExpression } from './track-values'
 import { createBrowseListening } from './browse-listening'
 import { catalogScopeCondition } from './catalog-scope'
+import { soundchartsPlaylistTrackId } from './soundcharts-playlist-track-identity'
 
 const providers = [
   { key: 'spotify', label: trackMatchProviderLabels.spotify },
@@ -188,6 +189,10 @@ export function tracksNeedingSpotifyMatchIds(conditions: SQL) {
       select media_item.id, media_item.source_label, library_track.spotify_track_id
       ${trackTables} where ${visibleTracks} and ${conditions}
         and not ${playableSpotifyId(sql`library_track.spotify_track_id`)}
+        and case when media_item.source_label = 'soundcharts'
+          and media_item.metadata ? 'soundchartsSpotifyMatch'
+          then ${soundchartsPlaylistTrackId(sql`media_item.id`)} = media_item.id
+          else true end
     ), ${spotifyAlternates(sql`select * from targets`, { useTargetTitles: true })}
     select targets.id from targets left join spotify_alternates coverage using (id)
     where coverage.id is null`

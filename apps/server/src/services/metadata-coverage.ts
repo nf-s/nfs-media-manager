@@ -23,15 +23,22 @@ import {
 } from '@/schemas/db'
 import { readAlbumMetadataInventory } from './album-metadata-inventory'
 import { readAlbumSpotifyUrlHints } from './album-spotify-url-hints'
-import { artistPlaylistCredits } from './artist-library'
+import {
+  artistPlaylistCredits,
+  publicPlaylistArtistCredits,
+} from './artist-library'
 import {
   artistFreshnessConditions,
   artistLastScrapedAt,
 } from './artist-metadata'
 import { requireCreator } from './creators'
-import { getPlaylistSummary, playlistAlbumMembers } from './playlist-directory'
+import {
+  getPlaylistMembership,
+  playlistAlbumMembers,
+} from './playlist-directory'
+import { publicPlaylistAlbumMembers } from './playlist-members'
 import { listProviders } from './providers'
-import { getPlaylistDetail } from './tracks'
+import { readPlaylistDetail } from './tracks'
 
 const AlbumRowsSchema = z.array(
   z.object({
@@ -251,15 +258,24 @@ async function albumCoverage(
 
 // The albums the playlist's album count uses: album entries and the library
 // albums of its track entries.
-function playlistAlbums(id: string) {
+function playlistAlbums({
+  summary,
+  publicEntries,
+}: Awaited<ReturnType<typeof getPlaylistMembership>>) {
+  if (publicEntries)
+    return sql`select members.album_id
+      from (${publicPlaylistAlbumMembers(publicEntries)}) members`
   return sql`select members.album_id from playlist p
     cross join lateral (${playlistAlbumMembers}) members
-    where p.id = ${id}`
+    where p.id = ${summary.id}`
 }
 
 export async function getPlaylistCoverage(id: string, query: CoverageQuery) {
-  await getPlaylistSummary(id)
-  return albumCoverage(playlistAlbums(id), query, true)
+  return albumCoverage(
+    playlistAlbums(await getPlaylistMembership(id)),
+    query,
+    true,
+  )
 }
 
 /** Recheck the exact playlist gap on the explicitly selected albums before queueing. */
@@ -292,7 +308,10 @@ export async function getPlaylistArtistCoverage(
   id: string,
   query: CoverageQuery,
 ): Promise<Coverage> {
-  await getPlaylistSummary(id)
+  const { summary, publicEntries } = await getPlaylistMembership(id)
+  const credits = publicEntries
+    ? publicPlaylistArtistCredits(publicEntries)
+    : artistPlaylistCredits(undefined, sql`playlist.id = ${summary.id}`)
   const providers = (await listProviders()).filter(
     (provider) => provider.supportsArtistEnrichment,
   )
@@ -323,10 +342,7 @@ export async function getPlaylistArtistCoverage(
         select a.id, lower(coalesce(a.sort_name, a.name)) as sort_key
         from artist a
         where a.merged_into_id is null and a.id in (
-          select artist_id from (${artistPlaylistCredits(
-            undefined,
-            sql`playlist.id = ${id}`,
-          )}) memberships
+          select artist_id from (${credits}) memberships
         )
       ) m`)
   ).rows
@@ -366,7 +382,8 @@ export async function getPlaylistCoverageEntries(
   query: CoverageEntriesQuery,
 ): Promise<CoverageEntries> {
   const { gap, provider, olderThanDays, ...entryQuery } = query
-  const gaps = await albumGaps(playlistAlbums(id), olderThanDays, {
+  const membership = await getPlaylistMembership(id)
+  const gaps = await albumGaps(playlistAlbums(membership), olderThanDays, {
     stored: true,
   })
   const providers = gaps.providers.filter(
@@ -379,7 +396,7 @@ export async function getPlaylistCoverageEntries(
         ...(providersByAlbum.get(albumId) ?? []),
         row.provider,
       ])
-  const detail = await getPlaylistDetail(id, entryQuery, [
+  const detail = await readPlaylistDetail(membership, entryQuery, [
     ...providersByAlbum.keys(),
   ])
   const trackIds = detail.items.items.flatMap((entry) =>

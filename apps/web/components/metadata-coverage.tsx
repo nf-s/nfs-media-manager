@@ -686,7 +686,9 @@ export function MetadataCoverage({
 export function PlaylistArtistCoverage({
   id,
   aside,
+  publicSource,
 }: {
+  publicSource?: boolean
   id: string
   aside?: ReactNode
 }) {
@@ -708,7 +710,13 @@ export function PlaylistArtistCoverage({
       showGap={(provider, gap, count) => (
         <Button size="xs" variant="link" asChild>
           <Link
-            href={artistGapHref(id, provider.provider, gap, olderThanDays)}
+            href={artistGapHref(
+              id,
+              provider.provider,
+              gap,
+              olderThanDays,
+              publicSource,
+            )}
             aria-label={`Show the artists ${gap === 'missing' ? 'missing' : 'with stale'} ${provider.displayName}`}
           >
             {formatCount(count)} {gap}
@@ -721,6 +729,7 @@ export function PlaylistArtistCoverage({
 
 /** A playlist's Coverage tab: its albums or its artists. */
 export function PlaylistCoverage({
+  publicSource,
   id,
   subject,
   onSubjectChange,
@@ -728,6 +737,7 @@ export function PlaylistCoverage({
 }: {
   id: string
   subject: CoverageSubject
+  publicSource?: boolean
   onSubjectChange: (subject: CoverageSubject) => void
   onShowGap: (provider: ProviderCoverage, gap: CoverageGap) => void
 }) {
@@ -740,7 +750,7 @@ export function PlaylistCoverage({
     />
   )
   return subject === 'artists' ? (
-    <PlaylistArtistCoverage id={id} aside={aside} />
+    <PlaylistArtistCoverage id={id} aside={aside} publicSource={publicSource} />
   ) : (
     <MetadataCoverage
       kind="playlist"

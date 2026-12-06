@@ -1,10 +1,15 @@
 import { and, desc, eq, inArray, or } from 'drizzle-orm'
 import { z } from 'zod'
-import { SoundchartsPlatformSchema } from '@repo/schemas/soundcharts'
+import {
+  SoundchartsPlatformSchema,
+  SoundchartsPlaylistMetadataSchema,
+  type SoundchartsPlaylistMetadata,
+} from '@repo/schemas/soundcharts'
 import { db } from '@/lib/db'
 import { createStableId } from '@/lib/media-utils'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
-import { catalogObservation, playlist } from '@/schemas/db'
+import { parseSoundchartsPlaylistEvidence } from '@/plugins/builtin/soundcharts'
+import { catalogObservation, playlist, providerResponse } from '@/schemas/db'
 import {
   observeCatalogOccurrence,
   observeCatalogOccurrences,
@@ -24,17 +29,60 @@ export const soundchartsProviderId = z
 const sourceOperation = 'soundcharts-playlist-source'
 const sourceSubject = 'soundcharts-playlist'
 
-export const soundchartsSourceSchema = z.object({
-  providerPlaylistId: soundchartsProviderId,
-  platform: SoundchartsPlatformSchema,
-  platformPlaylistId: z.string().nullable(),
-  storefront: z.string().nullable(),
-  name: z.string().min(1),
-  curator: z.string().nullable(),
-  artworkUrl: z.string().url().nullable(),
-  sourceUrl: z.string().url().nullable(),
-})
+export const soundchartsSourceSchema = SoundchartsPlaylistMetadataSchema.extend(
+  {
+    providerPlaylistId: soundchartsProviderId,
+    platform: SoundchartsPlatformSchema,
+    platformPlaylistId: z.string().nullable(),
+    storefront: z.string().nullable(),
+    name: z.string().min(1),
+    curator: z.string().nullable(),
+    artworkUrl: z.string().url().nullable(),
+    sourceUrl: z.string().url().nullable(),
+  },
+)
 export type SoundchartsSource = z.infer<typeof soundchartsSourceSchema>
+
+export function soundchartsMetadata(
+  preferred: SoundchartsPlaylistMetadata,
+  other?: SoundchartsPlaylistMetadata,
+) {
+  return {
+    curator: preferred.curator ?? other?.curator ?? null,
+    description: preferred.description ?? other?.description ?? null,
+    genres: preferred.genres ?? other?.genres ?? null,
+    subscriberCount:
+      preferred.subscriberCount ?? other?.subscriberCount ?? null,
+    trackCount: preferred.trackCount ?? other?.trackCount ?? null,
+    playlistType: preferred.playlistType ?? other?.playlistType ?? null,
+    countryCode: preferred.countryCode ?? other?.countryCode ?? null,
+    lastCrawledAt: preferred.lastCrawledAt ?? other?.lastCrawledAt ?? null,
+  }
+}
+
+export async function readSoundchartsPlaylistEvidence(
+  reader: Reader,
+  responseId: string,
+) {
+  const [row] = await reader
+    .select({ body: providerResponse.body })
+    .from(providerResponse)
+    .where(
+      and(
+        eq(providerResponse.id, responseId),
+        eq(providerResponse.provider, soundchartsProvider),
+        eq(providerResponse.bodyState, 'captured'),
+      ),
+    )
+  if (row?.body.state !== 'captured') return []
+  let body: unknown
+  try {
+    body = JSON.parse(row.body.text)
+  } catch {
+    return []
+  }
+  return parseSoundchartsPlaylistEvidence(body)
+}
 
 function identityKey(source: SoundchartsSource) {
   return JSON.stringify([
@@ -82,7 +130,11 @@ export async function readSoundchartsSource(
   playlistId: string,
 ) {
   const [row] = await reader
-    .select({ details: catalogObservation.details })
+    .select({
+      details: catalogObservation.details,
+      responseId: catalogObservation.responseId,
+      observedAt: catalogObservation.observedAt,
+    })
     .from(catalogObservation)
     .where(
       and(
@@ -94,7 +146,22 @@ export async function readSoundchartsSource(
     )
     .orderBy(desc(catalogObservation.observedAt), desc(catalogObservation.id))
     .limit(1)
-  return row ? soundchartsSourceSchema.parse(row.details) : null
+  if (!row) return null
+  const source = soundchartsSourceSchema.parse(row.details)
+  const evidence =
+    source.subscriberCount === undefined && row.responseId
+      ? await readSoundchartsPlaylistEvidence(reader, row.responseId)
+      : []
+  const saved = evidence.find(
+    (item) =>
+      item.providerPlaylistId === source.providerPlaylistId &&
+      item.platform === source.platform,
+  )
+  return {
+    ...source,
+    ...soundchartsMetadata(source, saved?.metadata),
+    observedAt: row.observedAt,
+  }
 }
 
 async function redirectSoundchartsPlaylist(
@@ -271,7 +338,7 @@ export async function observeSoundchartsPlaylists(
         occurrenceKey: identity,
         subjectKind: sourceSubject,
         subjectId: identity,
-        details: mappedSource,
+        details: { ...mappedSource, ...soundchartsMetadata(mappedSource) },
       },
     })
     results.push({ playlistId: row.id, source: mappedSource })

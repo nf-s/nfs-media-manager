@@ -26,7 +26,7 @@ import {
   isLastfmSimilarItem,
   similarItemKey,
   tidalSuggestionTitle,
-  type SimilarItem,
+  type BrowsableTrackItem as SimilarItem,
   type SimilarMatchCandidate,
 } from '@repo/schemas/tidal'
 import {
@@ -55,7 +55,7 @@ const similarMatchOriginSchema = z.object({
 
 /** The recommendation behind a track opened from either provider's list. */
 export function similarMatchOriginView(seedId: string, item: SimilarItem) {
-  if (!item.matchReview) return undefined
+  if (!item.matchReview || 'playlistEntryKey' in item) return undefined
   return {
     similarMatchSeed: seedId,
     similarMatchSource: isLastfmSimilarItem(item) ? 'lastfm' : 'tidal',
@@ -97,6 +97,13 @@ export function similarPlaybackTrack({
   detailId,
 }: SimilarBrowseRow): LibraryTrackSource {
   const review = item.matchReview
+  if (
+    review &&
+    !review.decision &&
+    'playlistEntryKey' in item &&
+    !spotifyTrackUri(track.spotifyTrackId)
+  )
+    return { ...track, id: detailId }
   if (review && (review.decision || !spotifyTrackUri(track.spotifyTrackId))) {
     const available = review.candidates.filter(
       (candidate) =>
@@ -171,7 +178,8 @@ export function similarBrowseRow(item: SimilarItem): SimilarBrowseRow {
   )
   if (lastfm)
     links.set('lastfm', { provider: 'lastfm', label: 'Last.fm', url: item.url })
-  else links.set('tidal', { provider: 'tidal', label: 'TIDAL', url: item.url })
+  else if (!('playlistEntryKey' in item))
+    links.set('tidal', { provider: 'tidal', label: 'TIDAL', url: item.url })
   if (spotify && !links.has('spotify'))
     links.set('spotify', {
       provider: 'spotify',
@@ -200,7 +208,7 @@ export function similarBrowseRow(item: SimilarItem): SimilarBrowseRow {
         stored?.artworkUrl ??
         library?.artworkUrl ??
         spotify?.artworkUrl ??
-        null,
+        ('playlistEntryKey' in item ? item.artworkUrl : null),
       album: stored?.album ?? library?.album ?? null,
       albumName:
         stored?.albumName ??
@@ -241,6 +249,9 @@ export function similarBrowseRow(item: SimilarItem): SimilarBrowseRow {
       playlists: stored?.playlists ?? [],
       sources: stored?.sources ?? [],
       spotifyTrackId,
+      ...('playlistEntryKey' in item
+        ? { playbackSpotifyTrackId: item.playbackSpotifyTrackId }
+        : {}),
       spotifyAlbumId: chosen
         ? chosen.spotifyAlbumId
         : (stored?.spotifyAlbumId ?? spotify?.spotifyAlbumId ?? null),

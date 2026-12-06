@@ -1,5 +1,6 @@
 'use client'
 
+import { invalidatePublicPlaylistRows } from '@/utils/library-playlists'
 import { useId, useState } from 'react'
 import {
   useInfiniteQuery,
@@ -62,11 +63,20 @@ export function BrowseAddToPlaylist({ selection, library }: Props) {
   )
 }
 
-function DestinationDialog({
+export function DestinationDialog({
   selection,
   library,
   onClose,
-}: Props & { onClose: () => void }) {
+  outsideAction,
+}: {
+  library: LibraryPlaylistLibrary
+  selection: Pick<
+    BrowseSelection,
+    'identity' | 'resolve' | 'count' | 'complete'
+  >
+  onClose: () => void
+  outsideAction?: React.ReactNode
+}) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
   const instance = useId()
@@ -158,6 +168,7 @@ function DestinationDialog({
     },
     onSuccess: ({ playlist, ids }) => {
       void invalidateLibraryPlaylists(client, playlist.id)
+      if (library === 'tracks') void invalidatePublicPlaylistRows(client)
       selection.complete({
         message: `Added ${libraryItemCount(library, ids.length)} to ${playlist.name}`,
         ids,
@@ -232,7 +243,8 @@ function DestinationDialog({
           added.
         </p>
       )}
-      {eligible && (newPlaylist || check.data) && (
+      {eligible?.length === 0 && outsideAction}
+      {eligible && eligible.length > 0 && (newPlaylist || check.data) && (
         <p className="ds-muted">
           {present && !newPlaylist
             ? `${formatCount(present)} already in this playlist · ${formatCount(eligible.length - present)} to add`

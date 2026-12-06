@@ -359,6 +359,25 @@ const browseCollections = new Set([
   'mixes',
 ])
 
+/** Refresh saved playlist rows without refetching placement searches. */
+export function invalidatePublicPlaylistRows(client: QueryClient, id?: string) {
+  const path =
+    id && `/api/v1/soundcharts/playlists/${encodeURIComponent(id)}/snapshot`
+  return Promise.all([
+    client.invalidateQueries({
+      queryKey: ['soundcharts'],
+      predicate: ({ queryKey }) => {
+        const url = queryKey[2]
+        if (typeof url !== 'string') return false
+        return path
+          ? url.split('?')[0] === path
+          : url.startsWith('/api/v1/soundcharts/playlists/')
+      },
+    }),
+    ...(id ? [client.invalidateQueries({ queryKey: ['playlist', id] })] : []),
+  ])
+}
+
 /**
  * Refreshes library playlists, the Playlists directory, and Browse reads
  * filtered by the changed playlist, whose ID is in their key.

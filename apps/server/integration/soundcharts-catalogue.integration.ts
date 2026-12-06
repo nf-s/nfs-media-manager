@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
@@ -269,6 +269,104 @@ it('shares exact playlist identities across seeds and preserves platform, paging
     storefront: 'AU',
   })
   expect(apple.items[0]?.playlistId).not.toBe(first.items[0]?.playlistId)
+})
+
+it('fills legacy playlist and placement metadata from archived responses before any refresh', async () => {
+  const uuid = randomUUID()
+  const nativeId = native('archivePlaylist')
+  const sourceUrl = `https://open.spotify.com/playlist/${nativeId}`
+  const archivedPlaylist = {
+    uuid,
+    name: 'Synthetic archive playlist',
+    identifier: nativeId,
+    platform: 'spotify',
+    latestTrackCount: 0,
+    latestSubscriberCount: 0,
+    latestCrawlDate: earlier.toISOString(),
+    type: 'curators_listeners',
+  }
+  const raw = await evidence(
+    earlier,
+    JSON.stringify({
+      related: { uuid: firstRecording },
+      items: [
+        {
+          playlist: archivedPlaylist,
+          peakPosition: 2,
+          peakPositionDate: earlier.toISOString(),
+        },
+      ],
+      page: { offset: 60, total: 61 },
+    }),
+  )
+  await publishSoundchartsPlacements({
+    ...raw,
+    itemId: firstTrack,
+    recordingId: firstRecording,
+    platform: 'spotify',
+    offset: 60,
+    total: 61,
+    nextOffset: null,
+    placements: [{ ...placement(uuid, nativeId), sourceUrl }],
+  })
+  // Legacy observations retained the JSON response while projecting fewer fields.
+  await fixture
+    .update(schema.catalogObservation)
+    .set({
+      details: sql`${schema.catalogObservation.details} - array['subscriberCount', 'peakPosition', 'peakPositionAt', 'playlistType', 'trackCount', 'lastCrawledAt']::text[]`,
+    })
+    .where(eq(schema.catalogObservation.jobId, raw.jobId))
+  const page = await getSoundchartsPlacements(firstTrack, 'spotify', 60)
+  const item = page.items[0]
+  if (!item) throw new Error('No archived playlist placement')
+  expect(item).toMatchObject({
+    subscriberCount: 0,
+    lastCrawledAt: earlier.toISOString(),
+    peakPosition: 2,
+    peakPositionAt: earlier.toISOString(),
+    sourceUrl,
+  })
+  await expect(
+    getSoundchartsPlaylist(item.playlistId, firstTrack),
+  ).resolves.toMatchObject({
+    source: {
+      sourceUrl,
+      subscriberCount: 0,
+      playlistType: 'curators_listeners',
+    },
+    placement: { peakPosition: 2 },
+    snapshot: null,
+  })
+
+  const snapshotResponse = await evidence(
+    timestamp,
+    JSON.stringify({
+      related: {
+        playlist: {
+          ...archivedPlaylist,
+          description: 'Synthetic archive description',
+          genres: ['House'],
+          latestSubscriberCount: 250,
+        },
+      },
+      items: [],
+    }),
+  )
+  await publishSoundchartsSnapshot({
+    ...snapshotResponse,
+    playlistId: item.playlistId,
+    entries: [],
+  })
+  await expect(
+    getSoundchartsPlaylist(item.playlistId, firstTrack),
+  ).resolves.toMatchObject({
+    source: {
+      description: 'Synthetic archive description',
+      genres: ['House'],
+      subscriberCount: 250,
+    },
+    snapshot: { responseId: snapshotResponse.responseId, total: 0 },
+  })
 })
 
 it('preserves exact repeated positions, unresolved text and independently linked raw evidence without admission', async () => {

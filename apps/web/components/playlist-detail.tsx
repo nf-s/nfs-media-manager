@@ -125,7 +125,14 @@ import {
 } from './track-entries-table'
 import { useConfig } from './providers'
 import { ProviderSources } from './provider-sources'
-import { PublicPlaylistDetail } from './public-playlist-detail'
+import {
+  PublicPlaylistSources,
+  PublicPlaylistTracks,
+  usePublicPlaylist,
+} from './public-playlist-detail'
+import type { SoundchartsPlaylist } from '@repo/schemas/soundcharts'
+import { soundchartsPlatformLabels } from '@repo/schemas/soundcharts'
+import { Pill, Pills } from '@repo/ui/components/ds/pill'
 import { CatalogDiscoveries, CatalogLibraryAction } from './catalog-detail'
 import { jobButtonFeedback, useJobBatchFeedback } from './job-button-feedback'
 import { useNestedMediaView } from './nested-media-view'
@@ -173,12 +180,14 @@ function usePlaylistSummary(id: string) {
 }
 
 export function PlaylistPlayButton({
+  captured,
   playlist,
   total,
   compact = true,
   presentation,
   more,
 }: {
+  captured?: readonly (PlayableItem | null)[]
   playlist: Pick<PlaylistSummary, 'id' | 'name'> &
     Partial<Pick<PlaylistSummary, 'trackCount' | 'albumCount'>>
   total?: number
@@ -242,6 +251,11 @@ export function PlaylistPlayButton({
         total: count,
         startIndex: 0,
       })
+      if (captured)
+        source.load = async (index) => {
+          const item = captured[index]
+          return item ? [item] : []
+        }
       const queued: PlayableItem[] = []
       for (let index = 0; index < count; index += 1) {
         const items = await source.load(index)
@@ -280,12 +294,15 @@ export function PlaylistPlayButton({
       setLoading((current) => ({ ...current, [action]: false }))
     }
   }
-  const disabled = !hasEntries || !view.enabled
-  const reason = !hasEntries
-    ? 'No tracks.'
-    : !view.enabled
-      ? 'Connect Spotify playback in the player.'
-      : undefined
+  const incomplete = captured !== undefined && captured.length !== knownCount
+  const disabled = incomplete || !hasEntries || !view.enabled
+  const reason = incomplete
+    ? 'Waiting for all tracks.'
+    : !hasEntries
+      ? 'No tracks.'
+      : !view.enabled
+        ? 'Connect Spotify playback in the player.'
+        : undefined
   function feedback(action: 'play' | 'queue'): ButtonFeedback | undefined {
     if (loading[action]) return { phase: 'pending', label: 'Loading tracks…' }
     if (failedAction === action)
@@ -339,12 +356,14 @@ export function playlistWindowSlots(
 }
 
 function PlaylistEntries({
+  publicSource,
   playlist,
   contents,
   canSwitch,
   presentation,
   onPresentationChange,
 }: {
+  publicSource: boolean
   playlist: PlaylistSummary
   contents: PlaylistPresentation
   canSwitch: boolean
@@ -567,6 +586,7 @@ function PlaylistEntries({
         }
       >
         <TrackEntriesTable
+          showPosition={!publicSource}
           playlistId={id}
           selection={tracks}
           scope={albums ? 'playlist-albums' : 'playlist'}
@@ -959,10 +979,12 @@ function PlaylistSyncPanel({ playlist }: { playlist: PlaylistSummary }) {
  * them all; the play pair and actions come with the API's record.
  */
 function PlaylistDetailHeader({
+  publicSource,
   playlist,
   play,
   actions,
 }: {
+  publicSource?: SoundchartsPlaylist['source']
   playlist: Pick<
     PlaylistPlaceholder,
     | 'artworkUrl'
@@ -980,7 +1002,10 @@ function PlaylistDetailHeader({
   play?: ReactNode
   actions?: ReactNode
 }) {
-  const sourceLabel = playlistSourceLabel(playlist.source)
+  const sourceLabel = publicSource
+    ? soundchartsPlatformLabels[publicSource.platform]
+    : playlistSourceLabel(playlist.source)
+  const url = publicSource?.sourceUrl ?? playlist.spotifyUrl
   return (
     <DetailHeader
       art={
@@ -1024,13 +1049,15 @@ function PlaylistDetailHeader({
       ]}
       play={play}
       links={
-        playlist.spotifyUrl && (
+        url && (
           <ServiceIconLinks
             links={[
               {
-                provider: 'spotify',
-                label: 'Spotify',
-                url: playlist.spotifyUrl,
+                provider: publicSource?.platform ?? 'spotify',
+                label: publicSource
+                  ? soundchartsPlatformLabels[publicSource.platform]
+                  : 'Spotify',
+                url,
               },
             ]}
             itemTitle={playlist.name}
@@ -1054,10 +1081,12 @@ function playlistStats(
 
 /** A playlist's header: play pair, Spotify logo and More, with Playlist type in More. */
 function PlaylistHeader({
+  snapshot,
   playlist,
   presentation,
   filterTracks,
 }: {
+  snapshot?: ReturnType<typeof usePublicPlaylist>
   playlist: PlaylistDetail
   presentation: BrowseView
   filterTracks?: (playlist: PlaylistSummary) => void
@@ -1067,10 +1096,16 @@ function PlaylistHeader({
     <>
       <PlaylistDetailHeader
         playlist={playlist}
+        publicSource={snapshot?.data?.source}
         play={
           <PlaylistPlayButton
             playlist={playlist}
-            total={playlist.items.totalCount}
+            total={
+              snapshot
+                ? (snapshot.data?.snapshot?.total ?? 0)
+                : playlist.items.totalCount
+            }
+            captured={snapshot?.playable}
             compact={false}
             presentation={presentation}
           />
@@ -1160,11 +1195,13 @@ function PlaylistPlaceholderView({
 }
 
 export default function PlaylistDetailView({
+  publicSource,
   id,
   tab,
   onTabChange,
   filterTracks,
 }: {
+  publicSource?: boolean
   id: string
   tab: PlaylistTab
   onTabChange: (tab: PlaylistTab) => void
@@ -1173,14 +1210,30 @@ export default function PlaylistDetailView({
 }) {
   const client = useQueryClient()
   const detail = useDetailView()
+  const article = useRef<HTMLElement>(null)
+  const [focusSearch, setFocusSearch] = useState(false)
+  useEffect(() => {
+    if (!focusSearch || tab !== 'overview') return
+    const frame = requestAnimationFrame(() => {
+      article.current
+        ?.querySelector<HTMLInputElement>('.ds-toolbar input')
+        ?.focus()
+      setFocusSearch(false)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [focusSearch, tab])
   const summary = usePlaylistSummary(id)
+  const showSnapshot = publicSource || !!summary.data?.publicSnapshot
+  const snapshot = usePublicPlaylist(summary.data?.id ?? id, showSnapshot)
   const placeholder = useDetailPlaceholder(
     playlistPlaceholder,
     id,
     summary.data === undefined,
   )
   const view = playlistEntryView(detail.params.get('playlistView'), id)
-  const defaultContents = summary.data?.presentation ?? 'tracks'
+  const defaultContents = showSnapshot
+    ? (summary.data?.presentationOverride ?? 'tracks')
+    : (summary.data?.presentation ?? 'tracks')
   const canSwitch = Boolean(
     summary.data &&
     (defaultContents === 'albums'
@@ -1219,10 +1272,25 @@ export default function PlaylistDetailView({
         subject="playlist"
       />
     )
-  const playlist = summary.data
-  if (playlist.publicSnapshot) return <PublicPlaylistDetail id={playlist.id} />
+  const source = snapshot.data?.source
+  const current = snapshot.data?.snapshot
+  const playlist: PlaylistDetail = source
+    ? {
+        ...summary.data,
+        name: source.name,
+        description: source.description ?? summary.data.description,
+        ownerName: source.curator ?? summary.data.ownerName,
+        artworkUrl: source.artworkUrl ?? summary.data.artworkUrl,
+        importedAt: current?.observedAt ?? summary.data.importedAt,
+        presentation: defaultContents,
+        trackCount:
+          current?.total ?? source.trackCount ?? summary.data.trackCount,
+      }
+    : summary.data
+  const genres = source?.genres ?? []
+  const filtered = gapFilter(detail.params.get(GAP_FILTER_PARAM), id)
   return (
-    <article className="dtl-detail">
+    <article ref={article} className="dtl-detail">
       {summary.isRefetchError && (
         <CreatorDetailState
           stale
@@ -1231,10 +1299,18 @@ export default function PlaylistDetailView({
         />
       )}
       <PlaylistHeader
+        snapshot={showSnapshot ? snapshot : undefined}
         key={playlist.id}
         playlist={playlist}
         presentation={presentation}
-        filterTracks={filterTracks}
+        filterTracks={
+          showSnapshot && contents === 'tracks' && !filtered
+            ? () => {
+                setFocusSearch(true)
+                onTabChange('overview')
+              }
+            : filterTracks
+        }
       />
       <DetailTabs
         label="Playlist details"
@@ -1251,31 +1327,47 @@ export default function PlaylistDetailView({
         ]}
       >
         <TabsContent value="overview">
+          {snapshot.status}
           <Section flush>
             <ScrobbleStats
               kind="playlist"
               id={playlist.id}
-              items={playlistStats(playlist)}
+              items={[...playlistStats(playlist), ...snapshot.stats]}
             />
           </Section>
-          {playlist.description && (
+          {(playlist.description || genres.length > 0) && (
             <Section title="About">
-              <p className="dtl-text">{playlist.description}</p>
+              {playlist.description && (
+                <p className="dtl-text">{playlist.description}</p>
+              )}
+              {genres.length > 0 && (
+                <Pills wrap label="Genres">
+                  {genres.map((genre) => (
+                    <Pill key={genre}>{genre}</Pill>
+                  ))}
+                </Pills>
+              )}
             </Section>
           )}
-          <PlaylistEntries
-            playlist={playlist}
-            contents={contents}
-            canSwitch={canSwitch}
-            presentation={presentation}
-            onPresentationChange={setPresentation}
-          />
+          {showSnapshot && contents === 'tracks' && !filtered ? (
+            <PublicPlaylistTracks playlist={snapshot} name={playlist.name} />
+          ) : (
+            <PlaylistEntries
+              publicSource={showSnapshot}
+              playlist={playlist}
+              contents={contents}
+              canSwitch={canSwitch}
+              presentation={presentation}
+              onPresentationChange={setPresentation}
+            />
+          )}
         </TabsContent>
         <TabsContent value="listening">
           <ListeningTrend kind="playlist" id={playlist.id} />
         </TabsContent>
         <TabsContent value="coverage">
           <PlaylistCoverage
+            publicSource={showSnapshot}
             id={playlist.id}
             subject={coverageSubject(detail.params.get(COVERAGE_SUBJECT_PARAM))}
             onSubjectChange={(subject) =>
@@ -1293,29 +1385,50 @@ export default function PlaylistDetailView({
         </TabsContent>
         <TabsContent value="sources">
           <ProviderSources
-            rows={[
-              {
-                id:
-                  playlist.source ??
-                  (playlist.spotifyUrl ? 'spotify' : 'legacy'),
-                label:
-                  playlist.source === 'spotify' || playlist.spotifyUrl
-                    ? 'Spotify'
-                    : playlistSourceLabel(playlist.source),
-                identifier: spotifyPlaylistId(playlist.spotifyUrl) ?? undefined,
-                updatedAt: playlist.importedAt ?? undefined,
-                links: playlist.spotifyUrl
-                  ? [
-                      {
-                        provider: 'spotify',
-                        label: 'Spotify',
-                        url: playlist.spotifyUrl,
-                      },
-                    ]
-                  : undefined,
-              },
-            ]}
+            rows={
+              source
+                ? [
+                    {
+                      id: source.platform,
+                      label: soundchartsPlatformLabels[source.platform],
+                      updatedAt: current?.observedAt,
+                      links: source.sourceUrl
+                        ? [
+                            {
+                              provider: source.platform,
+                              label: soundchartsPlatformLabels[source.platform],
+                              url: source.sourceUrl,
+                            },
+                          ]
+                        : undefined,
+                    },
+                  ]
+                : [
+                    {
+                      id:
+                        playlist.source ??
+                        (playlist.spotifyUrl ? 'spotify' : 'legacy'),
+                      label:
+                        playlist.source === 'spotify' || playlist.spotifyUrl
+                          ? 'Spotify'
+                          : playlistSourceLabel(playlist.source),
+                      identifier:
+                        spotifyPlaylistId(playlist.spotifyUrl) ?? undefined,
+                      updatedAt: playlist.importedAt ?? undefined,
+                      links: playlist.spotifyUrl
+                        ? [
+                            {
+                              provider: 'spotify',
+                              label: 'Spotify',
+                              url: playlist.spotifyUrl,
+                            },
+                          ]
+                        : undefined,
+                    },
+                  ]
+            }
           />
+          {snapshot.data && <PublicPlaylistSources data={snapshot.data} />}
           <CatalogDiscoveries kind="playlist" id={playlist.id} />
           <PlaylistSyncPanel playlist={playlist} />
         </TabsContent>

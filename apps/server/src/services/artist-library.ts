@@ -1,6 +1,12 @@
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { playlist } from '@/schemas/db'
+import {
+  latestPublicPlaylistSnapshot,
+  playlistTrackAlbums,
+  publicPlaylistEntries,
+  publicPlaylistOnly,
+} from './playlist-members'
 
 // Match the playlists accessible from the existing playlist workspace.
 export const visiblePlaylist = sql`${playlist.kind} = 'playlist' and (
@@ -53,6 +59,40 @@ export function artistPlaylistCredits(
     where credit.role = 'artist' ${selectedArtist} ${selectedPlaylists}
       and item.media_type = 'album' and item.metadata->>'legacyHidden' is distinct from 'true'
       and linked_item.metadata->>'legacyHidden' is distinct from 'true'`
+}
+
+export function publicPlaylistArtistCredits(entries: SQL) {
+  return sql`
+    with recordings as materialized (
+      select distinct item.id from (${entries}) entries
+      join media_item item on item.id = entries.media_item_id
+      where item.metadata->>'legacyHidden' is distinct from 'true'
+    ), credited_items as (
+      select id from recordings
+      union
+      select album_item.id from recordings
+      cross join lateral (${playlistTrackAlbums(sql`recordings.id`)}) related
+      join media_item album_item on album_item.id = related.album_id
+      where album_item.metadata->>'legacyHidden' is distinct from 'true'
+    )
+    select distinct credit.artist_id from credited_items
+    join media_credit credit on credit.media_item_id = credited_items.id
+    where credit.role = 'artist'
+  `
+}
+
+/** Explicit playlist filters can inspect a public snapshot without listing it as library membership. */
+export function selectedPlaylistArtistIds(ids: string[]) {
+  const selection = sql`any(${sql.param(ids)}::text[])`
+  const publicEntries = publicPlaylistEntries(sql`p.id`, sql`snapshot.version`)
+  return sql`
+    select artist_id from (${artistPlaylistCredits(undefined, sql`playlist.id = ${selection}`)}) memberships
+    union
+    select public_credits.artist_id from playlist p
+    cross join lateral (${latestPublicPlaylistSnapshot(sql`p.id`, publicPlaylistOnly)}) snapshot
+    cross join lateral (${publicPlaylistArtistCredits(publicEntries)}) public_credits
+    where p.id = ${selection}
+  `
 }
 
 export function artistPlaylistMembership(artistId: string | SQLWrapper) {

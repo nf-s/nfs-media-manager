@@ -21,6 +21,7 @@ import {
   providerResponseSecretValues,
 } from '@/lib/provider-response-history'
 import {
+  fetchSoundchartsPlaylistMetadata,
   fetchSoundchartsPlacements,
   fetchSoundchartsRecording,
   fetchSoundchartsSnapshot,
@@ -44,6 +45,7 @@ import {
   publishSoundchartsPlacements,
   publishSoundchartsSnapshot,
 } from './soundcharts-catalogue'
+import { soundchartsMetadata } from './soundcharts-playlists'
 
 const PlacementsOptionsSchema = SoundchartsPlacementsQuerySchema.extend({
   itemId: SoundchartsIdSchema,
@@ -334,7 +336,40 @@ export async function runSoundchartsSnapshot(
           if (!page) throw new ProviderResponseStorageError()
           return { ...range, responseId: page.id }
         })
-        return { snapshot, pages, responseId: firstPage.id }
+        if (
+          snapshot.playlistMetadata.description &&
+          snapshot.playlistMetadata.genres != null
+        )
+          return { snapshot, pages, responseId: firstPage.id }
+
+        await context.activity('Reading public playlist metadata')
+        const metadata = await fetchSoundchartsPlaylistMetadata(
+          request,
+          token,
+          source.providerPlaylistId,
+          source.platform,
+        ).catch((error: unknown) => {
+          if (
+            isProviderItemNotFoundError(error) ||
+            error instanceof ProviderRequestError
+          )
+            return null
+          throw error
+        })
+        if (!metadata) return { snapshot, pages, responseId: firstPage.id }
+        const playlistMetadataResponseId = await requireResponse(context.jobId)
+        return {
+          snapshot: {
+            ...snapshot,
+            playlistMetadata: soundchartsMetadata(
+              snapshot.playlistMetadata,
+              metadata,
+            ),
+            playlistMetadataResponseId,
+          },
+          pages,
+          responseId: firstPage.id,
+        }
       },
     )
     await context.assertActive()

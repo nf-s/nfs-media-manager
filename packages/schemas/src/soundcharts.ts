@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import { TidalSimilarJobSchema } from './tidal'
+import {
+  SimilarMatchReviewSchema,
+  TidalSimilarJobSchema,
+  TidalSimilarTrackSchema,
+} from './tidal'
 import { TrackListItemSchema } from './tracks'
 
 export const SOUNDCHARTS_PLACEMENTS_TASK = 'soundcharts-placements'
@@ -26,7 +30,30 @@ export const SoundchartsFetchQuerySchema = z.object({
   refresh: z.enum(['true', 'false']).optional(),
 })
 
-const source = z.object({
+export const SoundchartsPlaylistMetadataSchema = z.object({
+  curator: z.string().nullable().optional(),
+  description: z.string().nullable().optional(),
+  genres: z.array(z.string()).nullable().optional(),
+  subscriberCount: z.number().int().nonnegative().nullable().optional(),
+  trackCount: z.number().int().nonnegative().nullable().optional(),
+  playlistType: z.string().nullable().optional(),
+  countryCode: z.string().nullable().optional(),
+  lastCrawledAt: z.iso.datetime().nullable().optional(),
+})
+export const SoundchartsPlacementMetadataSchema = z.object({
+  peakPosition: z.number().int().positive().nullable().optional(),
+  peakPositionAt: z.iso.datetime().nullable().optional(),
+  enteredAt: z.iso.datetime().nullable().optional(),
+  exitedAt: z.iso.datetime().nullable().optional(),
+})
+export type SoundchartsPlaylistMetadata = z.infer<
+  typeof SoundchartsPlaylistMetadataSchema
+>
+export type SoundchartsPlacementMetadata = z.infer<
+  typeof SoundchartsPlacementMetadataSchema
+>
+
+const source = SoundchartsPlaylistMetadataSchema.extend({
   playlistId: z.string(),
   name: z.string(),
   platform: SoundchartsPlatformSchema,
@@ -34,27 +61,45 @@ const source = z.object({
   curator: z.string().nullable(),
   artworkUrl: z.string().nullable(),
   sourceUrl: z.url({ protocol: /^https?$/ }).nullable(),
+  metadataReceipt: z
+    .object({
+      observedAt: z.string(),
+      jobId: z.string(),
+      responseId: z.string(),
+    })
+    .optional(),
 })
-const placement = source.extend({
-  position: z.number().int().positive().nullable(),
-  reportedCount: z.number().int().nonnegative().nullable(),
-  observedAt: z.string(),
-  jobId: z.string(),
-  responseId: z.string(),
+const placement = source
+  .extend(SoundchartsPlacementMetadataSchema.shape)
+  .extend({
+    position: z.number().int().positive().nullable(),
+    reportedCount: z.number().int().nonnegative().nullable(),
+    observedAt: z.string(),
+    jobId: z.string(),
+    responseId: z.string(),
+  })
+const linkedTrack = TidalSimilarTrackSchema.extend({
+  ...TrackListItemSchema.pick({
+    artists: true,
+    playbackSpotifyTrackId: true,
+  }).shape,
+  spotifyAlbumId: TidalSimilarTrackSchema.shape.spotifyAlbumId.default(null),
 })
-const linkedTrack = TrackListItemSchema.pick({
-  id: true,
-  title: true,
-  artists: true,
-  album: true,
-  albumName: true,
-  artworkUrl: true,
-  spotifyTrackId: true,
-  playbackSpotifyTrackId: true,
-}).extend({
-  inLibrary: z.boolean(),
-  durationSec: z.number().int().nonnegative().nullish(),
+
+export const SoundchartsPlaylistEntrySchema = z.object({
+  key: z.string(),
+  position: z.number().int().positive(),
+  recordingId: z.string().nullable(),
+  title: z.string().nullable(),
+  artist: z.string().nullable(),
+  artworkUrl: z.string().url().nullable(),
+  durationSec: z.number().int().nonnegative().nullable(),
+  track: linkedTrack.nullable(),
+  matchReview: SimilarMatchReviewSchema.optional(),
 })
+export type SoundchartsPlaylistEntry = z.infer<
+  typeof SoundchartsPlaylistEntrySchema
+>
 
 const readState = z.object({
   configured: z.boolean(),
@@ -77,14 +122,7 @@ export const SoundchartsPlaylistSchema = readState.extend({
       seedPositions: z.array(z.number().int().positive()),
       total: z.number().int().nonnegative(),
       nextOffset: z.number().int().positive().nullable(),
-      entries: z.array(
-        z.object({
-          position: z.number().int().positive(),
-          title: z.string().nullable(),
-          artist: z.string().nullable(),
-          track: linkedTrack.nullable(),
-        }),
-      ),
+      entries: z.array(SoundchartsPlaylistEntrySchema),
     })
     .nullable(),
 })

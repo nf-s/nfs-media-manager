@@ -37,6 +37,7 @@ import {
   artistPlaylistCredits,
   artistArtwork,
   artistPlaylistCounts,
+  selectedPlaylistArtistIds,
   visiblePlaylist,
 } from './artist-library'
 import {
@@ -281,11 +282,9 @@ function candidates(
 function membership(query: Query, listening?: ArtistBrowseListening): SQL {
   const conditions: SQL[] = [scopedArtists(query)]
   if (query.playlistIds.length)
-    conditions.push(sql`${id} in (
-    select artist_id from (${artistPlaylistCredits(
-      undefined,
-      sql`playlist.id = any(${sql.param(query.playlistIds)}::text[])`,
-    )}) memberships)`)
+    conditions.push(
+      sql`${id} in (${selectedPlaylistArtistIds(query.playlistIds)})`,
+    )
   for (const word of (query.q ?? '').split(/\s+/).filter(Boolean)) {
     conditions.push(
       anyTextMatch([

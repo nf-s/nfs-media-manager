@@ -2723,7 +2723,9 @@ export const libraryChange = pgTable(
 export const similarMatchDecision = pgTable(
   'similar_match_decision',
   {
-    source: text('source', { enum: ['tidal', 'lastfm'] }).notNull(),
+    source: text('source', {
+      enum: ['tidal', 'lastfm', 'soundcharts'],
+    }).notNull(),
     seedTrackId: text('seed_track_id').notNull(),
     suggestionKey: text('suggestion_key').notNull(),
     targetId: text('target_id').notNull(),

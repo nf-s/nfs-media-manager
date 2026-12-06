@@ -1,9 +1,13 @@
 import { and, desc, eq, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import type {
-  SoundchartsPlacementPage,
-  SoundchartsPlatform,
-  SoundchartsPlaylist,
+import {
+  SoundchartsPlacementMetadataSchema,
+  SoundchartsPlaylistMetadataSchema,
+  type SoundchartsPlacementMetadata,
+  type SoundchartsPlacementPage,
+  type SoundchartsPlatform,
+  type SoundchartsPlaylist,
+  type SoundchartsPlaylistMetadata,
 } from '@repo/schemas/soundcharts'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
@@ -18,9 +22,11 @@ import {
 } from './catalog-discoveries'
 import {
   observeSoundchartsPlaylists,
+  readSoundchartsPlaylistEvidence,
   readSoundchartsSource,
   resolvePlaylistAddress,
   soundchartsProvider,
+  soundchartsMetadata,
   soundchartsSourceSchema,
   type SoundchartsSource,
 } from './soundcharts-playlists'
@@ -32,7 +38,11 @@ import {
   type SoundchartsEntry,
   type SoundchartsEvidence,
 } from './soundcharts-recordings'
-import { loadTracks } from './tracks'
+import {
+  hydrateSoundchartsPlaylistTracks,
+  readSoundchartsOccurrenceReview,
+} from './soundcharts-playlist-tracks'
+import { soundchartsPlaylistTrackId } from './soundcharts-playlist-track-identity'
 
 export {
   getSoundchartsSeed,
@@ -62,33 +72,37 @@ const VersionSchema = z.object({ version: z.string(), responseId: z.string() })
 const PlacementPageDetails = VersionSchema.extend({
   nextOffset: z.number().int().nonnegative().nullable(),
 })
-const PlacementDetails = VersionSchema.extend(
-  soundchartsSourceSchema.shape,
-).extend({
-  reportedCount: z.number().int().nonnegative().nullable(),
-  sourceObservedAt: z.iso.datetime().nullish(),
-})
+const PlacementDetails = VersionSchema.extend(soundchartsSourceSchema.shape)
+  .extend(SoundchartsPlacementMetadataSchema.shape)
+  .extend({
+    reportedCount: z.number().int().nonnegative().nullable(),
+    sourceObservedAt: z.iso.datetime().nullish(),
+    row: z.number().int().nonnegative().optional(),
+  })
 const SnapshotDetails = VersionSchema.extend({
   complete: z.literal(true),
   total: z.number().int().nonnegative(),
   sourceObservedAt: z.iso.datetime().nullable(),
+  playlistMetadata: SoundchartsPlaylistMetadataSchema.optional(),
+  playlistMetadataResponseId: z.string().optional(),
 })
 const EntryDetails = soundchartsEntrySchema.extend({
   trackId: z.string().nullable(),
 })
 
-type PlacementInput = {
-  providerPlaylistId: string
-  platformPlaylistId: string | null
-  title: string
-  curator: string | null
-  artworkUrl: string | null
-  sourceUrl: string | null
-  territory: string | null
-  reportedPosition: number | null
-  reportedTrackCount: number | null
-  sourceObservedAt?: Date
-}
+type PlacementInput = SoundchartsPlaylistMetadata &
+  SoundchartsPlacementMetadata & {
+    providerPlaylistId: string
+    platformPlaylistId: string | null
+    title: string
+    curator: string | null
+    artworkUrl: string | null
+    sourceUrl: string | null
+    territory: string | null
+    reportedPosition: number | null
+    reportedTrackCount: number | null
+    sourceObservedAt?: Date
+  }
 type PlacementPageInput = SoundchartsEvidence & {
   itemId: string
   recordingId: string | null
@@ -104,6 +118,8 @@ type SnapshotInput = SoundchartsEvidence & {
   sourceObservedAt?: Date
   entries: SoundchartsEntry[]
   pages?: { first: number; last: number; responseId: string }[]
+  playlistMetadata?: SoundchartsPlaylistMetadata
+  playlistMetadataResponseId?: string
 }
 
 function soundchartsObservation(operation: string) {
@@ -166,6 +182,7 @@ export async function publishSoundchartsPlacements(
 ) {
   const sources = input.placements.map((item) =>
     soundchartsSourceSchema.parse({
+      ...soundchartsMetadata(item),
       providerPlaylistId: item.providerPlaylistId,
       platform: input.platform,
       platformPlaylistId: item.platformPlaylistId,
@@ -174,6 +191,7 @@ export async function publishSoundchartsPlacements(
       curator: item.curator,
       artworkUrl: item.artworkUrl,
       sourceUrl: item.sourceUrl,
+      trackCount: item.reportedTrackCount,
     }),
   )
   const publish = async (tx: Transaction) => {
@@ -229,7 +247,12 @@ export async function publishSoundchartsPlacements(
               details: {
                 ...details,
                 ...source,
+                ...soundchartsMetadata(source),
                 reportedCount: placement.reportedTrackCount,
+                peakPosition: placement.peakPosition ?? null,
+                peakPositionAt: placement.peakPositionAt ?? null,
+                enteredAt: placement.enteredAt ?? null,
+                exitedAt: placement.exitedAt ?? null,
                 row: index,
                 sourceObservedAt:
                   placement.sourceObservedAt?.toISOString() ?? null,
@@ -372,6 +395,14 @@ export async function publishSoundchartsSnapshot(
             total: entries.length,
             complete: true,
             sourceObservedAt: input.sourceObservedAt?.toISOString() ?? null,
+            ...(input.playlistMetadata && {
+              playlistMetadata: soundchartsMetadata(
+                SoundchartsPlaylistMetadataSchema.parse(input.playlistMetadata),
+              ),
+            }),
+            ...(input.playlistMetadataResponseId && {
+              playlistMetadataResponseId: input.playlistMetadataResponseId,
+            }),
           },
         },
       },
@@ -391,20 +422,39 @@ function playlistSource(
   source: SoundchartsSource,
 ): SoundchartsPlaylist['source'] {
   return {
+    ...soundchartsMetadata(source),
     playlistId,
     platform: source.platform,
     storefront: source.storefront,
     name: source.name,
-    curator: source.curator,
     artworkUrl: source.artworkUrl,
     sourceUrl: source.sourceUrl,
   }
 }
 
-function placementResult(placement: Observation): Placement {
-  const detail = PlacementDetails.parse(placement.details)
+type PlaylistEvidence = Awaited<
+  ReturnType<typeof readSoundchartsPlaylistEvidence>
+>
+
+function placementResult(
+  placement: Observation,
+  detail: z.infer<typeof PlacementDetails>,
+  evidence: PlaylistEvidence,
+): Placement {
+  const candidate = detail.row === undefined ? undefined : evidence[detail.row]
+  const saved =
+    candidate?.providerPlaylistId === detail.providerPlaylistId &&
+    candidate.platform === detail.platform
+      ? candidate
+      : undefined
   return {
     ...playlistSource(placement.targetId, detail),
+    ...soundchartsMetadata(detail, saved?.metadata),
+    peakPosition: detail.peakPosition ?? saved?.placement?.peakPosition ?? null,
+    peakPositionAt:
+      detail.peakPositionAt ?? saved?.placement?.peakPositionAt ?? null,
+    enteredAt: detail.enteredAt ?? saved?.placement?.enteredAt ?? null,
+    exitedAt: detail.exitedAt ?? saved?.placement?.exitedAt ?? null,
     position: placement.position,
     reportedCount: detail.reportedCount,
     observedAt: detail.sourceObservedAt ?? placement.observedAt.toISOString(),
@@ -474,8 +524,20 @@ export async function getSoundchartsPlacements(
             .orderBy(sql`(${catalogObservation.details}->>'row')::int`)
         : []
       const items = new Map<string, Placement>()
-      for (const row of rows) {
-        const item = placementResult(row)
+      const details = rows.map((row) => ({
+        row,
+        detail: PlacementDetails.parse(row.details),
+      }))
+      const evidence = details.some(
+        ({ detail }) => detail.subscriberCount === undefined,
+      )
+        ? await readSoundchartsPlaylistEvidence(
+            tx,
+            marker.responseId ?? detail.responseId,
+          )
+        : []
+      for (const { row, detail } of details) {
+        const item = placementResult(row, detail, evidence)
         if (!items.has(item.playlistId)) items.set(item.playlistId, item)
       }
       return {
@@ -521,7 +583,59 @@ async function readSeedPlacement(
     )
     .orderBy(...byGeneration)
     .limit(1)
-  return placement ? placementResult(placement) : null
+  if (!placement) return null
+  const detail = PlacementDetails.parse(placement.details)
+  const evidence =
+    detail.subscriberCount === undefined
+      ? await readSoundchartsPlaylistEvidence(
+          reader,
+          placement.responseId ?? detail.responseId,
+        )
+      : []
+  return placementResult(placement, detail, evidence)
+}
+
+function snapshotOccurrences(playlistId: string) {
+  return and(
+    soundchartsObservation(contentsOperation),
+    eq(catalogObservation.targetKind, 'playlist-entry'),
+    eq(catalogObservation.subjectKind, 'playlist'),
+    eq(catalogObservation.subjectId, playlistId),
+  )
+}
+
+const occurrenceTrackId = soundchartsPlaylistTrackId(
+  sql`${catalogObservation.details}->>'trackId'`,
+)
+const occurrenceColumns = {
+  key: catalogObservation.targetId,
+  details: catalogObservation.details,
+  trackId: occurrenceTrackId,
+}
+
+/** Recheck the recorded occurrence and its eligible editions in the review transaction. */
+export async function findStoredSoundchartsMatchReview(
+  tx: Transaction,
+  playlistId: string,
+  key: string,
+) {
+  const [row] = await tx
+    .select(occurrenceColumns)
+    .from(catalogObservation)
+    .where(
+      and(
+        snapshotOccurrences(playlistId),
+        eq(catalogObservation.targetId, key),
+      ),
+    )
+    .limit(1)
+    .for('share', { of: catalogObservation })
+  if (!row) return
+  return readSoundchartsOccurrenceReview(tx, playlistId, {
+    key,
+    entry: EntryDetails.parse(row.details),
+    id: row.trackId,
+  })
 }
 
 export async function getSoundchartsPlaylist(
@@ -567,58 +681,73 @@ export async function getSoundchartsPlaylist(
         return { source, placement, snapshot: null, checkedAt: null }
       }
       const details = SnapshotDetails.parse(marker.details)
+      const snapshotMetadata =
+        details.playlistMetadata ??
+        (
+          await readSoundchartsPlaylistEvidence(
+            tx,
+            marker.responseId ?? details.responseId,
+          )
+        ).find(
+          (item) =>
+            item.providerPlaylistId === storedSource.providerPlaylistId &&
+            item.platform === storedSource.platform &&
+            !item.placement,
+        )?.metadata
+      const metadata =
+        snapshotMetadata && marker.observedAt >= storedSource.observedAt
+          ? soundchartsMetadata(snapshotMetadata, source)
+          : soundchartsMetadata(source, snapshotMetadata)
+      const metadataReceipt = details.playlistMetadataResponseId
+        ? {
+            jobId: marker.jobId ?? details.version,
+            responseId: details.playlistMetadataResponseId,
+            observedAt: marker.observedAt.toISOString(),
+          }
+        : undefined
       const entryFilter = and(
-        soundchartsObservation(contentsOperation),
-        eq(catalogObservation.targetKind, 'playlist-entry'),
-        eq(catalogObservation.subjectKind, 'playlist'),
-        eq(catalogObservation.subjectId, playlistId),
+        snapshotOccurrences(playlistId),
         generation(details.version),
       )
-      const aliasJoin = sql`${catalogMediaAlias.aliasId} = ${catalogObservation.details}->>'trackId'`
-      const trackId = sql<
-        string | null
-      >`coalesce(${catalogMediaAlias.mediaItemId}, ${catalogObservation.details}->>'trackId')`
       const rows = await tx
-        .select({
-          details: catalogObservation.details,
-          trackId,
-        })
+        .select(occurrenceColumns)
         .from(catalogObservation)
-        .leftJoin(catalogMediaAlias, aliasJoin)
         .where(entryFilter)
         .orderBy(catalogObservation.position)
         .limit(snapshotPageSize)
         .offset(offset)
       const ordered = rows.map((row) => ({
+        key: row.key,
         entry: EntryDetails.parse(row.details),
         id: row.trackId,
       }))
-      const ids = [...new Set(ordered.flatMap(({ id }) => id ?? []))]
-      const tracks = await loadTracks(ids, undefined, tx)
-      const byId = new Map(tracks.map((track) => [track.id, track]))
+      const entries = await hydrateSoundchartsPlaylistTracks(
+        tx,
+        playlistId,
+        ordered,
+      )
       const recordingId = sql`${catalogObservation.details}->>'recordingId'`
       const seedPositions = seedId
         ? (
             await tx
               .select({ position: catalogObservation.position })
               .from(catalogObservation)
-              .leftJoin(catalogMediaAlias, aliasJoin)
               .where(
                 and(
                   entryFilter,
                   seedRecordingId
                     ? or(
                         sql`${recordingId} = ${seedRecordingId}`,
-                        sql`${recordingId} is null and ${trackId} = ${seedId}`,
+                        sql`${recordingId} is null and ${occurrenceTrackId} = ${seedId}`,
                       )
-                    : sql`${trackId} = ${seedId}`,
+                    : sql`${occurrenceTrackId} = ${seedId}`,
                 ),
               )
               .orderBy(catalogObservation.position)
           ).flatMap(({ position }) => position ?? [])
         : []
       return {
-        source,
+        source: { ...source, ...metadata, metadataReceipt },
         placement,
         checkedAt: marker.observedAt.toISOString(),
         snapshot: {
@@ -632,31 +761,7 @@ export async function getSoundchartsPlaylist(
             offset + snapshotPageSize < details.total
               ? offset + snapshotPageSize
               : null,
-          entries: ordered.map(({ entry, id }) => {
-            const track = id ? byId.get(id) : undefined
-            return {
-              position: entry.position,
-              title: entry.title,
-              artist: entry.artist,
-              track: track
-                ? {
-                    id: track.id,
-                    title: track.title,
-                    album: track.album,
-                    albumName: track.albumName,
-                    artworkUrl: track.artworkUrl ?? entry.artworkUrl,
-                    durationSec: track.durationSec ?? entry.durationSec,
-                    spotifyTrackId: track.spotifyTrackId,
-                    playbackSpotifyTrackId: track.playbackSpotifyTrackId,
-                    inLibrary: track.inLibrary === true,
-                    artists:
-                      track.artists.length || !entry.artist
-                        ? track.artists
-                        : [entry.artist],
-                  }
-                : null,
-            }
-          }),
+          entries,
         },
       }
     },

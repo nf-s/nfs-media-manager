@@ -19,9 +19,11 @@ import {
 } from './similar-match-decisions'
 import { findStoredTidalMatchReview } from './tidal-similar'
 import { lockTrackMerge, recordTrackMerge } from './track-merges'
+import { findStoredSoundchartsMatchReview } from './soundcharts-catalogue'
 
 const reviewReader = {
   lastfm: findStoredLastfmMatchReview,
+  soundcharts: findStoredSoundchartsMatchReview,
   tidal: findStoredTidalMatchReview,
 }
 const updated: { updated: true } = { updated: true }
@@ -82,18 +84,20 @@ async function validateSelection(
     })
 
   // A provider refresh can replace this page independently of library writes.
-  const [page] = await tx
-    .select({ id: tidalSimilar.mediaItemId })
-    .from(tidalSimilar)
-    .where(
-      and(
-        eq(tidalSimilar.mediaItemId, seedId),
-        eq(tidalSimilar.provider, source),
-        eq(tidalSimilar.kind, 'track'),
-      ),
-    )
-    .for('share')
-  if (!page) changed()
+  if (source !== 'soundcharts') {
+    const [page] = await tx
+      .select({ id: tidalSimilar.mediaItemId })
+      .from(tidalSimilar)
+      .where(
+        and(
+          eq(tidalSimilar.mediaItemId, seedId),
+          eq(tidalSimilar.provider, source),
+          eq(tidalSimilar.kind, 'track'),
+        ),
+      )
+      .for('share')
+    if (!page) changed()
+  }
   const review = await reviewReader[source](tx, seedId, key)
   if (!review) changed()
   const candidates = new Set(review.candidates.map(({ id }) => id))

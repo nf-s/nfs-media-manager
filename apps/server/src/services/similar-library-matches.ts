@@ -1,6 +1,6 @@
 import { spotifyAlbumIdSql } from '@/lib/spotify-album-id-sql'
 import { normalizedTagSql } from '@/lib/tag-sql'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import {
   SimilarMatchCandidateSchema,
@@ -548,6 +548,7 @@ export async function similarMatchReviews(
   database: Reader,
   seeds: readonly ReviewSeed[],
   saved: ReadonlyMap<string, SimilarMatchDecision> = new Map(),
+  playableExpression?: SQL,
 ): Promise<Map<string, SimilarMatchReview>> {
   const ids = [
     ...new Set(
@@ -569,7 +570,8 @@ export async function similarMatchReviews(
       ${isoTimestamp(sql`coalesce(m.release_date, am.release_date)`)} as "releaseDate",
       nullif(greatest(coalesce(lt.duration_sec,
         ${albumTrackDurationExpression(sql`m.id`, sql`lt.album_media_item_id`)}), 0), 0) as "durationSec",
-      lt.scrobble_count as scrobbles, lt.spotify_track_id as "spotifyTrackId",
+      lt.scrobble_count as scrobbles,
+      ${playableExpression ?? sql`lt.spotify_track_id`} as "spotifyTrackId",
       coalesce(m.artwork_url, am.artwork_url) as "artworkUrl", lt.isrc,
       ${visible('m')} as available
     from library_track lt
@@ -687,7 +689,9 @@ export function presentSimilarTrack(
       albumName: track.albumName,
       trackCount: null,
     },
-    libraryMatch: { basis: matchReview.basis, value: matchReview.value },
+    ...(matchReview.basis !== 'version-group' && {
+      libraryMatch: { basis: matchReview.basis, value: matchReview.value },
+    }),
   }
 }
 

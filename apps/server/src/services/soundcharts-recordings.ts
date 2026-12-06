@@ -281,7 +281,10 @@ const IsrcMatchSchema = z.object({
 })
 type IsrcMatch = z.infer<typeof IsrcMatchSchema>
 
-async function loadIsrcMatches(tx: Transaction, entries: SoundchartsEntry[]) {
+export async function loadSoundchartsIsrcMatches(
+  tx: Pick<Transaction, 'execute'>,
+  entries: readonly SoundchartsEntry[],
+) {
   const codes = [
     ...new Set(entries.flatMap((entry) => validIsrc(entry.isrc) ?? [])),
   ]
@@ -308,7 +311,10 @@ function recordingText(value: string) {
   return value.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
-function corroboratesIsrc(entry: SoundchartsEntry, match: IsrcMatch) {
+export function corroboratesSoundchartsIsrc(
+  entry: SoundchartsEntry,
+  match: IsrcMatch,
+) {
   return (
     entry.title &&
     entry.artist &&
@@ -373,7 +379,7 @@ export async function observeSoundchartsRecordings(
           sql`${libraryTrack.spotifyTrackId} = any(${sql.param(spotifyIds)}::text[])`,
         )
     : []
-  const isrcMatches = await loadIsrcMatches(tx, entries)
+  const isrcMatches = await loadSoundchartsIsrcMatches(tx, entries)
   const storedSpotify = new Map(
     spotifyTracks.map(({ id, spotifyId }) => [spotifyId, id]),
   )
@@ -402,7 +408,9 @@ export async function observeSoundchartsRecordings(
     const knownRecording = singleReference(recordingMatch)
     const code = validIsrc(entry.isrc)
     const corroborated = code
-      ? isrcMatches.get(code)?.filter((match) => corroboratesIsrc(entry, match))
+      ? isrcMatches
+          .get(code)
+          ?.filter((match) => corroboratesSoundchartsIsrc(entry, match))
       : undefined
     const verifiedCodeOwner =
       corroborated?.length === 1 ? corroborated[0]?.id : undefined

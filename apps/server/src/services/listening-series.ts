@@ -8,7 +8,7 @@ import {
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { requireCreator } from './creators'
-import { getPlaylistSummary } from './playlist-directory'
+import { getPlaylistMembership } from './playlist-directory'
 
 const DAY_MS = 86400000
 
@@ -176,18 +176,23 @@ export async function getArtistListeningSeries(
  * rest of its album.
  */
 export async function getPlaylistListeningSeries(id: string, now = new Date()) {
-  await getPlaylistSummary(id)
+  const { summary, publicEntries } = await getPlaylistMembership(id)
   // An array keeps the entry lookups on the scrobble and link indexes.
-  const entries = sql`select media_item_id from playlist_item where playlist_id = ${id}`
+  const entries = publicEntries
+    ? sql`select distinct media_item_id from (${publicEntries}) entries where media_item_id is not null`
+    : sql`select media_item_id from playlist_item where playlist_id = ${summary.id}`
+  const albumScrobbles = publicEntries
+    ? sql``
+    : sql`union
+      select s.id, s.listened_at from lastfm_scrobble s
+      where s.album_media_item_id = any(array(${entries}))`
   return listeningSeries(
     sql`select listened_at from (
-      select s.id, s.listened_at from lastfm_track_link l
+      select ${publicEntries ? sql`distinct` : sql``} s.id, s.listened_at from lastfm_track_link l
       join lastfm_scrobble s on s.username = l.username
         and s.artist_key = l.artist_key and s.track_key = l.track_key
       where l.track_media_item_id = any(array(${entries}))
-      union
-      select s.id, s.listened_at from lastfm_scrobble s
-      where s.album_media_item_id = any(array(${entries}))
+      ${albumScrobbles}
     ) linked`,
     now,
   )

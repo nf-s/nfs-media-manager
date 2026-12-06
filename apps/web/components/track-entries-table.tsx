@@ -213,6 +213,7 @@ function DateCell({ value }: { value?: string | null }) {
 }
 
 function TrackEntryCard({
+  showPosition,
   imported,
   entry,
   view,
@@ -220,6 +221,7 @@ function TrackEntryCard({
   fallbackArtworkUrl,
   groupedAlbums,
 }: {
+  showPosition: boolean
   imported: ItemMorePlaylist
   entry: PlaylistEntry
   view: 'grid' | 'list'
@@ -249,11 +251,15 @@ function TrackEntryCard({
       }
       metadata={
         <>
-          <span>#{entry.position}</span>
-          {entry.kind === 'track' && entry.track.durationSec !== null && (
-            <span> · {formatTrackDuration(entry.track.durationSec)}</span>
-          )}
-          {item.releaseDate && <span> · {item.releaseDate.slice(0, 4)}</span>}
+          {[
+            showPosition ? `#${entry.position}` : null,
+            entry.kind === 'track' && entry.track.durationSec !== null
+              ? formatTrackDuration(entry.track.durationSec)
+              : null,
+            item.releaseDate?.slice(0, 4),
+          ]
+            .filter(Boolean)
+            .join(' · ')}
         </>
       }
       actions={
@@ -430,6 +436,7 @@ function TrackEntryRow({
 }
 
 export function TrackEntriesTable({
+  showPosition = true,
   playlistId,
   scope,
   window,
@@ -450,6 +457,7 @@ export function TrackEntriesTable({
   selection,
   gaps,
 }: {
+  showPosition?: boolean
   playlistId: string
   scope: keyof typeof entryTables
   window: NestedMediaWindow<IndexedTrackEntry> & { padBottom: number }
@@ -475,7 +483,9 @@ export function TrackEntriesTable({
   const groupedAlbums = scope === 'playlist-albums'
   const imported: ItemMorePlaylist = { kind: 'imported', id: playlistId }
   const config = entryTables[scope]
-  const available = config.columns
+  const available = showPosition
+    ? config.columns
+    : config.columns.filter(({ key }) => key !== 'position')
   const columns = useTableColumns(config.key, available)
   const visible = available.filter(({ key }) => columns.visible(key))
   const numeric = ['position', 'duration', 'scrobbles']
@@ -521,7 +531,9 @@ export function TrackEntriesTable({
         sort={{
           key: sortBy,
           direction,
-          options: available,
+          options: showPosition
+            ? available
+            : [{ key: 'position', label: 'Playlist order' }, ...available],
           onChange: (key) => onSort(key, 'asc'),
           onDirectionChange: (next) => onSort(sortBy, next),
         }}
@@ -552,6 +564,7 @@ export function TrackEntriesTable({
           empty={!error ? empty : undefined}
           renderItem={(row) => (
             <TrackEntryCard
+              showPosition={showPosition}
               imported={imported}
               entry={row.entry}
               view={view}

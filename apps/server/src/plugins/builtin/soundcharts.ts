@@ -8,7 +8,10 @@ import {
   type MediaProviderPlugin,
 } from '@repo/media-plugin-sdk'
 import { PlaybackIsrcSchema } from '@repo/schemas/playback'
-import type { SoundchartsPlatform } from '@repo/schemas/soundcharts'
+import type {
+  SoundchartsPlatform,
+  SoundchartsPlaylistMetadata,
+} from '@repo/schemas/soundcharts'
 import { plainKey, artistNameKey } from '@/lib/lastfm-album-matching'
 import { retryAfterTime } from '@/lib/request-policy'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
@@ -255,9 +258,15 @@ const PlaylistSchema = z.object({
   platform: z.enum(['spotify', 'apple-music']),
   countryCode: TextSchema.nullish(),
   latestTrackCount: CountSchema.nullish(),
+  latestSubscriberCount: CountSchema.nullish().catch(null),
+  latestCrawlDate: ProviderDateSchema.nullish().catch(null),
+  description: z.string().trim().max(10_000).nullish().catch(null),
+  genres: z.array(TextSchema.min(1)).max(250).nullish().catch(null),
+  type: TextSchema.nullish().catch(null),
   imageUrl: TextSchema.nullish(),
   url: TextSchema.nullish(),
   curatorName: TextSchema.nullish(),
+  owner: z.object({ name: TextSchema.nullish() }).nullish().catch(null),
 })
 
 const PageSchema = z.object({
@@ -267,17 +276,19 @@ const PageSchema = z.object({
   total: CountSchema,
 })
 
+const PlacementSchema = z.object({
+  playlist: PlaylistSchema,
+  position: CountSchema.nullish(),
+  positionDate: ProviderDateSchema.nullish(),
+  peakPosition: CountSchema.nullish().catch(null),
+  peakPositionDate: ProviderDateSchema.nullish().catch(null),
+  entryDate: ProviderDateSchema.nullish().catch(null),
+  exitDate: ProviderDateSchema.nullish().catch(null),
+})
+
 const PlacementsSchema = z.object({
   related: SongSummarySchema.extend({ uuid: SoundchartsProviderIdSchema }),
-  items: z
-    .array(
-      z.object({
-        playlist: PlaylistSchema,
-        position: CountSchema.nullish(),
-        positionDate: ProviderDateSchema.nullish(),
-      }),
-    )
-    .max(SOUNDCHARTS_PLACEMENT_LIMIT),
+  items: z.array(PlacementSchema).max(SOUNDCHARTS_PLACEMENT_LIMIT),
   page: PageSchema,
   errors: NoErrorsSchema,
 })
@@ -329,15 +340,49 @@ function assertPlaylistScope(
   playlist: z.infer<typeof PlaylistSchema>,
   platform: SoundchartsPlatform,
 ) {
-  if (
-    playlist.platform !== platform ||
-    (platform === 'apple-music' &&
-      playlist.countryCode &&
-      playlist.countryCode.toUpperCase() !== 'AU')
-  )
+  if (!playlistInScope(playlist, platform))
     throw new Error(
       'Soundcharts returned a playlist outside the requested platform or storefront.',
     )
+}
+
+function playlistInScope(
+  playlist: z.infer<typeof PlaylistSchema>,
+  platform: SoundchartsPlatform,
+) {
+  return (
+    playlist.platform === platform &&
+    (platform !== 'apple-music' ||
+      !playlist.countryCode ||
+      playlist.countryCode.toUpperCase() === 'AU')
+  )
+}
+
+function sourceDate(value: string | null | undefined) {
+  const date = value ? Date.parse(value) : NaN
+  return Number.isFinite(date) ? new Date(date).toISOString() : null
+}
+
+function playlistMetadata(playlist: z.infer<typeof PlaylistSchema>) {
+  return {
+    curator: playlist.curatorName || playlist.owner?.name || null,
+    description: playlist.description || null,
+    genres: playlist.genres ? [...new Set(playlist.genres)] : null,
+    subscriberCount: playlist.latestSubscriberCount ?? null,
+    trackCount: playlist.latestTrackCount ?? null,
+    playlistType: playlist.type || null,
+    countryCode: playlist.countryCode?.toUpperCase() || null,
+    lastCrawledAt: sourceDate(playlist.latestCrawlDate),
+  }
+}
+
+function placementMetadata(placement: z.infer<typeof PlacementSchema>) {
+  return {
+    peakPosition: placement.peakPosition || null,
+    peakPositionAt: sourceDate(placement.peakPositionDate),
+    enteredAt: sourceDate(placement.entryDate),
+    exitedAt: sourceDate(placement.exitDate),
+  }
 }
 
 export async function fetchSoundchartsPlacements(
@@ -385,17 +430,19 @@ export async function fetchSoundchartsPlacements(
   return {
     total: page.total,
     nextOffset: nextOffset < page.total ? nextOffset : null,
-    placements: items.map(({ playlist, position, positionDate }) => {
+    placements: items.map((item) => {
+      const { playlist, position, positionDate } = item
       assertPlaylistScope(playlist, platform)
       return {
         providerPlaylistId: playlist.uuid,
         ...playlistIdentity(playlist),
         title: playlist.name,
-        curator: playlist.curatorName || null,
         artworkUrl: publicUrl(playlist.imageUrl)?.href ?? null,
         territory: platform === 'apple-music' ? 'AU' : null,
         reportedPosition: position || null,
         reportedTrackCount: playlist.latestTrackCount ?? null,
+        ...playlistMetadata(playlist),
+        ...placementMetadata(item),
         ...(positionDate ? { sourceObservedAt: new Date(positionDate) } : {}),
       }
     }),
@@ -435,6 +482,7 @@ export async function fetchSoundchartsSnapshot(
   const ordered: z.infer<typeof TracklistSchema>['items'] = []
   let total: number | undefined
   let date: string | null = null
+  let metadata: SoundchartsPlaylistMetadata = {}
   for (;;) {
     const parsed = TracklistSchema.safeParse(
       await catalogueJson(request, token, url),
@@ -473,6 +521,7 @@ export async function fetchSoundchartsSnapshot(
       )
     total = count
     date = pageDate
+    if (!offset) metadata = playlistMetadata(related.playlist)
     ordered.push(...items)
     await onPage?.({ first: offset + 1, last: end })
     if (end === count) break
@@ -482,6 +531,7 @@ export async function fetchSoundchartsSnapshot(
   }
   return {
     ...(date ? { sourceObservedAt: new Date(date) } : {}),
+    playlistMetadata: metadata,
     entries: ordered.map(({ position, song }) => ({
       position,
       recordingId: song?.uuid ?? null,
@@ -491,4 +541,52 @@ export async function fetchSoundchartsSnapshot(
       durationSec: song?.duration ? Math.round(song.duration) : null,
     })),
   }
+}
+
+const PlaylistMetadataResponseSchema = z.object({
+  object: PlaylistSchema,
+  errors: NoErrorsSchema,
+})
+
+export async function fetchSoundchartsPlaylistMetadata(
+  request: Request,
+  token: string,
+  playlistId: string,
+  platform: SoundchartsPlatform,
+) {
+  const id = SoundchartsProviderIdSchema.parse(playlistId)
+  const url = new URL(`/api/v2.8/playlist/${id}`, CATALOGUE_ORIGIN)
+  const result = PlaylistMetadataResponseSchema.safeParse(
+    await catalogueJson(request, token, url),
+  )
+  if (!result.success || result.data.object.uuid !== id) return null
+  const playlist = result.data.object
+  return playlistInScope(playlist, platform) ? playlistMetadata(playlist) : null
+}
+
+const SavedSnapshotSourceSchema = z.object({
+  related: TracklistSchema.shape.related,
+})
+
+/** The caller supplies the archived page linked to the catalogue observation. */
+export function parseSoundchartsPlaylistEvidence(body: unknown) {
+  const trackList = SavedSnapshotSourceSchema.safeParse(body)
+  if (trackList.success) {
+    const { playlist } = trackList.data.related
+    return [
+      {
+        providerPlaylistId: playlist.uuid,
+        platform: playlist.platform,
+        metadata: playlistMetadata(playlist),
+        placement: null,
+      },
+    ]
+  }
+  const page = PlacementsSchema.safeParse(body)
+  return (page.data?.items ?? []).map((item) => ({
+    providerPlaylistId: item.playlist.uuid,
+    platform: item.playlist.platform,
+    metadata: playlistMetadata(item.playlist),
+    placement: placementMetadata(item),
+  }))
 }

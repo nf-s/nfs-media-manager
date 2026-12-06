@@ -1,5 +1,6 @@
 'use client'
 
+import { invalidatePublicPlaylistRows } from '@/utils/library-playlists'
 import { ReadButton } from '@/components/read-button'
 import {
   useInfiniteQuery,
@@ -96,6 +97,12 @@ export function CatalogLibraryAction({
       if (kind === 'album' || kind === 'film' || kind === 'track') {
         void Promise.all([
           invalidateManualMediaAddition(client, kind),
+          ...(kind === 'track'
+            ? [
+                invalidatePublicPlaylistRows(client),
+                client.invalidateQueries({ queryKey: ['playlist-selection'] }),
+              ]
+            : []),
           client.invalidateQueries({ queryKey: [kind, id] }),
           client.invalidateQueries({
             queryKey: [kind === 'film' ? 'people' : 'artists'],

@@ -1,5 +1,6 @@
 'use client'
 
+import { invalidatePublicPlaylistRows } from '@/utils/library-playlists'
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Layers, Pause, Play, X } from 'lucide-react'
@@ -11,7 +12,7 @@ import {
   isLastfmSimilarItem,
   similarItemKey,
   tidalSuggestionTitle,
-  type SimilarItem,
+  type BrowsableTrackItem as SimilarItem,
   type SimilarMatchCandidate,
   type SimilarMatchRequest,
   type SimilarMatchReview,
@@ -177,7 +178,8 @@ function MatchEvidence({
   review: SimilarMatchReview
 }) {
   const lastfm = isLastfmSimilarItem(item)
-  const source = lastfm ? 'Last.fm' : 'TIDAL'
+  const source =
+    'playlistEntryKey' in item ? 'Soundcharts' : lastfm ? 'Last.fm' : 'TIDAL'
   const sharedIsrc = review.candidates[0]?.isrc
   const candidatesShareIsrc =
     sharedIsrc && review.candidates.every((entry) => entry.isrc === sharedIsrc)
@@ -186,6 +188,7 @@ function MatchEvidence({
     isrc: `ISRC ${review.value}`,
     'lastfm-scrobble': `Scrobbled as ${review.value}`,
     'track-name': `Artist and title · ${review.value}`,
+    'version-group': 'Recording versions',
   }[review.basis]
   const details = [
     source,
@@ -203,7 +206,11 @@ function MatchEvidence({
       <div className="dtl-similar-match-identity">
         <ProviderMark
           name={source}
-          src={providerLogoUrl(lastfm ? 'lastfm' : 'tidal')}
+          src={
+            'playlistEntryKey' in item
+              ? undefined
+              : providerLogoUrl(lastfm ? 'lastfm' : 'tidal')
+          }
           hidden
         />
         <strong>{recommendationTitle(item)}</strong>
@@ -317,7 +324,12 @@ function MatchDialog({
   const { decision, candidates, targetId } = review
   const [checked, setChecked] = useState(() => new Set(decision?.trackIds))
   const [keepId, setKeepId] = useState<string | null>(null)
-  const provider = isLastfmSimilarItem(item) ? 'lastfm' : 'tidal'
+  const provider =
+    'playlistEntryKey' in item
+      ? 'soundcharts'
+      : isLastfmSimilarItem(item)
+        ? 'lastfm'
+        : 'tidal'
   const key = similarItemKey(item)
   const path = `/api/v1/tracks/${encodeURIComponent(seedId)}/similar/match`
   const expectedChangeId = decision?.changeId ?? null
@@ -375,6 +387,8 @@ function MatchDialog({
     },
     onSuccess: async (_result, input) => {
       await invalidateScrobbleLinks(client)
+      if (provider === 'soundcharts')
+        await invalidatePublicPlaylistRows(client, seedId)
       if ('targetId' in input) {
         const kept = candidates.find(
           (candidate) => candidate.id === input.targetId,
@@ -397,12 +411,15 @@ function MatchDialog({
       )
         return
       if (error.statusCode !== 409 && error.statusCode !== 404) return
-      await client.invalidateQueries({
-        queryKey:
-          provider === 'lastfm'
-            ? lastfmSimilarKey(seedId)
-            : similarKey('track', seedId),
-      })
+      if (provider === 'soundcharts')
+        await invalidatePublicPlaylistRows(client, seedId)
+      else
+        await client.invalidateQueries({
+          queryKey:
+            provider === 'lastfm'
+              ? lastfmSimilarKey(seedId)
+              : similarKey('track', seedId),
+        })
       setKeepId(null)
     },
   })

@@ -86,7 +86,7 @@ import {
   TidalSimilarSchema,
   isLastfmSimilarItem,
   similarItemKey,
-  type SimilarItem,
+  type BrowsableTrackItem as SimilarItem,
   type SimilarProvider,
 } from '@repo/schemas/tidal'
 import { fetchApiData } from '@/utils/api'
@@ -366,6 +366,7 @@ export type SimilarTrackRowOptions = {
 }
 
 type TrackRecommendations = {
+  playlist?: { name: string; href: string }
   seedId: string
   rows: readonly SimilarBrowseRow[]
   activateMetadata: () => void
@@ -425,6 +426,7 @@ function similarBrowseList(
 /** The Tracks browser over the bounded set returned by the recommendation provider. */
 export function SimilarTrackBrowser({
   source = 'tidal',
+  playlist,
   items,
   readAt,
   seedId,
@@ -434,6 +436,7 @@ export function SimilarTrackBrowser({
 }: {
   /** Each provider's list remembers its own layout. */
   source?: SimilarProvider
+  playlist?: TrackRecommendations['playlist']
   items: readonly SimilarItem[]
   readAt: string | null
   seedId: string
@@ -445,7 +448,11 @@ export function SimilarTrackBrowser({
     collection,
     {
       scope: {},
-      storage: source === 'lastfm' ? 'similar-track-lastfm' : 'similar-track',
+      storage: playlist
+        ? 'playlist-tracks'
+        : source === 'lastfm'
+          ? 'similar-track-lastfm'
+          : 'similar-track',
       mediaType: 'album',
       sort: { key: recommendationOrder.key, direction: 'asc' },
     },
@@ -466,7 +473,7 @@ export function SimilarTrackBrowser({
     host.params.get('sortBy') !== recommendationOrder.key
   const catalogIds = items.map(similarDetailId)
   const needsMetadata =
-    Boolean(readAt && catalogIds.some(Boolean)) &&
+    Boolean(!playlist && readAt && catalogIds.some(Boolean)) &&
     (activeSeed === seedId || customLayout)
   // The first rows use the saved headers. Load optional Browse values when a control or a remembered layout needs them.
   const metadata = useQuery({
@@ -521,6 +528,7 @@ export function SimilarTrackBrowser({
     <TrackBrowse
       host={host}
       recommendations={{
+        playlist,
         seedId,
         rows,
         count,
@@ -617,7 +625,12 @@ function TrackBrowse({
     ...(recommendations?.fields ?? []),
   ]
   const sortOptions = recommendations
-    ? [recommendationOrder, ...fields]
+    ? [
+        recommendations.playlist
+          ? { ...recommendationOrder, label: 'Playlist order' }
+          : recommendationOrder,
+        ...fields,
+      ]
     : fields
   const sortBy =
     recommendations && !sortOptions.some(({ key }) => key === requestedSort)
@@ -640,17 +653,32 @@ function TrackBrowse({
     fields,
     suggestedName: suggestedPlaylistName(filters, q),
   })
+  const playlistColumns = recommendations?.playlist
+    ? [
+        'title',
+        'artist',
+        'album',
+        'playlist',
+        'genre',
+        'durationSec',
+        'scrobbles',
+      ]
+    : null
   const columnKeys = [
     ...new Set([
       'title',
       ...(searchParams.get('columns')?.split(',').map(canonicalBrowseKey) ?? [
-        ...defaultTrackColumns,
+        ...(playlistColumns ?? defaultTrackColumns),
         ...(recommendations?.fields.map(({ key }) => key) ?? []),
       ]),
     ]),
   ]
   const columnOrder = parseColumnOrder(searchParams.get('columnOrder'))
-  const orderedFields = orderColumns(fields, columnOrder, 'title')
+  const orderedFields = orderColumns(
+    fields,
+    columnOrder ?? playlistColumns,
+    'title',
+  )
   const columns = orderedFields.filter((field) =>
     columnKeys.includes(field.key),
   )
@@ -981,6 +1009,25 @@ function TrackBrowse({
           createPlaybackSource(selected) {
             const tracks = [...similarPlayback]
             tracks[index] = selected
+            if (recommendations.playlist) {
+              const { name, href } = recommendations.playlist
+              return {
+                label: name,
+                href,
+                length: tracks.length,
+                startIndex: index,
+                kind: 'list',
+                descriptor: {
+                  type: 'playlist',
+                  id: recommendations.seedId,
+                  params: '',
+                },
+                async load(i) {
+                  const item = tracks[i]
+                  return item ? [item] : []
+                },
+              }
+            }
             return createSimilarTracksPlaybackSource(
               recommendations.seedId,
               tracks,
@@ -1355,7 +1402,13 @@ function TrackBrowse({
         })
       }
       className={embedded ? undefined : 'media-browser'}
-      aria-label={recommendations ? 'Similar tracks' : collection}
+      aria-label={
+        recommendations?.playlist
+          ? 'Playlist tracks'
+          : recommendations
+            ? 'Similar tracks'
+            : collection
+      }
     >
       <div className={embedded ? undefined : 'browse-main'}>
         <BrowseToolbar

@@ -40,6 +40,10 @@ import {
 } from './library-changes'
 import { readRejectionTest } from './library-match-rejections'
 import {
+  soundchartsPlaylistTrackId,
+  soundchartsSpotifyTargetIsCurrent,
+} from './soundcharts-playlist-track-identity'
+import {
   readInteractiveSpotifyTrackSearch,
   readSpotifyTrackSearchCandidate,
   readSpotifyTrackSearchForAutomaticMatch,
@@ -643,6 +647,77 @@ async function readSearchAcceptance(tx: Transaction, input: AcceptanceInput) {
   return { candidate, options: job?.options }
 }
 
+/** Link the saved Soundcharts address to an exact Spotify owner after explicit confirmation. */
+async function linkSoundchartsShadow(
+  tx: Transaction,
+  input: Extract<AcceptanceInput, { searchId: string }>,
+  targetId: string,
+  candidate: SpotifyTrackSearchCandidate,
+) {
+  const sourceId = input.trackId
+  const target = await libraryRecording(tx, targetId)
+  if (!target || target.hidden || target.spotifyId !== candidate.spotifyTrackId)
+    return false
+  const separated = await readKeptSeparateTest(tx, 'track', [
+    sourceId,
+    targetId,
+  ])
+  if (separated(sourceId, targetId)) return false
+  const evidence = await spotifySearchRecordingEvidence(tx, targetId, {
+    includeScrobbles: false,
+  })
+  if (!evidence || spotifySearchTargetConflicts(evidence, candidate))
+    return false
+  const before = await readTrackRowImage(tx, sourceId)
+  if (!before || before.spotifyTrackId) return false
+  const match = {
+    targetId,
+    spotifyTrackId: candidate.spotifyTrackId,
+    searchId: input.searchId,
+  }
+  const [written] = await tx
+    .update(mediaItem)
+    .set({
+      metadata: sql`coalesce(${mediaItem.metadata}, '{}'::jsonb) ||
+        jsonb_build_object('soundchartsSpotifyMatch', ${JSON.stringify(match)}::jsonb)`,
+    })
+    .where(
+      sql`${mediaItem.id} = ${sourceId}
+      and ${soundchartsPlaylistTrackId(sql`${mediaItem.id}`)} = ${mediaItem.id}
+      and ${soundchartsSpotifyTargetIsCurrent(sql`${targetId}`, sql`${candidate.spotifyTrackId}`)}
+      and not exists (select from catalog_media_alias a where a.alias_id in (${sourceId}, ${targetId}))`,
+    )
+    .returning({ id: mediaItem.id })
+  if (!written) return false
+  const after = await readTrackRowImage(tx, sourceId)
+  const changed = after && trackRowStateEntry(sourceId, before, after)
+  if (!changed) throw new Error('The Soundcharts match was not recorded.')
+  const receipt = {
+    snapshotIds: [input.searchId],
+    acceptance: {
+      searchId: input.searchId,
+      spotifyTrackId: candidate.spotifyTrackId,
+    },
+    sourceId,
+    targetId,
+  }
+  await writeInteractiveSearchEvidence(tx, receipt)
+  const sources = await readChangeRecords(tx, 'track', [sourceId])
+  const [kept] = await readChangeRecords(tx, 'track', [targetId])
+  await recordTrackChange(
+    tx,
+    { before: [], records: [], archived: [] },
+    {
+      action: 'move',
+      actor: 'owner',
+      target: kept ?? null,
+      sources,
+      effects: [changed, interactiveSearchEvidenceEntry(receipt)],
+    },
+  )
+  return true
+}
+
 /**
  * The owner's acceptance of a saved search result, within the caller's
  * transaction: also used when the owner accepted a Sonovault candidate and
@@ -694,6 +769,14 @@ export async function acceptSpotifyTrackSearchInTransaction(
       statusCode: 409,
       message: 'These recordings are marked Keep separate.',
     })
+  if (
+    'searchId' in input &&
+    source.source === 'soundcharts' &&
+    !source.inLibrary &&
+    targetId !== trackId &&
+    (await linkSoundchartsShadow(tx, input, targetId, candidate))
+  )
+    return { targetId }
   const conflict = await spotifyRecordingTransferConflict(
     tx,
     source,

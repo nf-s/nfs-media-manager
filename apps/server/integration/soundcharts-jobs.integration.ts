@@ -39,6 +39,11 @@ const publicList = {
   identifier: 'b'.repeat(22),
   platform: 'spotify',
   latestTrackCount: 9,
+  latestSubscriberCount: 0,
+}
+const metadata = {
+  description: 'Fixture playlist description',
+  genres: ['House'],
 }
 const route = '/soundcharts/tracks/' + seed + '/placements?platform=spotify'
 const fetchMock = vi.fn<typeof fetch>()
@@ -195,6 +200,8 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
         },
       })
     }
+    if (url.pathname === `/api/v2.8/playlist/${publicList.uuid}`)
+      return Response.json({ object: { ...publicList, ...metadata } })
     throw new Error('Unexpected catalogue request')
   })
 
@@ -212,7 +219,7 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
     (
       await request('/providers/soundcharts/budget', 'PATCH', {
         period: 'day',
-        limit: 12,
+        limit: 13,
       })
     ).status,
   ).toBe(200)
@@ -228,6 +235,7 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   const found = placements.items[0]
   if (!found) throw new Error('Fixture placement missing')
   expect(found.position).toBe(6)
+  expect(found.subscriberCount).toBe(0)
   expect(await read(route, SoundchartsPlacementPageSchema, 'POST')).toEqual(
     placements,
   )
@@ -243,6 +251,7 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
     full.snapshot?.entries.map((entry) => entry.track?.id ?? null),
   ).toEqual([seed, null, seed])
   expect(full.placement?.position).toBe(6)
+  expect(full.source).toMatchObject({ ...metadata, subscriberCount: 0 })
   expect(full.stale).toBe(false)
   expect(await read(withSeed, SoundchartsPlaylistSchema, 'POST')).toEqual(full)
   const listed = await read('/scrape/jobs?provider=soundcharts', JobPageSchema)
@@ -278,9 +287,19 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
     page: 1,
     size: 10,
   })
-  expect(snapshotEvidence.totalCount).toBe(2)
+  expect(snapshotEvidence.totalCount).toBe(3)
+  const metadataReceipt = full.source.metadataReceipt
+  if (!metadataReceipt || metadataReceipt.jobId !== job.jobId)
+    throw new Error('Fixture playlist metadata response missing')
+  expect(
+    JSON.stringify(
+      (await getJobProviderResponse(job.jobId, metadataReceipt.responseId))
+        .body,
+    ),
+  ).toContain(metadata.description)
   const secondPage = snapshotEvidence.items.find(
-    ({ id }) => id !== full.snapshot?.responseId,
+    ({ id }) =>
+      id !== full.snapshot?.responseId && id !== metadataReceipt.responseId,
   )
   if (!secondPage) throw new Error('Fixture second page response missing')
   const secondPageBody = (
@@ -289,7 +308,7 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   if (secondPageBody.state !== 'captured')
     throw new Error('Fixture second page response body missing')
   expect(secondPageBody.text).toContain('"position":3')
-  expect(cataloguePaths).toHaveLength(4)
+  expect(cataloguePaths).toHaveLength(5)
 
   const edition = 'second-fixture-edition'
   await fixture.insert(schema.mediaItem).values({
@@ -324,7 +343,7 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   )
   expect(editionList.placement).toEqual(full.placement)
   expect(editionList.snapshot?.seedPositions).toEqual([1, 3])
-  expect(cataloguePaths).toHaveLength(4)
+  expect(cataloguePaths).toHaveLength(5)
   const placementStarted = Promise.withResolvers<void>()
   const releasePlacement = Promise.withResolvers<void>()
   waitForPlacement = () => {
@@ -349,7 +368,7 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   expect(await read(editionRoute, SoundchartsPlacementPageSchema)).toEqual(
     refreshed,
   )
-  expect(cataloguePaths).toHaveLength(5)
+  expect(cataloguePaths).toHaveLength(6)
 
   partial = true
   const retained = await read(

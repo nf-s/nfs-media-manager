@@ -17,6 +17,8 @@ import {
   CoverageEntriesQuerySchema,
   type CoverageEntries,
 } from '@repo/schemas/coverage'
+import { ArtistMetadataQuerySchema } from '@repo/schemas/creators'
+import { PlaylistDetailQuerySchema } from '@repo/schemas/tracks'
 import { env } from '@/env'
 import { createStableId } from '@/lib/media-utils'
 import { createCatalogEntryFromPlugin } from '@/lib/provider-catalog'
@@ -71,6 +73,7 @@ vi.mock('@/plugins/registry', () => ({
     plugins.find((item) => item.manifest.id === id) ?? null,
   listProviderCatalog: async () =>
     plugins.map((item) => createCatalogEntryFromPlugin(item, null)),
+  listArtistEnrichmentProviderIds: async () => ['spotify', 'discogs', 'lastfm'],
 }))
 
 const DAY = 86400000
@@ -93,6 +96,7 @@ beforeEach(async () => {
   await databaseClient.delete(schema.playlist)
   await databaseClient.delete(schema.mediaItem)
   await databaseClient.delete(schema.artist)
+  await databaseClient.delete(schema.similarMatchDecision)
 })
 afterAll(async () => {
   expect(fetch).not.toHaveBeenCalled()
@@ -226,6 +230,287 @@ function rows(page: CoverageEntries) {
 }
 
 describe('playlist coverage entries', () => {
+  it('uses the latest complete public snapshot for coverage, gap entries and listening', async () => {
+    const {
+      getPlaylistArtistCoverage,
+      getPlaylistCoverage,
+      getPlaylistCoverageEntries,
+    } = await import('@/services/metadata-coverage')
+    const { listArtistMetadataBrowsePage } =
+      await import('@/services/artist-browse')
+    const { getPlaylistListeningSeries } =
+      await import('@/services/listening-series')
+    const { getPlaylistSummary } = await import('@/services/playlist-directory')
+    const { getPlaylistDetail } = await import('@/services/tracks')
+    const publicId = 'public-playlist'
+    const artistId = 'public-shadow-artist'
+    await album('public-linked-album')
+    await album('public-track-list-album')
+    await album('public-older-album')
+    await libraryTrack('public-linked-track', 'public-linked-album')
+    await libraryTrack('public-track-list-entry', null)
+    await libraryTrack('public-older-track', 'public-older-album')
+    await databaseClient
+      .update(schema.mediaItem)
+      .set({ inLibrary: false })
+      .where(eq(schema.mediaItem.id, 'public-linked-track'))
+    await databaseClient.insert(schema.track).values({
+      id: 'public-track-list-row',
+      albumMediaItemId: 'public-track-list-album',
+      trackMediaItemId: 'public-track-list-entry',
+      position: 1,
+      title: 'Public track list recording',
+    })
+    await databaseClient.insert(schema.artist).values({
+      id: artistId,
+      name: 'Public shadow artist',
+    })
+    await databaseClient.insert(schema.mediaCredit).values({
+      mediaItemId: 'public-linked-track',
+      artistId,
+      role: 'artist',
+    })
+    await databaseClient.insert(schema.playlist).values({
+      id: publicId,
+      name: 'Public fixture',
+      kind: 'playlist',
+      catalogProvider: 'spotify',
+    })
+    await databaseClient.insert(schema.catalogMediaAlias).values({
+      aliasId: 'public-former-track',
+      mediaItemId: 'public-linked-track',
+    })
+    async function snapshot(
+      version: string,
+      observedAt: Date,
+      tracks: (string | null)[],
+      complete: boolean,
+    ) {
+      const origin = {
+        provider: 'soundcharts',
+        operation: 'playlist-contents',
+        subjectKind: 'playlist',
+        subjectId: publicId,
+        observedAt,
+      }
+      await databaseClient.insert(schema.catalogObservation).values([
+        ...tracks.map((trackId, index) => ({
+          ...origin,
+          id: `${version}-${index}`,
+          targetKind: 'playlist-entry',
+          targetId: `${version}-${index}`,
+          relationshipRole: 'playlist_entry',
+          position: index + 1,
+          details: { version, trackId },
+        })),
+        ...(complete
+          ? [
+              {
+                ...origin,
+                id: version,
+                targetKind: 'playlist',
+                targetId: publicId,
+                relationshipRole: 'playlist_snapshot',
+                details: { version, complete, total: tracks.length },
+              },
+            ]
+          : []),
+      ])
+    }
+    await snapshot(
+      'older',
+      new Date('2026-01-01'),
+      ['public-older-track'],
+      true,
+    )
+    await snapshot(
+      'current',
+      new Date('2026-01-02'),
+      [
+        'public-former-track',
+        null,
+        'public-track-list-entry',
+        'public-former-track',
+      ],
+      true,
+    )
+    await snapshot(
+      'failed',
+      new Date('2026-01-03'),
+      ['public-older-track'],
+      false,
+    )
+    await databaseClient.insert(schema.lastfmScrobble).values(
+      ['snapshot-song', 'other-album-song', 'older-song'].map((name) => ({
+        id: name,
+        username: 'synthetic-listener',
+        artistName: 'Fixture Performer',
+        artistKey: 'fixture-performer',
+        trackName: name,
+        trackKey: name,
+        listenedAt: new Date('2026-02-01'),
+        albumMediaItemId:
+          name === 'older-song' ? 'public-older-album' : 'public-linked-album',
+      })),
+    )
+    await databaseClient.insert(schema.lastfmTrackLink).values(
+      [
+        { trackKey: 'snapshot-song', trackMediaItemId: 'public-linked-track' },
+        { trackKey: 'older-song', trackMediaItemId: 'public-older-track' },
+      ].map((identity) => ({
+        username: 'synthetic-listener',
+        artistKey: 'fixture-performer',
+        strategy: 'manual',
+        ...identity,
+      })),
+    )
+
+    const query = { olderThanDays: 180 }
+    expect(await getPlaylistSummary(publicId)).toMatchObject({
+      inLibrary: false,
+      trackCount: 4,
+      linkedTrackCount: 3,
+      albumCount: 2,
+    })
+    expect(await getPlaylistCoverage(publicId, query)).toMatchObject({
+      total: 2,
+    })
+    expect(await getPlaylistArtistCoverage(publicId, query)).toMatchObject({
+      total: 2,
+      providers: expect.arrayContaining([
+        expect.objectContaining({ provider: 'lastfm', missing: 2 }),
+      ]),
+    })
+    const artists = await listArtistMetadataBrowsePage(
+      ArtistMetadataQuerySchema.parse({
+        libraryScope: 'all',
+        playlistIds: JSON.stringify([publicId]),
+      }),
+    )
+    expect(artists.items.map(({ id }) => id)).toEqual(
+      expect.arrayContaining([
+        artistId,
+        createStableId('artist', 'fixture artist'),
+      ]),
+    )
+    expect(artists.items).toHaveLength(2)
+    const gaps = (groupBy?: 'album') =>
+      getPlaylistCoverageEntries(
+        publicId,
+        CoverageEntriesQuerySchema.parse({ provider: 'fixture-a', groupBy }),
+      )
+    expect(rows(await gaps())).toEqual([
+      { id: 'public-linked-track', gaps: ['fixture-a public-linked-album'] },
+      {
+        id: 'public-track-list-entry',
+        gaps: ['fixture-a public-track-list-album'],
+      },
+      { id: 'public-linked-track', gaps: ['fixture-a public-linked-album'] },
+    ])
+    expect(rows(await gaps('album'))).toEqual([
+      { id: 'public-linked-album', gaps: ['fixture-a public-linked-album'] },
+      {
+        id: 'public-track-list-album',
+        gaps: ['fixture-a public-track-list-album'],
+      },
+    ])
+    expect(await getPlaylistListeningSeries(publicId)).toMatchObject({
+      total: 1,
+      months: [{ month: '2026-02', count: 1 }],
+    })
+    await databaseClient.insert(schema.similarMatchDecision).values({
+      source: 'soundcharts',
+      seedTrackId: publicId,
+      suggestionKey: 'current-0',
+      targetId: 'public-older-track',
+      trackIds: ['public-linked-track', 'public-older-track'],
+      basis: 'version-group',
+      value: 'public-recording-alternates',
+      revision: 'public-review-accepted',
+    })
+    expect(rows(await gaps()).map(({ id }) => id)).toEqual([
+      'public-older-track',
+      'public-track-list-entry',
+      'public-linked-track',
+    ])
+    expect(await getPlaylistListeningSeries(publicId)).toMatchObject({
+      total: 2,
+    })
+    await databaseClient.delete(schema.similarMatchDecision)
+
+    const spotifyId = 'T'.repeat(22)
+    await databaseClient
+      .update(schema.libraryTrack)
+      .set({ spotifyTrackId: spotifyId })
+      .where(eq(schema.libraryTrack.mediaItemId, 'public-older-track'))
+    await databaseClient
+      .update(schema.mediaItem)
+      .set({
+        sourceLabel: 'soundcharts',
+        metadata: {
+          soundchartsSpotifyMatch: {
+            targetId: 'public-older-track',
+            spotifyTrackId: spotifyId,
+            searchId: 'public-fixture-search',
+          },
+        },
+      })
+      .where(eq(schema.mediaItem.id, 'public-linked-track'))
+    expect(rows(await gaps('album')).map(({ id }) => id)).toEqual([
+      'public-older-album',
+      'public-track-list-album',
+    ])
+    expect(await getPlaylistArtistCoverage(publicId, query)).toMatchObject({
+      total: 1,
+    })
+    await databaseClient
+      .update(schema.libraryTrack)
+      .set({ spotifyTrackId: null })
+      .where(eq(schema.libraryTrack.mediaItemId, 'public-older-track'))
+    expect(rows(await gaps('album')).map(({ id }) => id)).toContain(
+      'public-linked-album',
+    )
+
+    await databaseClient
+      .update(schema.playlist)
+      .set({ addedToLibrary: true })
+      .where(eq(schema.playlist.id, publicId))
+    const detail = await getPlaylistDetail(
+      publicId,
+      PlaylistDetailQuerySchema.parse({}),
+    )
+    expect(detail).toMatchObject({ inLibrary: true, publicSnapshot: true })
+    expect(detail.items.items.map(({ position }) => position)).toEqual([
+      1, 3, 4,
+    ])
+    await snapshot('empty', new Date('2026-01-04'), [], true)
+    expect(await getPlaylistCoverage(publicId, query)).toMatchObject({
+      total: 0,
+    })
+    expect(await getPlaylistArtistCoverage(publicId, query)).toMatchObject({
+      total: 0,
+    })
+    expect(await getPlaylistListeningSeries(publicId)).toMatchObject({
+      total: 0,
+    })
+
+    await databaseClient
+      .update(schema.playlist)
+      .set({ source: 'spotify' })
+      .where(eq(schema.playlist.id, publicId))
+    await databaseClient.insert(schema.playlistItem).values({
+      playlistId: publicId,
+      mediaItemId: 'public-older-track',
+      position: 1,
+    })
+    expect(
+      await getPlaylistDetail(publicId, PlaylistDetailQuerySchema.parse({})),
+    ).toMatchObject({ source: 'spotify', trackCount: 1, albumCount: 1 })
+    expect(await getPlaylistListeningSeries(publicId)).toMatchObject({
+      total: 1,
+    })
+  })
+
   it('lists the entries with gaps and names them, matching the coverage counts', async () => {
     const { getPlaylistCoverage, getPlaylistCoverageEntries } =
       await import('@/services/metadata-coverage')
