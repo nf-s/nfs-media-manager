@@ -37,6 +37,7 @@ import { errorMessage, invalidateScrobbleLinks } from './lastfm-sync'
 import AllowPlaylistChanges from './spotify-playlist-changes'
 import { fetchApiData } from '@/utils/api'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
+import { useRecentPlaylists } from '@/hooks/useRecentPlaylists'
 import { scopedHref } from '@/utils/media-scope'
 import {
   invalidatePlaylists,
@@ -52,11 +53,12 @@ import {
 type Addition = { playlistId: string; job: SpotifyPlaylistJob }
 type PlaylistMediaType = 'album' | 'track'
 type AdditionReceipt = { jobId: string; label: string }
+export type SpotifyDestination = Pick<PlaylistSummary, 'id' | 'name'>
 
 type SpotifyPlaylistActions = {
   busy: (playlistId: string) => boolean
   onChoose: (
-    playlist: PlaylistSummary,
+    playlist: SpotifyDestination,
     onQueued?: (addition: Addition) => void,
   ) => void
 }
@@ -356,9 +358,7 @@ export function useAddToPlaylist(
   })
   const add = useMutation({
     mutationKey,
-    mutationFn: async ({
-      id: playlistId,
-    }: Pick<PlaylistSummary, 'id' | 'name'>) => {
+    mutationFn: async ({ id: playlistId }: SpotifyDestination) => {
       if (mediaType === 'track')
         return fetchApiData(
           apiBaseUrl,
@@ -535,7 +535,7 @@ function PlaylistPicker({
 }: {
   mediaType: PlaylistMediaType
   busy: (playlistId: string) => boolean
-  onChoose: (playlist: PlaylistSummary) => void
+  onChoose: (playlist: SpotifyDestination) => void
   feedback?: ButtonFeedback
   destination?: string
 }) {
@@ -547,6 +547,12 @@ function PlaylistPicker({
   const [search, setSearch] = useState('')
   const name = useDeferredValue(search.trim())
   const matches = useSpotifyPlaylistMatches(open, name)
+  const recent = useRecentPlaylists({
+    library: mediaType === 'album' ? 'albums' : 'tracks',
+    scope: 'spotify',
+    enabled: open,
+  })
+  const shortcuts = name ? [] : recent
   const { choices, failed } = matches
   useEffect(() => {
     if (!open) return
@@ -572,6 +578,10 @@ function PlaylistPicker({
   function close() {
     panel.current?.hidePopover()
     trigger.current?.focus()
+  }
+  function choose(playlist: SpotifyDestination) {
+    close()
+    onChoose(playlist)
   }
   return (
     <>
@@ -632,15 +642,30 @@ function PlaylistPicker({
             onChange={(event) => setSearch(event.target.value)}
           />
         )}
+        {shortcuts.length > 0 && (
+          <div
+            role="group"
+            aria-label="Recently added to"
+            className="ds-pop-list"
+          >
+            <div className="ds-pop-head">Recently added to</div>
+            {shortcuts.map(({ playlist }) => (
+              <RecentSpotifyPlaylistRow
+                key={playlist.id}
+                playlist={playlist}
+                disabled={busy(playlist.id)}
+                onChoose={choose}
+              />
+            ))}
+          </div>
+        )}
         <SpotifyPlaylistResults
           matches={matches}
+          recentIds={shortcuts.map(({ playlist }) => playlist.id)}
           mediaType={mediaType}
           name={name}
           busy={busy}
-          onChoose={(playlist) => {
-            close()
-            onChoose(playlist)
-          }}
+          onChoose={choose}
         />
       </div>
     </>
@@ -708,9 +733,37 @@ function useSpotifyPlaylistMatches(
   }
 }
 
+export function RecentSpotifyPlaylistRow({
+  playlist,
+  disabled,
+  pending,
+  onChoose,
+}: {
+  playlist: SpotifyDestination
+  disabled: boolean
+  pending?: boolean
+  onChoose: (playlist: SpotifyDestination) => void
+}) {
+  return (
+    <button
+      type="button"
+      className="ds-menu-item"
+      disabled={disabled}
+      title={playlist.name}
+      onClick={() => onChoose(playlist)}
+    >
+      <span className="ds-truncate">{playlist.name}</span>
+      <span className="ds-muted">
+        {pending ? 'Requesting addition…' : 'Spotify'}
+      </span>
+    </button>
+  )
+}
+
 export function ImportedPlaylistResults({
   mediaType,
   excludePlaylistId,
+  recentIds,
   name,
   rowHeight,
   pendingDestination,
@@ -719,6 +772,7 @@ export function ImportedPlaylistResults({
 }: SpotifyPlaylistActions & {
   mediaType: PlaylistMediaType
   excludePlaylistId?: string
+  recentIds: string[]
   name: string
   rowHeight: number
   pendingDestination?: string
@@ -733,6 +787,7 @@ export function ImportedPlaylistResults({
       onChoose={onChoose}
       inLibraryPicker
       excludePlaylistId={excludePlaylistId}
+      recentIds={recentIds}
       pendingDestination={pendingDestination}
     />
   )
@@ -746,6 +801,7 @@ function SpotifyPlaylistResults({
   onChoose,
   inLibraryPicker = false,
   excludePlaylistId,
+  recentIds,
   pendingDestination,
 }: SpotifyPlaylistActions & {
   matches: ReturnType<typeof useSpotifyPlaylistMatches>
@@ -753,15 +809,22 @@ function SpotifyPlaylistResults({
   name: string
   inLibraryPicker?: boolean
   excludePlaylistId?: string
+  recentIds: string[]
   pendingDestination?: string
 }) {
   const importHref = scopedHref('/imports/spotify-playlists', mediaType)
   const rows = choices.slots.filter(
-    ({ item }) => !item || item.id !== excludePlaylistId,
+    ({ item }) =>
+      !item || (item.id !== excludePlaylistId && !recentIds.includes(item.id)),
   )
-  const onlyCurrent = choices.total === 1 && rows.length < choices.slots.length
+  const allExcluded =
+    choices.hasTotal &&
+    choices.total > 0 &&
+    choices.total === choices.slots.length - rows.length
+  if (allExcluded && recentIds.length && !failed) return null
   return (
     <>
+      {inLibraryPicker && <div className="ds-pop-head">Spotify playlists</div>}
       {failed && (
         <Notice
           tone="danger"
@@ -774,8 +837,8 @@ function SpotifyPlaylistResults({
           Could not load playlists.
         </Notice>
       )}
-      {choices.hasTotal && (choices.total === 0 || onlyCurrent) && !failed ? (
-        name || onlyCurrent ? (
+      {choices.hasTotal && (choices.total === 0 || allExcluded) && !failed ? (
+        name || allExcluded ? (
           <p className="ds-help">
             {inLibraryPicker
               ? 'No matching Spotify playlists.'

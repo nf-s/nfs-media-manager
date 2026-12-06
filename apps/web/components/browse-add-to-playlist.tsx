@@ -17,6 +17,7 @@ import { Select } from '@repo/ui/components/ds/toolbar'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { formatCount } from '@repo/ui/lib/format'
 import type { BrowseSelection } from '@/hooks/useBrowseSelection'
+import { useRecentPlaylists } from '@/hooks/useRecentPlaylists'
 import { fetchApiData } from '@/utils/api'
 import {
   addLibraryPlaylistEntries,
@@ -91,6 +92,9 @@ function DestinationDialog({
     gcTime: 0,
   })
   const eligible = reviewed.data?.ids
+  const recent = useRecentPlaylists({ library, scope: 'library' }).flatMap(
+    (row) => (row.source === 'library' ? [row.playlist] : []),
+  )
   const options = useInfiniteQuery({
     queryKey: ['library-playlists', 'browse-destinations', library],
     initialPageParam: 1,
@@ -103,10 +107,14 @@ function DestinationDialog({
     getNextPageParam: (last) => (last.hasMore ? last.page + 1 : undefined),
   })
   const destinations = options.data?.pages.flatMap((page) => page.items) ?? []
+  const remaining = destinations.filter(
+    (row) => !recent.some((playlist) => playlist.id === row.id),
+  )
   const destination =
     chosen === null
       ? destinations[0]
-      : destinations.find((row) => row.id === chosen)
+      : (recent.find((row) => row.id === chosen) ??
+        destinations.find((row) => row.id === chosen))
   const newPlaylist = creating || (options.isSuccess && !destinations.length)
   const check = useQuery({
     queryKey: ['playlist-selection-check', instance, destination?.id],
@@ -181,7 +189,16 @@ function DestinationDialog({
             setChosen(event.target.value || null)
           }}
         >
-          {destinations.map((row) => (
+          {recent.length > 0 && (
+            <optgroup label="Recently added to">
+              {recent.map((row) => (
+                <option key={row.id} value={row.id}>
+                  {row.name}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {remaining.map((row) => (
             <option key={row.id} value={row.id}>
               {row.name}
             </option>

@@ -33,10 +33,13 @@ import { useAnchoredPopover } from './action-menu'
 import { useReportResult } from './result-line'
 import {
   ImportedPlaylistResults,
+  RecentSpotifyPlaylistRow,
+  type SpotifyDestination,
   useAddToPlaylist,
   usePlaylistAdditions,
 } from './playlist-addition-controls'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
+import { useRecentPlaylists } from '@/hooks/useRecentPlaylists'
 import {
   addLibraryPlaylistEntries,
   additionResultText,
@@ -264,42 +267,25 @@ function MusicPickerContent({
     additionList,
     playlists.data,
   )
-  const destinations = spotify.destinations
-  const itemLabel = subjectName(content.subject)
   return (
     <PickerContent
       {...content}
-      spotifyPending={Boolean(spotify.pendingDestination)}
-      spotifyResults={(name, rowHeight, busy) => (
-        <>
-          <div className="ds-pop-head">Spotify playlists</div>
-          {spotify.notice}
-          {!destinations && !spotify.notice && <Skeleton />}
-          {destinations && (
-            <ImportedPlaylistResults
-              mediaType={mediaType}
-              excludePlaylistId={content.excludePlaylistId}
-              name={name}
-              rowHeight={rowHeight}
-              pendingDestination={spotify.pendingDestination}
-              busy={(id) => busy || destinations.busy(id)}
-              onChoose={(playlist) =>
-                destinations.onChoose(playlist, ({ job }) => {
-                  report({
-                    text: `${job.status === 'running' ? 'Adding' : 'Queued'} ${itemLabel} for “${playlist.name}” on Spotify.`,
-                    action: {
-                      label: 'Open job',
-                      href: `/jobs/${encodeURIComponent(job.jobId)}`,
-                    },
-                  })
-                  content.close()
-                  content.onAdded?.()
-                })
-              }
-            />
-          )}
-        </>
-      )}
+      spotify={{
+        mediaType,
+        control: spotify,
+        choose: (playlist) =>
+          spotify.destinations?.onChoose(playlist, ({ job }) => {
+            report({
+              text: `${job.status === 'running' ? 'Adding' : 'Queued'} ${subjectName(content.subject)} for “${playlist.name}” on Spotify.`,
+              action: {
+                label: 'Open job',
+                href: `/jobs/${encodeURIComponent(job.jobId)}`,
+              },
+            })
+            content.close()
+            content.onAdded?.()
+          }),
+      }}
     />
   )
 }
@@ -313,11 +299,13 @@ function PickerContent({
   excludePlaylistId,
   close,
   onAdded,
-  spotifyResults,
-  spotifyPending,
+  spotify,
 }: PickerContentProps & {
-  spotifyResults?: (name: string, rowHeight: number, busy: boolean) => ReactNode
-  spotifyPending?: boolean
+  spotify?: {
+    mediaType: 'album' | 'track'
+    control: ReturnType<typeof useAddToPlaylist>
+    choose: (playlist: SpotifyDestination) => void
+  }
 }) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
@@ -329,6 +317,14 @@ function PickerContent({
   const q = useDeferredValue(search.trim())
   const itemId = singleItemId(subject)
   const single = singleTitle(subject) !== null
+  const destinations = spotify?.control.destinations
+  const recent = useRecentPlaylists({
+    library: subject.library,
+    scope: destinations ? 'both' : 'library',
+    itemId,
+    excludePlaylistId,
+    enabled: !spotify || Boolean(destinations || spotify.control.notice),
+  })
   const [rowHeight] = useState(() =>
     touch && window.matchMedia(phone).matches ? TOUCH_ROW_HEIGHT : ROW_HEIGHT,
   )
@@ -432,7 +428,7 @@ function PickerContent({
     add.isPending ||
     check.isPending ||
     create.isPending ||
-    Boolean(spotifyPending)
+    Boolean(spotify?.control.pendingDestination)
 
   function choose(playlist: LibraryPlaylistSummary) {
     if (busy) return
@@ -523,9 +519,27 @@ function PickerContent({
       />
     )
 
+  const shortcuts = q ? [] : recent
   const rows = choices.slots.filter(
-    ({ item }) => !item || item.id !== excludePlaylistId,
+    ({ item }) =>
+      !item ||
+      (item.id !== excludePlaylistId &&
+        !shortcuts.some(
+          (row) => row.source === 'library' && row.playlist.id === item.id,
+        )),
   )
+  function libraryRow(playlist: LibraryPlaylistSummary) {
+    return (
+      <PickerPlaylistRow
+        key={playlist.id}
+        subject={subject}
+        playlist={playlist}
+        feedback={rowFeedback(playlist.id)}
+        disabled={busy}
+        onChoose={() => choose(playlist)}
+      />
+    )
+  }
   return (
     <PickerListStep
       headingId={headingId}
@@ -533,7 +547,30 @@ function PickerContent({
       search={search}
       onSearch={setSearch}
     >
-      {spotifyResults && <div className="ds-pop-head">Library playlists</div>}
+      {shortcuts.length > 0 && (
+        <div
+          role="group"
+          aria-label="Recently added to"
+          className="ds-pop-list"
+        >
+          <div className="ds-pop-head">Recently added to</div>
+          {shortcuts.map(({ source, playlist }) =>
+            source === 'library'
+              ? libraryRow(playlist)
+              : spotify &&
+                destinations && (
+                  <RecentSpotifyPlaylistRow
+                    key={playlist.id}
+                    playlist={playlist}
+                    disabled={busy || destinations.busy(playlist.id)}
+                    pending={spotify.control.pendingDestination === playlist.id}
+                    onChoose={spotify.choose}
+                  />
+                ),
+          )}
+        </div>
+      )}
+      {spotify && <div className="ds-pop-head">Library playlists</div>}
       {choices.isError ? (
         <Notice
           tone="danger"
@@ -567,14 +604,7 @@ function PickerContent({
         )}
         {rows.map(({ index, item: playlist }) =>
           playlist ? (
-            <PickerPlaylistRow
-              key={playlist.id}
-              subject={subject}
-              playlist={playlist}
-              feedback={rowFeedback(playlist.id)}
-              disabled={busy}
-              onChoose={() => choose(playlist)}
-            />
+            libraryRow(playlist)
           ) : (
             <div
               key={`slot-${index}`}
@@ -591,13 +621,30 @@ function PickerContent({
         )}
         {q && choices.hasTotal && choices.total === 0 && (
           <p className="ds-sortpop-none">
-            {spotifyResults
-              ? 'No matching library playlists.'
-              : 'No playlist matches'}
+            {spotify ? 'No matching library playlists.' : 'No playlist matches'}
           </p>
         )}
       </div>
-      {spotifyResults?.(q, rowHeight, busy)}
+      {spotify && (
+        <>
+          {spotify.control.notice}
+          {!destinations && !spotify.control.notice && <Skeleton />}
+          {destinations && (
+            <ImportedPlaylistResults
+              mediaType={spotify.mediaType}
+              excludePlaylistId={excludePlaylistId}
+              recentIds={shortcuts.flatMap((row) =>
+                row.source === 'spotify' ? [row.playlist.id] : [],
+              )}
+              name={q}
+              rowHeight={rowHeight}
+              pendingDestination={spotify.control.pendingDestination}
+              busy={(id) => busy || destinations.busy(id)}
+              onChoose={spotify.choose}
+            />
+          )}
+        </>
+      )}
     </PickerListStep>
   )
 }

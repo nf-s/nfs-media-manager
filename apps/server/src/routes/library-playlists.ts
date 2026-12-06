@@ -23,6 +23,8 @@ import {
   LibraryPlaylistMembershipsSchema,
   LibraryPlaylistPageSchema,
   LibraryPlaylistParamsSchema,
+  RecentPlaylistsQuerySchema,
+  RecentPlaylistsSchema,
   UpdateLibraryPlaylistSchema,
 } from '@repo/schemas/library-playlists'
 import {
@@ -54,6 +56,7 @@ import {
   undoLibraryPlaylistAddition,
   updateLibraryPlaylist,
 } from '@/services/library-playlists'
+import { listRecentPlaylists } from '@/services/recent-playlists'
 
 const ok = <T extends z.ZodTypeAny>(description: string, schema: T) => ({
   description,
@@ -165,6 +168,25 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
       generateJsonResponse(
         c,
         await listLibraryPlaylistMemberships(c.req.valid('query')),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/recent',
+      middleware: [authMiddleware()],
+      request: { query: RecentPlaylistsQuerySchema },
+      responses: {
+        200: ok('Recently used playlist destinations', RecentPlaylistsSchema),
+        401: jsonErrorResponse('Unauthorized'),
+        422: validationErrorResponse,
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await listRecentPlaylists(c.req.valid('query'), requireOwnerUser(c).id),
         200,
       ),
   )

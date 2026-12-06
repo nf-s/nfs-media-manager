@@ -209,7 +209,7 @@ export async function findSpotifyPlaylistMembership(spotifyIds: string[]) {
     })
   return matches
 }
-const playlistCanAcceptAdditions = sql`(p.source = 'spotify' and p.spotify_id is not null and p.spotify_editable)`
+export const playlistCanAcceptAdditions = sql`(p.source = 'spotify' and p.spotify_id is not null and p.spotify_editable)`
 export const playlistGroup = sql`case
   when p.source = 'spotify-liked' then ${LIKED_SONGS_KEY}
   when p.source = 'spotify' and nullif(p.spotify_id, '') is not null then ${PLAYLIST_KEY_PREFIX} || p.spotify_id

@@ -1,5 +1,8 @@
 import { expect, test, type Page } from '@playwright/test'
-import { LibraryPlaylistEntryAdditionSchema } from '@repo/schemas/library-playlists'
+import {
+  LibraryPlaylistEntryAdditionSchema,
+  RecentPlaylistsSchema,
+} from '@repo/schemas/library-playlists'
 import { SpotifyAccountStatusSchema } from '@repo/schemas/spotify'
 import { TrackPlaylistAdditionSchema } from '@repo/schemas/track-playlist-additions'
 import {
@@ -65,6 +68,29 @@ test('the track header searches imported playlists and queues only that track', 
   const playlist = await prepareSpotifyPlaylist(page)
   const trackId = 'track_3c533604ddc8e1666b42'
   const requests: unknown[] = []
+  await page.route('**/api/v1/library-playlists/recent?*', async (route) => {
+    const url = new URL(route.request().url())
+    if (url.searchParams.get('scope') !== 'both') return route.continue()
+    const response = await route.fetch()
+    const { data } = await response.json()
+    const recent = RecentPlaylistsSchema.parse(data)
+    await route.fulfill({
+      response,
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          items: [
+            {
+              source: 'spotify',
+              playlist: { id: playlist.id, name: playlist.name },
+            },
+            ...recent.items.slice(0, 2),
+          ],
+        },
+      },
+    })
+  })
   await page.route(
     `**/api/v1/tracks/${trackId}/playlist-additions`,
     async (route) => {
@@ -96,14 +122,23 @@ test('the track header searches imported playlists and queues only that track', 
     .getByRole('button', { name: 'Add to playlist', exact: true })
     .click()
   const picker = page.getByRole('dialog', { name: /Add .+ to a playlist/ })
-  await picker
-    .getByRole('searchbox', { name: 'Find a playlist' })
-    .fill('morning comm')
+  const recent = picker.getByRole('group', { name: 'Recently added to' })
+  await expect(recent.getByRole('button')).toHaveCount(3)
+  await expect(picker.getByRole('button').first()).toHaveAccessibleName(
+    /Morning Commute/,
+  )
+  const search = picker.getByRole('searchbox', { name: 'Find a playlist' })
+  await search.fill('morning comm')
+  await expect(recent).toHaveCount(0)
   const destination = picker.getByRole('button', { name: /Morning Commute/ })
   await expect(destination).toBeVisible()
   await expect(destination).toHaveAccessibleName(/Spotify/)
   expect(requests).toEqual([])
-  await destination.click()
+  await search.clear()
+  await expect(recent).toBeVisible()
+  await expect(destination).toHaveCount(1)
+  await page.unroute('**/api/v1/library-playlists/recent?*')
+  await recent.getByRole('button', { name: /Morning Commute/ }).click()
   await expect(
     page.getByText(/Queued .*Morning Commute.*on Spotify/),
   ).toBeVisible()
@@ -231,8 +266,13 @@ test('the album header can still add to a library playlist and show duplicate ch
       page.getByText(`Added “${albumTitle}” to “Empty Shelf”.`),
     ).toBeVisible()
 
+    await page.reload()
     await openAlbumPlaylistPicker(page)
-    await search.fill('empty shelf')
+    const recent = picker.getByRole('group', { name: 'Recently added to' })
+    await expect(recent.getByRole('button').first()).toHaveAccessibleName(
+      /Empty Shelf/,
+    )
+    await expect(destination).toHaveCount(1)
     await expect(destination).toHaveAccessibleName(/Already added/)
     await destination.click()
     const duplicates = page.getByRole('dialog', {

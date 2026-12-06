@@ -42,6 +42,7 @@ export {
 export const LIBRARY_PLAYLIST_SELECTION_MAX = 10_000
 /** The most rows one list returns. */
 export const LIBRARY_PLAYLIST_PAGE_MAX = 100
+export const RECENT_PLAYLISTS_MAX = 3
 
 export const LibraryPlaylistIdSchema = z.string().min(1).max(100)
 const ItemIdSchema = z.string().min(1).max(200)
@@ -262,6 +263,32 @@ export const LibraryPlaylistSummarySchema = z.object({
 export type LibraryPlaylistSummary = z.infer<
   typeof LibraryPlaylistSummarySchema
 >
+
+export const RecentPlaylistsQuerySchema = z.object({
+  library: LibraryPlaylistLibrarySchema,
+  itemId: ItemIdSchema.optional(),
+  excludePlaylistId: LibraryPlaylistIdSchema.optional(),
+  scope: z.enum(['library', 'spotify', 'both']).default('library'),
+})
+export type RecentPlaylistsQuery = z.infer<typeof RecentPlaylistsQuerySchema>
+
+export const RecentPlaylistsSchema = z.object({
+  items: z
+    .array(
+      z.discriminatedUnion('source', [
+        z.object({
+          source: z.literal('library'),
+          playlist: LibraryPlaylistSummarySchema,
+        }),
+        z.object({
+          source: z.literal('spotify'),
+          playlist: z.object({ id: z.string(), name: z.string() }),
+        }),
+      ]),
+    )
+    .max(RECENT_PLAYLISTS_MAX),
+})
+export type RecentPlaylists = z.infer<typeof RecentPlaylistsSchema>
 
 export const LibraryPlaylistPageSchema = BrowsePageSliceSchema(
   LibraryPlaylistSummarySchema,
