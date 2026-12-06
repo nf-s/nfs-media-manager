@@ -5,9 +5,11 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { env } from '@/env'
+import { LastfmSuggestionSchema } from '@repo/schemas/tidal'
 import { albumNameKey } from '@/lib/album-import-candidates'
+import { artistNameKey } from '@/lib/lastfm-album-matching'
 import { slugifyParts } from '@/lib/media-utils'
-import { standaloneLastfmTrackId } from '@/lib/track-matching'
+import { standaloneLastfmTrackId, trackBaseKey } from '@/lib/track-matching'
 import { lastfmPlugin } from '@/plugins/builtin/lastfm'
 import * as schema from '@/schemas/db'
 
@@ -54,6 +56,7 @@ import { importLastfmLibraryTracks } from '@/services/lastfm-library-tracks'
 import { getJobProviderResponse } from '@/services/provider-response-history'
 import { linkScrobblesToTracks } from '@/services/track-links'
 import { removeScrobbleTrackMatch } from '@/services/track-merges'
+import { lastfmNameCandidates } from '@/services/similar-library-matches'
 
 const userId = 'fixture-owner'
 const apiKey = 'offline-fixture-lastfm-key'
@@ -542,4 +545,45 @@ it('refuses a track that is not in the app', async () => {
     .from(schema.scrapeJob)
     .where(and(eq(schema.scrapeJob.provider, 'lastfm')))
   expect(jobs).toEqual([])
+})
+
+it('finds name candidates whose title key starts with the suggested title key, with no pattern characters', async () => {
+  const titles = {
+    other: 'Other Song',
+    percent: '%',
+    percents: '%%',
+    underscore: '_',
+    underscored: '_x_',
+    hundred: '100%',
+    days: '100 Days',
+    backslash: '\\',
+    backslashes: '\\\\',
+    escaped: 'a\\b',
+  }
+  for (const [id, title] of Object.entries(titles))
+    await track(id, title, 'Twin Rivers')
+  for (const title of ['%', '_', '100%', '\\']) {
+    const suggestion = LastfmSuggestionSchema.parse({
+      provider: 'lastfm',
+      title,
+      artists: ['Twin Rivers'],
+      durationSec: null,
+      url: 'https://www.last.fm/music/Twin+Rivers/_/fixture',
+      lastfmPath: 'twin rivers/fixture',
+      match: 1,
+    })
+    // The app's comparison of the same keys.
+    const prefix = artistNameKey(trackBaseKey(title))
+    const expected = Object.entries(titles)
+      .filter(([, candidate]) => artistNameKey(candidate).startsWith(prefix))
+      .map(([id]) => id)
+      .sort()
+    expect(expected.length, title).toBeGreaterThan(0)
+    expect(
+      (await lastfmNameCandidates(fixture, [suggestion]))
+        .map(({ id }) => id)
+        .sort(),
+      title,
+    ).toEqual(expected)
+  }
 })

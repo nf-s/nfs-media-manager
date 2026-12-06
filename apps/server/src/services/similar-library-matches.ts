@@ -1083,7 +1083,7 @@ async function lastfmScrobbleOwners(
  * whose title starts with the suggestion's title without qualifiers. A wide
  * net that uses the artist key index; the scrobble matcher decides.
  */
-async function lastfmNameCandidates(
+export async function lastfmNameCandidates(
   database: Reader,
   suggestions: readonly LastfmSuggestion[],
 ) {
@@ -1109,7 +1109,7 @@ async function lastfmNameCandidates(
       from credited x
       join media_credit c on c.artist_id = x.id and c.role = 'artist'
       join media_item m on m.id = c.media_item_id and m.media_type = 'track'
-      where ${albumSeriesCreditKey(sql`m.title`)} like x.title_key || '%'
+      where starts_with(${albumSeriesCreditKey(sql`m.title`)}, x.title_key)
     )
     select ${candidateColumns}
     from found f join media_item m on m.id = f.id ${candidateJoins}
