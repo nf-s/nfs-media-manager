@@ -1,11 +1,10 @@
 import { createRoute, type OpenAPIHono, z } from '@hono/zod-openapi'
 import { MusicBrainzCoreAlbumDataSchema } from '@repo/schemas/musicbrainz-core-album-data'
 import {
-  SeriesDirectoryDetailSchema,
-  SeriesDirectoryPageSchema,
-  SeriesDirectoryQuerySchema,
   SeriesAlbumMemberDetailSchema,
+  SeriesDetailSchema,
   SeriesMemberCountSchema,
+  SeriesMemberListQuerySchema,
   SeriesMembersPageSchema,
   SeriesMembersQuerySchema,
 } from '@repo/schemas/musicbrainz-series-directory'
@@ -18,10 +17,7 @@ import {
 } from '@/lib/openapi'
 import { generateJsonResponse } from '@/lib/response'
 import { authMiddleware } from '@/middlewares/auth'
-import {
-  browseMusicBrainzSeries,
-  getMusicBrainzSeries,
-} from '@/services/musicbrainz-series-directory'
+import { getMusicBrainzSeries } from '@/services/musicbrainz-series-directory'
 import { readPinnedCoreAlbumDetails } from '@/services/pinned-core-album-details'
 import {
   readSeriesAlbumMember,
@@ -70,12 +66,13 @@ core.openapi(
     middleware: [authMiddleware()],
     request: {
       params: z.object({ id: z.uuid() }),
-      query: SeriesMembersQuerySchema,
+      query: SeriesMemberListQuerySchema,
     },
     responses: {
       ...rosterErrors,
       200: {
-        description: 'Complete MusicBrainz series membership in source order',
+        description:
+          'One page of MusicBrainz series members, searched, filtered by type and sorted',
         content: {
           'application/json': {
             schema: createResponseSchema(SeriesMembersPageSchema),
@@ -89,7 +86,7 @@ core.openapi(
       c,
       await readSeriesMembers(
         c.req.valid('param').id.toLowerCase(),
-        c.req.valid('query').page,
+        c.req.valid('query'),
       ),
       200,
     ),
@@ -131,31 +128,6 @@ core.openapi(
 core.openapi(
   createRoute({
     method: 'get',
-    path: '/series',
-    middleware: [authMiddleware()],
-    request: { query: SeriesDirectoryQuerySchema },
-    responses: {
-      ...errors,
-      200: {
-        description: 'Pinned MusicBrainz series directory',
-        content: {
-          'application/json': {
-            schema: createResponseSchema(SeriesDirectoryPageSchema),
-          },
-        },
-      },
-    },
-  }),
-  async (c) =>
-    generateJsonResponse(
-      c,
-      await browseMusicBrainzSeries(c.req.valid('query')),
-      200,
-    ),
-)
-core.openapi(
-  createRoute({
-    method: 'get',
     path: '/series/{id}',
     middleware: [authMiddleware()],
     request: { params: z.object({ id: z.uuid() }) },
@@ -166,7 +138,7 @@ core.openapi(
         description: 'Series with directed relationships',
         content: {
           'application/json': {
-            schema: createResponseSchema(SeriesDirectoryDetailSchema),
+            schema: createResponseSchema(SeriesDetailSchema),
           },
         },
       },

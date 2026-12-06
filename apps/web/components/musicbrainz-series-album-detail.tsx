@@ -1,6 +1,5 @@
 'use client'
 
-import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
 import {
   SeriesAlbumMemberDetailSchema,
@@ -18,7 +17,9 @@ import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { fetchApiData } from '@/utils/api'
 import { providerLabel } from '@/utils/field-provenance'
 import { detailNetwork, detailRequestSignal } from '@/utils/detail-request'
+import { detailPageHref } from '@/utils/detail-inspector'
 import {
+  seriesCollectionId,
   seriesMemberHref,
   type SeriesAlbumReference,
 } from '@/utils/musicbrainz-series'
@@ -45,7 +46,6 @@ export function MusicBrainzSeriesAlbumDetail({
     SeriesMembersQuerySchema.safeParse({
       page: view.params.get('page') ?? undefined,
     }).data?.page ?? 1
-  const seriesHref = `/collections/musicbrainz-series/${seriesId}${page > 1 ? `?page=${page}` : ''}`
   const query = useQuery({
     queryKey: ['musicbrainz-series-album', seriesId, relationId, page],
     queryFn: ({ signal }) =>
@@ -60,6 +60,9 @@ export function MusicBrainzSeriesAlbumDetail({
     retry: false,
   })
   const entry = query.data
+  const seriesCollection = seriesCollectionId(
+    entry?.series ?? { id: seriesId, collectionId: null },
+  )
   usePlaceholderCrumb({ title: entry?.member.title ?? '' })
   const content = entry ? (
     <article className="dtl-detail">
@@ -92,18 +95,14 @@ export function MusicBrainzSeriesAlbumDetail({
           items={[
             {
               label: 'Series',
-              value: entry.series.collectionId ? (
+              value: (
                 <DetailLink
                   kind="collection"
-                  id={entry.series.collectionId}
+                  id={seriesCollection}
                   mediaType="album"
                 >
                   {entry.series.name}
                 </DetailLink>
-              ) : (
-                <Link href={seriesHref} prefetch={false}>
-                  {entry.series.name}
-                </Link>
               ),
             },
             {
@@ -176,7 +175,16 @@ export function MusicBrainzSeriesAlbumDetail({
     />
   )
   return standalone ? (
-    <DetailPage back={{ href: seriesHref, label: 'Back to series' }}>
+    <DetailPage
+      back={{
+        href: detailPageHref({
+          kind: 'collection',
+          mediaType: 'album',
+          id: seriesCollection,
+        }),
+        label: 'Back to series',
+      }}
+    >
       {content}
     </DetailPage>
   ) : (

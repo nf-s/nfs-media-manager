@@ -1,4 +1,14 @@
-import { and, asc, count, eq, inArray, sql, type SQLWrapper } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  count,
+  eq,
+  ilike,
+  inArray,
+  or,
+  sql,
+  type SQLWrapper,
+} from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
@@ -9,7 +19,9 @@ import {
 import {
   SeriesMemberMatchSchema,
   SeriesMemberRosterPageSchema,
+  SeriesMemberEntityTypeSchema,
   type SeriesMember,
+  type SeriesMemberListQuery,
   type SeriesMembersPageSchema,
 } from '@repo/schemas/musicbrainz-series-directory'
 import { db } from '@/lib/db'
@@ -100,16 +112,65 @@ export async function seriesMemberTotal(seriesId: string) {
   return row?.total ?? 0
 }
 
+/** The members a list query selects: a search over title and artist, and member types. */
+function listedMembers(
+  seriesId: string,
+  { q, entityTypes }: Pick<SeriesMemberListQuery, 'q' | 'entityTypes'>,
+) {
+  const pattern = q ? `%${q.replace(/[\\%_]/g, '\\$&')}%` : undefined
+  return and(
+    eq(typedSeriesMember.seriesId, seriesId),
+    pattern
+      ? or(
+          ilike(typedSeriesMember.title, pattern),
+          ilike(typedSeriesMember.artistCredit, pattern),
+        )
+      : undefined,
+    entityTypes
+      ? inArray(typedSeriesMember.entityType, entityTypes)
+      : undefined,
+  )
+}
+
+/** Sort before paging; equal values keep the series order. */
+function memberOrder({ sortBy, direction }: SeriesMemberListQuery) {
+  const order = direction === 'asc' ? sql`asc` : sql`desc`
+  const primary =
+    sortBy === 'title'
+      ? sql`lower(${typedSeriesMember.title})`
+      : sortBy === 'artist'
+        ? sql`lower(${typedSeriesMember.artistCredit})`
+        : sql`${typedSeriesMember.ordinal}`
+  return [
+    sql`${primary} ${order} nulls last`,
+    asc(typedSeriesMember.ordinal),
+    asc(typedSeriesMember.relationId),
+  ]
+}
+
 export async function readSeriesMembers(
   seriesId: string,
-  page: number,
+  query: SeriesMemberListQuery,
 ): Promise<z.infer<typeof SeriesMembersPageSchema>> {
   const series = await requireMusicBrainzSeries(seriesId)
-  const [rows, total] = await Promise.all([
-    seriesMemberRows(series.id, page),
-    seriesMemberTotal(series.id),
+  const where = listedMembers(series.id, query)
+  const [rows, [matching], types] = await Promise.all([
+    db
+      .select()
+      .from(typedSeriesMember)
+      .where(where)
+      .orderBy(...memberOrder(query))
+      .limit(seriesMemberPageSize)
+      .offset((query.page - 1) * seriesMemberPageSize),
+    db.select({ total: count() }).from(typedSeriesMember).where(where),
+    db
+      .selectDistinct({ entityType: typedSeriesMember.entityType })
+      .from(typedSeriesMember)
+      .where(eq(typedSeriesMember.seriesId, series.id))
+      .orderBy(asc(typedSeriesMember.entityType)),
   ])
-  if (page > 1 && (page - 1) * seriesMemberPageSize >= total)
+  const total = matching?.total ?? 0
+  if (query.page > 1 && (query.page - 1) * seriesMemberPageSize >= total)
     throw new ServerError({
       statusCode: 404,
       message: 'Series page unavailable',
@@ -119,12 +180,16 @@ export async function readSeriesMembers(
     : await currentTypedSeriesLinks(db, rows)
   return {
     seriesId: series.id,
-    page,
+    page: query.page,
     pageSize: seriesMemberPageSize,
     total,
     revision: seriesRevision(series),
     snapshotDate: series.snapshotDate,
     members: current.map(seriesMemberFromRow),
+    entityTypes: types.flatMap(({ entityType }) => {
+      const type = SeriesMemberEntityTypeSchema.safeParse(entityType).data
+      return type ? [type] : []
+    }),
   }
 }
 

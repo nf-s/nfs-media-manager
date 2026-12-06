@@ -16,6 +16,7 @@ import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { formatCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import { providerLabel } from '@/utils/field-provenance'
+import { seriesCollectionId } from '@/utils/musicbrainz-series'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { useConfig } from './providers'
 import { useDetailView } from './detail-inspector-context'
@@ -221,9 +222,15 @@ export function MediaCollectionMemberships({
       <Pills wrap label={coreOnly ? 'Series memberships' : 'Collections'}>
         {[...rows.values()].map((row) => {
           const key = row.collectionId ?? row.seriesId ?? row.name
-          const browseHref = row.seriesId
-            ? `/collections/musicbrainz-series/${row.seriesId}`
-            : filterHref({ field: 'collection', value: row.name })
+          const browseHref = filterHref({
+            field: 'collection',
+            value: row.name,
+          })
+          const collectionId =
+            row.collectionId ??
+            (row.seriesId
+              ? seriesCollectionId({ id: row.seriesId, collectionId: null })
+              : null)
           const active = activeFilters.find((filter) =>
             sameBrowseFilter(filter, { field: 'collection', value: row.name }),
           )
@@ -237,12 +244,12 @@ export function MediaCollectionMemberships({
               key={key}
             >
               <span className="browse-filter-pill">
-                {row.collectionId ? (
+                {collectionId ? (
                   <DetailLink
                     className="browse-pill-action"
                     kind="collection"
                     mediaType={item.mediaType}
-                    id={row.collectionId}
+                    id={collectionId}
                     title={'Open ' + row.name}
                   >
                     <PillLabel>{row.name}</PillLabel>

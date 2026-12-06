@@ -1,16 +1,5 @@
-import {
-  and,
-  asc,
-  count,
-  eq,
-  getTableColumns,
-  ilike,
-  inArray,
-  or,
-  sql,
-} from 'drizzle-orm'
+import { and, asc, eq, getTableColumns, inArray, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
-import type { SeriesDirectoryQuery } from '@repo/schemas/musicbrainz-series-directory'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import {
@@ -29,40 +18,6 @@ function rows() {
     .select({ ...getTableColumns(series), collectionId: playlist.id })
     .from(series)
     .leftJoin(playlist, collection)
-}
-
-export async function browseMusicBrainzSeries({
-  q,
-  type,
-  page,
-  size,
-}: SeriesDirectoryQuery) {
-  const pattern = '%' + q.replace(/[\\%_]/g, '\\$&') + '%'
-  const where = and(
-    type ? eq(series.type, type) : undefined,
-    q
-      ? or(
-          eq(series.id, q.toLowerCase()),
-          ilike(series.name, pattern),
-          ilike(series.disambiguation, pattern),
-          sql`exists(select from unnest(${series.aliases}) a where a ilike ${pattern})`,
-        )
-      : undefined,
-  )
-  const [items, [total], types] = await Promise.all([
-    rows()
-      .where(where)
-      .orderBy(asc(series.name), asc(series.id))
-      .limit(size)
-      .offset((page - 1) * size),
-    db.select({ n: count() }).from(series).where(where),
-    db
-      .select({ name: series.type, count: count() })
-      .from(series)
-      .groupBy(series.type)
-      .orderBy(series.type),
-  ])
-  return { items, total: total?.n ?? 0, types, page }
 }
 
 export async function requireMusicBrainzSeries(id: string) {
@@ -94,12 +49,14 @@ export async function requireSavedAlbumSeries(collectionId: string) {
 export async function getMusicBrainzSeries(id: string) {
   const item = await requireMusicBrainzSeries(id)
   const other = alias(series, 'related_series')
+  const relatedCollection = alias(playlist, 'related_collection')
   const edges = await db
     .select({
       ...getTableColumns(edge),
       relatedId: other.id,
       relatedName: other.name,
       relatedType: other.type,
+      relatedCollectionId: relatedCollection.id,
     })
     .from(edge)
     .innerJoin(
@@ -107,6 +64,14 @@ export async function getMusicBrainzSeries(id: string) {
       eq(
         other.id,
         sql`case when ${edge.source} = ${id} then ${edge.target} else ${edge.source} end`,
+      ),
+    )
+    .leftJoin(
+      relatedCollection,
+      and(
+        eq(relatedCollection.kind, 'collection'),
+        eq(relatedCollection.catalogProvider, 'musicbrainz'),
+        eq(relatedCollection.catalogExternalId, other.id),
       ),
     )
     .where(or(eq(edge.source, id), eq(edge.target, id)))

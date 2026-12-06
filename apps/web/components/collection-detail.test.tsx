@@ -7,6 +7,7 @@ import {
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
 import { FilmCollectionDetailSchema } from '@repo/schemas/film-collections'
+import { SeriesDetailSchema } from '@repo/schemas/musicbrainz-series-directory'
 import { findCachedRow } from '@/utils/detail-placeholder'
 import { collectionPlaceholders } from '@/utils/detail-placeholders/collection'
 import { DETAIL_REQUEST_TIMEOUT_MS } from '@/utils/detail-request'
@@ -64,7 +65,11 @@ function seedRow(client: QueryClient) {
   )
 }
 
-function renderView(client: QueryClient, mediaType: MediaScope = 'film') {
+function renderView(
+  client: QueryClient,
+  mediaType: MediaScope = 'film',
+  params = new URLSearchParams(),
+) {
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <ConfigContext.Provider
@@ -74,7 +79,7 @@ function renderView(client: QueryClient, mediaType: MediaScope = 'film') {
         }}
       >
         <PathnameContext.Provider value={`/collections/${record.id}`}>
-          <SearchParamsContext.Provider value={new URLSearchParams()}>
+          <SearchParamsContext.Provider value={params}>
             <CollectionEntries id={record.id} mediaType={mediaType} />
           </SearchParamsContext.Provider>
         </PathnameContext.Provider>
@@ -151,6 +156,14 @@ test("the API's record replaces the row and brings the controls", () => {
   assert.match(html, /<span>2 films<\/span>/)
   assert.doesNotMatch(html, /Listed collection/)
   assert.match(html, /More actions/)
+})
+
+test('a link to the Series tab of a collection without a series opens Overview', () => {
+  const client = new QueryClient()
+  client.setQueryData(sourcesKey, record)
+  const html = renderView(client, 'film', new URLSearchParams('tab=series'))
+  assert.match(html, /aria-selected="true"[^>]*>Overview</)
+  assert.doesNotMatch(html, />Series</)
 })
 
 test('a failed request keeps the row with a notice and Retry', async (t) => {
@@ -258,4 +271,106 @@ test('without a local row the loading and error states are unchanged', async () 
   const failed = renderView(client)
   assert.match(failed, /Could not load this collection/)
   assert.doesNotMatch(failed, /Could not load the rest/)
+})
+
+test('a series without a collection opens its facts, related series and members in the collection detail', () => {
+  const seriesId = '22222222-2222-4222-8222-222222222201'
+  const parentId = '22222222-2222-4222-8222-222222222202'
+  const childId = '22222222-2222-4222-8222-222222222203'
+  const id = 'musicbrainz-series:' + seriesId
+  const client = new QueryClient()
+  const relationship = {
+    type: 'part of',
+    typeId: '8fe04b66-fe39-40ce-a28f-76b816d3f55a',
+    forward: 'part of',
+    reverse: 'has parts',
+    ended: false,
+    linkOrder: 0,
+    number: null,
+  }
+  client.setQueryData(
+    ['musicbrainz-series', seriesId],
+    SeriesDetailSchema.parse({
+      id: seriesId,
+      name: 'Invented recording series',
+      type: 'Recording series',
+      typeId: '22222222-2222-4222-8222-222222222200',
+      entityType: 'recording',
+      ordering: 'Automatic',
+      disambiguation: '',
+      aliases: ['Invented alias'],
+      snapshotDate: '2026-11-28',
+      revision: 'fixture',
+      collectionId: null,
+      relationships: [
+        {
+          ...relationship,
+          id: 1,
+          source: childId,
+          target: seriesId,
+          direction: 'reverse',
+          label: 'has parts',
+          relativeRole: 'child',
+          relatedId: childId,
+          relatedName: 'Invented child series',
+          relatedType: 'Recording series',
+          relatedCollectionId: 'collection-child',
+        },
+        {
+          ...relationship,
+          id: 2,
+          source: seriesId,
+          target: parentId,
+          direction: 'forward',
+          label: 'part of',
+          relativeRole: 'parent',
+          relatedId: parentId,
+          relatedName: 'Invented parent series',
+          relatedType: 'Series series',
+          relatedCollectionId: null,
+        },
+      ],
+    }),
+  )
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <ConfigContext.Provider
+        value={{
+          appUrl: 'http://localhost:3001',
+          apiBaseUrl: 'http://localhost:4001',
+        }}
+      >
+        <PathnameContext.Provider value={`/collections/${id}`}>
+          <SearchParamsContext.Provider value={new URLSearchParams()}>
+            <CollectionEntries id={id} mediaType="album" />
+          </SearchParamsContext.Provider>
+        </PathnameContext.Provider>
+      </ConfigContext.Provider>
+    </QueryClientProvider>,
+  )
+  assert.match(
+    html,
+    /<h2 class="ds-detail-title">Invented recording series<\/h2>/,
+  )
+  assert.match(html, /<dt>Entity type<\/dt><dd>Recording<\/dd>/)
+  assert.match(html, /<dt>Aliases<\/dt><dd>Invented alias<\/dd>/)
+  assert.match(html, /href="https:\/\/musicbrainz.org\/series\/22222222/)
+  // Parent series first; each opens that series in the collection detail.
+  assert.ok(
+    html.indexOf('Invented parent series') <
+      html.indexOf('Invented child series'),
+  )
+  assert.ok(
+    html.includes(
+      `/collections/${encodeURIComponent('musicbrainz-series:' + parentId)}?mediaType=album`,
+    ),
+  )
+  assert.ok(html.includes('/collections/collection-child?mediaType=album'))
+  assert.match(html, /Parent series · Series series/)
+  assert.match(html, /aria-label="Search members"/)
+  assert.match(html, /aria-label="Series members"/)
+  // A recording series has no album links to undo.
+  assert.doesNotMatch(html, /Actions/)
+  assert.doesNotMatch(html, writeControls)
+  assert.equal(network.mock.callCount(), 0)
 })

@@ -22,7 +22,6 @@ import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { useDeferredValue, useState } from 'react'
 import { queryOptions, useQuery } from '@tanstack/react-query'
-import { Filter } from 'lucide-react'
 import { BrowseCountSchema } from '@repo/schemas/browse'
 import {
   AlbumCollectionBrowsePageSchema,
@@ -37,11 +36,10 @@ import {
   CollectionBrowseOptionsSchema,
   collectionSourcesByMedia,
 } from '@repo/schemas/collections'
-import { Notice } from '@repo/ui/components/ds/feedback'
+import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { EmptyValue } from '@repo/ui/components/ds/pill'
-import { FilterLine, PageHead, Select } from '@repo/ui/components/ds/toolbar'
+import { FilterLine, PageHead } from '@repo/ui/components/ds/toolbar'
 import { formatCount, formatDate, formatItemCount } from '@repo/ui/lib/format'
-import { Button } from '@repo/ui/components/ui/button'
 import {
   TableBody,
   TableCell,
@@ -65,7 +63,6 @@ import { useConfig } from './providers'
 import {
   SecondaryCell,
   SecondaryColumnFilter,
-  SecondaryHeaderFilter,
   SecondaryTableHead,
   SecondaryTableScroll,
   SecondaryTableSearch,
@@ -77,20 +74,12 @@ import {
 import { ServiceAnchor } from './service-icon-links'
 import { BrowseFilterPill } from './browse-controls'
 import { BrowseColumnFilterSection } from './browse-toolbar'
-import {
-  FilterPanelSection,
-  useFilterPanelVisible,
-} from './browse-filter-panel'
+import { useFilterPanelVisible } from './browse-filter-panel'
 import { collectionItemsHref } from '@/utils/playlist-links'
 import { mediaScope, type MediaScope } from '@/utils/media-scope'
 
 type CollectionBrowseSort = FilmCollectionBrowseSort | AlbumCollectionBrowseSort
-type SourceFilter = ColumnFilterProps<string>
-type SeriesTypeFilter = {
-  value: string
-  options: string[]
-  onChange: (value: string) => void
-}
+type ColumnFilter = ColumnFilterProps<string>
 
 function collectionOptions(
   apiBaseUrl: string,
@@ -109,25 +98,6 @@ function collectionOptions(
   })
 }
 
-function SeriesTypeSelect({ value, options, onChange }: SeriesTypeFilter) {
-  const choices =
-    value && !options.includes(value) ? [value, ...options] : options
-  return (
-    <Select
-      aria-label="Series type"
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-    >
-      <option value="">All types</option>
-      {choices.map((type) => (
-        <option key={type} value={type}>
-          {type}
-        </option>
-      ))}
-    </Select>
-  )
-}
-
 function CollectionFilterSections({
   apiBaseUrl,
   mediaType,
@@ -138,8 +108,8 @@ function CollectionFilterSections({
   apiBaseUrl: string
   mediaType: MediaScope
   endpoint: string
-  source: SourceFilter
-  type: SeriesTypeFilter
+  source: ColumnFilter
+  type: ColumnFilter
 }) {
   const visible = useFilterPanelVisible()
   const options = useQuery({
@@ -158,15 +128,15 @@ function CollectionFilterSections({
         }
       />
       {mediaType === 'album' && (
-        <FilterPanelSection
-          title="Series type"
-          icon={<Filter className="ds-i" data-size="sm" aria-hidden />}
-        >
-          <SeriesTypeSelect
-            {...type}
-            options={options.data?.seriesTypes ?? []}
-          />
-        </FilterPanelSection>
+        <BrowseColumnFilterSection
+          {...type}
+          options={
+            options.data?.seriesTypes.map((value) => ({
+              value,
+              label: value,
+            })) ?? type.options
+          }
+        />
       )}
     </>
   )
@@ -244,13 +214,16 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
     CollectionBrowseFiltersSchema.safeParse(Object.fromEntries(view.params))
       .data ?? {}
   const activeSources = filters.sources?.split(',') ?? []
-  const seriesType = album ? filters.seriesType : undefined
-  const [typeFilterOpen, setTypeFilterOpen] = useState(false)
+  const seriesTypes = (album && filters.seriesType) || []
   const options = useQuery({
     ...collectionOptions(apiBaseUrl, mediaType, endpoint),
-    enabled: includeSources || activeSources.length > 0 || typeFilterOpen,
+    enabled:
+      includeSources ||
+      activeSources.length > 0 ||
+      (album && table.visible('seriesType')) ||
+      seriesTypes.length > 0,
   })
-  const sourceFilter: SourceFilter = {
+  const sourceFilter: ColumnFilter = {
     label: 'Source',
     options: (options.data?.sources ?? collectionSourcesByMedia[mediaType]).map(
       ({ id, label }) => ({ value: id, label }),
@@ -258,10 +231,13 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
     value: activeSources,
     onChange: (next) => updateView({ sources: next.sort().join(',') }),
   }
-  const typeFilter: SeriesTypeFilter = {
-    value: seriesType ?? '',
-    options: options.data?.seriesTypes ?? [],
-    onChange: (value) => updateView({ seriesType: value }),
+  const typeFilter: ColumnFilter = {
+    label: 'Series type',
+    options: [
+      ...new Set([...(options.data?.seriesTypes ?? []), ...seriesTypes]),
+    ].map((value) => ({ value, label: value })),
+    value: seriesTypes,
+    onChange: (next) => updateView({ seriesType: next.sort().join(',') }),
   }
   const eligibleOnly = album && view.params.get('eligibleOnly') === 'true'
   const matchParams = {
@@ -269,7 +245,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
     q,
     ...scopeParams,
     ...(filters.sources ? { sources: filters.sources } : {}),
-    ...(seriesType ? { seriesType } : {}),
+    ...(seriesTypes.length ? { seriesType: seriesTypes.join(',') } : {}),
   }
   const shown = columns.filter((column) => table.visible(column.key))
   const layout = table.layout([
@@ -354,18 +330,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
     >
       <PageHead
         title="Collections"
-        actions={
-          album && (
-            <>
-              <Button asChild>
-                <Link href="/collections/musicbrainz-series">
-                  MusicBrainz series catalogue
-                </Link>
-              </Button>
-              <DiscogsListImport onQueued={setImportJobId} />
-            </>
-          )
-        }
+        actions={album && <DiscogsListImport onQueued={setImportJobId} />}
       />
       <SecondaryTableToolbar
         libraryScope={{ value: scope, onChange: changeScope }}
@@ -380,7 +345,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
         filterPanel={{
           count:
             Number(activeSources.length > 0) +
-            Number(Boolean(seriesType)) +
+            Number(seriesTypes.length > 0) +
             Number(eligibleOnly),
           controls: (
             <>
@@ -418,7 +383,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
               other: 'collections',
             })
           ) : query.isPending ? (
-            'Loading collections...'
+            <Skeleton width={80} height={12} />
           ) : (
             'Counting collections...'
           )
@@ -431,7 +396,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
         }
         columns={table.controls}
       />
-      {(activeSources.length > 0 || seriesType || eligibleOnly) && (
+      {(activeSources.length > 0 || seriesTypes.length > 0 || eligibleOnly) && (
         <FilterLine>
           {eligibleOnly && (
             <BrowseSourceFilterPill
@@ -452,14 +417,19 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
                 id}
             </BrowseFilterPill>
           ))}
-          {seriesType && (
+          {seriesTypes.map((type) => (
             <BrowseFilterPill
-              removeLabel="Remove Series type filter"
-              onRemove={() => typeFilter.onChange('')}
+              key={type}
+              removeLabel={`Remove series type filter: ${type}`}
+              onRemove={() =>
+                typeFilter.onChange(
+                  seriesTypes.filter((value) => value !== type),
+                )
+              }
             >
-              {seriesType}
+              {type}
             </BrowseFilterPill>
-          )}
+          ))}
         </FilterLine>
       )}
       {importJobId && (
@@ -512,17 +482,11 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
                   >
                     <div className="secondary-table-heading">
                       {column.label}
-                      {column.key === 'source' ? (
-                        <SecondaryColumnFilter {...sourceFilter} />
-                      ) : (
-                        <SecondaryHeaderFilter
-                          label={column.label}
-                          active={Boolean(seriesType)}
-                          onOpenChange={setTypeFilterOpen}
-                        >
-                          <SeriesTypeSelect {...typeFilter} />
-                        </SecondaryHeaderFilter>
-                      )}
+                      <SecondaryColumnFilter
+                        {...(column.key === 'source'
+                          ? sourceFilter
+                          : typeFilter)}
+                      />
                     </div>
                   </TableHead>
                 ) : (
@@ -547,7 +511,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
           <TableBody>
             {query.hasTotal && !query.total && (
               <TableState colSpan={1 + table.count}>
-                {q || filters.sources || seriesType
+                {q || filters.sources || seriesTypes.length
                   ? 'No matching collections.'
                   : `No stored ${mediaType} collections.`}
               </TableState>
@@ -576,35 +540,19 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
                   {table.visible('name') && (
                     <TableCell sticky={rowSelectionWidth} stickyEdge>
                       <SecondaryCell text={row.name}>
-                        {row.series?.entityType &&
-                        !['release', 'release_group'].includes(
-                          row.series.entityType,
-                        ) ? (
-                          <Link
-                            className="ds-cell-title"
-                            href={
-                              '/collections/musicbrainz-series/' + row.series.id
-                            }
-                          >
-                            {row.name}
-                          </Link>
-                        ) : (
-                          <DetailLink
-                            kind="collection"
-                            mediaType={mediaType}
-                            id={row.id}
-                            className="ds-cell-title"
-                          >
-                            {row.name}
-                          </DetailLink>
-                        )}
+                        <DetailLink
+                          kind="collection"
+                          mediaType={mediaType}
+                          id={row.id}
+                          className="ds-cell-title"
+                        >
+                          {row.name}
+                        </DetailLink>
                         {row.seriesImportState && (
                           <span className="ds-row-by">
                             {row.seriesImportState === 'imported'
                               ? 'Imported'
-                              : row.seriesImportState === 'saved'
-                                ? 'Saved'
-                                : 'Available in Core'}
+                              : 'Saved'}
                           </span>
                         )}
                       </SecondaryCell>
@@ -662,13 +610,7 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
                   {album && table.visible('seriesType') && (
                     <TableCell>
                       {row.series ? (
-                        <SecondaryCell>
-                          <Link
-                            href={`/collections/musicbrainz-series/${row.series.id}`}
-                          >
-                            {row.series.type}
-                          </Link>
-                        </SecondaryCell>
+                        <SecondaryCell>{row.series.type}</SecondaryCell>
                       ) : (
                         <EmptyValue />
                       )}
@@ -676,9 +618,13 @@ function CollectionDirectory({ mediaType }: { mediaType: MediaScope }) {
                   )}
                   {table.visible('createdAt') && (
                     <TableCell>
-                      <time dateTime={row.createdAt}>
-                        {formatDate(row.createdAt)}
-                      </time>
+                      {row.createdAt ? (
+                        <time dateTime={row.createdAt}>
+                          {formatDate(row.createdAt)}
+                        </time>
+                      ) : (
+                        <EmptyValue />
+                      )}
                     </TableCell>
                   )}
                 </TableRow>

@@ -482,7 +482,11 @@ test('album Core Sources show matched series and reported ranks without a live c
     ],
   )
   assert.match(html, /aria-label="Series memberships"/)
-  assert.ok(html.includes('/collections/musicbrainz-series/' + seriesId))
+  assert.ok(
+    html.includes(
+      `/collections/${encodeURIComponent('musicbrainz-series:' + seriesId)}?mediaType=album`,
+    ),
+  )
   assert.match(html, /Sources for Stored series fixture/)
   assert.match(html, /fixture-core-revision/)
 })

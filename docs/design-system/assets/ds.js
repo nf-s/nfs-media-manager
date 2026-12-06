@@ -133,6 +133,7 @@
     film: 'film',
     video: 'tv',
     playlist: 'listMusic',
+    collection: 'library',
   }
   const KIND_RATIO = {
     film: 'poster',

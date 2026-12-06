@@ -265,7 +265,9 @@ function selectionIdentityRows(table: BrowseSelectionTable, ids: string[]) {
       return playlistIdentity(ids, table)
     case 'albums/collections':
       return readIdentityRows(
-        sql`select id, name as title from playlist where kind = 'collection' and id = any(${idsParam})`,
+        sql`select id, name as title from playlist where kind = 'collection' and id = any(${idsParam})
+        union all select 'musicbrainz-series:' || s.id, s.name from musicbrainz_series s
+        where 'musicbrainz-series:' || s.id = any(${idsParam})`,
       )
     case 'films/collections':
       return db

@@ -3,14 +3,12 @@ import pg from 'pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import app from '@/app'
 import { env } from '@/env'
 import { nativeCollectionId } from '@/lib/media-utils'
 import * as schema from '@/schemas/db'
-import {
-  browseMusicBrainzSeries,
-  getMusicBrainzSeries,
-} from '@/services/musicbrainz-series-directory'
+import { getMusicBrainzSeries } from '@/services/musicbrainz-series-directory'
 import {
   AlbumCollectionBrowseQuerySchema,
   AlbumCollectionQuerySchema,
@@ -113,27 +111,6 @@ afterAll(async () => {
   await admin.query(`drop database if exists "${database}"`)
   await admin.end()
 })
-it('browses unimported series by exact type, alias, literal wildcard, MBID and stable page', async () => {
-  const options = { q: '', type: '', page: 1, size: 1 }
-  const first = await browseMusicBrainzSeries(options)
-  expect(first).toMatchObject({
-    total: 3,
-    items: [{ id: parent, collectionId: null }],
-    types: expect.arrayContaining([{ name: 'Tour', count: 1 }]),
-  })
-  expect(
-    (await browseMusicBrainzSeries({ ...options, page: 2 })).items[0]?.id,
-  ).toBe(child)
-  for (const filter of [{ q: '%' }, { q: parent }, { q: 'Gala%' }])
-    expect(
-      (await browseMusicBrainzSeries({ ...options, ...filter })).total,
-    ).toBe(1)
-  expect(
-    (await browseMusicBrainzSeries({ ...options, type: 'Tour' })).items[0]?.id,
-  ).toBe(child)
-  expect(await client.select().from(schema.playlist)).toEqual([])
-  expect(await client.select().from(schema.mediaItem)).toEqual([])
-})
 it('reads both structural directions and preserves unrelated typed links independently', async () => {
   const children = (await getMusicBrainzSeries(parent)).relationships
   expect(children.map((r) => [r.relatedId, r.relativeRole, r.label])).toEqual(
@@ -154,6 +131,7 @@ it('reads both structural directions and preserves unrelated typed links indepen
         relatedId: award,
         relativeRole: null,
         label: 'award ceremony for',
+        relatedCollectionId: null,
       }),
     ]),
   )
@@ -422,6 +400,126 @@ describe('series pass rows', () => {
     })
   })
 
+  it('searches, sorts and filters members by type before paging, with the matching total', async () => {
+    const members = async (query: string) => {
+      const { status, body } = await get(
+        `/musicbrainz-core/series/${albumSeries}/members?${query}`,
+      )
+      expect(status).toBe(200)
+      return z
+        .object({
+          data: z.object({
+            total: z.number(),
+            entityTypes: z.array(z.string()),
+            members: z.array(z.object({ relationId: z.number() })),
+          }),
+        })
+        .parse(body).data
+    }
+    const ids = async (query: string) =>
+      (await members(query)).members.map(({ relationId }) => relationId)
+    expect(await members('q=second')).toMatchObject({
+      total: 1,
+      members: [{ relationId: 12 }],
+    })
+    expect((await members('q=fixture%20ensemble')).total).toBe(3)
+    expect((await members('q=%25')).total).toBe(0)
+    expect(await ids('sortBy=title&direction=desc')).toEqual([13, 12, 11, 14])
+    expect(await ids('sortBy=artist')).toEqual([11, 12, 14, 13])
+    expect(await ids('sortBy=artist&direction=desc')).toEqual([11, 12, 14, 13])
+    expect(await ids('direction=desc')).toEqual([14, 13, 12, 11])
+    expect(await members('entityTypes=release')).toMatchObject({
+      total: 1,
+      entityTypes: ['release', 'release_group'],
+      members: [{ relationId: 13 }],
+    })
+    expect(
+      (await members('entityTypes=release,release_group&q=pass')).total,
+    ).toBe(4)
+    expect(
+      (
+        await get(
+          `/musicbrainz-core/series/${albumSeries}/members?entityTypes=place`,
+        )
+      ).status,
+    ).toBe(422)
+    expect(
+      (await get(`/musicbrainz-core/series/${albumSeries}/members?q=x&page=2`))
+        .status,
+    ).toBe(404)
+  })
+
+  it('lists every series without a collection as its own row, with its member count', async () => {
+    const list = (params: Record<string, unknown>) =>
+      AlbumCollectionBrowseQuerySchema.parse({ libraryScope: 'all', ...params })
+    const workRow = {
+      id: 'musicbrainz-series:' + workSeries,
+      name: 'Pass work fixture',
+      albumCount: 2,
+      sourceMemberCount: 2,
+      createdAt: null,
+      inLibrary: false,
+      series: { id: workSeries, type: 'Work series', entityType: 'work' },
+    }
+    const all = await listAlbumCollectionBrowsePage(list({ size: 50 }))
+    expect(all.items.map(({ id }) => id)).toEqual([
+      'musicbrainz-series:' + parent,
+      'musicbrainz-series:' + child,
+      'musicbrainz-series:' + award,
+      collectionId,
+      'musicbrainz-series:' + workSeries,
+    ])
+    expect(all).toMatchObject({ totalCount: 5, hasMore: false })
+    expect(all.items.at(-1)).toMatchObject(workRow)
+    expect(all.items.at(-1)?.seriesImportState).toBeUndefined()
+    expect(await countAlbumCollections(list({}))).toEqual({ totalCount: 5 })
+    // A page between both parts is the same slice of one order.
+    expect(
+      await listAlbumCollectionBrowsePage(list({ size: 2, page: 2 })),
+    ).toMatchObject({
+      totalCount: 5,
+      hasMore: true,
+      items: [{ id: 'musicbrainz-series:' + award }, { id: collectionId }],
+    })
+    const byCount = await listAlbumCollectionBrowsePage(
+      list({ sortBy: 'albumCount', direction: 'desc', size: 2 }),
+    )
+    expect(byCount.items).toEqual([
+      expect.objectContaining({ id: collectionId, albumCount: 2 }),
+      expect.objectContaining(workRow),
+    ])
+    const types = list({ seriesType: 'Work series,Tour' })
+    expect(
+      (await listAlbumCollectionBrowsePage(types)).items.map(({ id }) => id),
+    ).toEqual([
+      'musicbrainz-series:' + child,
+      'musicbrainz-series:' + workSeries,
+    ])
+    expect(await countAlbumCollections(types)).toEqual({ totalCount: 2 })
+    const cases: Array<[Record<string, string>, string[]]> = [
+      [{ q: 'Gala%' }, ['musicbrainz-series:' + parent]],
+      [{ q: workSeries.toUpperCase() }, ['musicbrainz-series:' + workSeries]],
+      [{ libraryScope: 'library' }, [collectionId]],
+      [{ sources: 'discogs' }, []],
+    ]
+    for (const [params, expected] of cases)
+      expect(
+        (await listAlbumCollectionBrowsePage(list(params))).items.map(
+          ({ id }) => id,
+        ),
+      ).toEqual(expected)
+    const core = await listAlbumCollectionBrowsePage(
+      list({ sources: 'musicbrainz-core', includeSources: 'true', size: 50 }),
+    )
+    expect(core.items).toHaveLength(5)
+    expect(core.items.at(-1)?.sources).toEqual([
+      { id: 'musicbrainz-core', label: 'MusicBrainz Core' },
+    ])
+    expect(
+      AlbumCollectionBrowseQuerySchema.safeParse({ seriesType: ',' }).success,
+    ).toBe(false)
+  })
+
   it('lists the pass collection as an imported album series, also under the MusicBrainz Core source', async () => {
     const list = (params: Record<string, unknown>) =>
       AlbumCollectionBrowseQuerySchema.parse({
@@ -446,14 +544,17 @@ describe('series pass rows', () => {
     const core = await listAlbumCollectionBrowsePage(
       list({ sources: 'musicbrainz-core', includeSources: 'true' }),
     )
-    expect(core.items).toEqual([expect.objectContaining(expected)])
+    expect(core.items).toEqual([
+      expect.objectContaining(expected),
+      expect.objectContaining({ id: 'musicbrainz-series:' + workSeries }),
+    ])
     expect(core.items[0]?.sources).toContainEqual({
       id: 'musicbrainz-core',
       label: 'MusicBrainz Core',
     })
     expect(
       await countAlbumCollections(list({ sources: 'musicbrainz-core' })),
-    ).toEqual({ totalCount: 1 })
+    ).toEqual({ totalCount: 2 })
     expect(
       (await listAlbumCollectionBrowsePage(list({ libraryScope: 'library' })))
         .items,

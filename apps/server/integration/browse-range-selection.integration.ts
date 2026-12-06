@@ -217,7 +217,7 @@ describe('Browse selection', () => {
     })
   })
 
-  it('keeps album series out of the album collection order', async () => {
+  it('reads IDs and titles from the combined album collection and series order', async () => {
     const { listAlbumCollectionBrowsePage } =
       await import('@/services/collections')
     const { resolveBrowseSelection, listBrowseSelectionIdentities } =
@@ -236,14 +236,6 @@ describe('Browse selection', () => {
       revision: 'synthetic',
       snapshotDate: '2026-01-01',
     })
-    await db.insert(schema.seriesCollectionScope).values({
-      seriesId,
-      entityType: 'release_group',
-      eligible: true,
-      reason: 'synthetic',
-      mirrorCommit: 'synthetic',
-      sourceCount: 2,
-    })
     const query = {
       q: 'Range fixture album',
       libraryScope: 'all',
@@ -259,14 +251,12 @@ describe('Browse selection', () => {
       query,
       ranges: [[2, 0]],
     })
-    const expected = [idAt(table, 0), idAt(table, 1), idAt(table, 2)]
+    const seriesRow = `musicbrainz-series:${seriesId}`
+    const expected = [idAt(table, 0), seriesRow, idAt(table, 1)]
     expect(actual.items.map((item) => item.id)).toEqual(expected)
     expect(result.ids).toEqual(expected)
     expect(
-      await listBrowseSelectionIdentities({
-        table,
-        ids: [`core-series:${seriesId}`],
-      }),
-    ).toEqual({ items: [] })
+      await listBrowseSelectionIdentities({ table, ids: [seriesRow] }),
+    ).toEqual({ items: [{ id: seriesRow, title: name }] })
   })
 })

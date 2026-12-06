@@ -564,7 +564,7 @@ function directoryCollectionFilters(
               .where(
                 and(
                   seriesIdentity(playlist),
-                  eq(musicBrainzSeries.type, query.seriesType),
+                  inArray(musicBrainzSeries.type, query.seriesType),
                 ),
               ),
           )
@@ -825,19 +825,25 @@ export async function countAlbumCollections(query: AlbumCollectionBrowseQuery) {
     : await searchCollectionSources('album', query.q)
   const { counts, eligible } = directoryMemberships('album', query)
   const read = albumDirectoryReader(query, search)
-  const [row] = await read((database) =>
-    unfilteredMemberships(query)
-      ? database
-          .select({ totalCount: count() })
-          .from(playlist)
-          .leftJoin(counts, eq(counts.collectionId, playlist.id))
-          .where(and(eligible, fromSource))
-      : database
-          .select({ totalCount: count() })
-          .from(playlist)
-          .where(and(matchingCollections('album', query, search), fromSource)),
-  )
-  return { totalCount: row?.totalCount ?? 0 }
+  const [[row], series] = await Promise.all([
+    read((database) =>
+      unfilteredMemberships(query)
+        ? database
+            .select({ totalCount: count() })
+            .from(playlist)
+            .leftJoin(counts, eq(counts.collectionId, playlist.id))
+            .where(and(eligible, fromSource))
+        : database
+            .select({ totalCount: count() })
+            .from(playlist)
+            .where(
+              and(matchingCollections('album', query, search), fromSource),
+            ),
+    ),
+    // A series without a collection has no source to scrape.
+    sourceFilter ? 0 : countSeriesOnly(query, search),
+  ])
+  return { totalCount: (row?.totalCount ?? 0) + series }
 }
 
 function albumDirectoryReader(
@@ -864,7 +870,126 @@ function albumSeriesColumns(checkedAt: SQLWrapper) {
       (select count(*)::int from typed_series_member t where t.series_id = ${musicBrainzSeries.id}) end`.as(
       'series_member_count',
     ),
+    seriesOnly: sql<boolean>`false`.as('series_only'),
   }
+}
+
+/** The directory address of a series that has no collection. */
+const seriesOnlyId = sql`'musicbrainz-series:' || s.id`
+
+/** Series without a collection can be listed in this query: they are outside
+ * the library and their only source is MusicBrainz Core. */
+function listsSeriesOnly(query: AlbumCollectionBrowseQuery) {
+  return (
+    ((query.libraryScope ?? 'library') !== 'library' ||
+      query.discoverySourceScope === 'selection') &&
+    (!query.sources || query.sources.split(',').includes('musicbrainz-core'))
+  )
+}
+
+/** The series the directory lists by themselves: every series without a
+ * collection, matched by name, disambiguation, alias or MBID. */
+function seriesOnlyConditions(
+  query: AlbumCollectionBrowseQuery,
+  searchedSources: CollectionSource[],
+) {
+  const { q } = query
+  const pattern = q ? containsPattern(q) : ''
+  return sql.join(
+    [
+      sql`not exists (select from ${playlist} p where p.kind = 'collection'
+        and p.catalog_provider = 'musicbrainz' and p.catalog_external_id = s.id)`,
+      ...(q && !searchedSources.some(({ id }) => id === 'musicbrainz-core')
+        ? [
+            sql`(s.name ilike ${pattern} or s.disambiguation ilike ${pattern}
+              or s.id = ${q.toLowerCase()}
+              or exists (select from unnest(s.aliases) alias where alias ilike ${pattern}))`,
+          ]
+        : []),
+      ...(query.seriesType
+        ? [sql`s.type = any(${sql.param(query.seriesType)}::text[])`]
+        : []),
+      catalogScopeCondition(seriesOnlyId, sql`false`, query, 'collection'),
+    ],
+    sql` and `,
+  )
+}
+
+/** The member count of a series listed without a collection. */
+const seriesOnlyMembers = (id: SQL) =>
+  sql`(select count(*)::int from typed_series_member t where t.series_id = ${id})`
+
+async function countSeriesOnly(
+  query: AlbumCollectionBrowseQuery,
+  searchedSources: CollectionSource[],
+) {
+  if (!listsSeriesOnly(query)) return 0
+  const { rows } = await db.execute(
+    sql`select count(*)::int total from musicbrainz_series s
+      where ${seriesOnlyConditions(query, searchedSources)}`,
+  )
+  return z.object({ total: z.number() }).parse(rows[0]).total
+}
+
+const directoryColumns = sql.raw(
+  'id, name, created_at, catalog_provider, catalog_external_id, in_library, member_count, series_id, series_type, series_entity_type, series_checked, series_member_count, series_only',
+)
+
+/** The order of a directory that merges collections and series. */
+function seriesDirectoryOrder(query: AlbumCollectionBrowseQuery) {
+  const direction = query.direction === 'asc' ? sql`asc` : sql`desc`
+  const name = sql`lower(name)`
+  const primary =
+    query.sortBy === 'albumCount'
+      ? sql`member_count`
+      : query.sortBy === 'createdAt'
+        ? sql`created_at`
+        : name
+  return sql`${primary} ${direction} nulls last${
+    query.sortBy === 'name' ? sql`` : sql`, ${name}`
+  }, id asc`
+}
+
+/**
+ * Collections and series without a collection in one order. Each part is
+ * read up to the end of the requested page, so the merged page is exact.
+ * With `totals`, the collection part carries its `total_count`.
+ */
+function withSeriesOnly(
+  query: AlbumCollectionBrowseQuery,
+  collections: SQLWrapper,
+  searchedSources: CollectionSource[],
+  { offset, limit, totals }: { offset: number; limit: number; totals: boolean },
+) {
+  const order = seriesDirectoryOrder(query)
+  // A count sort needs every count; other sorts count only the rows read.
+  const series = sql`select * from (select ${seriesOnlyId} id, s.name,
+      null::timestamptz created_at, 'musicbrainz' catalog_provider,
+      s.id catalog_external_id, false in_library,
+      ${query.sortBy === 'albumCount' ? seriesOnlyMembers(sql`s.id`) : sql`null::int`} member_count,
+      s.id series_id, s.type series_type, s.entity_type series_entity_type,
+      false series_checked, true series_only
+      ${totals ? sql`, count(*) over () part_total` : sql``}
+    from musicbrainz_series s
+    where ${seriesOnlyConditions(query, searchedSources)}) series_rows
+    order by ${order} limit ${offset + limit}`
+  const merged = sql`select ${directoryColumns}${totals ? sql`, total_count part_total` : sql``}
+      from (${collections}) collection_part
+    union all
+    select id, name, created_at, catalog_provider, catalog_external_id,
+      in_library, member_count, series_id, series_type, series_entity_type,
+      series_checked, member_count, series_only${totals ? sql`, part_total` : sql``}
+    from (select id, name, created_at, catalog_provider, catalog_external_id,
+        in_library, coalesce(member_count, ${seriesOnlyMembers(sql`series_read.series_id`)}) member_count,
+        series_id, series_type, series_entity_type, series_checked, series_only
+        ${totals ? sql`, part_total` : sql``}
+      from (${series}) series_read) series_part`
+  const total = totals
+    ? sql`, (coalesce(max(part_total) filter (where not series_only) over (), 0)
+        + coalesce(max(part_total) filter (where series_only) over (), 0))::int total_count`
+    : sql``
+  return sql`select ${directoryColumns}${total} from (${merged}) directory
+    order by ${order} limit ${limit} offset ${offset}`
 }
 
 function directoryOrder(
@@ -891,6 +1016,10 @@ async function albumDirectoryRows(
   const offset = (query.page - 1) * query.size
   const limit = query.size + 1
   const selected = selectedCollectionSource(eligibility)
+  // A series without a collection has no source to scrape.
+  const series = !eligibility && listsSeriesOnly(query)
+  // With series rows, collections are read from the start to the page's end.
+  const read = series ? { offset: 0, limit: offset + limit } : { offset, limit }
   if (unfilteredMemberships(query)) {
     const { counts, inLibrary, memberCount, eligible } = directoryMemberships(
       'album',
@@ -913,11 +1042,13 @@ async function albumDirectoryRows(
       .orderBy(
         ...directoryOrder(query, playlist, countSort ? memberCount : undefined),
       )
-      .limit(limit)
-      .offset(offset)
+      .limit(read.limit)
+      .offset(read.offset)
     return readAlbumDirectoryPage(
       query,
-      statement,
+      series
+        ? withSeriesOnly(query, statement, [], { offset, limit, totals: true })
+        : statement,
       offset === 0 ? 0 : undefined,
       [],
     )
@@ -937,8 +1068,8 @@ async function albumDirectoryRows(
       ? matching
       : matching
           .orderBy(...directoryOrder(query, playlist))
-          .limit(limit)
-          .offset(offset),
+          .limit(read.limit)
+          .offset(read.offset),
   )
   const members = collectionMembers('album', {
     collectionId: playlistItem.playlistId,
@@ -975,8 +1106,21 @@ async function albumDirectoryRows(
     .orderBy(
       ...directoryOrder(query, candidates, countSort ? memberCount : undefined),
     )
-  const statement = countSort ? ordered.limit(limit).offset(offset) : ordered
-  return readAlbumDirectoryPage(query, statement, undefined, searchedSources)
+  const statement = countSort
+    ? ordered.limit(read.limit).offset(read.offset)
+    : ordered
+  return readAlbumDirectoryPage(
+    query,
+    series
+      ? withSeriesOnly(query, statement, searchedSources, {
+          offset,
+          limit,
+          totals: false,
+        })
+      : statement,
+    undefined,
+    searchedSources,
+  )
 }
 
 function seriesImportState(
@@ -1007,7 +1151,7 @@ async function readAlbumDirectoryPage(
         row: z.object({
           id: z.string(),
           name: z.string(),
-          created_at: z.coerce.date(),
+          created_at: z.coerce.date().nullable(),
           catalog_provider: z.string().nullable(),
           catalog_external_id: z.string().nullable(),
           in_library: z.boolean(),
@@ -1017,6 +1161,7 @@ async function readAlbumDirectoryPage(
           series_entity_type: z.string().nullable(),
           series_checked: z.boolean(),
           series_member_count: z.coerce.number().nullable(),
+          series_only: z.boolean(),
           total_count: z.coerce.number().optional(),
         }),
       }),
@@ -1033,10 +1178,10 @@ async function readAlbumDirectoryPage(
       seriesId: row.series_id,
       seriesType: row.series_type,
       seriesEntityType: row.series_entity_type,
-      seriesImportState: seriesImportState(
-        row.series_member_count,
-        row.series_checked,
-      ),
+      seriesOnly: row.series_only,
+      seriesImportState: row.series_only
+        ? undefined
+        : seriesImportState(row.series_member_count, row.series_checked),
       sourceMemberCount: row.series_member_count ?? undefined,
       totalCount: row.total_count,
     }))
@@ -1131,6 +1276,7 @@ function albumCollectionOrder(
   const source = selectedCollectionSource(eligibility)
   const fromSource = source ? sql`and ${source}` : sql``
   const countSort = query.sortBy === 'albumCount'
+  let collections: SQL
   if (unfilteredMemberships(query)) {
     const { counts, memberCount, eligible } = directoryMemberships(
       'album',
@@ -1141,21 +1287,32 @@ function albumCollectionOrder(
       playlist,
       countSort ? memberCount : undefined,
     )
-    return sql`select ${playlist.id} as id,
+    collections = sql`select ${playlist.id} as id, ${playlist.name} as name,
+      ${playlist.createdAt} as created_at, ${memberCount} as member_count,
       row_number() over (order by ${sql.join(order, sql`, `)}) as rank
       from ${playlist} left join ${counts} on ${counts.collectionId} = ${playlist.id}
       where ${eligible} ${fromSource}`
+  } else {
+    const members = countSort
+      ? sql`(select count(*) from ${playlistItem}
+      join ${mediaItem} on ${mediaItem.id} = ${playlistItem.mediaItemId}
+      join ${album} on ${album.mediaItemId} = ${mediaItem.id}
+      where ${playlistItem.playlistId} = ${playlist.id} and ${visibleMember('album', query)})`
+      : undefined
+    const order = directoryOrder(query, playlist, members)
+    collections = sql`select ${playlist.id} as id, ${playlist.name} as name,
+      ${playlist.createdAt} as created_at, ${members ?? sql`null::int`} as member_count,
+      row_number() over (order by ${sql.join(order, sql`, `)}) as rank
+      from ${playlist} where ${matchingCollections('album', query, search)} ${fromSource}`
   }
-  const members = countSort
-    ? sql`(select count(*) from ${playlistItem}
-    join ${mediaItem} on ${mediaItem.id} = ${playlistItem.mediaItemId}
-    join ${album} on ${album.mediaItemId} = ${mediaItem.id}
-    where ${playlistItem.playlistId} = ${playlist.id} and ${visibleMember('album', query)})`
-    : undefined
-  const order = directoryOrder(query, playlist, members)
-  return sql`select ${playlist.id} as id,
-    row_number() over (order by ${sql.join(order, sql`, `)}) as rank
-    from ${playlist} where ${matchingCollections('album', query, search)} ${fromSource}`
+  if (eligibility || !listsSeriesOnly(query)) return collections
+  // The same order as `withSeriesOnly`, over every row.
+  return sql`select id, row_number() over (order by ${seriesDirectoryOrder(query)}) as rank
+    from (select id, name, created_at, member_count from (${collections}) collection_part
+      union all
+      select ${seriesOnlyId} id, s.name, null::timestamptz created_at,
+        ${countSort ? seriesOnlyMembers(sql`s.id`) : sql`null::int`} member_count
+      from musicbrainz_series s where ${seriesOnlyConditions(query, search)}) directory`
 }
 
 export async function queryAlbumCollectionSelectionRows(
@@ -1181,6 +1338,17 @@ export async function queryAlbumCollectionSelectionRows(
     ),
   )
   return BrowseSelectionRowsSchema.parse(rows)
+}
+
+/** A series listed without a collection comes from MusicBrainz Core alone. */
+function seriesOnlySources(query: AlbumCollectionBrowseQuery) {
+  return query.includeSources === 'true'
+    ? {
+        sources: collectionSourcesByMedia.album.filter(
+          ({ id }) => id === 'musicbrainz-core',
+        ),
+      }
+    : undefined
 }
 
 export async function listAlbumCollectionBrowsePage(
@@ -1212,9 +1380,9 @@ export async function listAlbumCollectionBrowsePage(
       inLibrary: omitMembership ? undefined : row.inLibrary,
       albumCount: row.memberCount,
       sourceLinks: [],
-      ...sources?.get(row.id),
+      ...(row.seriesOnly ? seriesOnlySources(query) : sources?.get(row.id)),
       series: seriesDetails(row),
-      createdAt: row.createdAt.toISOString(),
+      createdAt: row.createdAt?.toISOString() ?? null,
     })),
   })
 }

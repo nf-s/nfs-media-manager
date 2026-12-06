@@ -195,21 +195,32 @@ async function readSourceTargets(
         ).rows,
       )
     case 'albums/collections':
-      return db
-        .select({ id: playlist.id, title: playlist.name })
-        .from(playlist)
-        .where(
-          and(
-            sql`${playlist.id} = any(${selected})`,
-            eq(playlist.kind, 'collection'),
-            catalogScopeCondition(
-              sql`${playlist.id}`,
-              collectionMemberStatus('album'),
-              scope,
-              'collection',
+      return (
+        await db
+          .select({ id: playlist.id, title: playlist.name })
+          .from(playlist)
+          .where(
+            and(
+              sql`${playlist.id} = any(${selected})`,
+              eq(playlist.kind, 'collection'),
+              catalogScopeCondition(
+                sql`${playlist.id}`,
+                collectionMemberStatus('album'),
+                scope,
+                'collection',
+              ),
             ),
-          ),
-        )
+          )
+      ).concat(
+        Targets.parse(
+          (
+            await db.execute(sql`
+          select 'musicbrainz-series:' || s.id as id, s.name as title from musicbrainz_series s
+          where ('musicbrainz-series:' || s.id) = any(${selected})
+        `)
+          ).rows,
+        ),
+      )
     case 'sync':
       return Targets.parse(
         (

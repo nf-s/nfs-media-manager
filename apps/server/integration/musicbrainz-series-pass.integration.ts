@@ -70,6 +70,7 @@ import {
   planMusicBrainzSeriesPassWindow,
 } from '@/services/musicbrainz-series-pass/plan'
 import { createMusicBrainzSeriesPassReport } from '@/services/musicbrainz-series-pass/report'
+import { SeriesMemberListQuerySchema } from '@repo/schemas/musicbrainz-series-directory'
 import {
   readSeriesMembers,
   undoSeriesMemberMatch,
@@ -1018,10 +1019,12 @@ describe('MusicBrainz series pass', () => {
   it('undoes one album link through the pass and keeps verify ok', async () => {
     const before = await dump()
     const matchIds = new Map(
-      (await readSeriesMembers(ids.series.group, 1)).members.map((row) => [
-        row.relationId,
-        row.matchId,
-      ]),
+      (
+        await readSeriesMembers(
+          ids.series.group,
+          SeriesMemberListQuerySchema.parse({}),
+        )
+      ).members.map((row) => [row.relationId, row.matchId]),
     )
     const undoRun = async (relationId: number) => {
       const [row] = z.array(z.object({ run: z.string() })).parse(

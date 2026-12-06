@@ -686,6 +686,171 @@
           ),
       })
 
+      /* A series in its collection: facts, related series and members */
+      const relatedSeries = (rows) =>
+        `<div class="ds-list" data-compact role="list">${rows
+          .map(
+            ([name, line]) =>
+              `<div class="ds-row" role="listitem">${D.thumb({ kind: 'collection', art: null }, { size: 40 })}<div class="ds-row-main"><a class="ds-row-title" href="#">${name}</a><span class="ds-row-by">${line}</span></div><span></span><div class="ds-row-tags"></div><div class="ds-row-meta"></div></div>`,
+          )
+          .join('')}</div>`
+      const memberTable = (rows, o = {}) =>
+        `<div class="ds-toolbar">${D.search('Search members', { width: 220 })}<span class="ds-toolbar-count">${o.count}</span>${btn('Columns', { icon: 'columns' })}</div><div class="ds-table-wrap">${table(
+          [
+            {
+              h: 'Position',
+              sort: 'ascending',
+              end: true,
+              w: 72,
+              c: (r) => `<span class="ds-muted">${r[0]}</span>`,
+            },
+            {
+              h: 'Title',
+              sort: '',
+              c: (r) => (o.albums ? D.link(r[2]) : r[2]),
+            },
+            { h: 'Artist', sort: '', w: 120, c: (r) => r[3] || D.EMPTY },
+            { h: 'Library', w: 90, c: (r) => (r[5] ? D.link(r[5]) : D.EMPTY) },
+            ...(o.albums
+              ? [
+                  {
+                    h: '',
+                    w: 100,
+                    c: (r) => (r[5] ? btn('Undo match', { size: 'xs' }) : ''),
+                  },
+                ]
+              : []),
+          ],
+          rows,
+        )}</div>`
+      const seriesFacts = (rows) => section('Series', kv(rows))
+      const albumSeries = D.inspector({
+        crumbs: ['Collections', 'Harbour Lights Sessions'],
+        head: D.detailHead({
+          item: {
+            kind: 'collection',
+            art: null,
+            title: 'Harbour Lights Sessions',
+          },
+          kind: 'Collection',
+          facts: [
+            '18 saved albums',
+            'Release group series',
+            'MusicBrainz Core',
+          ],
+          links: D.logoLinks(['musicbrainz']),
+          actions: D.headActions({
+            lead: btn('In library', {
+              icon: 'check',
+              size: 'md',
+              pressed: true,
+            }),
+          }),
+        }),
+        tabs: ['Overview', 'Series', 'Sources'],
+        tab: 1,
+        body:
+          seriesFacts([
+            ['Type', 'Release group series'],
+            ['Entity type', 'Release group'],
+            ['Ordering', 'Manual'],
+            ['Aliases', 'HL Sessions'],
+            ['Disambiguation', D.EMPTY],
+            ['Snapshot date', '2026-11-28'],
+            ['Source', '<a href="#">MusicBrainz</a>'],
+          ]) +
+          section(
+            'Related series',
+            relatedSeries([
+              ['Coastline Recordings', 'Parent series · Series series'],
+              [
+                'Harbour Lights Live',
+                'Child series · Release group series · No. 2',
+              ],
+            ]),
+            { note: '2' },
+          ) +
+          section(
+            'Members',
+            memberTable(
+              [
+                [
+                  '1',
+                  '1',
+                  'Tidewater',
+                  'Mira Kestrel',
+                  'Release group',
+                  'Album',
+                ],
+                [
+                  '2',
+                  '2',
+                  'Salt Glass',
+                  'Mira Kestrel',
+                  'Release group',
+                  'Album',
+                ],
+                ['3', '3', 'North Pier (Live)', 'Lowfield', 'Release', null],
+                [
+                  '4',
+                  '4a',
+                  'Lantern Season',
+                  'Mira Kestrel',
+                  'Release group',
+                  'Album',
+                ],
+              ],
+              { albums: true, count: '24 members' },
+            ),
+            { flush: true },
+          ),
+      })
+      const trackSeries = D.inspector({
+        crumbs: ['Collections', 'Night Ferry Covers'],
+        head: D.detailHead({
+          item: { kind: 'collection', art: null, title: 'Night Ferry Covers' },
+          kind: 'Collection',
+          facts: ['Recording series', 'Recording'],
+          links: D.logoLinks(['musicbrainz']),
+        }),
+        body:
+          seriesFacts([
+            ['Type', 'Recording series'],
+            ['Entity type', 'Recording'],
+            ['Ordering', 'Automatic'],
+            ['Aliases', D.EMPTY],
+            ['Disambiguation', 'radio session'],
+            ['Snapshot date', '2026-11-28'],
+            ['Source', '<a href="#">MusicBrainz</a>'],
+          ]) +
+          section(
+            'Members',
+            memberTable(
+              [
+                [
+                  '1',
+                  null,
+                  'Paper Lanterns',
+                  'Tove Arden',
+                  'Recording',
+                  'Track',
+                ],
+                ['2', null, 'Undertow', 'Lowfield', 'Recording', null],
+                [
+                  '3',
+                  null,
+                  'Coastal Hymn',
+                  'Mira Kestrel',
+                  'Recording',
+                  'Track',
+                ],
+              ],
+              { count: '3 members' },
+            ),
+            { flush: true },
+          ),
+      })
+
       D.page({
         title: 'Detail screens',
         lede: 'The drawer and the standalone page for each resource. Every one uses the same header, the same tab order and the same section components.',
@@ -740,7 +905,7 @@
                     [
                       'Person, collection',
                       'Films · Sources',
-                      'Overview · Sources',
+                      'Overview · Sources; a series collection adds Series',
                     ],
                     [
                       'Channel',
@@ -868,6 +1033,19 @@
                 '<b>Track.</b> The overview today is five loose values. It now carries the listening chart, where the track appears, tags and four facts.',
                 '<b>Artist.</b> Filter albums and Filter tracks become Show in Albums and Show in Tracks on the sections they belong to, and on the filter line of the Albums and Tracks tabs.',
                 '<b>Film.</b> Ratings lead. Twenty-eight tags, each with a source button beside it, become genres plus the first six keywords and a count; the source is now an icon inside the pill. Vote counts move to the rating tooltip and to Sources. Identifying a film happens in Sources, beside the identifiers.',
+              ]),
+          },
+          {
+            id: 'series',
+            title: 'Collection · Series',
+            body:
+              `<p>A MusicBrainz series opens in the collection detail. An album series has its albums in Overview and a Series tab; a series of tracks, artists, works or events has no collection and shows the same sections without tabs.</p>` +
+              `<div class="g-inspectors">${inspectorFrame(albumSeries, 900)}${inspectorFrame(trackSeries, 760)}</div>` +
+              g.rules([
+                '<b>Series</b> lists the type, entity type, ordering, aliases, disambiguation, snapshot date and the MusicBrainz page as key values.',
+                '<b>Related series</b> are list rows: parent series first, then child series, then other relationships with their MusicBrainz phrase. Each opens that series in the same detail.',
+                '<b>Members</b> is a secondary table of every member in series order: search over title and artist, sort by position, title or artist, and virtual paging. Position, Title, Artist and Library show by default so the table fits the drawer; Number and Type are optional through Columns, and the Type column filter takes several values. An ended relationship reads Ended in the Type column and in the title's cell details. Library links an album, track or artist to its own detail, with the link evidence in the cell details. A linked album member has Undo match.',
+                '<b>A series without a collection</b> is addressed as <code>musicbrainz-series:&lt;MBID&gt;</code>. Opening it reads the series; nothing is saved.',
               ]),
           },
           {

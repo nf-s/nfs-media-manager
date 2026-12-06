@@ -3,7 +3,12 @@ import { z } from 'zod'
 import { AlbumProviderDetailUrlSchema } from '@repo/schemas/album-provider-details'
 import { JsonValueSchema, type JsonValue } from '@repo/schemas/common'
 import { KeyValues } from '@repo/ui/components/ds/facts'
-import { formatPartialDate, formatTrackLength } from '@repo/ui/lib/format'
+import { EmptyValue } from '@repo/ui/components/ds/pill'
+import {
+  EMPTY_VALUE,
+  formatPartialDate,
+  formatTrackLength,
+} from '@repo/ui/lib/format'
 
 export const CoreSectionPageSchema = z.object({
   index: z.object({ sections: z.record(z.string(), z.int().nonnegative()) }),
@@ -145,7 +150,7 @@ function sourceFacts(
           sourceFacts(entry, [...path, fieldLabel(child)], child),
         )
     if (facts.length) return facts
-    return [{ label, value: Array.isArray(value) ? 'None' : '–' }]
+    return [{ label, value: Array.isArray(value) ? 'None' : <EmptyValue /> }]
   }
   const url =
     key === 'url' || key === 'resource' || key === 'info_url'
@@ -157,7 +162,7 @@ function sourceFacts(
         ? 'Yes'
         : 'No'
       : value === null || value === ''
-        ? '–'
+        ? EMPTY_VALUE
         : String(value)
   return [
     {

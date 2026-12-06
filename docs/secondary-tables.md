@@ -89,6 +89,7 @@ Detail drawers use `MediaInspector` for a shared remembered desktop width. Drag 
 | Imports   | Recent import history, legacy sources, album file/Spotify previews, film CSV/NFO previews, Spotify playlists, Last.fm link summary and link report |
 | Libraries | Tags, playlists, playlist entries, album detail tracks, subscription channels/podcasts                                                             |
 | Films     | Collections and collection members                                                                                                                 |
+| Music     | Collections, album series rosters and series members                                                                                               |
 
 Recent import history covers the latest 20 runs returned by the status endpoint. Its search, filters and headers operate on that explicitly recent set. Other paginated views filter and sort on the server across all matching results.
 

@@ -1095,7 +1095,7 @@ describe('album collection directory paging', () => {
       await expect(
         listAlbumCollectionBrowsePage({
           ...core,
-          seriesType: 'Release group award',
+          seriesType: ['Release group award'],
         }),
       ).resolves.toMatchObject({
         items: [
@@ -1110,7 +1110,7 @@ describe('album collection directory paging', () => {
         hasMore: false,
       })
       await expect(
-        countAlbumCollections({ ...core, seriesType: 'Release group award' }),
+        countAlbumCollections({ ...core, seriesType: ['Release group award'] }),
       ).resolves.toEqual({ totalCount: 1 })
       await expect(
         getAlbumCollection(

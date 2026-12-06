@@ -223,7 +223,11 @@ test('the collection directory renders a bounded window before and after countin
 
 test('the collection directory reserves initial row placeholders', async () => {
   const html = await render('', '/collections', { page: null })
-  assert.match(html, /Loading collections/)
+  assert.match(
+    html,
+    /<span class="ds-toolbar-count" role="status"><div class="ds-skel"/,
+  )
+  assert.doesNotMatch(html, /Loading collections/)
   assert.equal(
     (html.match(/class="virtual-browse-placeholder"/g) ?? []).length,
     14,

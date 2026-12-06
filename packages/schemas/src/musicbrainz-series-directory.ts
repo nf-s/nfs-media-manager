@@ -1,8 +1,9 @@
 import { z } from 'zod'
+import { DirectionSchema } from './common'
 import { MusicBrainzCoreAlbumPinSchema } from './musicbrainz-core'
 import { MusicBrainzCoreSeriesCreditsSchema } from './album-artist-credits'
 
-export const SeriesDirectoryRowSchema = z.object({
+export const SeriesRowSchema = z.object({
   id: z.uuid(),
   name: z.string(),
   type: z.string(),
@@ -24,24 +25,13 @@ export const SeriesRelationshipSchema = z.object({
   linkOrder: z.number().int(),
   number: z.string().nullable(),
 })
-export const SeriesDirectoryItemSchema = SeriesDirectoryRowSchema.extend({
+export const SeriesItemSchema = SeriesRowSchema.extend({
   snapshotDate: z.iso.date(),
   revision: z.string(),
   collectionId: z.string().nullable(),
 })
-export const SeriesDirectoryQuerySchema = z.object({
-  q: z.string().trim().max(200).default(''),
-  type: z.string().max(100).default(''),
-  page: z.coerce.number().int().min(1).max(1000000).default(1),
-  size: z.coerce.number().int().min(1).max(100).default(50),
-})
-export const SeriesDirectoryPageSchema = z.object({
-  items: z.array(SeriesDirectoryItemSchema),
-  total: z.number().int(),
-  page: z.number().int(),
-  types: z.array(z.object({ name: z.string(), count: z.number().int() })),
-})
-export const SeriesDirectoryDetailSchema = SeriesDirectoryItemSchema.extend({
+/** A series with its parent, child and other related series. */
+export const SeriesDetailSchema = SeriesItemSchema.extend({
   relationships: z.array(
     SeriesRelationshipSchema.extend({
       direction: z.enum(['forward', 'reverse']),
@@ -50,23 +40,29 @@ export const SeriesDirectoryDetailSchema = SeriesDirectoryItemSchema.extend({
       relatedId: z.uuid(),
       relatedName: z.string(),
       relatedType: z.string(),
+      relatedCollectionId: z.string().nullable(),
     }),
   ),
 })
+export type SeriesDetail = z.infer<typeof SeriesDetailSchema>
 export const SeriesMembersQuerySchema = z.object({
-  page: SeriesDirectoryQuerySchema.shape.page,
+  page: z.coerce.number().int().min(1).max(1000000).default(1),
 })
+export const SeriesMemberEntityTypeSchema = z.enum([
+  'release_group',
+  'release',
+  'recording',
+  'artist',
+  'work',
+  'event',
+  'series',
+])
+export type SeriesMemberEntityType = z.infer<
+  typeof SeriesMemberEntityTypeSchema
+>
 export const SeriesMemberSchema = z.object({
   relationId: z.number().int().positive(),
-  entityType: z.enum([
-    'release_group',
-    'release',
-    'recording',
-    'artist',
-    'work',
-    'event',
-    'series',
-  ]),
+  entityType: SeriesMemberEntityTypeSchema,
   id: z.uuid(),
   title: z.string(),
   artist: z.string().nullable(),
@@ -108,15 +104,31 @@ export const SeriesMemberMatchSchema = SeriesMemberSchema.omit({
   matchId: z.string().nullable(),
   matchReason: z.string().optional(),
 })
+export const SeriesMemberSortSchema = z.enum(['position', 'title', 'artist'])
+export type SeriesMemberSort = z.infer<typeof SeriesMemberSortSchema>
+/** A page of a series' members: searched, filtered by type and sorted before paging. */
+export const SeriesMemberListQuerySchema = SeriesMembersQuerySchema.extend({
+  q: z.string().trim().max(200).optional(),
+  sortBy: SeriesMemberSortSchema.default('position'),
+  direction: DirectionSchema.default('asc'),
+  entityTypes: z
+    .string()
+    .max(200)
+    .transform((value) => [...new Set(value.split(','))])
+    .pipe(z.array(SeriesMemberEntityTypeSchema).min(1))
+    .optional(),
+})
+export type SeriesMemberListQuery = z.infer<typeof SeriesMemberListQuerySchema>
 export const SeriesMembersPageSchema = SeriesMemberRosterPageSchema.extend({
   revision: z.string(),
   snapshotDate: z.iso.date(),
   members: z.array(SeriesMemberMatchSchema),
+  /** The member types in the whole series, for the type filter. */
+  entityTypes: z.array(SeriesMemberEntityTypeSchema),
 })
 export const SeriesMemberCountSchema = SeriesMemberRosterPageSchema.pick({
   total: true,
 })
-export type SeriesDirectoryQuery = z.infer<typeof SeriesDirectoryQuerySchema>
 export type SeriesMember = z.infer<typeof SeriesMemberMatchSchema>
 export const coreSeriesAlbumMetadataKey = 'plugin.musicbrainz-core.seriesAlbum'
 const appliedCoreDate = SeriesMemberSchema.pick({ releaseDate: true }).extend({
@@ -161,7 +173,7 @@ export function coreSeriesMemberDate(
 }
 
 export const SeriesAlbumMemberDetailSchema = z.object({
-  series: SeriesDirectoryItemSchema,
+  series: SeriesItemSchema,
   member: SeriesMemberMatchSchema,
   revision: z.string(),
   snapshotDate: z.iso.date(),

@@ -66,6 +66,7 @@ import { defaultBrowseView, parseBrowseView } from '@/utils/media-grid'
 import { clientCacheStaleTime, clientQueryDefaults } from '@/utils/query-cache'
 import { fetchApiData } from '@/utils/api'
 import {
+  parseSeriesCollectionId,
   seriesAlbumMemberDestination,
   seriesRosterPage,
 } from '@/utils/musicbrainz-series'
@@ -90,7 +91,11 @@ import { useDetailView } from './detail-inspector-context'
 import { CatalogLibraryAction, CatalogDiscoveries } from './catalog-detail'
 import { LibraryScopePills } from './library-scope-controls'
 import { MediaThumb } from './media-artwork'
-import { CollectionSeriesMatch } from './musicbrainz-series-members'
+import { CollectionSeriesMatch } from './collection-series-match'
+import {
+  CollectionSeriesSections,
+  SeriesCollectionDetail,
+} from './collection-series'
 import {
   NestedMediaCard,
   NestedMediaCards,
@@ -162,11 +167,21 @@ const albumColumns: CollectionColumn[] = [
   ...sharedColumns,
 ]
 
-type CollectionTab = 'overview' | 'sources'
+type CollectionTab = 'overview' | 'series' | 'sources'
 const collectionTabs: readonly [CollectionTab, ...CollectionTab[]] = [
+  'overview',
+  'series',
+  'sources',
+]
+/** A collection without a series has no Series tab; a link to it opens Overview. */
+const plainCollectionTabs: readonly [CollectionTab, ...CollectionTab[]] = [
   'overview',
   'sources',
 ]
+const collectionTabAliases: Readonly<Record<string, CollectionTab>> = {
+  albums: 'overview',
+  films: 'overview',
+}
 
 function DateValue({
   value,
@@ -217,7 +232,13 @@ function memberDestination(
 type CollectionEntriesProps = { id: string; mediaType: MediaScope }
 
 export function CollectionEntries(props: CollectionEntriesProps) {
-  return <CollectionContent key={`${props.mediaType}:${props.id}`} {...props} />
+  const seriesId =
+    props.mediaType === 'album' ? parseSeriesCollectionId(props.id) : null
+  return seriesId ? (
+    <SeriesCollectionDetail key={props.id} id={props.id} seriesId={seriesId} />
+  ) : (
+    <CollectionContent key={`${props.mediaType}:${props.id}`} {...props} />
+  )
 }
 
 function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
@@ -246,18 +267,24 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
   const search = view.q ?? ''
   const q = useDeferredValue(search.trim())
   const watchedStates = view.watchedStates ?? []
-  const sourceOnlyCollection = album && id.startsWith('core-series:')
-  const missingSpotify =
-    album && !sourceOnlyCollection && view.spotifyLink === 'missing'
-  const { tab, setTab } = useDetailTab(collectionTabs, {
-    aliases: { albums: 'overview', films: 'overview' },
-  })
-  const showSources = tab === 'sources'
+  const missingSpotify = album && view.spotifyLink === 'missing'
   const requestedCatalog = libraryScopeQuery(requestedScope)
   const identityKey = [...queryKey, 'identity']
   const sourceParams = album ? {} : requestedCatalog
   const sourcesKey = [...queryKey, 'sources', sourceParams]
   const cachedSources = client.getQueryData<CollectionDetail>(sourcesKey)
+  const knownRecord =
+    client.getQueryData<CollectionDetail>(identityKey) ?? cachedSources
+  const seriesTabs = useDetailTab(collectionTabs, {
+    aliases: collectionTabAliases,
+  })
+  const plainTabs = useDetailTab(plainCollectionTabs, {
+    aliases: collectionTabAliases,
+  })
+  const { tab, setTab } =
+    knownRecord && !knownRecord.series ? plainTabs : seriesTabs
+  const showSources = tab === 'sources'
+  const showSeries = tab === 'series'
   type CatalogParams = ReturnType<typeof libraryScopeQuery>
   function memberPageKey(catalog: CatalogParams, seriesId?: string) {
     return [
@@ -453,7 +480,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
     pageSize: roster ? 50 : undefined,
     presentation: { view: presentation, mediaType, density },
     fitDetail: !missingSpotify,
-    enabled: !showSources && rowsReady,
+    enabled: !showSources && !showSeries && rowsReady,
     network: detailNetwork,
     loadPage: async (page, size, signal) => {
       if (roster) {
@@ -486,6 +513,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
     queryKey: sourcesKey,
     enabled:
       showSources ||
+      showSeries ||
       firstPage !== undefined ||
       query.isError ||
       identity.isError,
@@ -514,12 +542,13 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
   const sourceTotal = firstPage?.sourceTotal
   const displayedTotal =
     sourceTotal ??
-    (summary && (!roster || showSources) ? collectionCount(summary) : undefined)
+    (summary && (!roster || showSources || showSeries)
+      ? collectionCount(summary)
+      : undefined)
   const scanPath = `${path}/scan`
   const scanProviders = useQuery({
     queryKey: [...queryKey, 'scan-providers'],
-    enabled:
-      album && !sourceOnlyCollection && showSources && summary !== undefined,
+    enabled: album && showSources && summary !== undefined,
     queryFn: ({ signal }) =>
       fetchApiData(apiBaseUrl, scanPath, AlbumCollectionScanProvidersSchema, {
         signal,
@@ -657,7 +686,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
             {presentation === 'table' && (
               <BrowseColumnsSection>{table.options}</BrowseColumnsSection>
             )}
-            {album && !sourceOnlyCollection ? (
+            {album ? (
               <BrowseColumnFilterSection<'missing'>
                 label="Spotify link"
                 options={[
@@ -1025,18 +1054,12 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
           displayedTotal !== undefined
             ? formatItemCount(
                 displayedTotal,
-                summary?.series &&
-                  !sourceOnlyCollection &&
-                  sourceTotal === undefined
+                summary?.series && sourceTotal === undefined
                   ? { one: 'saved album', other: 'saved albums' }
                   : countNoun,
               )
             : null,
-          summary?.series ? (
-            <Link href={`/collections/musicbrainz-series/${summary.series.id}`}>
-              {summary.series.type}
-            </Link>
-          ) : null,
+          summary?.series?.type,
           sources.data?.sources?.map(({ label }) => label).join(', '),
         ]}
         links={
@@ -1054,8 +1077,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
           )
         }
         actions={
-          summary &&
-          !sourceOnlyCollection && (
+          summary && (
             <>
               <CatalogLibraryAction
                 key={summary.id}
@@ -1084,6 +1106,7 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
         onChange={setTab}
         tabs={[
           { value: 'overview', label: 'Overview' },
+          ...(summary?.series ? [{ value: 'series', label: 'Series' }] : []),
           { value: 'sources', label: 'Sources' },
         ]}
       >
@@ -1116,6 +1139,11 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
             )}
           </Section>
         </TabsContent>
+        {summary?.series && (
+          <TabsContent value="series">
+            <CollectionSeriesSections seriesId={summary.series.id} />
+          </TabsContent>
+        )}
         <TabsContent value="sources">
           {providers.map(({ id, label }) => (
             <Button

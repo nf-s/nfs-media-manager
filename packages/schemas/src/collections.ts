@@ -17,7 +17,13 @@ export const CollectionBrowseFiltersSchema = z.object({
       value.split(',').every((id) => sourceId.safeParse(id).success),
     )
     .optional(),
-  seriesType: seriesType.optional(),
+  /** Series types, comma separated. A collection matches any of them. */
+  seriesType: z
+    .string()
+    .max(1000)
+    .transform((value) => [...new Set(value.split(',').map((t) => t.trim()))])
+    .pipe(z.array(seriesType).min(1).max(50))
+    .optional(),
 })
 export type CollectionBrowseFilters = z.infer<
   typeof CollectionBrowseFiltersSchema
@@ -62,8 +68,9 @@ export const CollectionSummarySchema = z.object({
       entityType: z.string().optional(),
     })
     .optional(),
-  createdAt: z.string().datetime(),
-  seriesImportState: z.enum(['available', 'saved', 'imported']).optional(),
+  /** Unknown for a series listed without a collection. */
+  createdAt: z.string().datetime().nullable(),
+  seriesImportState: z.enum(['saved', 'imported']).optional(),
   sourceMemberCount: z.int().nonnegative().optional(),
 })
 

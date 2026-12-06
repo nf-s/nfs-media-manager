@@ -587,6 +587,19 @@ it('applies exact eligibility before sorting and counting the other source table
     }),
     owner,
   )
+  const seriesId = 'bd29b265-1618-4d38-b09e-b2935e0abcc1'
+  await fixture.insert(schema.musicBrainzSeries).values({
+    id: seriesId,
+    name: 'Fixture Core series',
+    type: 'Catalog list',
+    typeId: 'list',
+    entityType: 'release_group',
+    ordering: 'automatic',
+    disambiguation: '',
+    aliases: [],
+    revision: 'synthetic',
+    snapshotDate: '2026-01-01',
+  })
   const filter = { eligibleOnly: 'true' }
   const all = { ...filter, libraryScope: 'all' }
 
@@ -706,15 +719,17 @@ it('applies exact eligibility before sorting and counting the other source table
   expect(mixedSync.sources.find(({ id }) => id === 'spotify')?.ids).toEqual([
     'range-liked-songs',
   ])
+  const seriesRow = `musicbrainz-series:${seriesId}`
   const mixedCollections = await previewBrowseSources(
     BrowseSourcePreviewInputSchema.parse({
       target: 'albums/collections',
-      ids: ['range-discogs-collection'],
+      ids: [seriesRow, 'range-discogs-collection'],
       libraryScope: 'all',
     }),
     owner,
   )
-  expect(mixedCollections.ids).toEqual(['range-discogs-collection'])
+  expect(mixedCollections.ids).toEqual([seriesRow, 'range-discogs-collection'])
+  expect(mixedCollections.titles[seriesRow]).toBe('Fixture Core series')
   expect(
     mixedCollections.sources.find(({ id }) => id === 'discogs')?.ids,
   ).toEqual(['range-discogs-collection'])

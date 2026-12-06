@@ -49,17 +49,12 @@ test('saved collection sources and series types work across the directory and de
   const drawer = page.getByRole('dialog', { name: 'Filters and view' })
   await expect(core).toBeVisible()
   await expect(live).toBeVisible()
-  await expect(
-    page.getByRole('link', { name: 'MusicBrainz series catalogue' }),
-  ).toHaveAttribute('href', '/collections/musicbrainz-series')
 
   await filters.click()
   await drawer.getByText('Source', { exact: true }).click()
   await drawer.getByRole('checkbox', { name: 'MusicBrainz Core' }).check()
   await drawer.getByText('Series type', { exact: true }).click()
-  await drawer
-    .getByRole('combobox', { name: 'Series type' })
-    .selectOption('Release group series')
+  await drawer.getByRole('checkbox', { name: 'Release group series' }).check()
   await drawer.getByRole('button', { name: 'Close filters' }).click()
   await expect(core).toBeVisible()
   await expect(live).toHaveCount(0)
@@ -77,14 +72,7 @@ test('saved collection sources and series types work across the directory and de
       name: 'Open on MusicBrainz Core: Harbour Sessions Series (opens in a new tab)',
     }),
   ).toBeVisible()
-  await expect(
-    page
-      .getByRole('link', { name: 'Release group series', exact: true })
-      .last(),
-  ).toHaveAttribute(
-    'href',
-    '/collections/musicbrainz-series/11111111-1111-4111-8111-111111111101',
-  )
+  await expect(page.getByRole('tab', { name: 'Series' })).toBeVisible()
 
   await page.goto('/collections?mediaType=album')
   const search = page.getByRole('searchbox', { name: 'Search collections' })
@@ -146,17 +134,12 @@ function seriesMember(index: number, linked: boolean): SeriesMember {
   }
 }
 
-async function savedSeriesFixture(page: Page, available = false) {
+async function savedSeriesFixture(page: Page, withWorkSeries = false) {
   const requestedPages = new Set<number>()
   const directoryReads: string[] = []
   const sourcePages: string[] = []
   const summary = {
     ...collection(0),
-    ...(available && {
-      id: `core-series:${seriesId}`,
-      seriesImportState: 'available',
-      sourceMemberCount: seriesCount,
-    }),
     name: 'Synthetic Ranked Series',
     albumCount: 1,
     series: {
@@ -165,13 +148,16 @@ async function savedSeriesFixture(page: Page, available = false) {
       entityType: 'release_group',
     },
   }
-  const directory = available
+  const directory = withWorkSeries
     ? [
         summary,
         {
           ...summary,
-          id: `core-series:${archiveSeriesId}`,
+          id: `musicbrainz-series:${archiveSeriesId}`,
           name: 'Synthetic Work Series',
+          albumCount: 2,
+          sourceMemberCount: 2,
+          createdAt: null,
           series: {
             id: archiveSeriesId,
             type: 'Work series',
@@ -343,7 +329,7 @@ async function savedSeriesFixture(page: Page, available = false) {
   return { directoryReads, requestedPages, sourcePages, summary }
 }
 
-test('available albums open in Collections and work series keep their typed destination', async ({
+test('album series open their roster and a series without a collection opens in the collection detail', async ({
   page,
 }) => {
   const { summary } = await savedSeriesFixture(page, true)
@@ -352,12 +338,11 @@ test('available albums open in Collections and work series keep their typed dest
   const albumSeries = directory
     .getByRole('row')
     .filter({ hasText: summary.name })
-  await expect(albumSeries.getByText('Available in Core')).toBeVisible()
   await expect(
     directory.getByRole('link', { name: 'Synthetic Work Series' }),
   ).toHaveAttribute(
-    'href',
-    `/collections/musicbrainz-series/${archiveSeriesId}`,
+    'data-workspace-href',
+    `/collections/${encodeURIComponent(`musicbrainz-series:${archiveSeriesId}`)}?mediaType=album`,
   )
   await albumSeries.getByRole('link', { name: summary.name }).click()
   await expect(page).toHaveURL(/inspect=/)
@@ -651,79 +636,6 @@ test('a deep source album opens inside the app with cover and pinned evidence in
   ).toBeVisible()
   expect([...new Set(sourcePages)]).toEqual(['500:10'])
   expect(directoryReads).toEqual([])
-})
-
-test('the independent series directory opens linked and source-only albums in the app', async ({
-  page,
-}) => {
-  await savedSeriesFixture(page)
-  await page.route(
-    `**/api/v1/musicbrainz-core/series/${seriesId}/members?**`,
-    (route) =>
-      route.fulfill({
-        json: response({
-          seriesId,
-          total: 2,
-          page: 1,
-          pageSize: 50,
-          revision: seriesRevision,
-          snapshotDate: seriesSnapshot,
-          members: [seriesMember(0, true), seriesMember(1, false)],
-        }),
-      }),
-  )
-  await page.goto(`/collections/musicbrainz-series/${seriesId}`)
-  const table = page.getByRole('table', { name: 'MusicBrainz source entries' })
-  await expect(
-    table.getByRole('link', { name: firstSeriesTitle }),
-  ).toHaveAttribute(
-    'data-workspace-href',
-    `/albums/${linkedPreviewAlbumId}?seriesId=${seriesId}&seriesPage=1&seriesRelation=1`,
-  )
-  const member = seriesMember(1, false)
-  const album = table.getByRole('link', { name: member.title })
-  await album.click()
-  const source = page.getByRole('complementary', { name: 'Album details' })
-  await expect(
-    source.getByRole('heading', { name: member.title, exact: true }),
-  ).toBeVisible()
-  await expect(
-    source.getByRole('link', { name: /^Open on MusicBrainz:/ }),
-  ).toHaveAttribute(
-    'href',
-    `https://musicbrainz.org/release-group/${member.id}`,
-  )
-})
-
-test('the independent series directory still shows non-album source entries', async ({
-  page,
-}) => {
-  await page.route(
-    `**/api/v1/musicbrainz-core/series/${archiveSeriesId}/members?page=*`,
-    (route) =>
-      route.fulfill({
-        json: response({
-          seriesId: archiveSeriesId,
-          total: 1,
-          page: 1,
-          pageSize: 50,
-          revision: 'fixture',
-          snapshotDate: '2026-01-01',
-          members: [
-            {
-              ...seriesMember(0, false),
-              entityType: 'recording',
-              title: 'Synthetic Source Recording',
-            },
-          ],
-        }),
-      }),
-  )
-  await page.goto(`/collections/musicbrainz-series/${archiveSeriesId}`)
-  const table = page.getByRole('table', { name: 'MusicBrainz source entries' })
-  await expect(
-    table.getByRole('link', { name: 'Synthetic Source Recording' }),
-  ).toHaveAttribute('href', `https://musicbrainz.org/recording/${sourceAlbum}`)
 })
 
 const collection = (index: number) => ({
