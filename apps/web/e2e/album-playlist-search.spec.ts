@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { LibraryPlaylistEntryAdditionSchema } from '@repo/schemas/library-playlists'
 import { SpotifyAccountStatusSchema } from '@repo/schemas/spotify'
+import { TrackPlaylistAdditionSchema } from '@repo/schemas/track-playlist-additions'
 import {
   PlaylistAlbumAdditionSchema,
   PlaylistBrowsePageSchema,
@@ -24,9 +25,7 @@ async function openAlbumPlaylistPicker(page: Page) {
   return picker
 }
 
-test('the album header finds editable Spotify playlists and queues the selected addition', async ({
-  page,
-}) => {
+async function prepareSpotifyPlaylist(page: Page) {
   const playlists = await page.request.get(
     `${webOrigin}/api/v1/playlists/browse-page`,
     { params: { name: spotifyPlaylist } },
@@ -57,6 +56,90 @@ test('the album header finds editable Spotify playlists and queues the selected 
       },
     }),
   )
+  return playlist
+}
+
+test('the track header searches imported playlists and queues only that track', async ({
+  page,
+}) => {
+  const playlist = await prepareSpotifyPlaylist(page)
+  const trackId = 'track_3c533604ddc8e1666b42'
+  const requests: unknown[] = []
+  await page.route(
+    `**/api/v1/tracks/${trackId}/playlist-additions`,
+    async (route) => {
+      const request = route.request()
+      if (request.method() !== 'POST') return route.continue()
+      requests.push(request.postDataJSON())
+      await route.fulfill({
+        status: 202,
+        json: {
+          statusCode: 202,
+          message: 'Accepted',
+          data: TrackPlaylistAdditionSchema.parse({
+            trackId,
+            resolvedTrackId: null,
+            playlistId: playlist.id,
+            job: {
+              jobId: 'preview-track-playlist-addition',
+              status: 'queued',
+              errorMessage: null,
+              finishedAt: null,
+            },
+          }),
+        },
+      })
+    },
+  )
+  await page.goto(`/tracks/${trackId}`)
+  await page
+    .getByRole('button', { name: 'Add to playlist', exact: true })
+    .click()
+  const picker = page.getByRole('dialog', { name: /Add .+ to a playlist/ })
+  await picker
+    .getByRole('searchbox', { name: 'Find a playlist' })
+    .fill('morning comm')
+  const destination = picker.getByRole('button', { name: /Morning Commute/ })
+  await expect(destination).toBeVisible()
+  await expect(destination).toHaveAccessibleName(/Spotify/)
+  expect(requests).toEqual([])
+  await destination.click()
+  await expect(
+    page.getByText(/Queued .*Morning Commute.*on Spotify/),
+  ).toBeVisible()
+  expect(requests).toEqual([{ playlistId: playlist.id }])
+})
+
+test('Add to another playlist excludes the imported playlist being viewed', async ({
+  page,
+  isMobile,
+}) => {
+  const playlist = await prepareSpotifyPlaylist(page)
+  await page.goto(`/playlists?mediaType=track&playlist=${playlist.id}`)
+  const row = page
+    .getByRole('table', { name: 'Playlist tracks' })
+    .getByRole('row')
+    .filter({ has: page.getByRole('link') })
+    .first()
+  if (!isMobile) await row.hover()
+  await row
+    .getByRole('button', { name: /^More actions for / })
+    .click({ timeout: 5000 })
+  await page.getByRole('menuitem', { name: 'Add to another playlist…' }).click()
+  const picker = page.getByRole('dialog', { name: /Add .+ to a playlist/ })
+  await picker
+    .getByRole('searchbox', { name: 'Find a playlist' })
+    .fill('morning comm')
+  await expect(picker.getByText('No matching Spotify playlists.')).toBeVisible()
+  await expect(
+    picker.getByRole('button', { name: /Morning Commute/ }),
+  ).toHaveCount(0)
+})
+
+test('the album header finds editable Spotify playlists and queues the selected addition', async ({
+  page,
+}) => {
+  const playlist = await prepareSpotifyPlaylist(page)
   const requests: Array<{ path: string; body: unknown }> = []
   const queuePath = `/api/v1/playlists/${playlist.id}/additions`
   await page.route('**/api/v1/playlists/*/additions', async (route) => {

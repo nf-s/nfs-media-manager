@@ -23,7 +23,7 @@ test('inside a playlist it adds to another; only a library playlist offers Remov
   assert.deepEqual(
     labels(
       itemMoreMenuItems({
-        playlist: { kind: 'imported' },
+        playlist: { kind: 'imported', id: 'imported-list' },
         onAdd: unexpected,
         open: unexpected,
       }),

@@ -544,6 +544,7 @@ test('playlist grid and list keep artwork, playback, navigation, and the visible
       detail(),
       { ...idlePlaybackState, enabled: true, connection: 'connected' },
       <TrackEntriesTable
+        playlistId="playlist-1"
         scope="playlist"
         view={view}
         onViewChange={() => {}}

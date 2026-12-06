@@ -51,9 +51,6 @@ import {
   type NestedMediaWindow,
 } from './nested-media-view'
 
-/** An imported playlist's entries offer Add to another playlist…, not Remove. */
-const imported: ItemMorePlaylist = { kind: 'imported' }
-
 export type TrackEntryColumn = PlaylistEntrySort | 'externalId'
 type EntryKind = PlaylistEntry['kind']
 export type IndexedTrackEntry = {
@@ -209,12 +206,14 @@ function DateCell({ value }: { value?: string | null }) {
 }
 
 function TrackEntryCard({
+  imported,
   entry,
   view,
   source,
   fallbackArtworkUrl,
   groupedAlbums,
 }: {
+  imported: ItemMorePlaylist
   entry: PlaylistEntry
   view: 'grid' | 'list'
   source?: () => PlaybackSource
@@ -272,11 +271,13 @@ function TrackEntryCard({
 }
 
 function TrackEntryCell({
+  imported,
   column,
   entry,
   source,
   groupedAlbums,
 }: {
+  imported: ItemMorePlaylist
   column: TrackEntryColumn
   entry: PlaylistEntry
   source?: () => PlaybackSource
@@ -412,6 +413,7 @@ function TrackEntryRow({
 }
 
 export function TrackEntriesTable({
+  playlistId,
   scope,
   window,
   view,
@@ -430,6 +432,7 @@ export function TrackEntriesTable({
   kindFilter,
   gaps,
 }: {
+  playlistId: string
   scope: keyof typeof entryTables
   window: NestedMediaWindow<IndexedTrackEntry> & { padBottom: number }
   view: BrowseView
@@ -454,6 +457,7 @@ export function TrackEntriesTable({
   gaps?: TrackEntryGaps
 }) {
   const groupedAlbums = scope === 'playlist-albums'
+  const imported: ItemMorePlaylist = { kind: 'imported', id: playlistId }
   const config = entryTables[scope]
   const available = config.columns
   const columns = useTableColumns(config.key, available)
@@ -528,6 +532,7 @@ export function TrackEntriesTable({
           empty={!error ? empty : undefined}
           renderItem={(row) => (
             <TrackEntryCard
+              imported={imported}
               entry={row.entry}
               view={view}
               source={source ? () => source(row) : undefined}
@@ -621,6 +626,7 @@ export function TrackEntriesTable({
                           }
                         >
                           <TrackEntryCell
+                            imported={imported}
                             column={key}
                             entry={row.entry}
                             groupedAlbums={groupedAlbums}

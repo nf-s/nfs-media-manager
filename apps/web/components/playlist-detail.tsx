@@ -538,6 +538,7 @@ function PlaylistEntries({
         }
       >
         <TrackEntriesTable
+          playlistId={id}
           scope={albums ? 'playlist-albums' : 'playlist'}
           window={{
             slots: playlistWindowSlots(entries.slots),

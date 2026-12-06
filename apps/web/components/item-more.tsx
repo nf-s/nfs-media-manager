@@ -15,7 +15,7 @@ import { itemSubject, libraryDetailKinds } from '@/utils/library-playlists'
  * playlist's cannot.
  */
 export type ItemMorePlaylist =
-  | { kind: 'imported' }
+  | { kind: 'imported'; id: string }
   | { kind: 'library'; id: string; onRemove: () => void }
 
 const icon = {
@@ -118,9 +118,7 @@ export function ItemMore({
           anchor={anchor}
           sheet
           showOnMount
-          excludePlaylistId={
-            playlist?.kind === 'library' ? playlist.id : undefined
-          }
+          excludePlaylistId={playlist?.id}
           onOpenChange={(open) => {
             setPickerOpen(open)
             if (!open) setPicking(false)

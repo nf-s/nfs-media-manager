@@ -708,13 +708,17 @@ function useSpotifyPlaylistMatches(
   }
 }
 
-export function AlbumSpotifyPlaylistResults({
+export function ImportedPlaylistResults({
+  mediaType,
+  excludePlaylistId,
   name,
   rowHeight,
   pendingDestination,
   busy,
   onChoose,
 }: SpotifyPlaylistActions & {
+  mediaType: PlaylistMediaType
+  excludePlaylistId?: string
   name: string
   rowHeight: number
   pendingDestination?: string
@@ -723,11 +727,12 @@ export function AlbumSpotifyPlaylistResults({
   return (
     <SpotifyPlaylistResults
       matches={matches}
-      mediaType="album"
+      mediaType={mediaType}
       name={name}
       busy={busy}
       onChoose={onChoose}
-      inAlbumPicker
+      inLibraryPicker
+      excludePlaylistId={excludePlaylistId}
       pendingDestination={pendingDestination}
     />
   )
@@ -739,16 +744,22 @@ function SpotifyPlaylistResults({
   name,
   busy,
   onChoose,
-  inAlbumPicker = false,
+  inLibraryPicker = false,
+  excludePlaylistId,
   pendingDestination,
 }: SpotifyPlaylistActions & {
   matches: ReturnType<typeof useSpotifyPlaylistMatches>
   mediaType: PlaylistMediaType
   name: string
-  inAlbumPicker?: boolean
+  inLibraryPicker?: boolean
+  excludePlaylistId?: string
   pendingDestination?: string
 }) {
   const importHref = scopedHref('/imports/spotify-playlists', mediaType)
+  const rows = choices.slots.filter(
+    ({ item }) => !item || item.id !== excludePlaylistId,
+  )
+  const onlyCurrent = choices.total === 1 && rows.length < choices.slots.length
   return (
     <>
       {failed && (
@@ -763,10 +774,10 @@ function SpotifyPlaylistResults({
           Could not load playlists.
         </Notice>
       )}
-      {choices.hasTotal && choices.total === 0 && !failed ? (
-        name ? (
+      {choices.hasTotal && (choices.total === 0 || onlyCurrent) && !failed ? (
+        name || onlyCurrent ? (
           <p className="ds-help">
-            {inAlbumPicker
+            {inLibraryPicker
               ? 'No matching Spotify playlists.'
               : 'No playlists match this filter.'}
           </p>
@@ -786,7 +797,7 @@ function SpotifyPlaylistResults({
           onScroll={choices.onScroll}
           role="region"
           aria-label={
-            inAlbumPicker ? 'Spotify playlists' : 'Available playlists'
+            inLibraryPicker ? 'Spotify playlists' : 'Available playlists'
           }
           aria-busy={!choices.hasTotal || choices.isFetching}
           tabIndex={0}
@@ -796,7 +807,7 @@ function SpotifyPlaylistResults({
             {choices.padTop > 0 && (
               <li aria-hidden="true" style={{ height: choices.padTop }} />
             )}
-            {choices.slots.map(({ index, item: playlist }) =>
+            {rows.map(({ index, item: playlist }) =>
               playlist ? (
                 <li
                   key={index}
@@ -817,7 +828,7 @@ function SpotifyPlaylistResults({
                         'Requesting addition…'
                       ) : (
                         <>
-                          {inAlbumPicker && 'Spotify · '}
+                          {inLibraryPicker && 'Spotify · '}
                           {formatCount(playlist.trackCount)}{' '}
                           {playlist.trackCount === 1 ? 'track' : 'tracks'}
                         </>

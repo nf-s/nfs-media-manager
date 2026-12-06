@@ -32,7 +32,7 @@ import { useConfig } from './providers'
 import { useAnchoredPopover } from './action-menu'
 import { useReportResult } from './result-line'
 import {
-  AlbumSpotifyPlaylistResults,
+  ImportedPlaylistResults,
   useAddToPlaylist,
   usePlaylistAdditions,
 } from './playlist-addition-controls'
@@ -51,6 +51,7 @@ import {
   duplicatesMore,
   fetchLibraryPlaylistPage,
   invalidateLibraryPlaylists,
+  libraryDetailKinds,
   libraryItemCount,
   libraryPlaylistPickerKey,
   outsideLibraryReason,
@@ -59,6 +60,7 @@ import {
   selectionRejection,
   singleItemId,
   singleTitle,
+  subjectName,
   undoLibraryPlaylistAddition,
   type PlaylistSubject,
 } from '@/utils/library-playlists'
@@ -100,7 +102,6 @@ export function LibraryPlaylistPicker({
   showOnMount = false,
   suggestedName = '',
   excludePlaylistId,
-  spotifyAlbumId,
   onOpenChange,
   onAdded,
 }: {
@@ -113,8 +114,6 @@ export function LibraryPlaylistPicker({
   suggestedName?: string
   /** The playlist being viewed, which is left out. */
   excludePlaylistId?: string
-  /** Album details also offer writable imported Spotify playlists. */
-  spotifyAlbumId?: string
   onOpenChange?: (open: boolean) => void
   /** After the items were added, as when a selection is cleared. */
   onAdded?: () => void
@@ -143,6 +142,8 @@ export function LibraryPlaylistPicker({
     close()
   }
   if (!host) return null
+  const itemId = singleItemId(subject)
+  const mediaType = libraryDetailKinds[subject.library]
   const content = {
     subject,
     panel,
@@ -172,8 +173,12 @@ export function LibraryPlaylistPicker({
       onDoubleClick={(event) => event.stopPropagation()}
     >
       {open &&
-        (spotifyAlbumId ? (
-          <AlbumPickerContent {...content} albumId={spotifyAlbumId} />
+        (itemId && (mediaType === 'track' || mediaType === 'album') ? (
+          <MusicPickerContent
+            {...content}
+            mediaType={mediaType}
+            itemId={itemId}
+          />
         ) : (
           <PickerContent {...content} />
         ))}
@@ -246,19 +251,21 @@ type PickerContentProps = {
   onAdded?: () => void
 }
 
-function AlbumPickerContent({
-  albumId,
+function MusicPickerContent({
+  itemId,
+  mediaType,
   ...content
-}: PickerContentProps & { albumId: string }) {
+}: PickerContentProps & { mediaType: 'album' | 'track'; itemId: string }) {
   const report = useReportResult()
-  const { additionList, playlists } = usePlaylistAdditions('album', albumId)
+  const { additionList, playlists } = usePlaylistAdditions(mediaType, itemId)
   const spotify = useAddToPlaylist(
-    'album',
-    albumId,
+    mediaType,
+    itemId,
     additionList,
     playlists.data,
   )
   const destinations = spotify.destinations
+  const itemLabel = subjectName(content.subject)
   return (
     <PickerContent
       {...content}
@@ -269,7 +276,9 @@ function AlbumPickerContent({
           {spotify.notice}
           {!destinations && !spotify.notice && <Skeleton />}
           {destinations && (
-            <AlbumSpotifyPlaylistResults
+            <ImportedPlaylistResults
+              mediaType={mediaType}
+              excludePlaylistId={content.excludePlaylistId}
               name={name}
               rowHeight={rowHeight}
               pendingDestination={spotify.pendingDestination}
@@ -277,13 +286,14 @@ function AlbumPickerContent({
               onChoose={(playlist) =>
                 destinations.onChoose(playlist, ({ job }) => {
                   report({
-                    text: `${job.status === 'running' ? 'Adding' : 'Queued'} “${content.subject.title}” for “${playlist.name}” on Spotify.`,
+                    text: `${job.status === 'running' ? 'Adding' : 'Queued'} ${itemLabel} for “${playlist.name}” on Spotify.`,
                     action: {
                       label: 'Open job',
                       href: `/jobs/${encodeURIComponent(job.jobId)}`,
                     },
                   })
                   content.close()
+                  content.onAdded?.()
                 })
               }
             />

@@ -41,7 +41,6 @@ export function useItemAddToPlaylist(
   const [open, setOpen] = useState(false)
   const [fromMenu, setFromMenu] = useState(false)
   const subject = itemSubject(library, item)
-  const spotifyAlbumId = library === 'albums' ? item.id : undefined
   const menuItem: DetailMenuItem = {
     label: 'Add to playlist…',
     icon: <ListMusic className="ds-i" data-size="sm" aria-hidden />,
@@ -68,14 +67,12 @@ export function useItemAddToPlaylist(
         id={id}
         subject={subject}
         anchor={button}
-        spotifyAlbumId={spotifyAlbumId}
         onOpenChange={setOpen}
       />
       {fromMenu && (
         <LibraryPlaylistPicker
           subject={subject}
           anchor={menuAnchor}
-          spotifyAlbumId={spotifyAlbumId}
           sheet
           showOnMount
           onOpenChange={(next) => {

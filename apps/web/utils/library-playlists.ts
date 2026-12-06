@@ -198,7 +198,7 @@ export function singleItemId(subject: PlaylistSubject) {
 
 const quote = (text: string) => `“${text}”`
 
-function subjectName(subject: PlaylistSubject, count = subject.count) {
+export function subjectName(subject: PlaylistSubject, count = subject.count) {
   const title = singleTitle(subject)
   return title === null
     ? libraryItemCount(subject.library, count)
