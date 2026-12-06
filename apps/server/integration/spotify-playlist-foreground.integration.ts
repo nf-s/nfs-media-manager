@@ -6,6 +6,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { LIBRARY_JOB_PROVIDER } from '@repo/schemas/job'
+import { TrackPlaylistAdditionSchema } from '@repo/schemas/track-playlist-additions'
 import {
   SPOTIFY_PLAYLIST_IMPORT_TASK,
   SPOTIFY_PLAYLIST_RECONCILIATION_TASK,
@@ -77,6 +78,17 @@ vi.mock('@/lib/provider-secrets', () => ({
           clientSecret: 'fixture-client-secret',
           market: 'AU',
         },
+}))
+
+vi.mock('@/services/spotify-oauth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/spotify-oauth')>()),
+  getSpotifyAccountStatus: async () => ({
+    configured: true,
+    connected: true,
+    playlists: true,
+    playlistChanges: true,
+  }),
+  spotifyPlaylistChangeToken: async () => 'fixture-access-token',
 }))
 
 let created = false
@@ -317,19 +329,21 @@ async function seedForeground(
       trackIds: [keep, version],
       reviewed: true,
     })
+  const savePlayback = () =>
+    send('playback/catalog', {
+      operation: 'playback',
+      items: [
+        {
+          kind: 'track',
+          spotifyId: playbackId,
+          title: 'Foreground playback recording',
+          artists: [],
+        },
+      ],
+    })
   const exercise = async (pendingMerge = merge()) => {
     const [playback, album] = await Promise.all([
-      send('playback/catalog', {
-        operation: 'playback',
-        items: [
-          {
-            kind: 'track',
-            spotifyId: playbackId,
-            title: 'Foreground playback recording',
-            artists: [],
-          },
-        ],
-      }),
+      savePlayback(),
       send('catalog/spotify-album-reference', { trackId }),
     ])
     expect({
@@ -363,7 +377,7 @@ async function seedForeground(
         }),
       ).toMatchObject({ trackMediaItemId: keep, manuallyMatched: true })
   }
-  return { exercise, keep, merge }
+  return { exercise, keep, merge, playbackId, savePlayback, send }
 }
 
 /** Hold the writer inside a real database statement while the HTTP requests run. */
@@ -420,6 +434,149 @@ function playlistEvidenceCount(jobId: string) {
     ),
   )
 }
+
+it('appends a track to a stale Spotify playlist while playback saves and track merges stay available', async () => {
+  const playlistId = 'foreground-append-playlist'
+  const spotifyPlaylistId = spotifyId('foregroundappend')
+  const playlistPath = `/v1/playlists/${spotifyPlaylistId}`
+  const existing = 'foreground-append-existing'
+  const added = 'foreground-append-added'
+  const existingSpotifyId = spotifyId('appendexisting')
+  const addedSpotifyId = spotifyId('appendnew')
+  await fixture.insert(schema.playlist).values({
+    id: playlistId,
+    name: 'Foreground append playlist',
+    kind: 'playlist',
+    source: 'spotify',
+    spotifyId: spotifyPlaylistId,
+    snapshotId: 'stored-snapshot',
+    importedAt: new Date('2025-01-01T00:00:00Z'),
+  })
+  await fixture.insert(schema.mediaItem).values([
+    { id: existing, slug: existing, mediaType: 'track', title: 'First track' },
+    { id: added, slug: added, mediaType: 'track', title: 'New track' },
+  ])
+  await fixture.insert(schema.libraryTrack).values([
+    { mediaItemId: existing, spotifyTrackId: existingSpotifyId },
+    { mediaItemId: added, spotifyTrackId: addedSpotifyId },
+  ])
+  await fixture
+    .insert(schema.playlistItem)
+    .values({ playlistId, mediaItemId: existing, position: 1 })
+
+  const foreground = await seedForeground('append')
+  const posting = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const requests: Array<{
+    method: string
+    path: string
+    body: RequestInit['body']
+  }> = []
+  const fetchFixture = fetch
+  const request = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (input, init) => {
+      const url = new URL(String(input))
+      if (
+        url.hostname !== 'api.spotify.com' ||
+        !url.pathname.startsWith(playlistPath)
+      )
+        return fetchFixture(input, init)
+      const method = init?.method ?? 'GET'
+      requests.push({ method, path: url.pathname, body: init?.body })
+      if (method === 'POST' && url.pathname === `${playlistPath}/items`) {
+        posting.resolve()
+        await resume.promise
+        return Response.json({ snapshot_id: 'appended-snapshot' })
+      }
+      if (method === 'GET' && url.pathname === playlistPath)
+        return Response.json({
+          id: spotifyPlaylistId,
+          name: 'Foreground append playlist',
+          snapshot_id: 'newer-snapshot',
+          items: { total: 1 },
+        })
+      if (method === 'GET' && url.pathname === `${playlistPath}/items`)
+        return Response.json({
+          items: [{ item: { id: existingSpotifyId, name: 'First track' } }],
+          total: 1,
+          offset: 0,
+          next: null,
+        })
+      throw new Error('Unexpected provider request in playlist append fixture')
+    })
+
+  let adding: Promise<void> | undefined
+  try {
+    const queued = await foreground.send(`tracks/${added}/playlist-additions`, {
+      playlistId,
+    })
+    expect(queued.status).toBe(200)
+    const { job } = TrackPlaylistAdditionSchema.parse(
+      (await queued.json()).data,
+    )
+    adding = runJob(job.jobId, 'spotify')
+    await Promise.race([
+      posting.promise,
+      adding.then(() => {
+        throw new Error('The addition finished before the Spotify POST')
+      }),
+    ])
+    const { rows } = await fixture.execute(sql`
+      select pg_try_advisory_xact_lock(${catalogueLock}::bigint) as available
+    `)
+    expect(rows).toEqual([{ available: true }])
+    const playback = await foreground.savePlayback()
+    expect(playback.status).toBe(200)
+    expect(
+      await fixture.query.libraryTrack.findFirst({
+        where: eq(schema.libraryTrack.spotifyTrackId, foreground.playbackId),
+      }),
+    ).toBeDefined()
+    const merged = await foreground.merge()
+    expect(merged.status).toBe(200)
+    expect(await merged.json()).toMatchObject({
+      data: { kind: 'track', action: 'merge' },
+    })
+
+    resume.resolve()
+    await adding
+    expect(requests).toEqual([
+      {
+        method: 'POST',
+        path: `${playlistPath}/items`,
+        body: JSON.stringify({ uris: [`spotify:track:${addedSpotifyId}`] }),
+      },
+    ])
+    expect(
+      await fixture.query.scrapeJob.findFirst({
+        where: eq(schema.scrapeJob.id, job.jobId),
+      }),
+    ).toMatchObject({ status: 'succeeded', options: { added: 1 } })
+    expect(
+      await fixture.$count(
+        schema.scrapeJob,
+        sql`${schema.scrapeJob.options}->>'groupKey' = ${playlistGroupKey(spotifyPlaylistId)}`,
+      ),
+    ).toBe(0)
+    expect(
+      await fixture.query.playlistItem.findMany({
+        where: eq(schema.playlistItem.playlistId, playlistId),
+        orderBy: [schema.playlistItem.position],
+      }),
+    ).toMatchObject([
+      { mediaItemId: existing, position: 1 },
+      { mediaItemId: added, position: 2 },
+    ])
+  } finally {
+    resume.resolve()
+    try {
+      await adding
+    } finally {
+      request.mockRestore()
+    }
+  }
+})
 
 it('saves playback, opens a Spotify album and merges tracks while playlist details are saving', async () => {
   const { jobId, job, run, state, spotifyTrackId } = await seedCapture('detail')

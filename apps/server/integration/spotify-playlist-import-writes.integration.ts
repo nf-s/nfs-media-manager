@@ -407,6 +407,18 @@ it('refuses an interrupted capture after a newer playlist has been published', a
       where: eq(schema.playlist.id, otherPlaylistId),
     }),
   ).toMatchObject({ snapshotId: 'newer-version' })
+  // A direct append invalidates the snapshot without claiming a full import.
+  await databaseClient
+    .update(schema.playlist)
+    .set({
+      snapshotId: null,
+      importedAt: new Date(startedAt.getTime() - 1000),
+      updatedAt: new Date(startedAt.getTime() + 1000),
+    })
+    .where(eq(schema.playlist.id, otherPlaylistId))
+  expect(
+    await advanceSpotifyPlaylistImportWrites(taskContext(jobId), capture),
+  ).toEqual({ kind: 'superseded' })
   expect(
     await databaseClient.query.catalogObservation.findMany({
       where: eq(schema.catalogObservation.jobId, jobId),

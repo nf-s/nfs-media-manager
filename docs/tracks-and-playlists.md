@@ -151,9 +151,11 @@ A retried or repeated job reads the playlist's current contents again, so tracks
 
 The track needs the same Spotify identity used for playback, supplied by an imported playlist, Liked Songs or a stored album track list. Unmatched tracks cannot be added. This action does not search Spotify. The job checks that the selected recording's identity has not changed before sending it.
 
-Each addition queues one job per track and playlist. Repeating the request while that job is active returns the same job. The job checks the playlist's current version, skips a recording already present, appends only the missing track and queues a read of the updated playlist. A retry reads changed playlist contents before appending, so a lost response does not add the recording twice. It also refreshes the stored playlist when that earlier write is recovered.
+Each addition queues one job per track and playlist. Repeating the request while that job is active returns the same job. A new job appends the recording directly to the end of the Spotify playlist. It skips the playlist download and does not queue an import. A later, separate addition can append the same recording again. Retrying a failed job checks membership first in case Spotify received the previous request but its response was lost.
 
-The subsequent import reuses the stored library track when its Spotify ID is already known. Addition status identifies the retained track. `POST /api/v1/tracks/:id/playlist-additions` accepts `{ "playlistId": "..." }`; `GET` at the same path reads the latest addition jobs without contacting Spotify.
+If a retry finds the song on Spotify, it cannot tell whether it was there before the original request. The job stops and asks you to check the playlist before adding another copy. If the song is absent, the retry appends it.
+
+The stored playlist shows the added track at the end. The next regular import reconciles the order and any other changes made on Spotify. Addition status identifies the retained track. `POST /api/v1/tracks/:id/playlist-additions` accepts `{ "playlistId": "..." }`. `GET` at the same path reads the latest addition jobs without contacting Spotify.
 
 ## Library playlists and smart playlists
 

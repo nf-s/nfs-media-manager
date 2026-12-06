@@ -85,12 +85,18 @@ async function uniquePlaylistName(
     if (!taken.has(`${name} (${suffix})`)) return `${name} (${suffix})`
 }
 
-async function identifyPlaylist(tx: Transaction, target: PlaylistTarget) {
-  const [stored] = await tx
+async function identifyPlaylist(
+  tx: Transaction,
+  target: PlaylistTarget,
+  publishing: boolean,
+) {
+  const lookup = tx
     .select({
       id: playlist.id,
       source: playlist.source,
       importedAt: playlist.importedAt,
+      snapshotId: playlist.snapshotId,
+      updatedAt: playlist.updatedAt,
     })
     .from(playlist)
     .where(
@@ -100,6 +106,8 @@ async function identifyPlaylist(tx: Transaction, target: PlaylistTarget) {
     )
     .orderBy(playlist.id)
     .limit(1)
+  // Only publication competes with an append for the playlist's local tail.
+  const [stored] = await (publishing ? lookup.for('update') : lookup)
   const name = target.source === 'spotify' ? target.name : LIKED_SONGS_NAME
   // A playlist that came with the legacy library keeps its album members.
   const [legacy] = stored?.source
@@ -800,10 +808,17 @@ export async function advanceSpotifyPlaylistImportWrites(
       )
         return { kind: 'continue' }
       const advance = async (): Promise<WriteResult> => {
-        const target = await identifyPlaylist(tx, capture.target)
+        const target = await identifyPlaylist(
+          tx,
+          capture.target,
+          phase === 'publish',
+        )
         if (
-          target.stored?.importedAt &&
-          target.stored.importedAt > capture.startedAt
+          (target.stored?.importedAt &&
+            target.stored.importedAt > capture.startedAt) ||
+          (target.stored?.source === 'spotify' &&
+            target.stored.snapshotId === null &&
+            target.stored.updatedAt > capture.startedAt)
         )
           return { kind: 'superseded' }
         const [state] = current

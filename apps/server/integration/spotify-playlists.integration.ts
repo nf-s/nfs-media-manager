@@ -2850,66 +2850,124 @@ describe('Spotify playlist imports', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
-  it('adds an imported track once, stores job status and refreshes playlist membership', async () => {
+  it.each([true, false])(
+    'appends one track without downloading or importing a stale playlist (saved version %s)',
+    async (versioned) => {
+      await importAll({
+        playlists: [chosen(OWNED, 'Morning'), chosen(SHARED, 'Shared')],
+        likedSongs: false,
+      })
+      const morning = await playlistId('Morning')
+      if (!versioned)
+        await databaseClient
+          .delete(schema.catalogObservation)
+          .where(eq(schema.catalogObservation.targetId, morning))
+      const item = (await listTracks(trackQuery())).items.find(
+        (item) => item.title === 'Elsewhere',
+      )
+      if (!item) throw new Error('Expected imported fixture track')
+      catalog.set(
+        spotifyId('other'),
+        track('other', { title: 'Elsewhere', artists: ['Someone Else'] }),
+      )
+      request.mockClear()
+      const queued = await queueSpotifyTrackPlaylistAddition(
+        item.id,
+        { playlistId: morning },
+        USER_ID,
+      )
+      expect(
+        (
+          await queueSpotifyTrackPlaylistAddition(
+            item.id,
+            { playlistId: morning },
+            USER_ID,
+          )
+        ).job.jobId,
+      ).toBe(queued.job.jobId)
+      expect(request).not.toHaveBeenCalled()
+      operations.jobIds.length = 0
+      await databaseClient
+        .update(schema.playlist)
+        .set({ snapshotId: 'out-of-date' })
+        .where(eq(schema.playlist.id, morning))
+      logQuery.mockClear()
+      await processQueuedJobs()
+      expect(
+        request.mock.calls.map(([, init]) => init?.method ?? 'GET'),
+      ).toEqual(['POST'])
+      expect(
+        logQuery.mock.calls.some(([statement]) => statement.includes('614106')),
+      ).toBe(false)
+      expect(addedUris()).toEqual([[`spotify:track:${spotifyId('other')}`]])
+      const addition = await getJob(queued.job.jobId)
+      expect(addition).toMatchObject({
+        status: 'succeeded',
+        options: { added: 1, alreadyPresent: 0, importJobId: null },
+      })
+      expect(operations.jobIds).toEqual([queued.job.jobId])
+      expect(
+        (await getPlaylistDetail(morning, detailQuery())).items.items.at(-1),
+      ).toMatchObject({
+        kind: 'track',
+        track: { id: item.id },
+      })
+      expect(
+        (await getTrackDetail(item.id))?.playlists.map((item) => item.name),
+      ).toEqual(['Morning', 'Shared'])
+      expect(await listSpotifyTrackPlaylistAdditions(item.id)).toMatchObject({
+        additions: [
+          {
+            trackId: item.id,
+            playlistId: morning,
+            job: { status: 'succeeded' },
+          },
+        ],
+      })
+      request.mockClear()
+      await queueSpotifyTrackPlaylistAddition(
+        item.id,
+        { playlistId: morning },
+        USER_ID,
+      )
+      await processQueuedJobs()
+      // A later explicit add is a separate request, even for the same song.
+      expect(addedUris()).toEqual([[`spotify:track:${spotifyId('other')}`]])
+      expect(requestedPaths()).toEqual([`/v1/playlists/${OWNED}/items`])
+      const detail = await getPlaylistDetail(morning, detailQuery())
+      expect(detail.items.items.slice(-2)).toMatchObject([
+        { kind: 'track', track: { id: item.id } },
+        { kind: 'track', track: { id: item.id } },
+      ])
+    },
+  )
+
+  it('does not report a pre-existing occurrence as a successful repeat on retry', async () => {
     await importAll({
-      playlists: [chosen(OWNED, 'Morning'), chosen(SHARED, 'Shared')],
+      playlists: [chosen(OWNED, 'Morning')],
       likedSongs: false,
     })
     const morning = await playlistId('Morning')
     const item = (await listTracks(trackQuery())).items.find(
-      (item) => item.title === 'Elsewhere',
+      (item) => item.title === 'Opening',
     )
     if (!item) throw new Error('Expected imported fixture track')
-    catalog.set(
-      spotifyId('other'),
-      track('other', { title: 'Elsewhere', artists: ['Someone Else'] }),
-    )
-    request.mockClear()
+    additionFailure = () => ({ status: 500, applied: false })
     const queued = await queueSpotifyTrackPlaylistAddition(
       item.id,
       { playlistId: morning },
       USER_ID,
     )
-    expect(
-      (
-        await queueSpotifyTrackPlaylistAddition(
-          item.id,
-          { playlistId: morning },
-          USER_ID,
-        )
-      ).job.jobId,
-    ).toBe(queued.job.jobId)
-    expect(request).not.toHaveBeenCalled()
-    operations.jobIds.length = 0
     await processQueuedJobs()
-    expect(addedUris()).toEqual([[`spotify:track:${spotifyId('other')}`]])
-    const addition = await getJob(queued.job.jobId)
-    expect(addition).toMatchObject({
-      status: 'succeeded',
-      options: { added: 1, alreadyPresent: 0, importJobId: expect.any(String) },
-    })
-    // The addition and the import it queued each keep their own responses.
-    expect(operations.jobIds).toEqual([
-      queued.job.jobId,
-      addition?.options.importJobId,
-    ])
-    expect(
-      (await getTrackDetail(item.id))?.playlists.map((item) => item.name),
-    ).toEqual(['Morning', 'Shared'])
-    expect(await listSpotifyTrackPlaylistAdditions(item.id)).toMatchObject({
-      additions: [
-        { trackId: item.id, playlistId: morning, job: { status: 'succeeded' } },
-      ],
-    })
+    expect(await getJob(queued.job.jobId)).toMatchObject({ status: 'failed' })
     request.mockClear()
-    await queueSpotifyTrackPlaylistAddition(
-      item.id,
-      { playlistId: morning },
-      USER_ID,
-    )
+    const retry = await retryJob(queued.job.jobId, USER_ID, false)
     await processQueuedJobs()
     expect(addedUris()).toEqual([])
-    expect(requestedPaths()).toEqual([`/v1/playlists/${OWNED}`])
+    expect(await getJob(retry.id)).toMatchObject({
+      status: 'failed',
+      errorMessage: expect.stringContaining('another copy'),
+    })
   })
 
   it('adds an album-derived Last.fm Spotify identity without searching Spotify', async () => {
@@ -2968,7 +3026,7 @@ describe('Spotify playlist imports', () => {
     expect(retained?.id).toBe(item.id)
     expect(await getTrackDetail(item.id)).toMatchObject({
       sources: ['album', 'lastfm', 'spotify'],
-      spotifyMatch: 'spotify-import',
+      spotifyMatch: 'album-track-list',
     })
     expect(await listSpotifyTrackPlaylistAdditions(item.id)).toMatchObject({
       additions: [
@@ -2981,43 +3039,64 @@ describe('Spotify playlist imports', () => {
     })
   })
 
-  it('does not duplicate a single track after a lost write response and imports the recovered playlist', async () => {
-    await importAll({
-      playlists: [chosen(OWNED, 'Morning'), chosen(SHARED, 'Shared')],
-      likedSongs: false,
-    })
-    const morning = await playlistId('Morning')
-    const item = (await listTracks(trackQuery())).items.find(
-      (item) => item.title === 'Elsewhere',
-    )
-    if (!item) throw new Error('Expected imported fixture track')
-    catalog.set(
-      spotifyId('other'),
-      track('other', { title: 'Elsewhere', artists: ['Someone Else'] }),
-    )
-    additionFailure = () => ({ status: 500, applied: true })
-    const queued = await queueSpotifyTrackPlaylistAddition(
-      item.id,
-      { playlistId: morning },
-      USER_ID,
-    )
-    await processQueuedJobs()
-    expect(await getJob(queued.job.jobId)).toMatchObject({ status: 'failed' })
-    request.mockClear()
-    const retry = await retryJob(queued.job.jobId, USER_ID, false)
-    await processQueuedJobs()
-    expect(addedUris()).toEqual([])
-    expect(await getJob(retry.id)).toMatchObject({
-      status: 'succeeded',
-      options: { added: 0, alreadyPresent: 1, importJobId: expect.any(String) },
-    })
-    expect(
-      entryIds(entries[OWNED] ?? []).filter((id) => id === spotifyId('other')),
-    ).toHaveLength(1)
-    expect(
-      (await getTrackDetail(item.id))?.playlists.map((item) => item.name),
-    ).toEqual(['Morning', 'Shared'])
-  })
+  it.each([true, false])(
+    'avoids claiming an uncertain append on a stale local copy (write applied %s)',
+    async (applied) => {
+      await importAll({
+        playlists: [chosen(OWNED, 'Morning'), chosen(SHARED, 'Shared')],
+        likedSongs: false,
+      })
+      const morning = await playlistId('Morning')
+      const item = (await listTracks(trackQuery())).items.find(
+        (item) => item.title === 'Elsewhere',
+      )
+      if (!item) throw new Error('Expected imported fixture track')
+      catalog.set(
+        spotifyId('other'),
+        track('other', { title: 'Elsewhere', artists: ['Someone Else'] }),
+      )
+      if (!applied) {
+        // Someone else added the song after our last import but before the POST.
+        entries[OWNED] = [
+          ...(entries[OWNED] ?? []),
+          track('other', { title: 'Elsewhere' }),
+        ]
+        playlists = playlists.map((item) =>
+          item.id === OWNED
+            ? { ...item, snapshot_id: 'external-change' }
+            : item,
+        )
+      }
+      additionFailure = () => ({ status: 500, applied })
+      const queued = await queueSpotifyTrackPlaylistAddition(
+        item.id,
+        { playlistId: morning },
+        USER_ID,
+      )
+      await processQueuedJobs()
+      expect(await getJob(queued.job.jobId)).toMatchObject({ status: 'failed' })
+      request.mockClear()
+      const retry = await retryJob(queued.job.jobId, USER_ID, false)
+      logQuery.mockClear()
+      await processQueuedJobs()
+      expect(addedUris()).toEqual([])
+      expect(
+        logQuery.mock.calls.some(([statement]) => statement.includes('614106')),
+      ).toBe(false)
+      expect(await getJob(retry.id)).toMatchObject({
+        status: 'failed',
+        errorMessage: expect.stringContaining('another copy'),
+      })
+      expect(
+        entryIds(entries[OWNED] ?? []).filter(
+          (id) => id === spotifyId('other'),
+        ),
+      ).toHaveLength(1)
+      expect(
+        (await getTrackDetail(item.id))?.playlists.map((item) => item.name),
+      ).toEqual(['Shared'])
+    },
+  )
 
   it('refuses unmatched tracks, unwritable playlists and stale queued identities before writing', async () => {
     await importAll({ playlists: [chosen(OWNED, 'Morning')], likedSongs: true })

@@ -105,7 +105,7 @@ import { listPlaylistBrowsePage } from '@/services/playlist-directory'
 import { getPlaylistDetail, getTrackDetail } from '@/services/tracks'
 import { observePlaybackCatalog } from '@/services/playback-catalog'
 import { recordTrackIsrcs } from '@/services/track-isrcs'
-import { queueSpotifyTrackPlaylistAddition } from '@/services/spotify-track-playlist-additions'
+import { queueSpotifyPlaylistAddition } from '@/services/spotify-playlist-additions'
 import { backfillMusicCatalog } from '@/services/music-catalog-backfill'
 import { promoteCatalogMedia } from '@/services/catalog-discoveries'
 import {
@@ -487,7 +487,9 @@ describe('Spotify playlist job responses', () => {
   })
 })
 
-it('records ISRCs from an addition job’s playlist reread against the returned Spotify IDs', async () => {
+it('records ISRCs from an album addition’s playlist reread against the returned Spotify IDs', async () => {
+  const albumId = 'fixture-addition-album'
+  const spotifyAlbumId = 'additionalbum'.padEnd(22, '0')
   const playlistId = 'different-fixture-playlist'
   const spotifyPlaylistId = 'additionplaylist'.padEnd(22, '0')
   const mediaItemId = 'adding-fixture-track'
@@ -498,6 +500,22 @@ it('records ISRCs from an addition job’s playlist reread against the returned 
   const savedRequest = request.getMockImplementation()
   request.mockImplementation(async (input, init) => {
     const { pathname } = new URL(String(input))
+    if (pathname === `/v1/albums/${spotifyAlbumId}/tracks`)
+      return Response.json({
+        items: [
+          {
+            id: spotifyTrackId,
+            name: entry.item.name,
+            disc_number: 1,
+            track_number: 1,
+            duration_ms: 120000,
+            artists: [],
+          },
+        ],
+        total: 1,
+        offset: 0,
+        next: null,
+      })
     if (pathname === `/v1/playlists/${spotifyPlaylistId}`)
       return Response.json({
         ...playlist,
@@ -554,9 +572,19 @@ it('records ISRCs from an addition job’s playlist reread against the returned 
     await databaseClient
       .insert(schema.libraryTrack)
       .values({ mediaItemId, spotifyTrackId })
-    const queued = await queueSpotifyTrackPlaylistAddition(
-      mediaItemId,
-      { playlistId },
+    await databaseClient.insert(schema.mediaItem).values({
+      id: albumId,
+      mediaType: 'album',
+      title: 'Fixture Album',
+      slug: albumId,
+    })
+    await databaseClient.insert(schema.album).values({
+      mediaItemId: albumId,
+      spotifyUrl: `https://open.spotify.com/album/${spotifyAlbumId}`,
+    })
+    const queued = await queueSpotifyPlaylistAddition(
+      playlistId,
+      { albumId },
       USER_ID,
     )
     await processQueuedJobs()

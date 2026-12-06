@@ -218,6 +218,7 @@ async function presentTrackIds(
   token: string,
   options: Pick<Options, 'playlistId' | 'spotifyPlaylistId'>,
   current: { snapshotId: string | null; total: number },
+  observe: boolean,
 ) {
   const [stored] = await db
     .select({ snapshotId: playlist.snapshotId })
@@ -244,7 +245,7 @@ async function presentTrackIds(
     `playlists/${options.spotifyPlaylistId}/items`,
     current.total,
   )
-  if (fetched)
+  if (fetched && observe)
     for (const page of fetched.pages)
       await db.transaction((tx) =>
         observeSpotifyPlaylistPage(tx, options.playlistId, page, {
@@ -288,70 +289,83 @@ export async function queuePlaylistImportAfterAddition(
   }
 }
 
-/** Shared guarded append, including snapshot checks and retry deduplication. */
+/** Albums and uncertain retries need a membership check. A new track goes straight to the end. */
 export async function appendSpotifyPlaylistTracks(
   context: TaskJobContext,
   options: Pick<Options, 'playlistId' | 'spotifyPlaylistId' | 'userId'>,
-  trackIds: (request: SpotifyRequest, token: string) => Promise<string[]>,
+  tracks:
+    | { spotifyTrackId: string; retry: boolean }
+    | ((request: SpotifyRequest, token: string) => Promise<string[]>),
 ) {
-  await context.activity('Checking Spotify playlist access')
-  return spotifyOperation(async (request) => {
-    const token = await spotifyPlaylistChangeToken(options.userId, request)
-    const ids = await trackIds(request, token)
-    await context.activity('Checking tracks already in the playlist')
-    const current = await readSpotifyPlaylist(
-      request,
-      token,
-      options.spotifyPlaylistId,
-    )
-    if (!current.readable) {
-      await markPlaylistNotEditable(options.spotifyPlaylistId)
-      throw refused(NOT_WRITABLE)
-    }
-    const present = await presentTrackIds(
-      context,
-      request,
-      token,
-      options,
-      current,
-    )
-    if (!present) return null
-    const batches = spotifyTrackAdditions(ids, present.ids)
-    const adding = batches.reduce((sum, batch) => sum + batch.length, 0)
-    if (current.total + adding > SPOTIFY_PLAYLIST_ITEM_LIMIT)
-      throw refused(
-        `Spotify playlists hold at most ${SPOTIFY_PLAYLIST_ITEM_LIMIT.toLocaleString('en')} items. Nothing was added.`,
-      )
-    let added = 0
-    if (adding)
-      await context.activity('Adding playlist tracks', {
-        done: 0,
-        total: adding,
-        unit: 'tracks',
-      })
-    for (const uris of batches) {
-      if (!(await context.isActive())) return null
-      SpotifySnapshotSchema.parse(
-        await spotifyPostJson(
+  const album = typeof tracks === 'function'
+  return spotifyOperation(
+    async (request) => {
+      const token = await spotifyPlaylistChangeToken(options.userId, request)
+      const ids = album ? await tracks(request, token) : [tracks.spotifyTrackId]
+      let present = { ids: new Set<string>(), refreshNeeded: false }
+      let total = 0
+      if (album || tracks.retry) {
+        await context.activity('Checking tracks already in the playlist')
+        const current = await readSpotifyPlaylist(
           request,
           token,
-          `playlists/${options.spotifyPlaylistId}/items`,
-          { uris },
-        ),
-      )
-      added += uris.length
-      await context.activity('Adding playlist tracks', {
-        done: added,
-        total: adding,
-        unit: 'tracks',
-      })
-    }
-    return {
-      added,
-      alreadyPresent: new Set(ids).size - adding,
-      refreshNeeded: present.refreshNeeded || added > 0,
-    }
-  }, context.jobId)
+          options.spotifyPlaylistId,
+        )
+        if (!current.readable) {
+          await markPlaylistNotEditable(options.spotifyPlaylistId)
+          throw refused(NOT_WRITABLE)
+        }
+        const membership = await presentTrackIds(
+          context,
+          request,
+          token,
+          options,
+          current,
+          album,
+        )
+        if (!membership) return null
+        present = membership
+        total = current.total
+      }
+      const batches = spotifyTrackAdditions(ids, present.ids)
+      const adding = batches.reduce((sum, batch) => sum + batch.length, 0)
+      if (total + adding > SPOTIFY_PLAYLIST_ITEM_LIMIT)
+        throw refused(
+          `Spotify playlists hold at most ${SPOTIFY_PLAYLIST_ITEM_LIMIT.toLocaleString('en')} items. Nothing was added.`,
+        )
+      let added = 0
+      if (adding)
+        await context.activity('Adding playlist tracks', {
+          done: 0,
+          total: adding,
+          unit: 'tracks',
+        })
+      for (const uris of batches) {
+        if (!(await context.isActive())) return null
+        SpotifySnapshotSchema.parse(
+          await spotifyPostJson(
+            request,
+            token,
+            `playlists/${options.spotifyPlaylistId}/items`,
+            { uris },
+          ),
+        )
+        added += uris.length
+        await context.activity('Adding playlist tracks', {
+          done: added,
+          total: adding,
+          unit: 'tracks',
+        })
+      }
+      return {
+        added,
+        alreadyPresent: new Set(ids).size - adding,
+        refreshNeeded: present.refreshNeeded || added > 0,
+      }
+    },
+    context.jobId,
+    context.assertActive,
+  )
 }
 
 /**

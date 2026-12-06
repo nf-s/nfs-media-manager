@@ -724,8 +724,9 @@ function playlistEntriesQuery(
     union all
     select o.subject_id, coalesce(o.media_item_id, o.target_id), o.position,
       (o.details->>'addedAt')::timestamptz at time zone 'UTC'
-    from latest join catalog_observation o on o.details->>'version' = latest.version
+    from catalog_observation o
     where o.subject_kind = 'playlist' and o.subject_id = ${id}
+      and o.details->>'version' = coalesce((select version from latest), 'local-append')
       and o.provider = 'spotify' and o.operation = 'playlist-contents' and o.target_kind = 'track'
       and o.relationship_role = 'playlist_entry' and o.position is not null
   ) pi
