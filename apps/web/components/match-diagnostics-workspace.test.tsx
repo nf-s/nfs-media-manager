@@ -1014,11 +1014,7 @@ test('Possible duplicates draws a group row above the first row of each group: t
   assert.match(unsure, /<div>Same title and artist<\/div>/)
   assert.match(unsure, /1 reviewed pair · Held · Low confidence/)
   assert.doesNotMatch(unsure, /Merge keeps/)
-  // The bar for the result of Merge or Keep separate waits under the table.
-  assert.match(
-    html,
-    /<\/table><\/div><div class="ds-selectbar sec-selectbar"><\/div>/,
-  )
+  assert.doesNotMatch(html, /ds-selection-footer/)
 })
 
 test('Possible duplicates with nothing listed says so, and with a search or filter offers Clear filters', async () => {
@@ -1181,16 +1177,12 @@ test('the Tracks Matches bar offers Merge for ticked rows and otherwise reports 
               dismiss: () => undefined,
             }}
             selection={selectionOf(ids)}
-            total={250}
           />
         </ConfigContext.Provider>
       </QueryClientProvider>,
     )
   try {
-    assert.equal(
-      bar([], null),
-      '<div class="ds-selectbar sec-selectbar"></div>',
-    )
+    assert.equal(bar([], null), '')
     const reporting = bar([], error)
     assert.match(reporting, new RegExp(`<span role="alert">${error}</span>`))
     assert.match(reporting, /aria-label="Dismiss"/)
@@ -1204,6 +1196,8 @@ test('the Tracks Matches bar offers Merge for ticked rows and otherwise reports 
     const selecting = bar(['track-a', 'track-b'], error)
     assert.match(selecting, /<button[^>]*>Merge<\/button>/)
     assert.match(selecting, /aria-label="Clear selection"/)
+    assert.match(selecting, />Add to playlist</)
+    assert.match(selecting, /Scrape…/)
     assert.doesNotMatch(selecting, new RegExp(error))
     assert.equal(network.mock.callCount(), 0)
   } finally {

@@ -13,9 +13,7 @@ import {
   BrowseSelectChild,
   browseSelectableRow,
 } from '@/components/browse-selection'
-import { BrowseAddToPlaylist } from './browse-add-to-playlist'
-import { MergeBar } from './merge-bar'
-import { interactiveTrackMergeAdapter } from './track-merge-review'
+import { useLocalTrackSelection } from '@/hooks/useTrackSelection'
 
 import { ResultSection } from './result-feedback'
 import { useRestoreBrowsePreferences } from './workspace-tab-context'
@@ -100,10 +98,7 @@ import {
 } from '@/utils/tidal-similar'
 import { clientCacheStaleTime } from '@/utils/query-cache'
 import { useConfig } from './providers'
-import {
-  useInLibraryBrowseCount,
-  useVirtualBrowse,
-} from '@/hooks/useVirtualBrowse'
+import { useVirtualBrowse } from '@/hooks/useVirtualBrowse'
 import { useRailSlot } from '@/hooks/useRailSlot'
 import {
   useEmbeddedBrowse,
@@ -176,16 +171,9 @@ import {
 } from './track-recording-versions'
 import { LibraryTrackPlayButton } from './play-controls'
 import { FilteredProviderLinks } from './service-icon-links'
-import {
-  RowSelectAll,
-  RowSelectRow,
-  rowSelectionWidth,
-  SelectAllMatching,
-  useRowSelection,
-} from './merge-bar'
-import { TrackMergeBar } from './track-merge-bar'
+import { rowSelectionWidth } from './merge-bar'
+import { TrackSelectionBar } from './track-merge-bar'
 import { libraryItemMore } from './item-more'
-import { AddToPlaylistButton } from './library-playlist-picker'
 import { ResultLineSlot } from './result-line'
 import {
   SmartPlaylistActions,
@@ -193,13 +181,7 @@ import {
   SmartPlaylistsSection,
   useSmartPlaylistBrowse,
 } from './smart-playlist-controls'
-import {
-  matchingBlocked,
-  matchingCount,
-  matchingSubject,
-  selectionSubject,
-  suggestedPlaylistName,
-} from '@/utils/library-playlists'
+import { suggestedPlaylistName } from '@/utils/library-playlists'
 import { providerLogoUrl } from '@/utils/provider-logos'
 import {
   createBrowsePlaybackSource,
@@ -374,6 +356,7 @@ export type SimilarTrackRowOptions = {
   compact: boolean
   columns: readonly BrowseField[]
   select: ReactNode
+  rowProps?: ReturnType<typeof browseSelectableRow>
   index: number
   selected: boolean
   sortedValue: string | null
@@ -935,59 +918,13 @@ function TrackBrowse({
   }, [collapseVersions, expandedSlot, expandedVisible])
   // The loaded table rows in order, with open release versions under their track.
   const rangeSelection = useTableBrowseSelection('tracks', params, query, view)
-  const primaryTable = !embedded && !recommendations
-  const loadedIds = [
-    ...new Set(
-      similarSlots
-        ? similarSlots.flatMap(({ row }) =>
-            row.detailId ? [row.detailId] : [],
-          )
-        : slots.flatMap(({ item }) =>
-            item
-              ? [
-                  item.id,
-                  ...(expanded?.id === item.id
-                    ? versions.items.map((version) => version.id)
-                    : []),
-                ]
-              : [],
-          ),
-    ),
-  ]
-  const loadedRows = similarSlots
-    ? similarSlots.flatMap(({ row }) => (row.detailId ? [row.track] : []))
-    : [...slots.flatMap(({ item }) => (item ? [item] : [])), ...versions.items]
-  // Another search, filter, sort, scope or view lists other tracks.
-  const selection = useRowSelection(loadedIds, {
-    identity: similarSlots
-      ? `${scrollIdentity}:${JSON.stringify(loadedIds)}`
-      : scrollIdentity,
-    result:
-      view === 'table' && !similarSlots
-        ? {
-            ids: slots.flatMap(({ item }) => (item ? [item.id] : [])),
-            total: query.hasTotal ? total : undefined,
-          }
-        : undefined,
-    outside: loadedRows.flatMap((item) =>
-      item.inLibrary === false ? [item.id] : [],
-    ),
-  })
-  const inLibraryCount = useInLibraryBrowseCount({
-    apiBaseUrl,
-    collection,
-    params,
-    enabled: !recommendations && selection.matching,
-    total: selection.total,
-  })
-  const playlistSubject = selection.matching
-    ? matchingSubject(
-        'tracks',
-        params,
-        selection.excludeIds,
-        matchingCount(inLibraryCount.total ?? 0, selection),
-      )
-    : selectionSubject('tracks', selection.ids, loadedRows)
+  const similarSelection = useLocalTrackSelection(
+    scrollIdentity,
+    similarSlots?.map(({ row }) => row.detailId) ?? [],
+  )
+  const selection = recommendations
+    ? similarSelection.selection
+    : rangeSelection
   const gridPanelAfter = Math.min(query.end, (gridRow + 1) * grid.columns) - 1
   const gridRowTemplate = expandedVisible
     ? `repeat(${gridRow - query.start / grid.columns + 1}, ${grid.cardHeight}px) ${versionsHeight}px`
@@ -1008,7 +945,10 @@ function TrackBrowse({
   }) {
     if (!recommendations || !similarPlayback) return null
     const { detailId, item, track } = row
-    const selected = detailId !== undefined && selection.has(detailId)
+    const position = detailId
+      ? similarSelection.indices.get(detailId)
+      : undefined
+    const selected = position !== undefined && selection.has(position, detailId)
     return (
       <Fragment key={similarItemKey(item)}>
         {recommendations.renderRow({
@@ -1019,8 +959,9 @@ function TrackBrowse({
           select:
             view === 'table' ? (
               <TableCell sticky={0}>
-                {detailId && (
-                  <RowSelectRow
+                {detailId && position !== undefined && (
+                  <BrowseSelectRow
+                    index={position}
                     selection={selection}
                     id={detailId}
                     title={track.title}
@@ -1029,6 +970,10 @@ function TrackBrowse({
               </TableCell>
             ) : null,
           selected,
+          rowProps:
+            detailId && position !== undefined
+              ? browseSelectableRow(selection, position, detailId)
+              : undefined,
           index,
           sortedValue: gridSortValue(track),
           onFilter: addFilter,
@@ -1215,39 +1160,29 @@ function TrackBrowse({
   ) {
     const open = item.id === selectedId && (!part || expanded?.id !== item.id)
     const child = part && item.id !== expanded?.id
-    const picked = primaryTable
-      ? child
-        ? rangeSelection.hasChild(item.id)
-        : rangeSelection.has(index, item.id)
-      : selection.has(item.id)
+    const picked = child
+      ? selection.hasChild(item.id)
+      : selection.has(index, item.id)
     return (
       <TableRow
         key={item.id}
         data-item-index={part ? undefined : index}
         data-open={open ? '' : undefined}
-        {...(primaryTable &&
-          !child &&
-          browseSelectableRow(rangeSelection, index, item.id))}
+        {...(!child && browseSelectableRow(selection, index, item.id))}
         selected={open || picked}
         aria-rowindex={rowIndex}
         part={part}
       >
         <TableCell sticky={0}>
-          {!primaryTable ? (
-            <RowSelectRow
-              selection={selection}
-              id={item.id}
-              title={item.title}
-            />
-          ) : child ? (
+          {child ? (
             <BrowseSelectChild
-              selection={rangeSelection}
+              selection={selection}
               id={item.id}
               title={item.title}
             />
           ) : (
             <BrowseSelectRow
-              selection={rangeSelection}
+              selection={selection}
               index={index}
               id={item.id}
               title={item.title}
@@ -1619,12 +1554,9 @@ function TrackBrowse({
           }
           countAction={
             !recommendations &&
-            view === 'table' &&
-            (primaryTable ? (
-              <BrowseSelectAllMatching selection={rangeSelection} noun={noun} />
-            ) : (
-              <SelectAllMatching selection={selection} noun={noun} />
-            ))
+            view === 'table' && (
+              <BrowseSelectAllMatching selection={selection} noun={noun} />
+            )
           }
           end={
             recommendations
@@ -1794,20 +1726,7 @@ function TrackBrowse({
                 <TableHeader>
                   <TableRow>
                     <TableHead sticky={0}>
-                      {primaryTable ? (
-                        <BrowseSelectVisible selection={rangeSelection} />
-                      ) : (
-                        <RowSelectAll
-                          selection={selection}
-                          label={
-                            recommendations
-                              ? 'Select similar tracks'
-                              : 'Select loaded tracks'
-                          }
-                          matchingLabel="Select all matching tracks"
-                          disabled={!loadedIds.length}
-                        />
-                      )}
+                      <BrowseSelectVisible selection={selection} />
                     </TableHead>
                     {columns.map((field) => (
                       <BrowseItemsHead
@@ -1909,44 +1828,10 @@ function TrackBrowse({
           {!embedded && (
             <ResultLineSlot
               place="content"
-              hidden={
-                view === 'table' &&
-                (primaryTable ? rangeSelection.count : selection.count) > 0
-              }
+              hidden={view === 'table' && selection.count > 0}
             />
           )}
-          {view === 'table' && primaryTable && (
-            <MergeBar
-              selection={rangeSelection}
-              browse={{ identityLabel: 'Title' }}
-              adapter={interactiveTrackMergeAdapter}
-              actions={
-                <BrowseAddToPlaylist
-                  selection={rangeSelection}
-                  library="tracks"
-                />
-              }
-            />
-          )}
-          {view === 'table' && !primaryTable && (
-            <TrackMergeBar
-              selection={selection}
-              total={hasTotal ? total : undefined}
-              actions={
-                <AddToPlaylistButton
-                  subject={playlistSubject}
-                  suggestedName={suggestedPlaylistName(filters, q)}
-                  counting={
-                    selection.matching && inLibraryCount.total === undefined
-                  }
-                  blocked={
-                    selection.matching ? matchingBlocked(inLibraryCount) : null
-                  }
-                  onAdded={selection.clear}
-                />
-              }
-            />
-          )}
+          {view === 'table' && <TrackSelectionBar selection={selection} />}
         </DetailListFrame>
       </div>
       {adding && (

@@ -1,5 +1,10 @@
 'use client'
 
+import { BrowseSelectVisible } from './browse-selection'
+import { rowSelectionWidth } from './merge-bar'
+import { TrackSelectionBar, SelectableTrackRow } from './track-merge-bar'
+import { useLocalTrackSelection } from '@/hooks/useTrackSelection'
+
 import { ReadButton } from '@/components/read-button'
 import Link from 'next/link'
 import { useContext, useEffect, useState, type ReactNode } from 'react'
@@ -279,9 +284,14 @@ function ArtistOverview({
     hasTracks,
   )
   const topTrackWidths = useTableWidths('artist-top-tracks', topTrackColumns)
-  const topTrackLayout = topTrackWidths.layout(
-    topTrackColumns.map((column) => column.key),
+  const topTracks = useLocalTrackSelection(
+    artist.id,
+    tracks.data?.items.map((track) => track.id) ?? [],
   )
+  const topTrackLayout = topTrackWidths.layout([
+    rowSelectionWidth,
+    ...topTrackColumns.map((column) => column.key),
+  ])
   const playlists = useOverviewList(
     path,
     'playlists',
@@ -418,53 +428,64 @@ function ArtistOverview({
           }
         >
           {tracks.data ? (
-            <Table aria-label="Top tracks" {...topTrackLayout.table}>
-              {topTrackLayout.colgroup}
-              <TableHeader>
-                <TableRow>
-                  <TableHead resizer={topTrackWidths.resizer('title')}>
-                    Title
-                  </TableHead>
-                  <TableHead resizer={topTrackWidths.resizer('album')}>
-                    Album
-                  </TableHead>
-                  <TableHead
-                    align="end"
-                    resizer={topTrackWidths.resizer('scrobbles')}
-                  >
-                    Scrobbles
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {tracks.data.items.map((track) => (
-                  <TableRow key={track.id}>
-                    <TableCell>
-                      <TitleCell
-                        kind="track"
-                        id={track.id}
-                        title={track.title}
-                        play={
-                          <>
-                            <TrackSpotifyMatchAction track={track} />
-                            <TrackRowPlay
-                              track={track}
-                              more={libraryItemMore('tracks', track)}
-                            />
-                          </>
-                        }
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <TrackAlbumTableValue track={track} />
-                    </TableCell>
-                    <TableCell align="end">
-                      {formatCount(track.scrobbles)}
-                    </TableCell>
+            <>
+              <Table aria-label="Top tracks" {...topTrackLayout.table}>
+                {topTrackLayout.colgroup}
+                <TableHeader>
+                  <TableRow>
+                    <TableHead sticky={0}>
+                      <BrowseSelectVisible selection={topTracks.selection} />
+                    </TableHead>
+                    <TableHead resizer={topTrackWidths.resizer('title')}>
+                      Title
+                    </TableHead>
+                    <TableHead resizer={topTrackWidths.resizer('album')}>
+                      Album
+                    </TableHead>
+                    <TableHead
+                      align="end"
+                      resizer={topTrackWidths.resizer('scrobbles')}
+                    >
+                      Scrobbles
+                    </TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {tracks.data.items.map((track) => (
+                    <SelectableTrackRow
+                      key={track.id}
+                      tracks={topTracks}
+                      id={track.id}
+                      title={track.title}
+                    >
+                      <TableCell>
+                        <TitleCell
+                          kind="track"
+                          id={track.id}
+                          title={track.title}
+                          play={
+                            <>
+                              <TrackSpotifyMatchAction track={track} />
+                              <TrackRowPlay
+                                track={track}
+                                more={libraryItemMore('tracks', track)}
+                              />
+                            </>
+                          }
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <TrackAlbumTableValue track={track} />
+                      </TableCell>
+                      <TableCell align="end">
+                        {formatCount(track.scrobbles)}
+                      </TableCell>
+                    </SelectableTrackRow>
+                  ))}
+                </TableBody>
+              </Table>
+              <TrackSelectionBar selection={topTracks.selection} />
+            </>
           ) : (
             <ListState
               pending={tracks.isPending}

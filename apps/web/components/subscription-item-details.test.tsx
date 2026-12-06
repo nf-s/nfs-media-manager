@@ -226,6 +226,24 @@ test('a cached video row shows at once while the item loads, without controls th
   assert.equal(network.mock.callCount(), 0)
 })
 
+test('the tracklist selects catalog tracks while preserving the station order', () => {
+  const client = new QueryClient()
+  client.setQueryData(
+    ['mixes', 'item', mixId],
+    SubscriptionItemSchema.parse({
+      ...mixRow,
+      tracklist: [
+        { id: 'track-a', title: 'First', artist: null, position: 1 },
+        { id: 'track-b', title: 'Next', artist: null, position: 2 },
+      ],
+    }),
+  )
+  const html = renderView(client, mixId, 'mixes')
+  assert.match(html, /Select row 1, First/)
+  assert.match(html, /Select row 2, Next/)
+  assert.doesNotMatch(html, /ds-selection-footer/)
+})
+
 test('a cached mix row leaves its artists and tracklist loading', () => {
   const client = new QueryClient()
   seedRows(client)

@@ -1,5 +1,10 @@
 'use client'
 
+import { BrowseSelectVisible } from './browse-selection'
+import { rowSelectionWidth } from './merge-bar'
+import { TrackSelectionBar, SelectableTrackRow } from './track-merge-bar'
+import { useLocalTrackSelection } from '@/hooks/useTrackSelection'
+
 import { useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Music2 } from 'lucide-react'
@@ -79,98 +84,121 @@ function DateEvidence({ receipt }: { receipt: Receipt }) {
 
 function SnapshotTracks({ snapshot }: { snapshot: Snapshot }) {
   const widths = useTableWidths('public-playlist-tracks', trackColumns)
-  const layout = widths.layout(trackColumns.map(({ key }) => key))
+  const tracks = useLocalTrackSelection(
+    JSON.stringify([snapshot.jobId, snapshot.entries[0]?.position]),
+    snapshot.entries.map((entry) => entry.track?.id),
+  )
+  const layout = widths.layout([
+    rowSelectionWidth,
+    ...trackColumns.map(({ key }) => key),
+  ])
   const matched = new Set(snapshot.seedPositions)
   if (!snapshot.entries.length)
     return <State title="No tracks in this snapshot" />
   return (
-    <Table rows="two" aria-label="Tracks in source order" {...layout.table}>
-      {layout.colgroup}
-      <TableHeader>
-        <TableRow>
-          <TableHead
-            align="end"
-            resizer={widths.resizer('position')}
-            aria-label="Position"
-          >
-            #
-          </TableHead>
-          <TableHead resizer={widths.resizer('track')}>Track</TableHead>
-          <TableHead align="end">Actions</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {snapshot.entries.map(({ track, title, artist, position }) => {
-          const match = matched.has(position)
-          const name = track?.title ?? title ?? 'Track unavailable'
-          const by = [
-            match && 'Matched track',
-            track?.artists.join(', ') || artist,
-            track?.durationSec != null &&
-              formatTrackLength(track.durationSec * 1000),
-            !track && title && 'Track unavailable',
-          ]
-            .filter(Boolean)
-            .join(' · ')
-          const identity = (
-            <>
-              <Thumb size={24}>
-                {track?.artworkUrl ? (
-                  <img
-                    className="ds-artimg"
-                    src={track.artworkUrl}
-                    alt=""
-                    loading="lazy"
-                  />
-                ) : (
-                  <Music2 className="ds-i" aria-hidden="true" />
-                )}
-              </Thumb>
-              <span className="ds-cell-two">
-                <span className="ds-cell-title" title={name}>
-                  {name}
+    <>
+      <Table rows="two" aria-label="Tracks in source order" {...layout.table}>
+        {layout.colgroup}
+        <TableHeader>
+          <TableRow>
+            <TableHead sticky={0}>
+              <BrowseSelectVisible selection={tracks.selection} />
+            </TableHead>
+            <TableHead
+              align="end"
+              resizer={widths.resizer('position')}
+              aria-label="Position"
+            >
+              #
+            </TableHead>
+            <TableHead resizer={widths.resizer('track')}>Track</TableHead>
+            <TableHead align="end">Actions</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {snapshot.entries.map(({ track, title, artist, position }) => {
+            const match = matched.has(position)
+            const name = track?.title ?? title ?? 'Track unavailable'
+            const by = [
+              match && 'Matched track',
+              track?.artists.join(', ') || artist,
+              track?.durationSec != null &&
+                formatTrackLength(track.durationSec * 1000),
+              !track && title && 'Track unavailable',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+            const identity = (
+              <>
+                <Thumb size={24}>
+                  {track?.artworkUrl ? (
+                    <img
+                      className="ds-artimg"
+                      src={track.artworkUrl}
+                      alt=""
+                      loading="lazy"
+                    />
+                  ) : (
+                    <Music2 className="ds-i" aria-hidden="true" />
+                  )}
+                </Thumb>
+                <span className="ds-cell-two">
+                  <span className="ds-cell-title" title={name}>
+                    {name}
+                  </span>
+                  <span className="ds-cell-sub ds-truncate" title={by}>
+                    {by}
+                  </span>
                 </span>
-                <span className="ds-cell-sub ds-truncate" title={by}>
-                  {by}
-                </span>
-              </span>
-            </>
-          )
-          const add = track && (
-            <CatalogLibraryAction
-              kind="track"
-              id={track.id}
-              title={track.title}
-              inLibrary={track.inLibrary}
-              inline
-            />
-          )
-          return (
-            <TableRow key={position} selected={match}>
-              <TableCell align="end" className="ds-num ds-muted">
-                {formatCount(position)}
-              </TableCell>
-              <TableCell>
-                {track ? (
-                  <DetailLink kind="track" id={track.id} className="ds-cell-id">
-                    {identity}
-                  </DetailLink>
-                ) : (
-                  <span className="ds-cell-id">{identity}</span>
-                )}
-              </TableCell>
-              <TableCell align="end">
-                {track && libraryTrackPlayable(track) ? (
-                  <TrackRowPlay track={track} more={add} />
-                ) : (
-                  add
-                )}
-              </TableCell>
-            </TableRow>
-          )
-        })}
-      </TableBody>
-    </Table>
+              </>
+            )
+            const add = track && (
+              <CatalogLibraryAction
+                kind="track"
+                id={track.id}
+                title={track.title}
+                inLibrary={track.inLibrary}
+                inline
+              />
+            )
+            return (
+              <SelectableTrackRow
+                key={position}
+                tracks={tracks}
+                id={track?.id}
+                title={name}
+                highlighted={match}
+              >
+                <TableCell align="end" className="ds-num ds-muted">
+                  {formatCount(position)}
+                </TableCell>
+                <TableCell>
+                  {track ? (
+                    <DetailLink
+                      kind="track"
+                      id={track.id}
+                      className="ds-cell-id"
+                    >
+                      {identity}
+                    </DetailLink>
+                  ) : (
+                    <span className="ds-cell-id">{identity}</span>
+                  )}
+                </TableCell>
+                <TableCell align="end">
+                  {track && libraryTrackPlayable(track) ? (
+                    <TrackRowPlay track={track} more={add} />
+                  ) : (
+                    add
+                  )}
+                </TableCell>
+              </SelectableTrackRow>
+            )
+          })}
+        </TableBody>
+      </Table>
+      <TrackSelectionBar selection={tracks.selection} />
+    </>
   )
 }
 

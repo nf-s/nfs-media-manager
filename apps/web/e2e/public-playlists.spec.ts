@@ -323,16 +323,26 @@ test('opens the exact public snapshot and retains the track through inspector an
   const tracks = inspector.getByRole('table', {
     name: 'Tracks in source order',
   })
-  await expect(tracks.locator('tbody tr td:first-child')).toHaveText([
+  await expect(tracks.locator('tbody tr td:nth-child(2)')).toHaveText([
     '1',
     '2',
     '3',
     '4',
   ])
   await expect(
-    tracks.locator('tr[aria-selected="true"] td:first-child'),
+    tracks.locator('tr[aria-selected="true"] td:nth-child(2)'),
   ).toHaveText(['2', '4'])
   await expect(tracks.getByText('Fixture Unresolved Recording')).toBeVisible()
+  await expect(
+    tracks
+      .getByRole('row', { name: /Fixture Unresolved Recording/ })
+      .getByRole('checkbox'),
+  ).toHaveCount(0)
+  await tracks.getByRole('checkbox', { name: 'Select visible rows' }).check()
+  await expect(
+    inspector.getByRole('button', { name: '2 selected', exact: true }),
+  ).toBeVisible()
+  await inspector.getByRole('button', { name: 'Clear selection' }).click()
   await expect(
     tracks
       .getByRole('row', { name: /Fixture Unresolved Recording/ })
@@ -515,7 +525,7 @@ test('pages through one complete version and retains the seed positions for the 
   await page.getByRole('button', { name: 'Next page' }).click()
   const tracks = page.getByRole('table', { name: 'Tracks in source order' })
   await expect(
-    tracks.locator('tr[aria-selected="true"] td:first-child'),
+    tracks.locator('tr[aria-selected="true"] td:nth-child(2)'),
   ).toHaveText('101')
   expect(nextPageRequested).toBe(true)
   await expect(page.getByText('101 of 101')).toBeVisible()
@@ -541,7 +551,7 @@ test('reads the saved public playlist and its response from the preview catalogu
   })
   const table = inspector.getByRole('table', { name: 'Tracks in source order' })
   await expect(
-    table.locator('tr[aria-selected="true"] td:first-child'),
+    table.locator('tr[aria-selected="true"] td:nth-child(2)'),
   ).toHaveText(['1', '3'])
   await expect(table.getByText('Unidentified recording')).toBeVisible()
   await expect(
@@ -564,7 +574,7 @@ test('reads the saved public playlist and its response from the preview catalogu
   await expect(job.locator('pre')).toContainText('Unidentified recording')
   await job.getByRole('button', { name: 'Back', exact: true }).click()
   await expect(
-    table.locator('tr[aria-selected="true"] td:first-child'),
+    table.locator('tr[aria-selected="true"] td:nth-child(2)'),
   ).toHaveText(['1', '3'])
   await page.goto(canonical.pathname.replace('/public/', '/'))
   await expect(

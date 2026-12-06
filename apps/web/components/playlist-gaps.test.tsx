@@ -421,9 +421,9 @@ test('the playlist drawer filters its tracks to the rows with gaps and names eac
     /<table class="ds-table" aria-label="Playlist tracks"[\s\S]*?<\/table>/,
   )?.[0]
   assert.ok(table, 'gap table')
-  assert.match(table, /<th[^>]*><span class="sr-only">Select<\/span>/)
+  assert.match(table, /aria-label="Select visible rows"/)
   assert.match(table, /<th[^>]*>Missing metadata<\/th>/)
-  assert.match(table, /aria-label="Select Opening track"/)
+  assert.match(table, /aria-label="Select row 1, Opening track"/)
   assert.match(
     table,
     /<span class="ds-pill" data-tone="attention"><span class="ds-pill-label">Discogs<\/span><\/span><span class="ds-pill" data-tone="attention"><span class="ds-pill-label">Rate Your Music/,
@@ -549,6 +549,6 @@ test('Metadata gaps show the table, where rows can be selected, whatever the cho
   ])
   const html = wrap(<AppDetailInspector />, queries, search.toString())
   assert.match(html, /<table class="ds-table" aria-label="Playlist tracks"/)
-  assert.match(html, /aria-label="Select Opening track"/)
+  assert.match(html, /aria-label="Select row 1, Opening track"/)
   assert.doesNotMatch(html, /aria-label="Browse views"/)
 })

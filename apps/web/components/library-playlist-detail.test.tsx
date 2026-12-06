@@ -264,7 +264,7 @@ test('the entries section links to Browse in each library for this playlist', ()
     const name = library === 'subscriptions' ? 'Subscriptions' : title
     const heading = render(library).match(
       new RegExp(
-        `<h3>${title}</h3><span class="ds-section-aside"><a[^>]*href="([^"]+)"[^>]*>Show in ${name}</a>`,
+        `<h3>${title}</h3><span class="ds-section-aside">(?:<button[^>]*>Select all matching</button>)?<a[^>]*href="([^"]+)"[^>]*>Show in ${name}</a>`,
       ),
     )
     assert.ok(heading?.[1], `Show in ${name}`)
@@ -299,13 +299,22 @@ test('every library lists its entries in the one table with its creator column',
       ),
     )?.[0]
     assert.ok(table, `${library} table`)
+    assert.equal(table.includes('Select visible rows'), library === 'tracks')
+    if (library === 'tracks')
+      assert.match(table, /Select row 1, Harbour Lights/)
     const heads = [...table.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map(
       ([, cell = '']) =>
         cell.replace(/<span class="ds-th-resizer"[\s\S]*?<\/span>/g, ''),
     )
     assert.deepEqual(
       heads.map((cell) => cell.replace(/<[^>]+>/g, '')),
-      ['#Position', 'Title', creator, 'Added to playlist'],
+      [
+        ...(library === 'tracks' ? [''] : []),
+        '#Position',
+        'Title',
+        creator,
+        'Added to playlist',
+      ],
     )
     assert.match(table, new RegExp(`>${item}</a>`))
     assert.match(table, new RegExp(`>${by}<`))

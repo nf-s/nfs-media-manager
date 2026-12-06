@@ -1,5 +1,8 @@
 'use client'
 
+import { useLocalTrackSelection } from '@/hooks/useTrackSelection'
+import { TrackSelectionBar, trackListSelection } from './track-merge-bar'
+
 import type { ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from 'next/navigation'
@@ -613,6 +616,10 @@ function MixDetails({
 }) {
   const station = subscriptionTypeLabels[item.type]
   const playback = useMixPlayControls(item)
+  const tracks = useLocalTrackSelection(
+    item.id,
+    item.tracklist?.map((track) => track.id) ?? [],
+  )
   const canRefresh = item.type === 'rinse' || item.type === 'lotradio'
   const client = useQueryClient()
   const refresh = useMutation({
@@ -722,6 +729,7 @@ function MixDetails({
                 {item.tracklist.map((track) => (
                   <ListRow
                     key={track.position}
+                    {...trackListSelection(tracks, track)}
                     thumb={<MediaThumb kind="track" src={null} />}
                     title={
                       <RowTitle>
@@ -734,6 +742,7 @@ function MixDetails({
                   />
                 ))}
               </List>
+              <TrackSelectionBar selection={tracks.selection} />
             </Section>
           ) : null}
           {addToPlaylist && (

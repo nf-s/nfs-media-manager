@@ -65,6 +65,8 @@ import { RetryButton, RowSkeleton } from './browse-items'
 import { replaceWorkspaceUrl } from './detail-inspector-context'
 import { LibraryScopeToggle } from './library-scope-controls'
 import { useConfig } from './providers'
+import { useLocalTrackSelection } from '@/hooks/useTrackSelection'
+import { TrackSelectionBar } from './track-merge-bar'
 import { SearchResultRow } from './resource-search-row'
 import {
   ProviderSearchSection,
@@ -154,6 +156,12 @@ function LibraryResults({
   searching: boolean
   onSearchProvider: (provider: PlayableSearchProviderEntry) => void
 }) {
+  const tracks = useLocalTrackSelection(
+    JSON.stringify([text, response?.libraryScope]),
+    (text ? groups.flatMap(({ results }) => results) : recent).flatMap(
+      (result) => (result.kind === 'track' ? [result.id] : []),
+    ),
+  )
   if (!text) {
     if (!recent.length) return null
     return (
@@ -163,10 +171,14 @@ function LibraryResults({
             <SearchResultRow
               key={searchResultKey(result)}
               result={result}
+              tracks={result.kind === 'track' ? tracks : undefined}
               kind
             />
           ))}
         </List>
+        {tracks.indices.size > 0 && (
+          <TrackSelectionBar selection={tracks.selection} />
+        )}
       </Section>
     )
   }
@@ -249,6 +261,7 @@ function LibraryResults({
                 id={rowId(position)}
                 result={result}
                 selected={position === highlighted}
+                tracks={result.kind === 'track' ? tracks : undefined}
               />
             )
           })}
@@ -260,6 +273,9 @@ function LibraryResults({
             />
           )}
         </List>
+        {group.kind === 'track' && (
+          <TrackSelectionBar selection={tracks.selection} />
+        )}
       </Section>
     )
   })

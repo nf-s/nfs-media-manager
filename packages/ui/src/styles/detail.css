@@ -351,6 +351,14 @@
 .dtl-back {
   justify-self: start;
 }
+/* Keep track actions reachable while a long detail table scrolls beneath them. */
+.dtl-detail .ds-section > .ds-selection-footer,
+.dtl-detail .ds-section > [aria-busy] > .ds-selection-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+}
+
 /* A standalone page's result line stays in view at the foot of the page. */
 .dtl-page > .sec-selectbar {
   position: sticky;

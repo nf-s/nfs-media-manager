@@ -123,9 +123,10 @@ test('scrolling Track Metadata keeps the saved Spotify search for overlapping ro
 })
 
 test('Spotify track search requires review above five explicitly selected rows', () => {
-  function selection(count: number) {
+  function selection(count: number, disabled = false) {
     return render(
       <SpotifyTrackSearchSelectionBar
+        disabled={disabled}
         selectedIds={Array.from(
           { length: count },
           (_, index) => `track-${index}`,
@@ -136,6 +137,7 @@ test('Spotify track search requires review above five explicitly selected rows',
     )
   }
   assert.equal(selection(0), '')
+  assert.match(selection(1, true), />Clear selection<\/button>/)
   assert.match(selection(5), />Search Spotify tracks<\/button>/)
   assert.doesNotMatch(selection(5), /aria-haspopup="dialog"/)
   assert.match(

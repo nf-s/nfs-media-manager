@@ -72,6 +72,7 @@ export function useBrowseSelection({
   total,
   request,
   rows = [],
+  readPositions,
 }: {
   identity: string
   /** The first and last visible data positions, omitting overscan. */
@@ -79,6 +80,10 @@ export function useBrowseSelection({
   total?: number
   request: Pick<BrowseSelectionRequest, 'table' | 'query'>
   rows?: readonly Row[]
+  /** Detail tables have their own order, including repeated tracks and non-track entries. */
+  readPositions?: (
+    ranges: readonly BrowseInterval[],
+  ) => Promise<readonly (string | null)[]>
 }) {
   const { apiBaseUrl } = useConfig()
   const [stored, setStored] = useState<StoredSelection>(() => ({
@@ -102,7 +107,15 @@ export function useBrowseSelection({
 
   const state = stored.selection
   const catalogScope = CatalogScopeQuerySchema.safeParse(request.query).data
-  const count = countBrowsePositions(state.ranges) + state.children.length
+  const positionCount =
+    countBrowsePositions(state.ranges) + state.children.length
+  // A playlist can contain repeated recordings and non-track entries. Actions use distinct IDs.
+  const [resolvedCount, setResolvedCount] = useState<{
+    ranges: BrowseInterval[]
+    count: number
+  }>()
+  const count =
+    resolvedCount?.ranges === state.ranges ? resolvedCount.count : positionCount
   const whole = state.matching && countBrowsePositions(state.ranges) === total
   const all = Boolean(
     visible &&
@@ -186,7 +199,7 @@ export function useBrowseSelection({
           }
     if (!isCurrent(cached)) throw new Error('The selection changed. Try again.')
     if (
-      count > BROWSE_SELECTION_MAX ||
+      positionCount > BROWSE_SELECTION_MAX ||
       cached.witnesses.size > BROWSE_SELECTION_MAX
     )
       throw new Error(
@@ -196,25 +209,31 @@ export function useBrowseSelection({
     resolution.current = cached
 
     async function resolveRanges() {
-      const result = await fetchApiData(
-        apiBaseUrl,
-        '/api/v1/browse-selection/resolve',
-        BrowseSelectionResultSchema,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            ...request,
-            ranges: cached.ranges,
-            witnesses: [...cached.witnesses.values()].map(({ index, id }) => ({
-              position: index,
-              id,
-            })),
-          }),
-        },
-      )
+      const positions = readPositions
+        ? await readPositions(cached.ranges)
+        : (
+            await fetchApiData(
+              apiBaseUrl,
+              '/api/v1/browse-selection/resolve',
+              BrowseSelectionResultSchema,
+              {
+                method: 'POST',
+                body: JSON.stringify({
+                  ...request,
+                  ranges: cached.ranges,
+                  witnesses: [...cached.witnesses.values()].map(
+                    ({ index, id }) => ({
+                      position: index,
+                      id,
+                    }),
+                  ),
+                }),
+              },
+            )
+          ).ids
       if (!isCurrent(cached))
         throw new Error('The selection changed. Try again.')
-      if (result.ids.length !== countBrowsePositions(cached.ranges))
+      if (positions.length !== countBrowsePositions(cached.ranges))
         throw new Error(
           'The results changed. Clear the selection and try again.',
         )
@@ -222,8 +241,14 @@ export function useBrowseSelection({
       const records = new Map<number, string>()
       for (const [start, end] of cached.ranges) {
         for (let index = start; index <= end; index++) {
-          const id = result.ids[offset++]
+          const id = positions[offset++]
+          const witness = cached.witnesses.get(index)
+          if (readPositions && witness && witness.id !== id)
+            throw new Error(
+              'The results changed. Clear the selection and try again.',
+            )
           const knownId = state.knownIds?.get(index)
+          if (id === null && !knownId) continue
           if (!id || (knownId && knownId !== id))
             throw new Error(
               'The results changed. Clear the selection and try again.',
@@ -231,8 +256,15 @@ export function useBrowseSelection({
           records.set(index, id)
         }
       }
-      const ids = [...new Set([...result.ids, ...cached.children])]
-      if (ids.length !== result.ids.length + cached.children.length)
+      const ids = [...new Set([...records.values(), ...cached.children])]
+      if (!ids.length && readPositions) {
+        update(emptySelection())
+        throw new Error('No tracks in the selected rows.')
+      }
+      if (
+        !readPositions &&
+        ids.length !== positions.length + cached.children.length
+      )
         throw new Error(
           'A release is already selected in Browse. Clear the selection and try again.',
         )
@@ -240,6 +272,8 @@ export function useBrowseSelection({
         for (const [index, id] of records)
           resolvedRows.current.set(id, { index, id })
       }
+      if (readPositions)
+        setResolvedCount({ ranges: state.ranges, count: ids.length })
       cached.records = records
       return ids
     }
@@ -253,17 +287,22 @@ export function useBrowseSelection({
     return result
   }
 
+  const local = Boolean(readPositions)
   const resolveCurrent = useRef(resolve)
   useLayoutEffect(() => {
     resolveCurrent.current = resolve
   })
   useEffect(() => {
-    if (count < 2 || count > BROWSE_SELECTION_MAX || !state.ranges.length)
+    if (
+      positionCount < (local ? 1 : 2) ||
+      positionCount > BROWSE_SELECTION_MAX ||
+      !state.ranges.length
+    )
       return
     // The inspector and actions await this same promise. Their controls report
     // resolution errors and allow a failed read to be retried.
     void resolveCurrent.current().catch(() => {})
-  }, [identity, state.ranges, state.children, count])
+  }, [identity, state.ranges, state.children, positionCount, local])
 
   return {
     identity,
@@ -273,6 +312,7 @@ export function useBrowseSelection({
     visible,
     total,
     count,
+    positionsResolved: !positionCount || resolvedCount?.ranges === state.ranges,
     all,
     some,
     matching: state.matching,

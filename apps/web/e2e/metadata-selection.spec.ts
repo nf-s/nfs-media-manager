@@ -21,7 +21,18 @@ test('Metadata selection filters tracks by a field, selects rows and keeps the f
   const [matching = 0] = await readCount(page, trackCount)
   expect(matching).toBeGreaterThan(1)
 
-  await selectRows(page, 2, matching)
+  await selectRows(page, 2)
+  for (const name of [
+    'Add to playlist',
+    'Scrape…',
+    'Merge',
+    'Search Spotify tracks',
+  ])
+    await expect(
+      page
+        .locator('.ds-selection-footer')
+        .getByRole('button', { name, exact: true }),
+    ).toBeVisible()
 
   await page.reload()
   expect(new URL(page.url()).searchParams.get('mediaType')).toBe('track')
@@ -32,5 +43,5 @@ test('Metadata selection filters tracks by a field, selects rows and keeps the f
   await expect(
     page.getByText(`${matching.toLocaleString('en')} tracks`),
   ).toBeVisible()
-  await selectRows(page, 1, matching)
+  await selectRows(page, 1)
 })

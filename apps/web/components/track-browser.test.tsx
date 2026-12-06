@@ -318,8 +318,10 @@ test('Tracks Table rows can be ticked for a merge; Grid and List cannot', async 
   const embedded = await renderEmbedded('tab=tracks&view=table')
   assert.match(
     embedded,
-    /<div class="dtl-browse-frame"><div [^>]*class="[^"]*dtl-browse-entries[^"]*".*<\/table><\/div><div class="ds-selectbar sec-selectbar"><\/div><\/div>/,
+    /<div class="dtl-browse-frame"><div [^>]*class="[^"]*dtl-browse-entries[^"]*".*<\/table><\/div><\/div>/,
   )
+  assert.match(embedded, /aria-label="Select visible rows"/)
+  assert.doesNotMatch(embedded, /ds-selection-footer/)
   for (const view of ['grid', 'list']) {
     const other = await render(`view=${view}`)
     assert.doesNotMatch(

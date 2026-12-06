@@ -295,6 +295,15 @@ test('the drawer lists entries in playlist order in the shared table', async () 
     /<table class="ds-table" aria-label="Playlist tracks" aria-rowcount="4" data-layout="fixed"[^>]*>[\s\S]*?<\/table>/,
   )?.[0]
   assert.ok(table, 'compact table of entries')
+  assert.match(table, /Select visible rows/)
+  assert.match(table, /Select row 1, Opening track/)
+  assert.match(table, /Select row 2, Closing track/)
+  assert.doesNotMatch(table, /Select row 3, Member album/)
+  assert.equal(
+    table.match(/type="checkbox" class="ds-check" aria-label="Select /g)
+      ?.length,
+    3,
+  )
   const order = ['Opening track', 'Closing track', 'Member album'].map(
     (title) => table.indexOf(title),
   )

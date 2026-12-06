@@ -203,7 +203,7 @@ test('groups keep the order the search ranked them, with their counts and Show a
   assert.equal(html.match(/>Show all/g)?.length, 1)
   // Rows are numbered through every group; the first result is highlighted.
   assert.match(html, /class="ds-row" aria-selected="true" id="row-0"/)
-  assert.match(html, /class="ds-row" id="row-5"/)
+  assert.match(html, /class="ds-row" data-action="" id="row-5"/)
   assert.equal(html.match(/aria-selected="true"/g)?.length, 1)
   // The title link is the row's title, which Enter and Recently opened read.
   assert.match(
@@ -328,6 +328,7 @@ test('each kind has the controls of its own list', () => {
   assert.match(row('film:film-1'), /More actions for Paper Lanterns/)
   assert.match(row('track:track-1'), /aria-label="Play Paper Boats/)
   assert.match(row('track:track-1'), /More actions for Paper Boats/)
+  assert.match(row('track:track-1'), /Select row 1, Paper Boats/)
 })
 
 test('the empty field lists Recently opened with each kind named, and nothing when there is none', () => {
@@ -336,6 +337,10 @@ test('the empty field lists Recently opened with each kind named, and nothing wh
   assert.match(html, /class="ds-row-by">Film · Hiro Tanabe · 2018</)
   assert.match(html, /class="ds-row-by">Album · Odile Varga · 2016</)
   assert.doesNotMatch(html, /aria-selected/)
+  assert.match(
+    results({ text: '', recent: [film, track] }),
+    /Select row 1, Paper Boats/,
+  )
   assert.equal(results({ text: '', recent: [] }), '')
 })
 
@@ -728,7 +733,7 @@ test('Show all appears above six Spotify results and lists them all', () => {
 test('the arrow keys move on from the library rows into the Spotify rows', () => {
   const html = results({ providers: [spotifyView()], highlighted: 7 })
   const section = spotifySection(html)
-  assert.match(html, /class="ds-row" id="row-5"/)
+  assert.match(html, /class="ds-row" data-action="" id="row-5"/)
   assert.match(section, /class="ds-row" id="row-6"/)
   assert.match(section, /class="ds-row" aria-selected="true" id="row-7"/)
   assert.match(section, /class="ds-row" id="row-9"/)

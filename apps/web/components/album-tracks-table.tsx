@@ -36,17 +36,14 @@ import { DetailLink } from './detail-link'
 import { TrackArtistLinks } from './creator-links'
 import { TrackRowPlay, useTrackPlayback } from './detail-play'
 import { libraryItemMore } from './item-more'
-import {
-  RowSelectAll,
-  RowSelectRow,
-  rowSelectionWidth,
-  useRowSelection,
-  type RowSelection,
-} from './merge-bar'
+import { BrowseSelectVisible } from './browse-selection'
+import { rowSelectionWidth } from './merge-bar'
+import { TrackSelectionBar, SelectableTrackRow } from './track-merge-bar'
+import { useLocalTrackSelection } from '@/hooks/useTrackSelection'
 import { useConfig } from './providers'
 import { trackEntryValue, type TrackEntryColumn } from './track-entries-table'
 import { TrackSpotifyMatchAction } from './track-spotify-match-action'
-import { TrackMergeBar } from './track-merge-bar'
+import type { LocalTracks } from './track-merge-bar'
 
 type TrackEntry = Extract<PlaylistEntry, { kind: 'track' }>
 type Column = {
@@ -91,23 +88,22 @@ function AlbumTrackRow({
   entry,
   columns,
   source,
-  selection,
+  tracks,
 }: {
   entry: TrackEntry
   columns: readonly Column[]
   source: () => PlaybackSource
-  selection: RowSelection
+  tracks: LocalTracks
 }) {
   const { track } = entry
   const playback = useTrackPlayback(track)
   return (
-    <TableRow
-      data-state={playback.playing ? 'playing' : undefined}
-      selected={selection.has(track.id)}
+    <SelectableTrackRow
+      tracks={tracks}
+      id={track.id}
+      title={track.title}
+      playing={playback.playing}
     >
-      <TableCell>
-        <RowSelectRow selection={selection} id={track.id} title={track.title} />
-      </TableCell>
       {columns.map((column) => (
         <TableCell
           key={column.key}
@@ -142,7 +138,7 @@ function AlbumTrackRow({
           )}
         </TableCell>
       ))}
-    </TableRow>
+    </SelectableTrackRow>
   )
 }
 
@@ -153,18 +149,15 @@ function AlbumTrackRow({
 function UnlistedNameRow({
   name,
   columns,
-  selection,
+  tracks,
 }: {
   name: AlbumUnlistedName
   columns: readonly Column[]
-  selection: RowSelection
+  tracks: LocalTracks
 }) {
   const title = `${name.trackName} by ${name.artistName}`
   return (
-    <TableRow selected={selection.has(name.trackId)}>
-      <TableCell>
-        <RowSelectRow selection={selection} id={name.trackId} title={title} />
-      </TableCell>
+    <SelectableTrackRow tracks={tracks} id={name.trackId} title={title}>
       {columns.map((column) => (
         <TableCell key={column.key} align={column.end ? 'end' : undefined}>
           {column.key === 'title' ? (
@@ -187,7 +180,7 @@ function UnlistedNameRow({
           ) : null}
         </TableCell>
       ))}
-    </TableRow>
+    </SelectableTrackRow>
   )
 }
 
@@ -196,7 +189,7 @@ function UnlistedNameRow({
  * duration and scrobbles, plus Artists on a compilation. Sorting stays in the
  * detail URL so a playback source returns to the same order. Once the whole
  * list shows, the names scrobbled under the album that are not on its track
- * list follow under a group row. Rows are selected to merge them.
+ * list follow under a group row. Rows act on their catalog tracks.
  */
 export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
   const { apiBaseUrl } = useConfig()
@@ -249,13 +242,13 @@ export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
   })
   const loose =
     shown.length === ordered.length ? (unlisted.data?.names ?? []) : []
-  const rowIds = [
-    ...new Set([
-      ...shown.map((entry) => entry.track.id),
+  const tracks = useLocalTrackSelection(
+    JSON.stringify([album.id, view.sortBy, view.direction]),
+    [
+      ...shown.map(({ track }) => track.id),
       ...loose.map((name) => name.trackId),
-    ]),
-  ]
-  const selection = useRowSelection(rowIds)
+    ],
+  )
   const colSpan = columns.length + 1
 
   function viewParams(next: Partial<typeof view>) {
@@ -278,12 +271,8 @@ export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
         {layout.colgroup}
         <TableHeader>
           <TableRow>
-            <TableHead>
-              <RowSelectAll
-                selection={selection}
-                label="Select album tracks"
-                disabled={!rowIds.length}
-              />
+            <TableHead sticky={0}>
+              <BrowseSelectVisible selection={tracks.selection} />
             </TableHead>
             {columns.map((column) => {
               const active = view.sortBy === column.key
@@ -323,7 +312,7 @@ export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
               key={`${entry.position}:${entry.track.id}`}
               entry={entry}
               columns={columns}
-              selection={selection}
+              tracks={tracks}
               source={() =>
                 createAlbumPlaybackSource(
                   album,
@@ -345,12 +334,12 @@ export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
               key={JSON.stringify([name.artistKey, name.trackKey])}
               name={name}
               columns={columns}
-              selection={selection}
+              tracks={tracks}
             />
           ))}
         </TableBody>
       </Table>
-      <TrackMergeBar selection={selection} total={rowIds.length} />
+      <TrackSelectionBar selection={tracks.selection} />
       {ordered.length > previewLimit && (
         <div>
           <Button

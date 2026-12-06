@@ -20,6 +20,7 @@ import {
   browsePageSize,
   browseRequestSignal,
   browseWindow,
+  virtualPageOptions,
 } from '@/utils/virtual-browse'
 import { clientQueryDefaults } from '@/utils/query-cache'
 import { fitDetailList } from '@/utils/detail-list-space'
@@ -197,6 +198,16 @@ export function useVirtualTable<Page extends VirtualPageData>({
   return {
     ...viewport,
     ...window,
+    /** Use the table's validated loader and cache for selections spanning unloaded pages. */
+    async readPage(page: number) {
+      return client.fetchQuery(
+        virtualPageOptions(request.queryKey, page, (number, signal) =>
+          request.loadPage(number, pageSize, signal),
+        ),
+      )
+    },
+    pageSize,
+    identity,
     get loadedSlots() {
       const loaded: { index: number; item: Page['items'][number] }[] = []
       for (const [key, data] of client.getQueriesData<Page>({

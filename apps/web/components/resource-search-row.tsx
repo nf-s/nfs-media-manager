@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { trackListSelection, type LocalTracks } from './track-merge-bar'
 import type { ResourceSearchResult } from '@repo/schemas/resource-search'
 import type {
   AlbumSource,
@@ -204,12 +205,14 @@ export function SearchResultRow({
   id,
   kind = false,
   selected = false,
+  tracks,
 }: {
   result: ResourceSearchResult
   id?: string
   /** Name the kind on the second line, as Recently opened does. */
   kind?: boolean
   selected?: boolean
+  tracks?: LocalTracks
 }) {
   const catalogKind = searchResultCatalogKind(result)
   const receipt = useLibraryAddition(
@@ -221,7 +224,9 @@ export function SearchResultRow({
     <ListRow
       id={id}
       data-search-result={searchResultKey(result)}
-      selected={selected}
+      {...(tracks
+        ? trackListSelection(tracks, result, selected)
+        : { selected })}
       thumb={<ResultThumb result={result} />}
       title={<ResultTitle result={result} />}
       by={searchResultLine(result, { kind, inLibrary })}

@@ -1,5 +1,15 @@
 'use client'
 
+import {
+  BrowseSelectAllMatching,
+  BrowseSelectRow,
+  BrowseSelectVisible,
+  browseSelectableRow,
+} from './browse-selection'
+import { rowSelectionWidth } from './merge-bar'
+import { PlaylistTrackFrame } from './track-merge-bar'
+import { usePlaylistTrackSelection } from '@/hooks/useTrackSelection'
+
 import Link from 'next/link'
 import { useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -247,11 +257,6 @@ export function LibraryPlaylistView({
   retry?: () => Promise<unknown>
   onDeleted?: () => void
 }) {
-  const itemsTitle = libraryItemsTitle(playlist.library)
-  const browseTitle =
-    playlist.library === 'subscriptions'
-      ? subscriptionLibraryPages.subscriptions.name
-      : itemsTitle
   return (
     <article className="dtl-detail">
       {stale && <CreatorDetailState stale retry={retry} subject="playlist" />}
@@ -260,30 +265,7 @@ export function LibraryPlaylistView({
         // A new count, as after Undo, starts the button afresh.
         <RepeatsNotice key={playlist.updatedAt} playlist={playlist} />
       )}
-      <Section
-        title={itemsTitle}
-        aside={
-          playlist.entryCount ? (
-            <Button asChild size="xs" variant="link">
-              <Link
-                href={libraryPlaylistFilterHref(playlist.library, playlist.id)}
-                prefetch={false}
-              >
-                {`Show in ${browseTitle}`}
-              </Link>
-            </Button>
-          ) : undefined
-        }
-        flush
-      >
-        {playlist.entryCount ? (
-          <LibraryPlaylistEntries playlist={playlist} />
-        ) : (
-          <State size="sm" title="Empty playlist">
-            {`Add ${libraryPlaylistNouns[playlist.library].other} from Browse.`}
-          </State>
-        )}
-      </Section>
+      <LibraryPlaylistEntries playlist={playlist} />
     </article>
   )
 }
@@ -445,7 +427,8 @@ function LibraryPlaylistEntries({ playlist }: { playlist: Playlist }) {
       playlist.updatedAt,
     ],
     pageSize: ENTRY_PAGE_SIZE,
-    fitDetail: true,
+    enabled: total > 0,
+    fitDetail: playlist.library !== 'tracks',
     loadPage: async (page, size, signal) => {
       const result = await fetchLibraryPlaylistEntries(
         apiBaseUrl,
@@ -465,97 +448,162 @@ function LibraryPlaylistEntries({ playlist }: { playlist: Playlist }) {
     `library-playlist-${playlist.library}`,
     entryColumns,
   )
-  const layout = widths.layout(entryColumns.map((column) => column.key))
+  const tracks = playlist.library === 'tracks'
+  const selection = usePlaylistTrackSelection(
+    entries,
+    (entry) => (entry.library === 'tracks' ? entry.item.id : null),
+    playlist.id,
+  )
+  const colSpan = entryColumns.length + Number(tracks)
+  const layout = widths.layout([
+    ...(tracks ? [rowSelectionWidth] : []),
+    ...entryColumns.map((column) => column.key),
+  ])
+  const itemsTitle = libraryItemsTitle(playlist.library)
+  const browseTitle =
+    playlist.library === 'subscriptions'
+      ? subscriptionLibraryPages.subscriptions.name
+      : itemsTitle
   return (
-    <>
-      {entries.isError && (
-        <Notice
-          tone="danger"
-          action={
-            <ReadButton size="xs" read={entries.retry}>
-              Retry
-            </ReadButton>
-          }
-        >
-          {`Could not load ${libraryPlaylistNouns[playlist.library].other}.`}
-        </Notice>
+    <Section
+      title={itemsTitle}
+      aside={
+        playlist.entryCount ? (
+          <>
+            {tracks && <BrowseSelectAllMatching selection={selection} />}
+            <Button asChild size="xs" variant="link">
+              <Link
+                href={libraryPlaylistFilterHref(playlist.library, playlist.id)}
+                prefetch={false}
+              >
+                {`Show in ${browseTitle}`}
+              </Link>
+            </Button>
+          </>
+        ) : undefined
+      }
+      flush
+    >
+      {playlist.entryCount ? (
+        <>
+          {entries.isError && (
+            <Notice
+              tone="danger"
+              action={
+                <ReadButton size="xs" read={entries.retry}>
+                  Retry
+                </ReadButton>
+              }
+            >
+              {`Could not load ${libraryPlaylistNouns[playlist.library].other}.`}
+            </Notice>
+          )}
+          <PlaylistTrackFrame selection={tracks ? selection : undefined}>
+            <SecondaryTableScroll
+              ref={entries.scroller}
+              onScroll={entries.onScroll}
+              className={tracks ? 'dtl-browse-entries' : 'dtl-entries'}
+              role="region"
+              aria-label={label}
+              data-inspector-scroll=""
+              aria-busy={entries.isFetching}
+            >
+              <table
+                className="ds-table"
+                aria-label={label}
+                aria-rowcount={total + 1}
+                {...layout.table}
+              >
+                {layout.colgroup}
+                <TableHeader>
+                  <TableRow>
+                    {tracks && (
+                      <TableHead sticky={0}>
+                        <BrowseSelectVisible selection={selection} />
+                      </TableHead>
+                    )}
+                    <TableHead align="end" resizer={widths.resizer('position')}>
+                      <span aria-hidden="true">#</span>
+                      <span className="sr-only">Position</span>
+                    </TableHead>
+                    <TableHead resizer={widths.resizer('title')}>
+                      Title
+                    </TableHead>
+                    <TableHead resizer={widths.resizer('creator')}>
+                      {libraryCreatorLabels[playlist.library]}
+                    </TableHead>
+                    <TableHead resizer={widths.resizer('added')}>
+                      Added to playlist
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {entries.hasTotal && entries.total === 0 && (
+                    <TableState colSpan={colSpan}>
+                      {`No ${libraryPlaylistNouns[playlist.library].other}.`}
+                    </TableState>
+                  )}
+                  <SecondaryVirtualRows
+                    window={entries}
+                    colSpan={colSpan}
+                    renderRow={(entry, index) => (
+                      <TableRow
+                        key={entry.id}
+                        {...(tracks &&
+                          browseSelectableRow(selection, index, entry.item.id))}
+                        selected={tracks && selection.has(index, entry.item.id)}
+                        aria-rowindex={index + 2}
+                        style={{ height: entries.rowHeight }}
+                      >
+                        {tracks && (
+                          <TableCell sticky={0}>
+                            <BrowseSelectRow
+                              selection={selection}
+                              index={index}
+                              id={entry.item.id}
+                              title={entry.item.title}
+                            />
+                          </TableCell>
+                        )}
+                        <TableCell align="end" className="ds-muted">
+                          {formatCount(entry.position)}
+                        </TableCell>
+                        <TableCell>
+                          <EntryTitle
+                            playlist={playlist}
+                            entry={entry}
+                            index={index}
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <SecondaryCell
+                            text={entryCreator(entry) || undefined}
+                          >
+                            {entryCreator(entry) || EMPTY_VALUE}
+                          </SecondaryCell>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          <time
+                            dateTime={entry.addedAt}
+                            title={formatDateTime(entry.addedAt)}
+                          >
+                            {formatDate(entry.addedAt)}
+                          </time>
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  />
+                </TableBody>
+              </table>
+            </SecondaryTableScroll>
+          </PlaylistTrackFrame>
+        </>
+      ) : (
+        <State size="sm" title="Empty playlist">
+          {`Add ${libraryPlaylistNouns[playlist.library].other} from Browse.`}
+        </State>
       )}
-      <SecondaryTableScroll
-        ref={entries.scroller}
-        onScroll={entries.onScroll}
-        className="dtl-entries"
-        role="region"
-        aria-label={label}
-        data-inspector-scroll=""
-        aria-busy={entries.isFetching}
-      >
-        <table
-          className="ds-table"
-          aria-label={label}
-          aria-rowcount={total + 1}
-          {...layout.table}
-        >
-          {layout.colgroup}
-          <TableHeader>
-            <TableRow>
-              <TableHead align="end" resizer={widths.resizer('position')}>
-                <span aria-hidden="true">#</span>
-                <span className="sr-only">Position</span>
-              </TableHead>
-              <TableHead resizer={widths.resizer('title')}>Title</TableHead>
-              <TableHead resizer={widths.resizer('creator')}>
-                {libraryCreatorLabels[playlist.library]}
-              </TableHead>
-              <TableHead resizer={widths.resizer('added')}>
-                Added to playlist
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {entries.hasTotal && entries.total === 0 && (
-              <TableState colSpan={entryColumns.length}>
-                {`No ${libraryPlaylistNouns[playlist.library].other}.`}
-              </TableState>
-            )}
-            <SecondaryVirtualRows
-              window={entries}
-              colSpan={entryColumns.length}
-              renderRow={(entry, index) => (
-                <TableRow
-                  key={entry.id}
-                  aria-rowindex={index + 2}
-                  style={{ height: entries.rowHeight }}
-                >
-                  <TableCell align="end" className="ds-muted">
-                    {formatCount(entry.position)}
-                  </TableCell>
-                  <TableCell>
-                    <EntryTitle
-                      playlist={playlist}
-                      entry={entry}
-                      index={index}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <SecondaryCell text={entryCreator(entry) || undefined}>
-                      {entryCreator(entry) || EMPTY_VALUE}
-                    </SecondaryCell>
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap">
-                    <time
-                      dateTime={entry.addedAt}
-                      title={formatDateTime(entry.addedAt)}
-                    >
-                      {formatDate(entry.addedAt)}
-                    </time>
-                  </TableCell>
-                </TableRow>
-              )}
-            />
-          </TableBody>
-        </table>
-      </SecondaryTableScroll>
-    </>
+    </Section>
   )
 }
 

@@ -1,5 +1,14 @@
 'use client'
 
+import { PlaylistTrackFrame } from './track-merge-bar'
+import type { BrowseSelection } from '@/hooks/useBrowseSelection'
+import {
+  BrowseSelectRow,
+  BrowseSelectVisible,
+  BrowseSelectAllMatching,
+  browseSelectableRow,
+} from './browse-selection'
+import { rowSelectionWidth } from './merge-bar'
 import type { ReactNode } from 'react'
 import type { EntryGap } from '@repo/schemas/coverage'
 import {
@@ -143,8 +152,6 @@ const entryTables = {
     ),
   },
 }
-/** Width of the row selection column in a list of entries with gaps. */
-const selectionWidth = 36
 /** Room for two gap pills and the count of the rest. */
 const gapsWidth = 220
 
@@ -371,15 +378,22 @@ function EntryRow({
   entry,
   index,
   selected,
+  selection,
   children,
 }: {
   entry: PlaylistEntry
   index: number
   selected?: boolean
+  selection?: BrowseSelection
   children: ReactNode
 }) {
   return entry.kind === 'track' ? (
-    <TrackEntryRow entry={entry} index={index} selected={selected}>
+    <TrackEntryRow
+      selection={selection}
+      entry={entry}
+      index={index}
+      selected={selected}
+    >
       {children}
     </TrackEntryRow>
   ) : (
@@ -393,18 +407,21 @@ function TrackEntryRow({
   entry,
   index,
   selected,
+  selection,
   children,
 }: {
   entry: Extract<PlaylistEntry, { kind: 'track' }>
   index: number
   selected?: boolean
+  selection?: BrowseSelection
   children: ReactNode
 }) {
   const playback = useTrackPlayback(entry.track)
   return (
     <TableRow
       aria-rowindex={index + 2}
-      selected={selected}
+      selected={selected || selection?.has(index, entry.track.id)}
+      {...(selection && browseSelectableRow(selection, index, entry.track.id))}
       data-state={playback.playing ? 'playing' : undefined}
     >
       {children}
@@ -430,6 +447,7 @@ export function TrackEntriesTable({
   source,
   fallbackArtworkUrl,
   kindFilter,
+  selection,
   gaps,
 }: {
   playlistId: string
@@ -450,10 +468,8 @@ export function TrackEntriesTable({
   source?: (row: IndexedTrackEntry) => PlaybackSource
   fallbackArtworkUrl?: string | null
   kindFilter?: { value: EntryKind[]; onChange: (kinds: EntryKind[]) => void }
-  /**
-   * Adds row selection and the gap column; the list holds only entries with
-   * gaps. The caller fixes the view to the table, the only view with selection.
-   */
+  selection?: BrowseSelection
+  /** The metadata gap review selects entries, including album-only rows. */
   gaps?: TrackEntryGaps
 }) {
   const groupedAlbums = scope === 'playlist-albums'
@@ -463,7 +479,8 @@ export function TrackEntriesTable({
   const columns = useTableColumns(config.key, available)
   const visible = available.filter(({ key }) => columns.visible(key))
   const numeric = ['position', 'duration', 'scrobbles']
-  const scrollClassName = 'dtl-entries'
+  const scrollClassName =
+    selection && !gaps ? 'dtl-browse-entries' : 'dtl-entries'
   const typeFilter = kindFilter && {
     label: 'Type',
     options: [
@@ -475,15 +492,18 @@ export function TrackEntriesTable({
   const columnOptions = view === 'table' ? columns.options : null
   // The window's geometry reads the same stored density (`useVirtualTable`).
   const [density, setDensity] = useNestedGridDensity('album')
-  const colSpan = columns.count + (gaps ? 2 : 0)
+  const colSpan = columns.count + (gaps ? 2 : selection ? 1 : 0)
   const layout = columns.layout([
-    ...(gaps ? [selectionWidth] : []),
+    ...(gaps || selection ? [rowSelectionWidth] : []),
     ...visible.map(({ key }) => key),
     ...(gaps ? [gapsWidth] : []),
   ])
   return (
     <>
       <BrowseToolbar
+        countAction={
+          selection && <BrowseSelectAllMatching selection={selection} />
+        }
         search={
           <Input
             type="search"
@@ -542,117 +562,138 @@ export function TrackEntriesTable({
           )}
         />
       ) : (
-        <SecondaryTableScroll
-          ref={window.scroller}
-          onScroll={window.onScroll}
-          className={scrollClassName}
-          role="region"
-          aria-label={config.table}
-          aria-busy={pending}
-          data-inspector-scroll=""
-        >
-          <table
-            className="ds-table"
+        <PlaylistTrackFrame selection={gaps ? undefined : selection}>
+          <SecondaryTableScroll
+            ref={window.scroller}
+            onScroll={window.onScroll}
+            className={scrollClassName}
+            role="region"
             aria-label={config.table}
-            aria-rowcount={pending ? undefined : window.total + 1}
-            {...layout.table}
+            aria-busy={pending}
+            data-inspector-scroll=""
           >
-            {layout.colgroup}
-            <TableHeader>
-              <TableRow>
-                {gaps && (
-                  <TableHead>
-                    <span className="sr-only">Select</span>
-                  </TableHead>
+            <table
+              className="ds-table"
+              aria-label={config.table}
+              aria-rowcount={pending ? undefined : window.total + 1}
+              {...layout.table}
+            >
+              {layout.colgroup}
+              <TableHeader>
+                <TableRow>
+                  {selection && (
+                    <TableHead sticky={0}>
+                      <BrowseSelectVisible selection={selection} />
+                    </TableHead>
+                  )}
+                  {gaps && !selection && (
+                    <TableHead>
+                      <span className="sr-only">Select</span>
+                    </TableHead>
+                  )}
+                  {visible.map(({ key, label }) => (
+                    <SecondaryTableHead
+                      key={key}
+                      sortKey={key}
+                      label={label}
+                      sortBy={sortBy}
+                      direction={direction}
+                      onSort={(key) =>
+                        onSort(
+                          key,
+                          key === sortBy && direction === 'asc'
+                            ? 'desc'
+                            : 'asc',
+                        )
+                      }
+                      align={numeric.includes(key) ? 'end' : undefined}
+                      filter={
+                        key === 'kind' &&
+                        typeFilter && <SecondaryColumnFilter {...typeFilter} />
+                      }
+                      resizer={columns.resizer(key)}
+                    />
+                  ))}
+                  {gaps && <TableHead>{gaps.label}</TableHead>}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {!window.total && !pending && !error && (
+                  <TableState colSpan={colSpan}>{empty}</TableState>
                 )}
-                {visible.map(({ key, label }) => (
-                  <SecondaryTableHead
-                    key={key}
-                    sortKey={key}
-                    label={label}
-                    sortBy={sortBy}
-                    direction={direction}
-                    onSort={(key) =>
-                      onSort(
-                        key,
-                        key === sortBy && direction === 'asc' ? 'desc' : 'asc',
-                      )
-                    }
-                    align={numeric.includes(key) ? 'end' : undefined}
-                    filter={
-                      key === 'kind' &&
-                      typeFilter && <SecondaryColumnFilter {...typeFilter} />
-                    }
-                    resizer={columns.resizer(key)}
-                  />
-                ))}
-                {gaps && <TableHead>{gaps.label}</TableHead>}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {!window.total && !pending && !error && (
-                <TableState colSpan={colSpan}>{empty}</TableState>
-              )}
-              <SecondaryVirtualRows
-                window={window}
-                colSpan={colSpan}
-                renderRow={(row, index) =>
-                  row ? (
-                    <EntryRow
-                      key={row.key}
-                      entry={row.entry}
-                      index={index}
-                      selected={gaps?.selected.has(row.key)}
-                    >
-                      {gaps && (
-                        <TableCell>
-                          <input
-                            type="checkbox"
-                            className="ds-check"
-                            aria-label={`Select ${entryTitle(row.entry)}`}
-                            checked={gaps.selected.has(row.key)}
-                            onChange={(event) =>
-                              gaps.onSelect(row, event.target.checked)
+                <SecondaryVirtualRows
+                  window={window}
+                  colSpan={colSpan}
+                  renderRow={(row, index) =>
+                    row ? (
+                      <EntryRow
+                        key={row.key}
+                        entry={row.entry}
+                        index={index}
+                        selection={selection}
+                        selected={gaps?.selected.has(row.key)}
+                      >
+                        {(selection || gaps) && (
+                          <TableCell sticky={selection ? 0 : undefined}>
+                            {selection && row.entry.kind === 'track' ? (
+                              <BrowseSelectRow
+                                selection={selection}
+                                index={index}
+                                id={row.entry.track.id}
+                                title={row.entry.track.title}
+                              />
+                            ) : (
+                              gaps && (
+                                <input
+                                  type="checkbox"
+                                  className="ds-check"
+                                  aria-label={`Select ${entryTitle(row.entry)}`}
+                                  checked={gaps.selected.has(row.key)}
+                                  onChange={(event) =>
+                                    gaps.onSelect(row, event.target.checked)
+                                  }
+                                />
+                              )
+                            )}
+                          </TableCell>
+                        )}
+                        {visible.map(({ key }) => (
+                          <TableCell
+                            key={key}
+                            align={numeric.includes(key) ? 'end' : undefined}
+                            className={
+                              key === 'position' ? 'ds-muted' : undefined
                             }
-                          />
-                        </TableCell>
-                      )}
-                      {visible.map(({ key }) => (
-                        <TableCell
-                          key={key}
-                          align={numeric.includes(key) ? 'end' : undefined}
-                          className={
-                            key === 'position' ? 'ds-muted' : undefined
-                          }
-                        >
-                          <TrackEntryCell
-                            imported={imported}
-                            column={key}
-                            entry={row.entry}
-                            groupedAlbums={groupedAlbums}
-                            source={source ? () => source(row) : undefined}
-                          />
-                        </TableCell>
-                      ))}
-                      {gaps && (
-                        <TableCell>
-                          <GapPills gaps={row.gaps ?? []} />
-                        </TableCell>
-                      )}
-                    </EntryRow>
-                  ) : (
-                    <tr aria-hidden="true">
-                      <td
-                        colSpan={colSpan}
-                        style={{ height: window.rowHeight, padding: 0 }}
-                      />
-                    </tr>
-                  )
-                }
-              />
-            </TableBody>
-          </table>
-        </SecondaryTableScroll>
+                          >
+                            <TrackEntryCell
+                              imported={imported}
+                              column={key}
+                              entry={row.entry}
+                              groupedAlbums={groupedAlbums}
+                              source={source ? () => source(row) : undefined}
+                            />
+                          </TableCell>
+                        ))}
+                        {gaps && (
+                          <TableCell>
+                            <GapPills gaps={row.gaps ?? []} />
+                          </TableCell>
+                        )}
+                      </EntryRow>
+                    ) : (
+                      <tr aria-hidden="true">
+                        <td
+                          colSpan={colSpan}
+                          style={{ height: window.rowHeight, padding: 0 }}
+                        />
+                      </tr>
+                    )
+                  }
+                />
+              </TableBody>
+            </table>
+          </SecondaryTableScroll>
+        </PlaylistTrackFrame>
       )}
     </>
   )

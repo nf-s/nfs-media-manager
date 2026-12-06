@@ -135,7 +135,7 @@ import {
   useRowSelection,
   type RowSelection,
 } from './merge-bar'
-import { TrackMergeBar } from './track-merge-bar'
+import { CheckedTrackActions } from './track-merge-bar'
 import {
   TidalTrackMatchCell,
   TidalTrackMatchReviewDialog,
@@ -585,15 +585,12 @@ function MatchTrackMerge({
 export function TrackMatchesBar({
   actions,
   selection,
-  total,
 }: {
   actions: Pick<
     TrackDuplicateActions,
     'change' | 'error' | 'progress' | 'setChange' | 'setError' | 'dismiss'
   >
   selection: RowSelection
-  /** How many tracks the table lists. */
-  total?: number
 }) {
   const { change, error, progress, dismiss } = actions
   const selecting = selection.count > 0
@@ -603,7 +600,9 @@ export function TrackMatchesBar({
   }, [selecting, finished, dismiss])
   // Groups still being merged are reported too, before the first one finishes.
   if (selecting || (!finished && progress === null))
-    return <TrackMergeBar selection={selection} total={total} />
+    return (
+      <CheckedTrackActions ids={selection.ids} onSelect={selection.replace} />
+    )
   return <TrackDuplicateResultBar actions={actions} />
 }
 
@@ -1314,11 +1313,7 @@ export default function MatchDiagnosticsWorkspace({
         </table>
       </SecondaryTableScroll>
       {tracks && (
-        <TrackMatchesBar
-          actions={duplicateActions}
-          selection={selection}
-          total={query.hasTotal ? query.total : undefined}
-        />
+        <TrackMatchesBar actions={duplicateActions} selection={selection} />
       )}
       {duplicateActions.dialog}
       {tidalReview && (

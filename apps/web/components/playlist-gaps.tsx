@@ -1,6 +1,8 @@
 'use client'
 
 import { useState } from 'react'
+import type { BrowseSelection } from '@/hooks/useBrowseSelection'
+import { TrackSelectionBar } from './track-merge-bar'
 import { X } from 'lucide-react'
 import { ResultSegmented } from './result-feedback'
 import { Select } from '@repo/ui/components/ds/toolbar'
@@ -90,11 +92,13 @@ export function GapSelection({
   filter,
   rows,
   onClear,
+  tracks,
 }: {
   playlistId: string
   filter: GapFilter
   rows: readonly IndexedTrackEntry[]
   onClear: () => void
+  tracks?: BrowseSelection
 }) {
   const coverage = useCoverage('playlist', playlistId)
   const state = useCoverageQueue(
@@ -125,73 +129,96 @@ export function GapSelection({
   const provider = active && providerOf(active.provider)
   const reason = provider?.unavailableReason
   const feedback = active && state.feedbackFor(active.provider, filter.gap)
+  const trackActions =
+    tracks && (tracks.count > 0 || tracks.receipt) && !state.queue.isPending
+  const controls = (
+    <>
+      {active && gaps.length === 1 && (
+        <span className="ds-muted">
+          {filter.gap === 'missing'
+            ? `Missing ${active.displayName} metadata`
+            : `Stale ${active.displayName} metadata`}
+        </span>
+      )}
+      <span className="ds-actions ds-toolbar-end">
+        {active && gaps.length > 1 && (
+          <Select
+            aria-label="Provider"
+            value={active.provider}
+            disabled={state.queue.isPending}
+            onChange={(event) => {
+              setChosen(event.target.value)
+              state.cancel()
+            }}
+          >
+            {gaps.map((gap) => (
+              <option key={gap.provider} value={gap.provider}>
+                {gap.displayName} ·{' '}
+                {formatItemCount(gap.albumIds.length, {
+                  one: 'album',
+                  other: 'albums',
+                })}
+              </option>
+            ))}
+          </Select>
+        )}
+        {active && (
+          <Button
+            variant="primary"
+            disabled={!provider || Boolean(reason) || state.queue.isPending}
+            feedback={feedback}
+            title={reason ? coverageUnavailableLabels[reason] : undefined}
+            onClick={() =>
+              provider &&
+              state.open({
+                provider,
+                gap: filter.gap,
+                ids: selectionQueueIds(active),
+                count: active.albumIds.length,
+              })
+            }
+          >
+            {gaps.length > 1
+              ? gapVerbs[filter.gap]
+              : gapActionLabel(filter.gap, active.displayName)}
+          </Button>
+        )}
+        {!trackActions && (
+          <Button
+            icon
+            aria-label="Clear selection"
+            disabled={state.queue.isPending}
+            onClick={() => {
+              state.cancel()
+              onClear()
+            }}
+          >
+            <X className="ds-i" aria-hidden="true" />
+          </Button>
+        )}
+      </span>
+    </>
+  )
   return (
     <>
-      {rows.length > 0 && (
-        <SecondaryTableSelectionBar selectedCount={rows.length}>
-          {active && gaps.length === 1 && (
-            <span className="ds-muted">
-              {filter.gap === 'missing'
-                ? `Missing ${active.displayName} metadata`
-                : `Stale ${active.displayName} metadata`}
-            </span>
-          )}
-          <span className="ds-actions ds-toolbar-end">
-            {active && gaps.length > 1 && (
-              <Select
-                aria-label="Provider"
-                value={active.provider}
-                disabled={state.queue.isPending}
-                onChange={(event) => {
-                  setChosen(event.target.value)
-                  state.cancel()
-                }}
-              >
-                {gaps.map((gap) => (
-                  <option key={gap.provider} value={gap.provider}>
-                    {gap.displayName} ·{' '}
-                    {formatItemCount(gap.albumIds.length, {
-                      one: 'album',
-                      other: 'albums',
-                    })}
-                  </option>
-                ))}
-              </Select>
-            )}
-            {active && (
-              <Button
-                variant="primary"
-                disabled={!provider || Boolean(reason) || state.queue.isPending}
-                feedback={feedback}
-                title={reason ? coverageUnavailableLabels[reason] : undefined}
-                onClick={() =>
-                  provider &&
-                  state.open({
-                    provider,
-                    gap: filter.gap,
-                    ids: selectionQueueIds(active),
-                    count: active.albumIds.length,
-                  })
-                }
-              >
-                {gaps.length > 1
-                  ? gapVerbs[filter.gap]
-                  : gapActionLabel(filter.gap, active.displayName)}
-              </Button>
-            )}
-            <Button
-              icon
-              aria-label="Clear selection"
-              disabled={state.queue.isPending}
-              onClick={() => {
-                state.cancel()
-                onClear()
-              }}
-            >
-              <X className="ds-i" aria-hidden="true" />
-            </Button>
-          </span>
-        </SecondaryTableSelectionBar>
+      {trackActions && tracks ? (
+        <TrackSelectionBar
+          selection={{
+            ...tracks,
+            clear: () => {
+              state.cancel()
+              onClear()
+            },
+          }}
+        >
+          {tracks.positionsResolved && controls}
+        </TrackSelectionBar>
+      ) : (
+        rows.length > 0 && (
+          <SecondaryTableSelectionBar selectedCount={rows.length}>
+            {controls}
+          </SecondaryTableSelectionBar>
+        )
       )}
       <CoverageQueueStatus
         state={state}

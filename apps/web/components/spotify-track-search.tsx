@@ -1,5 +1,7 @@
 'use client'
 
+import { CheckedTrackActions } from './track-merge-bar'
+
 import { ReadButton } from '@/components/read-button'
 import Link from 'next/link'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
@@ -363,94 +365,98 @@ export function SpotifyTrackSearchSelectionBar({
             label: `${formatCount(queue.data.queued)} queued · ${formatCount(queue.data.skipped)} skipped`,
           })
         : undefined
-  if (
-    !selectedIds.length &&
-    !queue.isPending &&
-    !queue.isError &&
-    !queue.data &&
-    !otherStatus
-  )
-    return null
-  return (
-    <SecondaryTableSelectionBar
-      selectedCount={selectedIds.length}
-      total={total}
-      hideWhenEmpty
-    >
-      <div className="sec-selectbar-actions">
-        {search.marketField}
-        {search.failureMessage && (
-          <span role="alert">{search.failureMessage}</span>
-        )}
-        {queue.isError && !search.failureMessage && (
-          <span role="alert">
-            {errorMessage(
-              queue.error,
-              'Could not queue Spotify track searches.',
+  const controls = (
+    <div className="sec-selectbar-actions">
+      {search.marketField}
+      {search.failureMessage && (
+        <span role="alert">{search.failureMessage}</span>
+      )}
+      {queue.isError && !search.failureMessage && (
+        <span role="alert">
+          {errorMessage(queue.error, 'Could not queue Spotify track searches.')}
+        </span>
+      )}
+      {queue.data &&
+        ((!search.marketNeeded && !search.failureMessage) ||
+          queue.data.completed.length > 0) && (
+          <span>
+            {jobs &&
+              queue.data.skipped > 0 &&
+              `${formatCount(queue.data.skipped)} skipped · `}
+            {batchId && (queue.data.queued > 0 || queue.data.interrupted) && (
+              <Link
+                href={scopedHref(
+                  `/jobs?batchId=${encodeURIComponent(batchId)}`,
+                  'track',
+                )}
+              >
+                View search jobs
+              </Link>
             )}
+            {queue.data.warnings.map((warning) => (
+              <span key={warning} className="block">
+                {warning}
+              </span>
+            ))}
           </span>
         )}
-        {queue.data &&
-          ((!search.marketNeeded && !search.failureMessage) ||
-            queue.data.completed.length > 0) && (
-            <span>
-              {jobs &&
-                queue.data.skipped > 0 &&
-                `${formatCount(queue.data.skipped)} skipped · `}
-              {batchId && (queue.data.queued > 0 || queue.data.interrupted) && (
-                <Link
-                  href={scopedHref(
-                    `/jobs?batchId=${encodeURIComponent(batchId)}`,
-                    'track',
-                  )}
-                >
-                  View search jobs
-                </Link>
-              )}
-              {queue.data.warnings.map((warning) => (
-                <span key={warning} className="block">
-                  {warning}
-                </span>
-              ))}
-            </span>
+      {otherStatus}
+      {(selectedIds.length > 0 || queueFeedback || otherStatus) && (
+        <span className="ds-actions flex-wrap">
+          {(selectedIds.length > 0 || queueFeedback) && (
+            <ConfirmAction
+              variant="primary"
+              confirm={broad}
+              question={`Search Spotify for ${formatItemCount(selectedIds.length, TRACKS)}?`}
+              details="Each track uses one search job. Unique exact matches link automatically."
+              confirmLabel="Search Spotify tracks"
+              disabled={
+                !selectedIds.length ||
+                disabled ||
+                queue.isPending ||
+                search.invalidMarket
+              }
+              feedback={queueFeedback}
+              onConfirm={() => queue.mutate(selectedIds)}
+            >
+              Search Spotify tracks
+            </ConfirmAction>
           )}
-        {otherStatus}
-        {(selectedIds.length > 0 || queueFeedback || otherStatus) && (
-          <span className="ds-actions flex-wrap">
-            {selectedIds.length > 0 && (
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={queue.isPending}
-                onClick={() => onSelect([])}
-              >
-                Clear selection
-              </Button>
-            )}
-            {(selectedIds.length > 0 || queueFeedback) && (
-              <ConfirmAction
-                variant="primary"
-                confirm={broad}
-                question={`Search Spotify for ${formatItemCount(selectedIds.length, TRACKS)}?`}
-                details="Each track uses one search job. Unique exact matches link automatically."
-                confirmLabel="Search Spotify tracks"
-                disabled={
-                  !selectedIds.length ||
-                  disabled ||
-                  queue.isPending ||
-                  search.invalidMarket
-                }
-                feedback={queueFeedback}
-                onConfirm={() => queue.mutate(selectedIds)}
-              >
-                Search Spotify tracks
-              </ConfirmAction>
-            )}
-            {otherActions}
-          </span>
+          {otherActions}
+        </span>
+      )}
+    </div>
+  )
+  if (
+    queue.isPending ||
+    disabled ||
+    (!selectedIds.length && (queueFeedback || otherStatus))
+  ) {
+    if (!selectedIds.length && !queueFeedback && !otherStatus) return null
+    return (
+      <SecondaryTableSelectionBar
+        selectedCount={selectedIds.length}
+        total={total}
+        hideWhenEmpty
+      >
+        {controls}
+        {selectedIds.length > 0 && (
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={queue.isPending}
+            onClick={() => onSelect([])}
+          >
+            Clear selection
+          </Button>
         )}
-      </div>
-    </SecondaryTableSelectionBar>
+      </SecondaryTableSelectionBar>
+    )
+  }
+  return (
+    <CheckedTrackActions ids={selectedIds} onSelect={onSelect}>
+      {controls}
+    </CheckedTrackActions>
   )
 }
 

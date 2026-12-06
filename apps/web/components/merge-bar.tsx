@@ -1318,6 +1318,8 @@ function BrowseMergeReview({
     queryKey: ['browse-merge-review', instance, selection.identity],
     queryFn: async ({ signal }) => {
       const ids = await selection.resolve()
+      if (ids.length < 2)
+        throw new Error('Select at least two different records to merge.')
       const { items } = await fetchApiData(
         apiBaseUrl,
         '/api/v1/browse-selection/identities',

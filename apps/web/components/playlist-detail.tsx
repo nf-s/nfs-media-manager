@@ -52,6 +52,7 @@ import {
 } from '@repo/ui/lib/format'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
+import { usePlaylistTrackSelection } from '@/hooks/useTrackSelection'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { fetchApiData } from '@/utils/api'
 import { detailQuery, detailRequestSignal } from '@/utils/detail-request'
@@ -398,7 +399,16 @@ function PlaylistEntries({
   // Only the table can select rows, so Metadata gaps shows it without the
   // view switch; the owner's view returns when the filter is turned off.
   const shownView: BrowseView = filter ? 'table' : presentation
-  const selectionKey = JSON.stringify([id, contents, filter, q, kinds])
+  const selectionKey = JSON.stringify([
+    id,
+    contents,
+    filter,
+    q,
+    kinds,
+    sortBy,
+    direction,
+    playlist.importedAt,
+  ])
   const [selection, setSelection] = useState({
     key: '',
     rows: new Map<string, IndexedTrackEntry>(),
@@ -422,7 +432,7 @@ function PlaylistEntries({
         ],
     pageSize: ENTRY_PAGE_SIZE,
     presentation: { view: shownView, mediaType: 'album' },
-    fitDetail: true,
+    fitDetail: albums || Boolean(filter) || shownView !== 'table',
     loadPage: async (page, size, signal) => {
       if (filter) {
         const result = await fetchApiData(
@@ -459,6 +469,25 @@ function PlaylistEntries({
       }
     },
   })
+  const selectionTracks = usePlaylistTrackSelection(
+    entries,
+    ({ entry }) => (entry.kind === 'track' ? entry.track.id : null),
+    JSON.stringify([shownView, playlist.importedAt]),
+  )
+  const tracks =
+    !albums &&
+    shownView === 'table' &&
+    !(kinds.length === 1 && kinds[0] === 'album')
+      ? selectionTracks
+      : undefined
+  const gapTracks =
+    filter && tracks?.count && tracks.positionsResolved
+      ? entries.loadedSlots.flatMap(({ item, index }) =>
+          item.entry.kind === 'track' && tracks.has(index, item.entry.track.id)
+            ? [item]
+            : [],
+        )
+      : []
   const total = entries.total
   const albumCount = entries.firstPage?.albumCount
   const matching = q || kinds.length
@@ -539,6 +568,7 @@ function PlaylistEntries({
       >
         <TrackEntriesTable
           playlistId={id}
+          selection={tracks}
           scope={albums ? 'playlist-albums' : 'playlist'}
           window={{
             slots: playlistWindowSlots(entries.slots),
@@ -644,8 +674,12 @@ function PlaylistEntries({
             key={gapFilterValue(filter)}
             playlistId={id}
             filter={filter}
-            rows={[...selected.values()]}
-            onClear={() => setSelection({ key: selectionKey, rows: new Map() })}
+            tracks={tracks}
+            rows={[...selected.values(), ...gapTracks]}
+            onClear={() => {
+              tracks?.clear()
+              setSelection({ key: selectionKey, rows: new Map() })
+            }}
           />
         )}
       </Section>

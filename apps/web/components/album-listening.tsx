@@ -1,5 +1,9 @@
 'use client'
 
+import { BrowseSelectVisible } from './browse-selection'
+import { TrackSelectionBar, SelectableTrackRow } from './track-merge-bar'
+import { useLocalTrackSelection } from '@/hooks/useTrackSelection'
+
 import { ReadButton } from './read-button'
 import Link from 'next/link'
 import { useState } from 'react'
@@ -35,7 +39,7 @@ import {
 } from './lastfm-link-controls'
 import { errorMessage } from './lastfm-sync'
 import { AlbumChangeNotice, albumNameMoveAdapter } from './album-merge-review'
-import { useMerge } from './merge-bar'
+import { useMerge, rowSelectionWidth } from './merge-bar'
 import {
   ListeningDate,
   ListeningSkeleton,
@@ -270,10 +274,17 @@ function TracksByScrobbles({
 }) {
   const [all, setAll] = useState(false)
   const widths = useTableWidths('album-track-scrobbles', trackColumns)
-  if (!tracks.length) return null
-  const layout = widths.layout(trackColumns.map((column) => column.key))
+  const layout = widths.layout([
+    rowSelectionWidth,
+    ...trackColumns.map((column) => column.key),
+  ])
   const ranked = [...tracks].sort((left, right) => right.count - left.count)
   const shown = all ? ranked : ranked.slice(0, TOP_TRACKS)
+  const trackRows = useLocalTrackSelection(
+    'album-listening',
+    shown.map((track) => track.trackId),
+  )
+  if (!tracks.length) return null
   const most = ranked[0]?.count ?? 1
   return (
     <Section
@@ -295,6 +306,9 @@ function TracksByScrobbles({
         {layout.colgroup}
         <TableHeader>
           <TableRow>
+            <TableHead sticky={0}>
+              <BrowseSelectVisible selection={trackRows.selection} />
+            </TableHead>
             <TableHead align="end" resizer={widths.resizer('position')}>
               #
             </TableHead>
@@ -312,7 +326,12 @@ function TracksByScrobbles({
         </TableHeader>
         <TableBody>
           {shown.map((track) => (
-            <TableRow key={track.key}>
+            <SelectableTrackRow
+              key={track.key}
+              tracks={trackRows}
+              id={track.trackId}
+              title={track.title}
+            >
               <TableCell align="end" className="ds-muted ds-num">
                 {track.position ?? <EmptyValue />}
               </TableCell>
@@ -342,10 +361,11 @@ function TracksByScrobbles({
               <TableCell className="ds-num">
                 {formatDate(track.lastListenedAt)}
               </TableCell>
-            </TableRow>
+            </SelectableTrackRow>
           ))}
         </TableBody>
       </Table>
+      <TrackSelectionBar selection={trackRows.selection} />
     </Section>
   )
 }

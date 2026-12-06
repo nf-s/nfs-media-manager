@@ -653,6 +653,7 @@ function SimilarTrack({
   compact,
   columns,
   select,
+  rowProps,
   selected,
   index,
   sortedValue,
@@ -870,7 +871,7 @@ function SimilarTrack({
       : {}),
   }
   return (
-    <TableRow data-item-index={index} selected={selected}>
+    <TableRow data-item-index={index} selected={selected} {...rowProps}>
       {select}
       {columns.map((field) => (
         <TableCell

@@ -251,25 +251,27 @@ test('album tracks and the names scrobbled under the album can be selected to me
   ])
   assert.match(
     html,
-    /<th scope="col"><input type="checkbox" class="ds-check" aria-label="Select album tracks"\/><\/th>/,
+    /<th scope="col"[^>]*><input type="checkbox" class="ds-check" aria-label="Select visible rows"\/><\/th>/,
   )
-  assert.match(html, /aria-label="Select Song A"/)
-  assert.match(html, /aria-label="Select Instrumental"/)
+  assert.match(html, /aria-label="Select row 1, Song A"/)
+  assert.match(html, /aria-label="Select row 3, Instrumental"/)
   assert.match(
     html,
     /<tr data-group=""><td colSpan="5">Scrobbled under this album, not on its track list<\/td><\/tr>/,
   )
   const group = html.indexOf('Scrobbled under this album')
   assert.ok(html.indexOf('Play Instrumental') < group)
-  assert.ok(group < html.indexOf('Select Song A (Live) by Fixture artist'))
   assert.ok(
-    html.indexOf('Select Song A (Live) by Fixture artist') <
-      html.indexOf('Select Song B by Fixture artist'),
+    group < html.indexOf('Select row 4, Song A (Live) by Fixture artist'),
+  )
+  assert.ok(
+    html.indexOf('Select row 4, Song A (Live) by Fixture artist') <
+      html.indexOf('Select row 5, Song B by Fixture artist'),
   )
   assert.match(html, /href="\/tracks\/lastfm-song-a"[^>]*>Song A \(Live\)</)
   assert.match(html, /<td data-align="end">12<\/td>/)
   // The selection bar is hidden until a row is selected.
-  assert.match(html, /<div class="ds-selectbar sec-selectbar"><\/div>/)
+  assert.doesNotMatch(html, /ds-selection-footer/)
 })
 
 test('a name scrobbled under the album is listed once its whole track list shows', () => {

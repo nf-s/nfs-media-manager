@@ -30,6 +30,8 @@ Jump directly from the first page to near the end in grid and table: verify only
 
 ### Browse table selection
 
+- Use the same Tracks selection bar for track tables in Browse, playlists, album and artist details, listening and Similar. Keep playlist positions, playback and per-entry controls. Resolve actions against distinct catalog track IDs in the displayed order, skipping album-only entries and unavailable recordings. Search results and specialist track tables use the same actions alongside their own controls. Metadata gaps retain their album actions for mixed selections.
+
 - Shift-click selects the inclusive interval between two rows in the current filtered, sorted result, even after the first row scrolls out of the table. Support either direction, disjoint intervals and unticking rows. The header checkbox operates on the visible rows.
 - The selection bar appears when a row is selected. Clearing the selection restores the full table space. On touch, Select range arms the first endpoint and a tap selects the other end after scrolling. The selected count opens a paged list of record names and IDs. Changing the search, scope, sort or presentation clears the selection.
 - Apply selection to the six primary Browse tables and their Playlists, Collections, Tags, People, Channels and Shows directories where available. Actions use the same ordered IDs as the inspector. Preserve each kind’s merge limit, review and supported undo. Tracks, Albums and Artists show the kept-record chooser before submitting the reviewed IDs. Manage tags retains Hide, Unhide and Parent tags beside Merge. Tag merge requires confirmation and explains that it cannot be undone.

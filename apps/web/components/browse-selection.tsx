@@ -200,6 +200,34 @@ export function BrowseSelectionFooter(props: SelectionFooterProps) {
   return <SelectionFooter key={selection.identity} {...props} />
 }
 
+/** A detail may open with only the first row above the sticky actions. */
+function revealDetailRows(footer: HTMLDivElement | null) {
+  const frame = footer?.closest('.inspector-scroll, .app-main')
+  const list = footer?.previousElementSibling
+  if (
+    !footer ||
+    !frame ||
+    !list?.matches('table') ||
+    !footer.closest('.dtl-detail')
+  )
+    return
+  const checked = list.querySelector('tbody input.ds-check:checked')
+  if (
+    checked &&
+    checked.getBoundingClientRect().bottom > footer.getBoundingClientRect().top
+  ) {
+    const tabs = footer.closest('.dtl-tabs')?.querySelector('[role="tablist"]')
+    frame.scrollBy({
+      top: Math.max(
+        0,
+        list.getBoundingClientRect().top -
+          frame.getBoundingClientRect().top -
+          (tabs?.clientHeight ?? 0),
+      ),
+    })
+  }
+}
+
 function SelectionFooter({
   selection,
   identityLabel,
@@ -225,7 +253,7 @@ function SelectionFooter({
   }
   const label = `${formatCount(count)} selected`
   return (
-    <div className="ds-selection-footer">
+    <div className="ds-selection-footer" ref={revealDetailRows}>
       <span className="sr-only" aria-live="polite">
         {label}
       </span>
@@ -238,15 +266,16 @@ function SelectionFooter({
           >
             {label}
           </Button>
-          <Button
-            type="button"
-            aria-pressed={selection.rangeMode}
-            disabled={!selection.canRange}
-            title="Choose the other end of the range"
-            onClick={selection.toggleRangeMode}
-          >
-            {selection.rangeMode ? 'Cancel range' : 'Select range'}
-          </Button>
+          {selection.canRange && (
+            <Button
+              type="button"
+              aria-pressed={selection.rangeMode}
+              title="Choose the other end of the range"
+              onClick={selection.toggleRangeMode}
+            >
+              {selection.rangeMode ? 'Cancel range' : 'Select range'}
+            </Button>
+          )}
           {selection.offerMatching && total !== undefined && (
             <Button
               type="button"
