@@ -64,11 +64,14 @@ export const ConnectJournalSchema = z.object({
     .max(20)
     .default([]),
   inactiveAt: z.number().nullable().default(null),
+  checkingBatch: z.boolean().optional(),
+  emptyBatchAt: z.number().optional(),
   pending: z
     .object({
       occurrence: OccurrenceSchema,
       at: z.number(),
       accepted: z.boolean(),
+      checkedAvailability: z.boolean().optional(),
     })
     .nullable(),
   album: z
@@ -388,7 +391,10 @@ async function initialize(
   if (initial.kind !== 'track') return 'start-track'
   const current = itemOccurrence(initial, { kind: 'context' })
   const sources = [...(saved.source?.upcoming ?? [])]
-  const manuals = journal.run?.startsWith('transfer-') ? [...saved.queue] : []
+  const manuals =
+    anchor === null || journal.run?.startsWith('transfer-')
+      ? [...saved.queue]
+      : []
   const following = sent.slice(1).map((item) => {
     const manualIndex = manuals.findIndex(
       ({ item: planned }) => planned.uri === item.uri,
@@ -427,6 +433,7 @@ async function initialize(
     current,
     native: following.slice(0, nativeCount),
     context: following.slice(nativeCount),
+    checkingBatch: nativeCount === 0 && following.length > 0,
     contextUri: snapshot.contextUri,
     protectedSourceIndex: anchor,
   }
@@ -504,6 +511,8 @@ function locate(
       context,
       autoplay,
       inactiveAt: null,
+      checkingBatch: undefined,
+      emptyBatchAt: undefined,
       pending: pending ? null : journal.pending,
     },
   }
@@ -660,6 +669,35 @@ function markSource(
     upcoming: source.upcoming.filter((next) => key(next) !== trackKey),
     played: [...source.played, trackKey].slice(-50_000),
     history: [...source.history, track].slice(-100),
+  }
+}
+
+/** A missing row alone is not evidence that a write failed. Only skip a
+ * source track when Spotify explicitly marks it unplayable in this market. */
+async function skipUnavailable(
+  api: SpotifyConnectTransport,
+  source: SavedSource | null,
+  entry: Occurrence,
+): Promise<SavedSource | null> {
+  if (
+    !source ||
+    entry.origin.kind !== 'source' ||
+    entry.albumTrack ||
+    !ConnectTrackUriSchema.safeParse(entry.item.uri).success
+  )
+    return null
+  const id = key(entry.origin.track)
+  if (
+    !source.upcoming.some(
+      (track) => key(track) === id && track.item.uri === entry.item.uri,
+    )
+  )
+    return null
+  if ((await api.recording(entry.item.uri)) !== null) return null
+  return {
+    ...source,
+    upcoming: source.upcoming.filter((track) => key(track) !== id),
+    skipped: [...source.skipped, id].slice(-50_000),
   }
 }
 
@@ -992,6 +1030,78 @@ export async function runConnectQueue(
     const unchanged = locate(exploded.journal, snapshot, queue, false)
     const located = added && !unchanged ? added : unchanged
     if (!located) {
+      // A start or transfer can leave only the playing track on the phone.
+      // Require repeated empty reads before replacing a missing initial batch.
+      // Never replace a batch already seen on Spotify or resend an append.
+      if (
+        journal.checkingBatch &&
+        active === journal.current &&
+        !snapshot.paused &&
+        snapshot.contextUri === null &&
+        !journal.contextAlbum &&
+        journal.context.length > 0 &&
+        !journal.native.length &&
+        !journal.pending &&
+        queue.upcoming.length === 0
+      ) {
+        const since = journal.emptyBatchAt ?? Date.now()
+        const urgent = remainingTime(snapshot) <= ALBUM_APPEND_WINDOW_MS
+        const missing =
+          journal.emptyBatchAt !== undefined &&
+          (urgent || Date.now() - since >= START_GRACE_MS)
+        return (await save(saved, {
+          ...journal,
+          checkingBatch: !missing,
+          emptyBatchAt: missing ? undefined : since,
+          context: missing ? [] : journal.context,
+        }))
+          ? missing || urgent
+            ? NEXT_CHECK_MS
+            : Math.min(START_GRACE_MS, pollDelay(snapshot, journal))
+          : null
+      }
+      if (journal.emptyBatchAt !== undefined)
+        return (await save(saved, { ...journal, emptyBatchAt: undefined }))
+          ? NEXT_CHECK_MS
+          : null
+      // A different market ID anywhere in a Play list prevents the whole
+      // order from matching. Verify one discrepancy, then reread both reports.
+      if (!journal.pending && !journal.contextAlbum && journal.context.length) {
+        const remaining = known.slice(known.indexOf(active) + 1)
+        const mismatch = remaining.findIndex((entry, index) => {
+          const row = queue.upcoming[index]
+          return index < QUEUE_PAGE && (!row || !sameTrack(row, entry))
+        })
+        const expected = remaining[mismatch]
+        const observed = queue.upcoming[mismatch]
+        if (
+          expected &&
+          journal.context.includes(expected) &&
+          (!observed ||
+            remaining
+              .slice(mismatch + 1)
+              .some((entry) => sameTrack(observed, entry)))
+        ) {
+          const source = await skipUnavailable(api, saved.source, expected)
+          if (source)
+            return (await save(
+              { ...saved, source },
+              {
+                ...journal,
+                context: journal.context.filter((row) => row !== expected),
+              },
+            ))
+              ? NEXT_CHECK_MS
+              : null
+        }
+        if (
+          expected &&
+          observed &&
+          observed.title === expected.item.title &&
+          (await verifyEdition(api, expected, observed))
+        )
+          return (await save(saved, journal)) ? NEXT_CHECK_MS : null
+      }
       if (
         journal.pending &&
         Date.now() - journal.pending.at >= QUEUE_READBACK_MS
@@ -1026,10 +1136,36 @@ export async function runConnectQueue(
       located.played,
     )
     if (!(await save(update, located.journal))) return null
-    if (journal.pending)
-      return Date.now() - journal.pending.at >= QUEUE_READBACK_MS
+    if (journal.pending) {
+      const pending = journal.pending
+      if (
+        !pending.checkedAvailability &&
+        pending.occurrence.origin.kind === 'source'
+      ) {
+        const source = await skipUnavailable(
+          api,
+          saved.source,
+          pending.occurrence,
+        )
+        if (source)
+          return (await save(
+            { ...saved, source },
+            { ...journal, pending: null },
+          ))
+            ? NEXT_CHECK_MS
+            : null
+        if (
+          !(await save(saved, {
+            ...journal,
+            pending: { ...pending, checkedAvailability: true },
+          }))
+        )
+          return null
+      }
+      return Date.now() - pending.at >= QUEUE_READBACK_MS
         ? leave('queue-unconfirmed')
         : NEXT_CHECK_MS
+    }
     if (
       snapshot.paused ||
       (journal.context.length > 0 && !journal.contextExpanded)

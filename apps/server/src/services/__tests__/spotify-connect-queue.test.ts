@@ -242,6 +242,9 @@ function spotify(
     nearEnd() {
       positionMs = 170_000
     },
+    remaining(ms: number) {
+      positionMs = 180_000 - ms
+    },
     setRestricted() {
       restricted = true
     },
@@ -280,6 +283,178 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('server-managed Spotify Connect', () => {
+  it('restores a lost phone batch before a track with ten seconds left ends', async () => {
+    const speaker = spotify(track(1))
+    const playback = account(track(1), [track(2)], tracks(1, 2))
+    playback.setSaved({ ...playback.saved, connectRun: 'transfer-phone' })
+    const end = Date.now() + 10_000
+    while (Date.now() < end) {
+      speaker.remaining(end - Date.now())
+      if ((await playback.wake()) === null) break
+    }
+    speaker.advance()
+    expect(speaker.heard).toEqual([track(1).uri, track(2).uri])
+  })
+
+  it('skips a confirmed unavailable Browse append and keeps filling without counting it as played', async () => {
+    const speaker = spotify(track(1))
+    const playback = account(track(1))
+    playback.setSaved({
+      ...playback.saved,
+      currentFromSource: true,
+      source: browseSource(),
+    })
+    vi.mocked(speaker.api.append).mockResolvedValueOnce(undefined)
+    vi.mocked(speaker.api.recording).mockResolvedValueOnce(null)
+    await playback.wakeTimes(14)
+    expect(speaker.native).toEqual(tracks(3, 3))
+    expect(playback.saved.source?.skipped).toEqual(['1:0'])
+    expect(playback.saved.source?.played).toEqual(['0:0'])
+    expect(speaker.api.append).toHaveBeenCalledTimes(4)
+    expect(speaker.api.recording).toHaveBeenCalledWith(track(2).uri)
+  })
+
+  it('follows a phone Play list that Spotify shortened by an unavailable track', async () => {
+    const speaker = spotify(track(1), [track(4)])
+    const playback = account(track(1), [], tracks(1, 4))
+    playback.setSaved({
+      ...playback.saved,
+      currentFromSource: true,
+      source: browseSource(),
+    })
+    vi.mocked(speaker.api.recording)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+    await playback.wakeTimes(4)
+    expect(playback.saved.source?.skipped).toEqual(['1:0', '2:0'])
+    speaker.advance()
+    await playback.wake()
+    expect(playback.saved.current).toEqual(track(4))
+    expect(playback.saved.source?.played).toEqual(['0:0', '3:0'])
+  })
+
+  it('fills the real queue when a direct Play accepts only the first track of the requested list', async () => {
+    const speaker = spotify(track(1))
+    const playback = account(
+      track(1),
+      [track(60)],
+      [track(1), track(60), ...tracks(2, 3)],
+    )
+    playback.setSaved({
+      ...playback.saved,
+      currentFromSource: true,
+      source: browseSource(),
+    })
+    await playback.wakeTimes(2)
+    expect(speaker.api.append).not.toHaveBeenCalled()
+    await playback.wakeTimes(10)
+    expect(speaker.native).toEqual([track(60), ...tracks(2, 4)])
+  })
+
+  it('restores the missing browser batch after consistent empty phone reads without repeating a write', async () => {
+    const speaker = spotify(track(1))
+    const playback = account(track(1), tracks(2, 3), tracks(1, 4))
+    playback.setSaved({ ...playback.saved, connectRun: 'transfer-phone' })
+    await playback.wakeTimes(2)
+    expect(speaker.api.append).not.toHaveBeenCalled()
+    await playback.wakeTimes(10)
+    expect(speaker.native).toEqual(tracks(2, 3))
+    for (const item of tracks(2, 3)) {
+      speaker.advance()
+      await playback.wake()
+      expect(playback.saved.current).toEqual(item)
+    }
+    expect(speaker.api.append).toHaveBeenCalledTimes(3)
+    expect(playback.saved.queue).toEqual([])
+  })
+
+  it('does not replace a transferred batch on one empty read or over a foreign queue', async () => {
+    const context: PlayableItem[] = []
+    const speaker = spotify(track(1), context)
+    const playback = account(track(1), tracks(2, 3), tracks(1, 4))
+    playback.setSaved({ ...playback.saved, connectRun: 'transfer-phone' })
+    await playback.wakeTimes(2)
+    context.push(...tracks(2, 3))
+    await playback.wakeTimes(5)
+    speaker.addForeign(track(10))
+    await playback.wakeTimes(5)
+    expect(speaker.api.append).not.toHaveBeenCalled()
+  })
+
+  it('consumes manual rows then Next Up once and refills the Spotify buffer through two more windows', async () => {
+    const batch = [track(60), track(61), ...tracks(2, 8)]
+    const speaker = spotify(track(1), [...batch])
+    const playback = account(track(1), tracks(60, 2), [track(1), ...batch])
+    playback.setSaved({
+      ...playback.saved,
+      currentFromSource: true,
+      source: browseSource(32),
+    })
+    await playback.wakeTimes(3)
+    for (const item of batch) {
+      speaker.advance()
+      await playback.wake()
+      expect(playback.saved.current).toEqual(item)
+    }
+    expect(playback.saved.queue).toEqual([])
+    await playback.wakeTimes(12)
+    expect(speaker.native).toEqual(tracks(10, 10))
+    for (let i = 0; i < 10; i++) {
+      speaker.advance()
+      await playback.wakeTimes(7)
+    }
+    expect(speaker.native).toEqual(tracks(20, 10))
+    expect(speaker.heard).toEqual(
+      [track(1), ...batch, ...tracks(10, 10)].map((item) => item.uri),
+    )
+  })
+
+  it('follows a Browse batch through a relinked phone queue and then refills it', async () => {
+    const tail = tracks(2, 3)
+    const speaker = spotify(track(1), [
+      track(2),
+      { ...track(3), uri: track(93).uri },
+      track(4),
+    ])
+    const playback = account(track(1), [], [track(1), ...tail])
+    playback.setSaved({
+      ...playback.saved,
+      currentFromSource: true,
+      source: browseSource(),
+    })
+    await playback.wakeTimes(4)
+    expect(speaker.api.append).not.toHaveBeenCalled()
+    for (const item of tail) {
+      speaker.advance()
+      await playback.wakeTimes(2)
+      expect(playback.saved.current).toEqual(item)
+    }
+    expect(speaker.native).toEqual([track(5)])
+    expect(speaker.api.append).toHaveBeenCalledTimes(1)
+    expect(speaker.api.recording).toHaveBeenCalledTimes(1)
+  })
+
+  function browseSource(length = 5): SavedSource {
+    return {
+      kind: 'list',
+      label: 'Tracks',
+      href: '/',
+      length,
+      startIndex: 0,
+      descriptor: { type: 'browse', collection: 'tracks', params: '' },
+      remaining: [],
+      played: ['0:0'],
+      skipped: [],
+      exhausted: [],
+      history: [{ index: 0, position: 0, item: track(1) }],
+      upcoming: tracks(2, length - 1).map((item, index) => ({
+        index: index + 1,
+        position: 0,
+        item,
+      })),
+    }
+  }
+
   it('keeps advancing Browse when Spotify plays another market edition without linked_from', async () => {
     const edition = { ...track(1), uri: track(91).uri }
     const speaker = spotify(edition)
@@ -287,24 +462,7 @@ describe('server-managed Spotify Connect', () => {
     playback.setSaved({
       ...playback.saved,
       currentFromSource: true,
-      source: {
-        kind: 'list',
-        label: 'Tracks',
-        href: '/',
-        length: 4,
-        startIndex: 0,
-        descriptor: { type: 'browse', collection: 'tracks', params: '' },
-        remaining: [],
-        played: ['0:0'],
-        skipped: [],
-        exhausted: [],
-        history: [{ index: 0, position: 0, item: track(1) }],
-        upcoming: tracks(2, 3).map((item, index) => ({
-          index: index + 1,
-          position: 0,
-          item,
-        })),
-      },
+      source: browseSource(4),
     })
     await playback.wakeTimes(10)
     expect(playback.left).toBeUndefined()

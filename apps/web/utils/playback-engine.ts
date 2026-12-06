@@ -257,6 +257,7 @@ const RESTART_AFTER_MS = 3_000
 const MISSING_STATES = 3
 /** How long a start waits for the tracks that follow, so they go with it. */
 const FOLLOWING_WAIT_MS = 500
+const CONNECT_FOLLOWING_WAIT_MS = 2_500
 const FOLLOWING_LIMIT = 50
 const CONNECT_BUFFER = 10
 const QUEUE_LIMIT = 2000
@@ -1124,8 +1125,18 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     )
   }
 
-  function connectFollowing() {
+  function connectFollowing(item: PlayableItem) {
     const active = source
+    // A phone may accept Play but never receive a later queue append.
+    // Give Spotify the ready part of a track list in that same command.
+    if (!currentAlbum(item)) {
+      const following: PlayableItem[] = []
+      for (const next of planned().slice(0, CONNECT_BUFFER)) {
+        if (next.from === 'queue' && /~\d+$/.test(next.entry.key)) break
+        following.push(next.item)
+      }
+      return following
+    }
     return (
       active?.upcoming
         .filter((next) => sameSourceAlbum(active, next))
@@ -1573,7 +1584,12 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     takeSource(active, entry)
     const ahead =
       active.upcoming.length === 0 && active.filling
-        ? briefly(active.filling, FOLLOWING_WAIT_MS)
+        ? briefly(
+            active.filling,
+            manage && options.serverConnect && state.target.kind === 'remote'
+              ? CONNECT_FOLLOWING_WAIT_MS
+              : FOLLOWING_WAIT_MS,
+          )
         : undefined
     void start(entry.item, ahead, 0, manage)
   }
@@ -1757,7 +1773,11 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     source = active
     set({ source: { label: definition.label, href: definition.href } })
     takeSource(active, entry)
-    void start(item, undefined, 0, true)
+    const ahead =
+      options.serverConnect && state.target.kind === 'remote' && active.filling
+        ? briefly(active.filling, CONNECT_FOLLOWING_WAIT_MS)
+        : undefined
+    void start(item, ahead, 0, true)
     void resolve().then(complete, () => undefined)
   }
 
@@ -2115,7 +2135,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         item.kind === 'album'
           ? []
           : managed
-            ? connectFollowing()
+            ? connectFollowing(item)
             : followingFor(item)
       if (session)
         session = {
@@ -3121,8 +3141,40 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
 
   /** Follows playback on a device that was not chosen here. */
   function follow(target: FollowedTarget, snapshot: PlaybackSnapshot) {
+    const sameRecording =
+      options.serverConnect &&
+      !connectRun &&
+      state.target.kind === 'local' &&
+      target.kind === 'remote' &&
+      session?.phase === 'playing' &&
+      session.item.kind === 'track' &&
+      !snapshot.paused &&
+      snapshot.trackUri !== null &&
+      (snapshot.trackUri === session.anchorUri ||
+        playbackReportsTrack(snapshot, session.item.uri)) &&
+      (!snapshot.linkedFromUri ||
+        snapshot.linkedFromUri === session.item.uri) &&
+      !snapshot.contextUri?.startsWith('spotify:playlist:')
+    const moved =
+      sameRecording &&
+      latest &&
+      !latest.paused &&
+      snapshot.at - latest.at <= WATCHED_MS &&
+      Math.abs(snapshot.positionMs - positionAt(latest, snapshot.at)) <=
+        TRANSFER_SETTLE_MS
+    if (sameRecording && !moved) {
+      detach()
+      currentFromSource = false
+      set({ current: null })
+    }
+    if (moved && session) session = { ...session, anchorUri: snapshot.trackUri }
     aim(target)
     observe(snapshot, target)
+    if (moved && session?.phase === 'playing' && state.target === target) {
+      connectRun = `transfer-${crypto.randomUUID()}`
+      connectSnapshot = snapshot
+      set({ connectManaged: true, albumFirst: currentAlbum(session.item) })
+    }
   }
 
   /**
