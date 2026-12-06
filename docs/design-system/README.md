@@ -82,7 +82,8 @@ The components page states the rules for each one. The ones that matter most:
 - **Card.** Clean artwork, then title, creator, a line for the year and rating or the sorted value, and a line of tags.
 - **Pills** are never clipped or scrolled: show what fits and count the rest (`+N`).
 - **Status** uses one vocabulary: Queued, Running, Waiting, Done, Failed, Cancelled, Paused, Never.
-- **Tabs** are for sections of one item; the segmented control is only for views, ranges, grid size and the source of an album's or track's Similar list.
+- **Tabs** switch sections of one item. Segmented controls change the current view, range, grid size, Similar source or scoring choice.
+- **Ratings panels.** Scoring uses the wide variant of the shared Filters drawer. Its settings reflow as space narrows, and a phone shows each source name above its weight and optional minimum-votes controls. Use wrapping segmented controls for longer text choices. Keep exact histogram values within their own bars and allow long calculation values to wrap. The Rating inputs table keeps its own horizontal scroll.
 - **Workspace tabs** switch between independent views. The strip stays visible with one tab. Each tab has a close button and the strip has an icon-only New tab button that opens Search. See [workspace tabs](components.html#workspace-tabs).
 - **One toolbar order:** actions, search, sort picker, direction, view switch, Filters button, count. Grid size and columns are in the Filters drawer.
 - **One chart.** `TrendChart` picks days, weeks, months, quarters or years so each point has enough in it to read as a line.

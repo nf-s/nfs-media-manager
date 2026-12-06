@@ -166,6 +166,7 @@ export function RatingsCalculation({
       <div className="inspector-backdrop" onClick={onClose} />
       <MediaInspector
         ref={inspector}
+        className="ratings-calculation"
         tabIndex={-1}
         aria-label="Rating calculation"
         onDismiss={onClose}

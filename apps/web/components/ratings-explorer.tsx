@@ -137,6 +137,7 @@ function ScoringDrawer({
       id={id}
       open
       title="Scoring"
+      wide
       closeLabel="Close scoring"
       onClose={onClose}
     >
@@ -327,6 +328,7 @@ function Explorer({ library }: { library: Library }) {
       <div className="ratings-controls">
         <ResultSegmented
           label="Ratings view"
+          wrap
           options={views}
           value={report}
           onChange={changeReport}
@@ -347,6 +349,7 @@ function Explorer({ library }: { library: Library }) {
           <>
             <Segmented
               label="Rating columns show"
+              wrap
               options={[
                 { value: 'native', label: 'Source values' },
                 { value: 'adjusted', label: 'Adjusted 0–100' },

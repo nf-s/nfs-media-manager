@@ -90,6 +90,7 @@ export function FilterDialog({
   open,
   title = 'Filters and view',
   closeLabel = 'Close filters',
+  wide = false,
   children,
   onClose,
 }: {
@@ -97,6 +98,7 @@ export function FilterDialog({
   open: boolean
   title?: string
   closeLabel?: string
+  wide?: boolean
   children: ReactNode
   onClose: () => void
 }) {
@@ -120,6 +122,7 @@ export function FilterDialog({
       id={id}
       ref={dialog}
       className="sec-drawer browse-drawer"
+      data-wide={wide || undefined}
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault()

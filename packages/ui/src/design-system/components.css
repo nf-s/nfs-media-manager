@@ -785,6 +785,16 @@ a:focus-visible > .ds-logo[data-none] {
   justify-content: center;
   gap: var(--ds-2);
 }
+.ds-seg[data-wrap] {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.ds-seg[data-wrap] button {
+  height: auto;
+  min-height: var(--ds-h-xs);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 
 /* 7 Inputs ---------------------------------------------------------------- */
 
@@ -1921,12 +1931,15 @@ a:focus-visible > .ds-logo[data-none] {
    control that sets the range. */
 .ds-hist {
   display: grid;
+  grid-template-rows: auto auto auto;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
   gap: var(--ds-2);
 }
 .ds-hist-bar {
   display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
   gap: var(--ds-2);
   min-width: 0;
   padding: 0;
@@ -1942,6 +1955,10 @@ a:focus-visible > .ds-logo[data-none] {
 .ds-hist-count {
   min-height: 16px;
   font-variant-numeric: tabular-nums;
+}
+.ds-hist-bar > span:not(.ds-hist-track) {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .ds-hist-track {
   display: flex;
@@ -3020,6 +3037,7 @@ a:focus-visible > .ds-logo[data-none] {
 }
 .ds-rating-chart-controls label {
   min-width: 0;
+  flex-wrap: wrap;
 }
 .ds-rating-chart-controls select {
   min-width: 0;

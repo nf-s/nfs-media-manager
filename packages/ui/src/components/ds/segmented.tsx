@@ -11,6 +11,7 @@ export function Segmented<Value extends string>({
   options,
   onChange,
   className,
+  wrap,
   feedbackFor,
 }: {
   label: string
@@ -23,11 +24,13 @@ export function Segmented<Value extends string>({
   }[]
   onChange: (value: Value) => void
   className?: string
+  wrap?: boolean
   feedbackFor?: (value: Value) => ButtonFeedback | undefined
 }) {
   return (
     <div
       className={className ? `ds-seg ${className}` : 'ds-seg'}
+      data-wrap={wrap || undefined}
       role="group"
       aria-label={label}
     >

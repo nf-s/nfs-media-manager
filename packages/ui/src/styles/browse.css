@@ -218,6 +218,12 @@
   .sec-drawer.browse-drawer {
     width: min(calc(var(--ds-rail) * 2.15), calc(100vw - var(--ds-3) * 2));
   }
+  .sec-drawer.browse-drawer[data-wide] {
+    width: min(
+      calc(var(--ds-inspector) + var(--ds-rail)),
+      calc(100vw - var(--ds-3) * 2)
+    );
+  }
 }
 .browse-drawer-title {
   margin: 0 auto 0 var(--ds-3);

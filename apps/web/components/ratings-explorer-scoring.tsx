@@ -77,7 +77,7 @@ function NumberSetting({
   onChange: (value: number) => void
 }) {
   return (
-    <label className="ds-actions">
+    <label className={caption ? 'ratings-vote-floor' : 'ds-actions'}>
       {caption}
       <Input
         aria-label={label}
@@ -143,6 +143,7 @@ export function RatingsScoring({
           <span className="ds-label">Compare ratings by</span>
           <Segmented
             label="Compare ratings by"
+            wrap
             value={settings.normalization}
             options={[
               { value: 'percentile', label: 'Percentile' },
@@ -192,6 +193,7 @@ export function RatingsScoring({
           </span>
           <Segmented
             label="A missing or left-out rating counts as"
+            wrap
             value={String(settings.missingWeight)}
             options={[
               { value: '0', label: 'Nothing' },
@@ -255,7 +257,10 @@ export function RatingsScoring({
         The percentage is how much of the library the source has rated.
       </p>
       <div className="ratings-weights">
-        <div className="ratings-weight-row ds-muted" aria-hidden="true">
+        <div
+          className="ratings-weight-row ratings-weight-head ds-muted"
+          aria-hidden="true"
+        >
           <span>Source</span>
           <span>Weight</span>
           <span />
@@ -280,7 +285,7 @@ export function RatingsScoring({
             {source.hasVotes && (
               <NumberSetting
                 label={source.label + ' minimum votes'}
-                caption="min"
+                caption="Min. votes"
                 min={0}
                 max={2147483647}
                 value={settingFor(source, settings).minVotes}
@@ -292,7 +297,7 @@ export function RatingsScoring({
           </div>
         ))}
       </div>
-      <div className="ds-actions">
+      <div className="ds-actions ratings-presets">
         {presets.map(({ group, label }) => (
           <Button size="xs" key={group} onClick={() => preset(group)}>
             {label}

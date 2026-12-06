@@ -64,6 +64,13 @@
   flex-shrink: 0;
   gap: var(--ds-1);
 }
+@media (min-width: 701px) {
+  .shell-nav {
+    flex-shrink: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+}
 .shell-nav .ds-nav-item:hover,
 .shell-section-nav .ds-nav-item:hover,
 .shell-section-tabs .ds-tab:hover {
@@ -147,6 +154,9 @@
   .shell-nav {
     grid-area: 3 / 1 / 4 / -1;
     display: flex;
+    min-width: 0;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
     gap: var(--ds-1);
     padding: var(--ds-2) var(--ds-3)
       calc(var(--ds-2) + env(safe-area-inset-bottom));
@@ -158,19 +168,22 @@
   }
   .shell-nav-row {
     display: flex;
-    flex: 1;
-    min-width: 0;
+    flex: 1 0 auto;
   }
   .shell-nav .ds-nav-item {
     position: relative;
-    flex: 1;
+    flex: 1 0 auto;
     flex-direction: column;
     justify-content: center;
     gap: var(--ds-1);
-    min-width: 0;
+    min-width: var(--ds-h-touch);
     height: var(--ds-h-touch);
-    padding: 0;
+    padding: 0 var(--ds-3);
     font-size: var(--ds-text-xs);
+    white-space: nowrap;
+  }
+  .shell-nav :focus-visible {
+    outline-offset: calc(var(--ds-1) * -1);
   }
   .shell-nav .ds-nav-item[aria-current] {
     background: var(--ds-chip);
