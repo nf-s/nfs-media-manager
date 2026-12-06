@@ -38,6 +38,7 @@ import {
   undoLibraryChange,
 } from '@/services/library-changes'
 import { refreshTrackAddedDates } from '@/services/spotify-playlists'
+import { listTrackAppearances } from '@/services/track-appearances'
 import { linkScrobblesToTracks } from '@/services/track-links'
 import { planTrackMerge } from '@/services/track-merge-plan'
 import { mergeTracks } from '@/services/track-merges'
@@ -164,6 +165,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await fixture.delete(schema.libraryChange)
   await fixture.delete(schema.libraryKeepSeparate)
+  await fixture.delete(schema.catalogObservation)
   await fixture.delete(schema.playlist)
   await fixture.delete(schema.lastfmScrobble)
   await fixture.delete(schema.track)
@@ -380,6 +382,54 @@ it('keeps a Last.fm library track visible after its playable peer leaves the lib
     ).toEqual([source])
     expect((await queryBrowseCounts('track', query)).totalCount).toBe(1)
   }
+})
+
+it('shows the playlists of both versions after a merge and splits them on undo', async () => {
+  const other = 'reissue-playlist'
+  await fixture.insert(schema.playlist).values({
+    id: other,
+    name: 'Reissue playlist',
+    kind: 'playlist',
+  })
+  await fixture.insert(schema.catalogObservation).values([
+    {
+      id: 'current-playlist',
+      targetKind: 'playlist',
+      targetId: other,
+      provider: 'spotify',
+      operation: 'playlist-contents',
+      details: { version: 'current', complete: true },
+    },
+    {
+      id: 'current-entry',
+      targetKind: 'track',
+      targetId: reissue,
+      mediaItemId: reissue,
+      provider: 'spotify',
+      operation: 'playlist-contents',
+      subjectKind: 'playlist',
+      subjectId: other,
+      relationshipRole: 'playlist_entry',
+      position: 1,
+      details: { version: 'current' },
+    },
+  ])
+  const playlists = async (id: string) =>
+    (await listTrackAppearances(id)).items
+      .filter((item) => item.kind === 'playlist')
+      .map((item) => item.id)
+
+  expect(await playlists(first)).toEqual([playlistId])
+  expect(await playlists(reissue)).toEqual([other])
+  const merged = await mergeTracks({
+    trackIds: [first, reissue],
+    reviewed: false,
+  })
+  expect(await playlists(first)).toEqual([playlistId, other])
+  expect(await playlists(reissue)).toEqual([playlistId, other])
+  await undoLibraryChange(merged.id)
+  expect(await playlists(first)).toEqual([playlistId])
+  expect(await playlists(reissue)).toEqual([other])
 })
 
 it('joins two Spotify tracks as versions of one record', async () => {

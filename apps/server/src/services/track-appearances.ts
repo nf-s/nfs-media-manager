@@ -13,7 +13,7 @@ export async function listTrackAppearances(
 ): Promise<TrackAppearances> {
   const { rows } = await db.execute(sql`
     with subject as materialized (
-      select lt.media_item_id, lt.spotify_album_id
+      select lt.media_item_id, lt.spotify_album_id, lt.version_group_id
       from library_track lt
       join media_item m on m.id = lt.media_item_id and m.media_type = 'track'
       where m.id = coalesce(
@@ -49,12 +49,23 @@ export async function listTrackAppearances(
       left join catalog_media_alias a on a.alias_id = l.id
       join media_item m on m.id = coalesce(a.media_item_id, l.id)
       where m.media_type = 'album' and m.metadata->>'legacyHidden' is distinct from 'true'
+    ), playlist_tracks as materialized (
+      -- A merge keeps playlist entries on their original recording versions.
+      select media_item_id from subject
+      union
+      select v.media_item_id from subject s
+      join library_track v on v.version_group_id = s.version_group_id
+    ), playlist_addresses as (
+      select media_item_id as id from playlist_tracks
+      union all
+      select a.alias_id from catalog_media_alias a
+      join playlist_tracks t on t.media_item_id = a.media_item_id
     ), playlist_candidates as (
       select p.playlist_id as id, null::text as version, true as legacy
-      from addresses a join playlist_item p on p.media_item_id = a.id
+      from playlist_addresses a join playlist_item p on p.media_item_id = a.id
       union
       select o.subject_id, o.details->>'version', false
-      from subject s join catalog_observation o on o.media_item_id = s.media_item_id
+      from playlist_tracks t join catalog_observation o on o.media_item_id = t.media_item_id
       where o.target_kind = 'track' and o.subject_kind = 'playlist'
         and o.provider = 'spotify' and o.operation = 'playlist-contents' and o.relationship_role = 'playlist_entry'
         and o.position is not null
