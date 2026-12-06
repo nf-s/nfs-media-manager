@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import {
   SeriesAlbumMemberDetailSchema,
   SeriesMembersQuerySchema,
+  seriesCollectionId,
 } from '@repo/schemas/musicbrainz-series-directory'
 import { DetailHeader } from '@repo/ui/components/ds/detail-header'
 import { KeyValues, Section } from '@repo/ui/components/ds/facts'
@@ -19,7 +20,6 @@ import { providerLabel } from '@/utils/field-provenance'
 import { detailNetwork, detailRequestSignal } from '@/utils/detail-request'
 import { detailPageHref } from '@/utils/detail-inspector'
 import {
-  seriesCollectionId,
   seriesMemberHref,
   type SeriesAlbumReference,
 } from '@/utils/musicbrainz-series'

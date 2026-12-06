@@ -6,6 +6,7 @@ import pg from 'pg'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { MusicBrainzCoreEvidenceSchema } from '@repo/schemas/musicbrainz-core'
 import { env } from '@/env'
+import { normalizeLegacyBrowse } from '@/lib/legacy-browse'
 import { nativeCollectionId } from '@/lib/media-utils'
 import { musicbrainzPlugin } from '@/plugins/builtin/musicbrainz'
 import * as schema from '@/schemas/db'
@@ -301,4 +302,58 @@ it('stores a Core album match without writing series collections', async () => {
   )
 
   expect(await seriesCollectionRows()).toEqual(before)
+})
+
+it('keeps the series pass items of an album through a legacy clean import', async () => {
+  const albumId = 'legacy-album'
+  const passSeries = randomUUID()
+  const coreSeries = randomUUID()
+  await seedAlbum(albumId, 'Fixture legacy album')
+  await seedPassCollection(passSeries, 'Fixture Pass Series', albumId, 2)
+  const coreCollection = nativeCollectionId(provider, coreSeries)
+  await fixture.insert(schema.playlist).values([
+    {
+      id: coreCollection,
+      name: 'Fixture Core Series',
+      kind: 'collection',
+      catalogProvider: provider,
+      catalogExternalId: coreSeries,
+    },
+    { id: 'legacy-list', name: 'Fixture legacy list', kind: 'collection' },
+    {
+      id: 'legacy-playlist',
+      name: 'Fixture legacy playlist',
+      kind: 'playlist',
+    },
+  ])
+  await fixture.insert(schema.playlistItem).values(
+    [coreCollection, 'legacy-list', 'legacy-playlist'].map((playlistId) => ({
+      playlistId,
+      mediaItemId: albumId,
+      position: 1,
+    })),
+  )
+  const before = await seriesCollectionRows()
+
+  await applyProviderResult({
+    ...normalizeLegacyBrowse({ title: 'Fixture legacy album' }, 'album'),
+    mediaItemId: albumId,
+    mediaType: 'album',
+    provider: 'legacy-browser',
+    source: 'legacy-clean-import',
+  })
+
+  expect(await seriesCollectionRows()).toEqual(before)
+  expect(
+    await fixture
+      .select({ playlistId: schema.playlistItem.playlistId })
+      .from(schema.playlistItem)
+      .where(eq(schema.playlistItem.mediaItemId, albumId))
+      .orderBy(asc(schema.playlistItem.playlistId)),
+  ).toEqual(
+    before.items
+      .filter(({ mediaItemId }) => mediaItemId === albumId)
+      .map(({ playlistId }) => ({ playlistId })),
+  )
+  expect(await fixture.$count(schema.musicBrainzSeriesPassChange)).toBe(0)
 })

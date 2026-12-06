@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, notInArray, or, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import { observeCatalogOccurrence } from './catalog-discoveries'
@@ -832,9 +832,25 @@ export async function applyProviderResultInTransaction(
     await database
       .delete(mediaItemTag)
       .where(eq(mediaItemTag.mediaItemId, input.mediaItemId))
-    await database
-      .delete(playlistItem)
-      .where(eq(playlistItem.mediaItemId, input.mediaItemId))
+    // Only the series pass removes its own items.
+    await database.delete(playlistItem).where(
+      and(
+        eq(playlistItem.mediaItemId, input.mediaItemId),
+        isNull(playlistItem.musicBrainzSeriesRunId),
+        notInArray(
+          playlistItem.playlistId,
+          database
+            .select({ id: playlist.id })
+            .from(playlist)
+            .where(
+              and(
+                eq(playlist.kind, 'collection'),
+                eq(playlist.catalogProvider, 'musicbrainz'),
+              ),
+            ),
+        ),
+      ),
+    )
   }
   if (
     input.mediaType === 'album' &&

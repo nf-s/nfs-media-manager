@@ -33,6 +33,7 @@ import {
   type CollectionSource,
 } from '@repo/schemas/collections'
 import type { CatalogScopeQuery } from '@repo/schemas/catalog'
+import { parseSeriesCollectionId } from '@repo/schemas/musicbrainz-series-directory'
 import {
   FilmCollectionBrowsePageSchema,
   FilmCollectionDetailSchema,
@@ -1508,8 +1509,7 @@ export async function getAlbumCollection(
   id: string,
   query: AlbumCollectionQuery,
 ) {
-  // Older links name an album series as `core-series:<MBID>`.
-  if (id.startsWith('core-series:'))
+  if (parseSeriesCollectionId(id))
     return getAlbumCollection(
       (await requireSavedAlbumSeries(id)).collectionId,
       query,

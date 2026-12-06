@@ -62,27 +62,6 @@ export const seriesMemberHref = (
 ) =>
   `https://musicbrainz.org/${member.entityType.replace('_', '-')}/${member.id}`
 
-const seriesCollectionPrefix = 'musicbrainz-series:'
-
-/**
- * The collection detail ID of a series: its collection when it has one, or
- * `musicbrainz-series:<MBID>` for a series listed without a collection.
- */
-export function seriesCollectionId(series: {
-  id: string
-  collectionId: string | null
-}) {
-  return series.collectionId ?? seriesCollectionPrefix + series.id
-}
-
-/** The series MBID of a collection detail ID that names a series alone. */
-export function parseSeriesCollectionId(id: string) {
-  if (!id.startsWith(seriesCollectionPrefix)) return null
-  return (
-    z.uuid().safeParse(id.slice(seriesCollectionPrefix.length)).data ?? null
-  )
-}
-
 const entityLabels: Record<SeriesMemberEntityType, string> = {
   release_group: 'Release group',
   release: 'Release',

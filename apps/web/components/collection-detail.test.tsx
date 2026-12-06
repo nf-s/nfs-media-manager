@@ -273,6 +273,52 @@ test('without a local row the loading and error states are unchanged', async () 
   assert.doesNotMatch(failed, /Could not load the rest/)
 })
 
+test('an older series link opens the collection the series has', () => {
+  const seriesId = '22222222-2222-4222-8222-222222222211'
+  const client = new QueryClient()
+  client.setQueryData(
+    ['album-collections', 'browse', '', 'name', 'asc', {}, false, 1],
+    { items: [listRow], page: 1, size: 100, hasMore: false },
+    { updatedAt: fresh() },
+  )
+  client.setQueryData(
+    ['musicbrainz-series', seriesId],
+    SeriesDetailSchema.parse({
+      id: seriesId,
+      name: 'Invented saved series',
+      type: 'Release group series',
+      typeId: '22222222-2222-4222-8222-222222222210',
+      entityType: 'release_group',
+      ordering: 'Automatic',
+      disambiguation: '',
+      aliases: [],
+      snapshotDate: '2026-11-28',
+      revision: 'fixture',
+      collectionId: record.id,
+      relationships: [],
+    }),
+  )
+  const id = 'core-series:' + seriesId
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <ConfigContext.Provider
+        value={{
+          appUrl: 'http://localhost:3001',
+          apiBaseUrl: 'http://localhost:4001',
+        }}
+      >
+        <PathnameContext.Provider value={`/collections/${id}`}>
+          <SearchParamsContext.Provider value={new URLSearchParams()}>
+            <CollectionEntries id={id} mediaType="album" />
+          </SearchParamsContext.Provider>
+        </PathnameContext.Provider>
+      </ConfigContext.Provider>
+    </QueryClientProvider>,
+  )
+  assert.match(html, /<h2 class="ds-detail-title">Listed collection<\/h2>/)
+  assert.doesNotMatch(html, /Invented saved series/)
+})
+
 test('a series without a collection opens its facts, related series and members in the collection detail', () => {
   const seriesId = '22222222-2222-4222-8222-222222222201'
   const parentId = '22222222-2222-4222-8222-222222222202'
@@ -332,24 +378,31 @@ test('a series without a collection opens its facts, related series and members 
       ],
     }),
   )
-  const html = renderToStaticMarkup(
-    <QueryClientProvider client={client}>
-      <ConfigContext.Provider
-        value={{
-          appUrl: 'http://localhost:3001',
-          apiBaseUrl: 'http://localhost:4001',
-        }}
-      >
-        <PathnameContext.Provider value={`/collections/${id}`}>
-          <SearchParamsContext.Provider value={new URLSearchParams()}>
-            <CollectionEntries id={id} mediaType="album" />
-          </SearchParamsContext.Provider>
-        </PathnameContext.Provider>
-      </ConfigContext.Provider>
-    </QueryClientProvider>,
-  )
+  const render = (detailId: string) =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <ConfigContext.Provider
+          value={{
+            appUrl: 'http://localhost:3001',
+            apiBaseUrl: 'http://localhost:4001',
+          }}
+        >
+          <PathnameContext.Provider value={`/collections/${detailId}`}>
+            <SearchParamsContext.Provider value={new URLSearchParams()}>
+              <CollectionEntries id={detailId} mediaType="album" />
+            </SearchParamsContext.Provider>
+          </PathnameContext.Provider>
+        </ConfigContext.Provider>
+      </QueryClientProvider>,
+    )
+  const html = render(id)
   assert.match(
     html,
+    /<h2 class="ds-detail-title">Invented recording series<\/h2>/,
+  )
+  // Links saved before the series pass name the series `core-series:<MBID>`.
+  assert.match(
+    render('core-series:' + seriesId),
     /<h2 class="ds-detail-title">Invented recording series<\/h2>/,
   )
   assert.match(html, /<dt>Entity type<\/dt><dd>Recording<\/dd>/)

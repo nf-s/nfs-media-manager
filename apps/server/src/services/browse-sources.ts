@@ -54,6 +54,7 @@ import {
   queueSelectedTrackSourceJobs,
 } from './jobs'
 import { readLastfmTrackTargets } from './lastfm-track-facts'
+import { seriesCollectionTitles } from './musicbrainz-series-directory'
 import { playlistMember, visiblePlaylists } from './playlist-directory'
 import {
   MixMetadataStationSchema,
@@ -212,14 +213,7 @@ async function readSourceTargets(
             ),
           )
       ).concat(
-        Targets.parse(
-          (
-            await db.execute(sql`
-          select 'musicbrainz-series:' || s.id as id, s.name as title from musicbrainz_series s
-          where ('musicbrainz-series:' || s.id) = any(${selected})
-        `)
-          ).rows,
-        ),
+        Targets.parse((await db.execute(seriesCollectionTitles(ids))).rows),
       )
     case 'sync':
       return Targets.parse(

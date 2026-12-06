@@ -65,8 +65,8 @@ import type { MediaScope } from '@/utils/media-scope'
 import { defaultBrowseView, parseBrowseView } from '@/utils/media-grid'
 import { clientCacheStaleTime, clientQueryDefaults } from '@/utils/query-cache'
 import { fetchApiData } from '@/utils/api'
+import { parseSeriesCollectionId } from '@repo/schemas/musicbrainz-series-directory'
 import {
-  parseSeriesCollectionId,
   seriesAlbumMemberDestination,
   seriesRosterPage,
 } from '@/utils/musicbrainz-series'
@@ -95,6 +95,7 @@ import { CollectionSeriesMatch } from './collection-series-match'
 import {
   CollectionSeriesSections,
   SeriesCollectionDetail,
+  useSeries,
 } from './collection-series'
 import {
   NestedMediaCard,
@@ -235,9 +236,26 @@ export function CollectionEntries(props: CollectionEntriesProps) {
   const seriesId =
     props.mediaType === 'album' ? parseSeriesCollectionId(props.id) : null
   return seriesId ? (
-    <SeriesCollectionDetail key={props.id} id={props.id} seriesId={seriesId} />
+    <SeriesEntries id={props.id} seriesId={seriesId} />
   ) : (
     <CollectionContent key={`${props.mediaType}:${props.id}`} {...props} />
+  )
+}
+
+/**
+ * A series addressed by its MBID opens its collection when it has one, as
+ * the API resolves such an ID, and otherwise the series alone.
+ */
+function SeriesEntries({ id, seriesId }: { id: string; seriesId: string }) {
+  const collectionId = useSeries(seriesId).data?.collectionId
+  return collectionId ? (
+    <CollectionContent
+      key={`album:${collectionId}`}
+      id={collectionId}
+      mediaType="album"
+    />
+  ) : (
+    <SeriesCollectionDetail key={id} id={id} seriesId={seriesId} />
   )
 }
 

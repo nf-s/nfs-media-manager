@@ -258,5 +258,10 @@ describe('Browse selection', () => {
     expect(
       await listBrowseSelectionIdentities({ table, ids: [seriesRow] }),
     ).toEqual({ items: [{ id: seriesRow, title: name }] })
+    // Selections saved before the series pass name the series `core-series:<MBID>`.
+    const olderRow = `core-series:${seriesId}`
+    expect(
+      await listBrowseSelectionIdentities({ table, ids: [olderRow] }),
+    ).toEqual({ items: [{ id: olderRow, title: name }] })
   })
 })

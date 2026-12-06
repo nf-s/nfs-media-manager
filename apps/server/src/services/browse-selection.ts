@@ -37,6 +37,7 @@ import {
 } from './collections'
 import { queryPeopleBrowseSelectionRows } from './creators'
 import { listsImportedPlaylists } from './library-playlist-names'
+import { seriesCollectionTitles } from './musicbrainz-series-directory'
 import { queryPlaylistBrowseSelectionRows } from './playlist-directory'
 import {
   inSubscriptionLibrary,
@@ -266,8 +267,7 @@ function selectionIdentityRows(table: BrowseSelectionTable, ids: string[]) {
     case 'albums/collections':
       return readIdentityRows(
         sql`select id, name as title from playlist where kind = 'collection' and id = any(${idsParam})
-        union all select 'musicbrainz-series:' || s.id, s.name from musicbrainz_series s
-        where 'musicbrainz-series:' || s.id = any(${idsParam})`,
+        union all ${seriesCollectionTitles(ids)}`,
       )
     case 'films/collections':
       return db

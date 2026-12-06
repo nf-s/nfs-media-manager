@@ -733,6 +733,18 @@ it('applies exact eligibility before sorting and counting the other source table
   expect(
     mixedCollections.sources.find(({ id }) => id === 'discogs')?.ids,
   ).toEqual(['range-discogs-collection'])
+  // Selections saved before the series pass name the series `core-series:<MBID>`.
+  const olderRow = `core-series:${seriesId}`
+  const olderCollections = await previewBrowseSources(
+    BrowseSourcePreviewInputSchema.parse({
+      target: 'albums/collections',
+      ids: [olderRow],
+      libraryScope: 'all',
+    }),
+    owner,
+  )
+  expect(olderCollections.ids).toEqual([olderRow])
+  expect(olderCollections.titles[olderRow]).toBe('Fixture Core series')
 })
 
 it('reads identifier-only albums and legacy collection evidence in bounded batches', async () => {

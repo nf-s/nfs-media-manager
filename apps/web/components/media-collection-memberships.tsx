@@ -6,6 +6,7 @@ import type { AlbumDetail, FilmDetail } from '@repo/schemas/media'
 import { sameBrowseFilter, type BrowseFilter } from '@repo/schemas/browse'
 import {
   AlbumCollectionMembershipPageSchema,
+  seriesCollectionId,
   type AlbumCollectionMembership,
 } from '@repo/schemas/musicbrainz-series-directory'
 import { Section, KeyValues } from '@repo/ui/components/ds/facts'
@@ -16,7 +17,6 @@ import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { formatCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import { providerLabel } from '@/utils/field-provenance'
-import { seriesCollectionId } from '@/utils/musicbrainz-series'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { useConfig } from './providers'
 import { useDetailView } from './detail-inspector-context'

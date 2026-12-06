@@ -218,3 +218,31 @@ export const AlbumCollectionMembershipQuerySchema = z.object({
   seriesRelation: z.coerce.number().int().positive().optional(),
   seriesPage: z.coerce.number().int().positive().max(1000000).optional(),
 })
+
+const seriesCollectionPrefix = 'musicbrainz-series:'
+/** The same prefix in links and selections saved before the series pass. */
+const olderSeriesCollectionPrefix = 'core-series:'
+
+/**
+ * The collection detail ID of a series: its collection when it has one, or
+ * `musicbrainz-series:<MBID>` for a series listed without a collection.
+ */
+export function seriesCollectionId(series: {
+  id: string
+  collectionId: string | null
+}) {
+  return series.collectionId ?? seriesCollectionPrefix + series.id
+}
+
+/**
+ * The series MBID of a collection detail ID that names a series alone:
+ * `musicbrainz-series:<MBID>`, or `core-series:<MBID>` as older links and
+ * saved selections name it.
+ */
+export function parseSeriesCollectionId(id: string) {
+  const prefix = [seriesCollectionPrefix, olderSeriesCollectionPrefix].find(
+    (candidate) => id.startsWith(candidate),
+  )
+  if (!prefix) return null
+  return z.uuid().safeParse(id.slice(prefix.length)).data ?? null
+}

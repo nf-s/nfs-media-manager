@@ -1,5 +1,6 @@
 import { and, asc, eq, getTableColumns, inArray, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
+import { parseSeriesCollectionId } from '@repo/schemas/musicbrainz-series-directory'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import {
@@ -20,6 +21,21 @@ function rows() {
     .leftJoin(playlist, collection)
 }
 
+/**
+ * The ID and name of each series that a list of collection detail IDs names
+ * alone, under the ID as it was requested.
+ */
+export function seriesCollectionTitles(ids: readonly string[]) {
+  const named = ids.flatMap((id) => {
+    const seriesId = parseSeriesCollectionId(id)
+    return seriesId ? [{ id, seriesId }] : []
+  })
+  return sql`select r.id, s.name as title
+    from unnest(${sql.param(named.map(({ id }) => id))}::text[],
+      ${sql.param(named.map(({ seriesId }) => seriesId))}::text[]) r(id, series_id)
+    join musicbrainz_series s on s.id = r.series_id`
+}
+
 export async function requireMusicBrainzSeries(id: string) {
   const [item] = await rows().where(eq(series.id, id))
   if (!item)
@@ -27,14 +43,13 @@ export async function requireMusicBrainzSeries(id: string) {
   return item
 }
 
-/** An album series and the collection the series pass keeps for it. Older
- * links name the series as `core-series:<MBID>`. */
+/** An album series and the collection the series pass keeps for it, by the
+ * collection's ID or an ID that names the series alone. */
 export async function requireSavedAlbumSeries(collectionId: string) {
+  const seriesId = parseSeriesCollectionId(collectionId)
   const [item] = await rows().where(
     and(
-      collectionId.startsWith('core-series:')
-        ? eq(series.id, collectionId.slice('core-series:'.length))
-        : eq(playlist.id, collectionId),
+      seriesId ? eq(series.id, seriesId) : eq(playlist.id, collectionId),
       inArray(series.entityType, ['release_group', 'release']),
     ),
   )

@@ -11,6 +11,7 @@ import {
   type SeriesMember,
   type SeriesMemberEntityType,
   type SeriesMemberSort,
+  seriesCollectionId,
 } from '@repo/schemas/musicbrainz-series-directory'
 import { Thumb } from '@repo/ui/components/ds/artwork'
 import { DetailHeader } from '@repo/ui/components/ds/detail-header'
@@ -36,7 +37,6 @@ import { detailNetwork, detailRequestSignal } from '@/utils/detail-request'
 import { providerLabel } from '@/utils/field-provenance'
 import {
   seriesAlbumMemberDestination,
-  seriesCollectionId,
   seriesEntityLabel,
   seriesHref,
   seriesMemberHref,
@@ -64,7 +64,7 @@ import { ServiceAnchor } from './service-icon-links'
 
 const albumEntityTypes: readonly string[] = ['release', 'release_group']
 
-function useSeries(seriesId: string) {
+export function useSeries(seriesId: string) {
   const { apiBaseUrl } = useConfig()
   return useQuery({
     queryKey: ['musicbrainz-series', seriesId],
