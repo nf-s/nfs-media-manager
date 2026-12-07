@@ -201,6 +201,7 @@ beforeEach(async () => {
   bodies = []
   request.mockReset()
   mockProviders()
+  await fixture.delete(schema.sonovaultTrackCandidate)
   await fixture.delete(schema.scrapeJob)
   await fixture.delete(schema.mediaItem)
   await fixture.delete(schema.artist)

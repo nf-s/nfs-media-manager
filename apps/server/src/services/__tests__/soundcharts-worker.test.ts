@@ -15,12 +15,16 @@ const mocks = vi.hoisted(() => ({
   snapshotResponses: vi.fn<() => Promise<{ id: string }[]>>(),
   getSeed: vi.fn(),
   getPlaylist: vi.fn(),
+  listingRequested: vi.fn<() => Promise<boolean>>(),
   persistSeed: vi.fn(),
   publishPlacements: vi.fn(),
   publishSnapshot: vi.fn(),
 }))
 
 vi.mock('@/env', () => ({ env: mocks.env }))
+vi.mock('../public-playlist-source', () => ({
+  listingRequested: mocks.listingRequested,
+}))
 vi.mock('@/lib/db', () => ({
   db: {
     select: () => ({
@@ -106,6 +110,7 @@ beforeEach(() => {
   mocks.env.SCRAPING_ENABLED = true
   mocks.credentialRows = [{ key: 'clientId' }, { key: 'clientSecret' }]
   mocks.getSeed.mockResolvedValue(seed)
+  mocks.listingRequested.mockResolvedValue(true)
   mocks.snapshotResponses.mockResolvedValue([{ id: 'snapshot-response' }])
   mocks.getPlaylist.mockResolvedValue({
     playlistId: 'canonical-list',
@@ -179,6 +184,14 @@ describe('Soundcharts task worker', () => {
       }),
     )
     expect(mocks.publishPlacements).not.toHaveBeenCalled()
+  })
+
+  it('stops before reading when the last reader changes source', async () => {
+    mocks.listingRequested.mockResolvedValue(false)
+    const result = await runSoundchartsSnapshot(context(), { playlistId })
+    expect(result.outcome).toBe('stopped')
+    expect(mocks.request).not.toHaveBeenCalled()
+    expect(mocks.publishSnapshot).not.toHaveBeenCalled()
   })
 
   it('preserves previous results when a playlist returns incomplete coverage', async () => {
