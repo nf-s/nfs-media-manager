@@ -15,6 +15,47 @@ import {
 
 const filteredCount = /^[\d,]+ of [\d,]+ tracks$/
 
+for (const { sortBy, groupRecordings } of [
+  { sortBy: 'dateAdded', groupRecordings: false },
+  { sortBy: 'scrobbles', groupRecordings: true },
+]) {
+  test(`Tracks ${sortBy} rows appear while their count is held`, async ({
+    page,
+  }) => {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const isQuery = (url: URL) =>
+      url.searchParams.get('sortBy') === sortBy &&
+      (url.searchParams.get('groupRecordings') === 'true') === groupRecordings
+    await page.route('**/api/v1/tracks/browse-count?*', async (route) => {
+      await held
+      await route.continue()
+    })
+    const rowsResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/v1/tracks/browse-page' && isQuery(url)
+    })
+    const countRequest = page.waitForRequest((request) =>
+      new URL(request.url()).pathname.endsWith('/tracks/browse-count'),
+    )
+    try {
+      await page.goto(
+        `/tracks?view=table&sortBy=${sortBy}&direction=desc&groupRecordings=${groupRecordings}`,
+      )
+      expect((await rowsResponse).status()).toBe(200)
+      await expect(
+        page.locator('tbody tr td:not([colspan])').first(),
+      ).toBeVisible()
+      await countRequest
+    } finally {
+      release()
+    }
+    await expect(page.getByText(/^[\d,]+ tracks$/).first()).toBeVisible()
+  })
+}
+
 test('voice search shows microphone permission on the action and preserves the input', async ({
   page,
 }) => {

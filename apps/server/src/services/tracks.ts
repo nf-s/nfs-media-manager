@@ -225,7 +225,8 @@ async function loadTrackItems(
         ${prefix}
         select mi.id, mi.in_library, mi.title, ${trackArtwork(sql`mi`, sql`am`)} as artwork_url,
           ${isoTimestamp(sql`coalesce(mi.release_date, am.release_date)`)} as release_date,
-          ${creditedArtists(sql`mi.id`, 'artist')} as artist_credits,
+          case when page_artists.has_ties then ${creditedArtists(sql`mi.id`, 'artist')}
+            else coalesce(page_artists.credits, '[]'::jsonb) end as artist_credits,
           coalesce(page_tags.tags, '[]'::jsonb) as artist_tags,
           coalesce(lt.album_name, am.title) as album_name, am.id as album_id,
           am.title as album_title, am.in_library as album_in_library, lt.album_link_strategy,
@@ -253,6 +254,22 @@ async function loadTrackItems(
         join media_item mi on mi.id = lt.media_item_id
         left join media_item am on am.id = ${albumId}
         left join lateral ${verifiedLastfmCounts(sql`lt.media_item_id`)} lastfm on true
+        left join (
+          -- Apply the page IDs before joining artists so PostgreSQL can read
+          -- credits by media item without probing the artist-led index per row.
+          with credits as materialized (
+            select c.media_item_id, c.artist_id, c.billing_order
+            from media_credit c
+            where c.media_item_id = ${pageIds} and c.role = 'artist'
+          )
+          select c.media_item_id,
+            jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name)
+              order by c.billing_order, a.name) as credits,
+            -- Keep the original lookup for credits with identical sort keys.
+            count(*) <> count(distinct (c.billing_order, a.name)) as has_ties
+          from credits c join artist a on a.id = c.artist_id
+          group by c.media_item_id
+        ) page_artists on page_artists.media_item_id = lt.media_item_id
         left join (${artistTagsForItems(pageIds)}) page_tags on page_tags.media_item_id = lt.media_item_id
         left join (${trackTagsForItems(pageIds)}) page_track_tags on page_track_tags.media_item_id = lt.media_item_id
         where lt.media_item_id = ${pageIds}`)
