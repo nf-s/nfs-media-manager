@@ -53,6 +53,7 @@ import {
 } from '@/lib/browse-selection'
 import { db } from '@/lib/db'
 import { createDatabaseReadCache } from '@/lib/database-read-cache'
+import { measureRequestPhase } from '@/lib/request-log'
 import { lotRadioAbout, lotRadioTracklistText } from '@/lib/mix-description'
 import { ServerError } from '@/lib/error'
 import { catalogScopeCondition } from './catalog-scope'
@@ -1218,7 +1219,13 @@ async function queryFacets(query: SubscriptionFacetQuery) {
   })
   const membership = sql`from subscription_item i
     join subscription_source s on s.id = i.source_id`
-  const scope = sql`${catalogScopeCondition(sql`i.id`, subscriptionItemMembership, query, 'subscription-item')}
+  const visibility = catalogScopeCondition(
+    sql`i.id`,
+    subscriptionItemMembership,
+    query,
+    'subscription-item',
+  )
+  const scope = sql`${visibility}
     and ${inSubscriptionLibrary(sql`i.type`, query.library)}`
   const order = sql`case when lower(value) = ${query.q?.toLowerCase() ?? ''} then 0 else 1 end,
     count desc, value asc`
@@ -1250,7 +1257,7 @@ async function queryFacets(query: SubscriptionFacetQuery) {
     const tags = mixGenres ? sql`coalesce(fallback.tags, ${arrays})` : arrays
     const fallback = mixGenres
       ? sql`left join (select id, jsonb_agg(name) as tags
-        from (${inheritedMixTags()}) inherited group by id) fallback on fallback.id = i.id`
+        from (${inheritedMixTags(visibility)}) inherited group by id) fallback on fallback.id = i.id`
       : sql``
     // Items with identical arrays contribute the same values. Expand each
     // array once and count the items behind it once per case-insensitive value.
@@ -1266,11 +1273,25 @@ async function queryFacets(query: SubscriptionFacetQuery) {
       group by lower(item_values.value)`),
     ]
   })
-  const result = await db.execute(sql`select field, value, count from (
+  const statement = sql`select field, value, count from (
       select *, row_number() over (partition by field order by ${order}) as position
       from (${scalar}) counts
     ) ranked where position <= ${limit}
-    union all ${sql.join(queries, sql` union all `)}`)
+    union all ${sql.join(queries, sql` union all `)}`
+  const result = await measureRequestPhase('facetLive', () =>
+    query.library === 'mixes'
+      ? db.transaction(
+          async (tx) => {
+            // The inheritance estimate can make a nested loop walk every
+            // artist label for every eligible mix. Compilation adds startup cost.
+            await tx.execute(sql`select set_config('jit', 'off', true),
+              set_config('enable_nestloop', 'off', true)`)
+            return tx.execute(statement)
+          },
+          { accessMode: 'read only' },
+        )
+      : db.execute(statement),
+  )
   return z.array(FacetRowSchema).parse(result.rows)
 }
 
