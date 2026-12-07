@@ -13,6 +13,7 @@ export default mergeConfig(
         'integration/query-indexes.integration.ts',
         'integration/mixes-library.integration.ts',
         'integration/musicbrainz-series-directory.integration.ts',
+        'integration/film-collections.integration.ts',
       ],
       fileParallelism: false,
     },

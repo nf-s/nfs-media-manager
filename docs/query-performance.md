@@ -225,7 +225,9 @@ The Album directory can page matching names and dates before counting their memb
 
 Source-filtered Album directory reads use the same transaction-local JIT setting as the Film directory. This covers the page and the independent total. Those statements can otherwise spend time compiling provider predicates even when the branch returns zero rows.
 
-Showing the Source column requests `includeSources=true`. Only returned collections need source links. The server checks for collection metadata or a supported stored provider response before reading a batch of member evidence. Current and historical responses can both supply links. Collection membership IDs travel with film rows so opening a collection requires no directory lookup.
+Showing the Source column requests `includeSources=true`. Only returned saved collections need source links. The server reads the membership and matching metadata together, then reads raw provider payloads in smaller batches for members with possible evidence for those collection names. Current and historical responses without normalized collection memberships still go through the provider reader. History skips a duplicate payload when the same member and provider already supply it through a matching current response. Collection membership IDs travel with film rows so opening a collection requires no directory lookup.
+
+Source filters produce a distinct set of matching collection IDs before testing directory membership. The scrape-available filter for providers without a stored collection reader verifies the same metadata links and skips raw responses from other providers.
 
 On a disposable fixture of 20,000 synthetic tracks, the exact count for a required Album track list filter took about 123 ms, while the first page and its metadata took about 10 ms. On 50,000 synthetic subscription items, the original first page with a window count took about 22 ms. Executing the page and exact count independently took about 0.3 ms and 3.8 ms respectively. These are medians from five warm database measurements, excluding HTTP and browser rendering.
 

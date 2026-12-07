@@ -6,7 +6,7 @@ import {
   type JsonValue,
 } from '@repo/media-plugin-sdk'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { inArray } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
@@ -701,14 +701,14 @@ describe('film collections', () => {
     )
     const sourceNames = ['Batch collection 0', 'Batch collection 1']
     const items: Array<typeof schema.mediaItem.$inferInsert> = Array.from(
-      { length: 205 },
+      { length: 505 },
       (_, index) => ({
         id: `batch-film-${String(index).padStart(3, '0')}`,
         slug: `batch-film-${index}`,
         title: `Batch film ${index}`,
         mediaType: 'film',
         metadata:
-          index === 204
+          index === 504
             ? {
                 unrelated: {
                   content:
@@ -728,7 +728,14 @@ describe('film collections', () => {
                   })),
                 },
               }
-            : { 'plugin.fixture.details': { collections: [] } },
+            : {
+                'plugin.fixture.details': {
+                  collections: sourceNames.map((name) => ({
+                    id: 'shared',
+                    name,
+                  })),
+                },
+              },
       }),
     )
     try {
@@ -750,7 +757,7 @@ describe('film collections', () => {
         id: 'batch-source',
         checksum: 'fixture',
         status: 'success',
-        mediaItemId: 'batch-film-203',
+        mediaItemId: 'batch-film-503',
         provider: 'legacy-record',
         payload: {
           collections: sourceNames.map((name) => ({ id: 'legacy', name })),
@@ -794,6 +801,7 @@ describe('film collections', () => {
       const expected = [
         'https://example.test/collections/legacy',
         'https://example.test/collections/saved',
+        'https://example.test/collections/shared',
         'https://example.test/second/second',
       ]
       for (const id of ['batch-collection-0', 'batch-collection-1']) {
@@ -810,7 +818,7 @@ describe('film collections', () => {
         expect(detail.sourceLinks.map((link) => link.url).sort()).toEqual(
           expected,
         )
-        expect(detail.items.totalCount).toBe(205)
+        expect(detail.items.totalCount).toBe(505)
       }
       expect(
         listed.find((row) => row.id === 'batch-collection-104')?.sourceLinks,
@@ -985,6 +993,234 @@ describe('album collection memberships', () => {
 describe('album collection directory paging', () => {
   const browseQuery = AlbumCollectionBrowseQuerySchema.parse
   const search = { q: 'test directory', size: 2 }
+
+  it('bounds source reads on a large album page while preserving collection-specific provenance', async () => {
+    const firstName = 'Source batch A Étude'
+    const secondName = 'Source batch B'
+    const virtualName = 'Source batch 0'
+    const virtualSeries = '10000000-0000-4000-8000-000000000001'
+    const collections = [
+      { id: 'source-batch-a', name: firstName },
+      { id: 'source-batch-b', name: secondName },
+      { id: 'source-batch-c', name: 'Source batch C' },
+    ]
+    const provider = 'fixture-album'
+    const currentAlbumId = 'source-batch-album-302'
+    const historyAlbumId = 'source-batch-album-303'
+    const metadataAlbumId = 'source-batch-album-304'
+    const unrelatedName = 'Unrelated source collection'
+    const unrelated = {
+      playlists: [{ kind: 'collection', name: unrelatedName }],
+    }
+    const unrelatedPayload = {
+      collections: [{ id: 'unrelated', name: unrelatedName }],
+    }
+    const currentPayload = { collections: [{ id: 'current', name: firstName }] }
+    const historyPayload = { collections: [{ id: 'history', name: firstName }] }
+    const currentPayloads = new Map([
+      [currentAlbumId, currentPayload],
+      [historyAlbumId, historyPayload],
+    ])
+    const items: Array<typeof schema.mediaItem.$inferInsert> = Array.from(
+      { length: 305 },
+      (_, index) => {
+        const id = `source-batch-album-${String(index).padStart(3, '0')}`
+        return {
+          id,
+          slug: id,
+          title: `Source batch album ${index}`,
+          mediaType: 'album',
+          ...(id === metadataAlbumId
+            ? {}
+            : {
+                metadata: { 'plugin.fixture-album.details': unrelatedPayload },
+              }),
+        }
+      },
+    )
+    const albumIds = items.map(({ id }) => id)
+    try {
+      await databaseClient
+        .insert(schema.playlist)
+        .values(collections.map((row) => ({ ...row, kind: 'collection' })))
+      await databaseClient.insert(schema.mediaItem).values(items)
+      await databaseClient.insert(schema.album).values(
+        albumIds.map((mediaItemId) => ({
+          mediaItemId,
+          ...(mediaItemId === metadataAlbumId
+            ? {
+                metadata: {
+                  'plugin.fixture-album.details': {
+                    collections: [
+                      { id: 'saved', name: firstName.toUpperCase() },
+                      { id: 'saved', name: secondName },
+                    ],
+                  },
+                },
+              }
+            : {}),
+        })),
+      )
+      await databaseClient.insert(schema.playlistItem).values(
+        [
+          { playlistId: 'source-batch-a', members: albumIds },
+          {
+            playlistId: 'source-batch-b',
+            members: [historyAlbumId, metadataAlbumId],
+          },
+          { playlistId: 'source-batch-c', members: albumIds.slice(0, 1) },
+        ].flatMap(({ playlistId, members }) =>
+          members.map((mediaItemId, position) => ({
+            playlistId,
+            mediaItemId,
+            position,
+          })),
+        ),
+      )
+      await databaseClient.insert(schema.providerCurrentState).values(
+        albumIds.map((mediaItemId) => ({
+          id: `${mediaItemId}-current`,
+          mediaItemId,
+          provider,
+          checksum: 'fixture',
+          status: 'success',
+          normalizedData:
+            mediaItemId === currentAlbumId
+              ? { playlists: [{ kind: 'collection', name: firstName }] }
+              : unrelated,
+          payload: currentPayloads.get(mediaItemId) ?? unrelatedPayload,
+        })),
+      )
+      await databaseClient.insert(schema.providerSnapshot).values([
+        ...albumIds.map((mediaItemId) => ({
+          id: `${mediaItemId}-history`,
+          mediaItemId,
+          provider,
+          source: 'fixture',
+          checksum: 'fixture',
+          normalizedData: unrelated,
+          payload:
+            mediaItemId === historyAlbumId
+              ? { collections: [{ id: 'wrong', name: firstName }] }
+              : unrelatedPayload,
+        })),
+        {
+          id: 'source-batch-identical-current',
+          mediaItemId: currentAlbumId,
+          provider,
+          source: 'fixture',
+          checksum: 'different-receipt',
+          payload: currentPayload,
+        },
+        ...Array.from({ length: 103 }, (_, index) => ({
+          id: `source-batch-legacy-${String(index).padStart(3, '0')}`,
+          mediaItemId: historyAlbumId,
+          provider: index === 0 ? provider : 'legacy-browser',
+          source: 'legacy-clean-import',
+          checksum: String(index),
+          payload: {
+            collections: [
+              {
+                id: index === 102 ? 'history-last' : 'history',
+                name: firstName,
+              },
+            ],
+          },
+        })),
+      ])
+
+      const pageQuery = browseQuery({
+        q: 'source batch',
+        size: 2,
+        sortBy: 'name',
+        direction: 'asc',
+      })
+      const rows = [
+        { id: 'source-batch-a', albumCount: 305 },
+        { id: 'source-batch-b', albumCount: 2 },
+      ]
+      const withoutSources = await listAlbumCollectionBrowsePage(pageQuery)
+      expect(withoutSources).toMatchObject({ items: rows, hasMore: true })
+      expect(withoutSources).not.toHaveProperty('totalCount')
+      expect(await countAlbumCollections(pageQuery)).toEqual({ totalCount: 3 })
+
+      logQuery.mockClear()
+      readStoredCollections.mockClear()
+      const withSources = await listAlbumCollectionBrowsePage({
+        ...pageQuery,
+        includeSources: 'true',
+      })
+      const statementCount = logQuery.mock.calls.length
+      expect(withSources).toMatchObject({ items: rows, hasMore: true })
+      expect(withSources).not.toHaveProperty('totalCount')
+      expect(
+        withSources.items.map(({ sourceLinks }) =>
+          sourceLinks.map(({ url }) => url).sort(),
+        ),
+      ).toEqual([
+        ['current', 'history', 'history-last', 'saved'].map(
+          (id) => `https://example.test/albums/${id}`,
+        ),
+        ['https://example.test/albums/saved'],
+      ])
+      // Page, source labels, evidence candidates, current payloads and two history batches.
+      expect(statementCount).toBeLessThanOrEqual(6)
+      expect(readStoredCollections).toHaveBeenCalledTimes(104)
+
+      await databaseClient.insert(schema.musicBrainzSeries).values({
+        id: virtualSeries,
+        name: virtualName,
+        type: 'Release group series',
+        typeId: 'fixture',
+        entityType: 'release_group',
+        ordering: 'automatic',
+        disambiguation: '',
+        aliases: [],
+        revision: 'fixture',
+        snapshotDate: '2026-01-01',
+      })
+      await databaseClient.insert(schema.providerSnapshot).values({
+        id: 'source-batch-mixed-page-history',
+        mediaItemId: historyAlbumId,
+        provider,
+        source: 'fixture',
+        checksum: 'mixed-page',
+        normalizedData: {
+          playlists: [{ kind: 'collection', name: virtualName }],
+        },
+        payload: { collections: [{ id: 'mixed-page', name: firstName }] },
+      })
+      const mixed = await listAlbumCollectionBrowsePage({
+        ...pageQuery,
+        libraryScope: 'all',
+        includeSources: 'true',
+      })
+      expect(mixed.items.map(({ id }) => id)).toEqual([
+        `musicbrainz-series:${virtualSeries}`,
+        'source-batch-a',
+      ])
+      expect(mixed.items[1]?.sourceLinks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            url: 'https://example.test/albums/mixed-page',
+          }),
+        ]),
+      )
+    } finally {
+      await databaseClient
+        .delete(schema.musicBrainzSeries)
+        .where(eq(schema.musicBrainzSeries.id, virtualSeries))
+      await databaseClient.delete(schema.playlist).where(
+        inArray(
+          schema.playlist.id,
+          collections.map(({ id }) => id),
+        ),
+      )
+      await databaseClient
+        .delete(schema.mediaItem)
+        .where(inArray(schema.mediaItem.id, albumIds))
+    }
+  })
 
   it('filters and searches by the saved collection source before pagination', async () => {
     const collections: Array<typeof schema.playlist.$inferInsert> = [

@@ -41,6 +41,7 @@ import {
   type FilmCollectionQuery,
 } from '@repo/schemas/film-collections'
 import type { SourceNavigationLink } from '@repo/schemas/tags'
+import type { MediaProviderPlugin } from '@repo/media-plugin-sdk'
 import { albumAddedDateExpression } from './album-added-dates'
 import {
   albumArtistRows,
@@ -55,9 +56,9 @@ import { browseAlbumCollectionSourceEligibility } from './browse-source-sql'
 import { collectionDirectoryReader } from './collection-directory-query'
 import { memberCollectionSource } from './collection-source-filters'
 import {
+  collectionPayloadEvidence,
   getCollectionSourceLinksForItems,
   matchingCollectionNames,
-  possibleCollectionSource,
 } from './source-navigation'
 import { db } from '@/lib/db'
 import {
@@ -211,7 +212,7 @@ function visibleMember(
   )
 }
 
-const COLLECTION_LINK_BATCH = 100
+const COLLECTION_LINK_BATCH = 500
 const collectionSourceRoles = ['collection', 'published-scan']
 
 async function collectionSourceOptions(mediaType: CollectionMediaType) {
@@ -385,6 +386,7 @@ async function collectionLinks(
     'id' | 'name' | 'catalogProvider' | 'catalogExternalId'
   >[],
   scope: CatalogScopeQuery,
+  metadataProvider?: string,
 ) {
   const links = new Map<string, SourceNavigationLink[]>()
   if (!collections.length) return links
@@ -442,33 +444,48 @@ async function collectionLinks(
   const detail = mediaType === 'album' ? album : film
   const collectionIds = [...names.keys()]
   const collectionNames = [...new Set(names.values())]
-  const possibleSource = possibleCollectionSource(
-    mediaItem.id,
-    mediaItem.metadata,
-    detail.metadata,
-    plugins.filter((plugin) => plugin.manifest.mediaTypes.includes(mediaType)),
-  )
+  const evidence = metadataProvider
+    ? { current: sql<boolean>`false`, history: sql<boolean>`false` }
+    : collectionPayloadEvidence(
+        mediaItem.id,
+        plugins.filter((plugin) =>
+          plugin.manifest.mediaTypes.includes(mediaType),
+        ),
+        collectionNames,
+      )
+  const metadataKey = `plugin.${metadataProvider}.details`
+  const hasMetadata = metadataProvider
+    ? sql`coalesce(${mediaItem.metadata}->${metadataKey}, ${detail.metadata}->${metadataKey})->'collections' is not null`
+    : or(
+        sql`${mediaItem.metadata} @? '$.*.collections'`,
+        sql`${detail.metadata} @? '$.*.collections'`,
+      )
   let after: string | undefined
   do {
-    const members = await collectionMembers(mediaType, {
-      collectionIds: sql<string[]>`array_agg(${playlistItem.playlistId})`,
+    const batch = collectionMembers(mediaType, {
+      collectionIds: sql<string[]>`array_agg(${playlistItem.playlistId})`.as(
+        'collection_ids',
+      ),
     })
       .where(
         and(
           inArray(playlistItem.playlistId, collectionIds),
           visibleMember(mediaType, scope),
-          possibleSource,
-          after ? gt(mediaItem.id, after) : undefined,
+          or(hasMetadata, evidence.current, evidence.history),
+          after ? gt(playlistItem.mediaItemId, after) : undefined,
         ),
       )
       .groupBy(mediaItem.id)
       .orderBy(asc(mediaItem.id))
       .limit(COLLECTION_LINK_BATCH)
-    if (!members.length) break
+      .as('collection_link_members')
 
-    const items = await db
+    const members = await db
       .select({
-        id: mediaItem.id,
+        id: batch.id,
+        collectionIds: batch.collectionIds,
+        currentSource: evidence.current,
+        historicalSource: evidence.history,
         // Match detail's merge precedence and project only relevant collection entries.
         metadata: sql<Record<string, unknown>>`coalesce((
           select jsonb_object_agg(entry.key, jsonb_build_object('collections', matched.entries))
@@ -486,16 +503,13 @@ async function collectionLinks(
           where entry.key like 'plugin.%.details' and matched.entries is not null
         ), '{}'::jsonb)`,
       })
-      .from(mediaItem)
+      .from(batch)
+      .innerJoin(mediaItem, eq(mediaItem.id, batch.id))
       .innerJoin(detail, eq(detail.mediaItemId, mediaItem.id))
-      .where(
-        inArray(
-          mediaItem.id,
-          members.map((member) => member.id),
-        ),
-      )
+      .orderBy(asc(batch.id))
+    if (!members.length) break
     const byItem = await getCollectionSourceLinksForItems(
-      items,
+      members,
       mediaType,
       collectionNames,
     )
@@ -677,10 +691,17 @@ async function collectionSourceDetails(
   return result
 }
 
-export function albumCollectionSourceDetails(
+export async function albumCollectionLinksForVerification(
   collections: Parameters<typeof collectionLinks>[1],
+  plugin: MediaProviderPlugin,
 ) {
-  return collectionSourceDetails('album', collections, { libraryScope: 'all' })
+  const scope = { libraryScope: 'all' } satisfies CatalogScopeQuery
+  // A provider without a reader cannot add links from raw stored responses.
+  // MusicBrainz links can still be relabeled by collection source details.
+  if (!plugin.readStoredCollections && plugin.manifest.id !== 'musicbrainz')
+    return collectionLinks('album', collections, scope, plugin.manifest.id)
+  const details = await collectionSourceDetails('album', collections, scope)
+  return new Map([...details].map(([id, { sourceLinks }]) => [id, sourceLinks]))
 }
 
 function seriesDetails(row: {
@@ -1366,7 +1387,7 @@ export async function listAlbumCollectionBrowsePage(
   const directory = await albumDirectoryRows(query, eligibility)
   const page = directory.rows.slice(0, query.size)
   const sources =
-    query.includeSources === 'true'
+    query.includeSources === 'true' && page.some((row) => !row.seriesOnly)
       ? await collectionSourceDetails('album', page, query)
       : undefined
   return AlbumCollectionBrowsePageSchema.parse({

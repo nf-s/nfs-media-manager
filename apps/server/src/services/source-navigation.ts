@@ -82,41 +82,70 @@ function collectionPayloadProviders(readers: readonly MediaProviderPlugin[]) {
   ]
 }
 
-/** A cheap eligibility check before loading batches of optional source evidence. */
-export function possibleCollectionSource(
+/** Test for the same stored evidence the source reader would load. */
+export function collectionPayloadEvidence(
   id: SQLWrapper,
-  metadata: SQLWrapper,
-  detailMetadata: SQLWrapper,
   plugins: readonly MediaProviderPlugin[],
+  names: readonly string[],
 ) {
   const readers = plugins.filter((plugin) => plugin.readStoredCollections)
   const providers = collectionPayloadProviders(readers)
-  return or(
-    sql`${metadata} @? '$.*.collections'`,
-    sql`${detailMetadata} @? '$.*.collections'`,
-    ...[providerCurrentState, providerSnapshot].map((table) =>
-      readers.length
-        ? exists(
-            db
-              .select({ id: table.id })
-              .from(table)
-              .where(
-                and(
-                  eq(table.mediaItemId, id),
-                  inArray(table.provider, providers),
-                ),
-              ),
-          )
-        : undefined,
-    ),
-  )
+  function hasPayload(
+    table: typeof providerCurrentState | typeof providerSnapshot,
+  ) {
+    if (!readers.length) return sql<boolean>`false`
+    const query = db
+      .select({ id: table.id })
+      .from(table)
+      .where(
+        and(
+          eq(table.mediaItemId, id),
+          inArray(table.provider, providers),
+          matchingCollectionPayload(table.normalizedData, names),
+          table === providerSnapshot
+            ? distinctCollectionSnapshot(names)
+            : undefined,
+        ),
+      )
+    return sql<boolean>`${exists(query)}`
+  }
+  return {
+    current: hasPayload(providerCurrentState),
+    history: hasPayload(providerSnapshot),
+  }
 }
 
 export function matchingCollectionNames(field: SQL, names: readonly string[]) {
   // Membership keys use JavaScript lowercasing. Retain Unicode candidates for
   // exact comparison in JavaScript, independent of the database's locale.
-  return sql`(${inArray(sql`lower(${field} collate "C")`, [...names])}
+  return sql`(lower(${field} collate "C") = any(${sql.param(names)}::text[])
     or octet_length(${field}) > char_length(${field}))`
+}
+
+function distinctCollectionSnapshot(names: readonly string[]) {
+  return notExists(
+    db
+      .select({ id: providerCurrentState.id })
+      .from(providerCurrentState)
+      .where(
+        and(
+          eq(providerCurrentState.mediaItemId, providerSnapshot.mediaItemId),
+          eq(providerCurrentState.provider, providerSnapshot.provider),
+          or(
+            eq(providerCurrentState.latestSnapshotId, providerSnapshot.id),
+            // Identical payloads contribute the same links. Keep history
+            // whenever the matching current payload will not be read.
+            and(
+              matchingCollectionPayload(
+                providerCurrentState.normalizedData,
+                names,
+              ),
+              eq(providerCurrentState.payload, providerSnapshot.payload),
+            ),
+          ),
+        ),
+      ),
+  )
 }
 
 function matchingCollectionPayload(
@@ -208,40 +237,27 @@ async function appendCollectionHistory(
           inArray(providerSnapshot.provider, providers),
           matchingCollectionPayload(providerSnapshot.normalizedData, names),
           after ? gt(providerSnapshot.id, after) : undefined,
-          notExists(
-            db
-              .select({ id: providerCurrentState.id })
-              .from(providerCurrentState)
-              .where(
-                and(
-                  eq(
-                    providerCurrentState.mediaItemId,
-                    providerSnapshot.mediaItemId,
-                  ),
-                  eq(providerCurrentState.provider, providerSnapshot.provider),
-                  eq(
-                    providerCurrentState.latestSnapshotId,
-                    providerSnapshot.id,
-                  ),
-                ),
-              ),
-          ),
+          distinctCollectionSnapshot(names),
         ),
       )
       .orderBy(asc(providerSnapshot.id))
-      .limit(COLLECTION_PAYLOAD_BATCH)
-    for (const snapshot of snapshots)
+      .limit(COLLECTION_PAYLOAD_BATCH + 1)
+    const batch = snapshots.slice(0, COLLECTION_PAYLOAD_BATCH)
+    for (const snapshot of batch)
       appendPayloadLinks(snapshot, readers, linksByItem)
     after =
-      snapshots.length === COLLECTION_PAYLOAD_BATCH
-        ? snapshots.at(-1)?.id
-        : undefined
+      snapshots.length > COLLECTION_PAYLOAD_BATCH ? batch.at(-1)?.id : undefined
   } while (after !== undefined)
 }
 
 /** Resolve collection provenance with bounded reads of supported legacy payloads. */
 export async function getCollectionSourceLinksForItems(
-  items: readonly { id: string; metadata: Record<string, unknown> }[],
+  items: readonly {
+    id: string
+    metadata: Record<string, unknown>
+    currentSource?: boolean
+    historicalSource?: boolean
+  }[],
   mediaType?: 'album' | 'film',
   collectionNames?: readonly string[],
 ) {
@@ -256,14 +272,20 @@ export async function getCollectionSourceLinksForItems(
   const readers = plugins.filter((plugin) => plugin.readStoredCollections)
   if (readers.length) {
     // Read existing payloads only. Do not normalize/write media or request a scrape.
-    const ids = [...linksByItem.keys()]
+    const currentIds = [
+      ...new Set(
+        items
+          .filter((item) => item.currentSource !== false)
+          .map(({ id }) => id),
+      ),
+    ]
     const providers = collectionPayloadProviders(readers)
     for (
       let offset = 0;
-      offset < ids.length;
+      offset < currentIds.length;
       offset += COLLECTION_PAYLOAD_BATCH
     ) {
-      const batch = ids.slice(offset, offset + COLLECTION_PAYLOAD_BATCH)
+      const batch = currentIds.slice(offset, offset + COLLECTION_PAYLOAD_BATCH)
       const states = await db
         .select({
           mediaItemId: providerCurrentState.mediaItemId,
@@ -285,9 +307,20 @@ export async function getCollectionSourceLinksForItems(
         )
       for (const state of states)
         appendPayloadLinks(state, readers, linksByItem)
-      if (collectionNames)
+    }
+    if (collectionNames) {
+      const historyIds = [
+        ...new Set(
+          items
+            .filter((item) => item.historicalSource !== false)
+            .map(({ id }) => id),
+        ),
+      ]
+      // The snapshot cursor already bounds each raw read. Splitting these
+      // member IDs again adds round trips for partially filled snapshots.
+      if (historyIds.length)
         await appendCollectionHistory(
-          batch,
+          historyIds,
           providers,
           collectionNames,
           readers,

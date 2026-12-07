@@ -66,7 +66,7 @@ export function memberCollectionSource(
       union all
       ${sql.join(savedClaims, sql` union all `)}
     )
-    select membership.playlist_id
+    select distinct membership.playlist_id
     from claims
     ${memberships}
     inner join ${playlist} target on target.id = membership.playlist_id

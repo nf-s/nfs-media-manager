@@ -32,7 +32,10 @@ import {
   providerSecret,
   scrapeJob,
 } from '@/schemas/db'
-import { albumCollectionSourceDetails, getAlbumCollection } from './collections'
+import {
+  albumCollectionLinksForVerification,
+  getAlbumCollection,
+} from './collections'
 import {
   createTaskJob,
   logJob,
@@ -103,21 +106,17 @@ function verifiedCollectionExternalId(
 
 export async function verifiedLegacyAlbumCollectionIds(
   plugin: MediaProviderPlugin,
-  collections: Parameters<typeof albumCollectionSourceDetails>[0],
+  collections: Parameters<typeof albumCollectionLinksForVerification>[0],
 ) {
   if (
     !plugin.manifest.sourceNavigation?.collectionUrlTemplate ||
     !collections.length
   )
     return []
-  const details = await albumCollectionSourceDetails(collections)
+  const links = await albumCollectionLinksForVerification(collections, plugin)
   return collections
     .filter((row) =>
-      verifiedCollectionExternalId(
-        plugin,
-        row.name,
-        details.get(row.id)?.sourceLinks ?? [],
-      ),
+      verifiedCollectionExternalId(plugin, row.name, links.get(row.id) ?? []),
     )
     .map(({ id }) => id)
 }
