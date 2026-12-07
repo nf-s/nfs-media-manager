@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
 import { PlaybackSyncInputSchema } from '@repo/schemas/playback'
+import { EMPTY_VALUE, formatDate } from '@repo/ui/lib/format'
 import {
   SoundchartsPlacementPageSchema,
   SoundchartsPlaylistSchema,
@@ -379,6 +380,7 @@ test('opens the exact public snapshot and retains the track through inspector an
     'Playlists',
     'Tags',
     'Duration',
+    'Added to playlist',
     'Scrobbles',
   ])
   await expect(tracks.locator('tbody tr')).toHaveCount(4)
@@ -612,6 +614,79 @@ test('shows one continuous version with no playlist paging controls', async ({
   await expect(
     page.getByRole('menuitem', { name: 'View source' }),
   ).toHaveAttribute('href', /fixture-later-soundcharts-response/)
+})
+
+test('shows and sorts the addition date of each playlist occurrence', async ({
+  page,
+  isMobile,
+}) => {
+  const earlier = '2026-04-05T13:12:00.000Z'
+  const later = '2026-09-08T19:00:00.000Z'
+  const track = { ...seedTrack, dateAdded: '2025-01-02T00:00:00.000Z' }
+  await page.route(
+    `**/api/v1/soundcharts/playlists/${playlistId}/snapshot*`,
+    (route) =>
+      ok(
+        route,
+        SoundchartsPlaylistSchema.parse({
+          configured: true,
+          stale: false,
+          selectedProvider: 'social-fetch',
+          providers: [{ provider: 'social-fetch', unavailableReason: null }],
+          job: null,
+          source,
+          placement,
+          snapshot: {
+            ...snapshot,
+            provider: 'social-fetch',
+            complete: true,
+            total: 3,
+            entries: [later, null, earlier].map((dateAdded, index) => ({
+              ...entryFields(index + 1),
+              position: index + 1,
+              dateAdded,
+              title: null,
+              artist: null,
+              spotifyId: seedTrack.spotifyTrackId,
+              track,
+            })),
+          },
+        }),
+      ),
+  )
+  await page.goto(`/playlists/public/${playlistId}?seedTrackId=${seedId}`)
+  const table = page.getByRole('table', { name: 'Tracks', exact: true })
+  const header = table.getByRole('columnheader', { name: /Added to playlist/ })
+  const rows = table.getByRole('row', { name: /Fixture Seed Track/ })
+  await expect(rows).toHaveCount(3)
+  const column = await header.evaluate((element) =>
+    Array.from(element.parentElement?.children ?? []).indexOf(element),
+  )
+  const dates = () =>
+    rows.evaluateAll(
+      (items, index) =>
+        items.map((row) =>
+          row.querySelectorAll('td').item(index)?.textContent?.trim(),
+        ),
+      column,
+    )
+  await expect
+    .poll(dates)
+    .toEqual([formatDate(later), EMPTY_VALUE, formatDate(earlier)])
+  const press = () =>
+    isMobile
+      ? header.getByRole('button').tap()
+      : header.getByRole('button').click()
+  await press()
+  await expect(header).toHaveAttribute('aria-sort', 'descending')
+  await expect
+    .poll(dates)
+    .toEqual([formatDate(later), formatDate(earlier), EMPTY_VALUE])
+  await press()
+  await expect(header).toHaveAttribute('aria-sort', 'ascending')
+  await expect
+    .poll(dates)
+    .toEqual([formatDate(earlier), formatDate(later), EMPTY_VALUE])
 })
 
 test('uses an exact public occurrence while its source loads, and ignores late pages after switching', async ({

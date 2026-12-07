@@ -625,7 +625,11 @@ function TrackBrowse({
     !embedded && inspector?.root?.kind === 'track' ? inspector.root.id : null
   const { listening, listeningSort } = parseListeningParams(searchParams)
   const fields = [
-    ...orderedTrackBrowseFields,
+    ...orderedTrackBrowseFields.map((field) =>
+      recommendations?.playlist && field.key === 'dateAdded'
+        ? { ...field, label: 'Added to playlist' }
+        : field,
+    ),
     listeningScrobblesField(listeningSort),
     ...(recommendations?.fields ?? []),
   ]
@@ -666,6 +670,7 @@ function TrackBrowse({
         'playlist',
         'genre',
         'durationSec',
+        'dateAdded',
         'scrobbles',
       ]
     : null
@@ -687,9 +692,12 @@ function TrackBrowse({
   const columns = orderedFields.filter((field) =>
     columnKeys.includes(field.key),
   )
-  const widths = useColumnWidths(
+  const widths = useColumnWidths<BrowseField>(
     host.storage,
-    trackColumnWidth,
+    (field) =>
+      recommendations?.playlist && field.key === 'dateAdded'
+        ? 150
+        : trackColumnWidth(field),
     // Leave room for the title, disclosure and playback controls on grouped rows.
     groupRecordings ? { title: 180 } : undefined,
   )

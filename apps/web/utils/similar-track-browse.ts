@@ -47,6 +47,7 @@ import { sortTableRows } from './secondary-table'
 import { parseTrackFilters } from './track-browse'
 
 export type PublicPlaylistBrowseItem = PlaylistBrowseItem & {
+  playlistDateAdded?: string | null
   occurrence?: SoundchartsPlaylistEntry
   occurrenceProvider?: PlaylistProvider
   sourceResponseId?: string
@@ -289,7 +290,10 @@ export function similarBrowseRow(item: SimilarItem): SimilarBrowseRow {
       musicalKey: stored?.musicalKey ?? null,
       lastfmListeners: stored?.lastfmListeners ?? null,
       lastfmScrobbles: stored?.lastfmScrobbles ?? null,
-      dateAdded: occurrence?.dateAdded ?? stored?.dateAdded ?? null,
+      dateAdded:
+        'playlistEntryKey' in item
+          ? (item.playlistDateAdded ?? null)
+          : (stored?.dateAdded ?? null),
       releaseDate:
         stored?.releaseDate ??
         tidal?.releaseDate ??

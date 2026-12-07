@@ -63,6 +63,7 @@ function browseItem(
   const native = provider !== 'soundcharts'
   return {
     playlistEntryKey: entry.key,
+    playlistDateAdded: entry.dateAdded ?? null,
     title: track?.title ?? entry.title ?? 'Track unavailable',
     artists:
       native && entry.artists?.length
