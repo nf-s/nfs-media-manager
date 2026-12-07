@@ -705,6 +705,38 @@ describe('job entries', () => {
 })
 
 describe('providers overview', () => {
+  it('reads queue status before an account connection lookup completes', async () => {
+    catalog.mockResolvedValue(['fixture-account'].map(catalogEntry))
+    const connection = Promise.withResolvers<{
+      configured: boolean
+      connected: boolean
+    }>()
+    account.mockReturnValue(connection.promise)
+    const readDispatch = vi
+      .fn()
+      .mockRejectedValue(new Error('Coordinator unavailable'))
+    const { withDispatchStatusReader } =
+      await import('@/services/dispatch-status')
+    const { getProvidersOverview } =
+      await import('@/services/providers-overview')
+    const pending = withDispatchStatusReader(readDispatch, () =>
+      getProvidersOverview({}, 'user-1'),
+    )
+    try {
+      await vi.waitFor(() => {
+        expect(account).toHaveBeenCalledWith('fixture-account', 'user-1')
+        expect(readDispatch).toHaveBeenCalledWith('fixture-account')
+      })
+    } finally {
+      connection.resolve({ configured: true, connected: true })
+      expect((await pending).providers[0]).toMatchObject({
+        connection: { state: 'connected' },
+        queue: { state: 'idle' },
+        worker: null,
+      })
+    }
+  })
+
   it('composes connection, queue, jobs, budget and hourly requests without secrets', async () => {
     const now = Date.now()
     catalog.mockResolvedValue(

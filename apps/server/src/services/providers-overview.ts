@@ -184,7 +184,7 @@ export async function getProvidersOverview(
       requestsFrom: new Date(from).toISOString(),
       providers: [],
     }
-  const [jobRows, requestRows, secretRows, accounts] = await Promise.all([
+  const jobCounts = Promise.resolve(
     db
       .select({
         provider: scrapeJob.provider,
@@ -199,38 +199,44 @@ export async function getProvidersOverview(
       .from(scrapeJob)
       .where(inArray(scrapeJob.provider, ids))
       .groupBy(scrapeJob.provider),
-    db
-      .select({
-        provider: providerRequestEvent.provider,
-        bucket: sql<number>`floor((extract(epoch from ${providerRequestEvent.requestedAt}) * 1000 - ${from}) / ${HOUR_MS})::integer`,
-        count: sql<number>`count(*)::integer`,
-      })
-      .from(providerRequestEvent)
-      .where(
-        and(
-          inArray(providerRequestEvent.provider, ids),
-          gte(providerRequestEvent.requestedAt, new Date(from)),
-          lt(providerRequestEvent.requestedAt, new Date(now)),
+  )
+  const [jobRows, requestRows, secretRows, accounts, states] =
+    await Promise.all([
+      jobCounts,
+      db
+        .select({
+          provider: providerRequestEvent.provider,
+          bucket: sql<number>`floor((extract(epoch from ${providerRequestEvent.requestedAt}) * 1000 - ${from}) / ${HOUR_MS})::integer`,
+          count: sql<number>`count(*)::integer`,
+        })
+        .from(providerRequestEvent)
+        .where(
+          and(
+            inArray(providerRequestEvent.provider, ids),
+            gte(providerRequestEvent.requestedAt, new Date(from)),
+            lt(providerRequestEvent.requestedAt, new Date(now)),
+          ),
+        )
+        .groupBy(providerRequestEvent.provider, sql`2`),
+      db
+        .select()
+        .from(providerSecret)
+        .where(inArray(providerSecret.provider, ids)),
+      Promise.all(
+        ids.map((id) =>
+          userId !== null && hasAccountSignIn(id)
+            ? readAccountConnection(id, userId)
+            : null,
         ),
-      )
-      .groupBy(providerRequestEvent.provider, sql`2`),
-    db
-      .select()
-      .from(providerSecret)
-      .where(inArray(providerSecret.provider, ids)),
-    Promise.all(
-      ids.map((id) =>
-        userId !== null && hasAccountSignIn(id)
-          ? readAccountConnection(id, userId)
-          : null,
       ),
-    ),
-  ])
+      loadProviderWaitStates(ids, {
+        now,
+        running: jobCounts.then(
+          (rows) => new Map(rows.map((row) => [row.provider, row.running])),
+        ),
+      }),
+    ])
   const jobs = new Map(jobRows.map((row) => [row.provider, row]))
-  const states = await loadProviderWaitStates(ids, {
-    now,
-    running: new Map(jobRows.map((row) => [row.provider, row.running])),
-  })
   const requests = new Map<string, number[]>()
   for (const row of requestRows) {
     const counts = requests.get(row.provider) ?? Array<number>(24).fill(0)

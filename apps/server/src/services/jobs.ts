@@ -163,7 +163,6 @@ import {
 import { scrapeMediaType } from '@/lib/scrape-media-type'
 import { sanitizeAlbumProviderResult } from '@/lib/spotify-audio-features'
 import { importMediaTypeExpression } from '@/lib/import-media-type'
-import { createDatabaseReadCache } from '@/lib/database-read-cache'
 import { writeRequestLog } from '@/lib/request-log'
 import { jobActivityEnding } from '@/lib/job-stage-history'
 import { env } from '@/env'
@@ -4150,111 +4149,58 @@ export async function dismissJob(
   return job
 }
 
-const jobActivityCache = createDatabaseReadCache<
-  z.infer<typeof JobActivitySchema>
->({
-  maxEntries: 1,
-  maxValueBytes: 4096,
-})
-
+// One statement gives job and import totals the same database snapshot. Scope
+// and attention checks matter only for active jobs and unresolved attempts.
 export async function getJobActivity() {
-  return jobActivityCache('job-activity', readJobActivity)
-}
-
-async function readJobActivity() {
-  const albums = jobsInMediaScope('album')
-  const films = jobsInMediaScope('film')
-  const tracks = jobsInMediaScope('track')
-  const artists = jobsInMediaScope('artist')
-  const subscriptions = jobsInMediaScope('subscription')
-  const mixes = jobsInMediaScope('mix')
+  const libraries: NonNullable<
+    z.infer<typeof JobListQuerySchema>['mediaType']
+  >[] = ['album', 'film', 'artist', 'track', 'subscription', 'mix']
   const importScope = importMediaTypeExpression(libraryImport.result)
-  const [counts] = await db
-    .select({
-      queued: sql<number>`count(*) filter (where status = 'queued')::int`,
-      running: sql<number>`count(*) filter (where status = 'running')::int`,
-      completed: sql<number>`count(*) filter (where status = 'succeeded')::int`,
-      failed: sql<number>`count(*) filter (where ${jobsNeedingAttention()})::int`,
-      albumQueued: sql<number>`count(*) filter (where status = 'queued' and ${albums})::int`,
-      albumRunning: sql<number>`count(*) filter (where status = 'running' and ${albums})::int`,
-      albumFailed: sql<number>`count(*) filter (where ${jobsNeedingAttention()} and ${albums})::int`,
-      filmQueued: sql<number>`count(*) filter (where status = 'queued' and ${films})::int`,
-      filmRunning: sql<number>`count(*) filter (where status = 'running' and ${films})::int`,
-      filmFailed: sql<number>`count(*) filter (where ${jobsNeedingAttention()} and ${films})::int`,
-      trackQueued: sql<number>`count(*) filter (where status = 'queued' and ${tracks})::int`,
-      trackRunning: sql<number>`count(*) filter (where status = 'running' and ${tracks})::int`,
-      trackFailed: sql<number>`count(*) filter (where ${jobsNeedingAttention()} and ${tracks})::int`,
-      artistQueued: sql<number>`count(*) filter (where status = 'queued' and ${artists})::int`,
-      artistRunning: sql<number>`count(*) filter (where status = 'running' and ${artists})::int`,
-      artistFailed: sql<number>`count(*) filter (where ${jobsNeedingAttention()} and ${artists})::int`,
-      subscriptionQueued: sql<number>`count(*) filter (where status = 'queued' and ${subscriptions})::int`,
-      subscriptionRunning: sql<number>`count(*) filter (where status = 'running' and ${subscriptions})::int`,
-      subscriptionFailed: sql<number>`count(*) filter (where ${jobsNeedingAttention()} and ${subscriptions})::int`,
-      mixQueued: sql<number>`count(*) filter (where status = 'queued' and ${mixes})::int`,
-      mixRunning: sql<number>`count(*) filter (where status = 'running' and ${mixes})::int`,
-      mixFailed: sql<number>`count(*) filter (where ${jobsNeedingAttention()} and ${mixes})::int`,
-    })
-    .from(scrapeJob)
-  const [imports] = await db
-    .select({
-      count: sql<number>`count(*) filter (where status in ('queued', 'running'))::int`,
-      completed: sql<number>`count(*) filter (where status in ('succeeded', 'failed'))::int`,
-      albumCount: sql<number>`count(*) filter (where status in ('queued', 'running') and ${importScope} = 'album')::int`,
-      filmCount: sql<number>`count(*) filter (where status in ('queued', 'running') and ${importScope} = 'film')::int`,
-    })
-    .from(libraryImport)
-  return JobActivitySchema.parse({
-    queued: counts?.queued ?? 0,
-    running: counts?.running ?? 0,
-    failed: counts?.failed ?? 0,
-    imports: imports?.count ?? 0,
-    completed: counts?.completed ?? 0,
-    completedImports: imports?.completed ?? 0,
-    libraries: [
-      {
-        mediaType: 'album',
-        queued: counts?.albumQueued ?? 0,
-        running: counts?.albumRunning ?? 0,
-        failed: counts?.albumFailed ?? 0,
-        imports: imports?.albumCount ?? 0,
-      },
-      {
-        mediaType: 'film',
-        queued: counts?.filmQueued ?? 0,
-        running: counts?.filmRunning ?? 0,
-        failed: counts?.filmFailed ?? 0,
-        imports: imports?.filmCount ?? 0,
-      },
-      {
-        mediaType: 'artist',
-        queued: counts?.artistQueued ?? 0,
-        running: counts?.artistRunning ?? 0,
-        failed: counts?.artistFailed ?? 0,
-        imports: 0,
-      },
-      {
-        mediaType: 'track',
-        queued: counts?.trackQueued ?? 0,
-        running: counts?.trackRunning ?? 0,
-        failed: counts?.trackFailed ?? 0,
-        imports: 0,
-      },
-      {
-        mediaType: 'subscription',
-        queued: counts?.subscriptionQueued ?? 0,
-        running: counts?.subscriptionRunning ?? 0,
-        failed: counts?.subscriptionFailed ?? 0,
-        imports: 0,
-      },
-      {
-        mediaType: 'mix',
-        queued: counts?.mixQueued ?? 0,
-        running: counts?.mixRunning ?? 0,
-        failed: counts?.mixFailed ?? 0,
-        imports: 0,
-      },
-    ],
+  const activeImport = sql`status in ('queued', 'running')`
+  const scopes = libraries.map(
+    (mediaType) =>
+      sql`${jobsInMediaScope(mediaType)} as ${sql.identifier(mediaType)}`,
+  )
+  const libraryCounts = libraries.map((mediaType) => {
+    const scope = sql`scoped_jobs.${sql.identifier(mediaType)}`
+    const imports =
+      mediaType === 'album'
+        ? sql`import_counts.album`
+        : mediaType === 'film'
+          ? sql`import_counts.film`
+          : sql`0`
+    return sql`jsonb_build_object(
+      'mediaType', ${mediaType}::text,
+      'queued', count(*) filter (where status = 'queued' and ${scope})::int,
+      'running', count(*) filter (where status = 'running' and ${scope})::int,
+      'failed', count(*) filter (where status in ('failed', 'cancelled') and ${scope})::int,
+      'imports', ${imports}
+    )`
   })
+  const { rows } = await db.execute(sql`
+    with scoped_jobs as materialized (
+      select status, ${sql.join(scopes, sql`, `)}
+      from ${scrapeJob}
+      where status in ('queued', 'running') or (${jobsNeedingAttention()})
+    ), import_counts as (
+      select count(*) filter (where ${activeImport})::int as active,
+        count(*) filter (where status in ('succeeded', 'failed'))::int as completed,
+        count(*) filter (where ${activeImport} and ${importScope} = 'album')::int as album,
+        count(*) filter (where ${activeImport} and ${importScope} = 'film')::int as film
+      from ${libraryImport}
+    )
+    select
+      count(*) filter (where status = 'queued')::int as queued,
+      count(*) filter (where status = 'running')::int as running,
+      count(*) filter (where status in ('failed', 'cancelled'))::int as failed,
+      (select count(*)::int from ${scrapeJob} where status = 'succeeded') as completed,
+      import_counts.active as imports,
+      import_counts.completed as "completedImports",
+      jsonb_build_array(${sql.join(libraryCounts, sql`, `)}) as libraries
+    from import_counts left join scoped_jobs on true
+    group by import_counts.active, import_counts.completed, import_counts.album, import_counts.film
+  `)
+  return JobActivitySchema.parse(rows[0])
 }
 
 /**

@@ -276,25 +276,13 @@ function providerBlock(
   return null
 }
 
-/**
- * Reads, with a bounded number of queries, everything that decides whether
- * the given providers' queued jobs can start.
- */
-export async function loadProviderWaitStates(
-  providers: string[],
-  options: { running?: Map<string, number>; now?: number } = {},
-): Promise<Map<string, ProviderWaitState>> {
-  const ids = [...new Set(providers)]
-  if (!ids.length) return new Map()
-  const now = options.now ?? Date.now()
-  const [rows, running, plugins, dispatches] = await Promise.all([
+async function readProviderLimits(ids: string[], now: number) {
+  const [rows, plugins] = await Promise.all([
     db
       .select()
       .from(providerRequestState)
       .where(inArray(providerRequestState.provider, ids)),
-    options.running ?? countRunningJobs(ids),
     Promise.all(ids.map((id) => getScrapePlugin(id))),
-    Promise.all(ids.map((id) => readProviderDispatchStatus(id))),
   ])
   const stateRows = new Map(rows.map((row) => [row.provider, row]))
   const limits = ids.map((provider, index) => {
@@ -306,7 +294,6 @@ export async function loadProviderWaitStates(
     return {
       provider,
       plugin,
-      dispatch: dispatches[index] ?? null,
       budget: rateLimit
         ? effectiveRequestBudget(
             rateLimit,
@@ -318,8 +305,32 @@ export async function loadProviderWaitStates(
     }
   })
   const usage = await readRequestUsage(limits, now)
+  return { stateRows, limits, usage }
+}
+
+/**
+ * Reads, with a bounded number of queries, everything that decides whether
+ * the given providers' queued jobs can start.
+ */
+export async function loadProviderWaitStates(
+  providers: string[],
+  options: {
+    running?: ReadonlyMap<string, number> | Promise<ReadonlyMap<string, number>>
+    now?: number
+  } = {},
+): Promise<Map<string, ProviderWaitState>> {
+  const ids = [...new Set(providers)]
+  if (!ids.length) return new Map()
+  const now = options.now ?? Date.now()
+  const [{ stateRows, limits, usage }, running, dispatches] = await Promise.all(
+    [
+      readProviderLimits(ids, now),
+      options.running ?? countRunningJobs(ids),
+      Promise.all(ids.map((id) => readProviderDispatchStatus(id))),
+    ],
+  )
   return new Map(
-    limits.map((entry) => {
+    limits.map((entry, index) => {
       const row = stateRows.get(entry.provider)
       const rateLimit = entry.plugin?.manifest.rateLimit
       const base = {
@@ -338,7 +349,7 @@ export async function loadProviderWaitStates(
         budget: entry.budget
           ? budgetUsage(entry.budget, usage.get(entry.provider), now)
           : null,
-        dispatch: entry.dispatch,
+        dispatch: dispatches[index] ?? null,
       }
       return [
         entry.provider,
