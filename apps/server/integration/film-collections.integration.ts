@@ -1163,8 +1163,8 @@ describe('album collection directory paging', () => {
         ),
         ['https://example.test/albums/saved'],
       ])
-      // Page, source labels, evidence candidates, current payloads and two history batches.
-      expect(statementCount).toBeLessThanOrEqual(6)
+      // Directory, source labels, member projection and one combined payload page.
+      expect(statementCount).toBeLessThanOrEqual(4)
       expect(readStoredCollections).toHaveBeenCalledTimes(104)
 
       await databaseClient.insert(schema.musicBrainzSeries).values({
@@ -1219,6 +1219,85 @@ describe('album collection directory paging', () => {
       await databaseClient
         .delete(schema.mediaItem)
         .where(inArray(schema.mediaItem.id, albumIds))
+    }
+  })
+
+  it('bounds payload pages by bytes and rows while retaining ordered history', async () => {
+    const name = 'Payload paging fixture'
+    const collectionId = 'payload-paging-collection'
+    const payloads = [
+      { link: 'first', bytes: 600_000 },
+      { link: 'oversized', bytes: 1_100_000 },
+      { link: 'after-oversized', bytes: 600_000 },
+      ...Array.from({ length: 1_001 }, (_, index) => ({
+        link: index === 1_000 ? 'last' : 'repeated',
+        bytes: 0,
+      })),
+    ]
+    const snapshots = payloads.map(({ link, bytes }, index) => ({
+      id: `payload-paging-${String(index).padStart(4, '0')}`,
+      mediaItemId: 'album-beta',
+      provider: 'fixture-album',
+      source: 'fixture',
+      checksum: `fixture-${index}`,
+      payload: { collections: [{ id: link, name }], body: 'x'.repeat(bytes) },
+    }))
+    try {
+      await databaseClient.insert(schema.playlist).values({
+        id: collectionId,
+        name,
+        kind: 'collection',
+      })
+      await databaseClient.insert(schema.playlistItem).values({
+        playlistId: collectionId,
+        mediaItemId: 'album-beta',
+        position: 0,
+      })
+      await databaseClient.insert(schema.providerSnapshot).values(snapshots)
+      const query = browseQuery({ q: name, includeSources: 'true' })
+      logQuery.mockClear()
+      readStoredCollections.mockClear()
+      const page = await listAlbumCollectionBrowsePage(query)
+      expect(page.items.map(({ id }) => id)).toEqual([collectionId])
+      expect(page.items[0]?.sourceLinks.map(({ url }) => url)).toEqual(
+        ['first', 'oversized', 'after-oversized', 'repeated', 'last'].map(
+          (id) => `https://example.test/albums/${id}`,
+        ),
+      )
+      expect(readStoredCollections).toHaveBeenCalledTimes(payloads.length)
+
+      const reads = logQuery.mock.calls.filter(([statement]) =>
+        statement.includes('payload_window'),
+      )
+      expect(reads).toHaveLength(4)
+      const returned = []
+      for (const [statement, values] of reads) {
+        const result = await pool.query<{ count: number; bytes: number }>(
+          `select count(*)::int as count, sum(octet_length(payload::text))::int as bytes
+             from (${statement}) result`,
+          values,
+        )
+        returned.push(result.rows[0])
+      }
+      expect(returned.map((row) => row?.count)).toEqual([1, 1, 1_000, 2])
+      expect(returned.map((row) => (row?.bytes ?? 0) > 1_048_576)).toEqual([
+        false,
+        true,
+        false,
+        false,
+      ])
+      expect(page).not.toHaveProperty('totalCount')
+      expect(await countAlbumCollections(query)).toEqual({ totalCount: 1 })
+    } finally {
+      await databaseClient.delete(schema.providerSnapshot).where(
+        inArray(
+          schema.providerSnapshot.id,
+          snapshots.map(({ id }) => id),
+        ),
+      )
+      await databaseClient
+        .delete(schema.playlist)
+        .where(eq(schema.playlist.id, collectionId))
     }
   })
 

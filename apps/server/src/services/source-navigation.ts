@@ -1,9 +1,7 @@
 import {
   and,
-  asc,
   eq,
   exists,
-  gt,
   inArray,
   notExists,
   or,
@@ -73,6 +71,8 @@ export async function getStoredDiscogsTagPayloads(mediaIds: string[]) {
 }
 
 const COLLECTION_PAYLOAD_BATCH = 100
+const COLLECTION_PAYLOAD_WINDOW = 1_000
+const COLLECTION_PAYLOAD_BYTES = 1_048_576
 const legacyCollectionProviders = ['legacy-record', 'legacy-browser']
 
 function collectionPayloadProviders(readers: readonly MediaProviderPlugin[]) {
@@ -214,39 +214,85 @@ function appendPayloadLinks(
   }
 }
 
-async function appendCollectionHistory(
-  ids: string[],
+type CollectionPayloadRow = CollectionPayload & {
+  mediaItemId: string
+  phase: number
+  sourceKey: string
+}
+
+type CollectionPayloadCursor = Pick<
+  CollectionPayloadRow,
+  'phase' | 'mediaItemId' | 'sourceKey'
+>
+
+async function appendMatchingCollectionPayloads(
+  currentIds: string[],
+  historyIds: string[],
   providers: string[],
   names: readonly string[],
   readers: readonly MediaProviderPlugin[],
   linksByItem: Map<string, SourceNavigationLink[]>,
 ) {
-  let after: string | undefined
+  let after: CollectionPayloadCursor | undefined
   do {
-    const snapshots = await db
-      .select({
-        id: providerSnapshot.id,
-        mediaItemId: providerSnapshot.mediaItemId,
-        provider: providerSnapshot.provider,
-        payload: providerSnapshot.payload,
-      })
-      .from(providerSnapshot)
-      .where(
-        and(
-          inArray(providerSnapshot.mediaItemId, ids),
-          inArray(providerSnapshot.provider, providers),
-          matchingCollectionPayload(providerSnapshot.normalizedData, names),
-          after ? gt(providerSnapshot.id, after) : undefined,
-          distinctCollectionSnapshot(names),
-        ),
+    const cursor = after
+      ? sql`where (phase, media_item_id, source_key) >
+          (${after.phase}, ${after.mediaItemId}, ${after.sourceKey})`
+      : sql``
+    const order = sql`phase, media_item_id, source_key`
+    // Size only the prefix that can be sent to the driver, plus the first
+    // overflow. A payload larger than the budget advances on its own.
+    const { rows } = await db.execute<
+      CollectionPayloadRow & { more: boolean }
+    >(sql`
+      with payload_window as materialized (
+        select * from (
+          select 0 as phase, media_item_id, provider as source_key, provider, payload
+          from ${providerCurrentState}
+          where media_item_id = any(${sql.param(currentIds)}::text[])
+            and provider = any(${sql.param(providers)}::text[])
+            and ${matchingCollectionPayload(providerCurrentState.normalizedData, names)}
+          union all
+          select 1 as phase, media_item_id, id as source_key, provider, payload
+          from ${providerSnapshot}
+          where media_item_id = any(${sql.param(historyIds)}::text[])
+            and provider = any(${sql.param(providers)}::text[])
+            and ${matchingCollectionPayload(providerSnapshot.normalizedData, names)}
+            and ${distinctCollectionSnapshot(names)}
+        ) candidates
+        ${cursor}
+        order by ${order}
+        limit ${COLLECTION_PAYLOAD_WINDOW + 1}
+      ), page_size as (
+        select least(${COLLECTION_PAYLOAD_WINDOW}, coalesce((
+          select greatest(1, position - 1)
+          from (
+            select phase, media_item_id, source_key,
+              row_number() over payload_order as position,
+              sum(octet_length(payload::text)) over payload_order as bytes
+            from payload_window
+            window payload_order as (order by ${order} rows unbounded preceding)
+          ) sized
+          where bytes > ${COLLECTION_PAYLOAD_BYTES}
+          order by ${order}
+          limit 1
+        ), ${COLLECTION_PAYLOAD_WINDOW})) as size
       )
-      .orderBy(asc(providerSnapshot.id))
-      .limit(COLLECTION_PAYLOAD_BATCH + 1)
-    const batch = snapshots.slice(0, COLLECTION_PAYLOAD_BATCH)
-    for (const snapshot of batch)
-      appendPayloadLinks(snapshot, readers, linksByItem)
-    after =
-      snapshots.length > COLLECTION_PAYLOAD_BATCH ? batch.at(-1)?.id : undefined
+      select phase, media_item_id as "mediaItemId", source_key as "sourceKey", provider, payload,
+        (select count(*) from payload_window) > (select size from page_size) as more
+      from payload_window
+      order by ${order}
+      limit (select size from page_size)
+    `)
+    for (const row of rows) appendPayloadLinks(row, readers, linksByItem)
+    const last = rows.at(-1)
+    after = last?.more
+      ? {
+          phase: last.phase,
+          mediaItemId: last.mediaItemId,
+          sourceKey: last.sourceKey,
+        }
+      : undefined
   } while (after !== undefined)
 }
 
@@ -280,6 +326,25 @@ export async function getCollectionSourceLinksForItems(
       ),
     ]
     const providers = collectionPayloadProviders(readers)
+    if (collectionNames) {
+      const historyIds = [
+        ...new Set(
+          items
+            .filter((item) => item.historicalSource !== false)
+            .map(({ id }) => id),
+        ),
+      ]
+      if (currentIds.length || historyIds.length)
+        await appendMatchingCollectionPayloads(
+          currentIds,
+          historyIds,
+          providers,
+          collectionNames,
+          readers,
+          linksByItem,
+        )
+      return linksByItem
+    }
     for (
       let offset = 0;
       offset < currentIds.length;
@@ -297,35 +362,10 @@ export async function getCollectionSourceLinksForItems(
           and(
             inArray(providerCurrentState.mediaItemId, batch),
             inArray(providerCurrentState.provider, providers),
-            collectionNames
-              ? matchingCollectionPayload(
-                  providerCurrentState.normalizedData,
-                  collectionNames,
-                )
-              : undefined,
           ),
         )
       for (const state of states)
         appendPayloadLinks(state, readers, linksByItem)
-    }
-    if (collectionNames) {
-      const historyIds = [
-        ...new Set(
-          items
-            .filter((item) => item.historicalSource !== false)
-            .map(({ id }) => id),
-        ),
-      ]
-      // The snapshot cursor already bounds each raw read. Splitting these
-      // member IDs again adds round trips for partially filled snapshots.
-      if (historyIds.length)
-        await appendCollectionHistory(
-          historyIds,
-          providers,
-          collectionNames,
-          readers,
-          linksByItem,
-        )
     }
   }
   return linksByItem
