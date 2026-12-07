@@ -8,15 +8,10 @@ import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { createStableId } from '@/lib/media-utils'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
-import {
-  catalogObservation,
-  playlist,
-  providerSecret,
-  scrapeJob,
-} from '@/schemas/db'
+import { catalogObservation, providerSecret, scrapeJob } from '@/schemas/db'
 import {
   readSoundchartsSource,
-  resolvePlaylistAddress,
+  resolvePlaylistIdentity,
 } from './soundcharts-playlists'
 
 type Reader = Pick<typeof db, 'select'>
@@ -35,30 +30,24 @@ export async function publicPlaylistSource(
   address: string,
   userId: string,
 ) {
-  const playlistId = await resolvePlaylistAddress(reader, address)
-  const source = playlistId
-    ? await readSoundchartsSource(reader, playlistId)
+  const identity = await resolvePlaylistIdentity(reader, address)
+  const storedSource = identity
+    ? await readSoundchartsSource(reader, identity.id)
     : null
-  if (!source || !playlistId)
+  if (!storedSource || !identity)
     throw new ServerError({
       statusCode: 404,
       message: 'Public playlist not found',
     })
+  const playlistId = identity.id
   const choiceId = playlistChoiceId(userId, playlistId)
-  const [identity] = await reader
-    .select({
-      spotifyId: playlist.spotifyId,
-      externalId: playlist.catalogExternalId,
-      provider: playlist.catalogProvider,
-    })
-    .from(playlist)
-    .where(eq(playlist.id, playlistId))
   const nativeId =
     identity?.spotifyId ??
     (identity?.provider === 'spotify' ? identity.externalId : null)
   const spotifyId =
-    source.platform === 'spotify' &&
-    (!source.platformPlaylistId || source.platformPlaylistId === nativeId)
+    storedSource.platform === 'spotify' &&
+    (!storedSource.platformPlaylistId ||
+      storedSource.platformPlaylistId === nativeId)
       ? SpotifyIdSchema.safeParse(nativeId).data
       : undefined
   const [saved] = await reader
@@ -69,7 +58,7 @@ export async function publicPlaylistSource(
     .from(catalogObservation)
     .where(eq(catalogObservation.id, choiceId))
   const selectedProvider =
-    source.platform === 'spotify'
+    storedSource.platform === 'spotify'
       ? PlaylistProviderSchema.parse(saved?.provider ?? 'social-fetch')
       : 'soundcharts'
   return {
@@ -78,7 +67,8 @@ export async function publicPlaylistSource(
     choiceAt: saved?.observedAt,
     selectedProvider,
     spotifyId,
-    platform: source.platform,
+    platform: storedSource.platform,
+    storedSource,
   }
 }
 

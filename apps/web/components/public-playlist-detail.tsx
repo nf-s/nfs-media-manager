@@ -11,6 +11,7 @@ import {
   PlaylistProviderSchema,
   SoundchartsIdSchema,
   SoundchartsPlaylistSchema,
+  SoundchartsSnapshotEntriesSchema,
   type PlaylistProvider,
   type SoundchartsPlaylist,
   type SoundchartsPlaylistEntry,
@@ -237,23 +238,20 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
     queryFn: async ({ pageParam, signal }) => {
       if (!version) throw new Error('Missing snapshot version')
       const params = new URLSearchParams({ version, offset: String(pageParam) })
-      if (seed) params.set('seedTrackId', seed)
       const result = await fetchApiData(
         apiBaseUrl,
-        `${base}?${params}`,
-        SoundchartsPlaylistSchema,
+        `${base}/entries?${params}`,
+        SoundchartsSnapshotEntriesSchema,
         { signal: detailRequestSignal(signal) },
       )
       if (
-        result.snapshot?.jobId !== version ||
-        (result.snapshot.provider ?? 'soundcharts') !== shownProvider ||
-        (result.snapshot.nextOffset != null &&
-          result.snapshot.nextOffset <= pageParam)
+        result.jobId !== version ||
+        result.provider !== shownProvider ||
+        (result.nextOffset != null && result.nextOffset <= pageParam)
       )
         throw new Error('Playlist version changed')
-      if (!result.snapshot.entries.length)
-        throw new Error('Missing snapshot entries')
-      return result.snapshot
+      if (!result.entries.length) throw new Error('Missing snapshot entries')
+      return result
     },
     getNextPageParam: (page, _pages, offset) => {
       if (loaded === undefined) return page.nextOffset

@@ -16,6 +16,7 @@ import {
   playlistSources,
   choosePlaylistProvider,
 } from './public-playlist-source'
+
 import {
   getSoundchartsPlacements,
   getSoundchartsPlaylist,
@@ -26,6 +27,8 @@ import {
   soundchartsPlacementJobSubject,
 } from './soundcharts-worker'
 import { similarJobColumns, summarizeSimilarJob } from './tidal-similar'
+
+export { readPublicPlaylistEntries } from './soundcharts-catalogue'
 
 async function readLatestJob(
   reader: Pick<typeof db, 'select'>,
@@ -111,9 +114,12 @@ export async function readPublicPlaylist(
       seedTrackId,
       offset,
       version,
-      tx,
-      selectedProvider,
-      active ? job.jobId : undefined,
+      {
+        transaction: tx,
+        resolved: identity,
+        selected: selectedProvider,
+        activeJob: active ? job.jobId : undefined,
+      },
     )
     if (!playlist)
       throw new ServerError({

@@ -4,6 +4,7 @@ import { EMPTY_VALUE, formatDate } from '@repo/ui/lib/format'
 import {
   SoundchartsPlacementPageSchema,
   SoundchartsPlaylistSchema,
+  SoundchartsSnapshotEntriesSchema,
   type PlaylistProvider,
 } from '@repo/schemas/soundcharts'
 import { webOrigin } from './preview'
@@ -558,17 +559,12 @@ test('shows one continuous version with no playlist paging controls', async ({
       expect(route.request().method()).toBe('GET')
       const { searchParams } = new URL(route.request().url())
       expect(searchParams.get('seedTrackId')).toBe(seedId)
-      const next = searchParams.has('offset')
-      if (next) {
-        expect(searchParams.get('offset')).toBe('100')
-        expect(searchParams.get('version')).toBe(snapshotJobId)
-        nextPageRequested = true
-      }
+      expect(searchParams.has('version')).toBe(false)
       return ok(
         route,
         SoundchartsPlaylistSchema.parse({
           configured: true,
-          stale: next,
+          stale: false,
           job: null,
           source,
           placement,
@@ -576,20 +572,38 @@ test('shows one continuous version with no playlist paging controls', async ({
             ...snapshot,
             total: 101,
             seedPositions: [101],
-            nextOffset: next ? null : 100,
-            entries: next
-              ? [
-                  {
-                    ...entryFields(101),
-                    position: 101,
-                    title: null,
-                    artist: null,
-                    track: seedTrack,
-                    responseId: 'fixture-later-soundcharts-response',
-                  },
-                ]
-              : first,
+            nextOffset: 100,
+            entries: first,
           },
+        }),
+      )
+    },
+  )
+  await page.route(
+    `**/api/v1/soundcharts/playlists/${playlistId}/snapshot/entries?*`,
+    (route) => {
+      expect(route.request().method()).toBe('GET')
+      const { searchParams } = new URL(route.request().url())
+      expect(searchParams.has('seedTrackId')).toBe(false)
+      expect(searchParams.get('offset')).toBe('100')
+      expect(searchParams.get('version')).toBe(snapshotJobId)
+      nextPageRequested = true
+      return ok(
+        route,
+        SoundchartsSnapshotEntriesSchema.parse({
+          provider: 'soundcharts',
+          jobId: snapshotJobId,
+          nextOffset: null,
+          entries: [
+            {
+              ...entryFields(101),
+              position: 101,
+              title: null,
+              artist: null,
+              track: seedTrack,
+              responseId: 'fixture-later-soundcharts-response',
+            },
+          ],
         }),
       )
     },
@@ -768,6 +782,25 @@ test('uses an exact public occurrence while its source loads, and ignores late p
     ],
   }
   await page.route(
+    `**/api/v1/soundcharts/playlists/${playlistId}/snapshot/entries?*`,
+    async (route) => {
+      const { searchParams } = new URL(route.request().url())
+      expect(searchParams.get('offset')).toBe('2')
+      expect(searchParams.get('version')).toBe(social.jobId)
+      readLatePage = true
+      await heldPage
+      return ok(
+        route,
+        SoundchartsSnapshotEntriesSchema.parse({
+          provider: social.provider,
+          jobId: social.jobId,
+          entries: [{ ...conflict, title: 'Fixture Late Social Page' }],
+          nextOffset: null,
+        }),
+      )
+    },
+  )
+  await page.route(
     `**/api/v1/soundcharts/playlists/${playlistId}/snapshot*`,
     async (route) => {
       const { searchParams } = new URL(route.request().url())
@@ -783,12 +816,6 @@ test('uses an exact public occurrence while its source loads, and ignores late p
           }
           selected = provider
         }
-      }
-      const late = searchParams.get('offset') === '2'
-      if (late) {
-        expect(searchParams.get('version')).toBe(social.jobId)
-        readLatePage = true
-        await heldPage
       }
       return ok(
         route,
@@ -817,17 +844,8 @@ test('uses an exact public occurrence while its source loads, and ignores late p
                   errorMessage: null,
                 }
               : null,
-          snapshot: late
-            ? {
-                ...social,
-                entries: [{ ...conflict, title: 'Fixture Late Social Page' }],
-                nextOffset: null,
-              }
-            : selected === 'groundsocial'
-              ? ground
-              : started
-                ? social
-                : null,
+          snapshot:
+            selected === 'groundsocial' ? ground : started ? social : null,
         }),
       )
     },

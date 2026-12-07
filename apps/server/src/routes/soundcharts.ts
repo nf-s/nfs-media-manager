@@ -7,6 +7,8 @@ import {
   SoundchartsPlacementPageSchema,
   SoundchartsPlacementsQuerySchema,
   SoundchartsPlaylistSchema,
+  SoundchartsSnapshotEntriesQuerySchema,
+  SoundchartsSnapshotEntriesSchema,
   SoundchartsSnapshotQuerySchema,
 } from '@repo/schemas/soundcharts'
 import {
@@ -22,6 +24,7 @@ import {
   fetchPublicPlaylist,
   fetchPublicPlaylistPlacements,
   readPublicPlaylist,
+  readPublicPlaylistEntries,
   readPublicPlaylistPlacements,
 } from '@/services/soundcharts'
 
@@ -139,6 +142,39 @@ app.openapi(
       ),
       200,
     ),
+)
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/playlists/{playlistId}/snapshot/entries',
+    middleware: [auth],
+    request: { params: playlist, query: SoundchartsSnapshotEntriesQuerySchema },
+    responses: {
+      200: {
+        description: 'Entries from a saved public playlist version',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SoundchartsSnapshotEntriesSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Playlist snapshot not found'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) => {
+    const { version, offset } = c.req.valid('query')
+    return generateJsonResponse(
+      c,
+      await readPublicPlaylistEntries(
+        c.req.valid('param').playlistId,
+        version,
+        offset,
+      ),
+      200,
+    )
+  },
 )
 app.openapi(
   createRoute({

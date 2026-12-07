@@ -650,20 +650,170 @@ export async function findStoredSoundchartsMatchReview(
   })
 }
 
+async function readSnapshotMarker(
+  tx: Transaction,
+  playlistId: string,
+  {
+    selected,
+    version,
+    activeJob,
+  }: {
+    selected?: PlaylistProvider
+    version?: string
+    activeJob?: string
+  },
+) {
+  const complete = eq(catalogObservation.relationshipRole, completeRole)
+  const progress = version ?? activeJob
+  const [marker] = await tx
+    .select({
+      provider: catalogObservation.provider,
+      observedAt: catalogObservation.observedAt,
+      jobId: catalogObservation.jobId,
+      responseId: catalogObservation.responseId,
+      details: catalogObservation.details,
+    })
+    .from(catalogObservation)
+    .where(
+      and(
+        eq(catalogObservation.targetKind, 'playlist'),
+        eq(catalogObservation.targetId, playlistId),
+        eq(catalogObservation.operation, contentsOperation),
+        sql`${catalogObservation.provider} in ('soundcharts','social-fetch','groundsocial')`,
+        progress
+          ? or(
+              complete,
+              and(
+                eq(catalogObservation.relationshipRole, 'playlist_progress'),
+                generation(progress),
+              ),
+            )
+          : complete,
+        version ? generation(version) : undefined,
+      ),
+    )
+    .orderBy(
+      ...(selected ? [desc(eq(catalogObservation.provider, selected))] : []),
+      desc(complete),
+      ...byGeneration,
+    )
+    .limit(1)
+  return marker
+}
+
+async function readSnapshotEntries(
+  tx: Transaction,
+  playlistId: string,
+  marker: Pick<Observation, 'provider' | 'jobId'>,
+  details: z.infer<typeof SnapshotDetails>,
+  offset: number,
+) {
+  // Resolve aliases and playable recording targets after taking the page.
+  const { rows } = await tx.execute(sql`
+    with occurrence_page as materialized (
+      select target_id, details, position from ${catalogObservation}
+      where ${snapshotOccurrences(playlistId)} and ${generation(details.version)}
+      order by position
+      limit ${snapshotPageSize} offset ${offset}
+    )
+    select target_id as key, details,
+      ${soundchartsPlaylistTrackId(sql`occurrence_page.details->>'trackId'`)} as "trackId"
+    from occurrence_page
+    order by position
+  `)
+  const ordered = z
+    .array(
+      z.object({
+        key: z.string(),
+        details: EntryDetails,
+        trackId: z.string().nullable(),
+      }),
+    )
+    .parse(rows)
+    .map(({ key, details: entry, trackId }) => ({ key, entry, id: trackId }))
+  const hydrated = await hydrateSoundchartsPlaylistTracks(
+    tx,
+    playlistId,
+    ordered,
+  )
+  return {
+    provider: PlaylistProviderSchema.parse(marker.provider),
+    jobId: marker.jobId ?? details.version,
+    nextOffset:
+      offset + snapshotPageSize < (details.loaded ?? details.total)
+        ? offset + snapshotPageSize
+        : null,
+    entries: hydrated.map((row, index) => {
+      const entry = ordered[index]?.entry
+      return {
+        ...row,
+        artists: entry?.artists,
+        album: entry?.album,
+        dateAdded: entry?.addedAt,
+        responseId: entry?.responseId,
+        spotifyId: entry?.spotifyId,
+        spotifyAlbumId: entry?.spotifyAlbumId,
+        unavailableReason: entry?.unavailableReason,
+      }
+    }),
+  }
+}
+
+/** Versioned continuation reads only the ordered slice and its recording data. */
+export function readPublicPlaylistEntries(
+  address: string,
+  version: string,
+  offset: number,
+) {
+  return readSoundchartsCatalogue(async (tx) => {
+    const playlistId = await resolvePlaylistAddress(tx, address)
+    const marker = playlistId
+      ? await readSnapshotMarker(tx, playlistId, { version })
+      : undefined
+    if (!playlistId || !marker)
+      throw new ServerError({
+        statusCode: 404,
+        message: 'Playlist snapshot not found',
+      })
+    return readSnapshotEntries(
+      tx,
+      playlistId,
+      marker,
+      SnapshotDetails.parse(marker.details),
+      offset,
+    )
+  })
+}
+
 export async function getSoundchartsPlaylist(
   address: string,
   seedTrackId: string | undefined,
   offset = 0,
   version?: string,
-  transaction?: Transaction,
-  selected: PlaylistProvider = 'soundcharts',
-  activeJob?: string,
+  {
+    transaction,
+    resolved,
+    selected = 'soundcharts',
+    activeJob,
+  }: {
+    transaction?: Transaction
+    resolved?: {
+      playlistId: string
+      storedSource: NonNullable<
+        Awaited<ReturnType<typeof readSoundchartsSource>>
+      >
+    }
+    selected?: PlaylistProvider
+    activeJob?: string
+  } = {},
 ): Promise<PlaylistResult | null> {
   return readSoundchartsCatalogue(
     async (tx) => {
-      const playlistId = await resolvePlaylistAddress(tx, address)
+      const playlistId =
+        resolved?.playlistId ?? (await resolvePlaylistAddress(tx, address))
       if (!playlistId) return null
-      const storedSource = await readSoundchartsSource(tx, playlistId)
+      const storedSource =
+        resolved?.storedSource ?? (await readSoundchartsSource(tx, playlistId))
       if (!storedSource) return null
       const source = playlistSource(playlistId, storedSource)
       const seedId = seedTrackId
@@ -675,33 +825,11 @@ export async function getSoundchartsPlaylist(
       const placement = seedId
         ? await readSeedPlacement(tx, playlistId, seedId, seedRecordingId)
         : null
-      const complete = eq(catalogObservation.relationshipRole, completeRole)
-      const chosen = eq(catalogObservation.provider, selected)
-      const [marker] = await tx
-        .select()
-        .from(catalogObservation)
-        .where(
-          and(
-            eq(catalogObservation.targetKind, 'playlist'),
-            eq(catalogObservation.targetId, playlistId),
-            eq(catalogObservation.operation, contentsOperation),
-            sql`${catalogObservation.provider} in ('soundcharts','social-fetch','groundsocial')`,
-            or(
-              complete,
-              and(
-                eq(catalogObservation.relationshipRole, 'playlist_progress'),
-                version
-                  ? generation(version)
-                  : activeJob
-                    ? generation(activeJob)
-                    : sql`false`,
-              ),
-            ),
-            version ? generation(version) : undefined,
-          ),
-        )
-        .orderBy(desc(chosen), desc(complete), ...byGeneration)
-        .limit(1)
+      const marker = await readSnapshotMarker(tx, playlistId, {
+        selected,
+        version,
+        activeJob,
+      })
       if (!marker) {
         if (version)
           throw new ServerError({
@@ -758,36 +886,13 @@ export async function getSoundchartsPlaylist(
         snapshotOccurrences(playlistId),
         generation(details.version),
       )
-      const rows = await tx
-        .select(occurrenceColumns)
-        .from(catalogObservation)
-        .where(entryFilter)
-        .orderBy(catalogObservation.position)
-        .limit(snapshotPageSize)
-        .offset(offset)
-      const ordered = rows.map((row) => ({
-        key: row.key,
-        entry: EntryDetails.parse(row.details),
-        id: row.trackId,
-      }))
-      const hydrated = await hydrateSoundchartsPlaylistTracks(
+      const page = await readSnapshotEntries(
         tx,
         playlistId,
-        ordered,
+        marker,
+        details,
+        offset,
       )
-      const entries = hydrated.map((row, index) => {
-        const entry = ordered[index]?.entry
-        return {
-          ...row,
-          artists: entry?.artists,
-          album: entry?.album,
-          dateAdded: entry?.addedAt,
-          responseId: entry?.responseId,
-          spotifyId: entry?.spotifyId,
-          spotifyAlbumId: entry?.spotifyAlbumId,
-          unavailableReason: entry?.unavailableReason,
-        }
-      })
       const loaded = details.loaded ?? details.total
       const recordingId = sql`${catalogObservation.details}->>'recordingId'`
       const seedPositions = seedId
@@ -817,20 +922,14 @@ export async function getSoundchartsPlaylist(
             ? marker.observedAt.toISOString()
             : null,
         snapshot: {
-          provider: PlaylistProviderSchema.parse(marker.provider),
+          ...page,
           complete: details.complete,
           loaded,
           observedAt:
             details.sourceObservedAt ?? marker.observedAt.toISOString(),
-          jobId: marker.jobId ?? details.version,
           responseId: marker.responseId ?? details.responseId,
           seedPositions,
           total: details.total,
-          nextOffset:
-            offset + snapshotPageSize < loaded
-              ? offset + snapshotPageSize
-              : null,
-          entries,
         },
       }
     },

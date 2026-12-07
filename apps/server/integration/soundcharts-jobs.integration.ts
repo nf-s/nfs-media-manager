@@ -9,6 +9,7 @@ import { JobPageSchema, JobSchema } from '@repo/schemas/job'
 import {
   SoundchartsPlacementPageSchema,
   SoundchartsPlaylistSchema,
+  SoundchartsSnapshotEntriesSchema,
 } from '@repo/schemas/soundcharts'
 import app from '@/app'
 import { processQueuedJobById } from '@/services/jobs'
@@ -29,7 +30,11 @@ const connection = {
 }
 const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
 const pool = new pg.Pool({ ...connection, database })
-const fixture = drizzle(pool, { schema })
+let statements = 0
+const fixture = drizzle(pool, {
+  schema,
+  logger: { logQuery: () => void statements++ },
+})
 const owner = 'fixture-owner'
 const seed = 'fixture-track'
 const spotifyId = 'a'.repeat(22)
@@ -525,6 +530,25 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   expect(loaded.snapshot?.entries[0]?.responseId).not.toBe(
     loaded.snapshot?.entries[2]?.responseId,
   )
+  const continuation = page + '/entries?version=' + listing.jobId + '&offset=2'
+  const beforeFull = statements
+  const fullPage = await read(
+    withSeed + '&version=' + listing.jobId + '&offset=2',
+    SoundchartsPlaylistSchema,
+  )
+  const fullPageStatements = statements - beforeFull
+  const beforeContinuation = statements
+  const entryPage = await read(continuation, SoundchartsSnapshotEntriesSchema)
+  expect(statements - beforeContinuation).toBeLessThan(fullPageStatements)
+  expect(entryPage).toEqual({
+    provider: fullPage.snapshot?.provider,
+    jobId: fullPage.snapshot?.jobId,
+    nextOffset: fullPage.snapshot?.nextOffset,
+    entries: fullPage.snapshot?.entries,
+  })
+  expect(entryPage.entries).toEqual(loaded.snapshot?.entries.slice(2))
+  expect((await request(page + '/entries?offset=2')).status).toBe(422)
+  expect((await request(page + '/entries?version=missing')).status).toBe(404)
   for (const row of loaded.snapshot?.entries ?? []) {
     if (!row.responseId) throw new Error('Missing listing evidence')
     const evidence = JSON.stringify(

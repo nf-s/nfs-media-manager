@@ -35,6 +35,10 @@ export const SoundchartsSnapshotQuerySchema = z.object({
   offset: z.coerce.number().int().nonnegative().max(10_000).default(0),
   version: SoundchartsIdSchema.optional(),
 })
+export const SoundchartsSnapshotEntriesQuerySchema =
+  SoundchartsSnapshotQuerySchema.pick({
+    offset: true,
+  }).extend({ version: SoundchartsIdSchema })
 export const SoundchartsFetchQuerySchema = z.object({
   refresh: z.enum(['true', 'false']).optional(),
 })
@@ -159,3 +163,8 @@ export type SoundchartsPlacementPage = z.infer<
   typeof SoundchartsPlacementPageSchema
 >
 export type SoundchartsPlaylist = z.infer<typeof SoundchartsPlaylistSchema>
+export const SoundchartsSnapshotEntriesSchema =
+  SoundchartsPlaylistSchema.shape.snapshot
+    .unwrap()
+    .pick({ provider: true, jobId: true, nextOffset: true, entries: true })
+    .extend({ provider: PlaylistProviderSchema })

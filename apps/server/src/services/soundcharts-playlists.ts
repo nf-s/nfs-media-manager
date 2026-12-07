@@ -102,14 +102,20 @@ function nativePlaylist(source: SoundchartsSource) {
     : null
 }
 
-export async function resolvePlaylistAddress(reader: Reader, address: string) {
+export async function resolvePlaylistIdentity(reader: Reader, address: string) {
+  const identity = {
+    id: playlist.id,
+    spotifyId: playlist.spotifyId,
+    externalId: playlist.catalogExternalId,
+    provider: playlist.catalogProvider,
+  }
   const [existing] = await reader
-    .select({ id: playlist.id })
+    .select(identity)
     .from(playlist)
     .where(and(eq(playlist.kind, 'playlist'), eq(playlist.id, address)))
-  if (existing) return existing.id
+  if (existing) return existing
   const [redirect] = await reader
-    .select({ id: catalogObservation.targetId })
+    .select(identity)
     .from(catalogObservation)
     .innerJoin(playlist, eq(playlist.id, catalogObservation.targetId))
     .where(
@@ -122,7 +128,11 @@ export async function resolvePlaylistAddress(reader: Reader, address: string) {
     )
     .orderBy(desc(catalogObservation.observedAt), desc(catalogObservation.id))
     .limit(1)
-  return redirect?.id ?? null
+  return redirect ?? null
+}
+
+export async function resolvePlaylistAddress(reader: Reader, address: string) {
+  return (await resolvePlaylistIdentity(reader, address))?.id ?? null
 }
 
 export async function readSoundchartsSource(
