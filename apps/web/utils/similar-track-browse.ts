@@ -3,8 +3,10 @@ import {
   compareBrowseFacets,
   formatBrowseFilterValue,
   isTagBrowseField,
+  isTagPresenceField,
   LIBRARY_PLAYLIST_FILTER_FIELD,
   trackBrowseFields,
+  yesOrNo,
   type BrowseField,
   type BrowseFilter,
   type BrowseValues,
@@ -365,6 +367,10 @@ export function getSimilarBrowseValues(
       : tags.length
         ? tags
         : similarGenres(row.item),
+    // Has tags follows the Tag location, without the provider genres.
+    ...(tagLevels
+      ? { hasTags: yesOrNo(tagLevelValues(values, tagLevels).length > 0) }
+      : {}),
     [LIBRARY_PLAYLIST_FILTER_FIELD]: row.item.track?.libraryPlaylistIds ?? [],
     ...(isLastfmSimilarItem(row.item)
       ? { [similarMatchField.key]: row.item.match }
@@ -378,7 +384,8 @@ const fields = new Map(
 const searchFields = trackBrowseFields.filter(
   ({ type, key }) =>
     type === 'text' &&
-    !['musicalKey', 'provider', 'hasTrackTags'].includes(key),
+    !['musicalKey', 'provider', 'hasTrackTags'].includes(key) &&
+    !isTagPresenceField(key),
 )
 
 function tagNames(row: SimilarBrowseRow, name: string) {

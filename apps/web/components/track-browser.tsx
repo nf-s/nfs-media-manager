@@ -174,6 +174,10 @@ import { FilteredProviderLinks } from './service-icon-links'
 import { spotifyTrackSearchUrl } from '@/utils/track-links'
 import { rowSelectionWidth } from './merge-bar'
 import { TrackSelectionBar } from './track-merge-bar'
+import { BrowseTagsResults } from './browse-tags-panel'
+import { useBrowseTagPanel } from '@/hooks/useBrowseTagPanel'
+import { browseRequestSignal } from '@/utils/virtual-browse'
+import { TrackTagCountItemsSchema } from '@repo/schemas/tag-counts'
 import { libraryItemMore } from './item-more'
 import { ResultLineSlot } from './result-line'
 import {
@@ -966,6 +970,28 @@ function TrackBrowse({
   const selection = recommendations
     ? similarSelection.selection
     : rangeSelection
+  // The tags of the results shown, beside them (TAGP-02), on the page only.
+  const tagPanelShown = !embedded && !recommendations
+  const tagPanel = useBrowseTagPanel({
+    library: 'tracks',
+    searchParams,
+    params,
+    setParams,
+    filters,
+    changeFilters: (next) =>
+      setParams({ filters: next.length ? JSON.stringify(next) : null }),
+    replaceFilters: (filter) =>
+      setParams({
+        filters: JSON.stringify([filter]),
+        q: null,
+        ranges: null,
+        listening: null,
+      }),
+    select: rangeSelection.replace,
+    grouped: groupRecordings,
+    ready: ready && tagPanelShown,
+    scrollIdentity: view,
+  })
   const gridPanelAfter = Math.min(query.end, (gridRow + 1) * grid.columns) - 1
   const gridRowTemplate = expandedVisible
     ? `repeat(${gridRow - query.start / grid.columns + 1}, ${grid.cardHeight}px) ${versionsHeight}px`
@@ -1641,6 +1667,15 @@ function TrackBrowse({
               </ClearableFilters>
             )
           }
+          tagsPanel={
+            tagPanelShown
+              ? {
+                  open: tagPanel.state.open,
+                  onToggle: tagPanel.toggle,
+                  onOpenSheet: tagPanel.openSheet,
+                }
+              : undefined
+          }
         />
         {(filterPills || smart?.open) && !embedded && (
           <PlacedFilters
@@ -1670,237 +1705,273 @@ function TrackBrowse({
           onClear={clearFilters}
         />
         <DetailListFrame framed={fitResults} frame={detailList}>
-          <TableScroll
-            className={
-              recommendations
-                ? 'bi-scroll'
-                : `browse-scroll bi-scroll${fitResults ? ` ${embeddedScrollClass}` : ''}`
+          <BrowseTagsResults
+            panel={tagPanelShown ? tagPanel : undefined}
+            itemLabel="Track"
+            loadItems={(query, signal) =>
+              fetchApiData(
+                apiBaseUrl,
+                `/api/v1/tracks/tag-counts/items?${query}`,
+                TrackTagCountItemsSchema,
+                { signal: browseRequestSignal(signal) },
+              )
             }
-            data-view={view}
-            data-inspector-scroll={
-              fitResults || (recommendations && view === 'table')
-                ? ''
-                : undefined
-            }
-            ref={scroller}
-            role={recommendations ? undefined : 'region'}
-            aria-label={recommendations ? undefined : `${collection} ${view}`}
-            onScroll={
-              recommendations
-                ? undefined
-                : (event) =>
-                    setScroll({
-                      identity: scrollIdentity,
-                      top: event.currentTarget.scrollTop,
-                    })
-            }
-          >
-            {view === 'grid' && similarEntries ? (
-              <CardGrid min={gridCardMin('track', density)}>
-                {similarEntries}
-              </CardGrid>
-            ) : view === 'grid' ? (
-              <VirtualCards
-                height={query.height}
-                padTop={padTop}
-                columns={grid.columns}
-                cardHeight={grid.cardHeight}
-                rowTemplate={gridRowTemplate}
-              >
-                {slots.map(({ item, index }) => (
-                  <Fragment key={item?.id ?? `slot-${index}`}>
-                    {item ? (
-                      <TrackCard
-                        track={item}
-                        index={index}
-                        selected={item.id === selectedId}
-                        compact={compactCards}
-                        titleActions={titleActions(item, index)}
-                        artists={
-                          <TrackArtistLinks
-                            track={item}
-                            fallbackHref={artistFilterHref}
-                          />
-                        }
-                        play={playPair(item, index, 'tile')}
-                        sortedValue={gridSortValue(item)}
-                        tags={
-                          <TrackBrowseTags
-                            track={item}
-                            onFilter={addFilter}
-                            filterHref={filterHref}
-                          />
-                        }
-                      />
-                    ) : (
-                      <CardSkeleton />
-                    )}
-                    {expandedVisible &&
-                      index === gridPanelAfter &&
-                      renderVersionList(true)}
-                  </Fragment>
-                ))}
-              </VirtualCards>
-            ) : view === 'list' && similarEntries ? (
-              <>
-                {!mobile && (
-                  <div className="bi-listhead">
-                    <TrackListHead />
-                  </div>
-                )}
-                <List compact={mobile}>{similarEntries}</List>
-              </>
-            ) : view === 'list' ? (
-              <VirtualRows
-                height={query.height}
-                padTop={padTop}
-                compact={mobile}
-                head={<TrackListHead />}
-              >
-                {slots.map(({ item, index }) =>
-                  item ? (
-                    <Fragment key={item.id}>
-                      {renderTrackListRow(item, index)}
-                      {expanded?.id === item.id && renderVersionList()}
-                    </Fragment>
-                  ) : (
-                    <RowSkeleton key={`slot-${index}`} />
-                  ),
-                )}
-              </VirtualRows>
-            ) : (
-              <table
-                className="ds-table"
-                data-layout="fixed"
-                data-rows={
-                  recommendations?.playlist?.twoLineRows ? 'two' : undefined
-                }
-                aria-label="Tracks"
-                aria-rowcount={
-                  hasTotal
-                    ? total + 1 + (expanded ? versions.rowCount : 0)
-                    : undefined
-                }
-                style={{ width: `calc(${tableWidths.join(' + ')})` }}
-              >
-                <colgroup>
-                  <col style={{ width: selectionColumnWidth }} />
-                  {columns.map((field, index) => (
-                    <col
-                      key={field.key}
-                      style={{ width: fieldWidths[index] }}
+            renderItem={(item: TrackListItem) => (
+              <TrackTableTitle
+                track={item}
+                titleActions={
+                  <span className="ds-cell-sub">
+                    <TrackArtistLinks
+                      track={item}
+                      fallbackHref={artistFilterHref}
                     />
+                  </span>
+                }
+                play={null}
+              />
+            )}
+          >
+            <TableScroll
+              className={
+                recommendations
+                  ? 'bi-scroll'
+                  : `browse-scroll bi-scroll${fitResults ? ` ${embeddedScrollClass}` : ''}`
+              }
+              data-view={view}
+              data-inspector-scroll={
+                fitResults || (recommendations && view === 'table')
+                  ? ''
+                  : undefined
+              }
+              ref={scroller}
+              role={recommendations ? undefined : 'region'}
+              aria-label={recommendations ? undefined : `${collection} ${view}`}
+              onScroll={
+                recommendations
+                  ? undefined
+                  : (event) =>
+                      setScroll({
+                        identity: scrollIdentity,
+                        top: event.currentTarget.scrollTop,
+                      })
+              }
+            >
+              {view === 'grid' && similarEntries ? (
+                <CardGrid min={gridCardMin('track', density)}>
+                  {similarEntries}
+                </CardGrid>
+              ) : view === 'grid' ? (
+                <VirtualCards
+                  height={query.height}
+                  padTop={padTop}
+                  columns={grid.columns}
+                  cardHeight={grid.cardHeight}
+                  rowTemplate={gridRowTemplate}
+                >
+                  {slots.map(({ item, index }) => (
+                    <Fragment key={item?.id ?? `slot-${index}`}>
+                      {item ? (
+                        <TrackCard
+                          track={item}
+                          index={index}
+                          selected={item.id === selectedId}
+                          compact={compactCards}
+                          titleActions={titleActions(item, index)}
+                          artists={
+                            <TrackArtistLinks
+                              track={item}
+                              fallbackHref={artistFilterHref}
+                            />
+                          }
+                          play={playPair(item, index, 'tile')}
+                          sortedValue={gridSortValue(item)}
+                          tags={
+                            <TrackBrowseTags
+                              track={item}
+                              onFilter={addFilter}
+                              filterHref={filterHref}
+                            />
+                          }
+                        />
+                      ) : (
+                        <CardSkeleton />
+                      )}
+                      {expandedVisible &&
+                        index === gridPanelAfter &&
+                        renderVersionList(true)}
+                    </Fragment>
                   ))}
-                </colgroup>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead sticky={0}>
-                      <BrowseSelectVisible selection={selection} />
-                    </TableHead>
-                    {columns.map((field) => (
-                      <BrowseItemsHead
+                </VirtualCards>
+              ) : view === 'list' && similarEntries ? (
+                <>
+                  {!mobile && (
+                    <div className="bi-listhead">
+                      <TrackListHead />
+                    </div>
+                  )}
+                  <List compact={mobile}>{similarEntries}</List>
+                </>
+              ) : view === 'list' ? (
+                <VirtualRows
+                  height={query.height}
+                  padTop={padTop}
+                  compact={mobile}
+                  head={<TrackListHead />}
+                >
+                  {slots.map(({ item, index }) =>
+                    item ? (
+                      <Fragment key={item.id}>
+                        {renderTrackListRow(item, index)}
+                        {expanded?.id === item.id && renderVersionList()}
+                      </Fragment>
+                    ) : (
+                      <RowSkeleton key={`slot-${index}`} />
+                    ),
+                  )}
+                </VirtualRows>
+              ) : (
+                <table
+                  className="ds-table"
+                  data-layout="fixed"
+                  data-rows={
+                    recommendations?.playlist?.twoLineRows ? 'two' : undefined
+                  }
+                  aria-label="Tracks"
+                  aria-rowcount={
+                    hasTotal
+                      ? total + 1 + (expanded ? versions.rowCount : 0)
+                      : undefined
+                  }
+                  style={{ width: `calc(${tableWidths.join(' + ')})` }}
+                >
+                  <colgroup>
+                    <col style={{ width: selectionColumnWidth }} />
+                    {columns.map((field, index) => (
+                      <col
                         key={field.key}
-                        field={field}
-                        identity={field.key === 'title'}
-                        sticky={rowSelectionWidth}
-                        sortBy={sortBy}
-                        direction={direction}
-                        onSort={sort}
-                        resizer={widths.resizer(field)}
+                        style={{ width: fieldWidths[index] }}
                       />
                     ))}
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {!similarSlots && padTop > 0 && (
-                    <tr className="bi-spacer" aria-hidden="true">
-                      <td
-                        colSpan={tableWidths.length}
-                        style={{ height: padTop }}
-                      />
-                    </tr>
-                  )}
-                  {similarEntries}
-                  {!similarEntries &&
-                    slots.map(({ item, index }) => {
-                      if (!item)
-                        return (
-                          <TableRow
-                            key={`slot-${index}`}
-                            aria-hidden="true"
-                            data-placeholder=""
-                          >
-                            <TableCell />
-                            {columns.map((field) => (
-                              <TableCell key={field.key}>
-                                <Skeleton height={10} width="70%" />
-                              </TableCell>
-                            ))}
-                          </TableRow>
-                        )
-                      const rowIndex =
-                        index +
-                        2 +
-                        (expanded && index > expanded.index
-                          ? versions.rowCount
-                          : 0)
-                      return (
-                        <Fragment key={item.id}>
-                          {renderTrackTableRow(item, index, rowIndex)}
-                          {expanded?.id === item.id &&
-                            (versions.items.length ? (
-                              versions.items.map((version, offset) =>
-                                renderTrackTableRow(
-                                  version,
-                                  index,
-                                  rowIndex + offset + 1,
-                                  true,
-                                ),
-                              )
-                            ) : (
-                              <TableRow child aria-rowindex={rowIndex + 1}>
-                                <TableCell
-                                  colSpan={tableWidths.length}
-                                  className="ds-muted"
-                                >
-                                  <RecordingVersionsStatus
-                                    versions={versions}
-                                  />
-                                </TableCell>
-                              </TableRow>
-                            ))}
-                          {expanded?.id === item.id && versions.needsPager && (
+                  </colgroup>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead sticky={0}>
+                        <BrowseSelectVisible selection={selection} />
+                      </TableHead>
+                      {columns.map((field) => (
+                        <BrowseItemsHead
+                          key={field.key}
+                          field={field}
+                          identity={field.key === 'title'}
+                          sticky={rowSelectionWidth}
+                          sortBy={sortBy}
+                          direction={direction}
+                          onSort={sort}
+                          resizer={widths.resizer(field)}
+                        />
+                      ))}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {!similarSlots && padTop > 0 && (
+                      <tr className="bi-spacer" aria-hidden="true">
+                        <td
+                          colSpan={tableWidths.length}
+                          style={{ height: padTop }}
+                        />
+                      </tr>
+                    )}
+                    {similarEntries}
+                    {!similarEntries &&
+                      slots.map(({ item, index }) => {
+                        if (!item)
+                          return (
                             <TableRow
-                              child
-                              aria-rowindex={rowIndex + versions.rowCount}
+                              key={`slot-${index}`}
+                              aria-hidden="true"
+                              data-placeholder=""
                             >
-                              <TableCell colSpan={tableWidths.length}>
-                                <RecordingVersionsPager versions={versions} />
-                              </TableCell>
+                              <TableCell />
+                              {columns.map((field) => (
+                                <TableCell key={field.key}>
+                                  <Skeleton height={10} width="70%" />
+                                </TableCell>
+                              ))}
                             </TableRow>
-                          )}
-                        </Fragment>
-                      )
-                    })}
-                  {!similarSlots && padBottom > 0 && (
-                    <tr className="bi-spacer" aria-hidden="true">
-                      <td
-                        colSpan={tableWidths.length}
-                        style={{ height: padBottom }}
-                      />
-                    </tr>
-                  )}
-                </TableBody>
-              </table>
-            )}
-          </TableScroll>
+                          )
+                        const rowIndex =
+                          index +
+                          2 +
+                          (expanded && index > expanded.index
+                            ? versions.rowCount
+                            : 0)
+                        return (
+                          <Fragment key={item.id}>
+                            {renderTrackTableRow(item, index, rowIndex)}
+                            {expanded?.id === item.id &&
+                              (versions.items.length ? (
+                                versions.items.map((version, offset) =>
+                                  renderTrackTableRow(
+                                    version,
+                                    index,
+                                    rowIndex + offset + 1,
+                                    true,
+                                  ),
+                                )
+                              ) : (
+                                <TableRow child aria-rowindex={rowIndex + 1}>
+                                  <TableCell
+                                    colSpan={tableWidths.length}
+                                    className="ds-muted"
+                                  >
+                                    <RecordingVersionsStatus
+                                      versions={versions}
+                                    />
+                                  </TableCell>
+                                </TableRow>
+                              ))}
+                            {expanded?.id === item.id &&
+                              versions.needsPager && (
+                                <TableRow
+                                  child
+                                  aria-rowindex={rowIndex + versions.rowCount}
+                                >
+                                  <TableCell colSpan={tableWidths.length}>
+                                    <RecordingVersionsPager
+                                      versions={versions}
+                                    />
+                                  </TableCell>
+                                </TableRow>
+                              )}
+                          </Fragment>
+                        )
+                      })}
+                    {!similarSlots && padBottom > 0 && (
+                      <tr className="bi-spacer" aria-hidden="true">
+                        <td
+                          colSpan={tableWidths.length}
+                          style={{ height: padBottom }}
+                        />
+                      </tr>
+                    )}
+                  </TableBody>
+                </table>
+              )}
+            </TableScroll>
+          </BrowseTagsResults>
           {!embedded && (
             <ResultLineSlot
               place="content"
-              hidden={view === 'table' && selection.count > 0}
+              hidden={
+                (view === 'table' || tagPanelShown) && selection.count > 0
+              }
             />
           )}
-          {view === 'table' && <TrackSelectionBar selection={selection} />}
+          {/* Select these in the tags panel selects in any layout. */}
+          {(view === 'table' ||
+            (tagPanelShown && (selection.count > 0 || selection.receipt))) && (
+            <TrackSelectionBar selection={selection} />
+          )}
         </DetailListFrame>
       </div>
       {adding && (

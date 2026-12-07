@@ -6,6 +6,14 @@ import {
 } from './browse-source-filter'
 
 import { useTableBrowseSelection } from '@/hooks/useTableBrowseSelection'
+import { useBrowseTagPanel } from '@/hooks/useBrowseTagPanel'
+import { unscoredRatingsConfig } from '@/utils/browse-tags'
+import { browseRequestSignal } from '@/utils/virtual-browse'
+import {
+  AlbumTagCountItemsSchema,
+  FilmTagCountItemsSchema,
+} from '@repo/schemas/tag-counts'
+import { BrowseTagsResults } from './browse-tags-panel'
 import {
   BrowseSelectAllMatching,
   BrowseSelectRow,
@@ -285,6 +293,9 @@ const albumFieldOrder = [
   'source',
   'provider',
   'edition',
+  'hasTags',
+  'hasAlbumTags',
+  'hasArtistTags',
   'durationSec',
   'releaseDate',
   'dateAdded',
@@ -319,6 +330,7 @@ const filmFieldOrder = [
   'productionCompany',
   'source',
   'identification',
+  'hasTags',
   'provider',
   'releaseDate',
   'runtimeMinutes',
@@ -1025,6 +1037,29 @@ function MediaBrowse({
     query,
     ranked ? view : 'report',
   )
+  // The tags of the results shown, beside them (TAGP-02). The Ratings charts
+  // count the matching items without the Hide without a score cut.
+  const tagParams = new URLSearchParams(params)
+  if (ratingsQueryConfig && !ranked)
+    tagParams.set('ratings', unscoredRatingsConfig(ratingsQueryConfig))
+  const tagPanel = useBrowseTagPanel({
+    library: collection,
+    searchParams,
+    params: tagParams,
+    setParams,
+    filters,
+    changeFilters,
+    replaceFilters: (filter) =>
+      setParams({
+        filters: JSON.stringify([filter]),
+        q: null,
+        ranges: null,
+        listening: null,
+      }),
+    select: rangeSelection.replace,
+    ready: ready && !embedded,
+    scrollIdentity: `${view}:${ratings?.report ?? ''}`,
+  })
   const loadedIds = slots.flatMap(({ item }) => (item ? [item.id] : []))
   // Another search, filter, sort, scope or view lists other items.
   const selection = useRowSelection(loadedIds, {
@@ -1990,6 +2025,15 @@ function MediaBrowse({
           }
           compact={embedded}
           activeFilters={activeFilters}
+          tagsPanel={
+            embedded
+              ? undefined
+              : {
+                  open: tagPanel.state.open,
+                  onToggle: tagPanel.toggle,
+                  onOpenSheet: tagPanel.openSheet,
+                }
+          }
         />
         {ratings?.toolbar(params, {
           libraryTotal: query.unfilteredTotal,
@@ -2023,383 +2067,427 @@ function MediaBrowse({
             )}
         {beforeResults}
         <DetailListFrame framed={embedded} frame={frame}>
-          <div
-            className={`browse-scroller${embedded ? ` ${embeddedScrollClass}` : ''}${tableScrollStyle ? ' ds-table-scroll-inset' : ''}`}
-            data-view={ranked ? view : undefined}
-            data-touch={grid.mobile ? '' : undefined}
-            data-inspector-scroll={embedded ? '' : undefined}
-            style={tableScrollStyle}
-            ref={scroller}
-            role="region"
-            aria-label={`${collection} ${ranked ? view : ratings?.report}`}
-            tabIndex={0}
-            onScroll={(event) => {
-              setScroll({
-                identity: scrollIdentity,
-                top: event.currentTarget.scrollTop,
-              })
-              const sideways = event.currentTarget.scrollLeft > 0
-              if (sideways !== scrolledSideways) setScrolledSideways(sideways)
-            }}
-          >
-            {ranked && query.isError && (
-              <div className="browse-notice">
-                <Notice
-                  tone="danger"
-                  action={
-                    <ReadButton type="button" size="xs" read={query.retry}>
-                      Retry
-                    </ReadButton>
-                  }
-                >
-                  Could not load {collection}.
-                </Notice>
-              </div>
+          <BrowseTagsResults
+            panel={embedded ? undefined : tagPanel}
+            itemLabel={mediaType === 'album' ? 'Album' : 'Film'}
+            loadItems={(query, signal) =>
+              mediaType === 'album'
+                ? fetchApiData(
+                    apiBaseUrl,
+                    `/api/v1/albums/tag-counts/items?${query}`,
+                    AlbumTagCountItemsSchema,
+                    { signal: browseRequestSignal(signal) },
+                  )
+                : fetchApiData(
+                    apiBaseUrl,
+                    `/api/v1/films/tag-counts/items?${query}`,
+                    FilmTagCountItemsSchema,
+                    { signal: browseRequestSignal(signal) },
+                  )
+            }
+            renderItem={(item: MediaItem) => (
+              <span className="ds-cell-id">
+                {thumbLink(item)}
+                {titleLink(item, 'ds-cell-title')}
+                <span className="ds-cell-sub">{creators(item)}</span>
+              </span>
             )}
-            <span className="sr-only" role="status">
-              {ranked && query.isFetching ? 'Loading items' : ''}
-            </span>
-            {ranked && emptyState}
-            {!ranked ? (
-              ready ? (
-                ratings?.renderReports(params, queryKey)
-              ) : null
-            ) : view === 'grid' ? (
-              <div
-                className="browse-extent"
-                style={{
-                  height:
-                    query.height > 0
-                      ? query.height - grid.gap + grid.padding
-                      : 0,
-                }}
-              >
-                <CardGrid
-                  className="browse-slots"
-                  data-density={density}
+          >
+            <div
+              className={`browse-scroller${embedded ? ` ${embeddedScrollClass}` : ''}${tableScrollStyle ? ' ds-table-scroll-inset' : ''}`}
+              data-view={ranked ? view : undefined}
+              data-touch={grid.mobile ? '' : undefined}
+              data-inspector-scroll={embedded ? '' : undefined}
+              style={tableScrollStyle}
+              ref={scroller}
+              role="region"
+              aria-label={`${collection} ${ranked ? view : ratings?.report}`}
+              tabIndex={0}
+              onScroll={(event) => {
+                setScroll({
+                  identity: scrollIdentity,
+                  top: event.currentTarget.scrollTop,
+                })
+                const sideways = event.currentTarget.scrollLeft > 0
+                if (sideways !== scrolledSideways) setScrolledSideways(sideways)
+              }}
+            >
+              {ranked && query.isError && (
+                <div className="browse-notice">
+                  <Notice
+                    tone="danger"
+                    action={
+                      <ReadButton type="button" size="xs" read={query.retry}>
+                        Retry
+                      </ReadButton>
+                    }
+                  >
+                    Could not load {collection}.
+                  </Notice>
+                </div>
+              )}
+              <span className="sr-only" role="status">
+                {ranked && query.isFetching ? 'Loading items' : ''}
+              </span>
+              {ranked && emptyState}
+              {!ranked ? (
+                ready ? (
+                  ratings?.renderReports(params, queryKey)
+                ) : null
+              ) : view === 'grid' ? (
+                <div
+                  className="browse-extent"
                   style={{
-                    top: padTop,
-                    gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`,
-                    gridAutoRows: grid.cardHeight,
+                    height:
+                      query.height > 0
+                        ? query.height - grid.gap + grid.padding
+                        : 0,
                   }}
                 >
-                  {slots.map(({ item, index }) => {
-                    if (!item)
+                  <CardGrid
+                    className="browse-slots"
+                    data-density={density}
+                    style={{
+                      top: padTop,
+                      gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`,
+                      gridAutoRows: grid.cardHeight,
+                    }}
+                  >
+                    {slots.map(({ item, index }) => {
+                      if (!item)
+                        return (
+                          <div
+                            key={`slot-${index}`}
+                            className="ds-card"
+                            aria-hidden="true"
+                          >
+                            <span
+                              className="ds-art"
+                              data-ratio={
+                                mediaType === 'film' ? 'poster' : undefined
+                              }
+                            >
+                              <Skeleton width="100%" height="100%" />
+                            </span>
+                            <Skeleton height={12} width="80%" />
+                            <Skeleton height={10} width="55%" />
+                          </div>
+                        )
                       return (
-                        <div
-                          key={`slot-${index}`}
-                          className="ds-card"
-                          aria-hidden="true"
-                        >
-                          <span
-                            className="ds-art"
-                            data-ratio={
-                              mediaType === 'film' ? 'poster' : undefined
-                            }
-                          >
-                            <Skeleton width="100%" height="100%" />
-                          </span>
-                          <Skeleton height={12} width="80%" />
-                          <Skeleton height={10} width="55%" />
-                        </div>
-                      )
-                    return (
-                      <Card
-                        key={item.id}
-                        data-item-index={index}
-                        data-selected={item.id === selectedId}
-                        selected={item.id === selectedId}
-                        playing={isPlaying(item)}
-                        art={
-                          <MediaArt
-                            kind={mediaType}
-                            src={item.artworkUrl}
-                            badge={needsId(item) ? 'Needs ID' : undefined}
-                            overlay={browseActions(item, index, 'tile')}
-                          >
-                            {(image) => (
-                              <DetailLink
-                                kind={mediaType}
-                                id={item.id}
-                                className="browse-art-link"
-                                workspaceLabel={item.title}
-                                tabIndex={-1}
-                                aria-hidden="true"
-                              >
-                                {image}
-                              </DetailLink>
-                            )}
-                          </MediaArt>
-                        }
-                        title={<CardTitle>{titleLink(item)}</CardTitle>}
-                        by={creators(item) ?? <EmptyValue />}
-                        meta={cardMeta(item)}
-                        tags={
-                          showTags ? (
-                            <BrowseTagBadges
-                              tags={item.tags.map((tag) => tag.name)}
-                              artistTags={
-                                item.mediaType === 'album'
-                                  ? item.artistTags
-                                  : undefined
-                              }
-                              onFilter={addFilter}
-                              filterHref={(filter) =>
-                                itemFilterHref(item, filter)
-                              }
-                              max={mediaType === 'film' ? 1 : 2}
-                            />
-                          ) : undefined
-                        }
-                      />
-                    )
-                  })}
-                </CardGrid>
-              </div>
-            ) : view === 'list' ? (
-              <List compact={grid.mobile}>
-                {!grid.mobile && (
-                  <ListHead
-                    title={mediaType === 'album' ? 'Album' : 'Film'}
-                    tags="Tags"
-                    playWidth={mediaType === 'album' ? (ratings ? 76 : 50) : 24}
-                    meta={
-                      <>
-                        {ratings && <RowValue kind="rating">Score</RowValue>}
-                        <RowValue kind="rating">
-                          {listRatingField && columnLabel(listRatingField)}
-                        </RowValue>
-                        <RowValue kind="num">{listNumberField?.label}</RowValue>
-                        <RowValue kind="date">{listDateField?.label}</RowValue>
-                      </>
-                    }
-                  />
-                )}
-                <div className="browse-extent" style={{ height: query.height }}>
-                  <div className="browse-slots" style={{ top: padTop }}>
-                    {slots.map(({ item, index }) =>
-                      item ? (
-                        <ListRow
+                        <Card
                           key={item.id}
                           data-item-index={index}
                           data-selected={item.id === selectedId}
                           selected={item.id === selectedId}
                           playing={isPlaying(item)}
-                          thumb={thumbLink(item, 40)}
-                          title={<RowTitle>{titleLink(item)}</RowTitle>}
-                          by={
-                            <>
-                              {creators(item, true)}
-                              {item.releaseDate?.slice(0, 4)}
-                              {sortField?.type === 'text' &&
-                                !sortsShownOnCard.has(sortBy) && (
-                                  <> · {sortedValue(item)}</>
-                                )}
-                              {needsId(item) && (
-                                <>
-                                  {' '}
-                                  <Pill tone="attention">Needs ID</Pill>
-                                </>
+                          art={
+                            <MediaArt
+                              kind={mediaType}
+                              src={item.artworkUrl}
+                              badge={needsId(item) ? 'Needs ID' : undefined}
+                              overlay={browseActions(item, index, 'tile')}
+                            >
+                              {(image) => (
+                                <DetailLink
+                                  kind={mediaType}
+                                  id={item.id}
+                                  className="browse-art-link"
+                                  workspaceLabel={item.title}
+                                  tabIndex={-1}
+                                  aria-hidden="true"
+                                >
+                                  {image}
+                                </DetailLink>
                               )}
-                            </>
+                            </MediaArt>
                           }
-                          play={
-                            <span>{browseActions(item, index, 'row')}</span>
-                          }
+                          title={<CardTitle>{titleLink(item)}</CardTitle>}
+                          by={creators(item) ?? <EmptyValue />}
+                          meta={cardMeta(item)}
                           tags={
-                            <BrowseTagBadges
-                              tags={item.tags.map((tag) => tag.name)}
-                              artistTags={
-                                item.mediaType === 'album'
-                                  ? item.artistTags
-                                  : undefined
-                              }
-                              onFilter={addFilter}
-                              filterHref={(filter) =>
-                                itemFilterHref(item, filter)
-                              }
-                              max={3}
-                            />
-                          }
-                          meta={listMeta(item)}
-                          action={
-                            ratings && grid.mobile
-                              ? (ratingValue(item, 'score') ?? null)
-                              : undefined
+                            showTags ? (
+                              <BrowseTagBadges
+                                tags={item.tags.map((tag) => tag.name)}
+                                artistTags={
+                                  item.mediaType === 'album'
+                                    ? item.artistTags
+                                    : undefined
+                                }
+                                onFilter={addFilter}
+                                filterHref={(filter) =>
+                                  itemFilterHref(item, filter)
+                                }
+                                max={mediaType === 'film' ? 1 : 2}
+                              />
+                            ) : undefined
                           }
                         />
-                      ) : (
-                        <div
-                          key={`slot-${index}`}
-                          className="ds-row"
-                          aria-hidden="true"
-                        >
-                          <Skeleton width={40} height={40} />
-                          <div className="ds-row-main">
-                            <Skeleton height={12} width="60%" />
-                            <Skeleton height={10} width="40%" />
+                      )
+                    })}
+                  </CardGrid>
+                </div>
+              ) : view === 'list' ? (
+                <List compact={grid.mobile}>
+                  {!grid.mobile && (
+                    <ListHead
+                      title={mediaType === 'album' ? 'Album' : 'Film'}
+                      tags="Tags"
+                      playWidth={
+                        mediaType === 'album' ? (ratings ? 76 : 50) : 24
+                      }
+                      meta={
+                        <>
+                          {ratings && <RowValue kind="rating">Score</RowValue>}
+                          <RowValue kind="rating">
+                            {listRatingField && columnLabel(listRatingField)}
+                          </RowValue>
+                          <RowValue kind="num">
+                            {listNumberField?.label}
+                          </RowValue>
+                          <RowValue kind="date">
+                            {listDateField?.label}
+                          </RowValue>
+                        </>
+                      }
+                    />
+                  )}
+                  <div
+                    className="browse-extent"
+                    style={{ height: query.height }}
+                  >
+                    <div className="browse-slots" style={{ top: padTop }}>
+                      {slots.map(({ item, index }) =>
+                        item ? (
+                          <ListRow
+                            key={item.id}
+                            data-item-index={index}
+                            data-selected={item.id === selectedId}
+                            selected={item.id === selectedId}
+                            playing={isPlaying(item)}
+                            thumb={thumbLink(item, 40)}
+                            title={<RowTitle>{titleLink(item)}</RowTitle>}
+                            by={
+                              <>
+                                {creators(item, true)}
+                                {item.releaseDate?.slice(0, 4)}
+                                {sortField?.type === 'text' &&
+                                  !sortsShownOnCard.has(sortBy) && (
+                                    <> · {sortedValue(item)}</>
+                                  )}
+                                {needsId(item) && (
+                                  <>
+                                    {' '}
+                                    <Pill tone="attention">Needs ID</Pill>
+                                  </>
+                                )}
+                              </>
+                            }
+                            play={
+                              <span>{browseActions(item, index, 'row')}</span>
+                            }
+                            tags={
+                              <BrowseTagBadges
+                                tags={item.tags.map((tag) => tag.name)}
+                                artistTags={
+                                  item.mediaType === 'album'
+                                    ? item.artistTags
+                                    : undefined
+                                }
+                                onFilter={addFilter}
+                                filterHref={(filter) =>
+                                  itemFilterHref(item, filter)
+                                }
+                                max={3}
+                              />
+                            }
+                            meta={listMeta(item)}
+                            action={
+                              ratings && grid.mobile
+                                ? (ratingValue(item, 'score') ?? null)
+                                : undefined
+                            }
+                          />
+                        ) : (
+                          <div
+                            key={`slot-${index}`}
+                            className="ds-row"
+                            aria-hidden="true"
+                          >
+                            <Skeleton width={40} height={40} />
+                            <div className="ds-row-main">
+                              <Skeleton height={12} width="60%" />
+                              <Skeleton height={10} width="40%" />
+                            </div>
                           </div>
-                        </div>
+                        ),
+                      )}
+                    </div>
+                  </div>
+                </List>
+              ) : (
+                <table
+                  className="ds-table"
+                  data-density={ratings ? 'compact' : undefined}
+                  data-layout="fixed"
+                  data-scrolled={scrolledSideways ? '' : undefined}
+                  aria-rowcount={query.hasTotal ? total + 1 : undefined}
+                  style={{
+                    minWidth: columnsWidth([
+                      selectionWidth,
+                      ...columns.map((field) => widthFor(field)),
+                    ]),
+                  }}
+                >
+                  <TableColumns
+                    widths={[
+                      selectionWidth,
+                      ...columns.map((field, column) =>
+                        !ratings &&
+                        column === columns.length - 1 &&
+                        pillColumns.has(field.key) &&
+                        widths[field.key] === undefined
+                          ? undefined
+                          : widthFor(field),
+                      ),
+                    ]}
+                  />
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead sticky={0}>
+                        {embedded ? (
+                          <RowSelectAll
+                            selection={selection}
+                            label={`Select loaded ${noun.other}`}
+                            matchingLabel={`Select all matching ${noun.other}`}
+                            disabled={!loadedIds.length}
+                          />
+                        ) : (
+                          <BrowseSelectVisible selection={rangeSelection} />
+                        )}
+                      </TableHead>
+                      {columns.map((field, column) => (
+                        <BrowseSortHead
+                          key={field.key}
+                          label={
+                            (ratings && ratingHeaders.get(field.key)) ||
+                            columnLabel(field)
+                          }
+                          title={ratings ? field.label : undefined}
+                          active={sortBy === field.key}
+                          direction={direction}
+                          onSort={() => sort(field.key)}
+                          width={widthFor(field)}
+                          minWidth={minimumWidth}
+                          onWidthChange={(width) =>
+                            setWidths({ ...widths, [field.key]: width })
+                          }
+                          onWidthCommit={(width) =>
+                            saveWidths({ ...widths, [field.key]: width })
+                          }
+                          align={field.type === 'text' ? undefined : 'end'}
+                          sticky={column === 0 ? selectionWidth : undefined}
+                          stickyEdge={column === 0}
+                        />
+                      ))}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    <BrowseSpacerRow
+                      columns={selectionColumns + columns.length}
+                      height={padTop}
+                    />
+                    {slots.map(({ item, index }) =>
+                      item ? (
+                        <TableRow
+                          key={item.id}
+                          data-item-index={index}
+                          {...(!embedded &&
+                            browseSelectableRow(
+                              rangeSelection,
+                              index,
+                              item.id,
+                            ))}
+                          data-selected={item.id === selectedId}
+                          selected={
+                            item.id === selectedId ||
+                            (embedded
+                              ? selection.has(item.id)
+                              : rangeSelection.has(index, item.id))
+                          }
+                          data-state={isPlaying(item) ? 'playing' : undefined}
+                          aria-rowindex={index + 2}
+                        >
+                          <TableCell sticky={0}>
+                            {embedded ? (
+                              <RowSelectRow
+                                selection={selection}
+                                id={item.id}
+                                title={item.title}
+                              />
+                            ) : (
+                              <BrowseSelectRow
+                                selection={rangeSelection}
+                                index={index}
+                                id={item.id}
+                                title={item.title}
+                              />
+                            )}
+                          </TableCell>
+                          {columns.map((field, column) =>
+                            field.key === 'title' ? (
+                              <TableCell
+                                key={field.key}
+                                sticky={
+                                  column === 0 ? selectionWidth : undefined
+                                }
+                                stickyEdge={column === 0}
+                              >
+                                <span className="ds-cell-id">
+                                  {thumbLink(item)}
+                                  {titleLink(item, 'ds-cell-title')}
+                                  {needsId(item) && (
+                                    <Pill tone="attention">Needs ID</Pill>
+                                  )}
+                                  {item.mediaType === 'album' && (
+                                    <AlbumRecordNote album={item} />
+                                  )}
+                                  {browseActions(item, index, 'row')}
+                                </span>
+                              </TableCell>
+                            ) : (
+                              <TableCell
+                                key={field.key}
+                                align={
+                                  field.type === 'text' ? undefined : 'end'
+                                }
+                                title={
+                                  field.key === 'dateAdded'
+                                    ? item.dateAddedSource
+                                    : undefined
+                                }
+                              >
+                                {renderValue(item, field)}
+                              </TableCell>
+                            ),
+                          )}
+                        </TableRow>
+                      ) : (
+                        <BrowsePlaceholderRow
+                          key={`slot-${index}`}
+                          columns={selectionColumns + columns.length}
+                          sticky
+                        />
                       ),
                     )}
-                  </div>
-                </div>
-              </List>
-            ) : (
-              <table
-                className="ds-table"
-                data-density={ratings ? 'compact' : undefined}
-                data-layout="fixed"
-                data-scrolled={scrolledSideways ? '' : undefined}
-                aria-rowcount={query.hasTotal ? total + 1 : undefined}
-                style={{
-                  minWidth: columnsWidth([
-                    selectionWidth,
-                    ...columns.map((field) => widthFor(field)),
-                  ]),
-                }}
-              >
-                <TableColumns
-                  widths={[
-                    selectionWidth,
-                    ...columns.map((field, column) =>
-                      !ratings &&
-                      column === columns.length - 1 &&
-                      pillColumns.has(field.key) &&
-                      widths[field.key] === undefined
-                        ? undefined
-                        : widthFor(field),
-                    ),
-                  ]}
-                />
-                <TableHeader>
-                  <TableRow>
-                    <TableHead sticky={0}>
-                      {embedded ? (
-                        <RowSelectAll
-                          selection={selection}
-                          label={`Select loaded ${noun.other}`}
-                          matchingLabel={`Select all matching ${noun.other}`}
-                          disabled={!loadedIds.length}
-                        />
-                      ) : (
-                        <BrowseSelectVisible selection={rangeSelection} />
-                      )}
-                    </TableHead>
-                    {columns.map((field, column) => (
-                      <BrowseSortHead
-                        key={field.key}
-                        label={
-                          (ratings && ratingHeaders.get(field.key)) ||
-                          columnLabel(field)
-                        }
-                        title={ratings ? field.label : undefined}
-                        active={sortBy === field.key}
-                        direction={direction}
-                        onSort={() => sort(field.key)}
-                        width={widthFor(field)}
-                        minWidth={minimumWidth}
-                        onWidthChange={(width) =>
-                          setWidths({ ...widths, [field.key]: width })
-                        }
-                        onWidthCommit={(width) =>
-                          saveWidths({ ...widths, [field.key]: width })
-                        }
-                        align={field.type === 'text' ? undefined : 'end'}
-                        sticky={column === 0 ? selectionWidth : undefined}
-                        stickyEdge={column === 0}
-                      />
-                    ))}
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  <BrowseSpacerRow
-                    columns={selectionColumns + columns.length}
-                    height={padTop}
-                  />
-                  {slots.map(({ item, index }) =>
-                    item ? (
-                      <TableRow
-                        key={item.id}
-                        data-item-index={index}
-                        {...(!embedded &&
-                          browseSelectableRow(rangeSelection, index, item.id))}
-                        data-selected={item.id === selectedId}
-                        selected={
-                          item.id === selectedId ||
-                          (embedded
-                            ? selection.has(item.id)
-                            : rangeSelection.has(index, item.id))
-                        }
-                        data-state={isPlaying(item) ? 'playing' : undefined}
-                        aria-rowindex={index + 2}
-                      >
-                        <TableCell sticky={0}>
-                          {embedded ? (
-                            <RowSelectRow
-                              selection={selection}
-                              id={item.id}
-                              title={item.title}
-                            />
-                          ) : (
-                            <BrowseSelectRow
-                              selection={rangeSelection}
-                              index={index}
-                              id={item.id}
-                              title={item.title}
-                            />
-                          )}
-                        </TableCell>
-                        {columns.map((field, column) =>
-                          field.key === 'title' ? (
-                            <TableCell
-                              key={field.key}
-                              sticky={column === 0 ? selectionWidth : undefined}
-                              stickyEdge={column === 0}
-                            >
-                              <span className="ds-cell-id">
-                                {thumbLink(item)}
-                                {titleLink(item, 'ds-cell-title')}
-                                {needsId(item) && (
-                                  <Pill tone="attention">Needs ID</Pill>
-                                )}
-                                {item.mediaType === 'album' && (
-                                  <AlbumRecordNote album={item} />
-                                )}
-                                {browseActions(item, index, 'row')}
-                              </span>
-                            </TableCell>
-                          ) : (
-                            <TableCell
-                              key={field.key}
-                              align={field.type === 'text' ? undefined : 'end'}
-                              title={
-                                field.key === 'dateAdded'
-                                  ? item.dateAddedSource
-                                  : undefined
-                              }
-                            >
-                              {renderValue(item, field)}
-                            </TableCell>
-                          ),
-                        )}
-                      </TableRow>
-                    ) : (
-                      <BrowsePlaceholderRow
-                        key={`slot-${index}`}
-                        columns={selectionColumns + columns.length}
-                        sticky
-                      />
-                    ),
-                  )}
-                  <BrowseSpacerRow
-                    columns={selectionColumns + columns.length}
-                    height={padBottom}
-                  />
-                </TableBody>
-              </table>
-            )}
-          </div>
+                    <BrowseSpacerRow
+                      columns={selectionColumns + columns.length}
+                      height={padBottom}
+                    />
+                  </TableBody>
+                </table>
+              )}
+            </div>
+          </BrowseTagsResults>
           {ratings &&
             ranked &&
             view === 'table' &&
@@ -2435,13 +2523,12 @@ function MediaBrowse({
               />
             )}
           {!embedded && (
-            <ResultLineSlot
-              place="content"
-              hidden={view === 'table' && rangeSelection.count > 0}
-            />
+            <ResultLineSlot place="content" hidden={rangeSelection.count > 0} />
           )}
-          {ranked &&
-            view === 'table' &&
+          {/* Select these in the tags panel selects in any layout. */}
+          {((ranked && view === 'table') ||
+            (!embedded &&
+              (rangeSelection.count > 0 || rangeSelection.receipt))) &&
             (!embedded ? (
               mediaType === 'album' ? (
                 <MergeBar

@@ -299,6 +299,9 @@ test('the sentence names each plural field in the singular; others as labelled',
     ['Production companies', 'Production company'],
     ['Album', 'Album'],
     ['Has track tags', 'Has track tags'],
+    ['Has tags', 'Has tags'],
+    ['Has album tags', 'Has album tags'],
+    ['Has artist tags', 'Has artist tags'],
   ]
   for (const [label, singular] of labels)
     assert.equal(singularFieldLabel(label), singular)

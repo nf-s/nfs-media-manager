@@ -125,7 +125,8 @@ TableBody.displayName = 'TableBody'
  * A table row. `group` is a heading row over child rows. `depth` nests a
  * child row: its first cell is indented by one step per level. `child` is
  * depth 1. `part` is one part of the record in the row above it, shown
- * while that record's `TablePartToggle` is open.
+ * while that record's `TablePartToggle` is open. `summary` is a total above
+ * the rows it sums, such as With tags over a tag tree, on the sunken fill.
  */
 export const TableRow = React.forwardRef<
   HTMLTableRowElement,
@@ -136,10 +137,21 @@ export const TableRow = React.forwardRef<
     child?: boolean
     depth?: number
     part?: boolean
+    summary?: boolean
   }
 >(
   (
-    { className, selected, group, child, depth, part, style, ...props },
+    {
+      className,
+      selected,
+      group,
+      child,
+      depth,
+      part,
+      summary,
+      style,
+      ...props
+    },
     ref,
   ) => {
     const nested = depth !== undefined && depth > 0
@@ -154,6 +166,7 @@ export const TableRow = React.forwardRef<
         data-group={group ? '' : undefined}
         data-child={(depth === undefined ? child : nested) ? '' : undefined}
         data-part={part ? '' : undefined}
+        data-summary={summary ? '' : undefined}
         style={nested ? { ...style, ...nesting } : style}
         {...props}
       />

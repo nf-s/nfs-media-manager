@@ -184,12 +184,47 @@ export const albumEditionLabels = {
   notEdition: 'Not an edition',
 }
 
+/**
+ * TAGP-16: whether an item has a visible tag, Yes or No. Has tags follows the
+ * Tags field and its Tag location; the others read one location, as the
+ * Album tags and Artist tags fields do. Computed for each request, never
+ * stored, so the library copy on a device does not hold them.
+ */
+export const tagPresenceFields = ['hasTags', 'hasAlbumTags', 'hasArtistTags']
+export const tagPresenceLabels = ['Yes', 'No']
+
+export function isTagPresenceField(key: string): boolean {
+  return tagPresenceFields.includes(key)
+}
+
+/**
+ * Whether suggestions list a tag presence field's values for `words`, the
+ * typed text lower-cased and split: one word is `has`, the first word of
+ * every such label, and every word not in the field's label is part of Yes
+ * or of No. Computing the fields reads every tag and artist profile of the
+ * library, so they are suggested only to text that asks for them.
+ */
+export function suggestsTagPresence(
+  label: string,
+  words: readonly string[],
+): boolean {
+  const name = `${label}:`.toLowerCase()
+  if (!words.includes('has')) return false
+  const rest = words.filter((word) => !name.includes(word))
+  return tagPresenceLabels.some((value) =>
+    rest.every((word) => value.toLowerCase().includes(word)),
+  )
+}
+
 export const albumBrowseFields: BrowseField[] = [
   text('title', 'Title'),
   text('artist', 'Artists'),
   text('genre', 'Tags'),
   text('albumTag', 'Album tags'),
   text('artistTag', 'Artist tags'),
+  text('hasTags', 'Has tags'),
+  text('hasAlbumTags', 'Has album tags'),
+  text('hasArtistTags', 'Has artist tags'),
   text('country', 'Countries'),
   text('playlist', 'Playlists'),
   text('collection', 'Collections'),
@@ -240,8 +275,11 @@ export const trackBrowseFields: BrowseField[] = [
   text('albumTag', 'Album tags'),
   text('artistTag', 'Artist tags'),
   text('albumLink', 'Library album'),
+  text('hasTags', 'Has tags'),
   // Yes when the track has tags of its own in Browse (has_own_tags).
   text('hasTrackTags', 'Has track tags'),
+  text('hasAlbumTags', 'Has album tags'),
+  text('hasArtistTags', 'Has artist tags'),
   date('releaseDate', 'Released'),
   date('dateAdded', 'Added'),
   number('durationSec', 'Duration', 'seconds'),
@@ -259,6 +297,7 @@ export const filmBrowseFields: BrowseField[] = [
   text('actor', 'Actors'),
   text('writer', 'Writers'),
   text('genre', 'Tags'),
+  text('hasTags', 'Has tags'),
   text('country', 'Countries'),
   text('language', 'Languages'),
   text('productionCompany', 'Production companies'),
@@ -445,6 +484,11 @@ export const BrowseRangesParamSchema = z.preprocess((value) => {
   }
 }, z.array(BrowseRangeSchema).max(40))
 
+/** A Yes or No field's value, as the tag presence fields show it. */
+export function yesOrNo(value: boolean): string {
+  return value ? 'Yes' : 'No'
+}
+
 export function getBrowseValues(
   item: AlbumListItem | FilmListItem,
 ): BrowseValues {
@@ -456,6 +500,26 @@ export function getBrowseValues(
       if (isSpotifyAudioFeatureKey(key)) delete values[key]
     }
   }
+  const genre =
+    item.mediaType === 'album'
+      ? musicDisplayTags(
+          item.tags.map((tag) => tag.name),
+          item.artistTags,
+        ).map((tag) => tag.name)
+      : [
+          ...new Map(
+            item.tags
+              .filter((tag) => tag.name.trim())
+              .map((tag) => [
+                tag.name
+                  .normalize('NFC')
+                  .replace(/\s+/gu, ' ')
+                  .trim()
+                  .toLowerCase(),
+                tag.name.normalize('NFC').replace(/\s+/gu, ' ').trim(),
+              ]),
+          ).values(),
+        ]
   return {
     ...values,
     title: item.title,
@@ -473,26 +537,8 @@ export function getBrowseValues(
       .map((c) => c.name),
     actor: item.credits.filter((c) => c.role === 'actor').map((c) => c.name),
     writer: item.credits.filter((c) => c.role === 'writer').map((c) => c.name),
-    genre:
-      item.mediaType === 'album'
-        ? musicDisplayTags(
-            item.tags.map((tag) => tag.name),
-            item.artistTags,
-          ).map((tag) => tag.name)
-        : [
-            ...new Map(
-              item.tags
-                .filter((tag) => tag.name.trim())
-                .map((tag) => [
-                  tag.name
-                    .normalize('NFC')
-                    .replace(/\s+/gu, ' ')
-                    .trim()
-                    .toLowerCase(),
-                  tag.name.normalize('NFC').replace(/\s+/gu, ' ').trim(),
-                ]),
-            ).values(),
-          ],
+    genre,
+    hasTags: yesOrNo(genre.length > 0),
     playlist: item.playlists
       .filter((p) => p.kind === 'playlist')
       .map((p) => p.name),
@@ -507,6 +553,8 @@ export function getBrowseValues(
             : albumEditionLabels.notEdition,
           albumTag: item.tags.map((tag) => tag.name),
           artistTag: item.artistTags,
+          hasAlbumTags: yesOrNo(item.tags.length > 0),
+          hasArtistTags: yesOrNo(item.artistTags.length > 0),
           dateAdded: item.dateAdded ? Date.parse(item.dateAdded) : null,
           durationSec: item.durationSec,
           trackCount: item.trackCount,

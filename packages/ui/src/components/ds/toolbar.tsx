@@ -10,9 +10,10 @@ import { Button, type ButtonFeedback } from '../ui/button'
 import { Count } from './pill'
 
 /**
- * Toolbar above a list. Browse order: search, sort, direction, view, filters,
- * count. Table-only order: search, count, then Columns at the far end
- * (`ToolbarEnd`).
+ * Toolbar above a list. Browse order: search, sort, direction, view, library
+ * scope, Tags panel, filters, count; at 700px and below the Tags panel button
+ * ends the search row. Table-only order: search, count, then Columns at the
+ * far end (`ToolbarEnd`).
  */
 export function Toolbar({ className, ...props }: ComponentProps<'div'>) {
   return <div className={cn('ds-toolbar', className)} {...props} />

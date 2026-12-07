@@ -195,7 +195,10 @@ List is the default Tracks view. Table columns default to Title, Artists, Album,
 | Playlists                | Imported playlists containing the track, including Liked Songs.                                   |
 | Added                    | Earliest manual addition, playlist addition or scrobble from its Last.fm membership.              |
 | Library album            | "In library" or "Not in library".                                                                 |
+| Has tags                 | "Yes" when the Tags field finds a visible tag on the track at the Tag location, otherwise "No".   |
 | Has track tags           | "Yes" when the track has tags of its own in Browse (Track tags), otherwise "No".                  |
+| Has album tags           | "Yes" when the linked library album has a visible tag (Album tags), otherwise "No".               |
+| Has artist tags          | "Yes" when a credited artist has a visible profile tag (Artist tags), otherwise "No".             |
 | Tags                     | The track's own tags first, then its album's, and its artists' when the album has fewer than two. |
 | Track tags               | The track's own tags: Sonovault's verified genres and subgenres and the owner's additions.        |
 | Provider                 | The providers with an ID of their own for the track; see [Provider](#provider).                   |

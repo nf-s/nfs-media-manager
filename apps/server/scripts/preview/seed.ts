@@ -11,7 +11,9 @@ import { z } from 'zod'
 import { PluginResultSchema, type JsonValue } from '@repo/media-plugin-sdk'
 import { ArtistProfileSchema } from '@repo/schemas/artist-profiles'
 import { DIRECT_PROVIDER_RESPONSE_SOURCE } from '@repo/schemas/provider-response'
+import { SONOVAULT_TRACK_LOOKUP_TASK } from '@repo/schemas/sonovault'
 import { SPOTIFY_TRACK_SEARCH_TASK } from '@repo/schemas/spotify-track-search'
+import { normalizeTagName } from '@repo/schemas/tags'
 import {
   LASTFM_SIMILAR_TASK,
   SPOTIFY_SIMILAR_LOOKUP_TASK,
@@ -1064,6 +1066,9 @@ async function main() {
   const { replaceAlbumTracks } = await import('@/services/album-library-tracks')
   const { patchAlbum, patchFilm } = await import('@/services/media')
   const { mergeTags, setTagVisibility } = await import('@/services/tags')
+  const { createTag, setTagParents } = await import('@/services/tag-hierarchy')
+  const { addTrackTag, recordSonovaultTrackTags, removeTrackTag } =
+    await import('@/services/track-tags')
   const { relinkLastfmScrobbles } = await import('@/services/lastfm-scrobbles')
   const { observeSpotifySearchTrack, observeTidalSuggestion } =
     await import('@/services/music-catalog-observations')
@@ -3925,6 +3930,164 @@ async function main() {
       }),
     },
   ])
+  // ------------------------------------------------- tag hierarchy, track tags
+  // Two grouping tags, so Sonovault's Rock and Pop resolve to them.
+  const rockGroup = await createTag({ mediaType: 'album', name: 'Rock' })
+  const popGroup = await createTag({ mediaType: 'album', name: 'Pop' })
+
+  // Sonovault tags for two in five album tracks and a third of the tracks
+  // with no library album, from one stored bulk response; one in eight of
+  // the album tracks' records did not agree with the track, so they stay out
+  // of Browse (SONO-08). Electronic › House › Deep House exists only on tracks.
+  const sonovaultRecords = [
+    { genre: ['Electronic'], subgenre: ['Ambient', 'Drone'] },
+    { genre: ['Electronic'], subgenre: ['Deep House'] },
+    { genre: ['Electronic'], subgenre: ['Trip Hop', 'Downtempo'] },
+    { genre: ['Rock'], subgenre: ['Shoegaze'] },
+    { genre: ['Rock'], subgenre: ['Indie Rock', 'Slowcore'] },
+    { genre: ['Pop'], subgenre: ['Dream Pop'] },
+    { genre: ['Pop'], subgenre: ['Synthpop'] },
+    { genre: ['Electronic'], subgenre: ['House'] },
+  ]
+  const taggedTracks = await db
+    .select({
+      id: schema.libraryTrack.mediaItemId,
+      albumId: schema.libraryTrack.albumMediaItemId,
+    })
+    .from(schema.libraryTrack)
+    .orderBy(schema.libraryTrack.mediaItemId)
+  const sonovaultTracks = taggedTracks.flatMap((track, index) => {
+    const chosen = track.albumId ? index % 5 < 2 : index % 3 === 0
+    const record = sonovaultRecords[Math.floor(index / 5) % 8]
+    return chosen && record
+      ? [{ ...track, record, verified: !track.albumId || index % 20 !== 1 }]
+      : []
+  })
+  const sonovaultAt = daysAgo(6)
+  const { id: sonovaultJobId } = await addJob({
+    provider: 'sonovault',
+    status: 'succeeded',
+    mediaType: null,
+    createdAt: sonovaultAt,
+    options: {
+      task: SONOVAULT_TRACK_LOOKUP_TASK,
+      count: sonovaultTracks.length,
+    },
+  })
+  const sonovaultBody = JSON.stringify({
+    results: sonovaultTracks.map((track, index) => ({
+      track: { id: 700_000 + index, ...track.record },
+    })),
+  })
+  await db.insert(schema.providerResponse).values({
+    id: `${sonovaultJobId}-response`,
+    jobId: sonovaultJobId,
+    provider: 'sonovault',
+    attempt: 1,
+    ordinal: 1,
+    status: 200,
+    phase: 'task',
+    method: 'POST',
+    requestUrl: 'https://api.sonovault.example/v1/tracks/bulk',
+    receivedAt: sonovaultAt,
+    bodyState: 'captured',
+    retainedBytes: Buffer.byteLength(sonovaultBody),
+    body: { state: 'captured', text: sonovaultBody },
+  })
+  await recordSonovaultTrackTags(
+    db,
+    sonovaultTracks.map((track) => ({
+      mediaItemId: track.id,
+      record: track.record,
+      verified: track.verified,
+      responseId: `${sonovaultJobId}-response`,
+      fetchedAt: sonovaultAt,
+    })),
+  )
+
+  const tagKeyIds = async (mediaType: 'album' | 'film') => {
+    const rows = await db
+      .select({ id: schema.tag.id, name: schema.tag.name })
+      .from(schema.tag)
+      .where(
+        and(
+          eq(schema.tag.mediaType, mediaType),
+          sql`${schema.tag.id} not in (select source_tag_id from tag_alias)`,
+        ),
+      )
+    return new Map(rows.map((row) => [normalizeTagName(row.name), row.id]))
+  }
+  const albumTagIds = await tagKeyIds('album')
+  const albumTagId = (name: string) => {
+    const id = albumTagIds.get(name)
+    if (!id) throw new Error(`Missing tag ${name}`)
+    return id
+  }
+  // The owner's own tags: added to tracks Sonovault did not tag, one of them
+  // with no library album, and one Sonovault tag removed.
+  const sonovaultIds = new Set(sonovaultTracks.map((track) => track.id))
+  const ownerTracks = taggedTracks.filter(
+    (track, index) => !sonovaultIds.has(track.id) && index % 80 === 7,
+  )
+  for (const [index, track] of ownerTracks.entries())
+    await addTrackTag(track.id, albumTagId(index % 2 ? 'lo-fi' : 'folk'))
+  const removed = sonovaultTracks.find(
+    (track) => track.verified && track.record.genre.includes('Rock'),
+  )
+  if (removed) await removeTrackTag(removed.id, albumTagId('rock'))
+
+  // The album hierarchy, three and four levels deep in places. Shoegaze has
+  // two parents; the hidden Seen Live sits under Rock. Folk, Lo-Fi, Jazz
+  // Fusion, Minimalism, Modern Classical, Psychedelic, Singer-Songwriter and
+  // Field Recordings stay outside it.
+  const albumParents: [string, string[]][] = [
+    [rockGroup.id, ['indie rock', 'art rock', 'post-punk', 'seen live']],
+    [albumTagId('indie rock'), ['slowcore', 'shoegaze']],
+    [albumTagId('art rock'), ['krautrock', 'post-rock']],
+    [albumTagId('post-punk'), ['new wave']],
+    [popGroup.id, ['dream pop', 'synthpop', 'chamber pop']],
+    [albumTagId('dream pop'), ['shoegaze']],
+    [albumTagId('synthpop'), ['city pop']],
+    [albumTagId('electronic'), ['ambient', 'downtempo', 'house']],
+    [albumTagId('ambient'), ['drone']],
+    [albumTagId('downtempo'), ['trip hop']],
+    [albumTagId('house'), ['deep house']],
+  ]
+  for (const [parent, children] of albumParents)
+    await setTagParents({
+      mediaType: 'album',
+      tagIds: children.map(albumTagId),
+      parentIds: [parent],
+      mode: 'add',
+    })
+  // A smaller film hierarchy: Thriller › Crime › Mystery › detective.
+  const filmTagIds = await tagKeyIds('film')
+  const filmTagId = (name: string) => {
+    const id = filmTagIds.get(name)
+    if (!id) throw new Error(`Missing film tag ${name}`)
+    return id
+  }
+  const filmParents: [string, string[]][] = [
+    ['thriller', ['crime']],
+    ['crime', ['mystery', 'heist']],
+    ['mystery', ['detective']],
+    ['drama', ['romance', 'coming of age']],
+  ]
+  for (const [parent, children] of filmParents)
+    await setTagParents({
+      mediaType: 'film',
+      tagIds: children.map(filmTagId),
+      parentIds: [filmTagId(parent)],
+      mode: 'add',
+    })
+  console.log(
+    'track tags:',
+    sonovaultTracks.length,
+    'Sonovault,',
+    ownerTracks.length,
+    'owner',
+  )
+
   console.log('jobs:', jobCount)
   await db.$client.end()
 }

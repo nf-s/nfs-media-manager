@@ -9,7 +9,13 @@ import {
   compareBrowseFacets,
   filmBrowseFields,
 } from '@repo/schemas/browse'
-import { AlbumListItemSchema, FilmListItemSchema } from '@repo/schemas/media'
+import {
+  AlbumListItemSchema,
+  AlbumQuerySchema,
+  FilmListItemSchema,
+} from '@repo/schemas/media'
+import { AlbumTagCountsQuerySchema } from '@repo/schemas/tag-counts'
+import { TrackQuerySchema } from '@repo/schemas/tracks'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
@@ -369,6 +375,153 @@ it('bounds broad and typed live Album and Film suggestions while preserving opti
     ).toEqual(includeArchived === 'true' ? ['album-archived'] : [])
   }
 }, 240000)
+
+// TAGP-16 and TAGP-20 on 52,000 artist profiles: shared blocks of every
+// statement a read makes, replayed with EXPLAIN, first measured on PostgreSQL
+// 17 in 2026-12, plus half. Before the artist sets read profile keys instead
+// of projecting every label, Albums pages and counts with Has tags or Has
+// artist tags took 2.1 to 2.8 seconds through the service, Tracks counts 2.6
+// to 3.0 seconds, the Albums tag counts 11 to 16 seconds and Albums
+// suggestions for "has" 14 seconds.
+const presenceBudgets: Record<string, number> = {
+  'Albums hasTags Yes, page': 22_712,
+  'Albums hasTags Yes, count': 22_262,
+  'Albums hasTags No, page': 22_259,
+  'Albums hasTags No, count': 22_259,
+  'Tracks hasTags Yes, Title page': 25_970,
+  'Tracks hasTags Yes, count': 25_860,
+  'Tracks hasTags No, Title page': 41_174,
+  'Tracks hasTags No, count': 23_951,
+  'Albums hasArtistTags Yes, page': 15_528,
+  'Albums hasArtistTags Yes, count': 15_078,
+  'Albums hasArtistTags No, page': 15_075,
+  'Albums hasArtistTags No, count': 15_075,
+  'Tracks hasArtistTags Yes, Title page': 17_781,
+  'Tracks hasArtistTags Yes, count': 17_672,
+  'Tracks hasArtistTags No, Title page': 32_985,
+  'Tracks hasArtistTags No, count': 15_762,
+  'Albums tag counts, no filters': 25_389,
+  'Albums tag counts, Tags filter': 45_852,
+  'Albums live suggestions for "has"': 167_717,
+}
+
+it('bounds the Has tags fields and the tags of the results shown across many artist profiles', async () => {
+  const { listBrowseFacets, queryBrowseCount, queryBrowsePageIds } =
+    await import('@/services/browse')
+  const { queryAlbumTagCounts } = await import('@/services/browse-tag-counts')
+  const filter = (field: string, value: string) =>
+    JSON.stringify([{ field, value, mode: 'required' }])
+  // Every credited person has a profile with tags, so every library album
+  // and track has artist tags and a tag at Auto.
+  const counted = (total: number) => async (read: Promise<unknown>) =>
+    expect(BrowseCountSchema.parse(await read).totalCount).toBe(total)
+  const workloads: {
+    label: string
+    read: () => Promise<unknown>
+    check?: (read: Promise<unknown>) => Promise<void>
+  }[] = []
+  for (const field of ['hasTags', 'hasArtistTags'])
+    for (const value of ['Yes', 'No']) {
+      const filters = filter(field, value)
+      const yes = value === 'Yes'
+      workloads.push(
+        {
+          label: `Albums ${field} ${value}, page`,
+          read: () =>
+            queryBrowsePageIds(
+              'album',
+              AlbumQuerySchema.parse({ size: 100, filters }),
+            ),
+        },
+        {
+          label: `Albums ${field} ${value}, count`,
+          read: () =>
+            queryBrowseCount('album', AlbumQuerySchema.parse({ filters })),
+          check: counted(yes ? 16_000 : 0),
+        },
+        {
+          label: `Tracks ${field} ${value}, Title page`,
+          read: () =>
+            queryBrowsePageIds(
+              'track',
+              TrackQuerySchema.parse({
+                size: 100,
+                sortBy: 'title',
+                direction: 'asc',
+                filters,
+              }),
+            ),
+        },
+        {
+          label: `Tracks ${field} ${value}, count`,
+          read: () =>
+            queryBrowseCount('track', TrackQuerySchema.parse({ filters })),
+          check: counted(yes ? 60_000 : 0),
+        },
+      )
+    }
+  const broad = JSON.stringify([{ field: 'genre', value: 'Fixture Tag 20' }])
+  workloads.push(
+    {
+      label: 'Albums tag counts, no filters',
+      read: () => queryAlbumTagCounts(AlbumTagCountsQuerySchema.parse({})),
+      check: async (read) =>
+        expect(await read).toMatchObject({
+          total: 16_000,
+          withTags: { count: 16_000, album: 8_000, artist: 16_000 },
+        }),
+    },
+    {
+      label: 'Albums tag counts, Tags filter',
+      read: () =>
+        queryAlbumTagCounts(
+          AlbumTagCountsQuerySchema.parse({ filters: broad }),
+        ),
+    },
+    {
+      label: 'Albums live suggestions for "has"',
+      read: () => listBrowseFacets('album', { q: 'has' }),
+    },
+  )
+  for (const { label, read, check } of workloads) {
+    logQuery.mockClear()
+    const started = performance.now()
+    const result = read()
+    await result
+    const elapsed = performance.now() - started
+    await check?.(result)
+    const statements = logQuery.mock.calls.filter(([statement]) =>
+      /^\s*(select|with)\b/i.test(statement),
+    )
+    let shared = 0
+    let temp = 0
+    let execution = 0
+    const client = await pool.connect()
+    try {
+      for (const [statement, params] of statements) {
+        await client.query('begin')
+        await client.query('set local jit = off')
+        const { rows } = await client.query<{ 'QUERY PLAN': unknown }>(
+          'explain (analyze, buffers, timing off, format json) ' + statement,
+          params,
+        )
+        await client.query('rollback')
+        const plan = PlanSchema.parse(rows[0]?.['QUERY PLAN'])[0]
+        if (!plan) throw new Error('Missing query plan')
+        shared +=
+          plan.Plan['Shared Hit Blocks'] + plan.Plan['Shared Read Blocks']
+        temp += plan.Plan['Temp Written Blocks']
+        execution += plan['Execution Time']
+      }
+    } finally {
+      client.release()
+    }
+    process.stdout.write(
+      `${label}: ${elapsed.toFixed(0)} ms through the service, ${statements.length} statements, ${shared} shared blocks, ${temp} temp writes, ${execution.toFixed(0)} ms\n`,
+    )
+    expect(shared, label).toBeLessThan(presenceBudgets[label] ?? 0)
+  }
+}, 600000)
 
 it('loads the first Film page from live Genre and Source options without reading the exact count', async () => {
   const { default: films } = await import('@/routes/films')

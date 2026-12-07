@@ -4,6 +4,7 @@ import { isSpotifyAudioFeatureKey } from '@repo/schemas/audio-features'
 import {
   albumBrowseFields,
   filmBrowseFields,
+  isTagPresenceField,
   trackBrowseFields,
   TagLevelsParamSchema,
   type BrowseField,
@@ -254,6 +255,8 @@ function mediaProjection(
   const parts: ProjectionPart[] = []
   for (const field of fields) {
     const { key } = field
+    // Computed for each request; the device sends their filters to the API.
+    if (isTagPresenceField(key)) continue
     if (entity === 'track' && key === 'provider') {
       parts.push(
         {

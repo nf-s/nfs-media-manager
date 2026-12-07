@@ -12,6 +12,7 @@ import { readBrowseFields } from '../compile/fields'
 import {
   browseTagFacetFields,
   facetMatch,
+  facetSources,
   keepValues,
   readFacets,
   suggestsFilterableText,
@@ -270,6 +271,8 @@ export async function albumFacets(
   if (!isMemberScope(query)) unsupported('catalog-scope')
   const fields = await readBrowseFields(read.tx, 'album')
   const table = albumFacetTable(fields, query.includeArchived === 'true')
+  // `unknown-field` comes before `archived-artist-tags` in the order of reasons.
+  facetSources(table, fields.filter(suggestsFilterableText), query.q, read.fold)
   await checkArchivedArtistTags(read.tx, fields, query)
   let tagCounts: Promise<Map<string, TagCounts>> | undefined
   const context: AlbumFacetContext = {

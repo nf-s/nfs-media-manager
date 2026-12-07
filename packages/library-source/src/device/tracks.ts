@@ -1,5 +1,10 @@
 import { z } from 'zod'
-import type { BrowseField, BrowseRange, TagLevels } from '@repo/schemas/browse'
+import {
+  tagPresenceFields,
+  type BrowseField,
+  type BrowseRange,
+  type TagLevels,
+} from '@repo/schemas/browse'
 import { DeviceTrackItemSchema } from '@repo/schemas/device'
 import {
   defaultListeningPeriod,
@@ -260,7 +265,13 @@ const trackFields: FieldTable<TrackContext> = {
       artistTag: { table: 'search', field: 'artistTag' },
     },
     // browseTextSearchIds leaves these out on Tracks.
-    unsearched: ['genre', 'musicalKey', 'provider', 'hasTrackTags'],
+    unsearched: [
+      'genre',
+      'musicalKey',
+      'provider',
+      'hasTrackTags',
+      ...tagPresenceFields,
+    ],
   },
 }
 

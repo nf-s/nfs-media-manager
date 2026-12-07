@@ -1059,11 +1059,34 @@ describe('device parity', () => {
       expect(
         (await run.read(apiPath('tracks/browse-count', params)))?.outcome,
       ).toEqual({ kind: 'served' })
-    for (const q of [undefined, 'shoegaze', 'rock', 'drone'])
+    for (const q of ['shoegaze', 'rock', 'drone'])
       expect(
         (await run.read(apiPath('tracks/facets', { q })))?.outcome,
         q,
       ).toEqual({ kind: 'served' })
+    // TAGP-16: the device holds no tag presence. Suggestions without text
+    // or with text that does not name the fields are served as before;
+    // text naming them, and any filter or sort on them, go to the API.
+    for (const q of [undefined, 'yes'])
+      expect(
+        (await run.read(apiPath('tracks/facets', { q })))?.outcome,
+        q,
+      ).toEqual({ kind: 'served' })
+    for (const path of [
+      apiPath('tracks/facets', { q: 'has tags' }),
+      apiPath('tracks/facets', { q: 'has album tags no' }),
+      apiPath('tracks/browse-page', {
+        filters: [{ field: 'hasTags', value: 'Yes', mode: 'required' }],
+      }),
+      apiPath('tracks/browse-count', {
+        filters: [{ field: 'hasArtistTags', value: 'No', mode: 'exclude' }],
+      }),
+      apiPath('tracks/browse-page', { sortBy: 'hasAlbumTags' }),
+    ])
+      expect((await run.read(path))?.outcome, path).toEqual({
+        kind: 'fell-through',
+        reason: 'unknown-field',
+      })
     // Night Drive's listed entries in the library, from the stored members.
     const night = await run.read(
       apiPath('tracks/browse-page', { filters: [nightDrive], size: 50 }),
@@ -1091,10 +1114,34 @@ describe('device parity', () => {
     })
     await mediaSpecifics(run, false)
     // Vault, archived, is the only album of Lumen, who has artist tags.
+    // Text naming a tag presence field leaves the read to the API first.
     expect(
       (await run.read(apiPath('albums/facets', { includeArchived: 'true' })))
         ?.outcome,
     ).toEqual({ kind: 'fell-through', reason: 'archived-artist-tags' })
+    expect(
+      (
+        await run.read(
+          apiPath('albums/facets', { includeArchived: 'true', q: 'has' }),
+        )
+      )?.outcome,
+    ).toEqual({ kind: 'fell-through', reason: 'unknown-field' })
+    for (const path of [
+      apiPath('albums/browse-count', {
+        filters: [{ field: 'hasTags', value: 'No', mode: 'required' }],
+      }),
+      apiPath('films/browse-page', {
+        filters: [{ field: 'hasTags', value: 'Yes' }],
+      }),
+      apiPath('films/facets', { q: 'has tags' }),
+    ])
+      expect((await run.read(path))?.outcome, path).toEqual({
+        kind: 'fell-through',
+        reason: 'unknown-field',
+      })
+    expect(
+      (await run.read(apiPath('films/facets', { q: 'noir' })))?.outcome,
+    ).toEqual({ kind: 'served' })
     expectParity(run, 'Albums and Films')
   })
 
@@ -1290,8 +1337,13 @@ describe('device parity', () => {
         apiPath('artists/facets', { q: 'σεληνησ' }),
       ])
         expect(await outcome(path), path).toEqual({ kind: 'served' })
+      // Unsettled text may name a Tracks tag presence field, which goes first.
+      expect(await outcome(apiPath('tracks/facets', { q: 'ΣΑΣ' }))).toEqual({
+        kind: 'fell-through',
+        reason: 'unknown-field',
+      })
       for (const path of [
-        apiPath('tracks/facets', { q: 'ΣΑΣ' }),
+        apiPath('artists/facets', { q: 'ΣΑΣ' }),
         apiPath('artists/browse-count', {
           filters: [{ field: 'genre', value: 'ΒΡΟΧΗΣ' }],
         }),

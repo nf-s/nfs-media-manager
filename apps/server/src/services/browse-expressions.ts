@@ -3,6 +3,7 @@ import { alias } from 'drizzle-orm/pg-core'
 import type { CatalogScopeQuery } from '@repo/schemas/catalog'
 import {
   albumEditionLabels,
+  isTagPresenceField,
   type BrowseField,
   type TagLevels,
 } from '@repo/schemas/browse'
@@ -31,7 +32,9 @@ import {
   artistTagMemberships,
   firstArtistTag,
   firstMusicTag,
+  inTagSet,
   releaseTagMemberships,
+  tagPresenceIds,
   type MusicTagScope,
 } from './music-tags'
 import {
@@ -59,6 +62,21 @@ import {
  */
 
 export type MediaType = 'album' | 'film' | 'track'
+
+/**
+ * TAGP-16: whether `media_item` is in the set a tag presence field answers
+ * Yes for; undefined for any other field.
+ */
+function tagPresence(
+  key: string,
+  mediaType: MediaType,
+  tagLevels: TagLevels | undefined,
+): SQL | undefined {
+  const ids = isTagPresenceField(key)
+    ? tagPresenceIds(mediaType, key, tagLevels)
+    : undefined
+  return ids ? inTagSet(sql`${mediaItem.id}`, ids) : undefined
+}
 
 export const trackSortAlbum = alias(mediaItem, 'track_sort_album')
 export const trackReleaseColumns = {
@@ -189,6 +207,11 @@ const validFilmReference = sql`((r.reference_type = 'imdb' and r.external_id ~ '
 export function valueExpression(key: string, mediaType: MediaType): SQL {
   const trackValue = mediaType === 'track' ? trackValueExpression(key) : null
   if (trackValue) return trackValue
+  // At Auto: a request's Tag location reaches Has tags through its filter,
+  // sort and suggestions.
+  const presence = tagPresence(key, mediaType, undefined)
+  if (presence)
+    return sql`to_jsonb(case when ${presence} then 'Yes'::text else 'No'::text end)`
   if (mediaType === 'album' && key === 'edition')
     return sql`to_jsonb(case when ${albumIsEdition} then ${albumEditionLabels.edition}::text else ${albumEditionLabels.notEdition}::text end)`
   if (mediaType === 'album' && key === 'playlist')
@@ -409,6 +432,9 @@ export function directSortExpression(
   mediaType: MediaType,
   tagLevels?: TagLevels,
 ): SQL | null {
+  // lower() of the Yes or No label, as Has track tags sorts.
+  const presence = tagPresence(key, mediaType, tagLevels)
+  if (presence) return sql`case when ${presence} then 'yes' else 'no' end`
   if (mediaType === 'album' && key === 'dateAdded')
     return albumAddedDateExpression
   if (mediaType === 'album' && key === 'artist')
@@ -547,6 +573,8 @@ export function textRows(
     rollUpTags?: boolean
     // Limits the rows to the items it matches, compared as `media_item.id = items`.
     items?: SQL
+    // Where Has tags reads tags; Auto when left out.
+    tagLevels?: TagLevels
   } = {},
 ): SQL {
   const visible = sql`media_item.media_type = ${mediaType}
@@ -609,6 +637,11 @@ export function textRows(
     return sql`select media_item.id, 'Yes'::text as value from media_item join library_track lt on lt.media_item_id = media_item.id where ${visible} and lt.has_own_tags
       union all
       select media_item.id, 'No'::text as value from media_item left join library_track lt on lt.media_item_id = media_item.id where ${visible} and lt.has_own_tags is not true`
+  // One pass: the set is built once for both values.
+  const presence = tagPresence(key, mediaType, options.tagLevels)
+  if (presence)
+    return sql`select id, case when present then 'Yes'::text else 'No'::text end as value
+      from (select media_item.id, ${presence} as present from media_item where ${visible}) presence`
   if (mediaType === 'track' && key === 'musicalKey')
     return verifiedTrackKeyRows(visible)
   if (mediaType === 'track' && key === 'provider')

@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { albumBrowseFields } from '@repo/schemas/browse'
+import {
+  albumBrowseFields,
+  isTagPresenceField,
+  tagPresenceFields,
+} from '@repo/schemas/browse'
 import {
   openDeviceStore,
   reason,
@@ -528,10 +532,31 @@ describe('sorting', () => {
     ].map(numberSort),
   ]
 
-  it('covers every field of the list', () => {
+  it('covers every field of the list but the tag presence fields', () => {
     expect(new Set(cases.map((testCase) => testCase.sortBy))).toEqual(
-      new Set([...albumBrowseFields, ...albumPluginFields].map((f) => f.key)),
+      new Set(
+        [...albumBrowseFields, ...albumPluginFields]
+          .map((f) => f.key)
+          .filter((key) => !isTagPresenceField(key)),
+      ),
     )
+  })
+
+  it('leaves a filter or sort on a tag presence field to the API (TAGP-16)', async () => {
+    const device = await open([album('a')])
+    const read = async (input: Record<string, unknown>) =>
+      reason(await device.source.albumPage(albumQuery(input)))
+    for (const field of tagPresenceFields) {
+      expect(await read({ filters: [{ field, value: 'Yes' }] })).toBe(
+        'unknown-field',
+      )
+      expect(
+        await read({ filters: [{ field, value: 'No', mode: 'required' }] }),
+      ).toBe('unknown-field')
+      expect(await read({ sortBy: field })).toBe('unknown-field')
+    }
+    expect(await read({})).toBeNull()
+    expect(await read({ q: 'album' })).toBeNull()
   })
 
   it.each(cases)(

@@ -8,6 +8,7 @@ import { artistBrowseFields } from '@repo/schemas/artist-browse'
 import {
   albumBrowseFields,
   filmBrowseFields,
+  isTagPresenceField,
   LibraryPlaylistLibrarySchema,
   trackBrowseFields,
   type BrowseFilter,
@@ -708,13 +709,17 @@ describe('ordering by the projected sort values gives the service order', () => 
   it('Tracks, for every sort key and Tags location', async () => {
     const { queryBrowseIds } = await import('@/services/browse')
     const device = filtered(await trackRows(), visibleTrack)
+    // Rows hold no tag presence value (TAGP-16): the device leaves that sort
+    // to the API.
     const sorts = trackBrowseFields.flatMap((field) =>
-      field.key === 'genre'
-        ? DeviceTagLocationSchema.options.map((location) => ({
-            key: field.key,
-            levels: location === 'auto' ? undefined : location,
-          }))
-        : [{ key: field.key, levels: undefined }],
+      isTagPresenceField(field.key)
+        ? []
+        : field.key === 'genre'
+          ? DeviceTagLocationSchema.options.map((location) => ({
+              key: field.key,
+              levels: location === 'auto' ? undefined : location,
+            }))
+          : [{ key: field.key, levels: undefined }],
     )
     for (const { key, levels } of sorts)
       for (const direction of directions) {
@@ -767,7 +772,9 @@ describe('ordering by the projected sort values gives the service order', () => 
       },
     ]
     for (const { library, fields, rows: device, query } of libraries)
-      for (const field of fields)
+      for (const field of fields.filter(
+        (field) => !isTagPresenceField(field.key),
+      ))
         for (const direction of directions) {
           const service = await queryBrowseIds(
             library,

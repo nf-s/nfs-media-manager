@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   filmBrowseFields,
+  tagPresenceFields,
   type BrowseField,
   type BrowseFilter,
 } from '@repo/schemas/browse'
@@ -199,7 +200,8 @@ const filmFields: FieldTable<FilmContext> = {
       identification: { table: 'text', field: 'identification' },
       provider: { table: 'text', field: 'provider' },
     },
-    unsearched: [],
+    // browseTextSearchIds leaves these out on Films.
+    unsearched: tagPresenceFields,
   },
 }
 

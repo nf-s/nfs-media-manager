@@ -109,26 +109,48 @@ export function useBrowseSelection({
   const catalogScope = CatalogScopeQuerySchema.safeParse(request.query).data
   const positionCount =
     countBrowsePositions(state.ranges) + state.children.length
-  // A playlist can contain repeated recordings and non-track entries. Actions use distinct IDs.
+  // A playlist can contain repeated recordings and non-track entries, and
+  // IDs chosen without a position can fall inside a range. Actions use
+  // distinct IDs.
   const [resolvedCount, setResolvedCount] = useState<{
     ranges: BrowseInterval[]
+    children: readonly string[]
     count: number
   }>()
-  const count =
-    resolvedCount?.ranges === state.ranges ? resolvedCount.count : positionCount
+  const resolved =
+    resolvedCount?.ranges === state.ranges &&
+    resolvedCount.children === state.children
+  // Until the range resolves, its overlap with those IDs is unknown.
+  const count = resolved
+    ? resolvedCount.count
+    : state.ranges.length && state.children.length && total !== undefined
+      ? Math.min(positionCount, total)
+      : positionCount
   const whole = state.matching && countBrowsePositions(state.ranges) === total
+  // IDs chosen without a position, such as by `replace`, tick the rows that show them.
+  const loose = new Set(state.children)
+  const shown = visible
+    ? rows.filter(({ index }) => index >= visible[0] && index <= visible[1])
+    : []
   const all = Boolean(
     visible &&
-    state.ranges.some(
+    (state.ranges.some(
       ([first, last]) => first <= visible[0] && last >= visible[1],
-    ),
+    ) ||
+      (loose.size > 0 &&
+        shown.length === visible[1] - visible[0] + 1 &&
+        shown.every(
+          ({ index, id }) =>
+            loose.has(id) || hasBrowsePosition(state.ranges, index),
+        ))),
   )
   const some = Boolean(
     visible &&
     !all &&
-    state.ranges.some(
+    (state.ranges.some(
       ([first, last]) => first <= visible[1] && last >= visible[0],
-    ),
+    ) ||
+      shown.some(({ id }) => loose.has(id))),
   )
 
   function update(selection: Selection, receipt = current.current.receipt) {
@@ -146,7 +168,18 @@ export function useBrowseSelection({
   ) {
     const previous = current.current.selection
     const ranges = setBrowseInterval(previous.ranges, first, last, checked)
-    if (!ranges.length && !previous.children.length) {
+    // A row inside the interval is now selected or cleared by its position.
+    const low = Math.min(first, last)
+    const high = Math.max(first, last)
+    const covered = new Set(
+      [...rows, ...(row ? [row] : [])].flatMap(({ index, id }) =>
+        index >= low && index <= high ? [id] : [],
+      ),
+    )
+    const children = previous.children.some((id) => covered.has(id))
+      ? previous.children.filter((id) => !covered.has(id))
+      : previous.children
+    if (!ranges.length && !children.length) {
       update(emptySelection())
       return
     }
@@ -162,6 +195,7 @@ export function useBrowseSelection({
     update({
       ...previous,
       ranges,
+      children,
       anchor,
       witnesses,
       knownIds: knownIds(previous),
@@ -256,15 +290,14 @@ export function useBrowseSelection({
           records.set(index, id)
         }
       }
-      const ids = [...new Set([...records.values(), ...cached.children])]
+      const covered = new Set(records.values())
+      const children = cached.children.filter((id) => !covered.has(id))
+      const ids = [...new Set([...records.values(), ...children])]
       if (!ids.length && readPositions) {
         update(emptySelection())
         throw new Error('No tracks in the selected rows.')
       }
-      if (
-        !readPositions &&
-        ids.length !== positions.length + cached.children.length
-      )
+      if (!readPositions && ids.length !== positions.length + children.length)
         throw new Error(
           'A release is already selected in Browse. Clear the selection and try again.',
         )
@@ -272,8 +305,11 @@ export function useBrowseSelection({
         for (const [index, id] of records)
           resolvedRows.current.set(id, { index, id })
       }
-      if (readPositions)
-        setResolvedCount({ ranges: state.ranges, count: ids.length })
+      setResolvedCount({
+        ranges: cached.ranges,
+        children: cached.children,
+        count: ids.length,
+      })
       cached.records = records
       return ids
     }
@@ -312,7 +348,7 @@ export function useBrowseSelection({
     visible,
     total,
     count,
-    positionsResolved: !positionCount || resolvedCount?.ranges === state.ranges,
+    positionsResolved: !positionCount || (Boolean(readPositions) && resolved),
     all,
     some,
     matching: state.matching,
@@ -325,8 +361,9 @@ export function useBrowseSelection({
     has(index: number, id?: string) {
       const frozen = id ? knownIds(state)?.get(index) : undefined
       return (
-        hasBrowsePosition(state.ranges, index) &&
-        (frozen === undefined || frozen === id)
+        (hasBrowsePosition(state.ranges, index) &&
+          (frozen === undefined || frozen === id)) ||
+        (id !== undefined && loose.has(id))
       )
     },
     hasChild(id: string) {
@@ -349,8 +386,10 @@ export function useBrowseSelection({
       const previous = current.current.selection
       const extend = shift || previous.rangeMode
       const anchor = extend ? (previous.anchor ?? index) : index
-      const checked =
-        previous.rangeMode || !hasBrowsePosition(previous.ranges, index)
+      const selected =
+        hasBrowsePosition(previous.ranges, index) ||
+        (!extend && previous.children.includes(id))
+      const checked = previous.rangeMode || !selected
       changeRange(anchor, index, checked, anchor, { index, id })
     },
     toggleRangeMode() {

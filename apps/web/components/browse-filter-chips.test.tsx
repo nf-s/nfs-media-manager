@@ -76,6 +76,24 @@ test('chips for the Edition, Has track tags, Live state and Has recording fields
   )
   assert.match(
     chips(
+      [{ field: 'hasTags', value: 'No', mode: 'required' }],
+      trackBrowseFields,
+    ),
+    /Required · Has tags: No/,
+  )
+  assert.match(
+    chips(
+      [{ field: 'hasAlbumTags', value: 'Yes', mode: 'exclude' }],
+      trackBrowseFields,
+    ),
+    /Excluded · Has album tags: Yes/,
+  )
+  assert.match(
+    chips([{ field: 'hasArtistTags', value: 'No' }], trackBrowseFields),
+    /Any · Has artist tags: No/,
+  )
+  assert.match(
+    chips(
       [{ field: 'live', value: 'Upcoming', mode: 'required' }],
       subscriptionBrowseFields,
     ),

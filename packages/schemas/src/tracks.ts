@@ -15,6 +15,7 @@ import {
   LibraryPlaylistTypeSchema,
   LibraryPlaylistViewSchema,
   TagLevelsParamSchema,
+  yesOrNo,
   type BrowseValues,
 } from './browse'
 import {
@@ -536,6 +537,11 @@ export const trackAlbumLinkLabels = {
 }
 
 export function getTrackBrowseValues(item: TrackListItem): BrowseValues {
+  const genre = musicDisplayTags(
+    item.albumTags,
+    item.artistTags,
+    item.trackTags,
+  ).map((tag) => tag.name)
   return {
     title: item.title,
     artist: item.artists,
@@ -544,18 +550,18 @@ export function getTrackBrowseValues(item: TrackListItem): BrowseValues {
     source: item.sources.map((source) => trackSourceLabels[source]),
     spotifyMatch: trackSpotifyMatchLabels[item.spotifyMatch],
     provider: item.providers,
-    genre: musicDisplayTags(
-      item.albumTags,
-      item.artistTags,
-      item.trackTags,
-    ).map((tag) => tag.name),
+    genre,
     trackTag: item.trackTags,
     albumTag: item.albumTags,
     artistTag: item.artistTags,
     albumLink: item.album
       ? trackAlbumLinkLabels.linked
       : trackAlbumLinkLabels.unlinked,
+    // Has tags at Auto, as the Tags column shows the track's tags.
+    hasTags: yesOrNo(genre.length > 0),
     hasTrackTags: item.trackTags.length ? 'Yes' : 'No',
+    hasAlbumTags: yesOrNo(item.albumTags.length > 0),
+    hasArtistTags: yesOrNo(item.artistTags.length > 0),
     releaseDate: item.releaseDate ? Date.parse(item.releaseDate) : null,
     dateAdded: item.dateAdded ? Date.parse(item.dateAdded) : null,
     durationSec: item.durationSec,

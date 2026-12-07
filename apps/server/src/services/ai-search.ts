@@ -31,6 +31,7 @@ import {
   albumEditionLabels,
   filmBrowseFields,
   sameBrowseFilter,
+  tagPresenceLabels,
   trackBrowseFields,
   type BrowseField,
 } from '@repo/schemas/browse'
@@ -150,12 +151,27 @@ function tagLevelRule(
   return '- tagLevels is always null.'
 }
 
+function tagPresenceValues(keys: string[]) {
+  return Object.fromEntries(keys.map((key) => [key, tagPresenceLabels]))
+}
+
 // Text fields with a fixed set of values: a plan must use one of them.
 const fixedFilterValues: Partial<
   Record<AiMediaLibrary, Record<string, string[]>>
 > = {
-  album: { edition: Object.values(albumEditionLabels) },
-  track: { hasTrackTags: ['Yes', 'No'] },
+  album: {
+    edition: Object.values(albumEditionLabels),
+    ...tagPresenceValues(['hasTags', 'hasAlbumTags', 'hasArtistTags']),
+  },
+  track: {
+    ...tagPresenceValues([
+      'hasTags',
+      'hasTrackTags',
+      'hasAlbumTags',
+      'hasArtistTags',
+    ]),
+  },
+  film: tagPresenceValues(['hasTags']),
 }
 
 // Tracks Matches shares the Tracks fields, these among them.

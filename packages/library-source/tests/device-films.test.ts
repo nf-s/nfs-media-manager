@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { filmBrowseFields } from '@repo/schemas/browse'
+import { filmBrowseFields, isTagPresenceField } from '@repo/schemas/browse'
 import type { FilmQuery } from '@repo/schemas/media'
 import {
   openDeviceStore,
@@ -408,10 +408,26 @@ describe('sorting', () => {
     ),
   ]
 
-  it('covers every field of the list', () => {
+  it('covers every field of the list but Has tags', () => {
     expect(new Set(cases.map((testCase) => testCase.sortBy))).toEqual(
-      new Set([...filmBrowseFields, ...filmPluginFields].map((f) => f.key)),
+      new Set(
+        [...filmBrowseFields, ...filmPluginFields]
+          .map((f) => f.key)
+          .filter((key) => !isTagPresenceField(key)),
+      ),
     )
+  })
+
+  it('leaves a filter or sort on Has tags to the API (TAGP-16)', async () => {
+    const device = await open([film('a')])
+    const read = async (input: Record<string, unknown>) =>
+      reason(await device.source.filmPage(filmQuery(input)))
+    expect(await read({ filters: [{ field: 'hasTags', value: 'Yes' }] })).toBe(
+      'unknown-field',
+    )
+    expect(await read({ sortBy: 'hasTags' })).toBe('unknown-field')
+    expect(await read({})).toBeNull()
+    expect(await read({ q: 'film' })).toBeNull()
   })
 
   it.each(cases)(

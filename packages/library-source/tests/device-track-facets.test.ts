@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   BrowseFacetQuerySchema,
   compareBrowseFacets,
+  tagPresenceFields,
   trackBrowseFields,
 } from '@repo/schemas/browse'
 import { formatTagName } from '@repo/schemas/tags'
@@ -683,6 +684,30 @@ describe('falling through', () => {
       ],
     })
     expect(counts(await facets(unfiltered), 'title')).toEqual([['Track a', 1]])
+  })
+
+  it('answers without the tag presence fields unless the text names one (TAGP-16)', async () => {
+    const rows = [track('a'), track('b', { text: { title: ['Harbor'] } })]
+    const held = fieldsOf('title', 'hasTrackTags', 'albumLink')
+    const served = ['', 'harbor', 'yes', 'no', 'o', 'tags yes', 'album']
+    const plain = await open(rows, { trackFields: held })
+    const expected = []
+    for (const q of served) expected.push(await facets(plain, { q }))
+    await plain.close()
+    store = undefined
+    const device = await open(rows, {
+      trackFields: [...held, ...fieldsOf(...tagPresenceFields)],
+    })
+    expect(expected[0]?.length).toBeGreaterThan(0)
+    for (const [index, q] of served.entries())
+      expect(await facets(device, { q }), q).toEqual(expected[index])
+    // A capital sigma: the fold cannot settle whether the text names one.
+    for (const q of ['has', 'has album', 'tags yes has', 'Σ'])
+      expect(
+        reason(
+          await device.source.trackFacets(BrowseFacetQuerySchema.parse({ q })),
+        ),
+      ).toBe('unknown-field')
   })
 
   it('waits for the provider names before suggesting providers', async () => {

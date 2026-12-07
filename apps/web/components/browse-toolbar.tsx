@@ -2,7 +2,15 @@
 
 import type { ReactNode } from 'react'
 import { ResultButton, ResultSortPicker } from './result-feedback'
-import { ArrowDown, ArrowUp, Columns3, Filter, Settings2 } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  Columns3,
+  Filter,
+  Settings2,
+  Tag,
+} from 'lucide-react'
+import { Button } from '@repo/ui/components/ui/button'
 import {
   FilterLine,
   Toolbar,
@@ -93,9 +101,10 @@ export function BrowseViewSection({
 }
 
 /**
- * The browse toolbar. Order: actions, search, sort, direction, view, the
- * Filters button, count, `countAction`, end. Grid size is the first control of the View
- * section in the Filters drawer, followed by `viewOptions`.
+ * The browse toolbar. Order: actions, search, sort, direction, view, library
+ * scope, Tags panel, the Filters button, count, `countAction`, end. Grid size
+ * is the first control of the View section in the Filters drawer, followed by
+ * `viewOptions`.
  *
  * With `compact`, for a list inside a detail, the Filters button is the icon
  * with its count. A compact list with `end` or `activeFilters` has a line
@@ -118,6 +127,7 @@ export default function BrowseToolbar<Key extends string>({
   compact = false,
   activeFilters,
   libraryScope,
+  tagsPanel,
 }: {
   actions?: ReactNode
   /** Library additions share the search row on phones. */
@@ -144,6 +154,12 @@ export default function BrowseToolbar<Key extends string>({
   /** With `compact`: the active filter pills and Clear all. */
   activeFilters?: ReactNode
   libraryScope?: LibraryScopeControl
+  /**
+   * The Tags panel button of a Browse page: after the library scope toggle,
+   * pressed while the panel is open; at 700px and below it ends the search
+   * row and opens the sheet.
+   */
+  tagsPanel?: { open: boolean; onToggle: () => void; onOpenSheet: () => void }
 }) {
   const nextDirection = sort.direction === 'asc' ? 'desc' : 'asc'
   const directionLabel =
@@ -151,15 +167,32 @@ export default function BrowseToolbar<Key extends string>({
   const hasView = Boolean((density && view === 'grid') || viewOptions)
   const line = compact && Boolean(end || activeFilters)
   const find = <div className="browse-find">{search}</div>
+  const tagsButton = (place: 'bar' | 'search') =>
+    tagsPanel && (
+      <Button
+        type="button"
+        icon
+        className="browse-tags-button"
+        data-place={place}
+        aria-label="Tags panel"
+        title="Tags of these results"
+        aria-pressed={place === 'bar' ? tagsPanel.open : undefined}
+        aria-haspopup={place === 'search' ? 'dialog' : undefined}
+        onClick={place === 'bar' ? tagsPanel.onToggle : tagsPanel.onOpenSheet}
+      >
+        <Tag className="ds-i" data-size="sm" aria-hidden />
+      </Button>
+    )
 
   return (
     <>
       <Toolbar>
         {actions}
-        {addActions ? (
+        {addActions || tagsPanel ? (
           <div className="browse-toolbar-start">
             {addActions}
             {find}
+            {tagsButton('search')}
           </div>
         ) : (
           find
@@ -189,6 +222,7 @@ export default function BrowseToolbar<Key extends string>({
           <BrowseViewSwitch view={view} onChange={onViewChange} />
         )}
         {libraryScope && <LibraryScopeToggle {...libraryScope} />}
+        {tagsButton('bar')}
         {(hasView || Boolean(filters) || libraryScope) && (
           <BrowseFilterPanel
             count={

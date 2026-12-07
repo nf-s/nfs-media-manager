@@ -16,6 +16,8 @@ import {
   LIBRARY_PLAYLIST_FILTER_FIELD,
   compareBrowseFacets,
   formatTagLevelsParam,
+  isTagPresenceField,
+  suggestsTagPresence,
   type BrowseFacetQuery,
   type BrowseField,
   type BrowseFilter,
@@ -93,6 +95,8 @@ import {
   artistTagLabels,
   mediaIdsWithArtistTag,
   matchingTagNames,
+  inTagSet,
+  tagPresenceIds,
   trackIdsWithTag,
 } from './music-tags'
 import {
@@ -400,6 +404,22 @@ function titlePageHasTrackTags(value: string): SQL {
   )
 }
 
+/**
+ * TAGP-16: Has tags, Has album tags and Has artist tags, as one hashed set of
+ * the items with a visible tag in the field's sense, tested on the table the
+ * sort order walks (see trackTagMatch). Undefined for any other field.
+ */
+function tagPresenceMatch(
+  key: string,
+  value: string,
+  mediaType: MediaType,
+  tagLevels: TagLevels | undefined,
+  id: SQL,
+): SQL | undefined {
+  const ids = tagPresenceIds(mediaType, key, tagLevels)
+  return ids ? hasTrackTagsMatch(value, inTagSet(id, ids)) : undefined
+}
+
 export function matchesValue(
   key: string,
   value: string,
@@ -441,6 +461,16 @@ export function matchesValue(
       value,
       sql`coalesce(${libraryTrack.hasOwnTags}, false)`,
     )
+  const presence = tagPresenceMatch(
+    key,
+    value,
+    mediaType,
+    tagLevels,
+    mediaType === 'track'
+      ? sql`${libraryTrack.mediaItemId}`
+      : sql`${mediaItem.id}`,
+  )
+  if (presence) return presence
   if (mediaType === 'album' && key === 'edition') {
     const label = value.toLowerCase()
     if (label === albumEditionLabels.edition.toLowerCase())
@@ -601,7 +631,8 @@ export function browseTextSearchFields(
       !(mediaType === 'track' && field.key === 'provider') &&
       // Fixed labels such as "Not an edition" or "No" would match ordinary words.
       !(mediaType === 'album' && field.key === 'edition') &&
-      !(mediaType === 'track' && field.key === 'hasTrackTags'),
+      !(mediaType === 'track' && field.key === 'hasTrackTags') &&
+      !isTagPresenceField(field.key),
   )
 }
 
@@ -1780,6 +1811,14 @@ async function baseBrowseQueries(
       return trackProviderMatch(filter.value, sql`${mediaItem.id}`)
     if (filter.field === 'hasTrackTags')
       return titlePageHasTrackTags(filter.value)
+    if (isTagPresenceField(filter.field))
+      return tagPresenceMatch(
+        filter.field,
+        filter.value,
+        mediaType,
+        tagLevels,
+        sql`${mediaItem.id}`,
+      )
     if (filter.field === 'genre' || filter.field === 'albumTag')
       return tagLocationMatch(
         filter.value,
@@ -2186,6 +2225,7 @@ async function baseBrowseQueries(
         (chip) =>
           chip.field === 'trackTag' ||
           chip.field === 'hasTrackTags' ||
+          isTagPresenceField(chip.field) ||
           chip.field === 'genre' ||
           chip.field === 'albumTag' ||
           chip.field === 'provider' ||
@@ -2312,6 +2352,19 @@ async function baseBrowseQueries(
     )
   }
 
+  /**
+   * The items the page shows, unordered: the membership, cut to the first
+   * `limitResults` in the results order as the page cuts it.
+   */
+  function shownItems() {
+    const items = base().where(pageWhere)
+    return query.limitResults === undefined
+      ? items
+      : items
+          .orderBy(order, ...naturalOrder, mediaItem.id)
+          .limit(query.limitResults)
+  }
+
   function ratingsExpressions(includeSort: boolean) {
     const matches = base({ primary: includeSort ? sort : undefined }).where(
       pageWhere,
@@ -2334,6 +2387,7 @@ async function baseBrowseQueries(
     refreshStoredOrder: undefined,
     readHistogram: listening?.sort ? readHistogram : undefined,
     ratingsExpressions,
+    shownItems,
   }
 }
 
@@ -2395,7 +2449,7 @@ export async function ratingsBrowseExpressions(
   throw new ServerError({ message: 'Invalid Ratings Browse library.' })
 }
 
-function ratingsRequest(mediaType: MediaType, query: BrowseQuery) {
+export function ratingsRequest(mediaType: MediaType, query: BrowseQuery) {
   if (mediaType === 'track' || !('ratings' in query) || !query.ratings) return
   const browse = Object.fromEntries(
     Object.entries(query).flatMap(
@@ -2587,6 +2641,7 @@ export async function queryBrowseIds(
 export async function queryBrowsePageIds(
   mediaType: MediaType,
   query: BrowseQuery,
+  options: BrowseQueryOptions = {},
 ): Promise<{
   ids: string[]
   ratings?: ReadonlyMap<string, RatingsBrowsePageRow>
@@ -2614,7 +2669,7 @@ export async function queryBrowsePageIds(
       hasMore,
     }
   }
-  const { offset, readPage } = await browseQueries(mediaType, query)
+  const { offset, readPage } = await browseQueries(mediaType, query, options)
   const remaining =
     query.limitResults === undefined
       ? query.size + 1
@@ -2638,6 +2693,7 @@ export async function queryBrowseSelectionIds(
   query: BrowseQuery,
   limit: number,
   libraryOnly = false,
+  options: BrowseQueryOptions = {},
 ) {
   const size = Math.min(limit, query.limitResults ?? limit)
   const ratings = ratingsRequest(mediaType, query)
@@ -2650,12 +2706,16 @@ export async function queryBrowseSelectionIds(
         libraryOnly,
       })
     ).ids
-  const { readPage } = await browseQueries(mediaType, {
-    ...query,
-    libraryScope: libraryOnly ? 'library' : query.libraryScope,
-    page: 1,
-    size,
-  })
+  const { readPage } = await browseQueries(
+    mediaType,
+    {
+      ...query,
+      libraryScope: libraryOnly ? 'library' : query.libraryScope,
+      page: 1,
+      size,
+    },
+    options,
+  )
   return (await readPage(size)).ids
 }
 
@@ -2711,6 +2771,38 @@ export async function queryListeningHistogram(
   if (!readHistogram)
     throw new ServerError({ statusCode: 422, message: 'Choose a period' })
   return { edges: [...edges], counts: await readHistogram(edges) }
+}
+
+/**
+ * TAGP-12: the IDs of the items a Browse query shows (`select id from …`),
+ * for one statement that aggregates or filters them: the membership cut to
+ * the first `limitResults` in the results order and, with a Ratings
+ * configuration, the Ratings results (Hide without a score, the histogram
+ * ranges and the limit in the real sort order). Grouped Tracks show
+ * recording groups, which this does not read.
+ */
+export async function queryBrowseShownItems(
+  mediaType: MediaType,
+  query: BrowseQuery,
+): Promise<SQL> {
+  const ratings = ratingsRequest(mediaType, query)
+  const membership = ratings
+    ? await ratingsBrowseMembership(ratings)
+    : undefined
+  // The Ratings membership already applies the limit in its own order.
+  const browse = await browseQueries(
+    mediaType,
+    membership ? { ...query, limitResults: undefined, sortBy: 'title' } : query,
+    membership
+      ? { conditions: [sql`${mediaItem.id} in (${membership})`] }
+      : undefined,
+  )
+  if (!('shownItems' in browse))
+    throw new ServerError({
+      statusCode: 422,
+      message: 'Tags of grouped recordings are not counted',
+    })
+  return sql`select shown_items.id from (${browse.shownItems()}) shown_items`
 }
 
 /** The IDs at arbitrary positions of a browse query's order, in one read. */
@@ -3216,6 +3308,17 @@ function tagCombinationFacetField(levels: readonly TagLevel[]) {
   return `genre:${levels.join(',')}`
 }
 
+/** Stored Tracks vocabulary fields of Has tags at each location (TAGP-16). */
+const tagPresenceLocations: TagLevel[][] = [
+  ['track'],
+  ['album'],
+  ['artist'],
+  ...tagLevelCombinations.map((levels) => [...levels]),
+]
+function tagPresenceFacetField(levels: readonly TagLevel[]) {
+  return `hasTags:${levels.join(',')}`
+}
+
 function trackMusicFacetRows(
   field: BrowseField,
   query: BrowseFacetQuery,
@@ -3452,6 +3555,8 @@ function browseFacetQuery(
     )
   }
   const queries = fields.map((field) => {
+    if (!completeVocabulary && unsuggestedTagPresence(field, query))
+      return noFacetRows(field)
     const musicTagFacet = music && musicTagFacetFields.includes(field.key)
     const trackLevels =
       mediaType === 'track' && field.key === 'genre'
@@ -3483,6 +3588,7 @@ function browseFacetQuery(
               normalizeTags: true,
               rollUpTags: true,
               scope: query,
+              tagLevels: query.tagLevels,
             })
     // Choosing the Last.fm source explicitly includes its retained source rows.
     const visibility =
@@ -3493,6 +3599,7 @@ function browseFacetQuery(
           : sql`and id not in (select id from redundant_lastfm_tracks)`
     const uniqueValuePerItem =
       field.key === 'title' ||
+      isTagPresenceField(field.key) ||
       (mediaType === 'track'
         ? ['album', 'albumLink', 'hasTrackTags', 'spotifyMatch'].includes(
             field.key,
@@ -3520,6 +3627,20 @@ function browseFacetQuery(
       providerNames,
     )
   })
+  // The stored vocabulary also holds Has tags at each location.
+  const hasTags = fields.find((field) => field.key === 'hasTags')
+  if (completeVocabulary && mediaType === 'track' && hasTags)
+    for (const levels of tagPresenceLocations)
+      queries.push(
+        browseFacetRows(
+          { ...hasTags, key: tagPresenceFacetField(levels) },
+          textRows('hasTags', 'track', { scope: query, tagLevels: levels }),
+          query,
+          limit,
+          sql`and id not in (select id from redundant_lastfm_tracks)`,
+          'uniqueRows',
+        ),
+      )
   // The stored vocabulary also holds Tags at each combination of levels.
   if (
     completeVocabulary &&
@@ -3536,6 +3657,21 @@ function browseFacetQuery(
     ? sql`with ${sql.join(sources, sql`, `)}`
     : sql``
   return sql`${withSources} ${sql.join(queries, sql` union all `)}`
+}
+
+/** TAGP-16: a tag presence field the typed text does not name. */
+function unsuggestedTagPresence(field: BrowseField, query: BrowseFacetQuery) {
+  return (
+    isTagPresenceField(field.key) &&
+    !suggestsTagPresence(
+      field.label,
+      (query.q ?? '').toLowerCase().split(/\s+/).filter(Boolean),
+    )
+  )
+}
+
+function noFacetRows(field: BrowseField) {
+  return sql`(select ${field.key}::text as field, ''::text as value, 0 as count where false)`
 }
 
 function facetFieldLimit(query: BrowseFacetQuery, fieldCount: number) {
@@ -3677,6 +3813,14 @@ function readTrackTitleFacetOverlay(
   where count > 0 ${facetOrder(query, limit)})`
 }
 
+/**
+ * Album fields whose suggestions are counted live when a Tag location is set;
+ * the Tracks vocabulary stores them at every location.
+ */
+function liveTagLocationField(library: MediaType, key: string) {
+  return library === 'album' && (key === 'genre' || key === 'hasTags')
+}
+
 function readFacetVocabularyQuery(
   vocabulary: FacetVocabulary,
   fields: BrowseField[],
@@ -3711,16 +3855,13 @@ function readFacetVocabularyQuery(
       ? sql`, ready and exists (select 1 from ${dirty}) as published`
       : sql``
   const facets = fields.map((field) => {
+    if (unsuggestedTagPresence(field, query)) return noFacetRows(field)
     if (useTitleOverlay && field.key === 'title')
       return readTrackTitleFacetOverlay(field, query, limit, value)
-    // Album tag locations change only Tags. Count that one field live when
-    // a location is selected, using the limit of the full suggestion list.
-    if (
-      vocabulary.library === 'album' &&
-      field.key === 'genre' &&
-      query.tagLevels
-    )
-      return sql`(${browseFacetQuery('album', [field], { ...query, limitPerField: limit }, {})})`
+    // Album tag locations change only Tags and Has tags. Count those live
+    // when a location is selected, using the limit of the full suggestion list.
+    if (liveTagLocationField(vocabulary.library, field.key) && query.tagLevels)
+      return sql`(${browseFacetQuery(vocabulary.library, [field], { ...query, limitPerField: limit }, {})})`
     const priority = query.q
       ? sql`case when lower(value) = ${query.q.toLowerCase()} then 0 else 1 end, `
       : sql``
@@ -3731,11 +3872,17 @@ function readFacetVocabularyQuery(
         ? query.tagLevels
         : undefined
     const single = singleTagLevel(levels)
-    const stored = !levels
-      ? field.key
-      : single
-        ? tagLevelFacetFields[single]
-        : tagCombinationFacetField(levels)
+    const presenceLevels =
+      vocabulary.library === 'track' && field.key === 'hasTags'
+        ? query.tagLevels
+        : undefined
+    const stored = presenceLevels
+      ? tagPresenceFacetField(presenceLevels)
+      : !levels
+        ? field.key
+        : single
+          ? tagLevelFacetFields[single]
+          : tagCombinationFacetField(levels)
     return sql`(select ${field.key}::text as field, value, count from ${value}
       where field = ${stored}
         ${matches ? sql`and ${matches}` : sql``}

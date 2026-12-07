@@ -123,9 +123,19 @@ describe('AI search interpretation', () => {
     expect(aiSearchPrompt('track', now, 'matches')).toContain(
       'hasTrackTags ["Yes","No"]',
     )
-    expect(aiSearchPrompt('film', now)).not.toContain(
-      'take only these exact values',
+    // TAGP-16: the tag presence fields of each library.
+    const track = aiSearchPrompt('track', now)
+    for (const key of ['hasTags', 'hasAlbumTags', 'hasArtistTags'])
+      expect(track).toContain(`${key} ["Yes","No"]`)
+    const album = aiSearchPrompt('album', now)
+    for (const key of ['hasTags', 'hasAlbumTags', 'hasArtistTags'])
+      expect(album).toContain(`${key} ["Yes","No"]`)
+    expect(album).not.toContain('hasTrackTags')
+    const film = aiSearchPrompt('film', now)
+    expect(film).toContain(
+      'These filter fields take only these exact values: hasTags ["Yes","No"].',
     )
+    expect(film).not.toContain('hasAlbumTags')
   })
 
   it('applies Spotify playability alongside provider evidence in Tracks Matches only', async () => {

@@ -1,11 +1,16 @@
 import { sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
-import type { TagLevel } from '@repo/schemas/browse'
+import type { TagLevel, TagLevels } from '@repo/schemas/browse'
 import { artistTagFallbackThreshold } from '@repo/schemas/music-tags'
 import { normalizeSimilarGenres } from '@repo/schemas/tidal'
 import { db } from '@/lib/db'
 import { normalizedTagSql } from '@/lib/tag-sql'
-import { descendantTagNames, tagAncestorKeys } from './tag-hierarchy'
+import {
+  descendantTagNames,
+  hiddenTagKey,
+  tagAncestorKeys,
+  unplacedTagKey,
+} from './tag-hierarchy'
 
 function canonicalTagRows(
   mediaType: 'album' | 'film',
@@ -249,6 +254,17 @@ function artistTagRows(mediaId: SQL): SQL {
   group by name_key`
 }
 
+/**
+ * Projected labels of distinct provider tag lists (`list_id`, `tags`, a JSON
+ * array), as artistTagLabels projects a profile's; `artist_id` is the list.
+ * Profiles often share a list, so each is resolved once.
+ */
+export function tagListLabels(lists: SQL): SQL {
+  return projectedArtistTagRows(sql`select list.list_id as artist_id, provider_tag.name
+    from (${lists}) list
+    cross join lateral jsonb_array_elements_text(list.tags) provider_tag(name)`)
+}
+
 /** Current profiles of the artists credited on the items `mediaIds` matches, as `= any(...)`. */
 export function creditedArtistProfiles(mediaIds: SQL): SQL {
   return sql`${currentArtistProfiles} where state.artist_id in (
@@ -335,6 +351,379 @@ export function albumArtistTagFacetKeys(
     )
     select p.artist_id, m.value from matching_lists m
     join profile_lists list using (list_id) join profiles p using (tags)`
+}
+
+/**
+ * Where an item's tags are read: `tags` follows the Tags field and its Tag
+ * location (Auto when `levels` is undefined); a level reads that location's
+ * own tags, as the Track tags, Album tags and Artist tags fields do.
+ */
+export type TagLocation = 'tags' | TagLevel
+/** Any visible tag, or only visible tags outside the hierarchy. */
+export type TagSelection = 'visible' | 'unplaced'
+type TagLibrary = 'album' | 'film'
+
+/**
+ * Sets a statement already holds over the same candidates, read in place of
+ * building them again: albums with enough release tags (albumsWithEnoughTags)
+ * and the items credited to an artist with a selected tag, without names
+ * Sonovault uses when `unspoken`.
+ */
+export type HeldTagSets = {
+  denseAlbums?: SQL
+  artistItems: (selection: TagSelection, unspoken: boolean) => SQL
+}
+
+/**
+ * Whether a projected artist label key gives its artist a selected tag, as
+ * the tag sets below decide it.
+ */
+export function selectedArtistLabel(
+  key: SQL,
+  selection: TagSelection,
+  unspoken: boolean,
+): SQL {
+  return sql`(${selectedTagKey('album', key, selection)}
+    ${unspoken ? sql`and not ${spokenTagKey(key)}` : sql``})`
+}
+
+function selectedTagKey(
+  library: TagLibrary,
+  key: SQL,
+  selection: TagSelection,
+): SQL {
+  const visible = sql`${key} <> '' and not ${hiddenTagKey(sql`${library}`, key)}`
+  return selection === 'visible'
+    ? visible
+    : sql`${visible} and ${unplacedTagKey(library, key)}`
+}
+
+function withinCandidates(id: SQL, candidates: SQL | undefined): SQL {
+  return candidates ? sql`and ${id} in (${candidates})` : sql``
+}
+
+/**
+ * Whether `id` is in `ids`, a set of item IDs these helpers return, built
+ * once and hashed. `id in (ids)` is hashed only while PostgreSQL estimates the
+ * set to fit in working memory; above that it walks the set for every item
+ * (seconds on 36,000 synthetic albums). Read from an array, the set is
+ * estimated small and always hashed.
+ */
+export function inTagSet(id: SQL, ids: SQL): SQL {
+  return sql`coalesce(${id} in (select unnest(array(${ids}))), false)`
+}
+
+/**
+ * TTAG-21 for a name with no visible subtag: a verified Sonovault tag in
+ * Browse has it, so a track with tags of its own does not inherit it.
+ */
+function spokenTagKey(key: SQL): SQL {
+  // Resolve the name to its tags first, then probe their Browse rows.
+  return sql`exists (select 1 from tag spoken_tag
+    where spoken_tag.media_type = 'album'
+      and ${normalizedTagSql(sql`spoken_tag.name`)} = ${key}
+      and exists (select 1 from track_tag spoken
+        where spoken.tag_id = spoken_tag.id and spoken.in_browse and spoken.sonovault))`
+}
+
+/**
+ * The items of `memberships` (`media_item_id`, `tag_id`) whose tag is a
+ * selected tag. With candidates, the memberships are read first, so each tag
+ * they carry is resolved once rather than every tag of the library.
+ */
+function membershipsWithTags(
+  library: TagLibrary,
+  memberships: SQL,
+  selection: TagSelection,
+  candidates: SQL | undefined,
+  unspoken: boolean,
+): SQL {
+  const key = normalizedTagSql(sql`t.name`)
+  const selected = (tags: SQL) => sql`select t.id from tag t
+    where ${tags} t.media_type = ${library} and not t.hidden
+      and ${selectedTagKey(library, key, selection)}
+      ${unspoken ? sql`and not ${spokenTagKey(key)}` : sql``}`
+  if (!candidates)
+    return sql`select m.media_item_id from (${memberships}) m
+      where m.tag_id in (${selected(sql``)})`
+  // Wrapped, so that it can stand in a union.
+  return sql`select selected_items.media_item_id from (
+    with item_memberships as materialized (${memberships}),
+    selected_tags as materialized (${selected(
+      sql`t.id in (select tag_id from item_memberships) and`,
+    )})
+    select m.media_item_id from item_memberships m
+    where m.tag_id in (select id from selected_tags)) selected_items`
+}
+
+/** Albums or films (of `candidates`) carrying a selected tag themselves. */
+function releasesWithTags(
+  library: TagLibrary,
+  selection: TagSelection,
+  candidates?: SQL,
+  unspoken = false,
+): SQL {
+  return membershipsWithTags(
+    library,
+    sql`select mt.media_item_id, mt.tag_id from media_item_tag mt
+      where true ${withinCandidates(sql`mt.media_item_id`, candidates)}`,
+    selection,
+    candidates,
+    unspoken,
+  )
+}
+
+/**
+ * Raw artist profile keys that do not give their artist a selected tag, as an
+ * array: the empty key, and every key the tag tables decide (a tag's own
+ * name, an identity or a name in the hierarchy) whose label, as
+ * artistTagLabels resolves it, is hidden or not selected. Any other key is a
+ * selected tag of its own name: no tag hides, renames or places it.
+ */
+function unselectedArtistKeys(selection: TagSelection, unspoken: boolean): SQL {
+  const placed =
+    selection === 'unplaced'
+      ? sql`union select descendant_key from tag_ancestor where media_type = 'album'
+          union select ancestor_key from tag_ancestor where media_type = 'album'`
+      : sql``
+  const key = sql`coalesce(${normalizedTagSql(sql`l.name`)}, l.normalized_name)`
+  return sql`array(select ''::text union all
+    select l.normalized_name from (
+      select k.normalized_name, min(canonical.name) as name,
+        bool_or(canonical.hidden) as hidden
+      from (
+        select normalized_name from tag_identity where media_type = 'album'
+        union select ${normalizedTagSql(sql`name`)} from tag where media_type = 'album'
+        ${placed}
+      ) k
+      left join (${canonicalTagRows('album')}) canonical using (normalized_name)
+      where k.normalized_name <> ''
+      group by k.normalized_name
+    ) l
+    where coalesce(l.hidden, false)
+      or not ${selectedArtistLabel(key, selection, unspoken)})`
+}
+
+/**
+ * Albums or library tracks (of `candidates`) credited to an artist whose
+ * current profile carries a selected tag. A profile none of whose keys is
+ * unselected has one when it has any label; the GIN index of profile keys
+ * finds the few profiles with an unselected key, and only those have their
+ * keys compared.
+ */
+function mediaWithArtistTags(
+  items: 'album' | 'track',
+  selection: TagSelection,
+  candidates?: SQL,
+  unspoken = false,
+): SQL {
+  const unselected = unselectedArtistKeys(selection, unspoken)
+  const tags = sql`s.normalized_data->'tags'`
+  const ofType =
+    items === 'album'
+      ? sql`select m.id from media_item m where m.media_type = 'album'`
+      : sql`select lt.media_item_id from library_track lt`
+  return sql`select c.media_item_id from media_credit c
+    where c.role = 'artist' and c.media_item_id in (${candidates ?? ofType})
+      and c.artist_id in (
+        select state.artist_id from artist_provider_current_state state
+        join artist_provider_snapshot s on s.id = state.latest_snapshot_id
+        where case when jsonb_typeof(${tags}) = 'array'
+            then not (${tags} <@ '[null]'::jsonb) else false end
+          and (not ${inTagSet(
+            sql`s.id`,
+            sql`select suspect.id from artist_provider_snapshot suspect
+              where artist_profile_tag_keys(suspect.normalized_data->'tags') && ${unselected}`,
+          )}
+            or not (artist_profile_tag_keys(${tags}) <@ ${unselected})))`
+}
+
+/** Library tracks (of `candidates`) with a selected tag of their own. */
+function tracksWithOwnTags(selection: TagSelection, candidates?: SQL): SQL {
+  if (selection === 'visible')
+    return sql`select lt.media_item_id from library_track lt
+      where lt.has_own_tags ${withinCandidates(sql`lt.media_item_id`, candidates)}`
+  // A hashed set of the candidates: one pass over the Browse rows, never a
+  // probe per track.
+  return membershipsWithTags(
+    'album',
+    sql`select tt.media_item_id, tt.tag_id from track_tag tt where tt.in_browse
+      ${candidates ? sql`and coalesce(tt.media_item_id in (${candidates}), false)` : sql``}`,
+    selection,
+    candidates,
+    false,
+  )
+}
+
+/**
+ * Library tracks (of `candidates`, a set of track IDs) with at least one
+ * selected tag at `location`, as one set of IDs. Auto (TTAG-21) reads the
+ * track's own tags, and its album's and artists' (the artists' when the album
+ * has fewer than two) when it has none of its own or Sonovault does not use
+ * the tag.
+ */
+export function tracksWithTags(
+  location: TagLocation,
+  levels: TagLevels | undefined,
+  selection: TagSelection,
+  candidates?: SQL,
+  held?: HeldTagSets,
+): SQL {
+  const artists = (unspoken = false) =>
+    held
+      ? held.artistItems(selection, unspoken)
+      : mediaWithArtistTags('track', selection, candidates, unspoken)
+  const albums = candidates
+    ? sql`select lt.album_media_item_id from library_track lt
+        where lt.media_item_id in (${candidates})`
+    : undefined
+  const albumTracks = (unspoken = false) =>
+    inTagSet(
+      sql`lt.album_media_item_id`,
+      releasesWithTags('album', selection, albums, unspoken),
+    )
+  const artistTracks = (unspoken = false) =>
+    inTagSet(sql`lt.media_item_id`, artists(unspoken))
+  const tracks = (
+    condition: SQL,
+  ) => sql`select lt.media_item_id from library_track lt
+    where ${condition} ${withinCandidates(sql`lt.media_item_id`, candidates)}`
+  const own = tracksWithOwnTags(selection, candidates)
+  if (location === 'track') return own
+  if (location === 'album') return tracks(albumTracks())
+  if (location === 'artist') return artists()
+  if (levels)
+    return sql.join(
+      levels.map((level) =>
+        tracksWithTags(level, undefined, selection, candidates, held),
+      ),
+      sql` union all `,
+    )
+  // No album, or one with too few tags. Each way of inheriting is a branch of
+  // its own, so that every set is joined rather than tested per track.
+  const sparse = sql`not ${inTagSet(
+    sql`lt.album_media_item_id`,
+    held?.denseAlbums ?? albumsWithEnoughTags(albums),
+  )}`
+  const inherited = (owner: SQL, unspoken = false) => [
+    tracks(sql`${owner} and ${albumTracks(unspoken)}`),
+    tracks(sql`${owner} and ${sparse} and ${artistTracks(unspoken)}`),
+  ]
+  // A visible tag of its own already counts; outside the hierarchy, a track
+  // with tags of its own inherits only names Sonovault does not use.
+  const inherits =
+    selection === 'visible'
+      ? inherited(sql`true`)
+      : [
+          ...inherited(sql`not lt.has_own_tags`),
+          ...inherited(sql`lt.has_own_tags`, true),
+        ]
+  return sql.join([own, ...inherits], sql` union all `)
+}
+
+/**
+ * Albums (of `candidates`) with at least one selected tag at `location`.
+ * Auto (TTAG-23) reads release tags, and artist tags for albums with fewer
+ * than two; the track level reads the own tags of the album's tracks.
+ */
+export function albumsWithTags(
+  location: TagLocation,
+  levels: TagLevels | undefined,
+  selection: TagSelection,
+  candidates?: SQL,
+  held?: HeldTagSets,
+): SQL {
+  const artists = held
+    ? held.artistItems(selection, false)
+    : mediaWithArtistTags('album', selection, candidates)
+  if (location === 'album')
+    return releasesWithTags('album', selection, candidates)
+  if (location === 'artist') return artists
+  if (location === 'track') {
+    const tracks = candidates
+      ? sql`select lt.media_item_id from library_track lt
+          where lt.album_media_item_id in (${candidates})`
+      : undefined
+    return sql`select lt.album_media_item_id from library_track lt
+      where lt.album_media_item_id is not null
+        and ${inTagSet(sql`lt.media_item_id`, tracksWithOwnTags(selection, tracks))}`
+  }
+  if (levels)
+    return sql.join(
+      levels.map((level) =>
+        albumsWithTags(level, undefined, selection, candidates, held),
+      ),
+      sql` union all `,
+    )
+  return sql`${releasesWithTags('album', selection, candidates)}
+    union all
+    select artist_items.media_item_id
+    from (${artists}) artist_items(media_item_id)
+    where not ${inTagSet(
+      sql`artist_items.media_item_id`,
+      held?.denseAlbums ?? albumsWithEnoughTags(candidates),
+    )}`
+}
+
+/** Films (of `candidates`) with at least one selected tag. */
+export function filmsWithTags(selection: TagSelection, candidates?: SQL): SQL {
+  return releasesWithTags('film', selection, candidates)
+}
+
+/**
+ * TAGP-16: the items a tag presence field (`hasTags`, `hasAlbumTags`,
+ * `hasArtistTags`) answers Yes for, as one set of IDs: the With tags sets of
+ * the tags panel, so a filter and its With count agree. Undefined for a
+ * field the library does not have.
+ */
+export function tagPresenceIds(
+  mediaType: 'album' | 'track' | 'film',
+  key: string,
+  levels: TagLevels | undefined,
+): SQL | undefined {
+  const location: TagLocation | undefined =
+    key === 'hasTags'
+      ? 'tags'
+      : key === 'hasAlbumTags'
+        ? 'album'
+        : key === 'hasArtistTags'
+          ? 'artist'
+          : undefined
+  if (!location) return undefined
+  if (mediaType === 'track') return tracksWithTags(location, levels, 'visible')
+  if (mediaType === 'album') return albumsWithTags(location, levels, 'visible')
+  return location === 'tags' ? filmsWithTags('visible') : undefined
+}
+
+/** The normalised name of the tag a filter on `key` names: its merge target, or itself. */
+export function canonicalTagKey(mediaType: TagLibrary, key: SQL): SQL {
+  return sql`coalesce((select ${normalizedTagSql(sql`min(canonical.name)`)}
+    from (${canonicalTagRows(mediaType, key)}) canonical), ${key})`
+}
+
+/**
+ * The visible artist tags of the items `ids` selects (as `= any(...)`), with
+ * the provider of each current profile that carries the label. Labels resolve
+ * as artistTagLabels resolves them.
+ */
+export function artistTagProvidersForItems(ids: SQL): SQL {
+  const labels = sql`select distinct tags.artist_id, tags.provider, tags.name,
+    ${normalizedTagSql(sql`tags.name`)} as normalized_name
+    from (${profileTagRows(creditedArtistProfiles(ids), true)}) tags`
+  return sql`with item_labels as materialized (${labels}),
+    item_canonical as materialized (
+      select l.normalized_name, min(canonical.name) as name,
+        bool_or(canonical.hidden) as hidden
+      from (select distinct normalized_name from item_labels
+        where normalized_name <> '') l
+      left join lateral (${canonicalTagRows('album', sql`l.normalized_name`)}) canonical on true
+      group by l.normalized_name
+    )
+    select c.media_item_id, l.provider, coalesce(k.name, l.name) as name,
+      coalesce(${normalizedTagSql(sql`k.name`)}, l.normalized_name) as name_key
+    from item_labels l join item_canonical k using (normalized_name)
+    join media_credit c on c.artist_id = l.artist_id and c.role = 'artist'
+    where c.media_item_id = ${ids} and not coalesce(k.hidden, false)`
 }
 
 export function firstArtistTag(mediaId: SQL): SQL {

@@ -60,6 +60,19 @@ import {
 } from '@/lib/openapi'
 import { generateJsonResponse } from '@/lib/response'
 import {
+  TrackTagCountItemIdsQuerySchema,
+  TrackTagCountItemsQuerySchema,
+  TrackTagCountItemsSchema,
+  TrackTagCountsQuerySchema,
+  TagCountItemIdsSchema,
+  TagCountsSchema,
+} from '@repo/schemas/tag-counts'
+import {
+  queryTrackTagCountItemIds,
+  queryTrackTagCountItems,
+  queryTrackTagCounts,
+} from '@/services/browse-tag-counts'
+import {
   authMiddleware,
   mutationOriginMiddleware,
   requireOwnerUser,
@@ -384,6 +397,90 @@ app.openapi(
       200,
     )
   },
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/tag-counts',
+    middleware: [authMiddleware()],
+    request: { query: TrackTagCountsQuerySchema },
+    responses: {
+      200: {
+        description:
+          'Tags of the tracks the query shows, with counts per tag location and coverage',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(TagCountsSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await queryTrackTagCounts(c.req.valid('query')),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/tag-counts/items',
+    middleware: [authMiddleware()],
+    request: { query: TrackTagCountItemsQuerySchema },
+    responses: {
+      200: {
+        description:
+          'A page of the tracks behind one tag count, in the order of the results, with the tags behind it',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(TrackTagCountItemsSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await queryTrackTagCountItems(c.req.valid('query')),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/tag-counts/item-ids',
+    middleware: [authMiddleware()],
+    request: { query: TrackTagCountItemIdsQuerySchema },
+    responses: {
+      200: {
+        description:
+          'The IDs of the tracks behind one tag count, in the order of the results',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(TagCountItemIdsSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await queryTrackTagCountItemIds(c.req.valid('query')),
+      200,
+    ),
 )
 
 app

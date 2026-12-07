@@ -1211,6 +1211,12 @@ a:focus-visible > .ds-logo[data-none] {
   gap: var(--ds-1);
   justify-content: flex-end;
 }
+/* Require (plus) and Exclude (minus) for one tag, at the end of its
+   identity cell */
+.ds-tag-modes {
+  flex: none;
+  margin-left: auto;
+}
 .ds-tablefoot {
   display: flex;
   align-items: center;
@@ -1245,6 +1251,12 @@ a:focus-visible > .ds-logo[data-none] {
   color: var(--ds-ink-3);
   font-size: var(--ds-text-xs);
   font-weight: 500;
+}
+/* Summary rows: totals above the rows they sum, such as With tags and
+   Without tags over a tag tree, on the sunken fill at rest and on hover.
+   A pinned cell inherits the fill. */
+.ds-table tbody tr[data-summary] {
+  background: var(--ds-sunken);
 }
 /* Child rows nest to any depth: one step per level (--ds-depth, default 1) */
 .ds-table tr[data-child] td:first-child {
@@ -2814,6 +2826,48 @@ a:focus-visible > .ds-logo[data-none] {
   min-height: 0;
   overflow: auto;
   scrollbar-gutter: stable;
+}
+/* Work area: a side pane docked left of the results. Each side scrolls on
+   its own in both directions; the results take the rest of the width and
+   keep their own scroll container. */
+.ds-workarea {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.ds-workarea > :not(.ds-sidepane) {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+/* The pane is its own scroll container. A table scroll inside it fills the
+   pane, so the table's header stays at the top of the pane. */
+.ds-sidepane {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: calc(var(--ds-rail) * 1.9);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-right: 1px solid var(--ds-line);
+}
+.ds-sidepane[hidden] {
+  display: none;
+}
+.ds-sidepane > .ds-table-wrap {
+  flex: 1;
+}
+/* Wide: as wide as its content, at most 60% of the work area */
+.ds-sidepane[data-wide] {
+  width: max-content;
+  max-width: 60%;
+}
+/* Phones open the pane's content as a sheet instead */
+@media (max-width: 700px) {
+  .ds-sidepane {
+    display: none;
+  }
 }
 .ds-dock {
   grid-column: 1 / -1;

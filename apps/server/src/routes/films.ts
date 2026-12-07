@@ -28,6 +28,19 @@ import {
 } from '@/lib/openapi'
 import { generateJsonResponse } from '@/lib/response'
 import {
+  FilmTagCountItemIdsQuerySchema,
+  FilmTagCountItemsQuerySchema,
+  FilmTagCountItemsSchema,
+  FilmTagCountsQuerySchema,
+  TagCountItemIdsSchema,
+  TagCountsSchema,
+} from '@repo/schemas/tag-counts'
+import {
+  queryFilmTagCountItemIds,
+  queryFilmTagCountItems,
+  queryFilmTagCounts,
+} from '@/services/browse-tag-counts'
+import {
   getFilmDetail,
   listFilmBrowsePage,
   listFilmFilterOptions,
@@ -161,6 +174,90 @@ app.openapi(
       200,
     )
   },
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/tag-counts',
+    middleware: [authMiddleware()],
+    request: { query: FilmTagCountsQuerySchema },
+    responses: {
+      200: {
+        description:
+          'Tags of the films the query shows, with counts per tag location and coverage',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(TagCountsSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await queryFilmTagCounts(c.req.valid('query')),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/tag-counts/items',
+    middleware: [authMiddleware()],
+    request: { query: FilmTagCountItemsQuerySchema },
+    responses: {
+      200: {
+        description:
+          'A page of the films behind one tag count, in the order of the results, with the tags behind it',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(FilmTagCountItemsSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await queryFilmTagCountItems(c.req.valid('query')),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/tag-counts/item-ids',
+    middleware: [authMiddleware()],
+    request: { query: FilmTagCountItemIdsQuerySchema },
+    responses: {
+      200: {
+        description:
+          'The IDs of the films behind one tag count, in the order of the results',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(TagCountItemIdsSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await queryFilmTagCountItemIds(c.req.valid('query')),
+      200,
+    ),
 )
 
 app

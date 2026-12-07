@@ -215,6 +215,46 @@ test('library scope toggle sits between View and Filters in the action row', () 
   )
 })
 
+test('the Tags panel button follows the scope toggle and ends the search row on a phone', () => {
+  const html = toolbar({
+    libraryScope: {
+      value: { scope: 'library', sources: [], mode: 'any' },
+      onChange: () => {},
+    },
+    tagsPanel: { open: true, onToggle: () => {}, onOpenSheet: () => {} },
+  })
+  const search = html.indexOf('aria-label="Search"')
+  const phone = html.indexOf('data-place="search"')
+  const sort = html.indexOf('class="ds-select ds-sort"')
+  const toggle = html.indexOf('aria-label="Include outside library"')
+  const bar = html.indexOf('data-place="bar"')
+  const filters = html.indexOf('data-filters="full"')
+  const count = html.indexOf('class="ds-toolbar-count"')
+  assert.ok(search >= 0 && search < phone && phone < sort)
+  assert.ok(toggle < bar && bar < filters && filters < count)
+  // The search row wraps the search and the phone button.
+  assert.match(
+    html,
+    /<div class="browse-toolbar-start"><div class="browse-find">.*?<\/div><button[^>]*data-place="search"/,
+  )
+  assert.match(
+    html,
+    /<button class="ds-btn browse-tags-button" data-icon="" type="button" data-place="bar" aria-label="Tags panel" title="Tags of these results" aria-pressed="true">.*?lucide-tag/,
+  )
+  assert.match(
+    html,
+    /<button class="ds-btn browse-tags-button" data-icon="" type="button" data-place="search" aria-label="Tags panel" title="Tags of these results" aria-haspopup="dialog">/,
+  )
+  assert.equal((html.match(/aria-label="Tags panel"/g) ?? []).length, 2)
+  assert.doesNotMatch(toolbar({}), /Tags panel|browse-toolbar-start/)
+  assert.match(
+    toolbar({
+      tagsPanel: { open: false, onToggle: () => {}, onOpenSheet: () => {} },
+    }),
+    /data-place="bar" aria-label="Tags panel" title="Tags of these results" aria-pressed="false"/,
+  )
+})
+
 test('the Filters button is there for grid size alone, and absent with nothing to open', () => {
   assert.match(toolbar({}), /data-filters="full"/)
   assert.doesNotMatch(toolbar({ view: 'table' }), /data-filters/)

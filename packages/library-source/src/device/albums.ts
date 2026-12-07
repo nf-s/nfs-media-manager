@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   albumBrowseFields,
   albumEditionLabels,
+  tagPresenceFields,
   type BrowseField,
   type BrowseFilter,
   type TagLevels,
@@ -244,7 +245,7 @@ const albumFields: FieldTable<AlbumContext> = {
       provider: { table: 'text', field: 'provider' },
     },
     // browseTextSearchIds leaves these out on Albums.
-    unsearched: ['genre', 'edition'],
+    unsearched: ['genre', 'edition', ...tagPresenceFields],
   },
 }
 

@@ -2,6 +2,7 @@ import '@hono/zod-openapi'
 import { expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { BrowseFacetQuery } from '@repo/schemas/browse'
+import { TrackQuerySchema } from '@repo/schemas/tracks'
 import { createTrackPerformanceFixture } from './fixtures/track-performance'
 
 const FacetPlanSchema = z.object({
@@ -290,4 +291,65 @@ it('bounds cold Tracks autocomplete with redundant listening rows and overlappin
   expect(payload.parse(await current.json()).data).toMatchObject([
     { field: 'title', value: 'Hidden fixture 1', count: 1 },
   ])
+})
+
+// TAGP-16 on the tag-rich profiles above: shared blocks first measured on
+// PostgreSQL 17 in 2026-12, plus half. An unfiltered Tracks count reads
+// 370,168 blocks here, most of them testing the Last.fm placeholders.
+const tagPresenceBudgets: Record<string, number> = {
+  'Tracks hasTags Yes, Title page': 9_369,
+  'Tracks hasTags Yes, count': 562_611,
+  'Tracks hasTags No, Title page': 568_238,
+  'Tracks hasTags No, count': 562_611,
+  'Tracks hasArtistTags Yes, Title page': 4_286,
+  'Tracks hasArtistTags Yes, count': 557_528,
+  'Tracks hasArtistTags No, Title page': 563_154,
+  'Tracks hasArtistTags No, count': 557_528,
+}
+
+it('bounds the Has tags fields across tag-rich profiles', async () => {
+  const { queryBrowseCount, queryBrowsePageIds } =
+    await import('@/services/browse')
+  const filter = (field: string, value: string) =>
+    JSON.stringify([{ field, value, mode: 'required' }])
+  for (const field of ['hasTags', 'hasArtistTags'])
+    for (const value of ['Yes', 'No']) {
+      const filters = filter(field, value)
+      const workloads = [
+        {
+          label: `Tracks ${field} ${value}, Title page`,
+          read: () =>
+            queryBrowsePageIds(
+              'track',
+              TrackQuerySchema.parse({
+                size: 100,
+                sortBy: 'title',
+                direction: 'asc',
+                filters,
+              }),
+            ),
+          statements: 1,
+        },
+        {
+          label: `Tracks ${field} ${value}, count`,
+          read: () =>
+            queryBrowseCount('track', TrackQuerySchema.parse({ filters })),
+          statements: 3,
+        },
+      ]
+      for (const { label, read, statements } of workloads)
+        await checkBudget(
+          label,
+          tagPresenceBudgets[label] ?? 0,
+          statements,
+          async () => {
+            const started = performance.now()
+            const result = await read()
+            process.stdout.write(
+              `${label}: ${(performance.now() - started).toFixed(0)} ms through the service\n`,
+            )
+            return result
+          },
+        )
+    }
 })

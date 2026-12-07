@@ -237,6 +237,23 @@ describe('fall-throughs', () => {
     ).toBe('catalog-scope')
   })
 
+  it('answers without Has tags unless the text names it (TAGP-16)', async () => {
+    const rows = [film('a', titled('Harbor'))]
+    const plain = await open(rows, fieldsOf('title', 'watched'))
+    const expected = []
+    for (const q of ['', 'harbor', 'yes', 'n'])
+      expected.push(await facets(plain, { q }))
+    await plain.close()
+    store = undefined
+    const device = await open(rows, fieldsOf('title', 'watched', 'hasTags'))
+    for (const [index, q] of ['', 'harbor', 'yes', 'n'].entries())
+      expect(await facets(device, { q }), q).toEqual(expected[index])
+    for (const q of ['has', 'has tags', 'no has'])
+      expect(reason(await device.source.filmFacets(facetQuery({ q })))).toBe(
+        'unknown-field',
+      )
+  })
+
   it('leaves plugin fields whose values the row does not carry to the API', async () => {
     for (const key of ['artist', 'keyword', 'albumTag', 'tempo']) {
       const device = await open(

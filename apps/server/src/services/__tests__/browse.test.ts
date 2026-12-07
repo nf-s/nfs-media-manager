@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { sql, type SQL } from 'drizzle-orm'
+import { isTagPresenceField } from '@repo/schemas/browse'
 import { AlbumQuerySchema, FilmQuerySchema } from '@repo/schemas/media'
 
 const mocks = vi.hoisted(() => ({
@@ -181,9 +182,12 @@ describe('bounded browse reads', () => {
     await listBrowseFacets('film', { q: '50%_ needle' }, { fields })
     if (!captured) throw new Error('Expected facet SQL')
     const query = dialect.sqlToQuery(captured)
-    expect(query.sql.match(/limit \$/g)).toHaveLength(fields.length)
+    // Has tags is read only when the text names it (TAGP-16).
+    const read = fields.filter((field) => !isTagPresenceField(field.key))
+    expect(read.length).toBe(fields.length - 1)
+    expect(query.sql.match(/limit \$/g)).toHaveLength(read.length)
     expect(query.params.filter((param) => param === 25)).toHaveLength(
-      fields.length,
+      read.length,
     )
     expect(query.params).toContain('%50\\%\\_%')
     expect(query.params).toContain('%needle%')

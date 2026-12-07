@@ -9,7 +9,10 @@ import {
   albumBrowseFields,
   filmBrowseFields,
   isTagBrowseField,
+  isTagPresenceField,
   LIBRARY_PLAYLIST_FILTER_FIELD,
+  suggestsTagPresence,
+  trackBrowseFields,
   type LibraryPlaylistLibrary,
   type LibraryPlaylistView,
 } from '@repo/schemas/browse'
@@ -140,6 +143,45 @@ function unsettledFacetText(
   return facts.facetTexts[library].some((text) =>
     unsettledLowerCase(text, facts.fold),
   )
+}
+
+/**
+ * Known holes, `unknown-field` (TAGP-16): a filter or sort on a tag
+ * presence field, which the API computes for each request.
+ */
+function usesTagPresence(query: {
+  filters: readonly { field: string }[]
+  sortBy?: string
+}) {
+  return (
+    isTagPresenceField(query.sortBy ?? '') ||
+    query.filters.some((filter) => isTagPresenceField(filter.field))
+  )
+}
+
+/**
+ * Known holes, `unknown-field` (TAGP-16): suggestions whose text names a tag
+ * presence field of the library, which the API then counts
+ * (suggestsTagPresence), or that the fold cannot settle.
+ */
+function namesTagPresence(
+  library: Library,
+  q: string | undefined,
+  facts: DataFacts,
+) {
+  const fields = (
+    library === 'track'
+      ? trackBrowseFields
+      : library === 'album'
+        ? albumBrowseFields
+        : library === 'film'
+          ? filmBrowseFields
+          : []
+  ).filter((field) => isTagPresenceField(field.key))
+  if (!fields.length) return false
+  if (unsettledLowerCase(q ?? '', facts.fold)) return true
+  const words = (q ?? '').toLowerCase().split(/\s+/).filter(Boolean)
+  return fields.some((field) => suggestsTagPresence(field.label, words))
 }
 
 /** Tags at a location that reads artist tags: Auto, or a location with `artist`. */
@@ -436,6 +478,7 @@ async function heldHoles(
         read.method === 'trackRecordings' ? read.query.query : read.query
       const recordings = read.method === 'trackRecordings'
       hold('catalog-scope', !memberScope(query, 'track'))
+      hold('unknown-field', usesTagPresence(query))
       hold(
         'grouped-creator-scope',
         (recordings || query.groupRecordings === true) &&
@@ -467,6 +510,10 @@ async function heldHoles(
             : 'film'
       hold('catalog-scope', !memberScope(read.query))
       hold(
+        'unknown-field',
+        namesTagPresence(library, read.query.q, observed.facts),
+      )
+      hold(
         'server-lower-case',
         unsettledFacetText(library, read.query.q, observed.facts),
       )
@@ -474,6 +521,10 @@ async function heldHoles(
     }
     case 'albumFacets':
       hold('catalog-scope', !memberScope(read.query))
+      hold(
+        'unknown-field',
+        namesTagPresence('album', read.query.q, observed.facts),
+      )
       hold(
         'archived-artist-tags',
         read.query.includeArchived === 'true' &&
@@ -492,8 +543,9 @@ async function heldHoles(
       hold('catalog-scope', !memberScope(read.query))
       hold(
         'unknown-field',
-        read.method !== 'albumHistogram' &&
-          isPluginTextSort('album', read.query.sortBy, observed.facts),
+        (read.method !== 'albumHistogram' &&
+          isPluginTextSort('album', read.query.sortBy, observed.facts)) ||
+          usesTagPresence(read.query),
       )
       hold(
         'server-lower-case',
@@ -507,7 +559,8 @@ async function heldHoles(
       hold('creator-films', read.query.creatorId !== undefined)
       hold(
         'unknown-field',
-        isPluginTextSort('film', read.query.sortBy, observed.facts),
+        isPluginTextSort('film', read.query.sortBy, observed.facts) ||
+          usesTagPresence(read.query),
       )
       hold(
         'server-lower-case',

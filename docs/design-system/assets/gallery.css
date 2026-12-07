@@ -344,6 +344,75 @@ body.g {
   margin: 0;
   flex: none;
 }
+/* The phone's search row: the search, then the buttons that end it, such
+   as the Tags panel button. Wider screens keep them in the toolbar's row. */
+.g-searchrow {
+  display: contents;
+}
+.g-phone .g-searchrow {
+  display: flex;
+  flex-basis: 100%;
+  gap: var(--ds-3);
+}
+/* A sheet over the scrim that takes the phone from 24px below the top to
+   the bottom edge, as the shared drawer is on a phone */
+.g-phone > .ds-inspector.g-phone-sheet {
+  position: absolute;
+  inset: var(--ds-8) 0 0;
+  z-index: 2;
+  width: auto;
+  border-radius: var(--ds-r-lg) var(--ds-r-lg) 0 0;
+}
+.g-phone-sheet > .ds-table-wrap {
+  flex: 1;
+}
+
+/* The tags of the results: the cell layout the Browse stylesheet gives the
+   table in the app. Every look here comes from the design system. */
+.g-tagtree td,
+.g-tagtree th {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.g-tagtree .ds-cell-id {
+  gap: var(--ds-2);
+}
+.g-tagtree .ds-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.g-tag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.g-tag-name {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.g-tag-share {
+  display: grid;
+  grid-template-columns: var(--ds-h-touch) minmax(var(--ds-8), 1fr) var(--ds-9);
+  align-items: center;
+  gap: var(--ds-3);
+}
+.g-tag-share .ds-num {
+  font-size: var(--ds-text-xs);
+}
+.g-tag-number {
+  justify-self: end;
+  font-variant-numeric: tabular-nums;
+}
+.g-tag-none {
+  justify-self: end;
+  padding-inline: var(--ds-3);
+}
 
 /* Foundations */
 .g-swatches {

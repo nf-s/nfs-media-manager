@@ -11,6 +11,7 @@ These requirements describe supported behavior for film and album libraries, inc
 - [ISRC and TIDAL matching](isrc-and-tidal.md)
 - [Sonovault identifiers and track facts](sonovault.md)
 - [Track tags](track-tags.md)
+- [Tags panel in Browse, and Ratings under Browse](browse-tags-panel.md)
 - [Films](films.md)
 - [Ratings explorer for films and albums](ratings-explorer.md)
 - [Details, overrides and history](details.md)

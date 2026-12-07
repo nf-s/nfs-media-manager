@@ -85,20 +85,32 @@ export function FilterPanelSection({
   )
 }
 
+/**
+ * The shared drawer, a bottom sheet on phones. `wide` is the wide Filters
+ * drawer; `inspector` is the shared drawer at the inspector's width, with
+ * `bodyClassName` in place of the padded body. `label` names the dialog in
+ * place of its title.
+ */
 export function FilterDialog({
   id,
   open,
   title = 'Filters and view',
   closeLabel = 'Close filters',
   wide = false,
+  inspector = false,
+  label,
+  bodyClassName = 'ds-inspector-body browse-drawer-body',
   children,
   onClose,
 }: {
-  id: string
+  id?: string
   open: boolean
   title?: string
   closeLabel?: string
   wide?: boolean
+  inspector?: boolean
+  label?: string
+  bodyClassName?: string
   children: ReactNode
   onClose: () => void
 }) {
@@ -121,9 +133,10 @@ export function FilterDialog({
     <dialog
       id={id}
       ref={dialog}
-      className="sec-drawer browse-drawer"
+      className={inspector ? 'sec-drawer' : 'sec-drawer browse-drawer'}
       data-wide={wide || undefined}
-      aria-labelledby={titleId}
+      aria-label={label}
+      aria-labelledby={label ? undefined : titleId}
       onCancel={(event) => {
         event.preventDefault()
         event.stopPropagation()
@@ -150,7 +163,7 @@ export function FilterDialog({
             <X className="ds-i" aria-hidden />
           </Button>
         </div>
-        <div className="ds-inspector-body browse-drawer-body">
+        <div className={bodyClassName}>
           <FilterPanelVisibility.Provider value={open}>
             {children}
           </FilterPanelVisibility.Provider>

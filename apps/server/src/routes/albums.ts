@@ -36,6 +36,19 @@ import {
 } from '@/lib/openapi'
 import { generateJsonResponse } from '@/lib/response'
 import {
+  AlbumTagCountItemIdsQuerySchema,
+  AlbumTagCountItemsQuerySchema,
+  AlbumTagCountItemsSchema,
+  AlbumTagCountsQuerySchema,
+  TagCountItemIdsSchema,
+  TagCountsSchema,
+} from '@repo/schemas/tag-counts'
+import {
+  queryAlbumTagCountItemIds,
+  queryAlbumTagCountItems,
+  queryAlbumTagCounts,
+} from '@/services/browse-tag-counts'
+import {
   getAlbumDetail,
   listAlbumBrowsePage,
   listAlbumFilterOptions,
@@ -460,6 +473,90 @@ app.openapi(
       200,
     )
   },
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/tag-counts',
+    middleware: [authMiddleware()],
+    request: { query: AlbumTagCountsQuerySchema },
+    responses: {
+      200: {
+        description:
+          'Tags of the albums the query shows, with counts per tag location and coverage',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(TagCountsSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await queryAlbumTagCounts(c.req.valid('query')),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/tag-counts/items',
+    middleware: [authMiddleware()],
+    request: { query: AlbumTagCountItemsQuerySchema },
+    responses: {
+      200: {
+        description:
+          'A page of the albums behind one tag count, in the order of the results, with the tags behind it',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(AlbumTagCountItemsSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await queryAlbumTagCountItems(c.req.valid('query')),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/tag-counts/item-ids',
+    middleware: [authMiddleware()],
+    request: { query: AlbumTagCountItemIdsQuerySchema },
+    responses: {
+      200: {
+        description:
+          'The IDs of the albums behind one tag count, in the order of the results',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(TagCountItemIdsSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await queryAlbumTagCountItemIds(c.req.valid('query')),
+      200,
+    ),
 )
 
 app

@@ -1421,6 +1421,82 @@
               ),
           },
           {
+            id: 'summary-rows',
+            title: 'Summary rows',
+            body:
+              g.spec(
+                `<div class="ds-table-wrap" style="width:372px">${D.tagTree(
+                  D.data.TAG_COUNTS.slice(0, 5),
+                  { plural: 'albums', total: 96, sort: 'count' },
+                )}</div><div class="g-cap">With tags and Without tags over the tags of 96 albums</div>`,
+              ) +
+              g.rules([
+                '<b>A summary row</b> (<code>TableRow summary</code>, <code>tr[data-summary]</code>) holds a total over the rows below it, such as <b>With tags</b> and <b>Without tags</b> above a tag tree.',
+                '<b>It sits on the sunken fill</b> (<code>--ds-sunken</code>) at rest and under the pointer. A pinned identity cell carries the same fill.',
+                '<b>Otherwise it is an ordinary row:</b> the same height, type and cells, numbers that open what they count, the meter. Its title keeps the toggle’s space so titles line up. It has no toggle, chip or row actions.',
+                '<b>Summary rows come first</b> and stay first whatever the sort. They are never selected.',
+                'A group row (<code>TableRow group</code>) is a heading over the rows below it, in the header’s small type; a summary row is data.',
+              ]),
+          },
+          {
+            id: 'tag-modes',
+            title: 'Require and Exclude',
+            body:
+              g.spec(
+                `<div class="ds-table-wrap" style="width:372px">${D.tagTree(
+                  [
+                    { name: 'Ambient', mode: 'any', count: 58 },
+                    { name: 'House', count: 4 },
+                    { name: 'Post-Punk', mode: 'exclude', count: 0 },
+                    { name: 'Techno', mode: 'required', count: 12 },
+                  ],
+                  { plural: 'albums', total: 96, sort: 'name', dir: 'asc' },
+                )}</div><div class="g-cap">Ambient as Any; House not in the filter; Post-Punk Excluded (minus pressed); Techno Required (plus pressed)</div>`,
+              ) +
+              g.spec(
+                g.doc(
+                  [
+                    'Control',
+                    'Not in the filter',
+                    'Any',
+                    'Required',
+                    'Excluded',
+                  ],
+                  [
+                    [
+                      'Name',
+                      'Adds it as Any',
+                      'Shows as the chip',
+                      'Shows as the chip',
+                      'Shows as the chip',
+                    ],
+                    ['Chip', '', 'Removes it', 'Removes it', 'Removes it'],
+                    [
+                      'Plus: <code>Require Techno</code>',
+                      'Adds it as Required',
+                      'Switches to Required',
+                      'Removes it',
+                      'Switches to Required',
+                    ],
+                    [
+                      'Minus: <code>Exclude Techno</code>',
+                      'Adds it as Excluded',
+                      'Switches to Excluded',
+                      'Switches to Excluded',
+                      'Removes it',
+                    ],
+                  ],
+                ),
+                { flush: true },
+              ) +
+              g.rules([
+                '<b>Plus always means Require and minus always means Exclude.</b> They are a pair, plus first, at the end of a tag’s identity cell (<code>TagModeButtons</code>, <code>ds-tag-modes</code>): ghost extra-small icon buttons named <code>Require Techno</code> and <code>Exclude Techno</code>. One never appears without the other.',
+                '<b>A pressed button shows the tag’s current mode</b> (<code>aria-pressed</code>). Pressing the other one switches the mode; pressing a pressed button removes the filter.',
+                '<b>The tag’s name adds it as Any.</b> A tag in the filter shows as its chip in the colour of its mode, and the chip removes it. No button returns a tag to Any: remove it, then choose the name.',
+                '<b>Where:</b> rows that build a Tags filter one tag at a time, such as the Tags panel. Rows that are not one tag, such as With tags and Outside the hierarchy, have neither.',
+              ]),
+          },
+          {
             id: 'card',
             title: 'Card',
             body:
@@ -2268,6 +2344,58 @@
                 '<b>An open smart playlist</b> is headed <b>Smart playlist</b> with its name above the filters (<code>RailView</code> and <code>ViewName</code>: <code>ds-rail-view</code>, <code>ds-view-name</code>), cut with an ellipsis. While the view differs from the saved one the name is followed by “Changed” in the muted colour and the actions are <b>Update</b> (primary) and <b>Save as new</b>; <b>Close</b>, a ghost button, always ends them and clears the view.',
                 '<b>On a phone</b> the name, the filters and the same buttons share the filter row above the results.',
                 '<b>Dock.</b> Messages about playback belong in the dock beside the device button. The floating banner above the dock, which covers the last row of every list, goes away.',
+              ]),
+          },
+          {
+            id: 'side-pane',
+            title: 'Side pane',
+            body:
+              g.spec(
+                `<div class="g-panel" style="display:flex;flex-direction:column;height:420px;box-shadow:0 0 0 1px var(--ds-line)">${D.workArea(
+                  D.sidePane(
+                    D.tagTree(D.data.TAG_COUNTS, {
+                      plural: 'albums',
+                      total: 96,
+                      sort: 'count',
+                    }),
+                    { label: 'Tags of these results' },
+                  ),
+                  `<div class="ds-main-scroll"><div class="ds-list">${A.map(
+                    (a) =>
+                      row(a, {
+                        by: `${a.by} · ${a.year}`,
+                        maxTags: 2,
+                        meta: rowMeta(a),
+                      }),
+                  ).join('')}</div></div>`,
+                )}<div class="ds-selectbar"><span><b>2 selected</b> <span class="ds-muted">of 96</span></span><span class="ds-actions ds-toolbar-end">${btn('Add to playlist')}${btn('', { icon: 'x', aria: 'Clear selection' })}</span></div></div><div class="g-cap">The pane beside List; the selection bar spans both sides</div>`,
+                { flush: true },
+              ) +
+              g.spec(
+                `<div class="g-panel" style="display:flex;flex-direction:column;height:360px;box-shadow:0 0 0 1px var(--ds-line)">${D.workArea(
+                  D.sidePane(
+                    D.tagTree(D.data.TAG_COUNTS, {
+                      plural: 'albums',
+                      total: 96,
+                      sort: 'count',
+                      wide: true,
+                      locations: ['album', 'artist', 'library'],
+                    }),
+                    { label: 'Tags of these results', wide: true },
+                  ),
+                  `<div class="ds-main-scroll"><div class="ds-grid" style="--ds-card-min:120px">${A.map(
+                    (a) => card(a, { meta: albumMeta(a) }),
+                  ).join('')}</div></div>`,
+                )}</div><div class="g-cap">Wide: as wide as its table, at most 60% of the work area, here beside Grid</div>`,
+                { flush: true },
+              ) +
+              g.rules([
+                '<b>A second scrolling pane beside the results.</b> The work area (<code>WorkArea</code>, <code>ds-workarea</code>) is the row under the toolbar that holds the pane and the results. The pane (<code>SidePane</code>, <code>ds-sidepane</code>, an <code>aside</code> named by its <code>aria-label</code>) docks on the left with a hairline on its right edge. The results take the rest of the width; what spans both, such as the selection bar, goes under the work area.',
+                '<b>Widths.</b> The pane is the rail’s width × 1.9. Wide (<code>wide</code>, <code>data-wide</code>) takes its content’s width, at most 60% of the work area. The results narrow; nothing overlaps them.',
+                '<b>Each side scrolls on its own</b> in both directions: scrolling one never moves the other, and scrolling past the end of the pane does not scroll the page. A table in the pane keeps its header at the top of the pane and, in a layout wider than 700px with a fine pointer, its identity column in place.',
+                '<b>No heading and no close button.</b> The pane’s first row is its content, such as a table header. The toolbar button that opens it shows a pressed state while it is open and closes it.',
+                '<b>Opening, closing or widening it</b> leaves the top of the results where it was and keeps their scroll position and selection.',
+                '<b>At 700px and below</b> the pane is not shown. The same button opens its content as a sheet; see <a class="g-link" href="screens-browse.html#tags-panel">Browse screens</a>.',
               ]),
           },
         ],

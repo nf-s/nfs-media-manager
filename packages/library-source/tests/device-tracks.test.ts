@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { trackBrowseFields } from '@repo/schemas/browse'
+import { tagPresenceFields, trackBrowseFields } from '@repo/schemas/browse'
 import { AlbumQuerySchema } from '@repo/schemas/media'
 import { foldText } from '../src/fold'
 import {
@@ -1404,6 +1404,27 @@ describe('reads the device does not serve', () => {
     expect(await unknown({ sortBy: 'mood' })).toBe('unknown-field')
     expect(await unknown({ q: 'calm' })).toBe('unknown-field')
     expect(await unknown({})).toBeNull()
+  })
+
+  it('leaves a filter or sort on a tag presence field to the API (TAGP-16)', async () => {
+    const device = await open([track('a')], { trackFields: trackBrowseFields })
+    const read = async (input: Record<string, unknown>) =>
+      reason(await device.source.trackPage(trackQuery(input)))
+    for (const field of tagPresenceFields) {
+      expect(await read({ filters: [{ field, value: 'Yes' }] })).toBe(
+        'unknown-field',
+      )
+      expect(
+        await read({ filters: [{ field, value: 'No', mode: 'exclude' }] }),
+      ).toBe('unknown-field')
+      expect(await read({ sortBy: field })).toBe('unknown-field')
+    }
+    // Reads that do not use them are answered as before, search included.
+    expect(await read({})).toBeNull()
+    expect(await read({ q: 'track' })).toBeNull()
+    expect(
+      await read({ filters: [{ field: 'hasTrackTags', value: 'No' }] }),
+    ).toBeNull()
   })
 
   it('leaves the Tags sort at Auto in a creator scope or a recordings list to the API', async () => {

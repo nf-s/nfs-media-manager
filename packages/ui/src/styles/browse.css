@@ -430,6 +430,81 @@
   color: var(--ds-ink);
 }
 
+/* Tags panel: the toolbar button follows the scope toggle above 700px and
+   ends the search row at 700px and below */
+@media (min-width: 701px) {
+  .browse-tags-button[data-place='search'] {
+    display: none;
+  }
+}
+@media (max-width: 700px) {
+  .browse-tags-button[data-place='bar'] {
+    display: none;
+  }
+}
+/* The panel's table fills the pane and scrolls in it both ways; the sheet's
+   body scrolls the whole table */
+.browse-tags-scroll {
+  overscroll-behavior: contain;
+}
+.browse-tags-sheet {
+  flex: 1;
+  overscroll-behavior: contain;
+}
+.browse-tags-table {
+  min-width: 100%;
+}
+.browse-tags-table .ds-cell-id {
+  gap: var(--ds-2);
+}
+.browse-tags-table .ds-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.browse-tags-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+/* A tag's name is a button that reads as the cell's title */
+.browse-tags-name {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+/* The first count: number, share bar, percentage */
+.browse-tags-share {
+  display: grid;
+  grid-template-columns: var(--ds-h-touch) minmax(var(--ds-8), 1fr) var(--ds-9);
+  align-items: center;
+  gap: var(--ds-3);
+}
+.browse-tags-number,
+.browse-tags-none {
+  justify-self: end;
+}
+.browse-tags-none {
+  padding-inline: var(--ds-3);
+}
+/* The items behind a count: the list takes the drawer's remaining height */
+.browse-tags-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ds-4);
+}
+.browse-tags-evidence > * {
+  flex: none;
+  margin: 0;
+}
+.browse-tags-evidence > .browse-tags-items {
+  flex: 1;
+}
+
 /* Phone: search and its leading buttons share the first line. */
 @media (max-width: 700px) {
   .browse-toolbar-start {

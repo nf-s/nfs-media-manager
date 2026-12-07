@@ -34,10 +34,23 @@ const hierarchyCache = createDatabaseReadCache<TagHierarchy>({
 })
 
 /** Tag groups hidden from browsing, by normalized name. */
-function hiddenTagKey(mediaType: SQL, key: SQL): SQL {
+export function hiddenTagKey(mediaType: SQL, key: SQL): SQL {
   return sql`exists (select 1 from tag hidden_tag
     where hidden_tag.media_type = ${mediaType} and hidden_tag.hidden
       and ${normalizedTagSql(sql`hidden_tag.name`)} = ${key})`
+}
+
+/**
+ * A name outside the hierarchy: no visible tag above it and none beneath it.
+ * Every tag with a visible parent or subtag is placed, through hidden ones too.
+ */
+export function unplacedTagKey(mediaType: TagMediaType, key: SQL): SQL {
+  return sql`not exists (select 1 from tag_ancestor placed
+      where placed.media_type = ${mediaType} and placed.descendant_key = ${key}
+        and not ${hiddenTagKey(sql`placed.media_type`, sql`placed.ancestor_key`)})
+    and not exists (select 1 from tag_ancestor placed
+      where placed.media_type = ${mediaType} and placed.ancestor_key = ${key}
+        and not ${hiddenTagKey(sql`placed.media_type`, sql`placed.descendant_key`)})`
 }
 
 /** Visible tags beneath the given normalized names, as normalized names. */

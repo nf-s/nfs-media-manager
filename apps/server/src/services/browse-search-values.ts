@@ -68,6 +68,9 @@ const albumUnstoredKeys = new Set([
   'identification',
   'genre',
   'edition',
+  'hasTags',
+  'hasAlbumTags',
+  'hasArtistTags',
   'ratingMetacriticValue',
   'ratingMetacriticVotes',
 ])

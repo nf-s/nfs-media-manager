@@ -673,6 +673,40 @@ export async function ratingsBrowseMembership(request: RatingsRankingRequest) {
     select id from (${ratingsChartItems(request, sources, browse)}) ranked_items`
 }
 
+/**
+ * TAGP-17: read `select` after the Ratings results in their order, as
+ * `shown (id, position)`: the rows the Ratings page lists, after Hide
+ * without a score, the histogram ranges and the results limit.
+ */
+export async function readRatingsBrowseShown(
+  request: RatingsRankingRequest,
+  select: SQL,
+) {
+  const sources = await rankingSources(request)
+  const { ctes, order, cap, displaying } = await rankingPageCtes(
+    request,
+    sources,
+    { offset: 0, limit: 0, idsOnly: true },
+  )
+  const statement = sql`${ctes}, shown as materialized (
+      select id, row_number() over (order by ${order}) as position
+      from eligible where ${displaying}
+      ${cap === undefined ? sql`` : sql`order by ${order} limit ${cap}`}
+    ) ${select}`
+  // As the Ratings page: no JIT for the provider predicates, and room for
+  // the ranking windows.
+  const result = await db.transaction(
+    async (tx) => {
+      await tx.execute(
+        sql`select set_config('jit','off',true), set_config('work_mem','16MB',true)`,
+      )
+      return tx.execute(statement)
+    },
+    { accessMode: 'read only' },
+  )
+  return result.rows
+}
+
 export function ratingsChartRequest<T extends RatingsSourcesRequest>(
   request: T,
 ): T {

@@ -2,6 +2,8 @@ import { z } from 'zod'
 import { isSpotifyAudioFeatureKey } from '@repo/schemas/audio-features'
 import {
   compareBrowseFacets,
+  isTagPresenceField,
+  suggestsTagPresence,
   type BrowseFacetQuery,
   type BrowseField,
 } from '@repo/schemas/browse'
@@ -513,9 +515,46 @@ export async function readProviderNames(
 }
 
 /**
+ * Whether the API may list a value of a tag presence field for `q`
+ * (suggestsTagPresence), or the fold cannot settle the text.
+ */
+function presenceMayMatch(
+  field: BrowseField,
+  q: string | undefined,
+  fold: TextFold,
+): boolean {
+  const lowered = lowerCaseAsServer(q ?? '', fold)
+  return (
+    lowered === undefined ||
+    suggestsTagPresence(field.label, lowered.split(/\s+/).filter(Boolean))
+  )
+}
+
+/**
+ * The source of each suggested field, or `unknown-field` for a field the
+ * table has none for. A tag presence field, which the API computes for each
+ * request, is left out while the API would list none of its values.
+ */
+export function facetSources<Context>(
+  table: FacetTable<Context>,
+  suggested: readonly BrowseField[],
+  q: string | undefined,
+  fold: TextFold,
+): { field: BrowseField; source: FacetSource<Context> }[] {
+  return suggested.flatMap((field) => {
+    const source = table.sources[field.key]
+    if (source !== undefined) return [{ field, source }]
+    if (isTagPresenceField(field.key) && !presenceMayMatch(field, q, fold))
+      return []
+    return unsupported('unknown-field')
+  })
+}
+
+/**
  * listBrowseFacets, browse.ts, over a library's facet table. `fields` is
  * the API's field list; every field the table suggests (by default each
- * text field it filters on) needs a source, or the read is `unknown-field`.
+ * text field it filters on) needs a source, or the read is `unknown-field`
+ * (see facetSources).
  */
 export async function readFacets<Context>(
   read: FacetRead,
@@ -527,12 +566,7 @@ export async function readFacets<Context>(
   const { tx, fold } = read
   const suggested = fields.filter(table.suggests ?? suggestsFilterableText)
   if (suggested.length === 0) return []
-  const planned = suggested.map((field) => {
-    const source = table.sources[field.key]
-    return source === undefined
-      ? unsupported('unknown-field')
-      : { field, source }
-  })
+  const planned = facetSources(table, suggested, query.q, fold)
   const providerNames = suggested.some((field) => field.key === 'provider')
     ? await readProviderNames(tx)
     : new Map<string, string>()

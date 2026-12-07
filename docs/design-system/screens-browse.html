@@ -147,6 +147,60 @@
       const phone = (body) =>
         `<div class="g-phone">${body}${phoneNow}${phoneTabs}</div>`
 
+      /* Tags panel: the tags of 96 albums beside them */
+      const TAGS = D.data.TAG_COUNTS
+      const tagsShown = A.slice(0, 12)
+      const tagsTree = (o = {}) =>
+        D.tagTree(TAGS, { plural: 'albums', total: 96, sort: 'count', ...o })
+      const tagsPane = (o = {}) =>
+        D.sidePane(
+          tagsTree(
+            o.wide
+              ? { wide: true, locations: ['album', 'artist', 'library'] }
+              : {},
+          ),
+          { label: 'Tags of these results', wide: o.wide },
+        )
+      const tagsScreen = D.shell({
+        library: 'Albums',
+        nav: D.libraryNav('Browse'),
+        chips: [
+          ['Ambient', 'any'],
+          ['Jazz', 'any'],
+          ['Post-Punk', 'exclude'],
+        ],
+        main:
+          D.toolbar({
+            placeholder: 'Search albums',
+            sort: albumSort,
+            filterCount: 3,
+            view: 0,
+            tools: D.scopeToggle(false) + D.tagsPanelButton({ pressed: true }),
+            count: '96 of 128 albums',
+          }) +
+          D.workArea(
+            tagsPane(),
+            `<div class="ds-main-scroll"><div class="ds-grid">${tagsShown.map((a) => albumCard(a)).join('')}</div></div>`,
+          ),
+      })
+      const tagsPhoneBar = D.toolbar({
+        placeholder: 'Search albums',
+        sort: albumSort,
+        filterCount: 3,
+        view: 0,
+        short: true,
+        searchEnd: D.tagsPanelButton({ phone: true }),
+        tools: D.scopeToggle(false),
+        count: '96 of 128 albums',
+      })
+      const tagsSheet = `<aside class="ds-inspector g-phone-sheet" aria-label="Tags of these results"><div class="ds-inspector-bar"><div class="ds-crumbs"><b>Tags of these albums</b></div>${btn('', { icon: 'x', variant: 'ghost', aria: 'Close' })}</div><div class="ds-table-wrap">${tagsTree(
+        {
+          sheet: true,
+          locations: ['album', 'artist', 'library'],
+          widths: [220, 176, 92, 78],
+        },
+      )}</div></aside>`
+
       D.page({
         title: 'Browse screens',
         lede: 'How each resource appears in Grid, List and Table, built from the shared components. The first section sets the earlier album card beside the current one.',
@@ -779,6 +833,53 @@
                 ])
               )
             })(),
+          },
+          {
+            id: 'tags-panel',
+            title: 'Tags panel',
+            body:
+              `<p>The tags of the results shown beside them, as a tree with the number of results each tag would match. Above 700px the Tags panel button docks it left of the results; at 700px and below it opens the same table as a sheet.</p>` +
+              `<div class="g-scroll"><div class="g-screen" style="--g-h:720px">${tagsScreen}</div></div>` +
+              g.sub('Wide') +
+              `<div class="g-scroll"><div class="g-panel" style="display:flex;flex-direction:column;min-width:1080px;height:440px;box-shadow:0 0 0 1px var(--ds-line)">${D.workArea(
+                tagsPane({ wide: true }),
+                `<div class="ds-main-scroll"><div class="ds-grid">${tagsShown.map((a) => albumCard(a)).join('')}</div></div>`,
+              )}</div></div>` +
+              g.sub('Phone') +
+              g.flow(
+                [
+                  g.item(
+                    phone(
+                      `${tagsPhoneBar}<div class="g-phone-scroll" data-touch><div class="ds-grid" style="--ds-card-min:96px">${tagsShown
+                        .slice(0, 9)
+                        .map((a) => albumCard(a))
+                        .join('')}</div></div>`,
+                    ),
+                    'The Tags panel button ends the search row',
+                  ),
+                  g.item(
+                    phone(
+                      `${tagsPhoneBar}<div class="g-phone-scroll" data-touch><div class="ds-grid" style="--ds-card-min:96px">${tagsShown
+                        .slice(0, 9)
+                        .map((a) => albumCard(a))
+                        .join(
+                          '',
+                        )}</div></div><div class="g-phone-scrim"></div>${tagsSheet}`,
+                    ),
+                    'The sheet: every column, no widen button, nothing pinned',
+                  ),
+                ],
+                { top: true },
+              ) +
+              g.rules([
+                '<b>The Tags panel button</b> (tag icon, named <code>Tags panel</code>, title <code>Tags of these results</code>) follows the library scope toggle and precedes Filters above 700px, pressed while the panel is open. At 700px and below it ends the search row and opens the sheet. It adds no row to the header at either width. Lists inside a detail do not have it.',
+                '<b>The panel</b> is a <a class="g-link" href="components.html#side-pane">side pane</a> left of the results in Grid, List and Table, the rail’s width × 1.9. It has no heading or close button: its first row is the table header, and the toolbar button closes it. The selection bar spans both sides.',
+                '<b>The table</b> is the one table in compact density with a sticky header: <b>Tag</b> (with <b>Expand all</b> and the widen button), then a count column named for the library. Its first rows are the <a class="g-link" href="components.html#summary-rows">summary rows</a> <b>With tags</b> and <b>Without tags</b>; the tag tree follows, nested by depth with the chevron toggle, and <b>Outside the hierarchy</b> comes last.',
+                '<b>Wide.</b> The widen button (<code>Counts per tag location and in the library</code>) sizes the pane to its table, at most 60% of the work area, and adds a column per tag location and <b>Library</b>: Album tags and Artist tags on Albums, Track tags as well on Tracks, none on Films.',
+                '<b>A tag row:</b> the name, or its chip in the colour of its mode when the tag is in the filter, then the number of its listed subtags, then <a class="g-link" href="components.html#tag-modes">Require and Exclude</a>.',
+                '<b>A count</b> is a ghost extra-small button that opens the items behind it; zero is <code>—</code> and opens nothing. The first count column adds the share of the results as a meter and a percentage.',
+                '<b>The sheet</b> covers the results from 24px below the top, titled <code>Tags of these albums</code> with Close, and shows every column of the wide form without the widen button. Nothing is pinned: the table scrolls as a whole in both directions.',
+              ]),
           },
           {
             id: 'phone',

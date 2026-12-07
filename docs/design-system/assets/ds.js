@@ -73,6 +73,7 @@
     alert: '<path d="M12 4 21 19.5H3z"/><path d="M12 10v4.5M12 17h.01"/>',
     info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
+    minus: '<path d="M5 12h14"/>',
     link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1"/>',
     speaker:
       '<rect x="6" y="3.5" width="12" height="17" rx="2"/><circle cx="12" cy="14" r="3"/><path d="M12 7.5h.01"/>',
@@ -469,23 +470,36 @@
     return `<div class="ds-filterline">${active ? `${o.filters.map((label) => pill(label, { remove: true })).join('')}${btn('Clear all', { variant: 'link', size: 'xs' })}` : ''}${o.count ? `<span class="ds-toolbar-count">${esc(o.count)}</span>` : ''}${o.link ? btn(o.link, { variant: 'link' }) : ''}</div>`
   }
 
-  /* Browse toolbar. Order: actions, search, sort, direction, view, Filters,
-     count. On a list with a view switch, grid size and columns are in the
-     Filters drawer, so the button shows whenever there are filters, a Grid
-     view or columns. A table without a view switch keeps its Columns button.
-     o.short draws the short Filters button; leave out o.count when the count
-     is on the filter line. */
+  /* Browse toolbar. Order: actions, search, sort, direction, view, library
+     scope toggle, Tags panel, Filters, count. On a list with a view switch,
+     grid size and columns are in the Filters drawer, so the button shows
+     whenever there are filters, a Grid view or columns. A table without a
+     view switch keeps its Columns button. o.short draws the short Filters
+     button; leave out o.count when the count is on the filter line. o.tools
+     is markup between the view switch and Filters (the scope toggle and the
+     Tags panel button); o.searchEnd is markup that ends the search row on a
+     phone, drawn with the search in one row. */
   function toolbar(o) {
     const views = o.view !== undefined
     const filters = o.filters !== false || o.view === 0 || (o.columns && views)
-    return `<div class="ds-toolbar">${o.actions || ''}${search(o.placeholder, { ai: o.ai !== false, value: o.query })}${
+    const find = search(o.placeholder, { ai: o.ai !== false, value: o.query })
+    return `<div class="ds-toolbar">${o.actions || ''}${o.searchEnd ? `<span class="g-searchrow">${find}${o.searchEnd}</span>` : find}${
       o.sort
         ? `${sortPick(o.sort[0])}${btn('', { icon: o.dir || 'down', aria: o.dir === 'up' ? 'Sort descending' : 'Sort ascending' })}`
         : ''
-    }${o.extra || ''}${views ? seg(VIEWS, o.view, { label: 'View' }) : ''}${
+    }${o.extra || ''}${views ? seg(VIEWS, o.view, { label: 'View' }) : ''}${o.tools || ''}${
       filters ? filtersBtn({ count: o.filterCount, short: o.short }) : ''
     }${o.columns && !views ? btn('Columns', { icon: 'columns' }) : ''}${o.count != null ? `<span class="ds-toolbar-count">${esc(o.count)}</span>` : ''}</div>`
   }
+
+  /* The library scope toggle: Include outside library, icon only */
+  const scopeToggle = (pressed) =>
+    `<button type="button" class="ds-btn" data-icon aria-pressed="${Boolean(pressed)}" aria-label="Include outside library" title="Include outside library · In library">${icon('library', { size: 'sm' })}</button>`
+
+  /* The Tags panel button: pressed while the panel is docked above 700px;
+     on a phone (o.phone) it opens the sheet and has no pressed state */
+  const tagsPanelButton = (o = {}) =>
+    `<button type="button" class="ds-btn" data-icon${attrs(o.phone ? { 'aria-haspopup': 'dialog' } : { 'aria-pressed': String(Boolean(o.pressed)) })} aria-label="Tags panel" title="Tags of these results">${icon('tag', { size: 'sm' })}</button>`
 
   /* The Filters drawer. sections: [title, body], in the order View, Columns
      (Table view only), then the filters. */
@@ -504,8 +518,10 @@
     return `<div class="ds-levels" role="group" aria-label="Tag location">${box('Auto: most detailed', auto)}<div class="ds-levels" data-indent>${levels.map(([label, on]) => box(label, on, auto)).join('')}</div>${o.hint ? `<span class="ds-muted">${esc(o.hint)}</span>` : ''}</div>`
   }
 
-  /* Table. cols: { h, c(row, i), end, w, sort, raw, sticky, edge }
-     sticky is the column's left offset in px; edge marks the last sticky column. */
+  /* Table. cols: { h, c(row, i), end, w, sort, ariaSort, raw, sticky, edge }
+     sticky is the column's left offset in px; edge marks the last sticky
+     column. ariaSort marks the sorted column of a header drawn as raw
+     markup. o: layout, rows, density, cls, label (the table's name), style. */
   const stick = (c) =>
     c.sticky === undefined
       ? {}
@@ -528,7 +544,7 @@
           o.columnFilters && c.h
             ? `<div class="secondary-table-heading">${inner}<button type="button" class="secondary-cell-action" aria-label="Filter ${esc(c.h)}">${icon('filter')}</button></div>`
             : inner
-        return `<th${attrs({ 'data-align': c.end ? 'end' : undefined, style: c.w ? `width:${c.w}px` : undefined, 'aria-sort': c.sort || undefined, ...stick(c) })}>${heading}${resizer}</th>`
+        return `<th${attrs({ 'data-align': c.end ? 'end' : undefined, style: c.w ? `width:${c.w}px` : undefined, 'aria-sort': c.sort || c.ariaSort || undefined, ...stick(c) })}>${heading}${resizer}</th>`
       })
       .join('')
     const body = rows
@@ -538,7 +554,7 @@
           : `<tr${attrs(o.row ? o.row(r, i) : {})}>${cols.map((c) => `<td${attrs({ 'data-align': c.end ? 'end' : undefined, ...stick(c) })}>${c.c(r, i)}</td>`).join('')}</tr>`,
       )
       .join('')
-    return `<table class="ds-table${o.cls ? ` ${o.cls}` : ''}"${attrs({ 'data-layout': o.layout, 'data-rows': o.rows })}><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`
+    return `<table class="ds-table${o.cls ? ` ${o.cls}` : ''}"${attrs({ 'data-layout': o.layout, 'data-rows': o.rows, 'data-density': o.density, 'aria-label': o.label, style: o.style })}><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`
   }
 
   const checkCol = (isChecked, o = {}) => ({
@@ -569,6 +585,169 @@
      evidence, cut short. Pass it to table() as a row's _groupHtml. */
   const groupActions = (buttons, evidence) =>
     `<span class="ds-group-actions">${buttons}${evidence ? `<span class="ds-group-evidence" title="${esc(evidence)}">${esc(evidence)}</span>` : ''}</span>`
+
+  /* Require and Exclude for one tag: plus, then minus, at the end of its
+     identity cell. mode is the tag's mode in the filter; the button of that
+     mode is pressed. */
+  const tagModes = (name, mode) => {
+    const modeButton = (glyph, verb, on) =>
+      `<button type="button" class="ds-btn" data-variant="ghost" data-size="xs" data-icon aria-pressed="${on}" aria-label="${verb} ${esc(name)}" title="${verb} ${esc(name)}">${icon(glyph, { size: 'sm' })}</button>`
+    return `<span class="ds-cell-actions ds-tag-modes">${modeButton('plus', 'Require', mode === 'required')}${modeButton('minus', 'Exclude', mode === 'exclude')}</span>`
+  }
+
+  /* Work area: a side pane (sidePane) docked left of the results, each
+     scrolling on its own. results is the results' own scroll area. */
+  const workArea = (pane, results) =>
+    `<div class="ds-workarea">${pane}${results}</div>`
+  /* A pane docked left of the results; o.wide sizes it to its content, at
+     most 60% of the work area. o.label names it. */
+  const sidePane = (html, o = {}) =>
+    `<aside class="ds-sidepane"${attrs({ 'aria-label': o.label, 'data-wide': o.wide })}>${html}</aside>`
+
+  /* The tags of a list's results, as the one table in compact density.
+     rows: { kind: 'with' | 'without' | 'tag' | 'outside', name, depth,
+     open (true, false; leave out on a row without listed subtags),
+     subtags, mode (the tag's mode in the filter), count and the counts per
+     location and library }. o: plural ('albums'), total (the results),
+     locations (columns after the first count: 'track', 'album', 'artist',
+     'library'), wide (the widen button pressed), sheet (the phone sheet: no
+     widen button, nothing pinned), widths ([tag, first count, location,
+     library]). The share cell's layout comes from the gallery stylesheet
+     here and from the area stylesheet in the app. */
+  const TAG_COLUMN = {
+    track: [
+      'Track tags',
+      'track tags',
+      'Results with the tag among the track’s own tags',
+    ],
+    album: [
+      'Album tags',
+      'album tags',
+      'Results with the tag among the album’s tags',
+    ],
+    artist: [
+      'Artist tags',
+      'artist tags',
+      'Results with the tag among the artists’ tags',
+    ],
+  }
+  const tagShare = (pct) =>
+    pct >= 99.5 || pct < 0.5
+      ? `${pct.toFixed(pct ? 1 : 0).replace(/\.0$/, '')}%`
+      : `${Math.round(pct)}%`
+  function tagTree(rows, o) {
+    const plural = o.plural
+    const Plural = plural.charAt(0).toUpperCase() + plural.slice(1)
+    const [tagW, countW, placeW, libraryW] = o.widths || [212, 150, 92, 78]
+    const n = (value) => Number(value).toLocaleString('en')
+    const what = (r) =>
+      r.kind === 'with'
+        ? 'with tags'
+        : r.kind === 'without'
+          ? 'without tags'
+          : `with ${r.name}`
+    const number = (r, key, where) => {
+      const value = r[key] || 0
+      if (!value) return '<span class="ds-muted g-tag-none">—</span>'
+      const label = `${n(value)} ${plural} ${what(r)} · ${where}. Show them.`
+      return `<button type="button" class="ds-btn g-tag-number" data-variant="ghost" data-size="xs" aria-label="${esc(label)}" title="${esc(label)}">${n(value)}</button>`
+    }
+    const share = (r) => {
+      const pct = o.total ? ((r.count || 0) / o.total) * 100 : 0
+      return `<div class="g-tag-share">${number(r, 'count', 'the current results')}${meter(pct.toFixed(1))}<span class="ds-num">${tagShare(pct)}</span></div>`
+    }
+    const SPACER =
+      '<span style="flex:none;width:var(--ds-h-xs)" aria-hidden="true"></span>'
+    const tagCell = (r) => {
+      if (r.kind === 'with' || r.kind === 'without')
+        return `<span class="ds-cell-id">${SPACER}<span class="ds-cell-title">${r.kind === 'with' ? 'With tags' : 'Without tags'}</span></span>`
+      const toggle =
+        r.open === undefined
+          ? SPACER
+          : `<button type="button" class="ds-btn" data-variant="ghost" data-size="xs" data-icon aria-expanded="${r.open}" aria-label="${r.open ? 'Hide' : 'Show'} subtags of ${esc(r.name)}">${icon(r.open ? 'chevD' : 'chevR')}</button>`
+      const name =
+        r.kind === 'outside'
+          ? `<span class="ds-cell-title">${esc(r.name)}</span>`
+          : r.mode
+            ? `<button type="button" class="ds-pill" data-mode="${r.mode}" title="Remove this filter"><span class="ds-pill-label">${esc(r.name)}</span>${icon('x')}</button>`
+            : `<button type="button" class="ds-cell-title g-tag-name" title="Match any: show ${plural} with ${esc(r.name)}">${esc(r.name)}</button>`
+      const subtags = r.subtags
+        ? `<span class="ds-muted ds-num" title="${r.subtags} subtags in these results">${r.subtags}</span>`
+        : ''
+      return `<span class="ds-cell-id">${toggle}${name}${subtags}${r.kind === 'outside' ? '' : tagModes(r.name, r.mode)}</span>`
+    }
+    const sortButton = (label, key, title) =>
+      `<button type="button" class="ds-th-sort"${attrs({ title })}>${esc(label)}${o.sort === key ? icon(o.dir === 'asc' ? 'up' : 'down') : ''}</button>`
+    const sorted = (key) =>
+      o.sort === key
+        ? o.dir === 'asc'
+          ? 'ascending'
+          : 'descending'
+        : undefined
+    const widen = o.sheet
+      ? ''
+      : `<button type="button" class="ds-btn" data-variant="ghost" data-size="xs" data-icon aria-pressed="${Boolean(o.wide)}" aria-label="Counts per tag location and in the library" title="Counts per tag location and in the library">${icon('expand', { size: 'sm' })}</button>`
+    const pin = o.sheet ? {} : { sticky: 0, edge: true }
+    const cols = [
+      {
+        h: `<span class="g-tag-head">${sortButton('Tag', 'name')}${btn(o.openAll ? 'Collapse all' : 'Expand all', { variant: 'ghost', size: 'xs' })}${widen}</span>`,
+        raw: true,
+        w: tagW,
+        ariaSort: sorted('name'),
+        ...pin,
+        c: tagCell,
+      },
+      {
+        h: sortButton(
+          Plural,
+          'count',
+          `${Plural} in the current results that a Tags filter on the row would match, subtags included`,
+        ),
+        raw: true,
+        w: countW,
+        end: true,
+        ariaSort: sorted('count'),
+        c: share,
+      },
+      ...(o.locations || []).map((key) =>
+        key === 'library'
+          ? {
+              h: sortButton(
+                'Library',
+                'library',
+                `${Plural} in the whole library, without the current filters`,
+              ),
+              raw: true,
+              w: libraryW,
+              end: true,
+              ariaSort: sorted('library'),
+              c: (r) => number(r, 'library', 'the library'),
+            }
+          : {
+              h: sortButton(TAG_COLUMN[key][0], key, TAG_COLUMN[key][2]),
+              raw: true,
+              w: placeW,
+              end: true,
+              ariaSort: sorted(key),
+              c: (r) => number(r, key, TAG_COLUMN[key][1]),
+            },
+      ),
+    ]
+    const width = cols.reduce((sum, c) => sum + c.w, 0)
+    return table(cols, rows, {
+      layout: 'fixed',
+      density: 'compact',
+      cls: 'g-tagtree',
+      label: `Tags of the matching ${plural}`,
+      style: `width:${width}px`,
+      row: (r) => ({
+        'data-summary':
+          r.kind === 'with' || r.kind === 'without' ? '' : undefined,
+        'data-child': r.depth ? '' : undefined,
+        style: r.depth ? `--ds-depth:${r.depth}` : undefined,
+      }),
+    })
+  }
 
   /* A toolbar button that switches the list to another view of its rows and
      back: an icon, the label, then how many the view holds (o.count).
@@ -1285,6 +1464,64 @@
     duration,
   }))
 
+  /* The tags of 96 albums, for tagTree: Ambient and Jazz are Tags filters
+     as Any and Post-Punk as Excluded. Electronic and Ambient are open. */
+  const TAG_COUNTS = [
+    { kind: 'with', count: 96, album: 92, artist: 65, library: 1204 },
+    { kind: 'without', count: 0, album: 4, artist: 31, library: 148 },
+    {
+      name: 'Electronic',
+      open: true,
+      subtags: 3,
+      count: 61,
+      album: 58,
+      artist: 37,
+      library: 512,
+    },
+    {
+      name: 'Ambient',
+      depth: 1,
+      open: true,
+      subtags: 1,
+      mode: 'any',
+      count: 58,
+      album: 55,
+      artist: 22,
+      library: 188,
+    },
+    { name: 'Drone', depth: 2, count: 9, album: 9, artist: 0, library: 31 },
+    { name: 'Techno', depth: 1, count: 12, album: 10, artist: 9, library: 140 },
+    { name: 'House', depth: 1, count: 4, album: 4, artist: 2, library: 97 },
+    {
+      name: 'Jazz',
+      open: false,
+      subtags: 2,
+      mode: 'any',
+      count: 41,
+      album: 38,
+      artist: 30,
+      library: 233,
+    },
+    {
+      name: 'Post-Punk',
+      mode: 'exclude',
+      count: 0,
+      album: 0,
+      artist: 0,
+      library: 76,
+    },
+    {
+      kind: 'outside',
+      name: 'Outside the hierarchy',
+      open: false,
+      subtags: 2,
+      count: 7,
+      album: 5,
+      artist: 3,
+      library: 61,
+    },
+  ]
+
   const PLAYLISTS = [
     {
       kind: 'playlist',
@@ -1946,6 +2183,12 @@
     PART_SLOT,
     partTitle,
     groupActions,
+    tagModes,
+    workArea,
+    sidePane,
+    tagTree,
+    scopeToggle,
+    tagsPanelButton,
     toolbarToggle,
     card,
     badgeCards,
@@ -1989,6 +2232,15 @@
     series,
     bucket,
     page,
-    data: { ALBUMS, ALBUM_TRACKS, TRACKS, ARTISTS, FILMS, VIDEOS, PLAYLISTS },
+    data: {
+      ALBUMS,
+      ALBUM_TRACKS,
+      TRACKS,
+      ARTISTS,
+      FILMS,
+      VIDEOS,
+      PLAYLISTS,
+      TAG_COUNTS,
+    },
   }
 })()
