@@ -12,6 +12,7 @@ type Observer = {
   ): Promise<{ rows: unknown[] }>
 }
 const optimistic = new WeakSet<Writer>()
+const lockedTransactions = new WeakSet<Writer>()
 const revisionRow = z.object({
   revision: z.string(),
   pid: z.number().int(),
@@ -46,11 +47,20 @@ async function acquire(tx: Writer, wait: boolean) {
 }
 
 export async function lockLibraryTrackWrites(tx: Writer) {
-  if (!optimistic.has(tx)) await acquire(tx, true)
+  if (!optimistic.has(tx) && !lockedTransactions.has(tx))
+    await acquire(tx, true)
+}
+
+export async function lockLibraryTrackWritesInTransaction(tx: Transaction) {
+  if (optimistic.has(tx)) return
+  await lockLibraryTrackWrites(tx)
+  // This transaction owns the lock until it ends. Plain writers may be
+  // autocommit connections, so only remember an explicit transaction handle.
+  lockedTransactions.add(tx)
 }
 
 export async function tryLockLibraryTrackWrites(tx: Writer) {
-  if (optimistic.has(tx)) return true
+  if (optimistic.has(tx) || lockedTransactions.has(tx)) return true
   return acquiredRow.parse((await acquire(tx, false)).rows[0]).acquired
 }
 

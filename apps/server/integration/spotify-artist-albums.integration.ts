@@ -11,6 +11,10 @@ import {
   ProviderResponseCaptureSchema,
 } from '@repo/schemas/provider-response'
 import { SPOTIFY_TRACK_SEARCH_TASK } from '@repo/schemas/spotify-track-search'
+import {
+  PlaybackCatalogResultSchema,
+  type PlaybackCatalogInput,
+} from '@repo/schemas/playback'
 import { env } from '@/env'
 import { logApiRequest, requestQueryLogger } from '@/lib/request-log'
 import { parseSpotifyArtistAlbumPage } from '@/lib/spotify-artist-albums'
@@ -936,6 +940,131 @@ it('returns a bounded busy response behind a catalog writer and retries both req
     info.mockRestore()
   }
 }, 12_000)
+
+it('saves a full playback queue and an overlapping observation with one lock acquisition each', async () => {
+  const { default: app } = await import('@/app')
+  const [trustedOrigin] = env.TRUSTED_ORIGINS
+  if (!trustedOrigin) throw new Error('The fixture requires a trusted origin.')
+  const items = Array.from(
+    { length: 50 },
+    (_, index): PlaybackCatalogInput['items'][number] => {
+      const suffix = String(index).padStart(2, '0')
+      return {
+        kind: 'track',
+        spotifyId: `contendedQueueTrack${suffix}`.padEnd(22, '0'),
+        title: `Contended queue track ${suffix}`,
+        artists: [],
+        album: {
+          spotifyId: `contendedQueueAlbum${suffix}`.padEnd(22, '0'),
+          title: `Contended queue album ${suffix}`,
+        },
+      }
+    },
+  )
+  const send = (body: PlaybackCatalogInput) => {
+    const input = new Request('http://localhost:4000/api/v1/playback/catalog', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: 'session=fixture',
+        origin: trustedOrigin,
+      },
+      body: JSON.stringify(body),
+    })
+    return logApiRequest(input, () => app.fetch(input))
+  }
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+  const requests: Promise<Response>[] = []
+  const batch: PlaybackCatalogInput = { operation: 'playback-queue', items }
+  const countQueueMedia = () =>
+    fixture.$count(
+      schema.mediaItem,
+      sql`${schema.mediaItem.title} like 'Contended queue %'`,
+    )
+  try {
+    await fixture.execute(sql`
+      create function wait_for_playback_queue_fixture() returns trigger language plpgsql as $$
+      begin
+        if new.title = 'Contended queue album 00' then
+          perform pg_advisory_xact_lock(6049651);
+        elsif not pg_try_advisory_xact_lock(6049652) then
+          raise check_violation using message = 'Playback queue rollback fixture';
+        end if;
+        return new;
+      end
+      $$;
+      create trigger wait_for_playback_queue_fixture before insert on media_item
+        for each row when (new.title in ('Contended queue album 00', 'Contended queue album 01'))
+        execute function wait_for_playback_queue_fixture()
+    `)
+    await fixture.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(6049652)`)
+      // The second album insert fails after the first track and album are saved.
+      expect((await send(batch)).status).toBe(500)
+      expect(await countQueueMedia()).toBe(0)
+    })
+    await fixture.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(6049651)`)
+      requests.push(send(batch))
+      await vi.waitFor(async () => {
+        const { rows } = await tx.execute(sql`
+          select exists (
+            select from pg_locks holder join pg_locks paused using (pid)
+            where holder.locktype = 'advisory' and holder.classid = 0
+              and holder.objid = 614106 and holder.granted
+              and paused.locktype = 'advisory' and paused.classid = 0
+              and paused.objid = 6049651 and not paused.granted
+              and pg_backend_pid() = any(pg_blocking_pids(paused.pid))
+          ) as waiting
+        `)
+        expect(rows).toEqual([{ waiting: true }])
+      })
+      requests.push(send({ operation: 'playback', items: items.slice(-1) }))
+      await vi.waitFor(async () => {
+        const { rows } = await tx.execute(sql`
+          select count(*)::int as waiting from pg_locks
+          where locktype = 'advisory' and classid = 0 and objid = 614106
+            and database = (select oid from pg_database where datname = current_database())
+            and not granted and cardinality(pg_blocking_pids(pid)) > 0
+        `)
+        expect(rows).toEqual([{ waiting: 1 }])
+      })
+    })
+    const responses = await Promise.all(requests)
+    expect(responses.map(({ status }) => status)).toEqual([200, 200])
+    const [queued, playing] = responses
+    if (!queued || !playing) throw new Error('Both requests must complete.')
+    const initial = await queued.json()
+    const batchResult = PlaybackCatalogResultSchema.parse(initial.data)
+    const playingResult = PlaybackCatalogResultSchema.parse(
+      (await playing.json()).data,
+    )
+    expect(batchResult.items.map(({ spotifyId }) => spotifyId)).toEqual(
+      items.map(({ spotifyId }) => spotifyId),
+    )
+    expect(playingResult.items[0]?.item).toEqual(batchResult.items.at(-1)?.item)
+    expect(playingResult.items[0]?.album).toEqual(
+      batchResult.items.at(-1)?.album,
+    )
+    const replay = await send(batch)
+    expect(replay.status).toBe(200)
+    expect(await replay.json()).toEqual(initial)
+    expect(await countQueueMedia()).toBe(100)
+    expect(
+      info.mock.calls
+        .map(([line]) => JSON.parse(line))
+        .filter(({ event }) => event === 'api.request')
+        .map(({ phases }) => phases.catalogWriteLock.drizzleStatementCount),
+    ).toEqual([1, 1, 1, 1])
+  } finally {
+    await Promise.allSettled(requests)
+    await fixture.execute(sql`
+      drop trigger if exists wait_for_playback_queue_fixture on media_item;
+      drop function if exists wait_for_playback_queue_fixture()
+    `)
+    info.mockRestore()
+  }
+}, 25_000)
 
 it('writes a new and repeated 20-entry artist release page in bounded database work', async () => {
   const sourceId = 'artist-page-writer'

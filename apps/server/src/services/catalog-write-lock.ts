@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { ServerError } from '@/lib/error'
-import { lockLibraryTrackWrites } from './album-library-tracks'
+import { lockLibraryTrackWritesInTransaction } from './library-write-coordination'
 import { lockTagWrites, type TagDatabase } from './tag-state'
 
 const LockTimeoutSchema = z.object({ code: z.literal('55P03') })
@@ -14,7 +14,7 @@ export async function lockInteractiveCatalogWrites(
   await tx.execute(sql`set local lock_timeout = '5s'`)
   try {
     if (tags) await lockTagWrites(tx)
-    await lockLibraryTrackWrites(tx)
+    await lockLibraryTrackWritesInTransaction(tx)
   } catch (error) {
     if (
       !LockTimeoutSchema.safeParse(error).success &&
