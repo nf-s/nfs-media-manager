@@ -219,6 +219,12 @@ async function loadTrackItems(
   const albumId = includeObservedRelease
     ? sql`coalesce(lt.album_media_item_id, ${observedTrackRelease()})`
     : sql`lt.album_media_item_id`
+  // Probe only the albums of this track's release entries. A correlated join
+  // can start from the beginning of the album index for each returned track.
+  const libraryAlbum = sql`exists (
+    select 1 from track entry where entry.track_media_item_id = mi.id
+      and (select release.in_library from media_item release where release.id = entry.album_media_item_id)
+  )`
   const rows = TrackRowsSchema.parse(
     (
       await reader.execute(sql`
@@ -237,7 +243,7 @@ async function loadTrackItems(
             where mt.media_item_id = lt.album_media_item_id
               and t.media_type = 'album' and not t.hidden), '{}') as album_tags,
           ${trackPlaylistsExpression(sql`mi.id`)} as playlists,
-          ${trackSourcesExpression(sql`mi.id`, sql`mi.metadata`)} as sources,
+          ${trackSourcesExpression(sql`mi.id`, sql`mi.metadata`, false, libraryAlbum)} as sources,
           coalesce(lt.duration_sec, ${albumTrackDurationExpression(sql`lt.media_item_id`, sql`lt.album_media_item_id`)}) as duration_sec,
           ${verifiedTrackNumber('bpm', sql`lt.media_item_id`)} as bpm,
           ${verifiedTrackKey(sql`lt.media_item_id`)} as musical_key,

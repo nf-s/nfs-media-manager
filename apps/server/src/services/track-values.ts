@@ -216,7 +216,12 @@ export function trackPlaylistsExpression(id: SQL) {
 }
 
 /** Current library membership, independent of a recording's listening matches. */
-export function trackSourcesExpression(id: SQL, metadata: SQL, labels = false) {
+export function trackSourcesExpression(
+  id: SQL,
+  metadata: SQL,
+  labels = false,
+  libraryAlbum = belongsToLibraryAlbum(id),
+) {
   return sql`coalesce((select jsonb_agg(s.value order by s.value) from (
     select distinct case p.source
       when 'spotify' then ${labels ? trackSourceLabels.spotify : 'spotify'}::text
@@ -226,7 +231,7 @@ export function trackSourcesExpression(id: SQL, metadata: SQL, labels = false) {
     where pi.media_item_id = ${id} and p.source in ('spotify', 'spotify-liked')
     union
     select ${labels ? trackSourceLabels.album : 'album'}::text
-    where ${belongsToLibraryAlbum(id)}
+    where ${libraryAlbum}
     union
     select ${labels ? trackSourceLabels.lastfm : 'lastfm'}::text
     where exists (select 1 from lastfm_track_source s where s.track_media_item_id = ${id})

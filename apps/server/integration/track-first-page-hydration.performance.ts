@@ -3,6 +3,7 @@ import { BrowsePageSliceSchema } from '@repo/schemas/browse'
 import { TrackListItemSchema } from '@repo/schemas/tracks'
 import { sql } from 'drizzle-orm'
 import { beforeAll, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import { createResponseSchema } from '@/lib/openapi'
 import {
   createTrackPerformanceFixture,
@@ -11,6 +12,28 @@ import {
 
 const { pool, database, logQuery } = createTrackPerformanceFixture()
 const headers = { cookie: 'session=fixture' }
+
+const planNode = z.object({
+  'Relation Name': z.string().optional(),
+  Alias: z.string().optional(),
+  'Actual Rows': z.number(),
+  'Actual Loops': z.number(),
+  'Rows Removed by Filter': z.number().default(0),
+  Plans: z.array(z.unknown()).default([]),
+})
+
+function albumSourceRows(plan: unknown): number {
+  const node = planNode.parse(plan)
+  const visited =
+    node['Relation Name'] === 'media_item' && node.Alias === 'release'
+      ? (node['Actual Rows'] + node['Rows Removed by Filter']) *
+        node['Actual Loops']
+      : 0
+  return node.Plans.reduce<number>(
+    (sum, child) => sum + albumSourceRows(child),
+    visited,
+  )
+}
 
 vi.mock('@/lib/db', () => ({
   get db() {
@@ -58,6 +81,10 @@ beforeAll(async () => {
       case when n <= 20000 then 'track-' || n else 'shadow-' || (n - 20000) end,
       'Fixture release entry ' || n, 1 + (n - 1) / 1000, 180
     from generate_series(1, 120000) n;
+    update media_item set in_library = false where id = 'album-1000';
+    insert into track (id, album_media_item_id, track_media_item_id, title, position)
+    values ('release-entry-alternate', 'album-999', 'track-20000', 'Fixture alternate release entry', 121);
+    update track set album_media_item_id = 'album-1000', position = 122 where id = 'release-entry-19997';
     insert into provider_reference (id, media_item_id, provider, reference_type, external_id)
     select 'ref-' || n || '-' || provider, case when n <= 20000 then 'track-' || n
       else 'shadow-' || (n - 20000) end, provider, 'track', n::text
@@ -152,12 +179,15 @@ it.each([
       ExplainSchema.parse(rows)[0]['QUERY PLAN'][0]
     const blocks = plan['Shared Hit Blocks'] + plan['Shared Read Blocks']
     const temp = plan['Temp Read Blocks'] + plan['Temp Written Blocks']
+    const releaseRows = albumSourceRows(plan)
     const budget = 75_000
     process.stdout.write(
-      `${sortBy} hydration: ${blocks}/${budget} shared blocks, ${temp} temp blocks, ${elapsed.toFixed(1)} ms\n`,
+      `${sortBy} hydration: ${blocks}/${budget} shared blocks, ${temp} temp blocks, ${releaseRows} album source rows, ${elapsed.toFixed(1)} ms\n`,
     )
     expect(blocks).toBeLessThanOrEqual(budget)
     expect(temp).toBe(0)
+    expect(releaseRows).toBeGreaterThan(0)
+    expect(releaseRows).toBeLessThanOrEqual(125)
 
     const { creditedArtists } = await import('@/services/tracks')
     const [baseline] = (
@@ -181,6 +211,7 @@ it.each([
       artists: credits.map(({ name }) => name),
       scrobbles: grouped ? 321 : 1000,
       artistTags: expect.arrayContaining(['Fixture genre 1']),
+      sources: expect.arrayContaining(['album']),
     })
     if (grouped) {
       expect(page.items[0]?.recordingGroup).toEqual({ versionCount: 2 })
@@ -203,6 +234,7 @@ it.each([
         Array.from({ length: 100 }, (_, index) => `track-${20_000 - index}`),
       )
       expect(page.items[2]).toMatchObject({ artistCredits: [], artists: [] })
+      expect(page.items[3]?.sources).not.toContain('album')
       expect(page.items[0]?.recordingGroup).toBeUndefined()
     }
   },
