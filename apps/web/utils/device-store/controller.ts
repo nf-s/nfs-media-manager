@@ -3,6 +3,16 @@ import type { StoreError } from './protocol'
 import type { DeviceAnswer, DeviceSeam } from './seam'
 import type { DeviceStoreStatus, FillFigures } from './status'
 
+/** The local copy cannot calculate Ratings reference scores or totals. */
+function isRatingsBrowseRead(path: string) {
+  const [target = ''] = path.split('#', 1)
+  const [pathname = '', query] = target.split('?', 2)
+  return (
+    /^\/api\/v1\/(albums|films)(?:\/browse-(page|count))?\/?$/.test(pathname) &&
+    Boolean(new URLSearchParams(query).get('ratings'))
+  )
+}
+
 /** How often a visible tab syncs (DEVICE-43). */
 export const SYNC_INTERVAL_MS = 60_000
 /** A device read slower than this goes to the API. */
@@ -431,7 +441,8 @@ export function createDeviceController(
   return {
     async read(path, signal): Promise<DeviceAnswer> {
       // Other reads go to the API at once, without waiting for the copy to open.
-      if (stopped || !mayBeLibraryRead(path)) return undefined
+      if (stopped || !mayBeLibraryRead(path) || isRatingsBrowseRead(path))
+        return undefined
       if (signal?.aborted) throw signal.reason
       await abortable(gate.promise, signal)
       const current = host

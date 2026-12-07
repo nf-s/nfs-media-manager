@@ -2,6 +2,14 @@ import { z } from 'zod'
 
 export const slowBrowseResultMs = 1_000
 export const slowBrowseDocumentMs = 2_500
+export function supportsBrowseResultPhases(screen: string, action: string) {
+  return (
+    (screen === 'tracks' && action === 'change') ||
+    (screen === 'albums' && action === 'detail') ||
+    ((screen === 'film-ratings' || screen === 'album-ratings') &&
+      (action === 'open' || action === 'change'))
+  )
+}
 const durationMs = z.number().int().min(0).max(300_000)
 const rowPhases = { commitMs: durationMs, paintMs: durationMs }
 const resultPhases = z.discriminatedUnion('source', [
@@ -47,11 +55,8 @@ export const BrowserBrowseTimingSchema = z
       if (!phases) return true
       const requestMs =
         phases.source === 'request' ? phases.waitMs + phases.loadMs : 0
-      const supported =
-        (screen === 'tracks' && action === 'change') ||
-        (screen === 'albums' && action === 'detail')
       return (
-        supported &&
+        supportsBrowseResultPhases(screen, action) &&
         outcome === 'rows' &&
         durationMs >= slowBrowseResultMs &&
         requestMs + phases.commitMs + phases.paintMs === durationMs
@@ -59,7 +64,7 @@ export const BrowserBrowseTimingSchema = z
     },
     {
       path: ['phases'],
-      message: 'Phases must account for a slow Tracks change or Album detail',
+      message: 'Phases must account for a supported slow Browse interaction',
     },
   )
   .refine(

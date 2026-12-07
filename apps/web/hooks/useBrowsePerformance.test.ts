@@ -79,6 +79,22 @@ test('records a new viewport page only when scrolling waits for results', () => 
   })
 })
 
+test('returning to Ranking excludes time spent changing filters in a report', () => {
+  const tracker = new BrowsePerformanceTracker()
+  const report = { ...initial, active: false }
+  assert.equal(tracker.observe(report, 100, 0), undefined)
+  const filtered = { ...report, identity: 'new filter' }
+  assert.equal(tracker.observe(filtered, 200), undefined)
+  const ranking = { ...filtered, active: true, enabled: true }
+  assert.equal(tracker.observe(ranking, 41_200), undefined)
+  const result = tracker.observe({ ...ranking, outcome: 'rows' }, 41_668)
+  assert.ok(result)
+  assert.deepEqual(tracker.finish(result, 41_685), {
+    action: 'open',
+    durationMs: 485,
+  })
+})
+
 test('drops hidden and expired measurements', () => {
   const tracker = new BrowsePerformanceTracker()
   const view = { ...initial, enabled: true }

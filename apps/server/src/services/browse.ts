@@ -180,6 +180,11 @@ export const notAlbumEdition = sql`not exists (select 1 from ${album} edition
       where edition.media_item_id = ${mediaItem.id}
         and edition.edition_of_id is not null)`
 
+/** Cohort reads visit the whole scope. The non-null album key can be hashed once. */
+export const notRatingAlbumEdition = sql`${mediaItem.id} not in (
+  select media_item_id from ${album} where edition_of_id is not null
+)`
+
 /**
  * PL-02: Browse of the library at the In library scope can list `id`: the
  * scope's membership test and, for Tracks, the library track row Browse joins
@@ -1546,6 +1551,7 @@ function browseScopeConditions(
   mediaType: MediaType,
   query: BrowseQuery,
   scope: CatalogScopeQuery = query,
+  excludeAlbumEditions = notAlbumEdition,
 ) {
   const conditions = [
     eq(mediaItem.mediaType, mediaType),
@@ -1565,7 +1571,7 @@ function browseScopeConditions(
     (!('editions' in query) || query.editions !== 'true') &&
     !query.filters.some((filter) => filter.field === 'edition')
   )
-    conditions.push(notAlbumEdition)
+    conditions.push(excludeAlbumEditions)
   return conditions
 }
 
@@ -2358,15 +2364,20 @@ export async function ratingsBrowseExpressions(
       data: { issues: parsed.error.issues },
     })
   const query = parsed.data
-  const reference = sql.join(
-    browseScopeConditions(library, query, { libraryScope: query.libraryScope }),
-    sql` and `,
-  )
   const filtered =
     unfilteredBrowseQuery(query) ||
     query.tag ||
     query.discoverySources ||
     ('sourceKind' in query && query.sourceKind)
+  const reference = sql.join(
+    browseScopeConditions(
+      library,
+      query,
+      { libraryScope: query.libraryScope },
+      sort || filtered ? notAlbumEdition : notRatingAlbumEdition,
+    ),
+    sql` and `,
+  )
   if (scopeOnly || (!sort && !filtered))
     return { reference, join: sql``, matches: sql`true`, sort: sql`null` }
 

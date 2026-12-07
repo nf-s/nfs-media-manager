@@ -824,7 +824,7 @@ test('sign-out succeeds without OPFS when there is no known copy or pending remo
   assert.equal(await clearDeviceStore(), true)
 })
 
-test('reads that are not library reads go to the API at page start without waiting for the copy', async (t) => {
+test('API-only reads go to the API at page start without waiting for the copy', async (t) => {
   const calls = mockApi(t)
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
   const host = fakeHost({
@@ -848,6 +848,10 @@ test('reads that are not library reads go to the API at page start without waiti
     '/api/v1/providers/overview',
     '/api/v1/ai/status',
     '/api/v1/spotify/status',
+    '/api/v1/albums/browse-page?ratings=%7B%7D&page=1',
+    '/api/v1/albums/browse-count?ratings=%7B%7D',
+    '/api/v1/films/browse-page/?ratings=%7B%7D&page=1',
+    '/api/v1/films/browse-count?ratings=%7B%7D',
   ]
   const answers = paths.map((path) => fetchApiData('', path, z.unknown()))
   const library = fetchApiData('', countPath, CountSchema)
@@ -859,7 +863,7 @@ test('reads that are not library reads go to the API at page start without waiti
   await Promise.all(answers)
   t.mock.timers.tick(START_WAIT_MS)
   await library
-  assert.equal(calls.length, 5)
+  assert.equal(calls.length, paths.length + 1)
   assert.deepEqual(host.reads, [])
 })
 

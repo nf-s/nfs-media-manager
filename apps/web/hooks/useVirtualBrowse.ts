@@ -42,6 +42,7 @@ type VirtualBrowseOptions = {
   params: URLSearchParams
   enabled: boolean
   performanceScreen?: BrowsePerformanceScreen
+  performanceActive?: boolean
   columns: number
   rowHeight: number
   scrollTop: number
@@ -178,6 +179,7 @@ function useBrowsePages<Item extends z.ZodTypeAny>(
     params,
     enabled,
     performanceScreen,
+    performanceActive,
     columns,
     rowHeight,
     scrollTop,
@@ -230,6 +232,7 @@ function useBrowsePages<Item extends z.ZodTypeAny>(
     loadPage,
     enabled,
     performanceScreen,
+    performanceActive,
     columns,
     rowHeight,
     scrollTop,
@@ -321,6 +324,7 @@ export type VirtualPageOptions<Page extends VirtualPageData> = {
   loadPage: (page: number, size: number, signal: AbortSignal) => Promise<Page>
   enabled?: boolean
   performanceScreen?: BrowsePerformanceScreen
+  performanceActive?: boolean
   prioritizeVisible?: boolean
   viewportEnabled?: boolean
   totalCount?: number
@@ -336,6 +340,7 @@ export function useVirtualPages<Page extends VirtualPageData>({
   loadPage,
   enabled = true,
   performanceScreen,
+  performanceActive,
   prioritizeVisible = false,
   viewportEnabled = true,
   refetchInterval,
@@ -484,6 +489,7 @@ export function useVirtualPages<Page extends VirtualPageData>({
   })
   const visibleSlot = slots[window.firstVisibleIndex - window.start]
   useBrowsePerformance(performanceScreen, {
+    active: performanceActive,
     identity: performanceScreen ? hashKey(queryKey) : '',
     enabled,
     page: visiblePage,

@@ -9,6 +9,7 @@ import { AlbumListItemSchema, FilmListItemSchema } from '@repo/schemas/media'
 import { BrowseSelectionResultSchema } from '@repo/schemas/browse-selection'
 import { RatingsSourcesPageSchema } from '@repo/schemas/ratings-explorer'
 import { normalizeTagName } from '@repo/schemas/tags'
+import { BrowserBrowseTimingSchema } from '@repo/schemas/performance'
 import { applyFieldFilter, urlFilters } from './preview'
 
 const slice = z.object({
@@ -73,6 +74,71 @@ async function openRanking(page: Page, library: Library) {
   await expect(rankRows(page, library).first()).toBeVisible()
   return slice.parse(await response.json()).data.items
 }
+
+test('a filter in Sources does not start the next Ranking timer or wait for its count', async ({
+  page,
+}) => {
+  const samples: z.infer<typeof BrowserBrowseTimingSchema>[] = []
+  await page.route('**/api/v1/performance/browse', async (route) => {
+    const result = BrowserBrowseTimingSchema.safeParse(
+      route.request().postDataJSON(),
+    )
+    if (result.success && result.data.screen === 'film-ratings')
+      samples.push(result.data)
+    await route.fulfill({ status: 204 })
+  })
+  await openRanking(page, 'films')
+  await expect.poll(() => samples.length).toBeGreaterThan(0)
+  const modes = reportModes(page)
+  const [before] = await Promise.all([
+    reportRead(page, 'sources'),
+    modes.getByRole('button', { name: 'Sources', exact: true }).click(),
+  ])
+  const histogram = summary
+    .parse(await before.json())
+    .data.histograms.find(({ dimension }) => dimension === 'score')
+  if (!histogram) throw new Error('Expected the fixture score distribution')
+  const index = histogram.bins.findIndex(({ count }) => count > 0)
+  expect(index).toBeGreaterThanOrEqual(0)
+  await Promise.all([
+    reportRead(page, 'sources'),
+    page
+      .getByRole('group', { name: 'Score distribution', exact: true })
+      .getByRole('button')
+      .nth(index)
+      .click(),
+  ])
+  const previous = samples.length
+  let finishCount = () => {}
+  const heldCount = new Promise<void>((resolve) => {
+    finishCount = resolve
+  })
+  await page.route('**/api/v1/films/browse-count?*', async (route) => {
+    await heldCount
+    return route.continue()
+  })
+  // Exercise the slow-result phases without delaying the exact-count gate.
+  await page.route('**/api/v1/films/browse-page?*', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    return route.continue()
+  })
+  try {
+    const [response] = await Promise.all([
+      rankedRead(page, 'films'),
+      modes.getByRole('button', { name: 'Ranking', exact: true }).click(),
+    ])
+    expect(response.ok()).toBe(true)
+    await expect(rankRows(page, 'films').first()).toBeVisible()
+    await expect.poll(() => samples.length).toBe(previous + 1)
+    expect(samples.at(-1)).toMatchObject({
+      action: 'open',
+      outcome: 'rows',
+      phases: { source: 'request' },
+    })
+  } finally {
+    finishCount()
+  }
+})
 
 for (const library of ['albums', 'films'] satisfies Library[]) {
   const singular = library === 'albums' ? 'Album' : 'Film'

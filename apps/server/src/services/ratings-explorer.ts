@@ -20,6 +20,7 @@ import { artistTagsForItems } from './music-tags'
 import {
   listBrowseFields,
   matchesValue,
+  notRatingAlbumEdition,
   ratingsBrowseExpressions,
 } from './browse'
 import {
@@ -161,10 +162,7 @@ function cohort(
       sql`media_item.media_type = ${request.library} and media_item.in_library
       and media_item.metadata->>'legacyHidden' is distinct from 'true'
       ${
-        request.library === 'album'
-          ? sql`and media_item.id not in (
-        select media_item_id from album where edition_of_id is not null)`
-          : sql``
+        request.library === 'album' ? sql`and ${notRatingAlbumEdition}` : sql``
       }`
     }`
 }
@@ -590,11 +588,15 @@ export async function ratingsBrowseResults(
           ${cap === undefined ? sql`` : sql`order by ${order} limit ${cap}`}
         ) capped where id in (select id from media_item where in_library)) as "memberTotal"`
       : sql``
-  const result = await db.execute(sql`${ctes}
+  const statement = sql`${ctes}
     select ${rankingTotals()},
       coalesce((select jsonb_agg(id order by ${order}) from page), '[]'::jsonb) as ids
       ${positionsProjection(options)}
-      ${memberTotal}`)
+      ${memberTotal}`
+  const result =
+    options.limit === 0
+      ? await executeRatingsRead(statement)
+      : await db.execute(statement)
   return rankingReadSchema
     .omit({ rows: true })
     .extend({
@@ -629,7 +631,17 @@ export async function readRatingsBrowsePage(
     sql`(select count(*) > ${limit} from page_window) as "hasMore"`,
     false,
   )
-  const result = await db.transaction(
+  const result = await executeRatingsRead(statement)
+  return z
+    .object({
+      rows: z.array(ratingsBrowsePageRowSchema),
+      hasMore: z.boolean(),
+    })
+    .parse(result.rows[0])
+}
+
+function executeRatingsRead(statement: SQL) {
+  return db.transaction(
     async (tx) => {
       // Compiling the provider predicates can take longer than the ranking.
       // Percentile windows also spill at 4 MB on the dense film fixture.
@@ -640,12 +652,6 @@ export async function readRatingsBrowsePage(
     },
     { accessMode: 'read only' },
   )
-  return z
-    .object({
-      rows: z.array(ratingsBrowsePageRowSchema),
-      hasMore: z.boolean(),
-    })
-    .parse(result.rows[0])
 }
 
 function positionsProjection(options: RatingPageOptions) {

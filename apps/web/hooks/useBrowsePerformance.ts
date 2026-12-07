@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef } from 'react'
 import {
   slowBrowseDocumentMs,
   slowBrowseResultMs,
+  supportsBrowseResultPhases,
   type BrowserBrowseTiming,
 } from '@repo/schemas/performance'
 
@@ -62,6 +63,8 @@ type View = {
   page: number
   scrollTop: number
   outcome?: Outcome
+  /** False while a different report owns the result surface. */
+  active?: boolean
 }
 
 type Measurement = {
@@ -182,13 +185,19 @@ export class BrowsePerformanceTracker {
   observe(view: View, now: number, documentStart?: number) {
     const previous = this.previous
     this.previous = view
+    if (view.active === false) {
+      this.discard()
+      return undefined
+    }
     if (this.kind === 'detail') {
       if (!view.enabled) this.discard()
       else if (!previous || previous.identity !== view.identity)
         this.pending = { action: 'detail', startedAt: now }
       return view.outcome ? this.pending : undefined
     }
-    if (!previous) {
+    if (previous?.active === false) {
+      this.pending = { action: 'open', startedAt: now }
+    } else if (!previous) {
       this.pending =
         documentStart === undefined
           ? { action: 'open', startedAt: now }
@@ -238,6 +247,7 @@ export function useBrowsePerformance(
     scrollTop,
     outcome,
     pageTiming,
+    active: isActive,
   }: View & {
     pageTiming?: BrowsePageTiming
   },
@@ -279,7 +289,7 @@ export function useBrowsePerformance(
     const { tracker } = active.current
     const committedAt = performance.now()
     const measurement = tracker.observe(
-      { identity, enabled, page, scrollTop, outcome },
+      { identity, enabled, page, scrollTop, outcome, active: isActive },
       committedAt,
       documentStart,
     )
@@ -287,7 +297,17 @@ export function useBrowsePerformance(
       ? { measurement, committedAt, pageTiming }
       : undefined
     if (document.visibilityState !== 'visible') tracker.discard()
-  }, [screen, identity, enabled, page, scrollTop, outcome, pageTiming, kind])
+  }, [
+    screen,
+    identity,
+    enabled,
+    page,
+    scrollTop,
+    outcome,
+    pageTiming,
+    kind,
+    isActive,
+  ])
 
   useLayoutEffect(() => {
     const settled = committed.current
@@ -301,11 +321,9 @@ export function useBrowsePerformance(
       afterPaint = requestAnimationFrame(() => {
         const sample = current.finish(settled.measurement, performance.now())
         if (!sample || document.visibilityState !== 'visible') return
-        const hasResultPhases =
-          (screen === 'tracks' && sample.action === 'change') ||
-          (screen === 'albums' && sample.action === 'detail')
         const phases =
-          hasResultPhases && outcome === 'rows'
+          supportsBrowseResultPhases(screen, sample.action) &&
+          outcome === 'rows'
             ? browseResultPhases(settled, sample.durationMs)
             : undefined
         const documentPhases =
@@ -334,5 +352,5 @@ export function useBrowsePerformance(
       cancelAnimationFrame(beforePaint)
       if (afterPaint !== undefined) cancelAnimationFrame(afterPaint)
     }
-  }, [screen, identity, enabled, page, outcome, kind])
+  }, [screen, identity, enabled, page, outcome, kind, isActive])
 }

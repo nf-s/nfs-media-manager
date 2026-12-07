@@ -997,6 +997,7 @@ function MediaBrowse({
     identity: queryKey,
     params,
     enabled: ready && ranked,
+    performanceActive: ranked,
     columns: view === 'grid' ? gridColumns : 1,
     rowHeight,
     scrollTop,
