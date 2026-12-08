@@ -1676,7 +1676,7 @@ describe('Spotify playlist imports', () => {
     expect(third.job?.jobId).not.toBe(first.job?.jobId)
   })
 
-  it('imports a selected public followed playlist after its exact source job, preserving repeat dates and identity', async () => {
+  it('imports a public followed playlist through Groundsocial by default, preserving repeat dates and identity', async () => {
     playlists[2] = { ...playlists[2], public: true, items: { total: 3 } }
     const privateId = spotifyId('privateshared')
     playlists.push({
@@ -1705,21 +1705,14 @@ describe('Spotify playlist imports', () => {
     if (!id) throw new Error('Missing followed playlist identity')
     const source = await publicPlaylistSource(databaseClient, id, USER_ID)
     const provider = 'groundsocial'
-    await choosePlaylistProvider(source, provider, true)
+    expect(source.choiceAt).toBeUndefined()
     await databaseClient.insert(schema.providerSecret).values({
       id: 'public-source-configured',
       provider,
       key: 'apiKey',
       encryptedValue: 'offline-fixture',
     })
-    const readJobId = randomUUID()
-    await databaseClient.insert(schema.scrapeJob).values({
-      id: readJobId,
-      provider,
-      requestedByUserId: USER_ID,
-      scope: {},
-      options: { task: SPOTIFY_LISTING_TASK, playlistId: id },
-    })
+    expect(await tasks(SPOTIFY_LISTING_TASK)).toEqual([])
     request.mockClear()
     const chosenPlaylists = {
       playlists: [
@@ -1733,6 +1726,16 @@ describe('Spotify playlist imports', () => {
     expect(
       await queueSpotifyPlaylistImports(chosenPlaylists, USER_ID),
     ).toMatchObject({ queued: 1, skipped: 1 })
+    const listingJobs = await tasks(SPOTIFY_LISTING_TASK)
+    expect(listingJobs).toHaveLength(1)
+    const [readJob] = listingJobs
+    if (!readJob) throw new Error('Missing Groundsocial listing job')
+    expect(readJob).toMatchObject({
+      provider,
+      status: 'queued',
+      options: { playlistId: id },
+    })
+    const readJobId = readJob.id
     const [importJob] = await tasks(SPOTIFY_PLAYLIST_IMPORT_TASK)
     expect(importJob).toMatchObject({
       provider: LIBRARY_JOB_PROVIDER,
@@ -1943,7 +1946,15 @@ describe('Spotify playlist imports', () => {
       )[0],
     ).toMatchObject({ spotifyEditable: true, syncSchedule: 'daily' })
 
-    // Sync now reads the playlist again before importing, even with a recent listing.
+    // Sync now respects the new source choice when a fresh snapshot is required.
+    const selected = 'social-fetch'
+    await databaseClient.insert(schema.providerSecret).values({
+      id: 'alternate-public-source-configured',
+      provider: selected,
+      key: 'apiKey',
+      encryptedValue: 'offline-fixture',
+    })
+    await choosePlaylistProvider(source, selected, true)
     await databaseClient
       .update(schema.playlist)
       .set({ spotifyEditable: false })
@@ -1954,13 +1965,17 @@ describe('Spotify playlist imports', () => {
     const reads = await tasks(SPOTIFY_LISTING_TASK)
     expect(reads).toHaveLength(2)
     const reread = reads.find((row) => row.id !== readJobId)
-    expect(reread).toMatchObject({ provider, status: 'queued' })
+    expect(reread).toMatchObject({ provider: selected, status: 'queued' })
     expect(
       (await tasks(SPOTIFY_PLAYLIST_IMPORT_TASK)).find(
         (row) => row.status === 'queued',
       )?.options,
     ).toMatchObject({
-      publicSnapshot: { provider, playlistId: id, jobId: reread?.id },
+      publicSnapshot: {
+        provider: selected,
+        playlistId: id,
+        jobId: reread?.id,
+      },
     })
 
     // A playlist the account imports keeps its account sync: no paid read.

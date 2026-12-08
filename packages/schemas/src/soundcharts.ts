@@ -9,6 +9,7 @@ import { TrackListItemSchema } from './tracks'
 export const SOUNDCHARTS_PLACEMENTS_TASK = 'soundcharts-placements'
 export const SOUNDCHARTS_SNAPSHOT_TASK = 'soundcharts-playlist-snapshot'
 export const SPOTIFY_LISTING_TASK = 'public-spotify-playlist'
+export const DEFAULT_PUBLIC_SPOTIFY_PLAYLIST_PROVIDER = 'groundsocial'
 export const SpotifyListingProviderSchema = z.enum([
   'social-fetch',
   'groundsocial',

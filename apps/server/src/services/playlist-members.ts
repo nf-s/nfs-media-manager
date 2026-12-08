@@ -1,4 +1,5 @@
 import { sql, type SQL } from 'drizzle-orm'
+import { DEFAULT_PUBLIC_SPOTIFY_PLAYLIST_PROVIDER } from '@repo/schemas/soundcharts'
 import { activeSimilarMatchDecision } from './similar-match-decisions'
 import { soundchartsPlaylistTrackId } from './soundcharts-playlist-track-identity'
 
@@ -38,7 +39,7 @@ export function latestPublicPlaylistSnapshot(
     where ${eligible} and target_kind = 'playlist' and target_id = ${playlistId}
       and provider in ('soundcharts','social-fetch','groundsocial') and operation = 'playlist-contents'
       and relationship_role = 'playlist_snapshot' and details->'complete' = 'true'::jsonb
-    order by ${choiceId ? sql`(provider = coalesce((select preference.provider from catalog_observation preference where preference.id=${choiceId}), 'social-fetch')) desc,` : sql``} observed_at desc, job_id desc, id desc
+    order by ${choiceId ? sql`(provider = coalesce((select preference.provider from catalog_observation preference where preference.id=${choiceId} and preference.details->'explicit' is distinct from 'false'::jsonb), ${DEFAULT_PUBLIC_SPOTIFY_PLAYLIST_PROVIDER})) desc,` : sql``} observed_at desc, job_id desc, id desc
     limit 1
   `
 }

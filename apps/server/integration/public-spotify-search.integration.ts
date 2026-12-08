@@ -16,6 +16,12 @@ import app from '@/app'
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
 import { processQueuedJobs } from '@/services/jobs'
+import { latestPublicPlaylistSnapshot } from '@/services/playlist-members'
+import {
+  choosePlaylistProvider,
+  playlistChoiceId,
+  publicPlaylistSource,
+} from '@/services/public-playlist-source'
 
 const database = 'public_spotify_search_' + randomUUID().replaceAll('-', '')
 const connection = {
@@ -219,6 +225,32 @@ it('searches only the selected provider and registers only an explicitly opened 
     snapshot: null,
   })
   expect(searched).toEqual(['https://api.groundsocial.dev'])
+  const choiceId = playlistChoiceId(owner, opened.playlistId)
+  expect(
+    await fixture
+      .select()
+      .from(schema.catalogObservation)
+      .where(eq(schema.catalogObservation.id, choiceId)),
+  ).toHaveLength(0)
+  // Before the new default, an explicit choice and a default read stored the same row.
+  await fixture.insert(schema.catalogObservation).values({
+    id: choiceId,
+    targetKind: 'playlist-reader',
+    targetId: opened.playlistId,
+    operation: 'playlist-listing-choice',
+    provider: 'social-fetch',
+  })
+  expect(
+    await ok(
+      request('/soundcharts/playlists/' + opened.playlistId + '/snapshot'),
+      SoundchartsPlaylistSchema,
+    ),
+  ).toMatchObject({ selectedProvider: 'social-fetch' })
+  await choosePlaylistProvider(
+    await publicPlaylistSource(fixture, opened.playlistId, owner),
+    'groundsocial',
+    true,
+  )
 
   const social = await ok(
     request(searchPath, { provider: 'social-fetch', query }),
@@ -439,7 +471,7 @@ it('opens Spotify results across Soundcharts pages and resolves pasted links wit
     SoundchartsPlaylistSchema,
   )
   expect(discovered).toMatchObject({
-    selectedProvider: 'social-fetch',
+    selectedProvider: 'groundsocial',
     source: {
       name: hit.name,
       sourceUrl: spotifyUrl(spotifyPlaylistId),
@@ -529,6 +561,22 @@ it('opens Spotify results across Soundcharts pages and resolves pasted links wit
     SoundchartsPlaylistSchema,
   )
   if (!reading.job) throw new Error('Expected a pending playlist read.')
+  const [choice] = await fixture
+    .select({
+      provider: schema.catalogObservation.provider,
+      details: schema.catalogObservation.details,
+    })
+    .from(schema.catalogObservation)
+    .where(
+      eq(
+        schema.catalogObservation.id,
+        playlistChoiceId(owner, native.playlistId),
+      ),
+    )
+  expect(choice).toEqual({
+    provider: 'groundsocial',
+    details: { explicit: false },
+  })
   await processQueuedJobs()
   await processQueuedJobs()
   expect(
@@ -560,4 +608,59 @@ it('opens Spotify results across Soundcharts pages and resolves pasted links wit
     'lookup',
     'groundsocial native playlist',
   ])
+})
+
+it('prefers the default cached snapshot for an unchosen reader and preserves legacy and explicit choices', async () => {
+  const playlistId = 'fixture-cached-playlist'
+  const choiceId = playlistChoiceId(owner, playlistId)
+  const candidates = [
+    {
+      provider: 'groundsocial',
+      version: 'ground-cache',
+      total: 11,
+      observedAt: new Date('2026-01-01T12:00:00Z'),
+    },
+    {
+      provider: 'social-fetch',
+      version: 'social-cache',
+      total: 22,
+      observedAt: new Date('2026-01-02T12:00:00Z'),
+    },
+  ]
+  await fixture.insert(schema.catalogObservation).values(
+    candidates.map(({ provider, version, total, observedAt }) => ({
+      id: version,
+      targetKind: 'playlist',
+      targetId: playlistId,
+      provider,
+      operation: 'playlist-contents',
+      relationshipRole: 'playlist_snapshot',
+      observedAt,
+      details: { version, total, complete: true },
+    })),
+  )
+  const read = () =>
+    fixture.execute(
+      latestPublicPlaylistSnapshot(playlistId, undefined, choiceId),
+    )
+  expect((await read()).rows).toEqual([{ version: 'ground-cache', total: 11 }])
+  await fixture.insert(schema.catalogObservation).values({
+    id: choiceId,
+    targetKind: 'playlist-reader',
+    targetId: playlistId,
+    provider: 'social-fetch',
+    operation: 'playlist-listing-choice',
+  })
+  expect((await read()).rows).toEqual([{ version: 'social-cache', total: 22 }])
+  for (const explicit of [false, true]) {
+    await fixture
+      .update(schema.catalogObservation)
+      .set({ details: { explicit } })
+      .where(eq(schema.catalogObservation.id, choiceId))
+    expect((await read()).rows).toEqual([
+      explicit
+        ? { version: 'social-cache', total: 22 }
+        : { version: 'ground-cache', total: 11 },
+    ])
+  }
 })

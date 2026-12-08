@@ -43,8 +43,11 @@ async function mockUnloadedPlaylist(page: Page) {
         configured: true,
         stale: true,
         job: null,
-        selectedProvider: 'social-fetch',
-        providers: [{ provider: 'social-fetch', unavailableReason: null }],
+        selectedProvider: 'groundsocial',
+        providers: [
+          { provider: 'groundsocial', unavailableReason: null },
+          { provider: 'social-fetch', unavailableReason: null },
+        ],
         source: {
           playlistId,
           name: playlistName,
@@ -141,31 +144,27 @@ test('selects a public followed playlist even on a short touch screen', async ({
     .toEqual([[{ spotifyId: spotifyPlaylistId, name: playlistName }]])
 })
 
-test('searches only the submitted provider and opens the selected public Spotify playlist', async ({
+test('searches Groundsocial by default and opens the playlist without loading tracks', async ({
   page,
+  isMobile,
 }) => {
   const searches: unknown[] = []
   const opens: unknown[] = []
+  const trackLoads = await mockUnloadedPlaylist(page)
   await page.route('**/api/v1/spotify/public-playlists/search', (route) => {
     searches.push(route.request().postDataJSON())
-    return searches.length === 1
-      ? ok(route, {
-          jobId: 'fixture-social-search',
-          provider: 'social-fetch',
-          playlists: [],
-        })
-      : ok(route, {
-          jobId: 'fixture-ground-search',
-          provider: 'groundsocial',
-          playlists: [
-            {
-              spotifyPlaylistId,
-              name: playlistName,
-              url: playlistUrl,
-              artworkUrl: null,
-            },
-          ],
-        })
+    return ok(route, {
+      jobId: 'fixture-ground-search',
+      provider: 'groundsocial',
+      playlists: [
+        {
+          spotifyPlaylistId,
+          name: playlistName,
+          url: playlistUrl,
+          artworkUrl: null,
+        },
+      ],
+    })
   })
   await page.route('**/api/v1/spotify/public-playlists/open', (route) => {
     opens.push(route.request().postDataJSON())
@@ -181,15 +180,12 @@ test('searches only the submitted provider and opens the selected public Spotify
   const name = page.getByRole('searchbox', { name: searchField })
   const provider = page.getByRole('combobox', { name: 'Search provider' })
   const search = page.getByRole('button', { name: 'Search', exact: true })
-  await expect(provider).toHaveValue('social-fetch')
+  await expect(provider).toHaveValue('groundsocial')
   await expect(search).toBeDisabled()
   await name.fill('Electronic')
   expect(searches).toHaveLength(0)
-  await name.press('Enter')
-  await expect(page.getByText('No playlists found')).toBeVisible()
-  await provider.selectOption('groundsocial')
-  expect(searches).toHaveLength(1)
-  await search.click()
+  if (isMobile) await search.tap()
+  else await name.press('Enter')
 
   await expect(page.getByText(playlistName)).toBeInViewport()
   await expect(
@@ -197,13 +193,16 @@ test('searches only the submitted provider and opens the selected public Spotify
   ).toHaveAttribute('href', /fixture-ground-search/)
   const open = page.getByRole('button', { name: `Open ${playlistName}` })
   await expect(open).toBeInViewport()
-  await open.click()
+  if (isMobile) await open.tap()
+  else await open.click()
   await expect(page).toHaveURL(openedPlaylistUrl)
-  expect(searches).toEqual([
-    { provider: 'social-fetch', query: 'Electronic' },
-    { provider: 'groundsocial', query: 'Electronic' },
-  ])
+  await page.getByRole('tab', { name: 'Sources', exact: true }).click()
+  await expect(
+    page.getByRole('button', { name: 'Refresh', exact: true }),
+  ).toBeEnabled()
+  expect(searches).toEqual([{ provider: 'groundsocial', query: 'Electronic' }])
   expect(opens).toEqual([{ jobId: 'fixture-ground-search', spotifyPlaylistId }])
+  expect(trackLoads()).toBe(0)
 })
 
 test('sorts all loaded Soundcharts matches, skips duplicate rows and pages without Spotify matches', async ({
@@ -344,7 +343,7 @@ test('opens a copied Spotify playlist URL directly and lets the user import it',
   })
   await page.goto(searchPage)
   const provider = page.getByRole('combobox', { name: 'Search provider' })
-  await provider.selectOption('groundsocial')
+  await expect(provider).toHaveValue('groundsocial')
   const input = page.getByRole('searchbox', { name: searchField })
   for (const invalid of [
     `https://other.example/playlist/${spotifyPlaylistId}`,
@@ -384,45 +383,56 @@ test('opens a copied Spotify playlist URL directly and lets the user import it',
   expect(trackLoads()).toBe(0)
 })
 
-test('shows the selected provider while waiting and offers a manual retry on failure', async ({
+test('retries only the selected provider and allows explicitly searching Social Fetch', async ({
   page,
 }) => {
   let finishRequest: () => void = () => undefined
   const pending = new Promise<void>((resolve) => {
     finishRequest = resolve
   })
-  let requests = 0
+  const requests: unknown[] = []
   await page.route(
     '**/api/v1/spotify/public-playlists/search',
     async (route) => {
-      requests++
-      if (requests === 1) {
+      const body = route.request().postDataJSON()
+      requests.push(body)
+      if (requests.length === 1) {
         await pending
         return route.fulfill({
           status: 503,
-          json: { message: 'Social Fetch is temporarily unavailable.' },
+          json: { message: 'Groundsocial is temporarily unavailable.' },
         })
       }
       return ok(route, {
         jobId: 'fixture-retry',
-        provider: 'social-fetch',
+        provider: body.provider,
         playlists: [],
       })
     },
   )
 
   await page.goto(searchPage)
+  const provider = page.getByRole('combobox', { name: 'Search provider' })
+  const search = page.getByRole('button', { name: 'Search', exact: true })
   await page.getByRole('searchbox', { name: searchField }).fill('Electronic')
-  await page.getByRole('button', { name: 'Search', exact: true }).click()
-  await expect(page.getByText('Searching with Social Fetch…')).toBeVisible()
+  await search.click()
+  await expect(page.getByText('Searching with Groundsocial…')).toBeVisible()
   finishRequest()
   await expect(
     page
       .getByRole('alert')
-      .filter({ hasText: 'Social Fetch is temporarily unavailable.' }),
+      .filter({ hasText: 'Groundsocial is temporarily unavailable.' }),
   ).toBeVisible()
-  expect(requests).toBe(1)
+  expect(requests).toHaveLength(1)
   await page.getByRole('button', { name: 'Retry search' }).click()
-  await expect(page.getByText('No playlists found')).toBeVisible()
-  expect(requests).toBe(2)
+  await expect(page.getByText('0 playlists via Groundsocial')).toBeVisible()
+  await provider.selectOption('social-fetch')
+  expect(requests).toHaveLength(2)
+  await search.click()
+  await expect(page.getByText('0 playlists via Social Fetch')).toBeVisible()
+  expect(requests).toEqual([
+    { provider: 'groundsocial', query: 'Electronic' },
+    { provider: 'groundsocial', query: 'Electronic' },
+    { provider: 'social-fetch', query: 'Electronic' },
+  ])
 })

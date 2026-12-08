@@ -14,7 +14,10 @@ import {
   PublicSpotifyPlaylistSearchProviderSchema,
   PublicSpotifyPlaylistSearchSchema,
 } from '@repo/schemas/public-spotify-playlists'
-import { SpotifyListingProviderSchema } from '@repo/schemas/soundcharts'
+import {
+  DEFAULT_PUBLIC_SPOTIFY_PLAYLIST_PROVIDER,
+  SpotifyListingProviderSchema,
+} from '@repo/schemas/soundcharts'
 import { Notice, State } from '@repo/ui/components/ds/feedback'
 import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
 import { SortPicker, type SortOption } from '@repo/ui/components/ds/sort-picker'
@@ -80,8 +83,9 @@ export default function PublicSpotifyPlaylistSearch() {
   const providerId = useId()
   const inputErrorId = useId()
   const [query, setQuery] = useState('')
-  const [provider, setProvider] =
-    useState<SearchInput['provider']>('social-fetch')
+  const [provider, setProvider] = useState<SearchInput['provider']>(
+    DEFAULT_PUBLIC_SPOTIFY_PLAYLIST_PROVIDER,
+  )
   const [results, setResults] = useState<SearchResults | null>(null)
   const [sortField, setSortField] = useState<SortField>('subscriberCount')
   const [ascending, setAscending] = useState(false)

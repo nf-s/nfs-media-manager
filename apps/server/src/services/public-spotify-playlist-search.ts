@@ -53,7 +53,7 @@ import {
 import { lockLibraryTrackWrites } from './album-library-tracks'
 import { latestCatalogResponseId } from './music-catalog-observations'
 import {
-  choosePlaylistProvider,
+  initializePlaylistProvider,
   publicPlaylistSource,
 } from './public-playlist-source'
 
@@ -316,7 +316,7 @@ export async function openPublicSpotifySearchResult(
     responseId,
   })
   const identity = await publicPlaylistSource(db, playlistId, userId)
-  await choosePlaylistProvider(identity, provider, false)
+  await initializePlaylistProvider(identity, provider)
   return { playlistId }
 }
 
@@ -433,10 +433,9 @@ export async function openPublicSpotifyPlaylistUrl(
         ? existing
         : await ensurePublicSpotifyPlaylistLink(spotifyPlaylistId)
   }
-  await choosePlaylistProvider(
+  await initializePlaylistProvider(
     await publicPlaylistSource(db, playlistId, userId),
     input.provider,
-    false,
   )
   return { playlistId }
 }

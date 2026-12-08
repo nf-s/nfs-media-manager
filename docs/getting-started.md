@@ -123,11 +123,11 @@ Where supported, **Check credentials** makes a small real request. Saving creden
 
 Configure Soundcharts in Providers for **Appears in**. To load a public Spotify playlist with its Spotify track IDs, enter the corresponding API key under **Social Fetch** or **Groundsocial**. Enable scraping and set a request budget for each service. Confirm that your use is permitted by the applicable platform and provider terms before enabling reads. Groundsocial’s connection test uses one request.
 
-**Source** defaults to Social Fetch. Choose a different service in the playlist's **Sources** tab to save that choice for this playlist. Only the selected service receives listing requests. A saved Soundcharts listing may have fewer playable tracks because playback depends on existing matches. Refresh requests another listing and may use additional credits.
+**Source** defaults to Groundsocial. Earlier saved sources stay in use. Choose a different service in the playlist's **Sources** tab to save that choice for this playlist. Only the selected service receives listing requests. A saved Soundcharts listing may have fewer playable tracks because playback depends on existing matches. Refresh requests another listing and may use additional credits.
 
-Use **Playlists → Find public playlists** to search by name. Choose Social Fetch or Groundsocial and submit the search. Each search uses one credit from that service. Open a result to see its tracks and use **Import playlist** to retain it in the library.
+Use **Playlists → Find public playlists** to search by name with Groundsocial, Social Fetch or Soundcharts. Groundsocial is selected when you open the form. Each successful search page uses one credit from the selected service. You can also paste a Spotify playlist URL into the same field. After opening a result or a link, use **Sources** to refresh the tracks or import them into the library.
 
-To import a public playlist you follow, open **Imports → Spotify playlists**, connect Spotify and list your playlists. Select the public playlists you want and import them. The app reads followed playlists through their selected Social Fetch or Groundsocial source. Playlists you own or can edit use the existing Spotify import.
+To import a public playlist you follow, open **Imports → Spotify playlists**, connect Spotify and list your playlists. Select the public playlists you want and import them. The app uses the saved Groundsocial or Social Fetch source for each public playlist, with Groundsocial as the default. Playlists you own or can edit use the existing Spotify import.
 
 ### Spotify saved albums
 

@@ -16,6 +16,7 @@ import { processQueuedJobById } from '@/services/jobs'
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
 import { persistSoundchartsSeed } from '@/services/soundcharts-catalogue'
+import { observeSoundchartsPlaylists } from '@/services/soundcharts-playlists'
 import {
   getJobProviderResponse,
   listJobProviderResponses,
@@ -272,11 +273,56 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   expect(await read(route, SoundchartsPlacementPageSchema)).toEqual(placements)
   const page = '/soundcharts/playlists/' + found.playlistId + '/snapshot'
   const withSeed = page + '?seedTrackId=' + seed
-  expect((await read(withSeed, SoundchartsPlaylistSchema)).snapshot).toBeNull()
+  const requestsBeforeOpen = fetchMock.mock.calls.length
   const initial = await read(withSeed, SoundchartsPlaylistSchema)
-  expect(initial.selectedProvider).toBe('social-fetch')
-  expect(initial.configured).toBe(false)
+  expect(initial).toMatchObject({
+    selectedProvider: 'groundsocial',
+    configured: false,
+    snapshot: null,
+  })
+  expect(initial.providers).toContainEqual({
+    provider: 'soundcharts',
+    unavailableReason: null,
+  })
   expect((await request(withSeed, 'POST')).status).toBe(422)
+  expect(fetchMock).toHaveBeenCalledTimes(requestsBeforeOpen)
+
+  const [apple] = await fixture.transaction((tx) =>
+    observeSoundchartsPlaylists(
+      tx,
+      [
+        {
+          providerPlaylistId: randomUUID(),
+          platform: 'apple-music',
+          platformPlaylistId: 'pl.synthetic',
+          storefront: 'AU',
+          name: 'Fixture Apple Music playlist',
+          curator: null,
+          artworkUrl: null,
+          sourceUrl: null,
+        },
+      ],
+      {
+        provider: 'soundcharts',
+        occurrenceKey: 'fixture-apple-playlist',
+        operation: 'discover',
+      },
+    ),
+  )
+  if (!apple) throw new Error('Missing Apple Music fixture playlist')
+  const applePage = '/soundcharts/playlists/' + apple.playlistId + '/snapshot'
+  const applePlaylist = await read(applePage, SoundchartsPlaylistSchema)
+  expect(applePlaylist).toMatchObject({
+    configured: true,
+    snapshot: null,
+    source: { platform: 'apple-music' },
+  })
+  expect(applePlaylist.selectedProvider).toBeUndefined()
+  expect(
+    (await request(applePage + '?provider=groundsocial', 'POST')).status,
+  ).toBe(422)
+  expect(fetchMock).toHaveBeenCalledTimes(requestsBeforeOpen)
+
   const full = await read(
     withSeed + '&provider=soundcharts',
     SoundchartsPlaylistSchema,
@@ -564,7 +610,8 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   const fullPageStatements = statements - beforeFull
   const beforeContinuation = statements
   const entryPage = await read(continuation, SoundchartsSnapshotEntriesSchema)
-  expect(statements - beforeContinuation).toBeLessThan(fullPageStatements)
+  const continuationStatements = statements - beforeContinuation
+  expect(continuationStatements).toBeLessThan(fullPageStatements)
   expect(entryPage).toEqual({
     provider: fullPage.snapshot?.provider,
     jobId: fullPage.snapshot?.jobId,
@@ -583,15 +630,20 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
     expect(evidence).not.toContain(listingKey)
     expect(evidence).not.toContain('private-fixture')
   }
-  expect(
-    (
-      await read(
-        withSeed + '&provider=soundcharts',
-        SoundchartsPlaylistSchema,
-        'POST',
-      )
-    ).snapshot,
-  ).toEqual(saved.snapshot)
+  const callsBeforeCachedSwitch = fetchMock.mock.calls.length
+  const switched = await read(
+    withSeed + '&provider=soundcharts',
+    SoundchartsPlaylistSchema,
+    'POST',
+  )
+  expect(switched.selectedProvider).toBe('soundcharts')
+  expect(switched.snapshot).toEqual(saved.snapshot)
+  const beforeSwitchedContinuation = statements
+  expect(await read(continuation, SoundchartsSnapshotEntriesSchema)).toEqual(
+    entryPage,
+  )
+  expect(statements - beforeSwitchedContinuation).toBe(continuationStatements)
+  expect(fetchMock.mock.calls).toHaveLength(callsBeforeCachedSwitch)
   expect(
     (
       await read(
