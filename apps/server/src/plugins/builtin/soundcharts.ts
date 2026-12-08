@@ -265,7 +265,8 @@ export async function fetchSoundchartsRecording(
 
 const PlaylistIdentitySchema = z.object({
   uuid: SoundchartsProviderIdSchema,
-  name: TextSchema.min(1),
+  // Soundcharts reports some public playlists with an empty name.
+  name: TextSchema,
   identifier: TextSchema.nullish(),
   latestSubscriberCount: CountSchema.nullish().catch(null),
   imageUrl: TextSchema.nullish(),
@@ -640,7 +641,7 @@ export async function fetchSoundchartsPlacements(
       return {
         providerPlaylistId: playlist.uuid,
         ...playlistIdentity(playlist),
-        title: playlist.name,
+        title: playlist.name || 'Untitled playlist',
         artworkUrl: publicUrl(playlist.imageUrl)?.href ?? null,
         territory: platform === 'apple-music' ? 'AU' : null,
         reportedPosition: position || null,

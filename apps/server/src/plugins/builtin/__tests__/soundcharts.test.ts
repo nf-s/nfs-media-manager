@@ -595,6 +595,24 @@ describe('Soundcharts catalogue', () => {
     ).rejects.toThrow('incomplete')
   })
 
+  it('keeps a placement whose playlist has no name', async () => {
+    await expect(
+      fetchSoundchartsPlacements(
+        respond({
+          related: track,
+          items: [{ playlist }, { playlist: { ...playlist, name: '' } }],
+          page: { offset: 0, limit: 20, total: 2 },
+        }),
+        token,
+        recordingId,
+        'spotify',
+        0,
+      ),
+    ).resolves.toMatchObject({
+      placements: [{ title: 'Night Signals' }, { title: 'Untitled playlist' }],
+    })
+  })
+
   it('keeps the selected ordering when reading the next Spotify placement page', async () => {
     const request = vi
       .fn<MediaPluginTestContext['request']>()
