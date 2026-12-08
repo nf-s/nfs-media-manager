@@ -722,7 +722,7 @@ export default function SpotifyPlaylistImport() {
   )
 
   return (
-    <div className="sec-fill">
+    <div className="sec-fill sec-review">
       <div className="sec-notices">
         {account.isError && (
           <Notice

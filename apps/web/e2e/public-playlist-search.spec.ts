@@ -10,6 +10,85 @@ function ok(route: Route, data: unknown) {
   return route.fulfill({ json: { statusCode: 200, message: 'OK', data } })
 }
 
+test('selects a public followed playlist even on a short touch screen', async ({
+  page,
+  isMobile,
+}) => {
+  if (isMobile) await page.setViewportSize({ width: 844, height: 390 })
+  await page.route('**/api/v1/spotify/status', (route) =>
+    ok(route, {
+      configured: true,
+      connected: true,
+      expiresAt: null,
+      scope: null,
+      redirectUri: null,
+      playback: false,
+      playlists: true,
+      playlistChanges: true,
+    }),
+  )
+  await page.route('**/api/v1/spotify/playlists', (route) => {
+    expect(route.request().method()).toBe('GET')
+    return ok(route, {
+      total: 1,
+      listedAt: '2026-01-02T00:00:00.000Z',
+      job: null,
+      playlists: [
+        {
+          spotifyId: spotifyPlaylistId,
+          catalogId: playlistId,
+          name: playlistName,
+          ownerName: null,
+          importable: true,
+          requiresPublicSource: true,
+          trackTotal: 3,
+          artworkUrl: null,
+          stored: null,
+          current: false,
+          job: null,
+        },
+      ],
+    })
+  })
+  const submitted: unknown[] = []
+  await page.route('**/api/v1/spotify/playlists/import', (route) => {
+    submitted.push(route.request().postDataJSON()?.playlists)
+    return ok(route, {
+      batchId: 'fixture-import-job',
+      queued: 1,
+      skipped: 0,
+      warnings: [],
+    })
+  })
+  await page.goto(`${webOrigin}/imports/spotify-playlists?mediaType=track`)
+  const row = page.getByRole('checkbox', {
+    name: `Select ${playlistName}`,
+    exact: true,
+  })
+  if (isMobile) await row.tap()
+  else await row.check()
+  await expect(row).toBeChecked()
+  if (isMobile) {
+    await row.evaluate((element) => {
+      const page = element.closest('.sec-page')
+      if (page) page.scrollTop = 0
+    })
+    await row.tap()
+    await expect(row).not.toBeChecked()
+    await row.tap()
+    await expect(row).toBeChecked()
+  }
+  const action = page.getByRole('button', {
+    name: 'Import selected',
+    exact: true,
+  })
+  if (isMobile) await action.tap()
+  else await action.click()
+  await expect
+    .poll(() => submitted)
+    .toEqual([[{ spotifyId: spotifyPlaylistId, name: playlistName }]])
+})
+
 test('searches only the submitted provider and opens the selected public Spotify playlist', async ({
   page,
 }) => {
