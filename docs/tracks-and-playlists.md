@@ -357,6 +357,13 @@ Undoing an automatic match puts the names back, and the rule does not make that 
 
 An album is in a playlist when it is a member itself (legacy import), a recording in its track list is in the playlist, or a playlist track links to it. The album **Playlists** filter, its facet counts and playlist chips use these memberships. Album details list each playlist with the linked tracks it contains.
 
+## Tracks from public playlists
+
+A public Spotify playlist read through Social Fetch or Groundsocial lists each track's Spotify track and album IDs but its artists as names only. A track no library track owns is stored outside the library:
+
+- **Artists.** The local MusicBrainz copy is asked who is credited on each track by its Spotify album. A track it pairs credits the artist that already holds the MusicBrainz artist's Spotify artist ID or MBID, else the library artist with the listed name, else an outside-library artist for that Spotify artist ID or MBID, shared by every track that credits it. The artist's **Discoveries** show where each such credit came from. Without an answer, each name credits the library artist with that name, else one artist per Spotify album and name. See [public playlist pages](musicbrainz-local-database.md#public-playlist-pages).
+- **Album.** When one stored album, in the library or outside it, holds the track's Spotify album ID, the track is linked to it by the Spotify album rule below. No album is created, and an ID that two albums hold links neither.
+
 ## Linking tracks to albums
 
 A recording can appear on more than one album track list. Track details show one library album for artwork, tags and navigation. An explicit track-list membership takes precedence when choosing that album. Links are recomputed after every playlist import, after every scrobble sync and by **Relink** on the Last.fm page. Standalone Last.fm tracks use the album links of their scrobbles when all supplied album names resolve to one album. Other Spotify tracks use the first rule that finds an album.

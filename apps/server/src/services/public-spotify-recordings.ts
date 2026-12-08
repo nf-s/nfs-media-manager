@@ -5,10 +5,17 @@ import { spotifyTrackReferenceTypes } from '@/lib/musicbrainz-reference-identiti
 import { SpotifyIdSchema } from '@/lib/spotify-api'
 import type { SpotifyListingEntry } from '@/plugins/builtin/public-spotify'
 import { artist, providerReference } from '@/schemas/db'
+import { spotifyAlbumReleaseIds } from './album-library-tracks'
 import { resolveArtistIds, writeArtistCredits } from './artist-names'
 import {
+  findNamedArtistIdentities,
+  observeNamedArtistIdentitiesWithoutMerging,
+} from './catalog-artist-identities'
+import {
+  catalogCreditOccurrence,
   catalogReferenceValues,
   newCatalogMediaId,
+  observeCatalogOccurrences,
   provisionalCatalogArtistId,
   writeOutsideCatalogMedia,
   type CatalogMedia,
@@ -16,6 +23,12 @@ import {
 } from './catalog-discoveries'
 import { lockLibraryTrackWrites } from './library-write-coordination'
 import { musicBrainzLocalMarker } from './musicbrainz-id-pass/library'
+import {
+  alignListingArtists,
+  type ListingAlbumCredits,
+  type ListingCreditedArtist,
+  type ListingTrackCredit,
+} from './public-spotify-album-credits'
 import { acceptedSoundchartsPlaylistReference } from './soundcharts-playlist-track-identity'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -104,7 +117,65 @@ function listingShadow(entry: SpotifyListingEntry, origin: CatalogOrigin) {
   return { id: newCatalogMediaId(media, origin), media, artists: entry.artists }
 }
 
-async function insertShadows(tx: Transaction, shadows: Shadow[]) {
+/**
+ * The album row, in the library or outside it, that holds each Spotify album
+ * ID by reference or address. An ID that more than one album holds has none.
+ */
+async function listingAlbumOwners(tx: Transaction, shadows: Shadow[]) {
+  const albumIds = [
+    ...new Set(
+      shadows.flatMap(
+        ({ media }) =>
+          SpotifyIdSchema.safeParse(media.spotifyAlbumId).data ?? [],
+      ),
+    ),
+  ]
+  if (!albumIds.length) return new Map<string, string>()
+  const { rows } = await tx.execute(sql`
+    select r.spotify_id as "spotifyAlbumId", min(r.album_id) as id
+    from (${spotifyAlbumReleaseIds()}) r join media_item album on album.id = r.album_id
+    where r.spotify_id = any(${sql.param(albumIds)}::text[])
+      and album.metadata->>'legacyHidden' is distinct from 'true'
+    group by r.spotify_id having count(distinct r.album_id) = 1`)
+  return new Map(
+    z
+      .array(z.object({ spotifyAlbumId: z.string(), id: z.string() }))
+      .parse(rows)
+      .map(({ spotifyAlbumId, id }) => [spotifyAlbumId, id]),
+  )
+}
+
+/** The listed names of a shadow, with the MusicBrainz artist each one aligns with. */
+function shadowCredits(
+  { id, media, artists }: Shadow,
+  albumCredits: ListingAlbumCredits,
+): ListingArtistCredit[] {
+  const answer = media.externalId
+    ? albumCredits.get(media.externalId)
+    : undefined
+  const track =
+    answer && answer.spotifyAlbumId === media.spotifyAlbumId
+      ? answer
+      : undefined
+  const aligned = track ? alignListingArtists(artists, track.artists) : []
+  return artists.map((name, position) => {
+    const artist = aligned[position]
+    return {
+      recordingId: id,
+      name,
+      position,
+      spotifyAlbumId: media.spotifyAlbumId ?? null,
+      ...(track && artist ? { musicBrainz: { track, artist } } : {}),
+    }
+  })
+}
+
+async function insertShadows(
+  tx: Transaction,
+  shadows: Shadow[],
+  origin: CatalogOrigin,
+  albumCredits: ListingAlbumCredits,
+) {
   if (!shadows.length) return []
   // An old deterministic address may still be reserved by a merge or an edit.
   const ids = sql`${sql.param(shadows.map(({ id }) => id))}::text[]`
@@ -119,7 +190,20 @@ async function insertShadows(tx: Transaction, shadows: Shadow[]) {
       .parse(rows)
       .map(({ id }) => id),
   )
-  const inserted = shadows.filter(({ id }) => !occupied.has(id))
+  const albums = await listingAlbumOwners(
+    tx,
+    shadows.filter(({ id }) => !occupied.has(id)),
+  )
+  const inserted = shadows.flatMap((shadow) => {
+    if (occupied.has(shadow.id)) return []
+    const albumId = shadow.media.spotifyAlbumId
+      ? albums.get(shadow.media.spotifyAlbumId)
+      : undefined
+    // An album ID with a stored album links the track as `spotify-album`.
+    return albumId
+      ? [{ ...shadow, media: { ...shadow.media, albumId } }]
+      : [shadow]
+  })
   await writeOutsideCatalogMedia(tx, inserted)
   const references = inserted.flatMap(
     ({ id, media }) => catalogReferenceValues(id, media) ?? [],
@@ -129,14 +213,8 @@ async function insertShadows(tx: Transaction, shadows: Shadow[]) {
 
   await creditListingArtists(
     tx,
-    inserted.flatMap(({ id, media, artists }) =>
-      artists.map((name, position) => ({
-        recordingId: id,
-        name,
-        position,
-        spotifyAlbumId: media.spotifyAlbumId ?? null,
-      })),
-    ),
+    inserted.flatMap((shadow) => shadowCredits(shadow, albumCredits)),
+    origin,
   )
   return inserted
 }
@@ -227,26 +305,197 @@ export async function writeListingArtists(
   return { current, created }
 }
 
+/** A listed name, with the MusicBrainz artist it aligns with on its paired track. */
+type ListingArtistCredit = ListingCredit & {
+  musicBrainz?: { track: ListingTrackCredit; artist: ListingCreditedArtist }
+}
+
+/** How a MusicBrainz artist chose the credited artist row. */
+type MusicBrainzChoice = {
+  artistId: string
+  chosenBy: 'existing-artist-identity' | 'new-artist-identity'
+  spotifyArtistId: string | null
+}
+
+/**
+ * The artist row each MusicBrainz-aligned name credits: an artist that already
+ * holds one of the MusicBrainz artist's Spotify artist IDs or its MBID; else,
+ * when no library artist has the listed name, the catalog artist of its one
+ * Spotify artist ID, or of its MBID. Nothing is merged and no artist joins the
+ * library. A name left out is credited by name.
+ */
+async function chooseMusicBrainzArtists(
+  tx: Transaction,
+  credits: readonly ListingArtistCredit[],
+  library: ReadonlyMap<string, unknown>,
+) {
+  const chosen = new Map<ListingArtistCredit, MusicBrainzChoice>()
+  const aligned = credits.flatMap((credit) =>
+    credit.musicBrainz ? [{ credit, artist: credit.musicBrainz.artist }] : [],
+  )
+  if (!aligned.length) return chosen
+  // Spotify knows an artist by the listed spelling, MusicBrainz by its own.
+  const spotifyNames = new Map<string, string>()
+  const mbidNames = new Map<string, string>()
+  for (const { credit, artist } of aligned) {
+    for (const id of artist.spotifyArtistIds)
+      if (!spotifyNames.has(id)) spotifyNames.set(id, credit.name)
+    if (!mbidNames.has(artist.mbid)) mbidNames.set(artist.mbid, artist.name)
+  }
+  const spotify = await findNamedArtistIdentities(tx, 'spotify', spotifyNames)
+  const musicBrainz = await findNamedArtistIdentities(
+    tx,
+    'musicbrainz',
+    mbidNames,
+  )
+  const create: typeof aligned = []
+  for (const item of aligned) {
+    const { mbid, spotifyArtistIds } = item.artist
+    if (
+      musicBrainz.blocked.has(mbid) ||
+      spotifyArtistIds.some((id) => spotify.blocked.has(id))
+    )
+      continue
+    const holders = new Map<string, string | null>()
+    for (const id of spotifyArtistIds) {
+      const holder = spotify.identities.get(id)
+      if (holder && !holders.has(holder)) holders.set(holder, id)
+    }
+    const holder = musicBrainz.identities.get(mbid)
+    if (holder && !holders.has(holder)) holders.set(holder, null)
+    if (holders.size > 1) continue
+    const [held] = holders
+    if (held)
+      chosen.set(item.credit, {
+        artistId: held[0],
+        chosenBy: 'existing-artist-identity',
+        spotifyArtistId: held[1],
+      })
+    else if (!library.has(item.credit.name)) create.push(item)
+  }
+  const onlySpotifyId = ({ spotifyArtistIds }: ListingCreditedArtist) =>
+    spotifyArtistIds.length === 1 ? spotifyArtistIds[0] : undefined
+  const newSpotify = new Map<string, string>()
+  const newMusicBrainz = new Map<string, string>()
+  for (const { credit, artist } of create) {
+    const id = onlySpotifyId(artist)
+    if (id) newSpotify.set(id, spotifyNames.get(id) ?? credit.name)
+    else
+      newMusicBrainz.set(artist.mbid, mbidNames.get(artist.mbid) ?? artist.name)
+  }
+  // Created as any observation that knows the ID creates it; a batch that
+  // would need a merge after all is credited by name instead.
+  const createdSpotify = newSpotify.size
+    ? await observeNamedArtistIdentitiesWithoutMerging(
+        tx,
+        'spotify',
+        newSpotify,
+        new Map(),
+      )
+    : undefined
+  const createdMusicBrainz = newMusicBrainz.size
+    ? await observeNamedArtistIdentitiesWithoutMerging(
+        tx,
+        'musicbrainz',
+        newMusicBrainz,
+        new Map(),
+      )
+    : undefined
+  for (const { credit, artist } of create) {
+    const spotifyArtistId = onlySpotifyId(artist) ?? null
+    const artistId = spotifyArtistId
+      ? createdSpotify?.get(spotifyArtistId)
+      : createdMusicBrainz?.get(artist.mbid)
+    if (artistId)
+      chosen.set(credit, {
+        artistId,
+        chosenBy: 'new-artist-identity',
+        spotifyArtistId,
+      })
+  }
+  return chosen
+}
+
+/** The evidence of a credit MusicBrainz chose, shown with the artist's and the track's discoveries. */
+function musicBrainzCreditOccurrence(
+  credit: ListingArtistCredit,
+  choice: MusicBrainzChoice,
+  origin: CatalogOrigin,
+) {
+  const track = credit.musicBrainz?.track
+  const artist = credit.musicBrainz?.artist
+  if (!track || !artist) return []
+  return [
+    catalogCreditOccurrence(
+      { kind: 'artist', id: choice.artistId },
+      {
+        ...origin,
+        details: {
+          source: 'musicbrainz-local',
+          exportName: track.exportName,
+          listedName: credit.name,
+          spotifyAlbumId: track.spotifyAlbumId,
+          releaseMbid: track.releaseMbid,
+          releaseTrackMbid: track.trackMbid,
+          pairedBy: track.method,
+          artistMbid: artist.mbid,
+          spotifyArtistId: choice.spotifyArtistId,
+          chosenBy: choice.chosenBy,
+        },
+      },
+      'track',
+      credit.recordingId,
+      'artist',
+      credit.position,
+    ),
+  ]
+}
+
 async function creditListingArtists(
   tx: Transaction,
-  credits: readonly ListingCredit[],
+  credits: readonly ListingArtistCredit[],
+  origin: CatalogOrigin,
 ) {
   if (!credits.length) return
   const { library, provisional } = await resolveListingArtists(tx, credits)
-  const { current } = await writeListingArtists(tx, provisional)
+  const chosen = await chooseMusicBrainzArtists(tx, credits, library)
+  const named = new Set(
+    credits.flatMap((credit) =>
+      chosen.has(credit) || library.has(credit.name)
+        ? []
+        : [listingArtistId(credit)],
+    ),
+  )
+  const { current } = await writeListingArtists(
+    tx,
+    new Map([...provisional].filter(([id]) => named.has(id))),
+  )
   await writeArtistCredits(
     tx,
     credits.map((credit) => {
-      const resolved = library.get(credit.name)
-      const id = listingArtistId(credit)
-      return {
+      const base = {
         mediaItemId: credit.recordingId,
         name: credit.name,
         role: 'artist',
         billingOrder: credit.position,
+      }
+      const choice = chosen.get(credit)
+      // The listed name is kept as the credited name where it differs.
+      if (choice) return { ...base, artistId: choice.artistId }
+      const resolved = library.get(credit.name)
+      const id = listingArtistId(credit)
+      return {
+        ...base,
         artistId: resolved?.artistId ?? current.get(id) ?? id,
         creditedAs: resolved?.creditedAs,
       }
+    }),
+  )
+  await observeCatalogOccurrences(
+    tx,
+    credits.flatMap((credit) => {
+      const choice = chosen.get(credit)
+      return choice ? musicBrainzCreditOccurrence(credit, choice, origin) : []
     }),
   )
 }
@@ -256,6 +505,7 @@ export async function observeSpotifyListingRecordings(
   tx: Transaction,
   entries: readonly SpotifyListingEntry[],
   origin: CatalogOrigin,
+  albumCredits: ListingAlbumCredits = new Map(),
 ): Promise<(string | null)[]> {
   const spotifyIds = [
     ...new Set(entries.flatMap(({ spotifyId }) => spotifyId ?? [])),
@@ -272,7 +522,12 @@ export async function observeSpotifyListingRecordings(
     const shadow = listingShadow(entry, origin)
     if (shadow) shadows.set(spotifyId, shadow)
   }
-  for (const shadow of await insertShadows(tx, [...shadows.values()])) {
+  for (const shadow of await insertShadows(
+    tx,
+    [...shadows.values()],
+    origin,
+    albumCredits,
+  )) {
     if (shadow.media.externalId)
       owners.set(shadow.media.externalId, [shadow.id])
   }

@@ -39,6 +39,10 @@ import {
   playlistSources,
   publicPlaylistSource,
 } from './public-playlist-source'
+import {
+  lookUpListingAlbumCredits,
+  type ListingAlbumCredits,
+} from './public-spotify-album-credits'
 import { observeSpotifyListingRecordings } from './public-spotify-recordings'
 import {
   assertPublicSpotifyReadAllowed,
@@ -133,6 +137,7 @@ export async function stageSpotifyListingPage(
   page: Page,
   state: State,
   responseId: string,
+  albumCredits: ListingAlbumCredits = new Map(),
 ) {
   const { playlistId, provider } = options
   const observedAt = new Date()
@@ -170,7 +175,12 @@ export async function stageSpotifyListingPage(
       responseId,
       observedAt,
     })
-  const tracks = await observeSpotifyListingRecordings(tx, page.entries, origin)
+  const tracks = await observeSpotifyListingRecordings(
+    tx,
+    page.entries,
+    origin,
+    albumCredits,
+  )
   const occurrences = page.entries.flatMap(
     (entry, index): CatalogOccurrence[] => {
       const trackId = tracks[index] ?? null
@@ -369,13 +379,23 @@ export async function runSpotifyListing(
     const message = `${loaded} of ${page.total} entries · ${state.credits} ${state.estimated ? 'estimated ' : ''}credits`
     if (!(await listingRequested(db, playlistId, provider, jobId)))
       return { outcome: 'stopped', stoppedMessage: 'Playlist source changed.' }
+    // Asked before the page's transaction, which holds the library's write lock.
+    const albumCredits = await lookUpListingAlbumCredits(page.entries)
     if (!page.nextCursor)
       return {
         outcome: 'complete',
         message,
         options: { progress },
         persist: (tx) =>
-          stageSpotifyListingPage(tx, jobId, options, page, state, receipt.id),
+          stageSpotifyListingPage(
+            tx,
+            jobId,
+            options,
+            page,
+            state,
+            receipt.id,
+            albumCredits,
+          ),
       }
     await context.checkpoint(async (tx) => {
       await tx.execute(
@@ -403,7 +423,15 @@ export async function runSpotifyListing(
             'Insufficient provider budget to finish this playlist.',
           )
       }
-      await stageSpotifyListingPage(tx, jobId, options, page, state, receipt.id)
+      await stageSpotifyListingPage(
+        tx,
+        jobId,
+        options,
+        page,
+        state,
+        receipt.id,
+        albumCredits,
+      )
     }, progress)
     await context.log('info', message)
     return { outcome: 'continue', noProviderRequests: false }

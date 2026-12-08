@@ -257,3 +257,99 @@ it('prefers the one track that plays an ID over tracks that only hold an inferre
   await reference(await ownedTrack(null), contested)
   expect(await observe([occurrence(1, contested)])).toEqual([null])
 })
+
+/** An album holding a Spotify album ID by reference or by its stored address. */
+async function storedAlbum(
+  spotifyAlbumId: string,
+  { inLibrary, byReference }: { inLibrary: boolean; byReference: boolean },
+) {
+  const id = randomUUID()
+  await fixture.insert(schema.mediaItem).values({
+    id,
+    title: 'Synthetic album',
+    slug: id,
+    mediaType: 'album',
+    inLibrary,
+  })
+  await fixture.insert(schema.album).values({
+    mediaItemId: id,
+    spotifyUrl: byReference
+      ? null
+      : `https://open.spotify.com/album/${spotifyAlbumId}`,
+  })
+  if (byReference)
+    await fixture.insert(schema.providerReference).values({
+      id: randomUUID(),
+      mediaItemId: id,
+      provider: 'spotify',
+      referenceType: 'album',
+      externalId: spotifyAlbumId,
+    })
+  return id
+}
+
+async function albumLink(trackId: string) {
+  const [row] = await fixture
+    .select({
+      albumId: schema.libraryTrack.albumMediaItemId,
+      strategy: schema.libraryTrack.albumLinkStrategy,
+      spotifyAlbumId: schema.libraryTrack.spotifyAlbumId,
+    })
+    .from(schema.libraryTrack)
+    .where(eq(schema.libraryTrack.mediaItemId, trackId))
+  return row
+}
+
+it('links a new shadow to the one stored album of its Spotify album, and never creates one', async () => {
+  const libraryAlbumId = nativeId()
+  const outsideAlbumId = nativeId()
+  const missingAlbumId = nativeId()
+  const contestedAlbumId = nativeId()
+  const libraryAlbum = await storedAlbum(libraryAlbumId, {
+    inLibrary: true,
+    byReference: true,
+  })
+  const outsideAlbum = await storedAlbum(outsideAlbumId, {
+    inLibrary: false,
+    byReference: false,
+  })
+  await storedAlbum(contestedAlbumId, { inLibrary: true, byReference: true })
+  await storedAlbum(contestedAlbumId, { inLibrary: false, byReference: false })
+  const albums = async () =>
+    fixture.select({ id: schema.album.mediaItemId }).from(schema.album)
+  const before = await albums()
+  const tracks = await observe(
+    [libraryAlbumId, outsideAlbumId, missingAlbumId, contestedAlbumId].map(
+      (spotifyAlbumId, index) =>
+        occurrence(index + 1, nativeId(), {
+          album: 'Synthetic album',
+          spotifyAlbumId,
+        }),
+    ),
+  )
+  const [inLibrary, outside, missing, contested] = tracks
+  if (!inLibrary || !outside || !missing || !contested)
+    throw new Error('Missing listing shadow')
+  expect(await albumLink(inLibrary)).toEqual({
+    albumId: libraryAlbum,
+    strategy: 'spotify-album',
+    spotifyAlbumId: libraryAlbumId,
+  })
+  expect(await albumLink(outside)).toEqual({
+    albumId: outsideAlbum,
+    strategy: 'spotify-album',
+    spotifyAlbumId: outsideAlbumId,
+  })
+  expect(await albumLink(missing)).toEqual({
+    albumId: null,
+    strategy: null,
+    spotifyAlbumId: missingAlbumId,
+  })
+  // Two albums hold the ID: neither is chosen.
+  expect(await albumLink(contested)).toEqual({
+    albumId: null,
+    strategy: null,
+    spotifyAlbumId: contestedAlbumId,
+  })
+  expect(await albums()).toHaveLength(before.length)
+})

@@ -109,7 +109,7 @@ export async function observeNamedArtistIdentities(
     provider,
     names,
     observedIds,
-    true,
+    'merge',
     coreEnabled,
   )
   if (!identities)
@@ -124,7 +124,29 @@ export function observeNamedArtistIdentitiesWithoutMerging(
   names: ReadonlyMap<string, string>,
   observedIds: Map<string, string>,
 ) {
-  return observeArtistIdentities(tx, provider, names, observedIds, false)
+  return observeArtistIdentities(tx, provider, names, observedIds, 'refuse')
+}
+
+/**
+ * The artists that already hold each provider ID, by the rules an observation
+ * uses, without writing anything: no catalog artist is created, no Core match
+ * stored and no artists merged. An ID that two artists hold, or whose holders
+ * an observation would merge, is left out and listed in `blocked`.
+ */
+export async function findNamedArtistIdentities(
+  tx: Transaction,
+  provider: string,
+  names: ReadonlyMap<string, string>,
+) {
+  const blocked = new Set<string>()
+  const identities = await observeArtistIdentities(
+    tx,
+    provider,
+    names,
+    undefined,
+    { blocked },
+  )
+  return { identities: identities ?? new Map<string, string>(), blocked }
 }
 
 function storedArtistIdentityClaims(
@@ -195,16 +217,24 @@ export async function exactCatalogArtistOwners(
   return [...new Set(claims.map(({ artistId }) => artistId))]
 }
 
+/**
+ * What happens to an ID whose holders would have to be merged: `merge`
+ * reconciles them, `refuse` answers nothing, and a lookup writes nothing at
+ * all and leaves the ID out, adding it to `blocked`.
+ */
+type IdentityMode = 'merge' | 'refuse' | { blocked: Set<string> }
+
 async function observeArtistIdentities(
   tx: Transaction,
   provider: string,
   names: ReadonlyMap<string, string>,
   observedIds: Map<string, string> | undefined,
-  reconcile: boolean,
+  mode: IdentityMode,
   coreEnabled = true,
 ) {
   const identities = new Map<string, string>()
   if (!names.size) return identities
+  const blocked = typeof mode === 'object' ? mode.blocked : undefined
   const stored = await storedArtistIdentityClaims(tx, provider, [
     ...names.keys(),
   ])
@@ -215,13 +245,21 @@ async function observeArtistIdentities(
       conflicts.add(externalId)
     identities.set(externalId, artistId)
   }
-  for (const id of conflicts) identities.delete(id)
+  for (const id of conflicts) {
+    identities.delete(id)
+    blocked?.add(id)
+  }
   for (const { externalId, artistId, verified, alias, original } of stored) {
-    if (verified) continue
+    if (verified || blocked?.has(externalId)) continue
     observedIds?.set(externalId, original)
     const target = identities.get(externalId)
     if (target && target !== artistId && !alias) {
-      if (!reconcile) return
+      if (blocked) {
+        blocked.add(externalId)
+        identities.delete(externalId)
+        continue
+      }
+      if (mode === 'refuse') return
       if (
         await reconcileArtistPair(
           tx,
@@ -237,7 +275,9 @@ async function observeArtistIdentities(
   }
 
   const missing = new Map(
-    [...names].filter(([id]) => !identities.has(id) && !conflicts.has(id)),
+    [...names].filter(
+      ([id]) => !identities.has(id) && !conflicts.has(id) && !blocked?.has(id),
+    ),
   )
   const core = await resolveCoreArtistCredits(
     tx,
@@ -246,7 +286,7 @@ async function observeArtistIdentities(
   )
   for (const [externalId, result] of core)
     if (result.id) identities.set(externalId, result.id)
-  const native = [...names].filter(([id]) => !identities.has(id))
+  const native = blocked ? [] : [...names].filter(([id]) => !identities.has(id))
   if (native.length) {
     const rows = native.map(([externalId, name]) => ({
       id: createStableId(
@@ -262,7 +302,7 @@ async function observeArtistIdentities(
     for (const { catalogExternalId, id } of rows)
       identities.set(catalogExternalId, id)
   }
-  for (const [externalId, result] of core) {
+  for (const [externalId, result] of blocked ? [] : core) {
     const id = identities.get(externalId)
     if (id)
       await persistAutomaticCoreMatch(tx, { kind: 'artist', id }, result.match)
@@ -271,13 +311,24 @@ async function observeArtistIdentities(
     const candidates = new Map(names)
     for (const row of stored)
       if (row.verified || row.alias) candidates.delete(row.externalId)
+    for (const id of blocked ?? []) candidates.delete(id)
     for (const { id, external_id } of await librarySpotifyOwners(
       tx,
       candidates,
     )) {
       const source = identities.get(external_id)
-      if (!source || source === id) continue
-      if (!reconcile) return
+      if (source === id) continue
+      if (blocked) {
+        // With no other holder, an observation would create the catalog
+        // artist and merge it into this one.
+        if (source) {
+          blocked.add(external_id)
+          identities.delete(external_id)
+        } else identities.set(external_id, id)
+        continue
+      }
+      if (!source) continue
+      if (mode === 'refuse') return
       if (
         await reconcileArtistPair(
           tx,

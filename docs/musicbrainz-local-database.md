@@ -572,6 +572,18 @@ const answer = await lookupMusicBrainzLocalAlbumCredits([
 }
 ```
 
+### Public playlist pages
+
+Each page of a public Spotify playlist read through Social Fetch or Groundsocial asks this lookup who is credited on its tracks (`lookUpListingAlbumCredits` in `apps/server/src/services/public-spotify-album-credits.ts`). It asks before the page's transaction, so the library's write lock never waits for it, and the page waits at most two seconds in all (`LISTING_ALBUM_CREDIT_TIMEOUT_MS`). It sends the first entry of each Spotify track that has a title, a Spotify album and no unavailable reason, grouped by album; an entry or album the lookup would refuse, such as a malformed ID, is left out. More than 200 entries are asked in several lookups, each album in one, until the two seconds are used. An `unavailable` answer ends the asking. A page without an answer is credited by name alone, as before.
+
+Only a `paired` entry of a `matched` album is used, and only for a track the page creates. Its listed names are aligned with the track's credited artists: by name key (`artistNameKey`) against each artist's `name` and `creditedAs`, in any order, then the one name left with the one artist left. A listed name is never dropped and an artist the listing does not name is never added. Each aligned name credits, in this order:
+
+1. The artist that already holds one of the MusicBrainz artist's Spotify artist IDs or its MBID, by the rules an observation uses (`findNamedArtistIdentities` in `catalog-artist-identities.ts`: current profiles, catalog identities, MusicBrainz Core matches and, for Spotify, the library's own recording credits), following merges. When the IDs lead to two artists, or an observation would merge their holders, MusicBrainz is not used for that name.
+2. Else the library artist with the listed name.
+3. Else the catalog artist of the MusicBrainz artist's one Spotify artist ID, or of its MBID when it links none or several, created as any observation of that ID creates it.
+
+A name MusicBrainz does not settle is credited by name: the library artist with that name, else one artist per Spotify album and name. Nothing on this path merges artists, adds one to the library or changes an existing artist. Each credit MusicBrainz chose is recorded as a credit discovery of the artist on the track, with the page's job and response, and details naming the source `musicbrainz-local`, the export, the Spotify album, the release and release track MBIDs, how the entry was paired, the artist MBID, the Spotify artist ID used and whether the artist existed (`existing-artist-identity`) or was created (`new-artist-identity`). It is listed under the artist's **Discoveries** as a Playlist contents row, with **Open track** and the response that listed the track.
+
 ## Hosted lookups
 
 The hosted app has no local database. It reaches the copy on the Mac through the **MusicBrainz lookup service**: a small HTTP service in `apps/server/src/services/musicbrainz-local/lookup-service.ts` that answers recording lookups and album credit lookups and nothing else. It is a different program from the [local worker](job-worker.md#hosted-local-worker-delivery). Callers do not change: `lookupMusicBrainzLocalRecordings` and `lookupMusicBrainzLocalAlbumCredits` choose the service on the hosted runtime and answer exactly as they do in-process.
