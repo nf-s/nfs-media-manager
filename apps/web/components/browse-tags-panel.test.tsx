@@ -201,9 +201,10 @@ test('the wide form and the sheet add the location and Library columns', () => {
   assert.match(wide, />Library</)
   assert.equal((wide.match(/<col /g) ?? []).length, 5)
   const sheet = table({ sheet: true })
+  // The tag and first count columns fit a 375px phone.
   assert.match(
     sheet,
-    /<col style="width:min\(220px, var\(--ds-col-max, 220px\)\)"\/>/,
+    /<colgroup><col style="width:min\(212px, var\(--ds-col-max, 212px\)\)"\/><col style="width:min\(150px, var\(--ds-col-max, 150px\)\)"\/>/,
   )
   assert.match(sheet, />Library</)
   // The sheet pins nothing and has no widen button.

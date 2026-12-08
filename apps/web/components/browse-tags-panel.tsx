@@ -233,7 +233,7 @@ export function BrowseTagsTable({
   const columns: TagPanelColumn[] = wide
     ? ['count', ...locations, 'library']
     : ['count']
-  const widths = tagPanelWidths(sheet)
+  const widths = tagPanelWidths
   const columnWidths = [
     widths.tag,
     widths.count,

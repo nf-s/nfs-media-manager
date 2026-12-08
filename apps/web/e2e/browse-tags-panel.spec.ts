@@ -627,8 +627,17 @@ test('the phone sheet has every column and keeps its scroll when a tag is tapped
       name: 'Counts per tag location and in the library',
     }),
   ).toHaveCount(0)
-  await sheet.getByRole('button', { name: 'Expand all' }).click()
+  // The tag and first count columns open whole; the rest are a swipe away.
   const body = sheet.locator('.browse-tags-sheet')
+  const whole = await body.evaluate((element) => {
+    const right = element.getBoundingClientRect().right
+    return [...element.querySelectorAll('th')].map(
+      (cell) => cell.getBoundingClientRect().right <= right,
+    )
+  })
+  expect(whole.slice(0, 2)).toEqual([true, true])
+  expect(whole.slice(2)).toContain(false)
+  await sheet.getByRole('button', { name: 'Expand all' }).click()
   const position = await body.evaluate((element) => {
     element.scrollTop = Math.round(
       (element.scrollHeight - element.clientHeight) / 2,

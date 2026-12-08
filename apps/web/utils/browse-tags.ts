@@ -83,11 +83,17 @@ export function tagLocations(library: TagPanelLibrary): TagLocation[] {
       : []
 }
 
-/** Column widths in pixels: tag, first count, each location, library. */
-export function tagPanelWidths(sheet: boolean) {
-  return sheet
-    ? { tag: 220, count: 176, location: 92, library: 78 }
-    : { tag: 212, count: 150, location: 92, library: 78 }
+/**
+ * Column widths in pixels: tag, first count, each location, library. The
+ * panel and the phone sheet share them: the tag and first count columns
+ * together fit a 375px phone, so the sheet opens with both whole and the
+ * location columns a swipe away.
+ */
+export const tagPanelWidths = {
+  tag: 212,
+  count: 150,
+  location: 92,
+  library: 78,
 }
 
 export const outsideKey = '~outside'
