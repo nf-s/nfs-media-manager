@@ -5,11 +5,12 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { LibraryPlaylistSummarySchema } from '@repo/schemas/library-playlists'
 import {
   AddToPlaylistButton,
-  PickerDuplicatesStep,
   PickerListStep,
   PickerNewStep,
   PickerPlaylistRow,
 } from './library-playlist-picker'
+import { PickerDuplicatesStep } from './playlist-duplicates-step'
+import { SpotifyDuplicatesStep } from './playlist-addition-controls'
 import { itemSubject, type PlaylistSubject } from '@/utils/library-playlists'
 
 function unexpected() {
@@ -203,6 +204,43 @@ test('duplicates: some present offers Skip duplicates; all present and one item 
   const single = render(one, null)
   assert.match(single, /<b>“Harbour Lights” is already in this playlist.<\/b>/)
   assert.doesNotMatch(single, /<li/)
+  assert.deepEqual(buttons(single), ['Cancel', 'Add again'])
+})
+
+test('an album for a Spotify playlist names its tracks in the duplicates step', () => {
+  const render = (check: {
+    total: number
+    present: number
+    sample: typeof sample
+  }) =>
+    renderToStaticMarkup(
+      <SpotifyDuplicatesStep
+        headingId="h"
+        review={{
+          playlist: { id: 'p', name: 'Late shift' },
+          check,
+          busy: false,
+          feedback: () => undefined,
+          onAdd: unexpected,
+          onCancel: unexpected,
+        }}
+        onCancel={unexpected}
+      />,
+    )
+  const some = render({ total: 12, present: 2, sample: sample.slice(0, 2) })
+  assert.match(some, /<b>2 of 12 tracks are already in this playlist.<\/b>/)
+  assert.deepEqual(
+    [...some.matchAll(/<li[^>]*>(.*?)<\/li>/g)].map((match) => match[1]),
+    ['Harbour Lights · Mira Kestrel', 'Paper Moons · Mira Kestrel'],
+  )
+  assert.deepEqual(buttons(some), ['Cancel', 'Add again', 'Skip duplicates'])
+
+  const every = render({ total: 2, present: 2, sample: sample.slice(0, 2) })
+  assert.match(every, /<b>All 2 tracks are already in this playlist.<\/b>/)
+  assert.deepEqual(buttons(every), ['Cancel', 'Add again'])
+
+  const single = render({ total: 1, present: 1, sample: sample.slice(0, 1) })
+  assert.match(single, /<b>“Harbour Lights” is already in this playlist.<\/b>/)
   assert.deepEqual(buttons(single), ['Cancel', 'Add again'])
 })
 

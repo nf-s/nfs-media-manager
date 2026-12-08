@@ -23,6 +23,8 @@ import {
   type SubscriptionItemQuery,
 } from './subscriptions'
 import {
+  PlaylistDuplicatesSchema,
+  PlaylistEntryCheckSchema,
   TrackListItemSchema,
   TrackQuerySchema,
   type TrackQuery,
@@ -347,7 +349,7 @@ export const UpdateLibraryPlaylistSchema = z
   )
 export type UpdateLibraryPlaylist = z.infer<typeof UpdateLibraryPlaylistSchema>
 
-export const LibraryPlaylistDuplicatesSchema = z.enum(['skip', 'again'])
+export const LibraryPlaylistDuplicatesSchema = PlaylistDuplicatesSchema
 export type LibraryPlaylistDuplicates = z.infer<
   typeof LibraryPlaylistDuplicatesSchema
 >
@@ -370,22 +372,7 @@ export type LibraryPlaylistEntryCheckInput = z.infer<
   typeof LibraryPlaylistEntryCheckInputSchema
 >
 
-export const LibraryPlaylistEntryCheckSchema = z.object({
-  /** Items the selection holds. */
-  total: z.number().int().nonnegative(),
-  /** Of those, items already in the playlist. */
-  present: z.number().int().nonnegative(),
-  /** The first five present items in selection order. */
-  sample: z
-    .array(
-      z.object({
-        id: z.string(),
-        title: z.string(),
-        creator: z.string().nullable(),
-      }),
-    )
-    .max(5),
-})
+export const LibraryPlaylistEntryCheckSchema = PlaylistEntryCheckSchema
 export type LibraryPlaylistEntryCheck = z.infer<
   typeof LibraryPlaylistEntryCheckSchema
 >

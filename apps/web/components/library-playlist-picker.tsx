@@ -28,12 +28,14 @@ import { Input } from '@repo/ui/components/ui/input'
 import { Label } from '@repo/ui/components/ui/label'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { ReadButton } from './read-button'
+import { PickerDuplicatesStep } from './playlist-duplicates-step'
 import { useConfig } from './providers'
 import { useAnchoredPopover } from './action-menu'
 import { useReportResult } from './result-line'
 import {
   ImportedPlaylistResults,
   RecentSpotifyPlaylistRow,
+  SpotifyDuplicatesStep,
   type SpotifyDestination,
   useAddToPlaylist,
   usePlaylistAdditions,
@@ -43,15 +45,11 @@ import { useRecentPlaylists } from '@/hooks/useRecentPlaylists'
 import {
   addLibraryPlaylistEntries,
   additionResultText,
-  allPresent,
   checkLibraryPlaylistEntries,
   createButtonLabel,
   createdResultText,
   createLibraryPlaylist,
   deleteLibraryPlaylist,
-  duplicateEvidence,
-  duplicatesLine,
-  duplicatesMore,
   fetchLibraryPlaylistPage,
   invalidateLibraryPlaylists,
   libraryDetailKinds,
@@ -370,6 +368,7 @@ function PickerContent({
     },
   })
 
+  const review = spotify?.control.review
   // Focus moves into each step: its field, else its first button.
   useEffect(() => {
     const target =
@@ -378,7 +377,7 @@ function PickerContent({
     target?.focus({ preventScroll: true })
     if (step.kind === 'new' && target instanceof HTMLInputElement)
       target.select()
-  }, [panel, step.kind])
+  }, [panel, step.kind, review])
 
   function finish() {
     onAdded?.()
@@ -487,6 +486,18 @@ function PickerContent({
   const taken =
     Boolean(trimmed) && (known || takenName === trimmed.toLowerCase())
 
+  if (review)
+    return (
+      <SpotifyDuplicatesStep
+        headingId={headingId}
+        review={review}
+        onCancel={() => {
+          review.onCancel()
+          close()
+        }}
+      />
+    )
+
   if (step.kind === 'new')
     return (
       <PickerNewStep
@@ -585,7 +596,11 @@ function PickerContent({
                     key={playlist.id}
                     playlist={playlist}
                     disabled={busy || destinations.busy(playlist.id)}
-                    pending={spotify.control.pendingDestination === playlist.id}
+                    pending={
+                      spotify.control.pendingDestination === playlist.id
+                        ? spotify.control.pendingLabel
+                        : undefined
+                    }
                     onChoose={spotify.choose}
                   />
                 ),
@@ -667,6 +682,7 @@ function PickerContent({
               name={q}
               rowHeight={rowHeight}
               pendingDestination={spotify.control.pendingDestination}
+              pendingLabel={spotify.control.pendingLabel}
               busy={(id) => busy || destinations.busy(id)}
               onChoose={spotify.choose}
             />
@@ -849,83 +865,6 @@ export function PickerNewStep({
           </Button>
         </span>
       </form>
-    </>
-  )
-}
-
-/**
- * The duplicates step, headed by the playlist's name: how much of the
- * selection is there with the first five as evidence, then Cancel, Add again
- * and, when only some are there, Skip duplicates.
- */
-export function PickerDuplicatesStep({
-  headingId,
-  subject,
-  playlistName,
-  check,
-  feedback,
-  busy,
-  onCancel,
-  onAdd,
-}: {
-  headingId: string
-  subject: PlaylistSubject
-  playlistName: string
-  check: LibraryPlaylistEntryCheck | null
-  feedback: (
-    duplicates: LibraryPlaylistDuplicates,
-  ) => ButtonFeedback | undefined
-  busy: boolean
-  onCancel: () => void
-  onAdd: (duplicates: LibraryPlaylistDuplicates) => void
-}) {
-  const every = allPresent(subject, check)
-  const more = check && duplicatesMore(check)
-  return (
-    <>
-      <div
-        className="ds-pop-head ds-truncate"
-        id={headingId}
-        title={playlistName}
-      >
-        {playlistName}
-      </div>
-      <div className="ds-pop-form">
-        <b>{duplicatesLine(subject, check)}</b>
-        {singleTitle(subject) === null && check && check.sample.length > 0 && (
-          <ul className="ds-pop-evidence">
-            {check.sample.map((item) => (
-              <li key={item.id} className="ds-truncate">
-                {duplicateEvidence(item)}
-              </li>
-            ))}
-            {more && <li className="ds-muted">{more}</li>}
-          </ul>
-        )}
-        <span className="ds-actions">
-          <Button variant="ghost" disabled={busy} onClick={onCancel}>
-            Cancel
-          </Button>
-          <Button
-            variant={every ? 'primary' : 'default'}
-            feedback={feedback('again')}
-            disabled={busy}
-            onClick={() => onAdd('again')}
-          >
-            Add again
-          </Button>
-          {!every && (
-            <Button
-              variant="primary"
-              feedback={feedback('skip')}
-              disabled={busy}
-              onClick={() => onAdd('skip')}
-            >
-              Skip duplicates
-            </Button>
-          )}
-        </span>
-      </div>
     </>
   )
 }

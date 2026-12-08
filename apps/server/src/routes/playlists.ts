@@ -19,6 +19,7 @@ import {
   PlaylistBrowseQuerySchema,
   PlaylistDetailQuerySchema,
   PlaylistDetailSchema,
+  PlaylistEntryCheckSchema,
   PlaylistRemovalSchema,
   PlaylistSummarySchema,
   PlaylistSyncSettingsSchema,
@@ -47,6 +48,7 @@ import {
   updatePlaylistSyncSchedule,
 } from '@/services/tracks'
 import {
+  checkSpotifyPlaylistAlbum,
   listSpotifyPlaylistAdditions,
   queueSpotifyPlaylistAddition,
 } from '@/services/spotify-playlist-additions'
@@ -430,6 +432,40 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
           c.req.valid('param').id,
           c.req.valid('json').schedule,
           userId(c),
+        ),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/:id/additions/check',
+      middleware: [authMiddleware()],
+      request: {
+        params: PlaylistParamsSchema,
+        query: PlaylistAlbumAdditionsQuerySchema,
+      },
+      responses: {
+        200: {
+          description:
+            'How many of the album’s tracks the stored copy of the playlist holds; no Spotify requests',
+          content: {
+            'application/json': {
+              schema: createResponseSchema(PlaylistEntryCheckSchema),
+            },
+          },
+        },
+        401: jsonErrorResponse('Unauthorized'),
+        404: jsonErrorResponse('Playlist or album not found'),
+        422: validationErrorResponse,
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await checkSpotifyPlaylistAlbum(
+          c.req.valid('param').id,
+          c.req.valid('query'),
         ),
         200,
       ),

@@ -1,15 +1,18 @@
-import { asc, eq, sql } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { getJobProgress } from '@repo/schemas/job'
 import {
   PlaylistAlbumAdditionInputSchema,
   PlaylistAlbumAdditionSchema,
+  PlaylistAlbumAdditionsQuerySchema,
   PlaylistAlbumAdditionsSchema,
+  PlaylistDuplicatesSchema,
+  PlaylistEntryCheckSchema,
   SPOTIFY_PLAYLIST_ADD_ALBUM_TASK,
-  SPOTIFY_PLAYLIST_IMPORT_TASK,
   SPOTIFY_PLAYLIST_ITEM_LIMIT,
   SPOTIFY_PLAYLIST_PAGE_SIZE,
   type PlaylistAlbumAddition,
+  type PlaylistEntryCheck,
 } from '@repo/schemas/tracks'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
@@ -23,8 +26,15 @@ import {
   spotifyTrackAdditions,
   type SpotifyRequest,
 } from '@/lib/spotify-api'
-import { playlist, track } from '@/schemas/db'
-import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
+import { playlist } from '@/schemas/db'
+import { observeCatalogOccurrence } from './catalog-discoveries'
+import {
+  createTaskJob,
+  type JobTransaction,
+  type TaskJobContext,
+  type TaskJobResult,
+} from './jobs'
+import { storedSpotifyPlaylistEntries } from './playlist-members'
 import {
   getSpotifyAccountStatus,
   spotifyOperation,
@@ -35,7 +45,6 @@ import {
   readSpotifyPlaylist,
   readSpotifyTrackEntries,
   observeSpotifyPlaylistPage,
-  storedImportTarget,
 } from './spotify-playlists'
 import { latestSpotifyJobs, refused } from './spotify-playlist-state'
 
@@ -44,11 +53,16 @@ const MAX_ALBUM_TRACKS = 500
 const NOT_WRITABLE =
   'Spotify accepts additions only to playlists the account owns or collaborates on.'
 
+const TRACK_URI = 'spotify:track:'
+
 const RequestSchema = z.object({
   playlistId: z.string().min(1),
   albumId: z.string().min(1),
+  // Jobs queued before the choice existed skipped what the playlist held.
+  duplicates: PlaylistDuplicatesSchema.default('skip'),
 })
 const OptionsSchema = RequestSchema.extend({
+  retryOf: z.string().min(1).optional(),
   userId: z.string().min(1),
   groupKey: z.string().min(1),
   spotifyPlaylistId: SpotifyIdSchema,
@@ -141,15 +155,116 @@ export async function prepareSpotifyPlaylistAddition(
   userId: string | null,
   input: Record<string, unknown>,
 ) {
-  const { playlistId, albumId } = RequestSchema.parse(input)
+  const { playlistId, albumId, duplicates } = RequestSchema.parse(input)
   const target = await prepareSpotifyPlaylistWrite(userId, playlistId, 'album')
   const album = await albumSpotifyReference(albumId)
   return {
     ...target,
     albumId,
+    duplicates,
     groupKey: `spotify-add:${playlistId}:${albumId}`,
     spotifyAlbumId: album.spotifyId,
     albumTitle: album.title,
+  }
+}
+
+const AlbumPositionRowsSchema = z.array(
+  z.object({
+    id: z.string(),
+    title: z.string(),
+    creator: z.string().nullable(),
+    external_id: z.string().nullable(),
+    spotify_track_id: z.string().nullable(),
+  }),
+)
+type AlbumPosition = {
+  /** The position's library recording. */
+  id: string
+  title: string
+  creator: string | null
+  /** The position's Spotify track: its stored ID, else its recording's. */
+  spotifyTrackId: string | null
+  /** The Spotify ID stored on the recording itself. */
+  recordingSpotifyId: string | null
+}
+
+/** The album's stored track list in album order, with each recording. */
+async function albumPositions(albumId: string): Promise<AlbumPosition[]> {
+  const rows = AlbumPositionRowsSchema.parse(
+    (
+      await db.execute(sql`
+        select t.track_media_item_id as id, t.title, t.external_id, lt.spotify_track_id,
+          (select string_agg(a.name, ', ' order by c.billing_order, a.name)
+            from media_credit c join artist a on a.id = c.artist_id
+            where c.media_item_id = t.track_media_item_id and c.role = 'artist') as creator
+        from track t join library_track lt on lt.media_item_id = t.track_media_item_id
+        where t.album_media_item_id = ${albumId}
+        order by t.position`)
+    ).rows,
+  )
+  return rows.map((row) => {
+    const recordingSpotifyId =
+      SpotifyIdSchema.safeParse(row.spotify_track_id).data ?? null
+    return {
+      id: row.id,
+      title: row.title,
+      creator: row.creator,
+      spotifyTrackId:
+        SpotifyIdSchema.safeParse(row.external_id).data ?? recordingSpotifyId,
+      recordingSpotifyId,
+    }
+  })
+}
+
+/**
+ * What the stored copy of the playlist holds of the album: the positions
+ * whose recording or Spotify track is in it, and every Spotify track ID of
+ * those. The copy is what the playlist detail shows; nothing is read from
+ * Spotify.
+ */
+async function storedAlbumPresence(
+  playlistId: string,
+  positions: AlbumPosition[],
+) {
+  const ids = positions.map((position) => position.id)
+  const spotifyIds = positions.flatMap((position) =>
+    position.spotifyTrackId ? [position.spotifyTrackId] : [],
+  )
+  const rows = z
+    .array(
+      z.object({
+        media_item_id: z.string(),
+        spotify_track_id: z.string().nullable(),
+      }),
+    )
+    .parse(
+      (
+        await db.execute(sql`
+          select distinct entry.media_item_id, lt.spotify_track_id
+          from (${storedSpotifyPlaylistEntries(playlistId)}) entry
+          left join library_track lt on lt.media_item_id = entry.media_item_id
+          where entry.media_item_id = any(${sql.param(ids)}::text[])
+            or lt.spotify_track_id = any(${sql.param(spotifyIds)}::text[])`)
+      ).rows,
+    )
+  const heldItems = new Set(rows.map((row) => row.media_item_id))
+  const heldSpotify = new Set(
+    rows.flatMap((row) => (row.spotify_track_id ? [row.spotify_track_id] : [])),
+  )
+  const held = positions.filter(
+    (position) =>
+      heldItems.has(position.id) ||
+      (position.spotifyTrackId !== null &&
+        heldSpotify.has(position.spotifyTrackId)),
+  )
+  return {
+    positions: new Set(held.map((position) => position.id)),
+    spotifyIds: new Set([
+      ...heldSpotify,
+      ...held.flatMap((position) =>
+        position.spotifyTrackId ? [position.spotifyTrackId] : [],
+      ),
+    ]),
   }
 }
 
@@ -161,17 +276,12 @@ async function albumTrackIds(
   request: SpotifyRequest,
   token: string,
   options: Options,
+  positions: AlbumPosition[],
 ) {
-  const stored = await db
-    .select({ externalId: track.externalId })
-    .from(track)
-    .where(eq(track.albumMediaItemId, options.albumId))
-    .orderBy(asc(track.position))
-  const ids = stored.flatMap((row) => {
-    const id = SpotifyIdSchema.safeParse(row.externalId)
-    return id.success ? [id.data] : []
-  })
-  if (stored.length && ids.length === stored.length) return ids
+  const ids = positions.flatMap((position) =>
+    position.spotifyTrackId ? [position.spotifyTrackId] : [],
+  )
+  if (positions.length && ids.length === positions.length) return ids
   const tracks: z.infer<typeof SpotifyTracksPageSchema>['items'] = []
   let offset = 0
   for (;;) {
@@ -208,9 +318,9 @@ async function albumTrackIds(
 }
 
 /**
- * The tracks the playlist holds now. The stored copy is used when its
- * snapshot is Spotify's current one; otherwise the playlist is read again,
- * so a retry after a partial addition sees the tracks already added.
+ * The tracks Spotify's playlist holds, read for a retry: the stored copy when
+ * its snapshot is Spotify's current one, otherwise the playlist itself, so a
+ * retry after a partial addition sees the tracks already added.
  */
 async function presentTrackIds(
   context: TaskJobContext,
@@ -233,10 +343,7 @@ async function presentTrackIds(
             where pi.playlist_id = ${options.playlistId}`)
       ).rows,
     )
-    return {
-      ids: new Set(rows.map((row) => row.spotify_track_id)),
-      refreshNeeded: false,
-    }
+    return new Set(rows.map((row) => row.spotify_track_id))
   }
   const fetched = await readSpotifyTrackEntries(
     context,
@@ -254,57 +361,45 @@ async function presentTrackIds(
         }),
       )
   return fetched
-    ? {
-        ids: new Set(fetched.entries.map((entry) => entry.spotifyTrackId)),
-        refreshNeeded: true,
-      }
+    ? new Set(fetched.entries.map((entry) => entry.spotifyTrackId))
     : null
 }
 
-/** Queues the playlist's import so the stored copy is read again from Spotify. */
-export async function queuePlaylistImportAfterAddition(
-  context: TaskJobContext,
-  options: Pick<Options, 'playlistId' | 'userId'>,
-) {
-  const [row] = await db
-    .select()
-    .from(playlist)
-    .where(eq(playlist.id, options.playlistId))
-  const target = row ? storedImportTarget(row) : null
-  if (!target) return null
-  try {
-    const job = await createTaskJob(
-      SPOTIFY_PLAYLIST_IMPORT_TASK,
-      options.userId,
-      { scheduled: true, taskOptions: { ...target, observeOnly: true } },
-    )
-    return job.id
-  } catch (error) {
-    if (!(error instanceof ServerError)) throw error
-    await context.log(
-      'warn',
-      `The playlist import could not be queued: ${error.message}`,
-    )
-    return null
-  }
+type AppendedTracks = {
+  /** The Spotify track IDs to append, in order. */
+  ids: (request: SpotifyRequest, token: string) => Promise<string[]>
+  /** IDs the stored copy already holds; they are not sent. */
+  stored: ReadonlySet<string>
+  /** The stored copy's length, for Spotify's item limit. */
+  storedTotal: number
+  /**
+   * A retry reads the playlist from Spotify first, because the answer to the
+   * previous request may have been lost after Spotify applied it.
+   */
+  retry: boolean
+  /** On a retry, the refusal when any of the tracks is on Spotify already. */
+  presentRefusal?: string
+  /** Whether a retry's read of the playlist is kept as observations. */
+  observe: boolean
 }
 
-/** Albums and uncertain retries need a membership check. A new track goes straight to the end. */
+/**
+ * Appends tracks to the end of a Spotify playlist. A new addition reads
+ * nothing from the playlist: what to skip comes from the stored copy. Only a
+ * retry checks Spotify's playlist, in case the earlier request was applied.
+ */
 export async function appendSpotifyPlaylistTracks(
   context: TaskJobContext,
   options: Pick<Options, 'playlistId' | 'spotifyPlaylistId' | 'userId'>,
-  tracks:
-    | { spotifyTrackId: string; retry: boolean }
-    | ((request: SpotifyRequest, token: string) => Promise<string[]>),
+  tracks: AppendedTracks,
 ) {
-  const album = typeof tracks === 'function'
   return spotifyOperation(
     async (request) => {
       const token = await spotifyPlaylistChangeToken(options.userId, request)
-      const ids = album ? await tracks(request, token) : [tracks.spotifyTrackId]
-      let present = { ids: new Set<string>(), refreshNeeded: false }
-      let total = 0
-      if (album || tracks.retry) {
+      const ids = await tracks.ids(request, token)
+      let present = tracks.stored
+      let total = tracks.storedTotal
+      if (tracks.retry) {
         await context.activity('Checking tracks already in the playlist')
         const current = await readSpotifyPlaylist(
           request,
@@ -315,25 +410,29 @@ export async function appendSpotifyPlaylistTracks(
           await markPlaylistNotEditable(options.spotifyPlaylistId)
           throw refused(NOT_WRITABLE)
         }
-        const membership = await presentTrackIds(
+        const onSpotify = await presentTrackIds(
           context,
           request,
           token,
           options,
           current,
-          album,
+          tracks.observe,
         )
-        if (!membership) return null
-        present = membership
+        if (!onSpotify) return null
+        // A stale stored copy cannot establish how many occurrences existed
+        // before the original request, so presence cannot confirm that write.
+        if (tracks.presentRefusal && ids.some((id) => onSpotify.has(id)))
+          throw refused(tracks.presentRefusal)
+        present = onSpotify
         total = current.total
       }
-      const batches = spotifyTrackAdditions(ids, present.ids)
+      const batches = spotifyTrackAdditions(ids, present)
       const adding = batches.reduce((sum, batch) => sum + batch.length, 0)
       if (total + adding > SPOTIFY_PLAYLIST_ITEM_LIMIT)
         throw refused(
           `Spotify playlists hold at most ${SPOTIFY_PLAYLIST_ITEM_LIMIT.toLocaleString('en')} items. Nothing was added.`,
         )
-      let added = 0
+      const addedIds: string[] = []
       if (adding)
         await context.activity('Adding playlist tracks', {
           done: 0,
@@ -350,28 +449,140 @@ export async function appendSpotifyPlaylistTracks(
             { uris },
           ),
         )
-        added += uris.length
+        addedIds.push(...uris.map((uri) => uri.slice(TRACK_URI.length)))
         await context.activity('Adding playlist tracks', {
-          done: added,
+          done: addedIds.length,
           total: adding,
           unit: 'tracks',
         })
       }
-      return {
-        added,
-        alreadyPresent: new Set(ids).size - adding,
-        refreshNeeded: present.refreshNeeded || added > 0,
-      }
+      return { addedIds, alreadyPresent: new Set(ids).size - adding }
     },
     context.jobId,
     context.assertActive,
   )
 }
 
+const StoredTailRowsSchema = z.array(
+  z.object({
+    version: z.string().nullable(),
+    position: z.number().int(),
+    inserted: z.boolean(),
+  }),
+)
+
 /**
- * One addition job: appends the album's tracks that the playlist does not
- * hold yet, in album order and in requests of at most 100, then queues the
- * playlist's import. Nothing is written to the stored playlist directly.
+ * Puts appended recordings at the end of the stored copy, in order, and
+ * leaves the playlist due for its regular import: a POST does not prove the
+ * rest of the copy matches Spotify. Membership is unique, so a repeat is kept
+ * as an occurrence, the way the detail reads each one in order.
+ */
+export async function appendStoredPlaylistTracks(
+  tx: JobTransaction,
+  target: { playlistId: string; spotifyPlaylistId: string; jobId: string },
+  tracks: Array<{
+    mediaItemId: string
+    spotifyTrackId: string
+    occurrenceKey: string
+  }>,
+) {
+  const updated = await tx.execute(sql`
+    update playlist set snapshot_id = null, updated_at = now()
+    where id = ${target.playlistId} and source = 'spotify'
+      and spotify_id = ${target.spotifyPlaylistId}
+    returning id`)
+  if (!updated.rows.length) return
+  const addedAt = new Date().toISOString()
+  for (const track of tracks) {
+    const [tail] = StoredTailRowsSchema.parse(
+      (
+        await tx.execute(sql`
+          with latest as (
+            select details->>'version' as version from catalog_observation
+            where target_kind = 'playlist' and target_id = ${target.playlistId}
+              and provider = 'spotify' and operation = 'playlist-contents'
+              and details->'complete' = 'true'::jsonb
+            order by observed_at desc, id desc limit 1
+          ), tail as (
+            select (select version from latest) as version,
+              greatest((select max(position) from catalog_observation
+                where subject_kind = 'playlist' and subject_id = ${target.playlistId}
+                  and provider = 'spotify' and operation = 'playlist-contents'
+                  and target_kind = 'track' and relationship_role = 'playlist_entry'
+                  and details->>'version' = coalesce((select version from latest), 'local-append')),
+                (select max(position) from playlist_item where playlist_id = ${target.playlistId}), 0) + 1 as position
+            from library_track where media_item_id = ${track.mediaItemId}
+              and coalesce(spotify_track_id, ${track.spotifyTrackId}) = ${track.spotifyTrackId}
+          ), inserted as (
+            insert into playlist_item (playlist_id, media_item_id, position, added_at, admits_to_library)
+            select ${target.playlistId}, ${track.mediaItemId}, position, ${addedAt}, false from tail
+            on conflict (playlist_id, media_item_id) do nothing returning 1
+          )
+          select version, position, exists(select 1 from inserted) as inserted from tail`)
+      ).rows,
+    )
+    // Without a complete import, the first occurrence is already visible
+    // through playlist_item. Only repeats need a separate observation.
+    if (!tail || (!tail.version && tail.inserted)) continue
+    await observeCatalogOccurrence(
+      tx,
+      { kind: 'track', id: track.mediaItemId },
+      {
+        provider: 'spotify',
+        operation: 'playlist-contents',
+        relationshipRole: 'playlist_entry',
+        subjectKind: 'playlist',
+        subjectId: target.playlistId,
+        occurrenceKey: track.occurrenceKey,
+        jobId: target.jobId,
+        position: tail.position,
+        details: {
+          version: tail.version ?? 'local-append',
+          addedAt,
+          complete: false,
+          appended: true,
+        },
+      },
+    )
+  }
+}
+
+/** The library recordings for appended Spotify IDs, where the library has one. */
+async function storedRecordings(
+  addedIds: string[],
+  positions: AlbumPosition[],
+) {
+  if (!addedIds.length) return new Map<string, string>()
+  const rows = z
+    .array(
+      z.object({ media_item_id: z.string(), spotify_track_id: z.string() }),
+    )
+    .parse(
+      (
+        await db.execute(sql`
+          select media_item_id, spotify_track_id from library_track
+          where spotify_track_id = any(${sql.param(addedIds)}::text[])`)
+      ).rows,
+    )
+  const recordings = new Map(
+    rows.map((row) => [row.spotify_track_id, row.media_item_id]),
+  )
+  // An album position's recording without its own Spotify ID stands for it.
+  for (const position of positions)
+    if (
+      position.spotifyTrackId &&
+      !position.recordingSpotifyId &&
+      !recordings.has(position.spotifyTrackId)
+    )
+      recordings.set(position.spotifyTrackId, position.id)
+  return recordings
+}
+
+/**
+ * One addition job: appends the album's tracks to the end of the Spotify
+ * playlist in album order, in requests of at most 100, and to the end of the
+ * stored copy. With `skip`, tracks the stored copy holds are left out. A new
+ * job reads nothing from the playlist and queues no import.
  */
 export async function runSpotifyPlaylistAddition(
   context: TaskJobContext,
@@ -380,44 +591,121 @@ export async function runSpotifyPlaylistAddition(
   try {
     const options = OptionsSchema.parse(input)
     await context.assertActive()
-    const result = await appendSpotifyPlaylistTracks(
-      context,
-      options,
-      async (request, token) => {
+    const positions = await albumPositions(options.albumId)
+    const presence =
+      options.duplicates === 'skip'
+        ? await storedAlbumPresence(options.playlistId, positions)
+        : null
+    const [stored] = z.array(z.object({ total: z.number().int() })).parse(
+      (
+        await db.execute(sql`
+            select count(*)::int as total
+            from (${storedSpotifyPlaylistEntries(options.playlistId)}) entry`)
+      ).rows,
+    )
+    const result = await appendSpotifyPlaylistTracks(context, options, {
+      ids: async (request, token) => {
         await context.activity('Reading the album’s tracks')
-        const albumTracks = await albumTrackIds(request, token, options)
+        const albumTracks = await albumTrackIds(
+          request,
+          token,
+          options,
+          positions,
+        )
         if (!albumTracks.length)
           throw refused(
             'Spotify lists no tracks for the album. Nothing was added.',
           )
         return albumTracks
       },
-    )
+      stored: presence?.spotifyIds ?? new Set(),
+      storedTotal: stored?.total ?? 0,
+      retry: Boolean(options.retryOf),
+      presentRefusal:
+        options.duplicates === 'again'
+          ? 'Tracks of this album are on Spotify’s playlist. The previous addition could not be confirmed. Check the playlist before adding them again.'
+          : undefined,
+      observe: true,
+    })
     if (!result || !(await context.isActive())) return { outcome: 'stopped' }
-    const importJobId = result.refreshNeeded
-      ? await queuePlaylistImportAfterAddition(context, options)
-      : null
+    const recordings = await storedRecordings(result.addedIds, positions)
+    const appended = result.addedIds.flatMap((spotifyTrackId, index) => {
+      const mediaItemId = recordings.get(spotifyTrackId)
+      return mediaItemId
+        ? [
+            {
+              mediaItemId,
+              spotifyTrackId,
+              occurrenceKey: `${context.jobId}:${index + 1}`,
+            },
+          ]
+        : []
+    })
+    const unstored = result.addedIds.length - appended.length
+    const added = result.addedIds.length
     return {
       outcome: 'complete',
-      message: result.added
+      message: added
         ? [
-            `Added ${result.added} tracks of ${options.albumTitle} to ${options.playlistName}.`,
+            `Added ${added} tracks of ${options.albumTitle} to ${options.playlistName}.`,
             ...(result.alreadyPresent
               ? [`${result.alreadyPresent} were already in the playlist.`]
               : []),
-            ...(importJobId ? ['Queued an import of the playlist.'] : []),
+            ...(unstored
+              ? [
+                  `${unstored} are not in the library and appear in the stored playlist after its next import.`,
+                ]
+              : []),
           ].join(' ')
-        : `Every track of ${options.albumTitle} is already in ${options.playlistName}.${importJobId ? ' Queued an import of the playlist.' : ''}`,
+        : `Every track of ${options.albumTitle} is already in ${options.playlistName}.`,
       options: {
-        added: result.added,
+        added,
         alreadyPresent: result.alreadyPresent,
-        importJobId,
+        importJobId: null,
       },
+      persist: (tx) =>
+        appendStoredPlaylistTracks(
+          tx,
+          { ...options, jobId: context.jobId },
+          appended,
+        ),
     }
   } catch (error) {
     if (!(await context.isActive())) return { outcome: 'stopped' }
     return { outcome: 'failed', error }
   }
+}
+
+/**
+ * How many of the album's tracks the stored copy of the playlist holds, with
+ * the first five as evidence. Reads only the library; nothing from Spotify.
+ */
+export async function checkSpotifyPlaylistAlbum(
+  playlistId: string,
+  input: z.infer<typeof PlaylistAlbumAdditionsQuerySchema>,
+): Promise<PlaylistEntryCheck> {
+  const { albumId } = PlaylistAlbumAdditionsQuerySchema.parse(input)
+  const [target] = await db
+    .select({ source: playlist.source })
+    .from(playlist)
+    .where(eq(playlist.id, playlistId))
+  if (!target)
+    throw new ServerError({ statusCode: 404, message: 'Playlist not found' })
+  if (target.source !== 'spotify')
+    throw refused('Only imported Spotify playlists accept albums.')
+  await albumSpotifyReference(albumId)
+  const positions = await albumPositions(albumId)
+  const presence = await storedAlbumPresence(playlistId, positions)
+  const present = positions.filter((position) =>
+    presence.positions.has(position.id),
+  )
+  return PlaylistEntryCheckSchema.parse({
+    total: positions.length,
+    present: present.length,
+    sample: present
+      .slice(0, 5)
+      .map(({ id, title, creator }) => ({ id, title, creator })),
+  })
 }
 
 /** Queues an album addition, or returns the one already queued or running. */
@@ -426,9 +714,9 @@ export async function queueSpotifyPlaylistAddition(
   input: z.infer<typeof PlaylistAlbumAdditionInputSchema>,
   userId: string,
 ): Promise<PlaylistAlbumAddition> {
-  const { albumId } = PlaylistAlbumAdditionInputSchema.parse(input)
+  const { albumId, duplicates } = PlaylistAlbumAdditionInputSchema.parse(input)
   const job = await createTaskJob(SPOTIFY_PLAYLIST_ADD_ALBUM_TASK, userId, {
-    taskOptions: { playlistId, albumId },
+    taskOptions: { playlistId, albumId, duplicates: duplicates ?? 'skip' },
   })
   return PlaylistAlbumAdditionSchema.parse({
     playlistId,

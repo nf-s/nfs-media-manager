@@ -80,7 +80,10 @@ import {
   getPlaylistSummary,
   playlistAlbumMembers,
 } from './playlist-directory'
-import { publicPlaylistAlbumMembers } from './playlist-members'
+import {
+  publicPlaylistAlbumMembers,
+  storedSpotifyPlaylistEntries,
+} from './playlist-members'
 import { setPlaylistSyncSchedule } from './spotify-playlist-sync'
 
 /** The visible tags in Browse of the returned page's tracks, read once (TTAG-14). */
@@ -745,29 +748,7 @@ function playlistEntriesQuery(
   const searchFilter = query.q
     ? sql`and (${playlistEntrySearch(pattern)} or coalesce(lt.album_name, am.title) ilike ${pattern})`
     : sql``
-  const entries =
-    publicEntries ??
-    sql`
-    with latest as (
-      select details->>'version' as version from catalog_observation
-      where target_kind = 'playlist' and target_id = ${id}
-        and provider = 'spotify' and operation = 'playlist-contents' and details->'complete' = 'true'::jsonb
-      order by observed_at desc, id desc limit 1
-    )
-    select stored_entry.playlist_id, stored_entry.media_item_id, stored_entry.position, stored_entry.added_at
-    from playlist_item stored_entry
-    where stored_entry.playlist_id = ${id}
-      and (not exists (select 1 from latest)
-        or not exists (select 1 from library_track lt where lt.media_item_id = stored_entry.media_item_id))
-    union all
-    select o.subject_id, coalesce(o.media_item_id, o.target_id), o.position,
-      (o.details->>'addedAt')::timestamptz at time zone 'UTC'
-    from catalog_observation o
-    where o.subject_kind = 'playlist' and o.subject_id = ${id}
-      and o.details->>'version' = coalesce((select version from latest), 'local-append')
-      and o.provider = 'spotify' and o.operation = 'playlist-contents' and o.target_kind = 'track'
-      and o.relationship_role = 'playlist_entry' and o.position is not null
-  `
+  const entries = publicEntries ?? storedSpotifyPlaylistEntries(id)
   const members = sql`from (${entries}) pi
     join media_item mi on mi.id = pi.media_item_id
     left join library_track lt on lt.media_item_id = pi.media_item_id

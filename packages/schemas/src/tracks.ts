@@ -846,8 +846,35 @@ export const PlaylistDetailSchema = PlaylistSummarySchema.extend({
 })
 export type PlaylistDetail = z.infer<typeof PlaylistDetailSchema>
 
+/** What an addition does with items the playlist already holds. */
+export const PlaylistDuplicatesSchema = z.enum(['skip', 'again'])
+export type PlaylistDuplicates = z.infer<typeof PlaylistDuplicatesSchema>
+
+/** How much of an addition a playlist already holds, before it is added. */
+export const PlaylistEntryCheckSchema = z.object({
+  /** Items the addition holds. */
+  total: z.number().int().nonnegative(),
+  /** Of those, items already in the playlist. */
+  present: z.number().int().nonnegative(),
+  /** The first five present items in addition order. */
+  sample: z
+    .array(
+      z.object({
+        id: z.string(),
+        title: z.string(),
+        creator: z.string().nullable(),
+      }),
+    )
+    .max(5),
+})
+export type PlaylistEntryCheck = z.infer<typeof PlaylistEntryCheckSchema>
+
 export const PlaylistAlbumAdditionInputSchema = z
-  .object({ albumId: z.string().min(1).max(200) })
+  .object({
+    albumId: z.string().min(1).max(200),
+    /** Tracks the stored playlist already holds are skipped unless `again`. */
+    duplicates: PlaylistDuplicatesSchema.optional(),
+  })
   .strict()
 export const PlaylistAlbumAdditionsQuerySchema = z.object({
   albumId: z.string().min(1).max(200),

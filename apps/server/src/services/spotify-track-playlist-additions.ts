@@ -11,13 +11,13 @@ import {
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
-import { observeCatalogOccurrence } from './catalog-discoveries'
 import { activeSimilarMatchDecision } from './similar-match-decisions'
 import { soundchartsPlaylistTrackId } from './soundcharts-playlist-track-identity'
 import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
 import { latestSpotifyJobs, refused } from './spotify-playlist-state'
 import {
   appendSpotifyPlaylistTracks,
+  appendStoredPlaylistTracks,
   prepareSpotifyPlaylistWrite,
 } from './spotify-playlist-additions'
 
@@ -157,95 +157,31 @@ export async function runSpotifyTrackPlaylistAddition(
         'The track or playlist identity changed. Queue the addition again.',
       )
     const result = await appendSpotifyPlaylistTracks(context, options, {
-      spotifyTrackId: options.spotifyTrackId,
+      ids: async () => [options.spotifyTrackId],
+      stored: new Set(),
+      storedTotal: 0,
       retry: Boolean(options.retryOf),
+      presentRefusal:
+        'This track is on Spotify’s playlist. The previous addition could not be confirmed. Check the playlist before adding another copy.',
+      observe: false,
     })
     if (!result || !(await context.isActive())) return { outcome: 'stopped' }
-    // A stale local copy cannot establish how many occurrences existed before
-    // the original request. Presence alone cannot confirm a particular write.
-    if (result.alreadyPresent)
-      throw refused(
-        'This track is on Spotify’s playlist. The previous addition could not be confirmed. Check the playlist before adding another copy.',
-      )
     return {
       outcome: 'complete',
       message: `Added ${options.trackTitle} to ${options.playlistName}.`,
       options: {
-        added: result.added,
+        added: result.addedIds.length,
         alreadyPresent: result.alreadyPresent,
         importJobId: null,
       },
-      async persist(tx) {
-        // Serialize only this playlist's local tail. A POST does not prove the
-        // rest of our copy matches Spotify, so leave it due for reconciliation.
-        const target = await tx.execute(sql`
-          update playlist set snapshot_id = null, updated_at = now()
-          where id = ${options.playlistId} and source = 'spotify'
-            and spotify_id = ${options.spotifyPlaylistId}
-          returning id`)
-        if (!target.rows.length) return
-        // Membership is unique, but the detail reads each occurrence in order,
-        // including repeats and positions skipped during the last import.
-        const addedAt = new Date().toISOString()
-        const [tail] = z
-          .array(
-            z.object({
-              version: z.string().nullable(),
-              position: z.number().int(),
-              inserted: z.boolean(),
-            }),
-          )
-          .parse(
-            (
-              await tx.execute(sql`
-          with latest as (
-            select details->>'version' as version from catalog_observation
-            where target_kind = 'playlist' and target_id = ${options.playlistId}
-              and provider = 'spotify' and operation = 'playlist-contents'
-              and details->'complete' = 'true'::jsonb
-            order by observed_at desc, id desc limit 1
-          ), tail as (
-            select (select version from latest) as version,
-              greatest((select max(position) from catalog_observation
-                where subject_kind = 'playlist' and subject_id = ${options.playlistId}
-                  and provider = 'spotify' and operation = 'playlist-contents'
-                  and target_kind = 'track' and relationship_role = 'playlist_entry'
-                  and details->>'version' = coalesce((select version from latest), 'local-append')),
-                (select max(position) from playlist_item where playlist_id = ${options.playlistId}), 0) + 1 as position
-            from library_track where media_item_id = ${options.trackId}
-              and spotify_track_id = ${options.spotifyTrackId}
-          ), inserted as (
-            insert into playlist_item (playlist_id, media_item_id, position, added_at, admits_to_library)
-            select ${options.playlistId}, ${options.trackId}, position, ${addedAt}, false from tail
-            on conflict (playlist_id, media_item_id) do nothing returning 1
-          )
-          select version, position, exists(select 1 from inserted) as inserted from tail`)
-            ).rows,
-          )
-        // Without a complete import, the first occurrence is already visible
-        // through playlist_item. Only repeats need a separate observation.
-        if (!tail || (!tail.version && tail.inserted)) return
-        await observeCatalogOccurrence(
-          tx,
-          { kind: 'track', id: options.trackId },
+      persist: (tx) =>
+        appendStoredPlaylistTracks(tx, { ...options, jobId: context.jobId }, [
           {
-            provider: 'spotify',
-            operation: 'playlist-contents',
-            relationshipRole: 'playlist_entry',
-            subjectKind: 'playlist',
-            subjectId: options.playlistId,
+            mediaItemId: options.trackId,
+            spotifyTrackId: options.spotifyTrackId,
             occurrenceKey: context.jobId,
-            jobId: context.jobId,
-            position: tail.position,
-            details: {
-              version: tail.version ?? 'local-append',
-              addedAt,
-              complete: false,
-              appended: true,
-            },
           },
-        )
-      },
+        ]),
     }
   } catch (error) {
     if (!(await context.isActive())) return { outcome: 'stopped' }

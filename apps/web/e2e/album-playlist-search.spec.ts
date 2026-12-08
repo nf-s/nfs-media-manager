@@ -8,6 +8,7 @@ import { TrackPlaylistAdditionSchema } from '@repo/schemas/track-playlist-additi
 import {
   PlaylistAlbumAdditionSchema,
   PlaylistBrowsePageSchema,
+  PlaylistEntryCheckSchema,
 } from '@repo/schemas/tracks'
 import { webOrigin } from './preview'
 
@@ -26,6 +27,32 @@ async function openAlbumPlaylistPicker(page: Page) {
   })
   await expect(picker).toBeVisible()
   return picker
+}
+
+/** Answers the album's duplicate check with synthetic counts. */
+async function routeAlbumCheck(
+  page: Page,
+  counts: { total: number; present: number },
+) {
+  const paths: string[] = []
+  await page.route('**/api/v1/playlists/*/additions/check?*', (route) => {
+    const url = new URL(route.request().url())
+    paths.push(`${url.pathname}${url.search}`)
+    return route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: PlaylistEntryCheckSchema.parse({
+          ...counts,
+          sample: [
+            { id: 'held-1', title: 'First Held', creator: 'Preview Artist' },
+            { id: 'held-2', title: 'Second Held', creator: 'Preview Artist' },
+          ].slice(0, counts.present),
+        }),
+      },
+    })
+  })
+  return paths
 }
 
 async function prepareSpotifyPlaylist(page: Page) {
@@ -177,6 +204,7 @@ test('the album header finds editable Spotify playlists and queues the selected 
   const playlist = await prepareSpotifyPlaylist(page)
   const requests: Array<{ path: string; body: unknown }> = []
   const queuePath = `/api/v1/playlists/${playlist.id}/additions`
+  const checks = await routeAlbumCheck(page, { total: 3, present: 0 })
   await page.route('**/api/v1/playlists/*/additions', async (route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname
@@ -231,10 +259,66 @@ test('the album header finds editable Spotify playlists and queues the selected 
   await search.fill('morning comm')
   expect(requests).toEqual([])
   await destination.click()
+  // The album page can already list a seeded addition to this playlist, so
+  // wait for the request and the result line rather than any "queued" text.
+  await expect
+    .poll(() => requests)
+    .toEqual([{ path: queuePath, body: { albumId, duplicates: 'skip' } }])
   await expect(
-    page.getByText(/queued.*Morning Commute|Morning Commute.*queued/i),
+    page.getByText(/Queued .*Morning Commute.*on Spotify/),
   ).toBeVisible()
-  expect(requests).toEqual([{ path: queuePath, body: { albumId } }])
+  expect(checks).toEqual([`${queuePath}/check?albumId=${albumId}`])
+})
+
+test('the album header warns about tracks a Spotify playlist already holds', async ({
+  page,
+}) => {
+  const playlist = await prepareSpotifyPlaylist(page)
+  const requests: unknown[] = []
+  await routeAlbumCheck(page, { total: 3, present: 2 })
+  await page.route('**/api/v1/playlists/*/additions', async (route) => {
+    requests.push(route.request().postDataJSON())
+    await route.fulfill({
+      status: 202,
+      json: {
+        statusCode: 202,
+        message: 'Accepted',
+        data: PlaylistAlbumAdditionSchema.parse({
+          playlistId: playlist.id,
+          albumId,
+          job: {
+            jobId: 'preview-album-playlist-addition',
+            status: 'queued',
+            errorMessage: null,
+            finishedAt: null,
+          },
+        }),
+      },
+    })
+  })
+
+  await page.goto(albumPath)
+  const picker = await openAlbumPlaylistPicker(page)
+  await picker
+    .getByRole('searchbox', { name: 'Find a playlist' })
+    .fill('morning comm')
+  await picker.getByRole('button', { name: /Morning Commute/ }).click()
+  const duplicates = page.getByRole('dialog', {
+    name: spotifyPlaylist,
+    exact: true,
+  })
+  await expect(
+    duplicates.getByText('2 of 3 tracks are already in this playlist.'),
+  ).toBeVisible()
+  await expect(
+    duplicates.getByText('First Held · Preview Artist'),
+  ).toBeVisible()
+  expect(requests).toEqual([])
+  await duplicates.getByRole('button', { name: 'Add again' }).click()
+  await expect.poll(() => requests).toEqual([{ albumId, duplicates: 'again' }])
+  await expect(
+    page.getByText(/Queued .*Morning Commute.*on Spotify/),
+  ).toBeVisible()
 })
 
 test('the album header can still add to a library playlist and show duplicate choices', async ({

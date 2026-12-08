@@ -135,15 +135,18 @@ Spotify tracks with the same release ID can establish a group even when they wer
 
 The account must allow playlist changes. An account connected without them keeps importing and listing; connecting again with playlist changes requested adds them and keeps the access already granted.
 
+Choosing a playlist first checks the stored copy of that playlist, the one its page shows, for the album's tracks. Nothing is read from Spotify. When none is there, the addition is queued at once. Otherwise the picker names the playlist and says how many are there, such as "2 of 12 tracks are already in this playlist.", with the first five as evidence, then **Cancel**, **Add again** and, when only some are there, **Skip duplicates**. A track matches when the stored copy holds its recording or its Spotify track.
+
 Each addition is a Spotify job in Jobs (one album into one playlist), and asking again while it is queued or running returns the same job. The job:
 
 1. Takes the album's Spotify track IDs from its stored track list when every track has one, otherwise reads the album's tracks from Spotify.
-2. Reads the playlist's details. When the account can no longer read the playlist, the job fails and the playlist stops being offered.
-3. Works out which tracks are already in the playlist: from the stored copy when its version is Spotify's current one, otherwise by reading the playlist from Spotify.
-4. Appends the missing tracks in album order, at most 100 per request. A cancelled job stops between requests.
-5. Queues a read of the updated playlist. Newly seen tracks remain outside the library until added explicitly or picked up by a configured import.
+2. With Skip duplicates, leaves out the tracks the stored copy holds. With Add again, sends every track.
+3. Appends the tracks to the end of the Spotify playlist in album order, at most 100 per request. A cancelled job stops between requests. It does not read the playlist and does not queue an import.
+4. Puts the same tracks at the end of the stored copy, which then becomes due for its regular import. A track with no library recording, as when the album's tracks were read from Spotify, appears there after that import.
 
-A retried or repeated job reads the playlist's current contents again, so tracks added before a failure, including by a request whose answer was lost, are not added twice. An addition that would take the playlist past 10,000 items is refused before anything is added.
+Retrying a failed job reads the playlist from Spotify first, in case Spotify applied a request whose answer was lost. With Skip duplicates the retry sends only the tracks Spotify lacks. With Add again it cannot tell which copies were there before, so when any of the tracks is on Spotify it stops and asks you to check the playlist. When the account can no longer read the playlist, the retry fails and the playlist stops being offered. An addition that would take the playlist past 10,000 items is refused before anything is added.
+
+`GET /api/v1/playlists/:id/additions/check?albumId=...` returns `total`, `present` and up to five present tracks without contacting Spotify. `POST /api/v1/playlists/:id/additions` accepts `{ "albumId": "...", "duplicates": "skip" | "again" }`; `duplicates` defaults to `skip`.
 
 ## Adding a track to a playlist
 
@@ -417,7 +420,7 @@ Stored Last.fm scrobbles link to library tracks by artist and track name. A scro
 
 - `apps/server/src/lib/track-matching.test.ts`: linking rules.
 - `apps/server/src/lib/playlist-sync.test.ts`: schedule times.
-- `apps/server/integration/spotify-playlists.integration.ts`: the listing job, import, progress, re-import, schedule, playlist pages, album additions with batches and a retried failure, refusals, removal, limits, filters, album membership and scrobble counts against a disposable database with mocked Spotify responses.
+- `apps/server/integration/spotify-playlists.integration.ts`: the listing job, import, progress, re-import, schedule, playlist pages, album additions with the stored-copy check, Skip duplicates and Add again, batches and retried failures, refusals, removal, limits, filters, album membership and scrobble counts against a disposable database with mocked Spotify responses.
 - `apps/server/integration/track-provider-browse.integration.ts`: the Provider filter, sort, row values, suggestions from the stored vocabulary and live, and the Matches worklist, against a disposable database without provider requests.
 - `apps/server/integration/lastfm-tracks.integration.ts`: stored-history import, identity ambiguity, source filters, playlist removal, account history and playback metadata against a disposable database without provider requests.
 - `apps/server/integration/library-changes.integration.ts` and `apps/server/src/routes/__tests__/library-changes-api.test.ts`: the merge plan and its cautions, a merge with undo and redo, a removed track restored with its provider data, links and edits, blocked tracks, later changes that stand in the way of an undo, and the endpoints, against a disposable database without provider requests.
