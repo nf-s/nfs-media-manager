@@ -25,6 +25,13 @@ const MAX_PLAYLIST_ITEMS = 10_000
 const Count = z.number().int().nonnegative()
 const PlaylistCount = Count.max(MAX_PLAYLIST_ITEMS)
 const Text = z.string().trim().max(2048)
+const PlaylistTitle = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .optional()
+  .catch(undefined)
 const OptionalCatalogId = Text.nullish().transform(
   (value) => SpotifyIdSchema.safeParse(value).data ?? null,
 )
@@ -69,6 +76,7 @@ const SocialFetchResponse = z.object({
       .object({
         platform: z.literal('spotify').optional(),
         playlistId: SpotifyIdSchema,
+        title: PlaylistTitle,
         playlistUrl: SpotifyPublicLink.nullish(),
         itemCount: PlaylistCount.nullish(),
         snapshotId: SnapshotId.nullish(),
@@ -125,6 +133,7 @@ const SocialFetchResponse = z.object({
 const GroundsocialResponse = z.object({
   playlist: z.object({
     id: SpotifyIdSchema,
+    name: PlaylistTitle,
     uri: SpotifyUri.nullish(),
     external_urls: z.object({ spotify: SpotifyPublicLink.nullish() }).nullish(),
     snapshot_id: SnapshotId.nullish(),
@@ -446,6 +455,7 @@ function socialPage(raw: unknown, playlistId: string, offset: number) {
     )
   return {
     total,
+    ...(playlist.title && { playlistTitle: playlist.title }),
     nextCursor: page.nextCursor,
     revision: playlist.snapshotId || null,
     creditsCharged: meta?.creditsCharged ?? null,
@@ -504,6 +514,7 @@ function groundsocialPage(
     )
   return {
     total: tracks.total,
+    ...(playlist.name && { playlistTitle: playlist.name }),
     nextCursor,
     revision: playlist.snapshot_id || null,
     creditsCharged: unsignedHeaderInteger(headers.get('x-credits-charged')),

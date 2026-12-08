@@ -1,13 +1,65 @@
-import { expect, test, type Route } from '@playwright/test'
+import { expect, test, type Page, type Route } from '@playwright/test'
 import { webOrigin } from './preview'
 
 const directory = `${webOrigin}/playlists?mediaType=track`
+const searchPage = `${webOrigin}/playlists/search?mediaType=track`
 const spotifyPlaylistId = 'A'.repeat(22)
 const playlistId = 'fixture-public-playlist'
 const playlistName = 'Fixture Electronic Playlist'
+const playlistUrl = `https://open.spotify.com/playlist/${spotifyPlaylistId}`
+const openedPlaylistUrl = `${webOrigin}/playlists/public/${playlistId}?load=manual&mediaType=track`
+const searchField = 'Playlist name or Spotify URL'
 
 function ok(route: Route, data: unknown) {
   return route.fulfill({ json: { statusCode: 200, message: 'OK', data } })
+}
+
+async function mockUnloadedPlaylist(page: Page) {
+  let trackLoads = 0
+  await page.route(`**/api/v1/playlists/${playlistId}?*`, (route) =>
+    ok(route, {
+      id: playlistId,
+      name: playlistName,
+      inLibrary: false,
+      ownerName: null,
+      source: null,
+      spotifyUrl: playlistUrl,
+      description: null,
+      artworkUrl: null,
+      importedAt: null,
+      trackCount: 0,
+      linkedTrackCount: 0,
+      albumCount: 0,
+      durationSec: 0,
+      publicSnapshot: true,
+      items: { page: 1, size: 1, totalCount: 0, pageCount: 0, items: [] },
+    }),
+  )
+  await page.route(
+    `**/api/v1/soundcharts/playlists/${playlistId}/snapshot**`,
+    (route) => {
+      if (route.request().method() === 'POST') trackLoads++
+      return ok(route, {
+        configured: true,
+        stale: true,
+        job: null,
+        selectedProvider: 'social-fetch',
+        providers: [{ provider: 'social-fetch', unavailableReason: null }],
+        source: {
+          playlistId,
+          name: playlistName,
+          platform: 'spotify',
+          storefront: null,
+          curator: null,
+          artworkUrl: null,
+          sourceUrl: playlistUrl,
+        },
+        placement: null,
+        snapshot: null,
+      })
+    },
+  )
+  return () => trackLoads
 }
 
 test('selects a public followed playlist even on a short touch screen', async ({
@@ -109,7 +161,7 @@ test('searches only the submitted provider and opens the selected public Spotify
             {
               spotifyPlaylistId,
               name: playlistName,
-              url: `https://open.spotify.com/playlist/${spotifyPlaylistId}`,
+              url: playlistUrl,
               artworkUrl: null,
             },
           ],
@@ -126,7 +178,7 @@ test('searches only the submitted provider and opens the selected public Spotify
     page.getByRole('heading', { name: 'Find public Spotify playlists' }),
   ).toBeVisible()
 
-  const name = page.getByRole('searchbox', { name: 'Playlist name' })
+  const name = page.getByRole('searchbox', { name: searchField })
   const provider = page.getByRole('combobox', { name: 'Search provider' })
   const search = page.getByRole('button', { name: 'Search', exact: true })
   await expect(provider).toHaveValue('social-fetch')
@@ -146,14 +198,190 @@ test('searches only the submitted provider and opens the selected public Spotify
   const open = page.getByRole('button', { name: `Open ${playlistName}` })
   await expect(open).toBeInViewport()
   await open.click()
-  await expect(page).toHaveURL(
-    new RegExp(`/playlists/public/${playlistId}\\?mediaType=track`),
-  )
+  await expect(page).toHaveURL(openedPlaylistUrl)
   expect(searches).toEqual([
     { provider: 'social-fetch', query: 'Electronic' },
     { provider: 'groundsocial', query: 'Electronic' },
   ])
   expect(opens).toEqual([{ jobId: 'fixture-ground-search', spotifyPlaylistId }])
+})
+
+test('sorts all loaded Soundcharts matches, skips duplicate rows and pages without Spotify matches', async ({
+  page,
+  isMobile,
+}) => {
+  const searches: unknown[] = []
+  const opens: unknown[] = []
+  const trackLoads = await mockUnloadedPlaylist(page)
+  function hit(letter: string, name: string, subscriberCount: number | null) {
+    const id = letter.repeat(22)
+    return {
+      spotifyPlaylistId: id,
+      name: `Fixture ${name}`,
+      url: `https://open.spotify.com/playlist/${id}`,
+      artworkUrl: null,
+      subscriberCount,
+    }
+  }
+  const small = hit('A', 'Small', 7)
+  const unknown = hit('B', 'Unknown', null)
+  const zero = hit('C', 'Zero', 0)
+  const large = hit('D', 'Large', 2300)
+  const tied = hit('E', 'Tied', 2300)
+  await page.route('**/api/v1/spotify/public-playlists/search', (route) => {
+    const body = route.request().postDataJSON()
+    searches.push(body)
+    const offset = body?.offset ?? 0
+    return ok(route, {
+      jobId: `fixture-soundcharts-${offset}`,
+      provider: 'soundcharts',
+      nextOffset: offset < 40 ? offset + 20 : null,
+      playlists:
+        offset === 0
+          ? [small, unknown, zero]
+          : offset === 40
+            ? [large, small, tied]
+            : [],
+    })
+  })
+  await page.route('**/api/v1/spotify/public-playlists/open', (route) => {
+    opens.push(route.request().postDataJSON())
+    return ok(route, { playlistId })
+  })
+
+  const hits = page.getByRole('button', { name: /^Open Fixture / })
+  const order = (...names: string[]) =>
+    expect
+      .poll(() =>
+        hits.evaluateAll((buttons) =>
+          buttons.map((button) => button.getAttribute('aria-label')),
+        ),
+      )
+      .toEqual(names.map((name) => `Open Fixture ${name}`))
+
+  await page.goto(searchPage)
+  await page
+    .getByRole('combobox', { name: 'Search provider' })
+    .selectOption('soundcharts')
+  await page.getByRole('searchbox', { name: searchField }).fill('Electronic')
+  expect(searches).toHaveLength(0)
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await order('Small', 'Zero', 'Unknown')
+  await expect(
+    page.getByText(/Subscriber sorting covers loaded results/),
+  ).toBeVisible()
+  const more = page.getByRole('button', { name: 'Load more', exact: true })
+  await more.click()
+  await expect(
+    page.getByRole('link', { name: 'Search evidence' }),
+  ).toHaveAttribute('href', /fixture-soundcharts-20/)
+  await order('Small', 'Zero', 'Unknown')
+  await more.click()
+  await order('Large', 'Tied', 'Small', 'Zero', 'Unknown')
+  await expect(more).toHaveCount(0)
+  await expect(
+    page.getByText(/Subscriber sorting covers loaded results/),
+  ).toHaveCount(0)
+  await expect(
+    page.getByRole('link', { name: '7 subscribers', exact: true }),
+  ).toHaveAttribute('href', /fixture-soundcharts-0/)
+  await expect(
+    page.getByRole('link', { name: '0 subscribers', exact: true }),
+  ).toBeVisible()
+
+  if (isMobile) await page.setViewportSize({ width: 844, height: 390 })
+  await page
+    .getByRole('button', { name: 'Sort ascending', exact: true })
+    .click()
+  await order('Zero', 'Small', 'Large', 'Tied', 'Unknown')
+  await page.getByRole('button', { name: 'Sort by: Subscribers' }).click()
+  await page.getByRole('option', { name: 'Relevance', exact: true }).click()
+  await order('Small', 'Unknown', 'Zero', 'Large', 'Tied')
+  expect(searches).toEqual([
+    { provider: 'soundcharts', query: 'Electronic' },
+    { provider: 'soundcharts', query: 'Electronic', offset: 20 },
+    { provider: 'soundcharts', query: 'Electronic', offset: 40 },
+  ])
+  expect(opens).toHaveLength(0)
+  expect(trackLoads()).toBe(0)
+
+  const open = page.getByRole('button', { name: `Open ${small.name}` })
+  if (isMobile) await open.tap()
+  else await open.click()
+  await expect(page).toHaveURL(openedPlaylistUrl)
+  await page.getByRole('tab', { name: 'Sources', exact: true }).click()
+  await expect(
+    page.getByRole('button', { name: 'Refresh', exact: true }),
+  ).toBeEnabled()
+  expect(opens).toEqual([{ jobId: 'fixture-soundcharts-0', spotifyPlaylistId }])
+  expect(trackLoads()).toBe(0)
+})
+
+test('opens a copied Spotify playlist URL directly and lets the user import it', async ({
+  page,
+  isMobile,
+}) => {
+  const trackLoads = await mockUnloadedPlaylist(page)
+  let searches = 0
+  const opens: unknown[] = []
+  const imports: unknown[] = []
+  await page.route('**/api/v1/spotify/public-playlists/search', (route) => {
+    searches++
+    return route.abort()
+  })
+  await page.route('**/api/v1/spotify/public-playlists/open-url', (route) => {
+    opens.push(route.request().postDataJSON())
+    return ok(route, { playlistId })
+  })
+  await page.route('**/api/v1/spotify/public-playlists/import', (route) => {
+    imports.push(route.request().postDataJSON())
+    return ok(route, {
+      batchId: 'fixture-existing-import',
+      queued: 0,
+      skipped: 1,
+      warnings: ['Playlist already imported.'],
+    })
+  })
+  await page.goto(searchPage)
+  const provider = page.getByRole('combobox', { name: 'Search provider' })
+  await provider.selectOption('groundsocial')
+  const input = page.getByRole('searchbox', { name: searchField })
+  for (const invalid of [
+    `https://other.example/playlist/${spotifyPlaylistId}`,
+    `https://open.spotify.com/track/${spotifyPlaylistId}`,
+    'https://open.spotify.com/playlist/short',
+  ]) {
+    await input.fill(invalid)
+    await expect(input).toHaveAttribute('aria-invalid', 'true')
+    await expect(
+      page.getByText('Enter a valid Spotify playlist link.'),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: 'Search', exact: true }),
+    ).toBeDisabled()
+    await input.press('Enter')
+  }
+  expect(searches).toBe(0)
+  expect(opens).toHaveLength(0)
+  const url = `https://open.spotify.com/intl-en/playlist/${spotifyPlaylistId}?si=fixture`
+  await input.fill(url)
+  await expect(input).not.toHaveAttribute('aria-invalid')
+  const open = page.getByRole('button', { name: 'Open playlist', exact: true })
+  if (isMobile) await open.tap()
+  else await open.click()
+  await expect(page).toHaveURL(openedPlaylistUrl)
+  await page.getByRole('tab', { name: 'Sources', exact: true }).click()
+  const importPlaylist = page.getByRole('button', {
+    name: 'Import playlist',
+    exact: true,
+  })
+  if (isMobile) await importPlaylist.tap()
+  else await importPlaylist.click()
+  await expect(page.getByText('Playlist already imported.')).toBeVisible()
+  expect(imports).toEqual([{ playlistId }])
+  expect(opens).toEqual([{ provider: 'groundsocial', url }])
+  expect(searches).toBe(0)
+  expect(trackLoads()).toBe(0)
 })
 
 test('shows the selected provider while waiting and offers a manual retry on failure', async ({
@@ -183,10 +411,8 @@ test('shows the selected provider while waiting and offers a manual retry on fai
     },
   )
 
-  await page.goto(`${webOrigin}/playlists/search?mediaType=track`)
-  await page
-    .getByRole('searchbox', { name: 'Playlist name' })
-    .fill('Electronic')
+  await page.goto(searchPage)
+  await page.getByRole('searchbox', { name: searchField }).fill('Electronic')
   await page.getByRole('button', { name: 'Search', exact: true }).click()
   await expect(page.getByText('Searching with Social Fetch…')).toBeVisible()
   finishRequest()

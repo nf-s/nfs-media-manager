@@ -1,5 +1,6 @@
 import '@hono/zod-openapi'
 import { randomUUID } from 'node:crypto'
+import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
@@ -9,10 +10,12 @@ import {
   PublicSpotifyPlaylistAddressSchema,
   PublicSpotifyPlaylistSearchSchema,
 } from '@repo/schemas/public-spotify-playlists'
+import { EnrichmentResultSchema } from '@repo/schemas/job'
 import { SoundchartsPlaylistSchema } from '@repo/schemas/soundcharts'
 import app from '@/app'
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
+import { processQueuedJobs } from '@/services/jobs'
 
 const database = 'public_spotify_search_' + randomUUID().replaceAll('-', '')
 const connection = {
@@ -270,4 +273,291 @@ it('searches only the selected provider and registers only an explicitly opened 
   expect(refreshed.status).toBe(422)
   expect(await refreshed.text()).toContain('private')
   expect(searched).toHaveLength(2)
+})
+
+it('opens Spotify results across Soundcharts pages and resolves pasted links without a name or contents request', async () => {
+  const provider = 'soundcharts'
+  const spotifyPlaylistId = 'c'.repeat(22)
+  const linkPlaylistId = 'd'.repeat(22)
+  const privateId = 'e'.repeat(22)
+  const nativeLinkId = 'f'.repeat(22)
+  const query = 'Fixture Query / no path in archive'
+  const spotifyUrl = (id: string) => `https://open.spotify.com/playlist/${id}`
+  const searchPath = '/spotify/public-playlists/search'
+  const openPath = '/spotify/public-playlists/open'
+  const openUrlPath = '/spotify/public-playlists/open-url'
+  const catalogue = 'https://customer.api.soundcharts.com'
+  const token = 'fixture-bearer-value'
+  const hit = {
+    uuid: '7e7b2097-967e-f975-e629-e9d45bf1c671',
+    platform: 'spotify',
+    identifier: spotifyPlaylistId,
+    url: spotifyUrl(spotifyPlaylistId),
+    name: 'Fixture result',
+    latestSubscriberCount: 750,
+  }
+  for (const [name, values] of [
+    [
+      provider,
+      { clientId: 'fixture-chart-id', clientSecret: 'fixture-chart-secret' },
+    ],
+    ['groundsocial', { apiKey: 'fixture-ground-key' }],
+  ]) {
+    expect(
+      (await request(`/providers/${name}/secrets`, { values }, owner, 'PATCH'))
+        .status,
+    ).toBe(200)
+  }
+
+  const calls: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input)
+      if (url.origin === 'https://account.soundcharts.com') {
+        expect(url.pathname).toBe('/oauth/token')
+        return Response.json({
+          access_token: token,
+          token_type: 'bearer',
+          expires_in: 600,
+        })
+      }
+      if (url.origin === 'https://api.groundsocial.dev') {
+        expect(url.pathname).toBe(`/v1/spotify/playlists/${nativeLinkId}`)
+        calls.push('groundsocial native playlist')
+        return Response.json({
+          playlist: {
+            id: nativeLinkId,
+            name: 'Fixture verified playlist title',
+          },
+          tracks: { total: 0, offset: 0, items: [] },
+          next_cursor: null,
+        })
+      }
+      expect(url.origin).toBe(catalogue)
+      expect(new Headers(init?.headers).get('authorization')).toBe(
+        `Bearer ${token}`,
+      )
+      if (url.pathname.endsWith('/Denied')) {
+        calls.push('denied')
+        return Response.json(
+          { message: 'Fixture entitlement denied' },
+          { status: 403 },
+        )
+      }
+      if (
+        url.pathname ===
+        `/api/v2.8/playlist/by-platform/spotify/${linkPlaylistId}`
+      ) {
+        calls.push('lookup')
+        return Response.json({
+          object: {
+            ...hit,
+            uuid: '8ed42523-fc11-4daa-8dd3-90ec59d4ffa2',
+            identifier: linkPlaylistId,
+            url: spotifyUrl(linkPlaylistId),
+            name: 'Fixture pasted playlist',
+          },
+        })
+      }
+      expect(decodeURIComponent(url.pathname)).toBe(
+        '/api/v2/playlist/search/' + query,
+      )
+      const offset = Number(url.searchParams.get('offset'))
+      calls.push(`search ${offset}`)
+      expect([...url.searchParams.keys()]).toEqual(['offset', 'limit'])
+      expect(url.searchParams.get('limit')).toBe('20')
+      return Response.json({
+        items:
+          offset === 0
+            ? Array.from({ length: 20 }, () => ({ ...hit, platform: 'deezer' }))
+            : [hit],
+        page: { offset, limit: 20, total: 21 },
+      })
+    },
+  )
+
+  const denied = await request(searchPath, { provider, query: 'Denied' })
+  expect(denied.status).toBe(502)
+  expect(await denied.text()).toContain('denied access')
+  const [state] = await fixture
+    .select({ halted: schema.providerRequestState.halted })
+    .from(schema.providerRequestState)
+    .where(eq(schema.providerRequestState.provider, provider))
+  expect(state?.halted).toBe(false)
+  const before = await fixture
+    .select({ id: schema.playlist.id })
+    .from(schema.playlist)
+  const first = await ok(
+    request(searchPath, { provider, query }),
+    PublicSpotifyPlaylistSearchSchema,
+  )
+  expect(first).toMatchObject({ provider, playlists: [], nextOffset: 20 })
+  expect(calls).toEqual(['denied', 'search 0'])
+  const more = await ok(
+    request(searchPath, { provider, query, offset: first.nextOffset }),
+    PublicSpotifyPlaylistSearchSchema,
+  )
+  expect(more).toMatchObject({
+    provider,
+    playlists: [
+      {
+        spotifyPlaylistId,
+        subscriberCount: 750,
+        soundchartsPlaylistId: hit.uuid,
+      },
+    ],
+    nextOffset: null,
+  })
+  expect(
+    await fixture.select({ id: schema.playlist.id }).from(schema.playlist),
+  ).toEqual(before)
+  const [receipt] = await fixture
+    .select()
+    .from(schema.providerResponse)
+    .where(eq(schema.providerResponse.jobId, more.jobId))
+  expect(receipt?.requestUrl).toBe(catalogue)
+  expect(receipt?.requestKey).toBeNull()
+  expect(JSON.stringify(receipt)).not.toContain(query)
+  expect(JSON.stringify(receipt)).not.toContain(token)
+  expect(JSON.stringify(receipt?.body)).toContain(hit.uuid)
+  expect(
+    (await request(openPath, { jobId: first.jobId, spotifyPlaylistId })).status,
+  ).toBe(404)
+  const opened = await ok(
+    request(openPath, { jobId: more.jobId, spotifyPlaylistId }),
+    PublicSpotifyPlaylistAddressSchema,
+  )
+  expect(
+    await ok(
+      request(openPath, { jobId: more.jobId, spotifyPlaylistId }),
+      PublicSpotifyPlaylistAddressSchema,
+    ),
+  ).toEqual(opened)
+  const discovered = await ok(
+    request(`/soundcharts/playlists/${opened.playlistId}/snapshot`),
+    SoundchartsPlaylistSchema,
+  )
+  expect(discovered).toMatchObject({
+    selectedProvider: 'social-fetch',
+    source: {
+      name: hit.name,
+      sourceUrl: spotifyUrl(spotifyPlaylistId),
+      subscriberCount: 750,
+      metadataReceipt: { jobId: more.jobId },
+    },
+    snapshot: null,
+  })
+  expect(
+    await ok(
+      request(openUrlPath, {
+        provider,
+        url: `${spotifyUrl(spotifyPlaylistId)}?si=fixture`,
+      }),
+      PublicSpotifyPlaylistAddressSchema,
+    ),
+  ).toEqual(opened)
+  const link = `https://open.spotify.com/intl-en/playlist/${linkPlaylistId}?si=keep-private#copied`
+  const linked = await ok(
+    request(openUrlPath, { provider, url: link }),
+    PublicSpotifyPlaylistAddressSchema,
+  )
+  expect(
+    await ok(
+      request(openUrlPath, { provider, url: spotifyUrl(linkPlaylistId) }),
+      PublicSpotifyPlaylistAddressSchema,
+    ),
+  ).toEqual(linked)
+  expect(
+    await ok(
+      request(`/soundcharts/playlists/${linked.playlistId}/snapshot`),
+      SoundchartsPlaylistSchema,
+    ),
+  ).toMatchObject({
+    selectedProvider: provider,
+    source: {
+      name: 'Fixture pasted playlist',
+      sourceUrl: spotifyUrl(linkPlaylistId),
+    },
+    snapshot: null,
+  })
+
+  await fixture.insert(schema.spotifyPlaylistListing).values({
+    userId: owner,
+    playlists: [{ spotifyId: privateId, public: false }],
+    listedAt: new Date(),
+  })
+  expect(
+    (await request(openUrlPath, { provider, url: spotifyUrl(privateId) }))
+      .status,
+  ).toBe(422)
+  for (const url of [
+    spotifyUrl('short'),
+    `https://open.spotify.com/track/${privateId}`,
+    `https://open.spotify.com.example.test/playlist/${privateId}`,
+    `https://open.spotify.com@another.test/playlist/${privateId}`,
+  ]) {
+    expect((await request(openUrlPath, { provider, url })).status).toBe(422)
+    expect((await request(searchPath, { provider, query: url })).status).toBe(
+      422,
+    )
+  }
+  expect((await request(searchPath, { provider, query: link })).status).toBe(
+    422,
+  )
+  const nativeLink = { provider: 'groundsocial', url: spotifyUrl(nativeLinkId) }
+  const native = await ok(
+    request(openUrlPath, nativeLink),
+    PublicSpotifyPlaylistAddressSchema,
+  )
+  expect(
+    await ok(
+      request(openUrlPath, nativeLink),
+      PublicSpotifyPlaylistAddressSchema,
+    ),
+  ).toEqual(native)
+  expect(calls).toEqual(['denied', 'search 0', 'search 20', 'lookup'])
+  const importPath = '/spotify/public-playlists/import'
+  expect(
+    await ok(request(importPath, native), EnrichmentResultSchema),
+  ).toMatchObject({ queued: 1, skipped: 0 })
+  expect(
+    await ok(request(importPath, native), EnrichmentResultSchema),
+  ).toMatchObject({ queued: 0, skipped: 1 })
+  const reading = await ok(
+    request(`/soundcharts/playlists/${native.playlistId}/snapshot`),
+    SoundchartsPlaylistSchema,
+  )
+  if (!reading.job) throw new Error('Expected a pending playlist read.')
+  await processQueuedJobs()
+  await processQueuedJobs()
+  expect(
+    await ok(
+      request(`/soundcharts/playlists/${native.playlistId}/snapshot`),
+      SoundchartsPlaylistSchema,
+    ),
+  ).toMatchObject({
+    source: {
+      name: 'Fixture verified playlist title',
+      metadataReceipt: { jobId: reading.job.jobId },
+    },
+    snapshot: { complete: true, total: 0 },
+  })
+  const rows = await fixture
+    .select()
+    .from(schema.playlist)
+    .where(eq(schema.playlist.spotifyId, nativeLinkId))
+  expect(rows).toHaveLength(1)
+  expect(rows[0]).toMatchObject({
+    id: native.playlistId,
+    name: 'Fixture verified playlist title',
+    source: 'spotify',
+  })
+  expect(calls).toEqual([
+    'denied',
+    'search 0',
+    'search 20',
+    'lookup',
+    'groundsocial native playlist',
+  ])
 })

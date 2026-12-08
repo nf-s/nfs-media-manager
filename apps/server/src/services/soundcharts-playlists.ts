@@ -142,6 +142,7 @@ export async function readSoundchartsSource(
   const [row] = await reader
     .select({
       details: catalogObservation.details,
+      jobId: catalogObservation.jobId,
       responseId: catalogObservation.responseId,
       observedAt: catalogObservation.observedAt,
     })
@@ -171,6 +172,14 @@ export async function readSoundchartsSource(
     ...source,
     ...soundchartsMetadata(source, saved?.metadata),
     observedAt: row.observedAt,
+    ...(row.jobId &&
+      row.responseId && {
+        metadataReceipt: {
+          observedAt: row.observedAt.toISOString(),
+          jobId: row.jobId,
+          responseId: row.responseId,
+        },
+      }),
   }
 }
 

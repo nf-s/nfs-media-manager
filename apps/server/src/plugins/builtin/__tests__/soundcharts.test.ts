@@ -1,13 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ProviderItemAmbiguousError,
+  ProviderItemNotFoundError,
+  ProviderRequestError,
   type MediaPluginTestContext,
 } from '@repo/media-plugin-sdk'
 import {
   fetchSoundchartsPlacements,
   fetchSoundchartsRecording,
   fetchSoundchartsSnapshot,
+  lookupSoundchartsSpotifyPlaylist,
+  searchSoundchartsSpotifyPlaylists,
   soundchartsPlugin,
+  soundchartsSpotifyPlaylistLookupCapturePolicy,
+  soundchartsSpotifyPlaylistSearchCapturePolicy,
   soundchartsToken,
 } from '../soundcharts'
 
@@ -136,6 +142,276 @@ describe('Soundcharts OAuth', () => {
       message: 'Soundcharts OAuth is rate limited.',
       retryAt: expect.any(Number),
     })
+  })
+})
+
+describe('Soundcharts Spotify playlists', () => {
+  const otherSpotifyId = 'Abcdefghijklmnopqrst02'
+  const spotifyUrl = `https://open.spotify.com/playlist/${spotifyId}`
+  const artworkUrl = 'https://i.scdn.co/image/sample'
+  const descriptor = {
+    spotifyPlaylistId: spotifyId,
+    soundchartsPlaylistId: playlistId,
+    name: playlist.name,
+    url: spotifyUrl,
+    artworkUrl,
+    subscriberCount: 0,
+  }
+  const rawPlaylist = {
+    ...playlist,
+    imageUrl: artworkUrl,
+    latestSubscriberCount: 0,
+  }
+
+  it('keeps provider relevance order and advances over non-Spotify, invalid and duplicate matches', async () => {
+    const request = vi
+      .fn<MediaPluginTestContext['request']>()
+      .mockResolvedValueOnce(
+        Response.json({
+          items: [
+            { ...rawPlaylist, platform: 'youtube' },
+            { ...rawPlaylist, identifier: appleId },
+            rawPlaylist,
+            { ...rawPlaylist, latestSubscriberCount: 999 },
+            {
+              ...rawPlaylist,
+              url: `https://open.spotify.com/track/${spotifyId}`,
+            },
+          ],
+          page: { offset: 0, limit: 5, total: 8, next: 'unused-fixture-link' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          items: [
+            { ...rawPlaylist, platform: 'apple-music' },
+            { ...rawPlaylist, platform: 'amazon' },
+            { ...rawPlaylist, platform: 'tidal' },
+          ],
+          page: { offset: 5, limit: 3, total: 10 },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          items: [
+            {
+              ...playlist,
+              identifier: otherSpotifyId,
+              imageUrl: 'http://invalid.test/',
+            },
+            {
+              ...rawPlaylist,
+              latestSubscriberCount: 500,
+              url: `${spotifyUrl}?si=foo`,
+            },
+          ],
+          page: { offset: 8, limit: 3, total: 10, next: null },
+        }),
+      )
+    const query = 'Night / Day & Rain'
+    const first = await searchSoundchartsSpotifyPlaylists(query, 0, {
+      request,
+      token,
+    })
+    expect(first).toEqual({ playlists: [descriptor], nextOffset: 5 })
+    expect(request).toHaveBeenCalledTimes(1)
+    const second = await searchSoundchartsSpotifyPlaylists(query, 5, {
+      request,
+      token,
+    })
+    expect(second).toEqual({ playlists: [], nextOffset: 8 })
+    expect(request).toHaveBeenCalledTimes(2)
+    const third = await searchSoundchartsSpotifyPlaylists(query, 8, {
+      request,
+      token,
+    })
+    expect(third).toEqual({
+      playlists: [
+        {
+          ...descriptor,
+          spotifyPlaylistId: otherSpotifyId,
+          url: `https://open.spotify.com/playlist/${otherSpotifyId}`,
+          artworkUrl: null,
+          subscriberCount: null,
+        },
+        { ...descriptor, subscriberCount: 500 },
+      ],
+      nextOffset: null,
+    })
+    expect(request).toHaveBeenCalledTimes(3)
+    for (const [index, offset] of [0, 5, 8].entries()) {
+      expect(request).toHaveBeenNthCalledWith(
+        index + 1,
+        new URL(
+          `https://customer.api.soundcharts.com/api/v2/playlist/search/Night%20%2F%20Day%20%26%20Rain?offset=${offset}&limit=20`,
+        ),
+        {
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+        },
+        { notFoundOn404: true },
+      )
+    }
+  })
+
+  it('distinguishes missing search results from malformed pages, rejects invalid input and preserves provider failures', async () => {
+    const missing = vi
+      .fn<MediaPluginTestContext['request']>()
+      .mockRejectedValue(new ProviderItemNotFoundError('Fixture not found'))
+    await expect(
+      searchSoundchartsSpotifyPlaylists('Night', 0, {
+        request: missing,
+        token,
+      }),
+    ).resolves.toEqual({ playlists: [], nextOffset: null })
+
+    const denied = new ProviderRequestError(
+      'Fixture entitlement',
+      'access-denied',
+    )
+    const unauthorized = vi
+      .fn<MediaPluginTestContext['request']>()
+      .mockRejectedValue(denied)
+    await expect(
+      searchSoundchartsSpotifyPlaylists('Night', 0, {
+        request: unauthorized,
+        token,
+      }),
+    ).rejects.toBe(denied)
+
+    for (const page of [
+      { offset: 0, limit: 20, total: 2 },
+      { offset: 1, limit: 20, total: 1 },
+      { offset: 0, limit: 21, total: 1 },
+    ]) {
+      const request = respond({ items: [rawPlaylist], page })
+      await expect(
+        searchSoundchartsSpotifyPlaylists('Night', 0, { request, token }),
+      ).rejects.toMatchObject({ code: 'request-failed' })
+      expect(request).toHaveBeenCalledTimes(1)
+    }
+
+    const request = vi.fn<MediaPluginTestContext['request']>()
+    await expect(
+      searchSoundchartsSpotifyPlaylists('..', 0, { request, token }),
+    ).rejects.toMatchObject({ code: 'request-failed' })
+    await expect(
+      searchSoundchartsSpotifyPlaylists('Night', -1, { request, token }),
+    ).rejects.toThrow()
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('looks up an exact Spotify ID with one metadata request and distinguishes 404 from wrong identity', async () => {
+    const request = respond({
+      object: {
+        ...rawPlaylist,
+        url: `https://open.spotify.com/intl-en/playlist/${spotifyId}?si=fixture`,
+      },
+    })
+    await expect(
+      lookupSoundchartsSpotifyPlaylist(spotifyId, { request, token }),
+    ).resolves.toEqual(descriptor)
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      new URL(
+        `https://customer.api.soundcharts.com/api/v2.8/playlist/by-platform/spotify/${spotifyId}`,
+      ),
+      {
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      },
+      { notFoundOn404: true },
+    )
+    const missing = vi
+      .fn<MediaPluginTestContext['request']>()
+      .mockRejectedValue(new ProviderItemNotFoundError('Fixture not found'))
+    await expect(
+      lookupSoundchartsSpotifyPlaylist(spotifyId, { request: missing, token }),
+    ).resolves.toBeNull()
+
+    for (const object of [
+      { ...rawPlaylist, identifier: otherSpotifyId },
+      { ...rawPlaylist, platform: 'apple-music' },
+      {
+        ...rawPlaylist,
+        url: `https://open.spotify.com/playlist/${otherSpotifyId}`,
+      },
+      { ...rawPlaylist, uuid: 'invalid' },
+    ]) {
+      await expect(
+        lookupSoundchartsSpotifyPlaylist(spotifyId, {
+          request: respond({ object }),
+          token,
+        }),
+      ).rejects.toMatchObject({ code: 'request-failed' })
+    }
+  })
+
+  it('records playlist identity, subscriber evidence and continuation without search terms or titles', () => {
+    const object = {
+      ...rawPlaylist,
+      owner: { name: 'Fixture Owner', identifier: 'owner-fixture-id' },
+      description: 'Private fixture text',
+    }
+    const search = soundchartsSpotifyPlaylistSearchCapturePolicy(
+      new URL(
+        'https://customer.api.soundcharts.com/api/v2/playlist/search/Night?offset=0&limit=20',
+      ),
+    )
+    const lookup = soundchartsSpotifyPlaylistLookupCapturePolicy(
+      new URL(
+        `https://customer.api.soundcharts.com/api/v2.8/playlist/by-platform/spotify/${spotifyId}`,
+      ),
+    )
+    expect(search?.omitRequestPath).toBe(true)
+    expect(lookup?.omitRequestPath).toBeUndefined()
+    const evidence = {
+      spotifyPlaylistId: spotifyId,
+      soundchartsPlaylistId: playlistId,
+      url: spotifyUrl,
+      subscriberCount: 0,
+    }
+    const searchEvidence = search?.sanitizeBody?.(
+      {
+        state: 'captured',
+        text: JSON.stringify({
+          items: [object],
+          page: {
+            offset: 0,
+            limit: 1,
+            total: 2,
+            next: 'private fixture query',
+          },
+        }),
+        redacted: false,
+      },
+      'application/json',
+      [],
+    )
+    const lookupEvidence = lookup?.sanitizeBody?.(
+      {
+        state: 'captured',
+        text: JSON.stringify({ object }),
+        redacted: false,
+      },
+      'application/json',
+      [],
+    )
+    if (
+      searchEvidence?.state !== 'captured' ||
+      lookupEvidence?.state !== 'captured'
+    )
+      throw new Error('Fixture playlist evidence was not captured')
+    expect(searchEvidence.redacted).toBe(true)
+    expect(JSON.parse(searchEvidence.text)).toEqual({
+      playlists: [evidence],
+      nextOffset: 1,
+    })
+    expect(lookupEvidence.redacted).toBe(true)
+    expect(JSON.parse(lookupEvidence.text)).toEqual({ playlist: evidence })
   })
 })
 

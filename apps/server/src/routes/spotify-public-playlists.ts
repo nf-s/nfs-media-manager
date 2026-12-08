@@ -2,6 +2,7 @@ import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import { EnrichmentResultSchema } from '@repo/schemas/job'
 import {
   OpenPublicSpotifyPlaylistInputSchema,
+  OpenPublicSpotifyPlaylistUrlInputSchema,
   PublicSpotifyPlaylistAddressSchema,
   PublicSpotifyPlaylistImportInputSchema,
   PublicSpotifyPlaylistSearchInputSchema,
@@ -18,6 +19,7 @@ import {
 import { generateJsonResponse } from '@/lib/response'
 import { authMiddleware, requireOwnerUser } from '@/middlewares/auth'
 import {
+  openPublicSpotifyPlaylistUrl,
   openPublicSpotifySearchResult,
   submitPublicSpotifySearch,
 } from '@/services/public-spotify-playlist-search'
@@ -104,6 +106,52 @@ app.openapi(
     generateJsonResponse(
       c,
       await openPublicSpotifySearchResult(
+        c.req.valid('json'),
+        requireOwnerUser(c).id,
+      ),
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/open-url',
+    security: ownerSessionSecurity,
+    middleware: [browserSession],
+    request: {
+      body: {
+        required: true,
+        content: {
+          'application/json': {
+            schema: OpenPublicSpotifyPlaylistUrlInputSchema,
+          },
+        },
+      },
+    },
+    responses: {
+      ...errors,
+      200: {
+        description:
+          'Canonical public Spotify playlist address for a pasted URL',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(PublicSpotifyPlaylistAddressSchema),
+          },
+        },
+      },
+      404: jsonErrorResponse('Playlist not found'),
+      409: jsonErrorResponse(
+        'Lookup already in progress or playlist identity conflicts',
+      ),
+      429: jsonErrorResponse('Provider request limit reached'),
+      502: jsonErrorResponse('Provider lookup failed'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await openPublicSpotifyPlaylistUrl(
         c.req.valid('json'),
         requireOwnerUser(c).id,
       ),

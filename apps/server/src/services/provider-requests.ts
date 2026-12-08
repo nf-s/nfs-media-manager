@@ -1482,6 +1482,27 @@ export function createProviderRequest(
           attachEvidence(error)
           throw error
         }
+        if (
+          !apiLimit &&
+          response.status === 403 &&
+          plugin.manifest.id === 'soundcharts' &&
+          /^https:\/\/customer\.api\.soundcharts\.com\/api\/(?:v2\/playlist\/search\/|v2\.8\/playlist\/by-platform\/spotify\/)/.test(
+            String(url),
+          )
+        ) {
+          // Soundcharts documents these denials as entitlement for one endpoint.
+          // Record the failed request without pausing unrelated catalogue reads.
+          const error = new ProviderRequestError(
+            'Soundcharts denied access to this playlist endpoint (HTTP 403).',
+            'request-failed',
+            null,
+            true,
+            { diagnostics },
+          )
+          attachEvidence(error)
+          await retainResponseEvidence?.()
+          throw error
+        }
         if (response.status === 404 && options?.notFoundOn404) {
           const error = new ProviderItemNotFoundError(
             'Provider has no matching item (HTTP 404)',

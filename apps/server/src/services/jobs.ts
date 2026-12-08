@@ -67,9 +67,15 @@ import {
 } from './public-spotify-worker'
 import {
   preparePublicSpotifySearch,
+  preparePublicSpotifyUrlLookup,
   runPublicSpotifySearch,
+  runPublicSpotifyUrlLookup,
 } from './public-spotify-playlist-search'
-import { PUBLIC_SPOTIFY_SEARCH_TASK } from '@repo/schemas/public-spotify-playlists'
+import {
+  PUBLIC_SPOTIFY_SEARCH_TASK,
+  PUBLIC_SPOTIFY_URL_LOOKUP_TASK,
+  PublicSpotifyPlaylistSearchProviderSchema,
+} from '@repo/schemas/public-spotify-playlists'
 import { SPOTIFY_ARTIST_ALBUMS_TASK } from '@repo/schemas/spotify-artist-albums'
 import { SPOTIFY_SAVED_ALBUM_TASK } from '@repo/schemas/spotify'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
@@ -1899,10 +1905,20 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     PUBLIC_SPOTIFY_SEARCH_TASK,
     {
       provider: (options) =>
-        SpotifyListingProviderSchema.safeParse(options.provider).data ?? null,
+        PublicSpotifyPlaylistSearchProviderSchema.safeParse(options.provider)
+          .data ?? null,
       runsInRequest: true,
       prepare: preparePublicSpotifySearch,
       run: runPublicSpotifySearch,
+    },
+  ],
+  [
+    PUBLIC_SPOTIFY_URL_LOOKUP_TASK,
+    {
+      provider: 'soundcharts',
+      runsInRequest: true,
+      prepare: preparePublicSpotifyUrlLookup,
+      run: runPublicSpotifyUrlLookup,
     },
   ],
   [

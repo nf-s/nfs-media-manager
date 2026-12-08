@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import {
+  isProviderItemNotFoundError,
   ProviderItemAmbiguousError,
   ProviderItemNotFoundError,
   ProviderRequestError,
@@ -15,12 +16,21 @@ import {
   type SoundchartsPlaylistMetadata,
 } from '@repo/schemas/soundcharts'
 import { plainKey, artistNameKey } from '@/lib/lastfm-album-matching'
+import type { PublicProviderCapturePolicy } from '@/lib/provider-response-history'
 import { retryAfterTime } from '@/lib/request-policy'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
+import {
+  publicSpotifyResponseCapture,
+  SpotifyPublicLink,
+  spotifyPublicReferencesMatch,
+} from './public-spotify'
 
 export const SOUNDCHARTS_PROVIDER = 'soundcharts'
 export const SOUNDCHARTS_PLACEMENT_LIMIT = 20
 const SNAPSHOT_TRACK_LIMIT = 10_000
+const PLAYLIST_SEARCH_LIMIT = 20
+const PLAYLIST_SEARCH_PATH = '/api/v2/playlist/search/'
+const SPOTIFY_PLAYLIST_LOOKUP_PATH = '/api/v2.8/playlist/by-platform/spotify/'
 const AUTH_URL = 'https://account.soundcharts.com/oauth/token'
 const CATALOGUE_ORIGIN = 'https://customer.api.soundcharts.com'
 const TOKEN_EXPIRY_MARGIN_MS = 60_000
@@ -253,20 +263,23 @@ export async function fetchSoundchartsRecording(
   return song.uuid
 }
 
-const PlaylistSchema = z.object({
+const PlaylistIdentitySchema = z.object({
   uuid: SoundchartsProviderIdSchema,
   name: TextSchema.min(1),
   identifier: TextSchema.nullish(),
+  latestSubscriberCount: CountSchema.nullish().catch(null),
+  imageUrl: TextSchema.nullish(),
+  url: TextSchema.nullish(),
+})
+
+const PlaylistSchema = PlaylistIdentitySchema.extend({
   platform: z.enum(['spotify', 'apple-music']),
   countryCode: TextSchema.nullish(),
   latestTrackCount: CountSchema.nullish(),
-  latestSubscriberCount: CountSchema.nullish().catch(null),
   latestCrawlDate: ProviderDateSchema.nullish().catch(null),
   description: z.string().trim().max(10_000).nullish().catch(null),
   genres: z.array(TextSchema.min(1)).max(250).nullish().catch(null),
   type: TextSchema.nullish().catch(null),
-  imageUrl: TextSchema.nullish(),
-  url: TextSchema.nullish(),
   curatorName: TextSchema.nullish(),
   owner: z.object({ name: TextSchema.nullish() }).nullish().catch(null),
 })
@@ -301,6 +314,192 @@ function publicUrl(value: string | null | undefined) {
     ? url
     : null
 }
+
+const SpotifyPlaylistSearchQuery = TextSchema.min(1).max(200)
+const SpotifyPlaylistDescriptorSchema = PlaylistIdentitySchema.extend({
+  platform: z.literal('spotify'),
+  identifier: SpotifyIdSchema,
+  name: TextSchema.min(1).max(500),
+  imageUrl: TextSchema.nullish().catch(null),
+})
+const PlaylistSearchPageSchema = z.object({
+  items: z.array(z.unknown()).max(PLAYLIST_SEARCH_LIMIT),
+  page: PageSchema.extend({
+    limit: PositivePosition.max(PLAYLIST_SEARCH_LIMIT).optional(),
+  }),
+  errors: NoErrorsSchema,
+})
+const SpotifyPlaylistLookupResponseSchema = z.object({
+  object: SpotifyPlaylistDescriptorSchema,
+  errors: NoErrorsSchema,
+})
+
+type PlaylistRequest = { request: Request; token: string }
+
+function spotifyPlaylistDescriptor(
+  playlist: z.infer<typeof SpotifyPlaylistDescriptorSchema>,
+) {
+  const { identifier, name, imageUrl, latestSubscriberCount, uuid, url } =
+    playlist
+  const reference = url ? SpotifyPublicLink.parse(url) : null
+  if (!spotifyPublicReferencesMatch('playlist', identifier, null, reference))
+    return null
+  return {
+    spotifyPlaylistId: identifier,
+    name,
+    url: `https://open.spotify.com/playlist/${identifier}`,
+    artworkUrl: publicUrl(imageUrl)?.href ?? null,
+    subscriberCount: latestSubscriberCount ?? null,
+    soundchartsPlaylistId: uuid,
+  }
+}
+
+function spotifyPlaylistSearchPage(raw: unknown, offset: number) {
+  const response = PlaylistSearchPageSchema.safeParse(raw).data
+  if (!response) return null
+  const { page, items } = response
+  const expectedLength = Math.min(
+    page.limit ?? PLAYLIST_SEARCH_LIMIT,
+    Math.max(0, page.total - offset),
+  )
+  if (page.offset !== offset || items.length !== expectedLength) return null
+
+  const bySpotifyId = new Map<
+    string,
+    NonNullable<ReturnType<typeof spotifyPlaylistDescriptor>>
+  >()
+  for (const item of items) {
+    const playlist = SpotifyPlaylistDescriptorSchema.safeParse(item).data
+    const descriptor = playlist && spotifyPlaylistDescriptor(playlist)
+    if (descriptor && !bySpotifyId.has(descriptor.spotifyPlaylistId))
+      bySpotifyId.set(descriptor.spotifyPlaylistId, descriptor)
+  }
+  // Advance by the raw Soundcharts rows, including other platforms.
+  const end = offset + items.length
+  return {
+    playlists: [...bySpotifyId.values()],
+    nextOffset: end < page.total ? end : null,
+  }
+}
+
+function spotifyPlaylistLookupResult(raw: unknown, spotifyPlaylistId: string) {
+  const response = SpotifyPlaylistLookupResponseSchema.safeParse(raw).data
+  return response?.object.identifier === spotifyPlaylistId
+    ? spotifyPlaylistDescriptor(response.object)
+    : null
+}
+
+async function playlistCatalogueJson(options: PlaylistRequest, url: URL) {
+  try {
+    return { raw: await catalogueJson(options.request, options.token, url) }
+  } catch (error) {
+    if (isProviderItemNotFoundError(error)) return null
+    throw error
+  }
+}
+
+export async function searchSoundchartsSpotifyPlaylists(
+  query: string,
+  offset: number,
+  options: PlaylistRequest,
+) {
+  const search = SpotifyPlaylistSearchQuery.safeParse(query).data
+  if (!search || /^\.{1,2}$/.test(search))
+    throw new ProviderRequestError('Enter a playlist name.', 'request-failed')
+  const start = CountSchema.parse(offset)
+  const url = new URL(
+    `${PLAYLIST_SEARCH_PATH}${encodeURIComponent(search)}`,
+    CATALOGUE_ORIGIN,
+  )
+  url.searchParams.set('offset', String(start))
+  url.searchParams.set('limit', String(PLAYLIST_SEARCH_LIMIT))
+  const response = await playlistCatalogueJson(options, url)
+  if (!response) return { playlists: [], nextOffset: null }
+
+  const result = spotifyPlaylistSearchPage(response.raw, start)
+  if (!result)
+    throw new ProviderRequestError(
+      'Soundcharts returned an invalid playlist search page.',
+      'request-failed',
+    )
+  return result
+}
+
+export async function lookupSoundchartsSpotifyPlaylist(
+  spotifyPlaylistId: string,
+  options: PlaylistRequest,
+) {
+  const id = SpotifyIdSchema.parse(spotifyPlaylistId)
+  const url = new URL(`${SPOTIFY_PLAYLIST_LOOKUP_PATH}${id}`, CATALOGUE_ORIGIN)
+  const response = await playlistCatalogueJson(options, url)
+  if (!response) return null
+
+  const result = spotifyPlaylistLookupResult(response.raw, id)
+  if (!result)
+    throw new ProviderRequestError(
+      'Soundcharts returned an invalid Spotify playlist response.',
+      'request-failed',
+    )
+  return result
+}
+
+function isPlaylistCatalogueGet(url: URL, init?: RequestInit) {
+  return (
+    url.origin === CATALOGUE_ORIGIN &&
+    (init?.method ?? 'GET').toUpperCase() === 'GET' &&
+    init?.body == null
+  )
+}
+
+function spotifyPlaylistEvidence({
+  spotifyPlaylistId,
+  url,
+  subscriberCount,
+  soundchartsPlaylistId,
+}: NonNullable<ReturnType<typeof spotifyPlaylistDescriptor>>) {
+  return { spotifyPlaylistId, url, subscriberCount, soundchartsPlaylistId }
+}
+
+export const soundchartsSpotifyPlaylistSearchCapturePolicy: PublicProviderCapturePolicy =
+  (url, init) => {
+    if (
+      !isPlaylistCatalogueGet(url, init) ||
+      !url.pathname.startsWith(PLAYLIST_SEARCH_PATH)
+    )
+      return null
+    const offset = url.searchParams.get('offset')
+    if (offset === null || !/^\d+$/.test(offset)) return null
+    return {
+      ...publicSpotifyResponseCapture((raw) => {
+        const page = spotifyPlaylistSearchPage(raw, Number(offset))
+        if (!page) return undefined
+        return {
+          playlists: page.playlists.map(spotifyPlaylistEvidence),
+          nextOffset: page.nextOffset,
+        }
+      }, 'invalid_playlist_search_response'),
+      omitRequestPath: true,
+    }
+  }
+
+export const soundchartsSpotifyPlaylistLookupCapturePolicy: PublicProviderCapturePolicy =
+  (url, init) => {
+    if (
+      !isPlaylistCatalogueGet(url, init) ||
+      !url.pathname.startsWith(SPOTIFY_PLAYLIST_LOOKUP_PATH)
+    )
+      return null
+    const id = SpotifyIdSchema.safeParse(
+      url.pathname.slice(SPOTIFY_PLAYLIST_LOOKUP_PATH.length),
+    ).data
+    if (!id) return null
+    return publicSpotifyResponseCapture((raw) => {
+      const playlist = spotifyPlaylistLookupResult(raw, id)
+      return playlist
+        ? { playlist: spotifyPlaylistEvidence(playlist) }
+        : undefined
+    }, 'invalid_playlist_response')
+  }
 
 function playlistIdentity(playlist: z.infer<typeof PlaylistSchema>) {
   const source = publicUrl(playlist.url)

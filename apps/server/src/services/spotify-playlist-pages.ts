@@ -1089,6 +1089,7 @@ async function preparePublicSpotifyPlaylistPages(
     }
   const target = PlaylistTargetSchema.parse({
     ...options,
+    name: marker.linkedPlaylistTitle ?? options.name,
     snapshotId,
     publicSourceRevision: marker.revision ?? null,
   })

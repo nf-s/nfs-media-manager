@@ -40,7 +40,10 @@ import {
   publicPlaylistSource,
 } from './public-playlist-source'
 import { observeSpotifyListingRecordings } from './public-spotify-recordings'
-import { assertPublicSpotifyReadAllowed } from './public-spotify-playlist-catalog'
+import {
+  assertPublicSpotifyReadAllowed,
+  retainLinkedPlaylistTitle,
+} from './public-spotify-playlist-catalog'
 
 const Options = z.object({
   playlistId: SoundchartsIdSchema,
@@ -57,6 +60,7 @@ const Checkpoint = z.object({
   estimated: z.boolean(),
   responseId: z.string(),
   spotifyId: z.string(),
+  linkedPlaylistTitle: z.string().optional(),
 })
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type Page = Awaited<ReturnType<typeof fetchSpotifyListingPage>>
@@ -159,6 +163,13 @@ export async function stageSpotifyListingPage(
     subjectId: playlistId,
     page: offset,
   }
+  if (offset === 0 && state.linkedPlaylistTitle)
+    await retainLinkedPlaylistTitle(tx, playlistId, state.linkedPlaylistTitle, {
+      provider,
+      jobId,
+      responseId,
+      observedAt,
+    })
   const tracks = await observeSpotifyListingRecordings(tx, page.entries, origin)
   const occurrences = page.entries.flatMap(
     (entry, index): CatalogOccurrence[] => {
@@ -223,7 +234,7 @@ export async function runSpotifyListing(
       !(await listingRequested(db, playlistId, provider, jobId))
     )
       return { outcome: 'stopped', stoppedMessage: 'Playlist source changed.' }
-    const { spotifyId } = await publicPlaylistSource(
+    const { spotifyId, storedSource } = await publicPlaylistSource(
       db,
       playlistId,
       requestedByUserId,
@@ -237,7 +248,12 @@ export async function runSpotifyListing(
     const prior = saved ? Checkpoint.parse(saved.details) : undefined
     if (!spotifyId || (prior && prior.spotifyId !== spotifyId))
       throw new Error('Playlist identity changed.')
-    await assertPublicSpotifyReadAllowed(playlistId)
+    await assertPublicSpotifyReadAllowed(
+      playlistId,
+      storedSource.linked
+        ? { spotifyPlaylistId: spotifyId, userId: requestedByUserId }
+        : undefined,
+    )
     const capture = await continueTaskResponseCapture(jobId)
     const { page, budget } = await providerOperation(
       provider,
@@ -337,6 +353,11 @@ export async function runSpotifyListing(
         page.creditsCharged == null ||
         receipt.ordinal !== capture.firstOrdinal,
       responseId: prior?.responseId ?? receipt.id,
+      linkedPlaylistTitle: prior
+        ? prior.linkedPlaylistTitle
+        : storedSource.linked
+          ? page.playlistTitle
+          : undefined,
     }
     const remaining = Math.ceil(
       (page.total - loaded) / (provider === 'social-fetch' ? 50 : 100),

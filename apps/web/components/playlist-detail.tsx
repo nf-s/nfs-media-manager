@@ -1354,7 +1354,7 @@ export default function PlaylistDetailView({
   const snapshot = usePublicPlaylist(
     summary.data?.id ?? id,
     publicSync,
-    showSnapshot,
+    showSnapshot && detail.params.get('load') !== 'manual',
   )
   const placeholder = useDetailPlaceholder(
     playlistPlaceholder,

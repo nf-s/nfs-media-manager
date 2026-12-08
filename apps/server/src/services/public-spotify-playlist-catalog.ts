@@ -1,11 +1,15 @@
-import { and, desc, eq, or } from 'drizzle-orm'
+import { and, desc, eq, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { PlaylistProvider } from '@repo/schemas/soundcharts'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { createStableId } from '@/lib/media-utils'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
-import { catalogObservation, playlist } from '@/schemas/db'
+import {
+  catalogObservation,
+  playlist,
+  spotifyPlaylistListing,
+} from '@/schemas/db'
 import { lockLibraryTrackWrites } from './album-library-tracks'
 import { playlistGroupKey, playlistUrl } from './spotify-playlist-state'
 import {
@@ -21,9 +25,11 @@ export type PublicPlaylistOrigin = Omit<
   observedAt: Date
   discoveryProvider?: PlaylistProvider | 'spotify'
   metadataReceipt?: { observedAt: string; jobId: string; responseId: string }
+  linked?: true
 }
 
 const operation = 'public-spotify-playlist-source'
+const linkOperation = 'public-spotify-playlist-link'
 const PublicSpotifyPlaylist = z.object({
   spotifyPlaylistId: SpotifyIdSchema,
   name: z.string().trim().min(1).max(500),
@@ -39,9 +45,73 @@ const PublicSpotifyPlaylist = z.object({
 })
 const observationId = (playlistId: string) =>
   createStableId(operation, playlistId)
+const linkObservationId = (playlistId: string) =>
+  createStableId(linkOperation, playlistId)
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+
+async function findSpotifyPlaylist(
+  reader: Pick<typeof db, 'select'>,
+  spotifyPlaylistId: string,
+) {
+  const [existing] = await reader
+    .select({
+      id: playlist.id,
+      name: playlist.name,
+      artworkUrl: playlist.artworkUrl,
+    })
+    .from(playlist)
+    .where(
+      and(
+        eq(playlist.kind, 'playlist'),
+        or(
+          eq(playlist.spotifyId, spotifyPlaylistId),
+          and(
+            eq(playlist.catalogProvider, 'spotify'),
+            eq(playlist.catalogExternalId, spotifyPlaylistId),
+          ),
+        ),
+      ),
+    )
+    .limit(1)
+  return existing
+}
+
+export async function spotifyPlaylistAddress(
+  spotifyPlaylistId: string,
+  reader: Pick<typeof db, 'select'> = db,
+) {
+  return (await findSpotifyPlaylist(reader, spotifyPlaylistId))?.id
+}
+
+export function ensurePublicSpotifyPlaylistLink(spotifyPlaylistId: string) {
+  return retainSpotifyPlaylist(
+    { spotifyPlaylistId, name: 'Spotify playlist' },
+    { kind: 'link' },
+  )
+}
+
+export async function retainLinkedPlaylistTitle(
+  tx: Transaction,
+  playlistId: string,
+  title: string,
+  evidence: {
+    provider: Exclude<PlaylistProvider, 'soundcharts'>
+    jobId: string
+    responseId: string
+    observedAt: Date
+  },
+) {
+  await tx
+    .update(catalogObservation)
+    .set({
+      ...evidence,
+      details: sql`${catalogObservation.details} || ${JSON.stringify({ name: title })}::jsonb`,
+    })
+    .where(eq(catalogObservation.id, linkObservationId(playlistId)))
+}
 
 /** Called only for an entry returned by public search or explicitly listed as public by Spotify. */
-export async function ensurePublicSpotifyPlaylist(
+export function ensurePublicSpotifyPlaylist(
   input: z.input<typeof PublicSpotifyPlaylist>,
   evidence?: {
     provider: Exclude<PlaylistProvider, 'soundcharts'>
@@ -49,26 +119,27 @@ export async function ensurePublicSpotifyPlaylist(
     responseId: string
   },
 ) {
+  return retainSpotifyPlaylist(input, { kind: 'observed', evidence })
+}
+
+async function retainSpotifyPlaylist(
+  input: z.input<typeof PublicSpotifyPlaylist>,
+  origin:
+    | { kind: 'link' }
+    | {
+        kind: 'observed'
+        evidence?: {
+          provider: Exclude<PlaylistProvider, 'soundcharts'>
+          jobId: string
+          responseId: string
+        }
+      },
+) {
   const { spotifyPlaylistId, name, artworkUrl, description, ownerName } =
     PublicSpotifyPlaylist.parse(input)
   return db.transaction(async (tx) => {
     await lockLibraryTrackWrites(tx)
-    const [existing] = await tx
-      .select({ id: playlist.id })
-      .from(playlist)
-      .where(
-        and(
-          eq(playlist.kind, 'playlist'),
-          or(
-            eq(playlist.spotifyId, spotifyPlaylistId),
-            and(
-              eq(playlist.catalogProvider, 'spotify'),
-              eq(playlist.catalogExternalId, spotifyPlaylistId),
-            ),
-          ),
-        ),
-      )
-      .limit(1)
+    const existing = await findSpotifyPlaylist(tx, spotifyPlaylistId)
     const id =
       existing?.id ??
       createStableId('playlist', playlistGroupKey(spotifyPlaylistId))
@@ -103,6 +174,26 @@ export async function ensurePublicSpotifyPlaylist(
       description: description ?? null,
       ownerName: ownerName ?? null,
     }
+    if (origin.kind === 'link') {
+      await tx
+        .insert(catalogObservation)
+        .values({
+          id: linkObservationId(id),
+          targetKind: 'playlist',
+          targetId: id,
+          provider: 'spotify',
+          operation: linkOperation,
+          details: {
+            ...details,
+            name: existing?.name ?? name,
+            artworkUrl: existing?.artworkUrl ?? null,
+          },
+          observedAt: new Date(),
+        })
+        .onConflictDoNothing({ target: catalogObservation.id })
+      return id
+    }
+    const { evidence } = origin
     const observedAt = new Date()
     await tx
       .insert(catalogObservation)
@@ -159,11 +250,27 @@ async function readSpotifyListingObservation(
 }
 
 /** A cached observation can outlive a public playlist's visibility. */
-export async function assertPublicSpotifyReadAllowed(playlistId: string) {
-  if (
-    (await readSpotifyListingObservation(db, playlistId))?.details?.public ===
-    false
-  )
+export async function assertPublicSpotifyReadAllowed(
+  playlistId: string | undefined,
+  linkedPlaylist?: { spotifyPlaylistId: string; userId: string },
+) {
+  const listing = playlistId
+    ? await readSpotifyListingObservation(db, playlistId)
+    : undefined
+  const [cachedPrivate] =
+    linkedPlaylist && listing?.details?.public !== false
+      ? await db
+          .select({ userId: spotifyPlaylistListing.userId })
+          .from(spotifyPlaylistListing)
+          .where(
+            and(
+              eq(spotifyPlaylistListing.userId, linkedPlaylist.userId),
+              sql`${spotifyPlaylistListing.playlists} @> ${JSON.stringify([{ spotifyId: linkedPlaylist.spotifyPlaylistId, public: false }])}::jsonb`,
+            ),
+          )
+          .limit(1)
+      : []
+  if (listing?.details?.public === false || cachedPrivate)
     throw new ServerError({
       statusCode: 422,
       message: 'Spotify lists this playlist as private.',
@@ -190,6 +297,19 @@ export async function readPublicPlaylistOrigin(
   const listing = observation
     ? undefined
     : await readSpotifyListingObservation(reader, playlistId)
+  const [link] =
+    observation || listing?.details?.public === true
+      ? []
+      : await reader
+          .select({
+            details: catalogObservation.details,
+            observedAt: catalogObservation.observedAt,
+            provider: catalogObservation.provider,
+            jobId: catalogObservation.jobId,
+            responseId: catalogObservation.responseId,
+          })
+          .from(catalogObservation)
+          .where(eq(catalogObservation.id, linkObservationId(playlistId)))
   const source = observation
     ? PublicSpotifyPlaylist.parse(observation.details)
     : listing?.details?.public === true
@@ -197,11 +317,12 @@ export async function readPublicPlaylistOrigin(
           ...listing.details,
           spotifyPlaylistId: listing.spotifyPlaylistId,
         }).data
-      : null
-  const observedAt = observation?.observedAt ?? listing?.observedAt
+      : link && PublicSpotifyPlaylist.parse(link.details)
+  const observedAt =
+    observation?.observedAt ?? link?.observedAt ?? listing?.observedAt
   if (!source || !observedAt) return null
-  const evidence = observation ?? listing
-  const provider = observation?.provider
+  const evidence = observation ?? link ?? listing
+  const provider = observation?.provider ?? link?.provider
   return {
     platform: 'spotify',
     platformPlaylistId: source.spotifyPlaylistId,
@@ -213,6 +334,7 @@ export async function readPublicPlaylistOrigin(
     artworkUrl: source.artworkUrl ?? null,
     sourceUrl: playlistUrl(source.spotifyPlaylistId),
     observedAt,
+    ...(link && { linked: true }),
     discoveryProvider:
       provider === 'social-fetch' || provider === 'groundsocial'
         ? provider

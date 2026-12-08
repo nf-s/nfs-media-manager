@@ -28,6 +28,7 @@ type RequestIdentity = ProviderResponseCapture['request']
 type ResponseEvidence = ProviderResponseCapture['response']
 type CaptureBody = ResponseEvidence['body']
 type PublicArchiveRequest = {
+  omitRequestPath?: boolean
   readOnlyBody?: readonly (string | number | boolean | null)[]
   sanitizeBody?: (
     body: CaptureBody,
@@ -131,7 +132,8 @@ function requestDescriptor(
   if (capturePolicy && !policyMatch) return null
   if (
     /^(?:accounts|oauth2?|auth)\./i.test(url.hostname) ||
-    (accountData ? credentialPath : accountPath).test(url.pathname)
+    (!policyMatch?.omitRequestPath &&
+      (accountData ? credentialPath : accountPath).test(url.pathname))
   )
     return null
   const lastfmMethod = url.searchParams.get('method')
@@ -149,7 +151,7 @@ function requestDescriptor(
     !['https:', 'http:'].includes(url.protocol) ||
     url.username ||
     url.password ||
-    scrubText(path, secrets) !== path
+    (!policyMatch?.omitRequestPath && scrubText(path, secrets) !== path)
   )
     return { identity: { method, url: null, key: null }, secrets, policyMatch }
   url.hash = ''
@@ -166,6 +168,7 @@ function requestDescriptor(
   const headers = new Headers(init?.headers)
   const safeHeaders = trafficHeaders.map((name) => headers.get(name))
   const replayable =
+    !policyMatch?.omitRequestPath &&
     known &&
     (((method === 'GET' || method === 'HEAD') && init?.body == null) ||
       (method === 'POST' && policyMatch?.readOnlyBody !== undefined)) &&
@@ -174,8 +177,9 @@ function requestDescriptor(
     )
   const identity: RequestIdentity = {
     method,
-    url:
-      (url.origin + url.pathname).length <= 2048
+    url: policyMatch?.omitRequestPath
+      ? url.origin
+      : (url.origin + url.pathname).length <= 2048
         ? url.origin + url.pathname
         : null,
     key: replayable
