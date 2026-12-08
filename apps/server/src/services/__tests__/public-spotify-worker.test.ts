@@ -60,7 +60,10 @@ vi.mock('../manual-add', () => ({
 vi.mock('../public-playlist-source', () => ({
   listingRequested: async () => true,
   playlistSources: async () => [],
-  publicPlaylistSource: async () => ({ spotifyId: 'invented-playlist' }),
+  publicPlaylistSource: async () => ({
+    spotifyId: 'invented-playlist',
+    storedSource: { linked: false },
+  }),
 }))
 vi.mock('../public-spotify-playlist-catalog', () => ({
   assertPublicSpotifyReadAllowed: async () => undefined,
