@@ -56,9 +56,9 @@ async function main() {
     sessions: pool,
     token: env.MUSICBRAINZ_LOOKUP_TOKEN,
     buildCommit: buildCommit(),
-    onLookup: ({ inputs, status, reason, elapsedMs }) => {
+    onLookup: ({ lookup, inputs, status, reason, elapsedMs }) => {
       process.stdout.write(
-        `Lookup: ${String(inputs)} inputs, ${reason ?? status}, ${String(elapsedMs)} ms\n`,
+        `Lookup (${lookup}): ${String(inputs)} inputs, ${reason ?? status}, ${String(elapsedMs)} ms\n`,
       )
     },
   }).catch(async (error: unknown) => {

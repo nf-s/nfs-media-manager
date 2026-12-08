@@ -209,6 +209,9 @@ The resolver is `apps/server/src/services/musicbrainz-local/resolver.ts`, with S
 | `musicBrainzLocalRecordingIdentityTableSql`    | `create temporary table` statement for owners' ISRCs and service track IDs.                                                                                         |
 | `musicBrainzLocalSharedRecordingSql`           | How many of each owner's recording identities the tracks of each release of its groups carry.                                                                       |
 | `matchMusicBrainzLocalRecordingIdentifiers`    | The recordings a batch of input rows matches, each with its identifiers only, through an analysed temporary table. Needs a session inside a read-write transaction. |
+| `readMusicBrainzLocalSpotifyAlbumReleases`     | The releases that link each Spotify album through a release relationship that has not ended, with their tracks in order and every artist credit.                    |
+| `musicBrainzLocalSpotifyAlbumReleaseSql()`     | Those releases for the Spotify album IDs in `$1`, each with the release facts and its tracks as JSON.                                                               |
+| `musicBrainzLocalArtistCreditRowsSql()`        | The artist credits whose row IDs are in `$1`, each artist with its Spotify artist IDs.                                                                              |
 | `musicBrainzLocalRecordingIdentifierSql`       | The statement behind it. Columns: `key`, `mbid`, `method`, `length_ms`, `isrcs`, `spotify_track_ids`, `tidal_track_ids`, `matched`.                                 |
 
 ### Inputs
@@ -427,9 +430,151 @@ Where the local database is not configured:
 { "status": "unavailable", "reason": "not-configured", "retryAfterMs": null }
 ```
 
+## Album credit lookup
+
+`lookupMusicBrainzLocalAlbumCredits(albums, { timeoutMs })` in `apps/server/src/services/musicbrainz-local/lookup.ts` answers who MusicBrainz credits on the tracks of Spotify albums. It is for a provider listing that names each track's Spotify album and track but gives artists as names only. Its rules are in `album-credits.ts`, its types and limits in `packages/schemas/src/musicbrainz-local.ts`. It chooses its transport, keeps its deadline and answers `unavailable` as the [recording lookup](#recording-lookup) does, and throws only for invalid input.
+
+### Album credit inputs
+
+Each album is a Spotify album ID, given once, with at least one entry: the tracks the listing shows on that album. A lookup takes at most `MUSICBRAINZ_LOCAL_ALBUM_CREDIT_ENTRY_LIMIT` (200) entries over all its albums.
+
+| Field            | Meaning                                                                  |
+| ---------------- | ------------------------------------------------------------------------ |
+| `key`            | The caller's own label, unique within the lookup, 1 to 2,000 characters. |
+| `spotifyTrackId` | Optional. The entry's Spotify track ID.                                  |
+| `title`          | The entry's title, 1 to 2,000 characters after trimming.                 |
+| `durationMs`     | Optional. The entry's duration, used to check a pairing by title.        |
+
+`timeoutMs` is the deadline of the whole call, with the recording lookup's default and range.
+
+### Choosing the release
+
+Only a Spotify album link on a release counts, and only while its relationship has not ended. A link on a release group names no edition and is not read. In the 28 November 2026 export, 99.4% of linked Spotify albums are linked by one release and none by more than seven.
+
+When several releases link the album, one answers: the first in the order of the [ID pass](musicbrainz-id-pass.md#selection-order)'s `official` and `original` steps. That is an `Official` release, then one with a `Digital Media` format, then the earliest first release date (undated last), then a worldwide release, then the lowest release row ID.
+
+The other linked releases are then compared with it, track for track by medium and track position. If a track at a position both releases have credits other artists, the album is a `conflict` and nothing is answered for it. Artists are compared as the credit's MBIDs in order, so `A feat. B` and `A & B` agree. A position only one release has is not compared.
+
+### Pairing an entry with a track
+
+Each entry is paired with one track of the chosen release:
+
+1. **Spotify track ID** (`spotify-track`). The one track whose recording links the entry's `spotifyTrackId` through a relationship that has not ended. When several tracks carry it, the entry is `ambiguous`.
+2. **Title** (`title`), when no track carries the ID. The one track whose title has the same key as the entry's (`plainKey`, the app's own function). When both the entry's `durationMs` and the track's length are known they must be within `MUSICBRAINZ_LOCAL_ALBUM_CREDIT_DURATION_TOLERANCE_MS` (5,000), or the entry is `unpaired`. When several tracks have the title, the entry is `ambiguous`.
+
+An entry that fits no track is `unpaired`. Only a `paired` entry carries a track.
+
+### Album credit results
+
+An answered lookup has `status: 'ok'`, `exportName`, `elapsedMs` and one entry of `albums` per album, in request order:
+
+| Field            | Meaning                                                                                                                         |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `spotifyAlbumId` | The album asked for.                                                                                                            |
+| `outcome`        | `matched`; `unmatched`, when no release links the album; or `conflict`, when the linked releases disagree on a track's artists. |
+| `linkedReleases` | How many releases link the album.                                                                                               |
+| `release`        | The chosen release: `mbid`, `releaseGroupMbid`, `title` and `artistCredit`. Null unless `matched`.                              |
+| `entries`        | One per requested entry, in request order: `key`, `outcome` (`paired`, `unpaired` or `ambiguous`), `method` and `track`.        |
+
+A paired `track` has `mbid` (the release track's), `recordingMbid`, `mediumPosition`, `position`, `title`, `lengthMs` (the track's own length, else its recording's, else null) and `artistCredit`. An artist credit has the whole credited `name` and its `artists` in order, each with `mbid`, `name`, `creditedAs`, `joinPhrase` and `spotifyArtistIds`: the Spotify artist IDs of the artist's relationships that have not ended, sorted, usually one or none. The track's credit is the one to use for the entry; on a various-artists release it differs from the release's.
+
+All albums are read in one statement and their artist credits in a second, so a lookup answers every album or none. When the deadline comes first the result is `unavailable` with reason `timeout`. On the 28 November 2026 export, 100 linked albums took about one second with nothing in memory and 100 unknown albums 4 ms.
+
+### Album credit example
+
+With invented IDs and names:
+
+```ts
+const answer = await lookupMusicBrainzLocalAlbumCredits([
+  {
+    spotifyAlbumId: '0000000000000000000011',
+    entries: [
+      {
+        key: 'first',
+        spotifyTrackId: '0000000000000000000001',
+        title: 'First Song',
+      },
+      { key: 'second', title: 'Second Song', durationMs: 198000 },
+    ],
+  },
+])
+```
+
+```json
+{
+  "status": "ok",
+  "exportName": "20260101-000000",
+  "elapsedMs": 40,
+  "albums": [
+    {
+      "spotifyAlbumId": "0000000000000000000011",
+      "outcome": "matched",
+      "linkedReleases": 1,
+      "release": {
+        "mbid": "00000000-0000-4000-8000-000000000011",
+        "releaseGroupMbid": "00000000-0000-4000-8000-000000000001",
+        "title": "Example Album",
+        "artistCredit": {
+          "name": "Example Artist",
+          "artists": [
+            {
+              "mbid": "00000000-0000-4000-8000-0000000000c1",
+              "name": "Example Artist",
+              "creditedAs": "Example Artist",
+              "joinPhrase": "",
+              "spotifyArtistIds": ["0000000000000000000021"]
+            }
+          ]
+        }
+      },
+      "entries": [
+        {
+          "key": "first",
+          "outcome": "paired",
+          "method": "spotify-track",
+          "track": {
+            "mbid": "00000000-0000-4000-8000-0000000000d1",
+            "recordingMbid": "00000000-0000-4000-8000-0000000000a1",
+            "mediumPosition": 1,
+            "position": 1,
+            "title": "First Song",
+            "lengthMs": 215000,
+            "artistCredit": {
+              "name": "Example Artist feat. Second Artist",
+              "artists": [
+                {
+                  "mbid": "00000000-0000-4000-8000-0000000000c1",
+                  "name": "Example Artist",
+                  "creditedAs": "Example Artist",
+                  "joinPhrase": " feat. ",
+                  "spotifyArtistIds": ["0000000000000000000021"]
+                },
+                {
+                  "mbid": "00000000-0000-4000-8000-0000000000c2",
+                  "name": "Second Artist",
+                  "creditedAs": "Second Artist",
+                  "joinPhrase": "",
+                  "spotifyArtistIds": []
+                }
+              ]
+            }
+          }
+        },
+        {
+          "key": "second",
+          "outcome": "unpaired",
+          "method": null,
+          "track": null
+        }
+      ]
+    }
+  ]
+}
+```
+
 ## Hosted lookups
 
-The hosted app has no local database. It reaches the copy on the Mac through the **MusicBrainz lookup service**: a small HTTP service in `apps/server/src/services/musicbrainz-local/lookup-service.ts` that answers recording lookups and nothing else. It is a different program from the [local worker](job-worker.md#hosted-local-worker-delivery). Callers do not change: `lookupMusicBrainzLocalRecordings` chooses the service on the hosted runtime and answers exactly as it does in-process.
+The hosted app has no local database. It reaches the copy on the Mac through the **MusicBrainz lookup service**: a small HTTP service in `apps/server/src/services/musicbrainz-local/lookup-service.ts` that answers recording lookups and album credit lookups and nothing else. It is a different program from the [local worker](job-worker.md#hosted-local-worker-delivery). Callers do not change: `lookupMusicBrainzLocalRecordings` and `lookupMusicBrainzLocalAlbumCredits` choose the service on the hosted runtime and answer exactly as they do in-process.
 
 ```text
 hosted Worker ──(service binding or Access-protected address)──▶ tunnel ──▶ 127.0.0.1:<port> lookup service ──▶ local database
@@ -445,19 +590,22 @@ corepack pnpm --filter @repo/server musicbrainz-local:serve --port 4100 --sessio
 - It listens on `127.0.0.1` only and refuses any other address. The tunnel's connector, on the same machine, is the only thing that reaches it.
 - `--sessions` (1 to 8, default 4) caps the database sessions it holds, so the rest of the server's connections stay free for the build, the ID pass and the series pass. Lookups beyond the cap wait for a session within their own deadline.
 - Its sessions must be able to create temporary tables, so `default_transaction_read_only` must be off for its role. Each lookup sets its own `statement_timeout` from its deadline.
-- It logs one line per lookup: the number of inputs, the outcome and the time taken. Never names, IDs or the token.
+- It logs one line per lookup: which lookup, the number of inputs (entries, for album credits), the outcome and the time taken. Never names, IDs or the token.
 - `SIGINT` or `SIGTERM` stops it: it stops accepting requests, then closes its sessions.
 
 ### Wire format
 
 Every request carries `Authorization: Bearer <MUSICBRAINZ_LOOKUP_TOKEN>`; the service compares it in constant time and answers 401 without it. Contract version 1 (`MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION`):
 
-| Request           | Body                                                          | Answer                                                              |
-| ----------------- | ------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `POST /v1/lookup` | `{ inputs, timeoutMs }`, the [lookup request](#lookup-inputs) | `{ contractVersion, result }`, the [lookup result](#lookup-results) |
-| `GET /v1/status`  | none                                                          | `{ contractVersion, exportName, buildCommit }`                      |
+| Request                  | Body                                                                      | Answer                                                                          |
+| ------------------------ | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `POST /v1/lookup`        | `{ inputs, timeoutMs }`, the [lookup request](#lookup-inputs)             | `{ contractVersion, result }`, the [lookup result](#lookup-results)             |
+| `POST /v1/album-credits` | `{ albums, timeoutMs }`, the [album credit request](#album-credit-inputs) | `{ contractVersion, result }`, the [album credit result](#album-credit-results) |
+| `GET /v1/status`         | none                                                                      | `{ contractVersion, exportName, buildCommit }`                                  |
 
-A request body over `MUSICBRAINZ_LOCAL_LOOKUP_BODY_LIMIT_BYTES` (8 MiB, the largest valid request) is refused with 413; an invalid lookup, including more than 200 inputs, with 422. Any other path or method is 404. `exportName` is null when the service cannot read its database; `buildCommit` is the checkout's commit when it started.
+A request body over `MUSICBRAINZ_LOCAL_LOOKUP_BODY_LIMIT_BYTES` (8 MiB, the largest valid request) is refused with 413; an invalid lookup, including more than 200 inputs or entries, with 422. Any other path or method is 404. `exportName` is null when the service cannot read its database; `buildCommit` is the checkout's commit when it started.
+
+`POST /v1/album-credits` was added without a new contract version, so a service started before it existed still answers recording lookups. It answers 404 for album credits until it is restarted from a checkout that has the route.
 
 ### Hosted client
 
@@ -467,6 +615,7 @@ A request body over `MUSICBRAINZ_LOCAL_LOOKUP_BODY_LIMIT_BYTES` (8 MiB, the larg
 - **Probe.** When the service has not answered in the last minute, a `GET /v1/status` with an 800 ms deadline goes first, so a service that is away is answered `unreachable` in under a second. Lookups that start together share one probe.
 - **Back-off.** After a failure (no answer, a proxy's 502, 503, 504 or 530, an answer that does not fit the contract, another contract version, or the service reporting its database `unreachable` or `error`) lookups answer `unavailable` with the same reason for 30 seconds without asking, with `retryAfterMs` counting down. The service reporting `timeout` is not a failure.
 - **Versions.** An answer with another `contractVersion`, older or newer, is `out-of-date`; nothing else in it is read.
+- **A service without album credits.** A 404 for `POST /v1/album-credits` means the service is older than that lookup. The album credit lookup answers `out-of-date` with `retryAfterMs` null, without a back-off: recording lookups go on reaching the service. Album credit lookups then answer `out-of-date` without asking for five minutes (`MUSICBRAINZ_LOOKUP_MISSING_RECHECK_MS`) and ask again after that.
 - **Per isolate.** On Workers the last answer and the back-off are kept in memory by each isolate, not shared. Each isolate probes once when it starts or has been idle for a minute, and each backs off on its own, so after the Mac returns some requests may still answer `unavailable` for up to 30 seconds, and a busy period can send a few more probes than one.
 
 | Reason        | From the service                                                                                                           | `retryAfterMs` |

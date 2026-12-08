@@ -3,8 +3,12 @@ import {
   MUSICBRAINZ_LOCAL_LOOKUP_BATCH_LIMIT,
   MUSICBRAINZ_LOCAL_LOOKUP_BODY_LIMIT_BYTES,
   MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION,
+  MusicBrainzLocalAlbumCreditLookupRequestSchema,
+  MusicBrainzLocalAlbumCreditServiceAnswerSchema,
   MusicBrainzLocalRecordingLookupRequestSchema,
   MusicBrainzLocalLookupStatusSchema,
+  type MusicBrainzLocalAlbumCreditAlbum,
+  type MusicBrainzLocalAlbumCreditLookupResult,
   type MusicBrainzLocalRecordingLookupInput,
   type MusicBrainzLocalRecordingLookupResult,
 } from '@repo/schemas/musicbrainz-local'
@@ -12,6 +16,7 @@ import { env } from '@/env'
 import {
   createMusicBrainzLocalFixture,
   fixtureExport,
+  fixtureExternalIds as ids,
   fixtureMbids as mbids,
   type MusicBrainzLocalFixture,
 } from './fixtures/musicbrainz-local'
@@ -40,8 +45,10 @@ vi.mock('@/env', async (importOriginal) => {
 })
 
 import { musicBrainzLocalLookupPool } from '@/services/musicbrainz-local/database'
+import { answerMusicBrainzLocalAlbumCreditLookup } from '@/services/musicbrainz-local/album-credits'
 import {
   answerMusicBrainzLocalRecordingLookup,
+  lookupMusicBrainzLocalAlbumCredits,
   lookupMusicBrainzLocalRecordings,
   readMusicBrainzLocalLookupStatus,
 } from '@/services/musicbrainz-local/lookup'
@@ -96,7 +103,23 @@ function carrierTo(
     })
 }
 
+const albums: MusicBrainzLocalAlbumCreditAlbum[] = [
+  {
+    spotifyAlbumId: ids.spotifyCdAlbum,
+    entries: [
+      { key: 'cd-by-id', spotifyTrackId: ids.spotifyTrack, title: 'Lights' },
+      { key: 'cd-by-title', title: 'undertow' },
+    ],
+  },
+  {
+    spotifyAlbumId: ids.spotifyDigitalAlbum,
+    entries: [{ key: 'digital-missing', title: 'Not There' }],
+  },
+]
+
 const withoutTime = (result: MusicBrainzLocalRecordingLookupResult) =>
+  result.status === 'ok' ? { ...result, elapsedMs: 0 } : result
+const albumsWithoutTime = (result: MusicBrainzLocalAlbumCreditLookupResult) =>
   result.status === 'ok' ? { ...result, elapsedMs: 0 } : result
 
 beforeAll(async () => {
@@ -156,11 +179,85 @@ describe('the MusicBrainz lookup service over HTTP', () => {
       result: { ...withoutTime(local), elapsedMs: expect.any(Number) },
     })
     expect(summaries.at(-1)).toEqual({
+      lookup: 'recordings',
       inputs: 3,
       status: 'ok',
       reason: null,
       elapsedMs: expect.any(Number),
     })
+  })
+
+  it('answers an album credit lookup as the in-process lookup does, with counts only in its log', async () => {
+    const request = MusicBrainzLocalAlbumCreditLookupRequestSchema.parse({
+      albums,
+    })
+    const response = await send('/v1/album-credits', {
+      method: 'POST',
+      body: JSON.stringify(request),
+    })
+    expect(response.status).toBe(200)
+    const body = MusicBrainzLocalAlbumCreditServiceAnswerSchema.parse(
+      await response.json(),
+    )
+    const local = await answerMusicBrainzLocalAlbumCreditLookup(
+      started().pool,
+      request,
+    )
+    expect(local).toMatchObject({
+      status: 'ok',
+      albums: [
+        {
+          outcome: 'matched',
+          release: { mbid: mbids.release.glassHarbourCd },
+          entries: [
+            { outcome: 'paired', method: 'spotify-track' },
+            { outcome: 'paired', method: 'title' },
+          ],
+        },
+        {
+          outcome: 'matched',
+          release: { mbid: mbids.release.glassHarbourDigital },
+          entries: [{ outcome: 'unpaired' }],
+        },
+      ],
+    })
+    expect(albumsWithoutTime(body.result)).toEqual(albumsWithoutTime(local))
+    expect(summaries.at(-1)).toEqual({
+      lookup: 'album-credits',
+      inputs: 3,
+      status: 'ok',
+      reason: null,
+      elapsedMs: expect.any(Number),
+    })
+  })
+
+  it('refuses an album credit lookup without the token or with an invalid body', async () => {
+    const before = summaries.length
+    const valid = JSON.stringify({ albums })
+    for (const bearer of [null, `${token}x`]) {
+      const response = await send(
+        '/v1/album-credits',
+        { method: 'POST', body: valid },
+        bearer,
+      )
+      expect(response.status).toBe(401)
+      expect(await response.json()).toEqual({ message: 'Unauthorized' })
+    }
+    for (const body of [
+      JSON.stringify({ albums: [...albums, albums[0]] }),
+      JSON.stringify({
+        albums: [
+          { spotifyAlbumId: 'short', entries: [{ key: 'a', title: 'x' }] },
+        ],
+      }),
+      JSON.stringify({ inputs }),
+      'not json',
+    ]) {
+      const response = await send('/v1/album-credits', { method: 'POST', body })
+      expect(response.status).toBe(422)
+      expect(await response.json()).toEqual({ message: 'Invalid lookup' })
+    }
+    expect(summaries.length).toBe(before)
   })
 
   it.each([
@@ -277,6 +374,31 @@ describe('the hosted client against the service', () => {
         buildCommit: 'fixture-commit',
         elapsedMs: expect.any(Number),
       })
+    } finally {
+      runtime.kind = 'node'
+      runtime.url = undefined
+    }
+  })
+
+  it('answers album credits as the service answers them, through the hosted client and runtime', async () => {
+    const request = MusicBrainzLocalAlbumCreditLookupRequestSchema.parse({
+      albums,
+    })
+    const local = albumsWithoutTime(
+      await answerMusicBrainzLocalAlbumCreditLookup(started().pool, request),
+    )
+    const remote = createMusicBrainzLocalRemoteLookup()
+    expect(
+      albumsWithoutTime(await remote.albumCredits(carrierTo(origin), request)),
+    ).toEqual(local)
+    runtime.kind = 'cloudflare'
+    runtime.url = started().fixture.connectionString
+    try {
+      const answer = await withMusicBrainzLocalLookupCarrier(
+        carrierTo(origin),
+        () => lookupMusicBrainzLocalAlbumCredits(albums),
+      )
+      expect(albumsWithoutTime(answer)).toEqual(local)
     } finally {
       runtime.kind = 'node'
       runtime.url = undefined

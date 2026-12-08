@@ -479,6 +479,20 @@ export type MusicBrainzLocalLookupUnavailableReason = z.infer<
 >
 
 /**
+ * A lookup that answered nothing; never returned for a miss. `retryAfterMs` is
+ * how long to wait before asking again, or null when asking again cannot help
+ * until the configuration or the answering side changes.
+ */
+export const MusicBrainzLocalLookupUnavailableSchema = z.object({
+  status: z.literal('unavailable'),
+  reason: MusicBrainzLocalLookupUnavailableReasonSchema,
+  retryAfterMs: z.number().int().nonnegative().nullable(),
+})
+export type MusicBrainzLocalLookupUnavailable = z.infer<
+  typeof MusicBrainzLocalLookupUnavailableSchema
+>
+
+/**
  * The answer to a recording lookup. `ok` has one result per input, in input
  * order: `matched`, `unmatched` (looked for and not found) or `skipped` (the
  * deadline came before the key's name was tried; `recordings` then holds what
@@ -507,15 +521,181 @@ export const MusicBrainzLocalRecordingLookupResultSchema = z.discriminatedUnion(
         }),
       ),
     }),
-    z.object({
-      status: z.literal('unavailable'),
-      reason: MusicBrainzLocalLookupUnavailableReasonSchema,
-      retryAfterMs: z.number().int().nonnegative().nullable(),
-    }),
+    MusicBrainzLocalLookupUnavailableSchema,
   ],
 )
 export type MusicBrainzLocalRecordingLookupResult = z.infer<
   typeof MusicBrainzLocalRecordingLookupResultSchema
+>
+
+/** Most entries one album credit lookup accepts, over all its albums. */
+export const MUSICBRAINZ_LOCAL_ALBUM_CREDIT_ENTRY_LIMIT =
+  MUSICBRAINZ_LOCAL_LOOKUP_BATCH_LIMIT
+/**
+ * How far an entry's duration may be from a release track's length for a
+ * title to pair them: the ID pass's tolerance for a recording that fits.
+ */
+export const MUSICBRAINZ_LOCAL_ALBUM_CREDIT_DURATION_TOLERANCE_MS = 5_000
+
+const spotifyId = z.string().regex(/^[A-Za-z0-9]{22}$/)
+
+/**
+ * One track of a Spotify album as a provider listed it. `key` is the caller's
+ * label, unique within the lookup. `durationMs` checks a pairing by title.
+ */
+export const MusicBrainzLocalAlbumCreditEntrySchema = z.object({
+  key: lookupKey,
+  spotifyTrackId: spotifyId.optional(),
+  title: text,
+  durationMs: z.number().int().positive().optional(),
+})
+export type MusicBrainzLocalAlbumCreditEntry = z.input<
+  typeof MusicBrainzLocalAlbumCreditEntrySchema
+>
+
+/** One Spotify album with the entries listed on it. */
+export const MusicBrainzLocalAlbumCreditAlbumSchema = z.object({
+  spotifyAlbumId: spotifyId,
+  entries: z.array(MusicBrainzLocalAlbumCreditEntrySchema).min(1),
+})
+export type MusicBrainzLocalAlbumCreditAlbum = z.input<
+  typeof MusicBrainzLocalAlbumCreditAlbumSchema
+>
+
+/** One album credit lookup: each album once, a bounded number of entries with unique keys, and a deadline. */
+export const MusicBrainzLocalAlbumCreditLookupRequestSchema = z.object({
+  albums: z
+    .array(MusicBrainzLocalAlbumCreditAlbumSchema)
+    .refine(
+      (albums) =>
+        new Set(albums.map((album) => album.spotifyAlbumId)).size ===
+        albums.length,
+      { message: 'Give each Spotify album once' },
+    )
+    .refine(
+      (albums) =>
+        albums.reduce((count, album) => count + album.entries.length, 0) <=
+        MUSICBRAINZ_LOCAL_ALBUM_CREDIT_ENTRY_LIMIT,
+      { message: 'Too many entries in one lookup' },
+    )
+    .refine(
+      (albums) => {
+        const keys = albums.flatMap((album) =>
+          album.entries.map((entry) => entry.key),
+        )
+        return new Set(keys).size === keys.length
+      },
+      { message: 'Entry keys must be unique within a lookup' },
+    ),
+  timeoutMs: z
+    .number()
+    .int()
+    .min(MUSICBRAINZ_LOCAL_LOOKUP_MIN_TIMEOUT_MS)
+    .max(MUSICBRAINZ_LOCAL_LOOKUP_MAX_TIMEOUT_MS)
+    .default(MUSICBRAINZ_LOCAL_LOOKUP_TIMEOUT_MS),
+})
+export type MusicBrainzLocalAlbumCreditLookupRequest = z.infer<
+  typeof MusicBrainzLocalAlbumCreditLookupRequestSchema
+>
+
+/**
+ * An artist credit as MusicBrainz writes it. `name` is the whole credit, such
+ * as `A feat. B`; each artist has its own name, the name it is credited under
+ * and the Spotify artist IDs of its URL relationships that have not ended,
+ * sorted, usually one or none.
+ */
+export const MusicBrainzLocalAlbumCreditSchema = z.object({
+  name: z.string(),
+  artists: z.array(
+    z.object({
+      mbid: MusicBrainzIdSchema,
+      name: z.string(),
+      creditedAs: z.string(),
+      joinPhrase: z.string(),
+      spotifyArtistIds: z.array(z.string()),
+    }),
+  ),
+})
+export type MusicBrainzLocalAlbumCredit = z.infer<
+  typeof MusicBrainzLocalAlbumCreditSchema
+>
+
+/** How an entry was paired with a release track. */
+export const MusicBrainzLocalAlbumCreditMethodSchema = z.enum([
+  'spotify-track',
+  'title',
+])
+export type MusicBrainzLocalAlbumCreditMethod = z.infer<
+  typeof MusicBrainzLocalAlbumCreditMethodSchema
+>
+
+/**
+ * The release track an entry was paired with. `lengthMs` is the track's own
+ * length, else its recording's, null when MusicBrainz has neither.
+ */
+export const MusicBrainzLocalAlbumCreditTrackSchema = z.object({
+  mbid: MusicBrainzIdSchema,
+  recordingMbid: MusicBrainzIdSchema,
+  mediumPosition: z.number().int(),
+  position: z.number().int(),
+  title: z.string(),
+  lengthMs: z.number().int().nullable(),
+  artistCredit: MusicBrainzLocalAlbumCreditSchema,
+})
+export type MusicBrainzLocalAlbumCreditTrack = z.infer<
+  typeof MusicBrainzLocalAlbumCreditTrackSchema
+>
+
+/**
+ * One album's answer. `matched`: one release was chosen among the
+ * `linkedReleases` that link the Spotify album and none of the others
+ * disagrees with it; `release` is that release and each entry is `paired`
+ * with one of its tracks, `unpaired` (no track fits) or `ambiguous` (several
+ * do). `unmatched`: no release links the album. `conflict`: the linked
+ * releases credit different artists on a track, and nothing is answered.
+ */
+export const MusicBrainzLocalAlbumCreditAnswerSchema = z.object({
+  spotifyAlbumId: z.string(),
+  outcome: z.enum(['matched', 'unmatched', 'conflict']),
+  linkedReleases: z.number().int().nonnegative(),
+  release: z
+    .object({
+      mbid: MusicBrainzIdSchema,
+      releaseGroupMbid: MusicBrainzIdSchema,
+      title: z.string(),
+      artistCredit: MusicBrainzLocalAlbumCreditSchema,
+    })
+    .nullable(),
+  entries: z.array(
+    z.object({
+      key: lookupKey,
+      outcome: z.enum(['paired', 'unpaired', 'ambiguous']),
+      method: MusicBrainzLocalAlbumCreditMethodSchema.nullable(),
+      track: MusicBrainzLocalAlbumCreditTrackSchema.nullable(),
+    }),
+  ),
+})
+export type MusicBrainzLocalAlbumCreditAnswer = z.infer<
+  typeof MusicBrainzLocalAlbumCreditAnswerSchema
+>
+
+/**
+ * The answer to an album credit lookup. `ok` has one answer per album, in
+ * request order, each with one entry per requested entry, in request order.
+ * `unavailable` means nothing was answered.
+ */
+export const MusicBrainzLocalAlbumCreditLookupResultSchema =
+  z.discriminatedUnion('status', [
+    z.object({
+      status: z.literal('ok'),
+      exportName: z.string(),
+      elapsedMs: z.number().int().nonnegative(),
+      albums: z.array(MusicBrainzLocalAlbumCreditAnswerSchema),
+    }),
+    MusicBrainzLocalLookupUnavailableSchema,
+  ])
+export type MusicBrainzLocalAlbumCreditLookupResult = z.infer<
+  typeof MusicBrainzLocalAlbumCreditLookupResultSchema
 >
 
 /**
@@ -543,6 +723,15 @@ export const MusicBrainzLocalLookupServiceAnswerSchema = z.object({
 })
 export type MusicBrainzLocalLookupServiceAnswer = z.infer<
   typeof MusicBrainzLocalLookupServiceAnswerSchema
+>
+
+/** The service's answer to `POST /v1/album-credits`. */
+export const MusicBrainzLocalAlbumCreditServiceAnswerSchema = z.object({
+  contractVersion: z.literal(MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION),
+  result: MusicBrainzLocalAlbumCreditLookupResultSchema,
+})
+export type MusicBrainzLocalAlbumCreditServiceAnswer = z.infer<
+  typeof MusicBrainzLocalAlbumCreditServiceAnswerSchema
 >
 
 /**

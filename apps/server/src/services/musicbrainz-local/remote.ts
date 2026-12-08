@@ -2,10 +2,14 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION,
   MUSICBRAINZ_LOCAL_LOOKUP_MIN_TIMEOUT_MS,
+  MusicBrainzLocalAlbumCreditServiceAnswerSchema,
   MusicBrainzLocalLookupServiceAnswerSchema,
   MusicBrainzLocalLookupServiceStatusSchema,
   MusicBrainzLocalLookupServiceVersionSchema,
+  type MusicBrainzLocalAlbumCreditLookupRequest,
+  type MusicBrainzLocalAlbumCreditLookupResult,
   type MusicBrainzLocalLookupServiceStatus,
+  type MusicBrainzLocalLookupUnavailable,
   type MusicBrainzLocalLookupUnavailableReason,
   type MusicBrainzLocalRecordingLookupRequest,
   type MusicBrainzLocalRecordingLookupResult,
@@ -17,8 +21,9 @@ import type { z } from 'zod'
  * supplies one per request, through its service binding or an address; it
  * adds the service's bearer token.
  */
+type LookupPath = '/v1/lookup' | '/v1/album-credits'
 export type MusicBrainzLocalLookupCarrier = (
-  path: '/v1/lookup' | '/v1/status',
+  path: LookupPath | '/v1/status',
   init: { method: 'GET' | 'POST'; body?: string; signal: AbortSignal },
 ) => Promise<Response>
 
@@ -28,6 +33,11 @@ export const MUSICBRAINZ_LOOKUP_PROBE_TIMEOUT_MS = 800
 export const MUSICBRAINZ_LOOKUP_PROBE_AFTER_MS = 60_000
 /** After a failure, lookups answer `unavailable` without trying for this long. */
 export const MUSICBRAINZ_LOOKUP_BACKOFF_MS = 30_000
+/**
+ * After a service answers that it has no album credit lookup, album credit
+ * lookups answer `out-of-date` without asking for this long.
+ */
+export const MUSICBRAINZ_LOOKUP_MISSING_RECHECK_MS = 5 * 60_000
 /** Time kept back from the service's deadline for the round trip. */
 const transportMarginMs = 300
 
@@ -65,7 +75,7 @@ export function musicBrainzLocalLookupCarrier() {
  */
 async function exchange(
   carrier: MusicBrainzLocalLookupCarrier,
-  path: '/v1/lookup' | '/v1/status',
+  path: LookupPath | '/v1/status',
   timeoutMs: number,
   body?: string,
 ): Promise<Exchanged> {
@@ -147,6 +157,40 @@ const answersRequest = (
       (entry, index) => entry.key === request.inputs[index]?.key,
     ))
 
+const answersAlbums = (
+  result: MusicBrainzLocalAlbumCreditLookupResult,
+  request: MusicBrainzLocalAlbumCreditLookupRequest,
+) =>
+  result.status === 'unavailable' ||
+  (result.albums.length === request.albums.length &&
+    result.albums.every((album, index) => {
+      const asked = request.albums[index]
+      return (
+        album.spotifyAlbumId === asked?.spotifyAlbumId &&
+        album.entries.length === asked.entries.length &&
+        album.entries.every(
+          (entry, position) => entry.key === asked.entries[position]?.key,
+        )
+      )
+    }))
+
+/** One lookup as the client sends it, whatever it looks up. */
+type Asked<Result> = {
+  path: LookupPath
+  timeoutMs: number
+  /** The request body, given the deadline the service is to keep. */
+  body: (serviceTimeoutMs: number) => string
+  schema: z.ZodType<{ result: Result }>
+  /** Whether the answer is for this request's keys, in order. */
+  answers: (result: Result) => boolean
+  /**
+   * True for a lookup added after the service's first release: a service
+   * without it answers 404, which is `out-of-date` for this lookup alone.
+   */
+  mayBeMissing: boolean
+  observe?: MusicBrainzLookupObserver
+}
+
 export type MusicBrainzLocalRemoteStatus =
   | { ok: true; elapsedMs: number; status: MusicBrainzLocalLookupServiceStatus }
   | { ok: false; elapsedMs: number; reason: Failure }
@@ -161,8 +205,10 @@ export function createMusicBrainzLocalRemoteLookup() {
   let answeredAt: number | null = null
   let failure: { at: number; reason: Failure } | null = null
   let probing: Promise<Read<MusicBrainzLocalLookupServiceStatus>> | null = null
+  /** When the service last answered that it has no such lookup. */
+  const missing = new Map<LookupPath, number>()
 
-  function fail(reason: Failure): MusicBrainzLocalRecordingLookupResult {
+  function fail(reason: Failure): MusicBrainzLocalLookupUnavailable {
     failure = { at: Date.now(), reason }
     return {
       status: 'unavailable',
@@ -197,13 +243,14 @@ export function createMusicBrainzLocalRemoteLookup() {
     return read
   }
 
-  async function lookup(
+  async function ask<
+    Result extends { status: 'ok' } | MusicBrainzLocalLookupUnavailable,
+  >(
     carrier: MusicBrainzLocalLookupCarrier,
-    request: MusicBrainzLocalRecordingLookupRequest,
-    observe?: MusicBrainzLookupObserver,
-  ): Promise<MusicBrainzLocalRecordingLookupResult> {
+    asked: Asked<Result>,
+  ): Promise<Result | MusicBrainzLocalLookupUnavailable> {
     const started = Date.now()
-    const deadline = started + request.timeoutMs
+    const deadline = started + asked.timeoutMs
     if (failure && started - failure.at < MUSICBRAINZ_LOOKUP_BACKOFF_MS) {
       return {
         status: 'unavailable',
@@ -214,18 +261,30 @@ export function createMusicBrainzLocalRemoteLookup() {
             : MUSICBRAINZ_LOOKUP_BACKOFF_MS - (started - failure.at),
       }
     }
+    const outOfDate: MusicBrainzLocalLookupUnavailable = {
+      status: 'unavailable',
+      reason: 'out-of-date',
+      retryAfterMs: null,
+    }
+    const missingAt = missing.get(asked.path)
+    if (
+      missingAt !== undefined &&
+      started - missingAt < MUSICBRAINZ_LOOKUP_MISSING_RECHECK_MS
+    ) {
+      return outOfDate
+    }
     if (
       answeredAt === null ||
       started - answeredAt > MUSICBRAINZ_LOOKUP_PROBE_AFTER_MS
     ) {
       const probed = await probe(
         carrier,
-        Math.min(MUSICBRAINZ_LOOKUP_PROBE_TIMEOUT_MS, request.timeoutMs),
+        Math.min(MUSICBRAINZ_LOOKUP_PROBE_TIMEOUT_MS, asked.timeoutMs),
       )
       if (!probed.ok) return fail(probed.reason)
     }
     const remainingMs = deadline - Date.now()
-    const timedOut: MusicBrainzLocalRecordingLookupResult = {
+    const timedOut: MusicBrainzLocalLookupUnavailable = {
       status: 'unavailable',
       reason: 'timeout',
       retryAfterMs: 0,
@@ -241,32 +300,76 @@ export function createMusicBrainzLocalRemoteLookup() {
       : remainingMs - transportMarginMs
     const exchanged = await exchange(
       carrier,
-      '/v1/lookup',
+      asked.path,
       remainingMs,
-      JSON.stringify({ inputs: request.inputs, timeoutMs: serviceTimeoutMs }),
+      asked.body(serviceTimeoutMs),
     )
-    observe?.(exchanged)
+    asked.observe?.(exchanged)
     if (short && !exchanged.ok && exchanged.reason === 'timeout')
       return timedOut
-    const read = readAnswer(
-      exchanged,
-      MusicBrainzLocalLookupServiceAnswerSchema,
-    )
+    if (asked.mayBeMissing && exchanged.ok && exchanged.status === 404) {
+      // The service is there and older than this lookup. Its other lookups
+      // are not held off.
+      answeredAt = Date.now()
+      missing.set(asked.path, answeredAt)
+      return outOfDate
+    }
+    const read = readAnswer(exchanged, asked.schema)
     if (!read.ok) return fail(read.reason)
     const { result } = read.value
-    if (!answersRequest(result, request)) {
+    if (!asked.answers(result)) {
       console.error('MusicBrainz lookup service answered other keys.')
       return fail('error')
     }
     answeredAt = Date.now()
+    missing.delete(asked.path)
     // The service answered, but its database could not: hold off as for a
     // failure. A deadline it reached is not one.
+    const answered: { status: 'ok' } | MusicBrainzLocalLookupUnavailable =
+      result
     failure =
-      result.status === 'unavailable' &&
-      (result.reason === 'unreachable' || result.reason === 'error')
-        ? { at: answeredAt, reason: result.reason }
+      answered.status === 'unavailable' &&
+      (answered.reason === 'unreachable' || answered.reason === 'error')
+        ? { at: answeredAt, reason: answered.reason }
         : null
     return result
+  }
+
+  function lookup(
+    carrier: MusicBrainzLocalLookupCarrier,
+    request: MusicBrainzLocalRecordingLookupRequest,
+    observe?: MusicBrainzLookupObserver,
+  ): Promise<MusicBrainzLocalRecordingLookupResult> {
+    return ask(carrier, {
+      path: '/v1/lookup',
+      timeoutMs: request.timeoutMs,
+      body: (timeoutMs) =>
+        JSON.stringify({ inputs: request.inputs, timeoutMs }),
+      schema: MusicBrainzLocalLookupServiceAnswerSchema,
+      answers: (result) => answersRequest(result, request),
+      mayBeMissing: false,
+      observe,
+    })
+  }
+
+  /**
+   * As `lookup`, for album credits. A service older than this lookup answers
+   * `out-of-date`, and is asked again after
+   * `MUSICBRAINZ_LOOKUP_MISSING_RECHECK_MS`.
+   */
+  function albumCredits(
+    carrier: MusicBrainzLocalLookupCarrier,
+    request: MusicBrainzLocalAlbumCreditLookupRequest,
+  ): Promise<MusicBrainzLocalAlbumCreditLookupResult> {
+    return ask(carrier, {
+      path: '/v1/album-credits',
+      timeoutMs: request.timeoutMs,
+      body: (timeoutMs) =>
+        JSON.stringify({ albums: request.albums, timeoutMs }),
+      schema: MusicBrainzLocalAlbumCreditServiceAnswerSchema,
+      answers: (result) => answersAlbums(result, request),
+      mayBeMissing: true,
+    })
   }
 
   /** Probes the service now, whatever it answered last. */
@@ -281,5 +384,5 @@ export function createMusicBrainzLocalRemoteLookup() {
     return { ok: false, elapsedMs, reason: read.reason }
   }
 
-  return { lookup, status }
+  return { lookup, albumCredits, status }
 }

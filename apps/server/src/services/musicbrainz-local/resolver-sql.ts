@@ -647,18 +647,95 @@ export function partialDateSql(prefix: string) {
       || coalesce('-' || lpad(${prefix}_day::text, 2, '0'), ''), '') end`
 }
 
-export function artistCreditSql(credit: string) {
+/**
+ * An artist credit as JSON: its whole name and each credited artist. With
+ * `spotifyArtistIds`, each artist also lists the Spotify artist IDs of its URL
+ * relationships that have not ended, sorted.
+ */
+export function artistCreditSql(
+  credit: string,
+  options: { spotifyArtistIds?: boolean } = {},
+) {
+  const spotify = options.spotifyArtistIds
+    ? `, 'spotifyArtistIds', array(
+            select distinct id.value collate "C"
+            from media_manager.external_id id
+            where id.entity_type = 'artist' and id.entity_id = artist.id
+              and id.service = 'spotify' and id.kind = 'artist'
+              and not id.ended
+            order by 1)`
+    : ''
   return `(select json_build_object(
       'name', credit.name,
       'artists', coalesce((
         select json_agg(json_build_object(
           'mbid', artist.gid, 'name', artist.name,
-          'creditedAs', credited.name, 'joinPhrase', credited.join_phrase)
+          'creditedAs', credited.name, 'joinPhrase', credited.join_phrase${spotify})
           order by credited.position)
         from musicbrainz.artist_credit_name credited
         join musicbrainz.artist artist on artist.id = credited.artist
         where credited.artist_credit = credit.id), '[]'::json))
     from musicbrainz.artist_credit credit where credit.id = ${credit})`
+}
+
+/**
+ * Every release that links one of the Spotify albums in `$1` (`text[]`)
+ * through a release URL relationship that has not ended, with its tracks in
+ * order. A link on a release group names no edition and is not read. Columns:
+ * album (the Spotify album ID), facts (as `musicBrainzLocalReleaseFactsSql`),
+ * release_title, release_group_mbid, release_credit (an artist credit's row
+ * ID) and tracks (JSON: mbid, recordingMbid, mediumPosition, position, title,
+ * lengthMs as the track's own length else its recording's, credit as a row
+ * ID, and spotifyTrackIds, the recording's Spotify track IDs whose
+ * relationships have not ended); ordered by album and release row ID.
+ */
+export function musicBrainzLocalSpotifyAlbumReleaseSql() {
+  return `with linked as materialized (
+      select distinct id.value as album, id.entity_id as release_id
+      from media_manager.external_id id
+      where id.service = 'spotify' and id.kind = 'album'
+        and id.value = any($1::text[])
+        and id.entity_type = 'release' and not id.ended),
+    facts as materialized (${musicBrainzLocalReleaseFactsSql('linked')})
+    select linked.album, facts.facts, release.name as release_title,
+      release_group.gid as release_group_mbid,
+      release.artist_credit as release_credit,
+      coalesce((
+        select json_agg(json_build_object(
+          'mbid', track.gid, 'recordingMbid', recording.gid,
+          'mediumPosition', medium.position, 'position', track.position,
+          'title', track.name,
+          'lengthMs', coalesce(track.length, recording.length),
+          'credit', track.artist_credit,
+          'spotifyTrackIds', array(
+            select distinct id.value collate "C"
+            from media_manager.external_id id
+            where id.entity_type = 'recording'
+              and id.entity_id = recording.id
+              and id.service = 'spotify' and id.kind = 'track'
+              and not id.ended
+            order by 1))
+          order by medium.position, track.position, track.id)
+        from musicbrainz.medium medium
+        join musicbrainz.track track on track.medium = medium.id
+        join musicbrainz.recording recording on recording.id = track.recording
+        where medium.release = release.id), '[]'::json) as tracks
+    from linked
+    join facts on facts.release_id = linked.release_id
+    join musicbrainz.release release on release.id = linked.release_id
+    join musicbrainz.release_group release_group
+      on release_group.id = release.release_group
+    order by linked.album, linked.release_id`
+}
+
+/**
+ * The artist credits whose row IDs are in `$1` (`integer[]`), each with its
+ * artists' Spotify artist IDs. Columns: id, credit (JSON as `artistCreditSql`).
+ */
+export function musicBrainzLocalArtistCreditRowsSql() {
+  return `select wanted.id,
+      ${artistCreditSql('wanted.id', { spotifyArtistIds: true })} as credit
+    from (select distinct id from unnest($1::integer[]) as given(id)) wanted`
 }
 
 /** Rows of link JSON for one entity: every URL relationship, typed where recognised. */

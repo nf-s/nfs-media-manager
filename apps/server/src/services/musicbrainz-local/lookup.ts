@@ -1,20 +1,28 @@
 import {
   MUSICBRAINZ_LOCAL_LOOKUP_RECORDING_LIMIT,
+  MusicBrainzLocalAlbumCreditLookupRequestSchema,
   MusicBrainzLocalRecordingLookupRequestSchema,
   MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION,
+  type MusicBrainzLocalAlbumCreditAlbum,
+  type MusicBrainzLocalAlbumCreditLookupResult,
   type MusicBrainzLocalLookupStatus,
-  type MusicBrainzLocalLookupUnavailableReason,
   type MusicBrainzLocalRecordingIdentifiers,
   type MusicBrainzLocalRecordingLookupInput,
   type MusicBrainzLocalRecordingLookupRequest,
   type MusicBrainzLocalRecordingLookupResult,
 } from '@repo/schemas/musicbrainz-local'
-import { z } from 'zod'
 import { env } from '@/env'
+import { answerMusicBrainzLocalAlbumCreditLookup } from './album-credits'
 import {
   musicBrainzLocalLookupPool,
   type MusicBrainzLocalDatabase,
 } from './database'
+import {
+  limitMusicBrainzLocalLookupStatements,
+  musicBrainzLocalLookupUnavailable,
+  withinMusicBrainzLocalLookupDeadline,
+  type MusicBrainzLocalLookupSessions,
+} from './lookup-session'
 import {
   createMusicBrainzLocalRemoteLookup,
   musicBrainzLocalLookupCarrier,
@@ -27,12 +35,7 @@ import {
   type MusicBrainzLocalRecordingIdentifierMatches,
 } from './resolver'
 
-/** Where a lookup gets its session: a `pg` pool, or anything shaped like one. */
-export type MusicBrainzLocalLookupSessions = {
-  connect: () => Promise<
-    MusicBrainzLocalDatabase & { release: (destroy?: boolean) => void }
-  >
-}
+export type { MusicBrainzLocalLookupSessions } from './lookup-session'
 
 /**
  * Answers one validated lookup without throwing. Each runtime has one:
@@ -48,58 +51,6 @@ export type MusicBrainzLocalRecordingLookupTransport = (
  * of its names, so small chunks keep what the earlier ones found.
  */
 const nameChunkSize = 25
-
-const retryAfterMs = {
-  'not-configured': null,
-  unreachable: 30_000,
-  timeout: 0,
-  'out-of-date': null,
-  error: 30_000,
-} satisfies Record<MusicBrainzLocalLookupUnavailableReason, number | null>
-
-function unavailable(
-  reason: MusicBrainzLocalLookupUnavailableReason,
-): MusicBrainzLocalRecordingLookupResult {
-  return { status: 'unavailable', reason, retryAfterMs: retryAfterMs[reason] }
-}
-
-const ErrorCodeSchema = z.object({ code: z.string() })
-
-function errorCode(error: unknown) {
-  return (
-    ErrorCodeSchema.safeParse(error).data?.code ??
-    (error instanceof Error
-      ? ErrorCodeSchema.safeParse(error.cause).data?.code
-      : undefined)
-  )
-}
-
-/** PostgreSQL's code for a statement its `statement_timeout` cancelled. */
-const statementCancelled = '57014'
-
-/**
- * Socket errors, and the PostgreSQL codes of a server that is starting,
- * stopping, full or without the database, as during a rebuild's swap.
- */
-const unreachableCodes = new Set([
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'EHOSTUNREACH',
-  'ENETUNREACH',
-  'ENOTFOUND',
-  'EPIPE',
-  'ETIMEDOUT',
-  '08000',
-  '08001',
-  '08003',
-  '08004',
-  '08006',
-  '3D000',
-  '53300',
-  '57P01',
-  '57P02',
-  '57P03',
-])
 
 type Answers = Map<string, MusicBrainzLocalRecordingIdentifierMatches>
 
@@ -152,25 +103,12 @@ function nameRows(
   })
 }
 
-async function limitStatements(
-  session: MusicBrainzLocalDatabase,
-  deadline: number,
-) {
-  // Zero would switch the timeout off.
-  const remaining = Math.max(1, Math.ceil(deadline - performance.now()))
-  await session.query(`select set_config('statement_timeout', $1, true)`, [
-    `${String(remaining)}ms`,
-  ])
-}
-
 async function answer(
   session: MusicBrainzLocalDatabase,
   request: MusicBrainzLocalRecordingLookupRequest,
   deadline: number,
   progress: Progress,
 ) {
-  await session.query('begin')
-  await limitStatements(session, deadline)
   const source = await readMusicBrainzLocalExport(session)
   if (!source) {
     throw new Error('The local MusicBrainz database has no export record')
@@ -185,7 +123,7 @@ async function answer(
   progress.ids = { found, named: new Set(names.map((row) => row.key)) }
   for (let start = 0; start < names.length; start += nameChunkSize) {
     if (performance.now() >= deadline) break
-    await limitStatements(session, deadline)
+    await limitMusicBrainzLocalLookupStatements(session, deadline)
     const chunk = names.slice(start, start + nameChunkSize)
     // Twice the limit: a name can match again the recordings the MBID found,
     // and those are listed once.
@@ -201,31 +139,6 @@ async function answer(
       )
     }
   }
-  await session.query('commit')
-}
-
-async function run(
-  sessions: MusicBrainzLocalLookupSessions,
-  request: MusicBrainzLocalRecordingLookupRequest,
-  deadline: number,
-  progress: Progress,
-) {
-  const session = await sessions.connect()
-  if (performance.now() >= deadline) {
-    session.release()
-    return
-  }
-  try {
-    await answer(session, request, deadline, progress)
-  } catch (error) {
-    const reusable = await session.query('rollback').then(
-      () => true,
-      () => false,
-    )
-    session.release(!reusable)
-    throw error
-  }
-  session.release()
 }
 
 function results(
@@ -276,39 +189,15 @@ export async function answerMusicBrainzLocalRecordingLookup(
   sessions: MusicBrainzLocalLookupSessions,
   request: MusicBrainzLocalRecordingLookupRequest,
 ): Promise<MusicBrainzLocalRecordingLookupResult> {
-  const started = performance.now()
   const progress: Progress = { exportName: null, ids: null, names: new Map() }
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const expired = new Promise<'expired'>((resolve) => {
-    timer = setTimeout(() => {
-      resolve('expired')
-    }, request.timeoutMs)
-  })
-  // Each statement's timeout is what was left of the deadline when its step
-  // began, so work still running when the timer wins is cancelled by the
-  // server soon after and releases its session.
-  const ended = await Promise.race([
-    run(sessions, request, started + request.timeoutMs, progress).then(
-      () => 'finished' as const,
-      (error: unknown) => ({ error }),
-    ),
-    expired,
-  ])
-  clearTimeout(timer)
-  if (typeof ended === 'object') {
-    const code = errorCode(ended.error)
-    if (code !== statementCancelled) {
-      if (code !== undefined && unreachableCodes.has(code)) {
-        return unavailable('unreachable')
-      }
-      console.error(
-        `Local MusicBrainz lookup failed${code ? ` (${code})` : ''}.`,
-      )
-      return unavailable('error')
-    }
-  }
+  const { started, failure } = await withinMusicBrainzLocalLookupDeadline(
+    sessions,
+    request.timeoutMs,
+    (session, deadline) => answer(session, request, deadline, progress),
+  )
+  if (failure) return failure
   if (progress.exportName === null || progress.ids === null) {
-    return unavailable('timeout')
+    return musicBrainzLocalLookupUnavailable('timeout')
   }
   return {
     status: 'ok',
@@ -343,7 +232,8 @@ function transport(
   }
   const carrier = musicBrainzLocalLookupCarrier()
   if (carrier) return (request) => remote.lookup(carrier, request, observe)
-  return () => Promise.resolve(unavailable('not-configured'))
+  return () =>
+    Promise.resolve(musicBrainzLocalLookupUnavailable('not-configured'))
 }
 
 /** How long a status check may wait for the local database. */
@@ -416,4 +306,27 @@ export async function lookupMusicBrainzLocalRecordings(
     timeoutMs: options.timeoutMs,
   })
   return transport(options.observe)(request)
+}
+
+/**
+ * Looks up Spotify albums in the local MusicBrainz database and answers, for
+ * each, the release that links it and the artist credit of the release track
+ * each entry pairs with. It answers within `timeoutMs` and throws only for
+ * invalid input: a runtime without the database, one that cannot reach it, or
+ * a lookup service older than this lookup, gets `unavailable`.
+ */
+export async function lookupMusicBrainzLocalAlbumCredits(
+  albums: readonly MusicBrainzLocalAlbumCreditAlbum[],
+  options: { timeoutMs?: number } = {},
+): Promise<MusicBrainzLocalAlbumCreditLookupResult> {
+  const request = MusicBrainzLocalAlbumCreditLookupRequestSchema.parse({
+    albums,
+    timeoutMs: options.timeoutMs,
+  })
+  const sessions = localDatabase()
+  if (sessions)
+    return answerMusicBrainzLocalAlbumCreditLookup(sessions, request)
+  const carrier = musicBrainzLocalLookupCarrier()
+  if (carrier) return remote.albumCredits(carrier, request)
+  return musicBrainzLocalLookupUnavailable('not-configured')
 }

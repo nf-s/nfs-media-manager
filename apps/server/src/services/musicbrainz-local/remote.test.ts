@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION,
+  MusicBrainzLocalAlbumCreditLookupRequestSchema,
   MusicBrainzLocalRecordingLookupRequestSchema,
+  type MusicBrainzLocalAlbumCreditLookupResult,
   type MusicBrainzLocalRecordingLookupResult,
 } from '@repo/schemas/musicbrainz-local'
 import {
   createMusicBrainzLocalRemoteLookup,
   MUSICBRAINZ_LOOKUP_BACKOFF_MS,
+  MUSICBRAINZ_LOOKUP_MISSING_RECHECK_MS,
   MUSICBRAINZ_LOOKUP_PROBE_AFTER_MS,
   MUSICBRAINZ_LOOKUP_PROBE_TIMEOUT_MS,
   type MusicBrainzLocalLookupCarrier,
@@ -22,6 +25,34 @@ const answered: MusicBrainzLocalRecordingLookupResult = {
   elapsedMs: 12,
   results: [
     { key: 'a', outcome: 'unmatched', truncated: false, recordings: [] },
+  ],
+}
+const albumRequest = MusicBrainzLocalAlbumCreditLookupRequestSchema.parse({
+  albums: [
+    {
+      spotifyAlbumId: 'AlbumAAAAAAAAAAAAAAAAA',
+      entries: [
+        { key: 'one', title: 'Song One' },
+        { key: 'two', title: 'Song Two' },
+      ],
+    },
+  ],
+})
+const albumAnswered: MusicBrainzLocalAlbumCreditLookupResult = {
+  status: 'ok',
+  exportName: 'fixture-export',
+  elapsedMs: 9,
+  albums: [
+    {
+      spotifyAlbumId: 'AlbumAAAAAAAAAAAAAAAAA',
+      outcome: 'unmatched',
+      linkedReleases: 0,
+      release: null,
+      entries: [
+        { key: 'one', outcome: 'unpaired', method: null, track: null },
+        { key: 'two', outcome: 'unpaired', method: null, track: null },
+      ],
+    },
   ],
 }
 const status = {
@@ -42,7 +73,10 @@ const never = (_path: string, init: { signal: AbortSignal }) =>
 /** A carrier answering like a current service, with its calls recorded. */
 function service(
   overrides: Partial<
-    Record<'/v1/lookup' | '/v1/status', MusicBrainzLocalLookupCarrier>
+    Record<
+      '/v1/lookup' | '/v1/album-credits' | '/v1/status',
+      MusicBrainzLocalLookupCarrier
+    >
   > = {},
 ) {
   const calls: string[] = []
@@ -50,12 +84,11 @@ function service(
     calls.push(path)
     const override = overrides[path]
     if (override) return override(path, init)
-    return path === '/v1/status'
-      ? json(status)
-      : json({
-          contractVersion: MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION,
-          result: answered,
-        })
+    if (path === '/v1/status') return json(status)
+    return json({
+      contractVersion: MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION,
+      result: path === '/v1/lookup' ? answered : albumAnswered,
+    })
   }
   return { calls, carrier }
 }
@@ -313,5 +346,99 @@ describe('the lookup service client', () => {
     expect(await remote.status(carrier)).toMatchObject({ ok: true, status })
     expect(await remote.lookup(carrier, request)).toEqual(answered)
     expect(calls).toEqual(['/v1/status', '/v1/status', '/v1/lookup'])
+  })
+})
+
+describe('the album credit lookup client', () => {
+  const albumAnswer = (result: unknown) => () =>
+    json({ contractVersion: MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION, result })
+  const outOfDate = {
+    status: 'unavailable',
+    reason: 'out-of-date',
+    retryAfterMs: null,
+  }
+
+  it('sends the albums with the deadline less the margin and answers what the service answers', async () => {
+    const remote = createMusicBrainzLocalRemoteLookup()
+    const bodies: unknown[] = []
+    const { calls, carrier } = service({
+      '/v1/album-credits': (_path, init) => {
+        bodies.push(JSON.parse(init.body ?? 'null'))
+        return albumAnswer(albumAnswered)()
+      },
+    })
+    expect(await remote.albumCredits(carrier, albumRequest)).toEqual(
+      albumAnswered,
+    )
+    expect(calls).toEqual(['/v1/status', '/v1/album-credits'])
+    expect(bodies).toEqual([{ albums: albumRequest.albums, timeoutMs: 3_700 }])
+  })
+
+  it('answers error for an answer for other albums or other entry keys', async () => {
+    const [album] = albumAnswered.status === 'ok' ? albumAnswered.albums : []
+    const [one, two] = album?.entries ?? []
+    if (!album || !one || !two) throw new Error('The answer has no entries')
+    for (const albums of [
+      [{ ...album, spotifyAlbumId: 'AlbumBBBBBBBBBBBBBBBBB' }],
+      [{ ...album, entries: [two, one] }],
+      [{ ...album, entries: [one] }],
+      [{ ...album, entries: [one, { ...two, key: 'three' }] }],
+      [album, { ...album, spotifyAlbumId: 'AlbumBBBBBBBBBBBBBBBBB' }],
+      [],
+    ]) {
+      const remote = createMusicBrainzLocalRemoteLookup()
+      const { carrier } = service({
+        '/v1/album-credits': albumAnswer({ ...albumAnswered, albums }),
+      })
+      expect(await remote.albumCredits(carrier, albumRequest)).toEqual({
+        status: 'unavailable',
+        reason: 'error',
+        retryAfterMs: MUSICBRAINZ_LOOKUP_BACKOFF_MS,
+      })
+    }
+  })
+
+  it('answers out-of-date for a service without the lookup, without holding off recording lookups, and asks again after the recheck', async () => {
+    const remote = createMusicBrainzLocalRemoteLookup()
+    let older = true
+    const { calls, carrier } = service({
+      '/v1/album-credits': () =>
+        older
+          ? json({ message: 'Not found' }, { status: 404 })
+          : albumAnswer(albumAnswered)(),
+    })
+    expect(await remote.albumCredits(carrier, albumRequest)).toEqual(outOfDate)
+    expect(await remote.lookup(carrier, request)).toEqual(answered)
+    expect(calls).toEqual(['/v1/status', '/v1/album-credits', '/v1/lookup'])
+    older = false
+    await vi.advanceTimersByTimeAsync(MUSICBRAINZ_LOOKUP_MISSING_RECHECK_MS - 1)
+    expect(await remote.albumCredits(carrier, albumRequest)).toEqual(outOfDate)
+    expect(calls).toHaveLength(3)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await remote.albumCredits(carrier, albumRequest)).toEqual(
+      albumAnswered,
+    )
+    // The service had not answered for longer than the probe interval.
+    expect(calls.slice(3)).toEqual(['/v1/status', '/v1/album-credits'])
+  })
+
+  it('answers unreachable for a proxy 502 and holds off every lookup', async () => {
+    const remote = createMusicBrainzLocalRemoteLookup()
+    const { calls, carrier } = service({
+      '/v1/album-credits': () => json({ message: 'no' }, { status: 502 }),
+    })
+    const unreachable = {
+      status: 'unavailable',
+      reason: 'unreachable',
+      retryAfterMs: MUSICBRAINZ_LOOKUP_BACKOFF_MS,
+    }
+    expect(await remote.albumCredits(carrier, albumRequest)).toEqual(
+      unreachable,
+    )
+    expect(await remote.albumCredits(carrier, albumRequest)).toEqual(
+      unreachable,
+    )
+    expect(await remote.lookup(carrier, request)).toEqual(unreachable)
+    expect(calls).toEqual(['/v1/status', '/v1/album-credits'])
   })
 })

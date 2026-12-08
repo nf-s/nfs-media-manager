@@ -1,4 +1,5 @@
 import {
+  MusicBrainzLocalAlbumCreditSchema,
   MusicBrainzLocalAlbumSchema,
   MusicBrainzLocalArtistSchema,
   MusicBrainzLocalCandidateSchema,
@@ -10,6 +11,7 @@ import {
   MusicBrainzLocalRecordingSchema,
   MusicBrainzLocalSeriesMembershipSchema,
   MusicBrainzLocalSeriesSchema,
+  type MusicBrainzLocalAlbumCredit,
   type MusicBrainzLocalCandidate,
   type MusicBrainzLocalEntityType,
   type MusicBrainzLocalInput,
@@ -31,12 +33,14 @@ import { type MusicBrainzLocalDatabase } from './database'
 import {
   artistCreditSql,
   linkRowsSql,
+  musicBrainzLocalArtistCreditRowsSql,
   musicBrainzLocalCandidateSql,
   musicBrainzLocalInputInsertSql,
   musicBrainzLocalInputTableSql,
   musicBrainzLocalMatchSql,
   musicBrainzLocalRecordingIdentifierSql,
   musicBrainzLocalReleaseGroupSql,
+  musicBrainzLocalSpotifyAlbumReleaseSql,
   partialDateSql,
   seriesParentRowsSql,
   seriesReferenceSql,
@@ -277,6 +281,124 @@ export async function matchMusicBrainzLocalRecordingIdentifiers(
     found.set(row.key, matches)
   }
   return found
+}
+
+const spotifyAlbumReleaseRows = z.array(
+  z.object({
+    album: z.string(),
+    facts: z.object({
+      mbid: MusicBrainzIdSchema,
+      rowId: z.number().int(),
+      status: z.string().nullable(),
+      formats: z.array(z.string()),
+      firstDate: z.string().nullable(),
+      countries: z.array(z.string()),
+    }),
+    release_title: z.string(),
+    release_group_mbid: MusicBrainzIdSchema,
+    release_credit: z.number().int(),
+    tracks: z.array(
+      z.object({
+        mbid: MusicBrainzIdSchema,
+        recordingMbid: MusicBrainzIdSchema,
+        mediumPosition: z.number().int(),
+        position: z.number().int(),
+        title: z.string(),
+        lengthMs: z.number().int().nullable(),
+        credit: z.number().int(),
+        spotifyTrackIds: z.array(z.string()),
+      }),
+    ),
+  }),
+)
+
+const artistCreditRows = z.array(
+  z.object({ id: z.number().int(), credit: MusicBrainzLocalAlbumCreditSchema }),
+)
+
+/** A release that links a Spotify album, with the facts for choosing among several. */
+export type MusicBrainzLocalSpotifyAlbumRelease = {
+  spotifyAlbumId: string
+  mbid: string
+  rowId: number
+  status: string | null
+  formats: string[]
+  firstDate: string | null
+  countries: string[]
+  title: string
+  releaseGroupMbid: string
+  artistCredit: MusicBrainzLocalAlbumCredit
+  tracks: {
+    mbid: string
+    recordingMbid: string
+    mediumPosition: number
+    position: number
+    title: string
+    lengthMs: number | null
+    artistCredit: MusicBrainzLocalAlbumCredit
+    spotifyTrackIds: string[]
+  }[]
+}
+
+/**
+ * The releases that link each of `spotifyAlbumIds` through a release URL
+ * relationship that has not ended, each with its tracks in order and the
+ * artist credit of the release and of every track. Albums no release links
+ * are absent. Two statements, whatever the number of albums.
+ */
+export async function readMusicBrainzLocalSpotifyAlbumReleases(
+  database: MusicBrainzLocalDatabase,
+  spotifyAlbumIds: readonly string[],
+): Promise<MusicBrainzLocalSpotifyAlbumRelease[]> {
+  if (spotifyAlbumIds.length === 0) return []
+  const releases = spotifyAlbumReleaseRows.parse(
+    (
+      await database.query(musicBrainzLocalSpotifyAlbumReleaseSql(), [
+        [...spotifyAlbumIds],
+      ])
+    ).rows,
+  )
+  if (releases.length === 0) return []
+  const creditIds = [
+    ...new Set(
+      releases.flatMap((release) => [
+        release.release_credit,
+        ...release.tracks.map((track) => track.credit),
+      ]),
+    ),
+  ]
+  const credits = new Map(
+    artistCreditRows
+      .parse(
+        (
+          await database.query(musicBrainzLocalArtistCreditRowsSql(), [
+            creditIds,
+          ])
+        ).rows,
+      )
+      .map((row) => [row.id, row.credit]),
+  )
+  const creditOf = (id: number) => {
+    const credit = credits.get(id)
+    if (!credit) throw new Error('A release track has no artist credit')
+    return credit
+  }
+  return releases.map((release) => ({
+    spotifyAlbumId: release.album,
+    mbid: release.facts.mbid,
+    rowId: release.facts.rowId,
+    status: release.facts.status,
+    formats: release.facts.formats,
+    firstDate: release.facts.firstDate,
+    countries: release.facts.countries,
+    title: release.release_title,
+    releaseGroupMbid: release.release_group_mbid,
+    artistCredit: creditOf(release.release_credit),
+    tracks: release.tracks.map(({ credit, ...track }) => ({
+      ...track,
+      artistCredit: creditOf(credit),
+    })),
+  }))
 }
 
 const candidateRows = z.array(
