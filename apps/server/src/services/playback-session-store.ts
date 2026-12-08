@@ -20,10 +20,14 @@ import { env } from '@/env'
 import { ServerError } from '@/lib/error'
 import { updatePlaybackDiagnostics } from './playback-diagnostics'
 import {
+  acceptedPlaybackDiagnostic,
+  observedConnectDiagnostics,
+} from './playback-session-diagnostics'
+import {
   canDispatchSonos,
   connectRun,
   EMPTY_PLAYBACK_SESSION,
-  hasNewAlbumExpansion,
+  hasConnectPlanChange,
   leaveConnectPlayback,
   releasePlaybackSession,
   syncPlaybackSession,
@@ -164,6 +168,8 @@ export function createMemoryPlaybackSessions(
       ) => {
         if (account.connect !== connect || account.record.revision !== revision)
           return false
+        const previous = account.record
+        const before = connect.journal
         if (saved !== current) {
           current = saved
           revision += 1
@@ -176,9 +182,18 @@ export function createMemoryPlaybackSessions(
           )
           account.retired.add(connect.run)
           account.connect = null
-          if (left)
-            recordDiagnostics(userId, [connectLeftDiagnostic(left, now())])
         } else connect.journal = journal
+        const at = now()
+        const events = observedConnectDiagnostics(
+          previous,
+          account.record,
+          before,
+          journal,
+          at,
+        )
+        if (left && account.connect === null)
+          events.push(connectLeftDiagnostic(left, at))
+        if (events.length) recordDiagnostics(userId, events)
         return true
       }
       const work = account.worker.start(connect.run, async (signal) => {
@@ -227,11 +242,13 @@ export function createMemoryPlaybackSessions(
               : emptyConnectJournal(),
           }
         : null
-    } else if (after && hasNewAlbumExpansion(previous.state, record.state)) {
+    } else if (after && hasConnectPlanChange(previous.state, record.state)) {
       clearTimeout(account.timer)
       account.timer = undefined
     }
     schedule(userId, account, 0)
+    const diagnostic = acceptedPlaybackDiagnostic(previous, record, now())
+    if (diagnostic) recordDiagnostics(userId, [diagnostic])
   }
 
   function recordDiagnostics(userId: string, input: PlaybackDiagnosticInput[]) {

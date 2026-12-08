@@ -417,6 +417,7 @@ export default function PlaybackProvider({
     setPlayer(sync)
     const refresh = () => {
       if (document.visibilityState !== 'visible') {
+        sync.hide()
         diagnostics.flushOnExit()
         return
       }

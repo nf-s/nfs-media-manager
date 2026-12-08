@@ -214,6 +214,43 @@ function openQueue(page: Page, isMobile: boolean, playing: PlayableItem) {
 
 const savedActionName = /is in your library/
 
+/** Hold the fixture's managed session without calling the provider from the preview server. */
+async function mockManagedSession(
+  page: Page,
+  initial: SavedPlayback | null = null,
+) {
+  let revision = initial ? 1 : 0
+  let saved = initial
+  await page.route(`${webOrigin}/api/v1/playback/session`, async (route) => {
+    const input = PlaybackSyncInputSchema.parse(route.request().postDataJSON())
+    const changed = input.revision !== revision
+    if (!changed && input.state !== undefined) {
+      saved = input.state
+      revision++
+    }
+    await route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          revision,
+          role: 'driver',
+          driver: { clientId: input.clientId, name: input.clientName },
+          changed,
+          state: changed ? saved : null,
+        },
+      },
+    })
+  })
+  return {
+    read: () => saved,
+    observe(state: SavedPlayback) {
+      saved = state
+      revision++
+    },
+  }
+}
+
 async function mockBrowserDevice(page: Page) {
   await page.addInitScript(() => {
     class FixturePlayer {
@@ -267,29 +304,7 @@ test('a playing album finishes before the next album starts, and can be expanded
 
   await mockPlayback(page, null, new Set())
   await mockBrowserDevice(page)
-  let revision = 0
-  let saved: SavedPlayback | null = null
-  await page.route(`${webOrigin}/api/v1/playback/session`, async (route) => {
-    const input = PlaybackSyncInputSchema.parse(route.request().postDataJSON())
-    const changed = input.revision !== revision
-    if (!changed && input.state !== undefined) {
-      saved = input.state
-      revision++
-    }
-    await route.fulfill({
-      json: {
-        statusCode: 200,
-        message: 'OK',
-        data: {
-          revision,
-          role: 'driver',
-          driver: { clientId: input.clientId, name: input.clientName },
-          changed,
-          state: changed ? saved : null,
-        },
-      },
-    })
-  })
+  const session = await mockManagedSession(page)
   await page.route(
     `${webOrigin}/api/v1/spotify/playback/album-tracks`,
     (route) =>
@@ -353,7 +368,7 @@ test('a playing album finishes before the next album starts, and can be expanded
     .getByRole('button', { name: `Add ${album.title} to queue`, exact: true })
     .click()
   await expect
-    .poll(() => saved?.queue.map(({ item }) => item.uri))
+    .poll(() => session.read()?.queue.map(({ item }) => item.uri))
     .toEqual([album.uri])
   const queueTrigger = page.getByRole('button', {
     name: isMobile ? /^Open player:/ : /^Queue: /,
@@ -386,20 +401,35 @@ test('a playing album finishes before the next album starts, and can be expanded
   ).click()
   await expect(sheet).toBeHidden()
 
+  const initial = session.read()
+  if (!initial?.connectRun || !initial.session)
+    throw new Error('Missing server queue')
   for (const track of tracks) {
     await report(track, duration - 1)
-    await expect
-      .poll(() => ({
-        playing: saved?.snapshot?.trackUri,
-        queue: saved?.queue.map(({ item }) => item.uri),
-      }))
-      .toEqual({ playing: track.uri, queue: [album.uri] })
-    expect(starts).toHaveLength(1)
+    expect(session.read()?.queue.map(({ item }) => item.uri)).toEqual([
+      album.uri,
+    ])
   }
+  // The server observes the next album in Spotify's queue and advances the
+  // shared session. A browser must not issue a second Play at the boundary.
   await report(last, 0, true)
-  await expect.poll(() => starts.length).toBe(2)
-  expect(starts[1]).toEqual({ context_uri: album.uri })
-  await expect.poll(() => saved?.snapshot?.trackUri).toBe(first.uri)
+  session.observe({
+    ...initial,
+    queue: [],
+    current: first,
+    snapshot: { ...snapshot(first, album), paused: false, positionMs: 1000 },
+    session: {
+      ...initial.session,
+      albumKey: initial.queue[0]?.key,
+      sent: [first],
+      anchorUri: first.uri,
+    },
+  })
+  await report(first, 1_000)
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event('visibilitychange')),
+  )
+  expect(starts).toEqual([{ context_uri: album.uri }])
   await queueTrigger.click()
   await expect(
     queued.getByRole('heading', { name: 'Queued after this album' }),
@@ -415,9 +445,120 @@ test('a playing album finishes before the next album starts, and can be expanded
   ).toBeVisible()
   await expect(queued.locator('.queue-row')).toHaveCount(tracks.length - 1)
   await expect
-    .poll(() => saved?.queue.map(({ item }) => item.uri))
+    .poll(() => session.read()?.queue.map(({ item }) => item.uri))
     .toEqual(tracks.slice(1).map(({ uri }) => uri))
-  expect(starts).toHaveLength(2)
+  expect(starts).toHaveLength(1)
+})
+
+test('editing the queue after Spotify moves browser playback to a phone saves before screen lock', async ({
+  page,
+  isMobile,
+}) => {
+  const song = { ...item('track', 301, 'Playing'), title: 'Playing' }
+  const first = { ...item('track', 302, 'First'), title: 'First' }
+  const second = { ...item('track', 303, 'Second'), title: 'Second' }
+  const initial = {
+    ...playback(song),
+    current: null,
+    currentFromSource: false,
+    sequence: 3,
+    queue: [song, first, second].map((item, i) => ({ key: 'row-' + i, item })),
+  }
+  await mockPlayback(page, initial, new Set())
+  await mockBrowserDevice(page)
+  const session = await mockManagedSession(page, initial)
+  const starts: unknown[] = []
+  let moved = false
+  const recording = {
+    uri: song.uri,
+    name: song.title,
+    duration_ms: 180_000,
+    artists: [{ name: song.artist }],
+  }
+  await page.route('https://api.spotify.com/v1/**', async (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (request.method() !== 'GET') {
+      expect(path).toBe('/v1/me/player/play')
+      starts.push(request.postDataJSON())
+      return route.fulfill({ status: 204 })
+    }
+    if (path.endsWith('/devices'))
+      return route.fulfill({ json: { devices: [] } })
+    if (moved && path === '/v1/me/player')
+      return route.fulfill({
+        json: {
+          device: {
+            id: 'fixture-phone',
+            name: 'Fixture phone',
+            type: 'Smartphone',
+            is_active: true,
+          },
+          item: recording,
+          is_playing: true,
+          progress_ms: 6000,
+        },
+      })
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto('/tracks')
+  const trigger = page.getByRole('button', {
+    name: isMobile ? /^Open player:/ : /^Queue: /,
+  })
+  await trigger.click()
+  await page
+    .getByRole('button', { name: 'Play Playing now', exact: true })
+    .click()
+  await expect.poll(() => starts.length).toBe(1)
+  await page.evaluate(
+    (track) =>
+      window.dispatchEvent(
+        new CustomEvent('fixture-spotify-state', {
+          detail: {
+            paused: false,
+            position: 5000,
+            duration: 180_000,
+            track_window: { current_track: track, next_tracks: [] },
+          },
+        }),
+      ),
+    recording,
+  )
+  await expect.poll(() => session.read()?.snapshot?.trackUri).toEqual(song.uri)
+  const browser = session.read()
+  expect(browser?.connectRun).toBeTruthy()
+  moved = true
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new CustomEvent('fixture-spotify-state', { detail: null }),
+    ),
+  )
+  const up = page.getByRole('button', { name: 'Move Second up', exact: true })
+  if (!(await up.isVisible())) await trigger.click()
+  await expect(
+    page.getByRole('button', { name: 'Play on: Fixture phone' }).first(),
+  ).toBeVisible()
+  await up.evaluate((button) =>
+    button.addEventListener(
+      'click',
+      () => {
+        queueMicrotask(() => {
+          Object.defineProperty(document, 'visibilityState', {
+            configurable: true,
+            value: 'hidden',
+          })
+          document.dispatchEvent(new Event('visibilitychange'))
+        })
+      },
+      { once: true },
+    ),
+  )
+  await up.click()
+  await expect
+    .poll(() => session.read()?.queue.map((entry) => entry.item.uri))
+    .toEqual([second.uri, first.uri])
+  expect(session.read()?.connectRun).toBe(browser?.connectRun)
+  expect(starts).toEqual([{ uris: [song.uri] }])
 })
 
 test('queued albums expand in place and can be moved between tracks', async ({
@@ -659,6 +800,7 @@ for (const from of ['Tracks Browse', 'album tracks']) {
         },
       }),
     )
+    await mockManagedSession(page)
     let verified = false
     await page.route('https://api.spotify.com/v1/**', async (route) => {
       const request = route.request()

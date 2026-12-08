@@ -147,7 +147,7 @@ function spotify(
   let paused = false
   let restricted = false
   let current = playing
-  let positionMs = 30_000
+  let positionMs = 170_000
   let ordered = true
   let foreign: PlayableItem[] = []
   let autoplay: PlayableItem[] = []
@@ -205,6 +205,7 @@ function spotify(
       }
       return {
         deviceId: activeDevice,
+        device: { name: 'Fixture phone', type: 'Smartphone', volume: null },
         restricted,
         active: true,
         ordered,
@@ -283,6 +284,132 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('server-managed Spotify Connect', () => {
+  it('follows a browser start onto a phone and plays the edited order after the last browser closes', async () => {
+    const phone = spotify(track(1))
+    phone.remaining(150_000)
+    const playback = account(track(1))
+    const target = playback.saved.target
+    if (target.kind !== 'spotify') throw new Error('Expected Spotify')
+    playback.setSaved({
+      ...playback.saved,
+      target: { ...target, browser: 'fixture-browser' },
+      currentFromSource: true,
+      source: browseSource(),
+    })
+    await playback.wakeTimes(2)
+    expect(phone.api.append).not.toHaveBeenCalled()
+    phone.remaining(143_000)
+    phone.startElsewhere(track(1))
+    await playback.wake()
+    expect(playback.saved.target).toMatchObject({
+      browser: null,
+      device: { id: 'fixture-other-speaker' },
+    })
+    const source = playback.saved.source
+    if (!source) throw new Error('Expected source')
+    playback.setSaved({
+      ...playback.saved,
+      source: { ...source, upcoming: [...source.upcoming].reverse() },
+    })
+    await playback.wakeTimes(2)
+    expect(phone.native).toEqual([])
+    for (const number of [5, 4, 3, 2]) {
+      phone.nearEnd()
+      await playback.wakeTimes(3)
+      expect(phone.native).toEqual([track(number)])
+      phone.advance()
+      phone.remaining(180_000)
+      await playback.wakeTimes(2)
+      expect(playback.saved.current).toEqual(track(number))
+      expect(phone.native).toEqual([])
+    }
+    expect(phone.heard).toEqual(
+      [1, 5, 4, 3, 2].map((number) => track(number).uri),
+    )
+  })
+
+  it('continues over a device change at the boundary of a confirmed successor', async () => {
+    const phone = spotify(track(1))
+    const playback = account(track(1), [track(2), track(3)])
+    await playback.wakeTimes(3)
+    expect(playback.journal.native).toHaveLength(1)
+    phone.advance()
+    phone.startElsewhere(track(2))
+    phone.remaining(179_000)
+    await playback.wake()
+    expect(playback.saved.current).toEqual(track(2))
+    expect(playback.saved.queue.map((entry) => entry.item)).toEqual([track(3)])
+    phone.nearEnd()
+    await playback.wakeTimes(2)
+    expect(phone.native).toEqual([track(3)])
+  })
+
+  it('verifies an accepted append that starts on the phone before readback', async () => {
+    const phone = spotify(track(1))
+    const playback = account(track(1), [track(2), track(3)])
+    await playback.wakeTimes(2)
+    expect(playback.journal.pending?.accepted).toBe(true)
+    phone.advance()
+    phone.startElsewhere(track(2))
+    phone.remaining(179_800)
+    vi.setSystemTime(Date.now() + 8_700)
+    await playback.wake()
+    expect(playback.left).toBeUndefined()
+    expect(playback.saved.current).toEqual(track(2))
+    expect(playback.journal.pending).toBeNull()
+    expect(playback.saved.queue.map((entry) => entry.item)).toEqual([track(3)])
+    expect(phone.api.append).toHaveBeenCalledTimes(1)
+  })
+
+  it('plays the edited successor before the original Autoplay tail of a single-track start', async () => {
+    const phone = spotify(track(1))
+    phone.remaining(90_000)
+    phone.setAutoplay(tracks(30, 3))
+    const playback = account(track(1), [track(2), track(3)])
+    await playback.wakeTimes(2)
+    playback.setSaved({
+      ...playback.saved,
+      queue: [...playback.saved.queue].reverse(),
+    })
+    phone.nearEnd()
+    await playback.wakeTimes(3)
+    expect(phone.native).toEqual([track(3)])
+    phone.advance()
+    await playback.wakeTimes(2)
+    expect(playback.saved.current).toEqual(track(3))
+    expect(phone.native).toEqual([track(2)])
+  })
+
+  it('does not follow a fresh start of the same recording on another device', async () => {
+    const phone = spotify(track(1))
+    phone.remaining(100_000)
+    const playback = account(track(1), [track(2)])
+    await playback.wakeTimes(2)
+    phone.startElsewhere(track(1))
+    phone.remaining(180_000)
+    await playback.wake()
+    expect(playback.left).toBe('other-device')
+    expect(playback.saved.queue.map(({ item }) => item)).toEqual([track(2)])
+    expect(phone.api.append).not.toHaveBeenCalled()
+  })
+
+  it('retains a confirmed successor through a late edit and applies the edit immediately after it', async () => {
+    const phone = spotify(track(1))
+    const playback = account(track(1), tracks(2, 3))
+    await playback.wakeTimes(3)
+    expect(phone.native).toEqual([track(2)])
+    playback.setSaved({
+      ...playback.saved,
+      queue: playback.saved.queue.slice(1).reverse(),
+    })
+    await playback.wakeTimes(2)
+    expect(phone.native).toEqual([track(2)])
+    phone.advance()
+    await playback.wakeTimes(2)
+    expect(phone.native).toEqual([track(4)])
+    expect(phone.api.append).toHaveBeenCalledTimes(2)
+  })
+
   it('restores a lost phone batch before a track with ten seconds left ends', async () => {
     const speaker = spotify(track(1))
     const playback = account(track(1), [track(2)], tracks(1, 2))
@@ -307,9 +434,13 @@ describe('server-managed Spotify Connect', () => {
     vi.mocked(speaker.api.append).mockResolvedValueOnce(undefined)
     vi.mocked(speaker.api.recording).mockResolvedValueOnce(null)
     await playback.wakeTimes(14)
-    expect(speaker.native).toEqual(tracks(3, 3))
+    for (const item of tracks(3, 3)) {
+      expect(speaker.native).toEqual([item])
+      speaker.advance()
+      await playback.wakeTimes(2)
+    }
     expect(playback.saved.source?.skipped).toEqual(['1:0'])
-    expect(playback.saved.source?.played).toEqual(['0:0'])
+    expect(playback.saved.source?.played).toEqual(['0:0', '2:0', '3:0', '4:0'])
     expect(speaker.api.append).toHaveBeenCalledTimes(4)
     expect(speaker.api.recording).toHaveBeenCalledWith(track(2).uri)
   })
@@ -348,7 +479,11 @@ describe('server-managed Spotify Connect', () => {
     await playback.wakeTimes(2)
     expect(speaker.api.append).not.toHaveBeenCalled()
     await playback.wakeTimes(10)
-    expect(speaker.native).toEqual([track(60), ...tracks(2, 4)])
+    for (const item of [track(60), ...tracks(2, 4)]) {
+      expect(speaker.native).toEqual([item])
+      speaker.advance()
+      await playback.wakeTimes(2)
+    }
   })
 
   it('restores the missing browser batch after consistent empty phone reads without repeating a write', async () => {
@@ -358,8 +493,8 @@ describe('server-managed Spotify Connect', () => {
     await playback.wakeTimes(2)
     expect(speaker.api.append).not.toHaveBeenCalled()
     await playback.wakeTimes(10)
-    expect(speaker.native).toEqual(tracks(2, 3))
     for (const item of tracks(2, 3)) {
+      expect(speaker.native).toEqual([item])
       speaker.advance()
       await playback.wake()
       expect(playback.saved.current).toEqual(item)
@@ -381,7 +516,7 @@ describe('server-managed Spotify Connect', () => {
     expect(speaker.api.append).not.toHaveBeenCalled()
   })
 
-  it('consumes manual rows then Next Up once and refills the Spotify buffer through two more windows', async () => {
+  it('consumes an existing batch once and continues one song at a time', async () => {
     const batch = [track(60), track(61), ...tracks(2, 8)]
     const speaker = spotify(track(1), [...batch])
     const playback = account(track(1), tracks(60, 2), [track(1), ...batch])
@@ -398,12 +533,12 @@ describe('server-managed Spotify Connect', () => {
     }
     expect(playback.saved.queue).toEqual([])
     await playback.wakeTimes(12)
-    expect(speaker.native).toEqual(tracks(10, 10))
     for (let i = 0; i < 10; i++) {
+      expect(speaker.native).toEqual([track(10 + i)])
       speaker.advance()
       await playback.wakeTimes(7)
     }
-    expect(speaker.native).toEqual(tracks(20, 10))
+    expect(speaker.native).toEqual([track(20)])
     expect(speaker.heard).toEqual(
       [track(1), ...batch, ...tracks(10, 10)].map((item) => item.uri),
     )
@@ -471,8 +606,8 @@ describe('server-managed Spotify Connect', () => {
       track(1).uri,
     )
     expect(speaker.api.recording).toHaveBeenCalledTimes(1)
-    expect(speaker.native).toEqual(tracks(2, 3))
     for (const item of tracks(2, 3)) {
+      expect(speaker.native).toEqual([item])
       speaker.advance()
       await playback.wake()
       expect(playback.saved.current).toEqual(item)
@@ -494,11 +629,7 @@ describe('server-managed Spotify Connect', () => {
       isrc: undefined,
     })
     await playback.wakeTimes(5)
-    expect(speaker.native.map((item) => item.uri)).toEqual([
-      track(92).uri,
-      track(3).uri,
-      track(4).uri,
-    ])
+    expect(speaker.native.map((item) => item.uri)).toEqual([track(92).uri])
     speaker.advance()
     await playback.wake()
     expect(playback.saved.current).toEqual(track(2))
@@ -506,7 +637,7 @@ describe('server-managed Spotify Connect', () => {
     speaker.advance()
     vi.mocked(speaker.api.queue).mockResolvedValue({
       current: { uri: track(3).uri, linkedFromUri: null },
-      upcoming: [{ uri: track(4).uri, linkedFromUri: null }],
+      upcoming: [],
     })
     await playback.wakeTimes(2)
     expect(playback.saved.current).toEqual(track(3))
@@ -522,7 +653,7 @@ describe('server-managed Spotify Connect', () => {
     speaker.native[0] = { ...track(2), uri: track(92).uri }
     await playback.wakeTimes(12)
     expect(playback.left).toBeUndefined()
-    expect(speaker.api.append).toHaveBeenCalledTimes(2)
+    expect(speaker.api.append).toHaveBeenCalledTimes(1)
     expect(speaker.api.recording).toHaveBeenCalledTimes(1)
     speaker.advance()
     await playback.wake()
@@ -606,6 +737,7 @@ describe('server-managed Spotify Connect', () => {
   it('applies a current album expansion saved before the first alarm without changing paused playback', async () => {
     const speaker = spotify(track(1), tracks(2, 2), albumUri)
     speaker.setAutoplay(tracks(30, 3))
+    speaker.remaining(150_000)
     speaker.setPaused(true)
     const playback = account(album())
     const session = playback.saved.session
@@ -662,10 +794,8 @@ describe('server-managed Spotify Connect', () => {
     expect(speaker.api.append).not.toHaveBeenCalled()
     speaker.advance()
     await playback.wakeTimes(4)
-    expect(speaker.native.map((item) => item.uri)).toEqual(
-      tracks(4, 3).map((item) => item.uri),
-    )
     for (let index = 0; index < 3; index++) {
+      expect(speaker.native).toEqual([track(4 + index)])
       speaker.advance()
       await playback.wake()
     }
@@ -711,24 +841,27 @@ describe('server-managed Spotify Connect', () => {
     expect(playback.saved.session?.item.kind).toBe('track')
   })
 
-  it('keeps ten upcoming tracks and starts another refill at five, not six', async () => {
+  it('keeps edits open until the final window and confirms only one successor', async () => {
     const speaker = spotify(track(1))
+    speaker.remaining(60_000)
     const playback = account(track(1), tracks(2, 20))
-    await playback.wakeTimes(12)
-    expect(speaker.native).toHaveLength(10)
-    expect(speaker.api.append).toHaveBeenCalledTimes(10)
-    for (let index = 0; index < 4; index++) {
-      speaker.advance()
-      await playback.wake()
-    }
-    expect(speaker.native).toHaveLength(6)
-    expect(speaker.api.append).toHaveBeenCalledTimes(10)
+    await playback.wakeTimes(4)
+    expect(speaker.native).toEqual([])
+    playback.setSaved({
+      ...playback.saved,
+      queue: playback.saved.queue.slice(2).reverse(),
+    })
+    speaker.remaining(16_000)
+    await playback.wake()
+    expect(speaker.native).toEqual([])
+    speaker.nearEnd()
+    await playback.wakeTimes(5)
+    expect(speaker.native).toEqual([track(21)])
+    expect(playback.journal.native).toHaveLength(1)
+    expect(speaker.api.append).toHaveBeenCalledTimes(1)
     speaker.advance()
-    await playback.wakeTimes(6)
-    expect(speaker.native.map((item) => item.uri)).toEqual(
-      tracks(7, 10).map((item) => item.uri),
-    )
-    expect(speaker.api.append).toHaveBeenCalledTimes(15)
+    await playback.wakeTimes(3)
+    expect(speaker.native).toEqual([track(20)])
   })
 
   it('uses source positions for an expanded album and its continuation ahead of manual entries', async () => {
@@ -758,10 +891,8 @@ describe('server-managed Spotify Connect', () => {
     expect(speaker.api.append).not.toHaveBeenCalled()
     speaker.advance()
     await playback.wakeTimes(5)
-    expect(speaker.native.map((item) => item.uri)).toEqual(
-      [3, 4, 6, 5].map((number) => track(number).uri),
-    )
-    for (let index = 0; index < 4; index++) {
+    for (const number of [3, 4, 6, 5]) {
+      expect(speaker.native).toEqual([track(number)])
       speaker.advance()
       await playback.wake()
     }
@@ -802,7 +933,7 @@ describe('server-managed Spotify Connect', () => {
     }
     playback.setSaved({ ...playback.saved, source, currentFromSource: true })
     await playback.wakeTimes(12)
-    expect(speaker.native).toHaveLength(10)
+    expect(speaker.native).toEqual([track(2)])
     speaker.advance()
     await playback.wake()
     playback.setSaved({
@@ -813,10 +944,11 @@ describe('server-managed Spotify Connect', () => {
       speaker.advance()
       await playback.wake()
     }
-    await playback.wakeTimes(4)
-    expect(speaker.native.map(({ uri }) => uri)).toEqual(
-      [...tracks(7, 7), track(20)].map(({ uri }) => uri),
-    )
+    for (const item of [...tracks(7, 7), track(20)]) {
+      await playback.wakeTimes(2)
+      expect(speaker.native).toEqual([item])
+      speaker.advance()
+    }
   })
 
   it('consumes a grouped source album as it starts and continues its edited tracks before the next source row', async () => {
@@ -954,14 +1086,10 @@ describe('server-managed Spotify Connect', () => {
     expect(playback.journal.pending?.accepted).toBe(false)
     expect(playback.saved.queue).toHaveLength(3)
     await playback.wakeTimes(3)
-    expect(speaker.native.map((item) => item.uri)).toEqual([
-      track(2).uri,
-      track(2).uri,
-      track(3).uri,
-    ])
-    expect(speaker.api.append).toHaveBeenCalledTimes(3)
+    expect(speaker.native).toEqual([track(2)])
+    expect(speaker.api.append).toHaveBeenCalledTimes(1)
     speaker.advance()
-    await playback.wake()
+    await playback.wakeTimes(2)
     expect(playback.saved.queue.map(({ key }) => key)).toEqual([
       'fixture:1',
       'fixture:2',
@@ -969,6 +1097,8 @@ describe('server-managed Spotify Connect', () => {
     speaker.advance()
     await playback.wake()
     expect(playback.saved.queue.map(({ key }) => key)).toEqual(['fixture:2'])
+    expect(speaker.api.append).toHaveBeenCalledTimes(3)
+    expect(speaker.native).toEqual([track(3)])
   })
 
   it('keeps an unresolved intent from being sent again and retains the manual entry', async () => {
@@ -1074,10 +1204,10 @@ describe('server-managed Spotify Connect', () => {
     const speaker = spotify(track(1))
     const playback = account(track(1), tracks(2, 4))
     await playback.wakeTimes(6)
-    expect(speaker.native).toHaveLength(4)
+    expect(speaker.native).toHaveLength(1)
     speaker.advance()
-    await playback.wake()
-    const unplayed = tracks(3, 3).map(({ uri, title }) => ({ uri, title }))
+    await playback.wakeTimes(2)
+    const unplayed = tracks(3, 1).map(({ uri, title }) => ({ uri, title }))
     expect(connectLeftovers([], playback.journal)).toEqual(unplayed)
     // An append whose result is not yet known may be in the queue too.
     const [first] = playback.journal.native
@@ -1090,7 +1220,7 @@ describe('server-managed Spotify Connect', () => {
     const kept = tracks(40, 39).map(({ uri, title }) => ({ uri, title }))
     const all = connectLeftovers(kept, { ...playback.journal, pending })
     expect(all).toHaveLength(40)
-    expect(all.slice(-4)).toEqual([
+    expect(all.slice(-2)).toEqual([
       ...unplayed,
       { uri: track(8).uri, title: track(8).title },
     ])

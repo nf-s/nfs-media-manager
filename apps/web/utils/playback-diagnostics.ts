@@ -23,7 +23,8 @@ export function createPlaybackDiagnostics(
         : 'other'
   let pending: PlaybackDiagnosticInput[] = []
   let timer: ReturnType<typeof setTimeout> | undefined
-  let sending: PlaybackDiagnosticInput[] | null = null
+  const inFlight = new Set<PlaybackDiagnosticInput>()
+  let sending = false
   let disposed = false
 
   function schedule(delay: number) {
@@ -35,6 +36,7 @@ export function createPlaybackDiagnostics(
   }
 
   async function post(events: PlaybackDiagnosticInput[]) {
+    for (const event of events) inFlight.add(event)
     try {
       const response = await send(`${apiBaseUrl}/api/v1/playback/diagnostics`, {
         method: 'POST',
@@ -49,23 +51,28 @@ export function createPlaybackDiagnostics(
       }
     } catch {
       // Keep the batch for the next attempt while the page is open.
+    } finally {
+      for (const event of events) inFlight.delete(event)
     }
     return false
   }
 
   async function flush() {
     if (sending || !pending.length) return
-    sending = pending.slice(0, 32)
-    const acknowledged = await post(sending)
-    sending = null
+    const batch = pending.filter((event) => !inFlight.has(event)).slice(0, 32)
+    if (!batch.length) return
+    sending = true
+    const acknowledged = await post(batch)
+    sending = false
     schedule(acknowledged ? 0 : 5_000)
   }
 
   function flushOnExit() {
     // A phone can suspend the page before the in-flight batch gets a reply.
     // Hand the newest remaining events to a separate keepalive request now.
-    const tail = pending.filter((event) => !sending?.includes(event)).slice(-32)
-    if (tail.length) void post(tail)
+    const tail = pending.filter((event) => !inFlight.has(event)).slice(-32)
+    if (tail.length)
+      void post(tail).then((acknowledged) => schedule(acknowledged ? 0 : 5_000))
   }
 
   return {

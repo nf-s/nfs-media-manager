@@ -6724,10 +6724,10 @@ test("a stopped Sonos room's tracks are reported from Spotify's play history", a
   again.close()
 })
 
-test('a Connect Browse start sends the next tracks with Play even if later appends never arrive', async () => {
+test('a Connect Browse start keeps upcoming tracks editable on the server', async () => {
   const setup = harness(undefined, undefined, { serverConnect: true })
   await playSource(setup, savedFixtureSource(40))
-  const batch = Array.from({ length: 11 }, (_, index) => sourceTrack(index))
+  const batch = [sourceTrack(0)]
   assert.deepEqual(
     setup.remote.contextTracks,
     batch.map(({ uri }) => uri),
@@ -6738,58 +6738,62 @@ test('a Connect Browse start sends the next tracks with Play even if later appen
   setup.engine.dispose()
 })
 
-test('the phone buffer includes queued tracks then Next Up, including when starting a queued song', async () => {
+test('the phone receives only the requested song while manual and source tracks stay editable', async () => {
   const setup = harness(undefined, undefined, { serverConnect: true })
   setup.engine.enqueue(track)
   setup.engine.enqueue(sourceTrack(50))
   await playSource(setup, savedFixtureSource(40))
   const { queue, upcoming } = setup.engine.getState()
   assert.equal(queue.length, 2)
-  assert.deepEqual(setup.remote.contextTracks, [
-    sourceTrack(0).uri,
-    ...[...queue, ...upcoming].slice(0, 10).map(({ item }) => item.uri),
-  ])
+  assert.deepEqual(setup.remote.contextTracks, [sourceTrack(0).uri])
   const first = queue[0]
   assert.ok(first)
   setup.engine.playFromQueue(first.key)
   await settle()
-  assert.deepEqual(setup.remote.contextTracks, [
-    track.uri,
-    sourceTrack(50).uri,
-    ...upcoming.slice(0, 9).map(({ item }) => item.uri),
-  ])
-  setup.engine.dispose()
-})
-
-test('a deliberate repeat does not cut off the phone buffer before Next Up', async () => {
-  const setup = harness(undefined, undefined, { serverConnect: true })
-  setup.engine.enqueue(sourceTrack(0))
-  await playSource(setup, savedFixtureSource(4))
-  assert.deepEqual(
-    setup.remote.contextTracks,
-    [0, 0, 1, 2, 3].map((index) => sourceTrack(index).uri),
+  assert.deepEqual(setup.remote.contextTracks, [track.uri])
+  assert.equal(setup.engine.saved()?.queue[0]?.item.uri, sourceTrack(50).uri)
+  assert.equal(
+    setup.engine.saved()?.source?.upcoming[0]?.item.uri,
+    upcoming[0]?.item.uri,
   )
   setup.engine.dispose()
 })
 
-test('a slow shuffled Browse lookup goes with the first phone Play in the displayed order', async () => {
+test('a deliberate repeat is kept in the plan ahead of Next Up', async () => {
+  const setup = harness(undefined, undefined, { serverConnect: true })
+  setup.engine.enqueue(sourceTrack(0))
+  await playSource(setup, savedFixtureSource(4))
+  assert.deepEqual(setup.remote.contextTracks, [sourceTrack(0).uri])
+  assert.equal(setup.engine.saved()?.queue[0]?.item.uri, sourceTrack(0).uri)
+  assert.equal(setup.engine.saved()?.source?.upcoming[0]?.index, 1)
+  setup.engine.dispose()
+})
+
+test('a slow shuffled Browse lookup stays in the server plan in the displayed order', async () => {
   const setup = harness(sequence(), undefined, {
     initialShuffle: true,
     serverConnect: true,
   })
   const list = scatteredSource(500)
   list.hold.rounds = true
-  await playSource(setup, list.source)
+  await playSource(setup, {
+    ...list.source,
+    descriptor: { type: 'browse', collection: 'tracks', params: '' },
+  })
   await advance(1_000)
   assert.deepEqual(setup.sent('play '), [])
   list.held.shift()?.()
   await settle()
   const next = setup.engine.getState().upcoming.slice(0, 10)
   assert.equal(next.length, 10)
-  assert.deepEqual(setup.remote.contextTracks, [
-    sourceTrack(0).uri,
-    ...next.map(({ item }) => item.uri),
-  ])
+  assert.deepEqual(setup.remote.contextTracks, [sourceTrack(0).uri])
+  assert.deepEqual(
+    setup.engine
+      .saved()
+      ?.source?.upcoming.slice(0, 10)
+      .map(({ item }) => item.uri),
+    next.map(({ item }) => item.uri),
+  )
   setup.engine.dispose()
 })
 
@@ -6801,11 +6805,14 @@ test('a fresh phone start of the same track does not inherit the old browser que
     position: 70_000,
   })
   setup.engine.enqueue(sourceTrack(1))
+  const expectBrowser = setup.engine.saved()?.target
   setup.local.state = null
   setup.remote.device = { ...speaker, active: true }
   setup.remote.snapshot = playing(0, 0)
   await advance(6_000)
-  assert.equal(setup.engine.saved()?.connectRun, undefined)
+  // Only the server can authorize a device change for the existing run.
+  assert.equal(setup.engine.saved()?.target.kind, 'spotify')
+  assert.deepEqual(setup.engine.saved()?.target, expectBrowser)
   assert.deepEqual(setup.sent('enqueue '), [])
   setup.engine.dispose()
 })
@@ -6824,18 +6831,87 @@ test('a phone taking the playing Browse track from the browser inherits its serv
     position: 5_000,
   })
   await advance(700)
+  const browser = setup.engine.saved()
+  assert.ok(browser?.connectRun)
+  assert.deepEqual(browser.session?.sent, [sourceTrack(0)])
   setup.local.state = null
   setup.remote.device = { ...speaker, type: 'Smartphone', active: true }
   setup.remote.snapshot = playing(0, 6_000)
   await advance(3_000)
   const saved = setup.engine.saved()
   assert.equal(setup.engine.getState().target.kind, 'remote')
-  assert.ok(saved && saved.connectRun?.startsWith('transfer-'))
-  assert.equal(saved.source?.upcoming[0]?.index, 1)
+  assert.equal(saved?.connectRun, browser.connectRun)
+  assert.equal(saved?.source?.upcoming[0]?.index, 1)
+  setup.engine.moveUpcoming(2, 0)
+  setup.emit('authentication_error', {})
+  assert.equal(setup.engine.saved()?.source?.upcoming[0]?.index, 3)
+  assert.equal(setup.engine.saved()?.connectRun, browser.connectRun)
+  assert.equal(setup.engine.getState().failure, null)
   assert.equal(setup.sent('play ').length, 1)
   assert.deepEqual(setup.sent('transfer '), [])
   assert.deepEqual(setup.sent('enqueue '), [])
   setup.engine.dispose()
+})
+
+test('a browser playlist edit survives a phone handover and immediate screen lock on the same run', async () => {
+  const sessions = fakeSessions()
+  const phone = page(
+    'phone',
+    sessions,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { serverConnect: true },
+  )
+  phone.sync.start()
+  phone.engine.prepare()
+  await settle()
+  phone.sync.play(sourceTrack(0), {
+    ...savedFixtureSource(8),
+    descriptor: { type: 'playlist', id: 'fixture', params: '' },
+  })
+  await settle()
+  phone.emit('ready', { device_id: 'browser' })
+  await settle()
+  phone.local.state = sdkState({
+    context: '',
+    track: sourceTrack(0).uri,
+    position: 5000,
+  })
+  await advance(700)
+  const before = sessions.record.state
+  assert.ok(before?.connectRun && before.snapshot)
+  assert.deepEqual(before.session?.sent, [sourceTrack(0)])
+  phone.local.state = null
+  phone.remote.device = { ...speaker, type: 'Smartphone', active: true }
+  phone.remote.snapshot = playing(0, 6000)
+  await advance(3000)
+  assert.equal(phone.sync.getState().target.kind, 'remote')
+  // The server has seen the move, but the browser has not fetched that revision.
+  sessions.observe({
+    ...before,
+    snapshot: phone.remote.snapshot,
+    target: { kind: 'spotify', browser: null, device: phone.remote.device },
+  })
+  phone.sync.moveUpcoming(2, 0)
+  phone.page.visible = false
+  phone.sync.hide()
+  await settle()
+  const saved = sessions.record.state
+  assert.equal(saved?.connectRun, before.connectRun)
+  assert.deepEqual(
+    saved?.source?.upcoming.map(({ index }) => index),
+    [3, 1, 2, 4, 5, 6, 7],
+  )
+  assert.equal(
+    saved?.target.kind === 'spotify' && saved.target.device?.id,
+    speaker.id,
+  )
+  assert.equal(phone.sent('play ').length, 1)
+  assert.deepEqual(phone.sent('transfer '), [])
+  phone.sync.close()
+  phone.close()
 })
 
 test('managed Connect starts an album in order and leaves native writes to the server', async () => {
@@ -6855,7 +6931,9 @@ test('managed Connect starts an album in order and leaves native writes to the s
   await settle()
   const first = setup.engine.saved()
   assert.ok(first?.connectRun)
-  assert.deepEqual(first.session?.sent, songs)
+  assert.deepEqual(first.session?.sent, songs.slice(0, 1))
+  // Spotify received the first successor from the server before Next.
+  setup.remote.nativeQueue = [sourceTrack(1).uri]
   assert.equal(setup.engine.getState().albumFirst, true)
   assert.equal(setup.engine.getState().queue[0]?.item, track)
   setup.remote.device = speaker
@@ -6874,7 +6952,7 @@ test('managed Connect starts an album in order and leaves native writes to the s
   assert.equal(setup.engine.saved()?.connectRun, first.connectRun)
   assert.equal(setup.sent('play ').length, 1)
   assert.deepEqual(setup.sent('enqueue '), [])
-  assert.deepEqual(setup.sent('queue'), [])
+  assert.deepEqual(setup.sent('queue'), ['queue'])
   setup.engine.dispose()
 })
 
@@ -7048,6 +7126,7 @@ test('Next rejoins a buffered repeat only after Spotify reports the restart', as
   const saved = setup.engine.saved()
   assert.ok(saved)
   setup.remote.snapshot = playing(0, 5_000)
+  setup.remote.contextTracks = [sourceTrack(0).uri, sourceTrack(0).uri]
   await setup.engine.restore({
     ...saved,
     session: null,
@@ -7133,10 +7212,7 @@ test('a managed album start skips the tracks an earlier Connect queue left on th
     'play speaker',
   ])
   assert.deepEqual(setup.remote.nativeQueue, [])
-  assert.deepEqual(
-    setup.remote.contextTracks,
-    songs.map(({ uri }) => uri),
-  )
+  assert.deepEqual(setup.remote.contextTracks, [sourceTrack(0).uri])
   assert.ok(setup.engine.saved()?.connectRun)
   assert.ok(
     events.some(
@@ -7322,7 +7398,7 @@ test('a start that ends the running Connect queue is saved as the new queue', as
   const saved = sessions.record.state
   assert.ok(saved?.connectRun)
   assert.notEqual(saved.connectRun, first)
-  assert.deepEqual(saved.session?.sent, songs)
+  assert.deepEqual(saved.session?.sent, songs.slice(0, 1))
   assert.equal(one.sync.getState().connectManaged, true)
   assert.equal(one.sync.getState().current?.uri, songs[0]?.uri)
   one.close()
@@ -7396,11 +7472,7 @@ test('Connect edits rebase on server progress, survive closing, and do not resto
   await advance(400)
   const started = sessions.record.state
   assert.ok(started?.connectRun)
-  assert.deepEqual(started.session?.sent, [
-    sourceTrack(0),
-    track,
-    ...Array.from({ length: 9 }, (_, i) => sourceTrack(i + 1)),
-  ])
+  assert.deepEqual(started.session?.sent, [sourceTrack(0)])
   assert.equal(started.queue.length, 1)
   const revision = sessions.record.revision
   world.snapshot = playing(0, 11_000)
@@ -7471,7 +7543,7 @@ test('managed Connect transfers app playback without replaying it', async () => 
   })
   const before = setup.engine.saved()
   assert.ok(before?.session)
-  assert.equal(before.connectRun, undefined)
+  assert.ok(before.connectRun)
   await setup.engine.selectDevice({ kind: 'remote', device: speaker })
   const after = setup.engine.saved()
   assert.ok(after && after.connectRun?.startsWith('transfer-'))

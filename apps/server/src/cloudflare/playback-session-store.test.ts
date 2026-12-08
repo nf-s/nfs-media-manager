@@ -1,5 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import type { PlayableItem, SavedPlayback } from '@repo/schemas/playback'
+import type {
+  PlayableItem,
+  PlaybackSnapshot,
+  SavedPlayback,
+} from '@repo/schemas/playback'
 import { PlaybackSessionStore } from './playback-session-store'
 import {
   emptyConnectJournal,
@@ -35,6 +39,7 @@ function durableObject() {
   const clock = { now: 1000 }
   vi.spyOn(Date, 'now').mockImplementation(() => clock.now)
   let alarm: number | null = null
+  const pending: Promise<unknown>[] = []
   const values = new Map<string, unknown>()
   const valuesStore = {
     async get(key: string) {
@@ -70,12 +75,14 @@ function durableObject() {
   const fixtureContext = {
     storage,
     blockConcurrencyWhile: <T>(run: () => Promise<T>) => run(),
+    waitUntil: (operation: Promise<unknown>) => pending.push(operation),
   }
   return {
     clock,
     get alarm() {
       return alarm
     },
+    settleDiagnostics: () => Promise.all(pending.splice(0)),
     open: (): PlaybackSessionStore =>
       Reflect.construct(PlaybackSessionStore, [fixtureContext, {}]),
   }
@@ -120,6 +127,27 @@ function queuedTrack(title: string): PlayableItem {
   }
 }
 
+function playingSnapshot(item: PlayableItem, at: number): PlaybackSnapshot {
+  return {
+    trackUri: item.uri,
+    linkedFromUri: null,
+    trackName: item.title,
+    artists: item.artist,
+    albumName: item.albumTitle,
+    albumUri: null,
+    artistLinks: [],
+    artworkUrl: null,
+    durationMs: 120_000,
+    positionMs: 1000,
+    paused: false,
+    contextUri: null,
+    hasNext: null,
+    trackNumber: null,
+    discNumber: null,
+    at,
+  }
+}
+
 /** A run's journal after it added these tracks to Spotify's queue. */
 function queuedJournal(
   run: string,
@@ -140,6 +168,133 @@ function queuedJournal(
       : null,
   }
 }
+
+it('records a saved queue edit once even when the client retries its old revision', async () => {
+  const fixture = durableObject()
+  const store = fixture.open()
+  const state = connectState('fixture-run')
+  reconcile.mockResolvedValue(30_000)
+  await store.sync(account, { ...client, revision: 0, claim: false, state })
+  await store.alarm()
+  expect(fixture.alarm).toBe(31_000)
+  fixture.clock.now = 2000
+  const update = {
+    ...client,
+    revision: 1,
+    claim: false,
+    state: {
+      ...state,
+      queue: [{ key: 'queue-1', item: queuedTrack('Fixture track') }],
+      shuffle: true,
+    },
+  }
+  await store.sync(account, update)
+  expect(fixture.alarm).toBe(2000)
+  await store.sync(account, update)
+  await fixture.settleDiagnostics()
+  expect((await fixture.open().readDiagnostics()).events).toMatchObject([
+    {
+      stage: 'connect',
+      reason: 'state-accepted',
+      revision: 2,
+      queued: 1,
+      shuffle: true,
+      changes: ['queue', 'shuffle'],
+    },
+  ])
+})
+
+it('records the observed phone handover and one transition after reopening the session', async () => {
+  const fixture = durableObject()
+  const store = fixture.open()
+  const run = 'fixture-run'
+  const first = queuedTrack('First')
+  const second = queuedTrack('Second')
+  const state: SavedPlayback = {
+    ...connectState(run),
+    current: first,
+    snapshot: playingSnapshot(first, fixture.clock.now),
+    target: {
+      kind: 'spotify',
+      browser: client.clientId,
+      device: {
+        id: 'fixture-browser',
+        name: 'Browser',
+        type: 'Computer',
+        volume: null,
+      },
+    },
+  }
+  const phone: SavedPlayback['target'] = {
+    kind: 'spotify',
+    browser: null,
+    device: {
+      id: 'fixture-phone',
+      name: 'Phone',
+      type: 'Smartphone',
+      volume: null,
+    },
+  }
+  reconcile
+    .mockImplementationOnce(async (_account, saved, _journal, commit) => {
+      const journal = queuedJournal(run, [first.title, second.title])
+      journal.current = journal.native.shift() ?? null
+      expect(await commit(saved, journal)).toBe(true)
+      return 1000
+    })
+    .mockImplementationOnce(async (_account, saved, journal, commit) => {
+      const moved = { ...saved, target: phone }
+      expect(await commit(moved, journal)).toBe(true)
+      const next = {
+        ...moved,
+        current: second,
+        snapshot: playingSnapshot(second, fixture.clock.now),
+      }
+      const [current, ...native] = journal.native
+      const advanced = { ...journal, current: current ?? null, native }
+      expect(await commit(next, advanced)).toBe(true)
+      expect(
+        await commit(
+          { ...next, snapshot: playingSnapshot(second, fixture.clock.now + 1) },
+          advanced,
+        ),
+      ).toBe(true)
+      return null
+    })
+  await store.sync(account, { ...client, revision: 0, claim: false, state })
+  await store.alarm()
+  await fixture.settleDiagnostics()
+  fixture.clock.now = 2000
+  await fixture.open().alarm()
+  await fixture.settleDiagnostics()
+  const { events } = await fixture.open().readDiagnostics()
+  expect(events).toMatchObject([
+    {
+      reason: 'device-confirmed',
+      target: 'local',
+      deviceType: 'computer',
+      revision: 1,
+    },
+    {
+      reason: 'device-confirmed',
+      fromTarget: 'local',
+      target: 'spotify',
+      fromDeviceType: 'computer',
+      deviceType: 'phone',
+      revision: 2,
+    },
+    {
+      reason: 'track-transition',
+      target: 'spotify',
+      deviceType: 'phone',
+      revision: 3,
+      trackOrigin: 'context',
+    },
+  ])
+  expect(JSON.stringify(events)).not.toMatch(
+    /Fixture|fixture-|spotify:track:|First|Second/,
+  )
+})
 
 it('restores a Connect journal larger than a single storage value after eviction', async () => {
   const fixture = durableObject()
@@ -298,6 +453,7 @@ it('keeps what ended Connect queues left in Spotify’s queue until a new start 
   // A start the page saves replaces the first queue.
   await save(1, 'next-run')
   await store.alarm()
+  await fixture.settleDiagnostics()
   expect((await store.readDiagnostics()).events).toEqual([
     expect.objectContaining({
       stage: 'connect',

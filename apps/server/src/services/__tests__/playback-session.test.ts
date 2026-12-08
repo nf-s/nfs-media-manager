@@ -359,6 +359,42 @@ describe('releasePlaybackSession', () => {
 })
 
 describe('createMemoryPlaybackSessions', () => {
+  it('records the Connect observation and the queue edit accepted on release', async () => {
+    const reconcile = vi
+      .fn<NonNullable<Parameters<typeof createMemoryPlaybackSessions>[1]>>()
+      .mockImplementationOnce(async (_userId, state, _journal, commit) => {
+        const journal = queuedJournal('fixture-run', ['First'])
+        journal.current = journal.native.shift() ?? null
+        expect(await commit(state, journal)).toBe(true)
+        return 30_000
+      })
+      .mockResolvedValue(null)
+    const sessions = createMemoryPlaybackSessions(() => 1000, reconcile)
+    const user = 'fixture-user'
+    const state = savedConnect('fixture-run')
+    const started = await sessions.sync(user, input(first, { state }))
+    await vi.waitFor(async () => {
+      expect((await sessions.readDiagnostics(user)).events).toMatchObject([
+        { reason: 'device-confirmed', revision: started.revision },
+      ])
+    })
+    await sessions.release(user, {
+      clientId: first,
+      revision: started.revision,
+      state: { ...state, shuffle: true },
+    })
+    expect((await sessions.readDiagnostics(user)).events).toMatchObject([
+      { reason: 'device-confirmed', revision: started.revision },
+      {
+        reason: 'state-accepted',
+        revision: started.revision + 1,
+        shuffle: true,
+        changes: ['shuffle'],
+      },
+    ])
+    await vi.waitFor(() => expect(reconcile).toHaveBeenCalledTimes(2))
+  })
+
   it('keeps running after the browser releases the session', async () => {
     const reconcile =
       vi.fn<NonNullable<Parameters<typeof createMemoryPlaybackSessions>[1]>>()

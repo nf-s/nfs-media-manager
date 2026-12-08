@@ -82,6 +82,9 @@ const MarketTrackSchema = PlayingTrackSchema.extend({
 const StateSchema = z.object({
   device: z.object({
     id: z.string().max(200).nullable(),
+    name: z.string().max(2000).optional(),
+    type: z.string().max(100).optional(),
+    volume_percent: z.number().min(0).max(100).nullish(),
     is_active: z.boolean(),
     is_restricted: z.boolean().default(false),
   }),
@@ -289,6 +292,14 @@ export async function openSpotifyConnect(userId: string, signal?: AbortSignal) {
         : null
       return {
         deviceId: state.device.id,
+        device: {
+          name: state.device.name ?? 'Spotify',
+          type: state.device.type ?? 'unknown',
+          volume:
+            state.device.volume_percent == null
+              ? null
+              : state.device.volume_percent / 100,
+        },
         active: state.device.is_active,
         restricted: state.device.is_restricted,
         ordered: state.shuffle_state === false && state.repeat_state === 'off',

@@ -5,6 +5,15 @@ export const PLAYBACK_DIAGNOSTIC_LIMIT = 500
 
 const TimestampSchema = z.number().int().nonnegative()
 const CountSchema = z.number().int().min(0).max(1_000_000)
+const TargetSchema = z.enum(['local', 'spotify', 'sonos'])
+const DeviceTypeSchema = z.enum([
+  'phone',
+  'computer',
+  'tablet',
+  'speaker',
+  'tv',
+  'other',
+])
 
 export const PlaybackDiagnosticInputSchema = z
   .object({
@@ -23,6 +32,7 @@ export const PlaybackDiagnosticInputSchema = z
       'advance',
       'ended',
       'connect',
+      'queue-edit',
     ]),
     action: z
       .enum([
@@ -34,9 +44,20 @@ export const PlaybackDiagnosticInputSchema = z
         'play-queue',
         'play-upcoming',
         'enqueue',
+        'shuffle',
+        'remove-queue',
+        'move-queue',
+        'clear-queue',
+        'remove-upcoming',
+        'move-upcoming',
+        'queue-upcoming',
+        'expand-album',
       ])
       .optional(),
-    target: z.enum(['local', 'spotify', 'sonos']).optional(),
+    target: TargetSchema.optional(),
+    fromTarget: TargetSchema.optional(),
+    deviceType: DeviceTypeSchema.optional(),
+    fromDeviceType: DeviceTypeSchema.optional(),
     source: z
       .enum([
         'none',
@@ -56,6 +77,16 @@ export const PlaybackDiagnosticInputSchema = z
     sourceIndex: CountSchema.optional(),
     queued: CountSchema.optional(),
     upcoming: CountSchema.optional(),
+    nativeQueued: CountSchema.optional(),
+    fromIndex: CountSchema.optional(),
+    toIndex: CountSchema.optional(),
+    revision: z.number().int().nonnegative().optional(),
+    shuffle: z.boolean().optional(),
+    changes: z
+      .array(z.enum(['queue', 'upcoming', 'shuffle', 'album', 'target']))
+      .max(5)
+      .optional(),
+    trackOrigin: z.enum(['context', 'start', 'manual', 'source']).optional(),
     reason: z
       .enum([
         'manual',
@@ -97,6 +128,9 @@ export const PlaybackDiagnosticInputSchema = z
         'context-changed',
         'unknown-track',
         'queue-unconfirmed',
+        'state-accepted',
+        'device-confirmed',
+        'track-transition',
       ])
       .optional(),
     status: z.number().int().min(100).max(599).optional(),

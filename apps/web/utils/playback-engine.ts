@@ -566,6 +566,8 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
   let connectRun: string | undefined
   let expandedAlbum: SavedPlayback['expandedAlbum']
   let connectSnapshot: PlaybackSnapshot | null = null
+  // A device seen by the dock is only a candidate until the server verifies continuity.
+  let connectTarget: SavedTarget | undefined
   let retainedConnectSource: SavedSource | null = null
   let connectTransfer = false
   let source: SourceSession | null = null
@@ -718,7 +720,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
 
   function traceAttempt(
     action?: PlaybackEvent['action'],
-    context = diagnosticContext(),
+    context: Partial<PlaybackEvent> = diagnosticContext(),
   ): PlaybackTrace | undefined {
     const record = options.recordDiagnostic
     if (!record) return undefined
@@ -735,6 +737,16 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         ...details,
       })
     }
+  }
+
+  function traceQueueEdit(
+    action: NonNullable<PlaybackEvent['action']>,
+    details?: Pick<PlaybackEvent, 'fromIndex' | 'toIndex' | 'shuffle'>,
+  ) {
+    traceAttempt(action, {
+      target: diagnosticTarget(state.target),
+      source: diagnosticSource(source?.definition).source,
+    })?.('queue-edit', details)
   }
 
   /** Captures the tap before a follower waits for the driver lease. */
@@ -829,13 +841,14 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         options.serverConnect &&
         state.starting &&
         !state.startAccepted &&
-        state.target.kind === 'remote',
+        (state.target.kind === 'remote' || state.target.kind === 'local'),
       )
     )
   }
 
   function clearConnect() {
     connectRun = undefined
+    connectTarget = undefined
     expandedAlbum = undefined
     connectSnapshot = null
     retainedConnectSource = null
@@ -907,6 +920,16 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     if (kind !== 'playback_error') {
       localId = null
       waitingForDevice?.reject(error)
+    }
+    if (connectRun && state.target.kind !== 'local') {
+      trace?.('failed', {
+        target: 'local',
+        reason:
+          kind === 'authentication_error'
+            ? 'authentication-error'
+            : 'sdk-error',
+      })
+      return
     }
     fail(error)
   }
@@ -1132,26 +1155,6 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     )
   }
 
-  function connectFollowing(item: PlayableItem) {
-    const active = source
-    // A phone may accept Play but never receive a later queue append.
-    // Give Spotify the ready part of a track list in that same command.
-    if (!currentAlbum(item)) {
-      const following: PlayableItem[] = []
-      for (const next of planned().slice(0, CONNECT_BUFFER)) {
-        if (next.from === 'queue' && /~\d+$/.test(next.entry.key)) break
-        following.push(next.item)
-      }
-      return following
-    }
-    return (
-      active?.upcoming
-        .filter((next) => sameSourceAlbum(active, next))
-        .slice(0, CONNECT_BUFFER)
-        .map(({ item }) => item) ?? []
-    )
-  }
-
   function currentAlbum(item: PlayableItem) {
     const current = source?.history.at(-1)
     return (
@@ -1211,6 +1214,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         failure: null,
         announcement: `Expanded album: ${entry.item.title}`,
       })
+      traceQueueEdit('expand-album', { fromIndex: position })
       refreshDeviceQueue()
     } catch {
       if (!disposed && state.queue.some((candidate) => candidate.key === key))
@@ -1301,6 +1305,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         failure: null,
         announcement: `Expanded album: ${album.title}`,
       })
+      traceQueueEdit('expand-album')
       refreshDeviceQueue()
     } catch {
       if (stillPlaying())
@@ -2136,14 +2141,8 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
           : undefined,
       ])
       if (started !== run || disposed) return
-      const managed =
-        manage && options.serverConnect && target.kind === 'remote'
-      const following =
-        item.kind === 'album'
-          ? []
-          : managed
-            ? connectFollowing(item)
-            : followingFor(item)
+      const managed = manage && options.serverConnect
+      const following = managed ? [] : followingFor(item)
       if (session)
         session = {
           ...session,
@@ -2179,9 +2178,13 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       if (started !== run) return
       if (managed) {
         connectRun = crypto.randomUUID()
-        connectSnapshot = null
+        connectTarget = savedTarget()
+        connectSnapshot =
+          target.kind === 'local' && session?.phase === 'playing'
+            ? latest
+            : null
         retainedConnectSource = null
-        if (session) session.phase = 'playing'
+        if (session && target.kind === 'remote') session.phase = 'playing'
         set({
           startAccepted: true,
           starting: false,
@@ -2495,6 +2498,11 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
     )
     if (device) observation = { snapshot: after, target: device }
     rejoinSkippedBuffer(after, device)
+    if (connectRun && session?.phase !== 'starting') {
+      latest = after
+      publish(after)
+      return
+    }
     const before = latest
     if (
       session?.phase === 'playing' &&
@@ -2551,12 +2559,14 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       const starting = active.phase === 'starting'
       const step = stepSession(active, before, after, skippedAt)
       session = step.session
-      if (starting && session.phase === 'playing')
+      if (starting && session.phase === 'playing') {
+        if (connectRun && device?.kind === 'local') connectSnapshot = after
         trace?.('started', {
           ...diagnosticContext(),
           reason: after.paused ? 'paused' : 'observed',
           spotifyTrackId: playbackSpotifyId('track', after.trackUri),
         })
+      }
       const moved =
         step.event === 'none' || starting ? null : advanced(after, step.event)
       if (moved === 'restarted') return
@@ -3776,7 +3786,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
             ? state.snapshot
             : null,
       shuffle: state.shuffle,
-      target: savedTarget(),
+      target: connectTarget ?? savedTarget(),
       source: kept,
       listen,
       ...(connectRun ? { connectRun } : {}),
@@ -4183,7 +4193,8 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
           }
         : null
     const target = restoredTarget(restored.target)
-    connectRun = target.kind === 'remote' ? restored.connectRun : undefined
+    connectRun = target.kind === 'room' ? undefined : restored.connectRun
+    connectTarget = connectRun ? restored.target : undefined
     expandedAlbum = connectRun ? restored.expandedAlbum : undefined
     connectSnapshot = connectRun ? shown : null
     retainedConnectSource = connectRun && !active ? kept : null
@@ -4501,11 +4512,13 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       }
       if (!active) {
         set({ shuffle })
+        traceQueueEdit('shuffle', { shuffle })
         return
       }
       const length = active.definition.length
       if (length === undefined) {
         set({ shuffle })
+        traceQueueEdit('shuffle', { shuffle })
         return
       }
       if (shuffle) active.skipped.clear()
@@ -4518,6 +4531,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
           )
         : [...active.remaining].sort((a, b) => a - b)
       set({ shuffle, upcoming: [] })
+      traceQueueEdit('shuffle', { shuffle })
       if (!active.initializing) previewSource(active)
       refreshDeviceQueue()
     },
@@ -4531,6 +4545,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         queue: [...state.queue, { key: `queue-${sequence}`, item }],
         announcement: `Added to queue: ${item.title}`,
       })
+      traceQueueEdit('enqueue', { toIndex: state.queue.length - 1 })
       refreshDeviceQueue()
     },
     playFromQueue(key: string) {
@@ -4543,12 +4558,16 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       void start(entry.item, undefined, 0, true)
     },
     removeFromQueue(key: string) {
-      const entry = state.queue.find((candidate) => candidate.key === key)
+      const fromIndex = state.queue.findIndex(
+        (candidate) => candidate.key === key,
+      )
+      const entry = state.queue[fromIndex]
       if (!entry) return
       set({
         queue: state.queue.filter((candidate) => candidate !== entry),
         announcement: `Removed from queue: ${entry.item.title}`,
       })
+      traceQueueEdit('remove-queue', { fromIndex })
       refreshDeviceQueue()
     },
     moveInQueue(from: number, to: number) {
@@ -4558,11 +4577,13 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         queue: moveEntry(state.queue, from, to),
         announcement: `${entry.item.title}: position ${to + 1} of ${state.queue.length}`,
       })
+      traceQueueEdit('move-queue', { fromIndex: from, toIndex: to })
       refreshDeviceQueue()
     },
     clearQueue() {
       if (!state.queue.length) return
       set({ queue: [], announcement: 'Queue cleared' })
+      traceQueueEdit('clear-queue')
       refreshDeviceQueue()
     },
     /**
@@ -4585,9 +4606,11 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       const found = upcomingTrack(key)
       if (!found) return
       const { active, entry } = found
+      const fromIndex = active.upcoming.indexOf(entry)
       rearrangeSource(active, withdrawSource(active, entry), {
         announcement: `Removed from upcoming tracks: ${entry.item.title}`,
       })
+      traceQueueEdit('remove-upcoming', { fromIndex })
     },
     moveUpcoming(from: number, to: number) {
       const active = source
@@ -4597,6 +4620,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       rearrangeSource(active, moveEntry(active.upcoming, from, to), {
         announcement: `${entry.item.title}: position ${to + 1} of upcoming tracks`,
       })
+      traceQueueEdit('move-upcoming', { fromIndex: from, toIndex: to })
     },
     /**
      * Moves an upcoming source track into the manual queue, at `to` or at its
@@ -4608,6 +4632,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
       const found = upcomingTrack(key)
       if (!found) return
       const { active, entry } = found
+      const fromIndex = active.upcoming.indexOf(entry)
       sequence += 1
       const queue = [...state.queue]
       const at = Math.min(Math.max(0, to ?? queue.length), queue.length)
@@ -4616,6 +4641,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         queue,
         announcement: `Moved to queue: ${entry.item.title}`,
       })
+      traceQueueEdit('queue-upcoming', { fromIndex, toIndex: at })
     },
     toggle() {
       if (!canControl(state.target)) return
@@ -4801,7 +4827,22 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
         !latest.paused &&
         session &&
         (session.queuedThrough ?? 0) > session.index
-      if (!skipNative && itemEnds && startNext()) return
+      if (connectRun && target.kind === 'local' && queued) {
+        guard(player?.nextTrack())
+        schedule(FOLLOW_UP_MS)
+        return
+      }
+      if (connectRun && target.kind === 'local' && source && itemEnds) {
+        const active = source
+        const protectedTrack = active.upcoming.find((entry) =>
+          sameSourceAlbum(active, entry),
+        )
+        if (protectedTrack) {
+          consumeSource(active, protectedTrack, 'next')
+          return
+        }
+      }
+      if (!skipNative && itemEnds && startNext(Boolean(connectRun))) return
       if (!latest) return
       skippedAt = now()
       set({ failure: null })
@@ -4922,11 +4963,17 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
             await sendRemote(() =>
               onLocalDevice(id, () => api.transfer(id, playing)),
             )
-          clearConnect()
+          if (connectRun && session) {
+            connectRun = `transfer-${crypto.randomUUID()}`
+            connectTarget = undefined
+            connectSnapshot = latest
+          } else clearConnect()
           set({
             target: next,
-            connectManaged: false,
-            albumFirst: false,
+            connectManaged: Boolean(connectRun),
+            albumFirst: Boolean(
+              connectRun && session && currentAlbum(session.item),
+            ),
             volume: localVolume,
             transfer: {
               target: next,
@@ -4942,6 +4989,7 @@ export function createPlaybackEngine(options: PlaybackEngineOptions) {
             !sameDevice(from, next)
           ) {
             connectRun = `transfer-${crypto.randomUUID()}`
+            connectTarget = undefined
             connectSnapshot = latest
           }
           set({

@@ -37,7 +37,10 @@ import {
 
 /** The server's record of the account's session. */
 export type SessionApi = {
-  sync(input: PlaybackSyncInput): Promise<PlaybackSyncResult>
+  sync(
+    input: PlaybackSyncInput,
+    keepalive?: boolean,
+  ): Promise<PlaybackSyncResult>
   leaveConnect(run: string): Promise<void>
   /** Sent as the page closes; nothing waits for its answer. */
   release(input: PlaybackReleaseInput): void
@@ -69,8 +72,12 @@ const QUIET_MS = 8_000
 const SAVE_DELAY_MS = 400
 /** While something plays, its position is saved at least this often. */
 const POSITION_EVERY_MS = 10_000
-/** A request sent as the page closes may not be larger than this. */
+/** Keepalive bodies are bounded, leaving room for the diagnostic flush. */
 const CLOSING_BYTES = 60_000
+
+function fitsKeepalive(body: string) {
+  return new TextEncoder().encode(body).byteLength <= CLOSING_BYTES
+}
 
 const LegacySessionErrorSchema = z.object({
   statusCode: z.literal(422),
@@ -88,24 +95,27 @@ const LegacySessionErrorSchema = z.object({
 
 export function createSessionApi(apiBaseUrl: string): SessionApi {
   let legacyServer = false
-  const send = (input: PlaybackSyncInput) =>
-    fetchApiData(
+  const send = (input: PlaybackSyncInput, keepalive: boolean) => {
+    const body = JSON.stringify(input)
+    return fetchApiData(
       apiBaseUrl,
       '/api/v1/playback/session',
       PlaybackSyncResultSchema,
       {
         method: 'POST',
         signal: AbortSignal.timeout(PLAYBACK_LEASE_MS),
-        body: JSON.stringify(input),
+        body,
+        keepalive: keepalive && fitsKeepalive(body),
         errorData: { status: 422, schema: LegacySessionErrorSchema.shape.data },
       },
     )
+  }
   return {
-    async sync(input) {
+    async sync(input, keepalive = false) {
       const validated = PlaybackSyncInputSchema.parse(input)
       if (!legacyServer) {
         try {
-          return await send(validated)
+          return await send(validated, keepalive)
         } catch (error) {
           // Older APIs reject the new fields before changing any state.
           if (
@@ -116,13 +126,10 @@ export function createSessionApi(apiBaseUrl: string): SessionApi {
         }
       }
       const { clientId, clientName, revision, claim, state } = validated
-      const result = await send({
-        clientId,
-        clientName,
-        revision,
-        claim,
-        state,
-      })
+      const result = await send(
+        { clientId, clientName, revision, claim, state },
+        keepalive,
+      )
       legacyServer = result.sonosManaged === undefined
       return legacyServer ? result : { ...result, sonosManaged: false }
     },
@@ -138,7 +145,7 @@ export function createSessionApi(apiBaseUrl: string): SessionApi {
           keepalive: true,
           // A closing page cannot send a large body; the lease is given up
           // either way and the state saved last stays.
-          body: full.length <= CLOSING_BYTES ? full : JSON.stringify(lease),
+          body: fitsKeepalive(full) ? full : JSON.stringify(lease),
         },
       ).catch(() => undefined)
     },
@@ -159,6 +166,21 @@ export function createSessionApi(apiBaseUrl: string): SessionApi {
   }
 }
 
+type SentSave = {
+  state: SavedPlayback | null
+  key: string
+  revision: number
+}
+
+function acceptedSave(result: PlaybackSyncResult, sent: SentSave | null) {
+  return sent &&
+    result.role === 'driver' &&
+    !result.changed &&
+    result.revision === sent.revision + 1
+    ? sent
+    : null
+}
+
 /**
  * What decides whether a state has to be saved again. The playing position
  * moves all the time, so only the track and whether it is paused count.
@@ -175,6 +197,10 @@ function savedKey(state: SavedPlayback | null) {
       shuffle,
       source,
       expandedAlbum,
+      browserObserved:
+        state.target.kind === 'spotify' &&
+        state.target.browser !== null &&
+        state.snapshot !== null,
     })
   }
   const shown = state.snapshot
@@ -351,7 +377,11 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
   let syncUnavailable = false
   /** Whether this page last ran its queue without an answer from the server. */
   let alone = false
-  let busy: Promise<void> | null = null
+  let busy: {
+    response: Promise<PlaybackSyncResult>
+    done: Promise<void>
+    sent: SentSave | null
+  } | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
   /** Whether the pending exchange was timed for something playing. */
   let paced = false
@@ -370,7 +400,7 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
       (() => Promise.reject(new Error('Sonos rooms unavailable'))),
     () => {
       // A menu can open, or a room read finish, during another exchange.
-      void Promise.resolve(busy).then(() => {
+      void Promise.resolve(busy?.done).then(() => {
         if (!disposed && !closed) void exchange()
       })
     },
@@ -516,6 +546,10 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
     return key !== savedAs || due ? { state, key } : null
   }
 
+  function hasConnectPlan() {
+    return Boolean(engine.getConnectRun() || stored?.connectRun)
+  }
+
   /**
    * `command` is set when the session was claimed to run a command here: its
    * device is then followed as the previous driver left it. Otherwise the
@@ -524,7 +558,7 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
    */
   async function apply(
     result: PlaybackSyncResult,
-    sent: { state: SavedPlayback | null; key: string; revision: number } | null,
+    sent: SentSave | null,
     command: boolean,
     requestedAt: number,
     observationKey: string | undefined,
@@ -552,15 +586,11 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
       mirrored = undefined
       if (observationKey !== undefined) observationSent = observationKey
     }
-    if (
-      sent &&
-      result.role === 'driver' &&
-      !result.changed &&
-      result.revision === sent.revision + 1
-    ) {
-      stored = sent.state
+    const accepted = acceptedSave(result, sent)
+    if (accepted) {
+      stored = accepted.state
       storedAt = now()
-      savedAs = sent.key
+      savedAs = accepted.key
       savedAt = now()
     }
     // A Spotify start already in flight must finish before a newer server
@@ -575,11 +605,16 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
       const draft = engine.saved()
       const connect =
         previous?.connectRun || stored?.connectRun || draft?.connectRun
+      // A changed reply at the submitted revision rejected a retired run.
+      const retired =
+        sent?.state?.connectRun &&
+        sent.revision === result.revision &&
+        sent.state.connectRun === draft?.connectRun
       savedAs = connect ? savedKey(stored) : undefined
       if (keep && !connect) saveSoon()
       else if (role === 'driver') {
         const desired =
-          connect && !leavingConnect
+          connect && !leavingConnect && !retired
             ? rebaseConnectState(previous, draft, stored)
             : stored
         if (desired) await engine.restore(desired, { claimed: command })
@@ -646,7 +681,7 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
   function exchange(claim = false, command = false): Promise<void> {
     if (disposed || closed) return Promise.resolve()
     if (busy)
-      return busy.then(() =>
+      return busy.done.then(() =>
         claim && (role !== 'driver' || !hasSonosLease)
           ? exchange(true, command)
           : undefined,
@@ -670,8 +705,8 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
             },
           }
         : observation
-    const exchanged = api
-      .sync({
+    const response = api.sync(
+      {
         clientId,
         clientName,
         revision,
@@ -680,7 +715,10 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
         sonosObservation: report,
         ...rooms.input(),
         ...(sending ? { state: sending.state } : {}),
-      })
+      },
+      Boolean(sending && (hasConnectPlan() || !visible())),
+    )
+    const done = response
       .then(
         (result) =>
           version === generation
@@ -692,10 +730,14 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
         if (version === generation) {
           busy = null
           plan()
+          // Queue changes that arrived during this exchange have to survive
+          // a hidden page's suspended timers, including after a stale reply.
+          if (!syncUnavailable && (hasConnectPlan() || !visible()) && unsaved())
+            void exchange()
         }
       })
-    busy = exchanged
-    return exchanged
+    busy = { response, done, sent }
+    return done
   }
 
   function playing() {
@@ -730,25 +772,25 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
 
   function saveSoon() {
     if (role !== 'driver' || disposed || closed) return
-    const connect = shown.connectManaged || stored?.connectRun
-    if (saveTimer) {
-      if (!connect) return
-      clearTimeout(saveTimer)
+    if (hasConnectPlan() && unsaved()) {
+      if (saveTimer) clearTimeout(saveTimer)
+      saveTimer = null
+      // Dispatch from the edit itself. Android can pause timers on lock.
+      if (!busy) void exchange()
+      return
     }
-    saveTimer = setTimeout(
-      () => {
-        saveTimer = null
-        if (
-          unsaved() ||
-          (hasSonosLease &&
-            JSON.stringify(sonosObservation()) !== observationSent)
-        ) {
-          if (busy) void busy.then(saveSoon)
-          else void exchange()
-        }
-      },
-      connect ? 0 : SAVE_DELAY_MS,
-    )
+    if (saveTimer) return
+    saveTimer = setTimeout(() => {
+      saveTimer = null
+      if (
+        unsaved() ||
+        (hasSonosLease &&
+          JSON.stringify(sonosObservation()) !== observationSent)
+      ) {
+        if (busy) void busy.done.then(saveSoon)
+        else void exchange()
+      }
+    }, SAVE_DELAY_MS)
   }
 
   const unsubscribe = engine.subscribe(() => {
@@ -817,6 +859,12 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
       closed = false
       void exchange()
     },
+    /** Sends a pending save before a hidden page's timers are suspended. */
+    hide() {
+      if (disposed || closed) return
+      plan()
+      if (unsaved()) void exchange()
+    },
     /**
      * The page is closing: another page can take the session over at once.
      * Returns whether this page was running the queue.
@@ -824,22 +872,49 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
     close() {
       if (closed) return false
       closed = true
-      generation += 1
+      const version = ++generation
+      const inFlight = busy
       busy = null
       stopSonos()
       rooms.unavailable()
       if (role !== 'driver') return false
-      const state = engine.saved()
-      const managed = state?.connectRun || stored?.connectRun
-      api.release({
-        clientId,
-        revision,
-        ...(!leavingConnect &&
-        !engine.connectStarting() &&
-        (!managed || savedKey(state) !== savedAs)
-          ? { state }
-          : {}),
-      })
+      const draft = engine.saved()
+      const canSave = !leavingConnect && !engine.connectStarting()
+      const managed = draft?.connectRun || stored?.connectRun
+      const before = stored
+      const baseRevision = revision
+      const release = (at: number, state: SavedPlayback | null | undefined) => {
+        if (closed && version === generation)
+          api.release({ clientId, revision: at, state })
+      }
+      const last =
+        canSave && (!managed || savedKey(draft) !== savedAs) ? draft : undefined
+      if (!managed || !inFlight) release(baseRevision, last)
+      else {
+        // Let an outstanding save finish before giving up the lease. Its
+        // reply may carry a new revision or server-side playback progress.
+        void inFlight.response.then(
+          (result) => {
+            if (result.role !== 'driver') return
+            const accepted = acceptedSave(result, inFlight.sent)
+            const known = result.changed
+              ? result.state
+              : accepted
+                ? accepted.state
+                : before
+            const latest = result.changed
+              ? rebaseConnectState(before, draft, known)
+              : draft
+            release(
+              result.revision,
+              canSave && savedKey(latest) !== savedKey(known)
+                ? latest
+                : undefined,
+            )
+          },
+          () => release(baseRevision, last),
+        )
+      }
       return true
     },
     dispose() {
@@ -891,7 +966,7 @@ export function createPlaybackSync(options: PlaybackSyncOptions) {
       let retiredKnown = false
       try {
         // A save already dispatched can finish before the server retires this run.
-        await busy
+        await busy?.done
         if (
           known &&
           known !== run &&

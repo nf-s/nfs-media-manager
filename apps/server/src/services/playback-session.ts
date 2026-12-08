@@ -59,22 +59,35 @@ export const EMPTY_PLAYBACK_SESSION: PlaybackSessionRecord = {
 }
 
 export function connectRun(state: SavedPlayback | null): string | undefined {
-  return state?.target.kind === 'spotify' &&
-    state.target.browser === null &&
-    state.target.device
+  return state?.target.kind === 'spotify' && state.target.device
     ? state.connectRun
     : undefined
 }
 
-export function hasNewAlbumExpansion(
+export function hasConnectPlanChange(
   before: SavedPlayback | null,
   after: SavedPlayback | null,
 ) {
-  const previous = before?.expandedAlbum
-  const next = after?.expandedAlbum
+  if (!before || !after) return before !== after
+  const upcoming = before.source?.upcoming ?? []
+  const next = after.source?.upcoming ?? []
   return (
-    next !== undefined &&
-    (next.key !== previous?.key || next.uri !== previous?.uri)
+    before.shuffle !== after.shuffle ||
+    before.expandedAlbum?.key !== after.expandedAlbum?.key ||
+    before.expandedAlbum?.uri !== after.expandedAlbum?.uri ||
+    before.queue.length !== after.queue.length ||
+    before.queue.some(
+      (entry, i) =>
+        entry.key !== after.queue[i]?.key ||
+        entry.item.uri !== after.queue[i]?.item.uri,
+    ) ||
+    upcoming.length !== next.length ||
+    upcoming.some(
+      (track, i) =>
+        track.index !== next[i]?.index ||
+        track.position !== next[i]?.position ||
+        track.item.uri !== next[i]?.item.uri,
+    )
   )
 }
 

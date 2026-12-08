@@ -20,10 +20,14 @@ import {
   updatePlaybackDiagnostics,
 } from '@/services/playback-diagnostics'
 import {
+  acceptedPlaybackDiagnostic,
+  observedConnectDiagnostics,
+} from '@/services/playback-session-diagnostics'
+import {
   canDispatchSonos,
   connectRun,
   EMPTY_PLAYBACK_SESSION,
-  hasNewAlbumExpansion,
+  hasConnectPlanChange,
   leaveConnectPlayback,
   PlaybackDriverSchema,
   PlaybackSessionSonosSchema,
@@ -276,6 +280,7 @@ export class PlaybackSessionStore extends DurableObject<CloudflareBindings> {
     journal: ConnectJournal,
     signal: AbortSignal,
   ) {
+    let observed = journal
     const commit = (
       saved: SavedPlayback,
       journal: ConnectJournal,
@@ -308,10 +313,18 @@ export class PlaybackSessionStore extends DurableObject<CloudflareBindings> {
         if (!committed) return false
         this.record = next
         revision = next.revision
+        const at = Date.now()
+        const events = observedConnectDiagnostics(
+          previous,
+          next,
+          observed,
+          journal,
+          at,
+        )
+        observed = journal
         if (left && connectRun(saved) !== connect.run)
-          await this.updateDiagnostics([
-            connectLeftDiagnostic(left, Date.now()),
-          ])
+          events.push(connectLeftDiagnostic(left, at))
+        this.recordDiagnosticsLater(events)
         return true
       })
     let delay: number | null = CONNECT_QUEUE_RETRY_MS
@@ -337,6 +350,17 @@ export class PlaybackSessionStore extends DurableObject<CloudflareBindings> {
         await this.scheduleAlarm(tx)
       })
     })
+  }
+
+  private recordDiagnosticsLater(events: PlaybackDiagnosticInput[]) {
+    if (!events.length) return
+    // Start the diagnostic transaction after the state commit has returned.
+    // Its storage writes must stay off the queue's response path.
+    this.ctx.waitUntil(
+      new Promise<void>((resolve) => setTimeout(resolve, 0))
+        .then(() => this.updateDiagnostics(events))
+        .catch(() => undefined),
+    )
   }
 
   private updateDiagnostics(
@@ -462,6 +486,14 @@ export class PlaybackSessionStore extends DurableObject<CloudflareBindings> {
         })
       if (changed) this.connectWorker.invalidate()
       this.record = next.stored
+      if (changed) {
+        const diagnostic = acceptedPlaybackDiagnostic(
+          previous,
+          next.stored,
+          Date.now(),
+        )
+        if (diagnostic) this.recordDiagnosticsLater([diagnostic])
+      }
       return next.result
     })
   }
@@ -480,7 +512,7 @@ export class PlaybackSessionStore extends DurableObject<CloudflareBindings> {
     if (connect && connect.run === after) {
       if (
         connect.dueAt !== null &&
-        !hasNewAlbumExpansion(previous.state, next.state)
+        !hasConnectPlanChange(previous.state, next.state)
       )
         return
       await this.writeConnect(tx, { ...connect, dueAt: Date.now() })

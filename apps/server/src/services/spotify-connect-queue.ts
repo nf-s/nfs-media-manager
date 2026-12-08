@@ -82,8 +82,6 @@ export const ConnectJournalSchema = z.object({
     })
     .nullable(),
   protectedSourceIndex: z.number().int().nonnegative().nullable(),
-  editingAlbumKey: z.string().max(100).nullable().default(null),
-  filling: z.boolean(),
 })
 export type ConnectJournal = z.infer<typeof ConnectJournalSchema>
 
@@ -102,14 +100,11 @@ export function emptyConnectJournal(): ConnectJournal {
     pending: null,
     album: null,
     protectedSourceIndex: null,
-    editingAlbumKey: null,
-    filling: true,
   }
 }
 
-const BUFFER = 10
-const REFILL_AT = 5
-const ALBUM_APPEND_WINDOW_MS = 15_000
+const SOURCE_REFILL_AT = 10
+const APPEND_WINDOW_MS = 15_000
 const START_GRACE_MS = 12_000
 const QUEUE_READBACK_MS = 30_000
 const DEVICE_MISSING_MS = 90_000
@@ -428,9 +423,25 @@ async function initialize(
     0,
     (session.queuedThrough ?? session.index) - session.index,
   )
+  // A one-track Play has no remaining context to mark the boundary before
+  // Spotify's automatic continuation. Remember only the original tail. A
+  // later insertion or reorder must still fail the normal queue comparison.
+  let autoplay = journal.autoplay
+  if (
+    !following.length &&
+    !snapshot.contextUri &&
+    !snapshot.paused &&
+    !journal.run?.startsWith('transfer-') &&
+    sameCurrent(snapshot, current)
+  ) {
+    const queue = await api.queue()
+    if (queue.current && sameTrack(queue.current, current))
+      autoplay = readQueueOrder(queue.upcoming, [], true, []) ?? []
+  }
   return {
     ...journal,
     current,
+    autoplay,
     native: following.slice(0, nativeCount),
     context: following.slice(nativeCount),
     checkingBatch: nativeCount === 0 && following.length > 0,
@@ -442,7 +453,7 @@ async function initialize(
 function readQueueOrder(
   observed: ConnectQueueTrack[],
   expected: Occurrence[],
-  remainingContext: number,
+  contextConfirmed: boolean,
   rememberedAutoplay: ConnectQueueTrack[],
 ) {
   const owned = observed.slice(0, expected.length)
@@ -459,7 +470,7 @@ function readQueueOrder(
   // Spotify puts explicit native queue entries before context playback. Rows
   // seen beyond the complete, ordered context are the automatic continuation.
   if (
-    remainingContext > 0 &&
+    contextConfirmed &&
     after.every(
       ({ uri, linkedFromUri }) =>
         ConnectTrackUriSchema.safeParse(uri).success &&
@@ -494,7 +505,7 @@ function locate(
     const autoplay = readQueueOrder(
       queue.upcoming,
       path.slice(index + 1),
-      context.length,
+      context.length > 0,
       journal.autoplay,
     )
     return autoplay ? [{ occurrence, index, context, autoplay }] : []
@@ -584,10 +595,6 @@ function expandedPart(key: string, albumKey: string): number | null {
   return /^\d{1,4}$/.test(part) ? Number(part) : null
 }
 
-function expandedAlbumKey(key: string) {
-  return /^(.+)~\d{1,4}$/.exec(key)?.[1] ?? null
-}
-
 /** Release the active group while retaining any tracks Spotify already owns. */
 function releaseAlbum(saved: SavedPlayback, journal: ConnectJournal) {
   const expansion = saved.expandedAlbum
@@ -653,7 +660,6 @@ function releaseAlbum(saved: SavedPlayback, journal: ConnectJournal) {
         ? { ...journal.pending, occurrence: remap(journal.pending.occurrence) }
         : null,
       protectedSourceIndex: null,
-      editingAlbumKey: expansionKey,
     },
   }
 }
@@ -873,7 +879,7 @@ function pollDelay(snapshot: PlaybackSnapshot, journal: ConnectJournal) {
   if (snapshot.paused) return PAUSED_CHECK_MS
   const remaining = remainingTime(snapshot)
   const limit =
-    journal.context.length <= 1 && journal.native.length <= REFILL_AT
+    journal.context.length <= 1 && journal.native.length <= 1
       ? 7_000
       : PLAYING_CHECK_MS
   return Math.min(limit, Math.max(NEXT_CHECK_MS, remaining - 3_000))
@@ -883,19 +889,38 @@ function remainingTime(snapshot: PlaybackSnapshot) {
   return snapshot.durationMs - snapshot.positionMs - (Date.now() - snapshot.at)
 }
 
-function holdingAlbum(saved: SavedPlayback, journal: ConnectJournal) {
-  const editing = journal.editingAlbumKey
-  return (
-    (journal.contextExpanded && journal.context.length > 0) ||
-    (editing !== null &&
-      saved.queue.some(({ key }) => expandedPart(key, editing) !== null)) ||
-    [journal.current, ...journal.native].some(
-      (row) =>
-        row &&
-        ((row.part !== undefined && row.origin.kind !== 'context') ||
-          (row.origin.kind === 'manual' &&
-            expandedAlbumKey(row.origin.key) !== null)),
-    )
+/** Verify continuity across a device change, including a track boundary. */
+function continuesPlayback(
+  before: PlaybackSnapshot | null,
+  after: PlaybackSnapshot,
+  journal: ConnectJournal,
+) {
+  if (
+    !before ||
+    before.paused ||
+    after.paused ||
+    before.contextUri !== after.contextUri
+  )
+    return false
+  const from = snapshotTrack(before)
+  const to = snapshotTrack(after)
+  const elapsed = after.at - before.at
+  if (!from || !to || elapsed < 0 || elapsed > DEVICE_MISSING_MS) return false
+  const expected = before.positionMs + elapsed
+  if (reportsMatch(from, to) && Math.abs(after.positionMs - expected) <= 5_000)
+    return true
+  // A switch can straddle the end of a track, even before an accepted
+  // append is read back. locate() still has to verify the playback order.
+  const next =
+    journal.native[0] ??
+    (journal.pending?.accepted
+      ? journal.pending.occurrence
+      : journal.context[0])
+  return Boolean(
+    next &&
+    before.durationMs > 0 &&
+    sameCurrent(after, next) &&
+    Math.abs(after.positionMs - (expected - before.durationMs)) <= 5_000,
   )
 }
 
@@ -912,11 +937,10 @@ export async function runConnectQueue(
     !initial.connectRun ||
     !initial.session ||
     target.kind !== 'spotify' ||
-    !target.device ||
-    target.browser !== null
+    !target.device
   )
     return null
-  const deviceId = target.device.id
+  let deviceId = target.device.id
   let saved = initial
   let journal = initialJournal
   if (journal.run !== saved.connectRun)
@@ -971,15 +995,32 @@ export async function runConnectQueue(
         ? PAUSED_CHECK_MS
         : null
     }
-    if (state.deviceId !== deviceId) return waitingForStart('other-device')
     if (!state.snapshot) return waitingForStart('no-track')
     const snapshot = state.snapshot
     if (state.restricted) return leave('restricted')
     if (!state.ordered) return leave('unsupported')
+    if (state.deviceId !== deviceId) {
+      if (
+        !state.deviceId ||
+        !continuesPlayback(saved.snapshot, snapshot, journal)
+      )
+        return waitingForStart('other-device')
+      deviceId = state.deviceId
+      saved = {
+        ...saved,
+        target: {
+          kind: 'spotify',
+          browser: null,
+          device: { ...state.device, id: deviceId },
+        },
+      }
+    }
     if (!journal.current) {
       const initialized = await initialize(api, saved, journal, snapshot)
       if (typeof initialized === 'string') return waitingForStart(initialized)
-      return (await save(saved, initialized)) ? NEXT_CHECK_MS : null
+      return (await save({ ...saved, snapshot }, initialized))
+        ? NEXT_CHECK_MS
+        : null
     }
 
     if (
@@ -1045,7 +1086,7 @@ export async function runConnectQueue(
         queue.upcoming.length === 0
       ) {
         const since = journal.emptyBatchAt ?? Date.now()
-        const urgent = remainingTime(snapshot) <= ALBUM_APPEND_WINDOW_MS
+        const urgent = remainingTime(snapshot) <= APPEND_WINDOW_MS
         const missing =
           journal.emptyBatchAt !== undefined &&
           (urgent || Date.now() - since >= START_GRACE_MS)
@@ -1171,22 +1212,12 @@ export async function runConnectQueue(
       (journal.context.length > 0 && !journal.contextExpanded)
     )
       return pollDelay(snapshot, journal)
-    const albumWindow = holdingAlbum(saved, journal)
-    if (
-      journal.native.length >= (albumWindow ? 1 : BUFFER) ||
-      (!journal.filling && journal.native.length > REFILL_AT)
-    ) {
-      if (
-        journal.filling &&
-        !(await save(saved, { ...journal, filling: false }))
-      )
-        return null
-      return pollDelay(snapshot, journal)
-    }
+    // An accepted append cannot be moved. Keep the rest editable on the server.
+    if (journal.native.length > 0) return pollDelay(snapshot, journal)
 
     const needSource =
       saved.source &&
-      saved.source.upcoming.length <= BUFFER &&
+      saved.source.upcoming.length <= SOURCE_REFILL_AT &&
       (journal.protectedSourceIndex !== null ||
         saved.queue.length === 0 ||
         !nextOrigin(saved, journal))
@@ -1200,12 +1231,6 @@ export async function runConnectQueue(
     }
     const next = nextOrigin(saved, journal)
     if (!next) return pollDelay(snapshot, journal)
-    const nextExpandedKey =
-      next.origin.kind === 'manual' ? expandedAlbumKey(next.origin.key) : null
-    const editableAlbum =
-      albumWindow || next.item.kind === 'album' || nextExpandedKey !== null
-    if (editableAlbum && journal.native.length > 0)
-      return pollDelay(snapshot, journal)
     if (
       journal.context.length > 0 &&
       (next.origin.kind === 'source' ||
@@ -1254,24 +1279,17 @@ export async function runConnectQueue(
       return leave('unavailable')
     const remaining = remainingTime(snapshot)
     if (remaining < NEXT_CHECK_MS) return NEXT_CHECK_MS
-    if (editableAlbum) {
-      if (remaining > ALBUM_APPEND_WINDOW_MS)
-        return Math.max(
-          NEXT_CHECK_MS,
-          Math.min(
-            pollDelay(snapshot, journal),
-            remaining - ALBUM_APPEND_WINDOW_MS,
-          ),
-        )
-    }
+    if (remaining > APPEND_WINDOW_MS)
+      return Math.max(
+        NEXT_CHECK_MS,
+        Math.min(pollDelay(snapshot, journal), remaining - APPEND_WINDOW_MS),
+      )
 
     const pending = { occurrence, at: Date.now(), accepted: false }
     if (
       !(await save(saved, {
         ...journal,
         pending,
-        editingAlbumKey: nextExpandedKey ?? journal.editingAlbumKey,
-        filling: true,
       }))
     )
       return null
