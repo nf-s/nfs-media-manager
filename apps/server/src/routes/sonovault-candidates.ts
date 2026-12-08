@@ -208,13 +208,16 @@ app.openapi(
     },
   }),
   async (c) => {
-    requireOwnerUser(c)
+    const userId = requireOwnerUser(c).id
     return generateJsonResponse(
       c,
-      await rejectSonovaultTrackCandidate({
-        trackId: c.req.valid('param').trackId,
-        sonovaultTrackId: c.req.valid('json').sonovaultTrackId,
-      }),
+      await rejectSonovaultTrackCandidate(
+        {
+          trackId: c.req.valid('param').trackId,
+          sonovaultTrackId: c.req.valid('json').sonovaultTrackId,
+        },
+        userId,
+      ),
       200,
     )
   },

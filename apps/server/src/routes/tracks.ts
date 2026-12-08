@@ -182,7 +182,11 @@ app.openapi(
   async (c) =>
     generateJsonResponse(
       c,
-      await saveSimilarTrackMatch(c.req.valid('param').id, c.req.valid('json')),
+      await saveSimilarTrackMatch(
+        c.req.valid('param').id,
+        c.req.valid('json'),
+        requireOwnerUser(c).id,
+      ),
       200,
     ),
 )
@@ -204,7 +208,11 @@ app.openapi(
   async (c) =>
     generateJsonResponse(
       c,
-      await undoSimilarTrackMatch(c.req.valid('param').id, c.req.valid('json')),
+      await undoSimilarTrackMatch(
+        c.req.valid('param').id,
+        c.req.valid('json'),
+        requireOwnerUser(c).id,
+      ),
       200,
     ),
 )
@@ -753,7 +761,11 @@ app
     async (c) =>
       generateJsonResponse(
         c,
-        await matchScrobbleTrack(c.req.valid('param').id, c.req.valid('json')),
+        await matchScrobbleTrack(
+          c.req.valid('param').id,
+          c.req.valid('json'),
+          requireOwnerUser(c).id,
+        ),
         200,
       ),
   )
@@ -794,6 +806,7 @@ app
         await removeScrobbleTrackMatch(
           c.req.valid('param').id,
           c.req.valid('json'),
+          requireOwnerUser(c).id,
         ),
         200,
       ),
@@ -835,9 +848,12 @@ app
     async (c) =>
       generateJsonResponse(
         c,
-        await mergeLastfmTrack(c.req.valid('param').id, c.req.valid('json'), {
-          interactive: c.req.valid('query').interactive === 'true',
-        }),
+        await mergeLastfmTrack(
+          c.req.valid('param').id,
+          c.req.valid('json'),
+          { interactive: c.req.valid('query').interactive === 'true' },
+          requireOwnerUser(c).id,
+        ),
         200,
       ),
   )

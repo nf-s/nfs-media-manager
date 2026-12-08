@@ -67,7 +67,11 @@ export const trackSeparations: OpenAPIHono<AppEnv> = createOpenAPIApp().openapi(
     },
   }),
   async (c) =>
-    generateJsonResponse(c, await keepTracksSeparate(c.req.valid('json')), 200),
+    generateJsonResponse(
+      c,
+      await keepTracksSeparate(c.req.valid('json'), requireOwnerUser(c).id),
+      200,
+    ),
 )
 
 /** Mounted at `/tracks`, before the tracks routes. */

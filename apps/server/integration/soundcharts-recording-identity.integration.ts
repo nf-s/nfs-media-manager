@@ -415,6 +415,12 @@ it('keeps a manually confirmed Spotify choice reversible across refreshed snapsh
   expect(shadow).toMatchObject({ inLibrary: false, spotifyTrackId: null })
   const owned = await ownedTrack()
   const userId = 'fixture-playlist-owner'
+  // The decision the acceptance records names the user who made it.
+  await fixture.insert(schema.user).values({
+    id: userId,
+    name: 'Fixture Owner',
+    email: 'owner@example.test',
+  })
   const candidate = {
     spotifyTrackId: owned.spotifyTrackId,
     title: 'Synthetic studio recording',

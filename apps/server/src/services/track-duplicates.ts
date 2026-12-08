@@ -32,6 +32,7 @@ import {
   readChangeRecords,
   recordChange,
 } from './library-changes'
+import { mediaItemSubjects, recordMatchDecision } from './match-decisions'
 import { existingTrackIds } from './track-archive'
 import {
   lockTrackDuplicates,
@@ -414,9 +415,10 @@ export async function checkTrackDuplicateRecording({
  * Stores that the given tracks are different, as a change History lists and
  * Undo removes. Their group is no longer suggested.
  */
-export async function keepTracksSeparate({
-  trackIds,
-}: TrackSeparationRequest): Promise<LibraryChange> {
+export async function keepTracksSeparate(
+  { trackIds }: TrackSeparationRequest,
+  userId: string | null = null,
+): Promise<LibraryChange> {
   return db.transaction(async (tx) => {
     await lockLibraryTrackWrites(tx)
     const present = await existingTrackIds(tx, trackIds)
@@ -434,6 +436,7 @@ export async function keepTracksSeparate({
         record,
       ]),
     )
+    const subjects = await mediaItemSubjects(tx, trackIds)
     const id = nanoid()
     await recordChange(
       tx,
@@ -451,6 +454,20 @@ export async function keepTracksSeparate({
     )
     await storeKeptSeparate(tx, 'track', trackIds, id)
     await refreshTrackDuplicates(tx, { trackIds })
+    for (const trackId of trackIds) {
+      const subject = subjects.get(trackId)
+      if (subject)
+        await recordMatchDecision(tx, {
+          subject,
+          provider: 'library',
+          step: 'track-duplicates',
+          action: 'reject-match',
+          chosen: null,
+          origin: 'stored-candidates',
+          details: { libraryChangeId: id, trackIds },
+          userId,
+        })
+    }
     return getLibraryChange(id, tx)
   })
 }

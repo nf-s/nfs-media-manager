@@ -16,7 +16,11 @@ import {
   validationErrorResponse,
 } from '@/lib/openapi'
 import { generateJsonResponse } from '@/lib/response'
-import { authMiddleware, mutationOriginMiddleware } from '@/middlewares/auth'
+import {
+  authMiddleware,
+  mutationOriginMiddleware,
+  requireOwnerUser,
+} from '@/middlewares/auth'
 import {
   mergeAlbums,
   moveAlbumName,
@@ -88,7 +92,11 @@ export const albumMerges: OpenAPIHono<AppEnv> = createOpenAPIApp()
       },
     }),
     async (c) =>
-      generateJsonResponse(c, await mergeAlbums(c.req.valid('json')), 200),
+      generateJsonResponse(
+        c,
+        await mergeAlbums(c.req.valid('json'), requireOwnerUser(c).id),
+        200,
+      ),
   )
   .openapi(
     createRoute({
@@ -117,7 +125,7 @@ export const albumMerges: OpenAPIHono<AppEnv> = createOpenAPIApp()
     async (c) =>
       generateJsonResponse(
         c,
-        await separateAlbumEdition(c.req.valid('json')),
+        await separateAlbumEdition(c.req.valid('json'), requireOwnerUser(c).id),
         200,
       ),
   )
@@ -178,5 +186,9 @@ export const albumNames: OpenAPIHono<AppEnv> = createOpenAPIApp()
       },
     }),
     async (c) =>
-      generateJsonResponse(c, await moveAlbumName(c.req.valid('json')), 200),
+      generateJsonResponse(
+        c,
+        await moveAlbumName(c.req.valid('json'), requireOwnerUser(c).id),
+        200,
+      ),
   )

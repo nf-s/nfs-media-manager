@@ -219,12 +219,18 @@ const mockFetch = vi.fn<typeof fetch>(async () => {
   throw new Error('Unexpected provider request')
 })
 let created = false
+const owner = 'fixture-owner'
+const readDecisions = () => fixture.select().from(schema.matchDecision)
+
 beforeAll(async () => {
   vi.stubGlobal('fetch', mockFetch)
   await admin.connect()
   await admin.query('create database ' + database)
   created = true
   await migrate(fixture, { migrationsFolder: './drizzle' })
+  await fixture
+    .insert(schema.user)
+    .values({ id: owner, name: 'Fixture Owner', email: 'owner@example.test' })
 })
 afterAll(async () => {
   await pool.end()
@@ -234,6 +240,7 @@ afterAll(async () => {
 })
 
 beforeEach(async () => {
+  await fixture.delete(schema.matchDecision)
   await fixture.delete(schema.catalogObservation)
   await fixture.delete(schema.catalogNativeAddition)
   await fixture.delete(schema.libraryChange)
@@ -1288,9 +1295,26 @@ it('merges, undoes and makes the merge again', async () => {
   const artistsBefore = await artistRows()
   expect((await browseIds()).ids).toEqual([keptId, spellingId].sort())
 
-  const merged = await mergeArtists({
-    artistIds: [spellingId, keptId],
-    reviewed: false,
+  const merged = await mergeArtists(
+    { artistIds: [spellingId, keptId], reviewed: false },
+    owner,
+  )
+  const [mergeDecision, ...otherDecisions] = await readDecisions()
+  expect(otherDecisions).toEqual([])
+  expect(mergeDecision).toMatchObject({
+    subjectKind: 'artist',
+    subjectId: spellingId,
+    subjectIdentity: { title: SPELLING, credits: [], year: null },
+    provider: 'library',
+    step: 'artist-merge',
+    action: 'choose-candidate',
+    origin: 'unspecified',
+    chosenReferenceType: 'library-artist',
+    chosenExternalId: keptId,
+    chosenIdentity: { title: KEPT, credits: [], year: null },
+    decidedByUserId: owner,
+    details: { libraryChangeId: merged.id },
+    supersededById: null,
   })
   expect(merged).toMatchObject({
     kind: 'artist',
@@ -1326,11 +1350,39 @@ it('merges, undoes and makes the merge again', async () => {
     merged.id,
   ])
 
-  const undone = await undoLibraryChange(merged.id)
+  const undone = await undoLibraryChange(merged.id, undefined, {
+    userId: owner,
+  })
   expect(undone).toMatchObject({ canUndo: false, canRedo: true })
   expect(await credits()).toEqual(before)
   expect(await artistRows()).toEqual(artistsBefore)
   expect((await browseIds()).ids).toEqual([keptId, spellingId].sort())
+  const undoDecision = (await readDecisions()).find(
+    ({ action }) => action === 'undo',
+  )
+  expect(undoDecision).toMatchObject({
+    subjectKind: 'artist',
+    subjectId: keptId,
+    subjectIdentity: { title: KEPT, credits: [], year: null },
+    provider: 'library',
+    step: 'artist-change',
+    origin: 'current-match',
+    decidedByUserId: owner,
+    details: {
+      libraryChangeId: merged.id,
+      changeAction: 'merge',
+      actor: 'owner',
+      rule: null,
+    },
+  })
+  expect(await readDecisions()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: mergeDecision?.id,
+        supersededById: undoDecision?.id,
+      }),
+    ]),
+  )
 
   await redoLibraryChange(merged.id)
   expect(await credits()).toEqual(after)
@@ -1645,9 +1697,10 @@ it('refuses to merge an artist with film credits', async () => {
   expect(plan.blocked).toBe(true)
   expect(plan.artists.find(({ id }) => id === spellingId)?.blocked).toBe('film')
   await expect(
-    mergeArtists({ artistIds: [spellingId, keptId], reviewed: true }),
+    mergeArtists({ artistIds: [spellingId, keptId], reviewed: true }, owner),
   ).rejects.toMatchObject({ response: { statusCode: 409 } })
   expect(await artistOf(spellingId)).toMatchObject({ mergedIntoId: null })
+  expect(await readDecisions()).toEqual([])
 })
 
 it('attaches an exact Spotify music identity to a film-credit holder without moving their film credit', async () => {

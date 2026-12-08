@@ -109,6 +109,9 @@ async function name(
   )
 }
 
+const ownerId = 'fixture-owner'
+const readMatchDecisions = () => fixture.select().from(schema.matchDecision)
+
 let created = false
 beforeAll(async () => {
   vi.stubGlobal(
@@ -121,6 +124,9 @@ beforeAll(async () => {
   await admin.query('create database ' + database)
   created = true
   await migrate(fixture, { migrationsFolder: './drizzle' })
+  await fixture
+    .insert(schema.user)
+    .values({ id: ownerId, name: 'Fixture Owner', email: 'owner@example.test' })
 })
 
 afterAll(async () => {
@@ -131,6 +137,7 @@ afterAll(async () => {
 })
 
 beforeEach(async () => {
+  await fixture.delete(schema.matchDecision)
   await fixture.delete(schema.similarMatchDecision)
   await fixture.delete(schema.libraryChange)
   await fixture.delete(schema.lastfmScrobble)
@@ -436,7 +443,9 @@ it('counts distinct events and journals only the selected editions, with reversi
     .orderBy(schema.providerReference.id)
   expect(await planSimilarTrackMatch(seed, selection)).toEqual({ scrobbles: 2 })
   expect(await versions()).toEqual(before)
-  await expect(saveSimilarTrackMatch(seed, selection)).resolves.toEqual({
+  await expect(
+    saveSimilarTrackMatch(seed, selection, ownerId),
+  ).resolves.toEqual({
     updated: true,
   })
   const merged = await versions()
@@ -457,20 +466,84 @@ it('counts distinct events and journals only the selected editions, with reversi
     trackIds: [first, second],
     scrobbles: 2,
   })
+  // The review records its own decision; the merge it makes records none.
+  const suggestion = JSON.stringify(['tidal', seed, tidalId])
+  const [saved, ...others] = await readMatchDecisions()
+  expect(others).toEqual([])
+  expect(saved).toMatchObject({
+    subjectKind: 'similar-suggestion',
+    subjectId: suggestion,
+    subjectIdentity: { title: null, credits: [], year: null },
+    provider: 'tidal',
+    step: 'similar-edition-review',
+    action: 'choose-candidate',
+    origin: 'stored-candidates',
+    chosenReferenceType: 'library-track',
+    chosenExternalId: second,
+    chosenIdentity: expect.objectContaining({ title }),
+    decidedByUserId: ownerId,
+    details: {
+      basis: expect.any(String),
+      value: expect.any(String),
+      trackIds: [first, second],
+      libraryChangeId: verified.changeId,
+    },
+    supersededById: null,
+  })
+  expect(saved?.candidates?.map(({ rank }) => rank)).toEqual(
+    saved?.candidates?.map((_, index) => index + 1),
+  )
+  expect(saved?.candidates).toEqual(
+    expect.arrayContaining(
+      [first, second].map((externalId) =>
+        expect.objectContaining({
+          referenceType: 'library-track',
+          externalId,
+          title,
+        }),
+      ),
+    ),
+  )
   await expect(
-    saveSimilarTrackMatch(seed, {
-      ...individual,
-      expectedChangeId: verified.changeId,
-    }),
+    saveSimilarTrackMatch(
+      seed,
+      { ...individual, expectedChangeId: verified.changeId },
+      ownerId,
+    ),
   ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  expect(await readMatchDecisions()).toHaveLength(1)
   const undo = {
     source: selection.source,
     key: tidalId,
     expectedChangeId: verified.changeId,
   }
-  await undoSimilarTrackMatch(seed, undo)
+  await undoSimilarTrackMatch(seed, undo, ownerId)
   expect(await versions()).toEqual(before)
   expect(await readDecision()).toBeUndefined()
+  // One undo decision for the review, none for the change it undid.
+  const undone = (await readMatchDecisions()).filter(
+    ({ id }) => id !== saved?.id,
+  )
+  expect(undone).toEqual([
+    expect.objectContaining({
+      subjectKind: 'similar-suggestion',
+      subjectId: suggestion,
+      provider: 'tidal',
+      step: 'similar-edition-review',
+      action: 'undo',
+      origin: 'current-match',
+      decidedByUserId: ownerId,
+      details: { libraryChangeId: verified.changeId },
+    }),
+  ])
+  expect(await readMatchDecisions()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: saved?.id,
+        supersededById: undone[0]?.id,
+      }),
+    ]),
+  )
   expect(
     await fixture
       .select()
@@ -498,12 +571,15 @@ it('validates fresh candidates before applying a reviewed merge', async () => {
     .update(schema.mediaItem)
     .set({ inLibrary: false })
     .where(eq(schema.mediaItem.id, first))
-  await expect(saveSimilarTrackMatch(seed, selection)).rejects.toMatchObject({
+  await expect(
+    saveSimilarTrackMatch(seed, selection, ownerId),
+  ).rejects.toMatchObject({
     response: { statusCode: 409 },
   })
   expect(await versions()).toEqual(before)
   expect(await readDecision()).toBeUndefined()
   expect(await fixture.select().from(schema.libraryChange)).toEqual([])
+  expect(await readMatchDecisions()).toEqual([])
 })
 
 it('rolls back a library merge if saving the recommendation binding fails', async () => {

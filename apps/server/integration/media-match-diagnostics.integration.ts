@@ -857,6 +857,14 @@ async function storeMatchFixture(
     })
 }
 
+function matchDecisions(id: string) {
+  return databaseClient
+    .select()
+    .from(schema.matchDecision)
+    .where(eq(schema.matchDecision.subjectId, id))
+    .orderBy(schema.matchDecision.decidedAt)
+}
+
 async function getFixtureMatches(id: string) {
   const result = await listMediaMatchDiagnostics(
     'album',
@@ -930,7 +938,32 @@ describe('album match rejection history', () => {
       ranges: [{ field: 'ratingMetacriticValue', min: 90 }],
     })
     expect((await listAlbums(rated)).items.map((item) => item.id)).toEqual([id])
+    expect(await matchDecisions(id)).toEqual([])
     await rejectAlbumMatch(id, original, null)
+    await rejectAlbumMatch(id, original, null)
+    const [rejectionOverride] = await databaseClient
+      .select({ id: schema.mediaOverride.id })
+      .from(schema.mediaOverride)
+      .where(eq(schema.mediaOverride.mediaItemId, id))
+    expect(await matchDecisions(id)).toEqual([
+      expect.objectContaining({
+        subjectKind: 'album',
+        subjectId: id,
+        subjectIdentity: { title: id, credits: [], year: null },
+        provider: legacyProvider,
+        step: 'album-lookup',
+        action: 'reject-match',
+        origin: 'current-match',
+        chosenReferenceType: 'metacritic-url',
+        chosenExternalId: oldUrl,
+        details: {
+          mediaOverrideId: rejectionOverride?.id,
+          sourceProvider: original.sourceProvider,
+          snapshotId: original.snapshotId,
+        },
+        decidedByUserId: null,
+      }),
+    ])
     expect((await listAlbums(rated)).items).toEqual([])
     expect(await getAlbumDetail(id)).toMatchObject({
       links: [{ url: rymUrl }],
@@ -1002,6 +1035,41 @@ describe('album match rejection history', () => {
         ({ title }) => title === 'Metacritic album match corrected',
       ),
     ).toHaveLength(1)
+    const correctionOverride = (
+      await databaseClient
+        .select({
+          id: schema.mediaOverride.id,
+          field: schema.mediaOverride.field,
+        })
+        .from(schema.mediaOverride)
+        .where(eq(schema.mediaOverride.mediaItemId, id))
+    ).find(({ field }) => field === 'albumMetacriticCorrection')
+    expect(
+      (await matchDecisions(id)).filter(
+        ({ provider }) => provider === 'metacritic',
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        subjectKind: 'album',
+        subjectId: id,
+        step: 'album-lookup',
+        action: 'enter-identifier',
+        origin: 'identifier',
+        chosenReferenceType: 'url',
+        chosenExternalId: url,
+        chosenIdentity: {
+          title: 'Verified Record',
+          credits: ['Fixture Artist'],
+          year: null,
+        },
+        details: {
+          mediaOverrideId: correctionOverride?.id,
+          snapshotId: saved.snapshotId,
+          previousExternalId: oldUrl,
+        },
+        decidedByUserId: null,
+      }),
+    ])
     expect(await getAlbumDetail(id)).toMatchObject({
       links: expect.arrayContaining([
         { provider: 'metacritic', label: 'Metacritic', url },

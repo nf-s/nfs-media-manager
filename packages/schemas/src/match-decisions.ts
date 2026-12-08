@@ -1,0 +1,235 @@
+import { z } from 'zod'
+import { PaginatedDataSchema, PaginationQuerySchema } from './common'
+
+/**
+ * What a manual matching decision was made about. A library item is named by
+ * its own ID; a scrobbled name by its Last.fm keys; a suggestion or a group
+ * of possible duplicates by the key its list gives it.
+ */
+export const MatchDecisionSubjectKindSchema = z.enum([
+  'album',
+  'film',
+  'artist',
+  'track',
+  /** A scrobbled artist and album name. */
+  'scrobble-album',
+  /** A scrobbled artist and track name. */
+  'scrobble-track',
+  /** One recommendation in a track's or album's Similar tab. */
+  'similar-suggestion',
+])
+export type MatchDecisionSubjectKind = z.infer<
+  typeof MatchDecisionSubjectKindSchema
+>
+
+/**
+ * What the owner decided. `no-match` is reserved for "no match at this
+ * provider"; nothing writes it yet.
+ */
+export const MatchDecisionActionSchema = z.enum([
+  /** Chose one of the records listed for the subject. */
+  'choose-candidate',
+  /**
+   * Saved an identifier with no listed candidate recorded as its source:
+   * typed or pasted, or, with origin `unrecorded`, saved before decisions
+   * were recorded, when a choice from a list and a typed identifier were
+   * stored alike.
+   */
+  'enter-identifier',
+  /** Marked a match wrong, unlinked it or kept two records separate. */
+  'reject-match',
+  /** Handed the subject back to automatic matching. */
+  'restore-automatic',
+  /** Reversed an earlier decision or an automatic match. */
+  'undo',
+  'no-match',
+])
+export type MatchDecisionAction = z.infer<typeof MatchDecisionActionSchema>
+
+/** Where the chosen identity came from. */
+export const MatchDecisionOriginSchema = z.enum([
+  /** The candidates a job kept when it ended without a match. */
+  'job-candidates',
+  /** Candidates stored outside a job: a review list, a tie, a suggestion. */
+  'stored-candidates',
+  /** A search the owner ran for this decision. */
+  'search',
+  /** An identifier the owner typed. */
+  'identifier',
+  /** One action applied to several subjects. */
+  'bulk-review',
+  /** An action on the subject's current match, with no list to choose from. */
+  'current-match',
+  /** The action does not say where the choice came from. */
+  'unspecified',
+  /** Made before decisions were recorded. */
+  'unrecorded',
+])
+export type MatchDecisionOrigin = z.infer<typeof MatchDecisionOriginSchema>
+
+/** The matcher's own outcome for the lookup a decision answers. */
+export const MatchDecisionClassificationSchema = z.enum([
+  'not-found',
+  'ambiguous',
+])
+
+const text = (max: number) => z.string().trim().min(1).max(max)
+
+/**
+ * The library's or the provider's description of a record when the decision
+ * was made. Catalogue fields only.
+ */
+export const MatchDecisionIdentitySchema = z
+  .object({
+    title: text(1000).nullable(),
+    credits: z.array(text(500)).max(50),
+    year: z.number().int().min(0).max(9999).nullable(),
+  })
+  .strict()
+export type MatchDecisionIdentity = z.infer<typeof MatchDecisionIdentitySchema>
+
+/**
+ * One record the matcher or the owner had to choose from, as stored with the
+ * decision. `reason` is why the matcher did not accept it and `plausible`
+ * whether it counted as a possible match; both stay null until a provider
+ * reports them. Catalogue fields only: no account, file or credential fields.
+ */
+export const MatchDecisionCandidateSchema = z
+  .object({
+    /** The position in the list the matcher or the owner saw, from 1. */
+    rank: z.number().int().positive().max(1000),
+    referenceType: text(100).nullable(),
+    externalId: text(2048).nullable(),
+    title: text(1000).nullable(),
+    credits: z.array(text(500)).max(50),
+    year: z.number().int().min(0).max(9999).nullable(),
+    /** The provider's kind of record, such as Album or EP. */
+    type: text(100).nullable(),
+    url: z.string().url().max(2048).nullable(),
+    reason: text(200).nullable(),
+    plausible: z.boolean().nullable(),
+  })
+  .strict()
+export type MatchDecisionCandidate = z.infer<
+  typeof MatchDecisionCandidateSchema
+>
+
+export const MATCH_DECISION_CANDIDATE_LIMIT = 50
+export const MatchDecisionCandidatesSchema = z
+  .array(MatchDecisionCandidateSchema)
+  .max(MATCH_DECISION_CANDIDATE_LIMIT)
+
+/**
+ * References to the rows the existing writer made for the same decision and
+ * other short facts about it, by name. Values are identifiers, labels and
+ * counts.
+ */
+export const MatchDecisionDetailsSchema = z.record(
+  z.string().min(1).max(60),
+  z.union([
+    z.string().max(2048),
+    z.number(),
+    z.boolean(),
+    z.null(),
+    z.array(z.string().max(2048)).max(100),
+  ]),
+)
+export type MatchDecisionDetails = z.infer<typeof MatchDecisionDetailsSchema>
+
+/**
+ * What a request that stores a chosen identifier says about the choice, so
+ * choosing a listed candidate and typing an identifier are recorded apart.
+ * `jobId` names the job whose kept candidates were listed; the server copies
+ * them from that job. `candidate` is the chosen record as it was listed.
+ */
+export const MatchChoiceSchema = z
+  .object({
+    origin: z.enum([
+      'job-candidates',
+      'stored-candidates',
+      'search',
+      'identifier',
+      'bulk-review',
+    ]),
+    /** Only with `job-candidates`. */
+    jobId: z.string().trim().min(1).max(100).optional(),
+    /** The text of the search that listed the candidate. */
+    query: z.string().trim().min(1).max(200).optional(),
+    candidate: z
+      .object({
+        title: z.string().trim().max(1000).nullable(),
+        credits: z.array(z.string().trim().max(500)).max(50),
+        releaseDate: z.string().trim().max(40).nullable(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+  .refine(({ origin, jobId }) => !jobId || origin === 'job-candidates', {
+    path: ['jobId'],
+    message: 'A job is named only for candidates that job kept.',
+  })
+export type MatchChoice = z.infer<typeof MatchChoiceSchema>
+
+export const MatchDecisionSchema = z.object({
+  id: z.string(),
+  subject: z.object({
+    kind: z.string(),
+    id: z.string(),
+    identity: MatchDecisionIdentitySchema,
+  }),
+  provider: z.string(),
+  step: z.string(),
+  action: z.string(),
+  /** The identity chosen or rejected; null when the action names none. */
+  chosen: z
+    .object({
+      referenceType: z.string().nullable(),
+      externalId: z.string().nullable(),
+      identity: MatchDecisionIdentitySchema.nullable(),
+    })
+    .nullable(),
+  origin: z.string(),
+  matcher: z.object({
+    jobId: z.string().nullable(),
+    jobItemId: z.string().nullable(),
+    classification: z.string().nullable(),
+    reasonCode: z.string().nullable(),
+    candidates: MatchDecisionCandidatesSchema.nullable(),
+  }),
+  details: MatchDecisionDetailsSchema.nullable(),
+  note: z.string().nullable(),
+  decidedByUserId: z.string().nullable(),
+  decidedAt: z.string().datetime(),
+  /** The later decision that replaced or undid this one. */
+  supersededById: z.string().nullable(),
+})
+export type MatchDecision = z.infer<typeof MatchDecisionSchema>
+
+const filter = z.string().trim().min(1).max(200).optional()
+
+export const MatchDecisionListQuerySchema = PaginationQuerySchema.extend({
+  provider: filter,
+  step: filter,
+  /** The matcher's reason code, such as `title-mismatch`. */
+  reason: filter,
+  action: MatchDecisionActionSchema.optional(),
+  origin: MatchDecisionOriginSchema.optional(),
+  subjectKind: MatchDecisionSubjectKindSchema.optional(),
+  subjectId: z.string().trim().min(1).max(2048).optional(),
+  /** Decisions made at or after this date or time. */
+  from: z.string().date().or(z.string().datetime()).optional(),
+  /** Decisions made before this time, or through the end of this date. */
+  to: z.string().date().or(z.string().datetime()).optional(),
+})
+  .strict()
+  .refine(({ subjectId, subjectKind }) => !subjectId || Boolean(subjectKind), {
+    path: ['subjectKind'],
+    message: 'Name the kind of subject with its ID.',
+  })
+export type MatchDecisionListQuery = z.infer<
+  typeof MatchDecisionListQuerySchema
+>
+
+export const MatchDecisionPageSchema = PaginatedDataSchema(MatchDecisionSchema)
+export type MatchDecisionPage = z.infer<typeof MatchDecisionPageSchema>

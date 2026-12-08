@@ -8,7 +8,7 @@ import {
   type AppEnv,
 } from '@/lib/openapi'
 import { generateJsonResponse } from '@/lib/response'
-import { authMiddleware } from '@/middlewares/auth'
+import { authMiddleware, requireOwnerUser } from '@/middlewares/auth'
 import {
   SeriesMemberMatchIdSchema,
   undoSeriesMemberMatch,
@@ -40,7 +40,10 @@ app.openapi(
   async (c) =>
     generateJsonResponse(
       c,
-      await undoSeriesMemberMatch(c.req.valid('param').matchId),
+      await undoSeriesMemberMatch(
+        c.req.valid('param').matchId,
+        requireOwnerUser(c).id,
+      ),
       200,
     ),
 )

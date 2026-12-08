@@ -1017,6 +1017,33 @@ describe('MusicBrainz series pass', () => {
   })
 
   it('undoes one album link through the pass and keeps verify ok', async () => {
+    const ownerId = 'series-undo-owner'
+    await databaseClient
+      .insert(schema.user)
+      .values({
+        id: ownerId,
+        name: 'Fixture Owner',
+        email: 'series-undo@example.invalid',
+      })
+      .onConflictDoNothing()
+    const decisions = (subjectId: string) =>
+      databaseClient
+        .select()
+        .from(schema.matchDecision)
+        .where(sql`${schema.matchDecision.subjectId} = ${subjectId}`)
+    const groupOf = async (relationId: number) => {
+      const [row] = z.array(z.object({ groupId: z.string() })).parse(
+        (
+          await pool.query(
+            `select entity_id as "groupId" from typed_series_member
+              where series_id = $1 and relation_id = $2`,
+            [ids.series.group, relationId],
+          )
+        ).rows,
+      )
+      if (!row) throw new Error(`No member ${relationId}`)
+      return row.groupId
+    }
     const before = await dump()
     const matchIds = new Map(
       (
@@ -1049,7 +1076,10 @@ describe('MusicBrainz series pass', () => {
     // A repeated album keeps its collection item while another member links it.
     const repeated = matchIds.get(110)
     if (!repeated) throw new Error('No match ID for the repeated album')
-    expect(await undoSeriesMemberMatch(repeated)).toEqual({ undone: true })
+    const repeatedGroup = await groupOf(110)
+    expect(await undoSeriesMemberMatch(repeated, ownerId)).toEqual({
+      undone: true,
+    })
     expect(await member(ids.series.group, 110)).toMatchObject({
       albumId: null,
       linkBasis: null,
@@ -1058,6 +1088,24 @@ describe('MusicBrainz series pass', () => {
       (await collectionItems(groupCollection)).map((row) => row.mediaItemId),
     ).toContain(albums.amberOwned)
     const repeatedRun = await undoRun(110)
+    expect(await decisions(albums.amberOwned)).toEqual([
+      expect.objectContaining({
+        subjectKind: 'album',
+        subjectId: albums.amberOwned,
+        provider: 'musicbrainz',
+        step: 'series-member',
+        action: 'reject-match',
+        origin: 'current-match',
+        chosenReferenceType: 'release-group',
+        chosenExternalId: repeatedGroup,
+        decidedByUserId: ownerId,
+        details: {
+          seriesId: ids.series.group,
+          relationId: 110,
+          runId: repeatedRun,
+        },
+      }),
+    ])
     expect(
       await countOf(
         'select count(*) from musicbrainz_series_pass_change where run_id = $1',
@@ -1071,8 +1119,24 @@ describe('MusicBrainz series pass', () => {
     // The only link to an album: its item goes, with a change-log row.
     const only = matchIds.get(109)
     if (!only) throw new Error('No match ID for the linked album')
-    expect(await undoSeriesMemberMatch(only)).toEqual({ undone: true })
-    expect(await undoSeriesMemberMatch(only)).toEqual({ undone: false })
+    const onlyGroup = await groupOf(109)
+    expect(await undoSeriesMemberMatch(only, ownerId)).toEqual({
+      undone: true,
+    })
+    // A repeated undo and an unreadable token write nothing.
+    expect(await undoSeriesMemberMatch(only, ownerId)).toEqual({
+      undone: false,
+    })
+    expect(await undoSeriesMemberMatch('not-a-token', ownerId)).toEqual({
+      undone: false,
+    })
+    expect(await decisions(albums.brightShadow)).toEqual([
+      expect.objectContaining({
+        action: 'reject-match',
+        chosenExternalId: onlyGroup,
+        details: expect.objectContaining({ relationId: 109 }),
+      }),
+    ])
     expect(await member(ids.series.group, 109)).toMatchObject({
       albumId: null,
       linkBasis: null,

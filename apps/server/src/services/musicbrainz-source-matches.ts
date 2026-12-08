@@ -69,6 +69,13 @@ import {
   readCoreSeriesImport,
   savedCoreAlbumPin,
 } from './musicbrainz-core-import-evidence'
+import {
+  artistSubject,
+  matchIdentity,
+  mediaItemSubject,
+  recordMatchDecision,
+  type MatchDecisionDatabase,
+} from './match-decisions'
 
 const liveProvider = 'musicbrainz'
 type Lookup = NonNullable<ReturnType<typeof musicBrainzCatalogueLookup>>
@@ -117,6 +124,30 @@ const liveRecording = z.object({
 
 function notFound() {
   return new ServerError({ statusCode: 404, message: 'Item not found.' })
+}
+
+function coreSubject(
+  database: MatchDecisionDatabase,
+  scope: MusicBrainzCoreScope,
+) {
+  return scope.kind === 'artist'
+    ? artistSubject(database, scope.id)
+    : mediaItemSubject(database, scope.id)
+}
+
+async function coreMatchId(
+  database: MatchDecisionDatabase,
+  scope: MusicBrainzCoreScope,
+) {
+  const [row] = await database
+    .select({ id: musicBrainzCoreMatch.id })
+    .from(musicBrainzCoreMatch)
+    .where(
+      scope.kind === 'artist'
+        ? eq(musicBrainzCoreMatch.artistId, scope.id)
+        : eq(musicBrainzCoreMatch.mediaItemId, scope.id),
+    )
+  return row?.id ?? null
 }
 
 async function targetNames(scope: MusicBrainzCoreScope) {
@@ -649,6 +680,7 @@ export async function searchCoreMatches(
 export async function chooseCoreMatch(
   scope: MusicBrainzCoreScope,
   selection: MusicBrainzCoreSelection,
+  userId: string | null,
 ) {
   const media = await targetNames(scope)
   if (![...referenceTypes(scope.kind)].includes(selection.referenceType))
@@ -745,16 +777,74 @@ export async function chooseCoreMatch(
     },
     record: verified?.record ?? row.value,
   }
-  await db.transaction((tx) => persistManualCoreMatch(tx, scope, match))
+  await db.transaction(async (tx) => {
+    const subject = await coreSubject(tx, scope)
+    if (!(await persistManualCoreMatch(tx, scope, match)) || !subject) return
+    await recordMatchDecision(tx, {
+      subject,
+      provider: coreProvider,
+      step: 'core-match',
+      action: 'choose-candidate',
+      chosen: {
+        referenceType,
+        externalId,
+        identity: matchIdentity({
+          title: candidate.title,
+          credits: sourceArtists,
+          year: candidate.releaseDate,
+        }),
+      },
+      origin: 'search',
+      details: {
+        coreMatchId: await coreMatchId(tx, scope),
+        ...(redirect && { requestedExternalId: selection.externalId }),
+      },
+      userId,
+    })
+  })
   return musicBrainzSourceMatches(scope)
 }
 
 export async function removeCoreMatch(
   scope: MusicBrainzCoreScope,
   updatedAt: string,
+  userId: string | null,
 ) {
   await targetNames(scope)
-  await db.transaction((tx) => dismissCoreMatch(tx, scope, updatedAt))
+  await db.transaction(async (tx) => {
+    const subject = await coreSubject(tx, scope)
+    const dismissed = await dismissCoreMatch(tx, scope, updatedAt)
+    if (!subject) return
+    const { evidence } = dismissed
+    const primary = evidence.identities.find(
+      ({ provider }) => provider === liveProvider,
+    )
+    await recordMatchDecision(tx, {
+      subject,
+      provider: coreProvider,
+      step: 'core-match',
+      action: 'reject-match',
+      chosen: primary
+        ? {
+            referenceType: primary.referenceType,
+            externalId: primary.externalId,
+            identity: evidence.comparison
+              ? matchIdentity({
+                  title: evidence.comparison.sourceTitle,
+                  credits: evidence.comparison.sourceArtists,
+                  year: evidence.comparison.sourceDate,
+                })
+              : null,
+          }
+        : null,
+      origin: 'current-match',
+      details: {
+        coreMatchId: await coreMatchId(tx, scope),
+        matchedBy: evidence.matchedBy,
+      },
+      userId,
+    })
+  })
   return musicBrainzSourceMatches(scope)
 }
 
@@ -841,6 +931,7 @@ export async function searchLiveRecordings(
 export async function chooseLiveRecording(
   scope: MusicBrainzCoreScope,
   externalId: string,
+  userId: string | null,
 ) {
   await targetNames(scope)
   const { result, responses } = await readLiveRecording(
@@ -860,6 +951,7 @@ export async function chooseLiveRecording(
     })
   await db.transaction(async (tx) => {
     await lockLibraryTrackWrites(tx)
+    const subject = await mediaItemSubject(tx, scope.id)
     await tx
       .update(providerReference)
       .set({
@@ -877,7 +969,7 @@ export async function chooseLiveRecording(
       manualOverride: true,
       sourceSnapshotId: responses[0]?.snapshotId ?? null,
     }
-    await tx
+    const [reference] = await tx
       .insert(providerReference)
       .values({
         id: nanoid(),
@@ -897,6 +989,29 @@ export async function chooseLiveRecording(
         ],
         set: { isPrimary: true, metadata },
       })
+      .returning({ id: providerReference.id })
+    if (!subject) return
+    await recordMatchDecision(tx, {
+      subject,
+      provider: liveProvider,
+      step: 'recording-lookup',
+      action: 'choose-candidate',
+      chosen: {
+        referenceType: 'recording',
+        externalId,
+        identity: matchIdentity({
+          title: result.title,
+          credits:
+            result['artist-credit']?.map(
+              (credit) => credit.name ?? credit.artist.name,
+            ) ?? [],
+          year: result['first-release-date'],
+        }),
+      },
+      origin: 'search',
+      details: { providerReferenceId: reference?.id ?? null },
+      userId,
+    })
   })
   return musicBrainzSourceMatches(scope)
 }

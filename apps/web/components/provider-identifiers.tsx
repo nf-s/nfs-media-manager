@@ -12,6 +12,7 @@ import {
   type FilmDetail,
 } from '@repo/schemas/media'
 import { ProviderReferenceOverrideSchema } from '@repo/schemas/common'
+import type { MatchChoice } from '@repo/schemas/match-decisions'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import {
   Button,
@@ -35,6 +36,7 @@ function saveMediaIdentifier(
   apiBaseUrl: string,
   item: AlbumDetail | FilmDetail,
   override: z.infer<typeof ProviderReferenceOverrideSchema>,
+  match: MatchChoice,
 ) {
   return fetchApiData(
     apiBaseUrl,
@@ -42,7 +44,7 @@ function saveMediaIdentifier(
     z.union([AlbumDetailSchema, FilmDetailSchema]),
     {
       method: 'PATCH',
-      body: JSON.stringify({ referenceOverrides: [override] }),
+      body: JSON.stringify({ referenceOverrides: [override], match }),
     },
   )
 }
@@ -95,7 +97,7 @@ export function MediaFindMatch({
       choosePending={
         requestingRefresh ? 'ID saved · requesting refresh…' : 'Saving ID…'
       }
-      onChoose={async (candidate) => {
+      onChoose={async (candidate, match) => {
         const alreadySaved =
           saved.current?.externalId === candidate.externalId &&
           saved.current.referenceType === candidate.referenceType
@@ -112,6 +114,7 @@ export function MediaFindMatch({
               referenceType: candidate.referenceType,
               externalId: candidate.externalId,
             }),
+            match,
           )
           saved.current = candidate
           void onSaved()
@@ -166,7 +169,7 @@ export function IdentifierRow({
   const mutation = useMutation({
     retry: false,
     mutationFn: (override: z.infer<typeof ProviderReferenceOverrideSchema>) =>
-      saveMediaIdentifier(apiBaseUrl, item, override),
+      saveMediaIdentifier(apiBaseUrl, item, override, { origin: 'identifier' }),
     onSuccess: (_, input) => {
       setValue(input.externalId)
       if (onRefresh) refresh.mutate()

@@ -12,6 +12,7 @@ import {
   type ArtistProviderSnapshot,
 } from '@repo/schemas/artist-profiles'
 import type { EntityRelationship } from '@repo/schemas/entity-relationships'
+import type { MatchChoice } from '@repo/schemas/match-decisions'
 import { JobSchema } from '@repo/schemas/job'
 import type { ProviderSummary } from '@repo/schemas/provider'
 import { Notice } from '@repo/ui/components/ds/feedback'
@@ -91,6 +92,7 @@ function queueArtistRefresh(
   id: string,
   provider: ArtistProviderId,
   providerArtistId?: string,
+  match?: MatchChoice,
 ) {
   return fetchApiData(
     apiBaseUrl,
@@ -99,7 +101,11 @@ function queueArtistRefresh(
     {
       method: 'POST',
       body: JSON.stringify(
-        ArtistEnrichmentInputSchema.parse({ provider, providerArtistId }),
+        ArtistEnrichmentInputSchema.parse({
+          provider,
+          providerArtistId,
+          match,
+        }),
       ),
     },
   )
@@ -125,7 +131,9 @@ function ArtistIdentifierEditor({
   const [identifier, setIdentifier] = useState(initial ?? '')
   const refresh = useMutation({
     mutationFn: (value: string) =>
-      queueArtistRefresh(apiBaseUrl, id, provider, value),
+      queueArtistRefresh(apiBaseUrl, id, provider, value, {
+        origin: 'identifier',
+      }),
     onSuccess: () => {
       void Promise.all([
         client.invalidateQueries({ queryKey: ['jobs'] }),
@@ -320,12 +328,13 @@ export function ArtistProfileSources({
                   context.canRefresh ? undefined : 'Cannot refresh now'
                 }
                 choosePending="Requesting refresh…"
-                onChoose={async (candidate) => {
+                onChoose={async (candidate, match) => {
                   const job = await queueArtistRefresh(
                     apiBaseUrl,
                     id,
                     provider,
                     candidate.externalId,
+                    match,
                   )
                   void Promise.all([
                     client.invalidateQueries({ queryKey: ['jobs'] }),

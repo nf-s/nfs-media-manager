@@ -2515,6 +2515,11 @@ export async function createTaskJob(
     skipActive?: boolean
     queueForBrowse?: boolean
     useCachedSoundchartsResult?: boolean
+    /** Writes beside a newly inserted job, in its transaction. */
+    onCreated?: (
+      tx: JobTransaction,
+      job: { id: string; options: Record<string, JsonValue> },
+    ) => Promise<void>
   } = {},
 ): Promise<Job> {
   const definition = taskJobs.get(task)
@@ -2837,6 +2842,7 @@ export async function createTaskJob(
         userId,
         'Queued again as a new job.',
       )
+    await scheduling.onCreated?.(tx, { id, options: taskOptions })
     created = true
     return id
   })

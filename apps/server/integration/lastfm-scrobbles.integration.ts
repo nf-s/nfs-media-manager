@@ -38,6 +38,12 @@ const databaseClient = drizzle(pool, {
   },
 })
 const request = vi.fn<typeof fetch>()
+const owner = 'fixture-owner'
+const decisions = () =>
+  databaseClient
+    .select()
+    .from(schema.matchDecision)
+    .orderBy(schema.matchDecision.decidedAt, schema.matchDecision.id)
 vi.mock('@/lib/db', () => ({
   get db() {
     return databaseClient
@@ -176,6 +182,9 @@ beforeAll(async () => {
   await admin.query(`create database ${database}`)
   created = true
   await migrate(databaseClient, { migrationsFolder: './drizzle' })
+  await databaseClient
+    .insert(schema.user)
+    .values({ id: owner, name: 'Fixture Owner', email: 'owner@example.test' })
 })
 beforeEach(async () => {
   request.mockReset()
@@ -183,6 +192,7 @@ beforeEach(async () => {
     throw new Error('Unexpected request')
   })
   await databaseClient.delete(schema.scrapeJob)
+  await databaseClient.delete(schema.matchDecision)
   await databaseClient.delete(schema.lastfmScrobble)
   await databaseClient.delete(schema.lastfmAlbumLink)
   await databaseClient.delete(schema.lastfmSync)
@@ -762,12 +772,69 @@ describe('Last.fm scrobble sync jobs with offline HTTP and a temporary database'
     const reason = async (q: string) =>
       (await getLastfmLinkReport({ q })).items[0]?.reason
 
-    const linked = await setLastfmAlbumLink({
-      action: 'link',
-      ...other,
-      albumId: 'album-fixture',
+    // A tie automatic matching stored is the list the owner chose from.
+    await addAlbum('album-twin', 'Twin title')
+    const [listened] = await databaseClient
+      .select({ username: schema.lastfmScrobble.username })
+      .from(schema.lastfmScrobble)
+      .limit(1)
+    if (!listened) throw new Error('Expected stored scrobbles')
+    await databaseClient.insert(schema.lastfmAlbumLink).values({
+      username: listened.username,
+      artistKey: 'other artist',
+      albumKey: 'another title',
+      albumMediaItemId: null,
+      source: 'auto',
+      strategy: null,
+      candidateIds: ['album-twin', 'album-fixture'],
     })
+    const linked = await setLastfmAlbumLink(
+      { action: 'link', ...other, albumId: 'album-fixture' },
+      owner,
+    )
     expect(linked.matchedScrobbles).toBe(3)
+    const otherId = JSON.stringify(['other artist', 'another title'])
+    const ownId = JSON.stringify(['artist fixture', 'album fixture'])
+    const changes = await databaseClient
+      .select({ id: schema.libraryChange.id })
+      .from(schema.libraryChange)
+      .orderBy(schema.libraryChange.createdAt)
+    expect(await decisions()).toMatchObject([
+      {
+        subjectKind: 'scrobble-album',
+        subjectId: otherId,
+        subjectIdentity: {
+          title: 'Another title',
+          credits: ['Other artist'],
+          year: null,
+        },
+        provider: 'lastfm',
+        step: 'scrobble-album-link',
+        action: 'choose-candidate',
+        origin: 'unspecified',
+        chosenReferenceType: 'library-album',
+        chosenExternalId: 'album-fixture',
+        chosenIdentity: {
+          title: 'Album  Fixture',
+          credits: ['Artist fixture'],
+        },
+        candidates: [
+          {
+            rank: 1,
+            referenceType: 'library-album',
+            externalId: 'album-twin',
+            title: 'Twin title',
+            credits: ['Artist fixture'],
+          },
+          { rank: 2, externalId: 'album-fixture', title: 'Album  Fixture' },
+        ],
+        details: {
+          previousExternalId: null,
+          libraryChangeId: changes.at(-1)?.id,
+        },
+        decidedByUserId: owner,
+      },
+    ])
     expect(await reason('another title')).toBe('manual')
     expect((await getAlbumListening('album-fixture')).sources).toEqual([
       { ...own, count: 2, manual: false },
@@ -779,30 +846,77 @@ describe('Last.fm scrobble sync jobs with offline HTTP and a temporary database'
       .where(eq(schema.mediaItem.id, 'album-fixture'))
     expect(item?.metadata).toMatchObject({ browse: { scrobbles: 3 } })
 
-    const excluded = await setLastfmAlbumLink({ action: 'unlink', ...own })
+    const excluded = await setLastfmAlbumLink(
+      { action: 'unlink', ...own },
+      owner,
+    )
     expect(excluded.matchedScrobbles).toBe(1)
     expect(await reason('album fixture')).toBe('excluded')
+    const [rejection] = await databaseClient
+      .select({ id: schema.mediaOverride.id })
+      .from(schema.mediaOverride)
+      .where(eq(schema.mediaOverride.field, 'albumListeningLinkRejection'))
+    expect((await decisions()).at(-1)).toMatchObject({
+      subjectKind: 'scrobble-album',
+      subjectId: ownId,
+      subjectIdentity: { title: 'Album fixture', credits: ['Artist fixture'] },
+      action: 'reject-match',
+      origin: 'current-match',
+      chosenReferenceType: 'library-album',
+      chosenExternalId: 'album-fixture',
+      details: { mediaOverrideId: rejection?.id },
+      decidedByUserId: owner,
+    })
 
     expect((await relinkLastfmScrobbles()).matchedScrobbles).toBe(1)
     expect(await reason('another title')).toBe('manual')
     expect(await reason('album fixture')).toBe('excluded')
 
-    await setLastfmAlbumLink({ action: 'auto', ...other })
-    const automatic = await setLastfmAlbumLink({ action: 'auto', ...own })
+    await setLastfmAlbumLink({ action: 'auto', ...other }, owner)
+    const automatic = await setLastfmAlbumLink(
+      { action: 'auto', ...own },
+      owner,
+    )
     expect(automatic.matchedScrobbles).toBe(2)
     expect(await reason('another title')).toBe('unmatched')
     expect(await reason('album fixture')).toBe('linked')
+    // Returning a name already matched automatically stores nothing new.
+    await setLastfmAlbumLink({ action: 'auto', ...own }, owner)
+    const recorded = await decisions()
+    expect(recorded.map((row) => [row.subjectId, row.action])).toEqual([
+      [otherId, 'choose-candidate'],
+      [ownId, 'reject-match'],
+      [otherId, 'restore-automatic'],
+      [ownId, 'restore-automatic'],
+    ])
+    expect(recorded.slice(2)).toMatchObject([
+      { origin: 'current-match', chosenExternalId: null },
+      { origin: 'current-match', chosenExternalId: null },
+    ])
+    // Each later decision replaced the earlier one about the same name.
+    expect(recorded.map((row) => row.supersededById)).toEqual([
+      recorded[2]?.id,
+      recorded[3]?.id,
+      null,
+      null,
+    ])
+    expect(JSON.stringify(recorded).toLowerCase()).not.toContain(
+      'fixture-listener',
+    )
 
     await expect(
-      setLastfmAlbumLink({ action: 'link', ...other, albumId: 'missing' }),
+      setLastfmAlbumLink(
+        { action: 'link', ...other, albumId: 'missing' },
+        owner,
+      ),
     ).rejects.toMatchObject({ response: { statusCode: 404 } })
     await expect(
-      setLastfmAlbumLink({
-        action: 'unlink',
-        artistName: 'Nobody',
-        albumName: 'Nothing',
-      }),
+      setLastfmAlbumLink(
+        { action: 'unlink', artistName: 'Nobody', albumName: 'Nothing' },
+        owner,
+      ),
     ).rejects.toMatchObject({ response: { statusCode: 404 } })
+    expect(await decisions()).toEqual(recorded)
     expect(request).toHaveBeenCalledTimes(1)
   })
 
@@ -814,20 +928,29 @@ describe('Last.fm scrobble sync jobs with offline HTTP and a temporary database'
     expect((await syncToEnd()).matchedScrobbles).toBe(1)
     const group = { artistName: 'Artist fixture', albumName: 'Album fixture' }
     await expect(
-      setLastfmAlbumLink({
-        action: 'unlink',
-        ...group,
-        expectedAlbumId: 'previous-album',
-      }),
+      setLastfmAlbumLink(
+        { action: 'unlink', ...group, expectedAlbumId: 'previous-album' },
+        owner,
+      ),
     ).rejects.toMatchObject({ response: { statusCode: 409 } })
+    expect(await decisions()).toEqual([])
     for (const attempt of [1, 2]) {
-      const result = await setLastfmAlbumLink({
-        action: 'unlink',
-        ...group,
-        expectedAlbumId: 'album-fixture',
-      })
+      const result = await setLastfmAlbumLink(
+        { action: 'unlink', ...group, expectedAlbumId: 'album-fixture' },
+        owner,
+      )
       expect(result.matchedScrobbles, `attempt ${attempt}`).toBe(0)
     }
+    // The repeated review stored nothing, so it is not a second decision.
+    expect(await decisions()).toMatchObject([
+      {
+        subjectKind: 'scrobble-album',
+        action: 'reject-match',
+        origin: 'current-match',
+        chosenExternalId: 'album-fixture',
+        decidedByUserId: owner,
+      },
+    ])
     const history = (await getMediaSources('album-fixture')).changes
     expect(
       history.filter(

@@ -142,6 +142,18 @@ const groupedRows = async () =>
     }))
     .sort((left, right) => left.id.localeCompare(right.id))
 
+const owner = 'fixture-owner'
+const versionDecisions = () =>
+  fixture
+    .select()
+    .from(schema.matchDecision)
+    .where(eq(schema.matchDecision.step, 'playback-version'))
+const changeDecisions = () =>
+  fixture
+    .select()
+    .from(schema.matchDecision)
+    .where(eq(schema.matchDecision.step, 'track-change'))
+
 let created = false
 beforeAll(async () => {
   vi.stubGlobal(
@@ -154,6 +166,9 @@ beforeAll(async () => {
   await admin.query('create database ' + database)
   created = true
   await migrate(fixture, { migrationsFolder: './drizzle' })
+  await fixture
+    .insert(schema.user)
+    .values({ id: owner, name: 'Fixture Owner', email: 'owner@example.test' })
 })
 afterAll(async () => {
   await pool.end()
@@ -163,6 +178,7 @@ afterAll(async () => {
 })
 
 beforeEach(async () => {
+  await fixture.delete(schema.matchDecision)
   await fixture.delete(schema.libraryChange)
   await fixture.delete(schema.libraryKeepSeparate)
   await fixture.delete(schema.catalogObservation)
@@ -590,7 +606,25 @@ it('separates a version, then undoes and makes it again', async () => {
     reviewed: false,
   })
   const [record] = await versionsOf([first])
-  const separated = await separateTrackVersion(reissue)
+  const separated = await separateTrackVersion(reissue, owner)
+  expect(await versionDecisions()).toEqual([
+    expect.objectContaining({
+      subjectKind: 'track',
+      subjectId: reissue,
+      subjectIdentity: expect.objectContaining({
+        title: 'Glass Meridian - Remastered',
+      }),
+      provider: 'library',
+      step: 'playback-version',
+      action: 'reject-match',
+      origin: 'current-match',
+      chosenReferenceType: 'library-track',
+      chosenExternalId: first,
+      chosenIdentity: expect.objectContaining({ title: 'Glass Meridian' }),
+      decidedByUserId: owner,
+      details: { libraryChangeId: separated.id },
+    }),
+  ])
   expect(separated).toMatchObject({
     action: 'separate',
     target: { id: reissue },
@@ -606,9 +640,10 @@ it('separates a version, then undoes and makes it again', async () => {
     { id: reissue, group: alone?.group, shown: false, scrobbles: 2 },
   ])
   expect(await groupedRows()).toHaveLength(2)
-  await expect(separateTrackVersion(reissue)).rejects.toMatchObject({
+  await expect(separateTrackVersion(reissue, owner)).rejects.toMatchObject({
     response: { statusCode: 409 },
   })
+  expect(await versionDecisions()).toHaveLength(1)
 
   // The join cannot be undone while the separation holds a version.
   await expect(undoLibraryChange(joined.id)).rejects.toMatchObject({
@@ -623,7 +658,20 @@ it('separates a version, then undoes and makes it again', async () => {
     { id: first, group: record?.group, shown: true, scrobbles: 5 },
     { id: reissue, group: record?.group, shown: false, scrobbles: 5 },
   ])
-  await redoLibraryChange(separated.id)
+  await redoLibraryChange(separated.id, { userId: owner })
+  // Making a separation again keeps the tracks apart again.
+  expect(await changeDecisions()).toEqual([
+    expect.objectContaining({
+      subjectId: reissue,
+      action: 'reject-match',
+      decidedByUserId: owner,
+      details: expect.objectContaining({
+        libraryChangeId: separated.id,
+        changeAction: 'separate',
+        redo: true,
+      }),
+    }),
+  ])
   expect(await versionsOf([reissue])).toEqual([
     { id: reissue, group: alone?.group, shown: false, scrobbles: 2 },
   ])
@@ -637,7 +685,24 @@ it('separates a version, then undoes and makes it again', async () => {
 
 it('shows a record as another version', async () => {
   await mergeTracks({ trackIds: [first, reissue], reviewed: false })
-  const shown = await showTrackVersion(reissue)
+  const shown = await showTrackVersion(reissue, owner)
+  expect(await versionDecisions()).toEqual([
+    expect.objectContaining({
+      subjectKind: 'track',
+      subjectId: reissue,
+      provider: 'library',
+      step: 'playback-version',
+      action: 'choose-candidate',
+      origin: 'current-match',
+      chosenReferenceType: 'library-track',
+      chosenExternalId: reissue,
+      chosenIdentity: expect.objectContaining({
+        title: 'Glass Meridian - Remastered',
+      }),
+      decidedByUserId: owner,
+      details: { previousExternalId: first, libraryChangeId: shown.id },
+    }),
+  ])
   expect(shown).toMatchObject({
     action: 'show',
     target: { id: reissue },
@@ -655,13 +720,21 @@ it('shows a record as another version', async () => {
   ])
   expect(await groupedRows()).toEqual([{ id: reissue, versions: 2 }])
   expect((await readTrackParts(first)).shownId).toBe(reissue)
-  await expect(showTrackVersion(reissue)).rejects.toMatchObject({
+  await expect(showTrackVersion(reissue, owner)).rejects.toMatchObject({
     response: { statusCode: 409 },
   })
+  expect(await versionDecisions()).toHaveLength(1)
 
   await undoLibraryChange(shown.id)
   expect(await groupedRows()).toEqual([{ id: first, versions: 2 }])
-  await redoLibraryChange(shown.id)
+  await redoLibraryChange(shown.id, { userId: owner })
+  expect(await changeDecisions()).toEqual([
+    expect.objectContaining({
+      subjectId: reissue,
+      action: 'choose-candidate',
+      details: expect.objectContaining({ changeAction: 'show', redo: true }),
+    }),
+  ])
   expect(await groupedRows()).toEqual([{ id: reissue, versions: 2 }])
 })
 

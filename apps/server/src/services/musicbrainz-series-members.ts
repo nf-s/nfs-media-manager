@@ -32,6 +32,11 @@ import {
   effectiveRecordingIdentity,
   isRecordingMbidReference,
 } from './effective-recording-mbid'
+import {
+  matchIdentity,
+  mediaItemSubject,
+  recordMatchDecision,
+} from './match-decisions'
 import { requireMusicBrainzSeries } from './musicbrainz-series-directory'
 import { vetoMusicBrainzSeriesAlbumLink } from './musicbrainz-series-pass/persist'
 
@@ -230,7 +235,7 @@ export async function readSeriesAlbumMember(
 }
 
 /** Undo one album link through the series pass, which then never relinks it. */
-export async function undoSeriesMemberMatch(id: string) {
+export async function undoSeriesMemberMatch(id: string, userId: string | null) {
   let value: unknown
   try {
     value = JSON.parse(Buffer.from(id, 'base64url').toString('utf8'))
@@ -243,11 +248,49 @@ export async function undoSeriesMemberMatch(id: string) {
   const undone = await db.transaction(async (tx) => {
     // Serialize with series shadows, which also write the pass's albums.
     await lockLibraryTrackWrites(tx)
-    return vetoMusicBrainzSeriesAlbumLink(tx, `undo-${nanoid()}`, {
+    const subject = await mediaItemSubject(tx, albumId)
+    const [member] = await tx
+      .select({
+        groupId: typedSeriesMember.entityId,
+        title: typedSeriesMember.title,
+        artistCredit: typedSeriesMember.artistCredit,
+      })
+      .from(typedSeriesMember)
+      .where(
+        and(
+          eq(typedSeriesMember.seriesId, seriesId),
+          eq(typedSeriesMember.relationId, relationId),
+          eq(typedSeriesMember.entityType, 'release_group'),
+          eq(typedSeriesMember.albumId, albumId),
+        ),
+      )
+    const runId = `undo-${nanoid()}`
+    const vetoed = await vetoMusicBrainzSeriesAlbumLink(tx, runId, {
       seriesId,
       relationId,
       albumId,
     })
+    if (vetoed && subject)
+      await recordMatchDecision(tx, {
+        subject,
+        provider: 'musicbrainz',
+        step: 'series-member',
+        action: 'reject-match',
+        chosen: member
+          ? {
+              referenceType: 'release-group',
+              externalId: member.groupId,
+              identity: matchIdentity({
+                title: member.title,
+                credits: [member.artistCredit],
+              }),
+            }
+          : null,
+        origin: 'current-match',
+        details: { seriesId, relationId, runId },
+        userId,
+      })
+    return vetoed
   })
   return { undone }
 }

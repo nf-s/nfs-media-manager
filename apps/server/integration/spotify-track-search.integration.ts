@@ -201,6 +201,7 @@ beforeEach(async () => {
     throw new Error('Unexpected offline provider request')
   })
   await fixture.delete(schema.scrapeJob)
+  await fixture.delete(schema.matchDecision)
   await fixture.delete(schema.libraryMatchRejection)
   await fixture.delete(schema.libraryKeepSeparate)
   await fixture.delete(schema.libraryChange)
@@ -713,6 +714,8 @@ it('links an exact catalog result at completion and keeps the saved results', as
   expect(
     (await getSpotifyTrackSearch(recordingId, userId)).job?.matchMethod,
   ).toBe('automatic')
+  // Neither the automatic match nor accepting it again is a decision.
+  expect(await decisions()).toEqual([])
   expect(request).toHaveBeenCalledTimes(2)
 })
 
@@ -873,6 +876,26 @@ async function addScrobbledRecording(
   if (!source) throw new Error('Expected a Last.fm recording')
   return { source, scrobble, scrobbles, username }
 }
+
+const decisions = () => fixture.select().from(schema.matchDecision)
+
+async function latestChangeId() {
+  const [change] = await fixture
+    .select({ id: schema.libraryChange.id })
+    .from(schema.libraryChange)
+    .orderBy(sql`${schema.libraryChange.createdAt} desc`)
+    .limit(1)
+  return change?.id
+}
+
+/** The stored candidate as a match decision lists it. */
+const listedCandidate = (rank: number, spotifyTrackId = candidateId) => ({
+  rank,
+  referenceType: 'track',
+  externalId: spotifyTrackId,
+  title,
+  credits: [artistName],
+})
 
 async function confirmStoredSpotifyCandidate(trackId: string, resultCount = 1) {
   const search = await getSpotifyTrackSearch(trackId, userId)
@@ -1485,6 +1508,7 @@ it.each([
     ).toEqual(scrobbles)
     expect(await fixture.select().from(schema.lastfmTrackSource)).toEqual(names)
     expect(await fixture.select().from(schema.track)).toEqual(positions)
+    expect(await decisions()).toEqual([])
     expect(await getTrackDetail(sourceId)).toMatchObject({
       scrobbles: 2,
       spotifyTrackId: null,
@@ -1553,9 +1577,34 @@ it('confirms a manual alias with another stored alias, release variant and round
     .select()
     .from(schema.lastfmScrobble)
     .orderBy(schema.lastfmScrobble.id)
+  const [subject] = await fixture
+    .select({ title: schema.mediaItem.title })
+    .from(schema.mediaItem)
+    .where(eq(schema.mediaItem.id, sourceId))
+  const savedJobId = (await getSpotifyTrackSearch(sourceId, userId)).job?.jobId
   const response = await confirmStoredSpotifyCandidate(sourceId)
   expect(response.status).toBe(200)
   expect(await response.json()).toMatchObject({ data: { targetId } })
+  expect(await decisions()).toMatchObject([
+    {
+      subjectKind: 'track',
+      subjectId: sourceId,
+      subjectIdentity: { title: subject?.title, credits: [artistName] },
+      provider: 'spotify',
+      step: 'track-search',
+      action: 'choose-candidate',
+      origin: 'job-candidates',
+      chosenReferenceType: 'track',
+      chosenExternalId: candidateId,
+      chosenIdentity: { title, credits: [artistName] },
+      jobId: savedJobId,
+      classification: null,
+      reasonCode: null,
+      candidates: [listedCandidate(1)],
+      details: { libraryChangeId: await latestChangeId(), targetId },
+      decidedByUserId: userId,
+    },
+  ])
   await refreshTrackLinks(username)
   expect(
     await fixture
@@ -2557,6 +2606,7 @@ it('returns manual matches in one request and keeps direct and legacy results re
       )
     ).status,
   ).toBe(404)
+  expect(await decisions()).toEqual([])
   expect(
     (
       await post(
@@ -2565,6 +2615,26 @@ it('returns manual matches in one request and keeps direct and legacy results re
       )
     ).status,
   ).toBe(200)
+  expect(await decisions()).toMatchObject([
+    {
+      subjectKind: 'track',
+      subjectId: recordingId,
+      subjectIdentity: { title, credits: [artistName] },
+      provider: 'spotify',
+      step: 'track-search',
+      action: 'choose-candidate',
+      origin: 'search',
+      chosenReferenceType: 'track',
+      chosenExternalId: candidateId,
+      jobId: null,
+      candidates: [listedCandidate(1)],
+      details: {
+        searchId: direct.searchId,
+        libraryChangeId: await latestChangeId(),
+      },
+      decidedByUserId: userId,
+    },
+  ])
   expect(request).toHaveBeenCalledTimes(outbound)
 })
 

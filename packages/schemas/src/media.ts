@@ -9,6 +9,7 @@ import { MusicBrainzCoreSeriesCreditsSchema } from './album-artist-credits'
 import { EntityRelationshipSourceSchema } from './entity-relationships'
 import { TrackListItemSchema } from './tracks'
 import { JobStatusSchema } from './job'
+import { MatchChoiceSchema } from './match-decisions'
 import {
   RatingsRankingRowSchema,
   RatingsBrowseConfigSchema,
@@ -304,6 +305,8 @@ export const AlbumPatchSchema = z.object({
   durationSec: z.number().int().nonnegative().nullable().optional(),
   spotifyUrl: z.string().url().nullable().optional(),
   referenceOverrides: z.array(ProviderReferenceOverrideSchema).optional(),
+  /** Where the chosen identifiers came from; absent means typed. */
+  match: MatchChoiceSchema.optional(),
   note: z.string().optional(),
 })
 
@@ -321,6 +324,8 @@ export const FilmPatchSchema = z.object({
   budget: z.number().int().nonnegative().nullable().optional(),
   boxOffice: z.number().int().nonnegative().nullable().optional(),
   referenceOverrides: z.array(ProviderReferenceOverrideSchema).optional(),
+  /** Where the chosen identifiers came from; absent means typed. */
+  match: MatchChoiceSchema.optional(),
   note: z.string().optional(),
 })
 

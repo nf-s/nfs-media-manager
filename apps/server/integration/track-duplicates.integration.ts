@@ -169,12 +169,18 @@ const mockFetch = vi.fn<typeof fetch>(async () => {
   throw new Error('Unexpected provider request')
 })
 let created = false
+const owner = 'fixture-owner'
+const readDecisions = () => fixture.select().from(schema.matchDecision)
+
 beforeAll(async () => {
   vi.stubGlobal('fetch', mockFetch)
   await admin.connect()
   await admin.query('create database ' + database)
   created = true
   await migrate(fixture, { migrationsFolder: './drizzle' })
+  await fixture
+    .insert(schema.user)
+    .values({ id: owner, name: 'Fixture Owner', email: 'owner@example.test' })
 })
 afterAll(async () => {
   await pool.end()
@@ -184,6 +190,7 @@ afterAll(async () => {
 })
 
 beforeEach(async () => {
+  await fixture.delete(schema.matchDecision)
   await fixture.delete(schema.duplicateReviewRun)
   await fixture.delete(schema.libraryKeepSeparate)
   await fixture.delete(schema.libraryChange)
@@ -746,7 +753,7 @@ it('counts groups from stored state', async () => {
 it('keeps a group separate, and undoes and makes that again', async () => {
   const group = await groupOf(nightDrive.id)
   const trackIds = [nightDrive.id, remaster.id]
-  const kept = await keepTracksSeparate({ trackIds })
+  const kept = await keepTracksSeparate({ trackIds }, owner)
   expect(kept).toMatchObject({
     kind: 'track',
     action: 'keep-separate',
@@ -771,9 +778,40 @@ it('keeps a group separate, and undoes and makes that again', async () => {
       )
     ).items.map((change) => change.action),
   ).toEqual(['keep-separate'])
-  await expect(keepTracksSeparate({ trackIds })).rejects.toMatchObject({
+  // One decision for each track of the group.
+  const decided = {
+    subjectKind: 'track',
+    provider: 'library',
+    step: 'track-duplicates',
+    action: 'reject-match',
+    origin: 'stored-candidates',
+    chosenReferenceType: null,
+    chosenExternalId: null,
+    chosenIdentity: null,
+    decidedByUserId: owner,
+    details: { libraryChangeId: kept.id, trackIds },
+    supersededById: null,
+  }
+  const decisions = await readDecisions()
+  expect(decisions).toHaveLength(2)
+  expect(decisions).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        ...decided,
+        subjectId: nightDrive.id,
+        subjectIdentity: expect.objectContaining({ title: 'Night Drive' }),
+      }),
+      expect.objectContaining({ ...decided, subjectId: remaster.id }),
+    ]),
+  )
+  await expect(keepTracksSeparate({ trackIds }, owner)).rejects.toMatchObject({
     response: { statusCode: 409 },
   })
+  await expect(
+    keepTracksSeparate({ trackIds: [nightDrive.id, 'missing-track'] }, owner),
+  ).rejects.toMatchObject({ response: { statusCode: 404 } })
+  // A refused request records nothing.
+  expect(await readDecisions()).toEqual(decisions)
   // The maintenance rebuild respects the decision too.
   expect(await rebuild()).toBe(true)
   expect(await groupOf(nightDrive.id)).toBeUndefined()

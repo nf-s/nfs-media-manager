@@ -21,16 +21,28 @@ import {
   writeEditionOf,
 } from './album-merge-effects'
 import { readAlbumMerge, readAlbumMergePlan } from './album-merge-plan'
-import { moveAlbumNames } from './album-names'
+import {
+  albumNameChoices,
+  moveAlbumNames,
+  recordChangeDecisions,
+} from './album-names'
 import { clearKeptSeparate } from './keep-separate-effects'
 import { refreshAlbumListening } from './lastfm-album-links'
-import type { ChangeEffectEntry } from './library-change-effect'
+import type {
+  ChangeEffectEntry,
+  ChangeTransaction,
+} from './library-change-effect'
 import {
   getLibraryChange,
   readChangeRecords,
   recordChange,
 } from './library-changes'
 import { getLastfmAccount } from './lastfm-scrobbles'
+import {
+  mediaItemSubjects,
+  recordMatchDecision,
+  type MatchDecisionInput,
+} from './match-decisions'
 
 const unique = (ids: (string | null)[]) => [
   ...new Set(ids.flatMap((id) => (id === null ? [] : [id]))),
@@ -62,10 +74,46 @@ export async function planAlbumNameMove(
   return readAlbumMergePlan(await getLastfmAccount(), nameMove(input))
 }
 
+/**
+ * The owner's choice to merge each source album into the album to keep, as
+ * the match decisions to record with the change. Read it before the merge.
+ */
+async function albumMergeChoices(
+  tx: ChangeTransaction,
+  sourceIds: string[],
+  targetId: string,
+  userId: string | null,
+): Promise<MatchDecisionInput[]> {
+  if (!sourceIds.length) return []
+  const subjects = await mediaItemSubjects(tx, [...sourceIds, targetId])
+  const identity = subjects.get(targetId)?.identity ?? null
+  return sourceIds.flatMap((id) => {
+    const subject = subjects.get(id)
+    return subject
+      ? [
+          {
+            subject,
+            provider: 'library',
+            step: 'album-merge',
+            action: 'choose-candidate',
+            chosen: {
+              referenceType: 'library-album',
+              externalId: targetId,
+              identity,
+            },
+            origin: 'unspecified',
+            userId,
+          },
+        ]
+      : []
+  })
+}
+
 async function makeAlbumMerge(
   selection: AlbumMergePlanRequest,
   reviewed: boolean,
   action: LibraryChangeAction,
+  userId: string | null,
 ): Promise<LibraryChange> {
   const account = await getLastfmAccount()
   return db.transaction(async (tx) => {
@@ -102,6 +150,19 @@ async function makeAlbumMerge(
       plan.targetId,
       ...steps.flatMap((step) => [step.id, step.from]),
     ])
+    const decisions = [
+      ...(await albumMergeChoices(
+        tx,
+        selection.albumIds.filter(
+          (id) => id !== plan.targetId && steps.some((step) => step.id === id),
+        ),
+        plan.targetId,
+        userId,
+      )),
+      ...(account && names.length
+        ? await albumNameChoices(tx, account, names, plan.targetId, userId)
+        : []),
+    ]
     if (steps.length) {
       const listening = await readAlbumListening(tx, regrouped)
       await writeEditionOf(
@@ -155,6 +216,7 @@ async function makeAlbumMerge(
         statusCode: 409,
         message: 'Nothing here needs merging.',
       })
+    await recordChangeDecisions(tx, decisions, changeId)
     return getLibraryChange(changeId, tx)
   })
 }
@@ -165,25 +227,26 @@ async function makeAlbumMerge(
  * move to it with the track names that follow. A plan with cautions must
  * have been reviewed.
  */
-export async function mergeAlbums({
-  reviewed,
-  ...selection
-}: AlbumMergeRequest): Promise<LibraryChange> {
-  return makeAlbumMerge(selection, reviewed, 'merge')
+export async function mergeAlbums(
+  { reviewed, ...selection }: AlbumMergeRequest,
+  userId: string | null = null,
+): Promise<LibraryChange> {
+  return makeAlbumMerge(selection, reviewed, 'merge', userId)
 }
 
 /** Moves one scrobbled album name to an album and records the change. */
-export async function moveAlbumName({
-  reviewed,
-  ...selection
-}: AlbumNameMoveRequest): Promise<LibraryChange> {
-  return makeAlbumMerge(nameMove(selection), reviewed, 'move')
+export async function moveAlbumName(
+  { reviewed, ...selection }: AlbumNameMoveRequest,
+  userId: string | null = null,
+): Promise<LibraryChange> {
+  return makeAlbumMerge(nameMove(selection), reviewed, 'move', userId)
 }
 
 /** Gives an edition its own record again and records the change. */
-export async function separateAlbumEdition({
-  albumId,
-}: AlbumSeparateRequest): Promise<LibraryChange> {
+export async function separateAlbumEdition(
+  { albumId }: AlbumSeparateRequest,
+  userId: string | null = null,
+): Promise<LibraryChange> {
   return db.transaction(async (tx) => {
     await lockLibraryTrackWrites(tx)
     const editionOf = await readEditionOf(tx, [albumId])
@@ -196,6 +259,7 @@ export async function separateAlbumEdition({
         message: 'This album is not an edition of another album.',
       })
     const steps = [{ id: albumId, from: first, to: null }]
+    const subjects = await mediaItemSubjects(tx, [albumId, first])
     const listening = await readAlbumListening(tx, [albumId, first])
     await writeEditionOf(tx, [{ id: albumId, editionOf: null }])
     await refreshAlbumListening(tx, [albumId, first])
@@ -218,6 +282,22 @@ export async function separateAlbumEdition({
       throw new ServerError({
         statusCode: 409,
         message: 'This album is not an edition of another album.',
+      })
+    const subject = subjects.get(albumId)
+    if (subject)
+      await recordMatchDecision(tx, {
+        subject,
+        provider: 'library',
+        step: 'album-merge',
+        action: 'reject-match',
+        chosen: {
+          referenceType: 'library-album',
+          externalId: first,
+          identity: subjects.get(first)?.identity ?? null,
+        },
+        origin: 'current-match',
+        details: { libraryChangeId: changeId },
+        userId,
       })
     return getLibraryChange(changeId, tx)
   })

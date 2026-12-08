@@ -125,6 +125,11 @@ describe('creator API', () => {
         verifySnapshotId: 'snapshot',
         providerArtistId: 'artist',
       },
+      {
+        provider: 'spotify',
+        verifySnapshotId: 'snapshot',
+        match: { origin: 'identifier' },
+      },
       { provider: 'discogs', verifySnapshotId: 'snapshot' },
       { provider: 'spotify', verifySnapshotId: '  ' },
     ])
@@ -530,6 +535,11 @@ describe('creator API', () => {
     for (const body of [
       { provider: 'invalid/provider' },
       { provider: 'spotify', force: true },
+      {
+        provider: 'spotify',
+        providerArtistId: 'fixture-provider-id',
+        match: { origin: 'identifier', jobId: 'fixture-job' },
+      },
     ])
       expect((await enqueue(body)).status).toBe(422)
     expect(mocks.enqueue).not.toHaveBeenCalled()
@@ -539,6 +549,7 @@ describe('creator API', () => {
         await enqueue({
           provider: 'spotify',
           providerArtistId: ' fixture-provider-id ',
+          match: { origin: 'job-candidates', jobId: 'failed-job' },
         })
       ).status,
     ).toBe(200)
@@ -547,6 +558,7 @@ describe('creator API', () => {
         artistId: 'fixture',
         provider: 'spotify',
         providerArtistId: 'fixture-provider-id',
+        match: { origin: 'job-candidates', jobId: 'failed-job' },
       },
       'user-1',
     )

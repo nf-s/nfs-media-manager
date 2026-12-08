@@ -63,6 +63,7 @@ import { getAlbumDetail, listAlbums } from '@/services/media'
 import { linkScrobblesToTracks } from '@/services/track-links'
 
 const account = 'fixture-listener'
+const owner = 'fixture-owner'
 const band = 'Fixture Band'
 const standard = 'album-standard'
 const deluxe = 'album-deluxe'
@@ -290,11 +291,16 @@ const browseIds = async (query: Record<string, string> = {}) =>
 const albumChanges = () =>
   listLibraryChanges(LibraryChangeListQuerySchema.parse({ kind: 'album' }))
 const merge = (input: Record<string, unknown>) =>
-  mergeAlbums(AlbumMergeRequestSchema.parse(input))
+  mergeAlbums(AlbumMergeRequestSchema.parse(input), owner)
 const plan = (input: Record<string, unknown>) =>
   planAlbumMerge(AlbumMergePlanRequestSchema.parse(input))
 const moveName = (input: Record<string, unknown>) =>
-  moveAlbumName(AlbumNameMoveRequestSchema.parse({ ...sessions, ...input }))
+  moveAlbumName(
+    AlbumNameMoveRequestSchema.parse({ ...sessions, ...input }),
+    owner,
+  )
+const decisions = () =>
+  fixture.select().from(schema.matchDecision).orderBy(schema.matchDecision.id)
 
 const mockFetch = vi.fn<typeof fetch>(async () => {
   throw new Error('Unexpected provider request')
@@ -306,6 +312,9 @@ beforeAll(async () => {
   await admin.query('create database ' + database)
   created = true
   await migrate(fixture, { migrationsFolder: './drizzle' })
+  await fixture
+    .insert(schema.user)
+    .values({ id: owner, name: 'Fixture Owner', email: 'owner@example.test' })
 })
 afterAll(async () => {
   await pool.end()
@@ -315,6 +324,7 @@ afterAll(async () => {
 })
 
 beforeEach(async () => {
+  await fixture.delete(schema.matchDecision)
   await fixture.delete(schema.libraryChange)
   await fixture.delete(schema.libraryKeepSeparate)
   await fixture.delete(schema.lastfmAlbumLink)
@@ -385,6 +395,7 @@ it('makes a Spotify album an edition of another, deleting nothing, and undoes it
   await expect(
     merge({ albumIds: [standard, deluxe], targetId: standard }),
   ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  expect(await decisions()).toEqual([])
 
   const change = await merge({
     albumIds: [standard, deluxe],
@@ -399,6 +410,27 @@ it('makes a Spotify album an edition of another, deleting nothing, and undoes it
     details: { counts: { edition: 1 } },
     canUndo: true,
   })
+  expect(await decisions()).toMatchObject([
+    {
+      subjectKind: 'album',
+      subjectId: deluxe,
+      subjectIdentity: {
+        title: 'Harbour Lights (Deluxe Edition)',
+        credits: [band],
+      },
+      provider: 'library',
+      step: 'album-merge',
+      action: 'choose-candidate',
+      origin: 'unspecified',
+      chosenReferenceType: 'library-album',
+      chosenExternalId: standard,
+      chosenIdentity: { title: 'Harbour Lights', credits: [band] },
+      candidates: null,
+      details: { libraryChangeId: change.id },
+      decidedByUserId: owner,
+      supersededById: null,
+    },
+  ])
   expect(await editionOf(deluxe)).toBe(standard)
   expect(await editionOf(standard)).toBeNull()
   const after = await state()
@@ -505,6 +537,7 @@ it('moves an album name with its scrobbles and the track names that follow', asy
   await expect(moveName({ albumId: standard })).rejects.toMatchObject({
     response: { statusCode: 409 },
   })
+  expect(await decisions()).toEqual([])
 
   const change = await moveName({ albumId: standard, reviewed: true })
   expect(change).toMatchObject({
@@ -514,6 +547,32 @@ it('moves an album name with its scrobbles and the track names that follow', asy
     names: [{ trackName: 'Undertow', scrobbles: 2 }],
     details: { counts: { 'album-name': 1, title: 1 } },
   })
+  const moved = await decisions()
+  expect(moved).toMatchObject([
+    {
+      subjectKind: 'scrobble-album',
+      subjectId: JSON.stringify([
+        albumNameKey(band),
+        albumNameKey(sessions.albumName),
+      ]),
+      subjectIdentity: {
+        title: sessions.albumName,
+        credits: [band],
+        year: null,
+      },
+      provider: 'lastfm',
+      step: 'scrobble-album-link',
+      action: 'choose-candidate',
+      origin: 'unspecified',
+      chosenReferenceType: 'library-album',
+      chosenExternalId: standard,
+      chosenIdentity: { title: 'Harbour Lights', credits: [band] },
+      candidates: null,
+      details: { previousExternalId: null, libraryChangeId: change.id },
+      decidedByUserId: owner,
+    },
+  ])
+  expect(JSON.stringify(moved)).not.toContain(account)
   const { rows: pointers } = await pool.query(
     'select distinct album_media_item_id as id from lastfm_scrobble where album_key = $1',
     [albumNameKey(sessions.albumName)],
@@ -653,16 +712,41 @@ it('separates an edition from its record and undoes it', async () => {
     targetId: standard,
     reviewed: true,
   })
+  const merged = await decisions()
   await expect(
-    separateAlbumEdition({ albumId: standard }),
+    separateAlbumEdition({ albumId: standard }, owner),
   ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  expect(await decisions()).toEqual(merged)
   const before = await state()
-  const change = await separateAlbumEdition({ albumId: deluxe })
+  const change = await separateAlbumEdition({ albumId: deluxe }, owner)
   expect(change).toMatchObject({
     action: 'separate',
     target: { id: deluxe },
     sources: [{ id: standard }],
   })
+  const separated = (await decisions()).find(
+    (decision) => decision.action === 'reject-match',
+  )
+  expect(separated).toMatchObject({
+    subjectKind: 'album',
+    subjectId: deluxe,
+    provider: 'library',
+    step: 'album-merge',
+    origin: 'current-match',
+    chosenReferenceType: 'library-album',
+    chosenExternalId: standard,
+    chosenIdentity: { title: 'Harbour Lights', credits: [band] },
+    details: { libraryChangeId: change.id },
+    decidedByUserId: owner,
+  })
+  // The rejection replaces the merge decision it reverses.
+  expect(await decisions()).toContainEqual(
+    expect.objectContaining({
+      action: 'choose-candidate',
+      subjectId: deluxe,
+      supersededById: separated?.id,
+    }),
+  )
   expect(await editionOf(deluxe)).toBeNull()
   expect(await browseIds()).toEqual(allAlbums)
   expect(await browseScrobbles(standard)).toBe(5)

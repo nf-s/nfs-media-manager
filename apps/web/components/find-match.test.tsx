@@ -6,6 +6,7 @@ import type { MatchCandidate } from '@repo/schemas/find-match'
 import {
   FindMatch,
   candidateYear,
+  matchChoice,
   searchFieldValue,
   type FindMatchContext,
 } from './find-match'
@@ -138,4 +139,31 @@ test('the search field shows the search asked for while it runs or after it fail
   assert.equal(searchFieldValue(null, {}, 'Derived', 'Item text'), 'Derived')
   assert.equal(searchFieldValue(null, {}, undefined, 'Item text'), 'Item text')
   assert.equal(searchFieldValue(null, null, undefined, undefined), '')
+})
+
+test('a choice says where the candidate was listed', () => {
+  const listed = {
+    title: 'Example Album',
+    credits: ['Example Artist'],
+    releaseDate: '2020-05-01',
+  }
+  assert.deepEqual(
+    matchChoice(candidate, { origin: 'job-candidates', jobId: 'job-1' }),
+    { origin: 'job-candidates', jobId: 'job-1', candidate: listed },
+  )
+  assert.deepEqual(matchChoice(candidate, { origin: 'stored-candidates' }), {
+    origin: 'stored-candidates',
+    candidate: listed,
+  })
+  assert.deepEqual(
+    matchChoice(
+      { ...candidate, subtitle: null, releaseDate: null },
+      { query: ' example album ' },
+    ),
+    {
+      origin: 'search',
+      query: 'example album',
+      candidate: { title: 'Example Album', credits: [], releaseDate: null },
+    },
+  )
 })

@@ -40,11 +40,18 @@ import {
 } from './library-changes'
 import { readRejectionTest } from './library-match-rejections'
 import {
+  matchCandidate,
+  matchIdentity,
+  mediaItemSubject,
+  recordMatchDecision,
+} from './match-decisions'
+import {
   soundchartsPlaylistTrackId,
   soundchartsSpotifyTargetIsCurrent,
 } from './soundcharts-playlist-track-identity'
 import {
   readInteractiveSpotifyTrackSearch,
+  readSpotifySearchHistory,
   readSpotifyTrackSearchCandidate,
   readSpotifyTrackSearchForAutomaticMatch,
   readSpotifyTrackSearchSnapshotIds,
@@ -387,7 +394,7 @@ async function linkSpotifyRecording(
     effects.push(interactiveSearchEvidenceEntry(evidence))
   }
   const [target] = await readChangeRecords(tx, 'track', [targetId])
-  await recordTrackChange(
+  const changeId = await recordTrackChange(
     tx,
     { ...draft, archived: [...draft.archived, ...unnamed] },
     {
@@ -402,7 +409,7 @@ async function linkSpotifyRecording(
       effects,
     },
   )
-  return automaticChangeId
+  return { automaticChangeId, changeId }
 }
 
 async function outsideSpotifyIdentity(
@@ -588,18 +595,20 @@ export async function reconcileSpotifySearchCandidates(
       continue
     const automaticChangeId = dryRun
       ? undefined
-      : await linkSpotifyRecording(
-          tx,
-          input,
-          targetId,
-          candidate,
-          'automatic',
-          {
-            reusedSpotifyTrackId,
-            albumFallbackArtistCreditCorrection,
-            batchId,
-          },
-        )
+      : (
+          await linkSpotifyRecording(
+            tx,
+            input,
+            targetId,
+            candidate,
+            'automatic',
+            {
+              reusedSpotifyTrackId,
+              albumFallbackArtistCreditCorrection,
+              batchId,
+            },
+          )
+        ).automaticChangeId
     return {
       status: 'matched',
       targetId,
@@ -625,11 +634,75 @@ export function reconcileSavedSpotifyTrackSearch(
   )
 }
 
-/** A reviewed catalog identity can reuse a Spotify or corroborated album recording. */
-export async function acceptSpotifyTrackSearch(input: AcceptanceInput) {
-  return db.transaction((tx) =>
-    acceptSpotifyTrackSearchInTransaction(tx, input),
+/** Spotify search results as a match decision stores them, in listed order. */
+export function spotifyMatchCandidates(
+  candidates: readonly SpotifyTrackSearchCandidate[],
+) {
+  return candidates.map((candidate, index) =>
+    matchCandidate(index + 1, {
+      referenceType: 'track',
+      externalId: candidate.spotifyTrackId,
+      title: candidate.title,
+      credits: candidate.artists,
+      year: candidate.releaseDate,
+    }),
   )
+}
+
+/** A Spotify search result as a match decision's chosen identity. */
+export function spotifyMatchIdentity(candidate: SpotifyTrackSearchCandidate) {
+  return matchIdentity({
+    title: candidate.title,
+    credits: candidate.artists,
+    year: candidate.releaseDate,
+  })
+}
+
+/**
+ * A reviewed catalog identity can reuse a Spotify or corroborated album
+ * recording. The owner's acceptance is recorded as a match decision.
+ */
+export async function acceptSpotifyTrackSearch(input: AcceptanceInput) {
+  return db.transaction(async (tx) => {
+    const subject = await mediaItemSubject(tx, input.trackId)
+    const saved =
+      'jobId' in input
+        ? (
+            await readSpotifySearchHistory(tx, input.trackId, input.userId)
+          ).searches.find((search) => search.job.id === input.jobId)
+        : undefined
+    const { targetId, accepted } = await acceptSpotifyTrackSearchInTransaction(
+      tx,
+      input,
+    )
+    const listed = accepted?.candidates ?? saved?.peers
+    if (accepted && subject)
+      await recordMatchDecision(tx, {
+        subject,
+        provider: 'spotify',
+        step: 'track-search',
+        action: 'choose-candidate',
+        chosen: {
+          referenceType: 'track',
+          externalId: input.spotifyTrackId,
+          identity: spotifyMatchIdentity(accepted.candidate),
+        },
+        origin: 'jobId' in input ? 'job-candidates' : 'search',
+        matcher: {
+          jobId: 'jobId' in input ? input.jobId : null,
+          candidates: listed ? spotifyMatchCandidates(listed) : null,
+        },
+        details: {
+          ...('searchId' in input ? { searchId: input.searchId } : {}),
+          ...(accepted.libraryChangeId
+            ? { libraryChangeId: accepted.libraryChangeId }
+            : {}),
+          ...(targetId !== input.trackId ? { targetId } : {}),
+        },
+        userId: input.userId,
+      })
+    return { targetId }
+  })
 }
 
 type AcceptanceInput = z.infer<typeof SpotifyTrackSearchAcceptInputSchema> & {
@@ -637,39 +710,56 @@ type AcceptanceInput = z.infer<typeof SpotifyTrackSearchAcceptInputSchema> & {
   userId: string
 }
 
+/** What an acceptance that wrote a match chose and recorded. */
+type Acceptance = {
+  candidate: SpotifyTrackSearchCandidate
+  /** The stored search's results, when the acceptance read them. */
+  candidates: SpotifyTrackSearchCandidate[] | null
+  libraryChangeId: string | null
+}
+
 async function readSearchAcceptance(tx: Transaction, input: AcceptanceInput) {
-  if ('searchId' in input) return readInteractiveSpotifyTrackSearch(tx, input)
+  if ('searchId' in input) {
+    const { candidate, options } = await readInteractiveSpotifyTrackSearch(
+      tx,
+      input,
+    )
+    return { candidate, options, candidates: options.candidates }
+  }
   const candidate = await readSpotifyTrackSearchCandidate(tx, input)
   const [job] = await tx
     .select({ options: scrapeJob.options })
     .from(scrapeJob)
     .where(eq(scrapeJob.id, input.jobId))
-  return { candidate, options: job?.options }
+  return { candidate, options: job?.options, candidates: null }
 }
 
-/** Link the saved Soundcharts address to an exact Spotify owner after explicit confirmation. */
+/**
+ * Link the saved Soundcharts address to an exact Spotify owner after explicit
+ * confirmation. Returns the recorded change, or null when nothing was linked.
+ */
 async function linkSoundchartsShadow(
   tx: Transaction,
   input: Extract<AcceptanceInput, { searchId: string }>,
   targetId: string,
   candidate: SpotifyTrackSearchCandidate,
-) {
+): Promise<{ libraryChangeId: string | null } | null> {
   const sourceId = input.trackId
   const target = await libraryRecording(tx, targetId)
   if (!target || target.hidden || target.spotifyId !== candidate.spotifyTrackId)
-    return false
+    return null
   const separated = await readKeptSeparateTest(tx, 'track', [
     sourceId,
     targetId,
   ])
-  if (separated(sourceId, targetId)) return false
+  if (separated(sourceId, targetId)) return null
   const evidence = await spotifySearchRecordingEvidence(tx, targetId, {
     includeScrobbles: false,
   })
   if (!evidence || spotifySearchTargetConflicts(evidence, candidate))
-    return false
+    return null
   const before = await readTrackRowImage(tx, sourceId)
-  if (!before || before.spotifyTrackId) return false
+  if (!before || before.spotifyTrackId) return null
   const match = {
     targetId,
     spotifyTrackId: candidate.spotifyTrackId,
@@ -688,7 +778,7 @@ async function linkSoundchartsShadow(
       and not exists (select from catalog_media_alias a where a.alias_id in (${sourceId}, ${targetId}))`,
     )
     .returning({ id: mediaItem.id })
-  if (!written) return false
+  if (!written) return null
   const after = await readTrackRowImage(tx, sourceId)
   const changed = after && trackRowStateEntry(sourceId, before, after)
   if (!changed) throw new Error('The Soundcharts match was not recorded.')
@@ -704,7 +794,7 @@ async function linkSoundchartsShadow(
   await writeInteractiveSearchEvidence(tx, receipt)
   const sources = await readChangeRecords(tx, 'track', [sourceId])
   const [kept] = await readChangeRecords(tx, 'track', [targetId])
-  await recordTrackChange(
+  const libraryChangeId = await recordTrackChange(
     tx,
     { before: [], records: [], archived: [] },
     {
@@ -715,21 +805,25 @@ async function linkSoundchartsShadow(
       effects: [changed, interactiveSearchEvidenceEntry(receipt)],
     },
   )
-  return true
+  return { libraryChangeId }
 }
 
 /**
  * The owner's acceptance of a saved search result, within the caller's
  * transaction: also used when the owner accepted a Sonovault candidate and
- * its Spotify ID was read (SONO-25).
+ * its Spotify ID was read (SONO-25). `accepted` is present when the
+ * acceptance wrote a match, not when it repeated an earlier one.
  */
 export async function acceptSpotifyTrackSearchInTransaction(
   tx: Transaction,
   input: AcceptanceInput,
-) {
+): Promise<{ targetId: string; accepted?: Acceptance }> {
   await lockLibraryTrackWrites(tx)
   const { trackId, spotifyTrackId } = input
-  const { candidate, options } = await readSearchAcceptance(tx, input)
+  const { candidate, options, candidates } = await readSearchAcceptance(
+    tx,
+    input,
+  )
   const previous = AcceptedSchema.safeParse(options)
   if (previous.success) {
     const kept = await libraryRecording(tx, previous.data.acceptedTrackId)
@@ -769,14 +863,22 @@ export async function acceptSpotifyTrackSearchInTransaction(
       statusCode: 409,
       message: 'These recordings are marked Keep separate.',
     })
-  if (
+  const shadow =
     'searchId' in input &&
     source.source === 'soundcharts' &&
     !source.inLibrary &&
-    targetId !== trackId &&
-    (await linkSoundchartsShadow(tx, input, targetId, candidate))
-  )
-    return { targetId }
+    targetId !== trackId
+      ? await linkSoundchartsShadow(tx, input, targetId, candidate)
+      : null
+  if (shadow)
+    return {
+      targetId,
+      accepted: {
+        candidate,
+        candidates,
+        libraryChangeId: shadow.libraryChangeId,
+      },
+    }
   const conflict = await spotifyRecordingTransferConflict(
     tx,
     source,
@@ -821,8 +923,16 @@ export async function acceptSpotifyTrackSearchInTransaction(
         })
     }
   }
-  await linkSpotifyRecording(tx, input, targetId, candidate, 'manual', {
-    albumFallbackArtistCreditCorrection,
-  })
-  return { targetId }
+  const { changeId } = await linkSpotifyRecording(
+    tx,
+    input,
+    targetId,
+    candidate,
+    'manual',
+    { albumFallbackArtistCreditCorrection },
+  )
+  return {
+    targetId,
+    accepted: { candidate, candidates, libraryChangeId: changeId },
+  }
 }

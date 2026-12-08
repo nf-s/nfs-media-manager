@@ -35,6 +35,13 @@ import type {
   ChangeTransaction,
 } from './library-change-effect'
 import { changeEffectHandler } from './library-change-effects'
+import {
+  artistSubject,
+  matchIdentity,
+  mediaItemSubject,
+  recordMatchDecision,
+  type MatchDecisionInput,
+} from './match-decisions'
 import { refreshTrackAddedDates } from './spotify-playlists'
 import {
   archiveTracks,
@@ -905,10 +912,56 @@ async function rememberUndoneMatches(
       .onConflictDoNothing()
 }
 
+/** The owner who asked for an undo or redo, so it is recorded as a decision. */
+export type ChangeDecisionRequest = { userId: string | null }
+
+/** What making a change again decides, by the change's action. */
+const redoDecisionActions: Record<
+  LibraryChangeAction,
+  MatchDecisionInput['action'] | null
+> = {
+  merge: 'choose-candidate',
+  move: 'choose-candidate',
+  show: 'choose-candidate',
+  separate: 'reject-match',
+  'keep-separate': 'reject-match',
+  rematch: 'restore-automatic',
+  remove: null,
+}
+
+/**
+ * A change's target record, or its first source when it has none, as a
+ * decision's subject: as the library names it now, or as the change named it
+ * when the record is gone.
+ */
+async function changeSubject(
+  tx: Transaction,
+  change: ChangeRow,
+): Promise<MatchDecisionInput['subject'] | null> {
+  const kind = LibraryChangeKindSchema.parse(change.kind)
+  const record = change.target ?? change.sources[0]
+  if (!record) return null
+  const current =
+    kind === 'artist'
+      ? await artistSubject(tx, record.id)
+      : await mediaItemSubject(tx, record.id)
+  return (
+    current ?? {
+      kind,
+      id: record.id,
+      identity: matchIdentity({
+        title: record.title,
+        credits: record.by ? [record.by] : [],
+      }),
+    }
+  )
+}
+
 async function applyChange(
   id: string,
   direction: ChangeDirection,
   transaction?: Transaction,
+  decision?: ChangeDecisionRequest,
 ) {
   const apply = async (tx: Transaction) => {
     await lockLibraryTrackWrites(tx)
@@ -970,6 +1023,7 @@ async function applyChange(
       const reason = await effectBlocker(tx, effect, direction)
       if (reason) throw new ServerError({ statusCode: 409, message: reason })
     }
+    const subject = decision ? await changeSubject(tx, change) : null
 
     const destinationIds = [
       ...new Set(steps.map(({ destination }) => destination.id)),
@@ -1060,17 +1114,54 @@ async function applyChange(
       .update(libraryChange)
       .set({ undoneAt: direction === 'undo' ? new Date() : null })
       .where(eq(libraryChange.id, id))
+    const action =
+      direction === 'undo'
+        ? 'undo'
+        : redoDecisionActions[LibraryChangeActionSchema.parse(change.action)]
+    if (decision && subject && action)
+      await recordMatchDecision(tx, {
+        subject,
+        provider: 'library',
+        step: `${change.kind}-change`,
+        action,
+        origin: 'current-match',
+        details: {
+          libraryChangeId: change.id,
+          changeAction: change.action,
+          actor: change.actor,
+          rule: change.rule,
+          ...(direction === 'redo' ? { redo: true } : {}),
+        },
+        userId: decision.userId,
+        supersedes:
+          direction === 'undo'
+            ? { detail: 'libraryChangeId', value: change.id }
+            : 'none',
+      })
     return getLibraryChange(id, tx)
   }
   return transaction ? apply(transaction) : db.transaction(apply)
 }
 
-/** Puts back everything the change moved. */
-export async function undoLibraryChange(id: string, transaction?: Transaction) {
-  return applyChange(id, 'undo', transaction)
+/**
+ * Puts back everything the change moved. With `decision`, the owner's request
+ * is recorded as a matching decision.
+ */
+export async function undoLibraryChange(
+  id: string,
+  transaction?: Transaction,
+  decision?: ChangeDecisionRequest,
+) {
+  return applyChange(id, 'undo', transaction, decision)
 }
 
-/** Makes an undone change again. */
-export async function redoLibraryChange(id: string) {
-  return applyChange(id, 'redo')
+/**
+ * Makes an undone change again. With `decision`, the owner's request is
+ * recorded as a matching decision.
+ */
+export async function redoLibraryChange(
+  id: string,
+  decision?: ChangeDecisionRequest,
+) {
+  return applyChange(id, 'redo', undefined, decision)
 }

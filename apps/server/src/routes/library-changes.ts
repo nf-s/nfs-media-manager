@@ -18,7 +18,11 @@ import {
   validationErrorResponse,
 } from '@/lib/openapi'
 import { generateJsonResponse } from '@/lib/response'
-import { authMiddleware, mutationOriginMiddleware } from '@/middlewares/auth'
+import {
+  authMiddleware,
+  mutationOriginMiddleware,
+  requireOwnerUser,
+} from '@/middlewares/auth'
 import {
   listLibraryChanges,
   redoLibraryChange,
@@ -122,9 +126,11 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
     async (c) =>
       generateJsonResponse(
         c,
-        await mergeTracks(c.req.valid('json'), {
-          interactive: c.req.valid('query').interactive === 'true',
-        }),
+        await mergeTracks(
+          c.req.valid('json'),
+          { interactive: c.req.valid('query').interactive === 'true' },
+          requireOwnerUser(c).id,
+        ),
         200,
       ),
   )
@@ -146,7 +152,9 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
     async (c) =>
       generateJsonResponse(
         c,
-        await undoLibraryChange(c.req.valid('param').id),
+        await undoLibraryChange(c.req.valid('param').id, undefined, {
+          userId: requireOwnerUser(c).id,
+        }),
         200,
       ),
   )
@@ -168,7 +176,9 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
     async (c) =>
       generateJsonResponse(
         c,
-        await redoLibraryChange(c.req.valid('param').id),
+        await redoLibraryChange(c.req.valid('param').id, {
+          userId: requireOwnerUser(c).id,
+        }),
         200,
       ),
   )

@@ -59,6 +59,12 @@ import {
   type TaskJobResult,
 } from './jobs'
 import { closeChangeBatch, openChangeBatch } from './library-changes'
+import {
+  matchCandidate,
+  matchIdentity,
+  mediaItemSubject,
+  recordMatchDecision,
+} from './match-decisions'
 import { providerOperation } from './manual-add'
 import { createProviderRequest } from './provider-requests'
 import { saveProviderResponseCapture } from './provider-response-history'
@@ -823,11 +829,70 @@ async function pendingCandidate(
   return candidate.data
 }
 
+/**
+ * Records the owner's review of one stored candidate: the candidate as the
+ * catalogue describes it, and the track's stored candidates as the review
+ * lists them.
+ */
+async function recordCandidateDecision(
+  tx: Transaction,
+  subject: NonNullable<Awaited<ReturnType<typeof mediaItemSubject>>>,
+  candidate: StoredCandidate,
+  action: 'choose-candidate' | 'reject-match',
+  userId: string | null,
+) {
+  const listed = (await readCandidates(tx, [candidate.mediaItemId])).slice(
+    0,
+    50,
+  )
+  const { track } = candidate.result
+  await recordMatchDecision(tx, {
+    subject,
+    provider: PROVIDER,
+    step: 'track-lookup',
+    action,
+    chosen: {
+      referenceType: 'track',
+      externalId: candidate.sonovaultTrackId,
+      identity: track
+        ? matchIdentity({
+            title: track.title,
+            credits: sonovaultCandidateArtists(track),
+          })
+        : null,
+    },
+    origin: 'stored-candidates',
+    matcher: {
+      jobId: candidate.scrapeJobId,
+      candidates: listed.map((row, index) =>
+        matchCandidate(index + 1, {
+          referenceType: 'track',
+          externalId: row.sonovaultTrackId,
+          title: row.result.track?.title,
+          credits: row.result.track
+            ? sonovaultCandidateArtists(row.result.track)
+            : [],
+          year: row.result.track?.releases[0]?.release_date,
+        }),
+      ),
+    },
+    details: {
+      isrc: validIsrc(track?.isrc ?? null),
+      spotifyTrackId: sonovaultCandidateSpotifyId(candidate.result),
+      responseId: candidate.responseId,
+    },
+    userId,
+  })
+}
+
 /** SONO-24: the owner rejects a candidate; it is not offered again. */
-export async function rejectSonovaultTrackCandidate(input: {
-  trackId: string
-  sonovaultTrackId: string
-}) {
+export async function rejectSonovaultTrackCandidate(
+  input: {
+    trackId: string
+    sonovaultTrackId: string
+  },
+  userId: string | null,
+) {
   const { trackId } = SonovaultCandidateParamsSchema.parse(input)
   const { sonovaultTrackId } = SonovaultCandidateDecisionInputSchema.parse({
     sonovaultTrackId: input.sonovaultTrackId,
@@ -835,7 +900,8 @@ export async function rejectSonovaultTrackCandidate(input: {
   return db.transaction(async (tx) => {
     await lockLibraryTrackWrites(tx)
     await libraryTrackExists(tx, trackId)
-    await pendingCandidate(tx, trackId, sonovaultTrackId)
+    const pending = await pendingCandidate(tx, trackId, sonovaultTrackId)
+    const subject = await mediaItemSubject(tx, trackId)
     await tx
       .update(sonovaultTrackCandidate)
       .set({ status: 'rejected', decidedAt: new Date(), updatedAt: new Date() })
@@ -844,6 +910,14 @@ export async function rejectSonovaultTrackCandidate(input: {
           eq(sonovaultTrackCandidate.mediaItemId, trackId),
           eq(sonovaultTrackCandidate.sonovaultTrackId, sonovaultTrackId),
         ),
+      )
+    if (subject)
+      await recordCandidateDecision(
+        tx,
+        subject,
+        pending,
+        'reject-match',
+        userId,
       )
     return readReview(tx, trackId)
   })
@@ -885,6 +959,7 @@ export async function acceptSonovaultTrackCandidate(input: {
     await lockLibraryTrackWrites(tx)
     const target = await libraryTrackExists(tx, trackId)
     const pending = await pendingCandidate(tx, trackId, sonovaultTrackId)
+    const subject = await mediaItemSubject(tx, trackId)
     if (!(await applyCandidate(tx, pending, target)))
       throw new ServerError({
         statusCode: 409,
@@ -904,6 +979,14 @@ export async function acceptSonovaultTrackCandidate(input: {
           eq(sonovaultTrackCandidate.mediaItemId, trackId),
           eq(sonovaultTrackCandidate.sonovaultTrackId, sonovaultTrackId),
         ),
+      )
+    if (subject)
+      await recordCandidateDecision(
+        tx,
+        subject,
+        pending,
+        'choose-candidate',
+        input.userId,
       )
     return pending
   })

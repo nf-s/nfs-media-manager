@@ -62,6 +62,9 @@ const unknown = 'unmatched-track'
 const hidden = 'hidden-track'
 const albumId = 'fixture-album'
 const input = { artistKey, trackKey, targetId: target }
+const owner = 'fixture-owner'
+const nameSubject = JSON.stringify([artistKey, trackKey])
+const readDecisions = () => fixture.select().from(schema.matchDecision)
 const selectName = and(
   eq(schema.lastfmTrackSource.username, account),
   eq(schema.lastfmTrackSource.artistKey, artistKey),
@@ -82,6 +85,9 @@ beforeAll(async () => {
   await admin.query('create database ' + database)
   created = true
   await migrate(fixture, { migrationsFolder: './drizzle' })
+  await fixture
+    .insert(schema.user)
+    .values({ id: owner, name: 'Fixture Owner', email: 'owner@example.test' })
 })
 afterAll(async () => {
   await pool.end()
@@ -92,6 +98,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   mockFetch.mockClear()
+  await fixture.delete(schema.matchDecision)
   await fixture.delete(schema.scrapeJob)
   await fixture.delete(schema.playlist)
   await fixture.delete(schema.lastfmScrobble)
@@ -438,15 +445,47 @@ it('replaces a previous manual match and keeps the correction across history ref
   const playlists = await fixture.select().from(schema.playlistItem)
   const positions = await fixture.select().from(schema.track)
   const matched = await Promise.all([
-    matchScrobbleTrack(original, input),
-    matchScrobbleTrack(original, input),
+    matchScrobbleTrack(original, input, owner),
+    matchScrobbleTrack(original, input, owner),
   ])
   expect(matched.map(({ targetId }) => targetId)).toEqual([target, target])
   // Only the request that moved the name records a change.
-  expect(matched.filter(({ changeId }) => changeId)).toHaveLength(1)
+  const moved = matched.filter(({ changeId }) => changeId)
+  expect(moved).toHaveLength(1)
   await expect(
-    matchScrobbleTrack(original, { ...input, targetId: alternate }),
+    matchScrobbleTrack(original, { ...input, targetId: alternate }, owner),
   ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  // One decision, for the request that moved the name; none for the refusal.
+  const decisions = await readDecisions()
+  expect(decisions).toEqual([
+    expect.objectContaining({
+      subjectKind: 'scrobble-track',
+      subjectId: nameSubject,
+      subjectIdentity: {
+        title: 'First Song',
+        credits: ['Fixture Artist'],
+        year: null,
+      },
+      provider: 'lastfm',
+      step: 'scrobble-track-match',
+      action: 'choose-candidate',
+      origin: 'unspecified',
+      chosenReferenceType: 'library-track',
+      chosenExternalId: target,
+      chosenIdentity: {
+        title: 'Album Track',
+        credits: ['Target Artist'],
+        year: null,
+      },
+      decidedByUserId: owner,
+      details: {
+        previousExternalId: original,
+        libraryChangeId: moved[0]?.changeId,
+      },
+      supersededById: null,
+    }),
+  ])
+  expect(JSON.stringify(decisions)).not.toContain(account)
 
   for (let count = 0; count < 2; count += 1) {
     await importLastfmLibraryTracks(account)
@@ -535,6 +574,7 @@ it('requires visible targets and an unambiguous current recorded name', async ()
   expect(
     await fixture.select().from(schema.lastfmTrackSource).where(selectName),
   ).toMatchObject([{ trackMediaItemId: original, manuallyMatched: true }])
+  expect(await readDecisions()).toEqual([])
   expect(mockFetch).not.toHaveBeenCalled()
 })
 
@@ -595,11 +635,36 @@ it('separates a name, preserves its plays through another import, and restores a
     .where(eq(schema.lastfmScrobble.id, 'first-event'))
 
   const selection = { artistKey, trackKey }
-  const { targetId: standalone } = await removeScrobbleTrackMatch(original, {
-    ...selection,
-    mode: 'separate',
-  })
+  const { targetId: standalone, changeId: separatedId } =
+    await removeScrobbleTrackMatch(
+      original,
+      { ...selection, mode: 'separate' },
+      owner,
+    )
   expect(standalone).not.toBe(original)
+  const [separated] = await readDecisions()
+  expect(separated).toMatchObject({
+    subjectKind: 'scrobble-track',
+    subjectId: nameSubject,
+    subjectIdentity: {
+      title: 'First Song',
+      credits: ['Fixture Artist'],
+      year: null,
+    },
+    provider: 'lastfm',
+    step: 'scrobble-track-match',
+    action: 'reject-match',
+    origin: 'current-match',
+    chosenReferenceType: 'library-track',
+    chosenExternalId: original,
+    chosenIdentity: {
+      title: 'First Song',
+      credits: ['Fixture Artist'],
+      year: null,
+    },
+    decidedByUserId: owner,
+    details: { libraryChangeId: separatedId },
+  })
   // A later delivery of this name keeps the standalone choice.
   await fixture.insert(schema.lastfmScrobble).values({
     id: 'new-first-event',
@@ -630,13 +695,40 @@ it('separates a name, preserves its plays through another import, and restores a
     lastfmSources: [{ trackKey: 'second song', count: 1 }],
   })
 
-  await expect(
-    removeScrobbleTrackMatch(standalone, { ...selection, mode: 'automatic' }),
-  ).resolves.toEqual({
+  const restored = await removeScrobbleTrackMatch(
+    standalone,
+    { ...selection, mode: 'automatic' },
+    owner,
+  )
+  expect(restored).toEqual({
     targetId: original,
     sourceRemoved: true,
     changeId: expect.any(String),
   })
+  const automatic = (await readDecisions()).find(
+    ({ action }) => action === 'restore-automatic',
+  )
+  expect(automatic).toMatchObject({
+    subjectKind: 'scrobble-track',
+    subjectId: nameSubject,
+    provider: 'lastfm',
+    step: 'scrobble-track-match',
+    origin: 'current-match',
+    chosenReferenceType: null,
+    chosenExternalId: null,
+    decidedByUserId: owner,
+    details: { libraryChangeId: restored.changeId },
+    supersededById: null,
+  })
+  // Restoring automatic matching replaces the earlier decision.
+  expect(await readDecisions()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: separated?.id,
+        supersededById: automatic?.id,
+      }),
+    ]),
+  )
   await refreshHistory()
   expect(await getTrackDetail(standalone)).toBeNull()
   expect(await getTrackDetail(original)).toMatchObject({
@@ -697,22 +789,59 @@ it('merges all recorded names into a local Last.fm track without moving releases
   if (!local || !take) throw new Error('Expected two local Last.fm fixtures')
   const positions = await fixture.select().from(schema.track)
   const playlists = await fixture.select().from(schema.playlistItem)
-  await expect(
-    mergeLastfmTrack(take.trackId, {
-      targetId: local.trackId,
-      namesOnly: true,
-    }),
-  ).resolves.toEqual({
+  const takeMerge = await mergeLastfmTrack(
+    take.trackId,
+    { targetId: local.trackId, namesOnly: true },
+    {},
+    owner,
+  )
+  expect(takeMerge).toEqual({
     targetId: local.trackId,
     sourceRemoved: true,
     changeId: expect.any(String),
   })
-  await expect(
-    mergeLastfmTrack(original, { targetId: local.trackId, namesOnly: true }),
-  ).resolves.toEqual({
+  const originalMerge = await mergeLastfmTrack(
+    original,
+    { targetId: local.trackId, namesOnly: true },
+    {},
+    owner,
+  )
+  expect(originalMerge).toEqual({
     targetId: local.trackId,
     changeId: expect.any(String),
   })
+  const merged = {
+    subjectKind: 'track',
+    provider: 'lastfm',
+    step: 'scrobble-track-match',
+    action: 'choose-candidate',
+    origin: 'unspecified',
+    chosenReferenceType: 'library-track',
+    chosenExternalId: local.trackId,
+    chosenIdentity: expect.objectContaining({ title: 'Local Edit' }),
+    decidedByUserId: owner,
+  }
+  expect(await readDecisions()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        ...merged,
+        subjectId: take.trackId,
+        subjectIdentity: expect.objectContaining({ title: 'Local Take' }),
+        details: { namesOnly: true, libraryChangeId: takeMerge.changeId },
+      }),
+      expect.objectContaining({
+        ...merged,
+        subjectId: original,
+        subjectIdentity: {
+          title: 'Original',
+          credits: ['Original Artist'],
+          year: null,
+        },
+        details: { namesOnly: true, libraryChangeId: originalMerge.changeId },
+      }),
+    ]),
+  )
+  expect(await readDecisions()).toHaveLength(2)
   await refreshHistory()
   expect(await getTrackDetail(take.trackId)).toBeNull()
   expect(await getTrackDetail(local.trackId)).toMatchObject({

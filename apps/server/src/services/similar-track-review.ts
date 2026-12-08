@@ -11,6 +11,13 @@ import { libraryChange, similarMatchDecision, tidalSimilar } from '@/schemas/db'
 import type { ChangeTransaction } from './library-change-effect'
 import { undoLibraryChange } from './library-changes'
 import { findStoredLastfmMatchReview } from './lastfm-similar'
+import {
+  matchCandidate,
+  matchIdentity,
+  mediaItemSubject,
+  recordMatchDecision,
+  type MatchDecisionInput,
+} from './match-decisions'
 import { similarMatchDecisionEffect } from './similar-match-decision-effect'
 import {
   activeSimilarMatchDecision,
@@ -45,6 +52,19 @@ function identityOf(
   { source, key: suggestionKey }: SimilarMatchRequest | SimilarMatchUndo,
 ) {
   return { source, seedTrackId, suggestionKey }
+}
+
+/** The suggestion as a decision's subject. The review does not name it. */
+function decisionSubject({
+  source,
+  seedTrackId,
+  suggestionKey,
+}: ReturnType<typeof identityOf>): MatchDecisionInput['subject'] {
+  return {
+    kind: 'similar-suggestion',
+    id: JSON.stringify([source, seedTrackId, suggestionKey]),
+    identity: matchIdentity({}),
+  }
 }
 
 async function activeDecision(
@@ -106,6 +126,7 @@ async function validateSelection(
     identity,
     basis: review.basis,
     value: review.value,
+    candidates: review.candidates,
     targetId,
     trackIds,
   }
@@ -125,11 +146,13 @@ export async function planSimilarTrackMatch(
 export async function saveSimilarTrackMatch(
   seedId: string,
   input: SimilarMatchRequest,
+  userId: string | null = null,
 ) {
   return db.transaction(async (tx) => {
     await lockTrackMerge(tx, true)
-    const { identity, basis, value, targetId, trackIds } =
+    const { identity, basis, value, candidates, targetId, trackIds } =
       await validateSelection(tx, seedId, input)
+    const target = await mediaItemSubject(tx, targetId)
     const mergeChangeId =
       trackIds.length > 1
         ? await recordTrackMerge(
@@ -150,6 +173,31 @@ export async function saveSimilarTrackMatch(
       .insert(similarMatchDecision)
       .values({ ...identity, ...values })
       .onConflictDoUpdate({ target: decisionKey, set: values })
+    await recordMatchDecision(tx, {
+      subject: decisionSubject(identity),
+      provider: identity.source,
+      step: 'similar-edition-review',
+      action: 'choose-candidate',
+      chosen: {
+        referenceType: 'library-track',
+        externalId: targetId,
+        identity: target?.identity ?? null,
+      },
+      origin: 'stored-candidates',
+      matcher: {
+        candidates: candidates.map((candidate, index) =>
+          matchCandidate(index + 1, {
+            referenceType: 'library-track',
+            externalId: candidate.id,
+            title: candidate.title,
+            credits: [candidate.artist],
+            year: candidate.releaseDate,
+          }),
+        ),
+      },
+      details: { basis, value, trackIds, libraryChangeId: mergeChangeId },
+      userId,
+    })
     return updated
   })
 }
@@ -157,6 +205,7 @@ export async function saveSimilarTrackMatch(
 export async function undoSimilarTrackMatch(
   seedId: string,
   input: SimilarMatchUndo,
+  userId: string | null = null,
 ) {
   return db.transaction(async (tx) => {
     await lockTrackMerge(tx, true)
@@ -169,6 +218,15 @@ export async function undoSimilarTrackMatch(
       await tx
         .delete(similarMatchDecision)
         .where(similarMatchIdentity(identity))
+    await recordMatchDecision(tx, {
+      subject: decisionSubject(identity),
+      provider: identity.source,
+      step: 'similar-edition-review',
+      action: 'undo',
+      origin: 'current-match',
+      details: { libraryChangeId: decision.mergeChangeId },
+      userId,
+    })
     return updated
   })
 }

@@ -24,8 +24,13 @@ import { providerSnapshot } from '@/schemas/db'
 import { findStoredLastfmSuggestion, getLastfmSimilar } from './lastfm-similar'
 import { spotifyCodeMatchFromCandidate } from './lastfm-similar-lookup'
 import { searchSpotifyTrackCandidatesInRequest } from './manual-add'
+import { matchIdentity, recordMatchDecision } from './match-decisions'
 import { storeSpotifyCodeLookup } from './spotify-similar-lookup'
 import { spotifyTrackSearchQuery } from './spotify-track-search'
+import {
+  spotifyMatchCandidates,
+  spotifyMatchIdentity,
+} from './spotify-track-search-acceptance'
 
 function searchMetadata(userId: string) {
   return {
@@ -118,7 +123,7 @@ export async function matchLastfmSimilarSpotify(
 ): Promise<LastfmSimilar> {
   const trackId = LastfmSimilarParamsSchema.shape.id.parse(id)
   const input = LastfmSimilarSpotifyMatchInputSchema.parse(body)
-  await requireSuggestion(trackId, input.lastfmPath)
+  const suggestion = await requireSuggestion(trackId, input.lastfmPath)
   const [row] = await db
     .select({ data: providerSnapshot.normalizedData })
     .from(providerSnapshot)
@@ -159,12 +164,39 @@ export async function matchLastfmSimilarSpotify(
       statusCode: 409,
       message: 'The Spotify candidate cannot be saved as a match.',
     })
-  await storeSpotifyCodeLookup({
-    kind: 'lastfm',
-    key: input.lastfmPath,
-    match,
-    jobId: null,
-    manual: { responseId: input.searchId },
+  await db.transaction(async (tx) => {
+    await storeSpotifyCodeLookup(
+      {
+        kind: 'lastfm',
+        key: input.lastfmPath,
+        match,
+        jobId: null,
+        manual: { responseId: input.searchId },
+      },
+      tx,
+    )
+    await recordMatchDecision(tx, {
+      subject: {
+        kind: 'similar-suggestion',
+        id: JSON.stringify(['lastfm', trackId, input.lastfmPath]),
+        identity: matchIdentity({
+          title: suggestion.title,
+          credits: suggestion.artists,
+        }),
+      },
+      provider: 'spotify',
+      step: 'similar-spotify-match',
+      action: 'choose-candidate',
+      chosen: {
+        referenceType: 'track',
+        externalId: candidate.spotifyTrackId,
+        identity: spotifyMatchIdentity(candidate),
+      },
+      origin: 'search',
+      matcher: { candidates: spotifyMatchCandidates(saved.data.candidates) },
+      details: { searchId: input.searchId, responseId: input.searchId },
+      userId,
+    })
   })
   return getLastfmSimilar({ id: trackId })
 }

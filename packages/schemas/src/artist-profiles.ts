@@ -3,6 +3,7 @@ import { CatalogScopeQuerySchema } from './catalog'
 import { CreatorIdSchema, PaginatedDataSchema } from './common'
 import { ProviderFreshnessFiltersSchema } from './film-selection'
 import { JobSchema } from './job'
+import { MatchChoiceSchema } from './match-decisions'
 import { uniqueMusicTags } from './music-tags'
 import { SourceNavigationLinkSchema, TagReleaseSupportSchema } from './tags'
 import { EntityRelationshipSchema } from './entity-relationships'
@@ -110,24 +111,36 @@ export const ArtistEnrichmentInputSchema = z
   .object({
     provider: ArtistProviderIdSchema,
     providerArtistId: z.string().trim().min(1).max(1000).optional(),
+    /** Where `providerArtistId` came from; absent means typed. */
+    match: MatchChoiceSchema.optional(),
     verifySnapshotId: ArtistVerificationSnapshotIdSchema.optional(),
   })
   .strict()
-  .superRefine(({ provider, providerArtistId, verifySnapshotId }, context) => {
-    if (verifySnapshotId === undefined) return
-    if (providerArtistId !== undefined)
-      context.addIssue({
-        code: 'custom',
-        path: ['providerArtistId'],
-        message: 'Choose a snapshot to verify or enter a provider identifier.',
-      })
-    if (!ArtistVerificationProviderSchema.safeParse(provider).success)
-      context.addIssue({
-        code: 'custom',
-        path: ['provider'],
-        message: 'Saved match verification supports Spotify and Last.fm.',
-      })
-  })
+  .superRefine(
+    ({ provider, providerArtistId, match, verifySnapshotId }, context) => {
+      if (verifySnapshotId === undefined) return
+      if (providerArtistId !== undefined)
+        context.addIssue({
+          code: 'custom',
+          path: ['providerArtistId'],
+          message:
+            'Choose a snapshot to verify or enter a provider identifier.',
+        })
+      if (match !== undefined)
+        context.addIssue({
+          code: 'custom',
+          path: ['match'],
+          message:
+            'Choose a snapshot to verify or enter a provider identifier.',
+        })
+      if (!ArtistVerificationProviderSchema.safeParse(provider).success)
+        context.addIssue({
+          code: 'custom',
+          path: ['provider'],
+          message: 'Saved match verification supports Spotify and Last.fm.',
+        })
+    },
+  )
 export type ArtistEnrichmentInput = z.infer<typeof ArtistEnrichmentInputSchema>
 
 export const ArtistFreshnessFiltersSchema =

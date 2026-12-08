@@ -10,6 +10,8 @@ import {
   type ArtistVerificationProvider,
   type ArtistVerificationResult,
 } from '@repo/schemas/artist-profiles'
+import type { JsonValue } from '@repo/schemas/common'
+import type { MatchChoice } from '@repo/schemas/match-decisions'
 import {
   isProviderArtistSearchAmbiguousError,
   isProviderItemNotFoundError,
@@ -52,6 +54,7 @@ import { listArtistScrobbledRecordings } from './artist-listening'
 import {
   createTaskJob,
   logJob,
+  type JobTransaction,
   type TaskJobContext,
   type TaskJobResult,
 } from './jobs'
@@ -61,6 +64,11 @@ import {
   recordProviderSuccess,
 } from './provider-requests'
 import { saveProviderResponseCapture } from './provider-response-history'
+import {
+  artistSubject,
+  matchChoiceDecision,
+  recordMatchDecision,
+} from './match-decisions'
 
 const ArtistEnrichmentOptionsSchema = ArtistEnrichmentInputSchema.safeExtend({
   artistId: z.string().min(1),
@@ -569,9 +577,51 @@ export async function runArtistEnrichment(
   }
 }
 
+/**
+ * Records the owner's choice of a provider artist beside the job that looks
+ * it up. The job's options hold the normalised identifier.
+ */
+async function recordArtistChoice(
+  tx: JobTransaction,
+  input: { artistId: string; provider: string; match?: MatchChoice },
+  job: { id: string; options: Record<string, JsonValue> },
+  userId: string | null,
+) {
+  const externalId = job.options['providerArtistId']
+  const subject = await artistSubject(tx, input.artistId)
+  if (typeof externalId !== 'string' || !subject) return
+  const { identity, details, ...decision } = await matchChoiceDecision(
+    tx,
+    input.match,
+    subject,
+  )
+  await recordMatchDecision(tx, {
+    ...decision,
+    subject,
+    provider: input.provider,
+    step: 'artist-profile',
+    chosen: { referenceType: 'artist', externalId, identity },
+    details: { ...details, enrichmentJobId: job.id },
+    userId,
+  })
+}
+
 export function enqueueArtistEnrichment(
   input: ArtistEnrichmentInput & { artistId: string },
   userId: string | null,
 ) {
-  return createTaskJob(ARTIST_ENRICHMENT_TASK, userId, { taskOptions: input })
+  // Where the identifier came from is recorded, not kept on the job.
+  const { match, ...taskOptions } = input
+  return createTaskJob(ARTIST_ENRICHMENT_TASK, userId, {
+    taskOptions,
+    onCreated: input.providerArtistId
+      ? (tx, job) =>
+          recordArtistChoice(
+            tx,
+            { artistId: input.artistId, provider: input.provider, match },
+            job,
+            userId,
+          )
+      : undefined,
+  })
 }

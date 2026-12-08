@@ -5,6 +5,9 @@ const mocks = vi.hoisted(() => ({
   search: vi.fn(),
   unresolved: vi.fn(),
   preview: vi.fn(),
+  chooseCore: vi.fn(),
+  dismissCore: vi.fn(),
+  chooseRecording: vi.fn(),
 }))
 vi.mock('@/env', () => ({
   env: {
@@ -19,6 +22,12 @@ vi.mock('@/services/find-match', () => ({
 }))
 vi.mock('@/services/album-candidate-preview', () => ({
   previewAlbumCandidate: mocks.preview,
+}))
+vi.mock('@/services/musicbrainz-source-matches', () => ({
+  chooseCoreMatch: mocks.chooseCore,
+  chooseLiveRecording: mocks.chooseRecording,
+  musicBrainzSourceMatches: vi.fn(),
+  removeCoreMatch: mocks.dismissCore,
 }))
 import { ServerError } from '@/lib/error'
 import findMatch from '../find-match'
@@ -100,6 +109,54 @@ describe('find match API', () => {
     expect(mocks.preview).not.toHaveBeenCalled()
     expect((await call(input)).status).toBe(200)
     expect(mocks.preview).toHaveBeenCalledWith(input)
+  })
+
+  it('passes the owner to each MusicBrainz match action', async () => {
+    const mbid = '11111111-1111-4111-8111-111111111111'
+    const call = (body: unknown) =>
+      findMatch.request('/musicbrainz', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          origin: 'http://localhost:3001',
+        },
+        body: JSON.stringify(body),
+      })
+    const updatedAt = '2026-01-02T03:04:05.000Z'
+    const selection = { referenceType: 'release', externalId: mbid }
+    await call({
+      kind: 'album',
+      id: 'album-1',
+      action: 'choose-core',
+      selection,
+    })
+    await call({
+      kind: 'album',
+      id: 'album-1',
+      action: 'dismiss-core',
+      updatedAt,
+    })
+    await call({
+      kind: 'track',
+      id: 'track-1',
+      action: 'choose-live-recording',
+      externalId: mbid,
+    })
+    expect(mocks.chooseCore).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'album', id: 'album-1' }),
+      selection,
+      'owner',
+    )
+    expect(mocks.dismissCore).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'album', id: 'album-1' }),
+      updatedAt,
+      'owner',
+    )
+    expect(mocks.chooseRecording).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'track', id: 'track-1' }),
+      mbid,
+      'owner',
+    )
   })
 
   it('returns candidates and unresolved lookups in the response envelope', async () => {

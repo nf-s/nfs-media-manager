@@ -46,6 +46,7 @@ import {
   mediaMatchEvidence,
   visibleMediaMatches,
 } from './media-match-evidence'
+import { mediaItemSubject, recordMatchDecision } from './match-decisions'
 
 type MatchDatabase =
   | typeof db
@@ -503,6 +504,7 @@ export async function rejectAlbumMatch(
     })
     if (!snapshot) throw currentMatchChanged()
 
+    const subject = await mediaItemSubject(tx, mediaItemId)
     const value = { ...target, aliases: aliasesFromSnapshot(target, snapshot) }
     const [saved] = await tx
       .insert(mediaOverride)
@@ -513,8 +515,26 @@ export async function rejectAlbumMatch(
         value,
         createdByUserId: userId,
       })
-      .returning({ createdAt: mediaOverride.createdAt })
+      .returning({ id: mediaOverride.id, createdAt: mediaOverride.createdAt })
     if (!saved) throw new Error('Could not save album match rejection.')
+    if (subject)
+      await recordMatchDecision(tx, {
+        subject,
+        provider: target.provider,
+        step: 'album-lookup',
+        action: 'reject-match',
+        origin: 'current-match',
+        chosen: {
+          referenceType: target.referenceType,
+          externalId: target.identifier,
+        },
+        details: {
+          mediaOverrideId: saved.id,
+          sourceProvider: target.sourceProvider,
+          snapshotId: target.snapshotId,
+        },
+        userId,
+      })
     return { ...target, rejectedAt: saved.createdAt.toISOString() }
   })
 }

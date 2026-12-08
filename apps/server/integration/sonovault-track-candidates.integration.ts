@@ -201,6 +201,7 @@ beforeEach(async () => {
   bodies = []
   request.mockReset()
   mockProviders()
+  await fixture.delete(schema.matchDecision)
   await fixture.delete(schema.sonovaultTrackCandidate)
   await fixture.delete(schema.scrapeJob)
   await fixture.delete(schema.mediaItem)
@@ -405,8 +406,23 @@ it('accepts only an equal artist, title and duration automatically and takes its
   })
 })
 
+function sonovaultDecisions(key: Key) {
+  return fixture
+    .select()
+    .from(schema.matchDecision)
+    .where(
+      and(
+        eq(schema.matchDecision.subjectId, trackId(key)),
+        eq(schema.matchDecision.provider, 'sonovault'),
+      ),
+    )
+    .orderBy(asc(schema.matchDecision.decidedAt))
+}
+
 it('gives an accepted candidate its references, then its Spotify ID through the acceptance path', async () => {
   await lookUpAll()
+  // An automatic acceptance is not a decision.
+  expect(await fixture.select().from(schema.matchDecision)).toEqual([])
   const result = await acceptSonovaultTrackCandidate({
     trackId: trackId('noDuration'),
     sonovaultTrackId: String(sonovaultId('noDuration')),
@@ -433,6 +449,41 @@ it('gives an accepted candidate its references, then its Spotify ID through the 
       ({ referenceType }) => referenceType === 'sonovault-track',
     )?.metadata,
   ).toMatchObject({ verified: true, inputType: 'track_name' })
+  const [listed] = result.review.candidates
+  const decision = {
+    subjectKind: 'track',
+    subjectId: trackId('noDuration'),
+    provider: 'sonovault',
+    step: 'track-lookup',
+    action: 'choose-candidate',
+    origin: 'stored-candidates',
+    chosenReferenceType: 'track',
+    chosenExternalId: String(sonovaultId('noDuration')),
+    chosenIdentity: {
+      title: 'Harbour Lights',
+      credits: [artistName],
+      year: null,
+    },
+    jobId: listed?.jobId,
+    candidates: [
+      expect.objectContaining({
+        rank: 1,
+        referenceType: 'track',
+        externalId: String(sonovaultId('noDuration')),
+        title: 'Harbour Lights',
+        credits: [artistName],
+      }),
+    ],
+    decidedByUserId: userId,
+    details: {
+      isrc: listed?.isrc,
+      spotifyTrackId: spotifyId('noDuration'),
+      responseId: expect.any(String),
+    },
+  }
+  expect(await sonovaultDecisions('noDuration')).toEqual([
+    expect.objectContaining(decision),
+  ])
   // The Spotify ID is not taken before the Spotify job runs.
   expect(await libraryTrack('noDuration')).toMatchObject({
     spotifyTrackId: null,
@@ -452,6 +503,10 @@ it('gives an accepted candidate its references, then its Spotify ID through the 
   expect(await libraryTrack('noDuration')).toMatchObject({
     spotifyTrackId: spotifyId('noDuration'),
   })
+  // The Spotify step that follows writes no second Sonovault decision.
+  expect(await sonovaultDecisions('noDuration')).toEqual([
+    expect.objectContaining(decision),
+  ])
   await expect(
     acceptSonovaultTrackCandidate({
       trackId: trackId('noDuration'),
@@ -459,6 +514,7 @@ it('gives an accepted candidate its references, then its Spotify ID through the 
       userId,
     }),
   ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  expect(await sonovaultDecisions('noDuration')).toHaveLength(1)
 })
 
 it('moves an accepted scrobbled track to its Spotify recording with its Sonovault references', async () => {
@@ -492,11 +548,43 @@ it('moves an accepted scrobbled track to its Spotify recording with its Sonovaul
 
 it('does not offer a rejected candidate again', async () => {
   await lookUpAll()
-  const review = await rejectSonovaultTrackCandidate({
-    trackId: trackId('version'),
-    sonovaultTrackId: String(sonovaultId('version')),
-  })
+  const review = await rejectSonovaultTrackCandidate(
+    {
+      trackId: trackId('version'),
+      sonovaultTrackId: String(sonovaultId('version')),
+    },
+    userId,
+  )
   expect(review.candidates).toMatchObject([{ status: 'rejected' }])
+  expect(await sonovaultDecisions('version')).toEqual([
+    expect.objectContaining({
+      subjectKind: 'track',
+      subjectId: trackId('version'),
+      provider: 'sonovault',
+      step: 'track-lookup',
+      action: 'reject-match',
+      origin: 'stored-candidates',
+      chosenReferenceType: 'track',
+      chosenExternalId: String(sonovaultId('version')),
+      chosenIdentity: expect.objectContaining({
+        title: review.candidates[0]?.title,
+        credits: review.candidates[0]?.artists,
+      }),
+      jobId: review.candidates[0]?.jobId,
+      decidedByUserId: userId,
+    }),
+  ])
+  // Rejecting it again is refused and records nothing.
+  await expect(
+    rejectSonovaultTrackCandidate(
+      {
+        trackId: trackId('version'),
+        sonovaultTrackId: String(sonovaultId('version')),
+      },
+      userId,
+    ),
+  ).rejects.toMatchObject({ response: { statusCode: 409 } })
+  expect(await sonovaultDecisions('version')).toHaveLength(1)
   expect(await references('version')).toEqual([])
   bodies = []
   const again = await queueSonovaultTrackNameLookups(

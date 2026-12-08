@@ -262,6 +262,7 @@ beforeEach(async () => {
   clearTidalTokenCache()
   request.mockReset()
   mockTidal()
+  await databaseClient.delete(schema.matchDecision)
   await databaseClient.delete(schema.scrapeJob)
   await databaseClient.delete(schema.mediaItem)
   await databaseClient.delete(schema.providerRequestState)
@@ -801,26 +802,42 @@ describe('TIDAL track match in the request, with offline HTTP', () => {
     ])
 
     await expect(
-      acceptTidalTrackMatch({
-        trackId: trackId(scenario.ambiguous),
-        jobId: job.id,
-        tidalTrackId: '900404',
-      }),
+      acceptTidalTrackMatch(
+        {
+          trackId: trackId(scenario.ambiguous),
+          jobId: job.id,
+          tidalTrackId: '900404',
+        },
+        userId,
+      ),
     ).rejects.toMatchObject({ response: { statusCode: 404 } })
     await expect(
-      acceptTidalTrackMatch({
-        trackId: trackId(scenario.single),
-        jobId: job.id,
-        tidalTrackId: '900402',
-      }),
+      acceptTidalTrackMatch(
+        {
+          trackId: trackId(scenario.single),
+          jobId: job.id,
+          tidalTrackId: '900402',
+        },
+        userId,
+      ),
     ).rejects.toMatchObject({ response: { statusCode: 404 } })
     expect(await references(scenario.ambiguous, 'track')).toEqual([])
+    const decisions = () =>
+      databaseClient
+        .select()
+        .from(schema.matchDecision)
+        .where(eq(schema.matchDecision.subjectId, trackId(scenario.ambiguous)))
+        .orderBy(asc(schema.matchDecision.decidedAt))
+    expect(await decisions()).toEqual([])
 
-    const accepted = await acceptTidalTrackMatch({
-      trackId: trackId(scenario.ambiguous),
-      jobId: job.id,
-      tidalTrackId: '900402',
-    })
+    const accepted = await acceptTidalTrackMatch(
+      {
+        trackId: trackId(scenario.ambiguous),
+        jobId: job.id,
+        tidalTrackId: '900402',
+      },
+      userId,
+    )
     expect(accepted.job).toMatchObject({
       reason: 'ambiguous',
       acceptedTidalTrackId: '900402',
@@ -846,18 +863,59 @@ describe('TIDAL track match in the request, with offline HTTP', () => {
     expect(await references(scenario.ambiguous, 'isrc')).toEqual([
       expect.objectContaining({ externalId: isrc(scenario.ambiguous) }),
     ])
+    const credits = (index: number) =>
+      (review.candidates[index]?.artistCredits ?? []).map(({ name }) => name)
+    const [chosen] = await decisions()
+    expect(chosen).toMatchObject({
+      subjectKind: 'track',
+      subjectId: trackId(scenario.ambiguous),
+      provider: 'tidal',
+      step: 'track-isrc-match',
+      action: 'choose-candidate',
+      origin: 'job-candidates',
+      chosenReferenceType: 'track',
+      chosenExternalId: '900402',
+      chosenIdentity: {
+        title: review.candidates[1]?.title,
+        credits: credits(1),
+        year: null,
+      },
+      jobId: job.id,
+      reasonCode: 'ambiguous',
+      classification: null,
+      decidedByUserId: userId,
+      details: { isrc: isrc(scenario.ambiguous) },
+    })
+    expect(chosen?.candidates).toEqual(
+      review.candidates.map((entry, index) =>
+        expect.objectContaining({
+          rank: index + 1,
+          referenceType: 'track',
+          externalId: entry.tidalTrackId,
+          title: entry.title,
+          credits: credits(index),
+          url: entry.url,
+        }),
+      ),
+    )
 
     // Choosing again replaces the earlier choice.
-    await acceptTidalTrackMatch({
-      trackId: trackId(scenario.ambiguous),
-      jobId: job.id,
-      tidalTrackId: '900403',
-    })
+    await acceptTidalTrackMatch(
+      {
+        trackId: trackId(scenario.ambiguous),
+        jobId: job.id,
+        tidalTrackId: '900403',
+      },
+      userId,
+    )
     expect(
       (await references(scenario.ambiguous, 'track')).map(
         (row) => row.externalId,
       ),
     ).toEqual(['900403'])
+    const [replaced, latest] = await decisions()
+    expect(latest).toMatchObject({ chosenExternalId: '900403' })
+    expect(replaced?.supersededById).toBe(latest?.id)
 
     // A match running in another request blocks acceptance from this one.
     await databaseClient.insert(schema.scrapeJob).values({
@@ -871,12 +929,16 @@ describe('TIDAL track match in the request, with offline HTTP', () => {
       },
     })
     await expect(
-      acceptTidalTrackMatch({
-        trackId: trackId(scenario.ambiguous),
-        jobId: job.id,
-        tidalTrackId: '900401',
-      }),
+      acceptTidalTrackMatch(
+        {
+          trackId: trackId(scenario.ambiguous),
+          jobId: job.id,
+          tidalTrackId: '900401',
+        },
+        userId,
+      ),
     ).rejects.toMatchObject({ response: { statusCode: 409 } })
+    expect(await decisions()).toHaveLength(2)
   }, 30_000)
 
   it('ends as not found when TIDAL has no track with the ISRC', async () => {

@@ -22,6 +22,12 @@ import {
   readChangeRecords,
   recordChange,
 } from './library-changes'
+import {
+  mediaItemSubject,
+  mediaItemSubjects,
+  recordMatchDecision,
+  type MatchDecisionInput,
+} from './match-decisions'
 import { readRecordingVersions } from './recording-groups'
 import { relinkTrackRecords } from './track-links'
 import { albumTrackDurationExpression } from './track-values'
@@ -100,12 +106,19 @@ export async function joinTrackVersions(
   return { effect, trackIds }
 }
 
+/** The owner's choice of a version, recorded with the change. */
+type VersionDecision = Pick<
+  MatchDecisionInput,
+  'subject' | 'action' | 'chosen' | 'details' | 'userId'
+>
+
 async function versionChange(
   tx: ChangeTransaction,
   action: 'separate' | 'show',
   trackId: string,
   otherId: string,
   effect: ChangeEffectEntry,
+  decision: VersionDecision | null,
 ) {
   const records = await readChangeRecords(tx, 'track', [trackId, otherId])
   const target = records.find((record) => record.id === trackId)
@@ -125,6 +138,14 @@ async function versionChange(
   )
   if (!changeId)
     throw new ServerError({ statusCode: 409, message: NO_VERSIONS })
+  if (decision)
+    await recordMatchDecision(tx, {
+      ...decision,
+      provider: 'library',
+      step: 'playback-version',
+      origin: 'current-match',
+      details: { ...decision.details, libraryChangeId: changeId },
+    })
   return getLibraryChange(changeId, tx)
 }
 
@@ -134,6 +155,7 @@ async function versionChange(
  */
 export async function separateTrackVersion(
   trackId: string,
+  userId: string | null = null,
 ): Promise<LibraryChange> {
   return db.transaction(async (tx) => {
     await lockLibraryTrackWrites(tx)
@@ -141,20 +163,41 @@ export async function separateTrackVersion(
     const others = record.ids.filter((id) => id !== trackId)
     const [first] = others
     if (!first) throw new ServerError({ statusCode: 409, message: NO_VERSIONS })
+    const left = record.shownId === trackId ? first : record.shownId
+    const subjects = await mediaItemSubjects(tx, [trackId, left])
+    const subject = subjects.get(trackId)
     const effect = await storeVersionStates(tx, [
       { id: trackId, state: { groupId: nanoid(), shown: false } },
     ])
     if (!effect)
       throw new ServerError({ statusCode: 409, message: NO_VERSIONS })
     await relinkTrackRecords(tx, record.ids)
-    const left = record.shownId === trackId ? first : record.shownId
-    return versionChange(tx, 'separate', trackId, left, effect)
+    return versionChange(
+      tx,
+      'separate',
+      trackId,
+      left,
+      effect,
+      subject
+        ? {
+            subject,
+            action: 'reject-match',
+            chosen: {
+              referenceType: 'library-track',
+              externalId: left,
+              identity: subjects.get(left)?.identity ?? null,
+            },
+            userId,
+          }
+        : null,
+    )
   })
 }
 
 /** Shows a record's row as one of its versions. */
 export async function showTrackVersion(
   trackId: string,
+  userId: string | null = null,
 ): Promise<LibraryChange> {
   return db.transaction(async (tx) => {
     await lockLibraryTrackWrites(tx)
@@ -169,6 +212,7 @@ export async function showTrackVersion(
         statusCode: 409,
         message: 'The record is already shown as this version.',
       })
+    const subject = await mediaItemSubject(tx, trackId)
     // Worked-out versions are stored first, so the choice holds.
     const groupId = own.groupId ?? nanoid()
     const ids = [
@@ -181,7 +225,26 @@ export async function showTrackVersion(
     if (!effect)
       throw new ServerError({ statusCode: 409, message: NO_VERSIONS })
     if (own.groupId === null) await relinkTrackRecords(tx, record.ids)
-    return versionChange(tx, 'show', trackId, record.shownId, effect)
+    return versionChange(
+      tx,
+      'show',
+      trackId,
+      record.shownId,
+      effect,
+      subject
+        ? {
+            subject,
+            action: 'choose-candidate',
+            chosen: {
+              referenceType: 'library-track',
+              externalId: trackId,
+              identity: subject.identity,
+            },
+            details: { previousExternalId: record.shownId },
+            userId,
+          }
+        : null,
+    )
   })
 }
 

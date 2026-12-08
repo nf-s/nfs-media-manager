@@ -390,7 +390,11 @@ describe('tracks API', () => {
     expect(await response.json()).toMatchObject({
       data: { targetId: 'target' },
     })
-    expect(mocks.matchScrobble).toHaveBeenCalledExactlyOnceWith('source', input)
+    expect(mocks.matchScrobble).toHaveBeenCalledExactlyOnceWith(
+      'source',
+      input,
+      'user-1',
+    )
   })
 
   it('authorizes and validates track tag edits before calling the service (TTAG-12)', async () => {
@@ -487,6 +491,7 @@ describe('tracks API', () => {
       'source',
       { targetId: 'target' },
       { interactive: true },
+      'user-1',
     )
     mocks.merge.mockRejectedValue(
       new ServerError({ statusCode: 409, message: 'Tracks cannot be merged' }),

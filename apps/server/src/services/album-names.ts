@@ -34,6 +34,14 @@ import {
   type AlbumNameState,
   type FollowPlan,
 } from './merge-follows'
+import {
+  matchCandidate,
+  matchIdentity,
+  mediaItemSubject,
+  mediaItemSubjects,
+  recordMatchDecision,
+  type MatchDecisionInput,
+} from './match-decisions'
 import { refreshTrackAddedDates } from './spotify-playlists'
 import { removeEmptyTracks } from './track-archive'
 
@@ -133,6 +141,108 @@ export async function moveAlbumNames(
   }
 }
 
+const StoredLinkRowsSchema = z.array(
+  z.object({
+    artistKey: z.string(),
+    albumKey: z.string(),
+    albumId: z.string().nullable(),
+    source: z.string(),
+    candidateIds: z.array(z.string()),
+  }),
+)
+
+/** A scrobbled album name as a match decision's subject. */
+function albumNameSubject(name: AlbumNameState): MatchDecisionInput['subject'] {
+  return {
+    kind: 'scrobble-album',
+    id: nameId(name),
+    identity: matchIdentity({
+      title: name.albumName,
+      credits: [name.artistName],
+    }),
+  }
+}
+
+/**
+ * The owner's choice of album for scrobbled album names, as the match
+ * decisions to record once the names have moved: one for each name whose
+ * stored link the move changes, with the albums automatic matching could not
+ * choose between when it stored a tie. Read it before the move.
+ */
+export async function albumNameChoices(
+  tx: ChangeTransaction,
+  account: string,
+  names: AlbumNameState[],
+  albumId: string,
+  userId: string | null,
+): Promise<MatchDecisionInput[]> {
+  if (!names.length) return []
+  const links = new Map(
+    StoredLinkRowsSchema.parse(
+      (
+        await tx.execute(sql`
+          select l.artist_key as "artistKey", l.album_key as "albumKey",
+            l.album_media_item_id as "albumId", l.source,
+            l.candidate_ids as "candidateIds"
+          from lastfm_album_link l join ${keysInput(names)}
+            on l.artist_key = k."artistKey" and l.album_key = k."albumKey"
+          where l.username = ${account}`)
+      ).rows,
+    ).map((link) => [nameId(link), link]),
+  )
+  const changing = names.filter((name) => {
+    const link = links.get(nameId(name))
+    return !(link?.source === 'manual' && link.albumId === albumId)
+  })
+  const candidateIds = (name: AlbumNameState) =>
+    links.get(nameId(name))?.candidateIds ?? []
+  const albums = await mediaItemSubjects(tx, [
+    albumId,
+    ...changing.flatMap(candidateIds),
+  ])
+  return changing.map((name) => ({
+    subject: albumNameSubject(name),
+    provider: 'lastfm',
+    step: 'scrobble-album-link',
+    action: 'choose-candidate',
+    chosen: {
+      referenceType: 'library-album',
+      externalId: albumId,
+      identity: albums.get(albumId)?.identity ?? null,
+    },
+    origin: 'unspecified',
+    matcher: candidateIds(name).length
+      ? {
+          candidates: candidateIds(name).map((id, index) => {
+            const identity = albums.get(id)?.identity
+            return matchCandidate(index + 1, {
+              referenceType: 'library-album',
+              externalId: id,
+              title: identity?.title,
+              credits: identity?.credits,
+              year: identity?.year,
+            })
+          }),
+        }
+      : null,
+    details: { previousExternalId: links.get(nameId(name))?.albumId ?? null },
+    userId,
+  }))
+}
+
+/** Records decisions read before a change, with the change they describe. */
+export async function recordChangeDecisions(
+  tx: ChangeTransaction,
+  decisions: MatchDecisionInput[],
+  libraryChangeId: string | null,
+) {
+  for (const decision of decisions)
+    await recordMatchDecision(tx, {
+      ...decision,
+      details: { ...decision.details, libraryChangeId },
+    })
+}
+
 const AlbumRowsSchema = z.array(z.object({ id: z.string() }))
 
 async function requireAlbum(reader: ChangeReader, albumId: string) {
@@ -166,6 +276,13 @@ export async function changeAlbumNameLink(
     const label = { labels: [name.albumName] }
     if (input.action === 'link') {
       await requireAlbum(tx, input.albumId)
+      const decisions = await albumNameChoices(
+        tx,
+        account,
+        [name],
+        input.albumId,
+        userId,
+      )
       const moved = await moveAlbumNames(
         tx,
         account,
@@ -174,7 +291,7 @@ export async function changeAlbumNameLink(
         null,
       )
       const [target] = await readChangeRecords(tx, 'album', [input.albumId])
-      return recordChange(
+      const changeId = await recordChange(
         tx,
         {
           kind: 'album',
@@ -189,10 +306,16 @@ export async function changeAlbumNameLink(
         },
         { draft: moved.draft, effects: moved.effects },
       )
+      await recordChangeDecisions(tx, decisions, changeId)
+      return changeId
     }
 
     const captured = await captureAlbumNames(tx, account, [key])
     const previous = captured.before.get(nameId(key)) ?? null
+    const previousAlbum =
+      input.action === 'unlink' && previous?.albumId
+        ? await mediaItemSubject(tx, previous.albumId)
+        : null
     const rejections: AlbumNameRejection[] = []
     if (input.action === 'unlink') {
       if (
@@ -269,7 +392,7 @@ export async function changeAlbumNameLink(
     const [target] = now?.albumId
       ? await readChangeRecords(tx, 'album', [now.albumId])
       : []
-    return recordChange(
+    const changeId = await recordChange(
       tx,
       {
         kind: 'album',
@@ -286,5 +409,42 @@ export async function changeAlbumNameLink(
       },
       { effects: effect ? [effect] : [] },
     )
+    const decision: Pick<
+      MatchDecisionInput,
+      'subject' | 'provider' | 'step' | 'origin' | 'userId'
+    > = {
+      subject: albumNameSubject(name),
+      provider: 'lastfm',
+      step: 'scrobble-album-link',
+      origin: 'current-match',
+      userId,
+    }
+    // A name already kept unlinked, or already matched automatically, stored nothing new.
+    if (
+      input.action === 'unlink' &&
+      !(previous?.source === 'manual' && previous.albumId === null)
+    )
+      await recordMatchDecision(tx, {
+        ...decision,
+        action: 'reject-match',
+        chosen: previous?.albumId
+          ? {
+              referenceType: 'library-album',
+              externalId: previous.albumId,
+              identity: previousAlbum?.identity ?? null,
+            }
+          : null,
+        details: {
+          mediaOverrideId: rejections[0]?.id ?? null,
+          libraryChangeId: changeId,
+        },
+      })
+    if (input.action === 'auto' && previous?.source === 'manual')
+      await recordMatchDecision(tx, {
+        ...decision,
+        action: 'restore-automatic',
+        details: { libraryChangeId: changeId },
+      })
+    return changeId
   })
 }

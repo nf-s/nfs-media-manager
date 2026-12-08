@@ -248,6 +248,8 @@ const plays = (items: Awaited<ReturnType<typeof getLastfmSimilar>>['items']) =>
 
 const refusal = (statusCode: number) => ({ response: { statusCode } })
 
+const decisions = () => fixture.select().from(schema.matchDecision)
+
 let created = false
 beforeAll(async () => {
   vi.stubGlobal('fetch', request)
@@ -275,6 +277,7 @@ beforeEach(async () => {
   request.mockReset()
   mockProviders()
   await fixture.delete(schema.scrapeJob)
+  await fixture.delete(schema.matchDecision)
   await fixture.delete(schema.spotifyCodeLookup)
   await fixture.delete(schema.providerResponse)
   await fixture.delete(schema.providerRequestState)
@@ -357,6 +360,42 @@ describe('SIMILAR-18: manual Spotify search for a Last.fm suggestion', () => {
         source: 'manual',
         responseId: search.searchId,
         scrapeJobId: null,
+      },
+    ])
+    const listed = (n: number) => ({
+      referenceType: 'track',
+      externalId: spotifyId(n),
+      title: 'Paper Plane',
+      credits: ['Kite Club'],
+      year: 2021,
+    })
+    expect(await decisions()).toMatchObject([
+      {
+        subjectKind: 'similar-suggestion',
+        subjectId: JSON.stringify(['lastfm', seed, paperPlane]),
+        subjectIdentity: {
+          title: 'Paper Plane',
+          credits: ['Kite Club'],
+          year: null,
+        },
+        provider: 'spotify',
+        step: 'similar-spotify-match',
+        action: 'choose-candidate',
+        origin: 'search',
+        chosenReferenceType: 'track',
+        chosenExternalId: spotifyId(2),
+        chosenIdentity: {
+          title: 'Paper Plane',
+          credits: ['Kite Club'],
+          year: 2021,
+        },
+        jobId: null,
+        candidates: [
+          { rank: 1, ...listed(1) },
+          { rank: 2, ...listed(2) },
+        ],
+        details: { searchId: search.searchId, responseId: search.searchId },
+        decidedByUserId: userId,
       },
     ])
     expect(spotifySearches()).toEqual([defaultQuery])
@@ -630,6 +669,7 @@ describe('SIMILAR-18: manual Spotify search for a Last.fm suggestion', () => {
       matchLastfmSimilarSpotify({ ...choice, id: 'other-track' }, userId),
     ).rejects.toMatchObject(refusal(404))
     expect(await lookupRows()).toEqual([])
+    expect(await decisions()).toEqual([])
   }, 30000)
 
   it('stores a failed search on the track without counting it as the track’s own', async () => {

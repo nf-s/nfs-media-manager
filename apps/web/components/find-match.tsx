@@ -12,6 +12,7 @@ import {
   type MatchCandidate,
   type MatchKind,
 } from '@repo/schemas/find-match'
+import type { MatchChoice } from '@repo/schemas/match-decisions'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
 import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
@@ -30,6 +31,10 @@ export type FindMatchContext = {
   canRefresh: boolean
   /** Candidates an ambiguous lookup kept, listed without a new search. */
   stored: MatchCandidate[]
+  /** Where `stored` came from: a job's kept candidates, or a stored list. */
+  storedOrigin?:
+    | { origin: 'job-candidates'; jobId: string }
+    | { origin: 'stored-candidates' }
   /** The item's own search text, when known before a search. */
   query?: string
   cancel: () => void
@@ -39,6 +44,25 @@ export type FindMatchContext = {
 }
 
 type FindMatchChoice = { job?: Job; refreshError?: string }
+
+/** How a listed candidate was chosen, as a request that stores it says. */
+export function matchChoice(
+  candidate: MatchCandidate,
+  from: NonNullable<FindMatchContext['storedOrigin']> | { query: string },
+): MatchChoice {
+  const listed = {
+    title: candidate.title.slice(0, 1000),
+    credits: candidate.subtitle ? [candidate.subtitle.slice(0, 500)] : [],
+    releaseDate: candidate.releaseDate?.slice(0, 40) ?? null,
+  }
+  if (!('query' in from)) return { ...from, candidate: listed }
+  const query = from.query.trim().slice(0, 200)
+  return {
+    origin: 'search',
+    ...(query ? { query } : {}),
+    candidate: listed,
+  }
+}
 
 /**
  * The providers whose latest lookup for the item found no match or several.
@@ -103,7 +127,10 @@ export function FindMatch({
   /** Why a candidate cannot be chosen now. */
   chooseUnavailable?: string
   onRead?: () => void
-  onChoose: (candidate: MatchCandidate) => Promise<FindMatchChoice | void>
+  onChoose: (
+    candidate: MatchCandidate,
+    match: MatchChoice,
+  ) => Promise<FindMatchChoice | void>
   choosePending?: string
 }) {
   const { apiBaseUrl } = useConfig()
@@ -153,7 +180,13 @@ export function FindMatch({
   })
   const choose = useMutation({
     retry: false,
-    mutationFn: onChoose,
+    mutationFn: ({
+      candidate,
+      match,
+    }: {
+      candidate: MatchCandidate
+      match: MatchChoice
+    }) => onChoose(candidate, match),
     onSuccess: (result) => {
       if (result?.refreshError) return
       if (result?.job) context.onJob?.(result.job)
@@ -167,6 +200,13 @@ export function FindMatch({
     context.query,
   )
   const items = search.data?.items ?? (request === null ? stored : [])
+  const listedBy = (candidate: MatchCandidate) =>
+    matchChoice(
+      candidate,
+      search.data
+        ? { query: search.data.query }
+        : (context.storedOrigin ?? { origin: 'stored-candidates' }),
+    )
   const searching = search.isFetching
   const busy = searching || choose.isPending
   return (
@@ -264,10 +304,11 @@ export function FindMatch({
       ) : items.length ? (
         <List compact aria-label={`${label} candidates`}>
           {items.map((candidate) => {
+            const chosen = choose.variables?.candidate
             const pending =
               choose.isPending &&
-              choose.variables?.externalId === candidate.externalId &&
-              choose.variables.referenceType === candidate.referenceType
+              chosen?.externalId === candidate.externalId &&
+              chosen.referenceType === candidate.referenceType
             return (
               <ListRow
                 key={`${candidate.referenceType}:${candidate.externalId}`}
@@ -330,15 +371,15 @@ export function FindMatch({
                           : (chooseUnavailable ?? undefined)
                       }
                       aria-label={`Choose ${candidate.title}`}
-                      onClick={() => choose.mutate(candidate)}
+                      onClick={() =>
+                        choose.mutate({ candidate, match: listedBy(candidate) })
+                      }
                       feedback={
                         pending
                           ? { phase: 'pending', label: choosePending }
                           : choose.isError &&
-                              choose.variables?.externalId ===
-                                candidate.externalId &&
-                              choose.variables.referenceType ===
-                                candidate.referenceType
+                              chosen?.externalId === candidate.externalId &&
+                              chosen.referenceType === candidate.referenceType
                             ? { phase: 'failed', label: 'Could not save ID' }
                             : undefined
                       }

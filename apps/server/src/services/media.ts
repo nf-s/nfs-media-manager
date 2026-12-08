@@ -22,6 +22,12 @@ import { loadTracks } from './tracks'
 import { loadArtistTags } from './music-tags'
 import { listObservedEditionTracks } from './music-provider-observations'
 import { observeCatalogOccurrence } from './catalog-discoveries'
+import {
+  matchChoiceDecision,
+  mediaItemSubject,
+  recordMatchDecision,
+  type MatchDecisionInput,
+} from './match-decisions'
 import { and, eq, inArray, ne, sql, type SQL } from 'drizzle-orm'
 import type { JsonValue } from '@repo/media-plugin-sdk'
 import {
@@ -916,12 +922,48 @@ function buildFilmOverrideEntries(input: FilmPatchInput) {
   return entries
 }
 
+type MediaMatchSubject = NonNullable<
+  Awaited<ReturnType<typeof mediaItemSubject>>
+>
+type MediaMatchChoice = Awaited<ReturnType<typeof matchChoiceDecision>>
+
+/** The owner's choice of one stored provider identifier, as a decision. */
+function referenceOverrideDecision(
+  subject: MediaMatchSubject,
+  step: 'album-lookup' | 'film-lookup',
+  choice: MediaMatchChoice,
+  override: { provider: string; referenceType: string; externalId: string },
+  overrideId: string,
+  note: string | undefined,
+  userId: string | null,
+): MatchDecisionInput {
+  const { identity, details, ...decision } = choice
+  return {
+    ...decision,
+    subject,
+    provider: override.provider,
+    step,
+    chosen: {
+      referenceType: override.referenceType,
+      externalId: override.externalId,
+      identity,
+    },
+    details: { ...details, overrideId },
+    note,
+    userId,
+  }
+}
+
 export async function patchAlbum(
   id: string,
   input: AlbumPatchInput,
   userId: string | null,
 ): Promise<void> {
   await db.transaction(async (tx) => {
+    const subject =
+      input.referenceOverrides?.length || input.spotifyUrl
+        ? await mediaItemSubject(tx, id)
+        : null
     await tx
       .update(mediaItem)
       .set({
@@ -986,6 +1028,19 @@ export async function patchAlbum(
         })
     }
 
+    if (subject && input.spotifyUrl)
+      await recordMatchDecision(tx, {
+        subject,
+        provider: 'spotify',
+        step: 'album-lookup',
+        action: 'enter-identifier',
+        origin: 'identifier',
+        chosen: { referenceType: 'album', externalId: input.spotifyUrl },
+        note: input.note,
+        userId,
+      })
+
+    let choice: MediaMatchChoice | undefined
     for (const override of input.referenceOverrides ?? []) {
       const discogs = isDiscogsAlbumReference(override)
       await tx
@@ -1016,8 +1071,9 @@ export async function patchAlbum(
         metadata: {},
       })
 
+      const overrideId = nanoid()
       await tx.insert(providerReferenceOverride).values({
-        id: nanoid(),
+        id: overrideId,
         mediaItemId: id,
         provider: override.provider,
         referenceType: override.referenceType,
@@ -1027,6 +1083,21 @@ export async function patchAlbum(
         // Album edits serialize on the media row. Record the time of selection.
         createdAt: discogs ? sql`clock_timestamp()` : undefined,
       })
+      if (subject) {
+        choice ??= await matchChoiceDecision(tx, input.match, subject)
+        await recordMatchDecision(
+          tx,
+          referenceOverrideDecision(
+            subject,
+            'album-lookup',
+            choice,
+            override,
+            overrideId,
+            input.note,
+            userId,
+          ),
+        )
+      }
     }
   })
 }
@@ -1038,6 +1109,9 @@ export async function patchFilm(
 ): Promise<void> {
   await db.transaction(async (tx) => {
     await lockFilmReferenceWrites(tx)
+    const subject = input.referenceOverrides?.length
+      ? await mediaItemSubject(tx, id)
+      : null
     await tx
       .update(mediaItem)
       .set({
@@ -1088,6 +1162,7 @@ export async function patchFilm(
       })
     }
 
+    let choice: MediaMatchChoice | undefined
     for (const override of input.referenceOverrides ?? []) {
       const shared =
         ['imdb', 'tmdb'].includes(override.referenceType) &&
@@ -1158,8 +1233,9 @@ export async function patchFilm(
         metadata: {},
       })
 
+      const overrideId = nanoid()
       await tx.insert(providerReferenceOverride).values({
-        id: nanoid(),
+        id: overrideId,
         mediaItemId: id,
         provider: override.provider,
         referenceType: override.referenceType,
@@ -1167,6 +1243,21 @@ export async function patchFilm(
         note: input.note ?? null,
         createdByUserId: userId,
       })
+      if (subject) {
+        choice ??= await matchChoiceDecision(tx, input.match, subject)
+        await recordMatchDecision(
+          tx,
+          referenceOverrideDecision(
+            subject,
+            'film-lookup',
+            choice,
+            override,
+            overrideId,
+            input.note,
+            userId,
+          ),
+        )
+      }
     }
   })
 }

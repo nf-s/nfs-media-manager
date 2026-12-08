@@ -22,7 +22,11 @@ import {
 import { previewAlbumCandidate } from '@/services/album-candidate-preview'
 import { ServerError } from '@/lib/error'
 import { generateJsonResponse } from '@/lib/response'
-import { authMiddleware, mutationOriginMiddleware } from '@/middlewares/auth'
+import {
+  authMiddleware,
+  mutationOriginMiddleware,
+  requireOwnerUser,
+} from '@/middlewares/auth'
 import {
   listUnresolvedMatches,
   searchMatchCandidates,
@@ -93,12 +97,13 @@ app.openapi(
   }),
   async (c) => {
     const input = c.req.valid('json')
+    const userId = requireOwnerUser(c).id
     const result =
       input.action === 'choose-core'
-        ? await chooseCoreMatch(input, input.selection)
+        ? await chooseCoreMatch(input, input.selection, userId)
         : input.action === 'dismiss-core'
-          ? await removeCoreMatch(input, input.updatedAt)
-          : await chooseLiveRecording(input, input.externalId)
+          ? await removeCoreMatch(input, input.updatedAt, userId)
+          : await chooseLiveRecording(input, input.externalId, userId)
     return generateJsonResponse(c, result, 200)
   },
 )

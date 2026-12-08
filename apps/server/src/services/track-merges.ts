@@ -17,6 +17,13 @@ import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { albumNameKey } from '@/lib/album-import-candidates'
 import { lastfmScrobble, lastfmTrackSource, libraryTrack } from '@/schemas/db'
+import {
+  matchIdentity,
+  mediaItemSubject,
+  mediaItemSubjects,
+  recordMatchDecision,
+  type MatchDecisionInput,
+} from './match-decisions'
 import { refreshTrackAddedDates } from './spotify-playlists'
 import {
   lockLibraryTrackWrites,
@@ -200,7 +207,16 @@ async function getScrobbleMatchSource(
       message: 'The stored Last.fm names for this match are ambiguous.',
     })
 
-  return source
+  const [recorded] = names
+  const subject: MatchDecisionInput['subject'] = {
+    kind: 'scrobble-track',
+    id: JSON.stringify([artistKey, trackKey]),
+    identity: matchIdentity({
+      title: recorded?.title ?? trackKey,
+      credits: [recorded?.artist ?? artistKey],
+    }),
+  }
+  return { ...source, subject }
 }
 
 async function assignScrobbleNames(
@@ -305,6 +321,7 @@ export async function moveTrackScrobbleNames(
 export async function matchScrobbleTrack(
   displayedId: string,
   { artistKey, trackKey, targetId }: TrackScrobbleMatchInput,
+  userId: string | null = null,
 ): Promise<TrackMergeResult> {
   return db.transaction(async (tx) => {
     await lockLibraryTrackWrites(tx)
@@ -318,6 +335,7 @@ export async function matchScrobbleTrack(
       { username: source.username, artist_key: artistKey, track_key: trackKey },
     ]
     const draft = await beginTrackChange(tx, { names })
+    const target = await mediaItemSubject(tx, targetId)
     // An identical retry can arrive after the source row stopped showing the match.
     if (source.displayed)
       await assignScrobbleNames(
@@ -327,10 +345,27 @@ export async function matchScrobbleTrack(
         targetId,
         source.standalone,
       )
-    return withChange(
-      await trackMatchResult(tx, displayedId, targetId),
-      await recordTrackChange(tx, draft, { action: 'move' }),
-    )
+    const result = await trackMatchResult(tx, displayedId, targetId)
+    const changeId = await recordTrackChange(tx, draft, { action: 'move' })
+    if (changeId)
+      await recordMatchDecision(tx, {
+        subject: source.subject,
+        provider: 'lastfm',
+        step: 'scrobble-track-match',
+        action: 'choose-candidate',
+        chosen: {
+          referenceType: 'library-track',
+          externalId: targetId,
+          identity: target?.identity ?? null,
+        },
+        origin: 'unspecified',
+        details: {
+          previousExternalId: source.recording_id,
+          libraryChangeId: changeId,
+        },
+        userId,
+      })
+    return withChange(result, changeId)
   })
 }
 
@@ -338,6 +373,7 @@ export async function matchScrobbleTrack(
 export async function removeScrobbleTrackMatch(
   displayedId: string,
   { artistKey, trackKey, mode }: TrackScrobbleRemoveInput,
+  userId: string | null = null,
 ): Promise<TrackMergeResult> {
   const name = { artistKey, trackKey }
   return db.transaction(async (tx) => {
@@ -345,6 +381,7 @@ export async function removeScrobbleTrackMatch(
     const source = await getScrobbleMatchSource(tx, displayedId, name, {
       includeListeningMatches: mode === 'separate',
     })
+    const displayed = await mediaItemSubject(tx, displayedId)
     const membership = and(
       eq(lastfmTrackSource.username, source.username),
       eq(lastfmTrackSource.artistKey, artistKey),
@@ -399,13 +436,30 @@ export async function removeScrobbleTrackMatch(
           })
         : null
     if (separated) effects.push(separated)
-    return withChange(
-      await trackMatchResult(tx, displayedId, result.targetId),
-      await recordTrackChange(tx, draft, {
-        action: mode === 'separate' ? 'separate' : 'rematch',
-        effects,
-      }),
-    )
+    const matched = await trackMatchResult(tx, displayedId, result.targetId)
+    const changeId = await recordTrackChange(tx, draft, {
+      action: mode === 'separate' ? 'separate' : 'rematch',
+      effects,
+    })
+    if (changeId)
+      await recordMatchDecision(tx, {
+        subject: source.subject,
+        provider: 'lastfm',
+        step: 'scrobble-track-match',
+        action: mode === 'separate' ? 'reject-match' : 'restore-automatic',
+        chosen:
+          mode === 'separate'
+            ? {
+                referenceType: 'library-track',
+                externalId: displayedId,
+                identity: displayed?.identity ?? null,
+              }
+            : null,
+        origin: 'current-match',
+        details: { libraryChangeId: changeId },
+        userId,
+      })
+    return withChange(matched, changeId)
   })
 }
 
@@ -438,6 +492,7 @@ export async function mergeLastfmTrack(
   sourceId: string,
   input: TrackMergeInput,
   { interactive = false } = {},
+  userId: string | null = null,
 ): Promise<TrackMergeResult> {
   const { targetId, namesOnly } = TrackMergeInputSchema.parse(input)
   if (sourceId === targetId)
@@ -473,6 +528,26 @@ export async function mergeLastfmTrack(
           : 'Only a Last.fm track without an imported Spotify identity can be merged.',
       })
     const draft = await beginTrackChange(tx, { trackIds: [sourceId] })
+    const subjects = await mediaItemSubjects(tx, [sourceId, targetId])
+    const decide = async (changeId: string | null) => {
+      const subject = subjects.get(sourceId)
+      if (changeId && subject)
+        await recordMatchDecision(tx, {
+          subject,
+          provider: 'lastfm',
+          step: 'scrobble-track-match',
+          action: 'choose-candidate',
+          chosen: {
+            referenceType: 'library-track',
+            externalId: targetId,
+            identity: subjects.get(targetId)?.identity ?? null,
+          },
+          origin: 'unspecified',
+          details: { namesOnly: namesOnly ?? false, libraryChangeId: changeId },
+          userId,
+        })
+      return changeId
+    }
     if (namesOnly) {
       await moveTrackScrobbleNames(
         tx,
@@ -483,9 +558,11 @@ export async function mergeLastfmTrack(
       const result = await trackMatchResult(tx, sourceId, targetId)
       return withChange(
         result,
-        await recordTrackChange(tx, draft, {
-          action: result.sourceRemoved ? 'merge' : 'move',
-        }),
+        await decide(
+          await recordTrackChange(tx, draft, {
+            action: result.sourceRemoved ? 'merge' : 'move',
+          }),
+        ),
       )
     }
     if (target.spotify_track_id === null || !target.imported_spotify)
@@ -527,11 +604,13 @@ export async function mergeLastfmTrack(
     await refreshArtistListeningTotals(tx)
     return withChange(
       { targetId },
-      await recordTrackChange(tx, draft, {
-        action: 'merge',
-        details: mergeDetails(effects, []),
-        effects,
-      }),
+      await decide(
+        await recordTrackChange(tx, draft, {
+          action: 'merge',
+          details: mergeDetails(effects, []),
+          effects,
+        }),
+      ),
     )
   })
 }
@@ -582,11 +661,39 @@ function followDetails(
 export async function mergeTracks(
   selection: TrackMergeSelection & Pick<TrackMergeRequest, 'reviewed'>,
   { interactive = false } = {},
+  userId: string | null = null,
 ): Promise<LibraryChange> {
   return db.transaction(async (tx) => {
     await lockTrackMerge(tx, interactive)
+    const subjects = await mediaItemSubjects(tx, selection.trackIds)
     const changeId = await recordTrackMerge(tx, selection)
-    return getLibraryChange(changeId, tx)
+    const change = await getLibraryChange(changeId, tx)
+    const target = change.target
+    for (const source of change.sources) {
+      const subject = subjects.get(source.id)
+      if (subject)
+        await recordMatchDecision(tx, {
+          subject,
+          provider: 'library',
+          step: 'track-duplicates',
+          action: 'choose-candidate',
+          chosen: target
+            ? {
+                referenceType: 'library-track',
+                externalId: target.id,
+                identity: subjects.get(target.id)?.identity ?? null,
+              }
+            : null,
+          origin: 'unspecified',
+          details: {
+            libraryChangeId: changeId,
+            reviewed: selection.reviewed,
+            trackIds: selection.trackIds,
+          },
+          userId,
+        })
+    }
+    return change
   })
 }
 

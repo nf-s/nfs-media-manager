@@ -707,6 +707,16 @@ export function ProviderSources({
   /** Candidates kept by the provider's latest, ambiguous lookup. */
   const storedCandidates = (row: ProviderSourceRow) =>
     (row.findMatch && unresolvedByProvider.get(row.id)?.candidates) || []
+  /** A suggestion's candidates come from another provider's record. */
+  const storedOrigin = (
+    row: ProviderSourceRow,
+  ): FindMatchContext['storedOrigin'] => {
+    const lookup = unresolvedByProvider.get(row.id)
+    if (!lookup) return undefined
+    return lookup.outcome === 'suggested'
+      ? { origin: 'stored-candidates' }
+      : { origin: 'job-candidates', jobId: lookup.jobId }
+  }
   const matches = new Map(
     ordered.map((row) => {
       const lookup = row.findMatch && unresolvedByProvider.get(row.id)
@@ -834,6 +844,7 @@ export function ProviderSources({
                     // Choosing a candidate supplies the missing identifier.
                     canRefresh: canRefresh(row, true),
                     stored,
+                    storedOrigin: storedOrigin(row),
                     query: unresolved.data?.query ?? undefined,
                     cancel: () => setOpened(null),
                     chosen: () =>

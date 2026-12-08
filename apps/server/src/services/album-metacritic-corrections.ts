@@ -34,6 +34,11 @@ import {
 } from './album-match-rejections'
 import { providerOperation } from './manual-add'
 import { applyProviderResultInTransaction } from './provider-state'
+import {
+  matchIdentity,
+  mediaItemSubject,
+  recordMatchDecision,
+} from './match-decisions'
 
 export const albumMetacriticCorrectionField = 'albumMetacriticCorrection'
 const provider = 'metacritic'
@@ -213,6 +218,7 @@ export async function correctAlbumMetacriticMatch(
 
     await requireArchivedRejection(tx, mediaItemId, rejected, rejections)
 
+    const subject = await mediaItemSubject(tx, mediaItemId)
     await applyProviderResultInTransaction(
       {
         mediaItemId,
@@ -241,13 +247,37 @@ export async function correctAlbumMetacriticMatch(
     })
     if (!corrected?.latestSnapshotId)
       throw new Error('Could not save the Metacritic correction.')
+    const mediaOverrideId = nanoid()
     await tx.insert(mediaOverride).values({
-      id: nanoid(),
+      id: mediaOverrideId,
       mediaItemId,
       field: albumMetacriticCorrectionField,
       value: { snapshotId: corrected.latestSnapshotId, url: replacement.url },
       createdByUserId: userId,
     })
+    if (subject)
+      await recordMatchDecision(tx, {
+        subject,
+        provider,
+        step: 'album-lookup',
+        action: 'enter-identifier',
+        origin: 'identifier',
+        chosen: {
+          referenceType: 'url',
+          externalId: replacement.url,
+          identity: matchIdentity({
+            title: replacement.title,
+            credits: [replacement.artist],
+            year: replacement.releaseDate,
+          }),
+        },
+        details: {
+          mediaOverrideId,
+          snapshotId: corrected.latestSnapshotId,
+          previousExternalId: rejected.identifier,
+        },
+        userId,
+      })
     return AlbumMetacriticCorrectionSchema.parse({
       snapshotId: corrected.latestSnapshotId,
       url: replacement.url,

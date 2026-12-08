@@ -48,6 +48,12 @@ import {
   scrapeJobLog,
 } from '@/schemas/db'
 import { lockLibraryTrackWrites } from './album-library-tracks'
+import {
+  matchCandidate,
+  matchIdentity,
+  mediaItemSubject,
+  recordMatchDecision,
+} from './match-decisions'
 import { observeCatalogMedia } from './catalog-discoveries'
 import { reconcileTidalJobArtists } from './tidal-artist-reconciliation'
 import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
@@ -912,11 +918,14 @@ export async function listTidalTrackMatchStatuses(
 }
 
 /** Links the track to a TIDAL track the owner chose from a stored lookup. */
-export async function acceptTidalTrackMatch(input: {
-  trackId: string
-  jobId: string
-  tidalTrackId: string
-}) {
+export async function acceptTidalTrackMatch(
+  input: {
+    trackId: string
+    jobId: string
+    tidalTrackId: string
+  },
+  userId: string | null,
+) {
   const { trackId } = TidalTrackMatchParamsSchema.parse(input)
   const { jobId, tidalTrackId } = TidalTrackMatchAcceptInputSchema.parse({
     jobId: input.jobId,
@@ -967,6 +976,7 @@ export async function acceptTidalTrackMatch(input: {
         statusCode: 404,
         message: 'Library track not found.',
       })
+    const subject = await mediaItemSubject(tx, trackId)
     await writeTidalTrackMatch(tx, {
       trackId,
       isrc,
@@ -974,6 +984,40 @@ export async function acceptTidalTrackMatch(input: {
       jobId,
       matchReason: 'manual',
     })
+    const credits = (item: TidalTrackCandidate) =>
+      item.artistCredits?.map(({ name }) => name) ?? []
+    if (subject)
+      await recordMatchDecision(tx, {
+        subject,
+        provider: PROVIDER,
+        step: 'track-isrc-match',
+        action: 'choose-candidate',
+        chosen: {
+          referenceType: 'track',
+          externalId: tidalTrackId,
+          identity: matchIdentity({
+            title: candidate.title,
+            credits: credits(candidate),
+          }),
+        },
+        origin: 'job-candidates',
+        matcher: {
+          jobId,
+          reasonCode: stored.reason,
+          candidates: stored.candidates.map((item, index) =>
+            matchCandidate(index + 1, {
+              referenceType: 'track',
+              externalId: item.tidalTrackId,
+              title: item.title,
+              credits: credits(item),
+              type: item.version,
+              url: item.url,
+            }),
+          ),
+        },
+        details: { isrc },
+        userId,
+      })
     await reconcileTidalJobArtists(tx, jobId)
     await tx
       .update(scrapeJob)

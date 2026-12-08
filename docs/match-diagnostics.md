@@ -55,3 +55,115 @@ For incorrect Last.fm listening associations, use **Unlink** on the scrobbled na
 ## Subscriptions
 
 Videos and podcast episodes use their provider IDs. The table shows the recorded title, channel or show and the native YouTube or Spotify identity. Select the item or its source to inspect the corresponding record.
+
+## Decision record
+
+Every manual matching decision is also written to `match_decision`, in the same transaction as the write it describes. The tables each feature already uses (`provider_reference_override`, `media_override`, the Last.fm link tables, `library_change`, `sonovault_track_candidate` and the others) stay the state that lookups and syncs read. The decision record is the history: one row per decision, with its own copy of what the matcher saw, so it still explains itself after the item is edited or the job's diagnostics are pruned. Rows are inserted and never rewritten, apart from the link to a later decision. Automatic matching writes no decisions.
+
+A decision holds:
+
+- **Subject**: the kind (`album`, `film`, `artist`, `track`, `scrobble-album`, `scrobble-track`, `similar-suggestion`), its ID, and the library's title, credits and year at that moment. A scrobbled name's ID is its normalised artist and name keys; no account name is stored.
+- **Provider and step**: for example `discogs` and `album-lookup`, `spotify` and `artist-profile`, `spotify` and `track-search`. Decisions between two library records use the provider `library`.
+- **Action**: `choose-candidate`, `enter-identifier`, `reject-match`, `restore-automatic` or `undo`. `no-match` is reserved for "no match at this provider".
+- **Chosen identity**: the reference type and identifier chosen, entered or rejected, with the provider's title, credits and year where the action has them. A library record is named with `library-album`, `library-track` or `library-artist`.
+- **Origin**: `job-candidates` (the candidates a job kept), `stored-candidates` (a review list, a tie or a suggestion stored outside a job), `search`, `identifier`, `bulk-review`, `current-match` (an action on the current match with no list to choose from), `unspecified` (the action does not say) or `unrecorded` (made before decisions were recorded).
+- **What the matcher did**: the job and job item, the failure classification (`not-found` or `ambiguous`), a reason code, and the candidates the lookup kept. Fields the action does not know stay empty.
+- **Details**: references to the rows the feature's own writer made (an override, a History change, a queued job) and short facts such as the previous identifier.
+- **Who and when**, an optional note, and the later decision that replaced or undid it.
+
+### Candidates
+
+Candidates are stored with the decision as a list of at most 50, each with `rank`, `referenceType`, `externalId`, `title`, `credits`, `year`, `type`, `url`, `reason` (why the matcher did not accept it) and `plausible`. They hold catalogue fields only. When a request names the job whose candidates were listed, the server checks that the job looked that item up and copies its saved candidates: the shared `match.candidates` diagnostic when the lookup recorded one, otherwise the artist lookups' `artist.candidates`, an album lookup's `release.match` or the indexed search's `serply.search`. Fields those older lists lack stay empty.
+
+A lookup that ends without a match can record the shared list as a job diagnostic:
+
+```json
+{
+  "stage": "match.candidates",
+  "evidence": {
+    "reason": "year-mismatch",
+    "candidates": [
+      {
+        "referenceType": "release-group",
+        "externalId": "example-group-id",
+        "title": "Example Album",
+        "credits": ["Example Artist"],
+        "year": 2013,
+        "type": "Album",
+        "url": "https://provider.example/release-group/example-group-id",
+        "reason": "year-mismatch",
+        "plausible": true
+      }
+    ]
+  }
+}
+```
+
+### What writes a decision
+
+| Action                                                                                                         | Provider and step                                                 |
+| -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Saving an album or film identifier: **Choose** in Find match, **Save** on an identifier, the album Spotify URL | The identifier's provider, `album-lookup` or `film-lookup`        |
+| Choosing an artist in Find match or saving an artist identifier                                                | The provider, `artist-profile`                                    |
+| **Mark incorrect** on an album match, a Metacritic correction                                                  | The provider, `album-lookup`                                      |
+| MusicBrainz Core choose and dismiss, choosing a live MusicBrainz recording                                     | `musicbrainz-core` `core-match`, `musicbrainz` `recording-lookup` |
+| Series match Undo                                                                                              | `musicbrainz` `series-member`                                     |
+| Spotify track search **Accept**                                                                                | `spotify` `track-search`                                          |
+| TIDAL **Accept**                                                                                               | `tidal` `track-isrc-match`                                        |
+| Sonovault **Accept** and **Reject**                                                                            | `sonovault` `track-lookup`                                        |
+| Last.fm album names: Link, Unlink, Automatic, moving a name                                                    | `lastfm` `scrobble-album-link`                                    |
+| Last.fm track names: Change match, Keep separate, Automatic, Merge Last.fm names                               | `lastfm` `scrobble-track-match`                                   |
+| Choosing a Spotify track for a Last.fm suggestion                                                              | `spotify` `similar-spotify-match`                                 |
+| Similar Tracks edition review and its undo                                                                     | The suggestion's source, `similar-edition-review`                 |
+| Track merge and **Keep separate** in Possible duplicates                                                       | `library` `track-duplicates`                                      |
+| Album merge and separating an edition, artist merge                                                            | `library` `album-merge`, `library` `artist-merge`                 |
+| Playback version **Separate** and **Shown**                                                                    | `library` `playback-version`                                      |
+| History Undo and Redo                                                                                          | `library` `track-change`, `album-change` or `artist-change`       |
+
+Choosing a listed candidate and typing an identifier store the same identifier override. The request says which it was in an optional `match` object beside the identifier (`origin`, the `jobId` whose candidates were listed, the search `query`, and the candidate's title, credits and date as listed), and the decision keeps it. A request without `match` is recorded as a typed identifier.
+
+Identifier overrides and album match rejections saved before the record existed have one decision each with origin `unrecorded`, their own user and time, and the library identity as it was when the record was created. A choice from a list and a typed identifier were stored alike then, so those overrides have the action `enter-identifier` whichever they were: filter on origin `identifier` for identifiers known to have been typed.
+
+### Reading decisions
+
+`GET /api/v1/match-decisions` lists decisions newest first. It takes `page` and `size` (up to 100) and the filters `provider`, `step`, `reason` (the matcher's reason code), `action`, `origin`, `subjectKind`, `subjectId` (with `subjectKind`), `from` and `to` (a date or a date and time; a plain `to` date includes that day). It needs the same owner session or API key as Find match.
+
+```json
+{
+  "id": "example-decision",
+  "subject": {
+    "kind": "album",
+    "id": "album_example",
+    "identity": {
+      "title": "Example Album",
+      "credits": ["Example Artist"],
+      "year": 2014
+    }
+  },
+  "provider": "discogs",
+  "step": "album-lookup",
+  "action": "choose-candidate",
+  "chosen": {
+    "referenceType": "master",
+    "externalId": "1001",
+    "identity": {
+      "title": "Example Album",
+      "credits": ["Example Artist"],
+      "year": 2014
+    }
+  },
+  "origin": "job-candidates",
+  "matcher": {
+    "jobId": "example-job",
+    "jobItemId": "example-job-item",
+    "classification": "ambiguous",
+    "reasonCode": null,
+    "candidates": []
+  },
+  "details": { "overrideId": "example-override" },
+  "note": null,
+  "decidedByUserId": "example-user",
+  "decidedAt": "2026-01-02T03:04:05.000Z",
+  "supersededById": null
+}
+```

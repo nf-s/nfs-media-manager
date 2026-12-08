@@ -2443,6 +2443,104 @@ describe('artist enrichment through queued jobs and stored evidence', () => {
     expect(recordOutcome).not.toHaveBeenCalled()
   })
 
+  it('records a chosen artist beside the job that looks it up', async () => {
+    const { enqueueArtistEnrichment } =
+      await import('@/services/artist-enrichment')
+    // Decisions have no foreign keys; earlier tests' choices remain.
+    await databaseClient.delete(schema.matchDecision)
+    await databaseClient
+      .insert(schema.artist)
+      .values({ id: 'artist-other', name: 'Other Fixture' })
+    for (const subject of [artistId, 'artist-other'])
+      await databaseClient.insert(schema.scrapeJob).values({
+        id: `failed-lookup-${subject}`,
+        provider: 'musicbrainz',
+        status: 'failed',
+        scope: {},
+        options: {
+          task: 'artist-enrichment',
+          artistId: subject,
+          provider: 'musicbrainz',
+        },
+      })
+    await databaseClient.insert(schema.scrapeJobLog).values({
+      id: 'artist-candidates-log',
+      jobId: `failed-lookup-${artistId}`,
+      level: 'error',
+      message: 'Several artists matched',
+      metadata: {
+        classification: 'ambiguous',
+        diagnostics: [
+          {
+            stage: 'artist.candidates',
+            evidence: {
+              candidates: [
+                { id: artistMbid, name: artistName },
+                { id: duplicateMbid, name: 'Other Fixture' },
+              ],
+            },
+          },
+        ],
+      },
+    })
+    const choose = (jobId: string) =>
+      enqueueArtistEnrichment(
+        {
+          artistId,
+          provider: 'musicbrainz',
+          providerArtistId: artistMbid,
+          match: {
+            origin: 'job-candidates',
+            jobId,
+            candidate: { title: artistName, credits: [], releaseDate: null },
+          },
+        },
+        null,
+      )
+
+    await expect(choose('failed-lookup-artist-other')).rejects.toMatchObject({
+      response: { statusCode: 422 },
+    })
+    expect(
+      await databaseClient
+        .select({ id: schema.scrapeJob.id })
+        .from(schema.scrapeJob)
+        .where(eq(schema.scrapeJob.status, 'queued')),
+    ).toEqual([])
+    expect(await databaseClient.select().from(schema.matchDecision)).toEqual([])
+
+    const chosen = await choose(`failed-lookup-${artistId}`)
+    expect(chosen.options).toMatchObject({ providerArtistId: artistMbid })
+    expect(chosen.options).not.toHaveProperty('match')
+    expect(await databaseClient.select().from(schema.matchDecision)).toEqual([
+      expect.objectContaining({
+        subjectKind: 'artist',
+        subjectId: artistId,
+        subjectIdentity: { title: artistName, credits: [], year: null },
+        provider: 'musicbrainz',
+        step: 'artist-profile',
+        action: 'choose-candidate',
+        origin: 'job-candidates',
+        chosenReferenceType: 'artist',
+        chosenExternalId: artistMbid,
+        chosenIdentity: { title: artistName, credits: [], year: null },
+        jobId: `failed-lookup-${artistId}`,
+        classification: 'ambiguous',
+        candidates: [
+          expect.objectContaining({
+            rank: 1,
+            referenceType: 'artist',
+            externalId: artistMbid,
+            title: artistName,
+          }),
+          expect.objectContaining({ rank: 2, externalId: duplicateMbid }),
+        ],
+        details: { enrichmentJobId: chosen.id },
+        decidedByUserId: null,
+      }),
+    ])
+  })
+
   it('refuses to retry a failed explicit artist ID after a newer profile succeeds', async () => {
     const { enqueueArtistEnrichment } =
       await import('@/services/artist-enrichment')

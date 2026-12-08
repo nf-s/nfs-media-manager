@@ -208,6 +208,7 @@ describe('library changes API', () => {
         reviewed: false,
       },
       { interactive: false },
+      'user-1',
     )
   })
 
@@ -223,6 +224,7 @@ describe('library changes API', () => {
     expect(mergeTracks).toHaveBeenCalledWith(
       { trackIds: ['merged', 'kept'], follow: true, reviewed: true },
       { interactive: true },
+      'user-1',
     )
   })
 
@@ -246,12 +248,16 @@ describe('library changes API', () => {
       (await app.request('/api/v1/library-changes/change-1/undo', post()))
         .status,
     ).toBe(200)
-    expect(undoLibraryChange).toHaveBeenCalledWith('change-1')
+    expect(undoLibraryChange).toHaveBeenCalledWith('change-1', undefined, {
+      userId: 'user-1',
+    })
     expect(
       (await app.request('/api/v1/library-changes/change-1/redo', post()))
         .status,
     ).toBe(200)
-    expect(redoLibraryChange).toHaveBeenCalledWith('change-1')
+    expect(redoLibraryChange).toHaveBeenCalledWith('change-1', {
+      userId: 'user-1',
+    })
   })
 
   it('reports a change that a later change has superseded', async () => {

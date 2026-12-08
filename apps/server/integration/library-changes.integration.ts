@@ -100,6 +100,8 @@ async function trackRow(id: string) {
 }
 
 const changes = () => listLibraryChanges(LibraryChangeListQuerySchema.parse({}))
+const owner = 'fixture-owner'
+const readDecisions = () => fixture.select().from(schema.matchDecision)
 
 const mockFetch = vi.fn<typeof fetch>(async () => {
   throw new Error('Unexpected provider request')
@@ -111,6 +113,9 @@ beforeAll(async () => {
   await admin.query('create database ' + database)
   created = true
   await migrate(fixture, { migrationsFolder: './drizzle' })
+  await fixture
+    .insert(schema.user)
+    .values({ id: owner, name: 'Fixture Owner', email: 'owner@example.test' })
 })
 afterAll(async () => {
   await pool.end()
@@ -120,6 +125,7 @@ afterAll(async () => {
 })
 
 beforeEach(async () => {
+  await fixture.delete(schema.matchDecision)
   await fixture.delete(schema.libraryChange)
   await fixture.delete(schema.playlist)
   await fixture.delete(schema.lastfmScrobble)
@@ -230,13 +236,15 @@ it('merges at once, then undoes and makes the change again', async () => {
   const before = await trackRow(spotifyTrack)
   await pool.query('delete from track_facet_dirty')
   logQuery.mockClear()
-  const merged = await mergeTracks({
-    trackIds: [misspelt.id, spotifyTrack],
-    reviewed: false,
-  })
+  const merged = await mergeTracks(
+    { trackIds: [misspelt.id, spotifyTrack], reviewed: false },
+    {},
+    owner,
+  )
   // A Last.fm-only name move with no memberships needs no playlist write or
-  // library-wide recording search. Include begin and commit in the budget.
-  expect(logQuery.mock.calls.length).toBeLessThanOrEqual(59)
+  // library-wide recording search. Include begin and commit in the budget,
+  // and the four statements that record the owner's decision.
+  expect(logQuery.mock.calls.length).toBeLessThanOrEqual(63)
   expect(
     logQuery.mock.calls.some(
       ([query]) =>
@@ -278,8 +286,35 @@ it('merges at once, then undoes and makes the change again', async () => {
   expect((await trackRow(spotifyTrack))?.scrobbles).toBe(
     (before?.scrobbles ?? 0) + 2,
   )
+  const [mergeDecision, ...otherDecisions] = await readDecisions()
+  expect(otherDecisions).toEqual([])
+  expect(mergeDecision).toMatchObject({
+    subjectKind: 'track',
+    subjectId: misspelt.id,
+    subjectIdentity: {
+      title: 'Nite Drive',
+      credits: ['Fixture Artist'],
+      year: null,
+    },
+    provider: 'library',
+    step: 'track-duplicates',
+    action: 'choose-candidate',
+    origin: 'unspecified',
+    chosenReferenceType: 'library-track',
+    chosenExternalId: spotifyTrack,
+    chosenIdentity: expect.objectContaining({ title: 'Night Drive' }),
+    decidedByUserId: owner,
+    details: {
+      libraryChangeId: merged.id,
+      reviewed: false,
+      trackIds: [misspelt.id, spotifyTrack],
+    },
+    supersededById: null,
+  })
 
-  const undone = await undoLibraryChange(merged.id)
+  const undone = await undoLibraryChange(merged.id, undefined, {
+    userId: owner,
+  })
   expect(undone).toMatchObject({
     id: merged.id,
     canUndo: false,
@@ -295,6 +330,35 @@ it('merges at once, then undoes and makes the change again', async () => {
     { trackId: misspelt.id, manual: false },
   ])
   expect((await trackRow(spotifyTrack))?.scrobbles).toBe(before?.scrobbles)
+  const undoDecision = (await readDecisions()).find(
+    ({ action }) => action === 'undo',
+  )
+  expect(undoDecision).toMatchObject({
+    subjectKind: 'track',
+    subjectId: spotifyTrack,
+    subjectIdentity: expect.objectContaining({ title: 'Night Drive' }),
+    provider: 'library',
+    step: 'track-change',
+    origin: 'current-match',
+    chosenExternalId: null,
+    decidedByUserId: owner,
+    details: {
+      libraryChangeId: merged.id,
+      changeAction: 'merge',
+      actor: 'owner',
+      rule: null,
+    },
+    supersededById: null,
+  })
+  // The undo marks the decision that recorded the change as undone.
+  expect(await readDecisions()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: mergeDecision?.id,
+        supersededById: undoDecision?.id,
+      }),
+    ]),
+  )
   // The removed track returns with its credits and tags.
   expect(
     await fixture
@@ -309,25 +373,52 @@ it('merges at once, then undoes and makes the change again', async () => {
       .where(eq(schema.mediaCredit.mediaItemId, misspelt.id)),
   ).toHaveLength(1)
 
-  const redone = await redoLibraryChange(merged.id)
+  const redone = await redoLibraryChange(merged.id, { userId: owner })
   expect(redone).toMatchObject({
     undoneAt: null,
     canUndo: true,
     canRedo: false,
   })
+  expect(
+    (await readDecisions()).find(({ details }) => details?.['redo']),
+  ).toMatchObject({
+    subjectKind: 'track',
+    subjectId: spotifyTrack,
+    provider: 'library',
+    step: 'track-change',
+    action: 'choose-candidate',
+    origin: 'current-match',
+    decidedByUserId: owner,
+    details: {
+      libraryChangeId: merged.id,
+      changeAction: 'merge',
+      actor: 'owner',
+      rule: null,
+      redo: true,
+    },
+    supersededById: null,
+  })
+  expect(await readDecisions()).toHaveLength(3)
   expect(await trackRow(misspelt.id)).toBeUndefined()
   expect(await sourceOf(misspelt)).toEqual([
     { trackId: spotifyTrack, manual: true },
   ])
 
+  // An undo that is not the owner's request records no decision.
   await undoLibraryChange(merged.id)
   expect(await trackRow(misspelt.id)).toEqual({
     title: 'Nite Drive',
     scrobbles: 2,
   })
-  await expect(undoLibraryChange(merged.id)).rejects.toMatchObject({
+  await expect(
+    undoLibraryChange(merged.id, undefined, { userId: owner }),
+  ).rejects.toMatchObject({
     response: { statusCode: 409 },
   })
+  await expect(
+    redoLibraryChange('missing-change', { userId: owner }),
+  ).rejects.toMatchObject({ response: { statusCode: 404 } })
+  expect(await readDecisions()).toHaveLength(3)
 })
 
 it('lets an interactive merge retry after the library writer releases its lock', async () => {

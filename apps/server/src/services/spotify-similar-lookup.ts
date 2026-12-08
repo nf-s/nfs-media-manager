@@ -38,6 +38,8 @@ import {
   searchSpotifyCode,
 } from './spotify-code-search'
 
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+
 const LookupParamsSchema = z.object({
   kind: TidalSimilarKindSchema,
   itemId: z.string().trim().min(1).max(200),
@@ -98,17 +100,21 @@ export async function prepareSpotifySimilarLookup(
  * who answered: a Spotify search, Sonovault with the response it came from
  * (SONO-26), or the owner's choice for a Last.fm suggestion (`manual`, kind
  * `lastfm`, keyed by its path, with the search it was chosen from). A lookup
- * never replaces the owner's choice; a later choice does.
+ * never replaces the owner's choice; a later choice does. Pass `transaction`
+ * to write within the caller's transaction.
  */
-export async function storeSpotifyCodeLookup(input: {
-  kind: SpotifyCodeKind
-  key: string
-  match: SpotifyCodeMatch | null
-  jobId: string | null
-  itemId?: string
-  sonovault?: { responseId: string; fetchedAt: Date }
-  manual?: { responseId: string | null }
-}) {
+export async function storeSpotifyCodeLookup(
+  input: {
+    kind: SpotifyCodeKind
+    key: string
+    match: SpotifyCodeMatch | null
+    jobId: string | null
+    itemId?: string
+    sonovault?: { responseId: string; fetchedAt: Date }
+    manual?: { responseId: string | null }
+  },
+  transaction?: Transaction,
+) {
   const source: SpotifyCodeLookupSource = input.manual
     ? 'manual'
     : input.sonovault
@@ -122,7 +128,7 @@ export async function storeSpotifyCodeLookup(input: {
     scrapeJobId: input.jobId,
     searchedAt: input.sonovault?.fetchedAt ?? new Date(),
   }
-  await db.transaction(async (tx) => {
+  const write = async (tx: Transaction) => {
     if (input.itemId && input.kind === 'track') await lockLibraryTrackWrites(tx)
     await tx
       .insert(spotifyCodeLookup)
@@ -178,7 +184,9 @@ export async function storeSpotifyCodeLookup(input: {
       if (input.match.artistCredits?.length)
         await reconcileSimilarArtistCredits(tx, matching)
     }
-  })
+  }
+  if (transaction) await write(transaction)
+  else await db.transaction(write)
 }
 
 type CatalogSearch = Parameters<

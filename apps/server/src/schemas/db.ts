@@ -32,6 +32,11 @@ import type {
 } from '@repo/schemas/artist-profiles'
 import type { LibraryChangeDetails } from '@repo/schemas/library-changes'
 import type {
+  MatchDecisionCandidate,
+  MatchDecisionDetails,
+  MatchDecisionIdentity,
+} from '@repo/schemas/match-decisions'
+import type {
   SimilarMatchReview,
   SpotifyCodeLookupSource,
 } from '@repo/schemas/tidal'
@@ -2388,6 +2393,65 @@ export const providerReferenceOverride = pgTable(
       .where(
         sql`${table.provider} = 'musicbrainz' and ${table.referenceType} = 'release-group'`,
       ),
+  ],
+)
+
+/**
+ * One row per manual matching decision, written in the transaction of the
+ * action that made it. The per-feature tables stay the state lookups read;
+ * this is the history, with its own copy of what the matcher saw. Rows are
+ * only inserted, apart from `superseded_by_id`.
+ */
+export const matchDecision = pgTable(
+  'match_decision',
+  {
+    id: text('id').primaryKey(),
+    subjectKind: text('subject_kind').notNull(),
+    // No foreign key: the decision outlives the item it was made about.
+    subjectId: text('subject_id').notNull(),
+    // The library's title, credits and year when the decision was made.
+    subjectIdentity: jsonb('subject_identity')
+      .$type<MatchDecisionIdentity>()
+      .notNull(),
+    provider: text('provider').notNull(),
+    step: text('step').notNull(),
+    action: text('action').notNull(),
+    chosenReferenceType: text('chosen_reference_type'),
+    chosenExternalId: text('chosen_external_id'),
+    chosenIdentity: jsonb('chosen_identity').$type<MatchDecisionIdentity>(),
+    origin: text('origin').notNull(),
+    // Jobs and their diagnostics are pruned; the IDs and the copy stay.
+    jobId: text('job_id'),
+    jobItemId: text('job_item_id'),
+    classification: text('classification'),
+    reasonCode: text('reason_code'),
+    candidates: jsonb('candidates').$type<MatchDecisionCandidate[]>(),
+    details: jsonb('details').$type<MatchDecisionDetails>(),
+    note: text('note'),
+    decidedByUserId: text('decided_by_user_id').references(() => user.id, {
+      onDelete: 'set null',
+    }),
+    decidedAt: timestamp('decided_at').defaultNow().notNull(),
+    supersededById: text('superseded_by_id').references(
+      (): AnyPgColumn => matchDecision.id,
+      { onDelete: 'set null' },
+    ),
+  },
+  (table) => [
+    index('match_decision_decided_idx').on(
+      table.decidedAt.desc(),
+      table.id.desc(),
+    ),
+    index('match_decision_subject_idx').on(
+      table.subjectKind,
+      table.subjectId,
+      table.decidedAt.desc(),
+    ),
+    index('match_decision_provider_step_idx').on(
+      table.provider,
+      table.step,
+      table.decidedAt.desc(),
+    ),
   ],
 )
 

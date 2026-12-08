@@ -25,6 +25,7 @@ import {
   readChangeRecords,
   recordChange,
 } from './library-changes'
+import { artistSubject, recordMatchDecision } from './match-decisions'
 import type { ArtistFollowedName } from './merge-follows'
 import { refreshTrackAddedDates } from './spotify-playlists'
 import { removeEmptyTracks } from './track-archive'
@@ -79,11 +80,13 @@ async function moveFollowedNames(
  * the kept artist's track with the same title, in the same change. A plan
  * with cautions must have been reviewed.
  */
-export async function mergeArtists({
-  reviewed,
-  ...selection
-}: ArtistMergeSelection &
-  Pick<ArtistMergeRequest, 'reviewed'>): Promise<LibraryChange> {
+export async function mergeArtists(
+  {
+    reviewed,
+    ...selection
+  }: ArtistMergeSelection & Pick<ArtistMergeRequest, 'reviewed'>,
+  userId: string | null = null,
+): Promise<LibraryChange> {
   return db.transaction(async (tx) => {
     await lockLibraryTrackWrites(tx)
     const { plan, follows } = await readArtistMerge(tx, selection, true)
@@ -97,7 +100,29 @@ export async function mergeArtists({
         statusCode: 409,
         message: 'Review this merge before it is made.',
       })
+    const target = await artistSubject(tx, plan.targetId)
+    const sources = []
+    for (const artist of plan.artists)
+      if (artist.id !== plan.targetId) {
+        const subject = await artistSubject(tx, artist.id)
+        if (subject) sources.push(subject)
+      }
     const id = await persistArtistMerge(tx, { plan, follows })
+    for (const subject of sources)
+      await recordMatchDecision(tx, {
+        subject,
+        provider: 'library',
+        step: 'artist-merge',
+        action: 'choose-candidate',
+        chosen: {
+          referenceType: 'library-artist',
+          externalId: plan.targetId,
+          identity: target?.identity ?? null,
+        },
+        origin: 'unspecified',
+        details: { libraryChangeId: id },
+        userId,
+      })
     return getLibraryChange(id, tx)
   })
 }

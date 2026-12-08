@@ -167,13 +167,16 @@ app.openapi(
     },
   }),
   async (c) => {
-    requireOwnerUser(c)
+    const userId = requireOwnerUser(c).id
     return generateJsonResponse(
       c,
-      await acceptTidalTrackMatch({
-        ...c.req.valid('param'),
-        ...c.req.valid('json'),
-      }),
+      await acceptTidalTrackMatch(
+        {
+          ...c.req.valid('param'),
+          ...c.req.valid('json'),
+        },
+        userId,
+      ),
       200,
     )
   },
