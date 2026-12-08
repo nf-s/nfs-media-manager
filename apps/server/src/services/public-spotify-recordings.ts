@@ -368,16 +368,58 @@ export type MusicBrainzChoice = {
 }
 
 /**
+ * The credits whose MusicBrainz artist no other listed name of the same
+ * recording also has: by MusicBrainz, by name, or by a credit outside
+ * `credits` in `credited`. Two names MusicBrainz would put on one artist both
+ * give it up; a name whose MusicBrainz artist another name has by name gives
+ * it up. A name that gives it up is credited by name, which can in turn take
+ * another name's MusicBrainz artist, so this repeats until nothing is shared.
+ */
+function unsharedChoices(
+  credits: readonly ListingArtistCredit[],
+  planned: ReadonlyMap<ListingArtistCredit, string>,
+  byName: (credit: ListingArtistCredit) => string,
+  credited: ReadonlyMap<string, readonly string[]>,
+) {
+  const recordings = new Map<string, ListingArtistCredit[]>()
+  for (const credit of credits)
+    recordings.set(credit.recordingId, [
+      ...(recordings.get(credit.recordingId) ?? []),
+      credit,
+    ])
+  const using = new Set(planned.keys())
+  for (;;) {
+    const artistOf = (credit: ListingArtistCredit) =>
+      (using.has(credit) ? planned.get(credit) : undefined) ?? byName(credit)
+    const shared = [...using].filter((credit) => {
+      const artist = planned.get(credit)
+      return (
+        (credited.get(credit.recordingId) ?? []).some((id) => id === artist) ||
+        (recordings.get(credit.recordingId) ?? []).some(
+          (other) => other !== credit && artistOf(other) === artist,
+        )
+      )
+    })
+    if (!shared.length) return using
+    for (const credit of shared) using.delete(credit)
+  }
+}
+
+/**
  * The artist row each MusicBrainz-aligned name credits: an artist that already
  * holds one of the MusicBrainz artist's Spotify artist IDs or its MBID; else,
  * when no library artist has the listed name, the catalog artist of its one
  * Spotify artist ID, or of its MBID. Nothing is merged and no artist joins the
- * library. A name left out is credited by name.
+ * library. A name left out is credited by name, and so is a name whose artist
+ * another listed name of the recording also has (`unsharedChoices`); that is
+ * decided before any artist is created. `credited` lists, by recording, the
+ * artists of credits outside `credits` that stay.
  */
 export async function chooseMusicBrainzArtists(
   tx: Transaction,
   credits: readonly ListingArtistCredit[],
-  library: ReadonlyMap<string, unknown>,
+  library: ReadonlyMap<string, { artistId: string }>,
+  credited: ReadonlyMap<string, readonly string[]> = new Map(),
 ) {
   const chosen = new Map<ListingArtistCredit, MusicBrainzChoice>()
   const aligned = credits.flatMap((credit) =>
@@ -398,6 +440,12 @@ export async function chooseMusicBrainzArtists(
     'musicbrainz',
     mbidNames,
   )
+  const onlySpotifyId = ({ spotifyArtistIds }: ListingCreditedArtist) =>
+    spotifyArtistIds.length === 1 ? spotifyArtistIds[0] : undefined
+  // The artist each choice would credit; a new one by its identity, which no
+  // artist ID can equal.
+  const planned = new Map<ListingArtistCredit, string>()
+  const held = new Map<ListingArtistCredit, MusicBrainzChoice>()
   const create: typeof aligned = []
   for (const item of aligned) {
     const { mbid, spotifyArtistIds } = item.artist
@@ -414,20 +462,59 @@ export async function chooseMusicBrainzArtists(
     const holder = musicBrainz.identities.get(mbid)
     if (holder && !holders.has(holder)) holders.set(holder, null)
     if (holders.size > 1) continue
-    const [held] = holders
-    if (held)
-      chosen.set(item.credit, {
-        artistId: held[0],
+    const [found] = holders
+    if (found) {
+      held.set(item.credit, {
+        artistId: found[0],
         chosenBy: 'existing-artist-identity',
-        spotifyArtistId: held[1],
+        spotifyArtistId: found[1],
       })
-    else if (!library.has(item.credit.name)) create.push(item)
+      planned.set(item.credit, found[0])
+    } else if (!library.has(item.credit.name)) {
+      create.push(item)
+      const spotifyArtistId = onlySpotifyId(item.artist)
+      planned.set(
+        item.credit,
+        spotifyArtistId
+          ? `\nspotify\n${spotifyArtistId}`
+          : `\nmusicbrainz\n${mbid}`,
+      )
+    }
   }
-  const onlySpotifyId = ({ spotifyArtistIds }: ListingCreditedArtist) =>
-    spotifyArtistIds.length === 1 ? spotifyArtistIds[0] : undefined
+  // A name without a library artist is credited by the listing's own artist,
+  // or the artist that one was merged into.
+  const provisional = [
+    ...new Set(
+      credits.flatMap((credit) =>
+        library.has(credit.name) ? [] : [listingArtistId(credit)],
+      ),
+    ),
+  ]
+  const merged = new Map(
+    provisional.length
+      ? z
+          .array(z.object({ id: z.string(), merged_into_id: z.string() }))
+          .parse(
+            (
+              await tx.execute(sql`
+                select id, merged_into_id from artist
+                where id = any(${sql.param(provisional)}::text[]) and merged_into_id is not null`)
+            ).rows,
+          )
+          .map(({ id, merged_into_id }) => [id, merged_into_id])
+      : [],
+  )
+  const byName = (credit: ListingArtistCredit) => {
+    const id = listingArtistId(credit)
+    return library.get(credit.name)?.artistId ?? merged.get(id) ?? id
+  }
+  const using = unsharedChoices(credits, planned, byName, credited)
+  for (const [credit, choice] of held)
+    if (using.has(credit)) chosen.set(credit, choice)
+  const creating = create.filter(({ credit }) => using.has(credit))
   const newSpotify = new Map<string, string>()
   const newMusicBrainz = new Map<string, string>()
-  for (const { credit, artist } of create) {
+  for (const { credit, artist } of creating) {
     const id = onlySpotifyId(artist)
     if (id) newSpotify.set(id, spotifyNames.get(id) ?? credit.name)
     else
@@ -451,7 +538,7 @@ export async function chooseMusicBrainzArtists(
         new Map(),
       )
     : undefined
-  for (const { credit, artist } of create) {
+  for (const { credit, artist } of creating) {
     const spotifyArtistId = onlySpotifyId(artist) ?? null
     const artistId = spotifyArtistId
       ? createdSpotify?.get(spotifyArtistId)
@@ -463,6 +550,16 @@ export async function chooseMusicBrainzArtists(
         spotifyArtistId,
       })
   }
+  // An identity can resolve to an artist that already existed, which another
+  // name may have; a newly created artist is no other name's.
+  const final = unsharedChoices(
+    credits,
+    new Map([...chosen].map(([credit, { artistId }]) => [credit, artistId])),
+    byName,
+    credited,
+  )
+  for (const credit of chosen.keys())
+    if (!final.has(credit)) chosen.delete(credit)
   return chosen
 }
 

@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import type { JsonValue } from '@repo/schemas/common'
 import {
   MusicBrainzLocalLookupUnavailableReasonSchema,
   type MusicBrainzLocalAlbumCreditAnswer,
@@ -15,6 +16,7 @@ import type { SpotifyListingEntry } from '@/plugins/builtin/public-spotify'
 import * as schema from '@/schemas/db'
 // Load the Soundcharts services in the order the app loads them.
 import '@/services/soundcharts-catalogue'
+import * as catalogue from '@/services/album-catalogue'
 import { listKeptArtistNames } from '@/services/artist-names'
 import {
   provisionalCatalogArtistId,
@@ -1787,6 +1789,13 @@ async function allRows() {
     tracks: await read(sql`
       select *, updated_at::text as updated_text from library_track order by media_item_id`),
     albums: await read(sql`select * from album order by media_item_id`),
+    coreMatches: await read(sql`
+      select *, updated_at::text as updated_text from musicbrainz_core_match order by id`),
+    profileSnapshots: await read(
+      sql`select * from artist_provider_snapshot order by id`,
+    ),
+    currentProfiles: await read(sql`
+      select * from artist_provider_current_state order by artist_id, provider`),
   }
 }
 
@@ -2631,5 +2640,371 @@ it('upgrades a stored listing track through the local MusicBrainz copy', async (
   } finally {
     local.url = ''
     await musicBrainz?.end()
+  }
+})
+
+/** A current profile from `provider` holding `externalId` for an existing artist. */
+async function addProfile(
+  artistId: string,
+  provider: string,
+  externalId: string,
+) {
+  const snapshot = randomUUID()
+  await fixture.execute(sql`
+    insert into artist_provider_snapshot (id, artist_id, provider, payload, normalized_data)
+    values (${snapshot}, ${artistId}, ${provider}, '{}'::jsonb, ${JSON.stringify({ externalId })}::jsonb)`)
+  await fixture.execute(sql`
+    insert into artist_provider_current_state (artist_id, provider, latest_snapshot_id)
+    values (${artistId}, ${provider}, ${snapshot})`)
+}
+
+it('credits by name two listed names MusicBrainz would put on one artist, as without an answer', async () => {
+  const spotifyArtist = nativeId()
+  const holder = await profiledArtist(
+    unique('Collision Holder'),
+    'spotify',
+    spotifyArtist,
+  )
+  const alpha = credited(unique('Alpha Finch'), [spotifyArtist])
+  const beta = credited(unique('Beta Wren'))
+  await addProfile(holder, 'musicbrainz', beta.mbid)
+  // Two names whose MusicBrainz artists share one Spotify artist no one holds.
+  const shared = nativeId()
+  const gamma = credited(unique('Gamma Reed'), [shared])
+  const delta = credited(unique('Delta Moss'), [shared])
+  const album = nativeId()
+  const held = entry(1, {
+    artists: [alpha.name, beta.name],
+    spotifyAlbumId: album,
+  })
+  const fresh = entry(2, {
+    artists: [gamma.name, delta.name],
+    spotifyAlbumId: album,
+  })
+  const without = await stagedAndRolledBack([held, fresh])
+  expect(without.credits).toHaveLength(4)
+  // Same credits, no evidence and no artist made for the shared Spotify artist.
+  expect(
+    await stagedAndRolledBack(
+      [held, fresh],
+      answered([
+        [held, [alpha, beta]],
+        [fresh, [gamma, delta]],
+      ]),
+    ),
+  ).toEqual(without)
+})
+
+it('gives up a MusicBrainz artist another listed name has by name, and keeps the rest', async () => {
+  const known = unique('Kestrel Lane')
+  const knownId = await libraryArtist(known)
+  const takenId = nativeId()
+  await addProfile(knownId, 'spotify', takenId)
+  const other = credited(unique('Other Name'), [takenId])
+  const cleanId = nativeId()
+  const cleanHolder = await profiledArtist(
+    unique('Clean Holder'),
+    'spotify',
+    cleanId,
+  )
+  const clean = credited(unique('Clean Name'), [cleanId])
+  const album = nativeId()
+  const listed = entry(1, {
+    artists: [known, other.name, clean.name],
+    spotifyAlbumId: album,
+  })
+  const answer = answered([[listed, [other, clean]]])
+  const without = await stagedAndRolledBack([listed])
+  expect(without.credits).toHaveLength(3)
+  expect((await stagedAndRolledBack([listed], answer)).credits).toHaveLength(3)
+  const [track] = await observeAnswered([listed], answer)
+  if (!track) throw new Error('Missing listing shadow')
+  expect(await credits(track)).toEqual([
+    { artistId: knownId, position: 0, creditedAs: null },
+    {
+      artistId: listingArtistId({
+        recordingId: track,
+        name: other.name,
+        position: 1,
+        spotifyAlbumId: album,
+      }),
+      position: 1,
+      creditedAs: null,
+    },
+    { artistId: cleanHolder, position: 2, creditedAs: clean.name },
+  ])
+  // Evidence only for the credit MusicBrainz chose.
+  expect(await creditEvidence(track)).toMatchObject([
+    { artistId: cleanHolder, position: 3 },
+  ])
+})
+
+it('never moves a provisional credit onto an artist its track has or another credit takes', async () => {
+  const scope = trackScope()
+  const job = await listingJob()
+  // Two MusicBrainz artists held by one existing artist.
+  const heldId = nativeId()
+  const holder = await profiledArtist(
+    unique('Upgrade Collision'),
+    'spotify',
+    heldId,
+  )
+  const alpha = credited(unique('Alpha Finch'), [heldId])
+  const beta = credited(unique('Beta Wren'))
+  await addProfile(holder, 'musicbrainz', beta.mbid)
+  const both = await listedShadow(scope, job, [alpha.name, beta.name], {
+    album: nativeId(),
+  })
+  // Two names whose MusicBrainz artists share one Spotify artist no one holds.
+  const shared = nativeId()
+  const gamma = credited(unique('Gamma Reed'), [shared])
+  const delta = credited(unique('Delta Moss'), [shared])
+  const fresh = await listedShadow(scope, job, [gamma.name, delta.name], {
+    album: nativeId(),
+  })
+  // A kept library credit, a name that is its merged spelling, a name whose
+  // MusicBrainz artist it holds, and a name another artist holds.
+  const zed = unique('Zed Moor')
+  const zedId = await libraryArtist(zed)
+  const alias = unique('Zed Former')
+  await libraryArtist(alias, zedId)
+  const zedHeld = nativeId()
+  await addProfile(zedId, 'spotify', zedHeld)
+  const other = credited(unique('Other Name'), [zedHeld])
+  const cleanId = nativeId()
+  const cleanHolder = await profiledArtist(
+    unique('Upgrade Clean'),
+    'spotify',
+    cleanId,
+  )
+  const clean = credited(unique('Clean Name'), [cleanId])
+  const kept = await listedShadow(
+    scope,
+    job,
+    [zed, alias, other.name, clean.name],
+    { album: nativeId(), library: new Map([[0, zedId]]) },
+  )
+  const before = await allRows()
+  const result = await upgradePublicListingArtists(fixture, {
+    apply: true,
+    after: scope,
+    lookup: saying(
+      new Map([
+        [both.spotifyTrackId, { artists: [alpha, beta] }],
+        [fresh.spotifyTrackId, { artists: [gamma, delta] }],
+        [
+          kept.spotifyTrackId,
+          {
+            artists: [
+              credited(zed),
+              credited(alias, [nativeId()]),
+              other,
+              clean,
+            ],
+          },
+        ],
+      ]),
+    ),
+  })
+  expect(result).toMatchObject({
+    paired: 3,
+    candidates: 7,
+    keptOtherArtist: 1,
+    toHeldArtistOtherThanName: 1,
+    toLibraryArtist: 0,
+    toNewArtist: 0,
+    newArtistsCreated: 0,
+    leftProvisional: 6,
+    creditsMoved: 1,
+  })
+  // Each track keeps as many credits as without an answer.
+  for (const track of [both, fresh])
+    expect(await credits(track.id)).toEqual(
+      track.artists.map((artistId, position) => ({
+        artistId,
+        position,
+        creditedAs: null,
+      })),
+    )
+  expect(await credits(kept.id)).toEqual([
+    { artistId: zedId, position: 0, creditedAs: null },
+    { artistId: kept.artists[1], position: 1, creditedAs: null },
+    { artistId: kept.artists[2], position: 2, creditedAs: null },
+    { artistId: cleanHolder, position: 3, creditedAs: clean.name },
+  ])
+  for (const track of [both, fresh])
+    expect(await creditEvidence(track.id)).toEqual([])
+  expect(await creditEvidence(kept.id)).toMatchObject([
+    { artistId: cleanHolder, position: 4 },
+  ])
+  const after = await allRows()
+  expect(after.artists).toEqual(
+    before.artists.filter(({ id }) => id !== kept.artists[3]),
+  )
+})
+
+/** A MusicBrainz Core catalogue that knows `spotifyArtist` as `mbid`, which no artist holds. */
+function coreCatalogue(spotifyArtist: string, mbid: string, name: string) {
+  const rows = new Map<string, JsonValue>([
+    [
+      `spotify-artist:${spotifyArtist}`,
+      { kind: 'identities', ids: [mbid], truncated: false },
+    ],
+    [
+      `artist:${mbid}`,
+      {
+        kind: 'artist',
+        id: mbid,
+        name,
+        aliases: [],
+        artists: [],
+        durationMs: null,
+        services: [{ provider: 'spotify', id: spotifyArtist }],
+        isrcs: [],
+      },
+    ],
+  ])
+  return vi
+    .spyOn(catalogue, 'musicBrainzCatalogueBatchLookup')
+    .mockImplementation((lane) =>
+      lane === 'core-entities'
+        ? async (keys) =>
+            new Map(
+              keys.flatMap((key) => {
+                const value = rows.get(key)
+                return value === undefined
+                  ? []
+                  : [
+                      [
+                        key,
+                        {
+                          revision: 'invented-revision',
+                          snapshotDate: '2026-11-28',
+                          value,
+                        },
+                      ],
+                    ]
+              }),
+            )
+        : undefined,
+    )
+}
+
+/** A listing track whose one name MusicBrainz pairs with an artist only the Core catalogue knows. */
+async function coreUpgrade() {
+  const scope = trackScope()
+  const job = await listingJob()
+  const spotifyArtist = nativeId()
+  const listed = credited(unique('Nova Reed'), [spotifyArtist])
+  const track = await listedShadow(scope, job, [listed.name], {
+    album: nativeId(),
+  })
+  const spy = coreCatalogue(spotifyArtist, listed.mbid, listed.name)
+  const lookup = saying(
+    new Map([[track.spotifyTrackId, { artists: [listed] }]]),
+  )
+  return {
+    scope,
+    lookup,
+    spy,
+    created: catalogArtist('spotify', spotifyArtist),
+  }
+}
+
+it('undoes an upgrade exactly when creating its artist saved a MusicBrainz Core match', async () => {
+  const { scope, lookup, spy, created } = await coreUpgrade()
+  try {
+    const before = await allRows()
+    const recorded: PublicListingArtistUndo[] = []
+    expect(
+      await upgradePublicListingArtists(fixture, {
+        apply: true,
+        after: scope,
+        lookup,
+        onApplied: async (entries) => {
+          recorded.push(...entries)
+        },
+      }),
+    ).toMatchObject({ toNewArtist: 1, newArtistsCreated: 1, creditsMoved: 1 })
+    const repaired = await allRows()
+    expect(
+      repaired.coreMatches.filter(({ artist_id }) => artist_id === created),
+    ).toHaveLength(1)
+    expect(
+      repaired.profileSnapshots.filter(
+        ({ artist_id }) => artist_id === created,
+      ),
+    ).toHaveLength(1)
+    expect(recorded[0]?.createdArtist).toMatchObject({
+      id: created,
+      coreMatches: [expect.any(Object)],
+      profileSnapshots: [expect.any(Object)],
+    })
+    const record = PublicListingArtistRecordSchema.parse(
+      JSON.parse(
+        JSON.stringify({
+          version: 1,
+          startedAt: 'invented',
+          entries: recorded,
+        }),
+      ),
+    )
+    const undone = {
+      entries: 1,
+      restored: 1,
+      alreadyUndone: 0,
+      changed: 0,
+      artistsRemoved: 1,
+      artistsKept: 0,
+      evidenceRemoved: 1,
+      coreMatchesRemoved: 1,
+      coreMatchesKept: 0,
+    }
+    expect(
+      await undoPublicListingArtistRepair(fixture, record.entries),
+    ).toEqual({ apply: false, ...undone })
+    expect(await allRows()).toEqual(repaired)
+    expect(
+      await undoPublicListingArtistRepair(fixture, record.entries, {
+        apply: true,
+      }),
+    ).toEqual({ apply: true, ...undone })
+    expect(await allRows()).toEqual(before)
+  } finally {
+    spy.mockRestore()
+  }
+})
+
+it('keeps an upgrade’s new artist and its Core match when the match was confirmed since', async () => {
+  const { scope, lookup, spy, created } = await coreUpgrade()
+  try {
+    const recorded: PublicListingArtistUndo[] = []
+    await upgradePublicListingArtists(fixture, {
+      apply: true,
+      after: scope,
+      lookup,
+      onApplied: async (entries) => {
+        recorded.push(...entries)
+      },
+    })
+    await fixture.execute(sql`
+      update musicbrainz_core_match set status = 'manual' where artist_id = ${created}`)
+    const confirmed = await allRows()
+    expect(
+      await undoPublicListingArtistRepair(fixture, recorded, { apply: true }),
+    ).toMatchObject({
+      restored: 1,
+      artistsRemoved: 0,
+      artistsKept: 1,
+      coreMatchesRemoved: 0,
+      coreMatchesKept: 1,
+    })
+    const after = await allRows()
+    expect(after.coreMatches).toEqual(confirmed.coreMatches)
+    expect(after.profileSnapshots).toEqual(confirmed.profileSnapshots)
+    expect(after.currentProfiles).toEqual(confirmed.currentProfiles)
+    expect((await artistRow(created))?.addedToLibrary).toBe(false)
+  } finally {
+    spy.mockRestore()
   }
 })

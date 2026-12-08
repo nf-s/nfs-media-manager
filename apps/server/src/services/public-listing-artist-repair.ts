@@ -49,6 +49,14 @@ const ArtistRowSchema = z.object({
   updatedAt: z.string(),
 })
 
+/** An automatic MusicBrainz Core match, with its evidence and update time as text. */
+const CreatedCoreMatchSchema = z.object({
+  id: z.string(),
+  evidence: z.string(),
+  updatedAt: z.string(),
+})
+type CreatedCoreMatch = z.infer<typeof CreatedCoreMatchSchema>
+
 /** One moved credit, with what is needed to put it back. */
 export const PublicListingArtistUndoSchema = z.object({
   /** The deleted provisional artist, exactly as it was. */
@@ -69,6 +77,12 @@ export const PublicListingArtistUndoSchema = z.object({
       catalogProvider: z.string(),
       /** The identity a MusicBrainz upgrade created the artist for; absent for album artists. */
       catalogExternalId: z.string().optional(),
+      /** Automatic MusicBrainz Core matches creating the artist saved, as saved. */
+      coreMatches: z.array(CreatedCoreMatchSchema).optional(),
+      /** Profiles those matches saved; their current state goes with them. */
+      profileSnapshots: z
+        .array(z.object({ id: z.string(), provider: z.string() }))
+        .optional(),
     })
     .nullable(),
   /** The track already credited the new artist, so undo keeps that credit. */
@@ -161,24 +175,37 @@ const IdRowsSchema = z.array(z.object({ id: z.string() }))
 /**
  * Nothing but its credits refers to the artist: no merge, observation,
  * addition, profile, selection, MusicBrainz match, provider response, album
- * listing, series member or change journal entry. Observations in `ignoring`
- * are those an undo is about to remove.
+ * listing, series member or change journal entry. The observations, Core
+ * matches and profile snapshots in `ignoring`, and current profiles pointing
+ * at those snapshots, are ones an undo is about to remove.
  */
-function artistUnreferenced(id: SQL, ignoring: readonly string[] = []) {
-  const counted = ignoring.length
-    ? sql` and o.id <> all(${sql.param(ignoring)}::text[])`
-    : sql``
+function artistUnreferenced(
+  id: SQL,
+  ignoring: {
+    observations?: readonly string[]
+    coreMatches?: readonly string[]
+    snapshots?: readonly string[]
+  } = {},
+) {
+  const except = (column: SQL, ids: readonly string[] = []) =>
+    ids.length
+      ? sql` and ${column} <> all(${sql.param([...ids])}::text[])`
+      : sql``
+  const observations = except(sql`o.id`, ignoring.observations)
   return sql`not exists (select from artist n where n.merged_into_id = ${id})
     and not exists (select from catalog_observation o
-      where o.target_kind in ('artist', 'person') and o.target_id = ${id}${counted})
+      where o.target_kind in ('artist', 'person') and o.target_id = ${id}${observations})
     and not exists (select from catalog_observation o
-      where o.subject_kind in ('artist', 'person') and o.subject_id = ${id}${counted})
+      where o.subject_kind in ('artist', 'person') and o.subject_id = ${id}${observations})
     and not exists (select from catalog_native_addition n
       where n.target_kind in ('artist', 'person') and n.target_id = ${id})
-    and not exists (select from artist_provider_current_state s where s.artist_id = ${id})
-    and not exists (select from artist_provider_snapshot s where s.artist_id = ${id})
+    and not exists (select from artist_provider_current_state s
+      where s.artist_id = ${id}${except(sql`s.latest_snapshot_id`, ignoring.snapshots)})
+    and not exists (select from artist_provider_snapshot s
+      where s.artist_id = ${id}${except(sql`s.id`, ignoring.snapshots)})
     and not exists (select from artist_selection_member s where s.artist_id = ${id})
-    and not exists (select from musicbrainz_core_match x where x.artist_id = ${id})
+    and not exists (select from musicbrainz_core_match x
+      where x.artist_id = ${id}${except(sql`x.id`, ignoring.coreMatches)})
     and not exists (select from musicbrainz_local_identity x where x.artist_id = ${id})
     and not exists (select from provider_response x where x.artist_id = ${id})
     and not exists (select from spotify_artist_album_listing x where x.artist_id = ${id})
@@ -732,6 +759,8 @@ type CreatedArtist = {
   name: string
   catalogProvider: string
   catalogExternalId: string
+  coreMatches: CreatedCoreMatch[]
+  profileSnapshots: { id: string; provider: string }[]
 }
 
 /** What one run has done so far, across its pages. */
@@ -753,9 +782,70 @@ const CreatedRowsSchema = z.array(
 const EvidenceRowsSchema = z.array(
   z.object({ id: z.string(), subject_id: z.string(), position: z.number() }),
 )
+const CreatedCoreMatchRowsSchema = z.array(
+  z.object({
+    id: z.string(),
+    artist_id: z.string(),
+    evidence: z.string(),
+    updated_at: z.string(),
+  }),
+)
+const CreatedSnapshotRowsSchema = z.array(
+  z.object({ id: z.string(), artist_id: z.string(), provider: z.string() }),
+)
 
 /** Rows this transaction inserted. */
 const insertedHere = sql`xmin = pg_current_xact_id()::xid`
+
+/**
+ * The artists among `ids` this transaction created, with the rows creating
+ * them wrote: an automatic MusicBrainz Core match and the profile it saved.
+ */
+async function artistsCreatedHere(tx: Transaction, ids: readonly string[]) {
+  const created = new Map<string, CreatedArtist>()
+  if (!ids.length) return created
+  const artists = CreatedRowsSchema.parse(
+    (
+      await tx.execute(sql`
+        select id, name, catalog_provider, catalog_external_id from artist
+        where id = any(${sql.param([...ids])}::text[]) and ${insertedHere}
+          and catalog_provider is not null and catalog_external_id is not null`)
+    ).rows,
+  )
+  if (!artists.length) return created
+  const createdIds = sql`${sql.param(artists.map(({ id }) => id))}::text[]`
+  const matches = CreatedCoreMatchRowsSchema.parse(
+    (
+      await tx.execute(sql`
+        select id, artist_id, evidence::text as evidence,
+          to_json(updated_at)#>>'{}' as updated_at
+        from musicbrainz_core_match
+        where artist_id = any(${createdIds}) and ${insertedHere}`)
+    ).rows,
+  )
+  const snapshots = CreatedSnapshotRowsSchema.parse(
+    (
+      await tx.execute(sql`
+        select id, artist_id, provider from artist_provider_snapshot
+        where artist_id = any(${createdIds}) and ${insertedHere}`)
+    ).rows,
+  )
+  for (const artist of artists)
+    created.set(artist.id, {
+      name: artist.name,
+      catalogProvider: artist.catalog_provider,
+      catalogExternalId: artist.catalog_external_id,
+      coreMatches: matches.flatMap(({ id, artist_id, evidence, updated_at }) =>
+        artist_id === artist.id
+          ? [{ id, evidence, updatedAt: updated_at }]
+          : [],
+      ),
+      profileSnapshots: snapshots.flatMap(({ id, artist_id, provider }) =>
+        artist_id === artist.id ? [{ id, provider }] : [],
+      ),
+    })
+  return created
+}
 
 type UpgradeMove = {
   row: UpgradeRow
@@ -764,6 +854,33 @@ type UpgradeMove = {
   creditedAs: string | null | undefined
   choice?: MusicBrainzChoice
   counted: keyof UpgradeCounts
+}
+
+/**
+ * The moves that leave no other credit of their track on the same artist,
+ * dropped until none does: a provisional credit never moves onto an artist
+ * its track already credits or another credit moves to.
+ */
+function unsharedMoves(
+  rows: readonly UpgradeRow[],
+  moves: readonly UpgradeMove[],
+) {
+  let kept = moves
+  for (;;) {
+    const target = new Map(kept.map((move) => [move.row, move.artistId]))
+    const shared = new Set(
+      kept.filter((move) =>
+        rows.some(
+          (row) =>
+            row !== move.row &&
+            row.track_id === move.row.track_id &&
+            (target.get(row) ?? row.artist_id) === move.artistId,
+        ),
+      ),
+    )
+    if (!shared.size) return kept
+    kept = kept.filter((move) => !shared.has(move))
+  }
 }
 
 /**
@@ -833,6 +950,8 @@ async function upgradePage(
   for (const row of rows)
     tracks.set(row.track_id, [...(tracks.get(row.track_id) ?? []), row])
   const considered: { row: UpgradeRow; credit: ListingArtistCredit }[] = []
+  // The artists of the credits that stay, which no moved credit may take.
+  const kept = new Map<string, string[]>()
   for (const [trackId, credited] of tracks) {
     const [first] = credited
     if (!first) continue
@@ -864,42 +983,35 @@ async function upgradePage(
     credited.forEach((row, index) => {
       const credit = listed[index]
       if (credit && onListingArtist(row)) considered.push({ row, credit })
-      else counts.keptOtherArtist++
+      else {
+        counts.keptOtherArtist++
+        kept.set(trackId, [...(kept.get(trackId) ?? []), row.artist_id])
+      }
     })
   }
   counts.candidates = considered.length
   if (!considered.length) return counts
   const credits = considered.map(({ credit }) => credit)
   const { library } = await resolveListingArtists(tx, credits)
-  const chosen = await chooseMusicBrainzArtists(tx, credits, library)
+  const chosen = await chooseMusicBrainzArtists(tx, credits, library, kept)
   const chosenIds = [
     ...new Set([...chosen.values()].map(({ artistId }) => artistId)),
   ]
-  if (chosenIds.length)
-    for (const artist of CreatedRowsSchema.parse(
-      (
-        await tx.execute(sql`
-          select id, name, catalog_provider, catalog_external_id from artist
-          where id = any(${sql.param(chosenIds)}::text[]) and ${insertedHere}
-            and catalog_provider is not null and catalog_external_id is not null`)
-      ).rows,
-    ))
-      if (!run.created.has(artist.id))
-        run.created.set(artist.id, {
-          name: artist.name,
-          catalogProvider: artist.catalog_provider,
-          catalogExternalId: artist.catalog_external_id,
-        })
-  const moves = considered.flatMap(({ row, credit }) => {
-    const move = upgradeMove(
-      row,
-      credit,
-      chosen.get(credit),
-      library.get(credit.name),
-      run.created,
-    )
-    return move && move.artistId !== row.artist_id ? [move] : []
-  })
+  for (const [id, artist] of await artistsCreatedHere(tx, chosenIds))
+    if (!run.created.has(id)) run.created.set(id, artist)
+  const moves = unsharedMoves(
+    rows,
+    considered.flatMap(({ row, credit }) => {
+      const move = upgradeMove(
+        row,
+        credit,
+        chosen.get(credit),
+        library.get(credit.name),
+        run.created,
+      )
+      return move && move.artistId !== row.artist_id ? [move] : []
+    }),
+  )
   counts.leftProvisional = considered.length - moves.length
   for (const { counted } of moves) counts[counted]++
   if (!moves.length) return counts
@@ -1277,6 +1389,10 @@ export type PublicListingArtistUndoResult = {
   artistsKept: number
   /** Credit evidence of restored entries, for records of a MusicBrainz upgrade. */
   evidenceRemoved?: number
+  /** Automatic Core matches saved for artists a MusicBrainz upgrade created. */
+  coreMatchesRemoved?: number
+  /** Such matches confirmed, dismissed or replaced since, which stay with their artist. */
+  coreMatchesKept?: number
   /** For records of the album link pass. */
   albumLinksRemoved?: number
   albumLinksAlreadyRemoved?: number
@@ -1518,23 +1634,56 @@ async function restoreEntries(
     order by r.track, r.position`)
 }
 
+type CreatedArtistRecord = NonNullable<PublicListingArtistUndo['createdArtist']>
+
+const CoreMatchStateRowsSchema = z.array(
+  z.object({ id: z.string(), unchanged: z.boolean() }),
+)
+
 /**
- * Remove the artists a repair made once nothing credits them. One that was
- * renamed, merged or has gained any reference since stays. Evidence in
- * `leavingEvidence` is evidence this undo removes.
+ * Remove the artists a repair made once nothing credits them, with the
+ * automatic MusicBrainz Core matches and profiles creating them saved. One
+ * that was renamed, merged or has gained any reference since stays, and so
+ * does one whose Core match was confirmed, dismissed or replaced since, with
+ * that match. Evidence in `leavingEvidence` is evidence this undo removes.
  */
 async function removeCreatedArtists(
   tx: Transaction,
-  created: ReadonlyMap<
-    string,
-    { name: string; catalogProvider: string; catalogExternalId?: string }
-  >,
+  created: ReadonlyMap<string, CreatedArtistRecord>,
   apply: boolean,
   leaving: ReadonlySet<string>,
   leavingEvidence: readonly string[] = [],
 ) {
-  if (!created.size) return { removed: 0, kept: 0 }
-  const rows = [...created].map(([id, artist]) => ({ id, ...artist }))
+  const matches = [...created.values()].flatMap(({ id, coreMatches = [] }) =>
+    coreMatches.map((match) => ({ artist: id, ...match })),
+  )
+  if (!created.size)
+    return { removed: 0, kept: 0, coreMatchesRemoved: 0, coreMatchesKept: 0 }
+  const states = matches.length
+    ? CoreMatchStateRowsSchema.parse(
+        (
+          await tx.execute(sql`
+            select x.id, (x.status = 'automatic' and x.artist_id = r.artist
+              and x.evidence::text = r.evidence
+              and to_json(x.updated_at)#>>'{}' = r."updatedAt") as unchanged
+            from musicbrainz_core_match x
+            join jsonb_to_recordset(${JSON.stringify(matches)}::jsonb)
+              as r(id text, artist text, evidence text, "updatedAt" text) on r.id = x.id`)
+        ).rows,
+      )
+    : []
+  const coreMatches = states.flatMap(({ id, unchanged }) =>
+    unchanged ? [id] : [],
+  )
+  const snapshots = [...created.values()].flatMap(({ profileSnapshots = [] }) =>
+    profileSnapshots.map(({ id }) => id),
+  )
+  const rows = [...created].map(([id, artist]) => ({
+    id,
+    name: artist.name,
+    catalogProvider: artist.catalogProvider,
+    catalogExternalId: artist.catalogExternalId,
+  }))
   const CandidateSchema = z.array(
     z.object({ id: z.string(), unchanged: z.boolean() }),
   )
@@ -1544,7 +1693,11 @@ async function removeCreatedArtists(
         select a.id, (a.name = r.name and a.catalog_provider = r."catalogProvider"
           and a.catalog_external_id is not distinct from r."catalogExternalId"
           and a.merged_into_id is null
-          and not a.added_to_library and ${artistUnreferenced(sql`a.id`, leavingEvidence)}) as unchanged
+          and not a.added_to_library and ${artistUnreferenced(sql`a.id`, {
+            observations: leavingEvidence,
+            coreMatches,
+            snapshots,
+          })}) as unchanged
         from artist a
         join jsonb_to_recordset(${JSON.stringify(rows)}::jsonb)
           as r(id text, name text, "catalogProvider" text, "catalogExternalId" text) on r.id = a.id`)
@@ -1569,18 +1722,47 @@ async function removeCreatedArtists(
         leaving.has(creditKey(credit.media_item_id, credit.artist_id)),
     ),
   )
-  const removed =
-    apply && empty.length
-      ? IdRowsSchema.parse(
-          (
-            await tx.execute(sql`
-              delete from artist a where a.id = any(${sql.param(empty)}::text[])
-                and not exists (select from media_credit c where c.artist_id = a.id)
-              returning a.id`)
-          ).rows,
-        ).length
-      : empty.length
-  return { removed, kept: existing.length - removed }
+  const leavingMatches = matches.filter(
+    ({ id, artist }) => coreMatches.includes(id) && empty.includes(artist),
+  )
+  if (!apply || !empty.length)
+    return {
+      removed: empty.length,
+      kept: existing.length - empty.length,
+      coreMatchesRemoved: leavingMatches.length,
+      coreMatchesKept: states.length - leavingMatches.length,
+    }
+  const artists = sql`${sql.param(empty)}::text[]`
+  await tx.execute(sql`
+    delete from artist_provider_current_state
+    where artist_id = any(${artists})
+      and latest_snapshot_id = any(${sql.param(snapshots)}::text[])`)
+  await tx.execute(sql`
+    delete from artist_provider_snapshot
+    where artist_id = any(${artists}) and id = any(${sql.param(snapshots)}::text[])`)
+  const matchesRemoved = IdRowsSchema.parse(
+    (
+      await tx.execute(sql`
+        delete from musicbrainz_core_match
+        where artist_id = any(${artists})
+          and id = any(${sql.param(leavingMatches.map(({ id }) => id))}::text[])
+        returning id`)
+    ).rows,
+  ).length
+  const removed = IdRowsSchema.parse(
+    (
+      await tx.execute(sql`
+        delete from artist a where a.id = any(${artists})
+          and not exists (select from media_credit c where c.artist_id = a.id)
+        returning a.id`)
+    ).rows,
+  ).length
+  return {
+    removed,
+    kept: existing.length - removed,
+    coreMatchesRemoved: matchesRemoved,
+    coreMatchesKept: states.length - matchesRemoved,
+  }
 }
 
 /** Remove the evidence of restored entries, or count what is there to remove. */
@@ -1730,17 +1912,9 @@ export async function undoPublicListingArtistRepair(
       else result.changed++
     }
   }
-  const created = new Map<
-    string,
-    { name: string; catalogProvider: string; catalogExternalId?: string }
-  >()
+  const created = new Map<string, CreatedArtistRecord>()
   for (const { createdArtist } of entries)
-    if (createdArtist)
-      created.set(createdArtist.id, {
-        name: createdArtist.name,
-        catalogProvider: createdArtist.catalogProvider,
-        catalogExternalId: createdArtist.catalogExternalId,
-      })
+    if (createdArtist) created.set(createdArtist.id, createdArtist)
   const artists = await database.transaction(async (tx) => {
     if (apply) await lockLibraryTrackWrites(tx)
     else await tx.execute(sql`set transaction read only`)
@@ -1754,6 +1928,10 @@ export async function undoPublicListingArtistRepair(
   })
   result.artistsRemoved = artists.removed
   result.artistsKept = artists.kept
+  if (entries.some(({ createdArtist }) => createdArtist?.coreMatches?.length)) {
+    result.coreMatchesRemoved = artists.coreMatchesRemoved
+    result.coreMatchesKept = artists.coreMatchesKept
+  }
   if (albumLinks) {
     result.albumLinksRemoved = 0
     result.albumLinksAlreadyRemoved = 0
