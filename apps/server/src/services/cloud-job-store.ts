@@ -7,7 +7,10 @@ import {
 } from '@repo/schemas/job'
 import type { MediaProviderPlugin } from '@repo/media-plugin-sdk'
 import { db } from '@/lib/db'
-import { dispatchPriorityOrder } from '@/lib/job-dispatch-order'
+import {
+  dispatchPriorityOrder,
+  playlistSnapshotDependencyReady,
+} from '@/lib/job-dispatch-order'
 import { jobActivityEnding } from '@/lib/job-stage-history'
 import { writeRequestLog } from '@/lib/request-log'
 import { getScrapePlugin } from '@/plugins/registry'
@@ -37,6 +40,9 @@ export async function listCloudQueuedJobIds(
       operators.and(
         operators.eq(table.provider, provider),
         operators.eq(table.status, 'queued'),
+        provider === LIBRARY_JOB_PROVIDER
+          ? playlistSnapshotDependencyReady(table.options)
+          : undefined,
         selection === null ? undefined : operators.inArray(table.id, selection),
         excludedIds.length
           ? operators.notInArray(table.id, excludedIds)
@@ -70,6 +76,7 @@ export async function listCloudJobProviders(
     .where(
       and(
         eq(scrapeJob.status, 'queued'),
+        playlistSnapshotDependencyReady(scrapeJob.options),
         afterProvider === undefined
           ? undefined
           : sql`${scrapeJob.provider} > ${afterProvider}`,

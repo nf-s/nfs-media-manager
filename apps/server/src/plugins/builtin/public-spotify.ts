@@ -38,7 +38,7 @@ type ResourceKind = 'track' | 'episode' | 'playlist' | 'album'
 
 // Keep only public Spotify resource references. Preserve invalid references as
 // a safe marker so they still fail identity checks after evidence redaction.
-const SpotifyLink = Text.transform((value) => {
+export const SpotifyPublicLink = Text.transform((value) => {
   const match = value.match(
     /^https:\/\/open\.spotify\.com\/(?:intl-[a-z]{2}\/)?(track|episode|playlist|album)\/([A-Za-z0-9]{22})\/?(?:[?#].*)?$/,
   )
@@ -50,7 +50,7 @@ const SpotifyUri = Text.transform((value) => {
     ? value
     : 'invalid'
 })
-const Artwork = z
+export const SpotifyPublicArtwork = z
   .url({ protocol: /^https$/, hostname: /(^|\.)(scdn\.co|spotifycdn\.com)$/i })
   .transform((value) => {
     const url = new URL(value)
@@ -69,7 +69,7 @@ const SocialFetchResponse = z.object({
       .object({
         platform: z.literal('spotify').optional(),
         playlistId: SpotifyIdSchema,
-        playlistUrl: SpotifyLink.nullish(),
+        playlistUrl: SpotifyPublicLink.nullish(),
         itemCount: PlaylistCount.nullish(),
         snapshotId: SnapshotId.nullish(),
       })
@@ -81,7 +81,7 @@ const SocialFetchResponse = z.object({
             type: ItemKind,
             id: OptionalCatalogId,
             uri: SpotifyUri.nullish(),
-            url: SpotifyLink.nullish(),
+            url: SpotifyPublicLink.nullish(),
             title: Text.nullish(),
             artists: z
               .array(z.object({ displayName: Text }))
@@ -91,7 +91,7 @@ const SocialFetchResponse = z.object({
               .object({
                 albumId: OptionalCatalogId,
                 title: Text.nullish(),
-                coverArtUrl: Artwork,
+                coverArtUrl: SpotifyPublicArtwork,
               })
               .nullish(),
             durationMs: Count.nullish(),
@@ -126,7 +126,7 @@ const GroundsocialResponse = z.object({
   playlist: z.object({
     id: SpotifyIdSchema,
     uri: SpotifyUri.nullish(),
-    external_urls: z.object({ spotify: SpotifyLink.nullish() }).nullish(),
+    external_urls: z.object({ spotify: SpotifyPublicLink.nullish() }).nullish(),
     snapshot_id: SnapshotId.nullish(),
   }),
   tracks: z.object({
@@ -144,7 +144,7 @@ const GroundsocialResponse = z.object({
                 id: OptionalCatalogId,
                 uri: SpotifyUri.nullish(),
                 external_urls: z
-                  .object({ spotify: SpotifyLink.nullish() })
+                  .object({ spotify: SpotifyPublicLink.nullish() })
                   .nullish(),
                 name: Text.nullish(),
                 artists: z
@@ -156,11 +156,11 @@ const GroundsocialResponse = z.object({
                     id: OptionalCatalogId,
                     uri: SpotifyUri.nullish(),
                     external_urls: z
-                      .object({ spotify: SpotifyLink.nullish() })
+                      .object({ spotify: SpotifyPublicLink.nullish() })
                       .nullish(),
                     name: Text.nullish(),
                     images: z
-                      .array(z.object({ url: Artwork }))
+                      .array(z.object({ url: SpotifyPublicArtwork }))
                       .max(20)
                       .nullish(),
                   })
@@ -254,6 +254,13 @@ const providers = {
   },
 }
 
+export function publicSpotifyProviderUrl(
+  provider: SpotifyListingProvider,
+  path: string,
+) {
+  return new URL(path, providers[provider].origin)
+}
+
 function invalidPage(provider: SpotifyListingProvider, reason: string) {
   return new ProviderRequestError(
     `${providers[provider].name} ${reason}.`,
@@ -261,13 +268,15 @@ function invalidPage(provider: SpotifyListingProvider, reason: string) {
   )
 }
 
-async function requestJson(
+export async function requestPublicSpotifyJson(
   provider: SpotifyListingProvider,
   request: Request,
   secrets: Record<string, string>,
   url: URL,
   playlist = true,
 ) {
+  if (url.origin !== providers[provider].origin || url.username || url.password)
+    throw invalidPage(provider, 'requires a verified provider URL')
   const key = secrets.apiKey?.trim()
   if (!key || !/^[\x21-\x7e]{1,8192}$/.test(key))
     throw new ProviderRequestError(
@@ -341,7 +350,7 @@ type Item = {
   addedAt?: string | null
 }
 
-function referencesMatch(
+export function spotifyPublicReferencesMatch(
   kind: ResourceKind,
   id: string,
   uri?: string | null,
@@ -358,7 +367,7 @@ function unavailableReason(item: Item | null) {
   if (item.kind === 'local') return 'Local Spotify file'
   if (item.kind === 'episode') return 'Podcast episode'
   if (!item.id) return 'Spotify track ID unavailable'
-  if (!referencesMatch('track', item.id, item.uri, item.url))
+  if (!spotifyPublicReferencesMatch('track', item.id, item.uri, item.url))
     return 'Conflicting Spotify track references'
   return item.playable === false ? 'Restricted on Spotify' : null
 }
@@ -371,7 +380,7 @@ function listingEntry(
   const referencesVerified =
     !!item?.id &&
     (kind === 'track' || kind === 'episode') &&
-    referencesMatch(kind, item.id, item.uri, item.url)
+    spotifyPublicReferencesMatch(kind, item.id, item.uri, item.url)
   return {
     position,
     kind,
@@ -409,7 +418,12 @@ function socialPage(raw: unknown, playlistId: string, offset: number) {
   const { playlist, page, items } = data
   if (
     playlist?.playlistId !== playlistId ||
-    !referencesMatch('playlist', playlistId, null, playlist.playlistUrl)
+    !spotifyPublicReferencesMatch(
+      'playlist',
+      playlistId,
+      null,
+      playlist.playlistUrl,
+    )
   )
     throw invalidPage('social-fetch', 'returned a different Spotify playlist')
   if (meta?.stale)
@@ -475,7 +489,7 @@ function groundsocialPage(
   const { playlist, tracks, next_cursor: nextCursor } = parsed.data
   if (
     playlist.id !== playlistId ||
-    !referencesMatch(
+    !spotifyPublicReferencesMatch(
       'playlist',
       playlistId,
       playlist.uri,
@@ -513,7 +527,7 @@ function groundsocialPage(
               album: album?.name,
               spotifyAlbumId:
                 albumId &&
-                referencesMatch(
+                spotifyPublicReferencesMatch(
                   'album',
                   albumId,
                   album?.uri,
@@ -556,11 +570,11 @@ export async function fetchSpotifyListingPage(
   )
     throw invalidPage(provider, 'requires a valid Spotify playlist page cursor')
 
-  const url = new URL(
+  const url = publicSpotifyProviderUrl(
+    provider,
     provider === 'social-fetch'
       ? SOCIAL_FETCH_PATH
       : `${GROUNDSOCIAL_PATH}${playlistId}`,
-    providers[provider].origin,
   )
   if (provider === 'social-fetch')
     url.searchParams.set('playlistId', playlistId)
@@ -569,7 +583,12 @@ export async function fetchSpotifyListingPage(
       provider === 'social-fetch' ? 'cursor' : 'after',
       cursor,
     )
-  const { raw, headers } = await requestJson(provider, request, secrets, url)
+  const { raw, headers } = await requestPublicSpotifyJson(
+    provider,
+    request,
+    secrets,
+    url,
+  )
   const page =
     provider === 'social-fetch'
       ? socialPage(raw, playlistId, offset)
@@ -606,33 +625,40 @@ export function spotifyListingCapturePolicy(
           ).success)
     )
       return null
-    return {
-      sanitizeBody(body, contentType, secrets) {
-        if (body.state !== 'captured') return body
-        let raw: unknown
-        try {
-          raw = JSON.parse(body.text)
-        } catch {
-          return { state: 'unavailable', reason: 'unsupported-format' }
+    return publicSpotifyResponseCapture(
+      (raw) => schema.safeParse(raw).data,
+      'invalid_playlist_response',
+    )
+  }
+}
+
+export function publicSpotifyResponseCapture(
+  parseResponse: (raw: unknown) => object | undefined,
+  invalidResponseCode: string,
+): NonNullable<ReturnType<PublicProviderCapturePolicy>> {
+  return {
+    sanitizeBody(body, contentType, secrets) {
+      if (body.state !== 'captured') return body
+      let raw: unknown
+      try {
+        raw = JSON.parse(body.text)
+      } catch {
+        return { state: 'unavailable', reason: 'unsupported-format' }
+      }
+      const publicResponse = parseResponse(raw) ??
+        SafeError.safeParse(raw).data ?? {
+          error: { code: invalidResponseCode },
         }
-        const listing = schema.safeParse(raw)
-        const failure = SafeError.safeParse(raw)
-        const publicResponse = listing.success
-          ? listing.data
-          : failure.success
-            ? failure.data
-            : { error: { code: 'invalid_playlist_response' } }
-        return sanitizeProviderResponseBody(
-          {
-            state: 'captured',
-            text: JSON.stringify(publicResponse),
-            redacted: true,
-          },
-          contentType,
-          secrets,
-        )
-      },
-    }
+      return sanitizeProviderResponseBody(
+        {
+          state: 'captured',
+          text: JSON.stringify(publicResponse),
+          redacted: true,
+        },
+        contentType,
+        secrets,
+      )
+    },
   }
 }
 
@@ -657,7 +683,7 @@ export const socialFetchPlugin: MediaProviderPlugin = {
     secrets: [{ key: 'apiKey', label: 'API key', required: true }],
   },
   async testConnection({ request, secrets }) {
-    const { raw } = await requestJson(
+    const { raw } = await requestPublicSpotifyJson(
       'social-fetch',
       request,
       secrets,

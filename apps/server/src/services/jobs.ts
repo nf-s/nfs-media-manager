@@ -65,6 +65,11 @@ import {
   prepareSpotifyListing,
   runSpotifyListing,
 } from './public-spotify-worker'
+import {
+  preparePublicSpotifySearch,
+  runPublicSpotifySearch,
+} from './public-spotify-playlist-search'
+import { PUBLIC_SPOTIFY_SEARCH_TASK } from '@repo/schemas/public-spotify-playlists'
 import { SPOTIFY_ARTIST_ALBUMS_TASK } from '@repo/schemas/spotify-artist-albums'
 import { SPOTIFY_SAVED_ALBUM_TASK } from '@repo/schemas/spotify'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
@@ -166,7 +171,11 @@ import { importMediaTypeExpression } from '@/lib/import-media-type'
 import { writeRequestLog } from '@/lib/request-log'
 import { jobActivityEnding } from '@/lib/job-stage-history'
 import { env } from '@/env'
-import { dispatchPriorityOrder } from '@/lib/job-dispatch-order'
+import {
+  dispatchPriorityOrder,
+  playlistSnapshotDependencyReady,
+} from '@/lib/job-dispatch-order'
+import { PublicSpotifyImportSnapshotSchema } from './spotify-public-playlist-import'
 import { getScrapePlugin, listLoadedScrapePlugins } from '@/plugins/registry'
 import {
   artistProviderCurrentState,
@@ -635,6 +644,7 @@ async function nextQueuedJob(
     where: (table, operators) =>
       operators.and(
         operators.eq(table.status, 'queued'),
+        playlistSnapshotDependencyReady(table.options),
         activeJobIds.length
           ? operators.notInArray(table.id, activeJobIds)
           : undefined,
@@ -757,6 +767,9 @@ export async function processQueuedJobById(
         operators.eq(table.id, jobId),
         operators.eq(table.provider, provider),
         operators.eq(table.status, 'queued'),
+        provider === LIBRARY_JOB_PROVIDER
+          ? playlistSnapshotDependencyReady(table.options)
+          : undefined,
       ),
     with: { items: true },
   })
@@ -770,6 +783,22 @@ export async function processQueuedJobById(
     },
     control,
   )
+  if (getJobTask(job.options) === SPOTIFY_LISTING_TASK) {
+    const [dependent] = await db
+      .select({ id: scrapeJob.id })
+      .from(scrapeJob)
+      .where(
+        and(
+          eq(scrapeJob.provider, LIBRARY_JOB_PROVIDER),
+          eq(scrapeJob.status, 'queued'),
+          sql`${scrapeJob.options}#>>'{publicSnapshot,jobId}' = ${jobId}`,
+          playlistSnapshotDependencyReady(scrapeJob.options),
+        ),
+      )
+      .limit(1)
+    if (dependent)
+      await wakeJobProvider(LIBRARY_JOB_PROVIDER).catch(() => undefined)
+  }
 }
 
 export async function processQueuedJobs(
@@ -1867,6 +1896,16 @@ const taskDispatchPriority = new Map<string, number>([
 
 const taskJobs = new Map<string, TaskJobDefinition>([
   [
+    PUBLIC_SPOTIFY_SEARCH_TASK,
+    {
+      provider: (options) =>
+        SpotifyListingProviderSchema.safeParse(options.provider).data ?? null,
+      runsInRequest: true,
+      prepare: preparePublicSpotifySearch,
+      run: runPublicSpotifySearch,
+    },
+  ],
+  [
     SPOTIFY_LISTING_TASK,
     {
       provider: (options) =>
@@ -2088,7 +2127,11 @@ const taskJobs = new Map<string, TaskJobDefinition>([
   [
     SPOTIFY_PLAYLIST_IMPORT_TASK,
     {
-      provider: 'spotify',
+      provider: (options) =>
+        PublicSpotifyImportSnapshotSchema.safeParse(options.publicSnapshot)
+          .success
+          ? LIBRARY_JOB_PROVIDER
+          : 'spotify',
       continueSameJob: true,
       prepare: prepareSpotifyPlaylistImport,
       run: runSpotifyPlaylistImport,
@@ -2238,6 +2281,8 @@ function taskJobRow(
   const nonMediaTask =
     idPassKind === 'artist' ||
     options.task === SPOTIFY_PLAYLIST_RECONCILIATION_TASK ||
+    (options.task === SPOTIFY_PLAYLIST_IMPORT_TASK &&
+      provider === LIBRARY_JOB_PROVIDER) ||
     options.task === SOUNDCHARTS_SNAPSHOT_TASK ||
     options.task === SPOTIFY_LISTING_TASK ||
     options.task === ARTIST_ENRICHMENT_TASK ||
@@ -2583,7 +2628,9 @@ export async function createTaskJob(
       .from(scrapeJob)
       .where(
         and(
-          eq(scrapeJob.provider, provider),
+          task === SPOTIFY_PLAYLIST_IMPORT_TASK
+            ? inArray(scrapeJob.provider, ['spotify', LIBRARY_JOB_PROVIDER])
+            : eq(scrapeJob.provider, provider),
           inArray(scrapeJob.status, ['queued', 'running']),
           activeTarget,
         ),

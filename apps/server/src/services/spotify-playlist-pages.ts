@@ -10,7 +10,11 @@ import {
 } from 'drizzle-orm'
 import { z } from 'zod'
 import { JsonValueSchema } from '@repo/media-plugin-sdk'
-import { getJobProgress, getJobTask } from '@repo/schemas/job'
+import {
+  getJobProgress,
+  getJobTask,
+  LIBRARY_JOB_PROVIDER,
+} from '@repo/schemas/job'
 import { ProviderResponseBodySchema } from '@repo/schemas/provider-response'
 import {
   SPOTIFY_PLAYLIST_IMPORT_TASK,
@@ -45,8 +49,15 @@ import {
   LIKED_SONGS_KEY,
   NOT_IMPORTABLE,
   playlistGroupKey,
+  publicSpotifyImportSnapshotKey,
   refused,
 } from './spotify-playlist-state'
+import {
+  PublicSpotifyImportSnapshotSchema,
+  publicSpotifyImportIncomplete,
+  readPublicSpotifyImportMarker,
+  readPublicSpotifyImportPage,
+} from './spotify-public-playlist-import'
 
 export const PlaylistTargetSchema = z.object({
   source: z.literal('spotify'),
@@ -57,6 +68,8 @@ export const PlaylistTargetSchema = z.object({
   artworkUrl: z.string().url().nullable(),
   snapshotId: z.string().nullable(),
   observeOnly: z.boolean().optional(),
+  publicSnapshot: PublicSpotifyImportSnapshotSchema.optional(),
+  publicSourceRevision: z.string().nullable().optional(),
 })
 export const LikedTargetSchema = z.object({
   source: z.literal('spotify-liked'),
@@ -89,7 +102,7 @@ export const NormalizedSpotifyPlaylistTrackSchema = z.object({
   artistCredits: z.array(CreditSchema),
   artistBilling: z.array(BillingSchema).optional(),
   albumArtistCredits: z.array(BillingSchema).optional(),
-  durationSec: z.number().int().nonnegative(),
+  durationSec: z.number().int().nonnegative().nullable(),
   albumName: z.string().nullable(),
   spotifyAlbumId: SpotifyIdSchema.nullable(),
   artworkUrl: z.string().url().nullable(),
@@ -101,6 +114,7 @@ const PositionSchema = z.number().int().positive()
 const OccurrenceSchema = z.union([
   z.object({
     position: PositionSchema,
+    responseId: z.string().optional(),
     track: NormalizedSpotifyPlaylistTrackSchema,
     mention: z.never().optional(),
   }),
@@ -145,6 +159,8 @@ type Preparation =
       spotifyId: string
       snapshotId: string
       admitTracks: boolean
+      editable?: boolean
+      publicSourceRevision?: string | null
     }
 type Completion = {
   jobId: string
@@ -282,14 +298,22 @@ function scopeMatches(target: PlaylistTarget, options: PlaylistTarget) {
   return target.source === 'spotify'
     ? options.source === 'spotify' &&
         target.spotifyId === options.spotifyId &&
+        target.publicSnapshot?.provider === options.publicSnapshot?.provider &&
+        target.publicSnapshot?.version === options.publicSnapshot?.version &&
+        target.publicSnapshot?.playlistId ===
+          options.publicSnapshot?.playlistId &&
         (target.observeOnly === true) === (options.observeOnly === true)
     : options.source === 'spotify-liked'
 }
 
 function matchesJob(job: Job | undefined, options: Options): job is Job {
+  const provider =
+    options.source === 'spotify' && options.publicSnapshot
+      ? LIBRARY_JOB_PROVIDER
+      : 'spotify'
   if (
     !job ||
-    job.provider !== 'spotify' ||
+    job.provider !== provider ||
     job.requestedByUserId !== options.userId ||
     getJobTask(job.options) !== SPOTIFY_PLAYLIST_IMPORT_TASK
   )
@@ -1037,6 +1061,62 @@ async function reportReadActivity(context: TaskJobContext, capture: Capture) {
   })
 }
 
+async function preparePublicSpotifyPlaylistPages(
+  context: TaskJobContext,
+  options: NamedOptions,
+  capture: Capture | undefined,
+  stored: StoredPlaylist,
+): Promise<Preparation> {
+  const snapshot = options.publicSnapshot
+  if (!snapshot) throw publicSpotifyImportIncomplete()
+  const marker = await readPublicSpotifyImportMarker(
+    snapshot.playlistId,
+    snapshot.provider,
+    snapshot.version,
+  )
+  if (!marker) throw publicSpotifyImportIncomplete()
+  if (marker.total > SPOTIFY_PLAYLIST_ITEM_LIMIT)
+    throw spotifyPlaylistOverLimit('Nothing was imported.')
+  const snapshotId = publicSpotifyImportSnapshotKey(snapshot)
+  if (!capture && stored?.snapshotId === snapshotId)
+    return {
+      kind: 'unchanged',
+      spotifyId: options.spotifyId,
+      snapshotId,
+      admitTracks: true,
+      editable: false,
+      publicSourceRevision: marker.revision ?? null,
+    }
+  const target = PlaylistTargetSchema.parse({
+    ...options,
+    snapshotId,
+    publicSourceRevision: marker.revision ?? null,
+  })
+  let current =
+    capture ?? (await startCapture(context, target, new Date(), marker.total))
+  await context.activity('Reading saved public playlist tracks', {
+    done: current.nextOffset,
+    total: marker.total,
+    unit: 'tracks',
+  })
+  for (let read = 0; read < SPOTIFY_PLAYLIST_DOWNLOAD_PAGES; read++) {
+    if (!(await context.isActive())) return { kind: 'stopped' }
+    const page = await readPublicSpotifyImportPage(
+      snapshot,
+      marker.total,
+      current.pagesRead + 1,
+    )
+    const offset = Math.min(
+      marker.total,
+      page.page * SPOTIFY_PLAYLIST_PAGE_SIZE,
+    )
+    current = await stagePage(context, current, page, offset)
+    const complete = completion(current, options)
+    if (complete) return ready(complete, true)
+  }
+  return { kind: 'checking-saved-pages' }
+}
+
 export async function prepareSpotifyPlaylistPages(
   context: TaskJobContext,
   options: Options,
@@ -1056,7 +1136,10 @@ export async function prepareSpotifyPlaylistPages(
       throw refused('A newer import has already updated this playlist.')
     const complete = completion(capture, options)
     if (complete) return ready(complete, false)
-  } else {
+  }
+  if (options.source === 'spotify' && options.publicSnapshot)
+    return preparePublicSpotifyPlaylistPages(context, options, capture, stored)
+  if (!capture) {
     const reused = await findRetryCapture(context, job, options, stored)
     if (reused?.kind === 'waiting') return { kind: 'checking-saved-pages' }
     if (reused?.kind === 'complete') {

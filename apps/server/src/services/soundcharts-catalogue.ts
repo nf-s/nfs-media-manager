@@ -1,12 +1,16 @@
 import { and, desc, eq, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import {
+  defaultSoundchartsPlacementSort,
+  rankSoundchartsPlacements,
+  soundchartsPlacementSortKey,
   SoundchartsPlacementMetadataSchema,
   PlaylistProviderSchema,
   type PlaylistProvider,
   SoundchartsPlaylistMetadataSchema,
   type SoundchartsPlacementMetadata,
   type SoundchartsPlacementPage,
+  type SoundchartsPlacementSort,
   type SoundchartsPlatform,
   type SoundchartsPlaylist,
   type SoundchartsPlaylistMetadata,
@@ -30,7 +34,6 @@ import {
   soundchartsProvider,
   soundchartsMetadata,
   soundchartsSourceSchema,
-  type SoundchartsSource,
 } from './soundcharts-playlists'
 import {
   observeSoundchartsRecordings,
@@ -45,6 +48,10 @@ import {
   readSoundchartsOccurrenceReview,
 } from './soundcharts-playlist-tracks'
 import { soundchartsPlaylistTrackId } from './soundcharts-playlist-track-identity'
+import {
+  readPublicPlaylistOrigin,
+  type PublicPlaylistOrigin,
+} from './public-spotify-playlist-catalog'
 
 export {
   getSoundchartsSeed,
@@ -73,6 +80,7 @@ const snapshotPageSize = 100
 const VersionSchema = z.object({ version: z.string(), responseId: z.string() })
 const PlacementPageDetails = VersionSchema.extend({
   nextOffset: z.number().int().nonnegative().nullable(),
+  placementSort: z.string().optional(),
 })
 const PlacementDetails = VersionSchema.extend(soundchartsSourceSchema.shape)
   .extend(SoundchartsPlacementMetadataSchema.shape)
@@ -118,6 +126,7 @@ type PlacementPageInput = SoundchartsEvidence & {
   recordingId: string | null
   platform: SoundchartsPlatform
   offset: number
+  sort?: SoundchartsPlacementSort
   total: number
   nextOffset: number | null
   lookupResponseId?: string
@@ -285,6 +294,9 @@ export async function publishSoundchartsPlacements(
           details: {
             ...details,
             platform: input.platform,
+            placementSort: soundchartsPlacementSortKey(
+              input.sort ?? defaultSoundchartsPlacementSort,
+            ),
             nextOffset: input.nextOffset,
             total: input.total,
           },
@@ -429,7 +441,7 @@ const byGeneration = [
 
 function playlistSource(
   playlistId: string,
-  source: SoundchartsSource,
+  source: Omit<PublicPlaylistOrigin, 'observedAt'>,
 ): SoundchartsPlaylist['source'] {
   return {
     ...soundchartsMetadata(source),
@@ -439,6 +451,8 @@ function playlistSource(
     name: source.name,
     artworkUrl: source.artworkUrl,
     sourceUrl: source.sourceUrl,
+    discoveryProvider: source.discoveryProvider,
+    metadataReceipt: source.metadataReceipt,
   }
 }
 
@@ -466,6 +480,7 @@ function placementResult(
     enteredAt: detail.enteredAt ?? saved?.placement?.enteredAt ?? null,
     exitedAt: detail.exitedAt ?? saved?.placement?.exitedAt ?? null,
     position: placement.position,
+    positionAt: detail.sourceObservedAt ?? null,
     reportedCount: detail.reportedCount,
     observedAt: detail.sourceObservedAt ?? placement.observedAt.toISOString(),
     jobId: placement.jobId ?? detail.version,
@@ -489,12 +504,18 @@ export async function getSoundchartsPlacements(
   id: string,
   platform: SoundchartsPlatform,
   offset: number,
+  sort: SoundchartsPlacementSort = defaultSoundchartsPlacementSort,
   transaction?: Transaction,
 ): Promise<PlacementPage> {
   return readSoundchartsCatalogue(
     async (tx) => {
       const itemId = await resolveCatalogMediaId(tx, id)
       const recordingId = await readSoundchartsRecordingId(tx, itemId)
+      const order = soundchartsPlacementSortKey(sort)
+      const storedOrder = sql`${catalogObservation.details}->>'placementSort'`
+      const requestedOrder = sql`${storedOrder} = ${order}`
+      const acceptsLegacy =
+        order === soundchartsPlacementSortKey(defaultSoundchartsPlacementSort)
       const [marker] = await tx
         .select()
         .from(catalogObservation)
@@ -506,9 +527,12 @@ export async function getSoundchartsPlacements(
               : eq(catalogObservation.mediaItemId, itemId),
             eq(catalogObservation.page, offset),
             sql`${catalogObservation.details}->>'platform' = ${platform}`,
+            acceptsLegacy
+              ? or(requestedOrder, sql`${storedOrder} is null`)
+              : requestedOrder,
           ),
         )
-        .orderBy(...byGeneration)
+        .orderBy(desc(sql`${storedOrder} is not null`), ...byGeneration)
         .limit(1)
       if (!marker)
         return {
@@ -533,7 +557,6 @@ export async function getSoundchartsPlacements(
             )
             .orderBy(sql`(${catalogObservation.details}->>'row')::int`)
         : []
-      const items = new Map<string, Placement>()
       const details = rows.map((row) => ({
         row,
         detail: PlacementDetails.parse(row.details),
@@ -546,16 +569,18 @@ export async function getSoundchartsPlacements(
             marker.responseId ?? detail.responseId,
           )
         : []
-      for (const { row, detail } of details) {
-        const item = placementResult(row, detail, evidence)
-        if (!items.has(item.playlistId)) items.set(item.playlistId, item)
-      }
       return {
         itemId,
         recordingId,
         observedAt: marker.observedAt.toISOString(),
         nextOffset: detail.nextOffset,
-        items: [...items.values()],
+        items: rankSoundchartsPlacements(
+          details.map(({ row, detail }) =>
+            placementResult(row, detail, evidence),
+          ),
+          sort,
+        ),
+        ...(!detail.placementSort && { legacyOrder: true }),
       }
     },
     {
@@ -799,9 +824,7 @@ export async function getSoundchartsPlaylist(
     transaction?: Transaction
     resolved?: {
       playlistId: string
-      storedSource: NonNullable<
-        Awaited<ReturnType<typeof readSoundchartsSource>>
-      >
+      storedSource: PublicPlaylistOrigin
     }
     selected?: PlaylistProvider
     activeJob?: string
@@ -813,7 +836,8 @@ export async function getSoundchartsPlaylist(
         resolved?.playlistId ?? (await resolvePlaylistAddress(tx, address))
       if (!playlistId) return null
       const storedSource =
-        resolved?.storedSource ?? (await readSoundchartsSource(tx, playlistId))
+        resolved?.storedSource ??
+        (await readPublicPlaylistOrigin(tx, playlistId))
       if (!storedSource) return null
       const source = playlistSource(playlistId, storedSource)
       const seedId = seedTrackId
@@ -915,7 +939,11 @@ export async function getSoundchartsPlaylist(
           ).flatMap(({ position }) => position ?? [])
         : []
       return {
-        source: { ...source, ...metadata, metadataReceipt },
+        source: {
+          ...source,
+          ...metadata,
+          metadataReceipt: metadataReceipt ?? source.metadataReceipt,
+        },
         placement,
         checkedAt:
           marker.provider === selected && details.complete

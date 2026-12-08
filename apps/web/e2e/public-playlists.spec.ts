@@ -296,6 +296,142 @@ async function mockPlacements(page: Page) {
   return { reads, refreshes }
 }
 
+test('ranks loaded placements across platforms and resets pagination when the sort changes', async ({
+  page,
+}) => {
+  let snapshots = 0
+  const reads = new Set<string>()
+  await page.route('**/api/v1/soundcharts/playlists/*/snapshot?*', (route) => {
+    snapshots++
+    return route.abort()
+  })
+  const tieA = {
+    ...placement,
+    playlistId: 'fixture-a',
+    name: 'Tie A',
+    subscriberCount: 5,
+    position: 8,
+    sourceUrl: null,
+  }
+  const tieZ = { ...tieA, playlistId: 'fixture-z', name: 'Tie Z', position: 2 }
+  const missing = {
+    ...tieA,
+    playlistId: 'fixture-missing',
+    name: 'Unknown subscribers',
+    subscriberCount: null,
+    position: null,
+  }
+  const zero = {
+    ...tieA,
+    playlistId: 'fixture-zero',
+    name: 'Zero subscribers playlist',
+    subscriberCount: 0,
+    position: 3,
+  }
+  const highest = {
+    ...tieA,
+    playlistId: 'fixture-highest',
+    name: 'Largest later playlist',
+    subscriberCount: 100,
+  }
+  const apple = {
+    ...tieA,
+    playlistId: 'fixture-apple-sort',
+    name: 'Apple fixture',
+    subscriberCount: 10,
+    position: 7,
+    platform: 'apple-music',
+    storefront: 'AU',
+  }
+  await page.route('**/api/v1/soundcharts/tracks/*/placements?*', (route) => {
+    expect(route.request().method()).toBe('GET')
+    const params = new URL(route.request().url()).searchParams
+    const platform = params.get('platform')
+    const offset = params.get('offset')
+    const sort = params.get('sortBy')
+    reads.add(`${platform}:${offset}:${sort}:${params.get('sortOrder')}`)
+    const firstSubscriberPage =
+      platform === 'spotify' && offset === '0' && sort === 'subscriberCount'
+    return ok(
+      route,
+      SoundchartsPlacementPageSchema.parse({
+        configured: true,
+        job: null,
+        stale: false,
+        observedAt,
+        items:
+          platform === 'apple-music'
+            ? [apple]
+            : offset !== '0'
+              ? [highest, tieA]
+              : [missing, tieZ, zero, tieA],
+        nextOffset: firstSubscriberPage ? 20 : null,
+      }),
+    )
+  })
+  await page.goto(`/tracks/${seedId}`)
+  await page.getByRole('tab', { name: 'Appears in' }).click()
+  const section = page
+    .locator('section')
+    .filter({
+      has: page.getByRole('heading', { name: 'Public playlists', exact: true }),
+    })
+    .last()
+  const names = section.getByRole('link')
+  await expect(
+    section.getByRole('button', { name: 'Sort by: Subscribers' }),
+  ).toBeVisible()
+  await expect(names).toHaveText([
+    'Apple fixture',
+    'Tie A',
+    'Tie Z',
+    'Zero subscribers playlist',
+    'Unknown subscribers',
+  ])
+  await expect(
+    section.getByText(
+      'Showing loaded playlists. More placements may be available.',
+    ),
+  ).toBeVisible()
+  expect(reads.has('spotify:20:subscriberCount:desc')).toBe(false)
+  await section.getByRole('button', { name: 'More Spotify playlists' }).click()
+  await expect(names).toHaveText([
+    'Largest later playlist',
+    'Apple fixture',
+    'Tie A',
+    'Tie Z',
+    'Zero subscribers playlist',
+    'Unknown subscribers',
+  ])
+  expect(reads.has('spotify:20:subscriberCount:desc')).toBe(true)
+  await section.getByRole('button', { name: 'Sort by: Subscribers' }).click()
+  await page.getByRole('option', { name: 'Position', exact: true }).click()
+  await expect(names).toHaveText([
+    'Tie Z',
+    'Zero subscribers playlist',
+    'Apple fixture',
+    'Tie A',
+    'Unknown subscribers',
+  ])
+  await section.getByRole('button', { name: 'Sort descending' }).click()
+  await expect(names).toHaveText([
+    'Tie A',
+    'Apple fixture',
+    'Zero subscribers playlist',
+    'Tie Z',
+    'Unknown subscribers',
+  ])
+  expect(
+    [...reads].filter((read) => read.includes(':position:')).sort(),
+  ).toEqual([
+    'apple-music:0:position:asc',
+    'apple-music:0:position:desc',
+    'spotify:0:position:asc',
+    'spotify:0:position:desc',
+  ])
+  expect(snapshots).toBe(0)
+})
+
 test('opens the exact public snapshot and retains the track through inspector and page navigation', async ({
   page,
 }) => {
@@ -954,6 +1090,24 @@ test('uses an exact public occurrence while its source loads, and ignores late p
       table.getByText('Fixture Ground Recording', { exact: true }),
     ).toHaveCount(2)
     expect(updates).toEqual([null, 'groundsocial', 'groundsocial'])
+
+    const queuedImports: unknown[] = []
+    await page.route('**/api/v1/spotify/public-playlists/import', (route) => {
+      queuedImports.push(route.request().postDataJSON())
+      return ok(route, {
+        batchId: 'fixture-public-import',
+        queued: 1,
+        skipped: 0,
+        warnings: [],
+      })
+    })
+    const importPlaylist = page.getByRole('button', {
+      name: 'Import playlist',
+      exact: true,
+    })
+    if (isMobile) await importPlaylist.tap()
+    else await importPlaylist.click()
+    await expect.poll(() => queuedImports).toEqual([{ playlistId }])
 
     if (isMobile) {
       await page.setViewportSize({ width: 812, height: 375 })

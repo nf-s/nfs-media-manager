@@ -909,9 +909,11 @@ export const SpotifyPlaylistSchema = z.object({
   spotifyId: z.string(),
   name: z.string(),
   ownerName: z.string().nullable(),
-  /** Spotify returns tracks only for playlists the account owns or collaborates on. */
+  /** This account can import the playlist through Spotify or a public reader. */
   importable: z.boolean(),
-  /** Why the playlist cannot be imported: not owned or shared, or over the item limit. */
+  /** Public followed playlists use their selected third-party reader. */
+  requiresPublicSource: z.boolean().optional(),
+  /** Why the playlist cannot be imported. */
   notImportableReason: z.string().nullable().default(null),
   trackTotal: z.number().int().nonnegative(),
   artworkUrl: z.string().url().nullable(),

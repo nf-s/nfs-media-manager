@@ -1121,7 +1121,12 @@ export default function SpotifyPlaylistImport() {
                                 playlist.catalogId ? (
                                   <DetailLink
                                     className="ds-cell-title"
-                                    kind="playlist"
+                                    kind={
+                                      playlist.requiresPublicSource &&
+                                      !playlist.stored
+                                        ? 'public-playlist'
+                                        : 'playlist'
+                                    }
                                     id={
                                       playlist.stored?.playlistId ??
                                       playlist.catalogId ??

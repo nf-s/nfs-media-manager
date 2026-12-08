@@ -83,6 +83,7 @@ import {
   queueSpotifyTrackSearches,
 } from '@/services/spotify-track-search'
 import spotifyTrackSearchAcceptanceRoute from './spotify-track-search-acceptance'
+import spotifyPublicPlaylists from './spotify-public-playlists'
 
 const browserSession = authMiddleware({ sessionOnly: true })
 
@@ -769,6 +770,7 @@ app.openapi(
 )
 
 app.route('/tracks/search', spotifyTrackSearchAcceptanceRoute)
+app.route('/public-playlists', spotifyPublicPlaylists)
 
 app.onError((error, c) =>
   error instanceof ServerError

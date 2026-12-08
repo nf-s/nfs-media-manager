@@ -40,6 +40,7 @@ import {
   publicPlaylistSource,
 } from './public-playlist-source'
 import { observeSpotifyListingRecordings } from './public-spotify-recordings'
+import { assertPublicSpotifyReadAllowed } from './public-spotify-playlist-catalog'
 
 const Options = z.object({
   playlistId: SoundchartsIdSchema,
@@ -236,6 +237,7 @@ export async function runSpotifyListing(
     const prior = saved ? Checkpoint.parse(saved.details) : undefined
     if (!spotifyId || (prior && prior.spotifyId !== spotifyId))
       throw new Error('Playlist identity changed.')
+    await assertPublicSpotifyReadAllowed(playlistId)
     const capture = await continueTaskResponseCapture(jobId)
     const { page, budget } = await providerOperation(
       provider,

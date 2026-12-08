@@ -10,6 +10,7 @@ import {
   SOUNDCHARTS_SNAPSHOT_TASK,
   SoundchartsIdSchema,
   SoundchartsPlacementsQuerySchema,
+  soundchartsPlacementSortKey,
 } from '@repo/schemas/soundcharts'
 import { env } from '@/env'
 import { db } from '@/lib/db'
@@ -58,12 +59,13 @@ const PlacementSubjectSchema = PlacementsOptionsSchema.extend({
 })
 
 export function soundchartsPlacementJobSubject(input: Record<string, unknown>) {
-  const { itemId, platform, offset, recordingId } =
+  const { itemId, platform, offset, recordingId, ...sort } =
     PlacementSubjectSchema.parse(input)
   const sameItem = sql`${scrapeJob.options}->>'itemId' = ${itemId}`
   return and(
     sql`${scrapeJob.options}->>'platform' = ${platform}`,
     sql`${scrapeJob.options}->>'offset' = ${String(offset)}`,
+    sql`${scrapeJob.options}->>'placementSort' = ${soundchartsPlacementSortKey(sort)}`,
     recordingId
       ? or(
           sql`${scrapeJob.options}->>'recordingId' = ${recordingId}`,
@@ -121,6 +123,7 @@ export async function prepareSoundchartsPlacements(
   const seed = await requireSeed(options.itemId)
   return {
     ...options,
+    placementSort: soundchartsPlacementSortKey(options),
     itemId: seed.itemId,
     recordingId: seed.recordingId,
     groupKey: createStableId(
@@ -129,6 +132,8 @@ export async function prepareSoundchartsPlacements(
         seed.recordingId ?? seed.itemId,
         options.platform,
         options.offset,
+        options.sortBy,
+        options.sortOrder,
       ]),
     ),
   }
@@ -229,7 +234,8 @@ export async function runSoundchartsPlacements(
   input: Record<string, unknown>,
 ): Promise<TaskJobResult> {
   try {
-    const { itemId, platform, offset } = PlacementsOptionsSchema.parse(input)
+    const { itemId, platform, offset, ...sort } =
+      PlacementsOptionsSchema.parse(input)
     await requireSoundchartsFetch()
     const seed = await requireSeed(itemId)
     const observedAt = new Date()
@@ -257,6 +263,7 @@ export async function runSoundchartsPlacements(
           recordingId,
           platform,
           offset,
+          sort,
         )
         return {
           page,
@@ -276,6 +283,7 @@ export async function runSoundchartsPlacements(
             itemId: seed.itemId,
             platform,
             offset,
+            sort,
             recordingId,
             jobId: context.jobId,
             observedAt,

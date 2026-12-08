@@ -424,9 +424,16 @@ export default function PlaylistsWorkspace() {
               New playlist
             </Button>
             {imports && (
-              <Button asChild>
-                <Link href={importHref}>Import playlists</Link>
-              </Button>
+              <>
+                <Button asChild>
+                  <Link href={scopedHref('/playlists/search', view)}>
+                    Find public playlists
+                  </Link>
+                </Button>
+                <Button asChild>
+                  <Link href={importHref}>Import playlists</Link>
+                </Button>
+              </>
             )}
           </>
         }

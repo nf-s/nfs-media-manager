@@ -73,6 +73,7 @@ const PlaylistRowsSchema = z.array(
     name: z.string(),
     source: z.string().nullable(),
     spotify_id: z.string().nullable(),
+    snapshot_id: z.string().nullable(),
     owner_name: z.string().nullable(),
     description: z.string().nullable(),
     artwork_url: z.string().nullable(),
@@ -436,7 +437,7 @@ async function readPlaylistSummaries(
     (
       await db.execute(sql`
         select p.id, ${playlistMember} as in_library,
-          p.name, p.source, p.spotify_id, p.owner_name, p.description,
+          p.name, p.source, p.spotify_id, p.snapshot_id, p.owner_name, p.description,
           p.artwork_url, p.spotify_url,
           ${isoTimestamp(sql`p.imported_at`)} as imported_at,
           ${isoTimestamp(playlistAdded)} as created_at,
@@ -492,6 +493,7 @@ async function readPlaylistSummaries(
         {
           source: row.source,
           spotifyId: row.spotify_id,
+          snapshotId: row.snapshot_id,
           syncSchedule: row.sync_schedule,
           checkedAt: optionalDate(row.checked_at),
           importedAt: optionalDate(row.imported_at),

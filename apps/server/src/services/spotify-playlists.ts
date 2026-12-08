@@ -4,6 +4,10 @@ import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import { EnrichmentResultSchema, LIBRARY_JOB_PROVIDER } from '@repo/schemas/job'
 import {
+  SOUNDCHARTS_CACHE_MS,
+  SPOTIFY_LISTING_TASK,
+} from '@repo/schemas/soundcharts'
+import {
   SPOTIFY_PLAYLIST_IMPORT_TASK,
   SPOTIFY_PLAYLIST_ITEM_LIMIT,
   SPOTIFY_PLAYLIST_PAGE_SIZE,
@@ -13,6 +17,7 @@ import {
   type SpotifyPlaylistJob,
 } from '@repo/schemas/tracks'
 import { db } from '@/lib/db'
+import { ServerError } from '@/lib/error'
 import { baseTitleKey } from '@/lib/lastfm-album-matching'
 import { createStableId } from '@/lib/media-utils'
 import {
@@ -51,6 +56,13 @@ import { wakeJobProvider } from './job-dispatch-context'
 import { advanceSpotifyPlaylistImportWrites } from './spotify-playlist-import-writes'
 import { advanceSpotifyPlaylistLinks } from './spotify-playlist-links'
 import { loadPlaylistSummaries } from './playlist-directory'
+import { publicPlaylistSource } from './public-playlist-source'
+import { fetchPublicPlaylist } from './soundcharts'
+import {
+  PublicSpotifyImportSnapshotSchema,
+  publicSpotifyImportIncomplete,
+  readPublicSpotifyImportMarker,
+} from './spotify-public-playlist-import'
 import {
   isLibraryWriteConflict,
   withOptimisticLibraryWrites,
@@ -72,11 +84,15 @@ import {
   LIKED_SONGS_NAME,
   NOT_IMPORTABLE,
   PLAYLIST_KEY_PREFIX,
+  PUBLIC_IMPORT_EDITABLE,
+  isPublicSpotifyImportSnapshot,
   latestSpotifyJobs,
   playlistGroupKey,
   readSpotifyPlaylistListing,
   refused,
   requirePlaylistAccess,
+  requirePublicSpotifyImportEligibility,
+  requiresPublicPlaylistSource,
   storedSummary,
 } from './spotify-playlist-state'
 
@@ -106,8 +122,10 @@ export function storedImportTarget(row: {
   ownerName: string | null
   description: string | null
   artworkUrl: string | null
+  snapshotId?: string | null
 }): PlaylistTarget | null {
   if (row.source === LIKED_SONGS_KEY) return { source: 'spotify-liked' }
+  if (isPublicSpotifyImportSnapshot(row.snapshotId)) return null
   const target = PlaylistTargetSchema.safeParse({
     source: row.source,
     spotifyId: row.spotifyId,
@@ -161,13 +179,141 @@ export async function prepareSpotifyPlaylistImport(
   const target = TargetSchema.parse(input)
   const savedPagesOnly =
     target.source === 'spotify' && input.savedPagesOnly === true
-  if (!savedPagesOnly) await requirePlaylistAccess(userId)
+  if (target.source === 'spotify' && target.publicSnapshot) {
+    const { playlistId, provider, version, jobId } = target.publicSnapshot
+    const source = await publicPlaylistSource(db, playlistId, userId)
+    if (
+      source.playlistId !== playlistId ||
+      source.spotifyId !== target.spotifyId ||
+      source.selectedProvider !== provider
+    )
+      throw refused('Select this public playlist source before importing.')
+    await requirePublicSpotifyImportEligibility(userId, target.spotifyId)
+    if (jobId) {
+      const [dependency] = await db
+        .select({ id: scrapeJob.id })
+        .from(scrapeJob)
+        .where(
+          and(
+            eq(scrapeJob.id, jobId),
+            eq(scrapeJob.provider, provider),
+            sql`${scrapeJob.options}->>'task' = ${SPOTIFY_LISTING_TASK}`,
+            sql`${scrapeJob.options}->>'playlistId' = ${playlistId}`,
+          ),
+        )
+      if (!dependency || jobId !== version)
+        throw publicSpotifyImportIncomplete()
+    }
+  } else if (!savedPagesOnly) await requirePlaylistAccess(userId)
   return {
     ...target,
     userId,
     groupKey: groupKey(target),
     ...(savedPagesOnly ? { savedPagesOnly: true } : {}),
   }
+}
+
+async function queueVerifiedPublicSpotifyImport(
+  userId: string,
+  playlistId: string,
+  batchId: string,
+  expectedRevision?: string | null,
+) {
+  const identity = await publicPlaylistSource(db, playlistId, userId)
+  const { spotifyId, selectedProvider: provider, storedSource } = identity
+  if (!spotifyId)
+    throw refused('A verified Spotify playlist ID is required to import.')
+  await requirePublicSpotifyImportEligibility(userId, spotifyId)
+  if (provider === 'soundcharts')
+    throw refused(
+      'Choose Social Fetch or Groundsocial to import exact Spotify tracks.',
+    )
+  const active = (
+    await latestSpotifyJobs(SPOTIFY_PLAYLIST_IMPORT_TASK, [
+      playlistGroupKey(spotifyId),
+    ])
+  ).get(playlistGroupKey(spotifyId))?.job.status
+  if (active === 'queued' || active === 'running') return false
+
+  const cached = await readPublicSpotifyImportMarker(
+    identity.playlistId,
+    provider,
+  )
+  const newerRevision = !!(
+    expectedRevision &&
+    cached?.revision &&
+    expectedRevision !== cached.revision
+  )
+  const recent =
+    cached &&
+    !newerRevision &&
+    Date.now() - cached.observedAt.getTime() < SOUNDCHARTS_CACHE_MS
+  const result = recent
+    ? null
+    : await fetchPublicPlaylist(
+        identity.playlistId,
+        undefined,
+        userId,
+        newerRevision,
+      )
+  if (result && result.selectedProvider !== provider)
+    throw refused('The playlist source changed. Try importing again.')
+  const activeRead =
+    result?.job &&
+    (result.job.status === 'queued' || result.job.status === 'running')
+      ? result.job.jobId
+      : null
+  const completed = recent
+    ? cached
+    : result?.snapshot?.provider === provider && result.snapshot.complete
+      ? result.snapshot
+      : null
+  const version =
+    activeRead ??
+    (completed &&
+      ('version' in completed ? completed.version : completed.jobId))
+  if (!version) throw publicSpotifyImportIncomplete()
+  if (!activeRead && completed && completed.total > SPOTIFY_PLAYLIST_ITEM_LIMIT)
+    throw overLimit('Nothing was imported.')
+  const publicSnapshot = PublicSpotifyImportSnapshotSchema.parse({
+    provider,
+    playlistId: identity.playlistId,
+    version,
+    ...(activeRead && { jobId: activeRead }),
+  })
+  const job = await createTaskJob(SPOTIFY_PLAYLIST_IMPORT_TASK, userId, {
+    taskOptions: {
+      source: 'spotify',
+      spotifyId,
+      name: storedSource.name,
+      ownerName: storedSource.curator,
+      description: storedSource.description ?? null,
+      artworkUrl: storedSource.artworkUrl,
+      snapshotId: null,
+      publicSnapshot,
+      batchId,
+    },
+  })
+  return job.options.batchId === batchId
+}
+
+/** Import a playlist reached through verified public search or discovery. */
+export async function queuePublicSpotifyPlaylistImport(
+  userId: string,
+  playlistId: string,
+) {
+  const batchId = nanoid()
+  const queued = await queueVerifiedPublicSpotifyImport(
+    userId,
+    playlistId,
+    batchId,
+  )
+  return EnrichmentResultSchema.parse({
+    batchId,
+    queued: queued ? 1 : 0,
+    skipped: queued ? 0 : 1,
+    warnings: queued ? [] : ['This playlist is already queued or running.'],
+  })
 }
 
 /**
@@ -188,6 +334,7 @@ export async function queueSpotifyPlaylistImports(
       )
     : []
   const importable = listed.filter((item) => item.importable)
+  const publicFollowed = listed.filter(requiresPublicPlaylistSource)
   const targets: PlaylistTarget[] = [
     ...(parsed.likedSongs
       ? [LikedTargetSchema.parse({ source: LIKED_SONGS_KEY })]
@@ -204,13 +351,51 @@ export async function queueSpotifyPlaylistImports(
     })
     if (job.options.batchId === batchId) queued++
   }
+  const publicWarnings = new Set<string>()
+  let publicRefused = 0
+  if (publicFollowed.length) {
+    const ids = publicFollowed.map(({ spotifyId }) => spotifyId)
+    const known = await db
+      .select({ id: playlist.id, spotifyId: playlist.spotifyId })
+      .from(playlist)
+      .where(inArray(playlist.spotifyId, ids))
+    const bySpotifyId = new Map(
+      known.map(({ id, spotifyId }) => [spotifyId, id]),
+    )
+    for (const item of publicFollowed) {
+      try {
+        if (item.trackTotal > SPOTIFY_PLAYLIST_ITEM_LIMIT)
+          throw overLimit('Nothing was imported.')
+        const id = bySpotifyId.get(item.spotifyId)
+        if (!id) throw refused('List Spotify playlists again before importing.')
+        if (
+          await queueVerifiedPublicSpotifyImport(
+            userId,
+            id,
+            batchId,
+            item.snapshotId,
+          )
+        )
+          queued++
+      } catch (error) {
+        if (
+          !(error instanceof ServerError) ||
+          ![404, 422, 429].includes(error.response.statusCode)
+        )
+          throw error
+        publicWarnings.add(error.response.message)
+        publicRefused++
+      }
+    }
+  }
   const missing = chosen.size - listed.length
-  const refusedCount = listed.length - importable.length
-  const alreadyActive = targets.length - queued
+  const refusedCount = listed.length - importable.length - publicFollowed.length
+  const alreadyActive =
+    targets.length + publicFollowed.length - queued - publicRefused
   return EnrichmentResultSchema.parse({
     batchId,
     queued,
-    skipped: missing + refusedCount + alreadyActive,
+    skipped: missing + refusedCount + alreadyActive + publicRefused,
     warnings: [
       ...(missing
         ? [
@@ -218,6 +403,7 @@ export async function queueSpotifyPlaylistImports(
           ]
         : []),
       ...(refusedCount ? [NOT_IMPORTABLE] : []),
+      ...publicWarnings,
       ...(alreadyActive ? [`${alreadyActive} already queued or running.`] : []),
     ],
   })
@@ -646,6 +832,8 @@ const UnchangedPlaylistSchema = z.object({
   spotifyId: z.string().min(1),
   snapshotId: z.string().min(1),
   admitTracks: z.boolean(),
+  editable: z.boolean().optional(),
+  publicSourceRevision: z.string().nullable().optional(),
 })
 const ChangedAdmissionRowsSchema = z.array(
   z.object({ id: z.string(), promoted: z.boolean() }),
@@ -657,11 +845,14 @@ async function saveUnchangedPlaylist(
 ) {
   const [stored] = await tx
     .update(playlist)
-    .set({ checkedAt: new Date(), spotifyEditable: true })
+    .set({ checkedAt: new Date(), spotifyEditable: checked.editable ?? true })
     .where(
       and(
         eq(playlist.spotifyId, checked.spotifyId),
         eq(playlist.snapshotId, checked.snapshotId),
+        checked.editable === false
+          ? eq(playlist.spotifyEditable, false)
+          : undefined,
       ),
     )
     .returning({ id: playlist.id })
@@ -718,6 +909,8 @@ export async function runSpotifyPlaylistImport(
   let preparing = true
   try {
     const options = OptionsSchema.parse(input)
+    const publicImport =
+      options.source === 'spotify' && !!options.publicSnapshot
     await context.assertActive()
     const savedCheck = UnchangedPlaylistSchema.safeParse(
       input.unchangedPlaylist,
@@ -757,10 +950,11 @@ export async function runSpotifyPlaylistImport(
           })
         return {
           outcome: 'continue',
-          noProviderRequests: pending !== undefined,
+          noProviderRequests: publicImport || pending !== undefined,
         }
       }
       if (added === null) {
+        if (publicImport) throw refused(PUBLIC_IMPORT_EDITABLE)
         if (pending)
           await context.checkpoint(async (tx) => {
             await tx
@@ -772,7 +966,7 @@ export async function runSpotifyPlaylistImport(
           })
         return {
           outcome: 'continue',
-          noProviderRequests: pending !== undefined,
+          noProviderRequests: publicImport || pending !== undefined,
         }
       }
       return {
@@ -780,13 +974,18 @@ export async function runSpotifyPlaylistImport(
         message: added
           ? `Added ${added} stored playlist tracks to the library.`
           : 'The playlist has not changed since the last import.',
-        noProviderRequests: pending !== undefined,
+        ...(publicImport && {
+          options: {
+            publicSourceRevision: fetched.publicSourceRevision ?? null,
+          },
+        }),
+        noProviderRequests: publicImport || pending !== undefined,
       }
     }
     // Start a new invocation after the last provider page so each writer
     // slice gets its own CPU and wall-clock budget.
     if (fetched.downloaded)
-      return { outcome: 'continue', noProviderRequests: false }
+      return { outcome: 'continue', noProviderRequests: publicImport }
     const name =
       fetched.target.source === 'spotify'
         ? fetched.target.name
@@ -830,6 +1029,10 @@ export async function runSpotifyPlaylistImport(
           trackCount,
           captureJobId,
           ...(reconciliationJobId ? { reconciliationJobId } : {}),
+          ...(fetched.target.source === 'spotify' &&
+            fetched.target.publicSnapshot && {
+              publicSourceRevision: fetched.target.publicSourceRevision ?? null,
+            }),
         })
         wakeReconciliation = reconciliationJobId !== null
       },
@@ -843,7 +1046,8 @@ export async function runSpotifyPlaylistImport(
     return { outcome: 'checkpoint-complete' }
   } catch (error) {
     if (error instanceof JobExecutionControlError) throw error
-    if (!preparing || input.savedPagesOnly === true) throw error
+    if (!preparing || input.savedPagesOnly === true || input.publicSnapshot)
+      throw error
     await context.assertActive()
     return { outcome: 'failed', error }
   }

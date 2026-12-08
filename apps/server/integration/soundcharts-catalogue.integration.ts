@@ -198,6 +198,7 @@ async function discover(
     offset = 0,
     recordingId = firstRecording,
     nextOffset = null,
+    sort,
   }: Partial<PlacementRequest> = {},
 ) {
   const raw = await evidence()
@@ -210,8 +211,9 @@ async function discover(
     total: placements.length + offset,
     nextOffset,
     placements,
+    sort,
   })
-  return getSoundchartsPlacements(itemId, platform, offset)
+  return getSoundchartsPlacements(itemId, platform, offset, sort)
 }
 
 function entry(
@@ -235,7 +237,13 @@ it('shares exact playlist identities across seeds and preserves platform, paging
   const uuid = randomUUID()
   const raw = placement(uuid, native('platformPlaylist'))
   const sameName = placement(randomUUID(), native('nativePlaylist2'))
-  const first = await discover([raw, sameName], { nextOffset: 2 })
+  const first = await discover(
+    [
+      { ...raw, subscriberCount: 2 },
+      { ...sameName, subscriberCount: 1 },
+    ],
+    { nextOffset: 2 },
+  )
   const second = await discover([raw], {
     itemId: secondTrack,
     recordingId: secondRecording,
@@ -269,6 +277,93 @@ it('shares exact playlist identities across seeds and preserves platform, paging
     storefront: 'AU',
   })
   expect(apple.items[0]?.playlistId).not.toBe(first.items[0]?.playlistId)
+})
+
+it('ranks saved legacy placements and keeps each requested ordering separate', async () => {
+  const offset = 80
+  const legacy = await discover(
+    [
+      {
+        ...placement(randomUUID(), native('legacyUnknown')),
+        title: 'Unknown',
+        subscriberCount: null,
+      },
+      {
+        ...placement(randomUUID(), native('legacyLow')),
+        title: 'Low',
+        subscriberCount: 0,
+      },
+      {
+        ...placement(randomUUID(), native('legacyHigh')),
+        title: 'High',
+        subscriberCount: 100,
+      },
+    ],
+    { offset, nextOffset: 83 },
+  )
+  await fixture
+    .update(schema.catalogObservation)
+    .set({
+      details: sql`${schema.catalogObservation.details} - 'placementSort'`,
+    })
+    .where(eq(schema.catalogObservation.jobId, legacy.items[0]?.jobId ?? ''))
+  const cached = await getSoundchartsPlacements(firstTrack, 'spotify', offset)
+  expect(cached.legacyOrder).toBe(true)
+  expect(cached.items.map(({ name }) => name)).toEqual([
+    'High',
+    'Low',
+    'Unknown',
+  ])
+  expect(cached.nextOffset).toBe(83)
+  const positionSort = {
+    sortBy: 'position',
+    sortOrder: 'asc',
+  } satisfies NonNullable<PlacementRequest['sort']>
+  expect(
+    (
+      await getSoundchartsPlacements(
+        firstTrack,
+        'spotify',
+        offset,
+        positionSort,
+      )
+    ).items,
+  ).toEqual([])
+  const positioned = await discover(
+    [
+      {
+        ...placement(randomUUID(), native('secondPosition')),
+        title: 'Second',
+        reportedPosition: 2,
+      },
+      {
+        ...placement(randomUUID(), native('firstPosition')),
+        title: 'First',
+        reportedPosition: 1,
+      },
+    ],
+    { offset, sort: positionSort },
+  )
+  expect(positioned.items.map(({ name }) => name)).toEqual(['First', 'Second'])
+  expect(await getSoundchartsPlacements(firstTrack, 'spotify', offset)).toEqual(
+    cached,
+  )
+  const ranked = await discover(
+    [
+      {
+        ...placement(randomUUID(), native('rankedPlaylist')),
+        subscriberCount: 10,
+      },
+    ],
+    { offset },
+  )
+  expect(ranked.legacyOrder).toBeUndefined()
+  expect(ranked.items.map(({ subscriberCount }) => subscriberCount)).toEqual([
+    10,
+  ])
+  expect(
+    await getSoundchartsPlacements(firstTrack, 'spotify', offset, positionSort),
+  ).toEqual(positioned)
 })
 
 it('fills legacy playlist and placement metadata from archived responses before any refresh', async () => {

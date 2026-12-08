@@ -33,9 +33,11 @@ import {
 import {
   LIKED_SONGS_KEY,
   LIKED_SONGS_NAME,
+  PUBLIC_IMPORT_EDITABLE,
   playlistGroupKey,
   playlistUrl,
   refused,
+  requirePublicSpotifyImportEligibility,
 } from './spotify-playlist-state'
 import { writeSpotifyPlaylistTrackDetails } from './spotify-playlist-track-writes'
 import {
@@ -96,6 +98,7 @@ async function identifyPlaylist(
       source: playlist.source,
       importedAt: playlist.importedAt,
       snapshotId: playlist.snapshotId,
+      spotifyEditable: playlist.spotifyEditable,
       updatedAt: playlist.updatedAt,
     })
     .from(playlist)
@@ -110,19 +113,20 @@ async function identifyPlaylist(
   const [stored] = await (publishing ? lookup.for('update') : lookup)
   const name = target.source === 'spotify' ? target.name : LIKED_SONGS_NAME
   // A playlist that came with the legacy library keeps its album members.
-  const [legacy] = stored?.source
-    ? []
-    : await tx
-        .select({ id: playlist.id })
-        .from(playlist)
-        .where(
-          and(
-            eq(playlist.name, name),
-            eq(playlist.kind, 'playlist'),
-            isNull(playlist.source),
-            isNull(playlist.catalogProvider),
-          ),
-        )
+  const [legacy] =
+    stored?.source || (target.source === 'spotify' && target.publicSnapshot)
+      ? []
+      : await tx
+          .select({ id: playlist.id })
+          .from(playlist)
+          .where(
+            and(
+              eq(playlist.name, name),
+              eq(playlist.kind, 'playlist'),
+              isNull(playlist.source),
+              isNull(playlist.catalogProvider),
+            ),
+          )
   const id =
     legacy?.id ??
     stored?.id ??
@@ -195,7 +199,9 @@ async function publishPlaylist(
     snapshotId: target.source === 'spotify' ? target.snapshotId : null,
     importedAt: now,
     checkedAt: now,
-    spotifyEditable: true,
+    spotifyEditable: !(target.source === 'spotify' && target.publicSnapshot),
+    ...(target.source === 'spotify' &&
+      target.publicSnapshot && { syncSchedule: 'off', syncUserId: null }),
   }
   await tx
     .insert(playlist)
@@ -246,6 +252,7 @@ async function collectTracks(
   state: WriteState,
   pages: NormalizedSpotifyPlaylistPage[],
   complete: boolean,
+  publicImport: boolean,
 ) {
   const tracks = new Map<
     string,
@@ -303,6 +310,10 @@ async function collectTracks(
     .from(spotifyPlaylistImportTrack)
     .where(eq(spotifyPlaylistImportTrack.jobId, state.jobId))
   const trackCount = totals?.trackCount ?? 0
+  if (publicImport && skipped && !trackCount)
+    throw refused(
+      'The selected source did not return exact Spotify track IDs. Nothing was imported.',
+    )
   if (invalid > 0 && invalid >= trackCount)
     throw refused(
       'Spotify returned tracks in a form this application does not recognise. Nothing was imported.',
@@ -578,6 +589,8 @@ async function writePage(
     playlistId: state.playlistId,
     jobId: state.jobId,
     recordedAt: capture.startedAt.toISOString(),
+    publicImport:
+      capture.target.source === 'spotify' && !!capture.target.publicSnapshot,
   })
   // A track's first page and its evidence commit together, so ordinary orphan
   // cleanup can retain the new discovery even before the playlist admits it.
@@ -701,6 +714,12 @@ async function publishMembership(
         version: state.jobId,
         complete: true,
         total: capture.total,
+        ...(capture.target.source === 'spotify' &&
+          capture.target.publicSnapshot && {
+            publicSourceRevision: capture.target.publicSourceRevision ?? null,
+            publicProvider: capture.target.publicSnapshot.provider,
+            publicVersion: capture.target.publicSnapshot.version,
+          }),
       },
     },
   )
@@ -814,6 +833,24 @@ export async function advanceSpotifyPlaylistImportWrites(
           phase === 'publish',
         )
         if (
+          capture.target.source === 'spotify' &&
+          capture.target.publicSnapshot &&
+          target.stored?.source === 'spotify' &&
+          target.stored.spotifyEditable
+        )
+          throw refused(PUBLIC_IMPORT_EDITABLE)
+        if (
+          phase === 'publish' &&
+          capture.target.source === 'spotify' &&
+          capture.target.publicSnapshot &&
+          context.requestedByUserId
+        )
+          await requirePublicSpotifyImportEligibility(
+            context.requestedByUserId,
+            capture.target.spotifyId,
+            tx,
+          )
+        if (
           (target.stored?.importedAt &&
             target.stored.importedAt > capture.startedAt) ||
           (target.stored?.source === 'spotify' &&
@@ -831,7 +868,14 @@ export async function advanceSpotifyPlaylistImportWrites(
         if (!state) return { kind: 'continue' }
         const nextPage = cursor + pages.length
         if (state.phase === 'collect')
-          await collectTracks(tx, state, pages, nextPage === capture.pageCount)
+          await collectTracks(
+            tx,
+            state,
+            pages,
+            nextPage === capture.pageCount,
+            capture.target.source === 'spotify' &&
+              !!capture.target.publicSnapshot,
+          )
         else if (state.phase === 'details') {
           const page = pages[0]
           if (page) {

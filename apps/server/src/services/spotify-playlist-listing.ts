@@ -32,6 +32,7 @@ import {
   readSpotifyPlaylistListing,
   refused,
   requirePlaylistAccess,
+  requiresPublicPlaylistSource,
   storedSummary,
   type ListedPlaylist,
 } from './spotify-playlist-state'
@@ -90,6 +91,7 @@ async function listAccountPlaylists(
         snapshotId: item.snapshot_id ?? null,
         importable:
           item.owner?.id === profile.id || item.collaborative === true,
+        public: item.public ?? null,
         trackTotal: item.items?.total ?? item.tracks?.total ?? 0,
       }
       listed.set(item.id, summary)
@@ -190,6 +192,12 @@ export async function observeSpotifyPlaylists(
                     name: summary.name,
                     snapshot: summary.snapshotId,
                     trackCount: summary.trackTotal,
+                    public: summary.public ?? null,
+                    ...(summary.public === true && {
+                      ownerName: summary.ownerName?.slice(0, 500) ?? null,
+                      description: summary.description?.slice(0, 4096) ?? null,
+                      artworkUrl: summary.artworkUrl,
+                    }),
                   },
                 },
               },
@@ -260,7 +268,8 @@ export async function runSpotifyPlaylistListing(
 }
 
 function notImportableReason(item: ListedPlaylist) {
-  if (!item.importable) return NOT_IMPORTABLE
+  if (!item.importable && !requiresPublicPlaylistSource(item))
+    return NOT_IMPORTABLE
   if (item.trackTotal > SPOTIFY_PLAYLIST_ITEM_LIMIT)
     return `The playlist has more than ${SPOTIFY_PLAYLIST_ITEM_LIMIT.toLocaleString('en')} tracks, which is more than one import reads.`
   return null
@@ -301,12 +310,14 @@ export async function getSpotifyPlaylists(
     playlists: playlists.map((item) => {
       const row = bySpotifyId.get(item.spotifyId)
       const summary = row && byId.get(row.id)
+      const requiresPublicSource = requiresPublicPlaylistSource(item)
       return {
         spotifyId: item.spotifyId,
         catalogId: knownIds.get(item.spotifyId),
         name: item.name,
         ownerName: item.ownerName,
-        importable: item.importable,
+        importable: item.importable || requiresPublicSource,
+        ...(requiresPublicSource && { requiresPublicSource }),
         notImportableReason: notImportableReason(item),
         trackTotal: item.trackTotal,
         artworkUrl: item.artworkUrl,
@@ -316,7 +327,7 @@ export async function getSpotifyPlaylists(
           summary &&
           row &&
           item.snapshotId &&
-          row.snapshotId === item.snapshotId,
+          (row.publicSourceRevision ?? row.snapshotId) === item.snapshotId,
         ),
         job: imports.get(playlistGroupKey(item.spotifyId))?.job ?? null,
       }

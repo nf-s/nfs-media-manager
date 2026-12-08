@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getOperators, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
+import { LIBRARY_JOB_PROVIDER } from '@repo/schemas/job'
+import { SPOTIFY_PLAYLIST_IMPORT_TASK } from '@repo/schemas/tracks'
 import { scrapeJob } from '@/schemas/db'
 import {
   cloudProviderStartsPaused,
@@ -91,6 +93,33 @@ describe('cloud dispatch preflight', () => {
       )
     },
   )
+
+  it('holds a library playlist import until its exact provider job ends', async () => {
+    let captured: SQL | undefined
+    mocks.queued.mockImplementationOnce(
+      async (options: {
+        where: (
+          table: typeof scrapeJob,
+          operators: ReturnType<typeof getOperators>,
+        ) => SQL | undefined
+      }) => {
+        captured = options.where(scrapeJob, getOperators())
+        return []
+      },
+    )
+    await listCloudQueuedJobIds(LIBRARY_JOB_PROVIDER, [], 1)
+    if (!captured) throw new Error('Expected queued-job filter')
+    const query = new PgDialect().sqlToQuery(captured)
+    expect(query.params).toEqual([
+      LIBRARY_JOB_PROVIDER,
+      'queued',
+      SPOTIFY_PLAYLIST_IMPORT_TASK,
+    ])
+    expect(query.sql).toContain("#>>'{publicSnapshot,jobId}'")
+    expect(query.sql).toContain(
+      "playlist_read_job.status in ('queued', 'running')",
+    )
+  })
 
   it('uses declared concurrency only for opted-in providers', async () => {
     expect(await getCloudProviderDispatchPolicy('fixture')).toEqual({

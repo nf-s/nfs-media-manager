@@ -5,7 +5,7 @@ import {
   type PlaylistProvider,
   SOUNDCHARTS_PLACEMENTS_TASK,
   SOUNDCHARTS_SNAPSHOT_TASK,
-  type SoundchartsPlatform,
+  type SoundchartsPlacementsQuery,
 } from '@repo/schemas/soundcharts'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
@@ -27,6 +27,7 @@ import {
   soundchartsPlacementJobSubject,
 } from './soundcharts-worker'
 import { similarJobColumns, summarizeSimilarJob } from './tidal-similar'
+import { assertPublicSpotifyReadAllowed } from './public-spotify-playlist-catalog'
 
 export { readPublicPlaylistEntries } from './soundcharts-catalogue'
 
@@ -59,8 +60,7 @@ function stale(checkedAt: string | null) {
 
 export async function readPublicPlaylistPlacements(
   itemId: string,
-  platform: SoundchartsPlatform,
-  offset: number,
+  { platform, offset, ...sort }: SoundchartsPlacementsQuery,
 ) {
   const [configured, result] = await Promise.all([
     soundchartsFetchConfigured(),
@@ -69,7 +69,7 @@ export async function readPublicPlaylistPlacements(
         itemId: canonicalId,
         recordingId,
         ...page
-      } = await getSoundchartsPlacements(itemId, platform, offset, tx)
+      } = await getSoundchartsPlacements(itemId, platform, offset, sort, tx)
       const job = await readLatestJob(
         tx,
         SOUNDCHARTS_PLACEMENTS_TASK,
@@ -78,9 +78,10 @@ export async function readPublicPlaylistPlacements(
           recordingId,
           platform,
           offset,
+          ...sort,
         }),
       )
-      return { ...page, job, stale: stale(page.observedAt) }
+      return { ...page, job, stale: page.legacyOrder || stale(page.observedAt) }
     }),
   ])
   return { ...result, configured }
@@ -148,16 +149,15 @@ export async function readPublicPlaylist(
 
 export async function fetchPublicPlaylistPlacements(
   itemId: string,
-  platform: SoundchartsPlatform,
-  offset: number,
+  query: SoundchartsPlacementsQuery,
   userId: string,
   refresh: boolean,
 ) {
   await createTaskJob(SOUNDCHARTS_PLACEMENTS_TASK, userId, {
-    taskOptions: { itemId, platform, offset },
+    taskOptions: { itemId, ...query },
     useCachedSoundchartsResult: !refresh,
   })
-  return readPublicPlaylistPlacements(itemId, platform, offset)
+  return readPublicPlaylistPlacements(itemId, query)
 }
 
 export async function fetchPublicPlaylist(
@@ -193,6 +193,8 @@ export async function fetchPublicPlaylist(
     (!refresh && !current.stale)
   )
     return current
+  if (source.platform === 'spotify')
+    await assertPublicSpotifyReadAllowed(source.playlistId)
   await createTaskJob(
     provider === 'soundcharts'
       ? SOUNDCHARTS_SNAPSHOT_TASK

@@ -1090,6 +1090,89 @@ function playlistStats(
   ]
 }
 
+function PublicPlaylistImportAction({
+  playlist,
+  snapshot,
+}: {
+  playlist: PlaylistDetail
+  snapshot: ReturnType<typeof usePublicPlaylist>
+}) {
+  const { apiBaseUrl } = useConfig()
+  const client = useQueryClient()
+  const queue = useMutation({
+    mutationFn: () =>
+      fetchApiData(
+        apiBaseUrl,
+        '/api/v1/spotify/public-playlists/import',
+        EnrichmentResultSchema,
+        { method: 'POST', body: JSON.stringify({ playlistId: playlist.id }) },
+      ),
+    onSettled: () => {
+      void invalidatePlaylists(client)
+      void client.invalidateQueries({ queryKey: ['jobs'] })
+      void client.invalidateQueries({ queryKey: ['job-activity'] })
+    },
+  })
+  const batchId = queue.data?.queued ? queue.data.batchId : undefined
+  const batch = useJobBatchFeedback(apiBaseUrl, batchId)
+  const batchPhase = batch?.phase
+  useEffect(() => {
+    if (batchPhase === 'done') void invalidatePlaylists(client)
+  }, [batchPhase, client])
+  const control = snapshot.sourceControl
+  if (
+    snapshot.data?.source.platform !== 'spotify' ||
+    !control ||
+    playlist.acceptsAdditions
+  )
+    return null
+  const eligible = control.providers.some(
+    (source) =>
+      source.provider === control.chosen &&
+      source.provider !== 'soundcharts' &&
+      !source.unavailableReason,
+  )
+  const active = playlistJobActive(playlist.sync.job)
+  const pending =
+    active ||
+    Boolean(
+      batchId &&
+      (!batch ||
+        batchPhase === 'queued' ||
+        batchPhase === 'pending' ||
+        batchPhase === 'running' ||
+        batchPhase === 'waiting'),
+    )
+  const detail = queue.error
+    ? errorMessage(queue.error, 'Playlist import could not be queued.')
+    : queue.data?.warnings[0]
+  const feedback: ButtonFeedback | undefined = queue.isPending
+    ? { phase: 'pending', label: 'Requesting import…' }
+    : batchPhase === 'done'
+      ? { phase: 'done', label: 'Playlist imported' }
+      : (batch ??
+        (pending ? { phase: 'queued', label: 'Import queued' } : undefined))
+  return (
+    <>
+      <Button
+        type="button"
+        size="xs"
+        disabled={!eligible || control.writing || pending || queue.isPending}
+        feedback={feedback}
+        title={
+          eligible
+            ? undefined
+            : 'Select Social Fetch or Groundsocial to import.'
+        }
+        onClick={() => queue.mutate()}
+      >
+        {playlist.source === 'spotify' ? 'Import again' : 'Import playlist'}
+      </Button>
+      {detail && <span role="status">{detail}</span>}
+    </>
+  )
+}
+
 /** A playlist's header: play pair, Spotify logo and More, with Playlist type in More. */
 function PlaylistHeader({
   snapshot,
@@ -1132,6 +1215,12 @@ function PlaylistHeader({
             <PublicPlaylistSourceControls
               control={snapshot?.sourceControl ?? null}
             />
+            {snapshot && (
+              <PublicPlaylistImportAction
+                playlist={playlist}
+                snapshot={snapshot}
+              />
+            )}
             <DetailActionsSpacer />
             {playlist.inLibrary !== undefined && (
               <CatalogLibraryAction

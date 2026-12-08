@@ -164,6 +164,12 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
         object: { uuid: recording, name: 'Fixture recording' },
       })
     if (url.pathname.includes('/playlist/current/')) {
+      expect(url.searchParams.get('type')).toBe('curators_listeners')
+      const sortBy = url.searchParams.get('sortBy')
+      expect(['subscriberCount', 'entryDate']).toContain(sortBy)
+      expect(url.searchParams.get('sortOrder')).toBe(
+        sortBy === 'entryDate' ? 'asc' : 'desc',
+      )
       await waitForPlacement?.()
       return Response.json({
         related: { uuid: recording },
@@ -225,7 +231,7 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
     (
       await request('/providers/soundcharts/budget', 'PATCH', {
         period: 'day',
-        limit: 13,
+        limit: 14,
       })
     ).status,
   ).toBe(200)
@@ -245,6 +251,25 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   expect(await read(route, SoundchartsPlacementPageSchema, 'POST')).toEqual(
     placements,
   )
+  const alternateRoute = route + '&sortBy=entryDate&sortOrder=asc'
+  expect(
+    await read(alternateRoute, SoundchartsPlacementPageSchema),
+  ).toMatchObject({
+    items: [],
+    stale: true,
+    job: null,
+  })
+  const alternate = await read(
+    alternateRoute,
+    SoundchartsPlacementPageSchema,
+    'POST',
+  )
+  expect(alternate.job?.status).toBe('succeeded')
+  expect(alternate.job?.jobId).not.toBe(first.jobId)
+  expect(
+    await read(alternateRoute, SoundchartsPlacementPageSchema, 'POST'),
+  ).toEqual(alternate)
+  expect(await read(route, SoundchartsPlacementPageSchema)).toEqual(placements)
   const page = '/soundcharts/playlists/' + found.playlistId + '/snapshot'
   const withSeed = page + '?seedTrackId=' + seed
   expect((await read(withSeed, SoundchartsPlaylistSchema)).snapshot).toBeNull()
@@ -323,7 +348,7 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   if (secondPageBody.state !== 'captured')
     throw new Error('Fixture second page response body missing')
   expect(secondPageBody.text).toContain('"position":3')
-  expect(cataloguePaths).toHaveLength(5)
+  expect(cataloguePaths).toHaveLength(6)
 
   const edition = 'second-fixture-edition'
   await fixture.insert(schema.mediaItem).values({
@@ -358,7 +383,7 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   )
   expect(editionList.placement).toEqual(full.placement)
   expect(editionList.snapshot?.seedPositions).toEqual([1, 3])
-  expect(cataloguePaths).toHaveLength(5)
+  expect(cataloguePaths).toHaveLength(6)
   const placementStarted = Promise.withResolvers<void>()
   const releasePlacement = Promise.withResolvers<void>()
   waitForPlacement = () => {
@@ -383,7 +408,7 @@ it('opens one playlist, retains its evidence and complete order, and serves it a
   expect(await read(editionRoute, SoundchartsPlacementPageSchema)).toEqual(
     refreshed,
   )
-  expect(cataloguePaths).toHaveLength(6)
+  expect(cataloguePaths).toHaveLength(7)
 
   partial = true
   const retained = await read(

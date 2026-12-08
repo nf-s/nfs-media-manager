@@ -8,9 +8,11 @@ import {
   type MediaProviderPlugin,
 } from '@repo/media-plugin-sdk'
 import { PlaybackIsrcSchema } from '@repo/schemas/playback'
-import type {
-  SoundchartsPlatform,
-  SoundchartsPlaylistMetadata,
+import {
+  defaultSoundchartsPlacementSort,
+  type SoundchartsPlacementSort,
+  type SoundchartsPlatform,
+  type SoundchartsPlaylistMetadata,
 } from '@repo/schemas/soundcharts'
 import { plainKey, artistNameKey } from '@/lib/lastfm-album-matching'
 import { retryAfterTime } from '@/lib/request-policy'
@@ -391,6 +393,7 @@ export async function fetchSoundchartsPlacements(
   recordingId: string,
   platform: SoundchartsPlatform,
   offset: number,
+  sort: SoundchartsPlacementSort = defaultSoundchartsPlacementSort,
 ) {
   const id = SoundchartsProviderIdSchema.parse(recordingId)
   const url = new URL(
@@ -405,6 +408,8 @@ export async function fetchSoundchartsPlacements(
   if (platform === 'apple-music') url.searchParams.set('countryCode', 'AU')
   url.searchParams.set('offset', String(offset))
   url.searchParams.set('limit', String(SOUNDCHARTS_PLACEMENT_LIMIT))
+  url.searchParams.set('sortBy', sort.sortBy)
+  url.searchParams.set('sortOrder', sort.sortOrder)
   const parsed = PlacementsSchema.safeParse(
     await catalogueJson(request, token, url),
   )

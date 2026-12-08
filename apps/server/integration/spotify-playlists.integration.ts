@@ -15,6 +15,7 @@ import {
 } from 'vitest'
 import { AlbumQuerySchema } from '@repo/schemas/media'
 import { LIBRARY_JOB_PROVIDER } from '@repo/schemas/job'
+import { SPOTIFY_LISTING_TASK } from '@repo/schemas/soundcharts'
 import {
   PlaylistDetailQuerySchema,
   PlaylistBrowseQuerySchema,
@@ -64,6 +65,10 @@ vi.mock('@/lib/db', () => ({
     return databaseClient
   },
 }))
+vi.mock('@/env', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/env')>()
+  return { ...original, env: { ...original.env, SCRAPING_ENABLED: true } }
+})
 vi.mock('@/plugins/registry', async (importOriginal) => {
   const { getScrapePlugin } =
     await importOriginal<typeof import('@/plugins/registry')>()
@@ -106,8 +111,16 @@ vi.mock('@/services/spotify-oauth', () => ({
 }))
 import {
   getSpotifyPlaylistImports,
+  queuePublicSpotifyPlaylistImport,
   queueSpotifyPlaylistImports,
 } from '@/services/spotify-playlists'
+import { listCloudQueuedJobIds } from '@/services/cloud-job-store'
+import {
+  choosePlaylistProvider,
+  publicPlaylistSource,
+} from '@/services/public-playlist-source'
+import { ensurePublicSpotifyPlaylist } from '@/services/public-spotify-playlist-catalog'
+import { stageSpotifyListingPage } from '@/services/public-spotify-worker'
 import {
   getSpotifyPlaylists,
   queueSpotifyPlaylistListing,
@@ -518,6 +531,7 @@ beforeEach(async () => {
   await databaseClient.delete(schema.tag)
   await databaseClient.delete(schema.providerRequestState)
   await databaseClient.delete(schema.providerRequestEvent)
+  await databaseClient.delete(schema.providerSecret)
 })
 afterAll(async () => {
   await pool.end()
@@ -1659,6 +1673,309 @@ describe('Spotify playlist imports', () => {
     await processQueuedJobs()
     const third = await queueSpotifyPlaylistListing(USER_ID)
     expect(third.job?.jobId).not.toBe(first.job?.jobId)
+  })
+
+  it('imports a selected public followed playlist after its exact source job, preserving repeat dates and identity', async () => {
+    playlists[2] = { ...playlists[2], public: true, items: { total: 3 } }
+    const privateId = spotifyId('privateshared')
+    playlists.push({
+      id: privateId,
+      name: 'Private followed',
+      public: false,
+      owner: { id: 'someone-else' },
+    })
+    await databaseClient
+      .insert(schema.playlist)
+      .values({ id: 'legacy-editorial', kind: 'playlist', name: 'Editorial' })
+    const listed = await listAll()
+    const followed = listed.playlists.find(
+      ({ spotifyId }) => spotifyId === FOLLOWED,
+    )
+    const id = followed?.catalogId
+    expect(followed).toMatchObject({
+      importable: true,
+      requiresPublicSource: true,
+      notImportableReason: null,
+    })
+    expect(
+      listed.playlists.find(({ spotifyId }) => spotifyId === privateId)
+        ?.importable,
+    ).toBe(false)
+    if (!id) throw new Error('Missing followed playlist identity')
+    const source = await publicPlaylistSource(databaseClient, id, USER_ID)
+    const provider = 'groundsocial'
+    await choosePlaylistProvider(source, provider, true)
+    await databaseClient.insert(schema.providerSecret).values({
+      id: 'public-source-configured',
+      provider,
+      key: 'apiKey',
+      encryptedValue: 'offline-fixture',
+    })
+    const readJobId = randomUUID()
+    await databaseClient.insert(schema.scrapeJob).values({
+      id: readJobId,
+      provider,
+      requestedByUserId: USER_ID,
+      scope: {},
+      options: { task: SPOTIFY_LISTING_TASK, playlistId: id },
+    })
+    request.mockClear()
+    const chosenPlaylists = {
+      playlists: [
+        chosen(FOLLOWED, 'Editorial'),
+        chosen(FOLLOWED, 'Editorial'),
+        chosen(privateId, 'Private followed'),
+      ],
+      likedSongs: false,
+      confirmBroadRun: true,
+    }
+    expect(
+      await queueSpotifyPlaylistImports(chosenPlaylists, USER_ID),
+    ).toMatchObject({ queued: 1, skipped: 1 })
+    const [importJob] = await tasks(SPOTIFY_PLAYLIST_IMPORT_TASK)
+    expect(importJob).toMatchObject({
+      provider: LIBRARY_JOB_PROVIDER,
+      status: 'queued',
+      options: {
+        publicSnapshot: {
+          provider,
+          playlistId: id,
+          version: readJobId,
+          jobId: readJobId,
+        },
+      },
+    })
+    expect(await listCloudQueuedJobIds(LIBRARY_JOB_PROVIDER, [], 5)).toEqual([])
+    expect(await queuePublicSpotifyPlaylistImport(USER_ID, id)).toMatchObject({
+      queued: 0,
+      skipped: 1,
+    })
+
+    const responseId = randomUUID()
+    const body = '{"fixture":"public contents"}'
+    await databaseClient.insert(schema.providerResponse).values({
+      id: responseId,
+      jobId: readJobId,
+      provider,
+      attempt: 1,
+      ordinal: 1,
+      phase: 'task',
+      method: 'GET',
+      status: 200,
+      bodyState: 'captured',
+      retainedBytes: Buffer.byteLength(body),
+      body: { state: 'captured', text: body },
+    })
+    const firstId = spotifyId('publicrepeat')
+    const secondId = spotifyId('publicsecond')
+    const publicTrack = {
+      title: 'Repeated recording',
+      spotifyId: firstId,
+      artists: ['Fixture Band'],
+      album: null,
+      spotifyAlbumId: null,
+      artworkUrl: null,
+      durationSec: null,
+      isrc: null,
+      unavailableReason: null,
+    }
+    const page = {
+      entries: [
+        { ...publicTrack, position: 1, addedAt: '2024-08-02T10:00:00Z' },
+        {
+          ...publicTrack,
+          position: 2,
+          spotifyId: secondId,
+          title: 'Second recording',
+          addedAt: null,
+        },
+        { ...publicTrack, position: 3, addedAt: '2024-06-03T10:00:00Z' },
+      ],
+      total: 3,
+      nextCursor: null,
+      revision: 'followed-1',
+      creditsCharged: 1,
+      sourceRequestId: null,
+    }
+    await databaseClient.transaction((tx) =>
+      stageSpotifyListingPage(
+        tx,
+        readJobId,
+        { playlistId: id, provider },
+        page,
+        {
+          loaded: 3,
+          total: 3,
+          nextCursor: null,
+          revision: page.revision,
+          seen: [],
+          pages: 1,
+          credits: 1,
+          estimated: false,
+          responseId,
+          spotifyId: FOLLOWED,
+        },
+        responseId,
+      ),
+    )
+    // A published marker must still wait until its job releases the dependency.
+    expect(await listCloudQueuedJobIds(LIBRARY_JOB_PROVIDER, [], 5)).toEqual([])
+    await databaseClient
+      .update(schema.scrapeJob)
+      .set({ status: 'succeeded', finishedAt: new Date() })
+      .where(eq(schema.scrapeJob.id, readJobId))
+    expect(await listCloudQueuedJobIds(LIBRARY_JOB_PROVIDER, [], 5)).toEqual([
+      importJob?.id,
+    ])
+    await processQueuedJobs()
+    expect(request).not.toHaveBeenCalled()
+    expect((await getSpotifyPlaylistImports()).jobs[FOLLOWED]?.status).toBe(
+      'succeeded',
+    )
+    const detail = await getPlaylistDetail(
+      id,
+      detailQuery({ kind: 'track', sortBy: 'position', direction: 'asc' }),
+    )
+    expect(detail).toMatchObject({
+      acceptsAdditions: false,
+      sync: { syncable: false },
+    })
+    expect(
+      detail.items.items.map(({ position, addedAt }) => [position, addedAt]),
+    ).toEqual([
+      [1, '2024-08-02T10:00:00.000Z'],
+      [2, null],
+      [3, '2024-06-03T10:00:00.000Z'],
+    ])
+    const projected = await databaseClient.select().from(schema.libraryTrack)
+    expect(
+      projected.map(({ spotifyTrackId }) => spotifyTrackId).sort(),
+    ).toEqual([firstId, secondId].sort())
+    const observations = await databaseClient
+      .select()
+      .from(schema.catalogObservation)
+    expect(
+      observations
+        .filter(
+          (row) =>
+            row.jobId === importJob?.id &&
+            row.relationshipRole === 'playlist_entry',
+        )
+        .map(({ responseId }) => responseId),
+    ).toEqual([responseId, responseId, responseId])
+    expect(
+      (await getSpotifyPlaylists(USER_ID)).playlists.find(
+        (row) => row.spotifyId === FOLLOWED,
+      ),
+    ).toMatchObject({ current: true, stored: { playlistId: id } })
+
+    expect(await queuePublicSpotifyPlaylistImport(USER_ID, id)).toMatchObject({
+      queued: 1,
+    })
+    await processQueuedJobs()
+    expect(await tasks(SPOTIFY_LISTING_TASK)).toHaveLength(1)
+    const stored = await databaseClient.select().from(schema.playlist)
+    expect(
+      stored
+        .filter(({ spotifyId }) => spotifyId === FOLLOWED)
+        .map(({ id }) => id),
+    ).toEqual([id])
+    expect(stored.some(({ id }) => id === 'legacy-editorial')).toBe(true)
+    expect(detail.items.items).toEqual(
+      (
+        await getPlaylistDetail(
+          id,
+          detailQuery({ kind: 'track', sortBy: 'position', direction: 'asc' }),
+        )
+      ).items.items,
+    )
+
+    await choosePlaylistProvider(source, 'soundcharts', true)
+    await expect(
+      queuePublicSpotifyPlaylistImport(USER_ID, id),
+    ).rejects.toMatchObject({
+      response: {
+        statusCode: 422,
+        message: expect.stringContaining('Choose Social Fetch or Groundsocial'),
+      },
+    })
+    expect(await tasks(SPOTIFY_LISTING_TASK)).toHaveLength(1)
+
+    await choosePlaylistProvider(source, provider, true)
+    expect(await queuePublicSpotifyPlaylistImport(USER_ID, id)).toMatchObject({
+      queued: 1,
+    })
+    await databaseClient
+      .update(schema.playlist)
+      .set({ spotifyEditable: true, syncSchedule: 'daily' })
+      .where(eq(schema.playlist.id, id))
+    await processQueuedJobs()
+    expect((await getSpotifyPlaylistImports()).jobs[FOLLOWED]?.status).toBe(
+      'failed',
+    )
+    expect(
+      (
+        await databaseClient
+          .select()
+          .from(schema.playlist)
+          .where(eq(schema.playlist.id, id))
+      )[0],
+    ).toMatchObject({ spotifyEditable: true, syncSchedule: 'daily' })
+  })
+
+  it('keeps a public search result on the official import path when the account can edit it', async () => {
+    await importAll({
+      playlists: [chosen(SHARED, 'Shared')],
+      likedSongs: false,
+      confirmBroadRun: true,
+    })
+    const id = await ensurePublicSpotifyPlaylist({
+      spotifyPlaylistId: SHARED,
+      name: 'Shared',
+      artworkUrl: null,
+    })
+    await updatePlaylistSyncSchedule(id, 'daily', USER_ID)
+    request.mockClear()
+    await expect(
+      queuePublicSpotifyPlaylistImport(USER_ID, id),
+    ).rejects.toMatchObject({
+      response: {
+        statusCode: 422,
+        message: 'Import this playlist from Spotify playlists.',
+      },
+    })
+    await databaseClient.delete(schema.spotifyPlaylistListing)
+    await expect(
+      queuePublicSpotifyPlaylistImport(USER_ID, id),
+    ).rejects.toMatchObject({
+      response: {
+        statusCode: 422,
+        message: 'Import this playlist from Spotify playlists.',
+      },
+    })
+    expect(await tasks(SPOTIFY_LISTING_TASK)).toHaveLength(0)
+    expect(request).not.toHaveBeenCalled()
+    expect(await getPlaylistDetail(id, detailQuery())).toMatchObject({
+      acceptsAdditions: true,
+      sync: { syncable: true, schedule: 'daily' },
+    })
+  })
+
+  it('refuses a formerly public search result after Spotify lists it as private', async () => {
+    const id = await ensurePublicSpotifyPlaylist({
+      spotifyPlaylistId: FOLLOWED,
+      name: 'Editorial',
+      artworkUrl: null,
+    })
+    playlists[2] = { ...playlists[2], public: false }
+    await listAll()
+    request.mockClear()
+    await expect(
+      queuePublicSpotifyPlaylistImport(USER_ID, id),
+    ).rejects.toThrow()
+    expect(request).not.toHaveBeenCalled()
+    expect(await tasks(SPOTIFY_LISTING_TASK)).toHaveLength(0)
+    expect(await tasks(SPOTIFY_PLAYLIST_IMPORT_TASK)).toHaveLength(0)
   })
 
   it('imports playlists and Liked Songs as separate sources, never requesting a playlist it cannot read', async () => {

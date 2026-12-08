@@ -1,8 +1,13 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import { getJobActivityStage, getJobProgress } from '@repo/schemas/job'
+import {
+  getJobActivityStage,
+  getJobProgress,
+  LIBRARY_JOB_PROVIDER,
+} from '@repo/schemas/job'
 import {
   PlaylistSyncScheduleSchema,
+  SPOTIFY_PLAYLIST_IMPORT_TASK,
   SpotifyPlaylistJobSchema,
   type PlaylistSync,
   type PlaylistSummary,
@@ -14,12 +19,16 @@ import { ServerError } from '@/lib/error'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
 import { playlist, scrapeJob, spotifyPlaylistListing } from '@/schemas/db'
 import { getSpotifyAccountStatus } from './spotify-oauth'
+import type { PublicSpotifyImportSnapshot } from './spotify-public-playlist-import'
 
 export const LIKED_SONGS_KEY = 'spotify-liked'
 export const PLAYLIST_KEY_PREFIX = 'spotify:'
 export const LIKED_SONGS_NAME = 'Liked Songs'
+const PUBLIC_SNAPSHOT_PREFIX = 'public:'
 export const NOT_IMPORTABLE =
-  'Spotify returns tracks only for playlists the account owns or collaborates on. Copy the playlist into the account to import it.'
+  'Spotify returns tracks for playlists the account owns or collaborates on. Only verified public playlists can use a public source.'
+export const PUBLIC_IMPORT_EDITABLE =
+  'Import this playlist from Spotify playlists.'
 
 export function refused(message: string) {
   return new ServerError({ statusCode: 422, message })
@@ -29,9 +38,17 @@ export function refused(message: string) {
 export const playlistGroupKey = (spotifyId: string | null) =>
   spotifyId === null ? LIKED_SONGS_KEY : `${PLAYLIST_KEY_PREFIX}${spotifyId}`
 
+export const publicSpotifyImportSnapshotKey = (
+  snapshot: Pick<PublicSpotifyImportSnapshot, 'provider' | 'version'>,
+) => `${PUBLIC_SNAPSHOT_PREFIX}${snapshot.provider}:${snapshot.version}`
+
+export const isPublicSpotifyImportSnapshot = (snapshotId?: string | null) =>
+  snapshotId?.startsWith(PUBLIC_SNAPSHOT_PREFIX) === true
+
 type SyncRow = {
   source: string | null
   spotifyId: string | null
+  snapshotId?: string | null
   syncSchedule: string
   checkedAt: Date | null
   importedAt: Date | null
@@ -50,7 +67,9 @@ export function playlistSync(
   row: SyncRow,
   job: SpotifyPlaylistJob | null,
 ): PlaylistSync {
-  const syncable = storedGroupKey(row) !== null
+  const syncable =
+    storedGroupKey(row) !== null &&
+    !isPublicSpotifyImportSnapshot(row.snapshotId)
   const schedule = PlaylistSyncScheduleSchema.catch('off').parse(
     row.syncSchedule,
   )
@@ -112,7 +131,9 @@ export async function latestSpotifyJobs(
     .from(scrapeJob)
     .where(
       and(
-        eq(scrapeJob.provider, 'spotify'),
+        task === SPOTIFY_PLAYLIST_IMPORT_TASK
+          ? inArray(scrapeJob.provider, ['spotify', LIBRARY_JOB_PROVIDER])
+          : eq(scrapeJob.provider, 'spotify'),
         sql`${scrapeJob.options}->>'task' = ${task}`,
         groupKeys ? inArray(groupKey, groupKeys) : undefined,
         albumId === undefined
@@ -146,6 +167,17 @@ export async function listStoredSpotifyImports(spotifyIds: string[]) {
       id: playlist.id,
       spotifyId: playlist.spotifyId,
       snapshotId: playlist.snapshotId,
+      publicSourceRevision: sql<
+        string | null
+      >`case when ${playlist.snapshotId} like ${PUBLIC_SNAPSHOT_PREFIX + '%'} then (
+        select evidence.details->>'publicSourceRevision'
+        from catalog_observation evidence
+        where evidence.target_kind = 'playlist' and evidence.target_id = playlist.id
+          and evidence.provider = 'spotify' and evidence.operation = 'playlist-contents'
+          and evidence.details->>'snapshot' = playlist.snapshot_id
+          and evidence.details->'complete' = 'true'::jsonb
+        order by evidence.observed_at desc, evidence.id desc limit 1
+      ) end`,
     })
     .from(playlist)
     .where(
@@ -173,9 +205,43 @@ export const ListedPlaylistSchema = z.object({
   artworkUrl: z.string().url().nullable(),
   snapshotId: z.string().nullable(),
   importable: z.boolean(),
+  public: z.boolean().nullish(),
   trackTotal: z.number().int().nonnegative(),
 })
 export type ListedPlaylist = z.infer<typeof ListedPlaylistSchema>
+
+export function requiresPublicPlaylistSource(item: ListedPlaylist) {
+  return !item.importable && item.public === true
+}
+
+/** Public imports must leave owned or collaborative playlists to Spotify. */
+export async function requirePublicSpotifyImportEligibility(
+  userId: string,
+  spotifyId: string,
+  reader: Pick<typeof db, 'select'> = db,
+) {
+  const [editable] = await reader
+    .select({ id: playlist.id })
+    .from(playlist)
+    .where(
+      and(
+        eq(playlist.spotifyId, spotifyId),
+        eq(playlist.source, 'spotify'),
+        eq(playlist.spotifyEditable, true),
+      ),
+    )
+    .limit(1)
+  if (editable) throw refused(PUBLIC_IMPORT_EDITABLE)
+  const [listed] = await reader
+    .select({
+      editable: sql<boolean>`${spotifyPlaylistListing.playlists} @> ${JSON.stringify([{ spotifyId, importable: true }])}::jsonb`,
+      private: sql<boolean>`${spotifyPlaylistListing.playlists} @> ${JSON.stringify([{ spotifyId, public: false }])}::jsonb`,
+    })
+    .from(spotifyPlaylistListing)
+    .where(eq(spotifyPlaylistListing.userId, userId))
+  if (listed?.editable) throw refused(PUBLIC_IMPORT_EDITABLE)
+  if (listed?.private) throw refused(NOT_IMPORTABLE)
+}
 
 /** The account's stored playlist list; no Spotify requests. */
 export async function readSpotifyPlaylistListing(userId: string) {

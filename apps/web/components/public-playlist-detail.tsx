@@ -654,7 +654,7 @@ export function PublicPlaylistSources({ data }: { data: SoundchartsPlaylist }) {
           <KeyValues items={[snapshotEvidence]} />
         </Section>
       )}
-      <Section title="Soundcharts">
+      <Section title={providerLabel(source.discoveryProvider ?? 'soundcharts')}>
         <KeyValues
           items={[
             ...facts.flatMap(([label, value]) =>

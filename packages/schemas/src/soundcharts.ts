@@ -26,10 +26,40 @@ export const soundchartsPlatformLabels: Record<SoundchartsPlatform, string> = {
 }
 
 export const SoundchartsIdSchema = z.string().trim().min(1).max(200)
-export const SoundchartsPlacementsQuerySchema = z.object({
-  platform: SoundchartsPlatformSchema,
-  offset: z.coerce.number().int().nonnegative().max(100_000).default(0),
+const SoundchartsPlacementSortBySchema = z.enum([
+  'subscriberCount',
+  'position',
+  'entryDate',
+  'positionDate',
+])
+const SoundchartsPlacementSortOrderSchema = z.enum(['asc', 'desc'])
+export type SoundchartsPlacementSort = {
+  sortBy: z.infer<typeof SoundchartsPlacementSortBySchema>
+  sortOrder: z.infer<typeof SoundchartsPlacementSortOrderSchema>
+}
+export const defaultSoundchartsPlacementSort = {
+  sortBy: 'subscriberCount',
+  sortOrder: 'desc',
+} satisfies SoundchartsPlacementSort
+const SoundchartsPlacementSortSchema = z.object({
+  sortBy: SoundchartsPlacementSortBySchema.default(
+    defaultSoundchartsPlacementSort.sortBy,
+  ),
+  sortOrder: SoundchartsPlacementSortOrderSchema.default(
+    defaultSoundchartsPlacementSort.sortOrder,
+  ),
 })
+export function soundchartsPlacementSortKey(sort: SoundchartsPlacementSort) {
+  return `${sort.sortBy}:${sort.sortOrder}`
+}
+export const SoundchartsPlacementsQuerySchema =
+  SoundchartsPlacementSortSchema.extend({
+    platform: SoundchartsPlatformSchema,
+    offset: z.coerce.number().int().nonnegative().max(100_000).default(0),
+  })
+export type SoundchartsPlacementsQuery = z.infer<
+  typeof SoundchartsPlacementsQuerySchema
+>
 export const SoundchartsSnapshotQuerySchema = z.object({
   seedTrackId: SoundchartsIdSchema.optional(),
   offset: z.coerce.number().int().nonnegative().max(10_000).default(0),
@@ -74,6 +104,9 @@ const source = SoundchartsPlaylistMetadataSchema.extend({
   curator: z.string().nullable(),
   artworkUrl: z.string().nullable(),
   sourceUrl: z.url({ protocol: /^https?$/ }).nullable(),
+  discoveryProvider: z
+    .enum(['spotify', 'soundcharts', 'social-fetch', 'groundsocial'])
+    .optional(),
   metadataReceipt: z
     .object({
       observedAt: z.string(),
@@ -86,6 +119,7 @@ const placement = source
   .extend(SoundchartsPlacementMetadataSchema.shape)
   .extend({
     position: z.number().int().positive().nullable(),
+    positionAt: z.iso.datetime().nullable().optional(),
     reportedCount: z.number().int().nonnegative().nullable(),
     observedAt: z.string(),
     jobId: z.string(),
@@ -130,6 +164,7 @@ export const SoundchartsPlacementPageSchema = readState.extend({
   observedAt: z.string().nullable(),
   items: z.array(placement),
   nextOffset: z.number().int().nonnegative().nullable(),
+  legacyOrder: z.literal(true).optional(),
 })
 export const SoundchartsPlaylistSchema = readState.extend({
   selectedProvider: PlaylistProviderSchema.optional(),
@@ -162,6 +197,44 @@ export const SoundchartsPlaylistSchema = readState.extend({
 export type SoundchartsPlacementPage = z.infer<
   typeof SoundchartsPlacementPageSchema
 >
+
+type SoundchartsPlacement = z.infer<typeof placement>
+
+function placementSortValue(
+  item: SoundchartsPlacement,
+  field: SoundchartsPlacementSort['sortBy'],
+) {
+  if (field === 'subscriberCount') return item.subscriberCount ?? null
+  if (field === 'position') return item.position
+  const date = field === 'entryDate' ? item.enteredAt : item.positionAt
+  return date ? Date.parse(date) : null
+}
+
+/** Rank the available placements and keep one row per canonical playlist. */
+export function rankSoundchartsPlacements(
+  items: SoundchartsPlacement[],
+  sort: SoundchartsPlacementSort,
+) {
+  const ordered = items
+    .map((item) => ({
+      item,
+      value: placementSortValue(item, sort.sortBy),
+    }))
+    .sort((a, b) => {
+      if (a.value === null || b.value === null) {
+        if (a.value !== b.value) return a.value === null ? 1 : -1
+      } else if (a.value !== b.value) {
+        return sort.sortOrder === 'asc' ? a.value - b.value : b.value - a.value
+      }
+      return a.item.playlistId.localeCompare(b.item.playlistId)
+    })
+  const unique = new Map<string, SoundchartsPlacement>()
+  for (const { item } of ordered) {
+    if (!unique.has(item.playlistId)) unique.set(item.playlistId, item)
+  }
+  return [...unique.values()]
+}
+
 export type SoundchartsPlaylist = z.infer<typeof SoundchartsPlaylistSchema>
 export const SoundchartsSnapshotEntriesSchema =
   SoundchartsPlaylistSchema.shape.snapshot

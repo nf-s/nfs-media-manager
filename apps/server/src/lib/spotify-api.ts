@@ -202,6 +202,7 @@ export const SpotifyPlaylistSchema = z.object({
   name: z.string(),
   description: z.string().nullable().optional(),
   collaborative: z.boolean().optional(),
+  public: z.boolean().nullish(),
   snapshot_id: z.string().optional(),
   images: LooseImagesSchema,
   owner: z
@@ -282,7 +283,7 @@ export type SpotifyLibraryTrack = {
   artistCredits: Array<{ id: string; name: string }>
   artistBilling?: Array<{ id?: string; name: string }>
   albumArtistCredits?: Array<{ id?: string; name: string }>
-  durationSec: number
+  durationSec: number | null
   albumName: string | null
   spotifyAlbumId: string | null
   artworkUrl: string | null

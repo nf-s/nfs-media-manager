@@ -60,13 +60,11 @@ app.openapi(
     },
   }),
   async (c) => {
-    const { platform, offset } = c.req.valid('query')
     return generateJsonResponse(
       c,
       await readPublicPlaylistPlacements(
         c.req.valid('param').itemId,
-        platform,
-        offset,
+        c.req.valid('query'),
       ),
       200,
     )
@@ -97,13 +95,12 @@ app.openapi(
     },
   }),
   async (c) => {
-    const { platform, offset, refresh } = c.req.valid('query')
+    const { refresh, ...query } = c.req.valid('query')
     return generateJsonResponse(
       c,
       await fetchPublicPlaylistPlacements(
         c.req.valid('param').itemId,
-        platform,
-        offset,
+        query,
         requireOwnerUser(c).id,
         refresh === 'true',
       ),

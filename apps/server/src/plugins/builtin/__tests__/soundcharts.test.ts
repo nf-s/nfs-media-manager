@@ -238,7 +238,7 @@ describe('Soundcharts catalogue', () => {
     })
     expect(request.mock.calls[0]?.[0]).toEqual(
       new URL(
-        `https://customer.api.soundcharts.com/api/v2.20/song/${recordingId}/playlist/current/spotify?currentOnly=1&type=curators_listeners&offset=40&limit=20`,
+        `https://customer.api.soundcharts.com/api/v2.20/song/${recordingId}/playlist/current/spotify?currentOnly=1&type=curators_listeners&offset=40&limit=20&sortBy=subscriberCount&sortOrder=desc`,
       ),
     )
     const applePlaylist = {
@@ -271,7 +271,7 @@ describe('Soundcharts catalogue', () => {
     })
     expect(apple.mock.calls[0]?.[0]).toEqual(
       new URL(
-        `https://customer.api.soundcharts.com/api/v2.20/song/${recordingId}/playlist/current/apple-music?currentOnly=1&type=all&countryCode=AU&offset=0&limit=20`,
+        `https://customer.api.soundcharts.com/api/v2.20/song/${recordingId}/playlist/current/apple-music?currentOnly=1&type=all&countryCode=AU&offset=0&limit=20&sortBy=subscriberCount&sortOrder=desc`,
       ),
     )
     const wrongMarket = respond({
@@ -317,6 +317,61 @@ describe('Soundcharts catalogue', () => {
         0,
       ),
     ).rejects.toThrow('incomplete')
+  })
+
+  it('keeps the selected ordering when reading the next Spotify placement page', async () => {
+    const request = vi
+      .fn<MediaPluginTestContext['request']>()
+      .mockResolvedValueOnce(
+        Response.json({
+          related: track,
+          items: [{ playlist, entryDate: date }],
+          page: { offset: 0, limit: 1, total: 2 },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          related: track,
+          items: [{ playlist, entryDate: '2026-12-04T00:00:00Z' }],
+          page: { offset: 1, limit: 1, total: 2 },
+        }),
+      )
+    const sort = {
+      sortBy: 'entryDate',
+      sortOrder: 'asc',
+    } satisfies NonNullable<Parameters<typeof fetchSoundchartsPlacements>[5]>
+    const first = await fetchSoundchartsPlacements(
+      request,
+      token,
+      recordingId,
+      'spotify',
+      0,
+      sort,
+    )
+    if (first.nextOffset === null)
+      throw new Error('Fixture placement page is missing a continuation')
+    const second = await fetchSoundchartsPlacements(
+      request,
+      token,
+      recordingId,
+      'spotify',
+      first.nextOffset,
+      sort,
+    )
+    expect(first.placements[0]?.enteredAt).toBe(new Date(date).toISOString())
+    expect(second.placements[0]?.enteredAt).toBe('2026-12-04T00:00:00.000Z')
+    expect(second.nextOffset).toBeNull()
+    expect(
+      request.mock.calls.map(([value]) => {
+        const url = new URL(String(value))
+        return ['type', 'sortBy', 'sortOrder', 'offset'].map((key) =>
+          url.searchParams.get(key),
+        )
+      }),
+    ).toEqual([
+      ['curators_listeners', 'entryDate', 'asc', '0'],
+      ['curators_listeners', 'entryDate', 'asc', '1'],
+    ])
   })
 
   it('keeps ordered repeats and unresolved entries and uses the snapshot count', async () => {

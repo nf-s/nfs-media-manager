@@ -9,10 +9,8 @@ import { ServerError } from '@/lib/error'
 import { createStableId } from '@/lib/media-utils'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
 import { catalogObservation, providerSecret, scrapeJob } from '@/schemas/db'
-import {
-  readSoundchartsSource,
-  resolvePlaylistIdentity,
-} from './soundcharts-playlists'
+import { resolvePlaylistIdentity } from './soundcharts-playlists'
+import { readPublicPlaylistOrigin } from './public-spotify-playlist-catalog'
 
 type Reader = Pick<typeof db, 'select'>
 const operation = 'playlist-listing-choice'
@@ -32,7 +30,7 @@ export async function publicPlaylistSource(
 ) {
   const identity = await resolvePlaylistIdentity(reader, address)
   const storedSource = identity
-    ? await readSoundchartsSource(reader, identity.id)
+    ? await readPublicPlaylistOrigin(reader, identity.id)
     : null
   if (!storedSource || !identity)
     throw new ServerError({
@@ -87,13 +85,15 @@ export async function playlistSources(
       keys.some((row) => row.provider === provider && row.key === key),
     )
     const unavailableReason =
-      provider !== 'soundcharts' && !source.spotifyId
-        ? 'No verified Spotify playlist ID.'
-        : !env.SCRAPING_ENABLED
-          ? 'Scraping is disabled.'
-          : !configured
-            ? 'Configure credentials in Providers.'
-            : null
+      provider === 'soundcharts' && !source.storedSource.providerPlaylistId
+        ? 'No Soundcharts listing for this playlist.'
+        : provider !== 'soundcharts' && !source.spotifyId
+          ? 'No verified Spotify playlist ID.'
+          : !env.SCRAPING_ENABLED
+            ? 'Scraping is disabled.'
+            : !configured
+              ? 'Configure credentials in Providers.'
+              : null
     return { provider, unavailableReason }
   })
 }

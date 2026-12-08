@@ -9,6 +9,7 @@ import { playlist } from '@/schemas/db'
 import { createTaskJob } from './jobs'
 import { storedImportTarget } from './spotify-playlists'
 import {
+  isPublicSpotifyImportSnapshot,
   latestSpotifyJobs,
   playlistSync,
   storedGroupKey,
@@ -21,12 +22,19 @@ export async function setPlaylistSyncSchedule(
   userId: string,
 ) {
   const [row] = await db
-    .select({ source: playlist.source, spotifyId: playlist.spotifyId })
+    .select({
+      source: playlist.source,
+      spotifyId: playlist.spotifyId,
+      snapshotId: playlist.snapshotId,
+    })
     .from(playlist)
     .where(eq(playlist.id, playlistId))
   if (!row)
     throw new ServerError({ statusCode: 404, message: 'Playlist not found' })
-  if (storedGroupKey(row) === null)
+  if (
+    storedGroupKey(row) === null ||
+    isPublicSpotifyImportSnapshot(row.snapshotId)
+  )
     throw new ServerError({
       statusCode: 422,
       message:

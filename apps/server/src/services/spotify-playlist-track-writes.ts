@@ -31,6 +31,7 @@ export async function writeSpotifyPlaylistTrackDetails(
     playlistId: string
     jobId: string
     recordedAt: string
+    publicImport?: boolean
   },
 ) {
   if (!batch.length) return
@@ -85,7 +86,10 @@ export async function writeSpotifyPlaylistTrackDetails(
   const bridged = new Set(
     batch.flatMap(({ spotifyTrackId }) => {
       const id = idForTrack(spotifyTrackId)
-      return preserved.has(id) || priorBilling.get(id)?.hasCoreEvidence
+      return preserved.has(id) ||
+        priorBilling.get(id)?.hasCoreEvidence ||
+        (source.publicImport &&
+          priorBilling.get(id)?.spotifyTrackId === spotifyTrackId)
         ? [id]
         : []
     }),
