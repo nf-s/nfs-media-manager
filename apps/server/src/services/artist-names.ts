@@ -44,25 +44,29 @@ export type ResolvedArtist = {
  * The artist to credit for each name, creating an artist for a new name. A
  * name merged into another artist resolves to that artist. An existing
  * artist of the same name is used even when its ID was made differently.
+ * With `create: false` nothing is written and a name without an artist is
+ * left out of the result.
  */
 export async function resolveArtistIds(
   tx: Transaction,
   names: string[],
+  { create = true }: { create?: boolean } = {},
 ): Promise<Map<string, ResolvedArtist>> {
   const input = [...new Set(names)].map((name) => ({
     name,
     id: createStableId('artist', name.toLowerCase()),
   }))
   if (!input.length) return new Map()
-  for (let start = 0; start < input.length; start += WRITE_BATCH)
-    await tx
-      .insert(artist)
-      .values(
-        input
-          .slice(start, start + WRITE_BATCH)
-          .map(({ id, name }) => ({ id, name, sortName: name })),
-      )
-      .onConflictDoNothing()
+  if (create)
+    for (let start = 0; start < input.length; start += WRITE_BATCH)
+      await tx
+        .insert(artist)
+        .values(
+          input
+            .slice(start, start + WRITE_BATCH)
+            .map(({ id, name }) => ({ id, name, sortName: name })),
+        )
+        .onConflictDoNothing()
   const rows = ResolvedRowsSchema.parse(
     (
       await tx.execute(sql`
@@ -166,13 +170,19 @@ export async function currentArtistId(reader: Reader, id: string) {
   return row?.id ?? id
 }
 
-/** The names merged into an artist, which the artist keeps. */
+/**
+ * The names merged into an artist, which the artist keeps: each spelling once,
+ * ignoring case, and none that only repeats the artist's own name.
+ */
 export async function listKeptArtistNames(reader: Reader, artistId: string) {
   return KeptNameRowsSchema.parse(
     (
       await reader.execute(sql`
-        select id, name from artist where merged_into_id = ${artistId}
-        order by lower(name), id`)
+        select distinct on (lower(kept.name)) kept.id, kept.name
+        from artist kept join artist target on target.id = kept.merged_into_id
+        where kept.merged_into_id = ${artistId}
+          and lower(kept.name) <> lower(target.name)
+        order by lower(kept.name), kept.id`)
     ).rows,
   )
 }

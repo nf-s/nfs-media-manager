@@ -15,6 +15,7 @@ import {
   lockLibraryTrackWrites,
   removeOrphanTracks,
 } from './album-library-tracks'
+import { resolveArtistIds, writeArtistCredits } from './artist-names'
 import {
   catalogReferenceValues,
   newCatalogMediaId,
@@ -335,6 +336,48 @@ function singleReference(
   return accepted?.length === 1 ? accepted[0] : undefined
 }
 
+/**
+ * Credit a new shadow whose whole artist text is the exact name of a library
+ * artist. Other names stay as text: Soundcharts gives no artist IDs.
+ */
+async function creditSoundchartsShadows(
+  tx: Transaction,
+  named: ReadonlyMap<string, string>,
+) {
+  if (!named.size) return
+  const library = await resolveArtistIds(tx, [...named.values()], {
+    create: false,
+  })
+  const ids = [...named].flatMap(([id, name]) => (library.has(name) ? id : []))
+  if (!ids.length) return
+  const { rows } = await tx.execute(sql`
+    select m.id from media_item m
+    where m.id = any(${sql.param(ids)}::text[]) and not m.in_library
+      and not exists (select from media_credit c where c.media_item_id = m.id and c.role = 'artist')`)
+  await writeArtistCredits(
+    tx,
+    z
+      .array(z.object({ id: z.string() }))
+      .parse(rows)
+      .flatMap(({ id }) => {
+        const name = named.get(id)
+        const resolved = name === undefined ? undefined : library.get(name)
+        return name && resolved
+          ? [
+              {
+                mediaItemId: id,
+                name,
+                role: 'artist',
+                billingOrder: 0,
+                artistId: resolved.artistId,
+                creditedAs: resolved.creditedAs,
+              },
+            ]
+          : []
+      }),
+  )
+}
+
 /** Resolve exact native IDs, then known Soundcharts IDs and corroborated ISRCs, without admitting tracks. */
 export async function observeSoundchartsRecordings(
   tx: Transaction,
@@ -384,6 +427,7 @@ export async function observeSoundchartsRecordings(
     spotifyTracks.map(({ id, spotifyId }) => [spotifyId, id]),
   )
   const newMedia = new Map<string, CatalogMedia>()
+  const shadowArtists = new Map<string, string>()
   const projectedRecordingIds = new Map<string, string>()
   const projectedNativeIds = new Map<string, string>()
   const references = new Map<
@@ -449,6 +493,7 @@ export async function observeSoundchartsRecordings(
       const media = nativeId && !blockedNative ? native : recording
       id = newCatalogMediaId(media, origin)
       newMedia.set(id, media)
+      if (entry.artist) shadowArtists.set(id, entry.artist)
     }
     if (!id) return null
     if (
@@ -485,6 +530,7 @@ export async function observeSoundchartsRecordings(
       .insert(providerReference)
       .values(refs.slice(start, start + recordingWriteBatchSize))
       .onConflictDoNothing()
+  await creditSoundchartsShadows(tx, shadowArtists)
   return linked.map((id, index) => {
     if (id) return id
     const nativeId = nativeMedia[index]?.externalId

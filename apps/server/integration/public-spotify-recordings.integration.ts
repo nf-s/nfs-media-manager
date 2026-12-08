@@ -237,3 +237,23 @@ it('resolves agreeing aliases and leaves a reserved address for a different edit
       .where(eq(schema.libraryTrack.spotifyTrackId, otherEdition)),
   ).toEqual([])
 })
+
+it('prefers the one track that plays an ID over tracks that only hold an inferred reference', async () => {
+  const spotifyId = nativeId()
+  const owner = await ownedTrack(spotifyId)
+  await reference(owner, spotifyId)
+  const inferred = await ownedTrack(null)
+  await reference(inferred, spotifyId, {
+    musicBrainzLocal: { method: 'isrc', decidedBy: 'only' },
+  })
+  expect(await observe([occurrence(1, spotifyId)])).toEqual([owner])
+
+  // A reference that was not inferred keeps the ID ambiguous.
+  const contested = nativeId()
+  await ownedTrack(contested)
+  await reference(await ownedTrack(null), contested, {
+    musicBrainzLocal: { method: 'name', decidedBy: 'only' },
+  })
+  await reference(await ownedTrack(null), contested)
+  expect(await observe([occurrence(1, contested)])).toEqual([null])
+})
