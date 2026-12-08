@@ -268,6 +268,20 @@ async function storedAlbumPresence(
   }
 }
 
+/** Of the Spotify track IDs, those the stored copy of the playlist holds. */
+async function storedSpotifyTrackIds(playlistId: string, ids: string[]) {
+  const rows = z.array(z.object({ spotify_track_id: z.string() })).parse(
+    (
+      await db.execute(sql`
+          select distinct lt.spotify_track_id
+          from (${storedSpotifyPlaylistEntries(playlistId)}) entry
+          join library_track lt on lt.media_item_id = entry.media_item_id
+          where lt.spotify_track_id = any(${sql.param(ids)}::text[])`)
+    ).rows,
+  )
+  return rows.map((row) => row.spotify_track_id)
+}
+
 /**
  * The album's Spotify track IDs in album order: its stored track list when
  * every track has a Spotify ID, otherwise read from Spotify.
@@ -368,8 +382,10 @@ async function presentTrackIds(
 type AppendedTracks = {
   /** The Spotify track IDs to append, in order. */
   ids: (request: SpotifyRequest, token: string) => Promise<string[]>
-  /** IDs the stored copy already holds; they are not sent. */
-  stored: ReadonlySet<string>
+  /** Of those IDs, the ones the stored copy already holds. */
+  held: (ids: string[]) => Promise<ReadonlySet<string>>
+  /** Whether the held tracks are left out rather than sent again. */
+  skipHeld: boolean
   /** The stored copy's length, for Spotify's item limit. */
   storedTotal: number
   /**
@@ -377,7 +393,11 @@ type AppendedTracks = {
    * previous request may have been lost after Spotify applied it.
    */
   retry: boolean
-  /** On a retry, the refusal when any of the tracks is on Spotify already. */
+  /**
+   * On a retry, the refusal when Spotify holds a track the stored copy did
+   * not: the earlier request may have added it. Held tracks were there
+   * before the request, so finding them says nothing about it.
+   */
   presentRefusal?: string
   /** Whether a retry's read of the playlist is kept as observations. */
   observe: boolean
@@ -397,7 +417,8 @@ export async function appendSpotifyPlaylistTracks(
     async (request) => {
       const token = await spotifyPlaylistChangeToken(options.userId, request)
       const ids = await tracks.ids(request, token)
-      let present = tracks.stored
+      const held = await tracks.held(ids)
+      let present: ReadonlySet<string> = tracks.skipHeld ? held : new Set()
       let total = tracks.storedTotal
       if (tracks.retry) {
         await context.activity('Checking tracks already in the playlist')
@@ -421,9 +442,14 @@ export async function appendSpotifyPlaylistTracks(
         if (!onSpotify) return null
         // A stale stored copy cannot establish how many occurrences existed
         // before the original request, so presence cannot confirm that write.
-        if (tracks.presentRefusal && ids.some((id) => onSpotify.has(id)))
+        if (
+          tracks.presentRefusal &&
+          ids.some((id) => onSpotify.has(id) && !held.has(id))
+        )
           throw refused(tracks.presentRefusal)
-        present = onSpotify
+        // Skipping leaves out whatever Spotify holds now. Adding again sends
+        // every track; the refusal above has ruled out an applied request.
+        if (tracks.skipHeld) present = onSpotify
         total = current.total
       }
       const batches = spotifyTrackAdditions(ids, present)
@@ -592,10 +618,7 @@ export async function runSpotifyPlaylistAddition(
     const options = OptionsSchema.parse(input)
     await context.assertActive()
     const positions = await albumPositions(options.albumId)
-    const presence =
-      options.duplicates === 'skip'
-        ? await storedAlbumPresence(options.playlistId, positions)
-        : null
+    const presence = await storedAlbumPresence(options.playlistId, positions)
     const [stored] = z.array(z.object({ total: z.number().int() })).parse(
       (
         await db.execute(sql`
@@ -618,7 +641,14 @@ export async function runSpotifyPlaylistAddition(
           )
         return albumTracks
       },
-      stored: presence?.spotifyIds ?? new Set(),
+      // Track IDs read from Spotify's album list are matched as well, for
+      // positions whose stored track has no Spotify ID.
+      held: async (ids) =>
+        new Set([
+          ...presence.spotifyIds,
+          ...(await storedSpotifyTrackIds(options.playlistId, ids)),
+        ]),
+      skipHeld: options.duplicates === 'skip',
       storedTotal: stored?.total ?? 0,
       retry: Boolean(options.retryOf),
       presentRefusal:

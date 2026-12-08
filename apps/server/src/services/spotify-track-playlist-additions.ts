@@ -158,7 +158,9 @@ export async function runSpotifyTrackPlaylistAddition(
       )
     const result = await appendSpotifyPlaylistTracks(context, options, {
       ids: async () => [options.spotifyTrackId],
-      stored: new Set(),
+      // A track is always appended again, so nothing counts as held.
+      held: async () => new Set(),
+      skipHeld: false,
       storedTotal: 0,
       retry: Boolean(options.retryOf),
       presentRefusal:

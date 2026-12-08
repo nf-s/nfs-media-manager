@@ -140,11 +140,11 @@ Choosing a playlist first checks the stored copy of that playlist, the one its p
 Each addition is a Spotify job in Jobs (one album into one playlist), and asking again while it is queued or running returns the same job. The job:
 
 1. Takes the album's Spotify track IDs from its stored track list when every track has one, otherwise reads the album's tracks from Spotify.
-2. With Skip duplicates, leaves out the tracks the stored copy holds. With Add again, sends every track.
+2. With Skip duplicates, leaves out the tracks the stored copy holds, including those matched by the Spotify IDs read in step 1. With Add again, sends every track.
 3. Appends the tracks to the end of the Spotify playlist in album order, at most 100 per request. A cancelled job stops between requests. It does not read the playlist and does not queue an import.
 4. Puts the same tracks at the end of the stored copy, which then becomes due for its regular import. A track with no library recording, as when the album's tracks were read from Spotify, appears there after that import.
 
-Retrying a failed job reads the playlist from Spotify first, in case Spotify applied a request whose answer was lost. With Skip duplicates the retry sends only the tracks Spotify lacks. With Add again it cannot tell which copies were there before, so when any of the tracks is on Spotify it stops and asks you to check the playlist. When the account can no longer read the playlist, the retry fails and the playlist stops being offered. An addition that would take the playlist past 10,000 items is refused before anything is added.
+Retrying a failed job reads the playlist from Spotify first, in case Spotify applied a request whose answer was lost. With Skip duplicates the retry sends only the tracks Spotify lacks. With Add again, tracks the stored copy already held are expected on Spotify. When Spotify holds one it did not, the earlier request may have added it, so the retry stops and asks you to check the playlist. When the account can no longer read the playlist, the retry fails and the playlist stops being offered. An addition that would take the playlist past 10,000 items is refused before anything is added.
 
 `GET /api/v1/playlists/:id/additions/check?albumId=...` returns `total`, `present` and up to five present tracks without contacting Spotify. `POST /api/v1/playlists/:id/additions` accepts `{ "albumId": "...", "duplicates": "skip" | "again" }`; `duplicates` defaults to `skip`.
 
