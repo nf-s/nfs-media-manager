@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util'
 import { findWorkspaceRootPath } from '@/lib/load-workspace-env'
 
 const usage =
-  'Usage: repair:public-listing-artists [--dry-run | --apply --record FILE] [--limit 1..5000] [--after CURSOR]\n' +
+  'Usage: repair:public-listing-artists [--musicbrainz | --album-links] [--dry-run | --apply --record FILE] [--limit 1..5000] [--after CURSOR]\n' +
   '       repair:public-listing-artists --undo FILE [--dry-run | --apply]\n'
 
 function inside(parent: string, path: string) {
@@ -38,6 +38,7 @@ async function undo(path: string, apply: boolean) {
     )
     const result = await undoPublicListingArtistRepair(db, record.entries, {
       apply,
+      albumLinks: record.albumLinks,
     })
     process.stdout.write(JSON.stringify(result, null, 2) + '\n')
   } finally {
@@ -45,7 +46,12 @@ async function undo(path: string, apply: boolean) {
   }
 }
 
-/** Joins the per-recording artists of public Spotify listings. Prints counts only. */
+/**
+ * Joins the per-recording artists of public Spotify listings; with
+ * `--musicbrainz` moves listing credits to the artists the local MusicBrainz
+ * copy names, and with `--album-links` links listing tracks to stored albums.
+ * Prints counts only.
+ */
 async function main(args: string[]) {
   let values
   try {
@@ -58,6 +64,8 @@ async function main(args: string[]) {
         undo: { type: 'string' },
         limit: { type: 'string' },
         after: { type: 'string' },
+        musicbrainz: { type: 'boolean' },
+        'album-links': { type: 'boolean' },
       },
     }).values
   } catch {
@@ -71,7 +79,9 @@ async function main(args: string[]) {
     !(values.apply && values['dry-run']) &&
     values.record === undefined &&
     values.limit === undefined &&
-    values.after === undefined
+    values.after === undefined &&
+    values.musicbrainz === undefined &&
+    values['album-links'] === undefined
   ) {
     await undo(values.undo, values.apply === true)
     return
@@ -80,6 +90,7 @@ async function main(args: string[]) {
     !values ||
     values.undo !== undefined ||
     (values.apply && values['dry-run']) ||
+    (values.musicbrainz && values['album-links']) ||
     !Number.isInteger(limit) ||
     limit < 1 ||
     limit > 5000 ||
@@ -95,30 +106,78 @@ async function main(args: string[]) {
     return
   }
   const { db } = await import('@/lib/db')
-  const { repairPublicListingArtists } =
-    await import('@/services/public-listing-artist-repair')
+  const {
+    linkPublicListingAlbums,
+    repairPublicListingArtists,
+    upgradePublicListingArtists,
+  } = await import('@/services/public-listing-artist-repair')
   const startedAt = new Date().toISOString()
   const entries: unknown[] = []
+  const albumLinks: unknown[] = []
+  const linking = values['album-links'] === true
+  // Written before each page commits, so every committed change is recorded.
+  const save = record
+    ? async () => {
+        const temporary = `${record}.partial`
+        await writeFile(
+          temporary,
+          JSON.stringify(
+            linking
+              ? { version: 1, startedAt, entries, albumLinks }
+              : { version: 1, startedAt, entries },
+            null,
+            2,
+          ) + '\n',
+        )
+        await rename(temporary, record)
+      }
+    : undefined
+  const options = {
+    apply: values.apply === true,
+    limit,
+    after: values.after ?? null,
+  }
   try {
-    const result = await repairPublicListingArtists(db, {
-      apply: values.apply === true,
-      limit,
-      after: values.after ?? null,
-      // Written before each page commits, so every committed move is recorded.
-      onApplied: record
-        ? async (page) => {
-            entries.push(...page)
-            const temporary = `${record}.partial`
-            await writeFile(
-              temporary,
-              JSON.stringify({ version: 1, startedAt, entries }, null, 2) +
-                '\n',
-            )
-            await rename(temporary, record)
-          }
-        : undefined,
-    })
-    process.stdout.write(JSON.stringify(result, null, 2) + '\n')
+    if (values.musicbrainz) {
+      const result = await upgradePublicListingArtists(db, {
+        ...options,
+        onApplied: save
+          ? async (page) => {
+              entries.push(...page)
+              await save()
+            }
+          : undefined,
+      })
+      process.stdout.write(JSON.stringify(result, null, 2) + '\n')
+      if (result.unavailable) {
+        process.stderr.write(
+          `The local MusicBrainz lookup was unavailable (${result.unavailable}). The pass stopped before the page at \`next\`.\n`,
+        )
+        process.exitCode = 1
+      }
+    } else if (linking) {
+      const result = await linkPublicListingAlbums(db, {
+        ...options,
+        onApplied: save
+          ? async (page) => {
+              albumLinks.push(...page)
+              await save()
+            }
+          : undefined,
+      })
+      process.stdout.write(JSON.stringify(result, null, 2) + '\n')
+    } else {
+      const result = await repairPublicListingArtists(db, {
+        ...options,
+        onApplied: save
+          ? async (page) => {
+              entries.push(...page)
+              await save()
+            }
+          : undefined,
+      })
+      process.stdout.write(JSON.stringify(result, null, 2) + '\n')
+    }
   } finally {
     await db.$client.end()
   }

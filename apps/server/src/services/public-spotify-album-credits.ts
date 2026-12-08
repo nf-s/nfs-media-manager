@@ -9,6 +9,7 @@ import {
   type MusicBrainzLocalAlbumCreditEntry,
   type MusicBrainzLocalAlbumCreditLookupResult,
   type MusicBrainzLocalAlbumCreditMethod,
+  type MusicBrainzLocalLookupUnavailableReason,
 } from '@repo/schemas/musicbrainz-local'
 import { artistNameKey } from '@/lib/lastfm-album-matching'
 import type { SpotifyListingEntry } from '@/plugins/builtin/public-spotify'
@@ -119,6 +120,87 @@ async function withinDeadline<T>(answer: Promise<T>, timeoutMs: number) {
   }
 }
 
+/** What the lookup said about one asked Spotify track. */
+export type ListingEntryOutcome =
+  | 'paired'
+  | 'unpaired'
+  | 'ambiguous'
+  | 'album-unmatched'
+  | 'album-conflict'
+
+/** Every answer of a lookup, by Spotify track ID, and why the asking ended early, if it did. */
+export type ListingAlbumAnswers = {
+  credits: Map<string, ListingTrackCredit>
+  outcomes: Map<string, ListingEntryOutcome>
+  unavailable: MusicBrainzLocalLookupUnavailableReason | null
+}
+
+/**
+ * Asks the local MusicBrainz copy who is credited on the listed tracks, by
+ * their Spotify albums, waiting up to `timeoutMs` in all. An unavailable or
+ * late answer ends the asking; tracks it would have answered get nothing.
+ */
+export async function lookUpListingAlbumAnswers(
+  entries: readonly SpotifyListingEntry[],
+  lookup: ListingAlbumCreditLookup = lookupMusicBrainzLocalAlbumCredits,
+  { timeoutMs: allowedMs = LISTING_ALBUM_CREDIT_TIMEOUT_MS } = {},
+): Promise<ListingAlbumAnswers> {
+  const answers: ListingAlbumAnswers = {
+    credits: new Map(),
+    outcomes: new Map(),
+    unavailable: null,
+  }
+  const deadline = performance.now() + allowedMs
+  for (const albums of lookupChunks(listingAlbums(entries))) {
+    const timeoutMs = Math.floor(deadline - performance.now())
+    if (timeoutMs < MUSICBRAINZ_LOCAL_LOOKUP_MIN_TIMEOUT_MS) {
+      answers.unavailable = 'timeout'
+      break
+    }
+    const request = MusicBrainzLocalAlbumCreditLookupRequestSchema.safeParse({
+      albums,
+      timeoutMs,
+    })
+    if (!request.success) continue
+    const answer = await withinDeadline(
+      lookup(request.data.albums, { timeoutMs }),
+      timeoutMs,
+    )
+    if (answer?.status !== 'ok') {
+      answers.unavailable = answer?.reason ?? 'timeout'
+      break
+    }
+    for (const album of answer.albums) {
+      const { release } = album
+      if (album.outcome !== 'matched' || !release) {
+        const asked = request.data.albums.find(
+          ({ spotifyAlbumId }) => spotifyAlbumId === album.spotifyAlbumId,
+        )
+        for (const { key } of asked?.entries ?? [])
+          answers.outcomes.set(
+            key,
+            album.outcome === 'conflict' ? 'album-conflict' : 'album-unmatched',
+          )
+        continue
+      }
+      for (const entry of album.entries)
+        if (entry.outcome === 'paired' && entry.track && entry.method) {
+          answers.credits.set(entry.key, {
+            exportName: answer.exportName,
+            spotifyAlbumId: album.spotifyAlbumId,
+            releaseMbid: release.mbid,
+            trackMbid: entry.track.mbid,
+            method: entry.method,
+            artists: entry.track.artistCredit.artists,
+          })
+          answers.outcomes.set(entry.key, 'paired')
+        } else if (entry.outcome !== 'paired')
+          answers.outcomes.set(entry.key, entry.outcome)
+    }
+  }
+  return answers
+}
+
 /**
  * Asks the local MusicBrainz copy who is credited on the page's tracks, by
  * their Spotify albums. Call it before the page's transaction: it waits up to
@@ -129,37 +211,7 @@ export async function lookUpListingAlbumCredits(
   entries: readonly SpotifyListingEntry[],
   lookup: ListingAlbumCreditLookup = lookupMusicBrainzLocalAlbumCredits,
 ): Promise<ListingAlbumCredits> {
-  const credits = new Map<string, ListingTrackCredit>()
-  const deadline = performance.now() + LISTING_ALBUM_CREDIT_TIMEOUT_MS
-  for (const albums of lookupChunks(listingAlbums(entries))) {
-    const timeoutMs = Math.floor(deadline - performance.now())
-    if (timeoutMs < MUSICBRAINZ_LOCAL_LOOKUP_MIN_TIMEOUT_MS) break
-    const request = MusicBrainzLocalAlbumCreditLookupRequestSchema.safeParse({
-      albums,
-      timeoutMs,
-    })
-    if (!request.success) continue
-    const answer = await withinDeadline(
-      lookup(request.data.albums, { timeoutMs }),
-      timeoutMs,
-    )
-    if (answer?.status !== 'ok') break
-    for (const album of answer.albums) {
-      const { release } = album
-      if (album.outcome !== 'matched' || !release) continue
-      for (const entry of album.entries)
-        if (entry.outcome === 'paired' && entry.track && entry.method)
-          credits.set(entry.key, {
-            exportName: answer.exportName,
-            spotifyAlbumId: album.spotifyAlbumId,
-            releaseMbid: release.mbid,
-            trackMbid: entry.track.mbid,
-            method: entry.method,
-            artists: entry.track.artistCredit.artists,
-          })
-    }
-  }
-  return credits
+  return (await lookUpListingAlbumAnswers(entries, lookup)).credits
 }
 
 /**

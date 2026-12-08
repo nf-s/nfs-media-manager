@@ -118,31 +118,90 @@ function listingShadow(entry: SpotifyListingEntry, origin: CatalogOrigin) {
 }
 
 /**
+ * The album rows, in the library or outside it, that hold each Spotify album
+ * ID by reference or address: how many, and the first of them.
+ */
+export async function spotifyAlbumClaims(
+  tx: Pick<Transaction, 'execute'>,
+  spotifyAlbumIds: readonly (string | null | undefined)[],
+) {
+  const albumIds = [
+    ...new Set(
+      spotifyAlbumIds.flatMap((id) => SpotifyIdSchema.safeParse(id).data ?? []),
+    ),
+  ]
+  if (!albumIds.length) return new Map<string, { id: string; albums: number }>()
+  const { rows } = await tx.execute(sql`
+    select r.spotify_id as "spotifyAlbumId", min(r.album_id) as id,
+      count(distinct r.album_id)::int as albums
+    from (${spotifyAlbumReleaseIds()}) r join media_item album on album.id = r.album_id
+    where r.spotify_id = any(${sql.param(albumIds)}::text[])
+      and album.metadata->>'legacyHidden' is distinct from 'true'
+    group by r.spotify_id`)
+  return new Map(
+    z
+      .array(
+        z.object({
+          spotifyAlbumId: z.string(),
+          id: z.string(),
+          albums: z.number().int(),
+        }),
+      )
+      .parse(rows)
+      .map(({ spotifyAlbumId, ...claim }) => [spotifyAlbumId, claim]),
+  )
+}
+
+/**
  * The album row, in the library or outside it, that holds each Spotify album
  * ID by reference or address. An ID that more than one album holds has none.
  */
 async function listingAlbumOwners(tx: Transaction, shadows: Shadow[]) {
-  const albumIds = [
-    ...new Set(
-      shadows.flatMap(
-        ({ media }) =>
-          SpotifyIdSchema.safeParse(media.spotifyAlbumId).data ?? [],
-      ),
-    ),
-  ]
-  if (!albumIds.length) return new Map<string, string>()
-  const { rows } = await tx.execute(sql`
-    select r.spotify_id as "spotifyAlbumId", min(r.album_id) as id
-    from (${spotifyAlbumReleaseIds()}) r join media_item album on album.id = r.album_id
-    where r.spotify_id = any(${sql.param(albumIds)}::text[])
-      and album.metadata->>'legacyHidden' is distinct from 'true'
-    group by r.spotify_id having count(distinct r.album_id) = 1`)
-  return new Map(
-    z
-      .array(z.object({ spotifyAlbumId: z.string(), id: z.string() }))
-      .parse(rows)
-      .map(({ spotifyAlbumId, id }) => [spotifyAlbumId, id]),
+  const claims = await spotifyAlbumClaims(
+    tx,
+    shadows.map(({ media }) => media.spotifyAlbumId),
   )
+  return new Map(
+    [...claims].flatMap(
+      ([spotifyAlbumId, { id, albums }]): [string, string][] =>
+        albums === 1 ? [[spotifyAlbumId, id]] : [],
+    ),
+  )
+}
+
+/** The listed names of a recording, with the MusicBrainz artist each one aligns with. */
+export function listingArtistCredits(
+  recording: {
+    id: string
+    spotifyTrackId: string | null | undefined
+    spotifyAlbumId: string | null | undefined
+  },
+  listed: readonly { name: string; position: number }[],
+  albumCredits: ListingAlbumCredits,
+): ListingArtistCredit[] {
+  const answer = recording.spotifyTrackId
+    ? albumCredits.get(recording.spotifyTrackId)
+    : undefined
+  const track =
+    answer && answer.spotifyAlbumId === recording.spotifyAlbumId
+      ? answer
+      : undefined
+  const aligned = track
+    ? alignListingArtists(
+        listed.map(({ name }) => name),
+        track.artists,
+      )
+    : []
+  return listed.map(({ name, position }, index) => {
+    const artist = aligned[index]
+    return {
+      recordingId: recording.id,
+      name,
+      position,
+      spotifyAlbumId: recording.spotifyAlbumId ?? null,
+      ...(track && artist ? { musicBrainz: { track, artist } } : {}),
+    }
+  })
 }
 
 /** The listed names of a shadow, with the MusicBrainz artist each one aligns with. */
@@ -150,24 +209,15 @@ function shadowCredits(
   { id, media, artists }: Shadow,
   albumCredits: ListingAlbumCredits,
 ): ListingArtistCredit[] {
-  const answer = media.externalId
-    ? albumCredits.get(media.externalId)
-    : undefined
-  const track =
-    answer && answer.spotifyAlbumId === media.spotifyAlbumId
-      ? answer
-      : undefined
-  const aligned = track ? alignListingArtists(artists, track.artists) : []
-  return artists.map((name, position) => {
-    const artist = aligned[position]
-    return {
-      recordingId: id,
-      name,
-      position,
-      spotifyAlbumId: media.spotifyAlbumId ?? null,
-      ...(track && artist ? { musicBrainz: { track, artist } } : {}),
-    }
-  })
+  return listingArtistCredits(
+    {
+      id,
+      spotifyTrackId: media.externalId,
+      spotifyAlbumId: media.spotifyAlbumId,
+    },
+    artists.map((name, position) => ({ name, position })),
+    albumCredits,
+  )
 }
 
 async function insertShadows(
@@ -306,12 +356,12 @@ export async function writeListingArtists(
 }
 
 /** A listed name, with the MusicBrainz artist it aligns with on its paired track. */
-type ListingArtistCredit = ListingCredit & {
+export type ListingArtistCredit = ListingCredit & {
   musicBrainz?: { track: ListingTrackCredit; artist: ListingCreditedArtist }
 }
 
 /** How a MusicBrainz artist chose the credited artist row. */
-type MusicBrainzChoice = {
+export type MusicBrainzChoice = {
   artistId: string
   chosenBy: 'existing-artist-identity' | 'new-artist-identity'
   spotifyArtistId: string | null
@@ -324,7 +374,7 @@ type MusicBrainzChoice = {
  * Spotify artist ID, or of its MBID. Nothing is merged and no artist joins the
  * library. A name left out is credited by name.
  */
-async function chooseMusicBrainzArtists(
+export async function chooseMusicBrainzArtists(
   tx: Transaction,
   credits: readonly ListingArtistCredit[],
   library: ReadonlyMap<string, unknown>,
@@ -417,7 +467,7 @@ async function chooseMusicBrainzArtists(
 }
 
 /** The evidence of a credit MusicBrainz chose, shown with the artist's and the track's discoveries. */
-function musicBrainzCreditOccurrence(
+export function musicBrainzCreditOccurrence(
   credit: ListingArtistCredit,
   choice: MusicBrainzChoice,
   origin: CatalogOrigin,
