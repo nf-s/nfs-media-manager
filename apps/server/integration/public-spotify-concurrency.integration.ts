@@ -416,16 +416,21 @@ it('keeps library admission and direct Spotify append available during a 10,000-
     latestPublicPlaylistSnapshot(playlistId),
   )
   expect(snapshot.rows).toEqual([{ version: jobId, total }])
-  const published = await fixture.execute(sql`
-    select entries.position, track.spotify_track_id, response.ordinal
-    from (${publicPlaylistEntries(playlistId, sql`${jobId}`)}) entries
-    left join library_track track on track.media_item_id = entries.media_item_id
-    join catalog_observation observation on observation.job_id = ${jobId}
-      and observation.target_kind = 'playlist-entry' and observation.position = entries.position
-    join provider_response response on response.id = observation.response_id
-      and response.job_id = ${jobId} and response.provider = ${provider} and response.body_state = 'captured'
-    order by entries.position
-  `)
+  // The pool's five-second limit is for the foreground writes above. This
+  // check joins all 10,000 entries to their responses and gets its own limit.
+  const published = await fixture.transaction(async (tx) => {
+    await tx.execute(sql`set local statement_timeout = '60s'`)
+    return tx.execute(sql`
+      select entries.position, track.spotify_track_id, response.ordinal
+      from (${publicPlaylistEntries(playlistId, sql`${jobId}`)}) entries
+      left join library_track track on track.media_item_id = entries.media_item_id
+      join catalog_observation observation on observation.job_id = ${jobId}
+        and observation.target_kind = 'playlist-entry' and observation.position = entries.position
+      join provider_response response on response.id = observation.response_id
+        and response.job_id = ${jobId} and response.provider = ${provider} and response.body_state = 'captured'
+      order by entries.position
+    `)
+  })
   expect(published.rows).toEqual(
     Array.from({ length: total }, (_, index) => ({
       position: index + 1,
