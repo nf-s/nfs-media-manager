@@ -1,9 +1,6 @@
 'use client'
 
-import type {
-  LibraryPlaylistDuplicates,
-  LibraryPlaylistEntryCheck,
-} from '@repo/schemas/library-playlists'
+import type { LibraryPlaylistDuplicates } from '@repo/schemas/library-playlists'
 import { Button, type ButtonFeedback } from '@repo/ui/components/ui/button'
 import {
   allPresent,
@@ -11,6 +8,7 @@ import {
   duplicatesLine,
   duplicatesMore,
   singleTitle,
+  type DuplicatesCheck,
   type PlaylistSubject,
 } from '@/utils/library-playlists'
 
@@ -32,7 +30,7 @@ export function PickerDuplicatesStep({
   headingId: string
   subject: PlaylistSubject
   playlistName: string
-  check: LibraryPlaylistEntryCheck | null
+  check: DuplicatesCheck | null
   feedback: (
     duplicates: LibraryPlaylistDuplicates,
   ) => ButtonFeedback | undefined

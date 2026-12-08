@@ -18,6 +18,7 @@ import { latestSpotifyJobs, refused } from './spotify-playlist-state'
 import {
   appendSpotifyPlaylistTracks,
   appendStoredPlaylistTracks,
+  storedSpotifyOccurrences,
   prepareSpotifyPlaylistWrite,
 } from './spotify-playlist-additions'
 
@@ -158,13 +159,19 @@ export async function runSpotifyTrackPlaylistAddition(
       )
     const result = await appendSpotifyPlaylistTracks(context, options, {
       ids: async () => [options.spotifyTrackId],
-      // A track is always appended again, so nothing counts as held.
-      held: async () => new Set(),
+      // A track is always appended again. Its stored copies tell a retry
+      // whether Spotify holds one more.
+      held: (ids) =>
+        storedSpotifyOccurrences(
+          options.playlistId,
+          ids,
+          new Map([[options.trackId, options.spotifyTrackId]]),
+        ),
       skipHeld: false,
       storedTotal: 0,
       retry: Boolean(options.retryOf),
       presentRefusal:
-        'This track is on Spotify’s playlist. The previous addition could not be confirmed. Check the playlist before adding another copy.',
+        'Spotify’s playlist holds more copies of this track than the stored playlist. The previous addition could not be confirmed. Check the playlist before adding another copy.',
       observe: false,
     })
     if (!result || !(await context.isActive())) return { outcome: 'stopped' }

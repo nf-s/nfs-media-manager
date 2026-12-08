@@ -19,7 +19,7 @@ import {
   PlaylistBrowseQuerySchema,
   PlaylistDetailQuerySchema,
   PlaylistDetailSchema,
-  PlaylistEntryCheckSchema,
+  PlaylistAlbumCheckSchema,
   PlaylistRemovalSchema,
   PlaylistSummarySchema,
   PlaylistSyncSettingsSchema,
@@ -451,7 +451,7 @@ const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
             'How many of the album’s tracks the stored copy of the playlist holds; no Spotify requests',
           content: {
             'application/json': {
-              schema: createResponseSchema(PlaylistEntryCheckSchema),
+              schema: createResponseSchema(PlaylistAlbumCheckSchema),
             },
           },
         },

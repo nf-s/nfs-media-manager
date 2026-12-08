@@ -24,9 +24,9 @@ import {
   PlaylistAlbumAdditionSchema,
   PlaylistAlbumAdditionsSchema,
   PlaylistBrowsePageSchema,
-  PlaylistEntryCheckSchema,
+  PlaylistAlbumCheckSchema,
   type PlaylistDuplicates,
-  type PlaylistEntryCheck,
+  type PlaylistAlbumCheck,
   type PlaylistSummary,
   type SpotifyPlaylistJob,
 } from '@repo/schemas/tracks'
@@ -75,7 +75,7 @@ type SpotifyPlaylistActions = {
 /** An album choice whose tracks the stored playlist already holds. */
 type DuplicatesReview = {
   playlist: SpotifyDestination
-  check: PlaylistEntryCheck
+  check: PlaylistAlbumCheck
   busy: boolean
   feedback: (duplicates: PlaylistDuplicates) => ButtonFeedback | undefined
   onAdd: (duplicates: PlaylistDuplicates) => void
@@ -388,7 +388,7 @@ export function useAddToPlaylist(
   })
   const [review, setReview] = useState<{
     playlist: SpotifyDestination
-    check: PlaylistEntryCheck
+    check: PlaylistAlbumCheck
     onQueued?: (addition: Addition) => void
   } | null>(null)
   // The stored copy says which of the album's tracks are there already.
@@ -397,7 +397,7 @@ export function useAddToPlaylist(
       fetchApiData(
         apiBaseUrl,
         `/api/v1/playlists/${encodeURIComponent(playlistId)}/additions/check?${new URLSearchParams({ albumId: id })}`,
-        PlaylistEntryCheckSchema,
+        PlaylistAlbumCheckSchema,
       ),
   })
   const add = useMutation({
@@ -810,11 +810,11 @@ function PlaylistPicker({
 }
 
 /** The album's tracks as the duplicates step names them. */
-export function albumTracksSubject(check: PlaylistEntryCheck): PlaylistSubject {
+export function albumTracksSubject(check: PlaylistAlbumCheck): PlaylistSubject {
   return {
     library: 'tracks',
     selection: { ids: check.sample.map((item) => item.id) },
-    count: check.total,
+    count: check.total ?? check.present,
     title: check.total === 1 ? (check.sample[0]?.title ?? null) : null,
   }
 }

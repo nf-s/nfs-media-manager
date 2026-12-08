@@ -3324,32 +3324,60 @@ describe('Spotify playlist imports', () => {
     },
   )
 
-  it('does not report a pre-existing occurrence as a successful repeat on retry', async () => {
+  it('counts copies on a track retry: adds when Spotify has no extra copy, refuses when it has', async () => {
     await importAll({
       playlists: [chosen(OWNED, 'Morning')],
       likedSongs: false,
     })
     const morning = await playlistId('Morning')
+    const OPENING = spotifyId('opening')
+    const copies = () =>
+      entryIds(entries[OWNED] ?? []).filter((id) => id === OPENING).length
+    const before = copies()
+    // The Spotify stand-in adds only tracks it knows.
+    albumTrack(OPENING, 'Opening', 1)
     const item = (await listTracks(trackQuery())).items.find(
       (item) => item.title === 'Opening',
     )
     if (!item) throw new Error('Expected imported fixture track')
+    // Spotify refuses the request without applying it: the copies it holds
+    // match the stored playlist, so the retry adds one.
     additionFailure = () => ({ status: 500, applied: false })
-    const queued = await queueSpotifyTrackPlaylistAddition(
+    const refused = await queueSpotifyTrackPlaylistAddition(
       item.id,
       { playlistId: morning },
       USER_ID,
     )
     await processQueuedJobs()
-    expect(await getJob(queued.job.jobId)).toMatchObject({ status: 'failed' })
+    expect(await getJob(refused.job.jobId)).toMatchObject({ status: 'failed' })
+    additionFailure = () => ({ status: 201, applied: true })
     request.mockClear()
-    const retry = await retryJob(queued.job.jobId, USER_ID, false)
+    const added = await retryJob(refused.job.jobId, USER_ID, false)
+    await processQueuedJobs()
+    expect(addedUris()).toEqual([[`spotify:track:${OPENING}`]])
+    expect(await getJob(added.id)).toMatchObject({ status: 'succeeded' })
+    expect(copies()).toBe(before + 1)
+
+    // Spotify applies the request but its answer is lost: it holds one copy
+    // more than the stored playlist, so the retry stops.
+    additionFailure = () => ({ status: 500, applied: true })
+    const lost = await queueSpotifyTrackPlaylistAddition(
+      item.id,
+      { playlistId: morning },
+      USER_ID,
+    )
+    await processQueuedJobs()
+    expect(await getJob(lost.job.jobId)).toMatchObject({ status: 'failed' })
+    additionFailure = () => ({ status: 201, applied: true })
+    request.mockClear()
+    const retry = await retryJob(lost.job.jobId, USER_ID, false)
     await processQueuedJobs()
     expect(addedUris()).toEqual([])
     expect(await getJob(retry.id)).toMatchObject({
       status: 'failed',
       errorMessage: expect.stringContaining('another copy'),
     })
+    expect(copies()).toBe(before + 2)
   })
 
   it('adds an album-derived Last.fm Spotify identity without searching Spotify', async () => {
@@ -3720,6 +3748,135 @@ describe('Spotify playlist imports', () => {
     await processQueuedJobs()
     expect(requestedPaths()).toContain(`/v1/albums/${ADDED_ALBUM}/tracks`)
     expect(addedUris()).toEqual([[`spotify:track:${NEW_ONE}`]])
+  })
+
+  it('matches a held recording without a Spotify ID to the album read by title', async () => {
+    await importAll({
+      playlists: [chosen(OWNED, 'Morning')],
+      likedSongs: false,
+    })
+    const morning = await playlistId('Morning')
+    const HELD = spotifyId('heldsong')
+    const NEW_ONE = spotifyId('newone')
+    albumTracks[ADDED_ALBUM] = [
+      albumTrack(HELD, 'Held Song', 1),
+      albumTrack(NEW_ONE, 'New One', 2),
+    ]
+    // Neither the stored track list nor its recordings have Spotify IDs.
+    await addAlbum('partial-album', 'Partial Album', {
+      spotifyAlbumId: ADDED_ALBUM,
+      tracks: ['Held Song', 'New One'],
+    })
+    const recordings = await databaseClient
+      .select({ spotifyTrackId: schema.libraryTrack.spotifyTrackId })
+      .from(schema.track)
+      .innerJoin(
+        schema.libraryTrack,
+        eq(schema.libraryTrack.mediaItemId, schema.track.trackMediaItemId),
+      )
+      .where(eq(schema.track.albumMediaItemId, 'partial-album'))
+    expect(recordings).toEqual([
+      { spotifyTrackId: null },
+      { spotifyTrackId: null },
+    ])
+    const first = await queueSpotifyPlaylistAddition(
+      morning,
+      { albumId: 'partial-album', duplicates: 'skip' },
+      USER_ID,
+    )
+    await processQueuedJobs()
+    // The album's recordings stand for the tracks read from Spotify, so the
+    // stored copy shows them.
+    const job = await getJob(first.job.jobId)
+    expect(job).toMatchObject({ status: 'succeeded', options: { added: 2 } })
+    expect(job?.logs.map((log) => log.message).join(' ')).not.toContain(
+      'not in the library',
+    )
+    expect(
+      await checkSpotifyPlaylistAlbum(morning, { albumId: 'partial-album' }),
+    ).toMatchObject({ total: 2, present: 2 })
+
+    // Skip duplicates then sends nothing.
+    request.mockClear()
+    await queueSpotifyPlaylistAddition(
+      morning,
+      { albumId: 'partial-album', duplicates: 'skip' },
+      USER_ID,
+    )
+    await processQueuedJobs()
+    expect(requestedPaths()).toEqual([`/v1/albums/${ADDED_ALBUM}/tracks`])
+    expect(addedUris()).toEqual([])
+  })
+
+  it('checks the recordings linked to an album without a stored track list', async () => {
+    await importAll({
+      playlists: [chosen(OWNED, 'Morning')],
+      likedSongs: false,
+    })
+    const morning = await playlistId('Morning')
+    const SINGLE = spotifyId('album')
+    const NEW_ONE = spotifyId('newone')
+    albumTracks[SINGLE] = [
+      albumTrack(spotifyId('opening'), 'Opening', 1),
+      albumTrack(NEW_ONE, 'New One', 2),
+    ]
+    // The imported Opening recording names this Spotify album.
+    await addAlbum('opening-single', 'Opening single', {
+      spotifyAlbumId: SINGLE,
+    })
+    request.mockClear()
+    expect(
+      await checkSpotifyPlaylistAlbum(morning, { albumId: 'opening-single' }),
+    ).toEqual({
+      total: null,
+      present: 1,
+      sample: [expect.objectContaining({ title: 'Opening' })],
+    })
+    expect(request).not.toHaveBeenCalled()
+    await queueSpotifyPlaylistAddition(
+      morning,
+      { albumId: 'opening-single', duplicates: 'skip' },
+      USER_ID,
+    )
+    await processQueuedJobs()
+    expect(addedUris()).toEqual([[`spotify:track:${NEW_ONE}`]])
+  })
+
+  it('refuses a retried Add again of held tracks when Spotify holds an extra copy', async () => {
+    await importAll({
+      playlists: [chosen(OWNED, 'Morning')],
+      likedSongs: false,
+    })
+    const morning = await playlistId('Morning')
+    const OPENING = spotifyId('opening')
+    const copies = () =>
+      entryIds(entries[OWNED] ?? []).filter((id) => id === OPENING).length
+    albumTrack(OPENING, 'Opening', 1)
+    await addAlbum('held-album', 'Held Album', {
+      spotifyAlbumId: ADDED_ALBUM,
+      tracks: ['Opening'],
+      trackIds: [OPENING],
+    })
+    const before = copies()
+    // Spotify applies the request but its answer is lost.
+    additionFailure = () => ({ status: 500, applied: true })
+    const queued = await queueSpotifyPlaylistAddition(
+      morning,
+      { albumId: 'held-album', duplicates: 'again' },
+      USER_ID,
+    )
+    await processQueuedJobs()
+    expect(await getJob(queued.job.jobId)).toMatchObject({ status: 'failed' })
+    additionFailure = () => ({ status: 201, applied: true })
+    request.mockClear()
+    const retry = await retryJob(queued.job.jobId, USER_ID, false)
+    await processQueuedJobs()
+    expect(addedUris()).toEqual([])
+    expect(await getJob(retry.id)).toMatchObject({
+      status: 'failed',
+      errorMessage: expect.stringContaining('before adding them again'),
+    })
+    expect(copies()).toBe(before + 1)
   })
 
   it('retries Add again when only tracks held before the request are on Spotify', async () => {

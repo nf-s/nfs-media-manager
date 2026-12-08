@@ -135,18 +135,18 @@ Spotify tracks with the same release ID can establish a group even when they wer
 
 The account must allow playlist changes. An account connected without them keeps importing and listing; connecting again with playlist changes requested adds them and keeps the access already granted.
 
-Choosing a playlist first checks the stored copy of that playlist, the one its page shows, for the album's tracks. Nothing is read from Spotify. When none is there, the addition is queued at once. Otherwise the picker names the playlist and says how many are there, such as "2 of 12 tracks are already in this playlist.", with the first five as evidence, then **Cancel**, **Add again** and, when only some are there, **Skip duplicates**. A track matches when the stored copy holds its recording or its Spotify track.
+Choosing a playlist first checks the stored copy of that playlist, the one its page shows, for the album's tracks. Nothing is read from Spotify. When none is there, the addition is queued at once. Otherwise the picker names the playlist and says how many are there, such as "2 of 12 tracks are already in this playlist.", with the first five as evidence, then **Cancel**, **Add again** and, when only some are there, **Skip duplicates**. A track matches when the stored copy holds its recording or its Spotify track. When the album's track list is not stored, the library's recordings linked to the album are checked instead and the line gives only the count found, such as "2 tracks are already in this playlist.", with **Skip duplicates** always offered.
 
 Each addition is a Spotify job in Jobs (one album into one playlist), and asking again while it is queued or running returns the same job. The job:
 
 1. Takes the album's Spotify track IDs from its stored track list when every track has one, otherwise reads the album's tracks from Spotify.
-2. With Skip duplicates, leaves out the tracks the stored copy holds, including those matched by the Spotify IDs read in step 1. With Add again, sends every track.
+2. With Skip duplicates, leaves out the tracks the stored copy holds. A stored recording with no Spotify ID is matched to the album's Spotify list by title: a title that occurs once, or one at the same place in a track list of the same length. With Add again, sends every track.
 3. Appends the tracks to the end of the Spotify playlist in album order, at most 100 per request. A cancelled job stops between requests. It does not read the playlist and does not queue an import.
 4. Puts the same tracks at the end of the stored copy, which then becomes due for its regular import. A track with no library recording, as when the album's tracks were read from Spotify, appears there after that import.
 
-Retrying a failed job reads the playlist from Spotify first, in case Spotify applied a request whose answer was lost. With Skip duplicates the retry sends only the tracks Spotify lacks. With Add again, tracks the stored copy already held are expected on Spotify. When Spotify holds one it did not, the earlier request may have added it, so the retry stops and asks you to check the playlist. When the account can no longer read the playlist, the retry fails and the playlist stops being offered. An addition that would take the playlist past 10,000 items is refused before anything is added.
+Retrying a failed job reads the playlist from Spotify first, in case Spotify applied a request whose answer was lost. With Skip duplicates the retry sends only the tracks Spotify lacks. With Add again, the retry compares how many times Spotify and the stored copy hold each track. When Spotify holds one more often, the earlier request may have added it, so the retry stops and asks you to check the playlist. The stored copy leaves out entries Spotify cannot play and changes made in Spotify since the last import, so these also stop a retry until the playlist is imported. When the account can no longer read the playlist, the retry fails and the playlist stops being offered. An addition that would take the playlist past 10,000 items is refused before anything is added.
 
-`GET /api/v1/playlists/:id/additions/check?albumId=...` returns `total`, `present` and up to five present tracks without contacting Spotify. `POST /api/v1/playlists/:id/additions` accepts `{ "albumId": "...", "duplicates": "skip" | "again" }`; `duplicates` defaults to `skip`.
+`GET /api/v1/playlists/:id/additions/check?albumId=...` returns `total`, `present` and up to five present tracks without contacting Spotify; `total` is null when the album's track list is not stored. `POST /api/v1/playlists/:id/additions` accepts `{ "albumId": "...", "duplicates": "skip" | "again" }`; `duplicates` defaults to `skip`.
 
 ## Adding a track to a playlist
 
@@ -156,7 +156,7 @@ The track needs the same Spotify identity used for playback, supplied by an impo
 
 Each addition queues one job per track and playlist. Repeating the request while that job is active returns the same job. A new job appends the recording directly to the end of the Spotify playlist. It skips the playlist download and does not queue an import. A later, separate addition can append the same recording again. Retrying a failed job checks membership first in case Spotify received the previous request but its response was lost.
 
-If a retry finds the song on Spotify, it cannot tell whether it was there before the original request. The job stops and asks you to check the playlist before adding another copy. If the song is absent, the retry appends it.
+A retry compares how many copies of the song Spotify and the stored copy hold. When Spotify holds more, the original request may have reached it, so the job stops and asks you to check the playlist before adding another copy. Otherwise the retry appends it.
 
 The stored playlist shows the added track at the end. The next regular import reconciles the order and any other changes made on Spotify. Addition status identifies the retained track. `POST /api/v1/tracks/:id/playlist-additions` accepts `{ "playlistId": "..." }`. `GET` at the same path reads the latest addition jobs without contacting Spotify.
 

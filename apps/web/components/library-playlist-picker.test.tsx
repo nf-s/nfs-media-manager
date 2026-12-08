@@ -209,7 +209,7 @@ test('duplicates: some present offers Skip duplicates; all present and one item 
 
 test('an album for a Spotify playlist names its tracks in the duplicates step', () => {
   const render = (check: {
-    total: number
+    total: number | null
     present: number
     sample: typeof sample
   }) =>
@@ -242,6 +242,20 @@ test('an album for a Spotify playlist names its tracks in the duplicates step', 
   const single = render({ total: 1, present: 1, sample: sample.slice(0, 1) })
   assert.match(single, /<b>“Harbour Lights” is already in this playlist.<\/b>/)
   assert.deepEqual(buttons(single), ['Cancel', 'Add again'])
+
+  // Without a stored track list the album's length is unknown, so only the
+  // tracks found are counted and Skip duplicates stays.
+  const unknown = render({
+    total: null,
+    present: 2,
+    sample: sample.slice(0, 2),
+  })
+  assert.match(unknown, /<b>2 tracks are already in this playlist.<\/b>/)
+  assert.deepEqual(buttons(unknown), ['Cancel', 'Add again', 'Skip duplicates'])
+  const found = render({ total: null, present: 1, sample: sample.slice(0, 1) })
+  assert.match(found, /<b>1 track is already in this playlist.<\/b>/)
+  assert.match(found, /<li[^>]*>Harbour Lights · Mira Kestrel<\/li>/)
+  assert.deepEqual(buttons(found), ['Cancel', 'Add again', 'Skip duplicates'])
 })
 
 test('the bar button is Add to playlist with a chevron, opening a dialog', () => {

@@ -11,6 +11,7 @@ import {
   type BrowseFilter,
 } from '@repo/schemas/browse'
 import { subscriptionBrowseFieldsFor } from '@repo/schemas/subscriptions'
+import type { PlaylistAlbumCheck } from '@repo/schemas/tracks'
 import {
   CreateLibraryPlaylistSchema,
   libraryBrowseParams,
@@ -217,12 +218,22 @@ export function createButtonLabel(subject: PlaylistSubject) {
     : 'Create and add'
 }
 
+/**
+ * A playlist check: a selection's, or an album's, whose total is null when
+ * its track list is not stored.
+ */
+export type DuplicatesCheck = LibraryPlaylistEntryCheck | PlaylistAlbumCheck
+
 /** Whether every selected item is already in the playlist. */
 export function allPresent(
   subject: PlaylistSubject,
-  check: LibraryPlaylistEntryCheck | null,
+  check: DuplicatesCheck | null,
 ) {
-  return singleTitle(subject) !== null || !check || check.present >= check.total
+  return (
+    singleTitle(subject) !== null ||
+    !check ||
+    (check.total !== null && check.present >= check.total)
+  )
 }
 
 /**
@@ -231,10 +242,12 @@ export function allPresent(
  */
 export function duplicatesLine(
   subject: PlaylistSubject,
-  check: LibraryPlaylistEntryCheck | null,
+  check: DuplicatesCheck | null,
 ) {
   const title = singleTitle(subject)
   if (title !== null) return `${quote(title)} is already in this playlist.`
+  if (check && check.total === null)
+    return `${libraryItemCount(subject.library, check.present)} ${check.present === 1 ? 'is' : 'are'} already in this playlist.`
   const total = check?.total ?? subject.count
   if (allPresent(subject, check))
     return `All ${libraryItemCount(subject.library, total)} are already in this playlist.`
@@ -250,7 +263,7 @@ export function duplicateEvidence(item: {
 }
 
 /** "+1 more" for present items beyond the five shown. */
-export function duplicatesMore(check: LibraryPlaylistEntryCheck) {
+export function duplicatesMore(check: DuplicatesCheck) {
   const rest = check.present - check.sample.length
   return rest > 0 ? `+${formatCount(rest)} more` : null
 }

@@ -868,6 +868,14 @@ export const PlaylistEntryCheckSchema = z.object({
     .max(5),
 })
 export type PlaylistEntryCheck = z.infer<typeof PlaylistEntryCheckSchema>
+/**
+ * The check of an album against a Spotify playlist. `total` is null when the
+ * album's track list is not stored, so its length is unknown.
+ */
+export const PlaylistAlbumCheckSchema = PlaylistEntryCheckSchema.extend({
+  total: z.number().int().nonnegative().nullable(),
+})
+export type PlaylistAlbumCheck = z.infer<typeof PlaylistAlbumCheckSchema>
 
 export const PlaylistAlbumAdditionInputSchema = z
   .object({

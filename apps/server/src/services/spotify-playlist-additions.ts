@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm'
+import { eq, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { getJobProgress } from '@repo/schemas/job'
 import {
@@ -7,12 +7,12 @@ import {
   PlaylistAlbumAdditionsQuerySchema,
   PlaylistAlbumAdditionsSchema,
   PlaylistDuplicatesSchema,
-  PlaylistEntryCheckSchema,
+  PlaylistAlbumCheckSchema,
   SPOTIFY_PLAYLIST_ADD_ALBUM_TASK,
   SPOTIFY_PLAYLIST_ITEM_LIMIT,
   SPOTIFY_PLAYLIST_PAGE_SIZE,
   type PlaylistAlbumAddition,
-  type PlaylistEntryCheck,
+  type PlaylistAlbumCheck,
 } from '@repo/schemas/tracks'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
@@ -188,21 +188,43 @@ type AlbumPosition = {
   recordingSpotifyId: string | null
 }
 
-/** The album's stored track list in album order, with each recording. */
-async function albumPositions(albumId: string): Promise<AlbumPosition[]> {
-  const rows = AlbumPositionRowsSchema.parse(
+const creatorColumn = (mediaItemId: SQL) => sql`
+  (select string_agg(a.name, ', ' order by c.billing_order, a.name)
+    from media_credit c join artist a on a.id = c.artist_id
+    where c.media_item_id = ${mediaItemId} and c.role = 'artist') as creator`
+
+/**
+ * The album's stored track list in album order, with each recording. When no
+ * list is stored, the library recordings linked to the album stand in for it:
+ * `listed` is false and their number says nothing of the album's length.
+ */
+async function albumPositions(
+  albumId: string,
+  spotifyAlbumId: string,
+): Promise<{ positions: AlbumPosition[]; listed: boolean }> {
+  const listed = AlbumPositionRowsSchema.parse(
     (
       await db.execute(sql`
         select t.track_media_item_id as id, t.title, t.external_id, lt.spotify_track_id,
-          (select string_agg(a.name, ', ' order by c.billing_order, a.name)
-            from media_credit c join artist a on a.id = c.artist_id
-            where c.media_item_id = t.track_media_item_id and c.role = 'artist') as creator
+          ${creatorColumn(sql`t.track_media_item_id`)}
         from track t join library_track lt on lt.media_item_id = t.track_media_item_id
         where t.album_media_item_id = ${albumId}
         order by t.position`)
     ).rows,
   )
-  return rows.map((row) => {
+  const rows = listed.length
+    ? listed
+    : AlbumPositionRowsSchema.parse(
+        (
+          await db.execute(sql`
+            select lt.media_item_id as id, mi.title, null as external_id, lt.spotify_track_id,
+              ${creatorColumn(sql`lt.media_item_id`)}
+            from library_track lt join media_item mi on mi.id = lt.media_item_id
+            where lt.album_media_item_id = ${albumId} or lt.spotify_album_id = ${spotifyAlbumId}
+            order by mi.title, lt.media_item_id`)
+        ).rows,
+      )
+  const positions = rows.map((row) => {
     const recordingSpotifyId =
       SpotifyIdSchema.safeParse(row.spotify_track_id).data ?? null
     return {
@@ -214,13 +236,13 @@ async function albumPositions(albumId: string): Promise<AlbumPosition[]> {
       recordingSpotifyId,
     }
   })
+  return { positions, listed: listed.length > 0 }
 }
 
 /**
- * What the stored copy of the playlist holds of the album: the positions
- * whose recording or Spotify track is in it, and every Spotify track ID of
- * those. The copy is what the playlist detail shows; nothing is read from
- * Spotify.
+ * The album's positions whose recording or Spotify track the stored copy of
+ * the playlist holds. The copy is what the playlist detail shows; nothing is
+ * read from Spotify.
  */
 async function storedAlbumPresence(
   playlistId: string,
@@ -257,45 +279,100 @@ async function storedAlbumPresence(
       (position.spotifyTrackId !== null &&
         heldSpotify.has(position.spotifyTrackId)),
   )
-  return {
-    positions: new Set(held.map((position) => position.id)),
-    spotifyIds: new Set([
-      ...heldSpotify,
-      ...held.flatMap((position) =>
-        position.spotifyTrackId ? [position.spotifyTrackId] : [],
-      ),
-    ]),
-  }
-}
-
-/** Of the Spotify track IDs, those the stored copy of the playlist holds. */
-async function storedSpotifyTrackIds(playlistId: string, ids: string[]) {
-  const rows = z.array(z.object({ spotify_track_id: z.string() })).parse(
-    (
-      await db.execute(sql`
-          select distinct lt.spotify_track_id
-          from (${storedSpotifyPlaylistEntries(playlistId)}) entry
-          join library_track lt on lt.media_item_id = entry.media_item_id
-          where lt.spotify_track_id = any(${sql.param(ids)}::text[])`)
-    ).rows,
-  )
-  return rows.map((row) => row.spotify_track_id)
+  return new Set(held.map((position) => position.id))
 }
 
 /**
- * The album's Spotify track IDs in album order: its stored track list when
- * every track has a Spotify ID, otherwise read from Spotify.
+ * How many times the stored copy of the playlist holds each Spotify track:
+ * an entry counts for its recording's Spotify ID, or for the ID `recordings`
+ * gives its recording.
  */
-async function albumTrackIds(
+export async function storedSpotifyOccurrences(
+  playlistId: string,
+  ids: string[],
+  recordings: ReadonlyMap<string, string>,
+) {
+  const rows = z
+    .array(
+      z.object({
+        media_item_id: z.string(),
+        spotify_track_id: z.string().nullable(),
+        occurrences: z.number().int(),
+      }),
+    )
+    .parse(
+      (
+        await db.execute(sql`
+          select entry.media_item_id, lt.spotify_track_id, count(*)::int as occurrences
+          from (${storedSpotifyPlaylistEntries(playlistId)}) entry
+          left join library_track lt on lt.media_item_id = entry.media_item_id
+          where lt.spotify_track_id = any(${sql.param(ids)}::text[])
+            or entry.media_item_id = any(${sql.param([...recordings.keys()])}::text[])
+          group by entry.media_item_id, lt.spotify_track_id`)
+      ).rows,
+    )
+  const wanted = new Set(ids)
+  const counts = new Map<string, number>()
+  for (const row of rows) {
+    const id =
+      row.spotify_track_id && wanted.has(row.spotify_track_id)
+        ? row.spotify_track_id
+        : recordings.get(row.media_item_id)
+    if (id) counts.set(id, (counts.get(id) ?? 0) + row.occurrences)
+  }
+  return counts
+}
+
+type AlbumTrack = { id: string | null; name: string }
+
+const titleKey = (title: string) =>
+  title.trim().replace(/\s+/g, ' ').toLowerCase()
+
+/**
+ * The Spotify track each recording stands for: its position's stored ID,
+ * else the track of Spotify's album list with the same title, taken when the
+ * title is unique or sits at the same place in a list of the same length.
+ */
+function albumRecordings(
+  positions: AlbumPosition[],
+  listed: boolean,
+  read: AlbumTrack[],
+) {
+  const recordings = new Map<string, string>()
+  for (const [index, position] of positions.entries()) {
+    const key = titleKey(position.title)
+    const same = read.filter((track) => titleKey(track.name) === key)
+    const aligned = read[index]
+    const id =
+      position.spotifyTrackId ??
+      (same.length === 1
+        ? same[0]?.id
+        : listed &&
+            read.length === positions.length &&
+            aligned &&
+            titleKey(aligned.name) === key
+          ? aligned.id
+          : null)
+    if (id) recordings.set(position.id, id)
+  }
+  return recordings
+}
+
+/**
+ * The album's tracks in album order: its stored track list when it has one
+ * and every track has a Spotify ID, otherwise read from Spotify.
+ */
+async function albumTracks(
   request: SpotifyRequest,
   token: string,
   options: Options,
-  positions: AlbumPosition[],
-) {
-  const ids = positions.flatMap((position) =>
+  album: { positions: AlbumPosition[]; listed: boolean },
+): Promise<{ ids: string[]; read: AlbumTrack[] }> {
+  const ids = album.positions.flatMap((position) =>
     position.spotifyTrackId ? [position.spotifyTrackId] : [],
   )
-  if (positions.length && ids.length === positions.length) return ids
+  if (album.listed && ids.length === album.positions.length)
+    return { ids, read: [] }
   const tracks: z.infer<typeof SpotifyTracksPageSchema>['items'] = []
   let offset = 0
   for (;;) {
@@ -323,18 +400,21 @@ async function albumTrackIds(
     offset += page.items.length
     if (page.next === null || !page.items.length || offset >= page.total) break
   }
-  return tracks
+  const read = tracks
     .sort(
       (a, b) =>
         a.disc_number - b.disc_number || a.track_number - b.track_number,
     )
-    .flatMap((item) => (item.id ? [item.id] : []))
+    .map((item) => ({ id: item.id, name: item.name }))
+  return { ids: read.flatMap((item) => (item.id ? [item.id] : [])), read }
 }
 
 /**
  * The tracks Spotify's playlist holds, read for a retry: the stored copy when
  * its snapshot is Spotify's current one, otherwise the playlist itself, so a
- * retry after a partial addition sees the tracks already added.
+ * retry after a partial addition sees the tracks already added. `counts` is
+ * how often the playlist holds each track; it is null when the stored copy
+ * was read, since then Spotify holds nothing the copy does not.
  */
 async function presentTrackIds(
   context: TaskJobContext,
@@ -357,7 +437,10 @@ async function presentTrackIds(
             where pi.playlist_id = ${options.playlistId}`)
       ).rows,
     )
-    return new Set(rows.map((row) => row.spotify_track_id))
+    return {
+      ids: new Set(rows.map((row) => row.spotify_track_id)),
+      counts: null,
+    }
   }
   const fetched = await readSpotifyTrackEntries(
     context,
@@ -374,16 +457,27 @@ async function presentTrackIds(
           snapshot: current.snapshotId,
         }),
       )
-  return fetched
-    ? new Set(fetched.entries.map((entry) => entry.spotifyTrackId))
-    : null
+  if (!fetched) return null
+  // `entries` lists each track once; the pages keep every occurrence.
+  const counts = new Map<string, number>()
+  for (const page of fetched.pages)
+    for (const entry of page.entries)
+      if (entry.track)
+        counts.set(
+          entry.track.spotifyTrackId,
+          (counts.get(entry.track.spotifyTrackId) ?? 0) + 1,
+        )
+  return {
+    ids: new Set(fetched.entries.map((entry) => entry.spotifyTrackId)),
+    counts,
+  }
 }
 
 type AppendedTracks = {
   /** The Spotify track IDs to append, in order. */
   ids: (request: SpotifyRequest, token: string) => Promise<string[]>
-  /** Of those IDs, the ones the stored copy already holds. */
-  held: (ids: string[]) => Promise<ReadonlySet<string>>
+  /** Of those IDs, how many times the stored copy already holds each. */
+  held: (ids: string[]) => Promise<ReadonlyMap<string, number>>
   /** Whether the held tracks are left out rather than sent again. */
   skipHeld: boolean
   /** The stored copy's length, for Spotify's item limit. */
@@ -394,9 +488,9 @@ type AppendedTracks = {
    */
   retry: boolean
   /**
-   * On a retry, the refusal when Spotify holds a track the stored copy did
-   * not: the earlier request may have added it. Held tracks were there
-   * before the request, so finding them says nothing about it.
+   * On a retry, the refusal when Spotify holds a track more times than the
+   * stored copy did: the earlier request may have added it. Copies the
+   * stored copy holds were there before the request, so they say nothing.
    */
   presentRefusal?: string
   /** Whether a retry's read of the playlist is kept as observations. */
@@ -418,7 +512,9 @@ export async function appendSpotifyPlaylistTracks(
       const token = await spotifyPlaylistChangeToken(options.userId, request)
       const ids = await tracks.ids(request, token)
       const held = await tracks.held(ids)
-      let present: ReadonlySet<string> = tracks.skipHeld ? held : new Set()
+      let present: ReadonlySet<string> = new Set(
+        tracks.skipHeld ? held.keys() : [],
+      )
       let total = tracks.storedTotal
       if (tracks.retry) {
         await context.activity('Checking tracks already in the playlist')
@@ -440,17 +536,20 @@ export async function appendSpotifyPlaylistTracks(
           tracks.observe,
         )
         if (!onSpotify) return null
-        // A stale stored copy cannot establish how many occurrences existed
-        // before the original request, so presence cannot confirm that write.
+        // An applied request leaves one more copy on Spotify than the stored
+        // copy holds. The copy can also lag behind Spotify (entries it cannot
+        // play, changes made in Spotify); such a difference refuses as well,
+        // which is the safe side.
+        const { counts } = onSpotify
         if (
           tracks.presentRefusal &&
-          ids.some((id) => onSpotify.has(id) && !held.has(id))
+          counts &&
+          ids.some((id) => (counts.get(id) ?? 0) > (held.get(id) ?? 0))
         )
           throw refused(tracks.presentRefusal)
         // Skipping leaves out whatever Spotify holds now. Adding again sends
-        // every track. When every track was held, presence cannot show an
-        // applied repeat, so such a retry may add the album once more.
-        if (tracks.skipHeld) present = onSpotify
+        // every track.
+        if (tracks.skipHeld) present = onSpotify.ids
         total = current.total
       }
       const batches = spotifyTrackAdditions(ids, present)
@@ -578,6 +677,7 @@ export async function appendStoredPlaylistTracks(
 async function storedRecordings(
   addedIds: string[],
   positions: AlbumPosition[],
+  recordings: ReadonlyMap<string, string>,
 ) {
   if (!addedIds.length) return new Map<string, string>()
   const rows = z
@@ -591,18 +691,21 @@ async function storedRecordings(
           where spotify_track_id = any(${sql.param(addedIds)}::text[])`)
       ).rows,
     )
-  const recordings = new Map(
+  const stored = new Map(
     rows.map((row) => [row.spotify_track_id, row.media_item_id]),
   )
-  // An album position's recording without its own Spotify ID stands for it.
-  for (const position of positions)
+  // An album recording without its own Spotify ID stands for the track it
+  // was matched to.
+  for (const position of positions) {
+    const spotifyTrackId = recordings.get(position.id)
     if (
-      position.spotifyTrackId &&
+      spotifyTrackId &&
       !position.recordingSpotifyId &&
-      !recordings.has(position.spotifyTrackId)
+      !stored.has(spotifyTrackId)
     )
-      recordings.set(position.spotifyTrackId, position.id)
-  return recordings
+      stored.set(spotifyTrackId, position.id)
+  }
+  return stored
 }
 
 /**
@@ -618,8 +721,9 @@ export async function runSpotifyPlaylistAddition(
   try {
     const options = OptionsSchema.parse(input)
     await context.assertActive()
-    const positions = await albumPositions(options.albumId)
-    const presence = await storedAlbumPresence(options.playlistId, positions)
+    const album = await albumPositions(options.albumId, options.spotifyAlbumId)
+    const { positions } = album
+    let recordings = albumRecordings(positions, album.listed, [])
     const [stored] = z.array(z.object({ total: z.number().int() })).parse(
       (
         await db.execute(sql`
@@ -630,38 +734,35 @@ export async function runSpotifyPlaylistAddition(
     const result = await appendSpotifyPlaylistTracks(context, options, {
       ids: async (request, token) => {
         await context.activity('Reading the album’s tracks')
-        const albumTracks = await albumTrackIds(
-          request,
-          token,
-          options,
-          positions,
-        )
-        if (!albumTracks.length)
+        const tracks = await albumTracks(request, token, options, album)
+        if (!tracks.ids.length)
           throw refused(
             'Spotify lists no tracks for the album. Nothing was added.',
           )
-        return albumTracks
+        // Recordings without a stored Spotify ID are matched to Spotify's
+        // album list by title, so the stored copy's entries for them count.
+        recordings = albumRecordings(positions, album.listed, tracks.read)
+        return tracks.ids
       },
-      // Track IDs read from Spotify's album list are matched as well, for
-      // positions whose stored track has no Spotify ID.
-      held: async (ids) =>
-        new Set([
-          ...presence.spotifyIds,
-          ...(await storedSpotifyTrackIds(options.playlistId, ids)),
-        ]),
+      held: (ids) =>
+        storedSpotifyOccurrences(options.playlistId, ids, recordings),
       skipHeld: options.duplicates === 'skip',
       storedTotal: stored?.total ?? 0,
       retry: Boolean(options.retryOf),
       presentRefusal:
         options.duplicates === 'again'
-          ? 'Tracks of this album are on Spotify’s playlist. The previous addition could not be confirmed. Check the playlist before adding them again.'
+          ? 'Spotify’s playlist holds more copies of this album’s tracks than the stored playlist. The previous addition could not be confirmed. Check the playlist before adding them again.'
           : undefined,
       observe: true,
     })
     if (!result || !(await context.isActive())) return { outcome: 'stopped' }
-    const recordings = await storedRecordings(result.addedIds, positions)
+    const library = await storedRecordings(
+      result.addedIds,
+      positions,
+      recordings,
+    )
     const appended = result.addedIds.flatMap((spotifyTrackId, index) => {
-      const mediaItemId = recordings.get(spotifyTrackId)
+      const mediaItemId = library.get(spotifyTrackId)
       return mediaItemId
         ? [
             {
@@ -710,11 +811,13 @@ export async function runSpotifyPlaylistAddition(
 /**
  * How many of the album's tracks the stored copy of the playlist holds, with
  * the first five as evidence. Reads only the library; nothing from Spotify.
+ * Without a stored track list the total is unknown: the recordings linked to
+ * the album are checked instead.
  */
 export async function checkSpotifyPlaylistAlbum(
   playlistId: string,
   input: z.infer<typeof PlaylistAlbumAdditionsQuerySchema>,
-): Promise<PlaylistEntryCheck> {
+): Promise<PlaylistAlbumCheck> {
   const { albumId } = PlaylistAlbumAdditionsQuerySchema.parse(input)
   const [target] = await db
     .select({ source: playlist.source })
@@ -724,14 +827,15 @@ export async function checkSpotifyPlaylistAlbum(
     throw new ServerError({ statusCode: 404, message: 'Playlist not found' })
   if (target.source !== 'spotify')
     throw refused('Only imported Spotify playlists accept albums.')
-  await albumSpotifyReference(albumId)
-  const positions = await albumPositions(albumId)
-  const presence = await storedAlbumPresence(playlistId, positions)
-  const present = positions.filter((position) =>
-    presence.positions.has(position.id),
+  const reference = await albumSpotifyReference(albumId)
+  const { positions, listed } = await albumPositions(
+    albumId,
+    reference.spotifyId,
   )
-  return PlaylistEntryCheckSchema.parse({
-    total: positions.length,
+  const held = await storedAlbumPresence(playlistId, positions)
+  const present = positions.filter((position) => held.has(position.id))
+  return PlaylistAlbumCheckSchema.parse({
+    total: listed ? positions.length : null,
     present: present.length,
     sample: present
       .slice(0, 5)
