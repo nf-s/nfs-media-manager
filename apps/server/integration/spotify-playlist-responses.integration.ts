@@ -78,6 +78,7 @@ import {
   getJob,
   processQueuedJobById,
   processQueuedJobs,
+  retryJob,
 } from '@/services/jobs'
 import {
   getJobProviderResponse,
@@ -487,7 +488,7 @@ describe('Spotify playlist job responses', () => {
   })
 })
 
-it('records ISRCs from an album addition’s playlist reread against the returned Spotify IDs', async () => {
+it('records ISRCs from a retried album addition’s playlist reread against the returned Spotify IDs', async () => {
   const albumId = 'fixture-addition-album'
   const spotifyAlbumId = 'additionalbum'.padEnd(22, '0')
   const playlistId = 'different-fixture-playlist'
@@ -498,8 +499,16 @@ it('records ISRCs from an album addition’s playlist reread against the returne
   const trackIsrc = 'QZFX22800041'
   const unrelatedIsrc = 'QZFX22800042'
   const savedRequest = request.getMockImplementation()
+  let posts = 0
   request.mockImplementation(async (input, init) => {
     const { pathname } = new URL(String(input))
+    // The first addition request fails, so the retry rereads the playlist.
+    if (
+      pathname === `/v1/playlists/${spotifyPlaylistId}/items` &&
+      init?.method === 'POST' &&
+      ++posts === 1
+    )
+      return Response.json({ error: 'unavailable' }, { status: 500 })
     if (pathname === `/v1/albums/${spotifyAlbumId}/tracks`)
       return Response.json({
         items: [
@@ -582,11 +591,18 @@ it('records ISRCs from an album addition’s playlist reread against the returne
       mediaItemId: albumId,
       spotifyUrl: `https://open.spotify.com/album/${spotifyAlbumId}`,
     })
-    const queued = await queueSpotifyPlaylistAddition(
+    const first = await queueSpotifyPlaylistAddition(
       playlistId,
       { albumId },
       USER_ID,
     )
+    await processQueuedJobs()
+    // A new addition reads nothing from the playlist.
+    expect(await getJob(first.job.jobId)).toMatchObject({ status: 'failed' })
+    // The failed request halts Spotify; resume it before retrying.
+    await databaseClient.delete(schema.providerRequestState)
+    const retry = await retryJob(first.job.jobId, USER_ID, false)
+    const queued = { job: { jobId: retry.id } }
     await processQueuedJobs()
     expect(await getJob(queued.job.jobId)).toMatchObject({
       status: 'succeeded',
