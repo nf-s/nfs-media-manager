@@ -448,7 +448,8 @@ export async function appendSpotifyPlaylistTracks(
         )
           throw refused(tracks.presentRefusal)
         // Skipping leaves out whatever Spotify holds now. Adding again sends
-        // every track; the refusal above has ruled out an applied request.
+        // every track. When every track was held, presence cannot show an
+        // applied repeat, so such a retry may add the album once more.
         if (tracks.skipHeld) present = onSpotify
         total = current.total
       }
