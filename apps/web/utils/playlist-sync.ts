@@ -111,3 +111,48 @@ export function playlistImportRequest(
   const parsed = SpotifyPlaylistImportInputSchema.safeParse(request)
   return parsed.success ? parsed.data : null
 }
+
+/**
+ * The import of a playlist read through its selected public source. Before
+ * the first import it reuses a complete listing under a day old; Sync now
+ * reads the playlist again first.
+ */
+export function publicPlaylistImportRequest(
+  playlist: Pick<PlaylistSummary, 'id' | 'source'>,
+) {
+  return playlist.source === 'spotify'
+    ? { playlistId: playlist.id, refresh: true }
+    : { playlistId: playlist.id }
+}
+
+/**
+ * Synced through its selected public source: a public import, or a public
+ * Spotify playlist never imported. An account import never is, however the
+ * playlist was opened.
+ */
+export function publicPlaylistSyncable(
+  playlist: Pick<PlaylistSummary, 'source' | 'spotifyUrl' | 'sync'>,
+) {
+  return (
+    !playlist.sync.syncable &&
+    (playlist.sync.publicImport ||
+      (playlist.source === null &&
+        spotifyPlaylistId(playlist.spotifyUrl) !== null))
+  )
+}
+
+/** Where a playlist's sync request goes, decided by its summary alone. */
+export function playlistSyncRequest(
+  playlist: Pick<
+    PlaylistSummary,
+    'id' | 'name' | 'source' | 'spotifyUrl' | 'sync'
+  >,
+) {
+  if (publicPlaylistSyncable(playlist))
+    return {
+      path: '/api/v1/spotify/public-playlists/import',
+      body: publicPlaylistImportRequest(playlist),
+    }
+  const body = playlistImportRequest(playlist)
+  return body ? { path: '/api/v1/spotify/playlists/import', body } : null
+}

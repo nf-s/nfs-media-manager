@@ -253,5 +253,21 @@ it('searches only the selected provider and registers only an explicitly opened 
     {},
   )
   expect(blocked.status).toBe(422)
+  const importPath = '/spotify/public-playlists/import'
+  expect(
+    (
+      await request(importPath, {
+        playlistId: opened.playlistId,
+        refresh: 'yes',
+      })
+    ).status,
+  ).toBe(422)
+  // Sync now's fresh read stops at the same visibility check as any read.
+  const refreshed = await request(importPath, {
+    playlistId: opened.playlistId,
+    refresh: true,
+  })
+  expect(refreshed.status).toBe(422)
+  expect(await refreshed.text()).toContain('private')
   expect(searched).toHaveLength(2)
 })

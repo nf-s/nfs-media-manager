@@ -123,7 +123,7 @@ Where supported, **Check credentials** makes a small real request. Saving creden
 
 Configure Soundcharts in Providers for **Appears in**. To load a public Spotify playlist with its Spotify track IDs, enter the corresponding API key under **Social Fetch** or **Groundsocial**. Enable scraping and set a request budget for each service. Confirm that your use is permitted by the applicable platform and provider terms before enabling reads. Groundsocial’s connection test uses one request.
 
-**Source** defaults to Social Fetch. Choose a different service in the playlist header to save that choice for this playlist. Only the selected service receives listing requests. A saved Soundcharts listing may have fewer playable tracks because playback depends on existing matches. Refresh requests another listing and may use additional credits.
+**Source** defaults to Social Fetch. Choose a different service in the playlist's **Sources** tab to save that choice for this playlist. Only the selected service receives listing requests. A saved Soundcharts listing may have fewer playable tracks because playback depends on existing matches. Refresh requests another listing and may use additional credits.
 
 Use **Playlists → Find public playlists** to search by name. Choose Social Fetch or Groundsocial and submit the search. Each search uses one credit from that service. Open a result to see its tracks and use **Import playlist** to retain it in the library.
 

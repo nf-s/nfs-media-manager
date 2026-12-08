@@ -547,6 +547,10 @@ test('opens the exact public snapshot and retains the track through inspector an
   await expect(inspector.getByText(/3 artists/)).toBeVisible()
   await inspector.getByRole('tab', { name: 'Sources' }).click()
   await expect(
+    inspector.getByRole('heading', { name: 'Sync', exact: true }),
+  ).toBeVisible()
+  await inspector.locator('details.ds-source summary').first().click()
+  await expect(
     inspector.getByRole('link', { name: 'Open response' }),
   ).toHaveCount(2)
   await expect(
@@ -650,6 +654,10 @@ test('keeps the last complete snapshot visible across a failed refresh and retri
   )
   await page.goto(`/playlists/public/${playlistId}?seedTrackId=${seedId}`)
   const table = page.getByRole('table', { name: 'Tracks', exact: true })
+  const sources = page.getByRole('tab', { name: 'Sources' })
+  const failure = page.getByText('Could not refresh playlist snapshot.', {
+    exact: false,
+  })
   try {
     await expect(table).toBeVisible()
     await expect(
@@ -659,17 +667,19 @@ test('keeps the last complete snapshot visible across a failed refresh and retri
     releaseFailure()
   }
   await expect(
-    page.getByText('Could not refresh playlist snapshot.', { exact: false }),
-  ).toBeVisible()
+    page.getByText('Checking Soundcharts for playlist snapshot…'),
+  ).toHaveCount(0)
+  // The failure and its Retry are with the source, under Sources.
+  await expect(failure).toHaveCount(0)
   await expect(table.getByText('Fixture Unresolved Recording')).toBeVisible()
+  await sources.click()
+  await expect(failure).toBeVisible()
   expect(updates).toEqual(['automatic'])
   expect(reads).toBe(1)
 
   await page.reload()
-  await expect(
-    page.getByText('Could not refresh playlist snapshot.', { exact: false }),
-  ).toBeVisible()
-  await expect(table.getByText('Fixture Unresolved Recording')).toBeVisible()
+  await sources.click()
+  await expect(failure).toBeVisible()
   expect(updates).toEqual(['automatic'])
   await page.getByRole('button', { name: 'Retry', exact: true }).click()
   await expect(page.getByText(/Updated 2026-11-29/)).toBeVisible()
@@ -1007,14 +1017,26 @@ test('uses an exact public occurrence while its source loads, and ignores late p
     await expect(
       page.getByText('Coverage is available after all tracks load.'),
     ).toBeVisible()
-    await page.getByRole('tab', { name: 'Overview' }).click()
+    const overview = page.getByRole('tab', { name: 'Overview' })
+    const sources = page.getByRole('tab', { name: 'Sources' })
+    const header = page.locator('header.ds-detail-head')
+    await expect(header.getByRole('combobox')).toHaveCount(0)
+    await expect(
+      header.getByRole('button', { name: /Refresh|Import playlist|Sync now/ }),
+    ).toHaveCount(0)
+    await sources.click()
     const select = page.getByRole('combobox', { name: 'Source', exact: true })
     await expect(select).toHaveValue('social-fetch')
     await expect(
       select.getByRole('option', { name: /Soundcharts.*known matches only/ }),
     ).toHaveAttribute('disabled', '')
+    // The read in progress shows on Refresh, which keeps its place.
+    await expect(
+      page.getByRole('button', { name: /^(Queued|Running…) · Refresh$/ }),
+    ).toBeDisabled()
     await select.focus()
     expect(updates).toEqual([null])
+    await overview.click()
 
     const play = row.getByRole('button', { name: `Play ${title}`, exact: true })
     const queue = row.getByRole('button', {
@@ -1070,12 +1092,14 @@ test('uses an exact public occurrence while its source loads, and ignores late p
       .poll(() => additions)
       .toEqual([{ playlistId: destination.id, playlistEntryKey: conflict.key }])
 
+    await sources.click()
     await select.selectOption('groundsocial')
     await expect(
       page.getByText(/Could not load tracks from Groundsocial/),
     ).toBeVisible()
-    await expect(row).toBeVisible()
     await page.getByRole('button', { name: 'Retry', exact: true }).click()
+    await expect(select).toHaveValue('groundsocial')
+    await overview.click()
     await expect(
       table.getByText('Fixture Ground Recording', { exact: true }),
     ).toHaveCount(2)
@@ -1085,10 +1109,12 @@ test('uses an exact public occurrence while its source loads, and ignores late p
     resumeLatePage()
     await expect(table.getByText('Fixture Late Social Page')).toHaveCount(0)
     await page.reload()
-    await expect(select).toHaveValue('groundsocial')
+    await overview.click()
     await expect(
       table.getByText('Fixture Ground Recording', { exact: true }),
     ).toHaveCount(2)
+    await sources.click()
+    await expect(select).toHaveValue('groundsocial')
     expect(updates).toEqual([null, 'groundsocial', 'groundsocial'])
 
     const queuedImports: unknown[] = []
@@ -1110,6 +1136,7 @@ test('uses an exact public occurrence while its source loads, and ignores late p
     await expect.poll(() => queuedImports).toEqual([{ playlistId }])
 
     if (isMobile) {
+      await overview.tap()
       await page.setViewportSize({ width: 812, height: 375 })
       const first = table
         .getByRole('row', { name: /Fixture Ground Recording/ })
@@ -1177,6 +1204,7 @@ test('reads the saved public playlist and its response from the preview catalogu
   const href = await openPage.getAttribute('href')
   expect(href).toMatch(/^\/playlists\/public\/[^/]+\?seedTrackId=/)
   const canonical = new URL(href ?? '', webOrigin)
+  await inspector.locator('details.ds-source summary').first().click()
   await inspector.getByRole('link', { name: 'Open response' }).first().click()
   const job = page.getByRole('complementary', { name: 'Job details' })
   await expect(

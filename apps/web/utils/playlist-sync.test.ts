@@ -8,6 +8,7 @@ import {
   playlistJobProgress,
   playlistNextSync,
   playlistSourceLabel,
+  playlistSyncRequest,
   spotifyPlaylistId,
 } from './playlist-sync'
 
@@ -127,6 +128,58 @@ test('sync now imports the Spotify playlist or Liked Songs', () => {
     null,
   )
   assert.equal(playlistImportRequest({ ...playlist, spotifyUrl: null }), null)
+})
+
+test('a public playlist imports through its source, and Sync now reads it again first', () => {
+  const publicImport = {
+    ...playlist,
+    sync: { ...playlist.sync, syncable: false, publicImport: true },
+  }
+  assert.deepEqual(
+    playlistSyncRequest({
+      ...publicImport,
+      source: null,
+      sync: { ...publicImport.sync, publicImport: false },
+    }),
+    {
+      path: '/api/v1/spotify/public-playlists/import',
+      body: { playlistId: 'playlist-1' },
+    },
+  )
+  assert.deepEqual(playlistSyncRequest(publicImport), {
+    path: '/api/v1/spotify/public-playlists/import',
+    body: { playlistId: 'playlist-1', refresh: true },
+  })
+})
+
+test('the summary alone decides the sync route: an account import never goes public', () => {
+  for (const publicImport of [false, true])
+    assert.deepEqual(
+      playlistSyncRequest({
+        ...playlist,
+        sync: { ...playlist.sync, publicImport },
+      }),
+      {
+        path: '/api/v1/spotify/playlists/import',
+        body: playlistImportRequest(playlist),
+      },
+    )
+  assert.equal(
+    playlistSyncRequest({
+      ...playlist,
+      sync: { ...playlist.sync, syncable: false },
+    }),
+    null,
+  )
+  assert.equal(
+    playlistSyncRequest({
+      ...playlist,
+      source: null,
+      spotifyUrl: null,
+      sync: { ...playlist.sync, syncable: false },
+    }),
+    null,
+  )
 })
 
 test('playlist IDs come only from Spotify playlist URLs', () => {

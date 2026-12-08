@@ -12,6 +12,7 @@ import {
   PlaylistSummarySchema,
   type PlaylistDetail,
 } from '@repo/schemas/tracks'
+import { SoundchartsPlaylistSchema } from '@repo/schemas/soundcharts'
 import { PlaybackViewContext, type PlaybackView } from './playback-provider'
 import PlaylistsWorkspace from './playlists-workspace'
 import { ConfigContext } from './providers'
@@ -21,6 +22,7 @@ import {
   playlistEntryViewParam,
 } from '@/utils/playlist-links'
 import PlaylistDetailView, { playlistWindowSlots } from './playlist-detail'
+import { playlistSyncRequest } from '@/utils/playlist-sync'
 import { DETAIL_REQUEST_TIMEOUT_MS } from '@/utils/detail-request'
 import { libraryWriteState } from '@/utils/library-writes'
 import { TrackEntriesTable, trackEntryKey } from './track-entries-table'
@@ -138,6 +140,7 @@ async function render(
   playback?: PlaybackView,
   page: ReactNode = <PlaylistsWorkspace />,
   path = '/playlists',
+  seed?: (client: QueryClient) => void,
 ): Promise<string> {
   const { AppDetailInspector } = await import('./detail-inspector')
   const client = new QueryClient({
@@ -154,6 +157,7 @@ async function render(
     },
   )
   client.setQueryData(['playlist', playlist.id], playlist)
+  seed?.(client)
   const view = playlistEntryView(
     new URLSearchParams(
       detailEntries(path, new URLSearchParams(search)).at(-1)?.view,
@@ -466,6 +470,141 @@ test('a legacy playlist says in one line that it is not synced', async () => {
   const html = drawerOf(await render('playlist=playlist-1&tab=sync', legacy))
   assert.match(html, /This playlist is not synced from Spotify\./)
   assert.doesNotMatch(html, /Sync now|aria-label="Schedule"/)
+})
+
+/** A public Spotify playlist and its saved listing from Social Fetch. */
+function publicPlaylist(source: 'spotify' | null) {
+  return detail(
+    PlaylistSummarySchema.parse({
+      ...summary,
+      source,
+      sync: {
+        syncable: false,
+        publicImport: true,
+        schedule: 'off',
+        lastCheckedAt: source ? '2026-01-02T00:00:00.000Z' : null,
+        nextScheduledAt: null,
+        job: null,
+      },
+    }),
+  )
+}
+
+function seedPublicSource(client: QueryClient) {
+  client.setQueryData(
+    [
+      'soundcharts',
+      'http://localhost:4001',
+      '/api/v1/soundcharts/playlists/playlist-1/snapshot',
+    ],
+    SoundchartsPlaylistSchema.parse({
+      configured: true,
+      job: null,
+      stale: false,
+      selectedProvider: 'social-fetch',
+      providers: [
+        { provider: 'social-fetch', unavailableReason: null },
+        { provider: 'groundsocial', unavailableReason: null },
+        { provider: 'soundcharts', unavailableReason: null },
+      ],
+      source: {
+        playlistId: 'playlist-1',
+        name: 'Synthetic mix',
+        platform: 'spotify',
+        storefront: null,
+        curator: 'Example curator',
+        artworkUrl: null,
+        sourceUrl: 'https://open.spotify.com/playlist/1234567890ABCDEFGHIJKL',
+        discoveryProvider: 'social-fetch',
+      },
+      placement: null,
+      snapshot: null,
+    }),
+  )
+}
+
+test('an imported public playlist keeps its source and Sync now in Sources, with no schedule', async () => {
+  const html = drawerOf(
+    await render(
+      'playlist=playlist-1&tab=sources',
+      publicPlaylist('spotify'),
+      undefined,
+      undefined,
+      undefined,
+      seedPublicSource,
+    ),
+  )
+  const sync = html.indexOf('>Sync<')
+  assert.ok(sync > 0, 'Sync section')
+  assert.equal(html.match(/aria-label="Source"/g)?.length, 1)
+  assert.ok(html.indexOf('aria-label="Source"') > sync, 'Source in Sync')
+  assert.match(html, /<option value="social-fetch" selected="">Social Fetch</)
+  assert.match(html, /<button[^>]*>Refresh<\/button>/)
+  assert.match(html, /<button[^>]*aria-label="Sync now"[^>]*>Sync now</)
+  assert.doesNotMatch(
+    html,
+    /aria-label="Schedule"|Import playlist|Next sync|not synced from Spotify/,
+  )
+})
+
+test('an account-synced playlist keeps its schedule and account sync however it is opened', async () => {
+  const synced = detail(
+    PlaylistSummarySchema.parse({
+      ...summary,
+      sync: { ...summary.sync, job: null },
+    }),
+  )
+  const appearsIn = encodeURIComponent(
+    JSON.stringify([
+      { kind: 'public-playlist', id: 'playlist-1', view: 'tab=sources' },
+    ]),
+  )
+  for (const search of [
+    'playlist=playlist-1&tab=sources',
+    `inspect=${appearsIn}`,
+  ]) {
+    const html = drawerOf(
+      await render(
+        search,
+        synced,
+        undefined,
+        undefined,
+        undefined,
+        seedPublicSource,
+      ),
+    )
+    assert.match(html, /aria-label="Schedule"/, search)
+    assert.match(html, /<button[^>]*aria-label="Sync now"[^>]*>Sync now</)
+    assert.doesNotMatch(
+      html,
+      /aria-label="Source"|aria-label="Refresh"|can use its credits/,
+      search,
+    )
+  }
+  assert.equal(
+    playlistSyncRequest(synced)?.path,
+    '/api/v1/spotify/playlists/import',
+  )
+})
+
+test('a public playlist not yet imported offers Import playlist in Sources and nothing in its header', async () => {
+  const html = drawerOf(
+    await render(
+      'playlist=playlist-1&tab=sources',
+      publicPlaylist(null),
+      undefined,
+      undefined,
+      undefined,
+      seedPublicSource,
+    ),
+  )
+  const sync = html.indexOf('>Sync<')
+  assert.ok(sync > 0, 'Sync section')
+  assert.ok(html.indexOf('aria-label="Source"') > sync, 'Source in Sync')
+  assert.ok(html.indexOf('>Refresh<') > sync, 'Refresh in Sync')
+  assert.match(html, /<button[^>]*aria-label="Import playlist"[^>]*>Import/)
+  assert.equal(html.match(/>Import playlist</g)?.length, 1)
+  assert.doesNotMatch(html, /aria-label="Schedule"|Sync now/)
 })
 
 test('the Tracks browser opens the same drawer and filters itself by the playlist', async () => {

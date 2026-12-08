@@ -3,6 +3,7 @@ import { EnrichmentResultSchema } from '@repo/schemas/job'
 import {
   OpenPublicSpotifyPlaylistInputSchema,
   PublicSpotifyPlaylistAddressSchema,
+  PublicSpotifyPlaylistImportInputSchema,
   PublicSpotifyPlaylistSearchInputSchema,
   PublicSpotifyPlaylistSearchSchema,
 } from '@repo/schemas/public-spotify-playlists'
@@ -120,7 +121,9 @@ app.openapi(
       body: {
         required: true,
         content: {
-          'application/json': { schema: PublicSpotifyPlaylistAddressSchema },
+          'application/json': {
+            schema: PublicSpotifyPlaylistImportInputSchema,
+          },
         },
       },
     },
@@ -139,15 +142,18 @@ app.openapi(
       429: jsonErrorResponse('Provider request limit reached'),
     },
   }),
-  async (c) =>
-    generateJsonResponse(
+  async (c) => {
+    const { playlistId, refresh } = c.req.valid('json')
+    return generateJsonResponse(
       c,
       await queuePublicSpotifyPlaylistImport(
         requireOwnerUser(c).id,
-        c.req.valid('json').playlistId,
+        playlistId,
+        refresh === true,
       ),
       200,
-    ),
+    )
+  },
 )
 
 export default app

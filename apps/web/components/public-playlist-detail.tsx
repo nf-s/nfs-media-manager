@@ -109,8 +109,16 @@ function failedListing(job: SoundchartsPlaylist['job']) {
   return job?.status === 'failed' || job?.status === 'cancelled'
 }
 
-/** Only the first read can refresh a snapshot. Subsequent reads stay on its saved version. */
-export function usePublicPlaylist(id: string, enabled: boolean) {
+/**
+ * Only the first read can refresh a snapshot. Subsequent reads stay on its
+ * saved version. Without `autoRead`, a stale snapshot is read again only on
+ * request.
+ */
+export function usePublicPlaylist(
+  id: string,
+  enabled: boolean,
+  autoRead = true,
+) {
   const detail = useDetailView()
   const client = useQueryClient()
   const { apiBaseUrl } = useConfig()
@@ -192,6 +200,7 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
   const attemptKey = JSON.stringify([path, data?.selectedProvider])
   useEffect(() => {
     if (
+      !autoRead ||
       !data?.configured ||
       (!data.stale && !data.joinRequired) ||
       !query.isSuccess ||
@@ -205,7 +214,7 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
       return
     attempted.current.add(attemptKey)
     mutate({ path })
-  }, [data, query.isSuccess, writing, attemptKey, job, mutate, path])
+  }, [autoRead, data, query.isSuccess, writing, attemptKey, job, mutate, path])
 
   const first = data?.snapshot
   const version = first?.jobId
@@ -330,6 +339,48 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
       View job
     </DetailLink>
   )
+  const reading = writing || (progress && !failedSwitch)
+  /** The read in progress: requested, then its job's state. */
+  const readPhase: 'pending' | 'queued' | 'running' | null = writing
+    ? 'pending'
+    : progress
+      ? job?.status === 'queued'
+        ? 'queued'
+        : 'running'
+      : null
+  const failure =
+    query.isError && !failedSwitch ? (
+      <Notice
+        tone="danger"
+        action={
+          <ReadButton size="xs" read={query.refetch}>
+            Retry
+          </ReadButton>
+        }
+      >
+        {errorMessage(query.error, 'Could not read playlist snapshot.')}{' '}
+        {retained}
+      </Notice>
+    ) : !reading && (submitError || failedListing(job)) ? (
+      <Notice
+        tone="attention"
+        action={
+          canRetry && (
+            <Button size="xs" onClick={retry}>
+              Retry
+            </Button>
+          )
+        }
+      >
+        {data?.selectedProvider
+          ? `Could not load tracks from ${failedSwitch ? providerLabel(failedSwitch) : provider}.`
+          : 'Could not refresh playlist snapshot.'}{' '}
+        {submitError
+          ? errorMessage(submitError, 'The request failed.')
+          : job?.errorMessage}{' '}
+        {retained} {jobLink}
+      </Notice>
+    ) : null
   return {
     data,
     items,
@@ -343,6 +394,7 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
             writing,
             canRefresh:
               data.configured && !chosenReason && !progress && !writing,
+            reading: readPhase,
             refresh,
             select: (provider: PlaylistProvider) => {
               if (
@@ -378,57 +430,30 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
           ]
         : []),
     ],
-    status: !enabled ? null : query.isError && !failedSwitch ? (
-      <Notice
-        tone="danger"
-        action={
-          <ReadButton size="xs" read={query.refetch}>
-            Retry
-          </ReadButton>
-        }
-      >
-        {errorMessage(query.error, 'Could not read playlist snapshot.')}{' '}
-        {retained}
-      </Notice>
-    ) : writing || (progress && !failedSwitch) ? (
-      <Notice
-        action={
-          !variables?.provider || variables.provider === data?.selectedProvider
-            ? jobLink
-            : null
-        }
-      >
-        <Status state={job?.status === 'queued' ? 'queued' : 'running'}>
-          {data?.selectedProvider
-            ? `Loading tracks from ${provider}…`
-            : 'Checking Soundcharts for playlist snapshot…'}
-        </Status>{' '}
-        {retained}
-      </Notice>
-    ) : submitError || failedListing(job) ? (
-      <Notice
-        tone="attention"
-        action={
-          canRetry && (
-            <Button size="xs" onClick={retry}>
-              Retry
-            </Button>
-          )
-        }
-      >
-        {data?.selectedProvider
-          ? `Could not load tracks from ${failedSwitch ? providerLabel(failedSwitch) : provider}.`
-          : 'Could not refresh playlist snapshot.'}{' '}
-        {submitError
-          ? errorMessage(submitError, 'The request failed.')
-          : job?.errorMessage}{' '}
-        {retained} {jobLink}
-      </Notice>
-    ) : chosenReason || retained ? (
-      <Notice>
-        {chosenReason} {retained}
-      </Notice>
-    ) : null,
+    status:
+      !enabled || failure ? null : reading ? (
+        <Notice
+          action={
+            !variables?.provider ||
+            variables.provider === data?.selectedProvider
+              ? jobLink
+              : null
+          }
+        >
+          <Status state={job?.status === 'queued' ? 'queued' : 'running'}>
+            {data?.selectedProvider
+              ? `Loading tracks from ${provider}…`
+              : 'Checking Soundcharts for playlist snapshot…'}
+          </Status>{' '}
+          {retained}
+        </Notice>
+      ) : chosenReason || retained ? (
+        <Notice>
+          {chosenReason} {retained}
+        </Notice>
+      ) : null,
+    /** A failed read, shown with the source in Sources. */
+    failure: enabled ? failure : null,
     more: rest.isError ? (
       <Notice
         tone="danger"
@@ -450,13 +475,16 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
   }
 }
 
-export function PublicPlaylistSourceControls({
+/**
+ * The service that reads the playlist, in the Sync section where an imported
+ * Spotify playlist has its schedule. Choosing one saves it for this playlist.
+ */
+export function PublicPlaylistSourceSelect({
   control,
 }: {
-  control: ReturnType<typeof usePublicPlaylist>['sourceControl']
+  control: NonNullable<ReturnType<typeof usePublicPlaylist>['sourceControl']>
 }) {
   const reasonsId = useId()
-  if (!control) return null
   const reasons = control.providers.flatMap(
     ({ provider, unavailableReason }) =>
       unavailableReason
@@ -465,47 +493,38 @@ export function PublicPlaylistSourceControls({
   )
   return (
     <>
-      <label className="max-w-full">
-        Source{' '}
-        <Select
-          className="max-w-full"
-          aria-describedby={reasons.length ? reasonsId : undefined}
-          value={control.chosen}
-          disabled={control.writing}
-          onChange={(event) => {
-            const { success, data } = PlaylistProviderSchema.safeParse(
-              event.target.value,
-            )
-            if (success) control.select(data)
-          }}
-        >
-          {control.providers.map(({ provider, unavailableReason }) => (
-            <option
-              key={provider}
-              value={provider}
-              disabled={Boolean(unavailableReason)}
-              title={unavailableReason ?? undefined}
-            >
-              {providerLabel(provider)}
-              {provider === 'soundcharts' && ' (known matches only)'}
-              {unavailableReason && ' · unavailable'}
-            </option>
-          ))}
-        </Select>
-      </label>
+      <Select
+        className="max-w-full"
+        aria-label="Source"
+        aria-describedby={reasons.length ? reasonsId : undefined}
+        aria-busy={control.writing || undefined}
+        value={control.chosen}
+        disabled={control.writing}
+        onChange={(event) => {
+          const { success, data } = PlaylistProviderSchema.safeParse(
+            event.target.value,
+          )
+          if (success) control.select(data)
+        }}
+      >
+        {control.providers.map(({ provider, unavailableReason }) => (
+          <option
+            key={provider}
+            value={provider}
+            disabled={Boolean(unavailableReason)}
+            title={unavailableReason ?? undefined}
+          >
+            {providerLabel(provider)}
+            {provider === 'soundcharts' && ' (known matches only)'}
+            {unavailableReason && ' · unavailable'}
+          </option>
+        ))}
+      </Select>
       {reasons.length > 0 && (
         <span className="sr-only" id={reasonsId}>
           {reasons.join(' ')}
         </span>
       )}
-      <Button
-        type="button"
-        size="xs"
-        onClick={control.refresh}
-        disabled={!control.canRefresh}
-      >
-        Refresh
-      </Button>
     </>
   )
 }
@@ -625,7 +644,11 @@ function DateEvidence({ receipt }: { receipt: Receipt }) {
   )
 }
 
-export function PublicPlaylistSources({ data }: { data: SoundchartsPlaylist }) {
+/**
+ * The playlist's source evidence for its row in Sources: the snapshot from
+ * the service that read it, and the facts from the service that found it.
+ */
+export function publicPlaylistSourceBlocks(data: SoundchartsPlaylist) {
   const { source, snapshot, placement } = data
   const subscribers = source.subscriberCount ?? placement?.subscriberCount
   const facts = [
@@ -646,21 +669,25 @@ export function PublicPlaylistSources({ data }: { data: SoundchartsPlaylist }) {
     label: 'Snapshot',
     value: <DateEvidence receipt={snapshot} />,
   }
-  const native = snapshot?.provider && snapshot.provider !== 'soundcharts'
-  return (
-    <>
-      {native && snapshotEvidence && (
-        <Section title={providerLabel(snapshot.provider ?? 'soundcharts')}>
-          <KeyValues items={[snapshotEvidence]} />
-        </Section>
-      )}
-      <Section title={providerLabel(source.discoveryProvider ?? 'soundcharts')}>
+  const discovery = providerLabel(source.discoveryProvider ?? 'soundcharts')
+  const reader =
+    snapshot?.provider && snapshot.provider !== 'soundcharts'
+      ? providerLabel(snapshot.provider)
+      : discovery
+  const separate = reader !== discovery
+  return [
+    ...(separate && snapshotEvidence
+      ? [{ title: reader, content: <KeyValues items={[snapshotEvidence]} /> }]
+      : []),
+    {
+      title: discovery,
+      content: (
         <KeyValues
           items={[
             ...facts.flatMap(([label, value]) =>
               label && value ? [{ label, value }] : [],
             ),
-            ...(!native && snapshotEvidence ? [snapshotEvidence] : []),
+            ...(!separate && snapshotEvidence ? [snapshotEvidence] : []),
             ...(source.metadataReceipt
               ? [
                   {
@@ -679,7 +706,7 @@ export function PublicPlaylistSources({ data }: { data: SoundchartsPlaylist }) {
               : []),
           ]}
         />
-      </Section>
-    </>
-  )
+      ),
+    },
+  ]
 }

@@ -80,6 +80,8 @@ export type SpotifyPlaylistJob = z.infer<typeof SpotifyPlaylistJobSchema>
 export const PlaylistSyncSchema = z.object({
   /** Imported Spotify playlists and Liked Songs can be synced; legacy-only playlists cannot. */
   syncable: z.boolean(),
+  /** Imported, or importable, through the playlist's selected public source instead of the Spotify account; never scheduled. */
+  publicImport: z.boolean().default(false),
   schedule: PlaylistSyncScheduleSchema,
   /** The last completed import, including one that found the playlist unchanged. */
   lastCheckedAt: z.string().datetime().nullable(),
@@ -615,6 +617,7 @@ export const PlaylistSummarySchema = z.object({
   acceptsAdditions: z.boolean().default(false),
   sync: PlaylistSyncSchema.default({
     syncable: false,
+    publicImport: false,
     schedule: 'off',
     lastCheckedAt: null,
     nextScheduledAt: null,

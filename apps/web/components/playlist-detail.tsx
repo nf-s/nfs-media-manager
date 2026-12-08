@@ -92,12 +92,13 @@ import {
   PLAYLIST_SYNC_POLL_MS,
   formatPlaylistDuration,
   invalidatePlaylists,
-  playlistImportRequest,
   playlistJobActive,
   playlistJobActivityLabel,
   playlistJobProgress,
   playlistNextSync,
   playlistSourceLabel,
+  playlistSyncRequest,
+  publicPlaylistSyncable,
   spotifyPlaylistId,
 } from '@/utils/playlist-sync'
 import { createPlaylistPlaybackSource } from '@/utils/playback-source'
@@ -126,9 +127,9 @@ import {
 import { useConfig } from './providers'
 import { ProviderSources } from './provider-sources'
 import {
-  PublicPlaylistSourceControls,
-  PublicPlaylistSources,
+  PublicPlaylistSourceSelect,
   PublicPlaylistTracks,
+  publicPlaylistSourceBlocks,
   usePublicPlaylist,
 } from './public-playlist-detail'
 import type { SoundchartsPlaylist } from '@repo/schemas/soundcharts'
@@ -783,11 +784,43 @@ function usePlaylistType(playlist: PlaylistSummary): {
   }
 }
 
-function PlaylistSyncPanel({ playlist }: { playlist: PlaylistSummary }) {
+/** A sync request's feedback label once its job is done. */
+type SyncRequest = NonNullable<ReturnType<typeof playlistSyncRequest>> & {
+  done: string
+}
+
+const activeFeedback = new Set<ButtonFeedback['phase']>([
+  'pending',
+  'queued',
+  'running',
+  'waiting',
+])
+
+/**
+ * Sync in Sources. An imported Spotify playlist or Liked Songs has its
+ * schedule and Sync now; a public Spotify playlist has its Source, Refresh
+ * and Import playlist, or Sync now once imported, and no schedule.
+ */
+function PlaylistSyncPanel({
+  playlist,
+  publicSource,
+}: {
+  playlist: PlaylistSummary
+  /** The playlist's public source, when it is read through one. */
+  publicSource?: ReturnType<typeof usePublicPlaylist>
+}) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
   const { sync } = playlist
-  const request = playlistImportRequest(playlist)
+  // The summary decides; how the playlist was opened never does.
+  const isPublic =
+    publicPlaylistSyncable(playlist) &&
+    publicSource !== undefined &&
+    (publicSource.data === undefined ||
+      publicSource.data.source.platform === 'spotify')
+  const control = isPublic ? (publicSource?.sourceControl ?? null) : null
+  const request = playlistSyncRequest(playlist)
+  const imported = !isPublic || playlist.source === 'spotify'
   const priorJob = useRef<string | undefined>(undefined)
   const schedule = useMutation({
     mutationFn: (value: PlaylistSyncSchedule) =>
@@ -805,13 +838,11 @@ function PlaylistSyncPanel({ playlist }: { playlist: PlaylistSummary }) {
     },
   })
   const queue = useMutation({
-    mutationFn: (input: SpotifyPlaylistImportInput) =>
-      fetchApiData(
-        apiBaseUrl,
-        '/api/v1/spotify/playlists/import',
-        EnrichmentResultSchema,
-        { method: 'POST', body: JSON.stringify(input) },
-      ),
+    mutationFn: ({ path, body }: SyncRequest) =>
+      fetchApiData(apiBaseUrl, path, EnrichmentResultSchema, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
     onSettled: () => {
       void Promise.all([
         client.invalidateQueries({
@@ -828,7 +859,7 @@ function PlaylistSyncPanel({ playlist }: { playlist: PlaylistSummary }) {
     apiBaseUrl,
     queue.data?.queued ? queue.data.batchId : undefined,
   )
-  if (!sync.syncable)
+  if (!sync.syncable && !isPublic)
     return (
       <Section title="Sync">
         <p className="ds-help">This playlist is not synced from Spotify.</p>
@@ -857,22 +888,56 @@ function PlaylistSyncPanel({ playlist }: { playlist: PlaylistSummary }) {
     : refused
       ? queue.data?.warnings.join(' ')
       : undefined
+  const done = queue.variables?.done ?? 'Synced'
   const syncFeedback: ButtonFeedback | undefined = queue.isPending
-    ? { phase: 'pending', label: 'Requesting sync…' }
+    ? {
+        phase: 'pending',
+        label: imported ? 'Requesting sync…' : 'Requesting import…',
+      }
     : queue.isError || refused
-      ? { phase: 'failed', label: 'Sync request failed · retry' }
+      ? {
+          phase: 'failed',
+          label: imported
+            ? 'Sync request failed · retry'
+            : 'Import request failed · retry',
+        }
       : receiptJob
-        ? jobButtonFeedback(receiptJob, 'Synced')
+        ? jobButtonFeedback(receiptJob, done)
         : queue.isSuccess
           ? batch?.phase === 'done'
-            ? { phase: 'done', label: 'Synced' }
-            : (batch ?? { phase: 'queued', label: 'Sync queued' })
+            ? { phase: 'done', label: done }
+            : (batch ?? {
+                phase: 'queued',
+                label: imported ? 'Sync queued' : 'Import queued',
+              })
           : undefined
-  return (
-    <Section
-      title="Sync"
-      aside={
-        <span className="ds-actions">
+  const syncBusy = Boolean(
+    syncFeedback && activeFeedback.has(syncFeedback.phase),
+  )
+  // One phase at a time: a read the sync started shows on Sync now alone.
+  const refreshFeedback: ButtonFeedback | undefined =
+    !control?.reading || syncBusy || active
+      ? undefined
+      : control.reading === 'pending'
+        ? { phase: 'pending', label: 'Requesting refresh…' }
+        : jobButtonFeedback({ status: control.reading }, 'Refreshed')
+  const eligible =
+    !isPublic ||
+    Boolean(
+      control?.providers.some(
+        (source) =>
+          source.provider === control.chosen &&
+          source.provider !== 'soundcharts' &&
+          !source.unavailableReason,
+      ),
+    )
+  const syncLabel = imported ? 'Sync now' : 'Import playlist'
+  const actions = (
+    <>
+      {isPublic ? (
+        control && <PublicPlaylistSourceSelect control={control} />
+      ) : (
+        <>
           <Select
             aria-label="Schedule"
             title={scheduleFeedback?.label}
@@ -900,22 +965,64 @@ function PlaylistSyncPanel({ playlist }: { playlist: PlaylistSummary }) {
           <span className="sr-only" role="status">
             {scheduleFeedback?.label}
           </span>
-          <Button
-            disabled={!request || active || queue.isPending}
-            feedback={syncFeedback}
-            aria-label="Sync now"
-            onClick={() => {
-              if (!request) return
-              priorJob.current = job?.jobId
-              queue.mutate(request)
-            }}
-          >
-            Sync now
-          </Button>
-        </span>
+        </>
+      )}
+      {isPublic && (
+        <Button
+          type="button"
+          disabled={!control?.canRefresh || syncBusy || active}
+          feedback={refreshFeedback}
+          aria-label="Refresh"
+          onClick={() => control?.refresh()}
+        >
+          Refresh
+        </Button>
+      )}
+      <Button
+        type="button"
+        disabled={
+          !request ||
+          !eligible ||
+          Boolean(control?.writing) ||
+          active ||
+          queue.isPending
+        }
+        feedback={syncFeedback}
+        aria-label={syncLabel}
+        title={
+          eligible || !control
+            ? undefined
+            : 'Select Social Fetch or Groundsocial to import.'
+        }
+        onClick={() => {
+          if (!request) return
+          priorJob.current = job?.jobId
+          queue.mutate({
+            ...request,
+            done: imported ? 'Synced' : 'Playlist imported',
+          })
+        }}
+      >
+        {syncLabel}
+      </Button>
+    </>
+  )
+  return (
+    <Section
+      title="Sync"
+      aside={
+        // A public source's three controls wrap on a phone like any section's.
+        isPublic ? actions : <span className="ds-actions">{actions}</span>
       }
     >
-      <p className="ds-help">Sync adds playlist tracks to your library.</p>
+      <p className="ds-help">
+        Sync adds playlist tracks to your library.
+        {isPublic &&
+          (imported
+            ? ' Refresh and Sync now read the playlist through the selected source, which can use its credits.'
+            : ' Refresh reads the playlist through the selected source, which can use its credits. Import playlist uses a listing from the last day when there is one.')}
+      </p>
+      {publicSource?.failure}
       {scheduleError && <Notice tone="danger">{scheduleError}</Notice>}
       {queueWarning && <Notice tone="danger">{queueWarning}</Notice>}
       <Facts
@@ -925,7 +1032,7 @@ function PlaylistSyncPanel({ playlist }: { playlist: PlaylistSummary }) {
             label: 'Contents stored',
             value: formatDateTime(playlist.importedAt),
           },
-          ...(!active
+          ...(!active && !isPublic
             ? [
                 {
                   label: 'Next sync',
@@ -1090,89 +1197,6 @@ function playlistStats(
   ]
 }
 
-function PublicPlaylistImportAction({
-  playlist,
-  snapshot,
-}: {
-  playlist: PlaylistDetail
-  snapshot: ReturnType<typeof usePublicPlaylist>
-}) {
-  const { apiBaseUrl } = useConfig()
-  const client = useQueryClient()
-  const queue = useMutation({
-    mutationFn: () =>
-      fetchApiData(
-        apiBaseUrl,
-        '/api/v1/spotify/public-playlists/import',
-        EnrichmentResultSchema,
-        { method: 'POST', body: JSON.stringify({ playlistId: playlist.id }) },
-      ),
-    onSettled: () => {
-      void invalidatePlaylists(client)
-      void client.invalidateQueries({ queryKey: ['jobs'] })
-      void client.invalidateQueries({ queryKey: ['job-activity'] })
-    },
-  })
-  const batchId = queue.data?.queued ? queue.data.batchId : undefined
-  const batch = useJobBatchFeedback(apiBaseUrl, batchId)
-  const batchPhase = batch?.phase
-  useEffect(() => {
-    if (batchPhase === 'done') void invalidatePlaylists(client)
-  }, [batchPhase, client])
-  const control = snapshot.sourceControl
-  if (
-    snapshot.data?.source.platform !== 'spotify' ||
-    !control ||
-    playlist.acceptsAdditions
-  )
-    return null
-  const eligible = control.providers.some(
-    (source) =>
-      source.provider === control.chosen &&
-      source.provider !== 'soundcharts' &&
-      !source.unavailableReason,
-  )
-  const active = playlistJobActive(playlist.sync.job)
-  const pending =
-    active ||
-    Boolean(
-      batchId &&
-      (!batch ||
-        batchPhase === 'queued' ||
-        batchPhase === 'pending' ||
-        batchPhase === 'running' ||
-        batchPhase === 'waiting'),
-    )
-  const detail = queue.error
-    ? errorMessage(queue.error, 'Playlist import could not be queued.')
-    : queue.data?.warnings[0]
-  const feedback: ButtonFeedback | undefined = queue.isPending
-    ? { phase: 'pending', label: 'Requesting import…' }
-    : batchPhase === 'done'
-      ? { phase: 'done', label: 'Playlist imported' }
-      : (batch ??
-        (pending ? { phase: 'queued', label: 'Import queued' } : undefined))
-  return (
-    <>
-      <Button
-        type="button"
-        size="xs"
-        disabled={!eligible || control.writing || pending || queue.isPending}
-        feedback={feedback}
-        title={
-          eligible
-            ? undefined
-            : 'Select Social Fetch or Groundsocial to import.'
-        }
-        onClick={() => queue.mutate()}
-      >
-        {playlist.source === 'spotify' ? 'Import again' : 'Import playlist'}
-      </Button>
-      {detail && <span role="status">{detail}</span>}
-    </>
-  )
-}
-
 /** A playlist's header: play pair, Spotify logo and More, with Playlist type in More. */
 function PlaylistHeader({
   snapshot,
@@ -1212,15 +1236,6 @@ function PlaylistHeader({
         }
         actions={
           <>
-            <PublicPlaylistSourceControls
-              control={snapshot?.sourceControl ?? null}
-            />
-            {snapshot && (
-              <PublicPlaylistImportAction
-                playlist={playlist}
-                snapshot={snapshot}
-              />
-            )}
             <DetailActionsSpacer />
             {playlist.inLibrary !== undefined && (
               <CatalogLibraryAction
@@ -1333,7 +1348,14 @@ export default function PlaylistDetailView({
   }, [focusSearch, tab])
   const summary = usePlaylistSummary(id)
   const showSnapshot = publicSource || !!summary.data?.publicSnapshot
-  const snapshot = usePublicPlaylist(summary.data?.id ?? id, showSnapshot)
+  // An imported public playlist keeps its source in Sources; only a playlist
+  // shown from its snapshot reads a stale one again by itself.
+  const publicSync = showSnapshot || !!summary.data?.sync.publicImport
+  const snapshot = usePublicPlaylist(
+    summary.data?.id ?? id,
+    publicSync,
+    showSnapshot,
+  )
   const placeholder = useDetailPlaceholder(
     playlistPlaceholder,
     id,
@@ -1381,8 +1403,8 @@ export default function PlaylistDetailView({
         subject="playlist"
       />
     )
-  const source = snapshot.data?.source
-  const current = snapshot.data?.snapshot
+  const source = showSnapshot ? snapshot.data?.source : undefined
+  const current = showSnapshot ? snapshot.data?.snapshot : undefined
   const playlist: PlaylistDetail = source
     ? {
         ...summary.data,
@@ -1397,6 +1419,9 @@ export default function PlaylistDetailView({
       }
     : summary.data
   const genres = source?.genres ?? []
+  const evidence = snapshot.data
+    ? publicPlaylistSourceBlocks(snapshot.data)
+    : undefined
   const filtered = gapFilter(detail.params.get(GAP_FILTER_PARAM), id)
   return (
     <article ref={article} className="dtl-detail">
@@ -1436,12 +1461,15 @@ export default function PlaylistDetailView({
         ]}
       >
         <TabsContent value="overview">
-          {snapshot.status}
+          {showSnapshot && snapshot.status}
           <Section flush>
             <ScrobbleStats
               kind="playlist"
               id={playlist.id}
-              items={[...playlistStats(playlist), ...snapshot.stats]}
+              items={[
+                ...playlistStats(playlist),
+                ...(showSnapshot ? snapshot.stats : []),
+              ]}
             />
           </Section>
           {(playlist.description || genres.length > 0) && (
@@ -1475,7 +1503,7 @@ export default function PlaylistDetailView({
           <ListeningTrend kind="playlist" id={playlist.id} />
         </TabsContent>
         <TabsContent value="coverage">
-          {snapshot.status}
+          {showSnapshot && snapshot.status}
           {showSnapshot &&
           (current?.complete === false || (!current && snapshot.loading)) ? (
             <Notice>Coverage is available after all tracks load.</Notice>
@@ -1508,7 +1536,14 @@ export default function PlaylistDetailView({
                     {
                       id: source.platform,
                       label: soundchartsPlatformLabels[source.platform],
+                      identifier:
+                        source.platform === 'spotify'
+                          ? (spotifyPlaylistId(source.sourceUrl) ??
+                            spotifyPlaylistId(playlist.spotifyUrl) ??
+                            undefined)
+                          : undefined,
                       updatedAt: current?.observedAt,
+                      blocks: evidence,
                       links: source.sourceUrl
                         ? [
                             {
@@ -1532,6 +1567,7 @@ export default function PlaylistDetailView({
                       identifier:
                         spotifyPlaylistId(playlist.spotifyUrl) ?? undefined,
                       updatedAt: playlist.importedAt ?? undefined,
+                      blocks: evidence,
                       links: playlist.spotifyUrl
                         ? [
                             {
@@ -1545,9 +1581,11 @@ export default function PlaylistDetailView({
                   ]
             }
           />
-          {snapshot.data && <PublicPlaylistSources data={snapshot.data} />}
           <CatalogDiscoveries kind="playlist" id={playlist.id} />
-          <PlaylistSyncPanel playlist={playlist} />
+          <PlaylistSyncPanel
+            playlist={summary.data}
+            publicSource={publicSync ? snapshot : undefined}
+          />
         </TabsContent>
       </DetailTabs>
     </article>

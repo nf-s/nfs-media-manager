@@ -26,3 +26,8 @@ export const OpenPublicSpotifyPlaylistInputSchema = z.object({
 export const PublicSpotifyPlaylistAddressSchema = z.object({
   playlistId: z.string().trim().min(1).max(200),
 })
+/** `refresh` reads the playlist again through its selected source before importing. */
+export const PublicSpotifyPlaylistImportInputSchema =
+  PublicSpotifyPlaylistAddressSchema.extend({
+    refresh: z.boolean().optional(),
+  })

@@ -1824,6 +1824,20 @@ describe('Spotify playlist imports', () => {
       .update(schema.scrapeJob)
       .set({ status: 'succeeded', finishedAt: new Date() })
       .where(eq(schema.scrapeJob.id, readJobId))
+    // Before its first import, the playlist shows the import it is waiting for.
+    expect(
+      await getPlaylistDetail(
+        id,
+        detailQuery({ kind: 'track', sortBy: 'position', direction: 'asc' }),
+      ),
+    ).toMatchObject({
+      source: null,
+      sync: {
+        syncable: false,
+        publicImport: true,
+        job: { jobId: importJob?.id, status: 'queued' },
+      },
+    })
     expect(await listCloudQueuedJobIds(LIBRARY_JOB_PROVIDER, [], 5)).toEqual([
       importJob?.id,
     ])
@@ -1838,7 +1852,13 @@ describe('Spotify playlist imports', () => {
     )
     expect(detail).toMatchObject({
       acceptsAdditions: false,
-      sync: { syncable: false },
+      sync: {
+        syncable: false,
+        publicImport: true,
+        schedule: 'off',
+        nextScheduledAt: null,
+        job: { jobId: importJob?.id, status: 'succeeded' },
+      },
     })
     expect(
       detail.items.items.map(({ position, addedAt }) => [position, addedAt]),
@@ -1921,6 +1941,50 @@ describe('Spotify playlist imports', () => {
           .where(eq(schema.playlist.id, id))
       )[0],
     ).toMatchObject({ spotifyEditable: true, syncSchedule: 'daily' })
+
+    // Sync now reads the playlist again before importing, even with a recent listing.
+    await databaseClient
+      .update(schema.playlist)
+      .set({ spotifyEditable: false })
+      .where(eq(schema.playlist.id, id))
+    expect(
+      await queuePublicSpotifyPlaylistImport(USER_ID, id, true),
+    ).toMatchObject({ queued: 1 })
+    const reads = await tasks(SPOTIFY_LISTING_TASK)
+    expect(reads).toHaveLength(2)
+    const reread = reads.find((row) => row.id !== readJobId)
+    expect(reread).toMatchObject({ provider, status: 'queued' })
+    expect(
+      (await tasks(SPOTIFY_PLAYLIST_IMPORT_TASK)).find(
+        (row) => row.status === 'queued',
+      )?.options,
+    ).toMatchObject({
+      publicSnapshot: { provider, playlistId: id, jobId: reread?.id },
+    })
+
+    // A playlist the account imports keeps its account sync: no paid read.
+    await databaseClient
+      .update(schema.playlist)
+      .set({ snapshotId: 'account-snapshot' })
+      .where(eq(schema.playlist.id, id))
+    expect(
+      (
+        await getPlaylistDetail(
+          id,
+          detailQuery({ kind: 'track', sortBy: 'position', direction: 'asc' }),
+        )
+      ).sync,
+    ).toMatchObject({ syncable: true, publicImport: false })
+    await expect(
+      queuePublicSpotifyPlaylistImport(USER_ID, id, true),
+    ).rejects.toMatchObject({
+      response: {
+        statusCode: 422,
+        message: expect.stringContaining('syncs through the Spotify account'),
+      },
+    })
+    expect(await tasks(SPOTIFY_LISTING_TASK)).toHaveLength(2)
+    expect(request).not.toHaveBeenCalled()
   })
 
   it('keeps a public search result on the official import path when the account can edit it', async () => {

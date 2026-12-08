@@ -91,6 +91,7 @@ import {
   readSpotifyPlaylistListing,
   refused,
   requirePlaylistAccess,
+  requireNoAccountImport,
   requirePublicSpotifyImportEligibility,
   requiresPublicPlaylistSource,
   storedSummary,
@@ -213,17 +214,24 @@ export async function prepareSpotifyPlaylistImport(
   }
 }
 
+/**
+ * Queues the import of a verified public playlist from its selected source. A
+ * complete snapshot under a day old is reused unless `refresh` asks for a
+ * new read, which the import then waits for.
+ */
 async function queueVerifiedPublicSpotifyImport(
   userId: string,
   playlistId: string,
   batchId: string,
   expectedRevision?: string | null,
+  refresh = false,
 ) {
   const identity = await publicPlaylistSource(db, playlistId, userId)
   const { spotifyId, selectedProvider: provider, storedSource } = identity
   if (!spotifyId)
     throw refused('A verified Spotify playlist ID is required to import.')
   await requirePublicSpotifyImportEligibility(userId, spotifyId)
+  if (refresh) await requireNoAccountImport(spotifyId)
   if (provider === 'soundcharts')
     throw refused(
       'Choose Social Fetch or Groundsocial to import exact Spotify tracks.',
@@ -245,6 +253,7 @@ async function queueVerifiedPublicSpotifyImport(
     expectedRevision !== cached.revision
   )
   const recent =
+    !refresh &&
     cached &&
     !newerRevision &&
     Date.now() - cached.observedAt.getTime() < SOUNDCHARTS_CACHE_MS
@@ -254,7 +263,7 @@ async function queueVerifiedPublicSpotifyImport(
         identity.playlistId,
         undefined,
         userId,
-        newerRevision,
+        refresh || newerRevision,
       )
   if (result && result.selectedProvider !== provider)
     throw refused('The playlist source changed. Try importing again.')
@@ -297,16 +306,22 @@ async function queueVerifiedPublicSpotifyImport(
   return job.options.batchId === batchId
 }
 
-/** Import a playlist reached through verified public search or discovery. */
+/**
+ * Import a playlist reached through verified public search or discovery.
+ * `refresh` reads the playlist again through its selected source first.
+ */
 export async function queuePublicSpotifyPlaylistImport(
   userId: string,
   playlistId: string,
+  refresh = false,
 ) {
   const batchId = nanoid()
   const queued = await queueVerifiedPublicSpotifyImport(
     userId,
     playlistId,
     batchId,
+    undefined,
+    refresh,
   )
   return EnrichmentResultSchema.parse({
     batchId,

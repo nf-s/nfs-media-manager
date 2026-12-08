@@ -29,6 +29,8 @@ export const NOT_IMPORTABLE =
   'Spotify returns tracks for playlists the account owns or collaborates on. Only verified public playlists can use a public source.'
 export const PUBLIC_IMPORT_EDITABLE =
   'Import this playlist from Spotify playlists.'
+export const PUBLIC_SYNC_ACCOUNT_IMPORT =
+  'This playlist syncs through the Spotify account. Use Sync now in its Sources.'
 
 export function refused(message: string) {
   return new ServerError({ statusCode: 422, message })
@@ -52,6 +54,8 @@ type SyncRow = {
   syncSchedule: string
   checkedAt: Date | null
   importedAt: Date | null
+  /** A public playlist kept outside the library's imports, read through its selected source. */
+  publicSnapshot?: boolean
 }
 
 /** The import job group of a stored playlist; null for a legacy-only playlist. */
@@ -61,6 +65,28 @@ export const storedGroupKey = (row: Pick<SyncRow, 'source' | 'spotifyId'>) =>
     : row.source === 'spotify' && row.spotifyId
       ? playlistGroupKey(row.spotifyId)
       : null
+
+/**
+ * The import job group shown with a playlist: a stored playlist's group, or
+ * the group a public import of a not yet imported Spotify playlist joins.
+ */
+export const playlistJobGroupKey = (
+  row: Pick<SyncRow, 'source' | 'spotifyId'>,
+) =>
+  storedGroupKey(row) ??
+  (row.source === null && row.spotifyId
+    ? playlistGroupKey(row.spotifyId)
+    : null)
+
+/** Imported, or importable, through the playlist's selected public source. */
+function publicImport(row: SyncRow) {
+  return (
+    isPublicSpotifyImportSnapshot(row.snapshotId) ||
+    (row.source === null &&
+      row.spotifyId !== null &&
+      row.publicSnapshot === true)
+  )
+}
 
 /** The sync block of a stored playlist. */
 export function playlistSync(
@@ -75,6 +101,7 @@ export function playlistSync(
   )
   return {
     syncable,
+    publicImport: publicImport(row),
     schedule,
     lastCheckedAt: (row.checkedAt ?? row.importedAt)?.toISOString() ?? null,
     nextScheduledAt:
@@ -241,6 +268,25 @@ export async function requirePublicSpotifyImportEligibility(
     .where(eq(spotifyPlaylistListing.userId, userId))
   if (listed?.editable) throw refused(PUBLIC_IMPORT_EDITABLE)
   if (listed?.private) throw refused(NOT_IMPORTABLE)
+}
+
+/**
+ * A public sync reads the playlist again and replaces its contents, so it must
+ * not take over a playlist the Spotify account imports and schedules.
+ */
+export async function requireNoAccountImport(
+  spotifyId: string,
+  reader: Pick<typeof db, 'select'> = db,
+) {
+  const [stored] = await reader
+    .select({ snapshotId: playlist.snapshotId })
+    .from(playlist)
+    .where(
+      and(eq(playlist.spotifyId, spotifyId), eq(playlist.source, 'spotify')),
+    )
+    .limit(1)
+  if (stored && !isPublicSpotifyImportSnapshot(stored.snapshotId))
+    throw refused(PUBLIC_SYNC_ACCOUNT_IMPORT)
 }
 
 /** The account's stored playlist list; no Spotify requests. */

@@ -54,8 +54,8 @@ import {
   latestSpotifyJobs,
   LIKED_SONGS_KEY,
   PLAYLIST_KEY_PREFIX,
+  playlistJobGroupKey,
   playlistSync,
-  storedGroupKey,
 } from './spotify-playlist-state'
 import { countSubscriptionBrowseItems } from './subscription-library'
 
@@ -457,14 +457,14 @@ async function readPlaylistSummaries(
   )
   const groupKeys = rows
     .map((row) =>
-      storedGroupKey({ source: row.source, spotifyId: row.spotify_id }),
+      playlistJobGroupKey({ source: row.source, spotifyId: row.spotify_id }),
     )
     .filter((key) => key !== null)
   const jobs =
     knownJobs ??
     (await latestSpotifyJobs(SPOTIFY_PLAYLIST_IMPORT_TASK, groupKeys))
   const summaries = rows.map((row) => {
-    const key = storedGroupKey({
+    const key = playlistJobGroupKey({
       source: row.source,
       spotifyId: row.spotify_id,
     })
@@ -497,6 +497,7 @@ async function readPlaylistSummaries(
           syncSchedule: row.sync_schedule,
           checkedAt: optionalDate(row.checked_at),
           importedAt: optionalDate(row.imported_at),
+          publicSnapshot: row.public_snapshot,
         },
         key ? (jobs.get(key)?.job ?? null) : null,
       ),
