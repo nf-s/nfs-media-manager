@@ -74,7 +74,11 @@ import {
 } from '@/schemas/db'
 import { listLoadedScrapePlugins } from '@/plugins/registry'
 import { normalizedTagSql, normalizeTagName } from './tag-state'
-import { tagAncestorRows, visibleSubtagCounts } from './tag-hierarchy'
+import {
+  tagAncestorKeys,
+  tagAncestorRows,
+  visibleSubtagCounts,
+} from './tag-hierarchy'
 import { inLibraryPlaylist } from './library-playlist-entries'
 import {
   ratingsBrowseMembership,
@@ -96,6 +100,7 @@ import {
   mediaIdsWithArtistTag,
   matchingTagNames,
   inTagSet,
+  tagListLabels,
   tagPresenceIds,
   trackIdsWithTag,
 } from './music-tags'
@@ -3038,6 +3043,106 @@ function musicFacetSources(artistKeys: SQL, matches?: SQL) {
   ]
 }
 
+/** Count Album artist labels by the sets of profiles their editions share. */
+function albumMusicFacetSources(scope: SQL, matches: SQL | undefined) {
+  const projected = tagListLabels(sql`select distinct list_id, tags
+    from browse_album_facet_profiles`)
+  return [
+    releaseFacetKeysSource(matches),
+    sql`browse_album_facet_members as materialized (
+      select m.id from media_item m where m.media_type = 'album' and ${scope}
+    )`,
+    sql`browse_album_facet_credits as materialized (
+      select c.media_item_id, c.artist_id from media_credit c
+      join browse_album_facet_members m on m.id = c.media_item_id
+      where c.role = 'artist'
+    )`,
+    sql`browse_album_facet_profiles as materialized (
+      select s.artist_id, p.normalized_data->'tags' as tags,
+        dense_rank() over (order by p.normalized_data->'tags') as list_id
+      from artist_provider_current_state s
+      join artist_provider_snapshot p on p.id = s.latest_snapshot_id
+      where s.artist_id in (select artist_id from browse_album_facet_credits)
+        and jsonb_typeof(p.normalized_data->'tags') = 'array'
+        and p.normalized_data->'tags' <> '[]'::jsonb
+    )`,
+    sql`browse_album_facet_lists as materialized (
+      with projected as materialized (${projected})
+      select list_id, value from (
+        select artist_id as list_id, name_key as value from projected
+        union
+        select p.artist_id, a.ancestor_key from projected p
+        join (${tagAncestorKeys('album')}) a on a.descendant_key = p.name_key
+      ) labels ${matches ? sql`where ${matches}` : sql``}
+    )`,
+    sql`browse_album_facet_member_lists as materialized (
+      select c.media_item_id as id, array_agg(distinct list_id order by list_id) as list_ids
+      from browse_album_facet_credits c join browse_album_facet_profiles p using (artist_id)
+      group by c.media_item_id
+    )`,
+    sql`browse_album_facet_member_sets as materialized (
+      select id, list_ids, dense_rank() over (order by list_ids) as set_id
+      from browse_album_facet_member_lists
+    )`,
+    sql`browse_album_facet_set_labels as materialized (
+      select distinct sets.set_id, labels.value
+      from (select distinct set_id, list_ids from browse_album_facet_member_sets) sets
+      cross join lateral unnest(sets.list_ids) list(list_id)
+      join browse_album_facet_lists labels using (list_id)
+    )`,
+    sql`browse_album_facet_release as materialized (
+      select distinct m.id, labels.value from browse_album_facet_members m
+      join media_item_tag mt on mt.media_item_id = m.id
+      join browse_release_facet_keys labels using (tag_id)
+    )`,
+    sql`browse_album_facet_sparse_sets as materialized (
+      select id, set_id from browse_album_facet_member_sets s
+      where not exists (select 1 from (
+        ${albumsWithEnoughTags(sql`select id from browse_album_facet_members`)}
+      ) dense where dense.media_item_id = s.id)
+    )`,
+  ]
+}
+
+function albumMusicFacetCounts(
+  field: BrowseField,
+  query: BrowseFacetQuery,
+  limit: number | undefined,
+) {
+  const weighted = (members: SQL) => sql`select labels.value, members.weight
+    from browse_album_facet_set_labels labels
+    join (select set_id, count(*) as weight from ${members} group by set_id) members using (set_id)`
+  const releases = sql`select value, count(*) as weight from browse_album_facet_release group by value`
+  const artistMembers = sql`browse_album_facet_member_sets`
+  const genreMembers = query.tagLevels
+    ? artistMembers
+    : sql`browse_album_facet_sparse_sets`
+  let contributions = releases
+  if (field.key === 'artistTag') contributions = weighted(artistMembers)
+  if (
+    field.key === 'genre' &&
+    (!query.tagLevels || query.tagLevels.includes('artist'))
+  ) {
+    contributions = weighted(genreMembers)
+    if (!query.tagLevels || query.tagLevels.includes('album'))
+      contributions = sql`${releases}
+        union all ${contributions}
+        -- An inherited label already on the same edition (including an
+        -- ancestor) contributes only once to Genres.
+        union all select r.value, -count(*) as weight
+        from browse_album_facet_release r
+        join ${genreMembers} s using (id)
+        join browse_album_facet_set_labels labels on labels.set_id = s.set_id
+          and labels.value = r.value
+        group by r.value`
+  }
+  const matches = facetValueMatches(field, query)
+  return sql`(select ${field.key}::text as field, value, sum(weight)::int as count
+    from (${contributions}) counts
+    where value is not null and value <> '' ${matches ? sql`and ${matches}` : sql``}
+    group by value ${facetOrder(query, limit)})`
+}
+
 // A track's own tags in Browse, each with its visible ancestors.
 const trackTagFacetRows = sql`select tt.media_item_id as id, labels.value from track_tag tt
   join browse_release_facet_keys labels on labels.tag_id = tt.tag_id
@@ -3521,6 +3626,11 @@ function browseFacetQuery(
   const matches = or(
     ...matchConditions.map((condition) => condition ?? sql`true`),
   )
+  const groupAlbumTags =
+    mediaType === 'album' &&
+    musicFields.length > 0 &&
+    !query.tagLevels?.includes('track') &&
+    (isBroadFacetQuery(query) || matchConditions.some((match) => !match))
   if (mediaType === 'track' && (musicFields.length || trackTagFields.length)) {
     if (musicFields.length) {
       const condition = matches ? sql`where ${matches}` : sql``
@@ -3548,16 +3658,20 @@ function browseFacetQuery(
       !isBroadFacetQuery(query) &&
       matchConditions.every(Boolean)
     sources.push(
-      ...musicFacetSources(
-        albumArtistTagFacetKeys(matches, artistScope, groupArtistProfiles),
-        matches,
-      ),
+      ...(groupAlbumTags
+        ? albumMusicFacetSources(artistScope, matches)
+        : musicFacetSources(
+            albumArtistTagFacetKeys(matches, artistScope, groupArtistProfiles),
+            matches,
+          )),
     )
   }
   const queries = fields.map((field) => {
     if (!completeVocabulary && unsuggestedTagPresence(field, query))
       return noFacetRows(field)
     const musicTagFacet = music && musicTagFacetFields.includes(field.key)
+    if (groupAlbumTags && musicTagFacet)
+      return albumMusicFacetCounts(field, query, limit)
     const trackLevels =
       mediaType === 'track' && field.key === 'genre'
         ? query.tagLevels

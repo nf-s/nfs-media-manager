@@ -221,9 +221,9 @@ it('bounds broad and typed live Album and Film suggestions while preserving opti
       ],
       typedFields: ['artist', 'title'],
       tagFields: ['artistTag', 'genre', 'albumTag'],
-      broad: { shared: 80000, temp: 30000 },
+      broad: { shared: 80000, temp: 16000 },
       typed: { shared: 22000, temp: 2500 },
-      typedTag: { shared: 60000, temp: 30000 },
+      typedTag: { shared: 60000, temp: 16000 },
       skipTypedJit: true,
     },
     {
@@ -860,4 +860,110 @@ it('serves Film suggestions from a current vocabulary and uses live rows after e
   expect(
     (await read('libraryScope=outside&q=Vocabulary+fresh+film', false)).result,
   ).toEqual(renamed.result)
+}, 120000)
+
+it('counts shared Album profiles once per edition and stays exact through a tag merge', async () => {
+  const { default: albums } = await import('@/routes/albums')
+  const { refreshAlbumFacetVocabularyForMaintenance } =
+    await import('@/services/browse')
+  const { mergeTags } = await import('@/services/tags')
+
+  await pool.query(`
+    insert into media_item (id, slug, media_type, title, in_library, metadata)
+    select 'grouped-' || variant, 'grouped-' || variant, 'album', 'Grouped ' || variant,
+      true, case when variant = 'hidden' then '{"legacyHidden":true}'::jsonb else '{}'::jsonb end
+    from unnest(array['release', 'inherited', 'dense', 'hidden']) variant;
+    insert into album (media_item_id) select id from media_item where id like 'grouped-%';
+    insert into artist (id, name) values
+      ('grouped-artist-a', 'Grouped Artist A'), ('grouped-artist-b', 'Grouped Artist B');
+    insert into media_credit (media_item_id, artist_id, role)
+    select m.id, a.id, 'artist' from media_item m cross join artist a
+    where m.id like 'grouped-%' and a.id like 'grouped-artist-%';
+    insert into artist_provider_snapshot (id, artist_id, provider, payload, normalized_data)
+    select a.id || '-' || provider, a.id, provider, '{}',
+      '{"tags":["Artist fallback marker","Artist fallback marker"]}'
+    from artist a cross join unnest(array['spotify','lastfm']) provider
+    where a.id like 'grouped-artist-%';
+    insert into artist_provider_current_state (artist_id, provider, latest_snapshot_id)
+    select artist_id, provider, id from artist_provider_snapshot where artist_id like 'grouped-artist-%';
+    insert into tag (id, media_type, name, kind) values
+      ('grouped-tag-source', 'album', 'Artist fallback marker', 'genre'),
+      ('grouped-tag-target', 'album', 'Artist replacement marker', 'genre');
+    insert into media_item_tag (media_item_id, tag_id) values
+      ('grouped-release', 'grouped-tag-source'),
+      ('grouped-dense', 'album-facet-tag-1'),
+      ('grouped-dense', 'album-facet-tag-2');
+  `)
+
+  const read = async (includeArchived = false, tagLevels?: string) => {
+    logQuery.mockClear()
+    const params = new URLSearchParams({
+      q: 'artist',
+      includeArchived: String(includeArchived),
+    })
+    if (tagLevels) params.set('tagLevels', tagLevels)
+    const response = await albums.request('/facets?' + params, { headers })
+    expect(response.status).toBe(200)
+    const { data } = FacetsSchema.parse(await response.json())
+    expect(data).toEqual([...data].sort(compareBrowseFacets))
+    return {
+      data,
+      live: logQuery.mock.calls.some(([statement]) =>
+        statement.includes('browse_album_facet_set_labels'),
+      ),
+    }
+  }
+  const check = async (value: string, archived = false) => {
+    const result = await read(archived)
+    const total = archived ? 3 : 2
+    expect(
+      result.data.filter(
+        (option) => option.field === 'genre' && option.value === value,
+      ),
+    ).toMatchObject([{ count: total }])
+    const query = new URLSearchParams({
+      sortBy: 'dateAdded',
+      includeArchived: String(archived),
+      filters: JSON.stringify([{ field: 'genre', value, mode: 'required' }]),
+    })
+    const count = await albums.request('/browse-count?' + query, { headers })
+    expect(count.status).toBe(200)
+    expect(CountSchema.parse(await count.json()).data.totalCount).toBe(total)
+    return result
+  }
+  const publish = async () => {
+    await pool.query("update album_facet_state set retry_after = '-infinity'")
+    expect(await refreshAlbumFacetVocabularyForMaintenance()).toBe(true)
+  }
+
+  const before = await check('artist fallback marker')
+  expect(before.live).toBe(true)
+  expect((await check('artist fallback marker', true)).live).toBe(true)
+  const artistLocation = await read(false, 'artist')
+  expect(artistLocation.live).toBe(true)
+  expect(
+    artistLocation.data.filter(
+      (option) =>
+        option.field === 'genre' && option.value === 'artist fallback marker',
+    ),
+  ).toMatchObject([{ count: 3 }])
+  await publish()
+  expect(await read()).toEqual({ data: before.data, live: false })
+  expect((await read(false, 'artist')).data).toEqual(artistLocation.data)
+
+  await mergeTags(
+    {
+      mediaType: 'album',
+      sourceIds: ['grouped-tag-source'],
+      targetId: 'grouped-tag-target',
+    },
+    null,
+  )
+  const after = await check('artist replacement marker')
+  expect(after.live).toBe(true)
+  expect(
+    after.data.some((option) => option.value === 'artist fallback marker'),
+  ).toBe(false)
+  await publish()
+  expect(await read()).toEqual({ data: after.data, live: false })
 }, 120000)
