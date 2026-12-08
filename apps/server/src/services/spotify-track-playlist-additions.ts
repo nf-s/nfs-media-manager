@@ -169,7 +169,7 @@ export async function runSpotifyTrackPlaylistAddition(
         ),
       skipHeld: false,
       storedTotal: 0,
-      retry: Boolean(options.retryOf),
+      retryOf: options.retryOf,
       presentRefusal:
         'Spotify’s playlist holds more copies of this track than the stored playlist. The previous addition could not be confirmed. Check the playlist before adding another copy.',
       observe: false,

@@ -26,7 +26,7 @@ import {
   spotifyTrackAdditions,
   type SpotifyRequest,
 } from '@/lib/spotify-api'
-import { playlist } from '@/schemas/db'
+import { playlist, scrapeJob } from '@/schemas/db'
 import { observeCatalogOccurrence } from './catalog-discoveries'
 import {
   createTaskJob,
@@ -329,9 +329,10 @@ const titleKey = (title: string) =>
   title.trim().replace(/\s+/g, ' ').toLowerCase()
 
 /**
- * The Spotify track each recording stands for: its position's stored ID,
- * else the track of Spotify's album list with the same title, taken when the
- * title is unique or sits at the same place in a list of the same length.
+ * The Spotify track each recording stands for: its position's stored ID when
+ * Spotify's album list has it, else the track of that list with the same
+ * title, taken when the title is unique or sits at the same place in a list
+ * of the same length.
  */
 function albumRecordings(
   positions: AlbumPosition[],
@@ -343,16 +344,22 @@ function albumRecordings(
     const key = titleKey(position.title)
     const same = read.filter((track) => titleKey(track.name) === key)
     const aligned = read[index]
-    const id =
-      position.spotifyTrackId ??
-      (same.length === 1
+    const titled =
+      same.length === 1
         ? same[0]?.id
         : listed &&
             read.length === positions.length &&
             aligned &&
             titleKey(aligned.name) === key
           ? aligned.id
-          : null)
+          : null
+    // A stored ID that Spotify's album list lacks, such as a single's,
+    // gives way to the title's match there.
+    const own = position.spotifyTrackId
+    const id =
+      own && (!read.length || read.some((track) => track.id === own))
+        ? own
+        : (titled ?? own)
     if (id) recordings.set(position.id, id)
   }
   return recordings
@@ -473,6 +480,32 @@ async function presentTrackIds(
   }
 }
 
+const HeldBeforeSchema = z.record(z.string(), z.number().int().nonnegative())
+
+/** The stored copies an earlier attempt began from, when it saved them. */
+async function heldBefore(jobId: string) {
+  const [row] = await db
+    .select({ held: sql<unknown>`${scrapeJob.options}->'heldBefore'` })
+    .from(scrapeJob)
+    .where(eq(scrapeJob.id, jobId))
+  const parsed = HeldBeforeSchema.safeParse(row?.held)
+  return parsed.success ? new Map(Object.entries(parsed.data)) : null
+}
+
+/** Saves the stored copies this attempt began from, for its retries. */
+async function saveHeldBefore(
+  context: TaskJobContext,
+  held: ReadonlyMap<string, number>,
+) {
+  const saved = JSON.stringify({ heldBefore: Object.fromEntries(held) })
+  await context.checkpoint((tx) =>
+    tx
+      .update(scrapeJob)
+      .set({ options: sql`${scrapeJob.options} || ${saved}::jsonb` })
+      .where(eq(scrapeJob.id, context.jobId)),
+  )
+}
+
 type AppendedTracks = {
   /** The Spotify track IDs to append, in order. */
   ids: (request: SpotifyRequest, token: string) => Promise<string[]>
@@ -483,14 +516,16 @@ type AppendedTracks = {
   /** The stored copy's length, for Spotify's item limit. */
   storedTotal: number
   /**
-   * A retry reads the playlist from Spotify first, because the answer to the
-   * previous request may have been lost after Spotify applied it.
+   * The failed job a retry repeats. A retry reads the playlist from Spotify
+   * first, because the answer to the previous request may have been lost
+   * after Spotify applied it.
    */
-  retry: boolean
+  retryOf: string | undefined
   /**
    * On a retry, the refusal when Spotify holds a track more times than the
-   * stored copy did: the earlier request may have added it. Copies the
-   * stored copy holds were there before the request, so they say nothing.
+   * stored copy did when the first attempt began: the earlier request may
+   * have added it. Each attempt saves those counts with its job, so an import
+   * between the attempts does not hide the extra copy.
    */
   presentRefusal?: string
   /** Whether a retry's read of the playlist is kept as observations. */
@@ -512,11 +547,14 @@ export async function appendSpotifyPlaylistTracks(
       const token = await spotifyPlaylistChangeToken(options.userId, request)
       const ids = await tracks.ids(request, token)
       const held = await tracks.held(ids)
+      const before =
+        (tracks.retryOf && (await heldBefore(tracks.retryOf))) || held
+      if (tracks.presentRefusal) await saveHeldBefore(context, before)
       let present: ReadonlySet<string> = new Set(
         tracks.skipHeld ? held.keys() : [],
       )
       let total = tracks.storedTotal
-      if (tracks.retry) {
+      if (tracks.retryOf) {
         await context.activity('Checking tracks already in the playlist')
         const current = await readSpotifyPlaylist(
           request,
@@ -537,14 +575,14 @@ export async function appendSpotifyPlaylistTracks(
         )
         if (!onSpotify) return null
         // An applied request leaves one more copy on Spotify than the stored
-        // copy holds. The copy can also lag behind Spotify (entries it cannot
-        // play, changes made in Spotify); such a difference refuses as well,
-        // which is the safe side.
-        const { counts } = onSpotify
+        // copy held before it. The copy can also lag behind Spotify (entries
+        // it cannot play, changes made in Spotify); such a difference refuses
+        // as well, which is the safe side. When the stored copy is at
+        // Spotify's snapshot, its counts are Spotify's.
+        const counts = onSpotify.counts ?? held
         if (
           tracks.presentRefusal &&
-          counts &&
-          ids.some((id) => (counts.get(id) ?? 0) > (held.get(id) ?? 0))
+          ids.some((id) => (counts.get(id) ?? 0) > (before.get(id) ?? 0))
         )
           throw refused(tracks.presentRefusal)
         // Skipping leaves out whatever Spotify holds now. Adding again sends
@@ -748,7 +786,7 @@ export async function runSpotifyPlaylistAddition(
         storedSpotifyOccurrences(options.playlistId, ids, recordings),
       skipHeld: options.duplicates === 'skip',
       storedTotal: stored?.total ?? 0,
-      retry: Boolean(options.retryOf),
+      retryOf: options.retryOf,
       presentRefusal:
         options.duplicates === 'again'
           ? 'Spotify’s playlist holds more copies of this album’s tracks than the stored playlist. The previous addition could not be confirmed. Check the playlist before adding them again.'
