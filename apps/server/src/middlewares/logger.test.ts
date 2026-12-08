@@ -12,6 +12,8 @@ import {
   logApiRequest,
   measureCatalogWriteLock,
   measureRequestPhase,
+  recordCatalogLockBlocker,
+  recordCatalogRequestFailure,
   requestDeviceFeedRefresh,
   recordRecordingOrderLookup,
   requestQueryLogger,
@@ -160,6 +162,33 @@ it.each([
       phases: { catalogWriteLock: { drizzleStatementCount: 1 } },
     },
   ])
+})
+
+it('logs a sampled holder only for the acquisition that failed', async () => {
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+  const request = new Request('https://fixture.invalid', { method: 'POST' })
+  const first = Object.assign(new Error(), { code: '55P03' })
+  const later = Object.assign(new Error(), { code: '55P03' })
+  const blocker = {
+    writer: 'playback-queue',
+    state: 'client-wait',
+  } satisfies Parameters<typeof recordCatalogLockBlocker>[1]
+
+  for (const failed of [first, later])
+    await logApiRequest(request, () => {
+      setRequestLogRoute(
+        '/api/v1/catalog/spotify-album-reference',
+        request.headers,
+      )
+      recordCatalogLockBlocker(first, blocker)
+      recordCatalogRequestFailure(failed)
+      return new Response(null, { status: 503 })
+    })
+
+  const logs = info.mock.calls.map(([line]) => JSON.parse(line))
+  expect(logs[0]).toMatchObject({ catalogLockBlocker: blocker })
+  expect(logs[1]).toMatchObject({ catalogFailure: 'lock-timeout' })
+  expect(logs[1]).not.toHaveProperty('catalogLockBlocker')
 })
 
 it('registers device publication after recording the successful read', async () => {

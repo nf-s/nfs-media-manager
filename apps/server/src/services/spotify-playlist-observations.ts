@@ -1,5 +1,6 @@
 import type { db } from '@/lib/db'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
+import { lockLibraryTrackWritesInTransaction } from './library-write-coordination'
 import {
   reconcileSpotifyRecordingCredits,
   type SpotifyRecordingCredit,
@@ -87,10 +88,13 @@ export async function observeSpotifyPlaylistPage(
   page: PlaylistPage,
   evidence: Evidence,
 ) {
+  const observations = playlistObservations(playlistId, page, evidence)
+  if (observations.length)
+    await lockLibraryTrackWritesInTransaction(tx, 'playlist-reread')
   const pendingSpotifyCredits: SpotifyRecordingCredit[] = []
   await observeSpotifyCatalogEntriesIndividually(
     tx,
-    playlistObservations(playlistId, page, evidence),
+    observations,
     pendingSpotifyCredits,
   )
   await reconcileSpotifyRecordingCredits(tx, pendingSpotifyCredits)

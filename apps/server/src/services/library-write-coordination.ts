@@ -2,6 +2,10 @@ import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { measureCatalogWriteLock } from '@/lib/request-log'
+import {
+  catalogWriterMarker,
+  type CatalogLockWriter,
+} from './catalog-write-diagnostics'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type Writer = Pick<Transaction, 'execute'>
@@ -34,34 +38,46 @@ export function isLibraryWriteConflict(error: unknown) {
 // Keep the existing exclusive lock for ordinary catalogue edits. Publish the
 // transaction ID with the edit so speculative import work can detect a writer
 // that already finished, including one that was running when the slice began.
-async function acquire(tx: Writer, wait: boolean) {
+async function acquire(tx: Writer, wait: boolean, writer: CatalogLockWriter) {
   const gate = wait
     ? sql`pg_advisory_xact_lock(614106) is not null`
     : sql`pg_try_advisory_xact_lock(614106)`
   return measureCatalogWriteLock(() =>
     tx.execute(sql`with gate as materialized (select ${gate} as acquired),
       mark as (update library_write_revision set revision = txid_current()
-        from gate where gate.acquired and singleton and revision <> txid_current())
-      select acquired from gate`),
+        from gate where gate.acquired and singleton and revision <> txid_current()
+        returning 1)
+      select acquired, case when exists (select from mark)
+        then ${catalogWriterMarker(writer)} end as labelled from gate`),
   )
 }
 
 export async function lockLibraryTrackWrites(tx: Writer) {
   if (!optimistic.has(tx) && !lockedTransactions.has(tx))
-    await acquire(tx, true)
+    await acquire(tx, true, 'catalog-edit')
 }
 
-export async function lockLibraryTrackWritesInTransaction(tx: Transaction) {
-  if (optimistic.has(tx)) return
-  await lockLibraryTrackWrites(tx)
+export async function lockLibraryTrackWritesInTransaction(
+  tx: Transaction,
+  writer: CatalogLockWriter,
+) {
+  if (optimistic.has(tx) || lockedTransactions.has(tx)) return
+  await acquire(tx, true, writer)
   // This transaction owns the lock until it ends. Plain writers may be
   // autocommit connections, so only remember an explicit transaction handle.
   lockedTransactions.add(tx)
 }
 
-export async function tryLockLibraryTrackWrites(tx: Writer) {
+export async function tryLockLibraryTrackWrites(
+  tx: Transaction,
+  writer: CatalogLockWriter = 'catalog-edit',
+) {
   if (optimistic.has(tx) || lockedTransactions.has(tx)) return true
-  return acquiredRow.parse((await acquire(tx, false)).rows[0]).acquired
+  const { acquired } = acquiredRow.parse(
+    (await acquire(tx, false, writer)).rows[0],
+  )
+  if (acquired) lockedTransactions.add(tx)
+  return acquired
 }
 
 // An edit can take the catalogue gate and then wait on a row that this
@@ -166,7 +182,7 @@ export async function withOptimisticLibraryWrites<T>(
         select pg_try_advisory_xact_lock(614106) as acquired
       ) update library_write_revision set revision = txid_current()
         from gate where singleton and gate.acquired and revision = ${before.revision}::bigint
-        returning revision::text`)
+        returning revision::text, ${catalogWriterMarker('playlist-checkpoint')}`)
     if (!committed.rows.length) throw new LibraryWriteConflict()
     return value
   } finally {

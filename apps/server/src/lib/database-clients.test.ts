@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   connect: vi.fn(async () => {}),
   end: vi.fn(async () => {}),
   migrate: vi.fn(async () => {}),
+  poolOn: vi.fn(),
 }))
 
 vi.mock('@/env', () => ({
@@ -31,6 +32,7 @@ vi.mock('pg', () => ({
       constructor(options: unknown) {
         mocks.options(options)
       }
+      on = mocks.poolOn
     },
   },
 }))
@@ -78,6 +80,20 @@ describe('database administration connections', () => {
         ssl: { rejectUnauthorized: true },
       }),
     )
+  })
+
+  it('uses the same URL and TLS policy for the bounded lock diagnostic pool', async () => {
+    await import('./db')
+    expect(mocks.options).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connectionString: expect.stringContaining('database.invalid/library'),
+        ssl: { rejectUnauthorized: true },
+        max: 1,
+        connectionTimeoutMillis: 400,
+        query_timeout: 400,
+      }),
+    )
+    expect(mocks.poolOn).toHaveBeenCalledWith('error', expect.any(Function))
   })
 
   it('uses the same URL and TLS policy for Drizzle tooling', async () => {

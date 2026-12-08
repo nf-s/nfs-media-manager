@@ -38,7 +38,19 @@ const connection = {
 }
 const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
 const pool = new pg.Pool({ ...connection, database })
-const databaseClient = drizzle(pool, { schema })
+let catalogLockStatements: number | undefined
+const databaseClient = drizzle(pool, {
+  schema,
+  logger: {
+    logQuery(statement: string) {
+      if (
+        catalogLockStatements !== undefined &&
+        statement.includes('pg_advisory_xact_lock(614106)')
+      )
+        catalogLockStatements++
+    },
+  },
+})
 const request = vi.fn<typeof fetch>()
 let spotifyMarket: string | undefined
 vi.mock('@/lib/db', () => ({
@@ -897,6 +909,7 @@ describe('TIDAL similar items in the request, with offline HTTP', () => {
     const writer = await pool.connect()
     await writer.query('begin')
     await writer.query('select pg_advisory_xact_lock(614106)')
+    catalogLockStatements = 0
     const refresh = refreshTidalSimilar(input, userId)
     try {
       await vi.waitFor(
@@ -918,7 +931,12 @@ describe('TIDAL similar items in the request, with offline HTTP', () => {
     } finally {
       await writer.query('rollback')
       writer.release()
-      await refresh
+      try {
+        await refresh
+        expect(catalogLockStatements).toBe(1)
+      } finally {
+        catalogLockStatements = undefined
+      }
     }
     const saved = await getTidalSimilar(input)
     expect(saved.job?.status).toBe('succeeded')

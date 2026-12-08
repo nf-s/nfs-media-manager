@@ -70,6 +70,8 @@ For `POST /api/v1/playback/catalog` and `POST /api/v1/catalog/spotify-album-refe
 
 These interactive catalog requests wait up to five seconds per write-lock acquisition. When a wait expires, the transaction rolls back and the API returns 503. The player offers to retry the same observation batch. Spotify album opens can reuse raw responses already retained before the write was blocked.
 
+For a catalog lock timeout, group the optional `catalogLockBlocker.writer` and `catalogLockBlocker.state` fields separately from the full failure count. After three seconds of waiting, the API can sample the granted lock in the same database using a separate connection. The sample has finite writer and activity categories and contains no backend IDs, query text or catalog values. It describes ownership at the sample time. A holder can change before the deadline. Healthy acquisitions make no diagnostic query, and a slow wait can lack a sample if the diagnostic connection is busy or unavailable.
+
 Track merge requests and TIDAL Similar requests also record `phases.catalogWriteLock` when they attempt the shared writer lock. The phase sums the acquisition calls and their database round trips. The enclosing request also includes access checks and the work done while holding the lock. When another writer already holds it, a saved Similar GET can present the mapped rows and retry saving newly discovered matches on a later read.
 
 | Interactive read     | Starting p95 threshold |

@@ -1283,7 +1283,7 @@ async function presentSimilarItems(
     await db.transaction(async (tx) => {
       // The library mapping is already available. If another writer holds the
       // lock, show the rows now and let the next read retry the evidence write.
-      if (!(await tryLockLibraryTrackWrites(tx))) return
+      if (!(await tryLockLibraryTrackWrites(tx, 'tidal-observation'))) return
       await observeTidalSimilarLibraryMatches(
         tx,
         newlyLinked,

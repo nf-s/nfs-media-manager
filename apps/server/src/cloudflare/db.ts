@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { Pool } from '@neondatabase/serverless'
+import { neon, Pool } from '@neondatabase/serverless'
 import { drizzle } from 'drizzle-orm/neon-serverless'
 import * as schema from '@/schemas/db'
 import { env } from '@/env'
@@ -35,6 +35,19 @@ export const db = new Proxy(target, {
 // Each invocation already has a private pool; competing clicks cannot take
 // the connections its provider gate and evidence writes need.
 export const providerLookupDb = db
+
+// The diagnostic uses a short independent read and leaves the invocation's
+// pool free for the catalog transaction and its normal cleanup.
+export async function queryCatalogLockProbe(
+  statement: string,
+  values: number[],
+) {
+  if (!context.getStore() || !env.DATABASE_URL) return { rows: [] }
+  const query = neon(env.DATABASE_URL, {
+    fetchOptions: { signal: AbortSignal.timeout(400) },
+  })
+  return { rows: await query.query(statement, values) }
+}
 
 export async function withCloudDatabase<T>(
   execute: () => Promise<T>,

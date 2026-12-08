@@ -22,3 +22,18 @@ export const providerLookupDb = drizzle(
     logger: requestQueryLogger,
   },
 )
+
+// A slow catalog waiter can sample the lock manager without joining the write pool.
+const catalogLockProbePool = new pg.Pool({
+  ...options,
+  max: 1,
+  connectionTimeoutMillis: 400,
+  query_timeout: 400,
+  idleTimeoutMillis: 1_000,
+  allowExitOnIdle: true,
+})
+catalogLockProbePool.on('error', () => {})
+
+export function queryCatalogLockProbe(statement: string, values: number[]) {
+  return catalogLockProbePool.query(statement, values)
+}

@@ -35,7 +35,19 @@ const connection = {
 }
 const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
 const pool = new pg.Pool({ ...connection, database })
-const databaseClient = drizzle(pool, { schema })
+let catalogLockStatements: number | undefined
+const databaseClient = drizzle(pool, {
+  schema,
+  logger: {
+    logQuery(statement: string) {
+      if (
+        catalogLockStatements !== undefined &&
+        statement.includes('pg_advisory_xact_lock(614106)')
+      )
+        catalogLockStatements++
+    },
+  },
+})
 const request = vi.fn<typeof fetch>()
 vi.mock('@/lib/db', () => ({
   get db() {
@@ -603,7 +615,9 @@ it('records ISRCs from a retried album addition’s playlist reread against the 
     await databaseClient.delete(schema.providerRequestState)
     const retry = await retryJob(first.job.jobId, USER_ID, false)
     const queued = { job: { jobId: retry.id } }
+    catalogLockStatements = 0
     await processQueuedJobs()
+    expect(catalogLockStatements).toBe(1)
     expect(await getJob(queued.job.jobId)).toMatchObject({
       status: 'succeeded',
       options: { added: 0, alreadyPresent: 1 },
@@ -651,6 +665,7 @@ it('records ISRCs from a retried album addition’s playlist reread against the 
       }),
     ).toMatchObject({ inLibrary: false })
   } finally {
+    catalogLockStatements = undefined
     if (savedRequest) request.mockImplementation(savedRequest)
   }
 })

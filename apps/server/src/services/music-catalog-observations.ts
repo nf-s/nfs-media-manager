@@ -9,7 +9,7 @@ import { db } from '@/lib/db'
 import { parseOptionalDate } from '@/lib/media-utils'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
 import { providerResponse } from '@/schemas/db'
-import { lockLibraryTrackWrites } from './album-library-tracks'
+import { lockLibraryTrackWritesInTransaction } from './library-write-coordination'
 import {
   discoveryCoreBasis,
   discoveryCoreBlocked,
@@ -283,7 +283,7 @@ export async function observeTidalSuggestions(
   { requireCoreDecision = false } = {},
 ) {
   if (!entries.length) return []
-  await lockLibraryTrackWrites(tx)
+  await lockLibraryTrackWritesInTransaction(tx, 'tidal-observation')
   const suggestions = new Map(
     entries.map(({ item }) => [item.tidalId, tidalSuggestionMedia(kind, item)]),
   )

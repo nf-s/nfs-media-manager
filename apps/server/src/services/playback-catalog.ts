@@ -9,15 +9,22 @@ import { artist, libraryTrack, mediaCredit, mediaItem } from '@/schemas/db'
 import { observeNamedArtistIdentities } from './catalog-artist-identities'
 import { observeCatalogMedia } from './catalog-discoveries'
 import { lockInteractiveCatalogWrites } from './catalog-write-lock'
+import type { CatalogLockWriter } from './catalog-write-diagnostics'
 import { observeSpotifyTrackAndAlbum } from './music-catalog-observations'
 import { playbackRecordingMembers } from './playback-recording-membership'
 import { readPlaybackAlbumParent } from './spotify-album-reference'
 
+const playbackWriters = {
+  playback: 'playback-current',
+  'playback-queue': 'playback-queue',
+  'playback-recovery': 'playback-recovery',
+} satisfies Record<PlaybackCatalogInput['operation'], CatalogLockWriter>
+
 /** Store the public catalog item only. No player commands or listening events. */
-export async function observePlaybackCatalog({
-  operation,
-  items,
-}: PlaybackCatalogInput): Promise<PlaybackCatalogResult> {
+export async function observePlaybackCatalog(
+  { operation, items }: PlaybackCatalogInput,
+  source: 'browser' | 'server' = 'browser',
+): Promise<PlaybackCatalogResult> {
   const unique = new Map<string, PlaybackCatalogItem>()
   for (const item of items) {
     const key = `${item.kind}:${item.spotifyId}`
@@ -43,7 +50,10 @@ export async function observePlaybackCatalog({
     )
   }
   return db.transaction(async (tx) => {
-    await lockInteractiveCatalogWrites(tx)
+    await lockInteractiveCatalogWrites(tx, {
+      writer:
+        source === 'server' ? 'server-playback' : playbackWriters[operation],
+    })
     const identities = []
     for (const item of unique.values()) {
       const { spotifyId, kind, title, artworkUrl } = item

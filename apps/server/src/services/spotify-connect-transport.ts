@@ -191,10 +191,10 @@ async function albumMediaItem(item: PlayableItem, spotifyId: string) {
     title: item.title.slice(0, 500),
     artists: [],
   })
-  const observed = await observePlaybackCatalog({
-    operation: 'playback-queue',
-    items: [catalog],
-  })
+  const observed = await observePlaybackCatalog(
+    { operation: 'playback-queue', items: [catalog] },
+    'server',
+  )
   const id = observed.items[0]?.item.id
   if (!id) throw new Error('Spotify album evidence has no catalog item')
   return id

@@ -22,6 +22,7 @@ import { ServerError } from '@/lib/error'
 import type { DeviceFeedInterruption } from '@/services/device-feed'
 import { ProviderResponseStorageError } from '@/lib/provider-response-history'
 import type { SonosRateLimit } from '@/lib/sonos-rate-limit'
+import type { CatalogLockBlocker } from '@/services/catalog-write-diagnostics'
 
 interface RequestLogDetails {
   requestId: string
@@ -95,6 +96,7 @@ interface RequestLogContext {
   phases: Partial<Record<RequestPhase, PhaseMetrics>>
   browse?: RequestBrowseProfile
   catalogFailure?: CatalogFailure
+  catalogLockSample?: { error: unknown; blocker: CatalogLockBlocker }
   localWorkerPollFailure?: LocalWorkerPollFailure
   localWorkerPollRecovery?: LocalWorkerPollRecovery
   recordingOrderRefreshDue?: boolean
@@ -264,6 +266,8 @@ export function recordCatalogRequestFailure(error: unknown) {
 
   if (error instanceof ServerError && error.cause !== undefined)
     error = error.cause
+  if (current.catalogLockSample?.error !== error)
+    delete current.catalogLockSample
   let failure: CatalogFailure = 'other'
   if (error instanceof ProviderResponseStorageError)
     failure = 'provider-evidence'
@@ -286,6 +290,19 @@ export function measureCatalogWriteLock<T>(acquire: () => Promise<T>) {
   return current && catalogLockRoutes.has(current.details.route)
     ? measureRequestPhase('catalogWriteLock', async () => acquire())
     : acquire()
+}
+
+export function recordsCatalogLockBlockers() {
+  const current = context.getStore()
+  return Boolean(current && catalogRoutes.has(current.details.route))
+}
+
+export function recordCatalogLockBlocker(
+  error: unknown,
+  blocker: CatalogLockBlocker,
+) {
+  const current = context.getStore()
+  if (current) current.catalogLockSample = { error, blocker }
 }
 
 export function writeRequestLog(event: RequestEvent) {
@@ -492,6 +509,11 @@ export async function logApiRequest(
         ...(current.browse && { browse: current.browse }),
         ...(status >= 500 &&
           current.catalogFailure && { catalogFailure: current.catalogFailure }),
+        ...(status === 503 &&
+          current.catalogFailure === 'lock-timeout' &&
+          current.catalogLockSample && {
+            catalogLockBlocker: current.catalogLockSample.blocker,
+          }),
         ...(status === 503 &&
           current.localWorkerPollFailure && {
             localWorkerPollFailure: current.localWorkerPollFailure,

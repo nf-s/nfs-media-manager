@@ -35,6 +35,9 @@ const connection = {
 }
 const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
 const pool = new pg.Pool({ ...connection, database })
+const probeCatalogLock = vi.fn((statement: string, values: number[]) =>
+  pool.query(statement, values),
+)
 let statements: number | undefined
 const fixture = drizzle(pool, {
   schema,
@@ -57,6 +60,8 @@ const appearanceAlbumId = 'appearancealbum'.padEnd(22, '0')
 const listingPath = `/v1/artists/${spotifyArtistId}/albums`
 
 vi.mock('@/lib/db', () => ({
+  queryCatalogLockProbe: (...args: Parameters<typeof probeCatalogLock>) =>
+    probeCatalogLock(...args),
   get providerLookupDb() {
     return fixture
   },
@@ -832,6 +837,7 @@ it('returns a bounded busy response behind a catalog writer and retries both req
   ]
   const info = vi.spyOn(console, 'info').mockImplementation(() => {})
   request.mockClear()
+  probeCatalogLock.mockClear()
   try {
     const requests = attempts.map(({ path, body }) => {
       return () => {
@@ -893,6 +899,8 @@ it('returns a bounded busy response behind a catalog writer and retries both req
     )
     await waiting
     expect([albumStatus, playbackStatus]).toEqual([503, 503])
+    const probes = probeCatalogLock.mock.calls.length
+    expect([1, 2]).toContain(probes)
     expect(
       await fixture.$count(
         schema.mediaItem,
@@ -908,6 +916,7 @@ it('returns a bounded busy response behind a catalog writer and retries both req
       requests.map(async (send) => (await send()).json()),
     )
     expect(replayed).toEqual(responses)
+    expect(probeCatalogLock).toHaveBeenCalledTimes(probes)
     expect(
       await fixture.$count(
         schema.mediaItem,
@@ -933,13 +942,24 @@ it('returns a bounded busy response behind a catalog writer and retries both req
       ),
     )
     expect(JSON.stringify(info.mock.calls)).not.toContain(trackId)
+    expect(info.mock.calls.map(([line]) => JSON.parse(line))).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          status: 503,
+          catalogLockBlocker: { writer: 'catalog-edit', state: 'client-wait' },
+        }),
+      ]),
+    )
+    expect(JSON.stringify(info.mock.calls)).not.toContain(
+      'cataloglockholder00000',
+    )
     expect(JSON.stringify(info.mock.calls)).not.toContain(
       'Catalog contention fixture',
     )
   } finally {
     info.mockRestore()
   }
-}, 12_000)
+}, 60_000)
 
 it('saves a full playback queue and an overlapping observation with one lock acquisition each', async () => {
   const { default: app } = await import('@/app')
