@@ -184,8 +184,10 @@ type Asked<Result> = {
   /** Whether the answer is for this request's keys, in order. */
   answers: (result: Result) => boolean
   /**
-   * True for a lookup added after the service's first release: a service
-   * without it answers 404, which is `out-of-date` for this lookup alone.
+   * True for a lookup added after the service's first release. A service
+   * without it answers 404, which is `out-of-date` for this lookup alone, and
+   * a deadline it misses or an answer that does not fit holds off this lookup
+   * alone: recording lookups go on as if it had not been asked.
    */
   mayBeMissing: boolean
   observe?: MusicBrainzLookupObserver
@@ -207,6 +209,8 @@ export function createMusicBrainzLocalRemoteLookup() {
   let probing: Promise<Read<MusicBrainzLocalLookupServiceStatus>> | null = null
   /** When the service last answered that it has no such lookup. */
   const missing = new Map<LookupPath, number>()
+  /** The last failure of a later lookup that holds off that lookup alone. */
+  const held = new Map<LookupPath, { at: number; reason: Failure }>()
 
   function fail(reason: Failure): MusicBrainzLocalLookupUnavailable {
     failure = { at: Date.now(), reason }
@@ -251,14 +255,34 @@ export function createMusicBrainzLocalRemoteLookup() {
   ): Promise<Result | MusicBrainzLocalLookupUnavailable> {
     const started = Date.now()
     const deadline = started + asked.timeoutMs
-    if (failure && started - failure.at < MUSICBRAINZ_LOOKUP_BACKOFF_MS) {
+    const holding = [failure, held.get(asked.path)].find(
+      (last) => last && started - last.at < MUSICBRAINZ_LOOKUP_BACKOFF_MS,
+    )
+    if (holding) {
       return {
         status: 'unavailable',
-        reason: failure.reason,
+        reason: holding.reason,
         retryAfterMs:
-          failure.reason === 'out-of-date'
+          holding.reason === 'out-of-date'
             ? null
-            : MUSICBRAINZ_LOOKUP_BACKOFF_MS - (started - failure.at),
+            : MUSICBRAINZ_LOOKUP_BACKOFF_MS - (started - holding.at),
+      }
+    }
+    // A service that is away or speaks another version is so for every
+    // lookup. Anything else a later lookup fails on is its own.
+    const failed = (reason: Failure): MusicBrainzLocalLookupUnavailable => {
+      if (
+        !asked.mayBeMissing ||
+        reason === 'unreachable' ||
+        reason === 'out-of-date'
+      ) {
+        return fail(reason)
+      }
+      held.set(asked.path, { at: Date.now(), reason })
+      return {
+        status: 'unavailable',
+        reason,
+        retryAfterMs: MUSICBRAINZ_LOOKUP_BACKOFF_MS,
       }
     }
     const outOfDate: MusicBrainzLocalLookupUnavailable = {
@@ -315,11 +339,11 @@ export function createMusicBrainzLocalRemoteLookup() {
       return outOfDate
     }
     const read = readAnswer(exchanged, asked.schema)
-    if (!read.ok) return fail(read.reason)
+    if (!read.ok) return failed(read.reason)
     const { result } = read.value
     if (!asked.answers(result)) {
       console.error('MusicBrainz lookup service answered other keys.')
-      return fail('error')
+      return failed('error')
     }
     answeredAt = Date.now()
     missing.delete(asked.path)
@@ -327,11 +351,20 @@ export function createMusicBrainzLocalRemoteLookup() {
     // failure. A deadline it reached is not one.
     const answered: { status: 'ok' } | MusicBrainzLocalLookupUnavailable =
       result
-    failure =
+    const reported =
       answered.status === 'unavailable' &&
       (answered.reason === 'unreachable' || answered.reason === 'error')
         ? { at: answeredAt, reason: answered.reason }
         : null
+    if (!asked.mayBeMissing) {
+      failure = reported
+    } else if (reported?.reason === 'unreachable') {
+      failure = reported
+    } else if (reported) {
+      held.set(asked.path, reported)
+    } else {
+      held.delete(asked.path)
+    }
     return result
   }
 

@@ -441,4 +441,38 @@ describe('the album credit lookup client', () => {
     expect(await remote.lookup(carrier, request)).toEqual(unreachable)
     expect(calls).toEqual(['/v1/status', '/v1/album-credits'])
   })
+
+  it('holds off album credit lookups alone after an answer that does not fit', async () => {
+    const remote = createMusicBrainzLocalRemoteLookup()
+    const { calls, carrier } = service({
+      '/v1/album-credits': () => json({ message: 'no' }, { status: 500 }),
+    })
+    const failed = {
+      status: 'unavailable',
+      reason: 'error',
+      retryAfterMs: MUSICBRAINZ_LOOKUP_BACKOFF_MS,
+    }
+    expect(await remote.albumCredits(carrier, albumRequest)).toEqual(failed)
+    expect(await remote.albumCredits(carrier, albumRequest)).toEqual(failed)
+    expect(await remote.lookup(carrier, request)).toEqual(answered)
+    expect(calls).toEqual(['/v1/status', '/v1/album-credits', '/v1/lookup'])
+  })
+
+  it('holds off album credit lookups alone after one runs out of time', async () => {
+    const remote = createMusicBrainzLocalRemoteLookup()
+    const { calls, carrier } = service({ '/v1/album-credits': never })
+    const asked = remote.albumCredits(carrier, albumRequest)
+    await vi.advanceTimersByTimeAsync(albumRequest.timeoutMs)
+    expect(await asked).toEqual({
+      status: 'unavailable',
+      reason: 'timeout',
+      retryAfterMs: MUSICBRAINZ_LOOKUP_BACKOFF_MS,
+    })
+    expect(await remote.albumCredits(carrier, albumRequest)).toMatchObject({
+      status: 'unavailable',
+      reason: 'timeout',
+    })
+    expect(await remote.lookup(carrier, request)).toEqual(answered)
+    expect(calls).toEqual(['/v1/status', '/v1/album-credits', '/v1/lookup'])
+  })
 })

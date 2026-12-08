@@ -7,6 +7,7 @@ import {
 } from '@repo/schemas/musicbrainz-local'
 import { plainKey } from '@/lib/lastfm-album-matching'
 import {
+  limitMusicBrainzLocalLookupStatements,
   musicBrainzLocalLookupUnavailable,
   withinMusicBrainzLocalLookupDeadline,
   type MusicBrainzLocalLookupSessions,
@@ -57,23 +58,36 @@ const artistsOf = (credit: MusicBrainzLocalAlbumCredit) =>
 const place = (track: Track) =>
   `${String(track.mediumPosition)}.${String(track.position)}`
 
+/** What makes two tracks of different releases the same track: the position, or the recording. */
+const sameTrackKeys = (track: Track) => [
+  `place ${place(track)}`,
+  `recording ${track.recordingMbid}`,
+]
+
 /**
- * True when a track of `other` credits other artists than the track at the
- * same medium and track position of `chosen`. Artists are compared as the
- * credit's MBIDs in order, so `A feat. B` and `A & B` agree. A position only
- * one of the two releases has is not compared.
+ * True when a track of `other` credits other artists than a track of `chosen`
+ * at the same medium and track position, or than a track of `chosen` with the
+ * same recording wherever it sits. Artists are compared as the credit's MBIDs
+ * in order, so `A feat. B` and `A & B` agree. A track of one release with no
+ * counterpart on the other is not compared.
  */
 function disagrees(chosen: Release, other: Release) {
   const credited = new Map<string, Set<string>>()
   for (const track of chosen.tracks) {
-    const artists = credited.get(place(track)) ?? new Set<string>()
-    artists.add(artistsOf(track.artistCredit))
-    credited.set(place(track), artists)
+    for (const key of sameTrackKeys(track)) {
+      const artists = credited.get(key) ?? new Set<string>()
+      artists.add(artistsOf(track.artistCredit))
+      credited.set(key, artists)
+    }
   }
-  return other.tracks.some((track) => {
-    const artists = credited.get(place(track))
-    return artists !== undefined && !artists.has(artistsOf(track.artistCredit))
-  })
+  return other.tracks.some((track) =>
+    sameTrackKeys(track).some((key) => {
+      const artists = credited.get(key)
+      return (
+        artists !== undefined && !artists.has(artistsOf(track.artistCredit))
+      )
+    }),
+  )
 }
 
 /**
@@ -200,14 +214,20 @@ export async function answerMusicBrainzLocalAlbumCreditLookup(
   const { started, failure } = await withinMusicBrainzLocalLookupDeadline(
     sessions,
     request.timeoutMs,
-    async (session) => {
+    async (session, deadline) => {
       const source = await readMusicBrainzLocalExport(session)
       if (!source) {
         throw new Error('The local MusicBrainz database has no export record')
       }
+      // Each statement gets what is left of the deadline when it starts, so
+      // none holds its session long after the caller has its answer.
       const releases = await readMusicBrainzLocalSpotifyAlbumReleases(
         session,
         request.albums.map((album) => album.spotifyAlbumId),
+        {
+          beforeStatement: () =>
+            limitMusicBrainzLocalLookupStatements(session, deadline),
+        },
       )
       read.exportName = source.exportName
       read.releases = releases

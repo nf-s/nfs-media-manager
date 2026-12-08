@@ -453,7 +453,7 @@ Only a Spotify album link on a release counts, and only while its relationship h
 
 When several releases link the album, one answers: the first in the order of the [ID pass](musicbrainz-id-pass.md#selection-order)'s `official` and `original` steps. That is an `Official` release, then one with a `Digital Media` format, then the earliest first release date (undated last), then a worldwide release, then the lowest release row ID.
 
-The other linked releases are then compared with it, track for track by medium and track position. If a track at a position both releases have credits other artists, the album is a `conflict` and nothing is answered for it. Artists are compared as the credit's MBIDs in order, so `A feat. B` and `A & B` agree. A position only one release has is not compared.
+The other linked releases are then compared with it. A track of another release is compared with the chosen release's track at the same medium and track position, and with its track of the same recording wherever that sits. If either credits other artists, the album is a `conflict` and nothing is answered for it. Artists are compared as the credit's MBIDs in order, so `A feat. B` and `A & B` agree. A track with no counterpart on the other release is not compared.
 
 ### Pairing an entry with a track
 
@@ -616,6 +616,7 @@ A request body over `MUSICBRAINZ_LOCAL_LOOKUP_BODY_LIMIT_BYTES` (8 MiB, the larg
 - **Back-off.** After a failure (no answer, a proxy's 502, 503, 504 or 530, an answer that does not fit the contract, another contract version, or the service reporting its database `unreachable` or `error`) lookups answer `unavailable` with the same reason for 30 seconds without asking, with `retryAfterMs` counting down. The service reporting `timeout` is not a failure.
 - **Versions.** An answer with another `contractVersion`, older or newer, is `out-of-date`; nothing else in it is read.
 - **A service without album credits.** A 404 for `POST /v1/album-credits` means the service is older than that lookup. The album credit lookup answers `out-of-date` with `retryAfterMs` null, without a back-off: recording lookups go on reaching the service. Album credit lookups then answer `out-of-date` without asking for five minutes (`MUSICBRAINZ_LOOKUP_MISSING_RECHECK_MS`) and ask again after that.
+- **Album credit failures.** The two lookups share the probe and the back-off for a service that is away (`unreachable`) or speaks another version. A deadline an album credit lookup misses, or an answer to one that does not fit, holds off album credit lookups alone for 30 seconds: recording lookups go on as if it had not been asked.
 - **Per isolate.** On Workers the last answer and the back-off are kept in memory by each isolate, not shared. Each isolate probes once when it starts or has been idle for a minute, and each backs off on its own, so after the Mac returns some requests may still answer `unavailable` for up to 30 seconds, and a busy period can send a few more probes than one.
 
 | Reason        | From the service                                                                                                           | `retryAfterMs` |

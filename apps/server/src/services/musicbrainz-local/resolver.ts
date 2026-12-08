@@ -344,13 +344,16 @@ export type MusicBrainzLocalSpotifyAlbumRelease = {
  * The releases that link each of `spotifyAlbumIds` through a release URL
  * relationship that has not ended, each with its tracks in order and the
  * artist credit of the release and of every track. Albums no release links
- * are absent. Two statements, whatever the number of albums.
+ * are absent. Two statements, whatever the number of albums;
+ * `beforeStatement` runs before each.
  */
 export async function readMusicBrainzLocalSpotifyAlbumReleases(
   database: MusicBrainzLocalDatabase,
   spotifyAlbumIds: readonly string[],
+  options: { beforeStatement?: () => Promise<void> } = {},
 ): Promise<MusicBrainzLocalSpotifyAlbumRelease[]> {
   if (spotifyAlbumIds.length === 0) return []
+  await options.beforeStatement?.()
   const releases = spotifyAlbumReleaseRows.parse(
     (
       await database.query(musicBrainzLocalSpotifyAlbumReleaseSql(), [
@@ -367,6 +370,7 @@ export async function readMusicBrainzLocalSpotifyAlbumReleases(
       ]),
     ),
   ]
+  await options.beforeStatement?.()
   const credits = new Map(
     artistCreditRows
       .parse(

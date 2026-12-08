@@ -136,6 +136,36 @@ describe('chooseMusicBrainzLocalAlbumCreditRelease', () => {
     expect(chosen([release(9), release(4), release(7)])).toBe(4)
   })
 
+  it('is a conflict when another linked release credits other artists on the same recording at another position', () => {
+    expect(
+      chosen([
+        release(1),
+        release(2, {
+          status: 'Promotion',
+          tracks: [
+            track(9, { position: 1 }),
+            track(1, { position: 2 }),
+            track(2, { position: 3, artistCredit: other }),
+          ],
+        }),
+      ]),
+    ).toBe('conflict')
+    // The same recordings in another order, credited alike, agree.
+    expect(
+      chosen([
+        release(1),
+        release(2, {
+          status: 'Promotion',
+          tracks: [
+            track(9, { position: 1 }),
+            track(1, { position: 2 }),
+            track(2, { position: 3 }),
+          ],
+        }),
+      ]),
+    ).toBe(1)
+  })
+
   it('is a conflict when another linked release credits other artists at the same position', () => {
     expect(
       chosen([
