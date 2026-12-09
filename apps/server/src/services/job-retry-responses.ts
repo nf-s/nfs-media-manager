@@ -32,7 +32,7 @@ const current = new AsyncLocalStorage<Retry | undefined>()
 
 export function withJobRetryResponses<T>(job: Job, run: () => T): T {
   const task = getJobTask(job.options)
-  // These writes read the current playlist to avoid adding a track twice.
+  // These writes resume from the earlier attempt's own record instead.
   const retry =
     typeof job.options.retryOf === 'string' &&
     task !== SPOTIFY_PLAYLIST_ADD_ALBUM_TASK &&

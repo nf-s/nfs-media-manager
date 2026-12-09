@@ -1,6 +1,10 @@
-import { sql } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { getJobProgress } from '@repo/schemas/job'
+import {
+  PlaylistEntryCheckSchema,
+  type PlaylistEntryCheck,
+} from '@repo/schemas/tracks'
 import {
   SPOTIFY_PLAYLIST_ADD_TRACK_TASK,
   TrackPlaylistAdditionInputSchema,
@@ -11,6 +15,7 @@ import {
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { SpotifyIdSchema } from '@/lib/spotify-api'
+import { playlist } from '@/schemas/db'
 import { activeSimilarMatchDecision } from './similar-match-decisions'
 import { soundchartsPlaylistTrackId } from './soundcharts-playlist-track-identity'
 import { createTaskJob, type TaskJobContext, type TaskJobResult } from './jobs'
@@ -134,6 +139,38 @@ export async function prepareSpotifyTrackPlaylistAddition(
   }
 }
 
+/**
+ * Whether the stored copy of a Spotify playlist already holds the track, with
+ * the track as evidence. Reads only the library; nothing from Spotify.
+ */
+export async function checkSpotifyTrackPlaylistAddition(
+  trackId: string,
+  input: Record<string, unknown>,
+): Promise<PlaylistEntryCheck> {
+  const { playlistId, playlistEntryKey } =
+    TrackPlaylistAdditionInputSchema.parse(input)
+  const [target] = await db
+    .select({ source: playlist.source })
+    .from(playlist)
+    .where(eq(playlist.id, playlistId))
+  if (!target)
+    throw new ServerError({ statusCode: 404, message: 'Playlist not found' })
+  if (target.source !== 'spotify')
+    throw refused('Only imported Spotify playlists accept tracks.')
+  const track = await trackSpotifyReference(trackId, playlistEntryKey)
+  const held = await storedSpotifyOccurrences(
+    playlistId,
+    [track.spotifyId],
+    new Map([[trackId, track.spotifyId]]),
+  )
+  const present = (held.get(track.spotifyId) ?? 0) > 0
+  return PlaylistEntryCheckSchema.parse({
+    total: 1,
+    present: present ? 1 : 0,
+    sample: present ? [{ id: trackId, title: track.title, creator: null }] : [],
+  })
+}
+
 export async function runSpotifyTrackPlaylistAddition(
   context: TaskJobContext,
   input: Record<string, unknown>,
@@ -159,8 +196,7 @@ export async function runSpotifyTrackPlaylistAddition(
       )
     const result = await appendSpotifyPlaylistTracks(context, options, {
       ids: async () => [options.spotifyTrackId],
-      // A track is always appended again. Its stored copies tell a retry
-      // whether Spotify holds one more.
+      // A track is always appended again; the duplicates step asked first.
       held: (ids) =>
         storedSpotifyOccurrences(
           options.playlistId,
@@ -170,9 +206,8 @@ export async function runSpotifyTrackPlaylistAddition(
       skipHeld: false,
       storedTotal: 0,
       retryOf: options.retryOf,
-      presentRefusal:
-        'Spotify’s playlist holds more copies of this track than the stored playlist. The previous addition could not be confirmed. Check the playlist before adding another copy.',
-      observe: false,
+      unconfirmedRefusal:
+        'The previous attempt got no answer from Spotify, so the track may have been added. Check the playlist before adding it again.',
     })
     if (!result || !(await context.isActive())) return { outcome: 'stopped' }
     return {
@@ -184,13 +219,19 @@ export async function runSpotifyTrackPlaylistAddition(
         importJobId: null,
       },
       persist: (tx) =>
-        appendStoredPlaylistTracks(tx, { ...options, jobId: context.jobId }, [
-          {
-            mediaItemId: options.trackId,
-            spotifyTrackId: options.spotifyTrackId,
-            occurrenceKey: context.jobId,
-          },
-        ]),
+        appendStoredPlaylistTracks(
+          tx,
+          { ...options, jobId: context.jobId },
+          result.storeIds.length
+            ? [
+                {
+                  mediaItemId: options.trackId,
+                  spotifyTrackId: options.spotifyTrackId,
+                  occurrenceKey: context.jobId,
+                },
+              ]
+            : [],
+        ),
     }
   } catch (error) {
     if (!(await context.isActive())) return { outcome: 'stopped' }

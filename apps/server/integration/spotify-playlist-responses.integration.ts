@@ -35,19 +35,7 @@ const connection = {
 }
 const admin = new pg.Client({ ...connection, database: env.DATABASE_NAME })
 const pool = new pg.Pool({ ...connection, database })
-let catalogLockStatements: number | undefined
-const databaseClient = drizzle(pool, {
-  schema,
-  logger: {
-    logQuery(statement: string) {
-      if (
-        catalogLockStatements !== undefined &&
-        statement.includes('pg_advisory_xact_lock(614106)')
-      )
-        catalogLockStatements++
-    },
-  },
-})
+const databaseClient = drizzle(pool, { schema })
 const request = vi.fn<typeof fetch>()
 vi.mock('@/lib/db', () => ({
   get db() {
@@ -500,27 +488,26 @@ describe('Spotify playlist job responses', () => {
   })
 })
 
-it('records ISRCs from a retried album addition’s playlist reread against the returned Spotify IDs', async () => {
+it('retries an album addition without reading the playlist and saves the retry’s request', async () => {
   const albumId = 'fixture-addition-album'
   const spotifyAlbumId = 'additionalbum'.padEnd(22, '0')
   const playlistId = 'different-fixture-playlist'
   const spotifyPlaylistId = 'additionplaylist'.padEnd(22, '0')
   const mediaItemId = 'adding-fixture-track'
   const spotifyTrackId = 'additiontrack'.padEnd(22, '0')
-  const unrelatedSpotifyId = 'separateedition'.padEnd(22, '0')
-  const trackIsrc = 'QZFX22800041'
-  const unrelatedIsrc = 'QZFX22800042'
+  const items = `/v1/playlists/${spotifyPlaylistId}/items`
   const savedRequest = request.getMockImplementation()
   let posts = 0
   request.mockImplementation(async (input, init) => {
     const { pathname } = new URL(String(input))
-    // The first addition request fails, so the retry rereads the playlist.
-    if (
-      pathname === `/v1/playlists/${spotifyPlaylistId}/items` &&
-      init?.method === 'POST' &&
-      ++posts === 1
-    )
-      return Response.json({ error: 'unavailable' }, { status: 500 })
+    // Spotify refuses the first addition with a 4xx answer, without applying it.
+    if (pathname === items && init?.method === 'POST')
+      return ++posts === 1
+        ? Response.json({ error: 'bad request' }, { status: 400 })
+        : Response.json(
+            { snapshot_id: 'version-after-addition' },
+            { status: 201 },
+          )
     if (pathname === `/v1/albums/${spotifyAlbumId}/tracks`)
       return Response.json({
         items: [
@@ -534,40 +521,6 @@ it('records ISRCs from a retried album addition’s playlist reread against the 
           },
         ],
         total: 1,
-        offset: 0,
-        next: null,
-      })
-    if (pathname === `/v1/playlists/${spotifyPlaylistId}`)
-      return Response.json({
-        ...playlist,
-        id: spotifyPlaylistId,
-        snapshot_id: 'version-on-spotify',
-        items: { total: 2 },
-      })
-    if (
-      pathname === `/v1/playlists/${spotifyPlaylistId}/items` &&
-      init?.method !== 'POST'
-    )
-      return Response.json({
-        items: [
-          {
-            ...entry,
-            item: {
-              ...entry.item,
-              id: spotifyTrackId,
-              external_ids: { isrc: trackIsrc },
-            },
-          },
-          {
-            ...entry,
-            item: {
-              ...entry.item,
-              id: unrelatedSpotifyId,
-              external_ids: { isrc: unrelatedIsrc },
-            },
-          },
-        ],
-        total: 2,
         offset: 0,
         next: null,
       })
@@ -609,63 +562,37 @@ it('records ISRCs from a retried album addition’s playlist reread against the 
       USER_ID,
     )
     await processQueuedJobs()
-    // A new addition reads nothing from the playlist.
     expect(await getJob(first.job.jobId)).toMatchObject({ status: 'failed' })
     // The failed request halts Spotify; resume it before retrying.
     await databaseClient.delete(schema.providerRequestState)
+    request.mockClear()
     const retry = await retryJob(first.job.jobId, USER_ID, false)
-    const queued = { job: { jobId: retry.id } }
-    catalogLockStatements = 0
     await processQueuedJobs()
-    expect(catalogLockStatements).toBe(1)
-    expect(await getJob(queued.job.jobId)).toMatchObject({
+    expect(await getJob(retry.id)).toMatchObject({
       status: 'succeeded',
-      options: { added: 0, alreadyPresent: 1 },
+      options: { added: 1, alreadyPresent: 0 },
     })
+    // The retry sends the refused request again and reads nothing from the
+    // playlist.
+    expect(
+      request.mock.calls
+        .map(
+          ([input, init]) =>
+            `${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`,
+        )
+        .filter((call) => call.includes('/v1/playlists/')),
+    ).toEqual([`POST ${items}`])
     const response = await databaseClient.query.providerResponse.findFirst({
       where: and(
-        eq(schema.providerResponse.jobId, queued.job.jobId),
+        eq(schema.providerResponse.jobId, retry.id),
         eq(
           schema.providerResponse.requestUrl,
-          `https://api.spotify.com/v1/playlists/${spotifyPlaylistId}/items`,
+          `https://api.spotify.com${items}`,
         ),
       ),
     })
-    expect(response).toMatchObject({ bodyState: 'captured' })
-    const other = await databaseClient.query.libraryTrack.findFirst({
-      where: eq(schema.libraryTrack.spotifyTrackId, unrelatedSpotifyId),
-    })
-    expect(other?.mediaItemId).toEqual(expect.any(String))
-    for (const [id, isrc] of [
-      [mediaItemId, trackIsrc],
-      [other?.mediaItemId, unrelatedIsrc],
-    ]) {
-      if (!id) throw new Error('Expected track catalog record')
-      const codes = await databaseClient.query.providerReference.findMany({
-        where: and(
-          eq(schema.providerReference.mediaItemId, id),
-          eq(schema.providerReference.referenceType, 'isrc'),
-        ),
-      })
-      expect(codes).toMatchObject([
-        {
-          provider: 'spotify',
-          externalId: isrc,
-          metadata: {
-            source: 'spotify-playlist-response',
-            responseId: response?.id,
-            jobId: queued.job.jobId,
-          },
-        },
-      ])
-    }
-    expect(
-      await databaseClient.query.mediaItem.findFirst({
-        where: eq(schema.mediaItem.id, other?.mediaItemId ?? ''),
-      }),
-    ).toMatchObject({ inLibrary: false })
+    expect(response).toMatchObject({ method: 'POST', bodyState: 'captured' })
   } finally {
-    catalogLockStatements = undefined
     if (savedRequest) request.mockImplementation(savedRequest)
   }
 })

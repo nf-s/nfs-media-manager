@@ -25,6 +25,7 @@ import {
   PlaylistAlbumAdditionsSchema,
   PlaylistBrowsePageSchema,
   PlaylistAlbumCheckSchema,
+  PlaylistEntryCheckSchema,
   type PlaylistDuplicates,
   type PlaylistAlbumCheck,
   type PlaylistSummary,
@@ -72,7 +73,7 @@ type SpotifyPlaylistActions = {
   ) => void
 }
 
-/** An album choice whose tracks the stored playlist already holds. */
+/** A choice the stored playlist already holds some or all of. */
 type DuplicatesReview = {
   playlist: SpotifyDestination
   check: PlaylistAlbumCheck
@@ -391,14 +392,25 @@ export function useAddToPlaylist(
     check: PlaylistAlbumCheck
     onQueued?: (addition: Addition) => void
   } | null>(null)
-  // The stored copy says which of the album's tracks are there already.
+  // The stored copy says what is there already; Spotify is not asked.
   const check = useMutation({
     mutationFn: ({ id: playlistId }: SpotifyDestination) =>
-      fetchApiData(
-        apiBaseUrl,
-        `/api/v1/playlists/${encodeURIComponent(playlistId)}/additions/check?${new URLSearchParams({ albumId: id })}`,
-        PlaylistAlbumCheckSchema,
-      ),
+      mediaType === 'track'
+        ? fetchApiData(
+            apiBaseUrl,
+            `/api/v1/tracks/${encodeURIComponent(id)}/playlist-additions/check?${new URLSearchParams(
+              {
+                playlistId,
+                ...(playlistEntryKey && { playlistEntryKey }),
+              },
+            )}`,
+            PlaylistEntryCheckSchema,
+          )
+        : fetchApiData(
+            apiBaseUrl,
+            `/api/v1/playlists/${encodeURIComponent(playlistId)}/additions/check?${new URLSearchParams({ albumId: id })}`,
+            PlaylistAlbumCheckSchema,
+          ),
   })
   const add = useMutation({
     mutationKey,
@@ -556,10 +568,6 @@ export function useAddToPlaylist(
     busy: (playlistId) => active.has(playlistId),
     onChoose: (playlist, onQueued) => {
       if (active.has(playlist.id)) return
-      if (mediaType === 'track') {
-        add.mutate(playlist, { onSuccess: onQueued })
-        return
-      }
       check.mutate(playlist, {
         onSuccess: (result) => {
           if (result.present === 0)
@@ -809,7 +817,7 @@ function PlaylistPicker({
   )
 }
 
-/** The album's tracks as the duplicates step names them. */
+/** The track, or the album's tracks, as the duplicates step names them. */
 export function albumTracksSubject(check: PlaylistAlbumCheck): PlaylistSubject {
   return {
     library: 'tracks',

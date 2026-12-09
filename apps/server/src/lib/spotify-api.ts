@@ -455,6 +455,13 @@ export const SpotifySnapshotSchema = z.object({
   snapshot_id: z.string().min(1),
 })
 
+/** An error status Spotify answered with, kept so callers can tell 4xx from 5xx. */
+export class SpotifyResponseError extends Error {
+  constructor(readonly status: number) {
+    super(`Spotify request failed (HTTP ${status})`)
+  }
+}
+
 export async function spotifyPostJson(
   request: SpotifyRequest,
   token: string,
@@ -469,8 +476,7 @@ export async function spotifyPostJson(
     },
     body: JSON.stringify(body),
   })
-  if (!response.ok)
-    throw new Error(`Spotify request failed (HTTP ${response.status})`)
+  if (!response.ok) throw new SpotifyResponseError(response.status)
   return response.json()
 }
 

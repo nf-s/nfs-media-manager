@@ -885,9 +885,14 @@ test('uses an exact public occurrence while its source loads, and ignores late p
   }
   const destination = { id: 'fixture-destination', name: 'Fixture Destination' }
   const additions: unknown[] = []
+  const checks: Record<string, string>[] = []
   await page.route('**/api/v1/library-playlists/recent?*', (route) =>
     ok(route, { items: [{ source: 'spotify', playlist: destination }] }),
   )
+  await page.route('**/api/v1/tracks/*/playlist-additions/check?*', (route) => {
+    checks.push(Object.fromEntries(new URL(route.request().url()).searchParams))
+    return ok(route, { total: 1, present: 0, sample: [] })
+  })
   await page.route('**/api/v1/tracks/*/playlist-additions', async (route) => {
     if (route.request().method() !== 'POST') return ok(route, { additions: [] })
     const request = route.request()
@@ -1103,6 +1108,9 @@ test('uses an exact public occurrence while its source loads, and ignores late p
     await expect
       .poll(() => additions)
       .toEqual([{ playlistId: destination.id, playlistEntryKey: conflict.key }])
+    expect(checks).toEqual([
+      { playlistId: destination.id, playlistEntryKey: conflict.key },
+    ])
 
     await sources.click()
     await select.selectOption('groundsocial')

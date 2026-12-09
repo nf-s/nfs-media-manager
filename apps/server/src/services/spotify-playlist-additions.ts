@@ -1,5 +1,6 @@
 import { eq, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
+import { ProviderRequestError } from '@repo/media-plugin-sdk'
 import { getJobProgress } from '@repo/schemas/job'
 import {
   PlaylistAlbumAdditionInputSchema,
@@ -18,6 +19,7 @@ import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import {
   SpotifyIdSchema,
+  SpotifyResponseError,
   SpotifySnapshotSchema,
   SpotifyTracksPageSchema,
   spotifyAlbumId,
@@ -40,12 +42,6 @@ import {
   spotifyOperation,
   spotifyPlaylistChangeToken,
 } from './spotify-oauth'
-import {
-  markPlaylistNotEditable,
-  readSpotifyPlaylist,
-  readSpotifyTrackEntries,
-  observeSpotifyPlaylistPage,
-} from './spotify-playlists'
 import { latestSpotifyJobs, refused } from './spotify-playlist-state'
 
 // Album track pagination is bounded like the album metadata job's.
@@ -416,93 +412,78 @@ async function albumTracks(
   return { ids: read.flatMap((item) => (item.id ? [item.id] : [])), read }
 }
 
+const AttemptSchema = z.object({
+  heldBefore: z.record(z.string(), z.number().int().nonnegative()),
+  appended: z.array(SpotifyIdSchema).default([]),
+  sending: z.array(SpotifyIdSchema).default([]),
+})
+
 /**
- * The tracks Spotify's playlist holds, read for a retry: the stored copy when
- * its snapshot is Spotify's current one, otherwise the playlist itself, so a
- * retry after a partial addition sees the tracks already added. `counts` is
- * how often the playlist holds each track; it is null when the stored copy
- * was read, since then Spotify holds nothing the copy does not.
+ * What an attempt records with its job: how many copies of each track the
+ * stored copy held when the addition began, the tracks Spotify confirmed it
+ * added, and the tracks of a request still waiting for Spotify's answer.
  */
-async function presentTrackIds(
-  context: TaskJobContext,
-  request: SpotifyRequest,
-  token: string,
-  options: Pick<Options, 'playlistId' | 'spotifyPlaylistId'>,
-  current: { snapshotId: string | null; total: number },
-  observe: boolean,
-) {
-  const [stored] = await db
-    .select({ snapshotId: playlist.snapshotId })
-    .from(playlist)
-    .where(eq(playlist.id, options.playlistId))
-  if (stored?.snapshotId && stored.snapshotId === current.snapshotId) {
-    const rows = z.array(z.object({ spotify_track_id: z.string() })).parse(
-      (
-        await db.execute(sql`
-            select lt.spotify_track_id from playlist_item pi
-            join library_track lt on lt.media_item_id = pi.media_item_id
-            where pi.playlist_id = ${options.playlistId}`)
-      ).rows,
-    )
-    return {
-      ids: new Set(rows.map((row) => row.spotify_track_id)),
-      counts: null,
-    }
-  }
-  const fetched = await readSpotifyTrackEntries(
-    context,
-    request,
-    token,
-    `playlists/${options.spotifyPlaylistId}/items`,
-    current.total,
-  )
-  if (fetched && observe)
-    for (const page of fetched.pages)
-      await db.transaction((tx) =>
-        observeSpotifyPlaylistPage(tx, options.playlistId, page, {
-          jobId: context.jobId,
-          snapshot: current.snapshotId,
-        }),
-      )
-  if (!fetched) return null
-  // `entries` lists each track once; the pages keep every occurrence.
-  const counts = new Map<string, number>()
-  for (const page of fetched.pages)
-    for (const entry of page.entries)
-      if (entry.track)
-        counts.set(
-          entry.track.spotifyTrackId,
-          (counts.get(entry.track.spotifyTrackId) ?? 0) + 1,
-        )
-  return {
-    ids: new Set(fetched.entries.map((entry) => entry.spotifyTrackId)),
-    counts,
-  }
+type Attempt = {
+  heldBefore: ReadonlyMap<string, number>
+  appended: string[]
+  sending: string[]
 }
 
-const HeldBeforeSchema = z.record(z.string(), z.number().int().nonnegative())
+const RetryOfSchema = z.object({ retryOf: z.string() })
 
-/** The stored copies an earlier attempt began from, when it saved them. */
-async function heldBefore(jobId: string) {
-  const [row] = await db
-    .select({ held: sql<unknown>`${scrapeJob.options}->'heldBefore'` })
-    .from(scrapeJob)
-    .where(eq(scrapeJob.id, jobId))
-  const parsed = HeldBeforeSchema.safeParse(row?.held)
-  return parsed.success ? new Map(Object.entries(parsed.data)) : null
+/**
+ * The latest record along the chain of retries. A retry that never ran, such
+ * as one cancelled while queued, saved none, so the one it retried is read.
+ */
+async function earlierAttempt(jobId: string): Promise<Attempt | null> {
+  const seen = new Set<string>()
+  let id: string | undefined = jobId
+  while (id && !seen.has(id)) {
+    seen.add(id)
+    const [row] = await db
+      .select({ options: scrapeJob.options })
+      .from(scrapeJob)
+      .where(eq(scrapeJob.id, id))
+    const parsed = AttemptSchema.safeParse(row?.options)
+    if (parsed.success)
+      return {
+        ...parsed.data,
+        heldBefore: new Map(Object.entries(parsed.data.heldBefore)),
+      }
+    const retried = RetryOfSchema.safeParse(row?.options)
+    id = retried.success ? retried.data.retryOf : undefined
+  }
+  return null
 }
 
-/** Saves the stored copies this attempt began from, for its retries. */
-async function saveHeldBefore(
-  context: TaskJobContext,
-  held: ReadonlyMap<string, number>,
-) {
-  const saved = JSON.stringify({ heldBefore: Object.fromEntries(held) })
+/** Saves this attempt's record with its job, for a retry to read. */
+async function saveAttempt(context: TaskJobContext, attempt: Attempt) {
+  const saved = JSON.stringify({
+    heldBefore: Object.fromEntries(attempt.heldBefore),
+    appended: attempt.appended,
+    sending: attempt.sending,
+  })
   await context.checkpoint((tx) =>
     tx
       .update(scrapeJob)
       .set({ options: sql`${scrapeJob.options} || ${saved}::jsonb` })
       .where(eq(scrapeJob.id, context.jobId)),
+  )
+}
+
+/**
+ * Whether a failed request certainly left the playlist unchanged: it was
+ * never sent, or Spotify refused it with a 4xx answer. A 5xx answer or none
+ * can come after Spotify made the change.
+ */
+function notApplied(error: unknown) {
+  if (error instanceof SpotifyResponseError) return error.status < 500
+  if (!(error instanceof ProviderRequestError)) return false
+  const diagnostics = error.diagnostics
+  if (!diagnostics) return error.code === 'cooldown'
+  return (
+    diagnostics.source !== 'provider-response' ||
+    (diagnostics.httpStatus !== undefined && diagnostics.httpStatus < 500)
   )
 }
 
@@ -516,26 +497,23 @@ type AppendedTracks = {
   /** The stored copy's length, for Spotify's item limit. */
   storedTotal: number
   /**
-   * The failed job a retry repeats. A retry reads the playlist from Spotify
-   * first, because the answer to the previous request may have been lost
-   * after Spotify applied it.
+   * The failed job a retry repeats. A retry reads nothing from Spotify: the
+   * tracks the earlier attempt recorded as added are not sent again.
    */
   retryOf: string | undefined
   /**
-   * On a retry, the refusal when Spotify holds a track more times than the
-   * stored copy did when the first attempt began: the earlier request may
-   * have added it. Each attempt saves those counts with its job, so an import
-   * between the attempts does not hide the extra copy.
+   * The refusal of a retry when the earlier attempt sent tracks without
+   * getting Spotify's answer, so they may have been added.
    */
-  presentRefusal?: string
-  /** Whether a retry's read of the playlist is kept as observations. */
-  observe: boolean
+  unconfirmedRefusal: string
 }
 
 /**
- * Appends tracks to the end of a Spotify playlist. A new addition reads
- * nothing from the playlist: what to skip comes from the stored copy. Only a
- * retry checks Spotify's playlist, in case the earlier request was applied.
+ * Appends tracks to the end of a Spotify playlist. Nothing is read from the
+ * playlist: what to skip comes from the stored copy, and a retry sends only
+ * what the earlier attempt did not confirm adding. `addedIds` are the tracks
+ * this addition added on Spotify; `storeIds` those the stored copy still
+ * needs, since an import between attempts may have taken some in.
  */
 export async function appendSpotifyPlaylistTracks(
   context: TaskJobContext,
@@ -544,59 +522,36 @@ export async function appendSpotifyPlaylistTracks(
 ) {
   return spotifyOperation(
     async (request) => {
+      const earlier = tracks.retryOf
+        ? await earlierAttempt(tracks.retryOf)
+        : null
+      // This job keeps the earlier record first, so a retry of it still
+      // knows what was sent if it stops or fails before sending anything.
+      if (earlier) await saveAttempt(context, earlier)
+      if (earlier?.sending.length) throw refused(tracks.unconfirmedRefusal)
       const token = await spotifyPlaylistChangeToken(options.userId, request)
       const ids = await tracks.ids(request, token)
       const held = await tracks.held(ids)
-      const before =
-        (tracks.retryOf && (await heldBefore(tracks.retryOf))) || held
-      if (tracks.presentRefusal) await saveHeldBefore(context, before)
-      let present: ReadonlySet<string> = new Set(
-        tracks.skipHeld ? held.keys() : [],
-      )
-      let total = tracks.storedTotal
-      if (tracks.retryOf) {
-        await context.activity('Checking tracks already in the playlist')
-        const current = await readSpotifyPlaylist(
-          request,
-          token,
-          options.spotifyPlaylistId,
-        )
-        if (!current.readable) {
-          await markPlaylistNotEditable(options.spotifyPlaylistId)
-          throw refused(NOT_WRITABLE)
-        }
-        const onSpotify = await presentTrackIds(
-          context,
-          request,
-          token,
-          options,
-          current,
-          tracks.observe,
-        )
-        if (!onSpotify) return null
-        // An applied request leaves one more copy on Spotify than the stored
-        // copy held before it. The copy can also lag behind Spotify (entries
-        // it cannot play, changes made in Spotify); such a difference refuses
-        // as well, which is the safe side. When the stored copy is at
-        // Spotify's snapshot, its counts are Spotify's.
-        const counts = onSpotify.counts ?? held
-        if (
-          tracks.presentRefusal &&
-          ids.some((id) => (counts.get(id) ?? 0) > (before.get(id) ?? 0))
-        )
-          throw refused(tracks.presentRefusal)
-        // Skipping leaves out whatever Spotify holds now. Adding again sends
-        // every track.
-        if (tracks.skipHeld) present = onSpotify.ids
-        total = current.total
+      const before = earlier?.heldBefore ?? held
+      const carried = earlier?.appended ?? []
+      const attempt: Attempt = {
+        heldBefore: before,
+        appended: [...carried],
+        sending: [],
       }
+      await saveAttempt(context, attempt)
+      // What the earlier attempt added is on Spotify; it is not sent again.
+      const present = new Set([
+        ...(tracks.skipHeld ? held.keys() : []),
+        ...carried,
+      ])
       const batches = spotifyTrackAdditions(ids, present)
       const adding = batches.reduce((sum, batch) => sum + batch.length, 0)
-      if (total + adding > SPOTIFY_PLAYLIST_ITEM_LIMIT)
+      if (tracks.storedTotal + adding > SPOTIFY_PLAYLIST_ITEM_LIMIT)
         throw refused(
           `Spotify playlists hold at most ${SPOTIFY_PLAYLIST_ITEM_LIMIT.toLocaleString('en')} items. Nothing was added.`,
         )
-      const addedIds: string[] = []
+      const sent: string[] = []
       if (adding)
         await context.activity('Adding playlist tracks', {
           done: 0,
@@ -605,22 +560,47 @@ export async function appendSpotifyPlaylistTracks(
         })
       for (const uris of batches) {
         if (!(await context.isActive())) return null
-        SpotifySnapshotSchema.parse(
-          await spotifyPostJson(
-            request,
-            token,
-            `playlists/${options.spotifyPlaylistId}/items`,
-            { uris },
-          ),
-        )
-        addedIds.push(...uris.map((uri) => uri.slice(TRACK_URI.length)))
+        const batch = uris.map((uri) => uri.slice(TRACK_URI.length))
+        attempt.sending = batch
+        await saveAttempt(context, attempt)
+        try {
+          SpotifySnapshotSchema.parse(
+            await spotifyPostJson(
+              request,
+              token,
+              `playlists/${options.spotifyPlaylistId}/items`,
+              { uris },
+            ),
+          )
+        } catch (error) {
+          if (notApplied(error)) {
+            attempt.sending = []
+            await saveAttempt(context, attempt)
+          }
+          throw error
+        }
+        attempt.appended.push(...batch)
+        attempt.sending = []
+        await saveAttempt(context, attempt)
+        sent.push(...batch)
         await context.activity('Adding playlist tracks', {
-          done: addedIds.length,
+          done: sent.length,
           total: adding,
           unit: 'tracks',
         })
       }
-      return { addedIds, alreadyPresent: new Set(ids).size - adding }
+      const addedIds = [...carried, ...sent]
+      return {
+        addedIds,
+        // An import since the earlier attempt holds its tracks already.
+        storeIds: [
+          ...carried.filter(
+            (id) => (held.get(id) ?? 0) <= (before.get(id) ?? 0),
+          ),
+          ...sent,
+        ],
+        alreadyPresent: new Set(ids).size - new Set(addedIds).size,
+      }
     },
     context.jobId,
     context.assertActive,
@@ -749,8 +729,8 @@ async function storedRecordings(
 /**
  * One addition job: appends the album's tracks to the end of the Spotify
  * playlist in album order, in requests of at most 100, and to the end of the
- * stored copy. With `skip`, tracks the stored copy holds are left out. A new
- * job reads nothing from the playlist and queues no import.
+ * stored copy. With `skip`, tracks the stored copy holds are left out. No
+ * attempt reads the playlist from Spotify or queues an import.
  */
 export async function runSpotifyPlaylistAddition(
   context: TaskJobContext,
@@ -787,19 +767,16 @@ export async function runSpotifyPlaylistAddition(
       skipHeld: options.duplicates === 'skip',
       storedTotal: stored?.total ?? 0,
       retryOf: options.retryOf,
-      presentRefusal:
-        options.duplicates === 'again'
-          ? 'Spotify’s playlist holds more copies of this album’s tracks than the stored playlist. The previous addition could not be confirmed. Check the playlist before adding them again.'
-          : undefined,
-      observe: true,
+      unconfirmedRefusal:
+        'The previous attempt got no answer from Spotify for some of the album’s tracks, so they may have been added. Check the playlist before adding the album again.',
     })
     if (!result || !(await context.isActive())) return { outcome: 'stopped' }
     const library = await storedRecordings(
-      result.addedIds,
+      result.storeIds,
       positions,
       recordings,
     )
-    const appended = result.addedIds.flatMap((spotifyTrackId, index) => {
+    const appended = result.storeIds.flatMap((spotifyTrackId, index) => {
       const mediaItemId = library.get(spotifyTrackId)
       return mediaItemId
         ? [
@@ -811,7 +788,7 @@ export async function runSpotifyPlaylistAddition(
           ]
         : []
     })
-    const unstored = result.addedIds.length - appended.length
+    const unstored = result.storeIds.length - appended.length
     const added = result.addedIds.length
     return {
       outcome: 'complete',

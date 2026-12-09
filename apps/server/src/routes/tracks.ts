@@ -44,6 +44,7 @@ import {
   TrackTagChangeSchema,
   TrackTagInputSchema,
   TrackTagResetSchema,
+  PlaylistEntryCheckSchema,
 } from '@repo/schemas/tracks'
 import {
   TrackPlaylistAdditionInputSchema,
@@ -107,6 +108,7 @@ import {
 } from '@/services/track-match-diagnostics'
 import { getTrackListeningSeries } from '@/services/listening-series'
 import {
+  checkSpotifyTrackPlaylistAddition,
   listSpotifyTrackPlaylistAdditions,
   queueSpotifyTrackPlaylistAddition,
 } from '@/services/spotify-track-playlist-additions'
@@ -646,6 +648,41 @@ app
       generateJsonResponse(
         c,
         await listSpotifyTrackPlaylistAdditions(c.req.valid('param').id),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/:id/playlist-additions/check',
+      middleware: [authMiddleware()],
+      request: {
+        params: z.object({ id: z.string().min(1).max(200) }),
+        query: TrackPlaylistAdditionInputSchema,
+      },
+      responses: {
+        200: {
+          description:
+            'Whether the stored copy of the playlist already holds the track; no Spotify requests',
+          content: {
+            'application/json': {
+              schema: createResponseSchema(PlaylistEntryCheckSchema),
+            },
+          },
+        },
+        401: jsonErrorResponse('Unauthorized'),
+        403: jsonErrorResponse('Forbidden'),
+        404: jsonErrorResponse('Track or playlist not found'),
+        422: validationErrorResponse,
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await checkSpotifyTrackPlaylistAddition(
+          c.req.valid('param').id,
+          c.req.valid('query'),
+        ),
         200,
       ),
   )

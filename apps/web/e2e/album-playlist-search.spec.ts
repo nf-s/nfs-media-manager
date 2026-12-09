@@ -9,6 +9,7 @@ import {
   PlaylistAlbumAdditionSchema,
   PlaylistAlbumCheckSchema,
   PlaylistBrowsePageSchema,
+  PlaylistEntryCheckSchema,
 } from '@repo/schemas/tracks'
 import { webOrigin } from './preview'
 
@@ -55,6 +56,29 @@ async function routeAlbumCheck(
   return paths
 }
 
+/** Answers a track's duplicate check: whether the stored copy holds it. */
+async function routeTrackCheck(page: Page, present: boolean) {
+  const queries: Record<string, string>[] = []
+  await page.route('**/api/v1/tracks/*/playlist-additions/check?*', (route) => {
+    const url = new URL(route.request().url())
+    queries.push(Object.fromEntries(url.searchParams))
+    return route.fulfill({
+      json: {
+        statusCode: 200,
+        message: 'OK',
+        data: PlaylistEntryCheckSchema.parse({
+          total: 1,
+          present: present ? 1 : 0,
+          sample: present
+            ? [{ id: 'held-track', title: 'Held Track', creator: null }]
+            : [],
+        }),
+      },
+    })
+  })
+  return queries
+}
+
 async function prepareSpotifyPlaylist(page: Page) {
   const playlists = await page.request.get(
     `${webOrigin}/api/v1/playlists/browse-page`,
@@ -95,6 +119,7 @@ test('the track header searches imported playlists and queues only that track', 
   const playlist = await prepareSpotifyPlaylist(page)
   const trackId = 'track_3c533604ddc8e1666b42'
   const requests: unknown[] = []
+  const checks = await routeTrackCheck(page, false)
   await page.route('**/api/v1/library-playlists/recent?*', async (route) => {
     const url = new URL(route.request().url())
     if (url.searchParams.get('scope') !== 'both') return route.continue()
@@ -169,7 +194,81 @@ test('the track header searches imported playlists and queues only that track', 
   await expect(
     page.getByText(/Queued .*Morning Commute.*on Spotify/),
   ).toBeVisible()
+  // The stored copy was checked first; it does not hold the track.
+  expect(checks).toEqual([{ playlistId: playlist.id }])
   expect(requests).toEqual([{ playlistId: playlist.id }])
+})
+
+test('the track header asks before adding a track a Spotify playlist already holds', async ({
+  page,
+}) => {
+  const playlist = await prepareSpotifyPlaylist(page)
+  const trackId = 'track_3c533604ddc8e1666b42'
+  const requests: unknown[] = []
+  const checks = await routeTrackCheck(page, true)
+  await page.route(
+    `**/api/v1/tracks/${trackId}/playlist-additions`,
+    async (route) => {
+      const request = route.request()
+      if (request.method() !== 'POST') return route.continue()
+      requests.push(request.postDataJSON())
+      await route.fulfill({
+        status: 202,
+        json: {
+          statusCode: 202,
+          message: 'Accepted',
+          data: TrackPlaylistAdditionSchema.parse({
+            trackId,
+            resolvedTrackId: null,
+            playlistId: playlist.id,
+            job: {
+              jobId: 'preview-track-playlist-addition',
+              status: 'queued',
+              errorMessage: null,
+              finishedAt: null,
+            },
+          }),
+        },
+      })
+    },
+  )
+  await page.goto(`/tracks/${trackId}`)
+  await page
+    .getByRole('button', { name: 'Add to playlist', exact: true })
+    .click()
+  const picker = page.getByRole('dialog', { name: /Add .+ to a playlist/ })
+  await picker
+    .getByRole('searchbox', { name: 'Find a playlist' })
+    .fill('morning comm')
+  await picker.getByRole('button', { name: /Morning Commute/ }).click()
+  const duplicates = page.getByRole('dialog', {
+    name: spotifyPlaylist,
+    exact: true,
+  })
+  await expect(
+    duplicates.getByText('“Held Track” is already in this playlist.'),
+  ).toBeVisible()
+  await expect(
+    duplicates.getByRole('button', { name: 'Skip duplicates' }),
+  ).toHaveCount(0)
+  expect(checks).toEqual([{ playlistId: playlist.id }])
+  expect(requests).toEqual([])
+  await duplicates.getByRole('button', { name: 'Cancel' }).click()
+  await expect(duplicates).toHaveCount(0)
+  expect(requests).toEqual([])
+
+  await page
+    .getByRole('button', { name: 'Add to playlist', exact: true })
+    .click()
+  await picker
+    .getByRole('searchbox', { name: 'Find a playlist' })
+    .fill('morning comm')
+  await picker.getByRole('button', { name: /Morning Commute/ }).click()
+  await duplicates.getByRole('button', { name: 'Add again' }).click()
+  await expect.poll(() => requests).toEqual([{ playlistId: playlist.id }])
+  await expect(
+    page.getByText(/Queued .*Morning Commute.*on Spotify/),
+  ).toBeVisible()
 })
 
 test('Add to another playlist excludes the imported playlist being viewed', async ({
