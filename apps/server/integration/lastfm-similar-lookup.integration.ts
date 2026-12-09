@@ -217,7 +217,8 @@ function mockProviders() {
         similartracks: {
           track: similar.map((item, index) => ({
             name: item.name,
-            match: 1 - index / 100,
+            // Last.fm's similarity stays within 0 to 1 past position 100.
+            match: Math.max(0, 1 - index / 100),
             url: lastfmUrl(item.artist, item.name),
             ...(item.mbid ? { mbid: item.mbid } : {}),
             ...(item.duration === undefined ? {} : { duration: item.duration }),
@@ -1118,4 +1119,143 @@ describe('SIMILAR-14 to SIMILAR-17: Last.fm suggestions identified for playback'
     ])
     expect(await jobsByTask(SPOTIFY_SIMILAR_LOOKUP_TASK)).toEqual([])
   }, 30000)
+})
+
+describe('a 250-track Last.fm read', () => {
+  /** Position n (from 1): every tenth has no recording in MusicBrainz; the rest have ISRC isrc(1000 + n). */
+  const wide = (count: number) => {
+    const positions = Array.from({ length: count }, (_, index) => index + 1)
+    similar = positions.map((n) => ({
+      name: `Long Track ${n}`,
+      artist: 'Long Band',
+    }))
+    for (const n of positions) {
+      if (n % 10 === 0) continue
+      byName.set(
+        `Long Band|Long Track ${n}`,
+        matched(recording(1000 + n, { isrcs: [isrc(1000 + n)] })),
+      )
+      // Sonovault misses positions 3 and 7.
+      if (n !== 3 && n !== 7)
+        sonovaultLines.set(
+          isrc(1000 + n),
+          sonovaultHit(isrc(1000 + n), `Long Track ${n}`, 200, 1000 + n),
+        )
+    }
+  }
+  /** Everything the read sent or queued for Sonovault and Spotify. */
+  const paidLookups = async () => ({
+    inRequest: requested().filter((line) => line.startsWith('sonovault ')),
+    batches: (await jobsByTask(SONOVAULT_SIMILAR_LOOKUP_TASK)).map(
+      ({ options }) =>
+        z
+          .array(z.object({ code: z.string() }))
+          .parse(options.tracks)
+          .map(({ code }) => code),
+    ),
+    spotify: (await jobsByTask(SPOTIFY_SIMILAR_LOOKUP_TASK)).map(
+      ({ options }) =>
+        z
+          .object({
+            codes: z.array(z.string()),
+            searches: z.array(
+              z.object({ lastfmPath: z.string(), isrc: z.string().optional() }),
+            ),
+          })
+          .parse(options),
+    ),
+  })
+  const codes = (positions: number[]) => positions.map((n) => isrc(1000 + n))
+  const withIsrc = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, index) => from + index).filter(
+      (n) => n % 10 !== 0,
+    )
+
+  it('sends only positions 1 to 100 to Sonovault and Spotify, as a 100-track read does', async () => {
+    // The same first 100 positions alone, as Last.fm's 100 were before.
+    wide(100)
+    await refreshLastfmSimilar({ id: seed }, userId)
+    const hundred = await paidLookups()
+    await fixture.delete(schema.scrapeJob)
+    await fixture.delete(schema.spotifyCodeLookup)
+    await fixture.delete(schema.providerResponse)
+    await fixture.delete(schema.providerRequestState)
+    await fixture.delete(schema.providerRequestEvent)
+    await fixture.delete(schema.tidalSimilar)
+    request.mockClear()
+    lookups = []
+
+    wide(250)
+    const read = await refreshLastfmSimilar({ id: seed }, userId)
+    expect(read.items).toHaveLength(250)
+    const paid = await paidLookups()
+    expect(paid).toEqual(hundred)
+    // 90 of the first 100 have an ISRC: 20 in the Read, 70 in four batches.
+    expect(paid.inRequest).toEqual([
+      `sonovault ${codes(withIsrc(1, 22)).join(',')}`,
+    ])
+    const queued = withIsrc(23, 100)
+    expect(paid.batches).toEqual([
+      codes(queued.slice(0, 20)),
+      codes(queued.slice(20, 40)),
+      codes(queued.slice(40, 60)),
+      codes(queued.slice(60)),
+    ])
+    expect(paid.batches.flat()).toHaveLength(70)
+    // One Spotify lookup: the two Sonovault misses and the ten with no ISRC.
+    expect(paid.spotify).toHaveLength(1)
+    expect(paid.spotify[0]?.codes).toEqual([])
+    expect(
+      paid.spotify[0]?.searches.map(({ lastfmPath, isrc: code }) => [
+        lastfmPath,
+        code ?? null,
+      ]),
+    ).toEqual(
+      [3, 7, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map((n) => [
+        `long band/long track ${n}`,
+        n % 10 === 0 ? null : isrc(1000 + n),
+      ]),
+    )
+    // Positions 101 to 250 keep MusicBrainz's ISRC, unsent to paid lookups.
+    const sent = new Set([
+      ...paid.inRequest.flatMap((line) => line.slice(10).split(',')),
+      ...paid.batches.flat(),
+    ])
+    const stored = await storedPage()
+    expect(stored).toHaveLength(250)
+    for (const n of withIsrc(101, 250)) {
+      expect(stored[n - 1]?.musicbrainz).toMatchObject({ isrc: isrc(1000 + n) })
+      expect(sent.has(isrc(1000 + n))).toBe(false)
+    }
+    expect(
+      read.items
+        .slice(100)
+        .filter(({ spotifySource }) => spotifySource !== null),
+    ).toEqual([])
+  }, 60000)
+
+  it('asks MusicBrainz about positions 101 to 250 in a second call of at most 200', async () => {
+    wide(250)
+    await refreshLastfmSimilar({ id: seed }, userId)
+    expect(lookups).toHaveLength(2)
+    const [first, second] = lookups
+    expect(first?.inputs.map(({ title }) => title)).toEqual(
+      Array.from({ length: 100 }, (_, index) => `Long Track ${index + 1}`),
+    )
+    expect(second?.inputs.map(({ title }) => title)).toEqual(
+      Array.from({ length: 150 }, (_, index) => `Long Track ${index + 101}`),
+    )
+    for (const call of lookups)
+      expect(call.inputs.length).toBeLessThanOrEqual(200)
+    // The second call has what is left of the 2.5 s deadline.
+    expect(first?.timeoutMs).toBeLessThanOrEqual(2500)
+    expect(second?.timeoutMs).toBeGreaterThan(0)
+    expect(second?.timeoutMs).toBeLessThanOrEqual(first?.timeoutMs ?? 0)
+    const stored = await storedPage()
+    expect(stored[150]?.musicbrainz).toMatchObject({
+      status: 'matched',
+      isrc: isrc(1151),
+    })
+    expect(stored[149]?.musicbrainz).toMatchObject({ status: 'unmatched' })
+  }, 60000)
 })

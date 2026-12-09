@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { AlbumDetailSchema, AlbumListItemSchema } from '@repo/schemas/media'
 import { SavedSourceSchema } from '@repo/schemas/playback'
-import { TIDAL_SIMILAR_LIMIT } from '@repo/schemas/tidal'
+import { SIMILAR_TRACKS_LIMIT } from '@repo/schemas/tidal'
 import {
   PlaylistDetailSchema,
   TrackListItemSchema,
@@ -483,7 +483,7 @@ test('a saved Similar tracks source keeps the selected start and captured row or
       ...saved,
       descriptor: {
         ...saved.descriptor,
-        tracks: Array.from({ length: TIDAL_SIMILAR_LIMIT + 1 }, () => null),
+        tracks: Array.from({ length: SIMILAR_TRACKS_LIMIT + 1 }, () => null),
       },
     }).success,
     false,

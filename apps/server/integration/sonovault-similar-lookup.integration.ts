@@ -272,6 +272,22 @@ const trackSearches = new Map<string, unknown[]>([
   [isrc(5), [spotifyTrack(51, isrc(5))]],
 ])
 
+/** Five full pages of the seed's similar tracks, page n + 1 behind cursor `cursor-n`. */
+let pagedSeed = false
+const pagedTrack = (n: number) =>
+  tidalTrack(String(830000 + n), `Paged Track ${n}`, isrc(300 + n))
+function seedTrackPage(cursor: string | null) {
+  const page = cursor === null ? 1 : Number(cursor.replace('cursor-', '')) + 1
+  const tracks = Array.from({ length: 20 }, (_, index) =>
+    pagedTrack((page - 1) * 20 + index + 1),
+  )
+  return {
+    data: tracks.map(({ id, type }) => ({ id, type })),
+    included: [...tracks, artist('700001', 'Halcyon Grid')],
+    links: { self: '/similar', meta: { nextCursor: `cursor-${page}` } },
+  }
+}
+
 function mockProviders() {
   request.mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
@@ -284,7 +300,11 @@ function mockProviders() {
     if (url.hostname === 'accounts.spotify.com')
       return Response.json(spotifyTokenFixture)
     if (url.pathname === '/v2/tracks/800002/relationships/similarTracks')
-      return Response.json(similarTracks)
+      return Response.json(
+        pagedSeed
+          ? seedTrackPage(url.searchParams.get('page[cursor]'))
+          : similarTracks,
+      )
     if (url.pathname === '/v2/albums/800001/relationships/similarAlbums')
       return Response.json(similarAlbums)
     if (url.pathname === `/v1/releases/upc/${barcode}`)
@@ -353,6 +373,7 @@ beforeEach(async () => {
   clearTidalTokenCache()
   for (const key of Object.keys(sonovaultSecrets)) delete sonovaultSecrets[key]
   sonovaultSecrets['apiKey'] = apiKey
+  pagedSeed = false
   request.mockReset()
   mockProviders()
   await databaseClient.delete(schema.scrapeJob)
@@ -820,6 +841,37 @@ describe('SONO-26: similar tracks mapped to Spotify through Sonovault', () => {
       isrc(5),
     ])
   }, 30000)
+
+  it('sends only the first 20 positions of a 100-track read to Sonovault and Spotify search', async () => {
+    pagedSeed = true
+    const read = await refreshTidalSimilar(
+      { kind: 'tracks', id: trackId },
+      userId,
+    )
+    expect(read.items).toHaveLength(100)
+    expect(read.items.every(({ library }) => library === null)).toBe(true)
+    const first = Array.from({ length: 20 }, (_, index) => isrc(301 + index))
+    // As a one-page read did: one Sonovault request of the first 20 ISRCs,
+    // nothing queued for Sonovault, and its misses alone left for Spotify.
+    expect(requested()).toEqual([`sonovault ${first.join(',')}`])
+    expect(await jobsByTask(SONOVAULT_SIMILAR_LOOKUP_TASK)).toEqual([])
+    const tidalJob = await readJob()
+    expect(tidalJob.options).toMatchObject({
+      count: 100,
+      pages: 5,
+      sonovault: { sent: 20, mapped: 0, notFound: 20 },
+    })
+    const spotifyJobs = await jobsByTask(SPOTIFY_SIMILAR_LOOKUP_TASK)
+    expect(spotifyJobs).toHaveLength(1)
+    expect(spotifyJobs[0]?.options.codes).toEqual(first)
+    // Rows 21 to 100 are stored unsearched.
+    expect(
+      read.items.slice(20).every(({ state }) => state === 'unsearched'),
+    ).toBe(true)
+    expect(
+      await suggestionsNeedingSpotify(databaseClient, 'track', read.items),
+    ).toHaveLength(100)
+  }, 60000)
 
   it('waits for its paced slot in the shared gate, then is counted', async () => {
     const slot = Date.now() + 1500

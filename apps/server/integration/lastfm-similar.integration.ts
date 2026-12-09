@@ -93,7 +93,7 @@ function mockLastfm() {
           name: item.name,
           playcount: 1000 - index,
           ...(item.mbid ? { mbid: item.mbid } : {}),
-          match: item.match ?? 1 - index / 100,
+          match: item.match ?? Math.max(0, 1 - index / 100),
           url: lastfmUrl(item.artist, item.name),
           streamable: { '#text': '0', fulltrack: '0' },
           ...(item.duration === undefined ? {} : { duration: item.duration }),
@@ -512,6 +512,33 @@ it('stores an unknown seed and an empty answer as empty lists without halting La
     .where(eq(schema.tidalSimilar.mediaItemId, seed))
   expect(rows).toEqual([{ provider: 'lastfm' }])
 })
+
+it('asks Last.fm for 250 similar tracks and stores all 250 in its order', async () => {
+  const titles = Array.from({ length: 250 }, (_, index) => `Wide ${index + 1}`)
+  answers.set(
+    'Seed Band|Seed Song',
+    titles.map((name) => ({ name, artist: 'Wide Band' })),
+  )
+  const result = await refreshLastfmSimilar({ id: seed }, userId)
+  expect(asked).toHaveLength(1)
+  expect(asked[0]?.searchParams.get('limit')).toBe('250')
+  expect(result.job?.status).toBe('succeeded')
+  expect(result.items.map(({ title }) => title)).toEqual(titles)
+  const [row] = await fixture
+    .select({ items: schema.tidalSimilar.items })
+    .from(schema.tidalSimilar)
+    .where(
+      and(
+        eq(schema.tidalSimilar.mediaItemId, seed),
+        eq(schema.tidalSimilar.provider, 'lastfm'),
+      ),
+    )
+  expect(
+    LastfmSuggestionSchema.array()
+      .parse(row?.items)
+      .map(({ title }) => title),
+  ).toEqual(titles)
+}, 30000)
 
 it('keeps a TIDAL page beside the Last.fm one', async () => {
   const tidalItems = [{ tidalId: '1', title: 'Kept' }]

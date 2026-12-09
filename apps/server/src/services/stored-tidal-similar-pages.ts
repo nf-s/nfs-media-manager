@@ -9,7 +9,7 @@ import {
 import type { db } from '@/lib/db'
 import { TidalSimilarDocumentSchema } from '@/lib/tidal-api'
 import { providerResponse, scrapeJob, tidalSimilar } from '@/schemas/db'
-import { similarSuggestions } from './tidal-similar-lookup'
+import { similarSuggestionPages } from './tidal-similar-lookup'
 import type { SimilarOrigin } from './tidal-similar-references'
 
 type Page = {
@@ -36,18 +36,22 @@ function similarReceiptLocation(
 export function parseStoredTrackSimilarReceipt(url: string, document: unknown) {
   const location = similarReceiptLocation(url)
   if (location?.kind !== 'track') return
-  return parseSimilarReceipt(location, document)
+  return parseSimilarReceipt(location, [document])
 }
 
+/** The suggestions of a read's pages, given in the order they were read. */
 function parseSimilarReceipt(
   location: NonNullable<ReturnType<typeof similarReceiptLocation>>,
-  body: unknown,
+  bodies: readonly unknown[],
 ) {
   try {
-    const document = TidalSimilarDocumentSchema.parse(
-      typeof body === 'string' ? JSON.parse(body) : body,
+    const documents = bodies.map((body) =>
+      TidalSimilarDocumentSchema.parse(
+        typeof body === 'string' ? JSON.parse(body) : body,
+      ),
     )
-    return similarSuggestions(location.kind, location.seed, document)
+    return similarSuggestionPages(location.kind, location.seed, documents)
+      .suggestions
   } catch {
     return
   }
@@ -101,6 +105,7 @@ export async function readStoredSimilarPages(
     .select({
       id: providerResponse.id,
       job: providerResponse.jobId,
+      attempt: providerResponse.attempt,
       url: providerResponse.requestUrl,
       at: sql<Date>`coalesce(${providerResponse.receivedAt},${scrapeJob.createdAt})`.mapWith(
         scrapeJob.createdAt,
@@ -125,23 +130,39 @@ export async function readStoredSimilarPages(
       providerResponse.attempt,
       providerResponse.ordinal,
     )
+  // A track read's pages share one URL; they are parsed together, from the
+  // job's last attempt.
+  const reads = new Map<string, typeof receipts>()
   for (const receipt of receipts) {
     if (!receipt.job || typeof receipt.seed !== 'string') continue
-    const page = savedJobs.get(receipt.job)
+    const key = JSON.stringify([receipt.job, receipt.url])
+    const read = reads.get(key)
+    const attempt = read?.[0]?.attempt
+    if (!read || (attempt !== undefined && receipt.attempt > attempt))
+      reads.set(key, [receipt])
+    else if (receipt.attempt === attempt) read.push(receipt)
+  }
+  for (const read of reads.values()) {
+    const [first] = read
+    if (!first?.job || typeof first.seed !== 'string') continue
+    const page = savedJobs.get(first.job)
     if (page) {
-      page.origin.responseId = receipt.id
+      page.origin.responseId = first.id
       // Older saved lists retained names even when the response contained native artist IDs.
       if (!artistCredits) continue
     }
-    const location = similarReceiptLocation(receipt.url)
+    const location = similarReceiptLocation(first.url)
     if (!location) continue
-    const [stored] = await database
-      .select({ body: providerResponse.body })
-      .from(providerResponse)
-      .where(eq(providerResponse.id, receipt.id))
+    const bodies: string[] = []
+    for (const receipt of read) {
+      const [stored] = await database
+        .select({ body: providerResponse.body })
+        .from(providerResponse)
+        .where(eq(providerResponse.id, receipt.id))
+      if (stored?.body.state === 'captured') bodies.push(stored.body.text)
+    }
     const items =
-      stored?.body.state === 'captured' &&
-      parseSimilarReceipt(location, stored.body.text)
+      bodies.length === read.length && parseSimilarReceipt(location, bodies)
     if (!items) {
       unreadable++
       continue
@@ -151,10 +172,10 @@ export async function readStoredSimilarPages(
       kind: location.kind,
       items,
       origin: {
-        seedId: receipt.seed,
-        jobId: receipt.job,
-        responseId: receipt.id,
-        observedAt: receipt.at,
+        seedId: first.seed,
+        jobId: first.job,
+        responseId: first.id,
+        observedAt: first.at,
       },
     })
   }

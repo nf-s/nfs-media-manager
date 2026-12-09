@@ -1,6 +1,12 @@
 import { z } from 'zod'
-import { TIDAL_SIMILAR_LIMIT } from './tidal-limits'
-export { TIDAL_SIMILAR_LIMIT } from './tidal-limits'
+import { LASTFM_SIMILAR_LIMIT, TIDAL_SIMILAR_TRACK_LIMIT } from './tidal-limits'
+export {
+  LASTFM_SIMILAR_LIMIT,
+  SIMILAR_TRACKS_LIMIT,
+  TIDAL_SIMILAR_LIMIT,
+  TIDAL_SIMILAR_TRACK_LIMIT,
+  TIDAL_SIMILAR_TRACK_PAGES,
+} from './tidal-limits'
 import { CatalogScopeQuerySchema } from './catalog'
 import { JobStatusSchema } from './job'
 import { MusicBrainzIdSchema } from './musicbrainz-core'
@@ -632,7 +638,7 @@ export const TidalSimilarSchema = z.object({
   lookupJob: TidalSimilarJobSchema.nullable(),
   readAt: dateTime.nullable(),
   source: TidalSimilarSourceSchema.nullable(),
-  items: z.array(TidalSimilarItemSchema).max(TIDAL_SIMILAR_LIMIT),
+  items: z.array(TidalSimilarItemSchema).max(TIDAL_SIMILAR_TRACK_LIMIT),
 })
 export type TidalSimilar = z.infer<typeof TidalSimilarSchema>
 
@@ -656,8 +662,12 @@ export type SimilarProvider = z.infer<typeof SimilarProviderSchema>
 
 /** The task that reads one library track's similar tracks from Last.fm. */
 export const LASTFM_SIMILAR_TASK = 'lastfm-similar'
-/** Last.fm's `track.getSimilar` returns at most this many tracks a seed. */
-export const LASTFM_SIMILAR_LIMIT = 100
+/**
+ * A Last.fm read matches this many of its first positions with paid lookups
+ * (Sonovault, then Spotify search); later rows are matched only by what is
+ * free: the library and the local MusicBrainz database.
+ */
+export const LASTFM_SIMILAR_MATCH_LIMIT = 100
 
 export const LastfmSimilarParamsSchema = z.object({ id: trackId })
 

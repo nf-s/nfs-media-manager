@@ -13,6 +13,7 @@ import { SONOVAULT_SIMILAR_LOOKUP_TASK } from '@repo/schemas/sonovault'
 import type { SpotifyTrackSearchCandidate } from '@repo/schemas/spotify-track-search'
 import {
   LASTFM_SIMILAR_LIMIT,
+  LASTFM_SIMILAR_MATCH_LIMIT,
   LastfmSuggestionSchema,
   SPOTIFY_SIMILAR_LOOKUP_TASK,
   SpotifyCodeMatchSchema,
@@ -114,10 +115,13 @@ const LastfmSpotifyLookupParamsSchema = z
     /** ISRCs a queued Sonovault batch did not map, in its order. */
     codes: z
       .array(z.string().trim().min(1).max(40))
-      .max(LASTFM_SIMILAR_LIMIT)
+      .max(LASTFM_SIMILAR_MATCH_LIMIT)
       .default([]),
     /** A Read's suggestions to search, in Last.fm's order. */
-    searches: z.array(SearchEntrySchema).max(LASTFM_SIMILAR_LIMIT).default([]),
+    searches: z
+      .array(SearchEntrySchema)
+      .max(LASTFM_SIMILAR_MATCH_LIMIT)
+      .default([]),
   })
   .refine((params) => params.codes.length + params.searches.length > 0, {
     message: 'Nothing to look up on Spotify.',
@@ -601,12 +605,13 @@ export type LastfmSuggestionLookup = {
 /**
  * Identifies a Read's suggestions for playback (SIMILAR-14 to SIMILAR-16).
  * Suggestions that already play cost nothing. The rest are looked up in the
- * local MusicBrainz database in one call; one looked up in the last 30 days
- * keeps that answer. ISRCs with no Spotify lookup due go to Sonovault, the
- * first 20 in this request with the response stored on this job, the rest
- * as queued Sonovault jobs; Sonovault's misses, suggestions with no ISRC and
- * those MusicBrainz ran out of time for go to one queued Spotify lookup. Null
- * when the job stopped.
+ * local MusicBrainz database, the first 100 positions in one call and the
+ * later ones in the time left; one looked up in the last 30 days keeps that
+ * answer. Only the first 100 positions go on to paid lookups: ISRCs with no
+ * Spotify lookup due go to Sonovault, the first 20 in this request with the
+ * response stored on this job, the rest as queued Sonovault jobs; Sonovault's
+ * misses, suggestions with no ISRC and those MusicBrainz ran out of time for
+ * go to one queued Spotify lookup. Null when the job stopped.
  */
 export async function lookUpLastfmSuggestions(
   context: TaskJobContext,
@@ -633,21 +638,33 @@ export async function lookUpLastfmSuggestions(
   await context.assertActive()
   if (pending.length)
     await context.activity('Looking up similar tracks in MusicBrainz')
-  const answered = await lookupLastfmRecordings(
-    pending.flatMap((index) => carried[index] ?? []),
-    LASTFM_MUSICBRAINZ_READ_TIMEOUT_MS,
-    now,
-  )
   const lookedUp = new Map<number, LastfmMusicBrainzOutcome>()
-  pending.forEach((index, position) => {
-    const outcome = answered.get(position)
-    if (outcome) lookedUp.set(index, outcome)
-  })
+  const sent = new Set<number>()
+  const startedAt = Date.now()
+  for (const [call, batch] of [
+    pending.filter((index) => index < LASTFM_SIMILAR_MATCH_LIMIT),
+    pending.filter((index) => index >= LASTFM_SIMILAR_MATCH_LIMIT),
+  ].entries()) {
+    // The first call has the whole deadline; the second what is left of it.
+    const timeoutMs =
+      call === 0
+        ? LASTFM_MUSICBRAINZ_READ_TIMEOUT_MS
+        : LASTFM_MUSICBRAINZ_READ_TIMEOUT_MS - (Date.now() - startedAt)
+    if (!batch.length || timeoutMs <= 0) continue
+    const answered = await lookupLastfmRecordings(
+      batch.flatMap((index) => carried[index] ?? []),
+      timeoutMs,
+      now,
+    )
+    batch.forEach((index, position) => {
+      sent.add(index)
+      const outcome = answered.get(position)
+      if (outcome) lookedUp.set(index, outcome)
+    })
+  }
   // A suggestion sent again loses its earlier answer, whatever comes back.
   const items: MappedLastfmItem[] = carried.map((item, index) =>
-    pending.includes(index)
-      ? { ...item, musicbrainz: lookedUp.get(index) }
-      : item,
+    sent.has(index) ? { ...item, musicbrainz: lookedUp.get(index) } : item,
   )
   const counts = new Map<string, number>()
   for (const outcome of lookedUp.values())
@@ -661,7 +678,8 @@ export async function lookUpLastfmSuggestions(
   // Every suggestion the Spotify job may search, in Last.fm's order.
   const planned: SearchEntry[] = []
   const isrcs = new Set<string>()
-  for (const item of items) {
+  // Later positions keep only what the library and MusicBrainz know.
+  for (const item of items.slice(0, LASTFM_SIMILAR_MATCH_LIMIT)) {
     if (trackPlays(item) || spotifyMapping(item, rows).spotify) continue
     const outcome = item.musicbrainz
     const matched = outcome?.status === 'matched' ? outcome : null

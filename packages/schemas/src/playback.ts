@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { SonosGroupControlSchema, SonosRoomsSchema } from './sonos'
-import { TIDAL_SIMILAR_LIMIT } from './tidal-limits'
+import { SIMILAR_TRACKS_LIMIT } from './tidal-limits'
 
 export const spotifyIdPattern = /^[A-Za-z0-9]{22}$/
 export const PlaybackIsrcSchema = z.string().regex(/^[A-Z]{2}[A-Z0-9]{3}\d{7}$/)
@@ -205,7 +205,7 @@ export const SourceDescriptorSchema = z.discriminatedUnion('type', [
     type: z.literal('similar-tracks'),
     itemId: z.string().min(1).max(200),
     /** The recommendations as shown at Play time, in their displayed order. */
-    tracks: z.array(PlayableItemSchema.nullable()).max(TIDAL_SIMILAR_LIMIT),
+    tracks: z.array(PlayableItemSchema.nullable()).max(SIMILAR_TRACKS_LIMIT),
   }),
 ])
 export type SourceDescriptor = z.infer<typeof SourceDescriptorSchema>

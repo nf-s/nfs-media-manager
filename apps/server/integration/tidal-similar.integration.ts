@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import pg from 'pg'
 import type { JsonValue } from '@repo/schemas/common'
+import type { ProviderResponseBody } from '@repo/schemas/provider-response'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
@@ -18,6 +19,7 @@ import {
   SPOTIFY_SIMILAR_LOOKUP_TASK,
   TIDAL_SIMILAR_TASK,
   TIDAL_TRACK_MATCH_TASK,
+  TidalSuggestionSchema,
 } from '@repo/schemas/tidal'
 import { env } from '@/env'
 import {
@@ -258,6 +260,9 @@ const albumSearches = new Map<string, unknown[]>([
   ['000000000055', []],
 ])
 
+/** The seed's similar tracks page by page, by the `page[cursor]` asked for. */
+let seedTrackPages: ((cursor: string | null) => Response) | null = null
+
 function mockProviders(tracks = similarTracks) {
   request.mockImplementation(async (input) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
@@ -278,7 +283,9 @@ function mockProviders(tracks = similarTracks) {
     if (url.pathname === '/v2/albums/800001/relationships/similarAlbums')
       return Response.json(similarAlbums)
     if (url.pathname === '/v2/tracks/800002/relationships/similarTracks')
-      return Response.json(tracks)
+      return seedTrackPages
+        ? seedTrackPages(url.searchParams.get('page[cursor]'))
+        : Response.json(tracks)
     // A TIDAL ID that no longer exists.
     if (url.pathname === '/v2/tracks/899999/relationships/similarTracks')
       return Response.json(
@@ -364,6 +371,7 @@ beforeEach(async () => {
   vi.restoreAllMocks()
   clearTidalTokenCache()
   spotifyMarket = 'AU'
+  seedTrackPages = null
   request.mockReset()
   mockProviders()
   await databaseClient.delete(schema.scrapeJob)
@@ -2062,4 +2070,272 @@ describe('why a track is not matched on TIDAL', () => {
         .unmatched,
     ).toBeNull()
   })
+})
+
+/** Similar track `n` of a paged list, with its own ISRC. */
+const pagedTrack = (n: number) =>
+  tidalTrack(String(830000 + n), `Paged Track ${n}`, isrc(300 + n))
+const numbered = (from: number, count: number) =>
+  Array.from({ length: count }, (_, index) => from + index)
+
+/**
+ * Serves the seed's similar tracks as pages of `sizes` tracks, numbered on
+ * across pages; page n + 1 is behind cursor `cursor-n`. `endless` offers a
+ * next cursor on every page; `failing` answers one page with an error.
+ */
+function serveTrackPages(
+  sizes: readonly number[],
+  options: {
+    endless?: boolean
+    failing?: { page: number; status: number }
+  } = {},
+) {
+  seedTrackPages = (cursor) => {
+    const page = cursor === null ? 1 : Number(cursor.replace('cursor-', '')) + 1
+    const { failing } = options
+    if (failing?.page === page)
+      return Response.json(
+        { errors: [{ status: String(failing.status) }] },
+        { status: failing.status },
+      )
+    const offset = sizes.slice(0, page - 1).reduce((sum, n) => sum + n, 0)
+    const next =
+      page < sizes.length || options.endless ? `cursor-${page}` : null
+    return Response.json({
+      ...similar(numbered(offset + 1, sizes[page - 1] ?? 0).map(pagedTrack)),
+      links: next
+        ? {
+            self: '/similar',
+            next: `/tracks/800002/relationships/similarTracks?page%5Bcursor%5D=${next}`,
+            meta: { nextCursor: next },
+          }
+        : { self: '/similar' },
+    })
+  }
+}
+
+/** The `page[cursor]` of each similar-tracks request for the seed, in order. */
+const seedPageCursors = () =>
+  request.mock.calls.flatMap(([input]) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    return url.pathname === '/v2/tracks/800002/relationships/similarTracks'
+      ? [url.searchParams.get('page[cursor]')]
+      : []
+  })
+
+/** The seed's TIDAL read job, its stored TIDAL responses and its last log. */
+async function pagedRead(jobId: string) {
+  const [job] = await databaseClient
+    .select({ options: schema.scrapeJob.options })
+    .from(schema.scrapeJob)
+    .where(eq(schema.scrapeJob.id, jobId))
+  if (!job) throw new Error('Missing TIDAL similar job')
+  const responses = await readProviderResponseAttempt({
+    jobId,
+    attempt: 1,
+    provider: 'tidal',
+  })
+  const logs = await databaseClient
+    .select({ message: schema.scrapeJobLog.message })
+    .from(schema.scrapeJobLog)
+    .where(eq(schema.scrapeJobLog.jobId, jobId))
+    .orderBy(schema.scrapeJobLog.createdAt)
+  return {
+    options: job.options,
+    responses: responses.map(({ capture }) => capture),
+    message: logs.at(-1)?.message ?? '',
+  }
+}
+
+/** The IDs a stored TIDAL similar response lists, in its order. */
+function listedIds(body: ProviderResponseBody) {
+  if (body.state !== 'captured') throw new Error('Expected a captured response')
+  return TidalSimilarDocumentSchema.parse(JSON.parse(body.text)).data.map(
+    ({ id }) => id,
+  )
+}
+
+describe('similar tracks over several TIDAL pages', () => {
+  const input = { kind: 'tracks', id: trackId } satisfies Parameters<
+    typeof getTidalSimilar
+  >[0]
+
+  it('follows next cursors to the last page, keeps TIDAL order and stores every page with the job', async () => {
+    serveTrackPages([20, 20, 7])
+    const result = await refreshTidalSimilar(input, userId)
+    expect(seedPageCursors()).toEqual([null, 'cursor-1', 'cursor-2'])
+    expect(result.job?.status).toBe('succeeded')
+    expect(
+      result.items.map(({ tidalId, catalogPosition }) => [
+        tidalId,
+        catalogPosition,
+      ]),
+    ).toEqual(numbered(1, 47).map((n) => [String(830000 + n), n]))
+    if (!result.job) throw new Error('Missing job')
+    const read = await pagedRead(result.job.jobId)
+    expect(read.options).toMatchObject({ count: 47, pages: 3 })
+    expect(read.options.laterPageError).toBeUndefined()
+    expect(read.message).toMatch(
+      /^Read 47 similar tracks from TIDAL over 3 pages\./,
+    )
+    // DETAIL-12: each page's response is stored with the job and reads back.
+    expect(
+      read.responses.map(({ request: sent, response }) => [
+        sent.url,
+        response.status,
+        listedIds(response.body).length,
+      ]),
+    ).toEqual(
+      [20, 20, 7].map((size) => [
+        'https://openapi.tidal.com/v2/tracks/800002/relationships/similarTracks',
+        200,
+        size,
+      ]),
+    )
+    expect(
+      read.responses.flatMap(({ response }) => listedIds(response.body)),
+    ).toEqual(result.items.map(({ tidalId }) => tidalId))
+    // Each row's observation points at the response of the page it came from.
+    const responseIds = await databaseClient
+      .select({ id: schema.providerResponse.id })
+      .from(schema.providerResponse)
+      .where(
+        and(
+          eq(schema.providerResponse.jobId, result.job.jobId),
+          eq(schema.providerResponse.provider, 'tidal'),
+        ),
+      )
+      .orderBy(schema.providerResponse.ordinal)
+    expect(responseIds).toHaveLength(3)
+    const observations = await databaseClient
+      .select({
+        page: schema.catalogObservation.page,
+        position: schema.catalogObservation.position,
+        responseId: schema.catalogObservation.responseId,
+      })
+      .from(schema.catalogObservation)
+      .where(
+        and(
+          eq(schema.catalogObservation.jobId, result.job.jobId),
+          eq(schema.catalogObservation.operation, 'similar'),
+          eq(schema.catalogObservation.targetKind, 'track'),
+        ),
+      )
+      .orderBy(schema.catalogObservation.position)
+    expect(observations).toEqual(
+      numbered(1, 47).map((n) => {
+        const page = Math.ceil(n / 20)
+        return {
+          page,
+          position: n,
+          responseId: responseIds[page - 1]?.id,
+        }
+      }),
+    )
+
+    // The read replays from its stored pages to the same list.
+    const replay = await replayProviderTask(
+      TIDAL_SIMILAR_TASK,
+      'tidal',
+      ProviderTaskReplayStepsSchema.parse(read.options.providerReplaySteps),
+      read.responses,
+    )
+    expect(replay).toHaveLength(1)
+    expect(
+      TidalSuggestionSchema.array()
+        .parse(replay[0])
+        .map(({ tidalId, catalogPosition }) => [tidalId, catalogPosition]),
+    ).toEqual(
+      result.items.map(({ tidalId, catalogPosition }) => [
+        tidalId,
+        catalogPosition,
+      ]),
+    )
+  }, 60000)
+
+  it('stops after five pages and 100 tracks while TIDAL offers more', async () => {
+    serveTrackPages(
+      Array.from({ length: 8 }, () => 20),
+      { endless: true },
+    )
+    const result = await refreshTidalSimilar(input, userId)
+    expect(seedPageCursors()).toEqual([
+      null,
+      'cursor-1',
+      'cursor-2',
+      'cursor-3',
+      'cursor-4',
+    ])
+    expect(result.items.map(({ catalogPosition }) => catalogPosition)).toEqual(
+      numbered(1, 100),
+    )
+    if (!result.job) throw new Error('Missing job')
+    const read = await pagedRead(result.job.jobId)
+    expect(read.options).toMatchObject({ count: 100, pages: 5 })
+    expect(read.responses).toHaveLength(5)
+    const replay = await replayProviderTask(
+      TIDAL_SIMILAR_TASK,
+      'tidal',
+      ProviderTaskReplayStepsSchema.parse(read.options.providerReplaySteps),
+      read.responses,
+    )
+    expect(
+      TidalSuggestionSchema.array()
+        .parse(replay[0])
+        .map(({ tidalId }) => tidalId),
+    ).toEqual(result.items.map(({ tidalId }) => tidalId))
+    expect(replay[0]).toHaveLength(100)
+  }, 60000)
+
+  it('keeps the first page when TIDAL rate-limits the second, and cools TIDAL down', async () => {
+    serveTrackPages([20, 20, 20], { failing: { page: 2, status: 429 } })
+    const result = await refreshTidalSimilar(input, userId)
+    expect(seedPageCursors()).toEqual([null, 'cursor-1'])
+    expect(result.job?.status).toBe('succeeded')
+    expect(result.items.map(({ tidalId }) => tidalId)).toEqual(
+      numbered(1, 20).map((n) => String(830000 + n)),
+    )
+    if (!result.job) throw new Error('Missing job')
+    const read = await pagedRead(result.job.jobId)
+    expect(read.options).toMatchObject({
+      count: 20,
+      pages: 1,
+      laterPageError: expect.stringMatching(
+        /^Page 2 failed \(.*429.*\); kept the first page\.$/,
+      ),
+    })
+    expect(read.message).toMatch(
+      /^Read 20 similar tracks from TIDAL over 1 page\. Page 2 failed \(.*429.*\); kept the first page\./,
+    )
+    const [gate] = await databaseClient
+      .select({ cooldownUntil: schema.providerRequestState.cooldownUntil })
+      .from(schema.providerRequestState)
+      .where(eq(schema.providerRequestState.provider, 'tidal'))
+    expect(gate?.cooldownUntil?.getTime()).toBeGreaterThan(Date.now())
+    // The stored list is page 1 alone.
+    const saved = await getTidalSimilar(input)
+    expect(saved.items).toHaveLength(20)
+  }, 60000)
+
+  it("leaves out the seed's own recording listed on a later page under another TIDAL ID", async () => {
+    await databaseClient
+      .insert(schema.providerReference)
+      .values(reference('seed-isrc', trackId, 'spotify', 'isrc', isrc(325)))
+    serveTrackPages([20, 10])
+    const result = await refreshTidalSimilar(input, userId)
+    expect(seedPageCursors()).toEqual([null, 'cursor-1'])
+    const kept = numbered(1, 30).filter((n) => n !== 25)
+    expect(
+      result.items.map(({ tidalId, catalogPosition }) => [
+        tidalId,
+        catalogPosition,
+      ]),
+    ).toEqual(kept.map((n) => [String(830000 + n), n]))
+    expect(result.items.map(({ code }) => code)).not.toContain(isrc(325))
+    const [stored] = await databaseClient
+      .select({ items: schema.tidalSimilar.items })
+      .from(schema.tidalSimilar)
+      .where(eq(schema.tidalSimilar.mediaItemId, trackId))
+    expect(JSON.stringify(stored?.items)).not.toContain('830025')
+  }, 60000)
 })
