@@ -16,6 +16,7 @@ import {
   ArtistDetailSchema,
   ArtistHistoryPageSchema,
   ArtistMetadataPageSchema,
+  ArtistOutsideTrackPageSchema,
   ArtistPageSchema,
   ArtistPlaylistPageSchema,
   PersonPageSchema,
@@ -25,6 +26,7 @@ import {
   type ArtistHistoryQuery,
   type ArtistMetadataQuery,
   type ArtistMixQuery,
+  type ArtistOutsideTrackQuery,
   type ArtistPlaylistQuery,
   type ArtistQuery,
   type ArtistTrackQuery,
@@ -34,8 +36,9 @@ import {
 } from '@repo/schemas/creators'
 import { AlbumQuerySchema, FilmQuerySchema } from '@repo/schemas/media'
 import { uniqueMusicTags } from '@repo/schemas/music-tags'
-import { TrackQuerySchema } from '@repo/schemas/tracks'
+import { TrackPlaylistSchema, TrackQuerySchema } from '@repo/schemas/tracks'
 import { memberScope, type CatalogScopeQuery } from '@repo/schemas/catalog'
+import { z } from 'zod'
 import { db } from '@/lib/db'
 import {
   readBrowseSelectionRows,
@@ -64,6 +67,7 @@ import {
   artistPlaylistCount,
 } from './artist-library'
 import { listArtistBrowsePage, countArtistBrowse } from './artist-browse'
+import { visiblePlaylists } from './playlist-members'
 import { listAlbums, listFilms } from './media'
 import { loadTracks } from './tracks'
 import { listArtistIdentifiers } from './artist-provider-evidence'
@@ -151,6 +155,10 @@ function artistDirectory(id?: string) {
         sql<number>`count(*) filter (where ${isTrack} and ${mediaItem.inLibrary})::int`.as(
           'track_count',
         ),
+      outsideTrackCount:
+        sql<number>`count(*) filter (where ${isTrack} and not ${mediaItem.inLibrary})::int`.as(
+          'outside_track_count',
+        ),
     })
     .from(artist)
     .leftJoin(
@@ -227,6 +235,7 @@ export async function getArtist(
       inLibrary: directory.inLibrary,
       albumCount: directory.albumCount,
       trackCount: directory.trackCount,
+      outsideTrackCount: directory.outsideTrackCount,
       playlistCount: artistPlaylistCount(artistId),
       artworkUrl: artistArtwork(artistId),
     })
@@ -551,6 +560,72 @@ export async function listArtistTracks(
     pageCount,
     items: await loadTracks(ids),
   }
+}
+
+const OutsideTrackPageRow = z.object({
+  totalCount: z.number().int().nonnegative(),
+  items: z.array(
+    z.object({ id: z.string(), foundIn: z.array(TrackPlaylistSchema) }),
+  ),
+})
+
+/**
+ * Outside-library tracks credited to the artist, by title, with the
+ * playlists whose stored contents listed each one. The artist detail's
+ * `outsideTrackCount` counts the same tracks. A merged artist's credits are
+ * the kept artist's, so its tracks are listed there.
+ */
+export async function listArtistOutsideTracks(
+  requestedId: string,
+  query: ArtistOutsideTrackQuery,
+) {
+  const id = await requireCreator(requestedId, 'artist')
+  const { rows } = await db.execute(sql`
+    with credited as materialized (
+      select item.id, item.title from media_credit credit
+      join media_item item on item.id = credit.media_item_id
+      join library_track recording on recording.media_item_id = item.id
+      where credit.artist_id = ${id} and credit.role = 'artist'
+        and item.media_type = 'track' and not item.in_library
+        and item.metadata->>'legacyHidden' is distinct from 'true'
+    ), shown as (
+      select id, title from credited
+      order by lower(title), id
+      limit ${query.size} offset ${(query.page - 1) * query.size}
+    )
+    select (select count(*)::int from credited) as "totalCount",
+      coalesce((
+        select jsonb_agg(jsonb_build_object('id', shown.id, 'foundIn', found.playlists)
+          order by lower(shown.title), shown.id)
+        from shown
+        cross join lateral (
+          select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name)
+            order by lower(p.name), p.id), '[]'::jsonb) as playlists
+          from playlist p
+          where p.id in (
+            select o.subject_id from catalog_observation o
+            where o.media_item_id = shown.id and o.operation = 'playlist-contents'
+              and o.subject_kind = 'playlist'
+            union
+            select pi.playlist_id from playlist_item pi
+            where pi.media_item_id = shown.id
+          ) and ${visiblePlaylists}
+        ) found
+      ), '[]'::jsonb) as items
+  `)
+  const { totalCount, items } = OutsideTrackPageRow.parse(rows[0])
+  const tracks = await loadTracks(items.map((item) => item.id))
+  const foundIn = new Map(items.map((item) => [item.id, item.foundIn]))
+  return ArtistOutsideTrackPageSchema.parse(
+    page(
+      query,
+      totalCount,
+      tracks.map((track) => ({
+        ...track,
+        foundIn: foundIn.get(track.id) ?? [],
+      })),
+    ),
+  )
 }
 
 /** Stored station mixes naming the artist; station names are matched, not linked. */

@@ -29,8 +29,13 @@ export function parseCreatorBrowseScope(
   }
 }
 
-export function artistBrowseHref(library: 'albums' | 'tracks', id: string) {
-  return `/${library}?${new URLSearchParams({ creatorId: id })}`
+/** A library's Browse held to the artist; `outside` lists its outside-library items. */
+export function artistBrowseHref(
+  library: 'albums' | 'tracks',
+  id: string,
+  scope?: 'outside',
+) {
+  return `/${library}?${new URLSearchParams({ creatorId: id, ...(scope ? { libraryScope: scope } : {}) })}`
 }
 
 export function artistTagBrowseHref(

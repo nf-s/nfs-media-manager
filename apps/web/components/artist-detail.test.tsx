@@ -6,7 +6,10 @@ import {
   PathnameContext,
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
-import { ArtistDetailSchema } from '@repo/schemas/creators'
+import {
+  ArtistDetailSchema,
+  ArtistOutsideTrackPageSchema,
+} from '@repo/schemas/creators'
 import { SpotifyArtistAlbumListingSchema } from '@repo/schemas/spotify-artist-albums'
 import { LibraryChangeSchema } from '@repo/schemas/library-changes'
 import { libraryChangesKey } from '@/utils/library-changes'
@@ -130,6 +133,107 @@ test('an artist page lists the names merged into the artist among its facts', ()
     [['artist', kept.id], ArtistDetailSchema.parse({ ...kept, keptNames: [] })],
   ])
   assert.doesNotMatch(plain, /Also known as/)
+})
+
+const outsideArtist = ArtistDetailSchema.parse({
+  ...kept,
+  id: 'artist-harbour',
+  name: 'Harbour Lights',
+  inLibrary: false,
+  albumCount: 0,
+  trackCount: 0,
+  outsideTrackCount: 3,
+  keptNames: [],
+})
+
+/** One page of outside-library tracks, cached as the Overview reads it. */
+function outsidePage(artistId: string, totalCount: number) {
+  return [
+    ['artist-overview', `/api/v1/artists/${artistId}`, 'outside-tracks'],
+    {
+      pageParams: [1],
+      pages: [
+        ArtistOutsideTrackPageSchema.parse({
+          page: 1,
+          size: 10,
+          totalCount,
+          pageCount: Math.ceil(totalCount / 10),
+          items: [
+            {
+              inLibrary: false,
+              id: 'track-tide',
+              mediaType: 'track',
+              title: 'Tide Song',
+              artworkUrl: null,
+              releaseDate: null,
+              artists: ['Harbour Lights'],
+              albumName: 'Invented Shore',
+              album: null,
+              albumLinkStrategy: null,
+              albumTags: [],
+              playlists: [],
+              durationSec: 200,
+              dateAdded: null,
+              spotifyTrackId: null,
+              spotifyMatch: 'unmatched',
+              spotifyUrl: null,
+              isrc: null,
+              scrobbles: 0,
+              lastListenedAt: null,
+              foundIn: [{ id: 'playlist-coast', name: 'Coastal Mix' }],
+            },
+          ],
+        }),
+      ],
+    },
+  ] as const
+}
+
+test('an outside-library artist counts its outside-library tracks and lists them on the Overview', () => {
+  const [key, data] = outsidePage(outsideArtist.id, 12)
+  const html = render(outsideArtist.id, '', [
+    [['artist', outsideArtist.id], outsideArtist],
+    [key, data],
+  ])
+  assert.match(
+    html,
+    /<div class="ds-detail-facts"><span>Outside library<\/span><span>3 tracks<\/span><\/div>/,
+  )
+  assert.match(html, /<h3[^>]*>Outside library<\/h3>/)
+  assert.match(html, /aria-label="Tracks outside library"/)
+  assert.match(html, />Tide Song</)
+  assert.match(html, /Invented Shore/)
+  // The playlist that listed the track opens from its row.
+  assert.match(
+    html,
+    /title="Open Coastal Mix" class="ds-pill" href="\/playlists\/playlist-coast"/,
+  )
+  assert.match(html, /aria-label="Add track to library · Tide Song"/)
+  assert.match(
+    html,
+    /href="\/tracks\?creatorId=artist-harbour&amp;libraryScope=outside"/,
+  )
+  assert.match(html, /Show more/)
+})
+
+test('a library artist keeps its library counts and adds its outside-library tracks apart', () => {
+  const artist = ArtistDetailSchema.parse({ ...kept, outsideTrackCount: 1 })
+  const [key, data] = outsidePage(artist.id, 1)
+  const html = render(artist.id, '', [
+    [['artist', artist.id], artist],
+    [key, data],
+  ])
+  assert.match(
+    html,
+    /<span>2 albums<\/span><span>9 tracks<\/span><span>1 track outside library<\/span>/,
+  )
+  assert.match(html, /aria-label="Tracks outside library"/)
+  assert.doesNotMatch(html, /Show more/)
+})
+
+test('an artist without outside-library tracks has no such section or fact', () => {
+  const html = render(kept.id, '', [[['artist', kept.id], kept]])
+  assert.doesNotMatch(html, /outside library|Outside library/)
 })
 
 test('a merged name’s page shows the artist it was merged into', () => {

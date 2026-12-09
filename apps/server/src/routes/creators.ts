@@ -28,6 +28,8 @@ import {
   ArtistListeningHistogramQuerySchema,
   ArtistMetadataPageSchema,
   ArtistMetadataItemSchema,
+  ArtistOutsideTrackPageSchema,
+  ArtistOutsideTrackQuerySchema,
   ArtistSummarySchema,
   ArtistMetadataQuerySchema,
   ArtistMixPageSchema,
@@ -99,6 +101,7 @@ import {
   listArtistMixes,
   listArtistPlaylists,
   listArtists,
+  listArtistOutsideTracks,
   listArtistTracks,
   listPeople,
   listPersonFilms,
@@ -498,6 +501,33 @@ export const artists: OpenAPIHono<AppEnv> = createOpenAPIApp()
       generateJsonResponse(
         c,
         await listArtistTracks(c.req.valid('param').id, c.req.valid('query')),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/:id/outside-tracks',
+      middleware: [authMiddleware()],
+      request: {
+        params: CreatorParamsSchema,
+        query: ArtistOutsideTrackQuerySchema,
+      },
+      responses: {
+        ...artistResponses,
+        200: json(
+          'Outside-library tracks credited to this artist',
+          ArtistOutsideTrackPageSchema,
+        ),
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await listArtistOutsideTracks(
+          c.req.valid('param').id,
+          c.req.valid('query'),
+        ),
         200,
       ),
   )

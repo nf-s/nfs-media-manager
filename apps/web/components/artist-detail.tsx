@@ -11,12 +11,17 @@ import { useContext, useEffect, useState, type ReactNode } from 'react'
 import { useDetailPerformance } from '@/hooks/useDetailPerformance'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import type { z } from 'zod'
 import { Disc3, UserRound } from 'lucide-react'
 import {
   ArtistAlbumPageSchema,
   ArtistDetailSchema,
+  ArtistOutsideTrackPageSchema,
   ArtistPlaylistPageSchema,
   ArtistTrackPageSchema,
   type ArtistDetail as Artist,
@@ -100,7 +105,10 @@ import MetadataSourceControl from './metadata-source-control'
 import { useMerge } from './merge-bar'
 import { useConfig } from './providers'
 import { useTableWidths } from './secondary-table'
-import { TrackAlbumTableValue } from './track-browse-cells'
+import {
+  TrackAlbumTableValue,
+  TrackBrowsePlaylists,
+} from './track-browse-cells'
 import { TrackSpotifyMatchAction } from './track-spotify-match-action'
 
 type ArtistTab =
@@ -240,6 +248,124 @@ function ListState({
     >
       Could not load {label}.
     </Notice>
+  )
+}
+
+const outsideTrackColumns = [
+  { key: 'title', label: 'Title', width: 260, fill: true },
+  { key: 'album', label: 'Album', width: 200 },
+  { key: 'foundIn', label: 'Found in', width: 200 },
+]
+const outsideTrackPageSize = 10
+
+/**
+ * Tracks credited to the artist that are not in the library, by title, each
+ * with the playlists that listed it and Add to Library.
+ */
+function ArtistOutsideTracks({
+  artistId,
+  path,
+  count,
+}: {
+  artistId: string
+  path: string
+  count: number
+}) {
+  const { apiBaseUrl } = useConfig()
+  const tracks = useInfiniteQuery({
+    queryKey: ['artist-overview', path, 'outside-tracks'],
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) =>
+      fetchApiData(
+        apiBaseUrl,
+        `${path}/outside-tracks?${new URLSearchParams({ page: String(pageParam), size: String(outsideTrackPageSize) })}`,
+        ArtistOutsideTrackPageSchema,
+        { signal },
+      ),
+    getNextPageParam: (last) =>
+      last.page < last.pageCount ? last.page + 1 : undefined,
+  })
+  const widths = useTableWidths('artist-outside-tracks', outsideTrackColumns)
+  const layout = widths.layout(outsideTrackColumns.map((column) => column.key))
+  const rows = tracks.data?.pages.flatMap((page) => page.items) ?? []
+  return (
+    <Section
+      title="Outside library"
+      note={formatCount(count)}
+      aside={
+        <Link href={artistBrowseHref('tracks', artistId, 'outside')}>
+          Show in Tracks
+        </Link>
+      }
+    >
+      {tracks.data ? (
+        <>
+          <Table aria-label="Tracks outside library" {...layout.table}>
+            {layout.colgroup}
+            <TableHeader>
+              <TableRow>
+                <TableHead resizer={widths.resizer('title')}>Title</TableHead>
+                <TableHead resizer={widths.resizer('album')}>Album</TableHead>
+                <TableHead resizer={widths.resizer('foundIn')}>
+                  Found in
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((track) => (
+                <TableRow key={track.id}>
+                  <TableCell>
+                    <TitleCell
+                      kind="track"
+                      id={track.id}
+                      title={track.title}
+                      play={
+                        <>
+                          <CatalogLibraryAction
+                            id={track.id}
+                            kind="track"
+                            title={track.title}
+                            inLibrary={track.inLibrary ?? false}
+                            inline
+                          />
+                          <TrackRowPlay
+                            track={track}
+                            more={libraryItemMore('tracks', track)}
+                          />
+                        </>
+                      }
+                    />
+                  </TableCell>
+                  <TableCell>
+                    <TrackAlbumTableValue track={track} />
+                  </TableCell>
+                  <TableCell>
+                    <TrackBrowsePlaylists playlists={track.foundIn} />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          {tracks.hasNextPage && (
+            <ReadButton
+              variant="link"
+              disabled={tracks.isFetchingNextPage}
+              loadingLabel="Loading more…"
+              loadedLabel="Loaded more"
+              read={() => tracks.fetchNextPage()}
+            >
+              Show more
+            </ReadButton>
+          )}
+        </>
+      ) : (
+        <ListState
+          pending={tracks.isPending}
+          label="tracks outside library"
+          retry={() => tracks.refetch()}
+        />
+      )}
+    </Section>
   )
 }
 
@@ -495,6 +621,13 @@ function ArtistOverview({
           )}
         </Section>
       )}
+      {artist.outsideTrackCount > 0 && (
+        <ArtistOutsideTracks
+          artistId={artist.id}
+          path={path}
+          count={artist.outsideTrackCount}
+        />
+      )}
       {hasMixes && (
         <Section
           title="Latest mixes"
@@ -600,10 +733,15 @@ function ArtistOverview({
  * The artist's header. A list row has no profile, kept names, provider
  * links or actions; those come with the API's record.
  */
+function tracksFact(count: number) {
+  return `${formatCount(count)} ${count === 1 ? 'track' : 'tracks'}`
+}
+
 function ArtistDetailHeader({
   artist,
   profile,
   keptNames = [],
+  outsideTrackCount = 0,
   links,
   actions,
 }: {
@@ -613,12 +751,20 @@ function ArtistDetailHeader({
   >
   profile?: Pick<Artist['profile'], 'artworkUrl' | 'name' | 'country' | 'type'>
   keptNames?: Artist['keptNames']
+  /** Tracks credited to the artist outside the library; with the API's record. */
+  outsideTrackCount?: number
   links?: ReactNode
   actions?: ReactNode
 }) {
   const artwork = safeRatingHref(
     profile?.artworkUrl ?? artist.artworkUrl ?? undefined,
   )
+  // An artist known only from outside the library counts those tracks.
+  const outsideOnly =
+    artist.inLibrary === false &&
+    artist.albumCount === 0 &&
+    artist.trackCount === 0 &&
+    outsideTrackCount > 0
   return (
     <DetailHeader
       art={
@@ -639,8 +785,15 @@ function ArtistDetailHeader({
         artist.inLibrary === false ? 'Outside library' : undefined,
         profile?.country,
         profile?.type,
-        `${formatCount(artist.albumCount)} ${artist.albumCount === 1 ? 'album' : 'albums'}`,
-        `${formatCount(artist.trackCount)} ${artist.trackCount === 1 ? 'track' : 'tracks'}`,
+        ...(outsideOnly
+          ? [tracksFact(outsideTrackCount)]
+          : [
+              `${formatCount(artist.albumCount)} ${artist.albumCount === 1 ? 'album' : 'albums'}`,
+              tracksFact(artist.trackCount),
+              outsideTrackCount > 0
+                ? `${tracksFact(outsideTrackCount)} outside library`
+                : undefined,
+            ]),
         keptNames.length
           ? `Also known as ${keptNames.map(({ name }) => `“${name}”`).join(', ')}`
           : undefined,
@@ -794,6 +947,7 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
         artist={artist}
         profile={artist.profile}
         keptNames={artist.keptNames}
+        outsideTrackCount={artist.outsideTrackCount}
         links={
           <ArtistProfileLinks
             snapshots={artist.providers}
