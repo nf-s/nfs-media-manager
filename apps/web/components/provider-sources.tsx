@@ -49,7 +49,7 @@ import {
   unavailableState,
   type SourceMatch,
 } from '@/utils/source-rows'
-import { providerLogoUrl } from '@/utils/provider-logos'
+import { useProviderLogoUrl } from './provider-icons'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { DetailLink } from './detail-link'
 import { useDetailView } from './detail-inspector-context'
@@ -478,6 +478,7 @@ export function ProviderSources({
     Record<string, SourceRefreshReceipt>
   >({})
   const [bulkProviders, setBulkProviders] = useState<string[]>([])
+  const logoUrl = useProviderLogoUrl()
   const inFlight = useRef(new Set<string>())
   const [pendingProviders, setPendingProviders] = useState<ReadonlySet<string>>(
     new Set(),
@@ -955,11 +956,7 @@ export function ProviderSources({
                   if (!next && open) setOpened(null)
                 }}
                 mark={
-                  <ProviderMark
-                    name={row.label}
-                    src={providerLogoUrl(row.id)}
-                    hidden
-                  />
+                  <ProviderMark name={row.label} src={logoUrl(row.id)} hidden />
                 }
                 name={
                   row.href ? (

@@ -30,6 +30,8 @@ Numeric browse fields may declare `rating: { provider, scale, votesKey?, shortLa
 
 Set `rating.compact: true` to include a plugin rating in compact card/row strips. The public film strip otherwise shows only IMDb, Metascore and Letterboxd; details retain all declared ratings. Keep this opt-in and the provider identity in the local manifest, never a private-provider allowlist in public UI code. Runtime icon rendering uses embedded raster data only, even though the contract also accepts HTTPS URLs.
 
+An optional `manifest.iconUrl` is the provider's logo beside its name in Jobs, Providers and an item's sources. Use an embedded PNG or WebP data URL of a transparent shape: it is drawn in one colour from its transparency, so an opaque square shows as a block. Built-in providers' logos ship with the app.
+
 An optional `manifest.siteUrl` (HTTP(S) only) is the provider's own site, shown as **Open site** on its page. An optional `searchMatchCandidates(context)` returns up to 20 records an album or film could be matched to (reference type, external ID, title and, where known, creator, release date, and HTTP(S) artwork and page URLs) for **Find match**; it runs as one `context.request` through the request gate like any other call, and a provider without it keeps **Add ID**.
 
 For source navigation, an optional `manifest.sourceNavigation` declares `collectionUrlTemplate` and `tagUrlTemplate`. Templates substitute URL-encoded `{id}` or `{name}` in a path/query, never a host or scheme; only HTTP(S) links without embedded credentials are exposed. Normalized `plugin.<id>.details.collections` entries may contain `{id, name, url?}`. Keep private origins/templates in the ignored package, not public UI code.

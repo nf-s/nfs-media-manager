@@ -32,7 +32,7 @@ import {
   orderedFieldSources,
   providerLabel,
 } from '@/utils/field-provenance'
-import { providerLogoUrl } from '@/utils/provider-logos'
+import { useProviderLogoUrl } from './provider-icons'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { useDetailView } from './detail-inspector-context'
 import { useSourceCatalog } from './provider-sources'
@@ -111,6 +111,7 @@ function FieldSources({
   label: Label
   providerHref: (provider: string) => string
 }) {
+  const logoUrl = useProviderLogoUrl()
   const sources = orderedFieldSources(field.sources)
   const matching = sources.filter((source) => source.matchesCurrent)
   const differing = sources.filter((source) => !source.matchesCurrent)
@@ -137,7 +138,7 @@ function FieldSources({
         >
           <ProviderMark
             name={label(source.provider)}
-            src={providerLogoUrl(source.provider)}
+            src={logoUrl(source.provider)}
             hidden
           />
           <span className="sr-only">{sourceTitle(source, label)}</span>

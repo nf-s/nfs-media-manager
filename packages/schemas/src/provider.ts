@@ -220,6 +220,17 @@ export const ProviderSiteUrlSchema = z
     message: 'Use an http or https URL',
   })
 
+/**
+ * A provider's logo, embedded in its plugin so it starts no remote request.
+ * It is drawn in one colour from its transparency, like the built-in logos.
+ */
+export const ProviderIconUrlSchema = z
+  .string()
+  .max(32768)
+  .regex(/^data:image\/(?:png|webp);base64,[A-Za-z0-9+/]+={0,2}$/, {
+    message: 'Use an embedded PNG or WebP image',
+  })
+
 /** How many items one of a provider's task jobs covers. */
 export const ProviderTaskLimitSchema = z.object({
   /** The jobs it applies to, such as `Track lookups`. */
@@ -235,6 +246,8 @@ export const ProviderSummarySchema = z.object({
   description: z.string(),
   /** The provider's own website, from its manifest. */
   siteUrl: ProviderSiteUrlSchema.optional(),
+  /** The logo a plugin supplies; built-in providers' logos ship with the app. */
+  iconUrl: ProviderIconUrlSchema.optional(),
   surface: z.enum(['provider', 'import']),
   mediaTypes: z.array(z.enum(['album', 'film'])),
   matchMediaTypes: z.array(z.enum(['album', 'track', 'artist'])).optional(),
@@ -387,6 +400,8 @@ export const ProviderOverviewItemSchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string(),
+  /** The logo a plugin supplies; built-in providers' logos ship with the app. */
+  iconUrl: ProviderIconUrlSchema.optional(),
   /** Account providers sign in or sync an account; metadata providers fill items. */
   group: z.enum(['account', 'metadata']),
   /** Libraries the provider supplies, plus `account` for account-level syncs. */

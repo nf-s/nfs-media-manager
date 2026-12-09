@@ -227,7 +227,7 @@ function ProviderDetail({
         art={
           <ProviderMark
             name={provider.displayName}
-            src={providerLogoUrl(provider.id)}
+            src={providerLogoUrl(provider.id, provider.iconUrl)}
           />
         }
         kind="Provider"

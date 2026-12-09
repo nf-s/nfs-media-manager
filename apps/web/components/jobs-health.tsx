@@ -118,7 +118,7 @@ export default function JobsHealth() {
               >
                 <ProviderMark
                   name={provider.name}
-                  src={providerLogoUrl(provider.id)}
+                  src={providerLogoUrl(provider.id, provider.iconUrl)}
                   hidden
                 />
                 {provider.name}

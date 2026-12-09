@@ -51,7 +51,7 @@ import {
   type CoverageGap,
   type MetadataCoverageKind,
 } from '@/utils/metadata-coverage'
-import { providerLogoUrl } from '@/utils/provider-logos'
+import { useProviderLogoUrl } from './provider-icons'
 import { useConfig } from './providers'
 
 export type { MetadataCoverageKind }
@@ -453,6 +453,7 @@ function CoverageSection({
   aside?: ReactNode
   playlistAlbums?: boolean
 }) {
+  const logoUrl = useProviderLogoUrl()
   const data = coverage.data
   const noun = playlistAlbums ? libraryAlbumNoun : nouns[subject]
   const { queue } = state
@@ -526,7 +527,7 @@ function CoverageSection({
                       >
                         <ProviderMark
                           name={provider.displayName}
-                          src={providerLogoUrl(provider.provider)}
+                          src={logoUrl(provider.provider)}
                           hidden
                         />
                         <span className="ds-truncate">

@@ -254,6 +254,7 @@ export async function getProvidersOverview(
         id: provider.id,
         name: provider.displayName,
         description: provider.description,
+        iconUrl: provider.iconUrl,
         group: isAccountProvider(provider.id, provider.mediaTypes)
           ? 'account'
           : 'metadata',

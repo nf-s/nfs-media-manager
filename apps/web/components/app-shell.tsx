@@ -12,6 +12,7 @@ import { railSlotId } from '@/hooks/useRailSlot'
 import { AppDetailInspector } from './detail-inspector'
 import { DetailInspectorProvider } from './detail-inspector-context'
 import { ResultLineProvider } from './result-line'
+import { ProviderIconsProvider } from './provider-icons'
 
 export default function AppShell({
   children,
@@ -26,28 +27,30 @@ export default function AppShell({
         <WorkspaceFrame owner={owner}>
           <DetailInspectorProvider>
             <ResultLineProvider>
-              <div className="app-shell">
-                <aside className="app-rail">
-                  <div className="rail-head">
-                    <LibrarySelector />
-                  </div>
-                  <AppNavigation />
-                  <div className="rail-section" id={railSlotId} />
-                  <div className="rail-foot">
-                    <RefreshDataButton />
-                    <PlayerPromptRestore />
-                    <div className="rail-user-actions">
-                      <UserLink />
-                      <SignOutButton />
+              <ProviderIconsProvider>
+                <div className="app-shell">
+                  <aside className="app-rail">
+                    <div className="rail-head">
+                      <LibrarySelector />
                     </div>
-                  </div>
-                </aside>
-                <main className="app-main">
-                  <MediaScopeContent>{children}</MediaScopeContent>
-                </main>
-                <AppDetailInspector />
-                <PlayerDock />
-              </div>
+                    <AppNavigation />
+                    <div className="rail-section" id={railSlotId} />
+                    <div className="rail-foot">
+                      <RefreshDataButton />
+                      <PlayerPromptRestore />
+                      <div className="rail-user-actions">
+                        <UserLink />
+                        <SignOutButton />
+                      </div>
+                    </div>
+                  </aside>
+                  <main className="app-main">
+                    <MediaScopeContent>{children}</MediaScopeContent>
+                  </main>
+                  <AppDetailInspector />
+                  <PlayerDock />
+                </div>
+              </ProviderIconsProvider>
             </ResultLineProvider>
           </DetailInspectorProvider>
         </WorkspaceFrame>

@@ -99,6 +99,7 @@ export async function listProviders(): Promise<ProviderSummary[]> {
         displayName: provider.displayName,
         description: provider.description,
         siteUrl: provider.siteUrl,
+        iconUrl: provider.iconUrl,
         surface: provider.surface,
         mediaTypes: provider.mediaTypes,
         subscriptions: provider.subscriptions,

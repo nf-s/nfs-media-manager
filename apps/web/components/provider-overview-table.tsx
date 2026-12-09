@@ -215,7 +215,7 @@ function ProviderOverviewRow({
           <span className="ds-cell-id">
             <ProviderMark
               name={item.name}
-              src={providerLogoUrl(item.id)}
+              src={providerLogoUrl(item.id, item.iconUrl)}
               hidden
             />
             <span className="ds-cell-two">

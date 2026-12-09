@@ -6,6 +6,7 @@ import {
 } from '@repo/schemas/artist-profiles'
 import { EntityRelationshipCandidateSchema } from '@repo/schemas/entity-relationships'
 import {
+  ProviderIconUrlSchema,
   ProviderLocalWorkerModeSchema,
   ProviderRequestDiagnosticsSchema,
   ProviderSiteUrlSchema,
@@ -689,6 +690,11 @@ export interface MediaPluginManifest {
   description: string
   /** The provider's own website (http or https), opened from its page. */
   siteUrl?: string
+  /**
+   * The provider's logo as an embedded PNG or WebP (`data:` URL), drawn in one
+   * colour from its transparency. Built-in providers' logos ship with the app.
+   */
+  iconUrl?: string
   mediaTypes: PluginMediaType[]
   rateLimit: PluginRateLimit
   secrets: PluginSecretDescriptor[]
@@ -989,6 +995,7 @@ export const MediaPluginManifestSchema = z
     displayName: z.string().min(1),
     description: z.string(),
     siteUrl: ProviderSiteUrlSchema.optional(),
+    iconUrl: ProviderIconUrlSchema.optional(),
     mediaTypes: z.array(PluginMediaTypeSchema).min(1),
     rateLimit: PluginRateLimitSchema,
     secrets: z.array(PluginSecretDescriptorSchema),

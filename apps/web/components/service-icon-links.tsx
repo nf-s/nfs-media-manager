@@ -6,7 +6,7 @@ import { ProviderMark } from '@repo/ui/components/ds/pill'
 import type { BrowseField } from '@repo/schemas/browse'
 import type { AlbumListItem, FilmListItem } from '@repo/schemas/media'
 import { safeRatingHref } from '../utils/provider-ratings'
-import { providerLogoUrl } from '../utils/provider-logos'
+import { useProviderLogoUrl } from './provider-icons'
 import { albumSpotifyDestination } from '../utils/album-links'
 
 /** One service's logo, opening the item there in a new tab. */
@@ -21,6 +21,7 @@ export function ServiceAnchor({
   itemTitle?: string
   iconUrl?: string
 }) {
+  const logoUrl = useProviderLogoUrl()
   const label = itemTitle
     ? `Open on ${link.label}: ${itemTitle}`
     : `Open ${link.label}`
@@ -40,7 +41,7 @@ export function ServiceAnchor({
     >
       <ProviderMark
         name={link.label}
-        src={providerLogoUrl(link.provider, iconUrl)}
+        src={logoUrl(link.provider, iconUrl)}
         size={compact ? 'sm' : undefined}
         hidden
       />
