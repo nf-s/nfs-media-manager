@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { WorkspaceTabs } from '@repo/ui/components/ds/workspace-tabs'
 import {
   WorkspaceBrowseNavigation,
+  useRememberBrowse,
   useRestoreBrowsePreferences,
 } from '@/components/workspace-tab-context'
 import {
@@ -107,6 +108,7 @@ test('a new tab opens Search and keeps the library shown in the rail', () => {
     href: '/search',
     label: 'Search',
     scroll: [],
+    browse: {},
     library: 'track',
   })
   assert.equal(
@@ -140,6 +142,7 @@ test('a workspace entry uses its assigned ID and preserves the full filtered des
     href,
     label: 'Albums · Night Cities',
     scroll: [],
+    browse: {},
     library: 'album',
   })
   assert.equal(copy.id, 'fixture-2')
@@ -233,17 +236,38 @@ test('tab operations tolerate an unavailable session store', (t) => {
 })
 
 test('a bare tab restored after first render keeps its own Browse settings', (t) => {
-  useSessionStorage(t, '/films')
+  const stored = new Map([
+    ['browse-view-version:films', '2'],
+    ['browse:films', 'view=list&q=other-tab'],
+  ])
+  replaceGlobal(t, 'window', {
+    location: new URL('/films', 'https://fixture.test'),
+    localStorage: {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+      removeItem: (key: string) => stored.delete(key),
+    },
+  })
   const restored: RefObject<WorkspaceTab | null> = { current: null }
   const replacements: string[] = []
+  const tabQueries = new Map<string, string>()
   const navigation = {
+    tabId: 'one',
     restored,
     replace: (href: string) => replacements.push(href),
+    remembered: (collection: string) => tabQueries.get(collection) ?? null,
+    remember: (collection: string, query: string) =>
+      tabQueries.set(collection, query),
   }
-  let restorePreferences: (href: string) => void = () =>
+  let restorePreferences: (collection: string, pageHref: string) => void = () =>
     assert.fail('Browse did not render')
+  let rememberBrowse: (
+    collection: string,
+    settings: URLSearchParams,
+  ) => void = () => assert.fail('Browse did not render')
   function Browse() {
     restorePreferences = useRestoreBrowsePreferences()
+    rememberBrowse = useRememberBrowse()
     return null
   }
   renderToStaticMarkup(
@@ -253,16 +277,37 @@ test('a bare tab restored after first render keeps its own Browse settings', (t)
       createElement(Browse),
     ),
   )
-  const preference = '/films?view=list'
-  restorePreferences(preference)
-  assert.deepEqual(replacements, [preference])
+  // A tab that has not used Films gets the shared view, not another tab's search.
+  restorePreferences('films', '/films')
+  assert.deepEqual(replacements, ['/films?view=list'])
   // Workspace hydration selects the saved tab before Browse runs its mount effect.
   restored.current = makeWorkspaceTab('original', '/films')
-  restorePreferences(preference)
-  assert.deepEqual(replacements, [preference])
+  restorePreferences('films', '/films')
+  assert.deepEqual(replacements, ['/films?view=list'])
   restored.current = null
-  restorePreferences(preference)
-  assert.deepEqual(replacements, [preference, preference])
+  // The tab keeps its query; storage keeps only what every tab shares.
+  rememberBrowse('films', new URLSearchParams('q=night&sortBy=title&view=grid'))
+  assert.equal(tabQueries.get('films'), 'q=night&sortBy=title&view=grid')
+  assert.equal(stored.get('browse:films'), 'view=grid')
+  restorePreferences('films', '/films')
+  assert.deepEqual(replacements, [
+    '/films?view=list',
+    '/films?q=night&sortBy=title&view=grid',
+  ])
+})
+
+test('tabs saved before Browse queries moved to tabs still restore', (t) => {
+  const storage = useSessionStorage(t, '/tracks')
+  const { browse, ...legacy } = makeWorkspaceTab('one', '/tracks')
+  assert.deepEqual(browse, {})
+  storage.set(
+    'media-manager:workspace-tabs',
+    JSON.stringify({
+      owner: 'owner',
+      state: { activeId: 'one', tabs: [legacy] },
+    }),
+  )
+  assert.deepEqual(readWorkspace('owner', '/tracks')?.tabs[0]?.browse, {})
 })
 
 test('scroll capture keeps area and index for independent scroll regions', (t) => {

@@ -7,6 +7,7 @@ import {
   PathnameContext,
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import { albumBrowseFields } from '@repo/schemas/browse'
 import { LibraryChangeSchema } from '@repo/schemas/library-changes'
 import { AlbumDetailSchema } from '@repo/schemas/media'
@@ -77,6 +78,19 @@ const single = AlbumDetailSchema.parse({
   editions: [],
 })
 
+function noNavigation(): never {
+  throw new Error('Unexpected navigation')
+}
+const router = {
+  back: noNavigation,
+  forward: noNavigation,
+  refresh: noNavigation,
+  hmrRefresh: noNavigation,
+  push: noNavigation,
+  replace: noNavigation,
+  prefetch: noNavigation,
+}
+
 function render(
   children: ReactNode,
   cache: [unknown[], unknown][] = [],
@@ -95,7 +109,9 @@ function render(
         >
           <PathnameContext.Provider value={`/albums/${first.id}`}>
             <SearchParamsContext.Provider value={new URLSearchParams(search)}>
-              {children}
+              <AppRouterContext.Provider value={router}>
+                {children}
+              </AppRouterContext.Provider>
             </SearchParamsContext.Provider>
           </PathnameContext.Provider>
         </ConfigContext.Provider>

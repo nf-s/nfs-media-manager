@@ -7,6 +7,7 @@ import {
   PathnameContext,
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import { filmBrowseFields } from '@repo/schemas/browse'
 import { AlbumDetailSchema, FilmDetailSchema } from '@repo/schemas/media'
 import { detailEntries, type DetailEntry } from '@/utils/detail-inspector'
@@ -74,6 +75,19 @@ const album = AlbumDetailSchema.parse({
   tracks: [],
 })
 
+function noNavigation(): never {
+  throw new Error('Unexpected navigation')
+}
+const router = {
+  back: noNavigation,
+  forward: noNavigation,
+  refresh: noNavigation,
+  hmrRefresh: noNavigation,
+  push: noNavigation,
+  replace: noNavigation,
+  prefetch: noNavigation,
+}
+
 function render({
   search,
   cache,
@@ -98,7 +112,9 @@ function render({
         >
           <PathnameContext.Provider value={path}>
             <SearchParamsContext.Provider value={search}>
-              <DetailInspectorProvider>{children}</DetailInspectorProvider>
+              <AppRouterContext.Provider value={router}>
+                <DetailInspectorProvider>{children}</DetailInspectorProvider>
+              </AppRouterContext.Provider>
             </SearchParamsContext.Provider>
           </PathnameContext.Provider>
         </ConfigContext.Provider>

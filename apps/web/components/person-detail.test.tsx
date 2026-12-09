@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { before, mock, test } from 'node:test'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   PathnameContext,
@@ -69,6 +70,19 @@ function seedRow(client: QueryClient) {
   )
 }
 
+function noNavigation(): never {
+  throw new Error('Unexpected navigation')
+}
+const router = {
+  back: noNavigation,
+  forward: noNavigation,
+  refresh: noNavigation,
+  hmrRefresh: noNavigation,
+  push: noNavigation,
+  replace: noNavigation,
+  prefetch: noNavigation,
+}
+
 function renderView(client: QueryClient) {
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
@@ -80,7 +94,9 @@ function renderView(client: QueryClient) {
       >
         <PathnameContext.Provider value={`/people/${record.id}`}>
           <SearchParamsContext.Provider value={new URLSearchParams()}>
-            <PersonDetail id={record.id} />
+            <AppRouterContext.Provider value={router}>
+              <PersonDetail id={record.id} />
+            </AppRouterContext.Provider>
           </SearchParamsContext.Provider>
         </PathnameContext.Provider>
       </ConfigContext.Provider>

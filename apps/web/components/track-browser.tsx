@@ -223,7 +223,6 @@ import {
   gridCardMin,
   parseBrowseView,
   preserveGridScroll,
-  restoreSavedBrowse,
   type BrowseView,
 } from '@/utils/media-grid'
 import { useGridDensity } from '@/hooks/useGridDensity'
@@ -998,12 +997,7 @@ function TrackBrowse({
   useEffect(() => {
     // The saved Browse state belongs to the Tracks page.
     if (embedded) return
-    try {
-      const saved = restoreSavedBrowse(window.localStorage, collection)
-      if (saved) restoreBrowsePreferences(`/${collection}?${saved}`)
-    } catch {
-      /* Ignore unavailable storage or malformed saved preferences. */
-    }
+    restoreBrowsePreferences(collection, `/${collection}`)
     setReady(true)
   }, [embedded, restoreBrowsePreferences])
   useEffect(() => {

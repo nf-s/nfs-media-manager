@@ -117,6 +117,19 @@ const album = AlbumSelectionItemSchema.parse({
   },
 })
 
+function noNavigation(): never {
+  throw new Error('Unexpected navigation')
+}
+const router = {
+  back: noNavigation,
+  forward: noNavigation,
+  refresh: noNavigation,
+  hmrRefresh: noNavigation,
+  push: noNavigation,
+  replace: noNavigation,
+  prefetch: noNavigation,
+}
+
 function render(
   path: string,
   search: string,
@@ -212,7 +225,9 @@ function render(
         >
           <PathnameContext.Provider value={path}>
             <SearchParamsContext.Provider value={new URLSearchParams(search)}>
-              {children}
+              <AppRouterContext.Provider value={router}>
+                {children}
+              </AppRouterContext.Provider>
             </SearchParamsContext.Provider>
           </PathnameContext.Provider>
         </ConfigContext.Provider>

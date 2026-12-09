@@ -52,7 +52,10 @@ function workspaceIcon(href: string) {
   return <Icon className="ds-i" />
 }
 
-/** A tab owns an address and its scroll positions. Only the selected Next route runs. */
+/**
+ * A tab owns an address, its scroll positions and its Browse queries. Only
+ * the selected Next route runs; the shell around it stays mounted.
+ */
 export function WorkspaceFrame({
   owner,
   children,
@@ -75,13 +78,6 @@ export function WorkspaceFrame({
   const booted = useRef(false)
   const switching = useRef<WorkspaceTab | null>(null)
   const restored = useRef<WorkspaceTab | null>(null)
-  const browseNavigation = useMemo(
-    () => ({
-      restored,
-      replace: (href: string) => router.replace(href, { scroll: false }),
-    }),
-    [router],
-  )
   const [announcement, setAnnouncement] = useState('')
 
   const publish = useCallback(
@@ -91,6 +87,32 @@ export function WorkspaceFrame({
       saveWorkspace(owner, next)
     },
     [owner],
+  )
+
+  const browseNavigation = useMemo(
+    () => ({
+      tabId: state.activeId,
+      restored,
+      replace: (href: string) => router.replace(href, { scroll: false }),
+      remembered: (collection: string) =>
+        currentTab(model.current)?.browse[collection] ?? null,
+      remember: (collection: string, query: string) => {
+        // A page that is being replaced by a tab switch must not write into the new tab.
+        if (switching.current || model.current.activeId !== state.activeId)
+          return
+        const active = currentTab(model.current)
+        if (!active || active.browse[collection] === query) return
+        publish({
+          ...model.current,
+          tabs: model.current.tabs.map((tab) =>
+            tab.id === active.id
+              ? { ...tab, browse: { ...tab.browse, [collection]: query } }
+              : tab,
+          ),
+        })
+      },
+    }),
+    [router, state.activeId, publish],
   )
 
   useLayoutEffect(() => {
@@ -324,10 +346,7 @@ export function WorkspaceFrame({
         role="tabpanel"
         aria-labelledby={workspaceTabId(panelId, state.activeId)}
       >
-        <WorkspaceBrowseNavigation.Provider
-          key={state.activeId}
-          value={browseNavigation}
-        >
+        <WorkspaceBrowseNavigation.Provider value={browseNavigation}>
           {children}
         </WorkspaceBrowseNavigation.Provider>
       </div>

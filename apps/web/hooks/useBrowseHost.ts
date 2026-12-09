@@ -7,6 +7,10 @@ import {
   useDetailView,
 } from '@/components/detail-inspector-context'
 import { useNestedMediaView } from '@/components/nested-media-view'
+import {
+  useRememberBrowse,
+  useRememberShownBrowse,
+} from '@/components/workspace-tab-context'
 import { withoutDetailEntries } from '@/utils/detail-inspector'
 import {
   browseStateKeys,
@@ -42,16 +46,26 @@ export type BrowseHost = {
   browseHref?: string
 }
 
+function wholeQuery(params: URLSearchParams) {
+  return params.toString()
+}
+
 /**
- * A primary Browse page: settings in the page URL, remembered for next time.
+ * A primary Browse page: settings in the page URL, remembered by the
+ * workspace tab (search, filters, sort) and for every tab (view, columns).
  * `save` gives the part of the URL a page remembers, when that is not all of it.
  */
 export function usePageBrowse(
   collection: string,
-  save: (params: URLSearchParams) => string = (params) => params.toString(),
+  save: (params: URLSearchParams) => string = wholeQuery,
 ): BrowseHost {
   const searchParams = useSearchParams()
+  const remember = useRememberBrowse()
   const pathname = `/${collection}`
+  useRememberShownBrowse(
+    collection,
+    save(withoutDetailEntries(pathname, new URLSearchParams(searchParams))),
+  )
   return {
     embedded: false,
     params: new URLSearchParams(searchParams),
@@ -64,14 +78,10 @@ export function usePageBrowse(
         `${pathname}${params.size ? `?${params}` : ''}`,
         !close,
       )
-      try {
-        window.localStorage.setItem(
-          `browse:${collection}`,
-          save(withoutDetailEntries(pathname, params)),
-        )
-      } catch {
-        /* URL state still works when browser storage is unavailable. */
-      }
+      remember(
+        collection,
+        new URLSearchParams(save(withoutDetailEntries(pathname, params))),
+      )
     },
     storage: collection,
     pageHref: pathname,

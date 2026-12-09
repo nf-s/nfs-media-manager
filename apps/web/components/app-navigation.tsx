@@ -17,6 +17,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { Count } from '@repo/ui/components/ds/pill'
+import { formatCompactCount, formatCount } from '@repo/ui/lib/format'
 import {
   isStartPath,
   libraryImportsHome,
@@ -265,12 +266,12 @@ function ProviderAttentionCount() {
     overview.data?.providers.filter(providerNeedsAttention).length ?? 0
   if (!count) return null
   return (
-    <>
-      <Count tone="danger">{count}</Count>
-      <span className="sr-only">
-        {count === 1 ? 'provider needs' : 'providers need'} attention
-      </span>
-    </>
+    <Count
+      tone="danger"
+      label={`${formatCount(count)} ${count === 1 ? 'provider needs' : 'providers need'} attention`}
+    >
+      {formatCompactCount(count)}
+    </Count>
   )
 }
 

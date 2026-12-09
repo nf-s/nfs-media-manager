@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
 import React, { type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   PathnameContext,
@@ -192,6 +193,19 @@ async function render(
     client.clear()
     assert.equal(network.mock.callCount(), 0)
   }
+}
+
+function noNavigation(): never {
+  throw new Error('Unexpected navigation')
+}
+const router = {
+  back: noNavigation,
+  forward: noNavigation,
+  refresh: noNavigation,
+  hmrRefresh: noNavigation,
+  push: noNavigation,
+  replace: noNavigation,
+  prefetch: noNavigation,
 }
 
 test('the collection directory renders a bounded window before and after counting', async () => {
@@ -523,7 +537,9 @@ test("a collection over its own library's Browse offers Add as filter", async ()
       `/${browse}s`,
       {},
       undefined,
-      <MediaBrowser mediaType={browse} />,
+      <AppRouterContext.Provider value={router}>
+        <MediaBrowser mediaType={browse} />
+      </AppRouterContext.Provider>,
     )
     const drawer = html.slice(
       html.indexOf(

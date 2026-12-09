@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { usePathname, useSearchParams } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Fragment, useState, type ReactNode } from 'react'
 import { useDetailPerformance } from '@/hooks/useDetailPerformance'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
@@ -562,6 +562,7 @@ export default function MediaDetail({
   const { apiBaseUrl } = useConfig()
   const pathname = usePathname()
   const searchParams = useSearchParams()
+  const router = useRouter()
   const collection = mediaType === 'album' ? 'albums' : 'films'
   const matchingBrowse =
     pathname === `/${collection}` || pathname?.startsWith(`/${collection}/`)
@@ -628,7 +629,7 @@ export default function MediaDetail({
       return
     }
     if (!keepOpen) {
-      window.location.assign(filterHref(value))
+      router.push(filterHref(value))
       return
     }
     const params = new URLSearchParams(window.location.search)
@@ -1327,10 +1328,7 @@ export default function MediaDetail({
               recordId={record.id}
               onResolved={(albumId) => {
                 if (inspector) inspector.replace({ kind: 'album', id: albumId })
-                else
-                  window.location.assign(
-                    detailPageHref({ kind: 'album', id: albumId }),
-                  )
+                else router.push(detailPageHref({ kind: 'album', id: albumId }))
               }}
             />
           )}

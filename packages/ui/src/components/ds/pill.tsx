@@ -92,16 +92,29 @@ export function Pills({
   )
 }
 
+/**
+ * A short count. `label` is read in place of the visible text, for a count
+ * shortened to fit (`1K` read as "1,300 jobs need attention").
+ */
 export function Count({
   children,
   tone,
+  label,
 }: {
   children: ReactNode
   tone?: 'attention' | 'danger'
+  label?: string
 }) {
   return (
     <span className="ds-count" data-tone={tone}>
-      {children}
+      {label === undefined ? (
+        children
+      ) : (
+        <>
+          <span aria-hidden="true">{children}</span>
+          <span className="sr-only">{label}</span>
+        </>
+      )}
     </span>
   )
 }

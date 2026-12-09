@@ -6,6 +6,7 @@ import {
   PathnameContext,
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import {
   AlbumDetailSchema,
   FilmDetailSchema,
@@ -41,6 +42,19 @@ before(async () => {
 const network = mock.method(globalThis, 'fetch', async () => {
   throw new Error('Network forbidden in media Sources UI tests')
 })
+
+function noNavigation(): never {
+  throw new Error('Unexpected navigation')
+}
+const router = {
+  back: noNavigation,
+  forward: noNavigation,
+  refresh: noNavigation,
+  hmrRefresh: noNavigation,
+  push: noNavigation,
+  replace: noNavigation,
+  prefetch: noNavigation,
+}
 
 const createdAt = '2026-01-01T00:00:00.000Z'
 const item = FilmDetailSchema.parse({
@@ -296,7 +310,9 @@ test('album Overview links collection memberships to album collection details', 
           }}
         >
           <SearchParamsContext.Provider value={new URLSearchParams()}>
-            <MediaDetail mediaType="album" id={albumWithCollections.id} />
+            <AppRouterContext.Provider value={router}>
+              <MediaDetail mediaType="album" id={albumWithCollections.id} />
+            </AppRouterContext.Provider>
           </SearchParamsContext.Provider>
         </ConfigContext.Provider>
       </QueryClientProvider>,
@@ -355,7 +371,9 @@ test('album Overview ratings open the page that supplied the score', () => {
         >
           <PathnameContext.Provider value={`/albums/${album.id}`}>
             <SearchParamsContext.Provider value={new URLSearchParams()}>
-              <MediaDetail mediaType="album" id={album.id} />
+              <AppRouterContext.Provider value={router}>
+                <MediaDetail mediaType="album" id={album.id} />
+              </AppRouterContext.Provider>
             </SearchParamsContext.Provider>
           </PathnameContext.Provider>
         </ConfigContext.Provider>
@@ -408,7 +426,9 @@ test('saved and inherited album tags show in display case and offer their source
           }}
         >
           <SearchParamsContext.Provider value={new URLSearchParams()}>
-            <MediaDetail mediaType="album" id={album.id} />
+            <AppRouterContext.Provider value={router}>
+              <MediaDetail mediaType="album" id={album.id} />
+            </AppRouterContext.Provider>
           </SearchParamsContext.Provider>
         </ConfigContext.Provider>
       </QueryClientProvider>,

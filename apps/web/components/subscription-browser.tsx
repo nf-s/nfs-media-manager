@@ -436,12 +436,7 @@ function SubscriptionBrowse({
   useEffect(() => {
     // The saved Browse state belongs to the library's page.
     if (embedded) return
-    try {
-      const saved = window.localStorage.getItem(`browse:${collection}`)
-      if (saved) restoreBrowsePreferences(`${libraryPath}?${saved}`)
-    } catch {
-      /* Ignore unavailable storage or malformed saved preferences. */
-    }
+    restoreBrowsePreferences(collection, libraryPath)
     setReady(true)
   }, [collection, embedded, libraryPath, restoreBrowsePreferences])
   useEffect(() => {

@@ -17,7 +17,11 @@ import { Notice } from '@repo/ui/components/ds/feedback'
 import { Progress } from '@repo/ui/components/ds/meter'
 import { Status } from '@repo/ui/components/ds/status'
 import { Button } from '@repo/ui/components/ui/button'
-import { formatCount, formatUntil } from '@repo/ui/lib/format'
+import {
+  formatCompactCount,
+  formatCount,
+  formatUntil,
+} from '@repo/ui/lib/format'
 import { useConfig } from './providers'
 import { fetchApiData } from '@/utils/api'
 import { jobActivityLabel } from '@/utils/job-activity'
@@ -195,7 +199,10 @@ export default function JobActivity() {
     ? 'Status offline'
     : !counts
       ? 'Checking jobs'
-      : [active ? `${active} active` : '', failed ? `${failed} issues` : '']
+      : [
+          active ? `${formatCount(active)} active` : '',
+          failed ? `${formatCount(failed)} issues` : '',
+        ]
           .filter(Boolean)
           .join(', ') || 'Jobs idle'
   const entries = [
@@ -231,9 +238,9 @@ export default function JobActivity() {
         className="shell-activity-trigger"
       >
         {failed > 0 ? (
-          <Count tone="danger">{formatCount(failed)}</Count>
+          <Count tone="danger">{formatCompactCount(failed)}</Count>
         ) : active > 0 ? (
-          <Count tone="attention">{formatCount(active)}</Count>
+          <Count tone="attention">{formatCompactCount(active)}</Count>
         ) : (
           <ChevronDown className="ds-i" data-size="sm" aria-hidden="true" />
         )}

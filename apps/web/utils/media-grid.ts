@@ -75,12 +75,30 @@ const savedViewVersion = '2'
 const librariesWithNewDefaults = ['albums', 'films', 'tracks']
 
 /**
- * The Browse state saved for `library` (`browse:<library>`), ready to put in
- * the URL. A view saved under the previous defaults is dropped once, so the
- * new default applies; a view chosen afterwards is kept. Everything else
- * saved (filters, sort, columns, density) is kept.
+ * The Browse settings every workspace tab shares, kept in browser storage
+ * (`browse:<library>`): the view, grid size, card details and columns. The
+ * rest of a Browse page's URL (search, filters, ranges, playlists, Listening
+ * scope, sort) belongs to one workspace tab.
  */
-export function restoreSavedBrowse(
+export const browsePreferenceKeys: readonly string[] = [
+  'view',
+  'density',
+  'overlays',
+  'columns',
+  'columnOrder',
+]
+
+/** The shared preferences in a Browse page's settings, as they are stored. */
+export function browsePreferences(settings: URLSearchParams) {
+  const preferences = new URLSearchParams()
+  for (const key of browsePreferenceKeys) {
+    const value = settings.get(key)
+    if (value !== null && value !== '') preferences.set(key, value)
+  }
+  return preferences.toString()
+}
+
+function savedPreferences(
   storage: BrowseStorage,
   library: string,
 ): string | null {
@@ -100,6 +118,33 @@ export function restoreSavedBrowse(
   const next = params.toString()
   storage.setItem(key, next)
   return next
+}
+
+/**
+ * The Browse settings to put in the URL of `library`'s page: the query this
+ * workspace tab `remembered` for it, with the preferences saved for every
+ * tab. A view saved under the previous defaults is dropped once, so the new
+ * default applies; a view chosen afterwards is kept. A query saved in
+ * storage by an earlier version is ignored: it belongs to no tab.
+ */
+export function restoreSavedBrowse(
+  storage: BrowseStorage | null,
+  library: string,
+  remembered: string | null = null,
+): string | null {
+  let saved: string | null = null
+  try {
+    saved = storage && savedPreferences(storage, library)
+  } catch {
+    // The tab's own query still applies when storage is unavailable.
+  }
+  const params = new URLSearchParams(remembered ?? '')
+  for (const key of browsePreferenceKeys) params.delete(key)
+  const preferences = new URLSearchParams(
+    browsePreferences(new URLSearchParams(saved ?? '')),
+  )
+  for (const [key, value] of preferences) params.set(key, value)
+  return remembered === null && saved === null ? null : params.toString()
 }
 
 /**

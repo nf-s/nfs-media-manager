@@ -14,7 +14,11 @@ import {
 } from '@/components/browse-selection'
 
 import { ResultSection } from './result-feedback'
-import { useRestoreBrowsePreferences } from './workspace-tab-context'
+import {
+  useRememberBrowse,
+  useRememberShownBrowse,
+  useRestoreBrowsePreferences,
+} from './workspace-tab-context'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import {
   replaceWorkspaceUrl,
@@ -168,6 +172,14 @@ export default function ArtistBrowser() {
     ...(eligibleOnly ? { eligibleOnly: 'true' } : {}),
   }
   const restoreBrowsePreferences = useRestoreBrowsePreferences()
+  const rememberBrowse = useRememberBrowse()
+  useRememberShownBrowse(
+    collection,
+    withoutDetailEntries(
+      `/${collection}`,
+      new URLSearchParams(searchParams),
+    ).toString(),
+  )
   const [ready, setReady] = useState(false)
   const [draft, setDraft] = useState('')
   const [scroll, setScroll] = useState({ identity: '', top: 0 })
@@ -286,14 +298,7 @@ export default function ArtistBrowser() {
     }
     params.delete('page')
     replaceWorkspaceUrl(`${pathname}${params.size ? `?${params}` : ''}`, !close)
-    try {
-      window.localStorage.setItem(
-        `browse:${collection}`,
-        withoutDetailEntries(pathname, params).toString(),
-      )
-    } catch {
-      /* URL state still works when browser storage is unavailable. */
-    }
+    rememberBrowse(collection, withoutDetailEntries(pathname, params))
   }
   function addFilter(filter: BrowseFilter, keepOpen = false) {
     const next = withArtistFilter(filters, filter)
@@ -335,12 +340,7 @@ export default function ArtistBrowser() {
   }
 
   useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(`browse:${collection}`)
-      if (saved) restoreBrowsePreferences(`/${collection}?${saved}`)
-    } catch {
-      /* Ignore unavailable storage or malformed saved preferences. */
-    }
+    restoreBrowsePreferences(collection, `/${collection}`)
     setReady(true)
   }, [restoreBrowsePreferences])
   useEffect(() => {

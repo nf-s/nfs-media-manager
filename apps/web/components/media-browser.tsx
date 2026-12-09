@@ -50,6 +50,7 @@ import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { fitDetailList } from '@/utils/detail-list-space'
 
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import {
   useEffect,
   useLayoutEffect,
@@ -194,7 +195,6 @@ import {
   parseBrowseView,
   parseCardDetails,
   preserveGridScroll,
-  restoreSavedBrowse,
 } from '@/utils/media-grid'
 import { useRailSlot } from '@/hooks/useRailSlot'
 import { useGridDensity } from '@/hooks/useGridDensity'
@@ -626,6 +626,7 @@ function MediaBrowse({
       : { one: 'film', other: 'films' }
   const { apiBaseUrl } = useConfig()
   const playback = usePlayback()
+  const router = useRouter()
   const { embedded } = host
   const searchParams = host.params
   const pageHref = host.pageHref ?? `/${collection}`
@@ -896,10 +897,7 @@ function MediaBrowse({
 
   useEffect(() => {
     try {
-      const saved = embedded
-        ? null
-        : restoreSavedBrowse(window.localStorage, host.storage)
-      if (saved) restoreBrowsePreferences(`${pageHref}?${saved}`)
+      if (!embedded) restoreBrowsePreferences(host.storage, pageHref)
       const parsed = z
         .record(z.string(), z.number().min(minimumWidth).max(650))
         .safeParse(
@@ -1779,7 +1777,7 @@ function MediaBrowse({
                 onOpenSmartPlaylist: smart
                   ? (playlist) => {
                       if (playlist.view.ratings && !ratings) {
-                        window.location.assign(
+                        router.push(
                           smartPlaylistHref(
                             smart.library,
                             playlist.id,

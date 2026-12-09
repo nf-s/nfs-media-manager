@@ -14,6 +14,7 @@ import {
   parseGridDensity,
   preserveGridScroll,
   readNestedView,
+  browsePreferences,
   restoreSavedBrowse,
   type GridDensity,
   type GridKind,
@@ -291,23 +292,29 @@ test('tracks start in Table, albums and films in Grid, other lists keep their ow
   assert.equal(parseBrowseView('list', defaultBrowseView('track')), 'list')
 })
 
-test('a view saved under the old defaults is dropped once; later choices and other state stay', () => {
+test('a view saved under the old defaults is dropped once; later choices and other preferences stay', () => {
   for (const library of ['tracks', 'albums', 'films']) {
     const storage = memoryStorage({
-      [`browse:${library}`]: 'view=list&sortBy=title&density=roomy',
+      [`browse:${library}`]: 'view=list&columns=title&density=roomy',
     })
     assert.equal(
       restoreSavedBrowse(storage, library),
-      'sortBy=title&density=roomy',
+      'density=roomy&columns=title',
     )
     assert.equal(
       storage.values.get(`browse:${library}`),
-      'sortBy=title&density=roomy',
+      'columns=title&density=roomy',
     )
     // A view chosen after the change is kept on every later visit.
-    storage.setItem(`browse:${library}`, 'view=list&sortBy=title')
-    assert.equal(restoreSavedBrowse(storage, library), 'view=list&sortBy=title')
-    assert.equal(restoreSavedBrowse(storage, library), 'view=list&sortBy=title')
+    storage.setItem(`browse:${library}`, 'view=list&columns=title')
+    assert.equal(
+      restoreSavedBrowse(storage, library),
+      'view=list&columns=title',
+    )
+    assert.equal(
+      restoreSavedBrowse(storage, library),
+      'view=list&columns=title',
+    )
   }
   // Only a stored view is dropped; nothing stored stays nothing.
   const empty = memoryStorage()
@@ -319,6 +326,46 @@ test('a view saved under the old defaults is dropped once; later choices and oth
     const storage = memoryStorage({ [`browse:${library}`]: 'view=grid' })
     assert.equal(restoreSavedBrowse(storage, library), 'view=grid')
   }
+})
+
+test('a Browse page restores its tab query with the preferences every tab shares', () => {
+  const storage = memoryStorage({
+    'browse-view-version:tracks': '2',
+    // A query stored by an earlier version belongs to no tab and is ignored.
+    'browse:tracks': 'view=list&columns=title,album&q=love&sortBy=title',
+  })
+  // A tab that has not used Tracks opens it at its defaults, with the shared view.
+  assert.equal(
+    restoreSavedBrowse(storage, 'tracks'),
+    'view=list&columns=title%2Calbum',
+  )
+  // The tab's own query comes back; the shared preferences win over the view it had.
+  assert.equal(
+    restoreSavedBrowse(storage, 'tracks', 'q=night&direction=asc&view=table'),
+    'q=night&direction=asc&view=list&columns=title%2Calbum',
+  )
+  // Without storage the tab still gets its query back.
+  assert.equal(restoreSavedBrowse(null, 'tracks', 'q=night'), 'q=night')
+  const blocked = {
+    getItem: () => {
+      throw new Error('blocked')
+    },
+    setItem: () => undefined,
+    removeItem: () => undefined,
+  }
+  assert.equal(restoreSavedBrowse(blocked, 'tracks', 'q=night'), 'q=night')
+  assert.equal(restoreSavedBrowse(blocked, 'tracks'), null)
+})
+
+test('only the shared preferences of a Browse page go to browser storage', () => {
+  assert.equal(
+    browsePreferences(
+      new URLSearchParams(
+        'q=love&filters=%5B%5D&sortBy=title&view=grid&density=roomy&overlays=tags&columns=title&columnOrder=title',
+      ),
+    ),
+    'view=grid&density=roomy&overlays=tags&columns=title&columnOrder=title',
+  )
 })
 
 test('a nested view stored under the old key is discarded for the new default', () => {

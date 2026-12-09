@@ -12,6 +12,30 @@ export function formatCount(value: number): string {
   return numberFormat.format(value)
 }
 
+const compactUnits = [
+  [1_000_000_000, 'B'],
+  [1_000_000, 'M'],
+  [1_000, 'K'],
+] as const
+
+/**
+ * `999`, `1K`, `12K`, `.1M`, `1M`: at most three characters, rounded down,
+ * for count badges. From 100K a count is shown in tenths of the next unit
+ * (123,456 is `.1M`). Put the full count from `formatCount` in the badge's
+ * label.
+ */
+export function formatCompactCount(value: number): string {
+  for (const [index, [size, suffix]] of compactUnits.entries()) {
+    if (Math.abs(value) < size) continue
+    const whole = Math.trunc(value / size)
+    const larger = compactUnits[index - 1]
+    if (Math.abs(whole) < 100 || !larger) return formatCount(whole) + suffix
+    const tenths = Math.abs(Math.trunc(value / (larger[0] / 10)))
+    return (value < 0 ? '-.' : '.') + tenths + larger[1]
+  }
+  return formatCount(value)
+}
+
 /** `128 albums`, `1 album`, and `6 of 128 albums` when filtered. */
 export function formatItemCount(
   count: number,

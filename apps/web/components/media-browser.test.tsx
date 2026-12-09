@@ -6,6 +6,7 @@ import {
   PathnameContext,
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import { AlbumListItemSchema, FilmListItemSchema } from '@repo/schemas/media'
 import { DetailInspectorProvider } from './detail-inspector-context'
 import { ConfigContext } from './providers'
@@ -78,6 +79,19 @@ const identified = FilmListItemSchema.parse({
   ],
 })
 
+function noNavigation(): never {
+  throw new Error('Unexpected navigation')
+}
+const router = {
+  back: noNavigation,
+  forward: noNavigation,
+  refresh: noNavigation,
+  hmrRefresh: noNavigation,
+  push: noNavigation,
+  replace: noNavigation,
+  prefetch: noNavigation,
+}
+
 async function render(
   mediaType: 'album' | 'film',
   search: string,
@@ -119,9 +133,11 @@ async function render(
         >
           <PathnameContext.Provider value={`/${mediaType}s`}>
             <SearchParamsContext.Provider value={params}>
-              <DetailInspectorProvider>
-                <MediaBrowser mediaType={mediaType} />
-              </DetailInspectorProvider>
+              <AppRouterContext.Provider value={router}>
+                <DetailInspectorProvider>
+                  <MediaBrowser mediaType={mediaType} />
+                </DetailInspectorProvider>
+              </AppRouterContext.Provider>
             </SearchParamsContext.Provider>
           </PathnameContext.Provider>
         </ConfigContext.Provider>
@@ -218,12 +234,14 @@ async function renderEmbedded(mediaType: 'album' | 'film') {
             <SearchParamsContext.Provider
               value={new URLSearchParams('view=table')}
             >
-              <EmbeddedMediaBrowser
-                mediaType={mediaType}
-                creator={{ creatorId: 'artist-example' }}
-                storage={`artist-${mediaType}s`}
-                sort={{ key: 'releaseDate', direction: 'desc' }}
-              />
+              <AppRouterContext.Provider value={router}>
+                <EmbeddedMediaBrowser
+                  mediaType={mediaType}
+                  creator={{ creatorId: 'artist-example' }}
+                  storage={`artist-${mediaType}s`}
+                  sort={{ key: 'releaseDate', direction: 'desc' }}
+                />
+              </AppRouterContext.Provider>
             </SearchParamsContext.Provider>
           </PathnameContext.Provider>
         </ConfigContext.Provider>

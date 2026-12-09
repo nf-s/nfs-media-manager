@@ -5,6 +5,7 @@ import { ResultButton, ResultSection, useResultAction } from './result-feedback'
 import { ReadButton } from '@/components/read-button'
 import { DetailLink } from './detail-link'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   useIsMutating,
@@ -263,6 +264,7 @@ function SelectionTable({
   const plural = mediaType === 'album' ? 'albums' : 'films'
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
+  const router = useRouter()
   const inspector = useDetailInspector()
   const view = useDetailView()
   const libraryScope = readLibraryScope(view.params)
@@ -556,8 +558,7 @@ function SelectionTable({
               },
               onOpenItem: (id, trigger) => {
                 if (inspector) inspector.open({ kind: mediaType, id }, trigger)
-                else
-                  window.location.assign(`/${plural}/${encodeURIComponent(id)}`)
+                else router.push(`/${plural}/${encodeURIComponent(id)}`)
               },
             }}
             onApply={(plan) => {

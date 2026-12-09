@@ -6,6 +6,7 @@ import {
   PathnameContext,
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import {
   albumBrowseFields,
   BrowseFieldSchema,
@@ -26,6 +27,15 @@ require.extensions['.css'] = (module) => {
 const network = mock.method(globalThis, 'fetch', async () => {
   throw new Error('Network forbidden in media detail tests')
 })
+const router = {
+  back: mock.fn(),
+  forward: mock.fn(),
+  refresh: mock.fn(),
+  hmrRefresh: mock.fn(),
+  push: mock.fn(),
+  replace: mock.fn(),
+  prefetch: mock.fn(),
+}
 let MediaDetail: typeof import('./media-detail').default
 
 before(async () => {
@@ -177,11 +187,13 @@ function renderView(
       >
         <PathnameContext.Provider value={`/${collection}`}>
           <SearchParamsContext.Provider value={searchParams}>
-            <MediaDetail
-              mediaType={mediaType}
-              id={row.id}
-              browseMetric={browseMetric}
-            />
+            <AppRouterContext.Provider value={router}>
+              <MediaDetail
+                mediaType={mediaType}
+                id={row.id}
+                browseMetric={browseMetric}
+              />
+            </AppRouterContext.Provider>
           </SearchParamsContext.Provider>
         </PathnameContext.Provider>
       </ConfigContext.Provider>
@@ -522,4 +534,214 @@ test("an album's scrobbles figure opens its Listening tab", () => {
     renderView(client, 'album'),
     /<a data-workspace-href="[^"]*tab=listening[^"]*" data-workspace-label="Open Listening"[^>]*class="ds-stat"[^>]*href="[^"]*tab=listening[^"]*"[^>]*><span class="ds-stat-value">50<\/span><span class="ds-stat-label">scrobbles/,
   )
+})
+
+/**
+ * The web tests have no DOM library. As in the Spotify album link test, these
+ * few nodes stand in for the document so React can mount and take a click.
+ */
+class TestNode {
+  childNodes: TestNode[] = []
+  parentNode: TestNode | null = null
+  nodeValue: string | null = null
+  readonly namespaceURI = null
+  readonly style = { setProperty() {}, removeProperty() {} }
+  private readonly attributes = new Map<string, string>()
+  private readonly listeners = new Map<
+    string,
+    Array<(event: unknown) => void>
+  >()
+  constructor(
+    readonly ownerDocument: TestDocument | null,
+    readonly nodeType: number,
+    readonly nodeName: string,
+  ) {}
+  get tagName() {
+    return this.nodeName
+  }
+  get firstChild() {
+    return this.childNodes[0] ?? null
+  }
+  get textContent(): string {
+    return this.nodeValue ?? this.childNodes.map((n) => n.textContent).join('')
+  }
+  set textContent(text: string) {
+    for (const node of this.childNodes) node.parentNode = null
+    this.childNodes = []
+    if (text && this.ownerDocument)
+      this.appendChild(this.ownerDocument.createTextNode(text))
+  }
+  appendChild(node: TestNode) {
+    return this.insertBefore(node, null)
+  }
+  insertBefore(node: TestNode, before: TestNode | null) {
+    node.parentNode?.removeChild(node)
+    const index = before ? this.childNodes.indexOf(before) : -1
+    if (index < 0) this.childNodes.push(node)
+    else this.childNodes.splice(index, 0, node)
+    node.parentNode = this
+    return node
+  }
+  removeChild(node: TestNode) {
+    this.childNodes = this.childNodes.filter((child) => child !== node)
+    node.parentNode = null
+    return node
+  }
+  getAttribute(name: string) {
+    return this.attributes.get(name) ?? null
+  }
+  setAttribute(name: string, value: unknown) {
+    this.attributes.set(name, String(value))
+  }
+  removeAttribute(name: string) {
+    this.attributes.delete(name)
+  }
+  addEventListener(type: string, listener: (event: unknown) => void) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener])
+  }
+  removeEventListener() {}
+  listensFor(type: string) {
+    return this.listeners.has(type)
+  }
+  /** Delivers an event to this node's listeners, as the root container. */
+  dispatch(type: string, event: unknown) {
+    for (const listener of this.listeners.get(type) ?? []) listener(event)
+  }
+  /** Elements below this one, in document order. */
+  descendants(): TestNode[] {
+    return this.childNodes.flatMap((child) => [child, ...child.descendants()])
+  }
+}
+
+class TestDocument extends TestNode {
+  activeElement = null
+  body = null
+  readonly defaultView = { document: this, HTMLIFrameElement: TestNode }
+  constructor() {
+    super(null, 9, '#document')
+  }
+  /** Every element created, so a test can reach the root container. */
+  readonly elements: TestNode[] = []
+  createElement(name: string) {
+    const element = new TestNode(this, 1, name.toUpperCase())
+    this.elements.push(element)
+    return element
+  }
+  /** The element React listens on for clicks: the root container. */
+  root() {
+    return this.elements.find((element) => element.listensFor('click'))
+  }
+  createElementNS(_namespace: string, name: string) {
+    return this.createElement(name)
+  }
+  createTextNode(text: string) {
+    const node = new TestNode(this, 3, '#text')
+    node.nodeValue = text
+    return node
+  }
+}
+
+test('an album filter pill outside Albums Browse opens Albums through the router', async (t) => {
+  const testDocument = new TestDocument()
+  const assign = mock.fn()
+  const location = {
+    pathname: '/tracks',
+    search: '',
+    href: 'http://localhost:3001/tracks',
+    assign,
+  }
+  const testWindow = {
+    event: undefined,
+    document: testDocument,
+    location,
+    setTimeout,
+    clearTimeout,
+  }
+  for (const [name, value] of [
+    ['document', testDocument],
+    ['window', testWindow],
+    // Next's Link falls back to a timer when `self` has no idle callback.
+    ['self', testWindow],
+    // Radix Presence reads the animation name of what it shows.
+    ['getComputedStyle', () => ({})],
+    // Radix Tabs focuses its trigger on the next frame.
+    ['requestAnimationFrame', (callback: () => void) => setTimeout(callback)],
+    ['cancelAnimationFrame', clearTimeout],
+  ] as const) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, { configurable: true, value })
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous)
+      else Reflect.deleteProperty(globalThis, name)
+    })
+  }
+  Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
+  t.after(() => Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT'))
+  const { act } = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  router.push.mock.resetCalls()
+
+  const client = new QueryClient()
+  client.setQueryData(['album', albumRecord.id], albumRecord)
+  client.setQueryData(['albums', 'fields'], albumBrowseFields)
+  t.after(() => client.clear())
+  const root = createRoot(document.createElement('div'))
+  const container = testDocument.root()
+  assert.ok(container)
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <ConfigContext.Provider
+          value={{
+            appUrl: 'http://localhost:3001',
+            apiBaseUrl: 'http://localhost:4001',
+          }}
+        >
+          <PathnameContext.Provider value="/tracks">
+            <SearchParamsContext.Provider value={new URLSearchParams()}>
+              <AppRouterContext.Provider value={router}>
+                <MediaDetail mediaType="album" id={albumRecord.id} />
+              </AppRouterContext.Provider>
+            </SearchParamsContext.Provider>
+          </PathnameContext.Provider>
+        </ConfigContext.Provider>
+      </QueryClientProvider>,
+    )
+    await flush()
+  })
+
+  const pill = container
+    .descendants()
+    .find(
+      (node) =>
+        node.nodeName === 'BUTTON' &&
+        node.getAttribute('class') === 'browse-pill-action' &&
+        node.textContent === 'Loaded Mood',
+    )
+  assert.ok(pill, 'Expected the genre filter pill')
+  await act(async () => {
+    const event = {
+      type: 'click',
+      target: pill,
+      button: 0,
+      shiftKey: false,
+      timeStamp: 0,
+      defaultPrevented: false,
+      preventDefault() {},
+      stopPropagation() {},
+    }
+    container.dispatch('click', event)
+    await flush()
+  })
+  await act(async () => root.unmount())
+
+  assert.equal(assign.mock.callCount(), 0)
+  assert.equal(router.push.mock.callCount(), 1)
+  const [href] = router.push.mock.calls[0]?.arguments ?? []
+  assert.equal(typeof href, 'string')
+  const url = new URL(String(href), 'http://localhost')
+  assert.equal(url.pathname, '/albums')
+  assert.deepEqual(JSON.parse(url.searchParams.get('filters') ?? 'null'), [
+    { field: 'genre', value: 'Loaded mood' },
+  ])
 })

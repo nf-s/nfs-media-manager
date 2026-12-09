@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
 import React, { type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   PathnameContext,
@@ -259,6 +260,19 @@ function linkTargets(html: string, label: string) {
   assert.ok(href)
   const url = new URL(href.replaceAll('&amp;', '&'), 'http://localhost')
   return detailEntries(url.pathname, url.searchParams)
+}
+
+function noNavigation(): never {
+  throw new Error('Unexpected navigation')
+}
+const router = {
+  back: noNavigation,
+  forward: noNavigation,
+  refresh: noNavigation,
+  hmrRefresh: noNavigation,
+  push: noNavigation,
+  replace: noNavigation,
+  prefetch: noNavigation,
 }
 
 test('a nested deep link renders only its active detail and places Back before Open page', async () => {
@@ -648,7 +662,9 @@ test('Albums Browse offers Add as filter for a playlist; Films Browse does not',
       ]).toString(),
       detail(),
       undefined,
-      <MediaBrowser mediaType="album" />,
+      <AppRouterContext.Provider value={router}>
+        <MediaBrowser mediaType="album" />
+      </AppRouterContext.Provider>,
       '/albums',
     ),
   )
@@ -660,7 +676,9 @@ test('Albums Browse offers Add as filter for a playlist; Films Browse does not',
       ]).toString(),
       detail(),
       undefined,
-      <MediaBrowser mediaType="film" />,
+      <AppRouterContext.Provider value={router}>
+        <MediaBrowser mediaType="film" />
+      </AppRouterContext.Provider>,
       '/films',
     ),
   )

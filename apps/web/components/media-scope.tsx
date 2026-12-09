@@ -21,6 +21,7 @@ import {
   type Library,
 } from '@/utils/media-scope'
 import { startPageHref } from '@/utils/workspace-tab-destination'
+import { useWorkspaceTabId } from './workspace-tab-context'
 
 export function useMediaScope() {
   const path = usePathname()
@@ -147,13 +148,17 @@ export function MediaScopeContent({ children }: { children: ReactNode }) {
   const params = useSearchParams()
   const router = useRouter()
   const scope = useLibraryView()
+  const tabId = useWorkspaceTabId()
   const destination = trackScopeRedirect(path, params.get('mediaType'))
   useEffect(() => {
     if (destination) router.replace(destination)
   }, [destination, router])
   if (destination) return null
-  // A System page keeps its state when its library filter changes.
+  // A System page keeps its state when its library filter changes. A
+  // workspace tab switch remounts the page only, not the shell around it.
   return (
-    <Fragment key={isSystemPath(path) ? 'system' : scope}>{children}</Fragment>
+    <Fragment key={tabId + ':' + (isSystemPath(path) ? 'system' : scope)}>
+      {children}
+    </Fragment>
   )
 }

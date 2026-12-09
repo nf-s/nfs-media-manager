@@ -7,6 +7,7 @@ import {
   PathnameContext,
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import { ArtistDetailSchema, PersonDetailSchema } from '@repo/schemas/creators'
 import { AlbumListItemSchema, FilmListItemSchema } from '@repo/schemas/media'
 import {
@@ -164,6 +165,19 @@ type RenderOptions = {
   cache: [readonly unknown[], unknown][]
 }
 
+function noNavigation(): never {
+  throw new Error('Unexpected navigation')
+}
+const router = {
+  back: noNavigation,
+  forward: noNavigation,
+  refresh: noNavigation,
+  hmrRefresh: noNavigation,
+  push: noNavigation,
+  replace: noNavigation,
+  prefetch: noNavigation,
+}
+
 function markup(
   client: QueryClient,
   { pathname, search = '', children }: RenderOptions,
@@ -178,7 +192,9 @@ function markup(
       >
         <PathnameContext.Provider value={pathname}>
           <SearchParamsContext.Provider value={new URLSearchParams(search)}>
-            {children}
+            <AppRouterContext.Provider value={router}>
+              {children}
+            </AppRouterContext.Provider>
           </SearchParamsContext.Provider>
         </PathnameContext.Provider>
       </ConfigContext.Provider>

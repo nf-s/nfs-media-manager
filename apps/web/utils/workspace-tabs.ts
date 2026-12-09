@@ -42,6 +42,8 @@ const WorkspaceTabSchema = z.object({
   label: z.string(),
   scroll: z.array(ScrollPosition),
   library: z.enum(['film', 'album', 'artist', 'track', 'subscription', 'mix']),
+  /** The Browse query this tab last had on each Browse page, by collection. */
+  browse: z.record(z.string(), z.string()).default({}),
 })
 export type WorkspaceTab = z.infer<typeof WorkspaceTabSchema>
 const WorkspaceStateSchema = z
@@ -180,6 +182,7 @@ export function makeWorkspaceTab(
     href,
     label: workspaceRoute(href, label).label,
     scroll: [],
+    browse: {},
     library:
       isSystemPath(url.pathname) && railLibrary
         ? railLibrary

@@ -1,6 +1,6 @@
 'use client'
 
-import { useSearchParams } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { useState } from 'react'
 import { useDetailPerformance } from '@/hooks/useDetailPerformance'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
@@ -868,6 +868,7 @@ function TrackDetailContent({
   const { tab, setTab, tabHref } = useDetailTab(trackTabs, {
     aliases: trackTabAliases,
   })
+  const router = useRouter()
   const [merging, setMerging] = useState(false)
   const albumAddition = useTrackAlbumAddition(item)
   const library = useCatalogLibraryAddition({
@@ -880,7 +881,7 @@ function TrackDetailContent({
   function openResolvedTrack(targetId: string, tab?: 'sources') {
     if (onMerged) onMerged(targetId, tab)
     else
-      window.location.assign(
+      router.push(
         `/tracks/${encodeURIComponent(targetId)}${tab ? `?tab=${tab}` : ''}`,
       )
   }

@@ -4,6 +4,7 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import { AlbumDetailSchema } from '@repo/schemas/media'
 import AlbumTracksTable, { albumTrackPreviewLimit } from './album-tracks-table'
 import { tableHeaderHeight, tableRowHeight } from '@/hooks/useVirtualTable'
@@ -85,6 +86,19 @@ const album = AlbumDetailSchema.parse({
   ],
 })
 
+function noNavigation(): never {
+  throw new Error('Unexpected navigation')
+}
+const router = {
+  back: noNavigation,
+  forward: noNavigation,
+  refresh: noNavigation,
+  hmrRefresh: noNavigation,
+  push: noNavigation,
+  replace: noNavigation,
+  prefetch: noNavigation,
+}
+
 async function render(search: URLSearchParams, detail = false) {
   const Detail = detail ? (await import('./media-detail')).default : null
   const client = new QueryClient({
@@ -105,11 +119,13 @@ async function render(search: URLSearchParams, detail = false) {
                 connection: 'connected',
               }}
             >
-              {Detail ? (
-                <Detail mediaType="album" id={album.id} />
-              ) : (
-                <AlbumTracksTable album={album} />
-              )}
+              <AppRouterContext.Provider value={router}>
+                {Detail ? (
+                  <Detail mediaType="album" id={album.id} />
+                ) : (
+                  <AlbumTracksTable album={album} />
+                )}
+              </AppRouterContext.Provider>
             </PlaybackViewContext.Provider>
           </SearchParamsContext.Provider>
         </ConfigContext.Provider>
