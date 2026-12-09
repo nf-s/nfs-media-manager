@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { PlayPair } from '@repo/ui/components/ds/play'
 import { ItemMore, itemMoreMenuItems, libraryItemMore } from './item-more'
+import { ConfigContext } from './providers'
 
 function unexpected() {
   throw new Error('Rendering does not run menu actions')
@@ -75,10 +77,37 @@ test('More follows Queue with its menu and the provider marks stay last', () => 
   )
 })
 
-test('an item outside the library has no More', () => {
+test('an album or track outside the library has Add to Library and Add to playlist…; a mix has no More', () => {
+  const client = new QueryClient()
+  const menu = (more: React.ReactNode) => {
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <ConfigContext.Provider
+          value={{ appUrl: 'http://localhost', apiBaseUrl: 'http://localhost' }}
+        >
+          {more}
+        </ConfigContext.Provider>
+      </QueryClientProvider>,
+    )
+    const items = html.match(/role="menu"[^>]*>(.*?)<\/div>/)?.[1] ?? ''
+    return [
+      ...items.matchAll(/<\/svg>([^<]+)<\/button>|>([^<>]+)<\/button>/g),
+    ].map((match) => match[1] ?? match[2])
+  }
+  for (const library of ['albums', 'tracks'] as const)
+    assert.deepEqual(
+      menu(
+        libraryItemMore(library, {
+          id: 'catalog-1',
+          title: 'Paper Moons',
+          inLibrary: false,
+        }),
+      ),
+      ['Add to Library', 'Add to playlist…'],
+    )
   assert.equal(
-    libraryItemMore('albums', {
-      id: 'album-1',
+    libraryItemMore('mixes', {
+      id: 'mix-1',
       title: 'Paper Moons',
       inLibrary: false,
     }),

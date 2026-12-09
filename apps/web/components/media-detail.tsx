@@ -919,7 +919,7 @@ export default function MediaDetail({
       actions={
         record && (
           <>
-            {playlistActions && addToPlaylist.action}
+            {(playlistActions || library.addition) && addToPlaylist.action}
             {record.mediaType === 'film' && <WatchedButton item={record} />}
             {needsId && (
               <Button

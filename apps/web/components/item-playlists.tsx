@@ -45,8 +45,9 @@ type MenuPicking = {
  * accept it. For an item outside the library pass its `addition`:
  * `menuItems` are then Add to Library and Add to playlist…, whose library
  * playlists add the item to the library first and whose Spotify playlists
- * leave it outside. The header button (`action`) is for library items only;
- * render `menuPicker` beside the More menu whenever `menuItems` are offered.
+ * leave it outside. The header button (`action`) opens the same picker, so
+ * show it for a library item or one with an `addition`; render `menuPicker`
+ * beside the More menu whenever `menuItems` are offered.
  */
 export function useItemAddToPlaylist(
   library: LibraryPlaylistLibrary,
@@ -58,18 +59,17 @@ export function useItemAddToPlaylist(
   const menuAnchor = useRef<HTMLElement | null>(null)
   const [open, setOpen] = useState(false)
   const [fromMenu, setFromMenu] = useState<MenuPicking | null>(null)
-  const subject = itemSubject(library, item)
+  const picking: MenuPicking = addition
+    ? {
+        subject: outsideItemSubject(library, item.title),
+        prepare: async () =>
+          itemSubject(library, { id: await addition.add(), title: item.title }),
+        spotifyItemId: item.id,
+      }
+    : { subject: itemSubject(library, item) }
   const pick = (anchor: HTMLElement) => {
     menuAnchor.current = anchor
-    if (addition) {
-      const { add } = addition
-      const { title } = item
-      setFromMenu({
-        subject: outsideItemSubject(library, title),
-        prepare: async () => itemSubject(library, { id: await add(), title }),
-        spotifyItemId: item.id,
-      })
-    } else setFromMenu({ subject })
+    setFromMenu(picking)
   }
   const menuItem: DetailMenuItem = {
     label: 'Add to playlist…',
@@ -95,7 +95,9 @@ export function useItemAddToPlaylist(
       </Button>
       <LibraryPlaylistPicker
         id={id}
-        subject={subject}
+        subject={picking.subject}
+        prepare={picking.prepare}
+        spotifyItemId={picking.spotifyItemId}
         anchor={button}
         onOpenChange={setOpen}
       />

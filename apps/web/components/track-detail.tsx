@@ -904,7 +904,7 @@ function TrackDetailContent({
         })}
         actions={
           <>
-            {item.listedInLibrary && addToPlaylist.action}
+            {(item.listedInLibrary || library.addition) && addToPlaylist.action}
             {addToPlaylist.menuPicker}
             {library.error}
             <DetailActionsSpacer />

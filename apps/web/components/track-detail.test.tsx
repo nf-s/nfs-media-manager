@@ -887,10 +887,15 @@ test('a cached album outside the library opens by release ID and can be added', 
   }
 })
 
-test('details offer Add to playlist only for a track Tracks Browse lists', () => {
+test('details offer Add to playlist for a track Tracks Browse lists or one outside the library', () => {
   const addButton =
     /<button[^>]*aria-haspopup="dialog"[^>]*>(?:(?!<\/button>).)*Add to playlist/
   assert.match(render(scrobbled), addButton)
+  // Outside the library it adds the track to the library first (PL-28).
+  assert.match(
+    render({ ...scrobbled, inLibrary: false, listedInLibrary: false }),
+    addButton,
+  )
   // The server says Browse hides it, as for a Last.fm row with scrobbles of its own.
   assert.doesNotMatch(
     render({ ...scrobbled, listedInLibrary: false }),

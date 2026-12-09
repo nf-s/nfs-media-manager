@@ -4,6 +4,7 @@ import { useRef, useState } from 'react'
 import { BookPlus, ListMusic, Maximize2, X } from 'lucide-react'
 import type { LibraryPlaylistLibrary } from '@repo/schemas/library-playlists'
 import { RowMoreMenu, type DetailMenuItem } from './action-menu'
+import { CatalogItemMore } from './catalog-detail'
 import { useDetailInspector } from './detail-inspector-context'
 import { LibraryPlaylistPicker } from './library-playlist-picker'
 import type { LibraryAddition } from '@/hooks/use-library-addition'
@@ -232,19 +233,31 @@ export function ItemMore({
 }
 
 /**
- * More for an item of a library list, as a play control's `more`; an item
- * outside the library has none.
+ * More for an item of a library list, as a play control's `more`. An album,
+ * track or film outside the library, whose ID is then its catalog ID, has Add
+ * to Library and Add to playlist… (PL-28); other kinds outside the library
+ * have none.
  */
 export function libraryItemMore(
   library: LibraryPlaylistLibrary,
   item: { id: string; title: string; inLibrary?: boolean },
   playlist?: ItemMorePlaylist,
 ) {
-  return item.inLibrary === false ? undefined : (
-    <ItemMore
+  if (item.inLibrary !== false)
+    return (
+      <ItemMore
+        library={library}
+        item={{ id: item.id, title: item.title }}
+        playlist={playlist}
+      />
+    )
+  const kind = libraryDetailKinds[library]
+  return kind === 'album' || kind === 'track' || kind === 'film' ? (
+    <CatalogItemMore
       library={library}
-      item={{ id: item.id, title: item.title }}
+      kind={kind}
+      item={item}
       playlist={playlist}
     />
-  )
+  ) : undefined
 }
