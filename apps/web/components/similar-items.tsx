@@ -2119,7 +2119,6 @@ export function ExploreSimilarBody({
           return (
             <SimilarRow
               key={item.tidalId}
-              kind="track"
               itemId={tidal.itemId}
               item={item}
               options={options}

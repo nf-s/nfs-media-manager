@@ -1617,7 +1617,6 @@ test('Explore rows show their evidence pills in List and Grid', () => {
   for (const view of ['list', 'grid'] as const) {
     const html = render(
       <components.SimilarRow
-        kind="track"
         itemId="example-track"
         item={item}
         options={{
