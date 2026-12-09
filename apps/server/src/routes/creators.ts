@@ -1,8 +1,3 @@
-import {
-  ItemAppearancePageSchema,
-  ItemAppearanceQuerySchema,
-} from '@repo/schemas/appearances'
-import { listItemAppearances } from '@/services/item-appearances'
 import { createRoute, z, type OpenAPIHono } from '@hono/zod-openapi'
 import {
   ArtistEnrichmentInputSchema,
@@ -115,6 +110,11 @@ import {
   getSpotifyArtistAlbumListing,
   queueSpotifyArtistAlbums,
 } from '@/services/spotify-artist-albums'
+import {
+  ItemAppearancePageSchema,
+  ItemAppearanceQuerySchema,
+} from '@repo/schemas/appearances'
+import { listItemAppearances } from '@/services/item-appearances'
 
 const json = <T extends z.ZodTypeAny>(description: string, schema: T) => ({
   description,

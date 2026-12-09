@@ -1,8 +1,3 @@
-import {
-  ItemAppearancePageSchema,
-  ItemAppearanceQuerySchema,
-} from '@repo/schemas/appearances'
-import { listItemAppearances } from '@/services/item-appearances'
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import { z } from 'zod'
 import {
@@ -122,6 +117,11 @@ import {
   saveSimilarTrackMatch,
   undoSimilarTrackMatch,
 } from '@/services/similar-track-review'
+import {
+  ItemAppearancePageSchema,
+  ItemAppearanceQuerySchema,
+} from '@repo/schemas/appearances'
+import { listItemAppearances } from '@/services/item-appearances'
 
 const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
 

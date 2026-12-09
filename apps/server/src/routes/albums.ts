@@ -1,9 +1,4 @@
 import {
-  ItemAppearancePageSchema,
-  ItemAppearanceQuerySchema,
-} from '@repo/schemas/appearances'
-import { listItemAppearances } from '@/services/item-appearances'
-import {
   ArchivableBrowseFacetQuerySchema,
   BrowseCountSchema,
   BrowseFieldSchema,
@@ -109,6 +104,11 @@ import {
   correctAlbumMetacriticMatch,
   searchAlbumMetacriticCandidates,
 } from '@/services/album-metacritic-corrections'
+import {
+  ItemAppearancePageSchema,
+  ItemAppearanceQuerySchema,
+} from '@repo/schemas/appearances'
+import { listItemAppearances } from '@/services/item-appearances'
 
 const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
 const AlbumMatchRejectionParams = z.object({ id: z.string().min(1).max(500) })
