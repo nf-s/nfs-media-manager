@@ -512,7 +512,7 @@
               ) +
               g.rules([
                 'Put a short verb or result together with an icon on the control that started the action. A direct save can show Added as soon as membership is confirmed.',
-                'Use the returned job to show Queued, Running, Waiting and its actual outcome. Keep job evidence openable from the result.',
+                'A button that starts a job does not show the job’s phase. It keeps its label and is disabled while the job is active, and the <a href="#job-indicator">job indicator</a> beside it shows Queued, Running, Waiting and the outcome. Button feedback is for actions that are not jobs, such as Adding… and Added, and for the moment before the job is returned.',
                 'Show each phase once. Beside the control, keep details such as counts, failure reasons and job links. Show a separate confirmation when the control disappears.',
                 'Keep the control and its neighbors in the same positions when its phase changes. Compact buttons keep their icon slot, with the full phase in the accessible name and tooltip. Seek and volume use the slider and its existing value.',
                 'Identify saved steps and remaining work when an operation partially succeeds. Keep duplicate submissions disabled where appropriate and expose recovery at the affected item.',
@@ -849,6 +849,57 @@
                 ),
                 { flush: true },
               ),
+          },
+          {
+            id: 'job-indicator',
+            title: 'Job indicator',
+            body:
+              g.spec(
+                g.flow(
+                  [
+                    'queued',
+                    'running',
+                    'waiting',
+                    'done',
+                    'failed',
+                    'cancelled',
+                    'paused',
+                    'never',
+                  ].map((state) =>
+                    D.jobIndicator(state, 'Fetch rating', {
+                      label: state === 'waiting' ? 'Until 14:20' : undefined,
+                    }),
+                  ),
+                ),
+              ) +
+              g.spec(
+                g.flow([
+                  g.item(
+                    `<span class="ds-actions">${btn('Sync now', { icon: 'refresh', size: 'sm', disabled: true })}${D.jobIndicator('running', 'Sync scrobbles')}</span>`,
+                    'beside the button that started it',
+                  ),
+                  g.item(
+                    `<span class="ds-actions">${btn('Find on Spotify', { icon: 'search', size: 'sm', disabled: true })}${D.jobIndicator('running', 'Search tracks, batch of 12', { count: '9 of 12', batch: true })}</span>`,
+                    'a batch',
+                  ),
+                  g.item(
+                    D.jobIndicator('failed', 'Search tracks, batch of 12', {
+                      label: '2 failed',
+                      count: '12 of 12',
+                      batch: true,
+                    }),
+                    'a finished batch',
+                  ),
+                ]),
+              ) +
+              g.rules([
+                '<b>The only way a job’s state is shown.</b> Wherever an item, an action or a page shows a background job, sync or batch, it shows this indicator, and nothing else repeats the state: no phase on the button, no Status beside it, no link text such as View job or Open job.',
+                '<b>Eight states,</b> in the Status vocabulary: Queued, Running, Waiting, Done, Failed, Cancelled, Paused, Never. Waiting says until when (Until 14:20), and its reason goes in the tooltip. Never has no job, so it draws the box without the chevron and cannot be opened.',
+                '<b>Clicking opens the job</b> in the job details inspector, from any place. A batch opens Jobs filtered to the batch. Outside a table with a Progress column it adds its progress (9 of 12); a finished batch with failures says how many (2 failed).',
+                '<b>The button that started the job</b> keeps its own label, size and position. It is disabled while the job is queued, running or waiting, and the indicator sits beside it on the same line. Button feedback stays for actions that are not jobs.',
+                '<b>Accessible name:</b> the state, the count for a batch, then Open job or Open batch and which one, such as “Running, 9 of 12. Open batch: Search tracks”. The tooltip names the job and adds the failure or wait reason.',
+                '<b>Evidence links stay.</b> Links into a job’s data, such as Open response and View source, are not job indicators. Counts that cover many jobs, such as a provider’s queue, are list links to Jobs, not indicators.',
+              ]),
           },
           {
             id: 'tabs',

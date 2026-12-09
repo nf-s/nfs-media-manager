@@ -1,15 +1,19 @@
 'use client'
 
 import { JobsTable } from '../jobs-table'
-import JobsHealth from '../jobs-health'
+import { JobsStatusControls, useJobsSummary } from '../jobs-health'
 
 export { JobsTable } from '../jobs-table'
 
+/** Jobs: one toolbar with the status toggles and provider queues, then the table. */
 export default function JobsPageClient() {
+  const summary = useJobsSummary()
   return (
-    <>
-      <JobsHealth />
-      <JobsTable />
-    </>
+    <JobsTable
+      queued={summary.queued}
+      controls={(disabled) => (
+        <JobsStatusControls summary={summary} disabled={disabled} />
+      )}
+    />
   )
 }

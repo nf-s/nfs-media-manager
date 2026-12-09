@@ -1,7 +1,6 @@
 'use client'
 
 import { ReadButton } from '@/components/read-button'
-import { DetailLink } from './detail-link'
 import Link from 'next/link'
 import { useEffect, useId, useRef } from 'react'
 import {
@@ -23,7 +22,6 @@ import { Label } from '@repo/ui/components/ui/label'
 import { Facts, Section } from '@repo/ui/components/ds/facts'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { Progress } from '@repo/ui/components/ds/meter'
-import { Status } from '@repo/ui/components/ds/status'
 import { Select } from '@repo/ui/components/ds/toolbar'
 import { formatCount, formatDateTime } from '@repo/ui/lib/format'
 import { useConfig } from './providers'
@@ -34,8 +32,7 @@ import {
   lastfmScheduleLabels,
   lastfmSyncPollInterval,
 } from '@/utils/lastfm-sync'
-import { syncStatusStates } from '@/utils/run-status'
-import { useSyncButtonFeedback } from './job-button-feedback'
+import { SyncIndicator } from './job-indicator'
 import { ConfirmAction } from './confirm-action'
 
 const ErrorMessageSchema = z.object({ message: z.string().min(1) })
@@ -126,7 +123,6 @@ export default function LastfmSync({
   const client = useQueryClient()
   const scheduleId = useId()
   const status = useLastfmSyncStatus()
-  const syncProgress = useSyncButtonFeedback(apiBaseUrl, status.data)
   const update = async (next: LastfmSyncStatus) => {
     client.setQueryData(['lastfm-sync'], next)
     await Promise.all([
@@ -213,7 +209,6 @@ export default function LastfmSync({
   const stopJob =
     running && data.job && canCancelJob(data.job) ? data.job : null
   const actionError = sync.error ?? stop.error ?? schedule.error
-  const currentFeedback = running || sync.isSuccess ? syncProgress : undefined
   const requestFeedback =
     sync.isPending || sync.isError
       ? mutationFeedback(sync, {
@@ -238,14 +233,6 @@ export default function LastfmSync({
         )}
         <Facts
           items={[
-            ...(!currentFeedback || requestFeedback
-              ? [
-                  {
-                    label: 'State',
-                    value: <Status state={syncStatusStates[data.state]} />,
-                  },
-                ]
-              : []),
             {
               label: 'Pages fetched',
               value: `${formatCount(data.pagesFetched)}${
@@ -292,7 +279,7 @@ export default function LastfmSync({
             size="md"
             variant="primary"
             disabled={!data.configured || running || sync.isPending}
-            feedback={requestFeedback ?? currentFeedback}
+            feedback={requestFeedback}
             onClick={() => sync.mutate()}
           >
             {resumable ? 'Resume sync' : 'Sync now'}
@@ -321,11 +308,11 @@ export default function LastfmSync({
               Stop
             </ConfirmAction>
           )}
-          {data.job && (
-            <DetailLink kind="job" id={data.job.id}>
-              {running ? 'View current job' : 'View last job'}
-            </DetailLink>
-          )}
+          <SyncIndicator
+            sync={data}
+            name="Last.fm sync"
+            reason={data.errorMessage}
+          />
         </span>
         <p className="ds-help">
           The sync runs as a background job; this page can be closed.

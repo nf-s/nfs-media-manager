@@ -151,11 +151,20 @@
       ]
       const jobCols = [
         D.checkCol((r) => r.st[0] === 'failed' && !r.child),
-        { h: 'Status', w: 92, c: (r) => status(r.st[0], r.st[1]) },
         {
           h: 'Job and target',
+          w: 240,
           c: (r) =>
             `<span class="ds-cell-id"${r.child ? ' style="padding-left:22px"' : ''}>${r.open ? icon('chevD', { size: 'sm' }) : ''}<a class="ds-cell-title" style="flex:none" href="#">${r.job}</a><a class="ds-cell-sub" href="#">${r.target}</a></span>`,
+        },
+        {
+          h: 'Status',
+          w: 132,
+          c: (r) =>
+            D.jobIndicator(r.st[0], r.job, {
+              label: r.st[1],
+              batch: r.open,
+            }),
         },
         { h: 'Provider', w: 108, c: (r) => D.provider(r.p, { short: true }) },
         {
@@ -192,17 +201,19 @@
           c: (r) => (r.act ? btn(r.act, { size: 'xs' }) : ''),
         },
       ]
+      /* Provider queues: every provider that is not idle */
+      const queues = [
+        ['lastfm', ['running']],
+        ['discogs', ['queued', '86 queued']],
+        ['rym', ['waiting', 'Until 14:20']],
+        ['musicbrainz', ['attention', '1 needs attention']],
+      ]
+      const providersButton = `<button type="button" class="ds-btn" aria-haspopup="dialog" aria-expanded="false">${icon('layers', { size: 'sm' })}Providers${D.count('2', 'attention')}</button>`
+      const providersPop = `<div class="ds-pop" role="dialog" aria-label="Provider queues" style="width:280px"><div class="ds-pop-head">Provider queues</div><div style="display:grid;gap:var(--ds-3);padding:var(--ds-2) var(--ds-3) var(--ds-3)">${queues.map(([p, st]) => health(p, st)).join('')}</div></div>`
       const jobsMain =
         `<div class="ds-pagehead"><h1>Jobs</h1></div>` +
         pageTabs(['Activity', 'Metadata'], 0) +
-        `<div class="ds-toolbar" style="min-height:64px">${stats([
-          ['3', 'running', { tone: 'attention' }],
-          ['128', 'queued'],
-          ['4', 'need attention', { tone: 'danger' }],
-          ['912', 'done today', { extra: D.sparkOf('jobs', '30d') }],
-        ])}</div>` +
-        `<div class="ds-strip">${health('spotify', ['done', 'Idle'])}${health('lastfm', ['running'])}${health('discogs', ['queued', '86 queued'])}${health('rym', ['waiting', 'Until 14:20'])}${health('musicbrainz', ['attention', '1 needs ID'])}${health('tmdb', ['done', 'Idle'])}</div>` +
-        `<div class="ds-toolbar">${D.search('Search jobs and targets')}${D.seg(['All', 'Active', 'Needs attention', 'Done'], 0, { label: 'Status' })}${D.select(['All providers'], { label: 'Provider' })}${D.select(['All libraries'], { label: 'Library' })}<span class="ds-toolbar-count">1,024 jobs</span></div>` +
+        `<div class="ds-toolbar">${D.search('Search jobs and targets')}${D.toolbarToggle('Running', { count: 3 })}${D.toolbarToggle('Waiting', { count: 1 })}${D.toolbarToggle('Needs attention', { count: 4 })}${providersButton}${D.select(['All libraries'], { label: 'Library' })}<span class="ds-toolbar-count">1,024 jobs · 128 queued</span><span class="ds-toolbar-end ds-actions">${btn('Columns', { icon: 'columns' })}</span></div>` +
         `<div class="ds-main-scroll"><div class="ds-table-wrap">${table(jobCols, jobs, { layout: 'fixed' })}</div></div>`
       const jobsScreen = D.shell({
         library: 'Albums',
@@ -628,10 +639,12 @@
             body:
               `<p>The page answers, in order: is anything running, is anything stuck, and what happened to a given item.</p>` +
               `<div class="g-scroll"><div class="g-screen" style="--g-h:760px">${jobsScreen}</div></div>` +
+              g.spec(providersPop) +
               g.rules([
-                '<b>Summary first:</b> running, queued, needing attention, done today. Each figure filters the table.',
-                '<b>Provider state is on this page.</b> One box per provider with its queue state, so a waiting provider explains a stalled batch without a trip to Providers. Each box links to the provider.',
-                '<b>Columns:</b> Status · Job and target · Provider · Progress · Started · Duration · Result. Target and Provider are links. Result says what changed, why it failed, or when a waiting job resumes. Progress links to the log and shows the stage and any recorded counts on active or failed jobs. Batch progress is a percentage with counts in its tooltip.',
+                '<b>One toolbar above the table.</b> Running, Waiting and Needs attention are toolbar toggles with their counts; pressing one filters the table to that state and pressing it again shows every job. One is pressed at a time, and the filter is in the address, so a filtered view can be linked and survives a reload. Queued is in the count. The Status column filter offers every job status.',
+                '<b>Provider queues</b> open from the Providers button: a popover on a desktop, a sheet on a phone. Its count says how many providers are waiting, paused, stopped or need attention. Each box opens the provider.',
+                '<b>Status is the job indicator.</b> It opens the job in the inspector; a batch’s opens Jobs filtered to the batch.',
+                '<b>Columns:</b> Job and target · Status · Provider · Progress · Started · Duration · Result. Target and Provider are links. Result says what changed, why it failed, or when a waiting job resumes. Progress links to the log and shows the stage and any recorded counts on active or failed jobs. Batch progress is a percentage with counts in its tooltip.',
                 '<b>Batches are one row</b> with a progress bar and expand to their jobs. Today every job of a batch is its own row.',
                 '<b>Every row has a checkbox</b> and the action that fits its state: Cancel, Retry, Find match. The underlined View column goes; the job name opens the job.',
                 '<b>Times</b> are clock time today and a date before that, with the full timestamp on hover. Today they are <code>DD/MM/YYYY, HH:MM:SS</code>.',

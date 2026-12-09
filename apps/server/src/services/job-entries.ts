@@ -15,7 +15,12 @@ import {
 } from '@repo/schemas/subscriptions'
 import { db } from '@/lib/db'
 import { libraryImport, scrapeJob } from '@/schemas/db'
-import { jobListWhere, jobSortField, loadListedJobs } from '@/services/jobs'
+import {
+  jobListWhere,
+  jobSortField,
+  listedWaitingQueue,
+  loadListedJobs,
+} from '@/services/jobs'
 import {
   firstWaiting,
   loadProviderWaitStates,
@@ -182,7 +187,7 @@ export async function listJobEntries(
 ): Promise<JobEntryPage> {
   const query = JobListQuerySchema.parse(input)
   const now = Date.now()
-  const where = jobListWhere(query)
+  const where = jobListWhere(query, await listedWaitingQueue(query))
   // Each matching batch ID occupies one entry, even if it has only one job.
   // Counting entries does not require sorting jobs or visiting nonmatches.
   const count = sql`select coalesce(sum(case when batch_id is null then total else 1 end), 0)::int as count

@@ -184,7 +184,10 @@ test('Last.fm page is an album import destination and only shows stored status',
     /aria-current="page"[^>]*href="\/imports\/lastfm\?mediaType=album"/,
   )
   assert.match(html, /Last\.fm scrobbles/)
-  assert.match(html, /data-status="never">Never</)
+  assert.match(
+    html,
+    /class="ds-job" data-disabled="" role="img" aria-label="Never: Last\.fm sync"><span class="ds-status" data-status="never" aria-hidden="true">Never</,
+  )
   assert.match(html, />Sync now</)
   assert.match(html, /runs as a background job; this page can be closed/)
   assert.doesNotMatch(
@@ -203,7 +206,10 @@ test('Last.fm sync retains cached status after a failed background refresh', () 
     'mediaType=album',
     [['lastfm-sync']],
   )
-  assert.match(html, /data-status="never">Never</)
+  assert.match(
+    html,
+    /class="ds-job" data-disabled="" role="img" aria-label="Never: Last\.fm sync"><span class="ds-status" data-status="never" aria-hidden="true">Never</,
+  )
   assert.match(html, />Sync now</)
 })
 
@@ -237,16 +243,16 @@ test('running sync shows progress, the current job and Stop', () => {
   assert.match(html, /<dt>New scrobbles this run<\/dt><dd>2,400<\/dd>/)
   assert.match(html, /1,800 of 2,400/)
   assert.match(html, />Stop</)
-  assert.match(
-    html,
-    /<button[^>]*data-feedback="running"[^>]*disabled=""[^>]*>/,
-  )
-  assert.match(html, /<span>Syncing…<\/span>/)
+  assert.match(html, /<button[^>]*disabled=""[^>]*>Sync now</)
+  assert.doesNotMatch(html, /data-feedback=|Syncing…/)
   assert.doesNotMatch(
     html,
     /<dt>State<\/dt><dd><span[^>]*data-status="running"/,
   )
-  assert.match(html, /href="\/jobs\/job-1">View current job/)
+  assert.match(
+    html,
+    /<a class="ds-job" title="Open job: Last\.fm sync" aria-label="Running\. Open job: Last\.fm sync" href="\/jobs\/job-1"><span class="ds-status" data-status="running" aria-hidden="true">Running</,
+  )
   assert.match(html, /disabled=""[^>]*>Relink/)
 })
 
@@ -275,7 +281,10 @@ test('schedule shows the saved value and next scheduled sync', () => {
   assert.match(html, /<option value="3h">Every 3 hours<\/option>/)
   assert.match(html, /Next sync /)
   assert.match(html, /does not start the first sync or resume a failed/)
-  assert.match(html, />View last job</)
+  assert.match(
+    html,
+    /class="ds-job"[^>]*aria-label="Done\. Open job: Last\.fm sync"[^>]*><span class="ds-status" data-status="done" aria-hidden="true">Done</,
+  )
 })
 
 test('failed and stopped syncs offer Resume sync with the stored error', () => {

@@ -276,6 +276,18 @@
   const status = (state, label) =>
     `<span class="ds-status" data-status="${state}">${esc(label || STATUS[state])}</span>`
 
+  /* The job indicator: a job's Status in a small bordered control that opens
+     the job. name says which job; o.count is a batch's progress; o.batch
+     opens the batch. Never has no job and draws no chevron. */
+  function jobIndicator(state, name, o = {}) {
+    const word = o.label || STATUS[state]
+    const inner = `<span class="ds-status" data-status="${state}" aria-hidden="true">${esc(word)}</span>`
+    if (state === 'never')
+      return `<span class="ds-job" data-disabled role="img" aria-label="${esc(`${word}: ${name}`)}">${inner}</span>`
+    const opens = `${o.batch ? 'Open batch' : 'Open job'}: ${name}`
+    return `<a class="ds-job" href="#" title="${esc(opens)}" aria-label="${esc(`${word}${o.count ? `, ${o.count}` : ''}. ${opens}`)}">${inner}${o.count ? `<span class="ds-job-count" aria-hidden="true">${esc(o.count)}</span>` : ''}${icon('chevR', { size: 'sm' })}</a>`
+  }
+
   /* Each provider's logo file in the app, from this folder. A provider
      without one shows a globe. */
   const PUBLIC = '../../apps/web/public/'
@@ -2146,6 +2158,7 @@
     count,
     status,
     STATUS,
+    jobIndicator,
     mark,
     provider,
     logoLinks,

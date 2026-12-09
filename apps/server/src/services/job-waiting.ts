@@ -419,6 +419,40 @@ export function firstWaiting(
   )
 }
 
+/** Which queued jobs are Waiting, as `jobWaiting` decides for each job. */
+export interface WaitingQueue {
+  /** Providers with a block that holds every queued job. */
+  blocked: string[]
+  /** Providers that run only selected jobs; their other queued jobs wait. */
+  held: { provider: string; allowedJobIds: string[] }[]
+}
+
+/**
+ * The providers whose queued jobs are Waiting: a cooldown, a rate limit, a
+ * pause, a stop or missing access holds all of them, and a run limited to
+ * selected jobs holds the rest.
+ */
+export async function waitingQueue(): Promise<WaitingQueue> {
+  const rows = await db
+    .selectDistinct({ provider: scrapeJob.provider })
+    .from(scrapeJob)
+    .where(eq(scrapeJob.status, 'queued'))
+  const states = [
+    ...(await loadProviderWaitStates(rows.map((row) => row.provider))).values(),
+  ]
+  return {
+    blocked: states
+      .filter((state) => state.block !== null)
+      .map((state) => state.provider),
+    held: states.flatMap((state) => {
+      const allowedJobIds = state.dispatch?.dispatch?.allowedJobIds ?? null
+      return state.block === null && allowedJobIds !== null
+        ? [{ provider: state.provider, allowedJobIds }]
+        : []
+    }),
+  }
+}
+
 /** Adds why each queued job is waiting, reading provider state once. */
 export async function withJobWaiting(jobs: Job[]): Promise<Job[]> {
   const states = await loadProviderWaitStates(

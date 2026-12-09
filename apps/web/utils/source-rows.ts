@@ -1,5 +1,4 @@
 import type { StatusState } from '@repo/ui/components/ds/status'
-import type { Job } from '@repo/schemas/job'
 
 export type SourceMatch = { state: StatusState; label: string }
 
@@ -27,12 +26,6 @@ export function unavailableState(reason: string): StatusState | null {
   if (/halted/i.test(reason)) return 'paused'
   if (/^checking/i.test(reason)) return null
   return 'attention'
-}
-
-export function jobState(job: Pick<Job, 'status' | 'waiting'>): StatusState {
-  if (job.status === 'succeeded') return 'done'
-  if (job.status === 'queued' && job.waiting) return 'waiting'
-  return job.status
 }
 
 /** `5 sources · 4 matched · 1 needs an ID` */

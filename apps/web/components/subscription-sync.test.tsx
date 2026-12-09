@@ -102,7 +102,10 @@ test('podcast sync names podcasts and episodes and links to its job', () => {
     html,
     /role="progressbar" aria-valuemin="0" aria-valuemax="8" aria-valuenow="3"/,
   )
-  assert.match(html, /href="\/jobs\/job-5">View current job/)
+  assert.match(
+    html,
+    /<a class="ds-job"[^>]*aria-label="Running\. Open job: Podcast sync" href="\/jobs\/job-5">/,
+  )
   assert.match(html, />Reconnect Spotify</)
   assert.match(html, /href="\/subscriptions\/channels\?type=spotify"/)
   assert.doesNotMatch(html, /channels read|videos/i)
@@ -219,7 +222,10 @@ test('a station page shows its sync of shows and mixes and the schedule, without
   assert.match(html, /<dt>Shows read<\/dt><dd>2 of 5<\/dd>/)
   assert.match(html, /<dt>New mixes this run<\/dt>/)
   assert.match(html, /<dt>Stored mixes<\/dt><dd>80<\/dd>/)
-  assert.match(html, /href="\/jobs\/job-9">View current job/)
+  assert.match(
+    html,
+    /<a class="ds-job"[^>]*aria-label="Running\. Open job: NTS sync" href="\/jobs\/job-9">/,
+  )
   assert.match(html, /<label[^>]*>Schedule<\/label>/)
   assert.doesNotMatch(html, /Account|Connect|podcast|episode|channel/i)
 })

@@ -99,7 +99,7 @@ test('an unconfigured account links to the YouTube credentials and cannot sync',
   assert.match(button(html, 'Sync now'), / disabled=""/)
   assert.match(
     html,
-    /<dd><span class="ds-status" data-status="never">Never<\/span><\/dd>/,
+    /<span class="ds-job" data-disabled="" role="img" aria-label="Never: YouTube sync"><span class="ds-status" data-status="never" aria-hidden="true">Never</,
   )
   assert.doesNotMatch(html, /View last job/)
 })
@@ -134,12 +134,13 @@ test('a running sync shows channel progress, stop and the current job', () => {
     html,
     /role="progressbar" aria-valuemin="0" aria-valuemax="6" aria-valuenow="2"/,
   )
-  assert.match(
-    button(html, 'Syncing…'),
-    /data-feedback="running"[^>]* disabled=""/,
-  )
+  assert.match(button(html, 'Sync now'), / disabled=""/)
+  assert.doesNotMatch(html, /data-feedback=|Syncing…/)
   assert.doesNotMatch(button(html, 'Stop'), / disabled=""/)
-  assert.match(html, /href="\/jobs\/job-2">View current job/)
+  assert.match(
+    html,
+    /<a class="ds-job"[^>]*aria-label="Running\. Open job: YouTube sync" href="\/jobs\/job-2"><span class="ds-status" data-status="running" aria-hidden="true">Running</,
+  )
   assert.match(button(html, 'Reconnect'), /<button/)
   assert.match(button(html, 'Disconnect'), /<button/)
 })
@@ -172,8 +173,12 @@ test('a paused sync explains the quota and can be resumed', () => {
   )
   assert.match(html, /The daily YouTube API quota is used up\./)
   assert.match(html, /The schedule resumes it after /)
-  const resume = button(html, 'Resume sync · waiting')
-  assert.match(resume, /data-feedback="waiting"/)
+  const resume = button(html, 'Resume sync')
+  assert.doesNotMatch(resume, /data-feedback=/)
+  assert.match(
+    html,
+    /<a class="ds-job"[^>]*aria-label="Paused\. Open job: YouTube sync" href="\/jobs\/job-3"><span class="ds-status" data-status="paused" aria-hidden="true">Paused</,
+  )
   assert.doesNotMatch(resume, / disabled=""/)
   assert.doesNotMatch(html, />Stop</)
   const manual = render(
@@ -196,7 +201,10 @@ test('a failed sync shows its error and offers to resume', () => {
   )
   assert.match(html, /role="alert">.*<span>Access was revoked<\/span>/)
   assert.match(button(html, 'Resume sync'), /<button/)
-  assert.match(html, /View last job/)
+  assert.match(
+    html,
+    /<a class="ds-job"[^>]*aria-label="Failed\. Open job: YouTube sync" href="\/jobs\/job-4"><span class="ds-status" data-status="failed" aria-hidden="true">Failed</,
+  )
 })
 
 test('the OAuth return is confirmed or reported', () => {

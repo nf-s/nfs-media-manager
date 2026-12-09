@@ -613,6 +613,50 @@ a:focus-visible > .ds-logo[data-none] {
   }
 }
 
+/* Job indicator: a job's Status in a small bordered control that opens the
+   job. Fits a table row and the line of the button that started the job. */
+.ds-job {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--ds-2);
+  height: var(--ds-h-xs);
+  padding: 0 var(--ds-2) 0 var(--ds-4);
+  border: 1px solid var(--ds-line);
+  border-radius: var(--ds-r-sm);
+  background: var(--ds-surface);
+  color: var(--ds-ink-3);
+  font: inherit;
+  text-decoration: none;
+  white-space: nowrap;
+  vertical-align: middle;
+  cursor: pointer;
+}
+.ds-job:hover {
+  border-color: var(--ds-ink-4);
+  background: var(--ds-hover);
+}
+.ds-job:focus-visible {
+  outline: 2px solid var(--ds-accent);
+  outline-offset: 1px;
+}
+.ds-job > .ds-status,
+.ds-job > .ds-job-count {
+  font-size: var(--ds-text-xs);
+}
+.ds-job > .ds-job-count {
+  color: var(--ds-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.ds-job[data-disabled] {
+  padding-right: var(--ds-4);
+  cursor: default;
+}
+.ds-job[data-disabled]:hover {
+  border-color: var(--ds-line);
+  background: var(--ds-surface);
+}
+
 /* 6 Tabs and segmented ---------------------------------------------------
    Tabs switch panels. Segmented controls switch how one panel is shown. */
 

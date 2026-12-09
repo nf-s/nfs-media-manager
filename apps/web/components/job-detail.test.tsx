@@ -65,17 +65,22 @@ function render({
   tab = '',
   error = false,
   nested = false,
+  related = [],
 }: {
   job?: Job | null
   tab?: string
   error?: boolean
   nested?: boolean
+  /** Other jobs already read, such as a retry. */
+  related?: Job[]
 } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { enabled: false } },
   })
   const key = ['jobs', 'detail', fixture.id]
   if (job) client.setQueryData(key, job)
+  for (const other of related)
+    client.setQueryData(['jobs', 'detail', other.id], other)
   if (error)
     client
       .getQueryCache()
@@ -239,15 +244,17 @@ test('retry and item links extend a copied inspector stack while retaining paren
   const { html } = render({
     job: { ...fixture, options: { retryJobId: 'retry-1' } },
     nested: true,
+    related: [{ ...fixture, id: 'retry-1', status: 'queued', options: {} }],
   })
+  assert.match(html, /<button class="ds-btn"[^>]*>Retry<\/button>/)
+  assert.doesNotMatch(html, /Retry requested|View retry/)
   assert.match(
     html,
-    /data-feedback="queued"[^>]*>[\s\S]*?<span>Retry requested<\/span>/,
+    /<span class="ds-muted">Retry<\/span><a [^>]*class="ds-job"[^>]*aria-label="Queued\. Open job: Retry of Synthetic film"/,
   )
-  assert.doesNotMatch(html, /Retry requested\.[\s\S]*?>View retry<\/a>/)
   const links = [
     ...html.matchAll(
-      /<a[^>]* href="([^"]+)"[^>]*>(View retry|Synthetic film)<\/a>/g,
+      /<a[^>]* href="([^"]+)"[^>]*>(<span class="ds-status" data-status="queued"|Synthetic film<\/a>)/g,
     ),
   ]
   assert.equal(links.length, 2)
@@ -259,9 +266,9 @@ test('retry and item links extend a copied inspector stack while retaining paren
     assert.deepEqual(detailEntries(url.pathname, url.searchParams), [
       { kind: 'film', id: 'film-1', view: 'tab=sources' },
       { kind: 'job', id: fixture.id },
-      label === 'View retry'
-        ? { kind: 'job', id: 'retry-1' }
-        : { kind: 'film', id: 'film-1' },
+      label === 'Synthetic film</a>'
+        ? { kind: 'film', id: 'film-1' }
+        : { kind: 'job', id: 'retry-1' },
     ])
   }
 })

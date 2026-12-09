@@ -1,3 +1,4 @@
+import type { JobIndicatorState } from '@repo/ui/components/ds/job-indicator'
 import { statusLabels, type StatusState } from '@repo/ui/components/ds/status'
 
 /** Imports, playlist imports and listing jobs share the job status enum. */
@@ -30,7 +31,7 @@ export type SyncState =
   | 'failed'
   | 'complete'
 
-export const syncStatusStates: Record<SyncState, StatusState> = {
+export const syncStatusStates: Record<SyncState, JobIndicatorState> = {
   never: 'never',
   running: 'running',
   paused: 'paused',

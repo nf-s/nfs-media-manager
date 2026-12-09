@@ -11,10 +11,11 @@ import {
   BulkCancelJobsResultSchema,
   type Job,
   type JobBatchEntry,
+  type JobEntry,
 } from '@repo/schemas/job'
 import { Button, type ButtonFeedback } from '@repo/ui/components/ui/button'
 import { Select } from '@repo/ui/components/ds/toolbar'
-import { formatCount, formatItemCount } from '@repo/ui/lib/format'
+import { formatCount, formatItemCount, formatUntil } from '@repo/ui/lib/format'
 import { useConfig } from './providers'
 import { fetchApiData } from '@/utils/api'
 import {
@@ -36,8 +37,9 @@ import {
   jobReviewKey,
   type JobActionOutcome,
 } from '@/utils/job-bulk-actions'
-import { batchTitle } from '@/utils/job-entries'
-import { useJobBatchFeedback } from './job-button-feedback'
+import { batchDone, batchStatus, batchTitle } from '@/utils/job-entries'
+import { jobEntryActive, useJobBatch } from './job-button-feedback'
+import { BatchIndicator, JobStatusIndicator } from './job-indicator'
 
 const jobNoun = { one: 'job', other: 'jobs' }
 const batchNoun = { one: 'batch', other: 'batches' }
@@ -54,6 +56,43 @@ export type JobActionRequest =
       at: number
     }
   | { action: 'cancel'; batchId: string; at: number }
+
+/**
+ * The indicator for the jobs a button queued: the batch's progress, or the
+ * job itself when the batch is one job.
+ */
+export function JobEntryIndicator({
+  entry,
+  name,
+}: {
+  entry: JobEntry
+  name: string
+}) {
+  if (entry.kind === 'job')
+    return (
+      <JobStatusIndicator
+        job={{ ...entry.job, jobId: entry.job.id }}
+        name={name}
+      />
+    )
+  const state = batchStatus(entry)
+  return (
+    <BatchIndicator
+      batchId={entry.batchId}
+      state={state}
+      name={name}
+      label={
+        state === 'waiting' && entry.waiting?.until
+          ? `Until ${formatUntil(entry.waiting.until)}`
+          : !jobEntryActive(entry) && entry.failed
+            ? `${formatCount(entry.failed)} failed`
+            : undefined
+      }
+      count={`${formatCount(batchDone(entry))} of ${formatCount(entry.total)}`}
+      title={entry.waiting?.detail}
+    />
+  )
+}
 
 /** Jobs in a batch that have not finished, which Cancel stops. */
 export function unfinishedBatchJobs(batch: JobBatchEntry) {
@@ -258,7 +297,7 @@ export default function JobBulkActions({
   )
     ? action.variables?.batchId
     : undefined
-  const retryProgress = useJobBatchFeedback(apiBaseUrl, retryBatchId)
+  const retryQueue = useJobBatch(apiBaseUrl, retryBatchId)
   const resultFeedback: ButtonFeedback | undefined = action.data
     ? (() => {
         const results = action.data.results
@@ -272,13 +311,8 @@ export default function JobBulkActions({
           return { phase: 'partial', label: 'Some actions unconfirmed' }
         if (errors) return { phase: 'unconfirmed', label: 'Action unconfirmed' }
         if (!successful) return { phase: 'done', label: 'No changes' }
-        if (action.variables?.kind === 'retry')
-          return (
-            retryProgress ?? {
-              phase: 'queued',
-              label: `${formatCount(successful)} queued`,
-            }
-          )
+        // The retry jobs' state shows in their indicator, not on the button.
+        if (action.variables?.kind === 'retry') return retryQueue?.feedback
         if (action.variables?.kind === 'cancel')
           return {
             phase: 'cancelled',
@@ -347,7 +381,8 @@ export default function JobBulkActions({
     !dismissJobs.length &&
     !cancelJobs.length &&
     !action.isPending &&
-    !resultFeedback
+    !resultFeedback &&
+    !retryBatchId
   )
     return null
   if (!selectedCount && !action.isPending && !action.isError && !action.data)
@@ -531,24 +566,26 @@ export default function JobBulkActions({
           Job action
         </Button>
       )}
-      {resultFeedback && !action.isPending && (
-        <Button disabled feedback={resultFeedback}>
-          Job action
-        </Button>
+      {(resultFeedback || retryBatchId) && !action.isPending && (
+        <span className="ds-actions">
+          {resultFeedback && (
+            <Button disabled feedback={resultFeedback}>
+              Job action
+            </Button>
+          )}
+          {retryQueue?.entry && (
+            <JobEntryIndicator entry={retryQueue.entry} name="Retry jobs" />
+          )}
+        </span>
       )}
       {action.isError && (
         <p className="ops-wide" role="alert">
           {action.error.message}
         </p>
       )}
-      {action.data && (resultSummary || retryBatchId || actionDetails) && (
+      {action.data && (resultSummary || actionDetails) && (
         <div className="ops-wide" role="status">
           {resultSummary}
-          {retryBatchId && (
-            <Link href={`/jobs?batchId=${encodeURIComponent(retryBatchId)}`}>
-              View retry jobs
-            </Link>
-          )}
           {actionDetails && (
             <details>
               <summary>Action details</summary>

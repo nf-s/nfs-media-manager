@@ -28,7 +28,7 @@ test('provider job summary shows the headline counts and opens the provider jobs
     ['Queued', '3'],
     ['Running', '1'],
     ['Failed', '2'],
-    ['Succeeded', '5'],
+    ['Done', '5'],
   ])
     assert.match(
       html,

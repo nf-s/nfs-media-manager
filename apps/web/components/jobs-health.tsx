@@ -1,14 +1,21 @@
 'use client'
 
+import { useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'next/navigation'
-import { JobActivitySchema } from '@repo/schemas/job'
-import { Stats } from '@repo/ui/components/ds/facts'
-import { ProviderMark } from '@repo/ui/components/ds/pill'
+import { Layers } from 'lucide-react'
+import {
+  JobActivitySchema,
+  JobListQuerySchema,
+  type JobStatusFilter,
+} from '@repo/schemas/job'
+import { Count, ProviderMark } from '@repo/ui/components/ds/pill'
 import { Status } from '@repo/ui/components/ds/status'
-import { Toolbar } from '@repo/ui/components/ds/toolbar'
-import { EMPTY_VALUE, formatCount } from '@repo/ui/lib/format'
+import { ToolbarToggle } from '@repo/ui/components/ds/toolbar'
+import { Button } from '@repo/ui/components/ui/button'
+import { formatCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import { jobActivityPollInterval } from '@/utils/job-cache'
 import { parseLibraryView } from '@/utils/media-scope'
@@ -18,20 +25,49 @@ import {
   providerOverviewOptions,
   providerQueueStatus,
 } from '@/utils/provider-health'
+import { useAnchoredPopover } from './action-menu'
+import { replaceWorkspaceUrl } from './detail-inspector-context'
 import { useConfig } from './providers'
 
-/** The link that filters the jobs table to one status, keeping the library. */
-function statusHref(status: string, library: string | null) {
-  const params = new URLSearchParams({ status })
-  if (library) params.set('mediaType', library)
-  return `/jobs?${params}`
+/** The states the Jobs toolbar toggles filter to, one at a time. */
+const toggles = [
+  { status: 'running', label: 'Running' },
+  { status: 'waiting', label: 'Waiting' },
+  { status: 'attention', label: 'Needs attention' },
+] as const satisfies readonly { status: JobStatusFilter; label: string }[]
+
+/** The status filter in the address: `statuses`, else the older `status`. */
+export function statusFilter(params: URLSearchParams): JobStatusFilter[] {
+  const statuses = JobListQuerySchema.shape.statuses.safeParse(
+    params.get('statuses') ?? undefined,
+  )
+  if (statuses.success && statuses.data.length) return statuses.data
+  const status = JobListQuerySchema.shape.status.safeParse(
+    params.get('status') ?? undefined,
+  )
+  return status.success && status.data ? [status.data] : []
+}
+
+/** The address after pressing or releasing one status toggle. */
+export function toggledStatusHref(
+  location: Pick<Location, 'pathname' | 'search' | 'hash'>,
+  status: JobStatusFilter,
+  pressed: boolean,
+) {
+  const params = new URLSearchParams(location.search)
+  params.delete('status')
+  params.delete('page')
+  if (pressed) params.set('statuses', JSON.stringify([status]))
+  else params.delete('statuses')
+  const query = params.toString()
+  return `${location.pathname}${query ? `?${query}` : ''}${location.hash}`
 }
 
 /**
- * The top of Jobs: what is queued, running, held back by a provider and
- * needing attention, then each busy or blocked provider's queue.
+ * What the Jobs toolbar counts: running, waiting behind a blocked provider,
+ * needing attention and queued, and each busy or blocked provider's queue.
  */
-export default function JobsHealth() {
+export function useJobsSummary() {
   const { apiBaseUrl } = useConfig()
   const params = useSearchParams()
   const library = parseLibraryView(params.get('mediaType'))
@@ -56,80 +92,149 @@ export default function JobsHealth() {
   const providers = (overview.data?.providers ?? []).filter(
     (provider) => library !== 'track' || provider.id === 'spotify',
   )
-  const shown = providers.filter((provider) => {
-    const status = providerQueueStatus(provider)
-    return status.state !== 'done'
-  })
-  const figure = (value: number | undefined, status: string, label: string) =>
-    value === undefined ? (
-      <span className="ds-muted">{EMPTY_VALUE}</span>
-    ) : (
-      <Link
-        href={statusHref(status, library)}
-        aria-label={`${formatCount(value)} ${label}`}
-      >
-        {formatCount(value)}
-      </Link>
-    )
   const blocked = overview.data ? blockedQueuedJobs(providers) : undefined
-  const waiting = library === 'track' && blocked ? counts?.queued : blocked
+  return {
+    queued: counts?.queued,
+    running: counts?.running,
+    waiting: library === 'track' && blocked ? counts?.queued : blocked,
+    attention: counts?.failed,
+    queues: providers
+      .map((provider) => ({ provider, status: providerQueueStatus(provider) }))
+      .filter(({ status }) => status.state !== 'done'),
+  }
+}
+
+/**
+ * Running, Waiting and Needs attention as toolbar toggles with their counts,
+ * then the Providers button that opens each busy or blocked provider's queue.
+ */
+export function JobsStatusControls({
+  summary,
+  disabled,
+}: {
+  summary: ReturnType<typeof useJobsSummary>
+  disabled?: boolean
+}) {
+  const params = useSearchParams()
+  const statuses = statusFilter(params)
+  const counts = {
+    running: summary.running,
+    waiting: summary.waiting,
+    attention: summary.attention,
+  }
   return (
     <>
-      <Toolbar className="ops-health" role="group" aria-label="Job summary">
-        <Stats
-          items={[
-            {
-              label: 'queued',
-              value: figure(counts?.queued, 'queued', 'queued'),
-            },
-            {
-              label: 'running',
-              value: figure(counts?.running, 'running', 'running'),
-              tone: counts?.running ? 'attention' : undefined,
-            },
-            {
-              label: 'waiting',
-              value:
-                waiting === undefined ? (
-                  <span className="ds-muted">{EMPTY_VALUE}</span>
-                ) : (
-                  formatCount(waiting)
-                ),
-              tone: waiting ? 'attention' : undefined,
-            },
-            {
-              label: 'need attention',
-              value: figure(counts?.failed, 'attention', 'need attention'),
-              tone: counts?.failed ? 'danger' : undefined,
-            },
-          ]}
-        />
-      </Toolbar>
-      {shown.length > 0 && (
-        <div className="ds-strip" role="list" aria-label="Provider queues">
-          {shown.map((provider) => {
-            const status = providerQueueStatus(provider)
-            return (
-              <Link
-                key={provider.id}
-                role="listitem"
-                href={`/providers/${encodeURIComponent(provider.id)}`}
-                className="ds-health"
-              >
-                <ProviderMark
-                  name={provider.name}
-                  src={providerLogoUrl(provider.id, provider.iconUrl)}
-                  hidden
-                />
-                {provider.name}
-                <Status state={status.state} title={status.title}>
-                  {status.label}
-                </Status>
-              </Link>
+      {toggles.map((toggle) => (
+        <ToolbarToggle
+          key={toggle.status}
+          icon={null}
+          pressed={statuses.length === 1 && statuses[0] === toggle.status}
+          count={counts[toggle.status]}
+          disabled={disabled}
+          onPressedChange={(pressed) =>
+            replaceWorkspaceUrl(
+              toggledStatusHref(window.location, toggle.status, pressed),
+              true,
             )
-          })}
-        </div>
-      )}
+          }
+        >
+          {toggle.label}
+        </ToolbarToggle>
+      ))}
+      <ProviderQueues queues={summary.queues} />
+    </>
+  )
+}
+
+/** States of a provider queue that need a look rather than time. */
+const needsLook = new Set(['waiting', 'paused', 'failed', 'attention'])
+
+function ProviderQueues({
+  queues,
+}: {
+  queues: ReturnType<typeof useJobsSummary>['queues']
+}) {
+  const id = useId()
+  const headingId = useId()
+  const anchor = useRef<HTMLButtonElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
+  const [host, setHost] = useState<HTMLElement | null>(null)
+  const [open, setOpen] = useState(false)
+  useEffect(() => setHost(document.body), [])
+  useAnchoredPopover(anchor, panel, open, true)
+  const flagged = queues.filter(({ status }) => needsLook.has(status.state))
+  return (
+    <>
+      <Button
+        ref={anchor}
+        type="button"
+        popoverTarget={id}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={id}
+        aria-label={
+          flagged.length
+            ? `Providers, ${formatCount(flagged.length)} need a look`
+            : 'Providers'
+        }
+      >
+        <Layers className="ds-i" data-size="sm" aria-hidden />
+        Providers
+        {flagged.length > 0 && (
+          <Count tone="attention">{formatCount(flagged.length)}</Count>
+        )}
+      </Button>
+      {host &&
+        createPortal(
+          <div
+            id={id}
+            ref={panel}
+            popover="auto"
+            role="dialog"
+            aria-labelledby={headingId}
+            className="ds-pop ds-pop-dialog"
+            data-sheet=""
+            onToggle={(event) => setOpen(event.newState === 'open')}
+          >
+            <div className="ds-pop-head" id={headingId}>
+              Provider queues
+            </div>
+            {queues.length === 0 && (
+              <p className="ops-queues ds-muted">
+                Every provider queue is idle.
+              </p>
+            )}
+            <div className="ops-queues" role="list">
+              {queues.map(({ provider, status }) => (
+                <Link
+                  key={provider.id}
+                  role="listitem"
+                  href={`/providers/${encodeURIComponent(provider.id)}`}
+                  className="ds-health"
+                  onClick={() => panel.current?.hidePopover()}
+                >
+                  <ProviderMark
+                    name={provider.name}
+                    src={providerLogoUrl(provider.id, provider.iconUrl)}
+                    hidden
+                  />
+                  {provider.name}
+                  <Status state={status.state} title={status.title}>
+                    {status.label}
+                  </Status>
+                </Link>
+              ))}
+            </div>
+            <Link
+              href="/providers"
+              className="ds-menu-item"
+              onClick={() => panel.current?.hidePopover()}
+            >
+              All providers
+            </Link>
+          </div>,
+          host,
+        )}
     </>
   )
 }

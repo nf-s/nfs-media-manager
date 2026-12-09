@@ -171,7 +171,10 @@ test('job monitor is the one table: pinned job column, sortable headers, selecti
     html,
     /class="ds-cell-title"[^>]*aria-label="View example-provider job from 2026-01-0[12] /,
   )
-  assert.match(html, /data-status="failed">Failed</)
+  assert.match(
+    html,
+    /class="ds-job"[^>]*aria-label="Failed\. Open job: Job"[^>]*><span class="ds-status" data-status="failed" aria-hidden="true">Failed</,
+  )
   assert.match(html, /class="ops-danger"[^>]*>Example failure</)
   assert.match(html, /href="\/providers\/example-provider"/)
   assert.match(html, /aria-sort="descending"/)
@@ -218,11 +221,16 @@ test('the library is a filter on one Jobs page, opened by old scoped links', () 
   assert.match(all, /<option value="" selected="">All libraries<\/option>/)
 })
 
-test('the health strip counts queued, running, waiting and attention and links to filters', () => {
-  const html = render('mediaType=film')
-  assert.match(html, /class="ds-stats"/)
-  for (const label of ['queued', 'running', 'waiting', 'need attention'])
-    assert.match(html, new RegExp(`class="ds-stat-label">${label}<`))
+test('one toolbar holds the status toggles and the Providers button above the table', () => {
+  const html = render('mediaType=film&statuses=%5B%22attention%22%5D')
+  assert.doesNotMatch(html, /class="ds-stats"|class="ds-strip"/)
+  const toolbar = html.match(/<div class="ds-toolbar">(.*?)<\/div>/)?.[1]
+  assert.ok(toolbar)
+  assert.match(toolbar, /aria-label="Search jobs"/)
+  for (const label of ['Running', 'Waiting'])
+    assert.match(toolbar, new RegExp(`aria-pressed="false"[^>]*>${label}`))
+  assert.match(toolbar, /aria-pressed="true"[^>]*>Needs attention/)
+  assert.match(toolbar, /aria-haspopup="dialog"[^>]*>.*Providers/)
 })
 
 test('artist Jobs filter lists the providers with the artist enrichment capability', () => {
@@ -259,7 +267,7 @@ test('batches are one row with progress and the provider wait, and expand to the
   assert.match(html, /role="progressbar"[^>]*aria-valuenow="98"/)
   assert.match(
     html,
-    /data-status="waiting" title="Cooling down: Provider rate limit reached \(HTTP 429\)">Until 2099-01-0[23] [0-9:]+</,
+    /class="ds-job" title="Cooling down: Provider rate limit reached \(HTTP 429\)\nOpen batch: Batch · 240 albums" aria-label="Until 2099-01-0[23] [0-9:]+\. Open batch: Batch · 240 albums" href="\/jobs\?batchId=batch-1"><span class="ds-status" data-status="waiting" aria-hidden="true">Until 2099-01-0[23] [0-9:]+</,
   )
   assert.match(html, /Resumes 2099-01-0[23] [0-9:]+ · 2 failed/)
   assert.match(html, />2 jobs and batches</)
@@ -267,7 +275,7 @@ test('batches are one row with progress and the provider wait, and expand to the
 
 test('a batch with unfinished jobs has a checkbox and Cancel; a finished batch keeps Retry', () => {
   const html = render('', undefined, [batch])
-  const row = html.match(/<tr data-group="">.*?<\/tr>/)?.[0] ?? ''
+  const row = html.match(/<tr data-group="">[\s\S]*?<\/tr>/)?.[0] ?? ''
   assert.match(
     row,
     /type="checkbox" class="ds-check" aria-label="Select batch Batch · 240 albums"/,
@@ -278,7 +286,8 @@ test('a batch with unfinished jobs has a checkbox and Cancel; a finished batch k
   const finished = render('', undefined, [
     { ...batch, queued: 0, running: 0, succeeded: 238, waiting: null },
   ])
-  const finishedRow = finished.match(/<tr data-group="">.*?<\/tr>/)?.[0] ?? ''
+  const finishedRow =
+    finished.match(/<tr data-group="">[\s\S]*?<\/tr>/)?.[0] ?? ''
   assert.doesNotMatch(finishedRow, /type="checkbox"|>Cancel<\/button>/)
   assert.match(finishedRow, />Retry<\/button>/)
 })
@@ -297,7 +306,7 @@ test('queued jobs show why they wait', () => {
   const html = render('', undefined, [{ kind: 'job', job: queued }])
   assert.match(
     html,
-    /data-status="waiting" title="Daily request budget used">Waiting</,
+    /title="Daily request budget used\nOpen job: Job" aria-label="Waiting\. Open job: Job"[^>]*><span class="ds-status" data-status="waiting" aria-hidden="true">Waiting</,
   )
   assert.match(
     html,

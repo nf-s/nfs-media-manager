@@ -37,8 +37,17 @@
 .ops-tabs .ds-tab:hover {
   text-decoration: none;
 }
-.ops-health .ds-stat-value a {
-  color: inherit;
+/* Jobs: the provider queues popover lists one health box per provider */
+.ops-queues {
+  display: grid;
+  gap: var(--ds-3);
+  padding: var(--ds-2) var(--ds-3) var(--ds-3);
+}
+.ops-queues > .ds-health {
+  justify-content: flex-start;
+}
+.ops-queues > .ds-health > .ds-status {
+  margin-left: auto;
 }
 .ops-notice {
   display: grid;

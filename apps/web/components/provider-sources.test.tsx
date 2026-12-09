@@ -11,12 +11,7 @@ import { JobSchema } from '@repo/schemas/job'
 import { InspectorEntryContext } from './detail-inspector-context'
 import type { FindMatchContext } from './find-match'
 import { ProviderSources, type ProviderSourceRow } from './provider-sources'
-import {
-  jobState,
-  mergeHistory,
-  sourceMatch,
-  sourcesSummary,
-} from '@/utils/source-rows'
+import { mergeHistory, sourceMatch, sourcesSummary } from '@/utils/source-rows'
 
 const network = mock.method(globalThis, 'fetch', async () => {
   throw new Error('Network forbidden in source navigation rendering tests')
@@ -166,7 +161,10 @@ test('each provider is one row with its mark, match, identifier, age, state and 
   assert.match(html, />Never</)
   assert.match(html, /data-status="waiting">Provider cooling down</)
   assert.match(html, /disabled=""[^>]*aria-label="Refresh Waiting provider"/)
-  assert.match(html, /data-status="queued">Queued</)
+  assert.match(
+    html,
+    /<a class="ds-job"[^>]*aria-label="Queued\. Open job: Refresh Queued provider" href="\/jobs\/job-active"><span class="ds-status" data-status="queued" aria-hidden="true">Queued</,
+  )
   assert.match(html, /disabled=""[^>]*aria-label="Refresh Queued provider"/)
   assert.doesNotMatch(html, openRow)
 })
@@ -415,14 +413,6 @@ test('source helpers name match states, summaries and merge paged history', () =
       { state: 'attention', label: 'Needs ID' },
     ]),
     '3 sources · 1 matched · 2 need an ID',
-  )
-  assert.equal(jobState({ status: 'succeeded', waiting: null }), 'done')
-  assert.equal(
-    jobState({
-      status: 'queued',
-      waiting: { reason: 'cooldown', until: null, detail: 'Cooling down' },
-    }),
-    'waiting',
   )
   const merged = mergeHistory([
     {

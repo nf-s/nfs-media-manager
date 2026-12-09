@@ -4,6 +4,7 @@ import { JobBatchEntrySchema } from '@repo/schemas/job'
 import {
   jobBatchFeedback,
   jobBatchPollInterval,
+  jobEntryActive,
   queueReceipt,
 } from './job-button-feedback'
 
@@ -66,4 +67,14 @@ test('a terminal batch reports mixed outcomes and stops polling', () => {
     label: '4 completed',
   })
   assert.equal(jobBatchPollInterval(complete), false)
+})
+
+test('a batch is active only while work is queued, running or waiting', () => {
+  assert.equal(jobEntryActive(), false)
+  assert.equal(jobEntryActive(queued), true)
+  assert.equal(jobEntryActive({ ...queued, queued: 1, running: 1 }), true)
+  assert.equal(
+    jobEntryActive({ ...queued, queued: 0, succeeded: 3, failed: 1 }),
+    false,
+  )
 })

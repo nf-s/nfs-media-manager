@@ -106,7 +106,7 @@ export function summarizeJob(
     return { headline: 'Running', code: null, retryAt: null, actions: [] }
   if (job.status === 'succeeded')
     return {
-      headline: latestLogMessage(job, ['info']) ?? 'Succeeded',
+      headline: latestLogMessage(job, ['info']) ?? 'Done',
       code: null,
       retryAt: null,
       actions: [],

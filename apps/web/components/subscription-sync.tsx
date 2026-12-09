@@ -1,7 +1,6 @@
 'use client'
 
 import { ReadButton } from '@/components/read-button'
-import { DetailLink } from './detail-link'
 import { useEffect, useId, useRef, type ReactNode } from 'react'
 import {
   useMutation,
@@ -21,16 +20,11 @@ import {
   type SubscriptionSyncStatus,
   type SubscriptionType,
 } from '@repo/schemas/subscriptions'
-import {
-  Button,
-  mutationFeedback,
-  type ButtonFeedback,
-} from '@repo/ui/components/ui/button'
+import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
 import { Label } from '@repo/ui/components/ui/label'
 import { Facts, Section } from '@repo/ui/components/ds/facts'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { Progress } from '@repo/ui/components/ds/meter'
-import { Status } from '@repo/ui/components/ds/status'
 import { Select } from '@repo/ui/components/ds/toolbar'
 import { EMPTY_VALUE, formatCount, formatDateTime } from '@repo/ui/lib/format'
 import { useConfig } from './providers'
@@ -39,10 +33,9 @@ import { fetchApiData } from '@/utils/api'
 import { dispatchJobCancellation } from '@/utils/job-bulk-actions'
 import { canCancelJob } from '@/utils/job-selection'
 import { youtubeScheduleLabels, youtubeSyncPollInterval } from '@/utils/youtube'
-import { syncStatusStates } from '@/utils/run-status'
 import { subscriptionLibraryPages } from '@/utils/subscriptions'
 import { ConfirmAction } from './confirm-action'
-import { useSyncButtonFeedback } from './job-button-feedback'
+import { SyncIndicator } from './job-indicator'
 
 type SyncWording = {
   name: string
@@ -164,7 +157,6 @@ export function SubscriptionSync({
   const wording = subscriptionSyncWording[data.provider]
   const queryKey = subscriptionSyncQueryKey(data.provider)
   const path = `/api/v1/subscriptions/sync/${data.provider}`
-  const syncProgress = useSyncButtonFeedback(apiBaseUrl, data)
   const update = async (next: SubscriptionSyncStatus) => {
     client.setQueryData(queryKey, next)
     await Promise.all([
@@ -224,15 +216,6 @@ export function SubscriptionSync({
   const stopJob =
     running && data.job && canCancelJob(data.job) ? data.job : null
   const actionError = sync.error ?? stop.error ?? schedule.error
-  const currentFeedback =
-    data.state === 'paused'
-      ? ({
-          phase: 'waiting',
-          label: 'Resume sync · waiting',
-        } satisfies ButtonFeedback)
-      : running || sync.isSuccess
-        ? syncProgress
-        : undefined
   const requestFeedback =
     sync.isPending || sync.isError
       ? mutationFeedback(sync, {
@@ -245,14 +228,6 @@ export function SubscriptionSync({
     <Section title="Sync">
       <Facts
         items={[
-          ...(!currentFeedback || requestFeedback
-            ? [
-                {
-                  label: 'State',
-                  value: <Status state={syncStatusStates[data.state]} />,
-                },
-              ]
-            : []),
           {
             label: isFeedRun(data)
               ? 'Pages read'
@@ -305,7 +280,7 @@ export function SubscriptionSync({
           size="md"
           variant="primary"
           disabled={!data.account.connected || running || sync.isPending}
-          feedback={requestFeedback ?? currentFeedback}
+          feedback={requestFeedback}
           onClick={() => sync.mutate()}
         >
           {resumable ? 'Resume sync' : 'Sync now'}
@@ -334,11 +309,11 @@ export function SubscriptionSync({
             Stop
           </ConfirmAction>
         )}
-        {data.job && (
-          <DetailLink kind="job" id={data.job.id}>
-            {running ? 'View current job' : 'View last job'}
-          </DetailLink>
-        )}
+        <SyncIndicator
+          sync={data}
+          name={`${capitalized(wording.name)} sync`}
+          reason={data.state === 'paused' ? wording.paused : data.errorMessage}
+        />
       </span>
       <p className="ds-help">
         The sync runs as a background job; this page can be closed.

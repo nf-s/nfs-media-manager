@@ -1,8 +1,6 @@
 'use client'
 
 import { ReadButton } from '@/components/read-button'
-import Link from 'next/link'
-import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { EnrichmentResultSchema } from '@repo/schemas/job'
 import {
@@ -23,12 +21,16 @@ import {
   formatItemCount,
 } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
-import { scopedHref } from '@/utils/media-scope'
 import { ConfirmAction } from './confirm-action'
 import { errorMessage } from './lastfm-sync'
 import { useConfig } from './providers'
 import { invalidateSpotifySearchJobs } from './spotify-track-search'
-import { queueReceipt, useJobBatchFeedback } from './job-button-feedback'
+import {
+  jobEntryActive,
+  queueReceipt,
+  useJobBatch,
+} from './job-button-feedback'
+import { JobEntryIndicator } from './job-bulk-actions'
 
 const RECORDS = { one: 'record', other: 'records' }
 const summaryKey = ['providers', 'sonovault', 'summary']
@@ -92,7 +94,6 @@ export function SonovaultSummaryValues({
 export default function SonovaultProviderSettings() {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
-  const [batchId, setBatchId] = useState('')
   const summary = useQuery({
     queryKey: summaryKey,
     queryFn: ({ signal }) =>
@@ -111,10 +112,8 @@ export default function SonovaultProviderSettings() {
   }
   const refresh = useMutation({
     retry: false,
-    mutationFn: () => {
-      const batch = crypto.randomUUID()
-      setBatchId(batch)
-      return fetchApiData(
+    mutationFn: () =>
+      fetchApiData(
         apiBaseUrl,
         '/api/v1/sonovault/refresh',
         EnrichmentResultSchema,
@@ -122,13 +121,12 @@ export default function SonovaultProviderSettings() {
           method: 'POST',
           body: JSON.stringify(
             SonovaultRefreshInputSchema.parse({
-              batchId: batch,
+              batchId: crypto.randomUUID(),
               confirmBroadRun: true,
             }),
           ),
         },
-      )
-    },
+      ),
     onSettled: invalidate,
   })
   const remove = useMutation({
@@ -148,7 +146,7 @@ export default function SonovaultProviderSettings() {
     onSettled: invalidate,
   })
   const due = summary.data?.lookups.dueForRefresh ?? 0
-  const refreshJobs = useJobBatchFeedback(
+  const refreshJobs = useJobBatch(
     apiBaseUrl,
     refresh.data?.queued ? refresh.data.batchId : undefined,
   )
@@ -174,21 +172,30 @@ export default function SonovaultProviderSettings() {
           question={`Refresh ${formatItemCount(due, RECORDS)}?`}
           details="Looks up again every matched record older than 11 months. Each record uses one Sonovault credit."
           confirmLabel="Refresh records"
-          disabled={busy || !summary.data || due === 0}
+          disabled={
+            busy ||
+            !summary.data ||
+            due === 0 ||
+            jobEntryActive(refreshJobs?.entry)
+          }
           feedback={
-            refreshJobs ??
-            (refresh.data
-              ? queueReceipt(refresh.data.queued, refresh.data.skipped)
+            refresh.data
+              ? refresh.data.queued
+                ? refreshJobs?.feedback
+                : queueReceipt(refresh.data.queued, refresh.data.skipped)
               : mutationFeedback(refresh, {
                   pending: 'Requesting refresh…',
                   success: 'Refresh requested',
                   error: 'Refresh unconfirmed',
-                }))
+                })
           }
           onConfirm={() => refresh.mutate()}
         >
           Refresh records older than 11 months
         </ConfirmAction>
+        {refreshJobs?.entry && (
+          <JobEntryIndicator entry={refreshJobs.entry} name="Refresh jobs" />
+        )}
         <ConfirmAction
           confirmVariant="danger"
           question="Remove Sonovault data?"
@@ -210,24 +217,11 @@ export default function SonovaultProviderSettings() {
           {errorMessage(refresh.error, 'Could not queue the refresh.')}
         </Notice>
       )}
-      {refresh.data &&
-        (refresh.data.queued > 0 || refresh.data.skipped > 0) && (
-          <p className="ds-muted" role="status">
-            {refresh.data.skipped > 0 &&
-              (refreshJobs || !refresh.data.queued) &&
-              `${formatCount(refresh.data.skipped)} skipped. `}
-            {batchId && refresh.data.queued > 0 && (
-              <Link
-                href={scopedHref(
-                  `/jobs?batchId=${encodeURIComponent(batchId)}`,
-                  'track',
-                )}
-              >
-                View refresh jobs
-              </Link>
-            )}
-          </p>
-        )}
+      {refresh.data && refresh.data.queued > 0 && refresh.data.skipped > 0 && (
+        <p className="ds-muted" role="status">
+          {formatCount(refresh.data.skipped)} skipped.
+        </p>
+      )}
       {remove.isError && (
         <Notice tone="danger">
           {errorMessage(remove.error, 'Could not remove Sonovault data.')}

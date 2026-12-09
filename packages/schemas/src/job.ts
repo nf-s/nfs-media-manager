@@ -83,7 +83,7 @@ export type JobSortKey = z.infer<typeof JobSortKeySchema>
 
 export const JobStatusFilterSchema = z.union([
   JobStatusSchema,
-  z.enum(['active', 'attention']),
+  z.enum(['active', 'attention', 'waiting']),
 ])
 export type JobStatusFilter = z.infer<typeof JobStatusFilterSchema>
 
@@ -91,8 +91,9 @@ export const jobStatusFilters: { value: JobStatusFilter; label: string }[] = [
   { value: 'active', label: 'Active' },
   { value: 'attention', label: 'Needs attention' },
   { value: 'queued', label: 'Queued' },
+  { value: 'waiting', label: 'Waiting' },
   { value: 'running', label: 'Running' },
-  { value: 'succeeded', label: 'Succeeded' },
+  { value: 'succeeded', label: 'Done' },
   { value: 'failed', label: 'Failed' },
   { value: 'cancelled', label: 'Cancelled' },
 ]
@@ -122,7 +123,7 @@ export const JobListQuerySchema = z.object({
   mediaType: JobLibrarySchema.optional(),
   status: JobStatusFilterSchema.optional(),
   statuses: z
-    .preprocess(parseFilterValues, z.array(JobStatusFilterSchema).max(7))
+    .preprocess(parseFilterValues, z.array(JobStatusFilterSchema).max(8))
     .default([]),
   providers: z
     .preprocess(parseFilterValues, z.array(z.string().min(1)).max(100))

@@ -19,7 +19,6 @@ import { KeyValues, Section } from '@repo/ui/components/ds/facts'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { Status, statusLabels } from '@repo/ui/components/ds/status'
 import { Button, type ButtonFeedback } from '@repo/ui/components/ui/button'
-import { jobButtonFeedback } from './job-button-feedback'
 import {
   Table,
   TableBody,
@@ -72,6 +71,7 @@ import { DetailMore } from './detail-more'
 import { useDetailView } from './detail-inspector-context'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { DetailLink } from './detail-link'
+import { JobStatusIndicator } from './job-indicator'
 import { ProviderLink } from './provider-link'
 import JobBulkActions from './job-bulk-actions'
 import { StoredJobData } from './job-data-viewer'
@@ -254,13 +254,9 @@ export function JobDetail({
       ? { phase: 'pending', label: 'Requesting retry…' }
       : retryStatus.isError
         ? { phase: 'unconfirmed', label: 'Retry status unconfirmed' }
-        : retryStatus.data
-          ? jobButtonFeedback(retryStatus.data)
-          : retryId
-            ? { phase: 'queued', label: 'Retry requested' }
-            : retry.variables === id && retry.isError
-              ? { phase: 'unconfirmed', label: 'Retry unconfirmed' }
-              : undefined
+        : retry.variables === id && retry.isError
+          ? { phase: 'unconfirmed', label: 'Retry unconfirmed' }
+          : undefined
   const placeholder = useDetailPlaceholder(
     jobPlaceholder,
     id,
@@ -434,10 +430,14 @@ export function JobDetail({
             {retry.variables === id && retry.isError && (
               <Notice tone="danger">{retry.error.message}</Notice>
             )}
-            {retryId && (
-              <DetailLink kind="job" id={retryId}>
-                View retry
-              </DetailLink>
+            {retryStatus.data && (
+              <span className="ds-actions">
+                <span className="ds-muted">Retry</span>
+                <JobStatusIndicator
+                  job={{ ...retryStatus.data, jobId: retryStatus.data.id }}
+                  name={`Retry of ${title}`}
+                />
+              </span>
             )}
           </Section>
           <Section>

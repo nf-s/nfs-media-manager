@@ -3,11 +3,16 @@ import { mock, test } from 'node:test'
 import React, { type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { JobSchema, type Job, type JobBatchEntry } from '@repo/schemas/job'
+import {
+  JobBatchEntrySchema,
+  JobSchema,
+  type Job,
+  type JobBatchEntry,
+} from '@repo/schemas/job'
 import { LASTFM_SCROBBLE_SYNC_TASK } from '@repo/schemas/lastfm'
 import { SPOTIFY_PODCAST_SYNC_TASK } from '@repo/schemas/subscriptions'
 import { YOUTUBE_SYNC_TASK } from '@repo/schemas/youtube'
-import JobBulkActions from './job-bulk-actions'
+import JobBulkActions, { JobEntryIndicator } from './job-bulk-actions'
 import { JobLogEntry } from './job-log-entry'
 
 const network = mock.method(globalThis, 'fetch', async () => {
@@ -433,4 +438,48 @@ test('legacy error text does not invent response status or local request provena
     html,
     /HTTP 429|No outgoing request|Request error details|Received/,
   )
+})
+
+test('queued retry jobs show one indicator: batch progress, or the job itself', () => {
+  const batch = JobBatchEntrySchema.parse({
+    kind: 'batch',
+    batchId: 'retry-batch',
+    provider: null,
+    providers: [],
+    mediaType: 'film',
+    label: null,
+    importId: null,
+    total: 3,
+    matching: 3,
+    queued: 1,
+    running: 1,
+    succeeded: 1,
+    failed: 0,
+    cancelled: 0,
+    createdAt: '2026-01-02T00:00:00.000Z',
+    startedAt: null,
+    finishedAt: null,
+    waiting: null,
+  })
+  const running = renderControl(
+    <JobEntryIndicator entry={batch} name="Retry jobs" />,
+  )
+  assert.match(running, /href="\/jobs\?batchId=retry-batch"/)
+  assert.match(running, /aria-label="Running, 1 of 3\. Open batch: Retry jobs"/)
+  const finished = renderControl(
+    <JobEntryIndicator
+      entry={{ ...batch, queued: 0, running: 0, succeeded: 1, failed: 2 }}
+      name="Retry jobs"
+    />,
+  )
+  assert.match(finished, />2 failed</)
+  assert.match(finished, /3 of 3/)
+  const single = renderControl(
+    <JobEntryIndicator
+      entry={{ kind: 'job', job: job('retry-1', 'queued') }}
+      name="Retry jobs"
+    />,
+  )
+  assert.match(single, /aria-label="Queued\. Open job: Retry jobs"/)
+  assert.doesNotMatch(single, /batchId=/)
 })

@@ -52,7 +52,7 @@ export default function ProviderJobSummary({
             tone: summary.failed > 0 ? 'danger' : undefined,
           },
           {
-            label: 'Succeeded',
+            label: 'Done',
             value: formatCount(summary.succeeded),
             workspaceHref: providerJobsHref(summary.provider, 'succeeded'),
           },

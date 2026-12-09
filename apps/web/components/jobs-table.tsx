@@ -3,7 +3,7 @@
 import { TableSelectionBar } from '@repo/ui/components/ui/table'
 
 import { ReadButton } from '@/components/read-button'
-import { queueReceipt, useJobBatchFeedback } from './job-button-feedback'
+import { queueReceipt, useJobBatch } from './job-button-feedback'
 import Link from 'next/link'
 import {
   Fragment,
@@ -42,7 +42,7 @@ import {
 } from '@repo/schemas/job'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { Progress } from '@repo/ui/components/ds/meter'
-import { Status, statusLabels } from '@repo/ui/components/ds/status'
+import { statusLabels } from '@repo/ui/components/ds/status'
 import {
   Select,
   Toolbar,
@@ -93,6 +93,11 @@ import {
   providerListOptions,
 } from '@/utils/provider-health'
 import { DetailLink } from './detail-link'
+import {
+  BatchIndicator,
+  JobStatusIndicator,
+  jobIndicatorLabel,
+} from './job-indicator'
 import { ProviderLink } from './provider-link'
 import {
   replaceWorkspaceUrl,
@@ -101,6 +106,7 @@ import {
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { useConfig } from './providers'
 import JobBulkActions, {
+  JobEntryIndicator,
   unfinishedBatchJobs,
   type JobActionRequest,
 } from './job-bulk-actions'
@@ -152,7 +158,7 @@ const jobColumns: {
   required?: boolean
 }[] = [
   { key: 'title', label: 'Job', width: 280, sort: 'title', required: true },
-  { key: 'status', label: 'Status', width: 120, sort: 'status' },
+  { key: 'status', label: 'Status', width: 144, sort: 'status' },
   { key: 'provider', label: 'Provider', width: 120, sort: 'provider' },
   { key: 'progress', label: 'Progress', width: 240 },
   { key: 'createdAt', label: 'Created', width: 96, sort: 'createdAt' },
@@ -200,7 +206,17 @@ function When({ value, now }: { value: string | null; now: Date }) {
 }
 
 /** The System jobs list, or one provider's jobs when `provider` is set. */
-export function JobsTable({ provider }: { provider?: string }) {
+export function JobsTable({
+  provider,
+  controls,
+  queued,
+}: {
+  provider?: string
+  /** Toolbar controls after the search, such as the Jobs status toggles. */
+  controls?: (disabled: boolean) => ReactNode
+  /** Queued jobs across the list, added to the count. */
+  queued?: number
+}) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
   const search = useSearchParams()
@@ -444,7 +460,7 @@ export function JobsTable({ provider }: { provider?: string }) {
   })
   const retryResult =
     retryBatch.variables?.id === reviewedBatch ? retryBatch.data : undefined
-  const retryProgress = useJobBatchFeedback(
+  const retryQueue = useJobBatch(
     apiBaseUrl,
     retryResult?.queued ? retryResult.batchId : undefined,
   )
@@ -527,6 +543,7 @@ export function JobsTable({ provider }: { provider?: string }) {
     const dismissal = getJobDismissal(job.options)
     const title = jobTitle(job)
     const state = jobStatus(job)
+    const indicated = { ...job, jobId: job.id }
     const result = jobResult(job, undefined, now)
     const activity = getJobActivityStage(job.options)
     const activityLabel =
@@ -590,15 +607,15 @@ export function JobsTable({ provider }: { provider?: string }) {
             </span>
           ),
           status: (
-            <Status
-              state={state}
-              title={job.status === 'queued' ? job.waiting?.detail : undefined}
-            >
-              {state === 'waiting' && job.waiting?.until
-                ? `Until ${formatUntil(job.waiting.until, now)}`
-                : statusLabels[state]}
-              {dismissal ? ' · dismissed' : ''}
-            </Status>
+            <JobStatusIndicator
+              job={indicated}
+              name={title}
+              label={
+                dismissal
+                  ? `${jobIndicatorLabel(indicated, now) ?? statusLabels[state]} · dismissed`
+                  : jobIndicatorLabel(indicated, now)
+              }
+            />
           ),
           provider: (
             <ProviderLink id={job.provider} name={providerName(job.provider)} />
@@ -710,11 +727,17 @@ export function JobsTable({ provider }: { provider?: string }) {
               </span>
             ),
             status: (
-              <Status state={state} title={batch.waiting?.detail}>
-                {state === 'waiting' && batch.waiting?.until
-                  ? `Until ${formatUntil(batch.waiting.until, now)}`
-                  : statusLabels[state]}
-              </Status>
+              <BatchIndicator
+                batchId={batch.batchId}
+                state={state}
+                name={`${title} · ${target}`}
+                label={
+                  state === 'waiting' && batch.waiting?.until
+                    ? `Until ${formatUntil(batch.waiting.until, now)}`
+                    : undefined
+                }
+                title={batch.waiting?.detail}
+              />
             ),
             provider: batch.provider ? (
               <ProviderLink
@@ -846,23 +869,19 @@ export function JobsTable({ provider }: { provider?: string }) {
               <Button
                 disabled
                 feedback={
-                  retryProgress ??
-                  queueReceipt(retryResult.queued, retryResult.skipped)
+                  retryResult.queued
+                    ? retryQueue?.feedback
+                    : queueReceipt(retryResult.queued, retryResult.skipped)
                 }
               >
                 Retry batch
               </Button>
-              {retryResult.queued > 0 && (
-                <Link
-                  href={`/jobs?batchId=${encodeURIComponent(retryResult.batchId)}`}
-                >
-                  View retry jobs
-                </Link>
+              {retryQueue?.entry && (
+                <JobEntryIndicator entry={retryQueue.entry} name="Retry jobs" />
               )}
-              {retryResult.skipped > 0 &&
-                (retryProgress || !retryResult.queued) && (
-                  <span>{formatCount(retryResult.skipped)} skipped</span>
-                )}
+              {retryResult.skipped > 0 && retryResult.queued > 0 && (
+                <span>{formatCount(retryResult.skipped)} skipped</span>
+              )}
               {retryResult.warnings.map((warning) => (
                 <span className="block" key={warning}>
                   {warning}
@@ -954,6 +973,7 @@ export function JobsTable({ provider }: { provider?: string }) {
             setParams({ q: value, page: '' })
           }}
         />
+        {controls?.(bulkPending)}
         {!provider && (
           <Select
             aria-label="Library"
@@ -973,7 +993,11 @@ export function JobsTable({ provider }: { provider?: string }) {
             ))}
           </Select>
         )}
-        <ToolbarCount>{countLabel}</ToolbarCount>
+        <ToolbarCount>
+          {queued
+            ? `${countLabel} · ${formatCount(queued)} queued`
+            : countLabel}
+        </ToolbarCount>
         {columns.controls && <ToolbarEnd>{columns.controls}</ToolbarEnd>}
       </Toolbar>
       {jobs.isError && jobs.total > 0 && (

@@ -132,7 +132,7 @@ import {
   type MediaProviderPlugin,
   type PluginReference,
 } from '@repo/media-plugin-sdk'
-import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, notInArray, or, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { db } from '@/lib/db'
 import { isJsonRecord } from '@/lib/provider-normalizers'
@@ -211,7 +211,11 @@ import {
   wakeJobProvider,
 } from '@/services/job-dispatch-context'
 import type { CloudJobOutcome } from '@/services/cloud-job-contract'
-import { withJobWaiting } from '@/services/job-waiting'
+import {
+  waitingQueue,
+  withJobWaiting,
+  type WaitingQueue,
+} from '@/services/job-waiting'
 import {
   retryResponseLogData,
   usedOnlySavedResponses,
@@ -3913,8 +3917,42 @@ export function jobsNeedingAttention() {
 
 type JobListQuery = z.infer<typeof JobListQuerySchema>
 
+/** The waiting queue, read only when the list filters to Waiting jobs. */
+export async function listedWaitingQueue(
+  query: JobListQuery,
+): Promise<WaitingQueue | undefined> {
+  const statuses = query.statuses.length
+    ? query.statuses
+    : query.status
+      ? [query.status]
+      : []
+  return statuses.includes('waiting') ? waitingQueue() : undefined
+}
+
+/** Queued jobs that a block or a run of selected jobs holds back. */
+function waitingJobs({ blocked, held }: WaitingQueue) {
+  const conditions = [
+    ...(blocked.length ? [inArray(scrapeJob.provider, blocked)] : []),
+    ...held.map(({ provider, allowedJobIds }) =>
+      and(
+        eq(scrapeJob.provider, provider),
+        allowedJobIds.length
+          ? notInArray(scrapeJob.id, allowedJobIds)
+          : undefined,
+      ),
+    ),
+  ]
+  return conditions.length
+    ? and(eq(scrapeJob.status, 'queued'), or(...conditions))
+    : sql`false`
+}
+
 /** The jobs list filters as one condition on `scrape_job`. */
-export function jobListWhere(query: JobListQuery) {
+export function jobListWhere(
+  query: JobListQuery,
+  /** From `waitingQueue`, when the filters include Waiting. */
+  waiting: WaitingQueue = { blocked: [], held: [] },
+) {
   const pattern = `%${(query.q ?? '').replace(/[\\%_]/g, '\\$&')}%`
   const statuses = query.statuses.length
     ? query.statuses
@@ -3934,7 +3972,9 @@ export function jobListWhere(query: JobListQuery) {
               ? inArray(scrapeJob.status, ['queued', 'running'])
               : status === 'attention'
                 ? jobsNeedingAttention()
-                : eq(scrapeJob.status, status),
+                : status === 'waiting'
+                  ? waitingJobs(waiting)
+                  : eq(scrapeJob.status, status),
           ),
         )
       : undefined,
@@ -4086,7 +4126,7 @@ export async function listJobs(
   input: z.input<typeof JobListQuerySchema> = {},
 ): Promise<JobPage> {
   const query = JobListQuerySchema.parse(input)
-  const where = jobListWhere(query)
+  const where = jobListWhere(query, await listedWaitingQueue(query))
   const [count] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(scrapeJob)

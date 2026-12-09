@@ -42,7 +42,6 @@ import { canCancelJob } from '@/utils/job-selection'
 import { jobDetailOptions } from '@/utils/job-data'
 import {
   IDENTIFIER_REQUIRED,
-  jobState,
   mergeHistory,
   sourceMatch,
   sourcesSummary,
@@ -52,13 +51,13 @@ import {
 import { useProviderLogoUrl } from './provider-icons'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { DetailLink } from './detail-link'
+import { JobStatusIndicator } from './job-indicator'
 import { useDetailView } from './detail-inspector-context'
 import { useUnresolvedMatches, type FindMatchContext } from './find-match'
 import JsonTree from './json-tree'
 import { errorMessage } from './lastfm-sync'
 import { providerLocalWorkerQuery } from './provider-local-worker'
 import { useConfig } from './providers'
-import { jobButtonFeedback } from './job-button-feedback'
 
 type SourceScope = { kind: 'album' | 'film' | 'artist' | 'track'; id: string }
 type SnapshotScope = SourceScope
@@ -327,16 +326,16 @@ export function SourceHistory({
       return {
         key: `job:${job.id}`,
         when: formatDateTime(job.createdAt),
-        status: <Status state={jobState(job)} />,
+        status: (
+          <JobStatusIndicator
+            job={{ ...job, jobId: job.id }}
+            name={`Refresh from ${formatDateTime(job.createdAt)}`}
+          />
+        ),
         text:
           job.errorMessage ??
           job.items.find((item) => item.message)?.message ??
           'Refresh',
-        link: (
-          <DetailLink className="ds-muted" kind="job" id={job.id}>
-            Job
-          </DetailLink>
-        ),
       }
     }
     const { snapshot } = entry
@@ -435,19 +434,25 @@ export function SourceHistory({
 }
 
 function SourceState({
+  name,
   job,
   attempt,
   unavailable,
 }: {
+  name: string
   job?: Job
   attempt?: MediaSourceAttempt
   unavailable?: string
 }) {
-  if (job) return <Status state={jobState(job)} />
-  if (attempt)
+  if (job)
     return (
-      <Status state={jobState({ status: attempt.status, waiting: null })} />
+      <JobStatusIndicator
+        job={{ ...job, jobId: job.id }}
+        name={`Refresh ${name}`}
+      />
     )
+  if (attempt)
+    return <JobStatusIndicator job={attempt} name={`Refresh ${name}`} />
   if (!unavailable) return null
   const state = unavailableState(unavailable)
   if (!state) return null
@@ -620,6 +625,7 @@ export function ProviderSources({
   }))
   function rowFeedback(provider: string): ButtonFeedback | undefined {
     const result = confirmed.find((item) => item.provider === provider)
+    // Once the job is returned, its indicator in the row shows its state.
     if (result?.job) {
       const index = outstandingJobs.findIndex(
         (job) => job.id === result.job?.id,
@@ -627,7 +633,7 @@ export function ProviderSources({
       if (index !== -1 && liveJobQueries[index]?.isError) {
         return { phase: 'unconfirmed', label: 'Refresh status unconfirmed' }
       }
-      return jobButtonFeedback(result.job, 'Source updated')
+      return undefined
     }
     if (result?.error) return { phase: 'failed', label: 'Refresh failed' }
     if (pendingProviders.has(provider)) {
@@ -644,43 +650,8 @@ export function ProviderSources({
         phase: 'pending',
         label: `${bulkResults.length}/${bulkProviders.length} confirmed`,
       }
-    if (!bulkResults.length) return undefined
-    const running = bulkResults.filter(
-      ({ job }) => job?.status === 'running',
-    ).length
-    const queued = bulkResults.filter(
-      ({ job }) => job?.status === 'queued',
-    ).length
-    const updated = bulkResults.filter(
-      ({ job }) => job?.status === 'succeeded',
-    ).length
-    const failed = bulkResults.filter(
-      ({ job, error }) => error || job?.status === 'failed',
-    ).length
-    const cancelled = bulkResults.length - running - queued - updated - failed
-    if (running)
-      return {
-        phase: 'running',
-        label: `${running} running · ${updated} updated`,
-      }
-    if (queued)
-      return { phase: 'queued', label: `${queued} queued · ${updated} updated` }
-    const label = [
-      updated ? `${updated} updated` : '',
-      failed ? `${failed} failed` : '',
-      cancelled ? `${cancelled} cancelled` : '',
-    ]
-      .filter(Boolean)
-      .join(' · ')
-    const phase =
-      updated === bulkResults.length
-        ? 'done'
-        : failed === bulkResults.length
-          ? 'failed'
-          : cancelled === bulkResults.length
-            ? 'cancelled'
-            : 'partial'
-    return { phase, label }
+    // Once the jobs are returned, each source row's indicator shows its state.
+    return undefined
   })()
   const unresolved = useUnresolvedMatches(
     scope,
@@ -773,7 +744,8 @@ export function ProviderSources({
                 size="xs"
                 disabled={
                   !eligible.length ||
-                  bulkProviders.some((id) => pendingProviders.has(id))
+                  bulkProviders.some((id) => pendingProviders.has(id)) ||
+                  bulkResults.some(({ job }) => job && canCancelJob(job))
                 }
                 onClick={() => startRefresh(eligible, true)}
                 feedback={bulkFeedback}
@@ -785,22 +757,15 @@ export function ProviderSources({
           )}
         </div>
       )}
-      {scope && confirmed.length ? (
+      {scope && confirmed.some(({ error }) => error) ? (
         <ul className="data-picker" aria-label="Refresh results">
-          {confirmed.map(({ provider, label, job, error }) => (
-            <li key={provider} role={error ? 'alert' : undefined}>
-              {label} ·{' '}
-              {error ??
-                (job && (
-                  <>
-                    {job.errorMessage && `${job.errorMessage} · `}
-                    <DetailLink kind="job" id={job.id}>
-                      View refresh job
-                    </DetailLink>
-                  </>
-                ))}
-            </li>
-          ))}
+          {confirmed.map(({ provider, label, error }) =>
+            error ? (
+              <li key={provider} role="alert">
+                {label} · {error}
+              </li>
+            ) : null,
+          )}
         </ul>
       ) : null}
       {ordered.length === 0 &&
@@ -943,8 +908,6 @@ export function ProviderSources({
           const receipt = confirmed.find(
             (item) => item.provider === row.id,
           )?.job
-          const sameJob =
-            receipt && (job?.id ?? row.latestAttempt?.jobId) === receipt.id
           return (
             <div role="listitem" key={row.id}>
               <SourceRow
@@ -984,13 +947,12 @@ export function ProviderSources({
                   )
                 }
                 state={
-                  !(sameJob && feedback) && (
-                    <SourceState
-                      job={job}
-                      attempt={row.latestAttempt}
-                      unavailable={row.unavailable}
-                    />
-                  )
+                  <SourceState
+                    name={row.label}
+                    job={job ?? receipt}
+                    attempt={row.latestAttempt}
+                    unavailable={row.unavailable}
+                  />
                 }
                 actions={
                   <>
@@ -1040,7 +1002,10 @@ export function ProviderSources({
                         size="xs"
                         variant="ghost"
                         icon
-                        disabled={!rowCanRefresh}
+                        disabled={
+                          !rowCanRefresh ||
+                          Boolean(receipt && canCancelJob(receipt))
+                        }
                         title={row.unavailable ?? `Refresh ${row.label}`}
                         aria-label={`Refresh ${row.label}`}
                         onClick={() => startRefresh([row])}

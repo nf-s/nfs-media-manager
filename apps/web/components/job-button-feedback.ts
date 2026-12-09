@@ -3,7 +3,6 @@ import { JobEntryPageSchema, type Job, type JobEntry } from '@repo/schemas/job'
 import type { ButtonFeedback } from '@repo/ui/components/ui/button'
 import { formatCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
-import { jobDetailOptions } from '@/utils/job-data'
 import { batchDone, batchStatus, jobStatus } from '@/utils/job-entries'
 
 export function queueReceipt(queued: number, skipped: number): ButtonFeedback {
@@ -44,39 +43,6 @@ export function jobButtonFeedback(
       return { phase: state, label: 'Cancelled' }
     default:
       return { phase: 'failed', label: 'Failed' }
-  }
-}
-
-export function useSyncButtonFeedback(
-  apiBaseUrl: string,
-  data?: {
-    state: 'never' | 'running' | 'stopped' | 'failed' | 'complete' | 'paused'
-    job: Pick<Job, 'id' | 'status'> | null
-  },
-): ButtonFeedback | undefined {
-  const queued = data?.state === 'running' && data.job?.status === 'queued'
-  const currentJob = useQuery({
-    ...jobDetailOptions(apiBaseUrl, data?.job?.id ?? ''),
-    enabled: queued,
-  })
-  if (!data) return undefined
-  switch (data.state) {
-    case 'running':
-      if (queued && currentJob.data && jobStatus(currentJob.data) === 'waiting')
-        return { phase: 'waiting', label: 'Waiting to sync' }
-      return data.job?.status === 'queued'
-        ? { phase: 'queued', label: 'Sync queued' }
-        : { phase: 'running', label: 'Syncing…' }
-    case 'paused':
-      return { phase: 'waiting', label: 'Waiting to sync' }
-    case 'complete':
-      return { phase: 'done', label: 'Synced' }
-    case 'stopped':
-      return { phase: 'cancelled', label: 'Sync stopped' }
-    case 'failed':
-      return { phase: 'failed', label: 'Sync failed' }
-    case 'never':
-      return undefined
   }
 }
 
@@ -123,8 +89,11 @@ export function jobBatchPollInterval(entry?: JobEntry) {
     : false
 }
 
-/** Read the aggregate for the exact accepted batch, including one-job batches. */
-export function useJobBatchFeedback(apiBaseUrl: string, batchId?: string) {
+/**
+ * Read the aggregate for the exact accepted batch, including one-job batches.
+ * `feedback` is set only when the status could not be confirmed.
+ */
+export function useJobBatch(apiBaseUrl: string, batchId?: string) {
   const result = useQuery({
     queryKey: ['jobs', 'button-batch', batchId],
     enabled: Boolean(batchId),
@@ -141,10 +110,25 @@ export function useJobBatchFeedback(apiBaseUrl: string, batchId?: string) {
   })
   const entry = result.data?.items[0]
   if (!batchId) return undefined
-  if (result.isError && jobBatchPollInterval(entry))
-    return {
-      phase: 'unconfirmed',
-      label: 'Job status unconfirmed',
-    } satisfies ButtonFeedback
-  return entry ? jobBatchFeedback(entry) : undefined
+  const feedback: ButtonFeedback | undefined =
+    result.isError && jobBatchPollInterval(entry)
+      ? { phase: 'unconfirmed', label: 'Job status unconfirmed' }
+      : undefined
+  return { entry, feedback }
+}
+
+/** Whether a job or batch still has work queued, running or waiting. */
+export function jobEntryActive(entry?: JobEntry) {
+  if (!entry) return false
+  const state = entry.kind === 'job' ? jobStatus(entry.job) : batchStatus(entry)
+  return state === 'queued' || state === 'running' || state === 'waiting'
+}
+
+/** Read the aggregate for the exact accepted batch, including one-job batches. */
+export function useJobBatchFeedback(apiBaseUrl: string, batchId?: string) {
+  const batch = useJobBatch(apiBaseUrl, batchId)
+  if (!batch) return undefined
+  return (
+    batch.feedback ?? (batch.entry ? jobBatchFeedback(batch.entry) : undefined)
+  )
 }

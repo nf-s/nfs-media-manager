@@ -1,5 +1,5 @@
 import type { Job, JobBatchEntry, JobEntry } from '@repo/schemas/job'
-import type { StatusState } from '@repo/ui/components/ds/status'
+import type { JobIndicatorState } from '@repo/ui/components/ds/job-indicator'
 import {
   formatCount,
   formatDate,
@@ -80,7 +80,7 @@ export function batchTarget(
 }
 
 /** A batch's status: running, waiting, queued, failed, cancelled or done. */
-export function batchStatus(batch: JobBatchEntry): StatusState {
+export function batchStatus(batch: JobBatchEntry): JobIndicatorState {
   if (batch.running > 0) return 'running'
   if (batch.queued > 0)
     return batch.waiting && isBlockingWait(batch.waiting.reason)
@@ -91,8 +91,19 @@ export function batchStatus(batch: JobBatchEntry): StatusState {
   return 'done'
 }
 
-/** A job's status in the shared vocabulary; a blocked queued job is waiting. */
-export function jobStatus(job: Pick<Job, 'status' | 'waiting'>): StatusState {
+/**
+ * A job's status in the shared vocabulary, and the one mapping every job
+ * indicator uses. A queued job is Waiting only while its provider is blocked
+ * (a cooldown, a rate limit, a pause, missing credentials); a job that is
+ * only waiting for its turn or for a running job stays Queued.
+ */
+export function jobStatus(job: {
+  status: Job['status']
+  waiting?:
+    | (Pick<NonNullable<Job['waiting']>, 'reason'> &
+        Partial<NonNullable<Job['waiting']>>)
+    | null
+}): JobIndicatorState {
   if (job.status === 'succeeded') return 'done'
   if (
     job.status === 'queued' &&

@@ -31,6 +31,7 @@
 - Every server-backed collection or item directory, table, list, grid and detail section uses bounded server pagination. This includes endpoints that previously returned arrays: an unpaginated response is a missing implementation, not an exemption. Search and sort before applying the server limit; never download the directory to filter it in the browser. Reserve the full matching scroll extent when the total is known. Render same-size placeholders for unloaded slots, load only the viewport and nearby pages, and offer Retry within the view. See the [secondary table pattern](secondary-tables.md).
 - Detail pages must expose history, provider references, overrides, and re-scrape actions.
 - Job creation UI must remain conservative by default and clearly signal broad-run confirmation.
+- Show a job, sync or batch with the shared job indicator (`apps/web/components/job-indicator.tsx`, design library `#job-indicator`), not a Status, button phase or link text such as View job. See [DETAIL-09a](requirements/details.md).
 - The sign-in form shows "Could not sign in. Check the email and password." when sign-in fails.
 
 ## Visual Direction
