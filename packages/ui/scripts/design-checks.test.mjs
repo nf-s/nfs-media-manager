@@ -166,9 +166,9 @@ describe('auditSource', () => {
 
   it('accepts the shared Table and a ds-table with shared cells', () => {
     const source = `${sharedImports}
-export const A = () => <Table aria-label="Jobs"><tbody><tr><TableCell /></tr></tbody></Table>
+export const A = () => <Table aria-label="Jobs" {...layout.table}><tbody><tr><TableCell /></tr></tbody></Table>
 export const B = () => (
-  <table className="ds-table ops-jobs-table" aria-label={\`\${noun} list\`}>
+  <table className="ds-table ops-jobs-table" aria-label={\`\${noun} list\`} data-layout="fixed">
     <thead><tr><TableHead>Name</TableHead></tr></thead>
     <tbody><tr><td colSpan={2} style={{ height: 4 }} /></tr></tbody>
   </table>
@@ -198,7 +198,19 @@ export const D = () => <div role="grid" />
     const { findings } = auditSource('c.tsx', source)
     assert.deepEqual(
       findings.map(({ rule }) => rule),
-      ['raw-table', 'raw-header', 'raw-cell', 'role-table'],
+      ['raw-table', 'auto-layout', 'raw-header', 'raw-cell', 'role-table'],
+    )
+  })
+
+  it('flags a shared table without set column widths', () => {
+    const source = `${sharedImports}
+export const E = () => <Table aria-label="Mixes" layout="fixed"><tbody><tr><TableCell /></tr></tbody></Table>
+`
+    const { tables, findings } = auditSource('e.tsx', source)
+    assert.equal(tables[0]?.problem, undefined)
+    assert.deepEqual(
+      findings.map(({ rule, detail }) => ({ rule, detail })),
+      [{ rule: 'auto-layout', detail: 'no set column widths' }],
     )
   })
 })

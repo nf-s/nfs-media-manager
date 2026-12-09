@@ -46,7 +46,6 @@ import {
   type CollectionSimilar,
   type CollectionSimilarItem,
 } from '@repo/schemas/collection-similar'
-import { Card, CardGrid, CardTitle } from '@repo/ui/components/ds/card'
 import { KeyValues } from '@repo/ui/components/ds/facts'
 import { Notice, State } from '@repo/ui/components/ds/feedback'
 import {
@@ -55,7 +54,7 @@ import {
   useLibraryAddition,
   type LibraryAddition,
 } from '@/hooks/use-library-addition'
-import { List, RowTitle } from '@repo/ui/components/ds/list-row'
+import { List } from '@repo/ui/components/ds/list-row'
 import { EmptyValue, Pill, PillLabel, Pills } from '@repo/ui/components/ds/pill'
 import { BrowseActions, PlayPair } from '@repo/ui/components/ds/play'
 import { Segmented } from '@repo/ui/components/ds/segmented'
@@ -64,24 +63,14 @@ import {
   usePlaybackPair,
 } from './playback-button-feedback'
 import {
-  SuggestionLink,
-  SuggestionRow,
   SuggestionRowSkeleton,
   suggestionPlaceLabels,
 } from '@repo/ui/components/ds/suggestion'
-import { FilterLine, ToolbarCount } from '@repo/ui/components/ds/toolbar'
+import { FilterLine } from '@repo/ui/components/ds/toolbar'
 import { Button, type ButtonFeedback } from '@repo/ui/components/ui/button'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@repo/ui/components/ui/table'
+import { TableCell, TableRow } from '@repo/ui/components/ui/table'
 import { formatCount, formatDate, formatItemCount } from '@repo/ui/lib/format'
-import { gridCardMin, type BrowseView } from '@/utils/media-grid'
-import { useNestedGridDensity } from '@/hooks/useGridDensity'
+import { usePhoneWidth } from '@/hooks/useGridDensity'
 import { fetchApiData } from '@/utils/api'
 import { detailPageHref } from '@/utils/detail-inspector'
 import { pageItems, property } from '@/utils/detail-placeholder'
@@ -94,7 +83,6 @@ import { trackAlbumReference } from '@/utils/track-album-notices'
 import { spotifyTrackSearchUrl, trackServiceLinks } from '@/utils/track-links'
 import { providerLabel } from '@/utils/field-provenance'
 import { TrackCard, TrackListRow, TrackTableTitle } from './track-browse-views'
-import { BrowseViewSwitch } from './browse-controls'
 import {
   SimilarTrackBrowser,
   type SimilarTrackRowOptions,
@@ -104,16 +92,18 @@ import { DestinationDialog } from './browse-add-to-playlist'
 import { useReportResult } from './result-line'
 import { TrackSpotifyMatchAction } from './track-spotify-match-action'
 import type { SpotifySearchSuggestion } from './spotify-track-search'
-import { useNestedMediaView } from './nested-media-view'
 import { TrackArtistLinks } from './creator-links'
 import { serviceLinks } from './service-icon-links'
 import { RowMoreMenu, type DetailMenuItem } from './action-menu'
 import { SpotifyAlbumReferenceLink } from './spotify-album-reference-link'
 import { CatalogItemMore } from './catalog-detail'
+import {
+  SimilarAlbumBrowser,
+  type SimilarAlbumEntry,
+} from './similar-album-browser'
 import { SourcePopover } from './metadata-source-control'
 import { DetailLink } from './detail-link'
 import { errorMessage } from './lastfm-sync'
-import { MediaArt, MediaThumb } from './media-artwork'
 import {
   AlbumReferencePlayButton,
   LibraryTrackPlayButton,
@@ -517,94 +507,6 @@ function SimilarGenres({
   return source ? <DetailLink {...source}>{genres}</DetailLink> : genres
 }
 
-function SimilarAlbumSummary({
-  view,
-  title,
-  detailId,
-  artworkUrl,
-  artists,
-  year,
-  status,
-  genres,
-  play,
-  actions,
-}: {
-  view: 'grid' | 'table'
-  title: string
-  detailId?: string
-  artworkUrl?: string | null
-  artists: ReactNode
-  year?: string
-  status: ReactNode
-  genres: ReactNode
-  play: ReactNode
-  actions: ReactNode
-}) {
-  const kind = 'album'
-  const name = detailId ? (
-    <DetailLink
-      kind={kind}
-      id={detailId}
-      title={title}
-      className={view === 'table' ? 'ds-cell-title' : undefined}
-    >
-      {title}
-    </DetailLink>
-  ) : (
-    <span className={view === 'table' ? 'ds-cell-title' : undefined}>
-      {title}
-    </span>
-  )
-  if (view === 'table')
-    return (
-      <TableRow>
-        <TableCell>
-          <span className="ds-cell-id">
-            <MediaThumb kind={kind} src={artworkUrl} />
-            {name}
-            {play}
-          </span>
-        </TableCell>
-        <TableCell>{artists}</TableCell>
-        <TableCell align="end">{year}</TableCell>
-        <TableCell>{status}</TableCell>
-        <TableCell>{genres}</TableCell>
-        <TableCell>{actions}</TableCell>
-      </TableRow>
-    )
-  return (
-    <Card
-      art={
-        <MediaArt kind={kind} src={artworkUrl} overlay={play}>
-          {detailId
-            ? (image) => (
-                <DetailLink
-                  kind={kind}
-                  id={detailId}
-                  className="browse-art-link"
-                  tabIndex={-1}
-                  aria-hidden="true"
-                >
-                  {image}
-                </DetailLink>
-              )
-            : undefined}
-        </MediaArt>
-      }
-      title={<CardTitle>{name}</CardTitle>}
-      by={artists}
-      meta={<span>{year}</span>}
-      tags={
-        <>
-          {status}
-          {genres}
-          {actions}
-        </>
-      }
-    />
-  )
-}
-
 function similarItemTitle(item: TidalSimilarItem) {
   return item.track?.title ?? item.library?.title ?? tidalSuggestionTitle(item)
 }
@@ -676,7 +578,6 @@ export function SimilarTrack({
   createPlaybackSource,
   detailId,
   addition,
-  libraryError,
   inLibrary,
   evidence = [],
   spotifySearch,
@@ -686,8 +587,6 @@ export function SimilarTrack({
   detailId: string | undefined
   /** Add to Library while the suggestion is outside the library. */
   addition?: LibraryAddition
-  /** Why the last Add to Library failed. */
-  libraryError?: ReactNode
   inLibrary: boolean
   /** The stored provider response the list came from, and how it plays. */
   evidence?: readonly DetailMenuItem[]
@@ -844,7 +743,6 @@ export function SimilarTrack({
         />
       )}
       {matchAction}
-      {libraryError}
       {choosing && detailId && (
         <DestinationDialog
           selection={{
@@ -987,19 +885,24 @@ export function SimilarTrack({
   )
 }
 
-export function SimilarRow(
-  props: {
-    itemId: string
-    item: TidalSimilarItem
-    awaitingSave?: boolean
-  } & (
-    | { kind: 'album'; view?: BrowseView }
-    | { kind: 'track'; options: SimilarTrackRowOptions }
-  ),
-) {
-  const { kind, itemId, item, awaitingSave = false } = props
-  const catalogId =
-    props.kind === 'track' ? props.options.row.detailId : similarItemId(item)
+/**
+ * Add to Library for a TIDAL suggestion outside the library. The mutation is
+ * keyed by the list and the suggestion, so its failure shows above the list
+ * (`SimilarAdditionFailures`) whichever layout is open.
+ */
+function useSimilarAddition({
+  kind,
+  itemId,
+  item,
+  catalogId,
+  awaitingSave,
+}: {
+  kind: TidalSimilarKind
+  itemId: string
+  item: TidalSimilarItem
+  catalogId: string | undefined
+  awaitingSave: boolean
+}) {
   const client = useQueryClient()
   const { apiBaseUrl } = useConfig()
   const announceAddition = useAnnounceLibraryAddition()
@@ -1013,14 +916,9 @@ export function SimilarRow(
     target,
     awaitingSave ? undefined : Boolean(item.track?.inLibrary || item.library),
   )
-  const mutationKey = ['add-similar', kind, itemId, item.tidalId]
-  // Switching layouts remounts the row while an addition can still be running.
-  const latestAdd = useMutationState({
-    filters: { mutationKey, exact: true },
-    select: ({ state }) => ({ status: state.status, error: state.error }),
-  }).at(-1)
   const add = useMutation({
-    mutationKey,
+    mutationKey: ['add-similar', kind, itemId, item.tidalId],
+    meta: { title },
     retry: false,
     mutationFn: () =>
       saveLibraryAddition(
@@ -1054,33 +952,103 @@ export function SimilarRow(
           feedback: receipt?.feedback,
           disabled: awaitingSave,
         }
-  const libraryError = latestAdd?.status === 'error' && (
-    <Notice tone="danger">
-      {errorMessage(latestAdd.error, `Could not add ${title} to the library.`)}
-    </Notice>
+  return { addition, detailId, inLibrary }
+}
+
+/**
+ * Why the latest Add to Library of each suggestion in the list failed, above
+ * the list; rows show the failure on their More button only.
+ */
+function SimilarAdditionFailures({
+  kind,
+  itemId,
+}: {
+  kind: TidalSimilarKind
+  itemId: string
+}) {
+  const additions = useMutationState({
+    filters: { mutationKey: ['add-similar', kind, itemId] },
+    select: (mutation) => ({
+      key: JSON.stringify(mutation.options.mutationKey),
+      title: mutation.options.meta?.title,
+      status: mutation.state.status,
+      error: mutation.state.error,
+    }),
+  })
+  // A retry is a new mutation: only each suggestion's latest one counts.
+  const latest = new Map(additions.map((addition) => [addition.key, addition]))
+  const failed = [...latest.values()].filter(
+    (addition) => addition.status === 'error',
   )
-  if (props.kind === 'track')
-    return (
-      <SimilarTrack
-        {...props.options}
-        seedId={itemId}
-        detailId={detailId}
-        addition={addition}
-        libraryError={libraryError}
-        inLibrary={inLibrary}
-      />
-    )
-  const view = props.view ?? 'list'
-  const place = inLibrary
-    ? 'library'
-    : item.state === 'library'
-      ? item.spotify
-        ? 'spotify'
-        : 'unsearched'
-      : item.state
+  return failed.map(({ key, title, error }) => (
+    <Notice key={key} tone="danger">
+      {errorMessage(
+        error,
+        typeof title === 'string'
+          ? `Could not add ${title} to the library.`
+          : 'Could not add to the library.',
+      )}
+    </Notice>
+  ))
+}
+
+/** A TIDAL track suggestion in the Tracks Browse views. */
+export function SimilarRow({
+  itemId,
+  item,
+  awaitingSave = false,
+  options,
+}: {
+  itemId: string
+  item: TidalSimilarItem
+  awaitingSave?: boolean
+  options: SimilarTrackRowOptions
+}) {
+  const { addition, detailId, inLibrary } = useSimilarAddition({
+    kind: 'track',
+    itemId,
+    item,
+    catalogId: options.row.detailId,
+    awaitingSave,
+  })
+  return (
+    <SimilarTrack
+      {...options}
+      seedId={itemId}
+      detailId={detailId}
+      addition={addition}
+      inLibrary={inLibrary}
+    />
+  )
+}
+
+/** Where an album suggestion plays, once an addition has saved it. */
+function albumPlace(item: TidalSimilarItem, inLibrary: boolean) {
+  if (inLibrary) return 'library'
+  if (item.state === 'library') return item.spotify ? 'spotify' : 'unsearched'
+  return item.state
+}
+
+/** The suggestion's place, opening the library match's evidence. */
+function SimilarAlbumStatus({
+  itemId,
+  item,
+  awaitingSave,
+}: {
+  itemId: string
+  item: TidalSimilarItem
+  awaitingSave: boolean
+}) {
+  const { inLibrary } = useSimilarAddition({
+    kind: 'album',
+    itemId,
+    item,
+    catalogId: similarItemId(item),
+    awaitingSave,
+  })
   const match = item.libraryMatch
-  const matchEvidence =
-    item.library && match ? (
+  if (item.library && match)
+    return (
       <DetailLink
         kind="album"
         id={item.library.id}
@@ -1089,82 +1057,89 @@ export function SimilarRow(
       >
         In library
       </DetailLink>
-    ) : null
+    )
+  return suggestionPlaceLabels[albumPlace(item, inLibrary)]
+}
+
+/**
+ * The album suggestion's play group. More holds Add to Library outside the
+ * library, and the album on Spotify or TIDAL.
+ */
+function SimilarAlbumPlay({
+  itemId,
+  item,
+  place,
+  awaitingSave,
+}: {
+  itemId: string
+  item: TidalSimilarItem
+  place: 'row' | 'tile'
+  awaitingSave: boolean
+}) {
+  const { addition, detailId, inLibrary } = useSimilarAddition({
+    kind: 'album',
+    itemId,
+    item,
+    catalogId: similarItemId(item),
+    awaitingSave,
+  })
+  const title = similarItemTitle(item)
+  const links: DetailMenuItem[] = inLibrary
+    ? []
+    : [
+        albumPlace(item, inLibrary) === 'spotify' && item.spotify
+          ? { label: 'Open on Spotify', href: item.spotify.url, external: true }
+          : { label: 'Open on TIDAL', href: item.url, external: true },
+      ]
   const more =
     addition || (inLibrary && detailId) ? (
       <ItemMore
         library="albums"
         item={{ id: detailId, title }}
         addition={addition}
+        extraItems={links}
       />
-    ) : undefined
-  const artworkUrl =
-    item.library?.artworkUrl ?? item.spotify?.artworkUrl ?? null
-  const genres = <SimilarGenres item={item} title={title} />
-  const play = suggestedAlbumPlay(
-    item,
-    title,
-    view === 'grid' ? 'tile' : 'row',
-    more,
-  )
-  const actions = (
-    <span className="ds-actions">
-      {!inLibrary &&
-        (place === 'spotify' && item.spotify ? (
-          <SuggestionLink
-            href={item.spotify.url}
-            service="Spotify"
-            itemTitle={title}
-          />
-        ) : (
-          <SuggestionLink href={item.url} service="TIDAL" itemTitle={title} />
-        ))}
-      {libraryError}
-    </span>
-  )
-  if (view === 'table' || view === 'grid')
-    return (
-      <SimilarAlbumSummary
-        view={view}
-        title={title}
-        detailId={detailId}
-        artworkUrl={artworkUrl}
-        artists={item.artists.join(', ')}
-        year={item.releaseDate?.slice(0, 4)}
-        status={matchEvidence ?? suggestionPlaceLabels[place]}
-        genres={genres}
-        play={play}
-        actions={actions}
-      />
+    ) : (
+      <RowMoreMenu title={title} items={links} />
     )
-  return (
-    <SuggestionRow
-      place={place}
-      thumb={<MediaThumb kind={kind} src={artworkUrl} size={40} />}
-      title={
-        detailId ? (
-          <RowTitle>
-            <DetailLink kind={kind} id={detailId} title={title}>
-              {title}
-            </DetailLink>
-          </RowTitle>
-        ) : (
-          <span className="ds-row-title" title={title}>
-            {title}
-          </span>
-        )
-      }
-      details={[
-        item.artists.join(', '),
-        item.releaseDate?.slice(0, 4),
-        detailId && !inLibrary ? 'Outside library' : null,
-      ]}
-      placeEvidence={matchEvidence}
-      badges={genres}
-      play={play}
-      actions={actions}
-    />
-  )
+  return suggestedAlbumPlay(item, title, place, more)
+}
+
+/** A TIDAL album suggestion as the Albums Browse views show it. */
+export function tidalAlbumEntry(
+  itemId: string,
+  item: TidalSimilarItem,
+  awaitingSave: boolean,
+): SimilarAlbumEntry {
+  const title = similarItemTitle(item)
+  return {
+    key: item.tidalId,
+    id: similarItemId(item),
+    title,
+    artworkUrl: item.library?.artworkUrl ?? item.spotify?.artworkUrl ?? null,
+    artists: item.artists,
+    releaseDate: item.releaseDate,
+    status: suggestionPlaceLabels[albumPlace(item, Boolean(item.library))],
+    statusNode: (
+      <SimilarAlbumStatus
+        itemId={itemId}
+        item={item}
+        awaitingSave={awaitingSave}
+      />
+    ),
+    tags: (max) =>
+      similarGenres(item).length ? (
+        <SimilarGenres item={item} title={title} limit={max} />
+      ) : null,
+    play: (place) => (
+      <SimilarAlbumPlay
+        itemId={itemId}
+        item={item}
+        place={place}
+        awaitingSave={awaitingSave}
+      />
+    ),
+  }
 }
 
 /** A state of the Similar tab, under the track's choice of source. */
@@ -1194,10 +1169,63 @@ function SimilarLoading() {
   )
 }
 
-export function similarCounts(items: readonly TidalSimilarItem[]) {
+function inLibraryAndOnSpotify(items: readonly TidalSimilarItem[]) {
   const count = (state: TidalSimilarItem['state']) =>
     items.filter((item) => item.state === state).length
-  return `${formatCount(items.length)} from TIDAL · ${formatCount(count('library'))} in library · ${formatCount(count('spotify'))} on Spotify`
+  return [
+    `${formatCount(count('library'))} in library`,
+    `${formatCount(count('spotify'))} on Spotify`,
+  ]
+}
+
+export function similarCounts(items: readonly TidalSimilarItem[]) {
+  return [
+    `${formatCount(items.length)} from TIDAL`,
+    ...inLibraryAndOnSpotify(items),
+  ].join(' · ')
+}
+
+/** The visible part of a list: "12 of 20 from TIDAL". */
+function countOf(visible: number, total: number, from: string) {
+  return `${visible < total ? `${formatCount(visible)} of ` : ''}${formatCount(total)} from ${from}`
+}
+
+type EvidenceLink = Pick<
+  ComponentProps<typeof DetailLink>,
+  'kind' | 'id' | 'tab' | 'view'
+>
+
+/**
+ * The count in the line above a Similar list. On a phone the line keeps to
+ * one row: the count alone, opening its evidence, with the rest of the line
+ * (counts by place, which ID was read) in its title.
+ */
+function SimilarCount({
+  count,
+  more,
+  link,
+  children,
+}: {
+  count: string
+  more: readonly string[]
+  link?: EvidenceLink
+  /** The whole count line, on wider screens. */
+  children: ReactNode
+}) {
+  const phone = usePhoneWidth()
+  if (!phone) return children
+  const title = [count, ...more].join(' · ')
+  return link ? (
+    <DetailLink {...link} title={title}>
+      {count}
+    </DetailLink>
+  ) : (
+    <span title={title}>{count}</span>
+  )
+}
+
+function sourceLabel(source: TidalSimilarSource) {
+  return source.kind === 'sonovault' ? 'TIDAL ID from Sonovault' : 'TIDAL match'
 }
 
 /**
@@ -1205,8 +1233,7 @@ export function similarCounts(items: readonly TidalSimilarItem[]) {
  * recorded it.
  */
 function SimilarSource({ source }: { source: TidalSimilarSource }) {
-  const label =
-    source.kind === 'sonovault' ? 'TIDAL ID from Sonovault' : 'TIDAL match'
+  const label = sourceLabel(source)
   return (
     <>
       {' · '}
@@ -1327,8 +1354,6 @@ export function SimilarBody({
   const { kind, matched, matchJob, job, lookupJob, readAt, source, items } =
     similar
   const noun = plural[kind]
-  const [density] = useNestedGridDensity('album')
-  const [view, changeView] = useNestedMediaView('similar-album', 'list')
   // A track's read also maps its similar tracks through Sonovault.
   const reading =
     kind === 'track' ? 'Reading from TIDAL and Sonovault' : 'Reading from TIDAL'
@@ -1463,19 +1488,6 @@ export function SimilarBody({
         </State>
       </SourceLine>
     )
-  const label = `Similar ${noun}`
-  const rows =
-    kind === 'album' &&
-    items.map((item) => (
-      <SimilarRow
-        key={item.tidalId}
-        kind="album"
-        itemId={similar.itemId}
-        item={item}
-        view={view}
-        awaitingSave={!readAt}
-      />
-    ))
   const sourceLink = source && <SimilarSource source={source} />
   const refresh = (
     <Button
@@ -1495,6 +1507,26 @@ export function SimilarBody({
       <RefreshCw className="ds-i" data-size="sm" aria-hidden />
     </Button>
   )
+  const end = (
+    <>
+      {choice}
+      {refresh}
+    </>
+  )
+  function count(visible: number) {
+    const text = countOf(visible, items.length, 'TIDAL')
+    const places = kind === 'album' ? inLibraryAndOnSpotify(items) : []
+    return (
+      <SimilarCount
+        count={text}
+        more={[...places, ...(source ? [sourceLabel(source)] : [])]}
+        link={source?.jobId ? { kind: 'job', id: source.jobId } : undefined}
+      >
+        {[text, ...places].join(' · ')}
+        {sourceLink}
+      </SimilarCount>
+    )
+  }
   return (
     <div>
       {job?.status === 'failed' && (!readAt || job.errorMessage) && (
@@ -1504,42 +1536,20 @@ export function SimilarBody({
             : 'TIDAL returned these tracks, but the library update failed. Read again to retry.'}
         </Notice>
       )}
-      {kind === 'album' && (
-        <FilterLine>
-          <BrowseViewSwitch detail view={view} onChange={changeView} />
-          <ToolbarCount>
-            {similarCounts(items)}
-            {sourceLink}
-          </ToolbarCount>
-          {choice}
-          {refresh}
-        </FilterLine>
-      )}
+      <SimilarAdditionFailures kind={kind} itemId={similar.itemId} />
       {kind === 'track' ? (
         <SimilarTrackBrowser
           items={items}
           readAt={readAt}
           seedId={similar.itemId}
-          count={(visible) => (
-            <>
-              {visible < items.length && `${formatCount(visible)} of `}
-              {`${formatCount(items.length)} from TIDAL`}
-              {sourceLink}
-            </>
-          )}
-          end={
-            <>
-              {choice}
-              {refresh}
-            </>
-          }
+          count={count}
+          end={end}
         >
           {(options) =>
             isLastfmSimilarItem(options.row.item) ||
             'playlistEntryKey' in options.row.item ? null : (
               <SimilarRow
                 key={options.row.item.tidalId}
-                kind="track"
                 itemId={similar.itemId}
                 item={options.row.item}
                 options={options}
@@ -1548,28 +1558,16 @@ export function SimilarBody({
             )
           }
         </SimilarTrackBrowser>
-      ) : view === 'grid' ? (
-        <CardGrid aria-label={label} min={gridCardMin(kind, density)}>
-          {rows}
-        </CardGrid>
-      ) : view === 'table' ? (
-        <Table aria-label={label}>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Title</TableHead>
-              <TableHead>Artists</TableHead>
-              <TableHead align="end">Year</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>Genres</TableHead>
-              <TableHead>Actions</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>{rows}</TableBody>
-        </Table>
       ) : (
-        <List compact aria-label={label}>
-          {rows}
-        </List>
+        <SimilarAlbumBrowser
+          storage="similar-album"
+          label="Similar albums"
+          entries={items.map((item) =>
+            tidalAlbumEntry(similar.itemId, item, !readAt),
+          )}
+          count={count}
+          end={end}
+        />
       )}
     </div>
   )
@@ -1801,13 +1799,19 @@ export function LastfmSimilarBody({
         items={items}
         readAt={readAt}
         seedId={similar.itemId}
-        count={(visible) => (
-          <>
-            {visible < items.length && `${formatCount(visible)} of `}
-            {`${formatCount(items.length)} from Last.fm`}
-            <LastfmResponseLink response={response} />
-          </>
-        )}
+        count={(visible) => {
+          const count = countOf(visible, items.length, 'Last.fm')
+          return (
+            <SimilarCount
+              count={count}
+              more={response ? ['Open the Last.fm response'] : []}
+              link={response ? lastfmResponse(response) : undefined}
+            >
+              {count}
+              <LastfmResponseLink response={response} />
+            </SimilarCount>
+          )
+        }}
         end={
           <>
             {choice}
@@ -2235,92 +2239,83 @@ function collectionAlbumPlayable(
   }
 }
 
-/** One album of the Lists source, in or outside the library. */
-export function ListSimilarRow({
+/** The play group of a Lists album, in or outside the library. */
+function ListSimilarPlay({
   item,
-  view = 'list',
+  place,
 }: {
   item: CollectionSimilarItem
-  view?: BrowseView
+  place: 'row' | 'tile'
 }) {
   const { id, title, inLibrary, spotifyId } = item
-  const place = inLibrary ? 'library' : spotifyId ? 'spotify' : 'none'
-  const playPlace = view === 'grid' ? 'tile' : 'row'
   const more = (
     <CatalogItemMore
       library="albums"
       kind="album"
       item={{ id, title, inLibrary }}
+      extraItems={
+        !inLibrary && spotifyId
+          ? [
+              {
+                label: 'Open on Spotify',
+                href: `https://open.spotify.com/album/${spotifyId}`,
+                external: true,
+              },
+            ]
+          : []
+      }
     />
   )
-  const play = inLibrary ? (
-    <AlbumReferencePlayButton
-      id={id}
-      title={title}
-      place={playPlace}
-      more={more}
-    />
-  ) : spotifyId ? (
-    <SpotifyPlayButton
-      item={collectionAlbumPlayable(item, spotifyId)}
-      place={playPlace}
-      more={more}
-    />
-  ) : (
-    <BrowseActions place={playPlace}>{more}</BrowseActions>
-  )
-  const actions = !inLibrary && spotifyId && (
-    <span className="ds-actions">
-      <SuggestionLink
-        href={`https://open.spotify.com/album/${spotifyId}`}
-        service="Spotify"
-        itemTitle={title}
-      />
-    </span>
-  )
-  const artists = item.artists.join(', ')
-  const year = item.releaseDate?.slice(0, 4)
-  const shared = <SharedLists item={item} title={title} />
-  if (view === 'table' || view === 'grid')
+  if (inLibrary)
     return (
-      <SimilarAlbumSummary
-        view={view}
+      <AlbumReferencePlayButton
+        id={id}
         title={title}
-        detailId={id}
-        artworkUrl={item.artworkUrl}
-        artists={artists}
-        year={year}
-        status={suggestionPlaceLabels[place]}
-        genres={shared}
-        play={play}
-        actions={actions}
+        place={place}
+        more={more}
       />
     )
-  return (
-    <SuggestionRow
-      place={place}
-      thumb={<MediaThumb kind="album" src={item.artworkUrl} size={40} />}
-      title={
-        <RowTitle>
-          <DetailLink kind="album" id={id} title={title}>
-            {title}
-          </DetailLink>
-        </RowTitle>
-      }
-      details={[artists, year, inLibrary ? null : 'Outside library']}
-      badges={shared}
-      play={play}
-      actions={actions}
-    />
-  )
+  if (spotifyId)
+    return (
+      <SpotifyPlayButton
+        item={collectionAlbumPlayable(item, spotifyId)}
+        place={place}
+        more={more}
+      />
+    )
+  return <BrowseActions place={place}>{more}</BrowseActions>
 }
 
-export function listSimilarCounts(items: readonly CollectionSimilarItem[]) {
+/** An album of the Lists source as the Albums Browse views show it. */
+export function listAlbumEntry(item: CollectionSimilarItem): SimilarAlbumEntry {
+  const { id, title, inLibrary, spotifyId } = item
+  return {
+    key: id,
+    id,
+    title,
+    artworkUrl: item.artworkUrl,
+    artists: item.artists,
+    releaseDate: item.releaseDate,
+    status:
+      suggestionPlaceLabels[
+        inLibrary ? 'library' : spotifyId ? 'spotify' : 'none'
+      ],
+    tags: () => null,
+    sharedLists: item.listCount,
+    shared: <SharedLists item={item} title={title} />,
+    play: (place) => <ListSimilarPlay item={item} place={place} />,
+  }
+}
+
+function listSimilarPlaces(items: readonly CollectionSimilarItem[]) {
   const library = items.filter((item) => item.inLibrary).length
   const spotify = items.filter(
     (item) => !item.inLibrary && item.spotifyId,
   ).length
-  return `${formatCount(items.length)} from lists · ${formatCount(library)} in library · ${formatCount(spotify)} on Spotify`
+  return [
+    `${formatCount(library)} in library`,
+    `${formatCount(spotify)} on Spotify`,
+  ]
 }
 
 /**
@@ -2357,8 +2352,6 @@ export function ListSimilarBody({
   choice: ReactNode
 }) {
   const { lists, computedAt, job, items } = similar
-  const [density] = useNestedGridDensity('album')
-  const [view, changeView] = useNestedMediaView('similar-album', 'list')
   const ranking = requesting || isActiveSimilarJob(job)
   function currentFeedback(): ButtonFeedback | undefined {
     if (requesting) return { phase: 'running', label: 'Ranking…' }
@@ -2435,59 +2428,46 @@ export function ListSimilarBody({
         </State>
       </SourceLine>
     )
-  const label = 'Similar albums'
-  const rows = items.map((item) => (
-    <ListSimilarRow key={item.id} item={item} view={view} />
-  ))
+  const listCounts = listSimilarPlaces(items)
   return (
     <div>
       {job?.status === 'failed' && job.errorMessage && (
         <Notice tone="danger">{job.errorMessage}</Notice>
       )}
-      <FilterLine>
-        <BrowseViewSwitch detail view={view} onChange={changeView} />
-        <ToolbarCount>{listSimilarCounts(items)}</ToolbarCount>
-        {choice}
-        <Button
-          size="xs"
-          variant="ghost"
-          icon
-          aria-label="Rank again"
-          title={
-            computedAt
-              ? `Rank again · ranked ${formatDate(computedAt)}`
-              : 'Rank again'
-          }
-          disabled={ranking}
-          feedback={feedback}
-          onClick={onRequest}
-        >
-          <RefreshCw className="ds-i" data-size="sm" aria-hidden />
-        </Button>
-      </FilterLine>
-      {view === 'grid' ? (
-        <CardGrid aria-label={label} min={gridCardMin('album', density)}>
-          {rows}
-        </CardGrid>
-      ) : view === 'table' ? (
-        <Table aria-label={label}>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Title</TableHead>
-              <TableHead>Artists</TableHead>
-              <TableHead align="end">Year</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>Shared lists</TableHead>
-              <TableHead>Actions</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>{rows}</TableBody>
-        </Table>
-      ) : (
-        <List compact aria-label={label}>
-          {rows}
-        </List>
-      )}
+      <SimilarAlbumBrowser
+        storage="similar-album-lists"
+        label="Similar albums"
+        entries={items.map(listAlbumEntry)}
+        count={(visible) => {
+          const count = countOf(visible, items.length, 'lists')
+          return (
+            <SimilarCount count={count} more={listCounts}>
+              {[count, ...listCounts].join(' · ')}
+            </SimilarCount>
+          )
+        }}
+        end={
+          <>
+            {choice}
+            <Button
+              size="xs"
+              variant="ghost"
+              icon
+              aria-label="Rank again"
+              title={
+                computedAt
+                  ? `Rank again · ranked ${formatDate(computedAt)}`
+                  : 'Rank again'
+              }
+              disabled={ranking}
+              feedback={feedback}
+              onClick={onRequest}
+            >
+              <RefreshCw className="ds-i" data-size="sm" aria-hidden />
+            </Button>
+          </>
+        }
+      />
     </div>
   )
 }

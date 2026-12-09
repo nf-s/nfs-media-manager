@@ -35,12 +35,7 @@ import {
   columnsWidth,
 } from '@repo/ui/components/ui/table'
 import { Card, CardTitle } from '@repo/ui/components/ds/card'
-import {
-  ListHead,
-  ListRow,
-  RowTitle,
-  RowValue,
-} from '@repo/ui/components/ds/list-row'
+import { ListHead, RowValue } from '@repo/ui/components/ds/list-row'
 import { EmptyValue, Pill, PillLabel, Pills } from '@repo/ui/components/ds/pill'
 import { BrowseActions } from '@repo/ui/components/ds/play'
 import { Skeleton, State } from '@repo/ui/components/ds/feedback'
@@ -137,6 +132,10 @@ import {
 } from '@/utils/browse-items'
 import { DetailInspector } from './detail-inspector'
 import { DetailLink } from './detail-link'
+import {
+  SubscriptionListRow,
+  SubscriptionTitleLink,
+} from './subscription-browse-views'
 import { useDetailInspector } from './detail-inspector-context'
 import { detailPageHref, sameDetail } from '@/utils/detail-inspector'
 import { fitDetailList } from '@/utils/detail-list-space'
@@ -653,14 +652,10 @@ function SubscriptionBrowse({
 
   function itemLink(item: SubscriptionItem, className?: string) {
     return (
-      <DetailLink
-        kind={itemKind}
-        id={item.id}
+      <SubscriptionTitleLink
+        item={{ kind: itemKind, id: item.id, title: item.title }}
         className={className}
-        title={item.title}
-      >
-        {item.title}
-      </DetailLink>
+      />
     )
   }
 
@@ -1159,30 +1154,29 @@ function SubscriptionBrowse({
             >
               {slots.map(({ item, index }) =>
                 item ? (
-                  <ListRow
+                  <SubscriptionListRow
                     key={item.id}
-                    data-item-index={index}
+                    index={index}
                     selected={item.id === selectedId}
                     playing={item.id === playingId}
-                    thumb={thumb(item)}
-                    title={<RowTitle>{itemLink(item)}</RowTitle>}
+                    item={{
+                      kind: itemKind,
+                      id: item.id,
+                      title: item.title,
+                      artworkUrl: subscriptionArtworkUrl(item),
+                      contain: item.type === 'spotify',
+                    }}
                     by={channelLink(item)}
-                    play={<span>{itemActions(item, 'row')}</span>}
+                    play={itemActions(item, 'row')}
                     tags={itemTags(item)}
-                    meta={
-                      <>
-                        <RowValue kind="date">{published(item)}</RowValue>
-                        <RowValue kind="num">
-                          {formatSubscriptionDuration(item)}
-                        </RowValue>
-                        {!mixes && (
-                          <RowValue kind="num">
-                            {item.type === 'youtube' && item.viewCount !== null
-                              ? formatCount(item.viewCount)
-                              : EMPTY_VALUE}
-                          </RowValue>
-                        )}
-                      </>
+                    published={published(item)}
+                    duration={formatSubscriptionDuration(item)}
+                    views={
+                      mixes
+                        ? undefined
+                        : item.type === 'youtube' && item.viewCount !== null
+                          ? formatCount(item.viewCount)
+                          : EMPTY_VALUE
                     }
                   />
                 ) : (

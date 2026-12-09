@@ -45,15 +45,9 @@ import {
   columnsWidth,
 } from '@repo/ui/components/ui/table'
 import { Card, CardTitle } from '@repo/ui/components/ds/card'
-import {
-  ListHead,
-  ListRow,
-  RowTitle,
-  RowValue,
-} from '@repo/ui/components/ds/list-row'
+import { ListHead, RowValue } from '@repo/ui/components/ds/list-row'
 import { EmptyValue, Pill, PillLabel, Pills } from '@repo/ui/components/ds/pill'
 import { Skeleton } from '@repo/ui/components/ds/feedback'
-import { Sparkline } from '@repo/ui/components/ds/trend-chart'
 import { formatCount, formatItemCount } from '@repo/ui/lib/format'
 import {
   BrowseFieldSchema,
@@ -135,7 +129,7 @@ import {
 } from '@/utils/media-grid'
 import { useGridDensity } from '@/hooks/useGridDensity'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
-import { DetailLink } from './detail-link'
+import { ArtistListRow, ArtistTitleLink } from './artist-browse-views'
 import { FilteredProviderLinks } from './service-icon-links'
 import { artistMergeAdapter } from './artist-merge-review'
 import { MergeBar, rowSelectionWidth } from './merge-bar'
@@ -511,16 +505,7 @@ export default function ArtistBrowser() {
   })
 
   function artistLink(item: ArtistSummary, className?: string) {
-    return (
-      <DetailLink
-        kind="artist"
-        id={item.id}
-        className={className}
-        title={item.name}
-      >
-        {item.name}
-      </DetailLink>
-    )
+    return <ArtistTitleLink artist={item} className={className} />
   }
 
   function artistTags(item: ArtistSummary, max = 2) {
@@ -940,44 +925,14 @@ export default function ArtistBrowser() {
             >
               {slots.map(({ item, index }) =>
                 item ? (
-                  <ListRow
+                  <ArtistListRow
                     key={item.id}
-                    data-item-index={index}
+                    index={index}
                     selected={item.id === selectedId}
-                    thumb={
-                      <ItemThumb
-                        kind="artist"
-                        src={item.artworkUrl}
-                        title={item.name}
-                        target={{ kind: 'artist', id: item.id }}
-                      />
-                    }
-                    title={<RowTitle>{artistLink(item)}</RowTitle>}
+                    artist={item}
                     by={country(item)}
-                    play={<span>{providerLinks(item, 'row')}</span>}
+                    play={providerLinks(item, 'row')}
                     tags={artistTags(item, 1)}
-                    meta={
-                      <>
-                        <RowValue kind="num">
-                          {formatCount(item.albumCount)}
-                        </RowValue>
-                        <RowValue kind="num">
-                          {item.scrobbleCount === undefined ? (
-                            <EmptyValue />
-                          ) : (
-                            formatCount(item.scrobbleCount)
-                          )}
-                        </RowValue>
-                        <RowValue kind="spark">
-                          {item.listeningMonths && (
-                            <Sparkline
-                              values={item.listeningMonths}
-                              label={`Scrobbles for ${item.name}, all time`}
-                            />
-                          )}
-                        </RowValue>
-                      </>
-                    }
                   />
                 ) : (
                   <RowSkeleton key={`slot-${index}`} ratio="round" />

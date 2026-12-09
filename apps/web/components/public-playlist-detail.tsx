@@ -560,7 +560,6 @@ function CatalogSnapshotTrack({
       detailId={library.savedId}
       inLibrary={!library.addition}
       addition={library.addition}
-      libraryError={library.error}
     />
   )
 }

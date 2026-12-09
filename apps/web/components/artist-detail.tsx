@@ -202,6 +202,13 @@ const topTrackColumns = [
   { key: 'scrobbles', label: 'Scrobbles', width: 90 },
 ]
 
+/** The Overview's latest mixes; the broadcast date takes no spare room. */
+const latestMixColumns = [
+  { key: 'title', label: 'Title', width: 260, fill: true },
+  { key: 'show', label: 'Show', width: 180 },
+  { key: 'broadcast', label: 'Broadcast', width: 120 },
+]
+
 function useOverviewList<Schema extends z.ZodTypeAny>(
   path: string,
   key: string,
@@ -308,6 +315,10 @@ function ArtistOverview({
     { size: '5', sortBy: 'publishedAt', direction: 'desc' },
     SubscriptionItemPageSchema,
     hasMixes,
+  )
+  const mixWidths = useTableWidths('artist-latest-mixes', latestMixColumns)
+  const mixLayout = mixWidths.layout(
+    latestMixColumns.map((column) => column.key),
   )
   const library = hasAlbums ? 'albums' : 'tracks'
   return (
@@ -507,12 +518,19 @@ function ArtistOverview({
           }
         >
           {mixes.data ? (
-            <Table aria-label="Latest mixes">
+            <Table aria-label="Latest mixes" {...mixLayout.table}>
+              {mixLayout.colgroup}
               <TableHeader>
                 <TableRow>
-                  <TableHead>Title</TableHead>
-                  <TableHead>Show</TableHead>
-                  <TableHead>Broadcast</TableHead>
+                  <TableHead resizer={mixWidths.resizer('title')}>
+                    Title
+                  </TableHead>
+                  <TableHead resizer={mixWidths.resizer('show')}>
+                    Show
+                  </TableHead>
+                  <TableHead resizer={mixWidths.resizer('broadcast')}>
+                    Broadcast
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>

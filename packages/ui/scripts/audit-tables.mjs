@@ -10,6 +10,10 @@
  *   raw-cell     a `<td>` with content instead of `TableCell` (an empty
  *                spacer cell for a virtual list is allowed)
  *   role-table   an element given `role="table"`, `"grid"` or `"treegrid"`
+ *   auto-layout  a table without set column widths: it neither spreads a
+ *                `fixedTableLayout` result (`{...layout.table}`, from
+ *                `useTableWidths` or `useTableColumns`) nor sets
+ *                `data-layout="fixed"` beside its own colgroup
  *
  * Findings that existed when the audit began are listed in
  * `table-baseline.json` and allowed; the audit fails on any others.
@@ -75,6 +79,14 @@ function attribute(tag, name) {
   return compactExcerpt(tag.slice(open), 60)
 }
 
+/** Whether a table's opening tag gives it set column widths. */
+function hasFixedLayout(tag) {
+  return (
+    /\{\s*\.\.\.\s*[\w.]+\.table\s*\}/.test(tag) ||
+    /\bdata-layout=(["'])fixed\1/.test(tag)
+  )
+}
+
 function importsSharedTable(source) {
   return [
     ...source.matchAll(
@@ -113,6 +125,15 @@ export function auditSource(file, source) {
         line,
         rule: 'raw-table',
         detail: problem,
+        excerpt: compactExcerpt(`<${match[1]} aria-label=${label}>`),
+      })
+    }
+    if (!hasFixedLayout(tag)) {
+      findings.push({
+        file,
+        line,
+        rule: 'auto-layout',
+        detail: 'no set column widths',
         excerpt: compactExcerpt(`<${match[1]} aria-label=${label}>`),
       })
     }
@@ -191,7 +212,7 @@ function main(argv) {
   )
   if (fresh.length) {
     console.error(
-      '\nTable audit failed. Every table uses the shared table in packages/ui/src/components/ui/table.tsx; the Jobs table is the reference.\n',
+      '\nTable audit failed. Every table uses the shared table in packages/ui/src/components/ui/table.tsx with set column widths (useTableWidths or useTableColumns, docs/secondary-tables.md); the Jobs table is the reference.\n',
     )
     for (const finding of fresh) {
       const detail = finding.detail ? ` (${finding.detail})` : ''

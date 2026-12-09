@@ -1,6 +1,6 @@
 'use client'
 
-import type { ReactNode } from 'react'
+import type { HTMLAttributes, ReactNode } from 'react'
 import { Card, CardTitle } from '@repo/ui/components/ds/card'
 import {
   ListHead,
@@ -109,6 +109,8 @@ export function TrackListRow({
   tags,
   selected,
   index,
+  action,
+  rowProps,
 }: TrackViewProps & {
   track: TrackIdentity & {
     durationSec: number | null
@@ -119,9 +121,14 @@ export function TrackListRow({
   tags: ReactNode
   selected?: boolean
   index?: number
+  /** A trailing action, such as a selection checkbox. */
+  action?: ReactNode
+  /** Attributes of the row itself, such as a keyboard highlight's id. */
+  rowProps?: Omit<HTMLAttributes<HTMLDivElement>, 'title'>
 }) {
   return (
     <ListRow
+      {...rowProps}
       data-item-index={index}
       selected={selected}
       thumb={trackThumb(track)}
@@ -147,6 +154,7 @@ export function TrackListRow({
           <RowValue kind="date">{formatDate(track.dateAdded)}</RowValue>
         </>
       }
+      action={action}
     />
   )
 }

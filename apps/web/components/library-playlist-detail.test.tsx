@@ -259,22 +259,35 @@ test('the header has the kind, the name, its facts and the Filter action', () =>
   }
 })
 
-test('the entries section links to Browse in each library for this playlist', () => {
+test('the entries section has the filter button with Show in Browse for this playlist', () => {
   for (const [library, title] of libraries) {
     const name = library === 'subscriptions' ? 'Subscriptions' : title
-    const heading = render(library).match(
+    const aside = render(library).match(
       new RegExp(
-        `<h3>${title}</h3><span class="ds-section-aside">(?:<button[^>]*>Select all matching</button>)?<a[^>]*href="([^"]+)"[^>]*>Show in ${name}</a>`,
+        `<h3>${title}</h3><span class="ds-section-aside">([\\s\\S]*?)</span>`,
       ),
+    )?.[1]
+    assert.ok(aside, `${title} aside`)
+    assert.match(
+      aside,
+      /<button[^>]*aria-label="Filter options" title="Filter options"[^>]*>/,
     )
-    assert.ok(heading?.[1], `Show in ${name}`)
-    const url = new URL(heading[1].replaceAll('&amp;', '&'), 'http://x')
+    const link = aside.match(
+      new RegExp(`role="menuitem"[^>]*href="([^"]+)"[^>]*>Show in ${name}</a>`),
+    )
+    assert.ok(link?.[1], `Show in ${name}`)
+    // Outside a Browse page there is nothing behind the drawer to filter.
+    assert.doesNotMatch(aside, /Add as filter/)
+    const url = new URL(link[1].replaceAll('&amp;', '&'), 'http://x')
     assert.equal(url.pathname, `/${library}`)
     assert.deepEqual(JSON.parse(url.searchParams.get('filters') ?? ''), [
       { field: 'libraryPlaylist', value: `pl-${library}`, mode: 'required' },
     ])
   }
-  assert.doesNotMatch(render('tracks', 0), />Show in Tracks<\/a>/)
+  assert.doesNotMatch(
+    render('tracks', 0),
+    />Show in Tracks<\/a>|aria-label="Filter options"/,
+  )
 })
 
 test('More has Rename and Delete playlist', () => {

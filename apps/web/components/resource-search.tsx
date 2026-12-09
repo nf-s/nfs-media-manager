@@ -162,11 +162,13 @@ function LibraryResults({
       (result) => (result.kind === 'track' ? [result.id] : []),
     ),
   )
+  // List rows as Browse draws them: compact on phones.
+  const phone = usePhoneWidth()
   if (!text) {
     if (!recent.length) return null
     return (
       <Section title="Recently opened" flush>
-        <List compact>
+        <List compact={phone}>
           {recent.map((result) => (
             <SearchResultRow
               key={searchResultKey(result)}
@@ -192,7 +194,7 @@ function LibraryResults({
         />
       )
     return (
-      <List compact aria-hidden="true">
+      <List compact={phone} aria-hidden="true">
         {Array.from({ length: 4 }, (_, index) => (
           <RowSkeleton key={index} />
         ))}
@@ -252,7 +254,7 @@ function LibraryResults({
           ) : undefined
         }
       >
-        <List compact>
+        <List compact={phone}>
           {results.map((result) => {
             const position = index++
             return (
@@ -494,7 +496,8 @@ export function ResourceSearch() {
     function onClick(event: MouseEvent) {
       if (!(event.target instanceof Element)) return
       const link = event.target.closest('a')
-      if (!link?.matches('.ds-row-title, .bi-thumb-link')) return
+      if (!link?.matches('.ds-row-title, .bi-thumb-link, .browse-thumb-link'))
+        return
       const row = link.closest<HTMLElement>('[data-search-result]')
       const result = shownResults.current.get(row?.dataset.searchResult ?? '')
       if (result) rememberOpened(result)

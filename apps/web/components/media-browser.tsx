@@ -75,14 +75,8 @@ import {
   TableSelectionPosition,
   columnsWidth,
 } from '@repo/ui/components/ui/table'
-import { Card, CardGrid, CardTitle } from '@repo/ui/components/ds/card'
-import {
-  List,
-  ListHead,
-  ListRow,
-  RowTitle,
-  RowValue,
-} from '@repo/ui/components/ds/list-row'
+import { CardGrid } from '@repo/ui/components/ds/card'
+import { List, ListHead, RowValue } from '@repo/ui/components/ds/list-row'
 import {
   EmptyValue,
   Pill,
@@ -159,7 +153,13 @@ import {
 } from '@/hooks/useVirtualTable'
 import AiSearch from './ai-search'
 import { aiSearchParams, mediaAiSearchTarget } from '@/utils/ai-search'
-import { MediaArt, MediaThumb } from './media-artwork'
+import {
+  MediaCard,
+  MediaListRow,
+  MediaTableTitle,
+  MediaThumbLink,
+  MediaTitleLink,
+} from './media-browse-views'
 import { AlbumInlinePlayButton, TilePlayControls } from './play-controls'
 import { FilteredProviderLinks } from './service-icon-links'
 import { mediaBrowseLinkCandidates } from '@/utils/media-browse-links'
@@ -181,7 +181,6 @@ import {
   BrowseSpacerRow,
   minColumnWidth,
 } from './browse-table'
-import { DetailLink } from './detail-link'
 import {
   listeningScrobblesField,
   parseListeningParams,
@@ -1542,31 +1541,13 @@ function MediaBrowse({
       !playback.snapshot.paused
     )
   }
-  function titleLink(item: MediaItem, className?: string) {
-    return (
-      <DetailLink
-        kind={mediaType}
-        id={item.id}
-        className={className}
-        title={item.title}
-      >
-        {item.title}
-      </DetailLink>
-    )
-  }
-  function thumbLink(item: MediaItem, size?: number) {
-    return (
-      <DetailLink
-        kind={mediaType}
-        id={item.id}
-        className="browse-thumb-link"
-        workspaceLabel={item.title}
-        tabIndex={-1}
-        aria-hidden="true"
-      >
-        <MediaThumb kind={mediaType} src={item.artworkUrl} size={size} />
-      </DetailLink>
-    )
+  function mediaIdentity(item: MediaItem) {
+    return {
+      kind: mediaType,
+      id: item.id,
+      title: item.title,
+      artworkUrl: item.artworkUrl,
+    }
   }
 
   /** The list's trailing values: rating, one number and one date. */
@@ -2078,8 +2059,11 @@ function MediaBrowse({
             }
             renderItem={(item: MediaItem) => (
               <span className="ds-cell-id">
-                {thumbLink(item)}
-                {titleLink(item, 'ds-cell-title')}
+                <MediaThumbLink item={mediaIdentity(item)} />
+                <MediaTitleLink
+                  item={mediaIdentity(item)}
+                  className="ds-cell-title"
+                />
                 <span className="ds-cell-sub">{creators(item)}</span>
               </span>
             )}
@@ -2165,34 +2149,14 @@ function MediaBrowse({
                           </div>
                         )
                       return (
-                        <Card
+                        <MediaCard
                           key={item.id}
-                          data-item-index={index}
-                          data-selected={item.id === selectedId}
+                          index={index}
+                          item={mediaIdentity(item)}
                           selected={item.id === selectedId}
                           playing={isPlaying(item)}
-                          art={
-                            <MediaArt
-                              kind={mediaType}
-                              src={item.artworkUrl}
-                              badge={needsId(item) ? 'Needs ID' : undefined}
-                              overlay={browseActions(item, index, 'tile')}
-                            >
-                              {(image) => (
-                                <DetailLink
-                                  kind={mediaType}
-                                  id={item.id}
-                                  className="browse-art-link"
-                                  workspaceLabel={item.title}
-                                  tabIndex={-1}
-                                  aria-hidden="true"
-                                >
-                                  {image}
-                                </DetailLink>
-                              )}
-                            </MediaArt>
-                          }
-                          title={<CardTitle>{titleLink(item)}</CardTitle>}
+                          badge={needsId(item) ? 'Needs ID' : undefined}
+                          play={browseActions(item, index, 'tile')}
                           by={creators(item) ?? <EmptyValue />}
                           meta={cardMeta(item)}
                           tags={
@@ -2249,14 +2213,12 @@ function MediaBrowse({
                     <div className="browse-slots" style={{ top: padTop }}>
                       {slots.map(({ item, index }) =>
                         item ? (
-                          <ListRow
+                          <MediaListRow
                             key={item.id}
-                            data-item-index={index}
-                            data-selected={item.id === selectedId}
+                            index={index}
+                            item={mediaIdentity(item)}
                             selected={item.id === selectedId}
                             playing={isPlaying(item)}
-                            thumb={thumbLink(item, 40)}
-                            title={<RowTitle>{titleLink(item)}</RowTitle>}
                             by={
                               <>
                                 {creators(item, true)}
@@ -2273,9 +2235,7 @@ function MediaBrowse({
                                 )}
                               </>
                             }
-                            play={
-                              <span>{browseActions(item, index, 'row')}</span>
-                            }
+                            play={browseActions(item, index, 'row')}
                             tags={
                               <BrowseTagBadges
                                 tags={item.tags.map((tag) => tag.name)}
@@ -2433,17 +2393,20 @@ function MediaBrowse({
                                 }
                                 stickyEdge={column === 0}
                               >
-                                <span className="ds-cell-id">
-                                  {thumbLink(item)}
-                                  {titleLink(item, 'ds-cell-title')}
-                                  {needsId(item) && (
-                                    <Pill tone="attention">Needs ID</Pill>
-                                  )}
-                                  {item.mediaType === 'album' && (
-                                    <AlbumRecordNote album={item} />
-                                  )}
-                                  {browseActions(item, index, 'row')}
-                                </span>
+                                <MediaTableTitle
+                                  item={mediaIdentity(item)}
+                                  notes={
+                                    <>
+                                      {needsId(item) && (
+                                        <Pill tone="attention">Needs ID</Pill>
+                                      )}
+                                      {item.mediaType === 'album' && (
+                                        <AlbumRecordNote album={item} />
+                                      )}
+                                    </>
+                                  }
+                                  play={browseActions(item, index, 'row')}
+                                />
                               </TableCell>
                             ) : (
                               <TableCell

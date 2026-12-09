@@ -24,6 +24,7 @@ import { InspectorEntryContext } from './detail-inspector-context'
 import { ConfigContext } from './providers'
 import { PlaybackViewContext } from './playback-provider'
 import { type BrowseView } from '@/utils/media-grid'
+import type { SimilarAlbumEntry } from './similar-album-browser'
 import { idlePlaybackState } from '@/utils/playback-engine'
 import { createSimilarTracksPlaybackSource } from '@/utils/playback-source'
 import { similarBrowseRows } from '@/utils/similar-track-browse'
@@ -33,6 +34,7 @@ import {
   orderedTrackBrowseFields,
 } from '@/utils/track-browse'
 let components: typeof import('./similar-items')
+let albumBrowser: typeof import('./similar-album-browser')
 
 require.extensions['.css'] = (module) => {
   module.exports = {}
@@ -40,6 +42,7 @@ require.extensions['.css'] = (module) => {
 
 before(async () => {
   components = await import('./similar-items')
+  albumBrowser = await import('./similar-album-browser')
 })
 
 const createdAt = '2026-01-01T00:00:00.000Z'
@@ -247,15 +250,30 @@ const body = (values: Partial<TidalSimilar> = {}, requestFailed = false) =>
     />,
   )
 
+/** Album suggestions in one of the Albums Browse views of a Similar list. */
+function albumViews(
+  entries: readonly SimilarAlbumEntry[],
+  view: BrowseView = 'list',
+) {
+  return (
+    <albumBrowser.SimilarAlbumBrowser
+      storage="similar-album"
+      label="Similar albums"
+      entries={entries}
+      count={() => null}
+      end={null}
+      defaultView={view}
+    />
+  )
+}
+
+const tidalEntries = (list: readonly TidalSimilar['items'][number][]) =>
+  list.map((item) => components.tidalAlbumEntry('example-item', item, false))
+
 const detailRow = (
   kind: TidalSimilar['kind'],
   item: TidalSimilar['items'][number],
-) =>
-  kind === 'album' ? (
-    <components.SimilarRow kind="album" itemId="example-item" item={item} />
-  ) : (
-    trackRow(item)
-  )
+) => (kind === 'album' ? albumViews(tidalEntries([item])) : trackRow(item))
 
 function trackRow(
   item: TidalSimilar['items'][number],
@@ -265,7 +283,6 @@ function trackRow(
   assert.ok(row)
   return (
     <components.SimilarRow
-      kind="track"
       itemId="example-track"
       item={item}
       options={{
@@ -324,18 +341,14 @@ test('a completed match request displays the actual match outcome', () => {
   )
 })
 
-test('tracks default to Table and offer the same three views as Browse', () => {
+test('albums start in Grid and tracks in Table, with the three views of Browse', () => {
   const albums = body()
   const tracks = body({ kind: 'track' })
-  for (const { html, views, selected } of [
-    { html: albums, views: ['Grid', 'Detail', 'Table'], selected: 'Detail' },
-    {
-      html: tracks,
-      views: ['Grid', 'List', 'Table'],
-      selected: 'Table',
-    },
+  for (const { html, selected } of [
+    { html: albums, selected: 'Grid' },
+    { html: tracks, selected: 'Table' },
   ]) {
-    for (const view of views) {
+    for (const view of ['Grid', 'List', 'Table']) {
       assert.match(
         html,
         new RegExp(
@@ -345,14 +358,15 @@ test('tracks default to Table and offer the same three views as Browse', () => {
     }
     for (const item of items) assert.ok(html.includes(item.title))
   }
-  assert.doesNotMatch(albums, /aria-label="List view"/)
-  assert.doesNotMatch(tracks, /aria-label="Detail view"/)
+  assert.doesNotMatch(albums + tracks, /aria-label="Detail view"/)
   assert.match(tracks, /<table\b/)
+  assert.equal(albums.match(/class="ds-card"/g)?.length, items.length)
 })
 
 test('each suggestion says where it plays and links where it opens', () => {
-  const html = body()
-  assert.match(html, /4 from TIDAL · 1 in library · 1 on Spotify/)
+  assert.match(body(), /4 from TIDAL · 1 in library · 1 on Spotify/)
+  assert.match(body(), /Read again from TIDAL · updated 2026-01-01/)
+  const html = render(albumViews(tidalEntries(items)))
   assert.match(html, /Example artist · 2023 · In library</)
   assert.match(html, /Example artist · 2023 · On Spotify</)
   assert.match(html, /Example artist · 2023 · Not on Spotify</)
@@ -371,22 +385,15 @@ test('each suggestion says where it plays and links where it opens', () => {
   assert.match(html, /aria-label="Play Spotify album/)
   assert.doesNotMatch(html, /aria-label="Play Missing album/)
   assert.doesNotMatch(html, /aria-label="Play Unsearched album/)
-  assert.match(html, /Read again from TIDAL · updated 2026-01-01/)
   // A suggestion that cannot be played holds More alone in the play slot.
   assert.match(
     html,
-    /Example artist · 2023 · Not on Spotify<\/span><\/div><span class="ds-play" data-place="row"><button [^>]*aria-label="More actions for Missing album"/,
+    /<span class="ds-play" data-place="row"><button [^>]*aria-label="More actions for Missing album"/,
   )
 })
 
 test('external albums offer Add to Library and Add to playlist in More', () => {
-  const html = render(
-    items.map((item) => (
-      <React.Fragment key={item.tidalId}>
-        {detailRow('album', item)}
-      </React.Fragment>
-    )),
-  )
+  const html = render(albumViews(tidalEntries(items)))
   const outside = items.filter((item) => !item.library)
   assert.equal(html.match(/lucide-book-plus/g)?.length, outside.length)
   assert.equal(
@@ -1361,7 +1368,7 @@ test('an album starts on TIDAL when matched there, otherwise on its lists', () =
 test('a Lists row counts its shared lists and opens their evidence', () => {
   const item = listSimilar().items[0]
   assert.ok(item)
-  const row = render(<components.ListSimilarRow item={item} />)
+  const row = render(albumViews([components.listAlbumEntry(item)]))
   assert.match(row, /Example artist · 2021 · In library</)
   assert.match(row, />3 shared lists</)
   assert.match(row, /aria-label="Sources for Owned album"/)
@@ -1392,15 +1399,9 @@ test('a Lists row with more shared lists than kept counts them all', () => {
   const first = listSimilar().items[0]
   assert.ok(first)
   const item = { ...first, listCount: 1203 }
-  const row = render(<components.ListSimilarRow item={item} />)
+  const row = render(albumViews([components.listAlbumEntry(item)]))
   assert.match(row, />1,203 shared lists</)
-  const table = render(
-    <table>
-      <tbody>
-        <components.ListSimilarRow item={item} view="table" />
-      </tbody>
-    </table>,
-  )
+  const table = render(albumViews([components.listAlbumEntry(item)], 'table'))
   assert.match(table, />1,203 shared lists</)
   const evidence = render(<components.SharedListsEvidence item={item} />)
   assert.equal(evidence.match(/<li>/g)?.length, 4)
@@ -1415,7 +1416,7 @@ test('the Lists source counts its albums and ranks again from the line above', (
   assert.match(html, /3 from lists · 1 in library · 1 on Spotify/)
   assert.match(html, /aria-label="Rank again"/)
   assert.match(html, /title="Rank again · ranked 2026-01-01"/)
-  for (const view of ['Grid', 'Detail', 'Table'])
+  for (const view of ['Grid', 'List', 'Table'])
     assert.match(html, new RegExp(`aria-label="${view} view"`))
 })
 
@@ -1443,8 +1444,8 @@ test('an unranked album shows the ranking, and a failed one offers Rank again', 
 test('an album outside the library says so and offers Add to Library in More', () => {
   const [, shadow, unplayable] = listSimilar().items
   assert.ok(shadow && unplayable)
-  const html = render(<components.ListSimilarRow item={shadow} />)
-  assert.match(html, /Example artist · 2021 · Outside library · On Spotify</)
+  const html = render(albumViews([components.listAlbumEntry(shadow)]))
+  assert.match(html, /Example artist · 2021 · On Spotify</)
   assert.match(html, /href="[^"]*example-shadow[^"]*"[^>]*>Shadow album</)
   assert.match(html, /aria-label="More actions for Shadow album"/)
   assert.match(html, /role="menuitem"[^>]*>.*Add to Library</)
@@ -1454,18 +1455,12 @@ test('an album outside the library says so and offers Add to Library in More', (
     /href="https:\/\/open.spotify.com\/album\/0000000000000000000021"/,
   )
   assert.match(html, /aria-label="Play Shadow album/)
-  const none = render(<components.ListSimilarRow item={unplayable} />)
-  assert.match(none, /Outside library · Not on Spotify</)
+  const none = render(albumViews([components.listAlbumEntry(unplayable)]))
+  assert.match(none, /Example artist · 2021 · Not on Spotify</)
   assert.match(none, /aria-label="More actions for Unplayable album"/)
   assert.match(none, /role="menuitem"[^>]*>.*Add to Library</)
   assert.doesNotMatch(none, /aria-label="Play Unplayable album/)
-  const table = render(
-    <table>
-      <tbody>
-        <components.ListSimilarRow item={shadow} view="table" />
-      </tbody>
-    </table>,
-  )
+  const table = render(albumViews([components.listAlbumEntry(shadow)], 'table'))
   assert.match(table, />3 shared lists</)
   assert.match(table, />On Spotify</)
 })
@@ -1652,4 +1647,82 @@ test('Explore rows show their evidence pills in List and Grid', () => {
     assert.match(html, /aria-label="Evidence for Listed song"/)
     assert.match(html, />TIDAL 4</)
   }
+})
+
+test('album Similar uses the Albums Browse card, row and table for both sources', () => {
+  for (const entries of [
+    tidalEntries(items),
+    listSimilar().items.map(components.listAlbumEntry),
+  ]) {
+    const grid = render(albumViews(entries, 'grid'))
+    assert.equal(grid.match(/class="ds-card"/g)?.length, entries.length)
+    assert.match(grid, /grid-template-columns:repeat\(\d+, minmax\(0, 1fr\)\)/)
+    const list = render(albumViews(entries, 'list'))
+    assert.equal(list.match(/class="ds-row"/g)?.length, entries.length)
+    const table = render(albumViews(entries, 'table'))
+    assert.match(table, /<table class="ds-table" data-layout="fixed"/)
+    assert.match(
+      table,
+      /<col style="width:min\(280px, var\(--ds-col-max, 280px\)\)"\/>/,
+    )
+    assert.match(table, /class="ds-cell-id"/)
+    for (const entry of entries) assert.ok(table.includes(`>${entry.title}<`))
+    // The list scrolls in its own region, as a Browse list inside a detail.
+    assert.match(
+      table,
+      /class="ds-table-wrap table-scroll browse-scroll bi-scroll dtl-browse-entries"/,
+    )
+  }
+  const lists = render(
+    albumViews(listSimilar().items.map(components.listAlbumEntry), 'table'),
+  )
+  assert.match(lists, />Shared lists</)
+  assert.doesNotMatch(lists, />Genres</)
+})
+
+test('a failed album addition shows above the list, not in its row', async () => {
+  const client = new QueryClient()
+  await client
+    .getMutationCache()
+    .build(client, {
+      mutationKey: ['add-similar', 'album', 'example-album', '100003'],
+      meta: { title: 'Missing album' },
+      mutationFn: () => Promise.reject(new Error('Example add failure.')),
+    })
+    .execute(undefined)
+    .catch(() => undefined)
+  const html = render(
+    <components.SimilarBody
+      similar={similar()}
+      requesting={false}
+      onRequest={() => assert.fail('Rendering must not request')}
+    />,
+    client,
+  )
+  const notice = html.indexOf('Example add failure.')
+  assert.ok(notice >= 0)
+  assert.ok(notice < html.indexOf('aria-label="Similar albums"'))
+  assert.equal(html.match(/Example add failure\./g)?.length, 1)
+})
+
+test('the track Grid uses the Browse virtual grid', () => {
+  const client = new QueryClient()
+  client.setQueryData(
+    ['tracks', 'tidal-similar', 'example-track'],
+    similar({ kind: 'track', itemId: 'example-track' }),
+  )
+  const active: DetailEntry = {
+    kind: 'track',
+    id: 'example-track',
+    view: `tab=similar&${components.SIMILAR_SOURCE_PARAM}=tidal&view=grid`,
+  }
+  const html = render(
+    <InspectorEntryContext.Provider value={{ active, replaceView: () => {} }}>
+      <components.SimilarItems kind="track" id="example-track" />
+    </InspectorEntryContext.Provider>,
+    client,
+  )
+  assert.match(html, /<div class="bi-virtual" style="height:\d+(?:\.\d+)?px">/)
+  assert.match(html, /class="ds-grid bi-window"/)
+  assert.equal(html.match(/class="ds-card"/g)?.length, items.length)
 })

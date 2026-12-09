@@ -56,6 +56,7 @@ import { RatingsCalculation, nativeScore } from './ratings-explorer-calculation'
 import { normalizationLabels } from './ratings-explorer-scoring'
 import { ReadButton } from './read-button'
 import { ResultButton, useResultAction } from './result-feedback'
+import { useTableWidths } from './secondary-table'
 
 type Pair = { x: string; y: string }
 type RankingSort = (
@@ -94,19 +95,29 @@ function EvidenceTable({
   }[]
   onOpen: OpenItem
 }) {
+  const tableColumns = [
+    { key: 'title', label: heading(library), width: 220, fill: true },
+    ...columns.map((label, i) => ({ key: `value-${i}`, label, width: 100 })),
+    { key: 'score', label: 'Score', width: 80 },
+  ]
+  const widths = useTableWidths('ratings-evidence', tableColumns)
+  const layout = widths.layout(tableColumns.map((column) => column.key))
   return (
     <Section title={title} aside={aside}>
       {note && <p className="ds-help">{note}</p>}
-      <Table aria-label={title}>
+      <Table aria-label={title} {...layout.table}>
+        {layout.colgroup}
         <TableHeader>
           <TableRow>
-            <TableHead>{heading(library)}</TableHead>
-            {columns.map((c, i) => (
-              <TableHead key={i} align="end">
-                {c}
+            {tableColumns.map((column) => (
+              <TableHead
+                key={column.key}
+                align={column.key === 'title' ? undefined : 'end'}
+                resizer={widths.resizer(column.key)}
+              >
+                {column.label}
               </TableHead>
             ))}
-            <TableHead align="end">Score</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -195,6 +206,15 @@ const agreementLists: {
   },
 ]
 
+/** Runs and Strays draw bars, so they take the wider columns. */
+const biasColumns = [
+  { key: 'source', label: 'Source', width: 140, fill: true },
+  { key: 'runs', label: 'Runs', width: 160 },
+  { key: 'strays', label: 'Strays', width: 160 },
+  { key: 'furthest', label: 'Furthest', width: 90, end: true },
+  { key: 'items', label: 'Items', width: 80, end: true },
+]
+
 function Agreement({
   page,
   library,
@@ -216,6 +236,8 @@ function Agreement({
   )
   const maxStray = Math.max(5, ...page.bias.map((source) => source.strays ?? 0))
   const personal = page.sources.some((source) => source.group === 'personal')
+  const biasWidths = useTableWidths('ratings-source-bias', biasColumns)
+  const biasLayout = biasWidths.layout(biasColumns.map((column) => column.key))
   return (
     <>
       <div className="ds-rating-chart-grid">
@@ -243,14 +265,19 @@ function Agreement({
             adjustment. Furthest: how often it is the rating furthest from the
             rest.
           </p>
-          <Table aria-label="Source bias">
+          <Table aria-label="Source bias" {...biasLayout.table}>
+            {biasLayout.colgroup}
             <TableHeader>
               <TableRow>
-                <TableHead>Source</TableHead>
-                <TableHead>Runs</TableHead>
-                <TableHead>Strays</TableHead>
-                <TableHead align="end">Furthest</TableHead>
-                <TableHead align="end">Items</TableHead>
+                {biasColumns.map((column) => (
+                  <TableHead
+                    key={column.key}
+                    align={column.end ? 'end' : undefined}
+                    resizer={biasWidths.resizer(column.key)}
+                  >
+                    {column.label}
+                  </TableHead>
+                ))}
               </TableRow>
             </TableHeader>
             <TableBody>

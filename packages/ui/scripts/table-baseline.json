@@ -12,6 +12,9 @@
     },
     "apps/web/components/secondary-table.tsx": {
       "raw-cell: <td> <div className=\"virtual-browse-line virtual-browse-shimmer\"": 1
+    },
+    "packages/ui/src/components/ds/rating-charts.tsx": {
+      "auto-layout: <Table aria-label=Source agreement>": 1
     }
   }
 }

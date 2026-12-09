@@ -15,7 +15,14 @@ import { Input } from '@repo/ui/components/ui/input'
 import { TableBody, TableCell, TableRow } from '@repo/ui/components/ui/table'
 import { useConfig } from './providers'
 import { fetchApiData } from '@/utils/api'
-import { SecondaryTableScroll, SecondaryVirtualRows } from './secondary-table'
+import {
+  fixedTableLayout,
+  SecondaryTableScroll,
+  SecondaryVirtualRows,
+} from './secondary-table'
+
+/** One column of tag names, with no header to resize it from. */
+const matchLayout = fixedTableLayout(['name'], () => 260)
 
 /**
  * Finds one tag of a library by name: a search field and the matching tags
@@ -103,7 +110,9 @@ export function TagPicker({
               className="ds-table"
               aria-label={listLabel}
               aria-rowcount={matches.hasTotal ? matches.total : undefined}
+              {...matchLayout.table}
             >
+              {matchLayout.colgroup}
               <TableBody>
                 {matches.hasTotal && !matches.total && (
                   <TableRow>

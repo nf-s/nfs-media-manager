@@ -15,6 +15,7 @@ import { BrowseActions } from '@repo/ui/components/ds/play'
 import { ToolbarToggle } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatCount, formatUntil } from '@repo/ui/lib/format'
+import { usePhoneWidth } from '@/hooks/useGridDensity'
 import { allArtistsNamedHref, browseSearchHref } from '@/utils/browse-items'
 import { spotifyTrackSearchUrl } from '@/utils/track-links'
 import {
@@ -447,6 +448,8 @@ export function ProviderSearchSection({
   onRetry: () => Promise<unknown>
 }) {
   const { provider, short, response, busy, failed, expanded, rows } = view
+  // List rows as Browse draws them: compact on phones.
+  const phone = usePhoneWidth()
   const total = response?.status === 'ok' ? response.results.length : 0
   let body = null
   if (failed)
@@ -460,7 +463,7 @@ export function ProviderSearchSection({
     )
   else if (!short && !response)
     body = (
-      <List compact aria-hidden="true">
+      <List compact={phone} aria-hidden="true">
         {Array.from({ length: 3 }, (_, index) => (
           <RowSkeleton key={index} />
         ))}
@@ -476,7 +479,7 @@ export function ProviderSearchSection({
     )
   else if (rows.length)
     body = (
-      <List compact>
+      <List compact={phone}>
         {rows.map((result, index) => {
           const position = firstIndex + index
           return (

@@ -56,6 +56,7 @@ import {
   libraryItemsTitle,
   libraryPlaylistEntriesKey,
   libraryPlaylistFacts,
+  libraryPlaylistFilter,
   libraryPlaylistFilterHref,
   libraryPlaylistNouns,
   libraryPlaylistOptions,
@@ -68,6 +69,7 @@ import {
   subscriptionArtworkUrl,
   subscriptionLibraryPages,
 } from '@/utils/subscriptions'
+import { BrowseFilterMenu } from './browse-filter-menu'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailArt } from './detail-frame'
 import { useDetailInspector } from './detail-inspector-context'
@@ -468,16 +470,13 @@ function LibraryPlaylistEntries({ playlist }: { playlist: Playlist }) {
       title={itemsTitle}
       aside={
         playlist.entryCount ? (
-          <>
-            <Button asChild size="xs" variant="link">
-              <Link
-                href={libraryPlaylistFilterHref(playlist.library, playlist.id)}
-                prefetch={false}
-              >
-                {`Show in ${browseTitle}`}
-              </Link>
-            </Button>
-          </>
+          <BrowseFilterMenu
+            show={{
+              label: `Show in ${browseTitle}`,
+              href: libraryPlaylistFilterHref(playlist.library, playlist.id),
+            }}
+            filter={libraryPlaylistFilter(playlist.id)}
+          />
         ) : undefined
       }
       flush

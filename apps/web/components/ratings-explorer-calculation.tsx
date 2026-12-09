@@ -25,6 +25,7 @@ import { EMPTY_VALUE, formatCount } from '@repo/ui/lib/format'
 import { DetailLink } from './detail-link'
 import { useDetailInspector } from './detail-inspector-context'
 import { MediaInspector } from './media-inspector'
+import { useTableWidths } from './secondary-table'
 import {
   combinationLabels,
   normalizationLabels,
@@ -89,6 +90,18 @@ function combinedProof(row: RatingsRankingRow) {
   const observed = number(row.observedWeight)
   return `(${number(row.core)} × ${observed} + ${number(row.missingSum)}) ÷ (${observed} + ${number(row.missingWeight)}) ≈ ${displayedScore(row.score)}`
 }
+
+/** The rating inputs; the source column takes the room that is left. */
+const inputColumns = [
+  { key: 'source', label: 'Source', width: 140, fill: true },
+  { key: 'native', label: 'Native rating', width: 110 },
+  { key: 'votes', label: 'Votes', width: 90 },
+  { key: 'adjusted', label: 'Adjusted', width: 140 },
+  { key: 'weight', label: 'Weight', width: 80 },
+  { key: 'eligibility', label: 'Eligibility', width: 130 },
+  { key: 'average', label: 'Source average', width: 100 },
+  { key: 'baseline', label: 'Baseline weight', width: 100 },
+]
 
 export function RatingsCalculation({
   row,
@@ -160,6 +173,10 @@ export function RatingsCalculation({
       : [],
   )
   const shortfall = Math.max(0, settings.minSources - row.counted)
+  const inputWidths = useTableWidths('ratings-calculation-inputs', inputColumns)
+  const inputLayout = inputWidths.layout(
+    inputColumns.map((column) => column.key),
+  )
   if (viewingSource) return null
   return (
     <>
@@ -288,20 +305,17 @@ export function RatingsCalculation({
             title="Rating inputs"
             note={normalizationHelp[settings.normalization]}
           >
-            <Table aria-label="Rating inputs">
+            <Table aria-label="Rating inputs" {...inputLayout.table}>
+              {inputLayout.colgroup}
               <TableHeader>
                 <TableRow>
-                  {[
-                    'Source',
-                    'Native rating',
-                    'Votes',
-                    'Adjusted',
-                    'Weight',
-                    'Eligibility',
-                    'Source average',
-                    'Baseline weight',
-                  ].map((text) => (
-                    <TableHead key={text}>{text}</TableHead>
+                  {inputColumns.map((column) => (
+                    <TableHead
+                      key={column.key}
+                      resizer={inputWidths.resizer(column.key)}
+                    >
+                      {column.label}
+                    </TableHead>
                   ))}
                 </TableRow>
               </TableHeader>

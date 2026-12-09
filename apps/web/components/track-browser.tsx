@@ -43,7 +43,6 @@ import {
 import Link from 'next/link'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@repo/ui/components/ui/button'
-import { CardGrid } from '@repo/ui/components/ds/card'
 import {
   TableBody,
   TableCell,
@@ -220,6 +219,7 @@ import {
 } from '@/utils/similar-track-browse'
 import {
   defaultBrowseView,
+  fewestGridColumns,
   gridCardMin,
   parseBrowseView,
   preserveGridScroll,
@@ -899,6 +899,8 @@ function TrackBrowse({
   const grid = itemGridGeometry({
     width: viewport.width,
     min: gridCardMin('track', density),
+    // Inside a detail, compact keeps three columns, as album lists do.
+    minColumns: recommendations ? fewestGridColumns(density) : undefined,
     tags: !compactCards,
   })
   const rowHeight =
@@ -1918,7 +1920,7 @@ function TrackBrowse({
             )}
           >
             <TableScroll
-              className={`${recommendations ? '' : 'browse-scroll '}bi-scroll${fitResults ? ` ${embeddedScrollClass}` : ''}`}
+              className={`browse-scroll bi-scroll${fitResults ? ` ${embeddedScrollClass}` : ''}`}
               data-view={view}
               data-inspector-scroll={
                 fitResults || (recommendations && view === 'table')
@@ -1926,8 +1928,8 @@ function TrackBrowse({
                   : undefined
               }
               ref={scroller}
-              role={recommendations ? undefined : 'region'}
-              aria-label={recommendations ? undefined : `${collection} ${view}`}
+              role="region"
+              aria-label={`${recommendations?.playlist ? 'Playlist tracks' : recommendations ? 'Similar tracks' : collection} ${view}`}
               onScroll={
                 recommendations
                   ? undefined
@@ -1939,9 +1941,17 @@ function TrackBrowse({
               }
             >
               {view === 'grid' && similarEntries ? (
-                <CardGrid min={gridCardMin('track', density)}>
+                <VirtualCards
+                  height={
+                    Math.ceil(similarEntries.length / grid.columns) *
+                    grid.rowHeight
+                  }
+                  padTop={0}
+                  columns={grid.columns}
+                  cardHeight={grid.cardHeight}
+                >
                   {similarEntries}
-                </CardGrid>
+                </VirtualCards>
               ) : view === 'grid' ? (
                 <VirtualCards
                   height={query.height}
@@ -1985,14 +1995,14 @@ function TrackBrowse({
                   ))}
                 </VirtualCards>
               ) : view === 'list' && similarEntries ? (
-                <>
-                  {!mobile && (
-                    <div className="bi-listhead">
-                      <TrackListHead />
-                    </div>
-                  )}
-                  <List compact={mobile}>{similarEntries}</List>
-                </>
+                <VirtualRows
+                  height={similarEntries.length * listRowHeight}
+                  padTop={0}
+                  compact={mobile}
+                  head={<TrackListHead />}
+                >
+                  {similarEntries}
+                </VirtualRows>
               ) : view === 'list' ? (
                 <VirtualRows
                   height={query.height}

@@ -17,7 +17,7 @@ import {
   ResourceSearchResultSchema,
   type ResourceSearchResponse,
 } from '@repo/schemas/resource-search'
-import { formatUntil } from '@repo/ui/lib/format'
+import { EMPTY_VALUE, formatUntil } from '@repo/ui/lib/format'
 import {
   playableSearchProviders,
   providerSearchView,
@@ -29,6 +29,15 @@ import type {
 } from './resource-search'
 import { ConfigContext } from './providers'
 
+type Views = typeof import('./resource-search-row') &
+  typeof import('./track-browse-views') &
+  typeof import('./media-browse-views') &
+  typeof import('./artist-browse-views') &
+  typeof import('./creator-links') &
+  typeof import('./track-browse-cells') &
+  typeof import('./item-more') &
+  typeof import('./play-controls')
+
 require.extensions['.css'] = (module) => {
   module.exports = {}
 }
@@ -39,10 +48,21 @@ const network = mock.method(globalThis, 'fetch', async () => {
 
 let ResourceSearch: typeof ResourceSearchComponent
 let SearchResults: typeof SearchResultsComponent
+let views: Views
 before(async () => {
   const page = await import('./resource-search')
   ResourceSearch = page.ResourceSearch
   SearchResults = page.SearchResults
+  views = {
+    ...(await import('./resource-search-row')),
+    ...(await import('./track-browse-views')),
+    ...(await import('./media-browse-views')),
+    ...(await import('./artist-browse-views')),
+    ...(await import('./creator-links')),
+    ...(await import('./track-browse-cells')),
+    ...(await import('./item-more')),
+    ...(await import('./play-controls')),
+  }
 })
 
 const base = {
@@ -191,6 +211,12 @@ function results(
   )
 }
 
+/** Each row's second line as text, without its links. */
+const byLines = (html: string) =>
+  [...html.matchAll(/class="ds-row-by">([\s\S]*?)<\/span><\/div>/g)].map(
+    (match) => (match[1] ?? '').replace(/<!-- -->|<[^>]+>/g, ''),
+  )
+
 const headings = (html: string) =>
   [...html.matchAll(/<h3>([^<]+)<\/h3><span class="ds-muted">([^<]+)</g)].map(
     (match) => `${match[1]} ${match[2]}`,
@@ -241,9 +267,13 @@ test('an outside row is labelled and its More offers Add to Library and Add to p
       html,
     )?.[0]
   assert.ok(outside)
+  assert.deepEqual(byLines(outside), [
+    'Outside library · Matched “Papierhafen” · Odile Varga · 2016',
+  ])
+  // The artist opens as it does in Albums Browse.
   assert.match(
     outside,
-    /class="ds-row-by">Outside library · Matched “Papierhafen” · Odile Varga · 2016</,
+    /<a[^>]*href="\/artists\/artist-1"[^>]*>Odile Varga<\/a>/,
   )
   assert.match(outside, /aria-label="More actions for Paper Harbour"/)
   assert.match(outside, /role="menuitem"[^>]*>.*Add to Library</)
@@ -302,10 +332,9 @@ test('once added, an outside row loses Outside library and Add, and gains More',
     '',
     client,
   )
-  assert.match(
-    html,
-    /class="ds-row-by">Matched “Papierhafen” · Odile Varga · 2016</,
-  )
+  assert.deepEqual(byLines(html), [
+    'Matched “Papierhafen” · Odile Varga · 2016',
+  ])
   assert.doesNotMatch(html, /Add to Library/)
   assert.match(html, /More actions for Paper Harbour/)
 })
@@ -333,11 +362,200 @@ test('each kind has the controls of its own list', () => {
   assert.match(row('track:track-1'), /Select row 1, Paper Boats/)
 })
 
+/* Each kind is drawn with the list row of its Browse page. */
+
+test('results are 48px Browse list rows, not compact ones', () => {
+  const html = results()
+  assert.match(html, /<div class="ds-list"><div class="ds-row"/)
+  assert.doesNotMatch(html, /data-compact/)
+})
+
+test('a track result is the Tracks Browse list row', () => {
+  const {
+    SearchResultRow,
+    TrackListRow,
+    TrackArtistLinks,
+    TrackBrowseAlbum,
+    LibraryTrackPlayButton,
+    ItemMore,
+    searchTrackSource,
+  } = views
+  const rowProps = { id: 'row-0', 'data-search-result': 'track:track-1' }
+  const browse = wrap(
+    <TrackListRow
+      rowProps={rowProps}
+      selected={false}
+      track={{
+        id: 'track-1',
+        title: 'Paper Boats',
+        artworkUrl: null,
+        durationSec: null,
+      }}
+      titleActions={null}
+      by={
+        <>
+          <TrackArtistLinks track={track} />
+          <>
+            {' '}
+            · <TrackBrowseAlbum track={track} />
+          </>
+        </>
+      }
+      play={
+        <LibraryTrackPlayButton
+          track={searchTrackSource(track)}
+          more={
+            <ItemMore
+              library="tracks"
+              item={{ id: 'track-1', title: 'Paper Boats' }}
+            />
+          }
+        />
+      }
+      tags={null}
+    />,
+  )
+  assert.equal(wrap(<SearchResultRow result={track} id="row-0" />), browse)
+  // Values the search does not carry show as the Browse empty value.
+  const empty = `<span class="ds-w-num">${EMPTY_VALUE}</span>`
+  assert.ok(
+    browse.includes(
+      `<div class="ds-row-meta">${empty}${empty}<span class="ds-w-date">${EMPTY_VALUE}</span></div>`,
+    ),
+  )
+})
+
+test('an album result is the Albums Browse list row', () => {
+  const {
+    SearchResultRow,
+    MediaListRow,
+    CreatorLinks,
+    AlbumInlinePlayButton,
+    ItemMore,
+    searchAlbumSource,
+  } = views
+  const result = albums[0] ?? film
+  if (result.kind !== 'album') throw new Error('An album fixture is needed')
+  const rowProps = { id: 'row-0', 'data-search-result': 'album:album-1' }
+  const empty = <span className="ds-empty-value">{EMPTY_VALUE}</span>
+  const browse = wrap(
+    <MediaListRow
+      rowProps={rowProps}
+      selected={false}
+      item={{
+        kind: 'album',
+        id: 'album-1',
+        title: 'Paper Moons',
+        artworkUrl: null,
+      }}
+      by={
+        <>
+          <CreatorLinks creators={result.creators} kind="artist" />
+          {' · 2016'}
+        </>
+      }
+      play={
+        <AlbumInlinePlayButton
+          album={searchAlbumSource(result)}
+          more={
+            <ItemMore
+              library="albums"
+              item={{ id: 'album-1', title: 'Paper Moons' }}
+            />
+          }
+        />
+      }
+      meta={
+        <>
+          <span className="ds-w-rating">{empty}</span>
+          <span className="ds-w-num">{empty}</span>
+          <span className="ds-w-date">{empty}</span>
+        </>
+      }
+    />,
+  )
+  assert.equal(wrap(<SearchResultRow result={result} id="row-0" />), browse)
+})
+
+test('an artist result is the Artists Browse list row', () => {
+  const { SearchResultRow, ArtistListRow } = views
+  const rowProps = { id: 'row-0', 'data-search-result': 'artist:artist-2' }
+  const browse = wrap(
+    <ArtistListRow
+      rowProps={rowProps}
+      selected={false}
+      artist={{
+        id: 'artist-2',
+        name: 'Paper Aeroplane Club',
+        artworkUrl: null,
+        albumCount: 2,
+      }}
+      by="2 albums · 18 tracks"
+    />,
+  )
+  assert.equal(wrap(<SearchResultRow result={artist} id="row-0" />), browse)
+})
+
+test('videos and mixes are the Subscriptions and Mixes Browse list rows', () => {
+  const video = ResourceSearchResultSchema.parse({
+    ...base,
+    kind: 'subscription',
+    id: 'video-1',
+    title: 'Paper Craft',
+    creators: [{ id: 'channel-1', name: 'Fold Studio' }],
+    type: 'youtube',
+    publishedAt: '2024-03-01T12:00:00.000Z',
+  })
+  const mix = ResourceSearchResultSchema.parse({
+    ...base,
+    kind: 'mix',
+    id: 'mix-1',
+    title: 'Paper Hour',
+    creators: [{ id: 'show-1', name: 'Night Paper' }],
+    type: 'nts',
+    publishedAt: '2024-03-01T12:00:00.000Z',
+  })
+  const html = results({
+    response: searchResponse([
+      { kind: 'subscription', total: 1, outsideTotal: 0, results: [video] },
+      { kind: 'mix', total: 1, outsideTotal: 0, results: [mix] },
+    ]),
+  })
+  const row = (key: string) =>
+    new RegExp(
+      `data-search-result="${key}"[\\s\\S]*?(?=data-search-result=|$)`,
+    ).exec(html)?.[0] ?? ''
+  // The channel or show on the second line, then Published, Duration and,
+  // for a video, Views.
+  const empty = `<span class="ds-w-num">${EMPTY_VALUE}</span>`
+  const published = '<span class="ds-w-date">2024-03-01</span>'
+  assert.match(
+    row('subscription:video-1'),
+    /<a[^>]*href="[^"]*channel-1"[^>]*>Fold Studio<\/a>/,
+  )
+  assert.ok(
+    row('subscription:video-1').includes(
+      `<div class="ds-row-meta">${published}${empty}${empty}</div>`,
+    ),
+  )
+  assert.match(
+    row('mix:mix-1'),
+    /<a[^>]*href="[^"]*show-1"[^>]*>Night Paper<\/a>/,
+  )
+  assert.ok(
+    row('mix:mix-1').includes(
+      `<div class="ds-row-meta">${published}${empty}</div>`,
+    ),
+  )
+})
+
 test('the empty field lists Recently opened with each kind named, and nothing when there is none', () => {
   const html = results({ text: '', recent: [film, albums[0] ?? film] })
   assert.match(html, /<h3>Recently opened<\/h3>/)
-  assert.match(html, /class="ds-row-by">Film · Hiro Tanabe · 2018</)
-  assert.match(html, /class="ds-row-by">Album · Odile Varga · 2016</)
+  assert.deepEqual(byLines(html), [
+    'Film · Hiro Tanabe · 2018',
+    'Album · Odile Varga · 2016',
+  ])
   assert.doesNotMatch(html, /aria-selected/)
   assert.match(
     results({ text: '', recent: [film, track] }),
@@ -612,10 +830,7 @@ test('before its first answer the section says Searching… over three placehold
     section,
     /<h3>Spotify<\/h3><span class="ds-muted">Searching…<\/span>/,
   )
-  assert.match(
-    section,
-    /<div class="ds-list" data-compact="" aria-hidden="true">/,
-  )
+  assert.match(section, /<div class="ds-list" aria-hidden="true">/)
   assert.equal(section.match(/data-placeholder=""/g)?.length, 3)
   // No answer for the current text: the status line has no Spotify part.
   assert.match(html, /role="status">14 results</)

@@ -25,7 +25,11 @@ import { canCancelJob } from '@/utils/job-selection'
 import { useDetailView } from './detail-inspector-context'
 import JsonTree from './json-tree'
 import { useConfig } from './providers'
-import { SecondaryTableScroll, SecondaryVirtualRows } from './secondary-table'
+import {
+  SecondaryTableScroll,
+  SecondaryVirtualRows,
+  useTableWidths,
+} from './secondary-table'
 
 type DataJob = Pick<Job, 'id' | 'status'>
 
@@ -298,6 +302,11 @@ function StoredResponse({
   )
 }
 
+const responseColumns = [
+  { key: 'request', label: 'Request', width: 320, fill: true },
+  { key: 'result', label: 'Result', width: 120 },
+]
+
 export function JobProviderResponses({ job }: { job: DataJob }) {
   const { apiBaseUrl } = useConfig()
   const view = useDetailView()
@@ -318,6 +327,8 @@ export function JobProviderResponses({ job }: { job: DataJob }) {
         { signal },
       ),
   })
+  const widths = useTableWidths('job-provider-responses', responseColumns)
+  const layout = widths.layout(responseColumns.map((column) => column.key))
   return (
     <Section
       flush
@@ -355,11 +366,19 @@ export function JobProviderResponses({ job }: { job: DataJob }) {
             className="ds-table"
             aria-label="Recorded requests"
             aria-rowcount={rows.hasTotal ? rows.total + 1 : undefined}
+            {...layout.table}
           >
+            {layout.colgroup}
             <thead>
               <TableRow>
-                <TableHead>Request</TableHead>
-                <TableHead>Result</TableHead>
+                {responseColumns.map((column) => (
+                  <TableHead
+                    key={column.key}
+                    resizer={widths.resizer(column.key)}
+                  >
+                    {column.label}
+                  </TableHead>
+                ))}
               </TableRow>
             </thead>
             <tbody>

@@ -19,6 +19,7 @@ import {
 import { formatCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import { useConfig } from './providers'
+import { useTableWidths } from './secondary-table'
 
 export function BrowseSelectionDialog({
   title,
@@ -124,6 +125,12 @@ export function BrowseSelectionEvidence({
   const found = new Map(
     identities.data?.items.map(({ id, title }) => [id, title]),
   )
+  const columns = [
+    { key: 'name', label: identityLabel, width: 260, fill: true },
+    { key: 'id', label: 'Record ID', width: 220 },
+  ]
+  const widths = useTableWidths('browse-selection-evidence', columns)
+  const layout = widths.layout(columns.map((column) => column.key))
   return (
     <details
       className="ds-selection-evidence"
@@ -137,13 +144,20 @@ export function BrowseSelectionEvidence({
         <>
           <Table
             aria-label={label}
-            layout="fixed"
             containerClassName="ds-selection-evidence-table"
+            {...layout.table}
           >
+            {layout.colgroup}
             <TableHeader>
               <TableRow>
-                <TableHead>{identityLabel}</TableHead>
-                <TableHead>Record ID</TableHead>
+                {columns.map((column) => (
+                  <TableHead
+                    key={column.key}
+                    resizer={widths.resizer(column.key)}
+                  >
+                    {column.label}
+                  </TableHead>
+                ))}
               </TableRow>
             </TableHeader>
             <TableBody>
