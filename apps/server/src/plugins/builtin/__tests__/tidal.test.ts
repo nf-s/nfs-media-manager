@@ -1,11 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  MATCH_CANDIDATES_STAGE,
-  MatchCandidatesEvidenceSchema,
-  PluginDiagnosticSchema,
   ProviderItemAmbiguousError,
   ProviderItemNotFoundError,
-  providerItemClassification,
   type MediaPluginScrapeContext,
 } from '@repo/media-plugin-sdk'
 import { tidalPlugin } from '../tidal'
@@ -75,28 +71,6 @@ function respond(input: MediaPluginScrapeContext, ...bodies: unknown[]) {
   input.request = request
   return request
 }
-/** The one `match.candidates` diagnostic a lookup recorded. */
-function recordedMatchCandidates(recordDiagnostic: ReturnType<typeof vi.fn>) {
-  const entries = recordDiagnostic.mock.calls.flatMap(
-    ([diagnostic]: unknown[]) => {
-      const parsed = PluginDiagnosticSchema.safeParse(diagnostic)
-      return parsed.success && parsed.data.stage === MATCH_CANDIDATES_STAGE
-        ? [parsed.data]
-        : []
-    },
-  )
-  expect(entries).toHaveLength(1)
-  return MatchCandidatesEvidenceSchema.parse(entries[0]?.evidence)
-}
-/** The error a lookup ended with. */
-async function failure(input: MediaPluginScrapeContext) {
-  try {
-    await scrape(input)
-  } catch (error) {
-    return error
-  }
-  throw new Error('Expected the lookup to fail')
-}
 const urlOf = (request: ReturnType<typeof vi.fn>, call: number) =>
   new URL(String(request.mock.calls[call]?.[0]))
 
@@ -155,15 +129,7 @@ describe('TIDAL album lookup', () => {
   })
 
   it('throws without a Spotify UPC and without a TIDAL album ID', async () => {
-    const input = context([])
-    const request = respond(input)
-    const error = await failure(input)
-    expect(error).toHaveProperty(
-      'message',
-      'TIDAL needs the album UPC from Spotify',
-    )
-    expect(providerItemClassification(error)).toBe('no-identifier')
-    expect(request).not.toHaveBeenCalled()
+    await expect(scrape(context([]))).rejects.toThrow('needs the album UPC')
   })
 
   it('looks up an existing tidal album reference by filter[id]', async () => {
@@ -330,8 +296,6 @@ describe('TIDAL album matching', () => {
   it('reports a barcode mismatch as not found', async () => {
     const { tracks, items } = tidalTrackRange(1)
     const input = context()
-    const recordDiagnostic = vi.fn()
-    input.recordDiagnostic = recordDiagnostic
     respond(
       input,
       tidalAlbumsDocument(
@@ -339,19 +303,9 @@ describe('TIDAL album matching', () => {
         tracks,
       ),
     )
-    const error = await failure(input)
-    expect(error).toBeInstanceOf(ProviderItemNotFoundError)
-    expect(recordedMatchCandidates(recordDiagnostic)).toMatchObject({
-      reason: 'barcode-mismatch',
-      candidates: [
-        {
-          referenceType: 'album',
-          externalId: tidalAlbumId,
-          reason: 'barcode-mismatch',
-          plausible: false,
-        },
-      ],
-    })
+    await expect(scrape(input)).rejects.toBeInstanceOf(
+      ProviderItemNotFoundError,
+    )
   })
 
   it('compares barcodes ignoring leading zeros', async () => {
@@ -371,70 +325,19 @@ describe('TIDAL album matching', () => {
     const first = tidalTrackRange(1)
     const second = tidalTrackRange(1, 1, 10)
     const input = context()
-    const recordDiagnostic = vi.fn()
-    input.recordDiagnostic = recordDiagnostic
-    const artist = {
-      id: '700000001',
-      type: 'artists',
-      attributes: { name: 'Example Artist' },
-    }
-    const album = tidalAlbumFixture(first.items)
-    const credited = {
-      ...album,
-      relationships: {
-        ...album.relationships,
-        artists: { data: [{ id: artist.id, type: 'artists' }] },
-      },
-    }
-    const request = respond(input, {
-      ...tidalAlbumsDocument(
-        [credited, tidalAlbumFixture(second.items, { id: '900000002' })],
+    respond(
+      input,
+      tidalAlbumsDocument(
+        [
+          tidalAlbumFixture(first.items),
+          tidalAlbumFixture(second.items, { id: '900000002' }),
+        ],
         [...first.tracks, ...second.tracks],
       ),
-      included: [...first.tracks, ...second.tracks, artist],
-    })
-    const error = await failure(input)
-    expect(error).toBeInstanceOf(ProviderItemAmbiguousError)
-    expect(providerItemClassification(error)).toBe('ambiguous')
-    expect(request).toHaveBeenCalledTimes(2)
-    const evidence = recordedMatchCandidates(recordDiagnostic)
-    expect(evidence).toEqual({
-      reason: 'several-matches',
-      total: null,
-      candidates: [
-        {
-          referenceType: 'album',
-          externalId: tidalAlbumId,
-          title: 'Example Album',
-          credits: ['Example Artist'],
-          year: 2020,
-          type: 'ALBUM',
-          url: `https://tidal.com/browse/album/${tidalAlbumId}`,
-          reason: 'several-matches',
-          plausible: true,
-        },
-        {
-          referenceType: 'album',
-          externalId: '900000002',
-          title: 'Example Album',
-          credits: [],
-          year: 2020,
-          type: 'ALBUM',
-          url: 'https://tidal.com/browse/album/900000002',
-          reason: 'several-matches',
-          plausible: true,
-        },
-      ],
-    })
-    // Choosing a candidate stores the pair a successful lookup stores.
-    clearTidalTokenCache()
-    const matched = context()
-    respond(matched, simpleAlbum())
-    const stored = (await scrape(matched)).normalized.references?.[0]
-    expect([
-      evidence.candidates[0]?.referenceType,
-      evidence.candidates[0]?.externalId,
-    ]).toEqual([stored?.referenceType, stored?.externalId])
+    )
+    await expect(scrape(input)).rejects.toBeInstanceOf(
+      ProviderItemAmbiguousError,
+    )
   })
 
   it('skips a rejected album and uses the other', async () => {
@@ -458,38 +361,11 @@ describe('TIDAL album matching', () => {
 
   it('reports not found when the only album is rejected', async () => {
     const input = context()
-    const recordDiagnostic = vi.fn()
-    input.recordDiagnostic = recordDiagnostic
     input.isRejectedMatch = (reference) => reference.referenceType === 'album'
     respond(input, simpleAlbum())
-    const error = await failure(input)
-    expect(error).toBeInstanceOf(ProviderItemNotFoundError)
-    expect(providerItemClassification(error)).toBe('not-found')
-    expect(recordedMatchCandidates(recordDiagnostic)).toMatchObject({
-      reason: 'rejected-identity',
-      candidates: [
-        {
-          referenceType: 'album',
-          externalId: tidalAlbumId,
-          title: 'Example Album',
-          year: 2020,
-          type: 'ALBUM',
-          reason: 'rejected-identity',
-          plausible: false,
-        },
-      ],
-    })
-  })
-
-  it('records no candidates for an empty result', async () => {
-    const input = context()
-    const recordDiagnostic = vi.fn()
-    input.recordDiagnostic = recordDiagnostic
-    respond(input, tidalMissDocument)
     await expect(scrape(input)).rejects.toBeInstanceOf(
       ProviderItemNotFoundError,
     )
-    expect(recordDiagnostic).not.toHaveBeenCalled()
   })
 })
 

@@ -1,7 +1,6 @@
 import {
   JsonValueSchema,
   ProviderItemAmbiguousError,
-  ProviderItemNoIdentifierError,
   ProviderItemNotFoundError,
   ProviderRequestError,
   recordPluginDiagnostic,
@@ -114,9 +113,7 @@ export function albumNames(context: MediaPluginScrapeContext) {
   const title = context.media?.title.trim()
   const artist = context.media?.artists.find((name) => name.trim())?.trim()
   if (!title || !artist)
-    throw new ProviderItemNoIdentifierError(
-      'Album lookup requires a title and artist.',
-    )
+    throw new Error('Album lookup requires a title and artist.')
   return { title, artist }
 }
 

@@ -1,6 +1,5 @@
 import {
   JsonValueSchema,
-  MATCH_CANDIDATES_STAGE,
   PluginDiagnosticSchema,
   sanitizeProviderResponseBody,
   type JsonValue,
@@ -21,10 +20,6 @@ const INVALID = '[invalid-json]'
 // together without losing the later fallback evidence. Individual caps still apply.
 const MAX_BYTES = 384 * 1024
 const MAX_ENTRIES = 14
-// A lookup records its candidate list last, when the log may already be
-// full. The latest list has its own place beside the entries above, so a job
-// keeps at most MAX_ENTRIES + 1 entries and MAX_BYTES plus this many bytes.
-const MATCH_CANDIDATES_ENTRY_BYTES = 40 * 1024
 const sensitiveKey =
   /secret|password|passwd|passkey|token|authorization|authentication|cookie|headers?|credential|session|apikey|apiuser|privatekey|clientsecret|csrf|xsrf|signature|^auth$|^key$|^jwt$/i
 
@@ -59,12 +54,6 @@ const isSensitiveProviderKey = (key: string) =>
   isSensitiveKey(key) ||
   /^(?:email(?:address)?|username|userid|accountid|ip(?:address)?)$/i.test(
     key.replace(/[^a-z0-9]/gi, ''),
-  )
-// Stricter test for query parameters kept in candidate URLs: any name that
-// could carry a credential or an account detail is dropped.
-const isSensitiveQueryParameter = (name: string) =>
-  /key|pass|auth|token|secret|sig|sess|cookie|user|mail|account|login|cred|jwt|csrf|xsrf|otp|hash|nonce/.test(
-    name.toLowerCase().replace(/[^a-z0-9]/g, ''),
   )
 
 export function captureProviderResponseEvidence(
@@ -102,12 +91,7 @@ export function captureProviderResponseEvidence(
   })
 }
 
-function safeText(
-  value: string,
-  secrets: string[],
-  maxBytes = 512,
-  keepQuery = false,
-): string {
+function safeText(value: string, secrets: string[], maxBytes = 512): string {
   // Never retain a prefix that may cut a credential before it can be redacted.
   if (value.length > 16384) return '[omitted oversized text]'
   const safe = redactJobText(value, secrets)
@@ -116,13 +100,7 @@ function safeText(
         const url = new URL(text)
         url.username = ''
         url.password = ''
-        // Candidate records may be addressed by query string, so keep the
-        // ordinary parameters and drop only sensitive ones.
-        if (!keepQuery) url.search = ''
-        else
-          for (const name of [...new Set(url.searchParams.keys())])
-            if (isSensitiveProviderKey(name) || isSensitiveQueryParameter(name))
-              url.searchParams.delete(name)
+        url.search = ''
         url.hash = ''
         return url.href
       } catch {
@@ -169,15 +147,11 @@ export function sanitizeJobDiagnostic(
     if (!envelope.success || envelope.data.evidence === undefined) return null
     // Raw Serply JSON has its own budget; candidate summaries keep their
     // original limits, including when the host sanitizes the entries again.
-    // A lookup's candidate list has a budget for twenty records with long
-    // identifiers; the SDK builds it within MATCH_CANDIDATES_BYTES.
     const response = envelope.data.stage === 'serply.response'
-    const candidates = envelope.data.stage === MATCH_CANDIDATES_STAGE
-    const maxNodes = response ? 4000 : candidates ? 600 : 200
+    const maxNodes = response ? 4000 : 200
     const maxDepth = response ? 12 : 6
-    const maxBytes = response ? 32 * 1024 : candidates ? 32 * 1024 : 6000
+    const maxBytes = response ? 32 * 1024 : 6000
     const maxChildren = response ? 100 : 20
-    const maxText = response ? 4096 : candidates ? 2048 : 512
     const seen = new Set<object>()
     let nodes = 0
     let bytes = 0
@@ -197,7 +171,7 @@ export function sanitizeJobDiagnostic(
             : INVALID
       }
       if (typeof value === 'string') {
-        const safe = safeText(value, secrets, maxText, candidates)
+        const safe = safeText(value, secrets, response ? 4096 : 512)
         bytes += Buffer.byteLength(JSON.stringify(safe))
         return safe
       }
@@ -258,7 +232,7 @@ export function sanitizeJobDiagnostic(
     if (!parsed.success) return null
     if (
       Buffer.byteLength(JSON.stringify(parsed.data)) >
-      (response ? 48 * 1024 : candidates ? MATCH_CANDIDATES_ENTRY_BYTES : 8192)
+      (response ? 48 * 1024 : 8192)
     )
       return {
         stage: parsed.data.stage,
@@ -386,16 +360,6 @@ export function providerResponseEvidence(
   return evidence
 }
 
-function isCandidateList(diagnostic: unknown): boolean {
-  try {
-    const envelope = EnvelopeSchema.safeParse(diagnostic)
-    return envelope.success && envelope.data.stage === MATCH_CANDIDATES_STAGE
-  } catch {
-    // An unreadable value is no candidate list; sanitizing discards it.
-    return false
-  }
-}
-
 export function createJobDiagnostics(
   secrets: string[],
   options: { protectProviderResponses?: boolean } = {},
@@ -404,11 +368,9 @@ export function createJobDiagnostics(
   const credentials = secrets.filter(Boolean)
   let truncated = false
   const marker = { stage: 'diagnostics.truncated', evidence: true }
-  let candidates: PluginDiagnostic | null = null
   return {
     recordDiagnostic(diagnostic: unknown): void {
-      const candidateList = isCandidateList(diagnostic)
-      if (truncated && !candidateList) return
+      if (truncated) return
       let safe = sanitizeJobDiagnostic(diagnostic, credentials)
       if (!safe) return
       if (options.protectProviderResponses) {
@@ -433,11 +395,6 @@ export function createJobDiagnostics(
         if (!protectedDiagnostic.success) return
         safe = protectedDiagnostic.data
       }
-      if (candidateList) {
-        // Sanitizing can rename the stage only if it held a secret.
-        if (safe.stage === MATCH_CANDIDATES_STAGE) candidates = safe
-        return
-      }
       if (
         entries.length >= MAX_ENTRIES - 1 ||
         Buffer.byteLength(JSON.stringify([...entries, safe, marker])) >
@@ -449,11 +406,7 @@ export function createJobDiagnostics(
       entries.push(safe)
     },
     snapshot(): JsonValue[] {
-      return structuredClone([
-        ...entries,
-        ...(truncated ? [marker] : []),
-        ...(candidates ? [candidates] : []),
-      ])
+      return structuredClone(truncated ? [...entries, marker] : entries)
     },
   }
 }

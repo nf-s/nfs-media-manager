@@ -1,13 +1,7 @@
 import { z } from 'zod'
 import {
   JsonValueSchema,
-  matchCandidateInput,
-  ProviderItemNoIdentifierError,
-  ProviderItemNotFoundError,
-  recordMatchCandidates,
-  type MediaPluginScrapeContext,
   type MediaProviderPlugin,
-  type PluginMatchCandidate,
   type PluginReference,
   type MediaPluginTestContext,
 } from '@repo/media-plugin-sdk'
@@ -67,74 +61,6 @@ export async function searchTmdbMovies(
 
 export function tmdbPosterUrl(path: string | null | undefined) {
   return path ? `https://image.tmdb.org/t/p/w185${path}` : undefined
-}
-
-type TmdbSearchResult = z.infer<typeof TmdbSearchSchema>['results'][number]
-
-/** A TMDb search result as Find match lists it. */
-function tmdbMatchCandidate(item: TmdbSearchResult): PluginMatchCandidate {
-  return {
-    referenceType: 'tmdb',
-    externalId: String(item.id),
-    title: item.title,
-    subtitle:
-      item.original_title && item.original_title !== item.title
-        ? item.original_title
-        : undefined,
-    releaseDate: item.release_date || undefined,
-    artworkUrl: tmdbPosterUrl(item.poster_path),
-    url: `https://www.themoviedb.org/movie/${item.id}`,
-  }
-}
-
-function filmTitleKey(title: string) {
-  return title.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
-}
-
-/**
- * A film with neither reference cannot be looked up. Its title search, the
- * one Find match runs, is recorded as the candidates to choose from.
- * Best-effort: a failed search still ends with the same error.
- */
-async function recordTitleSearchCandidates(
-  context: MediaPluginScrapeContext,
-): Promise<never> {
-  const title = context.media?.title.trim()
-  if (title) {
-    try {
-      const page = await searchTmdbMovies(context, title, 1)
-      const year = context.media?.releaseDate?.slice(0, 4)
-      const titleKey = filmTitleKey(title)
-      recordMatchCandidates(context, {
-        reason: 'no-identifier',
-        total:
-          page.total_results !== undefined &&
-          page.total_results > page.results.length
-            ? page.total_results
-            : undefined,
-        candidates: page.results.map((item) => {
-          const titleAgrees = [item.title, item.original_title].some(
-            (value) => value !== undefined && filmTitleKey(value) === titleKey,
-          )
-          const yearAgrees = !year || item.release_date?.slice(0, 4) === year
-          return matchCandidateInput(tmdbMatchCandidate(item), {
-            type: 'movie',
-            plausible: titleAgrees && yearAgrees,
-            reason: !titleAgrees
-              ? 'title-mismatch'
-              : !yearAgrees
-                ? 'year-mismatch'
-                : 'not-verified',
-          })
-        }),
-      })
-    } catch {
-      // The search only adds evidence; the lookup still ends unmatched.
-    }
-  }
-  throw new ProviderItemNoIdentifierError(
-    'TMDb scraping requires a TMDb or IMDb reference.',
-  )
 }
 
 function getTmdbReference(references: PluginReference[]): string | null {
@@ -226,9 +152,7 @@ async function resolveTmdbMovieIdFromImdbId(
     }
   }
 
-  throw new ProviderItemNotFoundError(
-    `TMDb did not return a film for IMDb id ${imdbId}.`,
-  )
+  throw new Error(`TMDb did not return a film for IMDb id ${imdbId}.`)
 }
 
 export const tmdbPlugin: MediaProviderPlugin = {
@@ -262,7 +186,18 @@ export const tmdbPlugin: MediaProviderPlugin = {
       context.query ?? context.media.title,
       1,
     )
-    return page.results.map(tmdbMatchCandidate)
+    return page.results.map((item) => ({
+      referenceType: 'tmdb',
+      externalId: String(item.id),
+      title: item.title,
+      subtitle:
+        item.original_title && item.original_title !== item.title
+          ? item.original_title
+          : undefined,
+      releaseDate: item.release_date || undefined,
+      artworkUrl: tmdbPosterUrl(item.poster_path),
+      url: `https://www.themoviedb.org/movie/${item.id}`,
+    }))
   },
   async scrapeMediaItem(context) {
     if (context.mediaType !== 'film') {
@@ -281,7 +216,9 @@ export const tmdbPlugin: MediaProviderPlugin = {
     let tmdbId = knownTmdbId
 
     if (!tmdbId) {
-      if (!imdbId) return recordTitleSearchCandidates(context)
+      if (!imdbId) {
+        throw new Error('TMDb scraping requires a TMDb or IMDb reference.')
+      }
 
       await context.log('info', `Resolving TMDb id from IMDb ${imdbId}`)
       tmdbId = await resolveTmdbMovieIdFromImdbId(

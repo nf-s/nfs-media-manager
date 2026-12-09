@@ -127,8 +127,8 @@ import {
   PluginResultSchema,
   ProviderItemNotFoundError,
   ProviderRequestError,
-  providerItemClassification,
-  type MatchClassification,
+  isProviderItemAmbiguousError,
+  isProviderItemNotFoundError,
   type MediaProviderPlugin,
   type PluginReference,
 } from '@repo/media-plugin-sdk'
@@ -1665,7 +1665,11 @@ async function runClaimedJob(
       const evidenceStorageFailed =
         error instanceof ProviderResponseStorageError
       const replayOnly = usedOnlySavedResponses(plugin.manifest.id)
-      const classification = providerItemClassification(error)
+      const classification = isProviderItemNotFoundError(error)
+        ? 'not-found'
+        : isProviderItemAmbiguousError(error)
+          ? 'ambiguous'
+          : null
       const stoppedBeforeRequest = error === stoppedError
       noteRateLimit(execution, error)
       const handled = await withRunningJob(nextJob.id, async (tx, job) => {
@@ -1836,7 +1840,7 @@ export type TaskJobResult = (
   | { outcome: 'continue'; message?: string }
   | { outcome: 'checkpoint-complete' }
 ) & {
-  failureClassification?: MatchClassification
+  failureClassification?: 'not-found' | 'ambiguous'
   metadata?: Record<string, JsonValue>
   options?: Record<string, JsonValue>
   /** The scope a continuation job needs to resume its own checkpoint. */

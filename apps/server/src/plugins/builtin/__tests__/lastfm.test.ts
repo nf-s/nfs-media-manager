@@ -292,11 +292,7 @@ describe('Last.fm sparse response boundary', () => {
       {},
     )
     await expect(scrape(input)).rejects.toThrow('Last.fm album not found')
-    // The miss is followed by one album search for candidates, never top tags.
-    expect(request).toHaveBeenCalledTimes(2)
-    expect(
-      new URL(String(request.mock.calls[1]?.[0])).searchParams.get('method'),
-    ).toBe('album.search')
+    expect(request).toHaveBeenCalledTimes(1)
   })
 
   it('propagates a top tags HTTP 400 without a fallback request', async () => {

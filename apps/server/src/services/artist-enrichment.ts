@@ -14,11 +14,8 @@ import type { JsonValue } from '@repo/schemas/common'
 import type { MatchChoice } from '@repo/schemas/match-decisions'
 import {
   isProviderArtistSearchAmbiguousError,
-  MATCH_CANDIDATES_LIMIT,
-  MATCH_CANDIDATES_STAGE,
+  isProviderItemNotFoundError,
   PluginArtistResultSchema,
-  providerItemClassification,
-  recordMatchCandidates,
   type MediaPluginArtistContext,
   type MediaProviderPlugin,
 } from '@repo/media-plugin-sdk'
@@ -37,7 +34,6 @@ import { jobLogSecrets } from '@/lib/job-errors'
 import { resolveProviderSecrets } from '@/lib/provider-secrets'
 import {
   ArtistSearchAmbiguousError,
-  artistProviderUrl,
   lookupArtistProvider,
   normalizeArtistProviderId,
   verifySavedArtistRecordings,
@@ -152,15 +148,8 @@ async function artistProvider(provider: ArtistProviderId) {
   return { plugin, secrets, builtin: builtin.success ? builtin.data : null }
 }
 
-/** A lookup that ended without a match, rather than a provider fault. */
 function artistLookupMiss(error: unknown) {
-  return artistLookupClassification(error) !== undefined
-}
-
-function artistLookupClassification(error: unknown) {
-  return artistLookupAmbiguous(error)
-    ? 'ambiguous'
-    : (providerItemClassification(error) ?? undefined)
+  return isProviderItemNotFoundError(error) || artistLookupAmbiguous(error)
 }
 
 function artistLookupAmbiguous(error: unknown) {
@@ -234,11 +223,7 @@ export async function collectAlbumArtistProfiles(
       )
       const result = await lookupPluginArtist(scrapeArtist, provider, {
         secrets: context.secrets,
-        // An artist's candidates are not the album's; its lookup records its own.
-        recordDiagnostic: (diagnostic) => {
-          if (diagnostic.stage !== MATCH_CANDIDATES_STAGE)
-            context.recordDiagnostic?.(diagnostic)
-        },
+        recordDiagnostic: context.recordDiagnostic,
         request: context.requestFor(artist.id),
         artist,
         providerArtistId: target?.providerArtistId ?? null,
@@ -484,23 +469,8 @@ export async function runArtistEnrichment(
           stage: 'artist.stored-candidates',
           evidence: {
             total: candidates.length,
-            candidates: candidates.slice(0, MATCH_CANDIDATES_LIMIT),
+            candidates: candidates.slice(0, 5),
           },
-        })
-        recordMatchCandidates(diagnostics, {
-          reason: 'several-matches',
-          total:
-            candidates.length > MATCH_CANDIDATES_LIMIT
-              ? candidates.length
-              : null,
-          candidates: candidates.map((candidate) => ({
-            referenceType: 'artist',
-            externalId: candidate.id,
-            title: candidate.name,
-            url: artistProviderUrl(builtin, candidate.id),
-            reason: 'several-matches',
-            plausible: true,
-          })),
         })
         throw new ArtistSearchAmbiguousError()
       }
@@ -590,9 +560,14 @@ export async function runArtistEnrichment(
   } catch (caught) {
     if (!(await context.isActive())) return { outcome: 'stopped' }
     const error = storageError?.() ?? caught
+    const classification = artistLookupAmbiguous(error)
+      ? 'ambiguous'
+      : isProviderItemNotFoundError(error)
+        ? 'not-found'
+        : undefined
     return {
       outcome: 'failed',
-      failureClassification: artistLookupClassification(error),
+      failureClassification: classification,
       error:
         error instanceof SyntaxError
           ? new Error('Provider returned invalid JSON.')

@@ -3,17 +3,13 @@ import {
   PluginResultSchema,
   ProviderItemAmbiguousError,
   ProviderItemNotFoundError,
-  matchCandidateInput,
-  recordMatchCandidates,
   scrubText,
   type AlbumCollectionGroup,
   type AlbumReleaseTrackEvidence,
   type JsonValue,
-  type MatchCandidateInput,
   type MediaProviderPlugin,
   type MediaPluginScrapeContext,
   type MediaPluginTestContext,
-  type PluginMatchCandidate,
 } from '@repo/media-plugin-sdk'
 import {
   DISCOGS_API_ORIGIN,
@@ -62,16 +58,12 @@ const SearchSchema = z.object({
       type: z.enum(['master', 'release']),
       title: z.string().min(1),
       master_id: z.number().int().nonnegative().optional(),
-      // Shown by Find match and match candidates only; never fails the
-      // scrape's parse.
+      // Shown by Find match only; never fails the scrape's parse.
       year: z.union([z.string(), z.number()]).optional().catch(undefined),
       thumb: z.string().optional().catch(undefined),
-      format: z.array(z.string()).optional().catch(undefined),
     }),
   ),
 })
-type DiscogsSearchResult = z.infer<typeof SearchSchema>['results'][number]
-type DiscogsRecord = z.infer<typeof DiscogsRecordSchema>
 
 /** The bounded name search the scrape uses, for one Discogs type. */
 async function searchDiscogs(
@@ -93,86 +85,6 @@ const DiscogsThumbSchema = z
   .string()
   .url()
   .refine((value) => value.startsWith('https://'))
-
-/** A search result as Find match lists it. */
-function discogsSearchCandidate(
-  item: DiscogsSearchResult,
-): PluginMatchCandidate {
-  // Discogs titles read "Artist - Title".
-  const separator = item.title.indexOf(' - ')
-  const artistName = separator > 0 ? item.title.slice(0, separator).trim() : ''
-  const title = separator > 0 ? item.title.slice(separator + 3).trim() : ''
-  const thumb = DiscogsThumbSchema.safeParse(item.thumb)
-  return {
-    referenceType: item.type,
-    externalId: String(item.id),
-    title: (artistName && title) || item.title,
-    subtitle: (title && artistName) || undefined,
-    releaseDate:
-      item.year === undefined
-        ? undefined
-        : String(item.year).trim() || undefined,
-    artworkUrl: thumb.success ? thumb.data : undefined,
-    url: `https://www.discogs.com/${item.type}/${item.id}`,
-  }
-}
-
-const discogsKinds = ['Album', 'Mini-Album', 'EP', 'Single', 'Compilation']
-
-/** The kind of record among Discogs format labels, such as Album or EP. */
-function discogsKind(labels: readonly string[] | undefined) {
-  return (
-    labels?.find((label) =>
-      discogsKinds.some((kind) => albumNameMatches(label, kind)),
-    ) ?? null
-  )
-}
-
-function discogsSearchMatchCandidate(
-  item: DiscogsSearchResult,
-  reason: string,
-  plausible: boolean,
-) {
-  return matchCandidateInput(discogsSearchCandidate(item), {
-    reason,
-    plausible,
-    type: discogsKind(item.format),
-  })
-}
-
-/**
- * A fetched master or release as a `match.candidates` record, for a lookup
- * that declined it. A master takes its kind from its main release's formats.
- */
-function discogsRecordCandidate(
-  type: 'master' | 'release',
-  record: DiscogsRecord,
-  reason: string,
-  formats = record.formats,
-): MatchCandidateInput {
-  return {
-    referenceType: type,
-    externalId: String(record.id),
-    title: record.title,
-    credits: record.artists.map(({ name }) => name),
-    year: record.year || null,
-    type: discogsKind(formats?.flatMap((format) => format.descriptions ?? [])),
-    url: `https://www.discogs.com/${type}/${record.id}`,
-    reason,
-    plausible: false,
-  }
-}
-
-/** Records the one fetched record a verification declined. */
-function recordDeclinedDiscogs(
-  context: MediaPluginScrapeContext,
-  candidate: MatchCandidateInput,
-) {
-  recordMatchCandidates(context, {
-    reason: candidate.reason,
-    candidates: [candidate],
-  })
-}
 
 export const discogsListCapturePolicy: PublicProviderCapturePolicy = (
   url,
@@ -294,61 +206,20 @@ const DiscogsBarcodeIdentifiersSchema = z.object({
   ),
 })
 
-/** Why a record's names do not agree with the album's, or null when they do. */
-function discogsNameMismatch(
+function discogsNamesMatch(
   context: MediaPluginScrapeContext,
   record: DiscogsCatalogueRecord['record'],
 ) {
   const title = context.media?.title.trim()
   const artist = context.media?.artists.find((name) => name.trim())?.trim()
-  if (!title || !albumNameMatches(record.title, title)) return 'title-mismatch'
-  return artist &&
+  return Boolean(
+    title &&
+    artist &&
+    albumNameMatches(record.title, title) &&
     record.artists.some(({ name }) =>
       albumNameMatches(name.replace(/ \(\d+\)$/, ''), artist),
-    )
-    ? null
-    : 'artist-mismatch'
-}
-
-function discogsNamesMatch(
-  context: MediaPluginScrapeContext,
-  record: DiscogsCatalogueRecord['record'],
-) {
-  return discogsNameMismatch(context, record) === null
-}
-
-/** Why a search result was set aside as owner-rejected, or null. */
-function discogsRejection(
-  context: MediaPluginScrapeContext,
-  item: DiscogsSearchResult,
-) {
-  if (
-    context.isRejectedMatch?.({
-      referenceType: item.type,
-      externalId: String(item.id),
-    })
+    ),
   )
-    return 'rejected-identity'
-  return item.type === 'release' && hasRejectedMaster(context, item.master_id)
-    ? 'rejected-master'
-    : null
-}
-
-/** Why a name-search result does not name the album, or null when it does. */
-function discogsSearchNameMismatch(
-  item: DiscogsSearchResult,
-  names: ReturnType<typeof albumNames>,
-) {
-  if (
-    albumNameMatches(
-      item.title.replace(/ \(\d+\)(?= - )/, ''),
-      `${names.artist} - ${names.title}`,
-    )
-  )
-    return null
-  return albumNameMatches(discogsSearchCandidate(item).title, names.title)
-    ? 'artist-mismatch'
-    : 'title-mismatch'
 }
 
 async function resolveDiscogsMasterFromGroup(
@@ -360,29 +231,15 @@ async function resolveDiscogsMasterFromGroup(
   const selected = musicBrainzDiscogsMaster(match.group)
   if (!selected) return undefined
   const { id, relation } = selected
-  if (context.isRejectedMatch?.({ referenceType: 'master', externalId: id })) {
-    recordDeclinedDiscogs(context, {
-      referenceType: 'master',
-      externalId: id,
-      url: `https://www.discogs.com/master/${id}`,
-      reason: 'rejected-identity',
-      plausible: false,
-    })
+  if (context.isRejectedMatch?.({ referenceType: 'master', externalId: id }))
     throw new ProviderItemNotFoundError(
       'The related Discogs master was rejected.',
     )
-  }
   const snapshot = await readDiscogsCatalogue('master', id, signal)
-  const mismatch = snapshot && discogsNameMismatch(context, snapshot.record)
-  if (snapshot && mismatch) {
-    recordDeclinedDiscogs(
-      context,
-      discogsRecordCandidate('master', snapshot.record, mismatch),
-    )
+  if (snapshot && !discogsNamesMatch(context, snapshot.record))
     throw new ProviderItemAmbiguousError(
       'The related Discogs master has different credits.',
     )
-  }
   return {
     type: 'master',
     id,
@@ -461,8 +318,12 @@ async function resolveDiscogsReference(
       fromSearch: false,
       previousSearchMatch: reference.metadata?.['discogsSearchMatch'] === true,
     }
-  const isRejected = (item: DiscogsSearchResult) =>
-    discogsRejection(context, item) !== null
+  const isRejected = (item: z.infer<typeof SearchSchema>['results'][number]) =>
+    context.isRejectedMatch?.({
+      referenceType: item.type,
+      externalId: String(item.id),
+    }) ||
+    (item.type === 'release' && hasRejectedMaster(context, item.master_id))
   const barcode = albumBarcode(context)
   if (signal && !barcode) {
     const catalogueReference = await resolveDiscogsMasterFromGroup(
@@ -494,40 +355,13 @@ async function resolveDiscogsReference(
       (pagination === undefined || pagination.items === results.length)
     )
       return { type: 'release', id: String(eligible[0].id), fromSearch: true }
-    const truncated = !!pagination && pagination.items > results.length
-    const eligibleReason = truncated ? 'window-exceeded' : 'several-matches'
-    const candidates = results.map((item) => {
-      const reason =
-        discogsRejection(context, item) ??
-        (item.type === 'release' ? eligibleReason : 'type-mismatch')
-      return discogsSearchMatchCandidate(
-        item,
-        reason,
-        reason === eligibleReason,
-      )
-    })
-    if (eligible.length || truncated) {
-      recordMatchCandidates(context, {
-        reason:
-          truncated || eligible.some((item) => item.type === 'release')
-            ? eligibleReason
-            : 'type-mismatch',
-        total: pagination?.items,
-        candidates,
-      })
+    if (eligible.length || (pagination && pagination.items > results.length))
       throw new ProviderItemAmbiguousError(
         'Discogs barcode match is ambiguous. Set a master or release ID.',
       )
-    }
-    recordMatchCandidates(context, {
-      reason: results.length ? 'rejected-identity' : 'no-results',
-      total: pagination?.items,
-      candidates,
-    })
     throw new ProviderItemNotFoundError('Discogs found no barcode match.')
   }
   const names = albumNames(context)
-  const candidates: MatchCandidateInput[] = []
   for (const type of ['master', 'release'] satisfies Array<
     'master' | 'release'
   >) {
@@ -535,48 +369,26 @@ async function resolveDiscogsReference(
       artist: names.artist,
       release_title: names.title,
     })
-    const truncated = !!pagination && pagination.items > results.length
+    if (pagination && pagination.items > results.length)
+      throw new ProviderItemAmbiguousError(
+        'Discogs search exceeds the bounded matching window. Set a master or release ID.',
+      )
     const matches = results.filter(
       (item) =>
         item.type === type &&
         !isRejected(item) &&
-        discogsSearchNameMismatch(item, names) === null,
+        albumNameMatches(
+          item.title.replace(/ \(\d+\)(?= - )/, ''),
+          `${names.artist} - ${names.title}`,
+        ),
     )
-    if (!truncated && matches.length === 1 && matches[0])
+    if (matches.length === 1 && matches[0])
       return { type, id: String(matches[0].id), fromSearch: true }
-    const eligibleReason = truncated ? 'window-exceeded' : 'several-matches'
-    for (const item of results) {
-      const reason =
-        item.type === type
-          ? (discogsRejection(context, item) ??
-            discogsSearchNameMismatch(item, names) ??
-            eligibleReason)
-          : 'type-mismatch'
-      candidates.push(
-        discogsSearchMatchCandidate(item, reason, reason === eligibleReason),
-      )
-    }
-    if (truncated || matches.length > 1) {
-      recordMatchCandidates(context, {
-        reason: eligibleReason,
-        total: pagination?.items,
-        candidates,
-      })
+    if (matches.length > 1)
       throw new ProviderItemAmbiguousError(
-        truncated
-          ? 'Discogs search exceeds the bounded matching window. Set a master or release ID.'
-          : 'Discogs search is ambiguous. Set a master or release ID.',
+        'Discogs search is ambiguous. Set a master or release ID.',
       )
-    }
   }
-  recordMatchCandidates(context, {
-    reason: !candidates.length
-      ? 'no-results'
-      : candidates.some(({ reason }) => reason?.startsWith('rejected-'))
-        ? 'rejected-identity'
-        : 'not-exact',
-    candidates,
-  })
   throw new ProviderItemNotFoundError('Discogs found no matching album.')
 }
 
@@ -1042,8 +854,28 @@ export const discogsPlugin: MediaProviderPlugin = {
       'master' | 'release'
     >) {
       const { results } = await searchDiscogs(context, type, terms)
-      for (const item of results)
-        if (item.type === type) candidates.push(discogsSearchCandidate(item))
+      for (const item of results) {
+        if (item.type !== type) continue
+        // Discogs titles read "Artist - Title".
+        const separator = item.title.indexOf(' - ')
+        const artistName =
+          separator > 0 ? item.title.slice(0, separator).trim() : ''
+        const title =
+          separator > 0 ? item.title.slice(separator + 3).trim() : ''
+        const thumb = DiscogsThumbSchema.safeParse(item.thumb)
+        candidates.push({
+          referenceType: type,
+          externalId: String(item.id),
+          title: (artistName && title) || item.title,
+          subtitle: (title && artistName) || undefined,
+          releaseDate:
+            item.year === undefined
+              ? undefined
+              : String(item.year).trim() || undefined,
+          artworkUrl: thumb.success ? thumb.data : undefined,
+          url: `https://www.discogs.com/${type}/${item.id}`,
+        })
+      }
     }
     return candidates
   },
@@ -1057,31 +889,22 @@ export const discogsPlugin: MediaProviderPlugin = {
       reference.id,
       { artwork: true },
     )
-    const declined = (reason: string, formats?: DiscogsRecord['formats']) =>
-      recordDeclinedDiscogs(
-        context,
-        discogsRecordCandidate(reference.type, record, reason, formats),
-      )
-    const masterMismatch =
+    if (
       reference.type === 'master' &&
       reference.catalogueIdentity &&
-      discogsNameMismatch(context, record)
-    if (masterMismatch) {
-      declined(masterMismatch)
+      !discogsNamesMatch(context, record)
+    )
       throw new ProviderItemAmbiguousError(
         'The related Discogs master has different credits.',
       )
-    }
     if (
       reference.fromSearch &&
       reference.type === 'release' &&
       hasRejectedMaster(context, record.master_id)
-    ) {
-      declined('rejected-master')
+    )
       throw new ProviderItemAmbiguousError(
         'This Discogs edition belongs to a rejected master. Review the edition before selecting it.',
       )
-    }
     let releasePayload = reference.type === 'release' ? payload : undefined
     if (reference.type === 'master') {
       if (!record.main_release)
@@ -1091,12 +914,10 @@ export const discogsPlugin: MediaProviderPlugin = {
           referenceType: 'release',
           externalId: String(record.main_release),
         })
-      ) {
-        declined('rejected-main-release')
+      )
         throw new ProviderItemAmbiguousError(
           'This Discogs master uses a main release already rejected for this album. Select a different edition.',
         )
-      }
       releasePayload = (
         await reader.read('release', String(record.main_release), {
           masterId: record.id,
@@ -1118,12 +939,10 @@ export const discogsPlugin: MediaProviderPlugin = {
     if (
       reference.fromSearch &&
       isLargerLaterCompilation(context, albumTrackRecord, release)
-    ) {
-      declined('oversized-compilation', release.formats)
+    )
       throw new ProviderItemAmbiguousError(
         'This later Discogs compilation has more than twice the tracks on the library album. Review its contents before selecting it.',
       )
-    }
     const spotifyHint = context.media?.releaseHints?.find(
       (hint) =>
         hint.source === 'spotify' &&
@@ -1145,40 +964,32 @@ export const discogsPlugin: MediaProviderPlugin = {
         ) &&
         albumIncludesSingle(albumTrackRecord, single) &&
         (reference.type === 'release' || albumIncludesSingle(release, single))
-      ) {
-        declined('type-mismatch', release.formats)
+      )
         throw new ProviderItemAmbiguousError(
           'This Discogs album includes the library’s one-track single alongside other recordings. Review the release scope.',
         )
-      }
       if (
         reference.type === 'release' &&
         conflictingPhysicalEdition(tracks, spotifyHint?.releaseDate, release)
-      ) {
-        declined('longer-physical-edition')
+      )
         throw new ProviderItemAmbiguousError(
           'Every track on this separately dated physical release runs substantially longer than the matching library recording. Review the edition.',
         )
-      }
       if (
         conflictingTrackList(tracks, albumTrackRecord) &&
         (reference.type === 'release' || conflictingTrackList(tracks, release))
-      ) {
-        declined('track-list-conflict', release.formats)
+      )
         throw new ProviderItemAmbiguousError(
           'The Discogs track titles and durations conflict with the verified library album. Review this match.',
         )
-      }
       if (
         conflictingExtendedMixProgram(tracks, albumTrackRecord) &&
         (reference.type === 'release' ||
           conflictingExtendedMixProgram(tracks, release))
-      ) {
-        declined('extended-mix-program', release.formats)
+      )
         throw new ProviderItemAmbiguousError(
           'The Discogs release contains substantially longer extended mixes for every verified track. Review this match.',
         )
-      }
     }
     const rating = release.community?.rating
     const have = release.community?.have

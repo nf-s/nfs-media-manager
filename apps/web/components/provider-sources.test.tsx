@@ -297,9 +297,6 @@ test('stored candidates and missing matches from the latest lookup set the row s
     artworkUrl: null,
     url: null,
     current: false,
-    type: null,
-    reason: null,
-    plausible: null,
   }
   const rows: ProviderSourceRow[] = [
     {
@@ -328,14 +325,12 @@ test('stored candidates and missing matches from the latest lookup set the row s
         provider: 'ambiguous',
         jobId: 'job-1',
         outcome: 'ambiguous',
-        reason: null,
         candidates: [candidate, { ...candidate, externalId: '702' }],
       },
       {
         provider: 'unfound',
         jobId: 'job-2',
         outcome: 'not-found',
-        reason: null,
         candidates: [],
       },
     ],

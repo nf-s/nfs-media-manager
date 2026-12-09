@@ -561,7 +561,6 @@ describe('Sonovault album lookup through the queue, with offline HTTP', () => {
             provider: 'discogs',
             jobId: job.id,
             outcome: 'suggested',
-            reason: null,
             candidates: [
               {
                 referenceType: 'master',
@@ -572,9 +571,6 @@ describe('Sonovault album lookup through the queue, with offline HTTP', () => {
                 artworkUrl: null,
                 url: 'https://www.discogs.com/master/222',
                 current: false,
-                type: null,
-                reason: null,
-                plausible: null,
               },
             ],
           },

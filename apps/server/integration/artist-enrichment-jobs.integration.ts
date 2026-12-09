@@ -2393,22 +2393,6 @@ describe('artist enrichment through queued jobs and stored evidence', () => {
                 stage: 'artist.stored-candidates',
                 evidence: expect.objectContaining({ total: 2 }),
               }),
-              expect.objectContaining({
-                stage: 'match.candidates',
-                evidence: expect.objectContaining({
-                  reason: 'several-matches',
-                  candidates: [
-                    expect.objectContaining({
-                      referenceType: 'artist',
-                      plausible: true,
-                    }),
-                    expect.objectContaining({
-                      referenceType: 'artist',
-                      plausible: true,
-                    }),
-                  ],
-                }),
-              }),
             ],
           }),
         }),

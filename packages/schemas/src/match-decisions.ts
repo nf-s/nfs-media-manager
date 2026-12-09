@@ -67,21 +67,11 @@ export const MatchDecisionOriginSchema = z.enum([
 ])
 export type MatchDecisionOrigin = z.infer<typeof MatchDecisionOriginSchema>
 
-/**
- * How a lookup ended without a match. `not-found`: the provider listed no
- * record the matcher could accept. `ambiguous`: several records could be the
- * item. `needs-review`: the matcher found a likely record and declined it,
- * because its details did not agree or its rules send it to a person.
- * `no-identifier`: the provider looks records up by an identifier the item
- * does not have.
- */
-export const MatchClassificationSchema = z.enum([
+/** The matcher's own outcome for the lookup a decision answers. */
+export const MatchDecisionClassificationSchema = z.enum([
   'not-found',
   'ambiguous',
-  'needs-review',
-  'no-identifier',
 ])
-export type MatchClassification = z.infer<typeof MatchClassificationSchema>
 
 const text = (max: number) => z.string().trim().min(1).max(max)
 
@@ -99,15 +89,15 @@ export const MatchDecisionIdentitySchema = z
 export type MatchDecisionIdentity = z.infer<typeof MatchDecisionIdentitySchema>
 
 /**
- * One provider record a lookup or the owner had to choose from. A lookup that
- * ends without a match records these in its `match.candidates` diagnostic,
- * and a decision stores the same fields with a `rank`. `reason` is why the
- * matcher did not accept the record and `plausible` whether it counted as a
- * possible match; both stay null where a provider does not report them.
- * Catalogue fields only: no account, file or credential fields.
+ * One record the matcher or the owner had to choose from, as stored with the
+ * decision. `reason` is why the matcher did not accept it and `plausible`
+ * whether it counted as a possible match; both stay null until a provider
+ * reports them. Catalogue fields only: no account, file or credential fields.
  */
-export const MatchCandidateRecordSchema = z
+export const MatchDecisionCandidateSchema = z
   .object({
+    /** The position in the list the matcher or the owner saw, from 1. */
+    rank: z.number().int().positive().max(1000),
     referenceType: text(100).nullable(),
     externalId: text(2048).nullable(),
     title: text(1000).nullable(),
@@ -120,35 +110,6 @@ export const MatchCandidateRecordSchema = z
     plausible: z.boolean().nullable(),
   })
   .strict()
-export type MatchCandidateRecord = z.infer<typeof MatchCandidateRecordSchema>
-
-/** The stage name of the diagnostic that holds a lookup's candidates. */
-export const MATCH_CANDIDATES_STAGE = 'match.candidates'
-/** The most candidates one lookup records. */
-export const MATCH_CANDIDATES_LIMIT = 20
-
-/**
- * The evidence of a `match.candidates` diagnostic: the lookup's overall
- * reason code, how many records the provider reported for the search when it
- * says (it can be more than the list holds), and the candidates, plausible
- * ones first.
- */
-export const MatchCandidatesEvidenceSchema = z
-  .object({
-    reason: text(200).nullable(),
-    total: z.number().int().nonnegative().nullable(),
-    candidates: z.array(MatchCandidateRecordSchema).max(MATCH_CANDIDATES_LIMIT),
-  })
-  .strict()
-export type MatchCandidatesEvidence = z.infer<
-  typeof MatchCandidatesEvidenceSchema
->
-
-/** A candidate as stored with a decision. */
-export const MatchDecisionCandidateSchema = MatchCandidateRecordSchema.extend({
-  /** The position in the list the matcher or the owner saw, from 1. */
-  rank: z.number().int().positive().max(1000),
-}).strict()
 export type MatchDecisionCandidate = z.infer<
   typeof MatchDecisionCandidateSchema
 >

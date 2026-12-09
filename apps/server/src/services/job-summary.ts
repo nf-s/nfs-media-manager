@@ -8,10 +8,6 @@ import {
   type JobSummary,
   type JobSummaryAction,
 } from '@repo/schemas/job'
-import {
-  MatchClassificationSchema,
-  type MatchClassification,
-} from '@repo/schemas/match-decisions'
 import type { ProviderWaiting } from '@repo/schemas/provider'
 import { SPOTIFY_TRACK_SEARCH_TASK } from '@repo/schemas/spotify-track-search'
 import {
@@ -23,15 +19,8 @@ import { hasAccountSignIn } from '@/services/provider-connections'
 
 const ErrorLogMetadataSchema = z.object({
   error: JobErrorDetailsSchema,
-  classification: MatchClassificationSchema.optional(),
+  classification: z.enum(['not-found', 'ambiguous']).optional(),
 })
-
-const classificationHeadlines: Record<MatchClassification, string> = {
-  'not-found': 'No matching item at the provider',
-  ambiguous: 'Several possible matches at the provider',
-  'needs-review': 'A possible match at the provider needs review',
-  'no-identifier': 'No identifier to look up at the provider',
-}
 
 const resumableReasons = new Set<ProviderWaiting['reason']>([
   'cooldown',
@@ -148,7 +137,10 @@ export function summarizeJob(
   const findMatch: JobSummaryAction[] = canFindMatch ? ['find-match'] : []
   if (failure?.classification && job.status === 'failed')
     return {
-      headline: classificationHeadlines[failure.classification],
+      headline:
+        failure.classification === 'not-found'
+          ? 'No matching item at the provider'
+          : 'Several possible matches at the provider',
       code,
       retryAt,
       actions: [...findMatch, ...retry],

@@ -67,15 +67,37 @@ A decision holds:
 - **Action**: `choose-candidate`, `enter-identifier`, `reject-match`, `restore-automatic` or `undo`. `no-match` is reserved for "no match at this provider".
 - **Chosen identity**: the reference type and identifier chosen, entered or rejected, with the provider's title, credits and year where the action has them. A library record is named with `library-album`, `library-track` or `library-artist`.
 - **Origin**: `job-candidates` (the candidates a job kept), `stored-candidates` (a review list, a tie or a suggestion stored outside a job), `search`, `identifier`, `bulk-review`, `current-match` (an action on the current match with no list to choose from), `unspecified` (the action does not say) or `unrecorded` (made before decisions were recorded).
-- **What the matcher did**: the job and job item, the failure classification (`not-found`, `ambiguous`, `needs-review` or `no-identifier`; see [unmatched lookups](#unmatched-lookups)), a reason code, and the candidates the lookup kept. Fields the action does not know stay empty.
+- **What the matcher did**: the job and job item, the failure classification (`not-found` or `ambiguous`), a reason code, and the candidates the lookup kept. Fields the action does not know stay empty.
 - **Details**: references to the rows the feature's own writer made (an override, a History change, a queued job) and short facts such as the previous identifier.
 - **Who and when**, an optional note, and the later decision that replaced or undid it.
 
 ### Candidates
 
-Candidates are stored with the decision as a list of at most 50, each with `rank`, `referenceType`, `externalId`, `title`, `credits`, `year`, `type`, `url`, `reason` (why the matcher did not accept it) and `plausible`. They hold catalogue fields only. When a request names the job whose candidates were listed, the server checks that the job looked that item up and copies its saved candidates: the shared `match.candidates` diagnostic when the lookup recorded one, otherwise the lists older jobs kept (the artist lookups' `artist.candidates`, an album lookup's `release.match` or the indexed search's `serply.search`). Fields those older lists lack stay empty.
+Candidates are stored with the decision as a list of at most 50, each with `rank`, `referenceType`, `externalId`, `title`, `credits`, `year`, `type`, `url`, `reason` (why the matcher did not accept it) and `plausible`. They hold catalogue fields only. When a request names the job whose candidates were listed, the server checks that the job looked that item up and copies its saved candidates: the shared `match.candidates` diagnostic when the lookup recorded one, otherwise the artist lookups' `artist.candidates`, an album lookup's `release.match` or the indexed search's `serply.search`. Fields those older lists lack stay empty.
 
-The diagnostic and the stored candidate are one shape (`MatchCandidateRecordSchema`); a decision adds the `rank`, the candidate's position in the list.
+A lookup that ends without a match can record the shared list as a job diagnostic:
+
+```json
+{
+  "stage": "match.candidates",
+  "evidence": {
+    "reason": "year-mismatch",
+    "candidates": [
+      {
+        "referenceType": "release-group",
+        "externalId": "example-group-id",
+        "title": "Example Album",
+        "credits": ["Example Artist"],
+        "year": 2013,
+        "type": "Album",
+        "url": "https://provider.example/release-group/example-group-id",
+        "reason": "year-mismatch",
+        "plausible": true
+      }
+    ]
+  }
+}
+```
 
 ### What writes a decision
 
@@ -145,109 +167,3 @@ Identifier overrides and album match rejections saved before the record existed 
   "supersededById": null
 }
 ```
-
-## Unmatched lookups
-
-An album, film or artist lookup that ends without a match is classified by the typed error it throws:
-
-| Classification  | Meaning                                                                                                                     | Job headline                                  |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `not-found`     | The provider listed no record the matcher could accept.                                                                     | No matching item at the provider              |
-| `ambiguous`     | Several records could be the item.                                                                                          | Several possible matches at the provider      |
-| `needs-review`  | The matcher found a likely record and declined it: its details did not agree with the item, or a rule sends it to a person. | A possible match at the provider needs review |
-| `no-identifier` | The provider looks records up by an identifier the item does not have.                                                      | No identifier to look up at the provider      |
-
-A classified job offers **Find match** and does not count toward the provider's safety stop. Request failures, malformed responses and a response for a different record than requested are not classified.
-
-Before it ends, the lookup records the records it had to choose from as one job diagnostic, `match.candidates`: at most 20, the ones the matcher counted as plausible first, each with the identifier that choosing it would save. `reason` on the list is the lookup's own reason code; `reason` on a candidate is why that record was not accepted. `total` is how many records the provider reported for the search, when it says; it can be more than the list holds.
-
-```json
-{
-  "stage": "match.candidates",
-  "evidence": {
-    "reason": "year-mismatch",
-    "total": null,
-    "candidates": [
-      {
-        "referenceType": "release-group",
-        "externalId": "example-group-id",
-        "title": "Example Album",
-        "credits": ["Example Artist"],
-        "year": 2013,
-        "type": "Album",
-        "url": "https://provider.example/release-group/example-group-id",
-        "reason": "year-mismatch",
-        "plausible": true
-      }
-    ]
-  }
-}
-```
-
-The list is kept with the failed job's error log beside its other diagnostics, in a place of its own, so a full log does not crowd it out. Candidate URLs keep their ordinary query parameters and lose user names, passwords, sensitive parameters and fragments.
-
-### What each lookup records
-
-Candidates come from responses the lookup already read, except where the last column says otherwise. A failed request never changes how the lookup ends.
-
-| Lookup                                           | How it can end                                                                                                                                                                                                                                             | Candidates recorded                                                                                                                                                                                                                                                                                                    | Extra request                               |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| MusicBrainz album                                | `ambiguous`: several matching release groups, a barcode search that does not settle on one, or a search reporting more than its five results. `no-identifier`: no title and artist for a name search. `not-found` otherwise.                               | The release groups from the barcode or name search (`release-group`), with credits, year, type and URL. None when no search ran: an owned or historical ID that is not found, or a merged group that was rejected.                                                                                                     | No                                          |
-| Discogs album                                    | `ambiguous` and `not-found`, as before. `no-identifier`: no title and artist for a name search.                                                                                                                                                            | The barcode, master and release search rows (`master` or `release`) and a rejected related master. When a fetched master or release fails a check (credits, a rejected master or main release, an oversized compilation, a single, a longer physical edition, a track-list conflict, extended mixes), that one record. | No                                          |
-| Spotify album                                    | `ambiguous`: several matches, or more results than the 10 listed. `needs-review`: a UPC result with another barcode, or a fetched album whose names differ from the search. `no-identifier`: no album ID, UPC, or title and artist. `not-found` otherwise. | The search results (`album`), or the one fetched album for `needs-review`. None when a streaming link from MusicBrainz is not confirmed.                                                                                                                                                                               | No                                          |
-| Last.fm album                                    | `not-found`: no album, or a rejected one. `ambiguous`: a short track list that conflicts with the library album. `no-identifier`: no title and artist for a name lookup.                                                                                   | After `album.getInfo` finds nothing, the results of `album.search` for the title (`mbid`, or `url` without one). Otherwise the album already fetched.                                                                                                                                                                  | One `album.search` per miss                 |
-| TIDAL album                                      | `no-identifier`: no Spotify UPC, stored TIDAL ID or MusicBrainz streaming link, so no request. `ambiguous`: several albums for one UPC. `not-found` otherwise.                                                                                             | The albums the barcode, ID or MusicBrainz-link read returned (`album`), with title, year, type and URL. An empty result records nothing.                                                                                                                                                                               | No                                          |
-| Serply album                                     | `no-identifier`: no title and artist. `not-found`: no release selected, including a tie between two corroborated releases.                                                                                                                                 | Every release page across the lookup's searches (`rym-url`, the stored release URL form), accepted results first, with the title, credits, year and kind the lookup parsed. Other pages are left out but stay in `serply.search`.                                                                                      | No                                          |
-| The private album provider, album                | `ambiguous`: ties and several groups. `needs-review`: a search with more than one page, a group listed with several years, an edition hint that fails its check, details that disagree with the album. `not-found` otherwise.                              | The catalogue groups that matched, every search row and a fetched group that was declined (`group`), from the same data as `release.match`.                                                                                                                                                                            | No                                          |
-| The private album provider, artist               | `not-found`.                                                                                                                                                                                                                                               | The one artist the name lookup returned (`artist`), or an empty list.                                                                                                                                                                                                                                                  | No                                          |
-| TMDb film                                        | `no-identifier`: no TMDb or IMDb ID. `not-found`: TMDb has no film for the IMDb ID.                                                                                                                                                                        | On `no-identifier`, the results of the Find match title search (`tmdb`), with title, year, URL and type `movie`.                                                                                                                                                                                                       | One title search, when the film has a title |
-| OMDb film                                        | `no-identifier`: no IMDb ID. `not-found`: a body saying the film was not found.                                                                                                                                                                            | None; it looks up identifiers only.                                                                                                                                                                                                                                                                                    | No                                          |
-| MDBList film                                     | `no-identifier`: no IMDb or TMDb ID. `not-found`: a 404.                                                                                                                                                                                                   | None; it looks up identifiers only.                                                                                                                                                                                                                                                                                    | No                                          |
-| The private film provider                        | `no-identifier`, `needs-review` (the identifier names a series) and `not-found` (no exact IMDb match).                                                                                                                                                     | The groups the search or identifier returned (`group`).                                                                                                                                                                                                                                                                | No                                          |
-| Spotify, Last.fm, MusicBrainz and Discogs artist | `ambiguous` and `not-found` from the name search; any typed ending of the lookup classifies the job.                                                                                                                                                       | The artists the name search listed (`artist`, up to 20; Spotify 10), with name and URL. A stored candidate list keeps up to 20. None for a lookup by ID. In an album job's artist step, the artist list is not kept as the album's candidates.                                                                         | No                                          |
-
-Reason codes are short, stable kebab-case codes: one on the list for why the lookup ended, one on each candidate for why that record was not accepted. The codes in use:
-
-- Several records: `several-matches`, `window-exceeded`, `more-results-than-listed`.
-- Names and details: `title-mismatch`, `artist-mismatch`, `name-mismatch`, `credit-mismatch`, `not-exact`, `not-verified`, `year-mismatch`, `year-conflict`, `type-mismatch`, `detail-mismatch`, `unconfirmed`, `imdb-mismatch`.
-- Identifiers: `barcode-mismatch`, `id-mismatch`, `track-count-mismatch`, `rejected-identity`, `rejected-master`, `rejected-main-release`, `reference-identity-mismatch`.
-- Editions and track lists: `track-list-conflict`, `oversized-compilation`, `longer-physical-edition`, `extended-mix-program`, `edition-title`, `edition-path`.
-- Indexed search identity: `title-identity-mismatch`, `description-identity-mismatch`, `identity-mismatch`, `unsupported-review-kind`, `review-kind-conflict`, `single-without-owned-reference`, `related-single-without-owned-reference`.
-- Nothing to choose from: `no-results`, `no-match`, `no-exact-match`, `lookup-miss`, `group-not-found`, `incomplete-search`, `no-identifier`, `recording-conflict`.
-
-Job creation refuses an item that has none of a provider's identifier types (`Needs … ID`) before a job exists. Such an item has no failed job, so the unresolved route does not list it; a `no-identifier` ending is reached only when a job runs without a usable identifier.
-
-### Reading unmatched lookups
-
-`GET /api/v1/find-match/unresolved?kind=album|film|artist&id=…` lists the providers whose latest lookup for the item is a classified failure, from stored jobs and without a provider request. A newer job for the same provider replaces the older one.
-
-```json
-{
-  "query": "Example Artist Example Album",
-  "items": [
-    {
-      "provider": "musicbrainz",
-      "jobId": "example-job",
-      "outcome": "ambiguous",
-      "reason": "several-matches",
-      "candidates": [
-        {
-          "referenceType": "release-group",
-          "externalId": "example-group-id",
-          "title": "Example Album",
-          "subtitle": "Example Artist",
-          "releaseDate": "2013",
-          "artworkUrl": null,
-          "url": "https://provider.example/release-group/example-group-id",
-          "current": false,
-          "type": "Album",
-          "reason": "several-matches",
-          "plausible": true
-        }
-      ]
-    }
-  ]
-}
-```
-
-`outcome` is the classification, or `suggested` for a match another provider's confirmed record proposes. `reason` is the lookup's reason code. Each candidate is a Find match candidate (`subtitle` holds the credits, or an artist's disambiguation; `releaseDate` the year; `current` whether it is the identifier stored now) with the matcher's `type`, `reason` and `plausible`. Candidates without an identifier and album identities marked incorrect are left out. Choosing one sends `match: { origin: "job-candidates", jobId }` with the identifier, and the decision copies the job's full list.

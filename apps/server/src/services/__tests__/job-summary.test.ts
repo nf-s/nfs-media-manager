@@ -234,8 +234,6 @@ describe('job summary', () => {
   it.each([
     ['not-found', 'No matching item at the provider'],
     ['ambiguous', 'Several possible matches at the provider'],
-    ['needs-review', 'A possible match at the provider needs review'],
-    ['no-identifier', 'No identifier to look up at the provider'],
   ])('offers to find a match for a %s lookup', (classification, headline) => {
     expect(
       summarizeJob(

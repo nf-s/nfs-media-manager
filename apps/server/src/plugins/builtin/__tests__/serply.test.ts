@@ -1,12 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  MATCH_CANDIDATES_STAGE,
-  MatchCandidatesEvidenceSchema,
   MediaPluginManifestSchema,
   PluginDiagnosticSchema,
   ProviderItemNotFoundError,
   ProviderRequestError,
-  providerItemClassification,
   type MediaPluginScrapeContext,
 } from '@repo/media-plugin-sdk'
 import { extractSerplyAlbumTags, serplyPlugin } from '../serply'
@@ -1310,76 +1307,6 @@ describe('Serply indexed RYM provider', () => {
         ),
       ),
     ).rejects.toBeInstanceOf(ProviderItemNotFoundError)
-  })
-  it('lists tied and rejected releases as match candidates when none is selected', async () => {
-    const competing = {
-      ...hexalogy,
-      link: hexalogy.link.replace('shing02', 'other'),
-      title: hexalogy.title.replace('Shing02', 'Other'),
-      description: hexalogy.description.replace('Shing02', 'Other'),
-    }
-    const diagnostics = createJobDiagnostics(['offline-key'])
-    const error = await scrape(
-      context(
-        { results: [pripyat, hexalogy, competing] },
-        {
-          media: {
-            title: 'Luv(sic) Hexalogy',
-            artists: ['Nujabes'],
-            releaseDate: '2015-12-09',
-          },
-          recordDiagnostic: diagnostics.recordDiagnostic,
-        },
-      ),
-    ).catch((caught: unknown) => caught)
-    expect(error).toBeInstanceOf(ProviderItemNotFoundError)
-    expect(providerItemClassification(error)).toBe('not-found')
-    const entry = PluginDiagnosticSchema.parse(
-      diagnostics
-        .snapshot()
-        .find(
-          (item) =>
-            PluginDiagnosticSchema.safeParse(item).data?.stage ===
-            MATCH_CANDIDATES_STAGE,
-        ),
-    )
-    const compilation = {
-      referenceType: 'rym-url',
-      title: 'Luv(sic) Hexalogy',
-      year: 2015,
-      type: 'compilation',
-      reason: 'several-matches',
-      plausible: true,
-    }
-    expect(MatchCandidatesEvidenceSchema.parse(entry.evidence)).toEqual({
-      reason: 'no-match',
-      total: null,
-      candidates: [
-        {
-          ...compilation,
-          externalId: hexalogy.link,
-          credits: ['Nujabes feat. Shing02'],
-          url: hexalogy.link,
-        },
-        {
-          ...compilation,
-          externalId: competing.link,
-          credits: ['Nujabes feat. Other'],
-          url: competing.link,
-        },
-        {
-          referenceType: 'rym-url',
-          externalId: pripyatUrl,
-          title: 'Pripyat',
-          credits: ['Marina Herlop'],
-          year: 2022,
-          type: 'album',
-          url: pripyatUrl,
-          reason: 'title-identity-mismatch',
-          plausible: false,
-        },
-      ],
-    })
   })
   it('does not discard additional supplied credits using a primary featured artist', async () => {
     await expect(
@@ -3241,15 +3168,10 @@ describe('Serply indexed RYM provider', () => {
       scrape(context(undefined, { request, recordDiagnostic })),
     ).rejects.toBeInstanceOf(ProviderItemNotFoundError)
     expect(request).toHaveBeenCalledTimes(4)
-    expect(recordDiagnostic).toHaveBeenCalledTimes(10)
-    expect(recordDiagnostic).toHaveBeenNthCalledWith(9, {
+    expect(recordDiagnostic).toHaveBeenCalledTimes(9)
+    expect(recordDiagnostic).toHaveBeenLastCalledWith({
       stage: 'serply.selection',
       evidence: { reason: 'no-match', searchCount: 4 },
-    })
-    // Results that are not RYM release pages are not choosable candidates.
-    expect(recordDiagnostic).toHaveBeenLastCalledWith({
-      stage: MATCH_CANDIDATES_STAGE,
-      evidence: { reason: 'no-match', total: null, candidates: [] },
     })
     expect(
       new Set(

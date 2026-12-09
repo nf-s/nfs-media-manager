@@ -1,10 +1,7 @@
 import {
   isProviderItemNotFoundError,
   PluginResultSchema,
-  ProviderItemAmbiguousError,
   ProviderItemNotFoundError,
-  recordMatchCandidates,
-  type MatchCandidateInput,
   type MediaProviderPlugin,
   type MediaPluginScrapeContext,
   type MediaPluginTestContext,
@@ -68,60 +65,16 @@ export async function musicBrainzRequest(
   return payload
 }
 
-/** Why a record's names do not agree with the album's, or null when they do. */
-function groupMismatch(
-  group: z.infer<typeof GroupIdentitySchema>,
-  names: ReturnType<typeof albumNames>,
-) {
-  if (!albumNameMatches(group.title, names.title)) return 'title-mismatch'
-  return group['artist-credit'].some((credit) =>
-    albumNameMatches(credit.name ?? credit.artist.name, names.artist),
-  )
-    ? null
-    : 'artist-mismatch'
-}
-
 function groupMatches(
   group: z.infer<typeof GroupIdentitySchema>,
   names: ReturnType<typeof albumNames>,
 ) {
-  return groupMismatch(group, names) === null
-}
-
-/**
- * A release group as a `match.candidates` record, with the identifier pair
- * Find match stores for it.
- */
-function groupCandidate(
-  id: string,
-  record: z.infer<typeof GroupIdentitySchema> & {
-    'first-release-date'?: string
-    'primary-type'?: string
-  },
-  reason: string,
-  plausible: boolean,
-): MatchCandidateInput {
-  return {
-    referenceType: 'release-group',
-    externalId: id,
-    title: record.title,
-    credits: record['artist-credit'].map(
-      (credit) => credit.name ?? credit.artist.name,
-    ),
-    year: record['first-release-date'] || null,
-    type: record['primary-type'] ?? null,
-    url: `https://musicbrainz.org/release-group/${id}`,
-    reason,
-    plausible,
-  }
-}
-
-/** Plausible candidates first, so one release group keeps its best row. */
-function plausibleFirst(candidates: MatchCandidateInput[]) {
-  return [
-    ...candidates.filter(({ plausible }) => plausible),
-    ...candidates.filter(({ plausible }) => !plausible),
-  ]
+  return (
+    albumNameMatches(group.title, names.title) &&
+    group['artist-credit'].some((credit) =>
+      albumNameMatches(credit.name ?? credit.artist.name, names.artist),
+    )
+  )
 }
 
 /**
@@ -152,8 +105,6 @@ async function searchReleaseGroups(
       'release-groups': z.array(
         GroupIdentitySchema.extend({
           'first-release-date': z.string().optional(),
-          // Recorded as candidate details only; never fails the parse.
-          'primary-type': z.string().optional().catch(undefined),
         }),
       ),
     })
@@ -196,14 +147,7 @@ async function resolveReleaseGroup(
         count: z.number().int().nonnegative().optional(),
         releases: z.array(
           GroupIdentitySchema.extend({
-            // Recorded as candidate details only; never fails the parse.
-            date: z.string().optional().catch(undefined),
-            'release-group': z
-              .object({
-                id: AlbumMbidSchema,
-                'primary-type': z.string().optional().catch(undefined),
-              })
-              .optional(),
+            'release-group': z.object({ id: AlbumMbidSchema }).optional(),
           }),
         ),
       })
@@ -222,98 +166,43 @@ async function resolveReleaseGroup(
         ),
       ),
     ].filter((id) => !isRejected(id))
-    const truncated =
-      result.count !== undefined && result.count > result.releases.length
-    if (ids.length === 1 && ids[0] && !truncated) return ids[0]
-    const eligibleReason =
-      ids.length > 1 ? 'several-matches' : 'window-exceeded'
-    const listed = plausibleFirst(
-      result.releases.flatMap((release) => {
-        const releaseGroup = release['release-group']
-        if (!releaseGroup) return []
-        const reason = isRejected(releaseGroup.id)
-          ? 'rejected-identity'
-          : ((names && groupMismatch(release, names)) ?? eligibleReason)
-        return [
-          groupCandidate(
-            releaseGroup.id,
-            {
-              ...release,
-              'first-release-date': release.date,
-              'primary-type': releaseGroup['primary-type'],
-            },
-            reason,
-            reason === eligibleReason,
-          ),
-        ]
-      }),
+    if (
+      ids.length === 1 &&
+      ids[0] &&
+      (result.count === undefined || result.count <= result.releases.length)
     )
+      return ids[0]
     if (
       result.releases.some((release) => {
         const id = release['release-group']?.id
         return !id || !isRejected(id)
       }) ||
-      truncated
-    ) {
-      recordMatchCandidates(context, {
-        reason: truncated
-          ? 'window-exceeded'
-          : ids.length > 1
-            ? 'several-matches'
-            : 'name-mismatch',
-        total: result.count,
-        candidates: listed,
-      })
-      throw new ProviderItemAmbiguousError(
+      (result.count !== undefined && result.count > result.releases.length)
+    )
+      throw new Error(
         'MusicBrainz barcode match is ambiguous. Set a release-group ID.',
       )
-    }
-    recordMatchCandidates(context, {
-      reason: result.releases.length ? 'rejected-identity' : 'no-results',
-      total: result.count,
-      candidates: listed,
-    })
     throw new ProviderItemNotFoundError('MusicBrainz found no barcode match.')
   }
   const names = albumNames(context)
   const result = await searchReleaseGroups(context, releaseGroupQuery(names))
-  const truncated =
-    result.count !== undefined && result.count > result['release-groups'].length
+  if (
+    result.count !== undefined &&
+    result.count > result['release-groups'].length
+  )
+    throw new Error(
+      'MusicBrainz search exceeds the bounded matching window. Set a release-group ID.',
+    )
   const matches = result['release-groups'].filter(
     (group) => groupMatches(group, names) && !isRejected(group.id),
   )
-  if (!truncated && matches.length === 1 && matches[0]) return matches[0].id
-  const eligibleReason = truncated ? 'window-exceeded' : 'several-matches'
-  const listed = result['release-groups'].map((group) => {
-    const reason = isRejected(group.id)
-      ? 'rejected-identity'
-      : (groupMismatch(group, names) ?? eligibleReason)
-    return groupCandidate(group.id, group, reason, reason === eligibleReason)
-  })
-  if (truncated || matches.length > 1) {
-    recordMatchCandidates(context, {
-      reason: eligibleReason,
-      total: result.count,
-      candidates: listed,
-    })
-    throw new ProviderItemAmbiguousError(
-      truncated
-        ? 'MusicBrainz search exceeds the bounded matching window. Set a release-group ID.'
-        : 'MusicBrainz search is ambiguous. Set a release-group ID.',
+  if (matches.length > 1)
+    throw new Error('MusicBrainz search is ambiguous. Set a release-group ID.')
+  if (!matches[0])
+    throw new ProviderItemNotFoundError(
+      'MusicBrainz found no matching release group.',
     )
-  }
-  recordMatchCandidates(context, {
-    reason: !listed.length
-      ? 'no-results'
-      : listed.some(({ reason }) => reason === 'rejected-identity')
-        ? 'rejected-identity'
-        : 'not-exact',
-    total: result.count,
-    candidates: listed,
-  })
-  throw new ProviderItemNotFoundError(
-    'MusicBrainz found no matching release group.',
-  )
+  return matches[0].id
 }
 
 const PreviousTagsSchema = z.object({

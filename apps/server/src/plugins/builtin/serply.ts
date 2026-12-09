@@ -2,10 +2,8 @@ import {
   PluginResultSchema,
   ProviderItemNotFoundError,
   ProviderRequestError,
-  recordMatchCandidates,
   recordPluginDiagnostic,
   type JsonValue,
-  type MatchCandidateInput,
   type MediaPluginScrapeContext,
   type MediaPluginTestContext,
   type MediaProviderPlugin,
@@ -188,40 +186,6 @@ function descriptionIdentity(value: string) {
   return match?.[1] && match[2] && match[3]
     ? { title: match[1], artist: match[3], kind: match[2].toLowerCase() }
     : null
-}
-
-function releasedYear(result: z.infer<typeof ResultSchema>) {
-  return result.description.match(
-    /\bReleased\s+(?:in\s+)?(?:\d{1,2}\s+)?(?:[A-Za-z]+\s+)?(\d{4})\b/i,
-  )?.[1]
-}
-
-type SerplyResultPage = {
-  result: z.infer<typeof ResultSchema>
-  page: NonNullable<ReturnType<typeof rymPage>>
-}
-
-/** A release result as the owner can choose it, with the matcher's verdict. */
-function serplyMatchCandidate(
-  { result, page }: SerplyResultPage,
-  reason: string,
-  plausible: boolean,
-): MatchCandidateInput {
-  const headers = titleIdentities(result.title)
-  const identity =
-    descriptionIdentity(result.description) ??
-    (headers.length === 1 ? headers[0] : undefined)
-  return {
-    referenceType: 'rym-url',
-    externalId: page.referenceUrl,
-    title: identity?.title ?? result.title,
-    credits: identity ? [identity.artist] : [],
-    year: releasedYear(result) ?? null,
-    type: releaseKinds[page.kind] ?? identity?.kind ?? null,
-    url: result.link,
-    reason,
-    plausible,
-  }
 }
 
 function indexedReleaseDate(
@@ -533,7 +497,6 @@ function candidates(
   expectedDate: string | null,
   artistCredits: string[],
   singleEvidence: { artist: string; title: string }[],
-  rejected: (SerplyResultPage & { reason: string })[],
   diagnostic: { candidates: JsonValue[]; reasons: Record<string, number> },
   isRejectedMatch?: MediaPluginScrapeContext['isRejectedMatch'],
 ) {
@@ -568,10 +531,8 @@ function candidates(
     }
   }
   for (const [index, entry] of results.entries()) {
-    let found: SerplyResultPage | null = null
-    const record = (reason: string, accepted = false) => {
+    const record = (reason: string) => {
       diagnostic.reasons[reason] = (diagnostic.reasons[reason] ?? 0) + 1
-      if (found && !accepted) rejected.push({ ...found, reason })
       if (diagnostic.candidates.length >= 20) return
       const fields = z
         .object({
@@ -615,7 +576,6 @@ function candidates(
       record('invalid-url')
       continue
     }
-    found = { result, page }
     if (page.review) {
       if (/^.+, an? (?:Song|Music video) by /i.test(result.description)) {
         record('unsupported-review-kind')
@@ -669,7 +629,6 @@ function candidates(
       )
       if (!resolved) continue
       page = resolved
-      found = { result, page }
       if (
         !resolved.kind &&
         !reference?.single &&
@@ -819,7 +778,9 @@ function candidates(
       record('description-identity-mismatch')
       continue
     }
-    const year = releasedYear(result)
+    const year = result.description.match(
+      /\bReleased\s+(?:in\s+)?(?:\d{1,2}\s+)?(?:[A-Za-z]+\s+)?(\d{4})\b/i,
+    )?.[1]
     const editionYear =
       cleanTitle !== names.title &&
       (pathMatches || displayPathMatches || disambiguatedPath) &&
@@ -855,7 +816,7 @@ function candidates(
       sourceYear !== null &&
       expectedYear !== undefined &&
       sourceYear !== expectedYear
-    record(!score && !tags.names.length ? 'identity-only' : 'accepted', true)
+    record(!score && !tags.names.length ? 'identity-only' : 'accepted')
     matches.push({
       result,
       page,
@@ -994,7 +955,6 @@ function tagEvidence(
         expectedDate,
         [names.artist],
         singles,
-        [],
         { candidates: [], reasons: {} },
       ),
     )
@@ -1172,28 +1132,23 @@ export function extractSerplyAlbumTags(
   )
 }
 
-/** An unresolved review whose identity is also a known single. */
-function relatedSingleReview(
-  match: ReturnType<typeof candidates>[number],
-  singleEvidence: { artist: string; title: string }[],
-) {
-  return (
-    match.page.review &&
-    !match.page.kind &&
-    singleEvidence.some(
-      (single) =>
-        identityMatches(single.artist, match.page.artist) &&
-        identityMatches(single.title, match.page.title),
-    )
-  )
-}
-
 function selectMatches(
   matches: ReturnType<typeof candidates>,
   singleEvidence: { artist: string; title: string }[],
 ) {
   const ordered = matches
-    .filter((match) => !relatedSingleReview(match, singleEvidence))
+    .filter(
+      (match) =>
+        !(
+          match.page.review &&
+          !match.page.kind &&
+          singleEvidence.some(
+            (single) =>
+              identityMatches(single.artist, match.page.artist) &&
+              identityMatches(single.title, match.page.title),
+          )
+        ),
+    )
     .sort(
       (a, b) =>
         Number(a.page.review || a.page.child) -
@@ -1328,7 +1283,6 @@ export const serplyPlugin: MediaProviderPlugin = {
     const searches = []
     const acceptedSearches = []
     const matches: ReturnType<typeof candidates> = []
-    const rejected: (SerplyResultPage & { reason: string })[] = []
     const singleEvidence: { artist: string; title: string }[] = []
     const cleanTitle = baseTitle(names.title)
     // Search vocabulary only: matching still requires explicit role evidence.
@@ -1376,7 +1330,6 @@ export const serplyPlugin: MediaProviderPlugin = {
             .map((artist) => artist.trim())
             .filter(Boolean) ?? [names.artist],
           singleEvidence,
-          rejected,
           diagnostic,
           context.isRejectedMatch,
         )
@@ -1427,31 +1380,6 @@ export const serplyPlugin: MediaProviderPlugin = {
         { reason: 'no-match', searchCount: searches.length },
         'serply.selection',
       )
-      // Accepted results come first so a release accepted by one search keeps
-      // that verdict when another search rejected it.
-      recordMatchCandidates(context, {
-        reason: 'no-match',
-        candidates: [
-          ...matches.map((match) =>
-            relatedSingleReview(match, singleEvidence)
-              ? serplyMatchCandidate(
-                  match,
-                  'related-single-without-owned-reference',
-                  false,
-                )
-              : serplyMatchCandidate(match, 'several-matches', true),
-          ),
-          ...rejected.map((item) =>
-            serplyMatchCandidate(
-              item,
-              item.reason === 'rejected-match'
-                ? 'rejected-identity'
-                : item.reason,
-              false,
-            ),
-          ),
-        ],
-      })
       throw new ProviderItemNotFoundError(
         'Serply found no matching RYM release.',
       )
