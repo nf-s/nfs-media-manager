@@ -2,20 +2,27 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   LastfmSimilarItemSchema,
+  SimilarHopsSchema,
   TidalSimilarItemSchema,
   similarItemKey,
   type LastfmSimilarItem,
+  type SimilarHops,
   type TidalSimilarItem,
 } from '@repo/schemas/tidal'
 import type { BrowseFilter } from '@repo/schemas/browse'
 import {
   exploreEvidenceByKey,
   exploreEvidenceMatches,
+  exploreHopRequests,
   exploreReadAt,
   exploreSimilarEntries,
   hidesArtists,
+  isDirectEntry,
+  readExploreDepth,
   readExploreProviders,
+  sameExploreTrack,
   withArtistsHidden,
+  type ExploreEntry,
   type ExploreEvidence,
 } from './similar-explore'
 
@@ -292,4 +299,453 @@ test('hiding the seed’s artists is an Exclude filter on Artist for each', () =
   const shown = withArtistsHidden(hidden, artists, false)
   assert.deepEqual(shown, [other])
   assert.equal(hidesArtists(shown, artists), false)
+})
+
+/** A first result's list: the keys it names, at positions 1, 2, … */
+function branch(
+  key: string,
+  rows: readonly string[],
+  readAt: string | null = at,
+) {
+  return {
+    key,
+    title: `Branch ${key}`,
+    artists: ['Branch artist'],
+    position: 1,
+    readAt,
+    rows: rows.map((row, index) => ({ key: row, position: index + 1 })),
+  }
+}
+
+const from = (key: string) => `Branch artist – Branch ${key}`
+
+function hopsOf(
+  values: {
+    itemId?: string
+    tidal?: ReturnType<typeof branch>[]
+    lastfm?: ReturnType<typeof branch>[]
+    tidalItems?: TidalSimilarItem[]
+    lastfmItems?: LastfmSimilarItem[]
+    versionGroups?: Record<string, string>
+  } = {},
+): SimilarHops {
+  return SimilarHopsSchema.parse({
+    itemId: values.itemId ?? 'lib-seed',
+    tidal: { branches: values.tidal ?? [], job: null },
+    lastfm: { branches: values.lastfm ?? [], job: null },
+    tidalItems: values.tidalItems ?? [],
+    lastfmItems: values.lastfmItems ?? [],
+    versionGroups: values.versionGroups ?? {},
+  })
+}
+
+const titles = (entries: readonly ExploreEntry[]) =>
+  entries.map((entry) => entry.item.title)
+const titled = (entries: readonly ExploreEntry[], title: string) =>
+  entries.find((entry) => entry.item.title === title)
+
+/** Alpha on the seed's TIDAL list, Bravo on its Last.fm list, two branches. */
+function twoHops() {
+  const alpha = tidalItem('1', 'Alpha')
+  const kilo = tidalItem('10', 'Kilo')
+  const lima = tidalItem('11', 'Lima')
+  return exploreSimilarEntries(
+    [alpha],
+    [lastfmItem('Bravo', 0.5)],
+    hopsOf({
+      tidal: [branch('t1', ['1', '10']), branch('t2', ['10', '11'])],
+      tidalItems: [alpha, kilo, lima],
+    }),
+  )
+}
+
+test('Two hops: every track a TIDAL branch list names is a row, one link per list', () => {
+  const entries = twoHops()
+  assert.deepEqual(titles(entries), ['Alpha', 'Kilo', 'Bravo', 'Lima'])
+  assert.deepEqual(titled(entries, 'Alpha')?.evidence, {
+    tidal: { position: 1, of: 1 },
+    lastfm: null,
+    tidalLists: { links: [{ from: from('t1'), position: 1 }], of: 2 },
+    sources: 1,
+    links: 2,
+  })
+  const kilo = titled(entries, 'Kilo')
+  assert.equal(kilo?.tidal, null)
+  assert.equal(kilo?.lastfm, null)
+  assert.deepEqual(kilo?.evidence, {
+    tidal: null,
+    lastfm: null,
+    tidalLists: {
+      links: [
+        { from: from('t1'), position: 2 },
+        { from: from('t2'), position: 1 },
+      ],
+      of: 2,
+    },
+    sources: 1,
+    links: 2,
+  })
+  assert.equal(titled(entries, 'Lima')?.evidence.links, 1)
+})
+
+test('a Last.fm branch row adds a Last.fm link to the row it matches, by each key', () => {
+  const tidal = [
+    tidalItem('20', 'Mike', { libraryId: 'lib-20' }),
+    tidalItem('21', 'November', { libraryId: 'lib-21' }),
+    tidalItem('22', 'Oscar', { code: 'QZAAA2600022' }),
+    tidalItem('23', 'Papa'),
+  ]
+  const named = [
+    // The same library track.
+    lastfmItem('Mike (Live)', 0.5, { libraryId: 'lib-20' }),
+    // Another library track in the same version group.
+    lastfmItem('November (Remix)', 0.5, { libraryId: 'lib-31' }),
+    // The same ISRC.
+    lastfmItem('Oscar (Edit)', 0.5, { isrc: 'QZAAA2600022' }),
+    // The same normalised first artist and title.
+    lastfmItem('PAPA!', 0.5),
+  ]
+  const entries = exploreSimilarEntries(
+    [],
+    [],
+    hopsOf({
+      tidal: [
+        branch(
+          't1',
+          tidal.map((item) => item.tidalId),
+        ),
+      ],
+      tidalItems: tidal,
+      // One Last.fm list alone would not make a row: these join TIDAL's.
+      lastfm: [
+        branch(
+          'l1',
+          named.map((item) => item.lastfmPath),
+        ),
+      ],
+      lastfmItems: named,
+      versionGroups: { 'lib-21': 'group-1', 'lib-31': 'group-1' },
+    }),
+  )
+  assert.deepEqual(titles(entries), ['Mike', 'November', 'Oscar', 'Papa'])
+  for (const [index, entry] of entries.entries()) {
+    assert.equal(entry.evidence.sources, 2)
+    assert.equal(entry.evidence.links, 2)
+    assert.deepEqual(entry.evidence.lastfmLists, {
+      links: [{ from: from('l1'), position: index + 1 }],
+      of: 1,
+    })
+  }
+})
+
+test('a track only Last.fm branch lists name is a row once three of them do', () => {
+  const quebec = lastfmItem('Quebec', 0.5)
+  const romeo = lastfmItem('Romeo', 0.5)
+  const entries = exploreSimilarEntries(
+    [],
+    [],
+    hopsOf({
+      lastfm: [
+        branch('l1', [quebec.lastfmPath, romeo.lastfmPath]),
+        branch('l2', [romeo.lastfmPath, quebec.lastfmPath]),
+        branch('l3', [quebec.lastfmPath]),
+      ],
+      lastfmItems: [quebec, romeo],
+    }),
+  )
+  // Romeo is on two lists: not a row.
+  assert.deepEqual(titles(entries), ['Quebec'])
+  assert.deepEqual(entries[0]?.evidence, {
+    tidal: null,
+    lastfm: null,
+    lastfmLists: {
+      links: [
+        { from: from('l1'), position: 1 },
+        { from: from('l2'), position: 2 },
+        { from: from('l3'), position: 1 },
+      ],
+      of: 3,
+    },
+    sources: 1,
+    links: 3,
+  })
+})
+
+test('Two hops orders by sources, then links, then TIDAL’s position, then Last.fm’s', () => {
+  const bravo = tidalItem('2', 'Bravo', { catalogPosition: 2 })
+  const kilo = tidalItem('30', 'Kilo')
+  const entries = exploreSimilarEntries(
+    [
+      tidalItem('1', 'Alpha', { catalogPosition: 1 }),
+      bravo,
+      tidalItem('4', 'Delta', { catalogPosition: 3 }),
+    ],
+    [lastfmItem('Charlie', 0.9), lastfmItem('Delta', 0.4)],
+    hopsOf({
+      tidal: [
+        branch('t1', ['30', '2']),
+        branch('t2', ['30']),
+        branch('t3', ['30']),
+      ],
+      tidalItems: [kilo, bravo],
+    }),
+  )
+  assert.deepEqual(titles(entries), [
+    'Delta',
+    'Kilo',
+    'Bravo',
+    'Alpha',
+    'Charlie',
+  ])
+  assert.deepEqual(
+    entries.map((entry) => [entry.evidence.sources, entry.evidence.links]),
+    [
+      [2, 2],
+      [1, 3],
+      [1, 2],
+      [1, 1],
+      [1, 1],
+    ],
+  )
+})
+
+test('one recording is one row: an ISRC, a version group, a list naming it twice', () => {
+  const first = tidalItem('1', 'Alpha', {
+    code: 'QZAAA2600001',
+    catalogPosition: 1,
+  })
+  const second = tidalItem('2', 'Alpha (2019 Remaster)', {
+    code: 'QZAAA2600001',
+    catalogPosition: 2,
+  })
+  const bravo = tidalItem('3', 'Bravo', {
+    libraryId: 'lib-3',
+    catalogPosition: 3,
+  })
+  const bravoLive = tidalItem('4', 'Bravo (Live)', {
+    libraryId: 'lib-4',
+    catalogPosition: 4,
+  })
+  const kilo = tidalItem('10', 'Kilo')
+  const romeo = lastfmItem('Romeo', 0.5)
+  const entries = exploreSimilarEntries(
+    [first, second, bravo, bravoLive],
+    [],
+    hopsOf({
+      tidal: [branch('t1', ['2', '10', '10'])],
+      tidalItems: [second, kilo],
+      // Two lists name Romeo, one of them twice: still two lists.
+      lastfm: [
+        branch('l1', [romeo.lastfmPath, romeo.lastfmPath]),
+        branch('l2', [romeo.lastfmPath]),
+      ],
+      lastfmItems: [romeo],
+      versionGroups: { 'lib-3': 'group-3', 'lib-4': 'group-3' },
+    }),
+  )
+  assert.deepEqual(titles(entries), ['Alpha', 'Bravo', 'Kilo'])
+  const [alpha, version, hop] = entries
+  // The second TIDAL ID keeps the first's place, and its branch link joins.
+  assert.equal(alpha?.item, first)
+  assert.deepEqual(alpha?.evidence.tidal, { position: 1, of: 4 })
+  assert.deepEqual(alpha?.evidence.tidalLists, {
+    links: [{ from: from('t1'), position: 1 }],
+    of: 1,
+  })
+  assert.equal(alpha?.evidence.links, 2)
+  assert.equal(version?.item, bravo)
+  assert.deepEqual(version?.evidence.tidal, { position: 3, of: 4 })
+  assert.equal(hop?.evidence.links, 1)
+  assert.deepEqual(hop?.evidence.tidalLists, {
+    links: [{ from: from('t1'), position: 2 }],
+    of: 1,
+  })
+})
+
+test('the seed is never a row, in its own lists or a branch list', () => {
+  const seedTidal = tidalItem('9', 'Seed song', { libraryId: 'lib-seed' })
+  const seedLastfm = lastfmItem('Seed song', 0.9, { libraryId: 'lib-seed' })
+  const entries = exploreSimilarEntries(
+    [seedTidal, tidalItem('1', 'Alpha')],
+    [seedLastfm],
+    hopsOf({
+      itemId: 'lib-seed',
+      tidal: [branch('t1', ['9'])],
+      tidalItems: [seedTidal],
+      lastfm: ['l1', 'l2', 'l3'].map((key) =>
+        branch(key, [seedLastfm.lastfmPath]),
+      ),
+      lastfmItems: [seedLastfm],
+    }),
+  )
+  assert.deepEqual(titles(entries), ['Alpha'])
+  assert.deepEqual(entries[0]?.evidence.tidal, { position: 2, of: 2 })
+})
+
+test('another library version of the seed is never a row', () => {
+  const remaster = tidalItem('8', 'Seed song (Remaster)', {
+    libraryId: 'lib-remaster',
+  })
+  const entries = exploreSimilarEntries(
+    [remaster, tidalItem('1', 'Alpha')],
+    [],
+    hopsOf({
+      itemId: 'lib-seed',
+      tidal: [branch('t1', ['8'])],
+      tidalItems: [remaster],
+      versionGroups: { 'lib-seed': 'group-seed', 'lib-remaster': 'group-seed' },
+    }),
+  )
+  assert.deepEqual(titles(entries), ['Alpha'])
+})
+
+test('a branch not read adds nothing, and lists count only those read', () => {
+  const quebec = lastfmItem('Quebec', 0.5)
+  const entries = exploreSimilarEntries(
+    [],
+    [],
+    hopsOf({
+      tidal: [branch('t1', ['10']), branch('t2', ['11'], null)],
+      tidalItems: [tidalItem('10', 'Kilo'), tidalItem('11', 'Lima')],
+      lastfm: ['l1', 'l2', 'l3'].map((key) =>
+        branch(key, [quebec.lastfmPath], null),
+      ),
+      lastfmItems: [quebec],
+    }),
+  )
+  assert.deepEqual(titles(entries), ['Kilo'])
+  assert.equal(entries[0]?.evidence.tidalLists?.of, 1)
+})
+
+test('Direct keeps the rows of the seed’s own lists; Two hops is the default', () => {
+  assert.deepEqual(titles(twoHops().filter(isDirectEntry)), ['Alpha', 'Bravo'])
+  const depth = (query: string) => readExploreDepth(new URLSearchParams(query))
+  assert.equal(depth(''), 'two')
+  assert.equal(depth('similarDepth=two'), 'two')
+  assert.equal(depth('similarDepth=other'), 'two')
+  assert.equal(depth('similarDepth=direct'), 'direct')
+})
+
+test('Two hops would request each branch list not read, per provider', () => {
+  const hops = hopsOf({
+    tidal: [branch('t1', []), branch('t2', [], null), branch('t3', [], null)],
+    lastfm: [branch('l1', [], null)],
+  })
+  assert.deepEqual(exploreHopRequests(hops), { tidal: 2, lastfm: 1 })
+  assert.deepEqual(exploreHopRequests(hopsOf()), { tidal: 0, lastfm: 0 })
+})
+
+test('the source filters keep rows only branch lists name', () => {
+  const quebec = lastfmItem('Quebec', 0.5)
+  const entries = exploreSimilarEntries(
+    [],
+    [],
+    hopsOf({
+      tidal: [branch('t1', ['10'])],
+      tidalItems: [tidalItem('10', 'Kilo')],
+      lastfm: ['l1', 'l2', 'l3'].map((key) => branch(key, [quebec.lastfmPath])),
+      lastfmItems: [quebec],
+    }),
+  )
+  const keep = (query: string) =>
+    titles(
+      entries.filter((entry) =>
+        exploreEvidenceMatches(entry.evidence, new URLSearchParams(query)),
+      ),
+    )
+  assert.deepEqual(keep('similarSources=tidal'), ['Kilo'])
+  assert.deepEqual(keep('similarSources=lastfm'), ['Quebec'])
+  assert.deepEqual(keep('multipleSources=true'), [])
+})
+
+test('a version group both library tracks have decides alone', () => {
+  const identity = (
+    values: Partial<{
+      library: string
+      group: string
+      isrc: string
+      name: string
+    }>,
+  ) => ({
+    library: values.library ?? null,
+    group: values.group ?? null,
+    isrc: values.isrc ?? null,
+    name: values.name ?? null,
+  })
+  // Different library tracks of one group are one recording.
+  assert.equal(
+    sameExploreTrack(
+      identity({ library: 'lib-1', group: 'group-1' }),
+      identity({ library: 'lib-2', group: 'group-1' }),
+    ),
+    true,
+  )
+  // Different groups stay apart even with one ISRC.
+  assert.equal(
+    sameExploreTrack(
+      identity({ library: 'lib-1', group: 'group-1', isrc: 'QZAAA2600001' }),
+      identity({ library: 'lib-2', group: 'group-2', isrc: 'QZAAA2600001' }),
+    ),
+    false,
+  )
+  // Different library tracks without groups stay apart.
+  assert.equal(
+    sameExploreTrack(
+      identity({ library: 'lib-1', isrc: 'QZAAA2600001' }),
+      identity({ library: 'lib-2', isrc: 'QZAAA2600001' }),
+    ),
+    false,
+  )
+  // A library track and an unmapped one join by ISRC.
+  assert.equal(
+    sameExploreTrack(
+      identity({ library: 'lib-1', isrc: 'QZAAA2600001' }),
+      identity({ isrc: 'QZAAA2600001' }),
+    ),
+    true,
+  )
+})
+
+/** `size` items of `pool` from `start`, wrapping round. */
+function window<Item>(pool: readonly Item[], start: number, size: number) {
+  const from = start % pool.length
+  return [...pool.slice(from), ...pool.slice(0, from)].slice(0, size)
+}
+
+test('merging 20 TIDAL lists of 20 and 20 Last.fm lists of 100 stays fast', () => {
+  const tidalPool = Array.from({ length: 200 }, (_, n) =>
+    tidalItem(`${1000 + n}`, `Hop track ${n}`, {
+      code: n % 2 ? `QZAAA26${String(n).padStart(5, '0')}` : null,
+      ...(n % 5 === 0 ? { libraryId: `lib-${n}` } : {}),
+    }),
+  )
+  // The first 200 share TIDAL's names; the rest are Last.fm's own.
+  const lastfmPool = Array.from({ length: 600 }, (_, n) =>
+    lastfmItem(`Hop track ${n}`, 0.5, {
+      ...(n % 5 === 0 && n < 200 ? { libraryId: `lib-${n}` } : {}),
+    }),
+  )
+  const hops = hopsOf({
+    tidal: Array.from({ length: 20 }, (_, b) =>
+      branch(
+        `t${b}`,
+        window(tidalPool, b * 7, 20).map((item) => item.tidalId),
+      ),
+    ),
+    tidalItems: tidalPool,
+    lastfm: Array.from({ length: 20 }, (_, b) =>
+      branch(
+        `l${b}`,
+        window(lastfmPool, b * 25, 100).map((item) => item.lastfmPath),
+      ),
+    ),
+    lastfmItems: lastfmPool,
+  })
+  const tidal = tidalPool.slice(0, 20)
+  const lastfm = lastfmPool.slice(0, 100)
+  const started = performance.now()
+  const entries = exploreSimilarEntries(tidal, lastfm, hops)
+  const elapsed = performance.now() - started
+  assert.ok(entries.length > tidal.length)
+  assert.ok(elapsed < 500, `The merge took ${elapsed.toFixed(0)} ms`)
 })

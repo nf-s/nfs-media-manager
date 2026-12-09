@@ -1973,6 +1973,34 @@ export const tidalSimilar = pgTable(
 )
 
 /**
+ * The similar tracks one provider returned for a first-hop track that Two
+ * hops read (SIMILAR-23), keyed by the provider's own identity of that track:
+ * a TIDAL track ID (`tidal`, its first page) or a Last.fm path (`lastfm`).
+ * Links only: rows keep what the provider returned and what is free (the
+ * local MusicBrainz lookup of a Last.fm row), never a paid lookup. Kept for
+ * every seed that names the same track; a Similar source never shows it as a
+ * track's own list. An unknown track is an empty list (`known` false).
+ */
+export const similarBranchList = pgTable(
+  'similar_branch_list',
+  {
+    provider: text('provider').notNull(),
+    branchKey: text('branch_key').notNull(),
+    items: jsonb('items').$type<JsonValue>().notNull(),
+    known: boolean('known').default(true).notNull(),
+    scrapeJobId: text('scrape_job_id').references(() => scrapeJob.id, {
+      onDelete: 'set null',
+    }),
+    readAt: timestamp('read_at', {
+      mode: 'date',
+      withTimezone: false,
+    }).notNull(),
+    ...timestampColumns,
+  },
+  (table) => [primaryKey({ columns: [table.provider, table.branchKey] })],
+)
+
+/**
  * One album collection as the similar-albums ranking weighs it (SIMILAR-11):
  * its album members, the largest share one artist credit holds, its family
  * of near-duplicate lists (the family's first collection ID) and the

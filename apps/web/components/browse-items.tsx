@@ -15,6 +15,7 @@ import { List } from '@repo/ui/components/ds/list-row'
 import { formatItemCount } from '@repo/ui/lib/format'
 import type { DetailTarget } from '@/utils/detail-inspector'
 import { itemGridHeight } from '@/utils/browse-items'
+import { browseColumnAlign } from '@/utils/similar-track-browse'
 import { DetailLink } from './detail-link'
 import { FilterPanelSection } from './browse-filter-panel'
 import { MediaArt, MediaThumb, type ArtworkKind } from './media-artwork'
@@ -48,7 +49,7 @@ export function BrowseItemsHead({
   const sort = useResultAction('column-' + field.key)
   return (
     <TableHead
-      align={field.type === 'number' ? 'end' : undefined}
+      align={browseColumnAlign(field)}
       sticky={identity ? sticky : undefined}
       stickyEdge={identity}
       aria-sort={

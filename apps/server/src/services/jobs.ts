@@ -90,8 +90,10 @@ import {
   SpotifyTrackSearchParamsSchema,
 } from '@repo/schemas/spotify-track-search'
 import {
+  LASTFM_SIMILAR_HOPS_TASK,
   LASTFM_SIMILAR_TASK,
   SPOTIFY_SIMILAR_LOOKUP_TASK,
+  TIDAL_SIMILAR_HOPS_TASK,
   TIDAL_SIMILAR_TASK,
   TIDAL_TRACK_MATCH_TASK,
   TidalSimilarKindSchema,
@@ -321,6 +323,12 @@ import {
   prepareLastfmSimilar,
   runLastfmSimilar,
 } from '@/services/lastfm-similar'
+import {
+  prepareLastfmSimilarHops,
+  prepareTidalSimilarHops,
+  runLastfmSimilarHops,
+  runTidalSimilarHops,
+} from '@/services/similar-hops'
 import {
   prepareLastfmSonovaultLookup,
   prepareLastfmSpotifyLookup,
@@ -2168,6 +2176,25 @@ const taskJobs = new Map<string, TaskJobDefinition>([
     },
   ],
   [
+    TIDAL_SIMILAR_HOPS_TASK,
+    {
+      provider: 'tidal',
+      // Two hops: the TIDAL lists of the first results, links only.
+      prepare: prepareTidalSimilarHops,
+      run: runTidalSimilarHops,
+    },
+  ],
+  [
+    LASTFM_SIMILAR_HOPS_TASK,
+    {
+      provider: 'lastfm',
+      // Two hops: the Last.fm lists of the strongest results, links only.
+      runsInRequest: true,
+      prepare: prepareLastfmSimilarHops,
+      run: runLastfmSimilarHops,
+    },
+  ],
+  [
     SPOTIFY_SIMILAR_LOOKUP_TASK,
     {
       provider: 'spotify',
@@ -2358,6 +2385,8 @@ function taskJobRow(
   const similar =
     options.task === TIDAL_SIMILAR_TASK ||
     options.task === LASTFM_SIMILAR_TASK ||
+    options.task === TIDAL_SIMILAR_HOPS_TASK ||
+    options.task === LASTFM_SIMILAR_HOPS_TASK ||
     options.task === SPOTIFY_SIMILAR_LOOKUP_TASK ||
     options.task === SONOVAULT_SIMILAR_LOOKUP_TASK
       ? SimilarScopeSchema.parse(options)
@@ -4054,6 +4083,8 @@ export async function jobSortField(query: JobListQuery) {
     when ${COLLECTION_SIMILAR_TASK} then concat_ws(' · ', 'Similar albums from lists', nullif(btrim(${table.options}->>'itemTitle'), ''))
     when ${MUSICBRAINZ_SERIES_SHADOWS_TASK} then 'MusicBrainz series shadows'
     when ${TIDAL_SIMILAR_TASK} then concat_ws(' · ', concat('TIDAL similar ', coalesce(${table.options}->>'kind', 'track'), 's'), nullif(btrim(${table.options}->>'itemTitle'), ''))
+    when ${TIDAL_SIMILAR_HOPS_TASK} then concat_ws(' · ', 'TIDAL two hops', nullif(btrim(${table.options}->>'itemTitle'), ''))
+    when ${LASTFM_SIMILAR_HOPS_TASK} then concat_ws(' · ', 'Last.fm two hops', nullif(btrim(${table.options}->>'itemTitle'), ''))
     when ${SPOTIFY_SIMILAR_LOOKUP_TASK} then 'Spotify search · similar'
     when ${SONOVAULT_SIMILAR_LOOKUP_TASK} then 'Sonovault lookup · similar'
     else (select m.title from scrape_job_item i join media_item m on m.id = i.media_item_id

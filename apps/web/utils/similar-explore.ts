@@ -1,7 +1,11 @@
 import {
+  LASTFM_HOP_MIN_LISTS,
   similarItemKey,
+  similarNameKey,
   tidalSuggestionTitle,
   type LastfmSimilarItem,
+  type SimilarHopBranch,
+  type SimilarHops,
   type TidalSimilarItem,
 } from '@repo/schemas/tidal'
 import type { BrowseFilter } from '@repo/schemas/browse'
@@ -11,6 +15,23 @@ import { z } from 'zod'
 export const TrackSimilarSourceSchema = z.enum(['tidal', 'lastfm', 'explore'])
 export type TrackSimilarSource = z.infer<typeof TrackSimilarSourceSchema>
 
+/**
+ * How far Explore reaches (SIMILAR-23): the seed's own lists, or those and
+ * the lists of their first results. Two hops unless the URL says
+ * `similarDepth=direct`.
+ */
+export const ExploreDepthSchema = z.enum(['direct', 'two'])
+export type ExploreDepth = z.infer<typeof ExploreDepthSchema>
+export const EXPLORE_DEPTHS = [
+  { value: 'direct', label: 'Direct' },
+  { value: 'two', label: 'Two hops' },
+] as const satisfies readonly { value: ExploreDepth; label: string }[]
+
+/** The depth chosen in the URL. */
+export function readExploreDepth(params: URLSearchParams): ExploreDepth {
+  return params.get('similarDepth') === 'direct' ? 'direct' : 'two'
+}
+
 /** The lists Explore merges (SIMILAR-21). */
 export const EXPLORE_PROVIDERS = [
   { value: 'tidal', label: 'TIDAL' },
@@ -18,15 +39,25 @@ export const EXPLORE_PROVIDERS = [
 ] as const
 export type ExploreProvider = (typeof EXPLORE_PROVIDERS)[number]['value']
 
+/** A first result's list that names a track, and where. */
+export type ExploreHopLink = { from: string; position: number }
+
+/** The branch lists of one provider that name a track, of those read. */
+export type ExploreHopLinks = { links: readonly ExploreHopLink[]; of: number }
+
 /** Where each stored list placed one Explore track. */
 export type ExploreEvidence = {
   /** TIDAL's position across its pages, of the stored list's length. */
   tidal: { position: number; of: number } | null
   /** Last.fm's position and match score (0 to 1), of the list's length. */
   lastfm: { position: number; of: number; match: number } | null
+  /** The TIDAL lists of the seed's first results that name it (SIMILAR-23). */
+  tidalLists?: ExploreHopLinks
+  /** The Last.fm lists of the seed's strongest results that name it. */
+  lastfmLists?: ExploreHopLinks
   /** How many sources name the track. */
   sources: number
-  /** How many lists name the track; one per source until lists of lists. */
+  /** How many lists name the track: the seed's own, then branch lists. */
   links: number
 }
 
@@ -38,66 +69,122 @@ export type ExploreEntry = {
   evidence: ExploreEvidence
 }
 
-/** Lower case, accents and punctuation removed, spaces collapsed. */
-function normalizeName(value: string) {
-  return value
-    .normalize('NFKD')
-    .replace(/\p{M}/gu, '')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim()
+/** Whether one of the seed's own lists names the track (Direct). */
+export function isDirectEntry(entry: Pick<ExploreEntry, 'tidal' | 'lastfm'>) {
+  return entry.tidal !== null || entry.lastfm !== null
 }
 
 type Identity = {
   library: string | null
+  /** The library track's version group (`library_track.version_group_id`). */
+  group: string | null
   isrc: string | null
   name: string | null
 }
 
-function nameKey(artist: string | undefined, title: string) {
-  const artistKey = normalizeName(artist ?? '')
-  const titleKey = normalizeName(title)
-  return artistKey && titleKey ? `${artistKey}\u0000${titleKey}` : null
+type Groups = Readonly<Record<string, string>>
+
+function libraryIdentity(id: string | null, groups: Groups) {
+  return { library: id, group: id ? (groups[id] ?? null) : null }
 }
 
-function tidalIdentity(item: TidalSimilarItem): Identity {
+function tidalIdentity(item: TidalSimilarItem, groups: Groups): Identity {
   return {
-    library: item.library?.id ?? null,
+    ...libraryIdentity(item.library?.id ?? null, groups),
     isrc: item.code?.trim().toUpperCase() || null,
-    name: nameKey(item.artists[0], tidalSuggestionTitle(item)),
+    name: similarNameKey(item.artists[0], tidalSuggestionTitle(item)),
   }
 }
 
-function lastfmIdentity(item: LastfmSimilarItem): Identity {
+function lastfmIdentity(item: LastfmSimilarItem, groups: Groups): Identity {
   return {
-    library: item.library?.id ?? null,
+    ...libraryIdentity(item.library?.id ?? null, groups),
     isrc:
       item.musicbrainz?.status === 'matched'
         ? item.musicbrainz.isrc?.trim().toUpperCase() || null
         : null,
-    name: nameKey(item.artists[0], item.title),
+    name: similarNameKey(item.artists[0], item.title),
   }
 }
 
 /**
- * The same track in both lists: compared by the library track when both are
- * mapped to one, else by ISRC when both have one, else by the normalised
+ * The same recording: the same library track; else, when both library tracks
+ * have a version group, the same group; else, when only one or neither is
+ * mapped, the same ISRC when both have one; otherwise the same normalised
  * first artist and title. A stronger key both sides have decides alone.
  */
-export function sameExploreTrack(a: Identity, b: Identity) {
-  if (a.library && b.library) return a.library === b.library
+export function sameExploreTrack(
+  a: Pick<Identity, 'library' | 'isrc' | 'name'> & Partial<Identity>,
+  b: Pick<Identity, 'library' | 'isrc' | 'name'> & Partial<Identity>,
+) {
+  if (a.library && b.library && a.library === b.library) return true
+  if (a.group && b.group) return a.group === b.group
+  if (a.library && b.library) return false
   if (a.isrc && b.isrc) return a.isrc === b.isrc
   return a.name !== null && a.name === b.name
+}
+
+const identityKeys = ['library', 'group', 'isrc', 'name'] as const
+
+/** Two library tracks that are not the same recording by their own keys. */
+function differentLibraryTracks(a: Identity, b: Identity) {
+  if (!a.library || !b.library || a.library === b.library) return false
+  return !(a.group && b.group && a.group === b.group)
+}
+
+/**
+ * Recordings found so far, looked up by each of their keys. A recording
+ * found under several identities (a second TIDAL ID, a Last.fm row) is the
+ * same as anything one of them is the same as.
+ */
+class RecordingIndex<Value extends { identities: Identity[] }> {
+  private readonly keys = new Map<string, Value[]>()
+
+  find(identity: Identity, accept: (value: Value) => boolean = () => true) {
+    for (const kind of identityKeys) {
+      const key = identity[kind]
+      if (!key) continue
+      const found = this.keys
+        .get(`${kind}\u0000${key}`)
+        ?.find(
+          (value) =>
+            accept(value) &&
+            value.identities.some((known) =>
+              sameExploreTrack(known, identity),
+            ) &&
+            !value.identities.some((known) =>
+              differentLibraryTracks(known, identity),
+            ),
+        )
+      if (found) return found
+    }
+    return undefined
+  }
+
+  add(value: Value, identity: Identity) {
+    if (!value.identities.includes(identity)) value.identities.push(identity)
+    for (const kind of identityKeys) {
+      const key = identity[kind]
+      if (!key) continue
+      const slot = `${kind}\u0000${key}`
+      const values = this.keys.get(slot)
+      if (!values) this.keys.set(slot, [value])
+      else if (!values.includes(value)) values.push(value)
+    }
+  }
 }
 
 const stateRank = { library: 0, spotify: 1, none: 2, unsearched: 2 }
 
 /**
  * The suggestion a merged row plays and opens: one in the library, then one
- * that plays on Spotify, then TIDAL's.
+ * that plays on Spotify, then the first found (TIDAL's before Last.fm's).
  */
-function primaryItem(tidal: TidalSimilarItem, lastfm: LastfmSimilarItem) {
-  return stateRank[lastfm.state] < stateRank[tidal.state] ? lastfm : tidal
+function primaryItem<Item extends TidalSimilarItem | LastfmSimilarItem>(
+  current: Item,
+  other: TidalSimilarItem | LastfmSimilarItem,
+) {
+  return stateRank[other.state] < stateRank[current.state] ? other : current
 }
 
 function compareEntries(a: ExploreEntry, b: ExploreEntry) {
@@ -112,86 +199,203 @@ function compareEntries(a: ExploreEntry, b: ExploreEntry) {
   )
 }
 
+type Candidate = {
+  identities: Identity[]
+  item: TidalSimilarItem | LastfmSimilarItem
+  tidal: { item: TidalSimilarItem; position: number } | null
+  lastfm: { item: LastfmSimilarItem; position: number } | null
+  tidalLinks: Map<string, ExploreHopLink>
+  lastfmLinks: Map<string, ExploreHopLink>
+}
+
+const branchName = (branch: SimilarHopBranch) =>
+  `${branch.artists.join(', ')} – ${branch.title}`
+
 /**
- * Explore's list from the stored TIDAL and Last.fm lists (SIMILAR-21): a
- * track both name is one row. Ordered by how many sources name it, then how
- * many lists, then TIDAL's position, then Last.fm's. Provider scores are
- * shown, never added or used in the order.
+ * Explore's list (SIMILAR-21, SIMILAR-23): the seed's stored TIDAL and
+ * Last.fm lists and, once read, the lists of their first results, with the
+ * same recording as one row, within and across lists. Every track a TIDAL
+ * branch list names is a row; a track only Last.fm branch lists name is a
+ * row when at least three of them do. Ordered by how many sources name it,
+ * then how many lists, then TIDAL's position, then Last.fm's. Provider
+ * scores are shown, never added or used in the order. The seed is left out.
  */
 export function exploreSimilarEntries(
   tidal: readonly TidalSimilarItem[],
   lastfm: readonly LastfmSimilarItem[],
+  hops?: SimilarHops | null,
 ): ExploreEntry[] {
-  type Placed = { item: LastfmSimilarItem; position: number }
-  const tidalEntries = tidal.map(
-    (
-      item,
-      index,
-    ): {
-      item: TidalSimilarItem
-      identity: Identity
-      position: number
-      lastfm: Placed | null
-    } => ({
-      item,
-      identity: tidalIdentity(item),
-      position: item.catalogPosition ?? index + 1,
-      lastfm: null,
-    }),
-  )
+  const groups = hops?.versionGroups ?? {}
+  const seedId = hops?.itemId
+  const seedGroup = seedId === undefined ? undefined : groups[seedId]
+  // The seed, or another version of it in the library (SIMILAR-23).
+  const isSeed = (item: TidalSimilarItem | LastfmSimilarItem) => {
+    const id = item.library?.id
+    if (id === undefined || seedId === undefined) return false
+    return (
+      id === seedId || (seedGroup !== undefined && groups[id] === seedGroup)
+    )
+  }
+  const index = new RecordingIndex<Candidate>()
+  const candidates: Candidate[] = []
+  const create = (
+    identity: Identity,
+    fields: Pick<Candidate, 'item' | 'tidal' | 'lastfm'>,
+  ) => {
+    const candidate: Candidate = {
+      identities: [],
+      ...fields,
+      tidalLinks: new Map(),
+      lastfmLinks: new Map(),
+    }
+    candidates.push(candidate)
+    index.add(candidate, identity)
+    return candidate
+  }
+  tidal.forEach((item, at) => {
+    if (isSeed(item)) return
+    const identity = tidalIdentity(item, groups)
+    const position = item.catalogPosition ?? at + 1
+    // A second TIDAL ID of a recording already listed keeps the first place.
+    const found = index.find(identity)
+    if (found) index.add(found, identity)
+    else create(identity, { item, tidal: { item, position }, lastfm: null })
+  })
   // TIDAL counts positions over every entry it listed, the skipped seed and
   // duplicates included, so the last position is the length of its list.
   const tidalOf = Math.max(
     tidal.length,
-    ...tidalEntries.map(({ position }) => position),
+    ...tidal.map((item, at) => item.catalogPosition ?? at + 1),
   )
-  const lastfmOnly: Placed[] = []
-  lastfm.forEach((item, index) => {
-    const identity = lastfmIdentity(item)
-    const entry = tidalEntries.find(
-      (candidate) =>
-        candidate.lastfm === null &&
-        sameExploreTrack(candidate.identity, identity),
-    )
-    const placed = { item, position: index + 1 }
-    if (entry) entry.lastfm = placed
-    else lastfmOnly.push(placed)
+  lastfm.forEach((item, at) => {
+    if (isSeed(item)) return
+    const identity = lastfmIdentity(item, groups)
+    const position = at + 1
+    const found = index.find(identity)
+    if (found?.lastfm) return
+    if (found) {
+      found.lastfm = { item, position }
+      found.item = primaryItem(found.item, item)
+      index.add(found, identity)
+    } else create(identity, { item, tidal: null, lastfm: { item, position } })
   })
-  const lastfmEvidence = (placed: Placed) => ({
-    position: placed.position,
-    of: lastfm.length,
-    match: placed.item.match,
-  })
-  const entries: ExploreEntry[] = [
-    ...tidalEntries.map((entry) => {
-      const sources = entry.lastfm ? 2 : 1
+  const tidalItems = new Map(
+    (hops?.tidalItems ?? []).map((item) => [item.tidalId, item]),
+  )
+  const tidalRead = (hops?.tidal.branches ?? []).filter(
+    (branch) => branch.readAt !== null,
+  )
+  for (const branch of tidalRead) {
+    const from = branchName(branch)
+    for (const row of branch.rows) {
+      const item = tidalItems.get(row.key)
+      if (!item || isSeed(item)) continue
+      const identity = tidalIdentity(item, groups)
+      const candidate =
+        index.find(identity) ??
+        create(identity, { item, tidal: null, lastfm: null })
+      if (candidate.tidal === null && candidate.lastfm === null)
+        candidate.item = primaryItem(candidate.item, item)
+      index.add(candidate, identity)
+      if (!candidate.tidalLinks.has(branch.key))
+        candidate.tidalLinks.set(branch.key, { from, position: row.position })
+    }
+  }
+  const lastfmItems = new Map(
+    (hops?.lastfmItems ?? []).map((item) => [item.lastfmPath, item]),
+  )
+  const lastfmRead = (hops?.lastfm.branches ?? []).filter(
+    (branch) => branch.readAt !== null,
+  )
+  // A track only Last.fm branch lists name waits until enough of them do.
+  type Waiting = {
+    identities: Identity[]
+    item: LastfmSimilarItem
+    links: Map<string, ExploreHopLink>
+  }
+  const waiting = new RecordingIndex<Waiting>()
+  const waitingList: Waiting[] = []
+  for (const branch of lastfmRead) {
+    const from = branchName(branch)
+    for (const row of branch.rows) {
+      const item = lastfmItems.get(row.key)
+      if (!item || isSeed(item)) continue
+      const identity = lastfmIdentity(item, groups)
+      const link = { from, position: row.position }
+      const candidate = index.find(identity)
+      if (candidate) {
+        index.add(candidate, identity)
+        if (!candidate.lastfmLinks.has(branch.key))
+          candidate.lastfmLinks.set(branch.key, link)
+        continue
+      }
+      let held = waiting.find(identity)
+      if (!held) {
+        held = { identities: [], item, links: new Map() }
+        waitingList.push(held)
+      }
+      waiting.add(held, identity)
+      if (stateRank[item.state] < stateRank[held.item.state]) held.item = item
+      if (!held.links.has(branch.key)) held.links.set(branch.key, link)
+    }
+  }
+  for (const held of waitingList)
+    if (held.links.size >= LASTFM_HOP_MIN_LISTS) {
+      const [first, ...others] = held.identities
+      if (!first) continue
+      const candidate = create(first, {
+        item: held.item,
+        tidal: null,
+        lastfm: null,
+      })
+      for (const identity of others) index.add(candidate, identity)
+      candidate.lastfmLinks = held.links
+    }
+  const hopLinks = (links: Map<string, ExploreHopLink>, of: number) =>
+    links.size ? { links: [...links.values()], of } : undefined
+  return candidates
+    .map((candidate): ExploreEntry => {
+      const tidalLists = hopLinks(candidate.tidalLinks, tidalRead.length)
+      const lastfmLists = hopLinks(candidate.lastfmLinks, lastfmRead.length)
+      const tidalLinks = (candidate.tidal ? 1 : 0) + candidate.tidalLinks.size
+      const lastfmLinks =
+        (candidate.lastfm ? 1 : 0) + candidate.lastfmLinks.size
       return {
-        item: entry.lastfm
-          ? primaryItem(entry.item, entry.lastfm.item)
-          : entry.item,
-        tidal: entry.item,
-        lastfm: entry.lastfm?.item ?? null,
+        item: candidate.item,
+        tidal: candidate.tidal?.item ?? null,
+        lastfm: candidate.lastfm?.item ?? null,
         evidence: {
-          tidal: { position: entry.position, of: tidalOf },
-          lastfm: entry.lastfm ? lastfmEvidence(entry.lastfm) : null,
-          sources,
-          links: sources,
+          tidal: candidate.tidal
+            ? { position: candidate.tidal.position, of: tidalOf }
+            : null,
+          lastfm: candidate.lastfm
+            ? {
+                position: candidate.lastfm.position,
+                of: lastfm.length,
+                match: candidate.lastfm.item.match,
+              }
+            : null,
+          ...(tidalLists ? { tidalLists } : {}),
+          ...(lastfmLists ? { lastfmLists } : {}),
+          sources: (tidalLinks ? 1 : 0) + (lastfmLinks ? 1 : 0),
+          links: tidalLinks + lastfmLinks,
         },
       }
-    }),
-    ...lastfmOnly.map((placed) => ({
-      item: placed.item,
-      tidal: null,
-      lastfm: placed.item,
-      evidence: {
-        tidal: null,
-        lastfm: lastfmEvidence(placed),
-        sources: 1,
-        links: 1,
-      },
-    })),
-  ]
-  return entries.sort(compareEntries)
+    })
+    .sort(compareEntries)
+}
+
+/**
+ * Requests Two hops would make now (SIMILAR-23): one per branch whose list
+ * is not stored, per provider.
+ */
+export function exploreHopRequests(hops: SimilarHops) {
+  const missing = (branches: readonly SimilarHopBranch[]) =>
+    branches.filter((branch) => branch.readAt === null).length
+  return {
+    tidal: missing(hops.tidal.branches),
+    lastfm: missing(hops.lastfm.branches),
+  }
 }
 
 /**
@@ -223,7 +427,11 @@ export function exploreEvidenceMatches(
   params: URLSearchParams,
 ) {
   const providers = readExploreProviders(params)
-  if (providers.length && !providers.some((provider) => evidence[provider]))
+  const names = {
+    tidal: Boolean(evidence.tidal ?? evidence.tidalLists),
+    lastfm: Boolean(evidence.lastfm ?? evidence.lastfmLists),
+  }
+  if (providers.length && !providers.some((provider) => names[provider]))
     return false
   return params.get('multipleSources') !== 'true' || evidence.sources >= 2
 }

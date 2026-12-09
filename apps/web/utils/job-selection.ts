@@ -38,8 +38,10 @@ import { MUSICBRAINZ_ID_PASS_TASK } from '@repo/schemas/musicbrainz-id-pass'
 import { MUSICBRAINZ_SERIES_PASS_TASK } from '@repo/schemas/musicbrainz-series-pass'
 import { MUSICBRAINZ_SERIES_SHADOWS_TASK } from '@repo/schemas/musicbrainz-series-shadows'
 import {
+  LASTFM_SIMILAR_HOPS_TASK,
   LASTFM_SIMILAR_TASK,
   SPOTIFY_SIMILAR_LOOKUP_TASK,
+  TIDAL_SIMILAR_HOPS_TASK,
   TIDAL_SIMILAR_TASK,
   TIDAL_TRACK_MATCH_TASK,
 } from '@repo/schemas/tidal'
@@ -261,6 +263,10 @@ export function jobTaskTitle(
       'Last.fm similar tracks',
       subjectName(job, job.options.itemTitle),
     )
+  if (task === TIDAL_SIMILAR_HOPS_TASK)
+    return named('TIDAL two hops', subjectName(job, job.options.itemTitle))
+  if (task === LASTFM_SIMILAR_HOPS_TASK)
+    return named('Last.fm two hops', subjectName(job, job.options.itemTitle))
   if (task === SOUNDCHARTS_PLACEMENTS_TASK) {
     const platform = SoundchartsPlatformSchema.safeParse(job.options.platform)
     const label = platform.success

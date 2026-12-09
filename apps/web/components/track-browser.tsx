@@ -81,6 +81,7 @@ import {
 } from '@repo/schemas/tracks'
 import {
   LastfmSimilarSchema,
+  SimilarHopsSchema,
   TidalSimilarBrowseMetadataSchema,
   TidalSimilarSchema,
   isLastfmSimilarItem,
@@ -102,6 +103,7 @@ import { fetchApiData } from '@/utils/api'
 import {
   lastfmSimilarKey,
   lastfmSimilarPath,
+  similarHopsPath,
   similarKey,
   similarPath,
 } from '@/utils/tidal-similar'
@@ -212,6 +214,7 @@ import {
   similarBrowseListeningCounts,
   similarBrowseRows,
   similarPlaybackTrack,
+  browseColumnAlign,
   similarEvidenceField,
   similarLinksField,
   similarMatchField,
@@ -388,6 +391,8 @@ type TrackRecommendations = {
   }
   count: (visible: number) => ReactNode
   end: ReactNode
+  /** A line under the count line, such as Explore's depth (SIMILAR-23). */
+  line?: ReactNode
   renderRow: (options: SimilarTrackRowOptions) => ReactNode
   /** Fields only this provider's recommendations have, shown by default. */
   fields: readonly BrowseField[]
@@ -452,11 +457,25 @@ async function similarBrowseList(
     )
   if (source === 'lastfm') return lastfm()
   if (source === 'tidal') return tidal()
-  const [tidalList, lastfmList] = await Promise.all([tidal(), lastfm()])
+  const [tidalList, lastfmList, hops] = await Promise.all([
+    tidal(),
+    lastfm(),
+    fetchApiData(
+      apiBaseUrl,
+      `${similarHopsPath(seedId)}?browse=true`,
+      SimilarHopsSchema,
+      { signal },
+    ),
+  ])
   return {
     itemId: seedId,
     readAt: exploreReadAt(tidalList.readAt, lastfmList.readAt),
-    items: [...tidalList.items, ...lastfmList.items],
+    items: [
+      ...tidalList.items,
+      ...lastfmList.items,
+      ...hops.tidalItems,
+      ...hops.lastfmItems,
+    ],
   }
 }
 
@@ -470,6 +489,7 @@ export function SimilarTrackBrowser({
   seedId,
   count,
   end,
+  line,
   children,
 }: {
   /** Each provider's list remembers its own layout. */
@@ -486,6 +506,7 @@ export function SimilarTrackBrowser({
   seedId: string
   count: TrackRecommendations['count']
   end: ReactNode
+  line?: ReactNode
   children: TrackRecommendations['renderRow']
 }) {
   const host = useEmbeddedBrowse(
@@ -584,6 +605,7 @@ export function SimilarTrackBrowser({
         rows,
         count,
         end,
+        line,
         renderRow: children,
         activateMetadata: () => setActiveSeed(seedId),
         metadataState,
@@ -1435,7 +1457,7 @@ function TrackBrowse({
         {columns.map((field) => (
           <TableCell
             key={field.key}
-            align={field.type === 'number' ? 'end' : undefined}
+            align={browseColumnAlign(field)}
             sticky={field.key === 'title' ? rowSelectionWidth : undefined}
             stickyEdge={field.key === 'title'}
             title={formatFieldValue(
@@ -1865,6 +1887,7 @@ function TrackBrowse({
               : undefined
           }
         />
+        {recommendations?.line}
         {(filterPills || smart?.open) && !embedded && (
           <PlacedFilters
             railSlot={railSlot}
@@ -1999,7 +2022,11 @@ function TrackBrowse({
                   height={similarEntries.length * listRowHeight}
                   padTop={0}
                   compact={mobile}
-                  head={<TrackListHead />}
+                  head={
+                    <TrackListHead
+                      tags={explore ? similarEvidenceField.label : undefined}
+                    />
+                  }
                 >
                   {similarEntries}
                 </VirtualRows>

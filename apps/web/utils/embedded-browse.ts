@@ -39,6 +39,7 @@ export const browseStateKeys: readonly string[] = [
   // Explore's source filters (SIMILAR-21).
   'similarSources',
   'multipleSources',
+  'similarDepth',
   'groupRecordings',
   'libraryScope',
   'discoverySources',

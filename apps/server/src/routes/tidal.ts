@@ -1,5 +1,7 @@
 import { createRoute } from '@hono/zod-openapi'
 import {
+  SimilarHopsParamsSchema,
+  SimilarHopsSchema,
   TidalSimilarAddParamsSchema,
   TidalSimilarAddResultSchema,
   TidalSimilarParamsSchema,
@@ -33,6 +35,7 @@ import {
 } from '@/services/tidal-track-match'
 import { getTidalSimilar, refreshTidalSimilar } from '@/services/tidal-similar'
 import { addTidalSimilarToLibrary } from '@/services/tidal-similar-library'
+import { getSimilarHops, refreshSimilarHops } from '@/services/similar-hops'
 
 const app = createOpenAPIApp()
 
@@ -180,6 +183,71 @@ app.openapi(
       200,
     )
   },
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/similar/tracks/{id}/hops',
+    middleware: [authMiddleware()],
+    request: {
+      params: SimilarHopsParamsSchema.pick({ id: true }),
+      query: TidalSimilarQuerySchema,
+    },
+    responses: {
+      200: {
+        description:
+          "The stored TIDAL and Last.fm lists of the track's first similar tracks (two hops); no provider request",
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SimilarHopsSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Track not found'),
+    },
+  }),
+  async (c) => {
+    requireOwnerUser(c)
+    return generateJsonResponse(
+      c,
+      await getSimilarHops({
+        ...c.req.valid('param'),
+        ...c.req.valid('query'),
+      }),
+      200,
+    )
+  },
+)
+
+app.openapi(
+  createRoute({
+    method: 'post',
+    path: '/similar/tracks/{id}/hops/{provider}',
+    middleware: [authMiddleware(), mutationOriginMiddleware()],
+    request: { params: SimilarHopsParamsSchema },
+    responses: {
+      200: {
+        description:
+          "Read, in this request, one provider's lists of the track's first similar tracks that are not stored yet (two hops, links only)",
+        content: {
+          'application/json': {
+            schema: createResponseSchema(SimilarHopsSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Track not found'),
+      429: jsonErrorResponse('The provider is rate limited, busy or halted'),
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await refreshSimilarHops(c.req.valid('param'), requireOwnerUser(c).id),
+      200,
+    ),
 )
 
 app.openapi(

@@ -16,6 +16,7 @@ import {
   similarBrowseListeningCounts,
   similarBrowseRows,
   similarEvidenceField,
+  browseColumnAlign,
   similarLinksField,
   similarMatchField,
   similarMatchOriginView,
@@ -690,4 +691,9 @@ test('Explore rows filter by the sources that name them and sort by Evidence and
     rows[0] && getSimilarBrowseValues(rows[0])[similarEvidenceField.key],
     undefined,
   )
+})
+
+test('Evidence pills start-align while other number columns end-align', () => {
+  assert.equal(browseColumnAlign(similarEvidenceField), undefined)
+  assert.equal(browseColumnAlign(similarLinksField), 'end')
 })

@@ -208,15 +208,26 @@
             `<span class="ds-cell-lines"><a class="ds-truncate" href="#">${D.esc(name)}</a><span class="ds-help">${D.esc(detail)}</span></span>`,
         )
         .join('')}</div></div>`
-      const simExploreEvidence = `<span style="display:inline-flex;align-items:center;gap:var(--ds-2)"><span class="ds-pills" role="group" aria-label="Evidence for Glass Arcade">${pill('TIDAL 39', { static: true })}${pill('Last.fm 97.5%', { static: true })}</span>${btn('', { icon: 'layers', size: 'xs', variant: 'ghost', aria: 'Sources for Glass Arcade', title: 'Sources for Glass Arcade' })}</span>`
+      const simExploreEvidence = `<span style="display:inline-flex;align-items:center;gap:var(--ds-2)"><span class="ds-pills" role="group" aria-label="Evidence for Glass Arcade">${pill('TIDAL 39', { static: true })}${pill('TIDAL 14 lists', { static: true })}<span class="ds-more" title="1 more">+1</span></span>${btn('', { icon: 'layers', size: 'xs', variant: 'ghost', aria: 'Sources for Glass Arcade', title: 'Sources for Glass Arcade' })}</span>`
       const simExplorePop = `<div class="ds-pop" role="region" aria-label="Glass Arcade" style="position:static;width:300px;display:grid;gap:var(--ds-4)"><div class="ds-section-head"><h3>Glass Arcade</h3><span class="ds-section-aside">${btn('Close', { size: 'xs', variant: 'ghost' })}</span></div>${D.kv(
         [
           ['TIDAL list', 'Position 39 of 100'],
           ['Last.fm list', 'Match 97.5%, position 2 of 244'],
+          ['Last.fm lists', '11 of 20'],
           ['Sources', '2'],
-          ['Links', '2'],
+          ['Links', '27'],
         ],
-      )}</div>`
+      )}<section class="ds-section"><div class="ds-section-head"><h3>TIDAL lists</h3><span class="ds-muted">14 of 20</span></div><ul class="data-picker" aria-label="TIDAL lists">${[
+        ['Vela Rooms – Afterhours Telex', 6],
+        ['Halcyon Grid – Pressure Systems', 8],
+        ['Moth Static – Low Orbit', 4],
+      ]
+        .map(
+          ([from, position]) =>
+            `<li><span class="ds-cell-lines"><span class="ds-truncate">${from}</span><span class="ds-help">Position ${position}</span></span></li>`,
+        )
+        .join('')}</ul></section></div>`
+      const simExploreDepth = `<div class="ds-filterline">${seg(['Direct', 'Two hops'], 1, { label: 'Depth' })}<span class="ds-help">TIDAL 20 requests · Last.fm 14 requests</span>${btn('Read lists', { size: 'xs' })}</div>`
       const SIM_TRACKS = [
         ['Glass Arcade', 'Halcyon Grid', 'Pressure Systems', 'library', 3],
         [
@@ -1704,10 +1715,11 @@
                 '<b>Nothing plays</b> until Play or Add to queue is pressed.',
               ]) +
               g.sub('Track · Explore') +
-              `<div class="g-cols"><div>${g.spec(simExploreEvidence)}<p class="ds-muted">A row’s evidence, where other rows put genres</p></div><div>${g.spec(simExplorePop)}<p class="ds-muted">Where each list placed it, opened from the layers button</p></div></div>` +
+              `<div class="g-cols"><div>${g.spec(simExploreEvidence)}<p class="ds-muted">A row’s evidence, where other rows put genres</p>${g.spec(simExploreDepth)}<p class="ds-muted">The depth line under the count line, before a Two hops read</p></div><div>${g.spec(simExplorePop)}<p class="ds-muted">Where each list placed it, opened from the layers button</p></div></div>` +
               g.rules([
                 '<b>Explore</b> is the stored TIDAL and Last.fm lists as one Tracks Browse list; a track both name is one row. Its count line says <code>525 from Explore</code>; it has no refresh button.',
                 '<b>Evidence</b> takes the genres’ place: plain pills, <code>TIDAL 39</code> for TIDAL’s position and <code>Last.fm 97.5%</code> for Last.fm’s match, then the ghost layers button of the source popover. The popover lists each list’s position and match, Sources and Links. Table shows the pills in an Evidence column, with a Links column.',
+                '<b>Depth</b> is a Direct / Two hops segmented switch in its own filter line under the count line, with the request cost of a Two hops read in help text, counting only lists not stored (<code>TIDAL 20 requests · Last.fm 14 requests</code>, or <code>TIDAL 20 lists stored</code>). Under Two hops a small <b>Read lists</b> button reads them, showing Reading lists… while it runs; choosing Two hops reads nothing. Second-hop evidence adds <code>TIDAL 14 lists</code> and <code>Last.fm 11 lists</code> pills (two pills, then +N), and the popover a TIDAL lists section naming each first result and its position. List’s header over the pills says Evidence.',
                 '<b>A list not read</b> is a neutral <code>Notice</code> above the rows with that source’s own button: Read from TIDAL, Read from Last.fm, Read again after a failed first read, or Show TIDAL for a track not matched on TIDAL. With neither list read, one state says Not read from TIDAL or Last.fm and offers both reads.',
               ]) +
               g.sub('Album · Lists') +

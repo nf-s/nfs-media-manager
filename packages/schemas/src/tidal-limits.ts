@@ -23,3 +23,21 @@ export const SIMILAR_TRACKS_LIMIT = Math.max(
   TIDAL_SIMILAR_TRACK_LIMIT,
   LASTFM_SIMILAR_LIMIT,
 )
+
+/**
+ * Two hops (SIMILAR-23): how many of the seed's TIDAL results, and of its
+ * strongest Last.fm results, have their own list read. Fixed with the depth.
+ */
+export const SIMILAR_HOP_BRANCHES = 20
+
+/** A TIDAL branch list: the first page of the branch track's similar tracks. */
+export const TIDAL_HOP_LIMIT = TIDAL_SIMILAR_LIMIT
+
+/** The most tracks a Last.fm branch read asks `track.getSimilar` for. */
+export const LASTFM_HOP_LIMIT = 100
+
+/**
+ * A Last.fm second-hop track that matches no other candidate is a candidate
+ * only when this many Last.fm branch lists name it.
+ */
+export const LASTFM_HOP_MIN_LISTS = 3

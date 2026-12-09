@@ -7,9 +7,11 @@ import {
   LastfmSimilarItemSchema,
   LastfmSimilarSchema,
   SimilarGenreSourceSchema,
+  SimilarHopsSchema,
   TidalSimilarItemSchema,
   TidalSimilarSchema,
   type LastfmSimilar,
+  type SimilarHops,
   type TidalSimilar,
   type TidalSimilarUnmatched,
 } from '@repo/schemas/tidal'
@@ -28,7 +30,10 @@ import type { SimilarAlbumEntry } from './similar-album-browser'
 import { idlePlaybackState } from '@/utils/playback-engine'
 import { createSimilarTracksPlaybackSource } from '@/utils/playback-source'
 import { similarBrowseRows } from '@/utils/similar-track-browse'
-import { type TrackSimilarSource } from '@/utils/similar-explore'
+import {
+  type ExploreDepth,
+  type TrackSimilarSource,
+} from '@/utils/similar-explore'
 import {
   defaultTrackColumns,
   orderedTrackBrowseFields,
@@ -63,7 +68,8 @@ const suggestion = (
     title,
     version: null,
     artists: ['Example artist'],
-    code: '000000000017',
+    // Each suggestion its own recording: one ISRC is one Explore row.
+    code: `QZ0000${tidalId}`,
     durationSec: 348,
     releaseDate: '2023-04-01',
     url: `https://tidal.com/browse/album/${tidalId}`,
@@ -1765,4 +1771,92 @@ test('each Similar album source keeps its column choice and order in browser sto
   assert.equal(readStoredKeys(storage, tidal.order), null)
   values.set(lists.columns, '{"not":"keys"}')
   assert.equal(readStoredKeys(storage, lists.columns), null)
+})
+
+/** 20 first results per provider, the first `read` of each with a stored list. */
+const hopsRead = (tidalRead: number, lastfmRead: number): SimilarHops => {
+  const branches = (read: number) =>
+    Array.from({ length: 20 }, (_, index) => ({
+      key: `branch-${index + 1}`,
+      title: `Title ${index + 1}`,
+      artists: [`Artist ${index + 1}`],
+      position: index + 1,
+      readAt: index < read ? createdAt : null,
+      rows: [],
+    }))
+  return SimilarHopsSchema.parse({
+    itemId: 'example-track',
+    tidal: { branches: branches(tidalRead), job: null },
+    lastfm: { branches: branches(lastfmRead), job: null },
+    tidalItems: [],
+    lastfmItems: [],
+    versionGroups: {},
+  })
+}
+
+const exploreDepth = (hops: SimilarHops, depth: ExploreDepth) =>
+  render(
+    <components.ExploreSimilarBody
+      tidal={tidalTrackList()}
+      lastfm={lastfmSimilar()}
+      hops={hops}
+      depth={depth}
+      onDepthChange={() => assert.fail('Rendering must not change depth')}
+      readHops={noRead}
+      readTidal={noRead}
+      readLastfm={noRead}
+      onShowTidal={() => assert.fail('Rendering must not switch')}
+      choice={null}
+    />,
+  )
+
+test('the depth line counts the requests Two hops would make and reads only on a click', () => {
+  const unread = hopsRead(0, 6)
+  const two = exploreDepth(unread, 'two')
+  assert.match(two, /aria-pressed="true">Two hops</)
+  assert.match(two, /TIDAL 20 requests · Last\.fm 14 requests/)
+  assert.match(two, />Read lists</)
+  const direct = exploreDepth(unread, 'direct')
+  assert.match(direct, /aria-pressed="true">Direct</)
+  assert.match(direct, /TIDAL 20 requests · Last\.fm 14 requests/)
+  assert.doesNotMatch(direct, />Read lists</)
+  const stored = exploreDepth(hopsRead(20, 20), 'two')
+  assert.match(stored, /TIDAL 20 lists stored · Last\.fm 20 lists stored/)
+  assert.doesNotMatch(stored, /requests/)
+  assert.doesNotMatch(stored, />Read lists</)
+})
+
+test('an Explore track’s evidence names the branch lists that name it', () => {
+  const links = Array.from({ length: 14 }, (_, index) => ({
+    from: `Artist ${index + 1} – Title ${index + 1}`,
+    position: index + 1,
+  }))
+  const evidence = {
+    tidal: null,
+    lastfm: null,
+    tidalLists: { links, of: 20 },
+    lastfmLists: { links: links.slice(0, 11), of: 20 },
+    sources: 2,
+    links: 25,
+  }
+  const pills = render(
+    <components.ExploreEvidencePills evidence={evidence} title="Do it" />,
+  )
+  assert.match(pills, />TIDAL 14 lists</)
+  assert.match(pills, />Last\.fm 11 lists</)
+  const details = render(
+    <components.ExploreEvidenceDetails evidence={evidence} />,
+  )
+  assert.match(
+    details,
+    /<h3>TIDAL lists<\/h3><span class="ds-muted">14 of 20<\/span>/,
+  )
+  assert.match(details, /<ul class="data-picker" aria-label="TIDAL lists">/)
+  for (const link of links) {
+    assert.match(details, new RegExp(`>${link.from}</span>`))
+    assert.match(details, new RegExp(`>Position ${link.position}</span>`))
+  }
+  assert.match(details, /<dt>Last\.fm lists<\/dt><dd>11 of 20<\/dd>/)
+  assert.match(details, /<dt>Links<\/dt><dd>25<\/dd>/)
+  assert.doesNotMatch(details, /TIDAL list<\/dt>|Last\.fm list<\/dt>/)
 })

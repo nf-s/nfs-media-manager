@@ -205,6 +205,13 @@ export const similarEvidenceField: BrowseField = {
   filterable: false,
 }
 
+/** Numbers end-align; Evidence sorts by count but shows pills, so it starts. */
+export function browseColumnAlign(field: BrowseField) {
+  return field.type === 'number' && field.key !== similarEvidenceField.key
+    ? 'end'
+    : undefined
+}
+
 /** How many lists name an Explore track (SIMILAR-21). */
 export const similarLinksField: BrowseField = {
   key: 'similarLinks',

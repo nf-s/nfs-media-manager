@@ -84,11 +84,12 @@ export function TrackTableTitle({
   )
 }
 
-export function TrackListHead() {
+/** The List header; `tags` names what rows show in the tag area. */
+export function TrackListHead({ tags = 'Tags' }: { tags?: string }) {
   return (
     <ListHead
       title="Track"
-      tags="Tags"
+      tags={tags}
       action
       meta={
         <>

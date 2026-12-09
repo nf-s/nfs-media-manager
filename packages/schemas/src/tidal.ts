@@ -1,7 +1,17 @@
 import { z } from 'zod'
-import { LASTFM_SIMILAR_LIMIT, TIDAL_SIMILAR_TRACK_LIMIT } from './tidal-limits'
-export {
+import {
+  LASTFM_HOP_LIMIT,
   LASTFM_SIMILAR_LIMIT,
+  SIMILAR_HOP_BRANCHES,
+  TIDAL_HOP_LIMIT,
+  TIDAL_SIMILAR_TRACK_LIMIT,
+} from './tidal-limits'
+export {
+  LASTFM_HOP_LIMIT,
+  LASTFM_HOP_MIN_LISTS,
+  LASTFM_SIMILAR_LIMIT,
+  SIMILAR_HOP_BRANCHES,
+  TIDAL_HOP_LIMIT,
   SIMILAR_TRACKS_LIMIT,
   TIDAL_SIMILAR_LIMIT,
   TIDAL_SIMILAR_TRACK_LIMIT,
@@ -825,6 +835,89 @@ export const LastfmSimilarSpotifyMatchInputSchema = z.strictObject({
 export type LastfmSimilarSpotifyMatchInput = z.infer<
   typeof LastfmSimilarSpotifyMatchInputSchema
 >
+
+/** The task that reads the TIDAL lists of a track's first TIDAL results. */
+export const TIDAL_SIMILAR_HOPS_TASK = 'tidal-similar-hops'
+/** The task that reads the Last.fm lists of a track's strongest Last.fm results. */
+export const LASTFM_SIMILAR_HOPS_TASK = 'lastfm-similar-hops'
+
+/**
+ * One first-hop track whose own list Two hops reads (SIMILAR-23): a TIDAL
+ * result by its TIDAL ID or a Last.fm result by its path (`key`), its
+ * position in the seed's list, and, once read, the tracks its list names by
+ * their keys in `SimilarHops.tidalItems` or `lastfmItems`, at their
+ * positions. Links only: no paid lookup was made for them.
+ */
+export const SimilarHopBranchSchema = z.object({
+  key: z.string().min(1).max(1000),
+  title: name,
+  artists: z.array(name).max(20),
+  position: z.number().int().positive(),
+  readAt: dateTime.nullable(),
+  rows: z
+    .array(
+      z.object({
+        key: z.string().min(1).max(1000),
+        position: z.number().int().positive(),
+      }),
+    )
+    .max(Math.max(TIDAL_HOP_LIMIT, LASTFM_HOP_LIMIT)),
+})
+export type SimilarHopBranch = z.infer<typeof SimilarHopBranchSchema>
+
+/** One provider's branches and its latest Two hops read. */
+export const SimilarHopsSourceSchema = z.object({
+  branches: z.array(SimilarHopBranchSchema).max(SIMILAR_HOP_BRANCHES),
+  job: TidalSimilarJobSchema.nullable(),
+})
+export type SimilarHopsSource = z.infer<typeof SimilarHopsSourceSchema>
+
+/**
+ * A track's second hop (`GET /tidal/similar/tracks/{id}/hops`): the stored
+ * lists of its first TIDAL and Last.fm results, each track they name once,
+ * with what the library and stored lookups say of it, the seed left out.
+ * `versionGroups` gives the version group of each library track of these
+ * and the seed's own lists, by track ID.
+ */
+export const SimilarHopsSchema = z.object({
+  itemId: z.string(),
+  tidal: SimilarHopsSourceSchema,
+  lastfm: SimilarHopsSourceSchema,
+  tidalItems: z
+    .array(TidalSimilarItemSchema)
+    .max(SIMILAR_HOP_BRANCHES * TIDAL_HOP_LIMIT),
+  lastfmItems: z
+    .array(LastfmSimilarItemSchema)
+    .max(SIMILAR_HOP_BRANCHES * LASTFM_HOP_LIMIT),
+  versionGroups: z.record(z.string(), z.string()),
+})
+export type SimilarHops = z.infer<typeof SimilarHopsSchema>
+
+/** Two hops reads one provider's branch lists (`POST .../hops/{provider}`). */
+export const SimilarHopsParamsSchema = z.object({
+  id: z.string().trim().min(1).max(200),
+  provider: SimilarProviderSchema,
+})
+
+/** Lower case, accents and punctuation removed, spaces collapsed. */
+function normalizeSimilarName(value: string) {
+  return value
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+}
+
+/**
+ * A track's first artist and title as Explore compares them across lists
+ * (SIMILAR-21); null when either is empty.
+ */
+export function similarNameKey(artist: string | undefined, title: string) {
+  const artistKey = normalizeSimilarName(artist ?? '')
+  const titleKey = normalizeSimilarName(title)
+  return artistKey && titleKey ? `${artistKey}\u0000${titleKey}` : null
+}
 
 /** Either source's suggestion as the Similar tab lists it. */
 export type SimilarItem = TidalSimilarItem | LastfmSimilarItem

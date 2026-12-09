@@ -21,6 +21,7 @@ import { RefreshCw } from 'lucide-react'
 import { formatBrowseValue } from '@repo/schemas/browse'
 import {
   LastfmSimilarSchema,
+  SimilarHopsSchema,
   TidalSimilarAddResultSchema,
   TidalSimilarSchema,
   isLastfmSimilarItem,
@@ -29,6 +30,7 @@ import {
   type LastfmSimilar,
   type LastfmSimilarItem,
   type LastfmSpotifySource,
+  type SimilarHops,
   type SimilarItem,
   type SimilarProvider,
   type TidalSimilar,
@@ -45,7 +47,7 @@ import {
   type CollectionSimilar,
   type CollectionSimilarItem,
 } from '@repo/schemas/collection-similar'
-import { KeyValues } from '@repo/ui/components/ds/facts'
+import { KeyValues, Section } from '@repo/ui/components/ds/facts'
 import { Notice, State } from '@repo/ui/components/ds/feedback'
 import {
   existingLibraryAddition,
@@ -130,6 +132,8 @@ import {
 import {
   lastfmSimilarKey,
   lastfmSimilarPath,
+  similarHopsKey,
+  similarHopsPath,
   similarKey,
   similarPath,
 } from '@/utils/tidal-similar'
@@ -142,6 +146,7 @@ import {
   occurrenceSpotifyId,
   readSimilarMatchOrigin,
   similarGenres,
+  browseColumnAlign,
   similarEvidenceField,
   similarLinksField,
   similarMatchField,
@@ -149,10 +154,15 @@ import {
   similarPlaybackTrack,
 } from '@/utils/similar-track-browse'
 import {
+  EXPLORE_DEPTHS,
   TrackSimilarSourceSchema,
   exploreEvidenceByKey,
+  exploreHopRequests,
   exploreReadAt,
   exploreSimilarEntries,
+  isDirectEntry,
+  readExploreDepth,
+  type ExploreDepth,
   type ExploreEvidence,
   type TrackSimilarSource,
 } from '@/utils/similar-explore'
@@ -306,6 +316,46 @@ export function useRefreshLastfmSimilar(id: string) {
       await client.cancelQueries({ queryKey, exact: true })
       client.setQueryData(queryKey, similar)
     },
+  })
+}
+
+/**
+ * The track's second hop from stored lists (SIMILAR-23), polled while a Two
+ * hops read is at work. Loading it makes no provider request.
+ */
+export function useSimilarHops(id: string, refreshing = false) {
+  const { apiBaseUrl } = useConfig()
+  return useQuery({
+    queryKey: similarHopsKey(id),
+    queryFn: ({ signal }) =>
+      fetchApiData(apiBaseUrl, similarHopsPath(id), SimilarHopsSchema, {
+        signal,
+      }),
+    staleTime: clientCacheStaleTime,
+    refetchInterval: (query) =>
+      refreshing ||
+      isActiveSimilarJob(query.state.data?.tidal.job) ||
+      isActiveSimilarJob(query.state.data?.lastfm.job)
+        ? LASTFM_SYNC_POLL_MS
+        : false,
+  })
+}
+
+/** Reads one provider's missing branch lists in the request (SIMILAR-23). */
+export function useReadSimilarHops(id: string, provider: SimilarProvider) {
+  const { apiBaseUrl } = useConfig()
+  const client = useQueryClient()
+  return useMutation({
+    retry: false,
+    mutationFn: () =>
+      fetchApiData(
+        apiBaseUrl,
+        `${similarHopsPath(id)}/${provider}`,
+        SimilarHopsSchema,
+        { method: 'POST' },
+      ),
+    onSettled: () =>
+      client.invalidateQueries({ queryKey: similarHopsKey(id), exact: true }),
   })
 }
 
@@ -867,7 +917,7 @@ export function SimilarTrack({
       {columns.map((field) => (
         <TableCell
           key={field.key}
-          align={field.type === 'number' ? 'end' : undefined}
+          align={browseColumnAlign(field)}
           sticky={field.key === 'title' ? rowSelectionWidth : undefined}
           stickyEdge={field.key === 'title'}
         >
@@ -1872,42 +1922,76 @@ function LastfmSimilarTrack({
   )
 }
 
+const LISTS = { one: 'list', other: 'lists' }
+
 /** Where the stored TIDAL and Last.fm lists placed an Explore track. */
 export function ExploreEvidenceDetails({
   evidence,
 }: {
   evidence: ExploreEvidence
 }) {
-  const { tidal, lastfm } = evidence
+  const { tidal, lastfm, tidalLists, lastfmLists } = evidence
   return (
-    <KeyValues
-      items={[
-        ...(tidal
-          ? [
-              {
-                label: 'TIDAL list',
-                value: `Position ${formatCount(tidal.position)} of ${formatCount(tidal.of)}`,
-              },
-            ]
-          : []),
-        ...(lastfm
-          ? [
-              {
-                label: 'Last.fm list',
-                value: `Match ${formatBrowseValue(similarMatchField, lastfm.match)}, position ${formatCount(lastfm.position)} of ${formatCount(lastfm.of)}`,
-              },
-            ]
-          : []),
-        { label: 'Sources', value: formatCount(evidence.sources) },
-        { label: 'Links', value: formatCount(evidence.links) },
-      ]}
-    />
+    <>
+      <KeyValues
+        items={[
+          ...(tidal
+            ? [
+                {
+                  label: 'TIDAL list',
+                  value: `Position ${formatCount(tidal.position)} of ${formatCount(tidal.of)}`,
+                },
+              ]
+            : []),
+          ...(lastfm
+            ? [
+                {
+                  label: 'Last.fm list',
+                  value: `Match ${formatBrowseValue(similarMatchField, lastfm.match)}, position ${formatCount(lastfm.position)} of ${formatCount(lastfm.of)}`,
+                },
+              ]
+            : []),
+          ...(lastfmLists
+            ? [
+                {
+                  label: 'Last.fm lists',
+                  value: `${formatCount(lastfmLists.links.length)} of ${formatCount(lastfmLists.of)}`,
+                },
+              ]
+            : []),
+          { label: 'Sources', value: formatCount(evidence.sources) },
+          { label: 'Links', value: formatCount(evidence.links) },
+        ]}
+      />
+      {tidalLists && (
+        <Section
+          title="TIDAL lists"
+          note={`${formatCount(tidalLists.links.length)} of ${formatCount(tidalLists.of)}`}
+        >
+          <ul className="data-picker" aria-label="TIDAL lists">
+            {tidalLists.links.map((link) => (
+              <li key={link.from}>
+                <span className="ds-cell-lines">
+                  <span className="ds-truncate" title={link.from}>
+                    {link.from}
+                  </span>
+                  <span className="ds-help">
+                    {`Position ${formatCount(link.position)}`}
+                  </span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+    </>
   )
 }
 
 /**
- * An Explore track's evidence (SIMILAR-21): TIDAL's position and Last.fm's
- * match, opening where each list placed it.
+ * An Explore track's evidence (SIMILAR-21, SIMILAR-23): TIDAL's position,
+ * the TIDAL lists of its first results that name it, Last.fm's match and
+ * Last.fm's lists, opening where each list placed it.
  */
 export function ExploreEvidencePills({
   evidence,
@@ -1916,14 +2000,22 @@ export function ExploreEvidencePills({
   evidence: ExploreEvidence
   title: string
 }) {
-  const { tidal, lastfm } = evidence
+  const { tidal, lastfm, tidalLists, lastfmLists } = evidence
   return (
     <span className="dtl-similar-evidence">
       <Pills max={2} label={`Evidence for ${title}`}>
         {tidal && <Pill>{`TIDAL ${formatCount(tidal.position)}`}</Pill>}
+        {tidalLists && (
+          <Pill>{`TIDAL ${formatItemCount(tidalLists.links.length, LISTS)}`}</Pill>
+        )}
         {lastfm && (
           <Pill>
             {`Last.fm ${formatBrowseValue(similarMatchField, lastfm.match)}`}
+          </Pill>
+        )}
+        {lastfmLists && (
+          <Pill>
+            {`Last.fm ${formatItemCount(lastfmLists.links.length, LISTS)}`}
           </Pill>
         )}
       </Pills>
@@ -1931,6 +2023,80 @@ export function ExploreEvidencePills({
         <ExploreEvidenceDetails evidence={evidence} />
       </SourcePopover>
     </span>
+  )
+}
+
+const REQUESTS = { one: 'request', other: 'requests' }
+
+/** One provider's part of the Two hops line: what a read would cost now. */
+function hopCost(
+  name: string,
+  source: SimilarHops['tidal'],
+  missing: number,
+  reading: boolean,
+) {
+  const total = source.branches.length
+  if (!total) return null
+  if (reading)
+    return `${name} ${formatCount(total - missing)} of ${formatCount(total)} lists`
+  if (missing) return `${name} ${formatItemCount(missing, REQUESTS)}`
+  return `${name} ${formatItemCount(total, LISTS)} stored`
+}
+
+/**
+ * Explore's depth (SIMILAR-23): Direct or Two hops, with the requests a
+ * Two hops read would make now, counting only lists not stored, and the
+ * read itself, run only on a click.
+ */
+function ExploreDepthLine({
+  hops,
+  depth,
+  onDepthChange,
+  read,
+}: {
+  hops?: SimilarHops
+  depth: ExploreDepth
+  onDepthChange: (depth: ExploreDepth) => void
+  read?: ExploreRead
+}) {
+  const missing = hops ? exploreHopRequests(hops) : null
+  const reading = Boolean(
+    read?.requesting ||
+    isActiveSimilarJob(hops?.tidal.job) ||
+    isActiveSimilarJob(hops?.lastfm.job),
+  )
+  const cost =
+    hops && missing
+      ? [
+          hopCost('TIDAL', hops.tidal, missing.tidal, reading),
+          hopCost('Last.fm', hops.lastfm, missing.lastfm, reading),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : ''
+  const canRead = read && missing && (missing.tidal > 0 || missing.lastfm > 0)
+  return (
+    <FilterLine>
+      <Segmented
+        label="Depth"
+        value={depth}
+        options={EXPLORE_DEPTHS}
+        onChange={onDepthChange}
+      />
+      {cost && <span className="ds-help">{cost}</span>}
+      {depth === 'two' && read && canRead && (
+        <Button
+          size="xs"
+          disabled={reading}
+          feedback={
+            reading ? { phase: 'running', label: 'Reading lists…' } : undefined
+          }
+          onClick={read.onRequest}
+        >
+          Read lists
+        </Button>
+      )}
+    </FilterLine>
   )
 }
 
@@ -1998,6 +2164,10 @@ function exploreGap(
 export function ExploreSimilarBody({
   tidal,
   lastfm,
+  hops,
+  depth = 'two',
+  onDepthChange,
+  readHops,
   artists = [],
   readTidal,
   readLastfm,
@@ -2006,6 +2176,12 @@ export function ExploreSimilarBody({
 }: {
   tidal: TidalSimilar
   lastfm: LastfmSimilar
+  /** The stored lists of the first results (SIMILAR-23), once loaded. */
+  hops?: SimilarHops
+  depth?: ExploreDepth
+  onDepthChange?: (depth: ExploreDepth) => void
+  /** Reads the branch lists not stored yet; absent hides the action. */
+  readHops?: ExploreRead
   /** The seed's credited artists, which the Filters drawer can hide. */
   artists?: readonly string[]
   readTidal: ExploreRead
@@ -2016,9 +2192,20 @@ export function ExploreSimilarBody({
 }) {
   const tidalItems = tidal.readAt ? tidal.items : null
   const lastfmItems = lastfm.readAt ? lastfm.items : null
+  const merged = useMemo(
+    () => exploreSimilarEntries(tidalItems ?? [], lastfmItems ?? [], hops),
+    [tidalItems, lastfmItems, hops],
+  )
   const entries = useMemo(
-    () => exploreSimilarEntries(tidalItems ?? [], lastfmItems ?? []),
-    [tidalItems, lastfmItems],
+    () => (depth === 'direct' ? merged.filter(isDirectEntry) : merged),
+    [merged, depth],
+  )
+  const direct = useMemo(
+    () =>
+      new Set(
+        merged.filter(isDirectEntry).map((entry) => similarItemKey(entry.item)),
+      ),
+    [merged],
   )
   const evidence = useMemo(() => exploreEvidenceByKey(entries), [entries])
   const tidalGap: ExploreGap | null = tidal.matched
@@ -2104,9 +2291,31 @@ export function ExploreSimilarBody({
           </>
         )}
         end={choice}
+        line={
+          onDepthChange && (
+            <ExploreDepthLine
+              hops={hops}
+              depth={depth}
+              onDepthChange={onDepthChange}
+              read={readHops}
+            />
+          )
+        }
       >
         {(options) => {
           const { item } = options.row
+          // A track only a first result's list names offers what is free:
+          // its library entry and its provider link (SIMILAR-23).
+          if (!direct.has(similarItemKey(item)))
+            return (
+              <SimilarTrack
+                key={similarItemKey(item)}
+                {...options}
+                seedId={tidal.itemId}
+                detailId={options.row.detailId}
+                inLibrary={Boolean(options.row.track.inLibrary)}
+              />
+            )
           if (isLastfmSimilarItem(item))
             return (
               <LastfmSimilarTrack
@@ -2727,10 +2936,29 @@ function ExploreSimilarItems({
   choice: ReactNode
   onShowTidal: () => void
 }) {
+  const view = useDetailView()
   const readTidal = useRefreshTidalSimilar('track', id)
   const readLastfm = useRefreshLastfmSimilar(id)
   const tidal = useTidalSimilar('track', id, readTidal.isPending)
   const lastfm = useLastfmSimilar(id)
+  const readTidalHops = useReadSimilarHops(id, 'tidal')
+  const readLastfmHops = useReadSimilarHops(id, 'lastfm')
+  const readingHops = readTidalHops.isPending || readLastfmHops.isPending
+  const hops = useSimilarHops(id, readingHops)
+  const depth = readExploreDepth(view.params)
+  function chooseDepth(next: ExploreDepth) {
+    const params = new URLSearchParams(view.params)
+    if (next === 'direct') params.set('similarDepth', next)
+    else params.delete('similarDepth')
+    view.replace(params)
+  }
+  function readHops() {
+    if (!hops.data) return
+    const missing = exploreHopRequests(hops.data)
+    if (missing.tidal) readTidalHops.mutate()
+    if (missing.lastfm) readLastfmHops.mutate()
+  }
+  const hopsError = readTidalHops.error ?? readLastfmHops.error
   if (!tidal.data || !lastfm.data)
     return (
       <SourceLine choice={choice}>
@@ -2765,9 +2993,22 @@ function ExploreSimilarItems({
           requestFailed: readLastfm.isError,
           onRequest: () => readLastfm.mutate(),
         }}
+        hops={hops.data}
+        depth={depth}
+        onDepthChange={chooseDepth}
+        readHops={{
+          requesting: readingHops,
+          requestFailed: Boolean(hopsError),
+          onRequest: readHops,
+        }}
         onShowTidal={onShowTidal}
         choice={choice}
       />
+      {hopsError && (
+        <Notice tone="danger">
+          {errorMessage(hopsError, 'Could not read the lists.')}
+        </Notice>
+      )}
       {readTidal.isError && (
         <Notice tone="danger">
           {errorMessage(readTidal.error, 'Could not reach TIDAL.')}
