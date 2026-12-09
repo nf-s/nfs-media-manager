@@ -689,7 +689,12 @@
               sort: '',
               end: true,
               w: 100,
-              c: (r) => (i === 0 ? r.own[0] || D.EMPTY : r.own[1] || D.EMPTY),
+              c: (r) =>
+                i === 0
+                  ? r.own[0] || D.EMPTY
+                  : r.own[0] > 0
+                    ? 'Track'
+                    : 'Album',
             })),
             { h: 'Tracks', sort: '', end: true, w: 80, c: (r) => r.tracks },
             { h: 'Updated', sort: 'descending', w: 110, c: (r) => r.updated },
@@ -706,11 +711,7 @@
         count: '5 playlists and collections',
       })
       const albumAppears = embedded(
-        appearsToolbar +
-          appearsTable([
-            ['Album tracks', 0],
-            ['Album listed', 1],
-          ]),
+        appearsToolbar + appearsTable([['Album tracks', 0]]),
       )
       const trackAppears =
         section(
@@ -1182,7 +1183,7 @@
               `<div class="g-inspectors">${inspectorFrame(albumAppearsInspector, 640)}${inspectorFrame(trackAppearsInspector, 720)}</div>` +
               g.rules([
                 '<b>Appears in is the only place</b> a track, album, artist or film lists the playlists and collections that hold it. No overview, side column or header has a playlist or collection list.',
-                '<b>The table is the Playlists page’s,</b> without Saved view and Actions. After Source come the item’s own counts: Album tracks and Album listed on an album, Artist tracks and Artist albums on an artist, Listed as on a track (Track, Album, or Track and album), none on a film. Type is Playlist, Smart playlist, Collection or Series.',
+                '<b>The table is the Playlists page’s,</b> without Saved view and Actions. After Source come the item’s own counts: Album tracks on an album, Artist tracks and Artist albums on an artist, Listed as on a track (Track, or Album when only its album is listed), none on a film. Type is Playlist, Smart playlist, Collection or Series.',
                 '<b>Outside-library rows</b> come from stored data and show Outside library after the name. The toggle beside the search includes them; the Filters panel has Library scope.',
                 '<b>An item in nothing</b> shows the empty state In no playlist or collection.',
                 '<b>A track’s Soundcharts lookup</b> runs only from Look up public playlists, and nothing is read before the click. Its help text says that it uses credits.',

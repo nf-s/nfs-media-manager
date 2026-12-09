@@ -248,14 +248,14 @@ test('shows the known recording ID on both Sources rows before a MusicBrainz rea
 
 test('Appears in lists playlists and collections and looks up public playlists only on request', () => {
   const html = render(scrobbled, 'tab=appearances')
-  assert.match(
-    html,
-    /role="tab" aria-selected="true"[^>]*>Appears in</,
-  )
+  assert.match(html, /role="tab" aria-selected="true"[^>]*>Appears in</)
   assert.match(html, /<h3>Playlists and collections<\/h3>/)
   assert.match(html, /Match this track to Spotify to add it to a playlist/)
   assert.match(html, /<table class="ds-table" aria-label="Appears in"/)
-  assert.match(html, /<h3>Public playlists<\/h3>.*Looking up uses Soundcharts credits\./)
+  assert.match(
+    html,
+    /<h3>Public playlists<\/h3>.*Looking up uses Soundcharts credits\./,
+  )
   assert.match(html, /<button[^>]*>Look up public playlists<\/button>/)
   assert.doesNotMatch(html, /Checking Soundcharts/)
 })

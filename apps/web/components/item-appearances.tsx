@@ -108,8 +108,12 @@ function itemColumns(subject: AppearanceSubject): readonly ItemColumn[] {
     ]
   if (subject === 'album')
     return [
-      { key: 'itemTracks', label: 'Album tracks', width: 100, sort: 'trackCount' },
-      { key: 'itemAlbums', label: 'Album listed', width: 100, sort: 'albumCount' },
+      {
+        key: 'itemTracks',
+        label: 'Album tracks',
+        width: 100,
+        sort: 'trackCount',
+      },
     ]
   if (subject === 'track')
     return [{ key: 'listedAs', label: 'Listed as', width: 120, sort: null }]
@@ -117,8 +121,9 @@ function itemColumns(subject: AppearanceSubject): readonly ItemColumn[] {
 }
 
 /** A row's own sort, where the endpoint orders by that column. */
-const playlistSorts: Partial<Record<PlaylistColumn['key'], ItemAppearanceSort>> =
-  { name: 'name', type: 'type' }
+const playlistSorts: Partial<
+  Record<PlaylistColumn['key'], ItemAppearanceSort>
+> = { name: 'name', type: 'type' }
 
 type AppearanceColumn =
   | (PlaylistColumn & { sort: ItemAppearanceSort | null })
@@ -140,27 +145,22 @@ function appearanceColumns(
   ]
 }
 
+/** A row that holds none of the track's versions holds its album. */
 function listedAs(row: ItemAppearance) {
-  const track = (row.itemTrackCount ?? 0) > 0
-  const album = (row.itemAlbumCount ?? 0) > 0
-  if (track && album) return 'Track and album'
-  return album ? 'Album' : 'Track'
+  return (row.itemTrackCount ?? 0) > 0 ? 'Track' : 'Album'
 }
 
 function ItemValue({
   column,
   row,
-  subject,
 }: {
   column: ItemColumn['key']
   row: ItemAppearance
-  subject: AppearanceSubject
 }) {
   if (column === 'listedAs') return listedAs(row)
-  const count = column === 'itemTracks' ? row.itemTrackCount : row.itemAlbumCount
+  const count =
+    column === 'itemTracks' ? row.itemTrackCount : row.itemAlbumCount
   if (!count) return <EmptyValue />
-  // An album row either lists the album itself or does not.
-  if (column === 'itemAlbums' && subject === 'album') return 'Yes'
   return formatCount(count)
 }
 
@@ -175,7 +175,10 @@ function opensCollection(
   if (row.entity === 'musicbrainz-series')
     return {
       kind: 'collection',
-      id: seriesCollectionId({ id: row.seriesId ?? row.id, collectionId: null }),
+      id: seriesCollectionId({
+        id: row.seriesId ?? row.id,
+        collectionId: null,
+      }),
       mediaType,
     }
   return undefined
@@ -282,7 +285,9 @@ export function ItemAppearances({
     if (sortBy === key) setDirection(direction === 'asc' ? 'desc' : 'asc')
     else {
       setSortBy(key)
-      setDirection(key === 'trackCount' || key === 'albumCount' ? 'desc' : 'asc')
+      setDirection(
+        key === 'trackCount' || key === 'albumCount' ? 'desc' : 'asc',
+      )
     }
   }
   const sorting = { sortBy, direction, onSort: sort }
@@ -304,7 +309,11 @@ export function ItemAppearances({
             onChange={setSearch}
           />
         }
-        libraryScope={{ value: scope, onChange: setScope, showDiscovery: false }}
+        libraryScope={{
+          value: scope,
+          onChange: setScope,
+          showDiscovery: false,
+        }}
         count={
           query.hasTotal ? formatItemCount(query.total, ENTRIES) : undefined
         }
@@ -417,7 +426,7 @@ export function ItemAppearances({
                         key={column.key}
                         align={column.key === 'listedAs' ? undefined : 'end'}
                       >
-                        <ItemValue column={column.key} row={row} subject={subject} />
+                        <ItemValue column={column.key} row={row} />
                       </TableCell>
                     ) : column.key === 'actions' ||
                       column.key === 'savedView' ? null : (

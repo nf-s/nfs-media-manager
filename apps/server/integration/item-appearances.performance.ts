@@ -390,13 +390,11 @@ it('measures the matched_sources read at 150,000 outside-library tracks', async 
       const scan = plan
         .split('\n')
         .filter((line) =>
-          /(Scan|Filter|Rows Removed|Buffers).*|CTE matched_sources/.test(
-            line,
-          ),
+          /(Scan|Filter|Rows Removed|Buffers).*|CTE matched_sources/.test(line),
         )
-      const at = plan.split('\n').findIndex((line) =>
-        line.includes('CTE matched_sources'),
-      )
+      const at = plan
+        .split('\n')
+        .findIndex((line) => line.includes('CTE matched_sources'))
       lines.push(
         `-- ${subject.kind}: service median ${median(times).toFixed(1)} ms; statement ${total} ms`,
         ...plan
