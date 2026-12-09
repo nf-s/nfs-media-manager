@@ -250,7 +250,10 @@ test('Appears in lists playlists and collections and looks up public playlists o
   const html = render(scrobbled, 'tab=appearances')
   assert.match(html, /role="tab" aria-selected="true"[^>]*>Appears in</)
   assert.match(html, /<h3>Playlists and collections<\/h3>/)
-  assert.match(html, /Match this track to Spotify to add it to a playlist/)
+  assert.match(
+    html,
+    /Match this track to Spotify to add it to a Spotify playlist/,
+  )
   assert.match(html, /<table class="ds-table" aria-label="Appears in"/)
   assert.match(
     html,

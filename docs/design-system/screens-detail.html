@@ -717,7 +717,7 @@
         section(
           'Playlists and collections',
           embedded(appearsToolbar + appearsTable([['Listed as', 1]])),
-          { aside: linkBtn('Add to Spotify playlist'), flush: true },
+          { flush: true },
         ) +
         section(
           'Public playlists',
@@ -1098,7 +1098,7 @@
                 '<b>Each tag group is its own section</b> (Album tags, Artist tags, or Genres and Keywords on a film), set flush left like Details. The sources icon inside each tag pill opens the stored evidence for the open item. Inherited tags identify their contributing album or artists. The tag label still filters the library.',
                 '<b>A track’s own tags come first</b> as Track tags: Sonovault’s verified genres and subgenres and the ones you added, each filtering Tracks by Track tags. Sonovault tags from a record that may be another version, and tags you removed (with Restore), are listed under the pills. Edit tags adds a tag with the tag picker, which can create one, removes one with the pill’s remove control, and offers Reset to Sonovault once you have changed something.',
                 '<b>Details</b> holds six facts. All fields opens the full list with the source of each.',
-                '<b>A section has one action,</b> a link button at the end of its heading: Manage tags, Add to Spotify playlist, All fields. No section uses a bordered button or an icon for it.',
+                '<b>A section has one action,</b> a link button at the end of its heading: Manage tags, All fields. No section uses a bordered button or an icon for it.',
               ]) +
               g.sub('The drawer over the grid') +
               `<div class="g-scroll"><div class="g-screen" style="--g-h:720px">${gridScreen}${albumInspector(0, albumOverview)}</div></div>`,
