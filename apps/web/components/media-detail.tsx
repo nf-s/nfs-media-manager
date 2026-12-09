@@ -763,7 +763,6 @@ export default function MediaDetail({
       : item.links,
     item.mediaType === 'album' ? albumSpotifyDestination(item) : undefined,
     item.providerReferences,
-    item.mediaType === 'album' ? albumHeadlineRatings : undefined,
   )
   const links = serviceLinks(providers.links)
   const creators =

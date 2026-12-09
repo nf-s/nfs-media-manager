@@ -2655,6 +2655,11 @@ a:focus-visible > .ds-logo[data-none] {
   margin-right: var(--ds-4);
   color: var(--ds-ink-4);
 }
+/* A provider's logo and name stay on the line after the separator */
+.ds-detail-facts .ds-cell-id {
+  display: inline-flex;
+  vertical-align: middle;
+}
 .ds-detail-actions {
   display: flex;
   flex-wrap: wrap;

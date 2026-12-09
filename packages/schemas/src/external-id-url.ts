@@ -104,6 +104,7 @@ const templates = new Map<string, Template>([
   ['qobuz:artist', path('https://open.qobuz.com', '/artist/', digits)],
   ['qobuz:track', path('https://open.qobuz.com', '/track/', digits)],
   ['qobuz:label', path('https://open.qobuz.com', '/label/', digits)],
+  ['beatport:release', path('https://www.beatport.com', '/release/-/', digits)],
   ['bleep:release', path('https://bleep.com', '/release/', digits)],
   ['bleep:artist', path('https://bleep.com', '/artist/', digits)],
   ['bleep:label', path('https://bleep.com', '/label/', digits)],

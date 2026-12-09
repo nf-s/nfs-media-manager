@@ -140,10 +140,14 @@ test('detail ratings link to stored destinations, not importer identities', () =
     result.ratings[2]?.href,
     'https://rateyourmusic.com/release/album/example/',
   )
-  assert.deepEqual(result.links, [])
+  // Each rated provider keeps one logo link, the one its rating opens.
+  assert.deepEqual(
+    result.links.map((link) => link.url),
+    result.ratings.map((rating) => rating.href),
+  )
 })
 
-test('a provider whose rating is not displayed keeps its link', () => {
+test('every provider keeps one logo link, rated or not', () => {
   const fields: BrowseField[] = [
     { ...field, key: 'rymScore', rating: { provider: 'rym', scale: 5 } },
     {
@@ -177,19 +181,14 @@ test('a provider whose rating is not displayed keeps its link', () => {
         url: 'https://www.metacritic.com/music/example',
       },
     ],
-    undefined,
-    [],
-    (ratings) =>
-      ratings.filter((rating) => rating.score !== undefined).slice(0, 1),
   )
   assert.deepEqual(
     result.ratings.map((rating) => rating.display.provider),
     ['rym', 'discogs', 'metacritic'],
   )
-  // Discogs has no score and Metacritic is past the displayed ratings.
   assert.deepEqual(
     result.links.map((link) => link.provider),
-    ['discogs', 'metacritic'],
+    ['rym', 'discogs', 'metacritic'],
   )
 })
 
@@ -209,7 +208,10 @@ test('imported RYM scores link to the actual returned review page', () => {
   )
   assert.equal(result.ratings[0]?.href, url)
   assert.equal(result.ratings[0]?.votes, 811)
-  assert.deepEqual(result.links, [])
+  assert.deepEqual(
+    result.links.map((link) => link.url),
+    [url],
+  )
 })
 
 test('missing scores show a linked icon, and Spotify remains available', () => {
@@ -234,8 +236,10 @@ test('missing scores show a linked icon, and Spotify remains available', () => {
   assert.equal(result.ratings.length, 1)
   assert.equal(result.ratings[0]?.score, undefined)
   assert.equal(result.ratings[0]?.href, 'https://imdb.com/title/tt123/')
-  assert.equal(result.links.length, 1)
-  assert.equal(result.links[0]?.provider, 'spotify')
+  assert.deepEqual(
+    result.links.map((link) => link.provider),
+    ['spotify', 'nfo'],
+  )
 })
 
 test('new audience ratings preserve scales, individual counts and shared site destinations', () => {
@@ -291,7 +295,14 @@ test('new audience ratings preserve scales, individual counts and shared site de
     result.ratings.find((rating) => rating.key === 'ratingMetascore')?.score,
     undefined,
   )
-  assert.deepEqual(result.links, [])
+  assert.deepEqual(
+    result.links.map((link) => link.url),
+    [
+      'https://letterboxd.com/film/example/',
+      'https://www.metacritic.com/movie/example/',
+      'https://www.rottentomatoes.com/m/example',
+    ],
+  )
 })
 
 test('known references create icon-only entries but unknown providers do not', () => {
@@ -325,7 +336,10 @@ test('dynamic provider IDs use supplied links and zero ratings are clickable', (
   ])
   assert.equal(result.ratings[0]?.href, 'https://example.com/film/123')
   assert.equal(result.ratings[0]?.votes, 0)
-  assert.deepEqual(result.links, [])
+  assert.deepEqual(
+    result.links.map((link) => link.url),
+    ['https://example.com/film/123'],
+  )
 })
 
 test('ratings without stored links never invent destinations', () => {

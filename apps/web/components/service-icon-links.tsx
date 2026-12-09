@@ -65,6 +65,14 @@ export function AlbumSpotifyLink({
 const serviceSites = [
   { provider: 'spotify', label: 'Spotify', domains: ['open.spotify.com'] },
   { provider: 'tidal', label: 'TIDAL', domains: ['tidal.com'] },
+  {
+    provider: 'applemusic',
+    label: 'Apple Music',
+    domains: ['music.apple.com'],
+  },
+  { provider: 'deezer', label: 'Deezer', domains: ['deezer.com'] },
+  { provider: 'bandcamp', label: 'Bandcamp', domains: ['bandcamp.com'] },
+  { provider: 'beatport', label: 'Beatport', domains: ['beatport.com'] },
   { provider: 'lastfm', label: 'Last.fm', domains: ['last.fm'] },
   {
     provider: 'musicbrainz',

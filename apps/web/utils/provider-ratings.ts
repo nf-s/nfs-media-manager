@@ -117,9 +117,8 @@ function linkProvider(link: ProviderLink): string {
 }
 
 /**
- * An item's ratings and its other provider links. A provider whose rating is
- * displayed opens from that rating, so its link is left out of `links`;
- * `displayed` picks those ratings when a screen does not show them all.
+ * An item's ratings and one link per provider. A rated provider keeps its
+ * logo link as well, so every source of the item has one.
  */
 export function getDetailProviderLinks(
   fields: BrowseField[],
@@ -127,8 +126,6 @@ export function getDetailProviderLinks(
   links: ProviderLink[],
   spotifyUrl?: string | null,
   references: AlbumListItem['providerReferences'] = [],
-  displayed: (ratings: ProviderRating[]) => ProviderRating[] = (ratings) =>
-    ratings,
 ): { ratings: ProviderRating[]; links: ProviderLink[]; trailerUrl?: string } {
   const trailerUrl = links.flatMap((link) => {
     if (link.provider !== 'youtube-trailer') return []
@@ -185,20 +182,14 @@ export function getDetailProviderLinks(
       homepage ? { ...rating, href: homepage, homepageLink: true } : rating,
     ]
   })
-  const linkedProviders = new Set(
-    displayed(ratings)
-      .filter((rating) => rating.href)
-      .map((rating) => ratingSite(rating.display.provider)),
-  )
-  const fallbackProviders = new Set<string>()
+  const linkedProviders = new Set<string>()
   return {
     ratings,
     trailerUrl,
     links: uniqueLinks.filter((link) => {
       const provider = ratingSite(linkProvider(link))
-      if (linkedProviders.has(provider) || fallbackProviders.has(provider))
-        return false
-      fallbackProviders.add(provider)
+      if (linkedProviders.has(provider)) return false
+      linkedProviders.add(provider)
       return true
     }),
   }

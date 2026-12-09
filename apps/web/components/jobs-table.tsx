@@ -93,6 +93,7 @@ import {
   providerListOptions,
 } from '@/utils/provider-health'
 import { DetailLink } from './detail-link'
+import { ProviderLink } from './provider-link'
 import {
   replaceWorkspaceUrl,
   useDetailInspector,
@@ -600,9 +601,7 @@ export function JobsTable({ provider }: { provider?: string }) {
             </Status>
           ),
           provider: (
-            <Link href={`/providers/${encodeURIComponent(job.provider)}`}>
-              {providerName(job.provider)}
-            </Link>
+            <ProviderLink id={job.provider} name={providerName(job.provider)} />
           ),
           progress: activityLabel ? (
             <DetailLink
@@ -718,9 +717,10 @@ export function JobsTable({ provider }: { provider?: string }) {
               </Status>
             ),
             provider: batch.provider ? (
-              <Link href={`/providers/${encodeURIComponent(batch.provider)}`}>
-                {providerName(batch.provider)}
-              </Link>
+              <ProviderLink
+                id={batch.provider}
+                name={providerName(batch.provider)}
+              />
             ) : (
               <span
                 className="ds-muted"

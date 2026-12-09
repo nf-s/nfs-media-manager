@@ -220,10 +220,12 @@ test('the provider group displays rated and unrated services together and omits 
     html,
     /class="ds-ratings"[^>]*aria-label="Provider ratings and links"[^>]*>.*RYM rating: 3\.65.*Open Last.fm/,
   )
+  // The RYM rating opens RYM, and RYM keeps its logo link beside the others.
   assert.equal(
     (html.match(/href="https:\/\/rateyourmusic.com/g) ?? []).length,
-    1,
+    2,
   )
+  assert.match(html, /aria-label="Open RYM \(opens in a new tab\)"/)
 })
 
 test('compact provider groups preserve links for providers whose rating is only shown in details', () => {

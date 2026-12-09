@@ -380,7 +380,9 @@ test('album Overview ratings open the page that supplied the score', () => {
       html,
       /<a[^>]*href="https:\/\/www\.metacritic\.com\/music\/fixture"/,
     )
-    assert.equal(html.match(/rateyourmusic\.com/g)?.length, 1)
+    // RYM opens from its rating and keeps its logo link in the header.
+    assert.equal(html.match(/rateyourmusic\.com/g)?.length, 2)
+    assert.match(html, /aria-label="Open on RYM: [^"]*"/)
   } finally {
     client.clear()
     assert.equal(network.mock.callCount(), 0)

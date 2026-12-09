@@ -54,16 +54,71 @@ function albumReferenceLink(ref: AlbumListItem['providerReferences'][number]) {
     })
 }
 
-/** Service links an album's stored IDs open, for its header. */
+/**
+ * IDs on another service that a provider derived for an album, such as
+ * MusicBrainz Core's `tidal-album` or Sonovault's `discogs-release`, with the
+ * service that holds them.
+ */
+const derivedAlbumReference =
+  /^(musicbrainz|discogs|spotify|tidal|applemusic|deezer|beatport)-(release-group|release|master|album)$/
+
+function derivedAlbumReferenceLink(
+  ref: AlbumListItem['providerReferences'][number],
+) {
+  const { provider, referenceType, externalId } = ref
+  if (
+    provider === 'musicbrainz-core' &&
+    (referenceType === 'release-group' || referenceType === 'release')
+  )
+    return {
+      service: 'musicbrainz',
+      url: externalIdUrl({
+        service: 'musicbrainz',
+        kind: referenceType,
+        value: externalId,
+      }),
+    }
+  const match = derivedAlbumReference.exec(referenceType)
+  if (!match) return undefined
+  const [, service = '', kind = ''] = match
+  return {
+    service,
+    url: externalIdUrl({
+      service,
+      kind,
+      value: externalId,
+    }),
+  }
+}
+
+/**
+ * Service links an album's stored and derived IDs open, for its header. A
+ * service's own IDs come first, so they win over an ID another provider
+ * derived for it.
+ */
 export function albumReferenceLinks(
   references: AlbumListItem['providerReferences'],
 ) {
-  return references.flatMap((ref) => {
+  const own = references.flatMap((ref) => {
     const url = albumReferenceLink(ref)
     return url
       ? [{ provider: ref.provider, label: providerLabel(ref.provider), url }]
       : []
   })
+  const derived = references.flatMap((ref) => {
+    if (albumReferenceLink(ref)) return []
+    const link = derivedAlbumReferenceLink(ref)
+    return link?.url
+      ? [
+          {
+            provider: link.service,
+            label: providerLabel(link.service),
+            url: link.url,
+          },
+        ]
+      : []
+  })
+  return [...own, ...derived]
 }
 
 export function mediaBrowseLinkCandidates(

@@ -71,7 +71,7 @@ test('service links use local logos, accessible names and safe separate-tab anch
   for (const logo of [
     '/icons/services/spotify.svg',
     '/icons/logos/lastfm.png',
-    '/img/mb.png',
+    '/icons/logos/musicbrainz.svg',
   ])
     assert.ok(html.includes(`--ds-logo:url(&quot;${logo}&quot;)`))
   assert.doesNotMatch(html, /<img/)

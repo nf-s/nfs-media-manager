@@ -72,6 +72,7 @@ import { DetailMore } from './detail-more'
 import { useDetailView } from './detail-inspector-context'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { DetailLink } from './detail-link'
+import { ProviderLink } from './provider-link'
 import JobBulkActions from './job-bulk-actions'
 import { StoredJobData } from './job-data-viewer'
 import { JobLogEntry } from './job-log-entry'
@@ -150,12 +151,7 @@ function jobFacts(job: JobPlaceholder, provider: string, now: Date) {
         : statusLabels[state]}
       {dismissal ? ' · dismissed' : ''}
     </Status>,
-    <Link
-      key="provider"
-      href={`/providers/${encodeURIComponent(job.provider)}`}
-    >
-      {provider}
-    </Link>,
+    <ProviderLink key="provider" id={job.provider} name={provider} />,
     progress,
     spotifyTrackSearchResult(job),
     job.startedAt ? `Started ${formatDateTime(job.startedAt)}` : null,

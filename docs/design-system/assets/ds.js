@@ -284,7 +284,10 @@
     tidal: { name: 'TIDAL', logo: `${PUBLIC}icons/logos/tidal.svg` },
     lastfm: { name: 'Last.fm', logo: `${PUBLIC}icons/logos/lastfm.png` },
     discogs: { name: 'Discogs', logo: `${PUBLIC}icons/ratings/discogs.png` },
-    musicbrainz: { name: 'MusicBrainz', logo: `${PUBLIC}img/mb.png` },
+    musicbrainz: {
+      name: 'MusicBrainz',
+      logo: `${PUBLIC}icons/logos/musicbrainz.svg`,
+    },
     rym: {
       name: 'Rate Your Music',
       short: 'RYM',

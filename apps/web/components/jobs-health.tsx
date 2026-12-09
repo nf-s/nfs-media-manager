@@ -5,12 +5,14 @@ import { useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'next/navigation'
 import { JobActivitySchema } from '@repo/schemas/job'
 import { Stats } from '@repo/ui/components/ds/facts'
+import { ProviderMark } from '@repo/ui/components/ds/pill'
 import { Status } from '@repo/ui/components/ds/status'
 import { Toolbar } from '@repo/ui/components/ds/toolbar'
 import { EMPTY_VALUE, formatCount } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import { jobActivityPollInterval } from '@/utils/job-cache'
 import { parseLibraryView } from '@/utils/media-scope'
+import { providerLogoUrl } from '@/utils/provider-logos'
 import {
   blockedQueuedJobs,
   providerOverviewOptions,
@@ -114,6 +116,11 @@ export default function JobsHealth() {
                 href={`/providers/${encodeURIComponent(provider.id)}`}
                 className="ds-health"
               >
+                <ProviderMark
+                  name={provider.name}
+                  src={providerLogoUrl(provider.id)}
+                  hidden
+                />
                 {provider.name}
                 <Status state={status.state} title={status.title}>
                   {status.label}
