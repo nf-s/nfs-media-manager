@@ -25,13 +25,13 @@ Google Custom Search is retired. Historical ratings and source links remain impo
 
 ## Request safety
 
-| Provider    | Concurrency / minimum spacing | Lookup requests per album before transient retries                                      |
-| ----------- | ----------------------------- | --------------------------------------------------------------------------------------- |
-| MusicBrainz | 1 / 1000 ms                   | 1 group; 2 release-to-group; up to 3 typed historical probes/details; 1 on barcode miss |
-| Last.fm     | 1 / 600 ms; 48,000 a month    | 1 normally; 2 with `options.includeTopTags: true`; 1 `album.search` after a miss        |
-| Discogs     | 1 / 1050 ms                   | 1 release; 2 master; 1 on barcode miss; up to 3 with name discovery                     |
-| TIDAL       | 1 / 1500 ms                   | 1 per 20 album tracks; 1 per track match or similar read                                |
-| Sonovault   | 12 jobs / 1100 ms or more     | 1 per 100 tracks (bulk call); 1 credit per track; 1 per track, then 1 to 6 per album    |
+| Provider    | Concurrency / minimum spacing | Lookup requests per album before transient retries                                             |
+| ----------- | ----------------------------- | ---------------------------------------------------------------------------------------------- |
+| MusicBrainz | 1 / 1000 ms                   | 1 group; 2 release-to-group; up to 3 typed historical probes/details; 1 on barcode miss        |
+| Last.fm     | 1 / 600 ms; 48,000 a month    | 1 normally; 2 with `options.includeTopTags: true`; 1 `album.search` after a miss               |
+| Discogs     | 1 / 1050 ms                   | 1 release; 2 master; 1 on barcode miss; up to 3 with name discovery                            |
+| TIDAL       | 1 / 1500 ms                   | 1 per 20 album tracks; 1 per track match or album similar read; up to 5 per track similar read |
+| Sonovault   | 12 jobs / 1100 ms or more     | 1 per 100 tracks (bulk call); 1 credit per track; 1 per track, then 1 to 6 per album           |
 
 Every HTTP request, including searches, uses `context.request`. There are no client libraries, direct fetches, hidden retries, pagination walks, quota-discovery calls, or network activity on module import. The persistent server gate owns spacing, timeouts, cooldowns and shared budgets. Runtime account access is not proven by these offline tests. The MusicBrainz, Last.fm and Discogs plugins do not claim a connection-test hook; no credentials are tested on import. The separate [Last.fm scrobble sync](lastfm-scrobbles.md) runs as account-level Last.fm jobs outside the plugin; it pages `user.getRecentTracks` through the same Last.fm gate and repeats a page after a temporary failure. Last.fm sets `errorBackoffMs: 5000` and `failureCooldownMs: 0`: an HTTP 400 or 5xx delays the next request by five seconds without a provider cooldown, for album jobs as well. A track's Last.fm similar tracks are one `track.getSimilar` request through the same gate and monthly budget, run in the request that opens or rereads the list ([SIMILAR-07](requirements/isrc-and-tidal.md#similar-tracks-from-lastfm)); Last.fm's "Track not found" (error 6) there is an empty list, not an access failure, so it never halts the scrobble sync or album jobs.
 

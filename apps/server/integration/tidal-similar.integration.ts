@@ -2338,4 +2338,35 @@ describe('similar tracks over several TIDAL pages', () => {
       .where(eq(schema.tidalSimilar.mediaItemId, trackId))
     expect(JSON.stringify(stored?.items)).not.toContain('830025')
   }, 60000)
+
+  it('keeps each row on its own page when the catalog backfill observes a paged list again', async () => {
+    serveTrackPages([20, 20, 7])
+    const result = await refreshTidalSimilar(input, userId)
+    if (!result.job) throw new Error('Missing job')
+    const jobId = result.job.jobId
+    const observed = () =>
+      databaseClient
+        .select({
+          page: schema.catalogObservation.page,
+          position: schema.catalogObservation.position,
+          responseId: schema.catalogObservation.responseId,
+        })
+        .from(schema.catalogObservation)
+        .where(
+          and(
+            eq(schema.catalogObservation.jobId, jobId),
+            eq(schema.catalogObservation.operation, 'similar'),
+            eq(schema.catalogObservation.targetKind, 'track'),
+          ),
+        )
+        .orderBy(
+          schema.catalogObservation.position,
+          schema.catalogObservation.page,
+        )
+    const before = await observed()
+    expect(before).toHaveLength(47)
+    expect(before.find((row) => row.position === 21)?.page).toBe(2)
+    await backfillTidalSimilarDiscoveries({ limit: 10, apply: true })
+    expect(await observed()).toEqual(before)
+  }, 60000)
 })

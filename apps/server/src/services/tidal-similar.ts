@@ -890,6 +890,12 @@ async function observeStoredTidalSuggestions(
   },
 ) {
   if (!input.suggestions.length) return []
+  // A stored list keeps no page, but pages before the last hold 20 each.
+  const pageOf = (item: TidalSuggestion, index: number) =>
+    input.pages?.[index] ??
+    (item.catalogPosition
+      ? Math.ceil(item.catalogPosition / TIDAL_SIMILAR_LIMIT)
+      : 1)
   const pageResponses = input.jobId
     ? await similarPageResponseIds(tx, input.jobId)
     : []
@@ -907,9 +913,8 @@ async function observeStoredTidalSuggestions(
         subjectKind: input.kind,
         subjectId: input.itemId,
         jobId: input.jobId ?? undefined,
-        responseId:
-          pageResponses[(input.pages?.[index] ?? 1) - 1] ?? responseId,
-        page: input.pages?.[index] ?? 1,
+        responseId: pageResponses[pageOf(item, index) - 1] ?? responseId,
+        page: pageOf(item, index),
         position: item.catalogPosition ?? index + 1,
         observedAt: input.observedAt,
       },
