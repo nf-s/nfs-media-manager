@@ -352,3 +352,81 @@ it('compares the artist playlist membership query with the artist Appears in que
   expect(oldRows.length).toBeGreaterThan(0)
   expect([...newRowsRead].sort(byId)).toEqual([...oldRows].sort(byId))
 }, 600_000)
+
+// One measurement of `matched_sources`: outside-library tracks that carry a
+// `soundchartsSpotifyMatch`. 150,000 outside-library tracks, 2% of them
+// matched, on top of the fixture above, with and without a candidate index.
+it('measures the matched_sources read at 150,000 outside-library tracks', async () => {
+  const { listItemAppearances } = await import('@/services/item-appearances')
+  const query = ItemAppearanceQuerySchema.parse({
+    size: 100,
+    libraryScope: 'all',
+  })
+  const subjects = [
+    { kind: 'track' as const, id: 'target-track-1-1' },
+    { kind: 'artist' as const, id: artistId },
+  ]
+  const candidateIndex = `create index tmp_matched_sources on media_item (id)
+    where not in_library and media_type = 'track' and metadata ? 'soundchartsSpotifyMatch'`
+
+  async function measure(label: string) {
+    await pool.query('analyze media_item')
+    const lines = [`===== ${label} =====`]
+    for (const subject of subjects) {
+      const call = () => listItemAppearances(subject.kind, subject.id, query)
+      const statements = await capture(call)
+      const statement = pick(statements, `${subject.kind} rows`, (text) =>
+        text.includes('matched_sources'),
+      )
+      await call()
+      const times: number[] = []
+      for (let run = 0; run < 5; run++) {
+        const started = performance.now()
+        await call()
+        times.push(performance.now() - started)
+      }
+      const plan = await explain(statement)
+      const total = /Execution Time: ([\d.]+) ms/.exec(plan)?.[1]
+      const scan = plan
+        .split('\n')
+        .filter((line) =>
+          /(Scan|Filter|Rows Removed|Buffers).*|CTE matched_sources/.test(
+            line,
+          ),
+        )
+      const at = plan.split('\n').findIndex((line) =>
+        line.includes('CTE matched_sources'),
+      )
+      lines.push(
+        `-- ${subject.kind}: service median ${median(times).toFixed(1)} ms; statement ${total} ms`,
+        ...plan
+          .split('\n')
+          .slice(Math.max(at, 0), Math.max(at, 0) + 8)
+          .filter(() => at >= 0),
+        ...scan.filter((line) => line.includes('media_item source')),
+      )
+    }
+    process.stdout.write(`${lines.join('\n')}\n`)
+  }
+
+  await measure('baseline: 5,000 outside tracks, no extra')
+  await pool.query(`
+    insert into media_item (id, slug, media_type, title, in_library, metadata)
+    select 'bulk-' || n, 'bulk-' || n, 'track', 'Bulk outside ' || n, false,
+      case when n % 50 = 0 then jsonb_build_object('soundchartsSpotifyMatch',
+        jsonb_build_object('targetId', 'track-' || (1 + n % 20000),
+          'spotifyTrackId', 'synthetic-' || n))
+        else '{}'::jsonb end
+    from generate_series(1, 150000) n;
+  `)
+  await pool.query('vacuum analyze media_item')
+  await measure('150,000 extra, no index')
+  await pool.query(candidateIndex)
+  try {
+    await measure('150,000 extra, with candidate index')
+  } finally {
+    await pool.query('drop index if exists tmp_matched_sources')
+    await pool.query(`delete from media_item where id like 'bulk-%'`)
+  }
+  expect(true).toBe(true)
+}, 600_000)

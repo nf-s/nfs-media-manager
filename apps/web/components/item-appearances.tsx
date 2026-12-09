@@ -10,7 +10,8 @@ import {
 } from '@repo/schemas/appearances'
 import type { LibraryPlaylistLibrary } from '@repo/schemas/library-playlists'
 import { seriesCollectionId } from '@repo/schemas/musicbrainz-series-directory'
-import { Notice, State } from '@repo/ui/components/ds/feedback'
+import type { AlbumCollectionMembership } from '@repo/schemas/musicbrainz-series-directory'
+import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
 import { EmptyValue } from '@repo/ui/components/ds/pill'
 import {
   TableBody,
@@ -24,6 +25,12 @@ import { formatCount, formatItemCount } from '@repo/ui/lib/format'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { fetchApiData } from '@/utils/api'
 import type { LibraryScopeState } from '@/utils/library-scope'
+import {
+  MembershipEvidence,
+  membershipRows,
+  useCollectionMemberships,
+} from './media-collection-memberships'
+import { SourcePopover } from './metadata-source-control'
 import { ReadButton } from './read-button'
 import { useConfig } from './providers'
 import {
@@ -174,6 +181,41 @@ function opensCollection(
   return undefined
 }
 
+/**
+ * A collection or series row's sources: why the album or film is a member,
+ * from the same memberships its collection reads.
+ */
+function MembershipSources({
+  row,
+  memberships,
+}: {
+  row: ItemAppearance
+  memberships: {
+    rows: ReadonlyMap<string, AlbumCollectionMembership>
+    pending: boolean
+    more: (() => Promise<unknown>) | null
+  }
+}) {
+  const membership =
+    memberships.rows.get(row.id) ??
+    (row.seriesId ? memberships.rows.get(row.seriesId) : undefined)
+  return (
+    <SourcePopover name={row.name}>
+      {membership ? (
+        <MembershipEvidence item={membership} />
+      ) : memberships.pending ? (
+        <Skeleton height={56} />
+      ) : memberships.more ? (
+        <ReadButton size="xs" read={memberships.more}>
+          More collections
+        </ReadButton>
+      ) : (
+        <p className="ds-help">No stored evidence for this membership.</p>
+      )}
+    </SourcePopover>
+  )
+}
+
 export function itemAppearancesKey(subject: AppearanceSubject, id: string) {
   return ['item-appearances', subject, id]
 }
@@ -222,6 +264,20 @@ export function ItemAppearances({
       ),
   })
   const counts = query.firstPage?.scopeCounts
+  // Album and film memberships carry their evidence; tracks and artists
+  // reach theirs through the album.
+  const media = subject === 'album' || subject === 'film' ? subject : null
+  const evidence = useCollectionMemberships(
+    media ?? 'album',
+    id,
+    undefined,
+    media !== null,
+  )
+  const memberships = {
+    rows: membershipRows(evidence.data?.pages ?? []),
+    pending: evidence.isPending,
+    more: evidence.hasNextPage ? () => evidence.fetchNextPage() : null,
+  }
   function sort(key: ItemAppearanceSort) {
     if (sortBy === key) setDirection(direction === 'asc' ? 'desc' : 'asc')
     else {
@@ -338,6 +394,16 @@ export function ItemAppearances({
                           playlist={row}
                           library={library}
                           opens={opensCollection(row, subject)}
+                          notes={
+                            media &&
+                            (row.entity === 'collection' ||
+                              row.entity === 'musicbrainz-series') && (
+                              <MembershipSources
+                                row={row}
+                                memberships={memberships}
+                              />
+                            )
+                          }
                         />
                       </TableCell>
                     ) : column.key === 'type' ? (

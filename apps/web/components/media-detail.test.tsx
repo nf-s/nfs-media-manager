@@ -248,7 +248,8 @@ test('a cached album row shows at once while the album loads, without controls t
   assert.match(html, /<h3>About<\/h3>.*Listed summary\./)
   assert.match(html, /<h3>Album tags<\/h3>.*>Listed Mood</)
   assert.match(html, /<h3>Artist tags<\/h3>.*>Artist Mood</)
-  assert.match(html, /<h3>Collections<\/h3>.*Fixture collection/)
+  // Collections and playlists are in Appears in, not the side column.
+  assert.doesNotMatch(html, /<h3>(Collections|Playlists)<\/h3>/)
   assert.match(html, /<h3>Details<\/h3>.*Fixture country/)
   assert.match(
     html,

@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import type { ReactNode } from 'react'
 import type { LibraryPlaylistLibrary } from '@repo/schemas/library-playlists'
 import type {
   PlaylistBrowseSort,
@@ -190,10 +191,13 @@ export function PlaylistNameCell({
   playlist,
   library,
   opens,
+  notes,
 }: {
   playlist: PlaylistSummary
   library: LibraryPlaylistLibrary
   opens?: { kind: 'collection'; id: string; mediaType?: 'album' | 'film' }
+  /** After the name: such as the evidence of a collection membership. */
+  notes?: ReactNode
 }) {
   const kind = playlistRowKind(playlist)
   const playable = playableLibrary(library)
@@ -226,6 +230,7 @@ export function PlaylistNameCell({
       {playlist.inLibrary === false && (
         <span className="ds-muted">Outside library</span>
       )}
+      {notes}
       {opens ? null : kind === 'imported' ? (
         <PlaylistPlayButton playlist={playlist} />
       ) : playable && kind === 'playlist' ? (

@@ -191,7 +191,6 @@
           flush: true,
         }) +
         albumTags +
-        section('Playlists', pills(['Late shift', 'Kitchen'], md)) +
         section('Details', facts(albumDetails), {
           aside: linkBtn('All fields'),
         })
@@ -251,7 +250,14 @@
         D.inspector({
           crumbs: ['Albums', 'Harbour Lights'],
           head: albumHead,
-          tabs: ['Overview', 'Listening', 'Sources', 'Edit'],
+          tabs: [
+            'Overview',
+            'Appears in',
+            'Similar',
+            'Listening',
+            'Sources',
+            'Edit',
+          ],
           tab,
           body,
         })
@@ -335,7 +341,7 @@
             `<div class="ds-coverage" style="grid-template-columns:18px minmax(0,1fr) auto auto">${mark(p, { hidden: true })}<a href="#">${D.PROVIDERS[p].name}</a>${st}<span class="ds-muted ds-num" style="width:76px;text-align:right">${when}</span></div>`,
         )
         .join('')
-      const albumPage = `<div class="ds-page">${albumHead}${D.tabs(['Overview', 'Sources', 'Edit'], 0).replace('class="ds-tabs"', 'class="ds-tabs" style="margin-top:16px"')}<div class="ds-page-cols"><div>${section('Tracks', `<div class="ds-table-wrap">${pageTracks}</div>`, { note: '11 · 42:18', flush: true })}${section(
+      const albumPage = `<div class="ds-page">${albumHead}${D.tabs(['Overview', 'Appears in', 'Similar', 'Sources', 'Edit'], 0).replace('class="ds-tabs"', 'class="ds-tabs" style="margin-top:16px"')}<div class="ds-page-cols"><div>${section('Tracks', `<div class="ds-table-wrap">${pageTracks}</div>`, { note: '11 · 42:18', flush: true })}${section(
         'Listening',
         stats([
           ['412', 'scrobbles'],
@@ -353,7 +359,7 @@
           ['4.4', 'Discogs'],
         ]),
         { flush: true },
-      )}${albumTags}${section('Playlists', pills(['Late shift', 'Kitchen'], md))}${section('Details', kv(albumDetails))}${section('Sources', sourceSummary, { aside: linkBtn('Manage') })}</div></div></div>`
+      )}${albumTags}${section('Details', kv(albumDetails))}${section('Sources', sourceSummary, { aside: linkBtn('Manage') })}</div></div></div>`
 
       /* Track, artist, film */
       const trackOverview =
@@ -363,9 +369,9 @@
           { flush: true },
         ) +
         section(
-          'Appears in',
-          `<div class="ds-list" data-compact>${D.row({ title: 'Harbour Lights', kind: 'album', art: null }, { by: 'Album', play: false })}${D.row({ title: 'Late shift', kind: 'playlist', art: null }, { by: 'Playlist', play: false })}${D.row({ title: 'Sodium Glow', kind: 'track', art: null }, { by: 'Similar tracks', play: false })}</div>`,
-          { aside: linkBtn('Add to playlist') },
+          'Albums',
+          `<div class="ds-list" data-compact>${D.row({ title: 'Harbour Lights', kind: 'album', art: null }, { by: 'Recorded album', play: false })}${D.row({ title: 'Harbour Lights (Deluxe)', kind: 'album', art: null }, { by: 'Album', play: false })}</div>`,
+          { aside: linkBtn('View all appearances') },
         ) +
         section(
           'Track tags',
@@ -512,8 +518,7 @@
             ['Watched', '2026-09-21'],
           ]),
           { aside: linkBtn('All fields') },
-        ) +
-        section('Collections', pills(['Nordic coast', 'Watch again'], md))
+        )
 
       const gridScreen = D.shell({
         library: 'Albums',
@@ -535,6 +540,7 @@
         'Overview',
         ['Albums', 3],
         ['Tracks', 31],
+        'Appears in',
         'Listening',
         'Coverage',
         'Sources',
@@ -604,6 +610,127 @@
             )}</div>`,
         ),
       })
+      /* Appears in: the Playlists page's table, without Saved view and
+         Actions, and the item's own count columns after Source */
+      const appearsRows = [
+        {
+          title: 'Late shift',
+          kind: 'playlist',
+          seed: 3,
+          type: 'Playlist',
+          source: 'spotify',
+          tracks: 42,
+          own: [3, 'Yes'],
+          updated: '2026-11-09',
+        },
+        {
+          title: 'Night bus',
+          kind: 'playlist',
+          seed: 5,
+          type: 'Playlist',
+          source: null,
+          tracks: 3,
+          own: [1, ''],
+          updated: '2026-11-21',
+        },
+        {
+          title: 'Harbour Lights Sessions',
+          kind: 'collection',
+          seed: 4,
+          type: 'Collection',
+          source: null,
+          tracks: 6,
+          own: [0, 'Yes'],
+          updated: '2026-10-30',
+        },
+        {
+          title: 'Night Ferry Covers',
+          kind: 'collection',
+          seed: 6,
+          type: 'Series',
+          source: null,
+          tracks: 9,
+          own: [0, 'Yes'],
+          updated: '2026-10-12',
+        },
+        {
+          title: 'Quiet hours',
+          kind: 'playlist',
+          seed: 8,
+          type: 'Playlist',
+          source: 'spotify',
+          tracks: 58,
+          own: [2, ''],
+          outside: true,
+          updated: '2026-09-02',
+        },
+      ]
+      const appearsTable = (own) =>
+        `<div class="ds-table-wrap">${table(
+          [
+            {
+              h: 'Playlist',
+              sort: '',
+              c: (r) =>
+                D.idCell(r) +
+                (r.outside
+                  ? ' <span class="ds-muted">Outside library</span>'
+                  : ''),
+            },
+            { h: 'Type', sort: '', w: 120, c: (r) => r.type },
+            {
+              h: 'Source',
+              sort: '',
+              w: 120,
+              c: (r) => (r.source ? D.provider(r.source) : 'Library'),
+            },
+            ...own.map(([h, i]) => ({
+              h,
+              sort: '',
+              end: true,
+              w: 100,
+              c: (r) => (i === 0 ? r.own[0] || D.EMPTY : r.own[1] || D.EMPTY),
+            })),
+            { h: 'Tracks', sort: '', end: true, w: 80, c: (r) => r.tracks },
+            { h: 'Updated', sort: 'descending', w: 110, c: (r) => r.updated },
+          ],
+          appearsRows,
+          { columnFilters: true },
+        )}</div>`
+      const appearsToolbar = D.toolbar({
+        placeholder: 'Search playlists and collections',
+        ai: false,
+        filters: true,
+        columns: true,
+        tools: D.scopeToggle(true),
+        count: '5 playlists and collections',
+      })
+      const albumAppears = embedded(
+        appearsToolbar +
+          appearsTable([
+            ['Album tracks', 0],
+            ['Album listed', 1],
+          ]),
+      )
+      const trackAppears =
+        section(
+          'Playlists and collections',
+          embedded(appearsToolbar + appearsTable([['Listed as', 1]])),
+          { aside: linkBtn('Add to Spotify playlist'), flush: true },
+        ) +
+        section(
+          'Public playlists',
+          `<p class="ds-muted" style="margin:0 0 8px">Looking up uses Soundcharts credits.</p>${btn('Look up public playlists', { size: 'md' })}`,
+        )
+      const albumAppearsInspector = albumInspector(1, albumAppears)
+      const trackAppearsInspector = D.inspector({
+        crumbs: ['Tracks', 'Harbour Lights'],
+        head: trackHead,
+        tabs: ['Overview', 'Appears in', 'Similar', 'Sources'],
+        tab: 1,
+        body: trackAppears,
+      })
+
       /* The filter button beside a playlist's or collection's list, and its
          menu over a Browse page that can take the filter */
       const filterOptions = btn('', {
@@ -891,17 +1018,17 @@
                     [
                       'Album',
                       'Overview · Playlists · Tracks · Listening · Sources · Edit',
-                      'Overview · Similar · Listening · Sources · Edit',
+                      'Overview · Appears in · Similar · Listening · Sources · Edit',
                     ],
                     [
                       'Track',
                       'Overview · Playlists · Listening · Sources',
-                      'Overview · Similar · Sources',
+                      'Overview · Appears in · Similar · Sources',
                     ],
                     [
                       'Artist',
                       'Overview · Albums · Tracks · Playlists · Sources',
-                      'Overview · Albums · Tracks · Listening · Coverage · Sources',
+                      'Overview · Albums · Tracks · Mixes (only with mixes) · Appears in · Listening · Coverage · Sources',
                     ],
                     [
                       'Playlist',
@@ -911,7 +1038,7 @@
                     [
                       'Film',
                       'Overview · Sources · Edit',
-                      'Overview · Sources · Edit',
+                      'Overview · Appears in · Sources · Edit',
                     ],
                     [
                       'Person, collection',
@@ -944,7 +1071,7 @@
               ) +
               g.rules([
                 "<b>Overview is always first</b> and always holds the item's contents: tracks for an album or playlist, films for a person, albums or films for a collection, videos for a channel.",
-                "<b>A tab exists only when it holds more than one block.</b> Playlists is a section of Overview; it is a tab with a single button today. A track's listening chart sits in its Overview.",
+                "<b>A tab exists only when it holds more than one block.</b> A track's listening chart sits in its Overview. Appears in is its own tab on a track, album, artist and film, after Overview (after Albums, Tracks and Mixes on an artist).",
                 '<b>Listening is added for artists and playlists,</b> which have none today.',
                 '<b>Coverage is a tab for artists and playlists,</b> never a section of Overview.',
                 '<b>Sources is last,</b> before Edit. Every tab can be linked to directly.',
@@ -967,10 +1094,10 @@
               g.rules([
                 '<b>Figures in the header:</b> scrobbles, the headline ratings and last played follow the facts in the header’s facts line, with no sparkline; the scrobble trend is on the Listening tab. Scrobbles opens Listening in place. Each rating opens the page that supplied its score, in a new tab; a provider with no rating shown keeps its icon in the header. Provider statistics (votes, have, want, listeners) move to each source.',
                 '<b>Tracks are a compact table</b> in the overview: number, title, duration, scrobbles. No toolbar, no Artist or Album column. An Artist column appears only on a compilation. Long albums preview at least 20 tracks, showing extra rows when the panel has room. Show all opens the remaining tracks.',
-                '<b>Each tag group is its own section</b> (Album tags, Artist tags, or Genres and Keywords on a film), set flush left like Playlists and Details. The sources icon inside each tag pill opens the stored evidence for the open item. Inherited tags identify their contributing album or artists. The tag label still filters the library.',
+                '<b>Each tag group is its own section</b> (Album tags, Artist tags, or Genres and Keywords on a film), set flush left like Details. The sources icon inside each tag pill opens the stored evidence for the open item. Inherited tags identify their contributing album or artists. The tag label still filters the library.',
                 '<b>A track’s own tags come first</b> as Track tags: Sonovault’s verified genres and subgenres and the ones you added, each filtering Tracks by Track tags. Sonovault tags from a record that may be another version, and tags you removed (with Restore), are listed under the pills. Edit tags adds a tag with the tag picker, which can create one, removes one with the pill’s remove control, and offers Reset to Sonovault once you have changed something.',
                 '<b>Details</b> holds six facts. All fields opens the full list with the source of each.',
-                '<b>A section has one action,</b> a link button at the end of its heading: Manage tags, Add to playlist, All fields. No section uses a bordered button or an icon for it.',
+                '<b>A section has one action,</b> a link button at the end of its heading: Manage tags, Add to Spotify playlist, All fields. No section uses a bordered button or an icon for it.',
               ]) +
               g.sub('The drawer over the grid') +
               `<div class="g-scroll"><div class="g-screen" style="--g-h:720px">${gridScreen}${albumInspector(0, albumOverview)}</div></div>`,
@@ -985,7 +1112,7 @@
                 'One month of data draws a single hollow dot',
                 'Year or Month only, no values on hover',
                 'Name matching, a data-cleaning task, sits under the chart',
-              ])}</div><div>${g.label('Now', 'new')}${inspectorFrame(albumInspector(1, albumListening), 800)}</div></div>` +
+              ])}</div><div>${g.label('Now', 'new')}${inspectorFrame(albumInspector(3, albumListening), 800)}</div></div>` +
               g.rules([
                 '<b>The same chart as everywhere else,</b> with the track picker beside the range.',
                 "<b>By track</b> ranks the album's tracks, with a bar for share and the last play.",
@@ -999,8 +1126,8 @@
               `<p>The page used to be the drawer's column stretched to 1100px, with the right half empty. It now has two columns: contents and listening on the left, reference information on the right.</p>` +
               `<div class="g-scroll"><div class="g-panel" style="min-width:1040px">${albumPage}</div></div>` +
               g.rules([
-                '<b>Same sections, more room.</b> The track table gains Last played and Playlists. Listening is on the page itself, so the page has three tabs, not four.',
-                '<b>The side column</b> holds ratings, tags, playlists, details and a five-line summary of sources with their state.',
+                '<b>Same sections, more room.</b> The track table gains Last played and Playlists. Listening is on the page itself, so it is not a tab.',
+                '<b>The side column</b> holds ratings, tags, details and a five-line summary of sources with their state.',
                 '<b>Below 1000px</b> the side column drops under the main one.',
               ]),
           },
@@ -1012,7 +1139,7 @@
                 D.inspector({
                   crumbs: ['Tracks', 'Harbour Lights'],
                   head: trackHead,
-                  tabs: ['Overview', 'Sources'],
+                  tabs: ['Overview', 'Appears in', 'Similar', 'Sources'],
                   body: trackOverview,
                 }),
                 820,
@@ -1024,6 +1151,7 @@
                     'Overview',
                     ['Albums', 3],
                     ['Tracks', 31],
+                    'Appears in',
                     'Listening',
                     'Coverage',
                     'Sources',
@@ -1035,15 +1163,30 @@
                 D.inspector({
                   crumbs: ['Films', 'The Quiet Meridian'],
                   head: filmHead,
-                  tabs: ['Overview', 'Sources', 'Edit'],
+                  tabs: ['Overview', 'Appears in', 'Sources', 'Edit'],
                   body: filmOverview,
                 }),
                 820,
               )}</div>` +
               g.rules([
-                '<b>Track.</b> The overview today is five loose values. Its figures are now in the header; the overview carries the listening chart, where the track appears, tags and four facts.',
+                '<b>Track.</b> The overview today is five loose values. Its figures are now in the header; the overview carries the listening chart, the albums that hold the track, tags and four facts.',
                 '<b>Artist.</b> Filter albums and Filter tracks become Show in Albums and Show in Tracks on the sections they belong to, and on the filter line of the Albums and Tracks tabs.',
                 '<b>Film.</b> Ratings lead. Twenty-eight tags, each with a source button beside it, become genres plus the first six keywords and a count; the source is now an icon inside the pill. Vote counts move to the rating tooltip and to Sources. Identifying a film happens in Sources, beside the identifiers.',
+              ]),
+          },
+          {
+            id: 'appears-in',
+            title: 'Appears in',
+            body:
+              `<p>A track, album, artist or film lists the playlists and collections that hold it in one tab. It is the Playlists page's table.</p>` +
+              `<div class="g-inspectors">${inspectorFrame(albumAppearsInspector, 640)}${inspectorFrame(trackAppearsInspector, 720)}</div>` +
+              g.rules([
+                '<b>Appears in is the only place</b> a track, album, artist or film lists the playlists and collections that hold it. No overview, side column or header has a playlist or collection list.',
+                '<b>The table is the Playlists page’s,</b> without Saved view and Actions. After Source come the item’s own counts: Album tracks and Album listed on an album, Artist tracks and Artist albums on an artist, Listed as on a track (Track, Album, or Track and album), none on a film. Type is Playlist, Smart playlist, Collection or Series.',
+                '<b>Outside-library rows</b> come from stored data and show Outside library after the name. The toggle beside the search includes them; the Filters panel has Library scope.',
+                '<b>An item in nothing</b> shows the empty state In no playlist or collection.',
+                '<b>A track’s Soundcharts lookup</b> runs only from Look up public playlists, and nothing is read before the click. Its help text says that it uses credits.',
+                '<b>A track’s Overview</b> keeps a short Albums section: the albums that hold the track, with View all appearances.',
               ]),
           },
           {

@@ -246,6 +246,20 @@ test('shows the known recording ID on both Sources rows before a MusicBrainz rea
   }
 })
 
+test('Appears in lists playlists and collections and looks up public playlists only on request', () => {
+  const html = render(scrobbled, 'tab=appearances')
+  assert.match(
+    html,
+    /role="tab" aria-selected="true"[^>]*>Appears in</,
+  )
+  assert.match(html, /<h3>Playlists and collections<\/h3>/)
+  assert.match(html, /Match this track to Spotify to add it to a playlist/)
+  assert.match(html, /<table class="ds-table" aria-label="Appears in"/)
+  assert.match(html, /<h3>Public playlists<\/h3>.*Looking up uses Soundcharts credits\./)
+  assert.match(html, /<button[^>]*>Look up public playlists<\/button>/)
+  assert.doesNotMatch(html, /Checking Soundcharts/)
+})
+
 test('unmatched Last.fm tracks show recorded metadata, listening and an actionable source filter', () => {
   const html = render(scrobbled)
   assert.match(
@@ -268,17 +282,13 @@ test('unmatched Last.fm tracks show recorded metadata, listening and an actionab
   )
   assert.deepEqual(tabs, ['Overview', 'Appears in', 'Similar', 'Sources'])
   assert.match(html, /<h3>Listening<\/h3>/)
-  assert.match(html, /<h3>Appears in<\/h3>/)
+  assert.match(html, /<h3>Albums<\/h3>/)
   assert.doesNotMatch(html, /<h3>Discoveries<\/h3>/)
   assert.match(
     html,
     /<h2 class="ds-detail-title">Synthetic track <button[^>]*aria-label="Match Synthetic track to Spotify"/,
   )
   assert.doesNotMatch(html, /aria-label="Find album in library/)
-  assert.match(
-    html,
-    /Match this track to Spotify to add it to a Spotify playlist/,
-  )
   assert.match(
     html,
     /data-workspace-label="Match to Spotify"[^>]*>Match to Spotify<\/button>/,
@@ -302,7 +312,7 @@ test('unmatched Last.fm tracks show recorded metadata, listening and an actionab
   ])
   assert.match(
     render(scrobbled, 'tab=playlists'),
-    /role="tab" aria-selected="true"[^>]*>Overview/,
+    /role="tab" aria-selected="true"[^>]*>Appears in/,
   )
 })
 
@@ -751,7 +761,7 @@ test('offers an exact Spotify album add on Overview even without an album name',
   )
   assert.match(
     html,
-    />Album<\/a><span class="ds-row-by">Recorded album<\/span>.*<button[^>]*aria-label="More actions for Album"[^>]*>.*?<div [^>]*role="menu"[^>]*><button type="button" role="menuitem" class="ds-menu-item"><svg[^>]*lucide-book-plus[^>]*>.*?<\/svg>Add to Library<\/button>/,
+    /<span class="ds-row-title"[^>]*>Album<\/span><span class="ds-row-by"><a [^>]*>Recorded album<\/a><\/span>.*<button[^>]*aria-label="More actions for Album"[^>]*>.*?<div [^>]*role="menu"[^>]*><button type="button" role="menuitem" class="ds-menu-item"><svg[^>]*lucide-book-plus[^>]*>.*?<\/svg>Add to Library<\/button>/,
   )
 })
 

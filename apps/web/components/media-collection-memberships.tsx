@@ -23,7 +23,11 @@ import { useDetailView } from './detail-inspector-context'
 import { DetailLink } from './detail-link'
 import { SourcePopover } from './metadata-source-control'
 
-function MembershipEvidence({ item }: { item: AlbumCollectionMembership }) {
+export function MembershipEvidence({
+  item,
+}: {
+  item: AlbumCollectionMembership
+}) {
   return (
     <div className="data-stack">
       {item.evidence.map((e, index) => (
@@ -104,6 +108,62 @@ function MembershipEvidence({ item }: { item: AlbumCollectionMembership }) {
   )
 }
 
+/** The collections and series an album or film belongs to, with their evidence. */
+export function useCollectionMemberships(
+  mediaType: 'album' | 'film',
+  id: string,
+  origin = new URLSearchParams(),
+  enabled = true,
+) {
+  const { apiBaseUrl } = useConfig()
+  return useInfiniteQuery({
+    queryKey: [mediaType + '-collection-memberships', id, origin.toString()],
+    initialPageParam: 1,
+    retry: false,
+    enabled,
+    queryFn: ({ pageParam, signal }) => {
+      const params = new URLSearchParams(origin)
+      params.set('page', String(pageParam))
+      return fetchApiData(
+        apiBaseUrl,
+        `/api/v1/${mediaType}s/${encodeURIComponent(id)}/collection-memberships?${params}`,
+        AlbumCollectionMembershipPageSchema,
+        { signal },
+      )
+    },
+    getNextPageParam: (page) => page.nextPage ?? undefined,
+  })
+}
+
+/**
+ * One row per collection or series, keyed by its collection ID, else its
+ * series ID, with the evidence of every source that names it.
+ */
+export function membershipRows(
+  pages: readonly { items: readonly AlbumCollectionMembership[] }[],
+  coreOnly = false,
+) {
+  const rows = new Map<string, AlbumCollectionMembership>()
+  for (const page of pages)
+    for (const row of page.items) {
+      if (
+        coreOnly &&
+        (!row.seriesId ||
+          !row.evidence.some((e) => e.provider === 'musicbrainz-core'))
+      )
+        continue
+      const key = row.collectionId ?? row.seriesId ?? row.name
+      const previous = rows.get(key)
+      rows.set(
+        key,
+        previous
+          ? { ...row, evidence: [...previous.evidence, ...row.evidence] }
+          : row,
+      )
+    }
+  return rows
+}
+
 export function CoreAlbumSeriesMemberships({
   id,
   series,
@@ -146,7 +206,6 @@ export function MediaCollectionMemberships({
   coreOnly?: boolean
   initialMemberships?: AlbumCollectionMembership[]
 }) {
-  const { apiBaseUrl } = useConfig()
   const detail = useDetailView()
   const origin = new URLSearchParams()
   if (item.mediaType === 'album')
@@ -154,26 +213,7 @@ export function MediaCollectionMemberships({
       const value = detail.params.get(key)
       if (value) origin.set(key, value)
     }
-  const query = useInfiniteQuery({
-    queryKey: [
-      item.mediaType + '-collection-memberships',
-      item.id,
-      origin.toString(),
-    ],
-    initialPageParam: 1,
-    retry: false,
-    queryFn: ({ pageParam, signal }) => {
-      const params = new URLSearchParams(origin)
-      params.set('page', String(pageParam))
-      return fetchApiData(
-        apiBaseUrl,
-        `/api/v1/${item.mediaType}s/${encodeURIComponent(item.id)}/collection-memberships?${params}`,
-        AlbumCollectionMembershipPageSchema,
-        { signal },
-      )
-    },
-    getNextPageParam: (page) => page.nextPage ?? undefined,
-  })
+  const query = useCollectionMemberships(item.mediaType, item.id, origin)
   const rows = new Map<string, AlbumCollectionMembership>()
   if (!query.data)
     for (const membership of initialMemberships)
@@ -195,24 +235,7 @@ export function MediaCollectionMemberships({
         },
       ],
     })
-  const serverRows = new Map<string, AlbumCollectionMembership>()
-  for (const page of query.data?.pages ?? [])
-    for (const row of page.items) {
-      if (
-        coreOnly &&
-        (!row.seriesId ||
-          !row.evidence.some((e) => e.provider === 'musicbrainz-core'))
-      )
-        continue
-      const key = row.collectionId ?? row.seriesId ?? row.name
-      const previous = serverRows.get(key)
-      serverRows.set(
-        key,
-        previous
-          ? { ...row, evidence: [...previous.evidence, ...row.evidence] }
-          : row,
-      )
-    }
+  const serverRows = membershipRows(query.data?.pages ?? [], coreOnly)
   for (const [key, row] of rows)
     if (query.data && row.collectionId && !serverRows.has(key)) rows.delete(key)
   for (const [key, row] of serverRows) rows.set(key, row)
