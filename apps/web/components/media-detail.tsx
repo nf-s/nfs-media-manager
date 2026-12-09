@@ -96,10 +96,7 @@ import { AlbumSonovaultSource } from './sonovault-album-lookup'
 import MetadataSourceControl from './metadata-source-control'
 import { CreatorLinks } from './creator-links'
 import { CreatorDetailState } from './creator-detail-state'
-import { MediaCollectionMemberships } from './media-collection-memberships'
-import { CollectionLinks } from './collection-links'
 import AlbumListening from './album-listening'
-import AlbumPlaylists from './album-playlists'
 import AlbumTracksTable from './album-tracks-table'
 import AlbumEditions from './album-editions'
 import { LibraryRecordChanges } from './library-changes'
@@ -109,7 +106,8 @@ import ServiceIconLinks, { serviceLinks } from './service-icon-links'
 import { musicBrainzUrl, useMusicBrainzLocalIds } from './musicbrainz-local-ids'
 import { AlbumHeaderPlay } from './detail-play'
 import { DetailMore } from './detail-more'
-import { ItemPlaylistsSection, useItemAddToPlaylist } from './item-playlists'
+import { useItemAddToPlaylist } from './item-playlists'
+import { ItemAppearances } from './item-appearances'
 import { useDetailInspector, useDetailView } from './detail-inspector-context'
 import { WatchedToggle } from './watched-button'
 import { SimilarItems } from './similar-items'
@@ -130,10 +128,17 @@ const placeholderKinds: Record<'album' | 'film', PlaceholderKind<MediaRow>> = {
   film: filmPlaceholder,
 }
 
-type AlbumTab = 'overview' | 'similar' | 'listening' | 'sources' | 'edit'
-type FilmTab = 'overview' | 'sources' | 'edit'
+type AlbumTab =
+  | 'overview'
+  | 'appearances'
+  | 'similar'
+  | 'listening'
+  | 'sources'
+  | 'edit'
+type FilmTab = 'overview' | 'appearances' | 'sources' | 'edit'
 const albumTabs: readonly [AlbumTab, ...AlbumTab[]] = [
   'overview',
+  'appearances',
   'similar',
   'listening',
   'sources',
@@ -141,6 +146,7 @@ const albumTabs: readonly [AlbumTab, ...AlbumTab[]] = [
 ]
 const filmTabs: readonly [FilmTab, ...FilmTab[]] = [
   'overview',
+  'appearances',
   'sources',
   'edit',
 ]
@@ -148,8 +154,8 @@ const filmTabs: readonly [FilmTab, ...FilmTab[]] = [
 const tabAliases = {
   history: 'sources',
   tracks: 'overview',
-  playlists: 'overview',
-} satisfies Record<string, 'overview' | 'sources'>
+  playlists: 'appearances',
+} satisfies Record<string, 'overview' | 'appearances' | 'sources'>
 
 /** The ratings an album overview leads with. Each opens its source page. */
 function albumHeadlineRatings(ratings: ProviderRating[]) {
@@ -763,23 +769,6 @@ export default function MediaDetail({
   }
   const [country] = textValues('country')
   const playlistActions = item.inLibrary !== false
-  const collectionsSection = record ? (
-    <MediaCollectionMemberships
-      item={record}
-      activeFilters={selectedFilters}
-      filterHref={filterHref}
-    />
-  ) : item.playlists.some((row) => row.kind === 'collection') ? (
-    <Section title="Collections">
-      <CollectionLinks
-        mediaType={item.mediaType}
-        item={item}
-        activeFilters={selectedFilters}
-        filterHref={filterHref}
-        pills
-      />
-    </Section>
-  ) : null
   const releaseDisplay =
     (record?.mediaType === 'album' &&
       partialCoreAlbumDate(
@@ -1111,8 +1100,6 @@ export default function MediaDetail({
               Find album tags
             </DetailLink>
           )}
-          {album && <AlbumPlaylists key={album.id} albumId={album.id} />}
-          {collectionsSection}
           <DetailsSection
             mediaItemId={item.id}
             facts={facts}
@@ -1183,9 +1170,6 @@ export default function MediaDetail({
       highlightField,
       providers.ratings.map((rating) => rating.key),
     )
-    const collections = item.playlists.filter(
-      (playlist) => playlist.kind === 'collection',
-    )
     overview = (
       <div className="dtl-overview">
         <div className="dtl-main">
@@ -1231,21 +1215,12 @@ export default function MediaDetail({
               max: 6,
             },
           ])}
-          {record
-            ? playlistActions && (
-                <ItemPlaylistsSection
-                  key={record.id}
-                  library="films"
-                  itemId={record.id}
-                />
-              )
-            : loadingRest}
+          {loadingRest}
           <DetailsSection
             mediaItemId={item.id}
             facts={facts}
             allFields={record !== undefined}
           />
-          {collections.length > 0 && collectionsSection}
         </div>
       </div>
     )
@@ -1282,6 +1257,7 @@ export default function MediaDetail({
         onChange={setTab}
         tabs={[
           { value: 'overview', label: 'Overview' },
+          { value: 'appearances', label: 'Appears in' },
           ...(record.mediaType === 'album'
             ? [
                 { value: 'similar', label: 'Similar' },
@@ -1293,6 +1269,13 @@ export default function MediaDetail({
         ]}
       >
         <TabsContent value="overview">{overview}</TabsContent>
+        <TabsContent value="appearances">
+          <ItemAppearances
+            key={record.id}
+            subject={record.mediaType}
+            id={record.id}
+          />
+        </TabsContent>
         {record.mediaType === 'album' && (
           <TabsContent value="similar">
             <SimilarItems key={record.id} kind="album" id={record.id} />

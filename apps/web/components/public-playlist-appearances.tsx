@@ -1,41 +1,27 @@
 'use client'
 
-import { useState } from 'react'
-import { useQueries } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, ListMusic } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { useQueries, useQueryClient } from '@tanstack/react-query'
 import {
   defaultSoundchartsPlacementSort,
-  rankSoundchartsPlacements,
   soundchartsPlatformLabels,
   SoundchartsPlacementPageSchema,
-  type SoundchartsPlacementPage,
   type SoundchartsPlacementSort,
   type SoundchartsPlatform,
 } from '@repo/schemas/soundcharts'
-import { Thumb } from '@repo/ui/components/ds/artwork'
 import { Section } from '@repo/ui/components/ds/facts'
 import { Skeleton } from '@repo/ui/components/ds/feedback'
-import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
-import { SortPicker, type SortOption } from '@repo/ui/components/ds/sort-picker'
 import { Toolbar } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
-import { formatCount, formatDate } from '@repo/ui/lib/format'
-import { DetailLink } from './detail-link'
+import { formatDate } from '@repo/ui/lib/format'
+import { itemAppearancesKey } from './item-appearances'
 import { useConfig } from './providers'
-import ServiceIconLinks from './service-icon-links'
 import {
   SoundchartsFetchStatus,
   soundchartsReadOptions,
   useSoundchartsRead,
 } from './soundcharts-refresh'
 
-const platforms: readonly SoundchartsPlatform[] = ['spotify', 'apple-music']
-const sortOptions: SortOption<SoundchartsPlacementSort['sortBy']>[] = [
-  { key: 'subscriberCount', label: 'Subscribers' },
-  { key: 'position', label: 'Position' },
-  { key: 'entryDate', label: 'Date added' },
-  { key: 'positionDate', label: 'Position date' },
-]
 export { soundchartsPlatformLabels }
 
 export function soundchartsPlaylistPlatform(
@@ -59,118 +45,6 @@ function placementsPath(
     ...sort,
   })
   return `/api/v1/soundcharts/tracks/${encodeURIComponent(trackId)}/placements?${params}`
-}
-
-function PlaylistAppearanceRows({
-  items,
-  trackId,
-  sortBy,
-}: {
-  items: SoundchartsPlacementPage['items']
-  trackId: string
-  sortBy?: SoundchartsPlacementSort['sortBy']
-}) {
-  return (
-    <List compact>
-      {items.map((item) => (
-        <ListRow
-          key={item.playlistId}
-          thumb={
-            <Thumb size={40}>
-              {item.artworkUrl ? (
-                <img
-                  className="ds-artimg"
-                  src={item.artworkUrl}
-                  alt=""
-                  loading="lazy"
-                />
-              ) : (
-                <ListMusic className="ds-i" aria-hidden="true" />
-              )}
-            </Thumb>
-          }
-          title={
-            <RowTitle>
-              <DetailLink
-                kind="public-playlist"
-                id={item.playlistId}
-                view={{ seedTrackId: trackId }}
-              >
-                {item.name}
-              </DetailLink>
-            </RowTitle>
-          }
-          by={[
-            item.subscriberCount != null &&
-              `${formatCount(item.subscriberCount)} ${item.subscriberCount === 1 ? 'subscriber' : 'subscribers'}`,
-            item.curator,
-            soundchartsPlaylistPlatform(item.platform, item.storefront),
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-          play={
-            item.platform === 'spotify' &&
-            item.sourceUrl && (
-              <ServiceIconLinks
-                itemTitle={item.name}
-                links={[
-                  {
-                    provider: 'spotify',
-                    label: 'Spotify',
-                    url: item.sourceUrl,
-                  },
-                ]}
-              />
-            )
-          }
-          action={
-            <span className="ds-cell-two">
-              {item.position !== null && (
-                <span className="ds-num">
-                  #{formatCount(item.position)}
-                  {item.reportedCount !== null &&
-                    ` of ${formatCount(item.reportedCount)}`}
-                </span>
-              )}
-              <span className="ds-muted">
-                {formatDate(
-                  sortBy === 'entryDate'
-                    ? (item.enteredAt ?? null)
-                    : sortBy === 'positionDate'
-                      ? (item.positionAt ?? null)
-                      : item.observedAt,
-                )}
-              </span>
-            </span>
-          }
-        />
-      ))}
-    </List>
-  )
-}
-
-/** The Overview shows two stored placements without requesting a refresh. */
-export function usePublicPlaylistPreview(trackId: string) {
-  const { apiBaseUrl } = useConfig()
-  const pages = useQueries({
-    queries: platforms.map((platform) =>
-      soundchartsReadOptions(
-        apiBaseUrl,
-        placementsPath(trackId, platform, 0),
-        SoundchartsPlacementPageSchema,
-      ),
-    ),
-  })
-  const items = pages
-    .flatMap((page) => page.data?.items ?? [])
-    .sort((a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt))
-    .slice(0, 2)
-  return {
-    pending: pages.some((page) => page.isPending),
-    rows: items.length ? (
-      <PlaylistAppearanceRows trackId={trackId} items={items} />
-    ) : null,
-  }
 }
 
 function usePlacementPages(
@@ -220,11 +94,16 @@ function usePlacementPages(
 
 const initialOffsets = { spotify: [0], 'apple-music': [0] }
 
-function PlaylistAppearanceView({ trackId }: { trackId: string }) {
-  const [sort, setSort] = useState<SoundchartsPlacementSort>(
-    defaultSoundchartsPlacementSort,
-  )
+/**
+ * DETAIL-14: reads the track's Soundcharts placements, which uses provider
+ * credits, so it starts only from Look up. Stored placements are already
+ * rows of the Appears in table; the table reads again when a refresh
+ * stores new ones.
+ */
+function PlacementLookup({ trackId }: { trackId: string }) {
+  const client = useQueryClient()
   const [offsets, setOffsets] = useState(initialOffsets)
+  const sort = defaultSoundchartsPlacementSort
   const spotify = usePlacementPages(trackId, 'spotify', sort, offsets.spotify)
   const appleMusic = usePlacementPages(
     trackId,
@@ -233,23 +112,27 @@ function PlaylistAppearanceView({ trackId }: { trackId: string }) {
     offsets['apple-music'],
   )
   const pages = [spotify, appleMusic]
-  const items = rankSoundchartsPlacements(
-    pages.flatMap((page) => page.rows),
-    sort,
-  )
-  const complete = pages.every((page) => page.complete)
+  const observed = pages
+    .map(({ read }) => read.query.data?.observedAt ?? '')
+    .join()
+  useEffect(() => {
+    if (observed)
+      void client.invalidateQueries({
+        queryKey: itemAppearancesKey('track', trackId),
+      })
+  }, [client, observed, trackId])
   const legacy = pages.some((page) => page.legacy)
+  const settled = pages.every(
+    ({ read }) => read.query.isSuccess && !read.requesting && !read.failed,
+  )
   const disabled = pages.every(
     ({ read }) => read.query.isSuccess && !read.query.data.configured,
   )
-  const nextDirection = sort.sortOrder === 'asc' ? 'desc' : 'asc'
-  const directionLabel =
-    nextDirection === 'asc' ? 'Sort ascending' : 'Sort descending'
-  const DirectionIcon = sort.sortOrder === 'asc' ? ArrowUp : ArrowDown
-  function changeSort(next: SoundchartsPlacementSort) {
-    setOffsets(initialOffsets)
-    setSort(next)
-  }
+  const checked = pages
+    .map(({ read }) => read.query.data?.observedAt)
+    .filter((value) => value != null)
+    .sort()
+    .at(-1)
   function more(platform: SoundchartsPlatform, next: number) {
     setOffsets((current) =>
       current[platform].includes(next)
@@ -258,32 +141,7 @@ function PlaylistAppearanceView({ trackId }: { trackId: string }) {
     )
   }
   return (
-    <Section
-      title="Public playlists"
-      note={complete && formatCount(items.length)}
-      flush
-    >
-      <Toolbar>
-        <SortPicker
-          value={sort.sortBy}
-          options={sortOptions}
-          onChange={(sortBy) =>
-            changeSort({
-              sortBy,
-              sortOrder: sortBy === 'position' ? 'asc' : 'desc',
-            })
-          }
-        />
-        <Button
-          type="button"
-          icon
-          aria-label={directionLabel}
-          title={directionLabel}
-          onClick={() => changeSort({ ...sort, sortOrder: nextDirection })}
-        >
-          <DirectionIcon className="ds-i" data-size="sm" aria-hidden />
-        </Button>
-      </Toolbar>
+    <>
       {pages.map(({ read, platform }) => (
         <SoundchartsFetchStatus
           key={platform}
@@ -291,23 +149,21 @@ function PlaylistAppearanceView({ trackId }: { trackId: string }) {
           label={`${soundchartsPlatformLabels[platform]} playlists`}
         />
       ))}
-      {legacy ? (
+      {pages.some(({ read }) => read.query.isPending) && <Skeleton />}
+      {disabled ? (
+        <p className="ds-help">Soundcharts refreshes are unavailable.</p>
+      ) : legacy ? (
         <p className="ds-help">
           Saved placements may omit higher-ranked playlists.
         </p>
-      ) : !complete && items.length > 0 ? (
-        <p className="ds-help">
-          Showing loaded playlists. More placements may be available.
-        </p>
-      ) : null}
-      {items.length > 0 && (
-        <PlaylistAppearanceRows
-          trackId={trackId}
-          items={items}
-          sortBy={sort.sortBy}
-        />
+      ) : (
+        settled &&
+        checked && (
+          <p className="ds-help">
+            Public playlists checked {formatDate(checked)}.
+          </p>
+        )
       )}
-      {pages.some(({ read }) => read.query.isPending) && <Skeleton />}
       {pages.map(
         ({ platform, nextOffset }) =>
           nextOffset !== null && (
@@ -321,18 +177,27 @@ function PlaylistAppearanceView({ trackId }: { trackId: string }) {
             </Button>
           ),
       )}
-      {complete && !items.length && (
-        <p className="ds-help">
-          No monitored playlist contains this recording.
-        </p>
-      )}
-      {disabled && !complete && (
-        <p className="ds-help">Soundcharts refreshes are unavailable.</p>
-      )}
-    </Section>
+    </>
   )
 }
 
-export function PublicPlaylistAppearances({ trackId }: { trackId: string }) {
-  return <PlaylistAppearanceView key={trackId} trackId={trackId} />
+/** Look up a track's public playlists; nothing is read from Soundcharts before. */
+export function PublicPlaylistLookup({ trackId }: { trackId: string }) {
+  const [started, setStarted] = useState(false)
+  return (
+    <Section title="Public playlists">
+      {started ? (
+        <PlacementLookup key={trackId} trackId={trackId} />
+      ) : (
+        <>
+          <p className="ds-help">Looking up uses Soundcharts credits.</p>
+          <Toolbar>
+            <Button type="button" onClick={() => setStarted(true)}>
+              Look up public playlists
+            </Button>
+          </Toolbar>
+        </>
+      )}
+    </Section>
+  )
 }

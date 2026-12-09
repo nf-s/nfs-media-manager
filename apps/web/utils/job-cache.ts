@@ -67,7 +67,7 @@ export function invalidateChangedJobActivity(
       'album-collection',
       'playlists',
       'playlist',
-      'album-playlists',
+      'item-appearances',
       'playlist-additions',
       'track-playlist-additions',
       'album-listening',

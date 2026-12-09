@@ -84,11 +84,10 @@ import { TrackSpotifySource } from './track-spotify-source'
 import { TrackSpotifyMatchAction } from './track-spotify-match-action'
 import { TrackTidalSource } from './tidal-track-match'
 import { TrackSonovaultSource } from './sonovault-track-lookup'
-import TrackAppearances from './track-appearances'
-import {
-  PublicPlaylistAppearances,
-  usePublicPlaylistPreview,
-} from './public-playlist-appearances'
+import TrackAlbums from './track-albums'
+import TrackAppearanceSection from './track-playlist-additions'
+import { ItemAppearances } from './item-appearances'
+import { PublicPlaylistLookup } from './public-playlist-appearances'
 import { SimilarItems, useSimilarTrackOverviewMatch } from './similar-items'
 import { SimilarTrackMatchReviewAction } from './similar-track-match-review'
 import { ProviderSources } from './provider-sources'
@@ -102,9 +101,12 @@ const trackTabs: readonly [TrackTab, ...TrackTab[]] = [
   'similar',
   'sources',
 ]
-/** Playlists and Listening were tabs before they joined the Overview. */
+/**
+ * Listening was a tab before it joined the Overview; Playlists is now
+ * Appears in.
+ */
 const trackTabAliases = {
-  playlists: 'overview',
+  playlists: 'appearances',
   listening: 'overview',
   history: 'sources',
 } satisfies Record<string, TrackTab>
@@ -603,7 +605,6 @@ function TrackOverview({
   albumAddition,
   onFilter,
   filterHref,
-  onResolved,
   showSources,
   sourcesHref,
   showAppearances,
@@ -614,7 +615,6 @@ function TrackOverview({
   albumAddition: ReturnType<typeof useTrackAlbumAddition>
   onFilter?: OnFilter
   filterHref: BrowseFilterHref
-  onResolved: (id: string) => void
   showSources: () => void
   sourcesHref: string
   showAppearances: () => void
@@ -625,16 +625,13 @@ function TrackOverview({
       ? 'Match to Spotify'
       : 'View source details'
   const tags = trackTagGroups(item)
-  const playlistPreview = usePublicPlaylistPreview(item.id)
   return (
     <div className="dtl-overview">
       <div className="dtl-main">
         <ListeningTrend kind="track" id={item.id} />
-        <TrackAppearances
+        <TrackAlbums
           item={item}
           albumAddition={albumAddition}
-          onResolved={onResolved}
-          publicPreview={playlistPreview}
           more={
             <Button
               {...workspaceTabLinkProps(
@@ -962,7 +959,6 @@ function TrackDetailContent({
             albumAddition={albumAddition}
             onFilter={onFilter}
             filterHref={filterHref}
-            onResolved={openResolvedTrack}
             showSources={() => setTab('sources')}
             sourcesHref={tabHref('sources')}
             showAppearances={() => setTab('appearances')}
@@ -970,7 +966,11 @@ function TrackDetailContent({
           />
         </TabsContent>
         <TabsContent value="appearances">
-          <PublicPlaylistAppearances trackId={item.id} />
+          <TrackAppearanceSection track={item} onResolved={openResolvedTrack}>
+            <ItemAppearances subject="track" id={item.id}>
+              <PublicPlaylistLookup trackId={item.id} />
+            </ItemAppearances>
+          </TrackAppearanceSection>
         </TabsContent>
         <TabsContent value="similar">
           <SimilarItems

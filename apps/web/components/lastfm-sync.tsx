@@ -75,7 +75,7 @@ export async function invalidateScrobbleLinks(
         'artists',
         'playlists',
         'playlist',
-        'album-playlists',
+        'item-appearances',
       ].includes(String(query.queryKey[0])) ||
         (query.queryKey[0] === 'artist-overview' &&
           query.queryKey[2] === 'tracks') ||

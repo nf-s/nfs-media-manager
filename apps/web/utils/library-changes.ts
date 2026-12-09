@@ -366,7 +366,7 @@ export async function invalidateLibraryRecords(
         'albums',
         'album',
         'album-listening',
-        'album-playlists',
+        'item-appearances',
         'artists',
         'artist',
         'artist-overview',

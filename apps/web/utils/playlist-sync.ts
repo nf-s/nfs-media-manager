@@ -37,7 +37,7 @@ export function invalidatePlaylists(client: QueryClient) {
         'album',
         'artists',
         'artist',
-        'album-playlists',
+        'item-appearances',
       ].includes(String(query.queryKey[0])),
   })
 }

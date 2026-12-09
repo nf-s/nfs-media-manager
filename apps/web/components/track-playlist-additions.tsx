@@ -11,7 +11,7 @@ import {
   usePlaylistAdditions,
 } from './playlist-addition-controls'
 
-const TITLE = 'Appears in'
+const TITLE = 'Playlists and collections'
 
 function MatchedTrack({
   trackId,

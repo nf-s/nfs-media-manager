@@ -404,8 +404,8 @@ export function invalidatePublicPlaylistRows(client: QueryClient, id?: string) {
 }
 
 /**
- * Refreshes library playlists, the Playlists directory, and Browse reads
- * filtered by the changed playlist, whose ID is in their key.
+ * Refreshes library playlists, the Playlists directory, Appears in, and
+ * Browse reads filtered by the changed playlist, whose ID is in their key.
  */
 export function invalidateLibraryPlaylists(
   client: QueryClient,
@@ -414,7 +414,12 @@ export function invalidateLibraryPlaylists(
   return client.invalidateQueries({
     predicate: ({ queryKey }) => {
       const [head] = queryKey
-      if (head === libraryPlaylistsKey[0] || head === 'playlists') return true
+      if (
+        head === libraryPlaylistsKey[0] ||
+        head === 'playlists' ||
+        head === 'item-appearances'
+      )
+        return true
       return (
         playlistId !== undefined &&
         browseCollections.has(String(head)) &&

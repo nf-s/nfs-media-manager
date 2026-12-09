@@ -79,7 +79,7 @@ export function invalidateImportedLibrary(client: QueryClient) {
         'tag-provenance',
         'playlists',
         'playlist',
-        'album-playlists',
+        'item-appearances',
         'film-collections',
         'film-collection',
         'album-collections',

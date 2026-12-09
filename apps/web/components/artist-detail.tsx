@@ -17,7 +17,6 @@ import { Disc3, UserRound } from 'lucide-react'
 import {
   ArtistAlbumPageSchema,
   ArtistDetailSchema,
-  ArtistPlaylistPageSchema,
   ArtistTrackPageSchema,
   type ArtistDetail as Artist,
 } from '@repo/schemas/creators'
@@ -85,10 +84,10 @@ import {
   DetailArt,
   DetailTabs,
   FilterPill,
-  PlaylistPills,
   useDetailTab,
   type DetailTabItem,
 } from './detail-frame'
+import { ItemAppearances } from './item-appearances'
 import { AlbumPlay, TrackRowPlay } from './detail-play'
 import { libraryAddMenuItem, libraryItemMore } from './item-more'
 import { type ListeningTabLink, useScrobbleFigures } from './listening-stats'
@@ -108,6 +107,7 @@ type ArtistTab =
   | 'albums'
   | 'tracks'
   | 'mixes'
+  | 'appearances'
   | 'listening'
   | 'coverage'
   | 'sources'
@@ -116,13 +116,14 @@ const artistTabs: readonly [ArtistTab, ...ArtistTab[]] = [
   'albums',
   'tracks',
   'mixes',
+  'appearances',
   'listening',
   'coverage',
   'sources',
 ]
-/** Playlists were a tab before they joined the Overview. */
+/** Playlists were a tab, then joined the Overview; they are now in Appears in. */
 const artistTabAliases = {
-  playlists: 'overview',
+  playlists: 'appearances',
   history: 'sources',
 } satisfies Record<string, ArtistTab>
 
@@ -277,7 +278,6 @@ function ArtistOverview({
   const { profile } = artist
   const hasAlbums = artist.albumCount > 0
   const hasTracks = artist.trackCount > 0
-  const hasPlaylists = artist.playlistCount > 0
   const hasMixes = artist.mixCount > 0
   const albums = useOverviewList(
     path,
@@ -302,13 +302,6 @@ function ArtistOverview({
     rowSelectionWidth,
     ...topTrackColumns.map((column) => column.key),
   ])
-  const playlists = useOverviewList(
-    path,
-    'playlists',
-    { size: '24', sortBy: 'name', direction: 'asc' },
-    ArtistPlaylistPageSchema,
-    hasPlaylists,
-  )
   const mixes = useOverviewList(
     path,
     'mixes',
@@ -566,25 +559,6 @@ function ArtistOverview({
           )}
         </Section>
       )}
-      {hasPlaylists && (
-        <Section title="Playlists" note={formatCount(artist.playlistCount)}>
-          {playlists.data ? (
-            <PlaylistPills
-              playlists={playlists.data.items.map((playlist) => ({
-                id: playlist.id,
-                name: playlist.name,
-                title: `${playlist.name} · ${formatCount(playlist.trackCount)} artist ${playlist.trackCount === 1 ? 'track' : 'tracks'}`,
-              }))}
-            />
-          ) : (
-            <ListState
-              pending={playlists.isPending}
-              label="playlists"
-              retry={() => playlists.refetch()}
-            />
-          )}
-        </Section>
-      )}
       {profile.tags.length > 0 && (
         <Section title="Tags">
           <span className="ds-pills" data-wrap="">
@@ -823,6 +797,7 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
     { value: 'albums', label: 'Albums', count: artist.albumCount },
     { value: 'tracks', label: 'Tracks', count: artist.trackCount },
     { value: 'mixes', label: 'Mixes', count: artist.mixCount },
+    { value: 'appearances', label: 'Appears in' },
     { value: 'listening', label: 'Listening' },
     { value: 'coverage', label: 'Coverage' },
     { value: 'sources', label: 'Sources' },
@@ -938,6 +913,9 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
             />
           </TabsContent>
         )}
+        <TabsContent value="appearances">
+          <ItemAppearances key={artist.id} subject="artist" id={artist.id} />
+        </TabsContent>
         <TabsContent value="listening">
           <ListeningTrend kind="artist" id={artist.id} />
         </TabsContent>

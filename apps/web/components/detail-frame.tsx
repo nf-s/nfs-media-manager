@@ -6,7 +6,7 @@ import { ArrowLeft, ExternalLink } from 'lucide-react'
 import type { BrowseFilter } from '@repo/schemas/browse'
 import { Art, ArtFallback, type ArtRatio } from '@repo/ui/components/ds/artwork'
 import type { StatItem } from '@repo/ui/components/ds/facts'
-import { Count, Pill, PillLabel, Pills } from '@repo/ui/components/ds/pill'
+import { Count, Pill, PillLabel } from '@repo/ui/components/ds/pill'
 import { Button } from '@repo/ui/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@repo/ui/components/ui/tabs'
 import { formatCount } from '@repo/ui/lib/format'
@@ -19,7 +19,6 @@ import {
   type ProviderRating,
 } from '@/utils/provider-ratings'
 import { useDetailView } from './detail-inspector-context'
-import { DetailLink } from './detail-link'
 import { ResultLineSlot } from './result-line'
 
 /** Artwork for a detail header; the fallback icon stands in when there is none. */
@@ -336,30 +335,5 @@ export function RatingCards({
         )
       })}
     </div>
-  )
-}
-
-/** Playlists an item belongs to; each opens the playlist's drawer. */
-export function PlaylistPills({
-  playlists,
-}: {
-  playlists: readonly { id: string; name: string; title?: string }[]
-}) {
-  if (!playlists.length)
-    return <p className="ds-help">No playlist memberships.</p>
-  return (
-    <Pills wrap label="Playlists">
-      {playlists.map((playlist) => (
-        <Pill asChild size="md" key={playlist.id}>
-          <DetailLink
-            kind="playlist"
-            id={playlist.id}
-            title={playlist.title ?? `Open ${playlist.name}`}
-          >
-            <PillLabel>{playlist.name}</PillLabel>
-          </DetailLink>
-        </Pill>
-      ))}
-    </Pills>
   )
 }

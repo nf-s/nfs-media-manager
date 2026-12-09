@@ -1,0 +1,337 @@
+'use client'
+
+import Link from 'next/link'
+import type { LibraryPlaylistLibrary } from '@repo/schemas/library-playlists'
+import type {
+  PlaylistBrowseSort,
+  PlaylistSummary,
+} from '@repo/schemas/tracks'
+import { EmptyValue } from '@repo/ui/components/ds/pill'
+import {
+  EMPTY_VALUE,
+  formatCount,
+  formatDate,
+  formatDateTime,
+  formatRuntime,
+} from '@repo/ui/lib/format'
+import {
+  listsImportedPlaylists,
+  playableLibrary,
+  smartPlaylistHref,
+} from '@/utils/library-playlists'
+import { playlistAlbumsHref, playlistTracksHref } from '@/utils/playlist-links'
+import { playlistSourceLabel } from '@/utils/playlist-sync'
+import { youtubeScheduleLabels } from '@/utils/youtube'
+import { DetailLink } from './detail-link'
+import { LibraryPlaylistPlayButton } from './library-playlist-detail'
+import { MediaThumb } from './media-artwork'
+import {
+  PlaylistCountCell,
+  SavedViewCell,
+  SmartPlaylistPlayButton,
+  playlistCountHeading,
+  playlistRowKind,
+  playlistTypeLabel,
+} from './playlist-directory-cells'
+import { PlaylistPlayButton } from './playlist-detail'
+import { SecondaryCell, type TableColumn } from './secondary-table'
+import ServiceIconLinks from './service-icon-links'
+
+/** An ISO date, or date and time, with the machine value kept for sorting tools. */
+function DateValue({
+  value,
+  time = false,
+}: {
+  value: string | null | undefined
+  time?: boolean
+}) {
+  if (!value) return <EmptyValue />
+  return (
+    <time dateTime={value} title={formatDateTime(value)}>
+      {time ? formatDateTime(value) : formatDate(value)}
+    </time>
+  )
+}
+
+export type PlaylistColumn = TableColumn &
+  (
+    | { key: PlaylistBrowseSort; sortable: true }
+    | { key: 'savedView' | 'actions'; sortable: false }
+  )
+
+/** The Playlists table's columns that hold a number, aligned to the end. */
+export const playlistNumericColumns = new Set<string>([
+  'count',
+  'tracks',
+  'linkedTracks',
+  'albums',
+  'duration',
+])
+
+/**
+ * PL-50: Playlist, Type, Source, the count in the library's noun, Saved
+ * view, Updated and the row's menu by default. Every other column stays
+ * available under Columns.
+ */
+export function playlistColumnsFor(
+  library: LibraryPlaylistLibrary,
+): readonly PlaylistColumn[] {
+  const columns: readonly PlaylistColumn[] = [
+    {
+      key: 'name',
+      sortable: true,
+      label: 'Playlist',
+      width: 250,
+      fill: true,
+      required: true,
+    },
+    { key: 'type', sortable: true, label: 'Type', width: 120 },
+    { key: 'source', sortable: true, label: 'Source', width: 120 },
+    {
+      key: 'count',
+      sortable: true,
+      label: playlistCountHeading(library),
+      width: 80,
+    },
+    { key: 'savedView', sortable: false, label: 'Saved view', width: 240 },
+    { key: 'updated', sortable: true, label: 'Updated', width: 110 },
+    {
+      key: 'owner',
+      sortable: true,
+      label: 'Owner',
+      width: 140,
+      defaultVisible: false,
+    },
+    {
+      key: 'tracks',
+      sortable: true,
+      label: library === 'tracks' ? 'Imported tracks' : 'Tracks',
+      width: 80,
+      defaultVisible: false,
+    },
+    {
+      key: 'linkedTracks',
+      sortable: true,
+      label: 'In album library',
+      width: 120,
+      defaultVisible: false,
+    },
+    {
+      key: 'albums',
+      sortable: true,
+      label: library === 'albums' ? 'Imported albums' : 'Albums',
+      width: 80,
+      defaultVisible: false,
+    },
+    {
+      key: 'duration',
+      sortable: true,
+      label: 'Duration',
+      width: 90,
+      defaultVisible: false,
+    },
+    {
+      key: 'imported',
+      sortable: true,
+      label: 'Imported',
+      width: 110,
+      defaultVisible: false,
+    },
+    {
+      key: 'schedule',
+      sortable: true,
+      label: 'Schedule',
+      width: 100,
+      defaultVisible: false,
+    },
+    {
+      key: 'checked',
+      sortable: true,
+      label: 'Last checked',
+      width: 140,
+      defaultVisible: false,
+    },
+    {
+      key: 'added',
+      sortable: true,
+      label: 'Added to library',
+      width: 140,
+      defaultVisible: false,
+    },
+    {
+      key: 'description',
+      sortable: true,
+      label: 'Description',
+      width: 240,
+      defaultVisible: false,
+    },
+    {
+      key: 'nextSync',
+      sortable: true,
+      label: 'Next import',
+      width: 150,
+      defaultVisible: false,
+    },
+    { key: 'actions', sortable: false, label: 'Actions' },
+  ]
+  // The columns hidden by default are imported playlists'; a library without
+  // imported playlists has none of them.
+  return listsImportedPlaylists(library)
+    ? columns
+    : columns.filter((column) => column.defaultVisible !== false)
+}
+
+/**
+ * The Playlist cell: artwork, the name that opens the playlist, "Outside
+ * library" and the play group. A row that is not a playlist, such as a
+ * collection, passes the detail its name opens and has no play group.
+ */
+export function PlaylistNameCell({
+  playlist,
+  library,
+  opens,
+}: {
+  playlist: PlaylistSummary
+  library: LibraryPlaylistLibrary
+  opens?: { kind: 'collection'; id: string; mediaType?: 'album' | 'film' }
+}) {
+  const kind = playlistRowKind(playlist)
+  const playable = playableLibrary(library)
+  return (
+    <span className="ds-cell-id">
+      <MediaThumb kind="playlist" src={playlist.artworkUrl} />
+      <SecondaryCell text={playlist.name}>
+        {opens ? (
+          <DetailLink {...opens} className="ds-cell-title">
+            {playlist.name}
+          </DetailLink>
+        ) : kind === 'smart' ? (
+          <Link
+            href={smartPlaylistHref(library, playlist.id, playlist.view ?? {})}
+            prefetch={false}
+            className="ds-cell-title"
+          >
+            {playlist.name}
+          </Link>
+        ) : (
+          <DetailLink
+            kind={kind === 'playlist' ? 'library-playlist' : 'playlist'}
+            id={playlist.id}
+            className="ds-cell-title"
+          >
+            {playlist.name}
+          </DetailLink>
+        )}
+      </SecondaryCell>
+      {playlist.inLibrary === false && (
+        <span className="ds-muted">Outside library</span>
+      )}
+      {opens ? null : kind === 'imported' ? (
+        <PlaylistPlayButton playlist={playlist} />
+      ) : playable && kind === 'playlist' ? (
+        <LibraryPlaylistPlayButton
+          playlist={{
+            id: playlist.id,
+            name: playlist.name,
+            entryCount: playlist.itemCount ?? 0,
+          }}
+          library={playable}
+        />
+      ) : playable && kind === 'smart' ? (
+        <SmartPlaylistPlayButton
+          playlist={playlist}
+          library={playable}
+          view={playlist.view ?? {}}
+        />
+      ) : null}
+    </span>
+  )
+}
+
+/** A Playlists table cell's value for every column but Playlist and Actions. */
+export function PlaylistColumnValue({
+  column,
+  playlist,
+  library,
+}: {
+  column: Exclude<PlaylistColumn['key'], 'name' | 'actions'>
+  playlist: PlaylistSummary
+  library: LibraryPlaylistLibrary
+}) {
+  switch (column) {
+    case 'type':
+      return playlistTypeLabel(playlist)
+    case 'source':
+      return (
+        <span className="ds-cell-id">
+          {playlist.source === null && playlist.spotifyUrl
+            ? 'Spotify'
+            : playlistSourceLabel(playlist.source)}
+          {playlist.spotifyUrl && (
+            <ServiceIconLinks
+              links={[
+                {
+                  provider: 'spotify',
+                  label: 'Spotify',
+                  url: playlist.spotifyUrl,
+                },
+              ]}
+              itemTitle={playlist.name}
+            />
+          )}
+        </span>
+      )
+    case 'count':
+      return <PlaylistCountCell row={playlist} library={library} />
+    case 'savedView':
+      return <SavedViewCell row={playlist} library={library} />
+    case 'updated':
+      return <DateValue value={playlist.updatedAt} />
+    case 'owner':
+      return (
+        <SecondaryCell text={playlist.ownerName ?? undefined}>
+          {playlist.ownerName ?? EMPTY_VALUE}
+        </SecondaryCell>
+      )
+    case 'tracks':
+      return (
+        <Link href={playlistTracksHref(playlist.name)}>
+          {formatCount(playlist.trackCount)}
+        </Link>
+      )
+    case 'linkedTracks':
+      return playlist.trackCount > 0
+        ? `${formatCount(playlist.linkedTrackCount)} of ${formatCount(playlist.trackCount)}`
+        : EMPTY_VALUE
+    case 'albums':
+      return (
+        <Link href={playlistAlbumsHref(playlist.name)}>
+          {formatCount(playlist.albumCount)}
+        </Link>
+      )
+    case 'duration':
+      return formatRuntime(playlist.durationSec / 60)
+    case 'imported':
+      return <DateValue value={playlist.importedAt} />
+    case 'schedule':
+      return playlist.sync.syncable
+        ? youtubeScheduleLabels[playlist.sync.schedule]
+        : EMPTY_VALUE
+    case 'checked':
+      return <DateValue value={playlist.sync.lastCheckedAt} time />
+    case 'added':
+      return <DateValue value={playlist.createdAt} time />
+    case 'description':
+      return (
+        <SecondaryCell
+          text={playlist.description ?? undefined}
+          details={playlist.description || undefined}
+          label={`Description of ${playlist.name}`}
+        >
+          {playlist.description ?? EMPTY_VALUE}
+        </SecondaryCell>
+      )
+    case 'nextSync':
+      return <DateValue value={playlist.sync.nextScheduledAt} time />
+  }
+}

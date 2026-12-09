@@ -76,7 +76,7 @@ test('completed imports invalidate derived library data without deleting cached 
     ['tag-provenance', 'album', 'fixture'],
     ['playlists'],
     ['playlist', 'fixture'],
-    ['album-playlists', 'fixture'],
+    ['item-appearances', 'fixture'],
     ['film-collections'],
     ['film-collection', 'fixture'],
     ['album-collections'],

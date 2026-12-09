@@ -117,7 +117,7 @@ test('editing media expires related details, browse, selection and memberships',
         ? [
             ['playlist', 'fixture'],
             ['playlists'],
-            ['album-playlists', 'fixture'],
+            ['item-appearances', 'fixture'],
             ['tracks'],
             ['track', 'fixture'],
             ['album-picker'],
