@@ -8,6 +8,7 @@ import type { MediaProviderPlugin } from '@repo/media-plugin-sdk'
 import { AlbumSelectionQuerySchema } from '@repo/schemas/album-selection'
 import { AlbumMergeRequestSchema } from '@repo/schemas/album-merges'
 import { coreSeriesCreditsMetadataKey } from '@repo/schemas/album-artist-credits'
+import { compareBrowseFacets } from '@repo/schemas/browse'
 import { AlbumQuerySchema } from '@repo/schemas/media'
 import { TrackQuerySchema } from '@repo/schemas/tracks'
 import { env } from '@/env'
@@ -699,13 +700,13 @@ it('keeps typed and broad Album suggestions bounded with distinct artist tag lis
   }
   for (const q of ['', 'Common tag']) {
     logQuery.mockClear()
-    expect(
-      await listAlbumFilterOptions({
-        q,
-        libraryScope: 'all',
-        limitPerField: 25,
-      }),
-    ).toContainEqual(
+    const options = await listAlbumFilterOptions({
+      q,
+      libraryScope: 'all',
+      limitPerField: 25,
+    })
+    expect(options).toEqual([...options].sort(compareBrowseFacets))
+    expect(options).toContainEqual(
       expect.objectContaining({
         field: 'artistTag',
         value: 'common tag',

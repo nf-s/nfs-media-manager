@@ -3628,6 +3628,7 @@ function browseFacetQuery(
   )
   const groupAlbumTags =
     mediaType === 'album' &&
+    memberScope(query) &&
     musicFields.length > 0 &&
     !query.tagLevels?.includes('track') &&
     (isBroadFacetQuery(query) || matchConditions.some((match) => !match))
