@@ -105,3 +105,20 @@ test('a public playlist entry outside the library has one Add to playlist…', (
   )
   assert.doesNotMatch(menu, /Open details/)
 })
+
+test('a playlist entry that cannot join the library still has Add to playlist…', () => {
+  const html = renderToStaticMarkup(
+    <ItemMore
+      library="tracks"
+      item={{ title: 'Harbour Lights' }}
+      playlistEntryKey="entry-1"
+    />,
+  )
+  const menu = html.match(/role="menu"[^>]*>(.*?)<\/div>/)?.[1] ?? ''
+  assert.deepEqual(
+    [...menu.matchAll(/<\/svg>([^<]+)<\/button>|>([^<>]+)<\/button>/g)].map(
+      (match) => match[1] ?? match[2],
+    ),
+    ['Add to playlist…'],
+  )
+})
