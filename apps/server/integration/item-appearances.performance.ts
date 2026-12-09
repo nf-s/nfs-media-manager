@@ -249,7 +249,10 @@ it('compares the artist playlist membership query with the artist Appears in que
   const { listArtistPlaylists } = await import('@/services/creators')
   const { listItemAppearances } = await import('@/services/item-appearances')
   const oldQuery = ArtistPlaylistQuerySchema.parse({ size: 100 })
-  const newQuery = ItemAppearanceQuerySchema.parse({ size: 100 })
+  const newQuery = ItemAppearanceQuerySchema.parse({
+    size: 100,
+    libraryScope: 'all',
+  })
   const oldCall = () => listArtistPlaylists(artistId, oldQuery)
   const newCall = () => listItemAppearances('artist', artistId, newQuery)
 

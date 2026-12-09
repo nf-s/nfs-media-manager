@@ -4,6 +4,7 @@ import {
   PaginatedDataSchema,
   PaginationQuerySchema,
 } from './common'
+import { LibraryScopeSchema } from './catalog'
 import { PlaylistSummarySchema } from './tracks'
 
 /** The kinds whose details have an Appears in tab. */
@@ -37,9 +38,6 @@ export const AppearanceEntitySchema = z.enum([
 ])
 export type AppearanceEntity = z.infer<typeof AppearanceEntitySchema>
 
-export const AppearanceScopeSchema = z.enum(['library', 'outside'])
-export type AppearanceScope = z.infer<typeof AppearanceScopeSchema>
-
 /**
  * One playlist or collection that holds the item, drawn as a Playlists
  * table row. The counts say how much of the item it holds: a track row
@@ -67,8 +65,8 @@ export const ItemAppearanceSortSchema = z.enum([
 export type ItemAppearanceSort = z.infer<typeof ItemAppearanceSortSchema>
 
 export const ItemAppearanceQuerySchema = PaginationQuerySchema.extend({
-  /** In the library, or outside it; both when absent. */
-  scope: AppearanceScopeSchema.optional(),
+  /** As in Browse: `library` when absent, `outside`, or `all` for both. */
+  libraryScope: LibraryScopeSchema.optional(),
   q: z.string().trim().max(200).optional(),
   sortBy: ItemAppearanceSortSchema.default('name'),
   direction: DirectionSchema.default('asc'),
@@ -79,7 +77,7 @@ export type ItemAppearanceQuery = z.infer<typeof ItemAppearanceQuerySchema>
 export const ItemAppearancePageSchema = PaginatedDataSchema(
   ItemAppearanceSchema,
 ).extend({
-  /** Rows in each scope, matching `q` but before the scope filter. */
+  /** Rows in each scope, matching `q` but before `libraryScope`. */
   scopeCounts: z.object({
     library: z.number().int().nonnegative(),
     outside: z.number().int().nonnegative(),

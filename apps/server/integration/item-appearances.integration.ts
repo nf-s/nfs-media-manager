@@ -69,7 +69,12 @@ async function appearances(
   query: Record<string, string | number> = {},
 ) {
   subjects.push({ kind, id })
-  return listItemAppearances(kind, id, ItemAppearanceQuerySchema.parse(query))
+  // Both scopes unless a case asks for one; absent means the library, as in Browse.
+  return listItemAppearances(
+    kind,
+    id,
+    ItemAppearanceQuerySchema.parse({ libraryScope: 'all', ...query }),
+  )
 }
 
 /** The fields each case checks, in name order. */
@@ -551,7 +556,9 @@ it('lists an outside-library album only in outside-library playlists', async () 
   ])
   expect(page.scopeCounts).toEqual({ library: 0, outside: 1 })
 
-  const library = await appearances('album', albumId, { scope: 'library' })
+  const library = await appearances('album', albumId, {
+    libraryScope: 'library',
+  })
   expect(library).toMatchObject({
     items: [],
     totalCount: 0,
@@ -580,11 +587,24 @@ it('pages, filters by scope and name, and rejects an unknown item', async () => 
   const past = await appearances('album', albumId, { size: 1, page: 6 })
   expect(past).toMatchObject({
     items: [],
-    totalCount: 0,
+    totalCount: 5,
+    pageCount: 5,
     scopeCounts: { library: 3, outside: 2 },
   })
+  const defaultScope = await listItemAppearances(
+    'album',
+    albumId,
+    ItemAppearanceQuerySchema.parse({}),
+  )
+  expect(defaultScope).toMatchObject({
+    totalCount: 3,
+    scopeCounts: { library: 3, outside: 2 },
+  })
+  expect(defaultScope.items.every((item) => item.inLibrary)).toBe(true)
 
-  const outside = await appearances('album', albumId, { scope: 'outside' })
+  const outside = await appearances('album', albumId, {
+    libraryScope: 'outside',
+  })
   expect(outside.items.map((item) => item.name).sort()).toEqual(
     [names.snapshot, names.placement].sort(),
   )

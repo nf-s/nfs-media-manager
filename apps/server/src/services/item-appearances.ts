@@ -16,7 +16,8 @@ import {
 } from '@repo/schemas/tracks'
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
-import { collectionInLibrary } from './collections'
+import { collectionMemberStatus } from './collections'
+import { entryItem, listedEntry } from './library-playlist-entries'
 import { requireCreator } from './creators'
 import { albumSeriesEntityTypes } from './musicbrainz-series-members'
 import {
@@ -167,14 +168,14 @@ function libraryMemberships(kind: AppearanceSubject) {
     -- Playlists made in the app; a smart playlist stores no membership.
     select 'library-playlist', e.playlist_id, ${trackOf}, t.album_id
     from item_tracks t
-    join library_playlist_entry e on e.media_item_id = t.address and e.removed_batch_id is null
-    join library_playlist lp on lp.id = e.playlist_id and lp.library = 'tracks'
+    join library_playlist_entry e on ${entryItem('tracks')} = t.address
+    join library_playlist lp on ${listedEntry(sql`lp.id`)} and lp.library = 'tracks'
       and lp.type = 'playlist' and lp.deleted_at is null
     union all
     select 'library-playlist', e.playlist_id, null, d.album_id
     from item_direct d
-    join library_playlist_entry e on e.media_item_id = d.address and e.removed_batch_id is null
-    join library_playlist lp on lp.id = e.playlist_id and lp.library = ${directLibrary}
+    join library_playlist_entry e on ${entryItem(directLibrary)} = d.address
+    join library_playlist lp on ${listedEntry(sql`lp.id`)} and lp.library = ${directLibrary}
       and lp.type = 'playlist' and lp.deleted_at is null
     ${
       kind === 'film'
@@ -282,7 +283,6 @@ const AppearanceRowsSchema = z.array(
     in_library: z.boolean(),
     item_track_count: z.number().int(),
     item_album_count: z.number().int(),
-    total: z.coerce.number().int(),
     library_count: z.coerce.number().int(),
     outside_count: z.coerce.number().int(),
   }),
@@ -295,12 +295,7 @@ async function readAppearanceRows(
 ) {
   const direction = query.direction === 'asc' ? sql`asc` : sql`desc`
   const outside = kind !== 'film'
-  const qualifyingMember = sql`exists (
-    select 1 from playlist_item member
-    join media_item member_item on member_item.id = member.media_item_id
-    where member.playlist_id = playlist.id and member_item.in_library
-      and member_item.media_type in ('album', 'film') and ${legacyVisible(sql`member_item`)}
-  )`
+  const scope = query.libraryScope ?? 'library'
   const { rows } = await db.execute(sql`
     with ${subjectRelations(kind, id)},
     ${outside ? sql`${outsideRelations},` : sql``}
@@ -324,7 +319,8 @@ async function readAppearanceRows(
         case g.entity
           when 'playlist' then ${playlistMember}
           when 'library-playlist' then true
-          when 'collection' then ${collectionInLibrary(qualifyingMember)}
+          -- A collection holds albums or films; the unaliased playlist is the collection.
+          when 'collection' then ${collectionMemberStatus('album')} or ${collectionMemberStatus('film')}
           else false
         end as in_library
       from grouped g
@@ -343,11 +339,11 @@ async function readAppearanceRows(
         count(*) filter (where not in_library) over () as outside_count
       from described
     ), scoped as (
-      select *, count(*) over () as total from counted
-      ${query.scope ? sql`where in_library = ${query.scope === 'library'}` : sql``}
+      select * from counted
+      ${scope === 'all' ? sql`` : sql`where in_library = ${scope === 'library'}`}
     )
     select entity, id, appearance_type, series_id, in_library, item_track_count,
-      item_album_count, total, library_count, outside_count
+      item_album_count, library_count, outside_count
     from scoped
     order by ${sortColumns[query.sortBy]} ${direction} nulls last, lower(name), entity, id
     limit ${query.size} offset ${(query.page - 1) * query.size}
@@ -378,7 +374,7 @@ async function librarySummaries(ids: string[]) {
       ${isoTimestamp(sql`lp.created_at`)} as created_at,
       ${isoTimestamp(sql`lp.updated_at`)} as updated_at,
       (select count(*)::int from library_playlist_entry e
-        where e.playlist_id = lp.id and e.removed_batch_id is null) as entry_count
+        where ${listedEntry(sql`lp.id`)}) as entry_count
     from library_playlist lp where lp.id = ${inList(ids)}`)
   return z
     .array(LibraryRowsSchema)
@@ -526,20 +522,25 @@ export async function listItemAppearances(
     ]
   })
   const [first] = rows
-  const totalCount = first?.total ?? 0
+  const scopeCounts = first
+    ? { library: first.library_count, outside: first.outside_count }
+    : await countScopes(kind, id, query)
+  const scope = query.libraryScope ?? 'library'
+  const totalCount =
+    scope === 'all'
+      ? scopeCounts.library + scopeCounts.outside
+      : scopeCounts[scope]
   return ItemAppearancePageSchema.parse({
     page: query.page,
     size: query.size,
     totalCount,
     pageCount: Math.ceil(totalCount / query.size),
     items,
-    scopeCounts: first
-      ? { library: first.library_count, outside: first.outside_count }
-      : await countScopes(kind, id, query),
+    scopeCounts,
   })
 }
 
-/** A page past the end, or a scope with no rows, still reports both scopes. */
+/** A page past the end, or a scope with no rows, still reports its totals. */
 async function countScopes(
   kind: AppearanceSubject,
   id: string,
@@ -547,7 +548,7 @@ async function countScopes(
 ) {
   const [first] = await readAppearanceRows(kind, id, {
     ...query,
-    scope: undefined,
+    libraryScope: 'all',
     page: 1,
     size: 1,
   })
