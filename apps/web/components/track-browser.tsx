@@ -87,8 +87,18 @@ import {
   isLastfmSimilarItem,
   similarItemKey,
   type BrowsableTrackItem as SimilarItem,
-  type SimilarProvider,
 } from '@repo/schemas/tidal'
+import { Layers3, User } from 'lucide-react'
+import {
+  EXPLORE_PROVIDERS,
+  exploreReadAt,
+  readExploreProviders,
+  hidesArtists,
+  withArtistsHidden,
+  type ExploreEvidence,
+  type ExploreProvider,
+  type TrackSimilarSource,
+} from '@/utils/similar-explore'
 import { fetchApiData } from '@/utils/api'
 import {
   lastfmSimilarKey,
@@ -140,6 +150,7 @@ import {
   parseListeningParams,
 } from '@/utils/listening-filters'
 import { BrowseFilterPill, RangeEditor } from './browse-controls'
+import { FilterPanelSection } from './browse-filter-panel'
 import { TagLocationSection } from './tag-location-section'
 import { ListeningControls, ListeningFilterPills } from './listening-controls'
 import {
@@ -202,6 +213,8 @@ import {
   similarBrowseListeningCounts,
   similarBrowseRows,
   similarPlaybackTrack,
+  similarEvidenceField,
+  similarLinksField,
   similarMatchField,
   type SimilarBrowseRow,
 } from '@/utils/similar-track-browse'
@@ -379,12 +392,25 @@ type TrackRecommendations = {
   renderRow: (options: SimilarTrackRowOptions) => ReactNode
   /** Fields only this provider's recommendations have, shown by default. */
   fields: readonly BrowseField[]
+  /** Explore's source filters and the seed's artists it can hide. */
+  explore?: { artists: readonly string[] }
 }
 
 /** The Browse values each recommendation provider adds. */
-const recommendationFields: Record<SimilarProvider, readonly BrowseField[]> = {
-  tidal: [],
-  lastfm: [similarMatchField],
+const recommendationFields: Record<TrackSimilarSource, readonly BrowseField[]> =
+  {
+    tidal: [],
+    lastfm: [similarMatchField],
+    explore: [similarEvidenceField, similarLinksField],
+  }
+
+/** Room for two evidence pills and the evidence button. */
+const exploreEvidenceWidth = 250
+
+const similarStorage: Record<TrackSimilarSource, string> = {
+  tidal: 'similar-track',
+  lastfm: 'similar-track-lastfm',
+  explore: 'similar-track-explore',
 }
 
 function similarDetailId(item: SimilarItem) {
@@ -395,30 +421,44 @@ function similarDetailId(item: SimilarItem) {
   )
 }
 
-/** A source's stored list with the Browse values of its tracks. */
-function similarBrowseList(
-  apiBaseUrl: string,
-  source: SimilarProvider,
-  seedId: string,
-  signal: AbortSignal,
-): Promise<{
+type SimilarBrowseList = {
   itemId: string
   readAt: string | null
   items: readonly SimilarItem[]
-}> {
-  return source === 'lastfm'
-    ? fetchApiData(
-        apiBaseUrl,
-        `${lastfmSimilarPath(seedId)}?browse=true`,
-        LastfmSimilarSchema,
-        { signal },
-      )
-    : fetchApiData(
-        apiBaseUrl,
-        `${similarPath('track', seedId)}?browse=true`,
-        TidalSimilarSchema,
-        { signal },
-      )
+}
+
+/**
+ * A source's stored list with the Browse values of its tracks; for Explore,
+ * both stored lists, read from the same stored rows as the list itself.
+ */
+async function similarBrowseList(
+  apiBaseUrl: string,
+  source: TrackSimilarSource,
+  seedId: string,
+  signal: AbortSignal,
+): Promise<SimilarBrowseList> {
+  const lastfm = () =>
+    fetchApiData(
+      apiBaseUrl,
+      `${lastfmSimilarPath(seedId)}?browse=true`,
+      LastfmSimilarSchema,
+      { signal },
+    )
+  const tidal = () =>
+    fetchApiData(
+      apiBaseUrl,
+      `${similarPath('track', seedId)}?browse=true`,
+      TidalSimilarSchema,
+      { signal },
+    )
+  if (source === 'lastfm') return lastfm()
+  if (source === 'tidal') return tidal()
+  const [tidalList, lastfmList] = await Promise.all([tidal(), lastfm()])
+  return {
+    itemId: seedId,
+    readAt: exploreReadAt(tidalList.readAt, lastfmList.readAt),
+    items: [...tidalList.items, ...lastfmList.items],
+  }
 }
 
 /** The Tracks browser over the bounded set returned by the recommendation provider. */
@@ -426,6 +466,7 @@ export function SimilarTrackBrowser({
   source = 'tidal',
   playlist,
   items,
+  explore,
   readAt,
   seedId,
   count,
@@ -433,9 +474,15 @@ export function SimilarTrackBrowser({
   children,
 }: {
   /** Each provider's list remembers its own layout. */
-  source?: SimilarProvider
+  source?: TrackSimilarSource
   playlist?: TrackRecommendations['playlist']
   items: readonly SimilarItem[]
+  /** Explore's evidence by suggestion key, and the seed's artists. */
+  explore?: {
+    evidence: ReadonlyMap<string, ExploreEvidence>
+    artists: readonly string[]
+  }
+  /** When the list was read; for Explore, both reads (`exploreReadAt`). */
   readAt: string | null
   seedId: string
   count: TrackRecommendations['count']
@@ -446,11 +493,7 @@ export function SimilarTrackBrowser({
     collection,
     {
       scope: {},
-      storage: playlist
-        ? 'playlist-tracks'
-        : source === 'lastfm'
-          ? 'similar-track-lastfm'
-          : 'similar-track',
+      storage: playlist ? 'playlist-tracks' : similarStorage[source],
       mediaType: 'album',
       sort: { key: recommendationOrder.key, direction: 'asc' },
     },
@@ -480,6 +523,7 @@ export function SimilarTrackBrowser({
         ? lastfmSimilarKey(seedId)
         : similarKey('track', seedId)),
       'browse',
+      source,
       readAt,
       catalogIds,
     ],
@@ -488,34 +532,44 @@ export function SimilarTrackBrowser({
     queryFn: ({ signal }) =>
       similarBrowseList(apiBaseUrl, source, seedId, signal),
   })
+  const evidence = explore?.evidence
   const rows = useMemo(() => {
+    const placed = (rows: SimilarBrowseRow[]) =>
+      evidence
+        ? rows.map((row) => ({
+            ...row,
+            explore: evidence.get(similarItemKey(row.item)),
+          }))
+        : rows
     const saved = metadata.data
     if (!saved || saved.itemId !== seedId || saved.readAt !== readAt)
-      return similarBrowseRows(items)
+      return placed(similarBrowseRows(items))
     const tracks = new Map<string, SimilarItem['track']>(
       saved.items.map((item) => [similarItemKey(item), item.track]),
     )
     // Only supplement the same recording. Membership, matches and provider order belong to the current read.
-    return similarBrowseRows(
-      items.map((item) => {
-        const track = tracks.get(similarItemKey(item))
-        const id = similarDetailId(item)
-        return track?.browseMetadata &&
-          track.id === id &&
-          (isLastfmSimilarItem(item) || !item.hiddenLibraryMatch)
-          ? {
-              ...item,
-              track: item.track
-                ? {
-                    ...item.track,
-                    ...TidalSimilarBrowseMetadataSchema.parse(track),
-                  }
-                : track,
-            }
-          : item
-      }),
+    return placed(
+      similarBrowseRows(
+        items.map((item) => {
+          const track = tracks.get(similarItemKey(item))
+          const id = similarDetailId(item)
+          return track?.browseMetadata &&
+            track.id === id &&
+            (isLastfmSimilarItem(item) || !item.hiddenLibraryMatch)
+            ? {
+                ...item,
+                track: item.track
+                  ? {
+                      ...item.track,
+                      ...TidalSimilarBrowseMetadataSchema.parse(track),
+                    }
+                  : track,
+              }
+            : item
+        }),
+      ),
     )
-  }, [items, metadata.data, seedId, readAt])
+  }, [items, evidence, metadata.data, seedId, readAt])
   const metadataState = {
     isFetching: metadata.isFetching,
     hasTotal: !customLayout || !needsMetadata || !metadata.isPending,
@@ -535,8 +589,106 @@ export function SimilarTrackBrowser({
         activateMetadata: () => setActiveSeed(seedId),
         metadataState,
         fields: recommendationFields[source],
+        ...(explore ? { explore: { artists: explore.artists } } : {}),
       }}
     />
+  )
+}
+
+/**
+ * Explore's filters in the Filters drawer (SIMILAR-21): the sources that name
+ * a track, at least two of them, and hiding the seed's own artists, which is
+ * an Exclude filter on Artist for each.
+ */
+function ExploreFilterSections({
+  artists,
+  providers,
+  multipleSources,
+  filters,
+  onProviderChange,
+  setParams,
+}: {
+  artists: readonly string[]
+  providers: readonly ExploreProvider[]
+  multipleSources: boolean
+  filters: BrowseFilter[]
+  onProviderChange: (provider: ExploreProvider, on: boolean) => void
+  setParams: (updates: Record<string, string | null>) => void
+}) {
+  const hidden = hidesArtists(filters, artists)
+  return (
+    <>
+      <FilterPanelSection
+        title="Sources"
+        icon={<Layers3 className="ds-i" data-size="sm" aria-hidden />}
+        count={providers.length + Number(multipleSources)}
+      >
+        <div className="browse-form">
+          <div className="browse-check-list">
+            {EXPLORE_PROVIDERS.map(({ value, label }) => (
+              <label key={value} className="ds-checkrow">
+                <input
+                  type="checkbox"
+                  className="ds-check"
+                  checked={providers.includes(value)}
+                  onChange={(event) =>
+                    onProviderChange(value, event.currentTarget.checked)
+                  }
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+          <div className="browse-check-list">
+            <label className="ds-checkrow">
+              <input
+                type="checkbox"
+                className="ds-check"
+                checked={multipleSources}
+                onChange={(event) =>
+                  setParams({
+                    multipleSources: event.currentTarget.checked
+                      ? 'true'
+                      : null,
+                  })
+                }
+              />
+              At least 2 sources
+            </label>
+          </div>
+        </div>
+      </FilterPanelSection>
+      {artists.length > 0 && (
+        <FilterPanelSection
+          title="Artist"
+          icon={<User className="ds-i" data-size="sm" aria-hidden />}
+          count={Number(hidden)}
+        >
+          <div className="browse-form">
+            <div className="browse-check-list">
+              <label className="ds-checkrow">
+                <input
+                  type="checkbox"
+                  className="ds-check"
+                  checked={hidden}
+                  onChange={(event) => {
+                    const next = withArtistsHidden(
+                      filters,
+                      artists,
+                      event.currentTarget.checked,
+                    )
+                    setParams({
+                      filters: next.length ? JSON.stringify(next) : null,
+                    })
+                  }}
+                />
+                {`Hide ${artists.join(', ')}`}
+              </label>
+            </div>
+          </div>
+        </FilterPanelSection>
+      )}
+    </>
   )
 }
 
@@ -605,6 +757,11 @@ function TrackBrowse({
   const multipleMatches = Boolean(
     recommendations && searchParams.get('multipleMatches') === 'true',
   )
+  const explore = recommendations?.explore
+  const exploreProviders = explore ? readExploreProviders(searchParams) : []
+  const multipleSources = Boolean(
+    explore && searchParams.get('multipleSources') === 'true',
+  )
   const tagLevels = parseTagLevelsParam(searchParams.get('tagLevels'))
   const tagLevelsParam = formatTagLevelsParam(tagLevels)
   const q = searchParams.get('q') ?? ''
@@ -618,14 +775,22 @@ function TrackBrowse({
   const selectedId =
     !embedded && inspector?.root?.kind === 'track' ? inspector.root.id : null
   const { listening, listeningSort } = parseListeningParams(searchParams)
-  const fields = [
+  const trackFields = [
     ...orderedTrackBrowseFields.map((field) =>
       recommendations?.playlist && field.key === 'dateAdded'
         ? { ...field, label: 'Added to playlist' }
         : field,
     ),
     listeningScrobblesField(listeningSort),
+  ]
+  // Explore's evidence follows the artist, where its rows are compared.
+  const afterArtist = explore
+    ? trackFields.findIndex(({ key }) => key === 'artist') + 1
+    : trackFields.length
+  const fields = [
+    ...trackFields.slice(0, afterArtist),
     ...(recommendations?.fields ?? []),
+    ...trackFields.slice(afterArtist),
   ]
   const sortOptions = recommendations
     ? [
@@ -691,7 +856,9 @@ function TrackBrowse({
     (field) =>
       recommendations?.playlist && field.key === 'dateAdded'
         ? 150
-        : trackColumnWidth(field),
+        : field.key === similarEvidenceField.key
+          ? exploreEvidenceWidth
+          : trackColumnWidth(field),
     // Leave room for the title, disclosure and playback controls on grouped rows.
     groupRecordings ? { title: 180 } : undefined,
   )
@@ -713,6 +880,7 @@ function TrackBrowse({
     ...(recommendations
       ? { similarTo: recommendations.seedId, limitResults, multipleMatches }
       : {}),
+    ...(explore ? { exploreProviders, multipleSources } : {}),
     ...catalogParams,
     q,
     filters,
@@ -783,7 +951,13 @@ function TrackBrowse({
       filters: null,
       ranges: null,
       ...(recommendations
-        ? { limitResults: null, multipleMatches: null, tagLevels: null }
+        ? {
+            limitResults: null,
+            multipleMatches: null,
+            similarSources: null,
+            multipleSources: null,
+            tagLevels: null,
+          }
         : {}),
       listening: null,
       ...(scope ? {} : clearCreatorScope),
@@ -798,6 +972,12 @@ function TrackBrowse({
           }
         : libraryScopeUpdates(next),
     )
+  }
+  function changeExploreProvider(provider: ExploreProvider, on: boolean) {
+    const next = EXPLORE_PROVIDERS.map(({ value }) => value).filter((value) =>
+      value === provider ? on : exploreProviders.includes(value),
+    )
+    setParams({ similarSources: next.join(',') || null })
   }
   function changeListening(next: ListeningFilter | undefined) {
     setParams({ listening: next ? JSON.stringify(next) : null })
@@ -1360,6 +1540,8 @@ function TrackBrowse({
     Number(Boolean(creatorFilter)) +
     Number(limitResults !== undefined) +
     Number(multipleMatches) +
+    exploreProviders.length +
+    Number(multipleSources) +
     filters.length +
     ranges.length +
     (listening?.rules.length ?? 0)
@@ -1388,6 +1570,25 @@ function TrackBrowse({
             onRemove={() => setParams({ multipleMatches: null })}
           >
             Multiple matches
+          </BrowseFilterPill>
+        )}
+        {EXPLORE_PROVIDERS.filter(({ value }) =>
+          exploreProviders.includes(value),
+        ).map(({ value, label }) => (
+          <BrowseFilterPill
+            key={value}
+            removeLabel={`Remove ${label} filter`}
+            onRemove={() => changeExploreProvider(value, false)}
+          >
+            {label}
+          </BrowseFilterPill>
+        ))}
+        {multipleSources && (
+          <BrowseFilterPill
+            removeLabel="Remove At least 2 sources filter"
+            onRemove={() => setParams({ multipleSources: null })}
+          >
+            At least 2 sources
           </BrowseFilterPill>
         )}
         <TrackBrowseFilterChips
@@ -1515,6 +1716,16 @@ function TrackBrowse({
                   />
                   Multiple matches
                 </label>
+              )}
+              {explore && (
+                <ExploreFilterSections
+                  artists={explore.artists}
+                  providers={exploreProviders}
+                  multipleSources={multipleSources}
+                  filters={filters}
+                  onProviderChange={changeExploreProvider}
+                  setParams={setParams}
+                />
               )}
               {smart && <SmartPlaylistsSection smart={smart} />}
               {view === 'table' && (

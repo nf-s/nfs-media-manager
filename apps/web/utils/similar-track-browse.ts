@@ -46,6 +46,7 @@ import { initialSortDirection, textValues } from './browse-items'
 import type { FilterSuggestion } from './browse-suggestions'
 import { readLibraryScope } from './library-scope'
 import { sortTableRows } from './secondary-table'
+import { exploreEvidenceMatches, type ExploreEvidence } from './similar-explore'
 import { parseTrackFilters } from './track-browse'
 
 export type PublicPlaylistBrowseItem = PlaylistBrowseItem & {
@@ -61,6 +62,8 @@ export type SimilarBrowseRow = {
   item: SimilarItem
   track: TrackListItem
   detailId?: string
+  /** Where each list placed the track, on Explore's merged rows. */
+  explore?: ExploreEvidence
 }
 
 const similarMatchOriginSchema = z.object({
@@ -191,6 +194,22 @@ export const similarMatchField: BrowseField = {
   label: 'Match',
   type: 'number',
   format: 'percent',
+  filterable: false,
+}
+
+/** How many sources name an Explore track; its pills show where (SIMILAR-21). */
+export const similarEvidenceField: BrowseField = {
+  key: 'similarEvidence',
+  label: 'Evidence',
+  type: 'number',
+  filterable: false,
+}
+
+/** How many lists name an Explore track (SIMILAR-21). */
+export const similarLinksField: BrowseField = {
+  key: 'similarLinks',
+  label: 'Links',
+  type: 'number',
   filterable: false,
 }
 
@@ -375,11 +394,22 @@ export function getSimilarBrowseValues(
     ...(isLastfmSimilarItem(row.item)
       ? { [similarMatchField.key]: row.item.match }
       : {}),
+    ...(row.explore
+      ? {
+          [similarEvidenceField.key]: row.explore.sources,
+          [similarLinksField.key]: row.explore.links,
+        }
+      : {}),
   }
 }
 
 const fields = new Map(
-  [...trackBrowseFields, similarMatchField].map((field) => [field.key, field]),
+  [
+    ...trackBrowseFields,
+    similarMatchField,
+    similarEvidenceField,
+    similarLinksField,
+  ].map((field) => [field.key, field]),
 )
 const searchFields = trackBrowseFields.filter(
   ({ type, key }) =>
@@ -530,7 +560,9 @@ export function filterSimilarBrowseRows(
     (sortBy === 'recommendation'
       ? 'asc'
       : initialSortDirection(fields.get(sortBy)))
-  const withinScope = withinLibraryScope(rows, params)
+  const withinScope = withinLibraryScope(rows, params).filter(
+    ({ explore }) => !explore || exploreEvidenceMatches(explore, params),
+  )
   const scoped =
     params.get('multipleMatches') === 'true'
       ? withinScope.filter(({ item }) => hasUnresolvedSimilarMatches(item))

@@ -5,6 +5,7 @@ import { ReadButton } from '@/components/read-button'
 import { useRouter } from 'next/navigation'
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
@@ -21,7 +22,6 @@ import { RefreshCw } from 'lucide-react'
 import { formatBrowseValue } from '@repo/schemas/browse'
 import {
   LastfmSimilarSchema,
-  SimilarProviderSchema,
   TidalSimilarAddResultSchema,
   TidalSimilarSchema,
   isLastfmSimilarItem,
@@ -152,10 +152,20 @@ import {
   occurrenceSpotifyId,
   readSimilarMatchOrigin,
   similarGenres,
+  similarEvidenceField,
+  similarLinksField,
   similarMatchField,
   similarMatchOriginView,
   similarPlaybackTrack,
 } from '@/utils/similar-track-browse'
+import {
+  TrackSimilarSourceSchema,
+  exploreEvidenceByKey,
+  exploreReadAt,
+  exploreSimilarEntries,
+  type ExploreEvidence,
+  type TrackSimilarSource,
+} from '@/utils/similar-explore'
 import { SimilarTrackMatchReviewAction } from './similar-track-match-review'
 import { browseStateKeys } from '@/utils/embedded-browse'
 import { useDetailInspector, useDetailView } from './detail-inspector-context'
@@ -867,7 +877,7 @@ export function SimilarTrack({
       fallbackHref={(value) => filterHref({ field: 'artist', value })}
     />
   )
-  const tags =
+  const genreTags =
     !playlistEntry && genres.length ? (
       <SimilarGenres item={item} title={title} limit={2} />
     ) : (
@@ -877,6 +887,12 @@ export function SimilarTrack({
         filterHref={filterHref}
       />
     )
+  // Explore's rows show where each list placed the track (SIMILAR-21).
+  const tags = row.explore ? (
+    <ExploreEvidencePills evidence={row.explore} title={title} />
+  ) : (
+    genreTags
+  )
   if (view === 'grid')
     return (
       <TrackCard
@@ -931,13 +947,19 @@ export function SimilarTrack({
       artists
     ),
     album: album ?? <EmptyValue />,
-    genre: genres.length ? tags : undefined,
+    genre: genres.length ? genreTags : undefined,
     ...(lastfm
       ? {
           [similarMatchField.key]: formatBrowseValue(
             similarMatchField,
             item.match,
           ),
+        }
+      : {}),
+    ...(row.explore
+      ? {
+          [similarEvidenceField.key]: tags,
+          [similarLinksField.key]: formatCount(row.explore.links),
         }
       : {}),
   }
@@ -1755,9 +1777,6 @@ export function LastfmSimilarBody({
         </State>
       </SourceLine>
     )
-  const evidence: DetailMenuItem[] = response
-    ? [{ label: 'Last.fm response', detail: lastfmResponse(response) }]
-    : []
   const refresh = (
     <Button
       size="xs"
@@ -1796,33 +1815,313 @@ export function LastfmSimilarBody({
           </>
         }
       >
+        {(options) => (
+          <LastfmSimilarTrack
+            key={similarItemKey(options.row.item)}
+            options={options}
+            similar={similar}
+          />
+        )}
+      </SimilarTrackBrowser>
+    </div>
+  )
+}
+
+/**
+ * One Last.fm suggestion, as the Last.fm source and Explore show it: its
+ * stored response and playback evidence in More, and a manual Spotify search
+ * while it cannot play.
+ */
+function LastfmSimilarTrack({
+  options,
+  similar,
+}: {
+  options: SimilarTrackRowOptions
+  similar: LastfmSimilar
+}) {
+  const { item } = options.row
+  const lastfm = isLastfmSimilarItem(item) ? item : null
+  const evidence: DetailMenuItem[] = similar.response
+    ? [{ label: 'Last.fm response', detail: lastfmResponse(similar.response) }]
+    : []
+  return (
+    <SimilarTrack
+      {...options}
+      seedId={similar.itemId}
+      detailId={options.row.detailId}
+      // Last.fm suggestions offer no Add to Library (SIMILAR-08).
+      inLibrary={Boolean(options.row.track.inLibrary)}
+      evidence={
+        lastfm
+          ? [...evidence, ...lastfmSpotifyEvidence(lastfm, similar)]
+          : evidence
+      }
+      {...(lastfm
+        ? {
+            spotifySearch: {
+              seedId: similar.itemId,
+              lastfmPath: lastfm.lastfmPath,
+              title: lastfm.title,
+              artists: lastfm.artists,
+              durationSec: lastfm.durationSec,
+            },
+          }
+        : {})}
+    />
+  )
+}
+
+/** Where the stored TIDAL and Last.fm lists placed an Explore track. */
+export function ExploreEvidenceDetails({
+  evidence,
+}: {
+  evidence: ExploreEvidence
+}) {
+  const { tidal, lastfm } = evidence
+  return (
+    <KeyValues
+      items={[
+        ...(tidal
+          ? [
+              {
+                label: 'TIDAL list',
+                value: `Position ${formatCount(tidal.position)} of ${formatCount(tidal.of)}`,
+              },
+            ]
+          : []),
+        ...(lastfm
+          ? [
+              {
+                label: 'Last.fm list',
+                value: `Match ${formatBrowseValue(similarMatchField, lastfm.match)}, position ${formatCount(lastfm.position)} of ${formatCount(lastfm.of)}`,
+              },
+            ]
+          : []),
+        { label: 'Sources', value: formatCount(evidence.sources) },
+        { label: 'Links', value: formatCount(evidence.links) },
+      ]}
+    />
+  )
+}
+
+/**
+ * An Explore track's evidence (SIMILAR-21): TIDAL's position and Last.fm's
+ * match, opening where each list placed it.
+ */
+export function ExploreEvidencePills({
+  evidence,
+  title,
+}: {
+  evidence: ExploreEvidence
+  title: string
+}) {
+  const { tidal, lastfm } = evidence
+  return (
+    <span className="dtl-similar-evidence">
+      <Pills max={2} label={`Evidence for ${title}`}>
+        {tidal && <Pill>{`TIDAL ${formatCount(tidal.position)}`}</Pill>}
+        {lastfm && (
+          <Pill>
+            {`Last.fm ${formatBrowseValue(similarMatchField, lastfm.match)}`}
+          </Pill>
+        )}
+      </Pills>
+      <SourcePopover name={title}>
+        <ExploreEvidenceDetails evidence={evidence} />
+      </SourcePopover>
+    </span>
+  )
+}
+
+/** A read Explore can ask for, with its request's state. */
+export type ExploreRead = {
+  /** The read is running in a request. */
+  requesting: boolean
+  /** The request failed. */
+  requestFailed?: boolean
+  onRequest: () => void
+}
+
+/** Why a source adds nothing to Explore yet, with what can be done. */
+type ExploreGap = {
+  kind: 'unmatched' | 'unread' | 'reading' | 'failed'
+  text: string
+  action: ReactNode
+}
+
+/** A list Explore can use only once it has been read (SIMILAR-10). */
+function exploreGap(
+  name: string,
+  list: Pick<TidalSimilar | LastfmSimilar, 'job' | 'readAt'>,
+  read: ExploreRead,
+  running: ButtonFeedback,
+): ExploreGap | null {
+  if (list.readAt) return null
+  if (read.requesting || isActiveSimilarJob(list.job))
+    return {
+      kind: 'reading',
+      text: `Not read from ${name}`,
+      action: (
+        <Button size="xs" disabled feedback={running}>
+          {`Read from ${name}`}
+        </Button>
+      ),
+    }
+  if (list.job || read.requestFailed)
+    return {
+      kind: 'failed',
+      text: `Could not read from ${name}`,
+      action: (
+        <Button size="xs" onClick={read.onRequest}>
+          <RefreshCw className="ds-i" data-size="sm" aria-hidden />
+          Read again
+        </Button>
+      ),
+    }
+  return {
+    kind: 'unread',
+    text: `Not read from ${name}`,
+    action: (
+      <Button size="xs" onClick={read.onRequest}>
+        {`Read from ${name}`}
+      </Button>
+    ),
+  }
+}
+
+/**
+ * The Explore source of a track's Similar tab (SIMILAR-21): the stored TIDAL
+ * and Last.fm lists as one list, a track both name as one row. Opening it
+ * reads nothing; a list not read offers its own read.
+ */
+export function ExploreSimilarBody({
+  tidal,
+  lastfm,
+  artists = [],
+  readTidal,
+  readLastfm,
+  onShowTidal,
+  choice,
+}: {
+  tidal: TidalSimilar
+  lastfm: LastfmSimilar
+  /** The seed's credited artists, which the Filters drawer can hide. */
+  artists?: readonly string[]
+  readTidal: ExploreRead
+  readLastfm: ExploreRead
+  /** Switches to the TIDAL source, where the track is matched on TIDAL. */
+  onShowTidal: () => void
+  choice: ReactNode
+}) {
+  const tidalItems = tidal.readAt ? tidal.items : null
+  const lastfmItems = lastfm.readAt ? lastfm.items : null
+  const entries = useMemo(
+    () => exploreSimilarEntries(tidalItems ?? [], lastfmItems ?? []),
+    [tidalItems, lastfmItems],
+  )
+  const evidence = useMemo(() => exploreEvidenceByKey(entries), [entries])
+  const tidalGap: ExploreGap | null = tidal.matched
+    ? exploreGap(
+        'TIDAL',
+        tidal,
+        readTidal,
+        tidal.job?.status === 'queued'
+          ? { phase: 'queued', label: 'TIDAL read queued' }
+          : { phase: 'running', label: 'Reading from TIDAL and Sonovault…' },
+      )
+    : {
+        kind: 'unmatched',
+        text: 'Not matched on TIDAL',
+        action: (
+          <Button size="xs" onClick={onShowTidal}>
+            Show TIDAL
+          </Button>
+        ),
+      }
+  const lastfmGap = exploreGap('Last.fm', lastfm, readLastfm, {
+    phase: 'running',
+    label: 'Reading from Last.fm…',
+  })
+  const gaps = [tidalGap, lastfmGap].filter((gap) => gap !== null)
+  const notices = gaps.map((gap) => (
+    <Notice key={gap.text} action={gap.action}>
+      {gap.text}
+    </Notice>
+  ))
+  if (!entries.length) {
+    // Neither list read, and nothing failed or needs a match first.
+    if (
+      tidalGap &&
+      lastfmGap &&
+      gaps.every((gap) => gap.kind === 'unread' || gap.kind === 'reading')
+    )
+      return (
+        <SourceLine choice={choice}>
+          <State
+            size="sm"
+            title="Not read from TIDAL or Last.fm"
+            action={
+              <span className="ds-actions">
+                {tidalGap.action}
+                {lastfmGap.action}
+              </span>
+            }
+          />
+        </SourceLine>
+      )
+    return (
+      <SourceLine choice={choice}>
+        {notices}
+        {gaps.length < 2 && (
+          <State
+            size="sm"
+            title={`No similar tracks from ${
+              tidalGap ? 'Last.fm' : lastfmGap ? 'TIDAL' : 'TIDAL or Last.fm'
+            }`}
+          />
+        )}
+      </SourceLine>
+    )
+  }
+  const count = entries.length
+  return (
+    <div>
+      {notices}
+      <SimilarTrackBrowser
+        source="explore"
+        items={entries.map((entry) => entry.item)}
+        explore={{ evidence, artists }}
+        readAt={exploreReadAt(
+          tidalItems ? tidal.readAt : null,
+          lastfmItems ? lastfm.readAt : null,
+        )}
+        seedId={tidal.itemId}
+        count={(visible) => (
+          <>
+            {visible < count && `${formatCount(visible)} of `}
+            {`${formatCount(count)} from Explore`}
+          </>
+        )}
+        end={choice}
+      >
         {(options) => {
           const { item } = options.row
-          const lastfm = isLastfmSimilarItem(item) ? item : null
+          if (isLastfmSimilarItem(item))
+            return (
+              <LastfmSimilarTrack
+                key={similarItemKey(item)}
+                options={options}
+                similar={lastfm}
+              />
+            )
+          if ('playlistEntryKey' in item) return null
           return (
-            <SimilarTrack
-              key={similarItemKey(item)}
-              {...options}
-              seedId={similar.itemId}
-              detailId={options.row.detailId}
-              // Last.fm suggestions offer no Add to Library (SIMILAR-08).
-              inLibrary={Boolean(options.row.track.inLibrary)}
-              evidence={
-                lastfm
-                  ? [...evidence, ...lastfmSpotifyEvidence(lastfm, similar)]
-                  : evidence
-              }
-              {...(lastfm
-                ? {
-                    spotifySearch: {
-                      seedId: similar.itemId,
-                      lastfmPath: lastfm.lastfmPath,
-                      title: lastfm.title,
-                      artists: lastfm.artists,
-                      durationSec: lastfm.durationSec,
-                    },
-                  }
-                : {})}
+            <SimilarRow
+              key={item.tidalId}
+              kind="track"
+              itemId={tidal.itemId}
+              item={item}
+              options={options}
             />
           )
         }}
@@ -2245,10 +2544,12 @@ export function defaultSimilarSource(
     : 'lastfm'
 }
 
-const SIMILAR_SOURCES: readonly { value: SimilarProvider; label: string }[] = [
-  { value: 'tidal', label: 'TIDAL' },
-  { value: 'lastfm', label: 'Last.fm' },
-]
+const SIMILAR_SOURCES: readonly { value: TrackSimilarSource; label: string }[] =
+  [
+    { value: 'tidal', label: 'TIDAL' },
+    { value: 'lastfm', label: 'Last.fm' },
+    { value: 'explore', label: 'Explore' },
+  ]
 
 /**
  * TIDAL's similar items, played through Spotify. A matched album that was
@@ -2435,32 +2736,119 @@ function ListSimilarItems({ id, choice }: { id: string; choice: ReactNode }) {
 }
 
 /**
- * A track's Similar tab: TIDAL's or Last.fm's similar tracks, chosen in the
- * line above the list and kept in the URL. Each source keeps its own
- * search, filters, sort and layout.
+ * Explore (SIMILAR-21): the stored TIDAL and Last.fm lists as one. Loading
+ * them makes no provider request; each list not read is read only when the
+ * owner asks (SIMILAR-10).
  */
-function TrackSimilarItems({ id }: { id: string }) {
+function ExploreSimilarItems({
+  id,
+  artists,
+  choice,
+  onShowTidal,
+}: {
+  id: string
+  artists?: readonly string[]
+  choice: ReactNode
+  onShowTidal: () => void
+}) {
+  const readTidal = useRefreshTidalSimilar('track', id)
+  const readLastfm = useRefreshLastfmSimilar(id)
+  const tidal = useTidalSimilar('track', id, readTidal.isPending)
+  const lastfm = useLastfmSimilar(id)
+  if (!tidal.data || !lastfm.data)
+    return (
+      <SourceLine choice={choice}>
+        {tidal.isError || lastfm.isError ? (
+          <SimilarLoadFailed
+            noun="tracks"
+            retry={() =>
+              Promise.all([
+                tidal.isError ? tidal.refetch() : null,
+                lastfm.isError ? lastfm.refetch() : null,
+              ])
+            }
+          />
+        ) : (
+          <SimilarLoading />
+        )}
+      </SourceLine>
+    )
+  return (
+    <>
+      <ExploreSimilarBody
+        tidal={tidal.data}
+        lastfm={lastfm.data}
+        artists={artists}
+        readTidal={{
+          requesting: readTidal.isPending,
+          requestFailed: readTidal.isError,
+          onRequest: () => readTidal.mutate(),
+        }}
+        readLastfm={{
+          requesting: readLastfm.isPending,
+          requestFailed: readLastfm.isError,
+          onRequest: () => readLastfm.mutate(),
+        }}
+        onShowTidal={onShowTidal}
+        choice={choice}
+      />
+      {readTidal.isError && (
+        <Notice tone="danger">
+          {errorMessage(readTidal.error, 'Could not reach TIDAL.')}
+        </Notice>
+      )}
+      {readLastfm.isError && (
+        <Notice tone="danger">
+          {errorMessage(readLastfm.error, 'Could not reach Last.fm.')}
+        </Notice>
+      )}
+    </>
+  )
+}
+
+/**
+ * A track's Similar tab: TIDAL's or Last.fm's similar tracks, or both as
+ * Explore, chosen in the line above the list and kept in the URL. Each
+ * source keeps its own search, filters, sort and layout.
+ */
+function TrackSimilarItems({
+  id,
+  artists,
+}: {
+  id: string
+  artists?: readonly string[]
+}) {
   const view = useDetailView()
   const tidal = useTidalSimilar('track', id)
-  const requested = SimilarProviderSchema.safeParse(
+  const requested = TrackSimilarSourceSchema.safeParse(
     view.params.get(SIMILAR_SOURCE_PARAM),
   ).data
   if (!requested && !tidal.data && !tidal.isError) return <SimilarLoading />
   const source = requested ?? defaultSimilarSource(tidal.data)
+  function choose(next: TrackSimilarSource) {
+    if (next === source) return
+    const params = new URLSearchParams(view.params)
+    for (const key of browseStateKeys) params.delete(key)
+    params.set(SIMILAR_SOURCE_PARAM, next)
+    view.replace(params)
+  }
   const choice = (
     <Segmented
       label="Similar tracks from"
       value={source}
       options={SIMILAR_SOURCES}
-      onChange={(next) => {
-        if (next === source) return
-        const params = new URLSearchParams(view.params)
-        for (const key of browseStateKeys) params.delete(key)
-        params.set(SIMILAR_SOURCE_PARAM, next)
-        view.replace(params)
-      }}
+      onChange={choose}
     />
   )
+  if (source === 'explore')
+    return (
+      <ExploreSimilarItems
+        id={id}
+        artists={artists}
+        choice={choice}
+        onShowTidal={() => choose('tidal')}
+      />
+    )
   return source === 'lastfm' ? (
     <LastfmSimilarItems id={id} choice={choice} />
   ) : (
@@ -2521,17 +2909,20 @@ function AlbumSimilarItems({ id }: { id: string }) {
 
 /**
  * The Similar tab of an album or track. An album chooses between TIDAL and
- * its lists; a track between TIDAL and Last.fm.
+ * its lists; a track between TIDAL, Last.fm and Explore.
  */
 export function SimilarItems({
   kind,
   id,
+  artists,
 }: {
   kind: TidalSimilarKind
   id: string
+  /** A track's credited artists, which Explore can hide. */
+  artists?: readonly string[]
 }) {
   return kind === 'track' ? (
-    <TrackSimilarItems id={id} />
+    <TrackSimilarItems id={id} artists={artists} />
   ) : (
     <AlbumSimilarItems id={id} />
   )

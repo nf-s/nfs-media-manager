@@ -10,7 +10,6 @@ import {
   TidalSimilarItemSchema,
   TidalSimilarSchema,
   type LastfmSimilar,
-  type SimilarProvider,
   type TidalSimilar,
   type TidalSimilarUnmatched,
 } from '@repo/schemas/tidal'
@@ -28,6 +27,7 @@ import { type BrowseView } from '@/utils/media-grid'
 import { idlePlaybackState } from '@/utils/playback-engine'
 import { createSimilarTracksPlaybackSource } from '@/utils/playback-source'
 import { similarBrowseRows } from '@/utils/similar-track-browse'
+import { type TrackSimilarSource } from '@/utils/similar-explore'
 import {
   defaultTrackColumns,
   orderedTrackBrowseFields,
@@ -224,7 +224,7 @@ function render(element: React.ReactNode, client = new QueryClient()) {
 }
 
 /** Renders inside a track's drawer whose view names the Similar source. */
-function inSimilarSource(source: SimilarProvider, element: React.ReactNode) {
+function inSimilarSource(source: TrackSimilarSource, element: React.ReactNode) {
   const active: DetailEntry = {
     kind: 'track',
     id: 'example-track',
@@ -934,7 +934,7 @@ const unmatchedTidal = similar({
 function trackTab(
   tidal: TidalSimilar,
   lastfm: LastfmSimilar,
-  source?: SimilarProvider,
+  source?: TrackSimilarSource,
   playback?: React.ContextType<typeof PlaybackViewContext>,
 ) {
   const client = new QueryClient()
@@ -1468,4 +1468,188 @@ test('an album outside the library says so and offers Add to Library in More', (
   )
   assert.match(table, />3 shared lists</)
   assert.match(table, />On Spotify</)
+})
+
+const tidalTrackList = (values: Partial<TidalSimilar> = {}) =>
+  similar({
+    kind: 'track',
+    itemId: 'example-track',
+    items: [
+      suggestion('100021', 'none', 'TIDAL only song'),
+      suggestion('100022', 'none', 'Other song'),
+    ],
+    ...values,
+  })
+const neverReadTidal = tidalTrackList({ job: null, readAt: null, items: [] })
+const neverReadLastfm = lastfmSimilar({
+  job: null,
+  readAt: null,
+  response: null,
+  items: [],
+})
+const noRead = {
+  requesting: false,
+  onRequest: () => assert.fail('Rendering must not read'),
+}
+
+test('Explore is chosen from the URL and lists both stored lists as one', () => {
+  const html = trackTab(tidalTrackList(), lastfmSimilar(), 'explore')
+  assert.match(html, /aria-pressed="true">Explore</)
+  // "Other song" is on both lists: one row, first.
+  assert.match(html, /3 from Explore/)
+  assert.equal(html.match(/aria-label="Evidence for Other song"/g)?.length, 1)
+  assert.ok(html.indexOf('Other song') < html.indexOf('TIDAL only song'))
+  assert.ok(html.indexOf('TIDAL only song') < html.indexOf('Mapped song'))
+  assert.match(html, />Evidence</)
+  assert.match(html, />Links</)
+  assert.match(html, /aria-label="Evidence for Other song"/)
+  assert.match(html, />TIDAL 2</)
+  assert.match(html, />Last\.fm 42\.5%</)
+  assert.match(html, />Last\.fm 90\.0%</)
+  assert.match(html, /aria-label="Sources for Other song"/)
+  assert.doesNotMatch(html, /Not read from|Read from/)
+})
+
+test('Explore never reads by itself and offers each read not made', () => {
+  const html = trackTab(neverReadTidal, neverReadLastfm, 'explore')
+  assert.match(html, /Not read from TIDAL or Last\.fm/)
+  assert.match(html, />Read from TIDAL</)
+  assert.match(html, />Read from Last\.fm</)
+  assert.doesNotMatch(html, /Reading from|ds-skel/)
+  // A track not matched on TIDAL is matched in the TIDAL source.
+  const unmatched = trackTab(unmatchedTidal, neverReadLastfm, 'explore')
+  assert.match(unmatched, /Not matched on TIDAL/)
+  assert.match(unmatched, />Show TIDAL</)
+  assert.match(unmatched, /Not read from Last\.fm/)
+  assert.match(unmatched, />Read from Last\.fm</)
+  assert.doesNotMatch(unmatched, />Read from TIDAL</)
+})
+
+test('Explore lists the one list read and offers the other source’s read', () => {
+  const html = trackTab(tidalTrackList(), neverReadLastfm, 'explore')
+  assert.match(html, /2 from Explore/)
+  assert.match(html, />TIDAL only song</)
+  assert.match(html, /Not read from Last\.fm/)
+  assert.match(html, />Read from Last\.fm</)
+  assert.doesNotMatch(html, /Last\.fm \d/)
+  const lastfmOnly = trackTab(neverReadTidal, lastfmSimilar(), 'explore')
+  assert.match(lastfmOnly, /2 from Explore/)
+  assert.match(lastfmOnly, /Not read from TIDAL/)
+  assert.match(lastfmOnly, />Read from TIDAL</)
+})
+
+test('Explore shows a running read and a failed one', () => {
+  const html = render(
+    <components.ExploreSimilarBody
+      tidal={tidalTrackList({ job: job('failed'), readAt: null, items: [] })}
+      lastfm={neverReadLastfm}
+      readTidal={noRead}
+      readLastfm={{ ...noRead, requesting: true }}
+      onShowTidal={() => assert.fail('Rendering must not switch')}
+      choice={null}
+    />,
+  )
+  assert.match(html, /Could not read from TIDAL/)
+  assert.match(html, />Read again</)
+  assert.match(
+    html,
+    /data-feedback="running" disabled=""[^>]*aria-label="Reading from Last\.fm…"/,
+  )
+  assert.doesNotMatch(html, /No similar tracks/)
+  const empty = render(
+    <components.ExploreSimilarBody
+      tidal={tidalTrackList({ items: [] })}
+      lastfm={lastfmSimilar({ items: [] })}
+      readTidal={noRead}
+      readLastfm={noRead}
+      onShowTidal={() => assert.fail('Rendering must not switch')}
+      choice={null}
+    />,
+  )
+  assert.match(empty, /No similar tracks from TIDAL or Last\.fm/)
+  // Only TIDAL was read: the empty state names TIDAL alone.
+  const tidalOnly = render(
+    <components.ExploreSimilarBody
+      tidal={tidalTrackList({ items: [] })}
+      lastfm={neverReadLastfm}
+      readTidal={noRead}
+      readLastfm={noRead}
+      onShowTidal={() => assert.fail('Rendering must not switch')}
+      choice={null}
+    />,
+  )
+  assert.match(tidalOnly, /Not read from Last\.fm/)
+  assert.match(tidalOnly, /No similar tracks from TIDAL</)
+  assert.doesNotMatch(tidalOnly, /No similar tracks from TIDAL or Last\.fm/)
+})
+
+test('an Explore track’s evidence names each list’s position and match', () => {
+  const evidence = {
+    tidal: { position: 39, of: 100 },
+    lastfm: { position: 2, of: 244, match: 0.975 },
+    sources: 2,
+    links: 2,
+  }
+  const details = render(
+    <components.ExploreEvidenceDetails evidence={evidence} />,
+  )
+  assert.match(details, /<dt>TIDAL list<\/dt><dd>Position 39 of 100<\/dd>/)
+  assert.match(
+    details,
+    /<dt>Last\.fm list<\/dt><dd>Match 97\.5%, position 2 of 244<\/dd>/,
+  )
+  assert.match(details, /<dt>Sources<\/dt><dd>2<\/dd>/)
+  assert.match(details, /<dt>Links<\/dt><dd>2<\/dd>/)
+  const tidalOnly = render(
+    <components.ExploreEvidenceDetails
+      evidence={{ ...evidence, lastfm: null, sources: 1, links: 1 }}
+    />,
+  )
+  assert.doesNotMatch(tidalOnly, /Last\.fm list/)
+  const pills = render(
+    <components.ExploreEvidencePills evidence={evidence} title="Do it" />,
+  )
+  assert.match(pills, /class="dtl-similar-evidence"/)
+  assert.match(pills, />TIDAL 39</)
+  assert.match(pills, />Last\.fm 97\.5%</)
+  assert.match(pills, /aria-label="Sources for Do it"/)
+})
+
+test('Explore rows show their evidence pills in List and Grid', () => {
+  const item = suggestion('100031', 'none', 'Listed song')
+  const [row] = similarBrowseRows([item])
+  assert.ok(row)
+  for (const view of ['list', 'grid'] as const) {
+    const html = render(
+      <components.SimilarRow
+        kind="track"
+        itemId="example-track"
+        item={item}
+        options={{
+          row: {
+            ...row,
+            explore: {
+              tidal: { position: 4, of: 10 },
+              lastfm: null,
+              sources: 1,
+              links: 1,
+            },
+          },
+          view,
+          compact: false,
+          columns: [],
+          select: null,
+          index: 0,
+          selected: false,
+          sortedValue: null,
+          onFilter: () => assert.fail('Rendering must not filter'),
+          filterHref: () => '/tracks',
+          createPlaybackSource: (selected) =>
+            createSimilarTracksPlaybackSource('example-track', [selected], 0),
+        }}
+      />,
+    )
+    assert.match(html, /aria-label="Evidence for Listed song"/)
+    assert.match(html, />TIDAL 4</)
+  }
 })

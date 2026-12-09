@@ -395,3 +395,17 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+
+/* An Explore track's evidence pills and the button that opens them; inline,
+   so a number column's end alignment applies. */
+.dtl-similar-evidence {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ds-2);
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.dtl-similar-evidence > .ds-btn {
+  flex: none;
+}

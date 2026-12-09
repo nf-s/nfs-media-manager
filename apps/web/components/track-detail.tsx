@@ -980,7 +980,12 @@ function TrackDetailContent({
           <PublicPlaylistAppearances trackId={item.id} />
         </TabsContent>
         <TabsContent value="similar">
-          <SimilarItems key={item.id} kind="track" id={item.id} />
+          <SimilarItems
+            key={item.id}
+            kind="track"
+            id={item.id}
+            artists={item.artists}
+          />
         </TabsContent>
         <TabsContent value="sources">
           <TrackRecordParts

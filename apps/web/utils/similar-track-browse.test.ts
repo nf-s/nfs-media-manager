@@ -6,6 +6,7 @@ import {
   LastfmSimilarItemSchema,
   SimilarMatchReviewSchema,
   TidalSimilarItemSchema,
+  similarItemKey,
 } from '@repo/schemas/tidal'
 import {
   filterSimilarBrowseRows,
@@ -14,12 +15,15 @@ import {
   similarBrowseFacets,
   similarBrowseListeningCounts,
   similarBrowseRows,
+  similarEvidenceField,
+  similarLinksField,
   similarMatchField,
   similarMatchOriginView,
   similarPlaybackTrack,
   similarBrowseRow,
   type PublicPlaylistBrowseItem,
 } from './similar-track-browse'
+import { exploreEvidenceByKey, exploreSimilarEntries } from './similar-explore'
 
 const providerOnly = TidalSimilarItemSchema.parse({
   tidalId: '188',
@@ -616,6 +620,74 @@ test('a track carries its exact Similar provider and recommendation key through 
     readSimilarMatchOrigin(
       new URLSearchParams({ similarMatchSeed: 'seed-track' }),
     ),
+    undefined,
+  )
+})
+
+test('Explore rows filter by the sources that name them and sort by Evidence and Links', () => {
+  const tidalOnly = TidalSimilarItemSchema.parse({
+    ...providerOnly,
+    tidalId: '190',
+    title: 'Harbour',
+    version: null,
+    url: 'https://tidal.com/browse/track/190',
+  })
+  const shared = TidalSimilarItemSchema.parse({
+    ...providerOnly,
+    tidalId: '191',
+    title: 'Kiln',
+    version: null,
+    url: 'https://tidal.com/browse/track/191',
+  })
+  const guest = LastfmSimilarItemSchema.parse({
+    ...lastfm('guest artist/moss', 'Moss', 0.3),
+    artists: ['Guest artist'],
+  })
+  const entries = exploreSimilarEntries(
+    [tidalOnly, shared],
+    [lastfm('synthetic duo/kiln', 'Kiln', 0.8), guest],
+  )
+  const evidence = exploreEvidenceByKey(entries)
+  const exploreRows = similarBrowseRows(entries.map(({ item }) => item)).map(
+    (row) => {
+      const placed = evidence.get(similarItemKey(row.item))
+      return placed ? { ...row, explore: placed } : row
+    },
+  )
+  const order = (params: Record<string, string>) =>
+    filterSimilarBrowseRows(exploreRows, new URLSearchParams(params)).map(
+      ({ track }) => track.title,
+    )
+  assert.deepEqual(order({}), ['Kiln', 'Harbour', 'Moss'])
+  assert.deepEqual(order({ similarSources: 'tidal' }), ['Kiln', 'Harbour'])
+  assert.deepEqual(order({ similarSources: 'lastfm' }), ['Kiln', 'Moss'])
+  assert.deepEqual(order({ multipleSources: 'true' }), ['Kiln'])
+  assert.deepEqual(
+    order({ similarSources: 'lastfm', multipleSources: 'true' }),
+    ['Kiln'],
+  )
+  const [kiln] = exploreRows
+  assert.ok(kiln)
+  const values = getSimilarBrowseValues(kiln)
+  assert.equal(values[similarEvidenceField.key], 2)
+  assert.equal(values[similarLinksField.key], 2)
+  assert.deepEqual(
+    order({ sortBy: similarEvidenceField.key, direction: 'asc' }).at(-1),
+    'Kiln',
+  )
+  assert.deepEqual(order({ sortBy: similarLinksField.key }).at(0), 'Kiln')
+  // Hiding the seed's artist is an Exclude filter on Artist.
+  assert.deepEqual(
+    order({
+      filters: JSON.stringify([
+        { field: 'artist', value: 'Synthetic duo', mode: 'exclude' },
+      ]),
+    }),
+    ['Moss'],
+  )
+  // Rows of the other sources have no Evidence or Links value.
+  assert.equal(
+    rows[0] && getSimilarBrowseValues(rows[0])[similarEvidenceField.key],
     undefined,
   )
 })
