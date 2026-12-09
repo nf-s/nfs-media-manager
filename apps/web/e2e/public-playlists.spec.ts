@@ -1213,7 +1213,7 @@ test('reads the saved public playlist and its response from the preview catalogu
     name: 'Public playlist details',
   })
   const table = inspector.getByRole('table', { name: 'Tracks', exact: true })
-  await expect(table.locator('tbody tr')).toHaveCount(4)
+  await expect(table.locator('tbody tr')).toHaveCount(5)
   await expect(table.getByText('Unidentified recording')).toBeVisible()
   await expect(
     table.getByRole('link', { name: /^Harbour Signal/ }),
@@ -1260,7 +1260,7 @@ test('reads the saved public playlist and its response from the preview catalogu
   await expect(job.locator('pre')).toContainText('Unidentified recording')
   await job.getByRole('button', { name: 'Back', exact: true }).click()
   await inspector.getByRole('tab', { name: 'Overview' }).click()
-  await expect(table.locator('tbody tr')).toHaveCount(4)
+  await expect(table.locator('tbody tr')).toHaveCount(5)
   await page.goto(canonical.pathname.replace('/public/', '/'))
   await expect(
     page.getByRole('heading', { name: 'Night Transit', exact: true }),
