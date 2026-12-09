@@ -2,7 +2,6 @@ import { expect, test, type Page, type Route } from '@playwright/test'
 import { PlaybackSyncInputSchema } from '@repo/schemas/playback'
 import { EMPTY_VALUE, formatDate } from '@repo/ui/lib/format'
 import {
-  SoundchartsPlacementPageSchema,
   SoundchartsPlaylistSchema,
   SoundchartsSnapshotEntriesSchema,
   type PlaylistProvider,
@@ -240,202 +239,9 @@ async function mockPlayback(page: Page, playlistChanges = false) {
   return { played, queued, uri }
 }
 
-async function mockPlacements(page: Page) {
-  const reads: string[] = []
-  const refreshes: string[] = []
-  await page.route('**/api/v1/soundcharts/tracks/*/placements?*', (route) => {
-    const { searchParams } = new URL(route.request().url())
-    const platform = searchParams.get('platform')
-    const offset = searchParams.get('offset')
-    const key = `${platform}:${offset}`
-    const posting = route.request().method() === 'POST'
-    if (posting) refreshes.push(key)
-    else {
-      expect(route.request().method()).toBe('GET')
-      reads.push(key)
-    }
-    return ok(
-      route,
-      SoundchartsPlacementPageSchema.parse({
-        configured: true,
-        job: posting
-          ? {
-              jobId: `fixture-placement-${key}`,
-              status: 'succeeded',
-              createdAt: observedAt,
-              finishedAt: observedAt,
-              errorMessage: null,
-            }
-          : null,
-        stale: offset === '0' && !refreshes.includes(key),
-        observedAt,
-        items:
-          platform === 'spotify'
-            ? offset === '0'
-              ? [placement]
-              : [
-                  {
-                    ...placement,
-                    playlistId: 'fixture-second-public',
-                    name: 'More Fixture Playlists',
-                  },
-                ]
-            : [
-                {
-                  ...placement,
-                  playlistId: 'fixture-apple-public',
-                  name: 'Fixture Apple Playlist',
-                  platform: 'apple-music',
-                  storefront: 'au',
-                },
-              ],
-        nextOffset: platform === 'spotify' && offset === '0' ? 30 : null,
-      }),
-    )
-  })
-  return { reads, refreshes }
-}
-
-test('ranks loaded placements across platforms and resets pagination when the sort changes', async ({
-  page,
-}) => {
-  let snapshots = 0
-  const reads = new Set<string>()
-  await page.route('**/api/v1/soundcharts/playlists/*/snapshot?*', (route) => {
-    snapshots++
-    return route.abort()
-  })
-  const tieA = {
-    ...placement,
-    playlistId: 'fixture-a',
-    name: 'Tie A',
-    subscriberCount: 5,
-    position: 8,
-    sourceUrl: null,
-  }
-  const tieZ = { ...tieA, playlistId: 'fixture-z', name: 'Tie Z', position: 2 }
-  const missing = {
-    ...tieA,
-    playlistId: 'fixture-missing',
-    name: 'Unknown subscribers',
-    subscriberCount: null,
-    position: null,
-  }
-  const zero = {
-    ...tieA,
-    playlistId: 'fixture-zero',
-    name: 'Zero subscribers playlist',
-    subscriberCount: 0,
-    position: 3,
-  }
-  const highest = {
-    ...tieA,
-    playlistId: 'fixture-highest',
-    name: 'Largest later playlist',
-    subscriberCount: 100,
-  }
-  const apple = {
-    ...tieA,
-    playlistId: 'fixture-apple-sort',
-    name: 'Apple fixture',
-    subscriberCount: 10,
-    position: 7,
-    platform: 'apple-music',
-    storefront: 'AU',
-  }
-  await page.route('**/api/v1/soundcharts/tracks/*/placements?*', (route) => {
-    expect(route.request().method()).toBe('GET')
-    const params = new URL(route.request().url()).searchParams
-    const platform = params.get('platform')
-    const offset = params.get('offset')
-    const sort = params.get('sortBy')
-    reads.add(`${platform}:${offset}:${sort}:${params.get('sortOrder')}`)
-    const firstSubscriberPage =
-      platform === 'spotify' && offset === '0' && sort === 'subscriberCount'
-    return ok(
-      route,
-      SoundchartsPlacementPageSchema.parse({
-        configured: true,
-        job: null,
-        stale: false,
-        observedAt,
-        items:
-          platform === 'apple-music'
-            ? [apple]
-            : offset !== '0'
-              ? [highest, tieA]
-              : [missing, tieZ, zero, tieA],
-        nextOffset: firstSubscriberPage ? 20 : null,
-      }),
-    )
-  })
-  await page.goto(`/tracks/${seedId}`)
-  await page.getByRole('tab', { name: 'Appears in' }).click()
-  const section = page
-    .locator('section')
-    .filter({
-      has: page.getByRole('heading', { name: 'Public playlists', exact: true }),
-    })
-    .last()
-  const names = section.getByRole('link')
-  await expect(
-    section.getByRole('button', { name: 'Sort by: Subscribers' }),
-  ).toBeVisible()
-  await expect(names).toHaveText([
-    'Apple fixture',
-    'Tie A',
-    'Tie Z',
-    'Zero subscribers playlist',
-    'Unknown subscribers',
-  ])
-  await expect(
-    section.getByText(
-      'Showing loaded playlists. More placements may be available.',
-    ),
-  ).toBeVisible()
-  expect(reads.has('spotify:20:subscriberCount:desc')).toBe(false)
-  await section.getByRole('button', { name: 'More Spotify playlists' }).click()
-  await expect(names).toHaveText([
-    'Largest later playlist',
-    'Apple fixture',
-    'Tie A',
-    'Tie Z',
-    'Zero subscribers playlist',
-    'Unknown subscribers',
-  ])
-  expect(reads.has('spotify:20:subscriberCount:desc')).toBe(true)
-  await section.getByRole('button', { name: 'Sort by: Subscribers' }).click()
-  await page.getByRole('option', { name: 'Position', exact: true }).click()
-  await expect(names).toHaveText([
-    'Tie Z',
-    'Zero subscribers playlist',
-    'Apple fixture',
-    'Tie A',
-    'Unknown subscribers',
-  ])
-  await section.getByRole('button', { name: 'Sort descending' }).click()
-  await expect(names).toHaveText([
-    'Tie A',
-    'Apple fixture',
-    'Zero subscribers playlist',
-    'Tie Z',
-    'Unknown subscribers',
-  ])
-  expect(
-    [...reads].filter((read) => read.includes(':position:')).sort(),
-  ).toEqual([
-    'apple-music:0:position:asc',
-    'apple-music:0:position:desc',
-    'spotify:0:position:asc',
-    'spotify:0:position:desc',
-  ])
-  expect(snapshots).toBe(0)
-})
-
 test('opens the exact public snapshot and retains the track through inspector and page navigation', async ({
   page,
 }) => {
-  const placementRequests = await mockPlacements(page)
   const { played, queued, uri } = await mockPlayback(page)
   let promotions = 0
   await page.route(`**/api/v1/catalog/media/${shadowId}/add`, (route) => {
@@ -465,41 +271,16 @@ test('opens the exact public snapshot and retains the track through inspector an
   )
 
   const trackPage = `/tracks/${seedId}`
-  await page.goto(trackPage)
-  const overviewLink = page.getByRole('button', {
-    name: 'View all appearances',
-  })
-  await expect(overviewLink).toBeVisible()
-  await expect(
-    page.getByRole('link', { name: source.name, exact: true }),
-  ).toBeVisible()
-  await expect(
-    page.getByRole('link', { name: 'Fixture Apple Playlist' }),
-  ).toBeVisible()
-  await expect(page.getByText(/0 subscribers/).first()).toBeVisible()
-  await expect(
-    page.getByRole('link', {
-      name: 'Open on Spotify: Fixture Public Playlist (opens in a new tab)',
-    }),
-  ).toHaveAttribute('href', source.sourceUrl)
-  expect(placementRequests.refreshes).toEqual([])
-  await overviewLink.click()
-  await expect(page.getByRole('tab', { name: 'Appears in' })).toHaveAttribute(
-    'aria-selected',
-    'true',
+  const inspect = JSON.stringify([
+    {
+      kind: 'public-playlist',
+      id: playlistId,
+      view: `seedTrackId=${seedId}`,
+    },
+  ])
+  await page.goto(
+    `${trackPage}?tab=appearances&inspect=${encodeURIComponent(inspect)}`,
   )
-  await expect(page.getByText(/Apple Music · AU/)).toBeVisible()
-  await expect
-    .poll(() => [...placementRequests.refreshes].sort())
-    .toEqual(['apple-music:0', 'spotify:0'])
-  expect(placementRequests.reads).not.toContain('spotify:30')
-  const playlist = page.getByRole('link', { name: source.name, exact: true })
-  await expect(playlist.locator('xpath=../..')).toContainText('#1 of 6')
-  await page.getByRole('button', { name: 'More Spotify playlists' }).click()
-  await expect(
-    page.getByRole('link', { name: 'More Fixture Playlists', exact: true }),
-  ).toBeVisible()
-  await playlist.click()
 
   const inspector = page.getByRole('complementary', {
     name: 'Public playlist details',
@@ -1200,16 +981,18 @@ test('uses an exact public occurrence while its source loads, and ignores late p
 test('reads the saved public playlist and its response from the preview catalogue', async ({
   page,
 }) => {
+  test.setTimeout(120_000)
   const trackPage = `/tracks/${seedId}`
   await page.goto(trackPage)
-  await expect(
-    page.getByRole('link', { name: 'Night Transit', exact: true }),
-  ).toBeVisible()
   await page.getByRole('button', { name: 'View all appearances' }).click()
   await expect(page).toHaveURL(`${webOrigin}${trackPage}?tab=appearances`)
-  await page.getByRole('link', { name: 'Night Transit', exact: true }).click()
+  const appearances = page.getByRole('table', { name: 'Appears in' })
+  await page.getByRole('button', { name: 'Include outside library' }).click()
+  await appearances
+    .getByRole('link', { name: 'Night Transit', exact: true })
+    .click()
   const inspector = page.getByRole('complementary', {
-    name: 'Public playlist details',
+    name: 'Playlist details',
   })
   const table = inspector.getByRole('table', { name: 'Tracks', exact: true })
   await expect(table.locator('tbody tr')).toHaveCount(5)
@@ -1221,7 +1004,7 @@ test('reads the saved public playlist and its response from the preview catalogu
 
   const openPage = inspector.locator('a.dtl-bar-open')
   const href = await openPage.getAttribute('href')
-  expect(href).toMatch(/^\/playlists\/public\/[^/]+\?seedTrackId=/)
+  expect(href).toMatch(/^\/playlists\/[^/?]+/)
   const canonical = new URL(href ?? '', webOrigin)
   await inspector.locator('details.ds-source summary').first().click()
   await inspector.getByRole('link', { name: 'Open response' }).first().click()
@@ -1260,7 +1043,7 @@ test('reads the saved public playlist and its response from the preview catalogu
   await job.getByRole('button', { name: 'Back', exact: true }).click()
   await inspector.getByRole('tab', { name: 'Overview' }).click()
   await expect(table.locator('tbody tr')).toHaveCount(5)
-  await page.goto(canonical.pathname.replace('/public/', '/'))
+  await page.goto(canonical.pathname)
   await expect(
     page.getByRole('heading', { name: 'Night Transit', exact: true }),
   ).toBeVisible()

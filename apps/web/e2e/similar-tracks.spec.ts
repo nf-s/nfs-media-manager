@@ -766,7 +766,7 @@ test('Sources keeps the selected TIDAL edition and links the recommendation evid
   ).toHaveAttribute('href', /example-seed/)
 })
 
-test('track appearances link back to the album and the originating Similar list', async ({
+test('a track opened from Similar lists its album in Overview', async ({
   page,
 }) => {
   await openTrackSimilar(page)
@@ -774,24 +774,15 @@ test('track appearances link back to the album and the originating Similar list'
   await panel
     .getByRole('link', { name: 'Tidal Basin Edit', exact: true })
     .click()
-  const appearances = page.locator('section.ds-section').filter({
-    has: page.getByRole('heading', { name: 'Appears in', exact: true }),
+  const albums = page.locator('section.ds-section').filter({
+    has: page.getByRole('heading', { name: 'Albums', exact: true }),
   })
   await expect(
-    appearances.getByRole('link', { name: 'Harbour Current' }),
+    albums.getByRole('link', { name: 'Harbour Current' }),
   ).toHaveCount(1)
-  const seed = appearances.getByRole('link', {
-    name: 'Hidden Letter',
-    exact: true,
-  })
-  await expect(seed).toHaveCount(1)
-  await seed.click()
   await expect(
-    page.getByRole('tab', { name: 'Similar', exact: true }),
-  ).toHaveAttribute('aria-selected', 'true')
-  await expect(
-    panel.getByRole('link', { name: 'Tidal Basin Edit', exact: true }),
-  ).toBeVisible()
+    albums.getByRole('link', { name: 'Hidden Letter', exact: true }),
+  ).toHaveCount(0)
 })
 
 test('Similar picks up a newly available ISRC and TIDAL match when reopened', async ({
