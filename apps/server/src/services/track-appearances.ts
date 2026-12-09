@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
 import {
   TrackAppearancesSchema,
   type TrackAppearances,
@@ -6,6 +6,42 @@ import {
 import { db } from '@/lib/db'
 import { ServerError } from '@/lib/error'
 import { spotifyAlbumReleaseIds } from './album-library-tracks'
+
+/**
+ * The imported playlists holding one of `tracks` (a relation of
+ * `media_item_id`), as `id` and `title`. A playlist with a complete stored
+ * Spotify copy holds the tracks of that copy's version; one without holds
+ * its `playlist_item` rows.
+ */
+export function importedPlaylistsOfTracks(tracks: SQL) {
+  return sql`
+    with playlist_addresses as (
+      select media_item_id as id from ${tracks}
+      union all
+      select a.alias_id from catalog_media_alias a
+      join ${tracks} t on t.media_item_id = a.media_item_id
+    ), playlist_candidates as (
+      select p.playlist_id as id, null::text as version, true as legacy
+      from playlist_addresses a join playlist_item p on p.media_item_id = a.id
+      union
+      select o.subject_id, o.details->>'version', false
+      from ${tracks} t join catalog_observation o on o.media_item_id = t.media_item_id
+      where o.target_kind = 'track' and o.subject_kind = 'playlist'
+        and o.provider = 'spotify' and o.operation = 'playlist-contents' and o.relationship_role = 'playlist_entry'
+        and o.position is not null
+    )
+    select distinct p.id, p.name as title from playlist_candidates candidate
+    join playlist p on p.id = candidate.id and p.kind = 'playlist'
+    left join lateral (
+      select details->>'version' as version, true as complete
+      from catalog_observation
+      where target_kind = 'playlist' and target_id = p.id
+        and provider = 'spotify' and operation = 'playlist-contents' and details->'complete' = 'true'::jsonb
+      order by observed_at desc, id desc limit 1
+    ) latest on true
+    where (candidate.legacy and latest.complete is null) or candidate.version = latest.version
+  `
+}
 
 /** Current memberships and retained provider relationships for a recording. */
 export async function listTrackAppearances(
@@ -55,31 +91,8 @@ export async function listTrackAppearances(
       union
       select v.media_item_id from subject s
       join library_track v on v.version_group_id = s.version_group_id
-    ), playlist_addresses as (
-      select media_item_id as id from playlist_tracks
-      union all
-      select a.alias_id from catalog_media_alias a
-      join playlist_tracks t on t.media_item_id = a.media_item_id
-    ), playlist_candidates as (
-      select p.playlist_id as id, null::text as version, true as legacy
-      from playlist_addresses a join playlist_item p on p.media_item_id = a.id
-      union
-      select o.subject_id, o.details->>'version', false
-      from playlist_tracks t join catalog_observation o on o.media_item_id = t.media_item_id
-      where o.target_kind = 'track' and o.subject_kind = 'playlist'
-        and o.provider = 'spotify' and o.operation = 'playlist-contents' and o.relationship_role = 'playlist_entry'
-        and o.position is not null
     ), playlists as (
-      select distinct p.id, p.name as title from playlist_candidates candidate
-      join playlist p on p.id = candidate.id and p.kind = 'playlist'
-      left join lateral (
-        select details->>'version' as version, true as complete
-        from catalog_observation
-        where target_kind = 'playlist' and target_id = p.id
-          and provider = 'spotify' and operation = 'playlist-contents' and details->'complete' = 'true'::jsonb
-        order by observed_at desc, id desc limit 1
-      ) latest on true
-      where (candidate.legacy and latest.complete is null) or candidate.version = latest.version
+      ${importedPlaylistsOfTracks(sql`playlist_tracks`)}
     ), similar_seeds as (
       select distinct o.subject_id as id
       from subject s join catalog_observation o on o.media_item_id = s.media_item_id

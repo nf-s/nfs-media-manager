@@ -525,6 +525,15 @@ export async function loadPlaylistSummaries(
   )
 }
 
+/** Summaries that count an outside-library playlist from its latest public snapshot, as its detail does. */
+export async function loadPlaylistSummariesWithSnapshots(
+  ids: string[],
+): Promise<PlaylistSummary[]> {
+  return (await readPlaylistSummaries(ids, undefined, true)).map(
+    ({ summary }) => summary,
+  )
+}
+
 async function playlistSyncEligibility(
   query: PlaylistBrowseQuery,
   userId: string | null,

@@ -535,7 +535,8 @@ async function collectionLinks(
   return links
 }
 
-function collectionInLibrary(qualifyingMember: SQL) {
+/** A collection is in the library when added to it, or a library or MusicBrainz collection with a qualifying member. */
+export function collectionInLibrary(qualifyingMember: SQL) {
   return sql<boolean>`(${playlist.addedToLibrary} or ((${playlist.catalogProvider} is null or ${playlist.catalogProvider} = 'musicbrainz') and ${qualifyingMember}))`
 }
 

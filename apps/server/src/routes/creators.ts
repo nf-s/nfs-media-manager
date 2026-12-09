@@ -1,3 +1,8 @@
+import {
+  ItemAppearancePageSchema,
+  ItemAppearanceQuerySchema,
+} from '@repo/schemas/appearances'
+import { listItemAppearances } from '@/services/item-appearances'
 import { createRoute, z, type OpenAPIHono } from '@hono/zod-openapi'
 import {
   ArtistEnrichmentInputSchema,
@@ -519,6 +524,41 @@ export const artists: OpenAPIHono<AppEnv> = createOpenAPIApp()
       generateJsonResponse(
         c,
         await listArtistMixes(c.req.valid('param').id, c.req.valid('query')),
+        200,
+      ),
+  )
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/:id/appearances',
+      middleware: [authMiddleware()],
+      request: {
+        params: CreatorParamsSchema,
+        query: ItemAppearanceQuerySchema,
+      },
+      responses: {
+        200: {
+          description:
+            'Playlists and collections holding music credited to the artist, in the library and outside it',
+          content: {
+            'application/json': {
+              schema: createResponseSchema(ItemAppearancePageSchema),
+            },
+          },
+        },
+        401: jsonErrorResponse('Unauthorized'),
+        404: jsonErrorResponse('Artist not found'),
+        422: validationErrorResponse,
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await listItemAppearances(
+          'artist',
+          c.req.valid('param').id,
+          c.req.valid('query'),
+        ),
         200,
       ),
   )

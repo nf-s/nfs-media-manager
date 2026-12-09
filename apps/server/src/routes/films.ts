@@ -17,6 +17,11 @@ import {
 } from '@repo/schemas/media'
 import { PaginatedDataSchema } from '@repo/schemas/common'
 import { AlbumCollectionMembershipPageSchema } from '@repo/schemas/musicbrainz-series-directory'
+import {
+  ItemAppearancePageSchema,
+  ItemAppearanceQuerySchema,
+} from '@repo/schemas/appearances'
+import { listItemAppearances } from '@/services/item-appearances'
 import { storedCollectionMemberships } from '@/services/album-collection-memberships'
 import { authMiddleware } from '@/middlewares/auth'
 import {
@@ -87,6 +92,42 @@ app.openapi(
         items: await storedCollectionMemberships(c.req.valid('param').id),
         nextPage: null,
       },
+      200,
+    ),
+)
+
+app.openapi(
+  createRoute({
+    method: 'get',
+    path: '/{id}/appearances',
+    middleware: [authMiddleware()],
+    request: {
+      params: z.object({ id: z.string().min(1).max(500) }),
+      query: ItemAppearanceQuerySchema,
+    },
+    responses: {
+      200: {
+        description:
+          'Playlists and collections holding the film, in the library and outside it',
+        content: {
+          'application/json': {
+            schema: createResponseSchema(ItemAppearancePageSchema),
+          },
+        },
+      },
+      401: jsonErrorResponse('Unauthorized'),
+      404: jsonErrorResponse('Film not found'),
+      422: validationErrorResponse,
+    },
+  }),
+  async (c) =>
+    generateJsonResponse(
+      c,
+      await listItemAppearances(
+        'film',
+        c.req.valid('param').id,
+        c.req.valid('query'),
+      ),
       200,
     ),
 )

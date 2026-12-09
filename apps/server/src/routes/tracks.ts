@@ -1,3 +1,8 @@
+import {
+  ItemAppearancePageSchema,
+  ItemAppearanceQuerySchema,
+} from '@repo/schemas/appearances'
+import { listItemAppearances } from '@/services/item-appearances'
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi'
 import { z } from 'zod'
 import {
@@ -589,6 +594,41 @@ app
       }
       return generateJsonResponse(c, result.options, 200)
     },
+  )
+  .openapi(
+    createRoute({
+      method: 'get',
+      path: '/:id/appearances',
+      middleware: [authMiddleware()],
+      request: {
+        params: z.object({ id: z.string().min(1).max(500) }),
+        query: ItemAppearanceQuerySchema,
+      },
+      responses: {
+        200: {
+          description:
+            'Playlists and collections holding the track or its album, in the library and outside it',
+          content: {
+            'application/json': {
+              schema: createResponseSchema(ItemAppearancePageSchema),
+            },
+          },
+        },
+        401: jsonErrorResponse('Unauthorized'),
+        404: jsonErrorResponse('Track not found'),
+        422: validationErrorResponse,
+      },
+    }),
+    async (c) =>
+      generateJsonResponse(
+        c,
+        await listItemAppearances(
+          'track',
+          c.req.valid('param').id,
+          c.req.valid('query'),
+        ),
+        200,
+      ),
   )
   .openapi(
     createRoute({
