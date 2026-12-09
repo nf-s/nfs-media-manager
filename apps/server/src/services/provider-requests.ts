@@ -625,6 +625,20 @@ export async function recordProviderFailure(
   transient?: TransientDisposition,
   sonosLimit?: SonosRateLimit,
 ) {
+  const recorded = await recordFailure(plugin, error, transient, sonosLimit)
+  return recorded?.cooldownUntil
+}
+
+/**
+ * Records a failure. `ownCooldownUntil` is the cooldown this failure itself
+ * set: null when it adds none or an existing cooldown lasts as long or longer.
+ */
+async function recordFailure(
+  plugin: MediaProviderPlugin,
+  error: unknown,
+  transient?: TransientDisposition,
+  sonosLimit?: SonosRateLimit,
+) {
   if (
     isProviderItemNotFoundError(error) ||
     (plugin.manifest.id === 'soundcharts' &&
@@ -665,8 +679,8 @@ export async function recordProviderFailure(
       (plugin.manifest.rateLimit.retryAfterIsAuthoritative &&
         error instanceof ProviderRequestError &&
         error.code === 'rate-limit')
-    const until = Math.max(
-      state.cooldownUntil?.getTime() ?? 0,
+    const existing = state.cooldownUntil?.getTime() ?? 0
+    const own = Math.max(
       requested,
       transient !== 'retry' &&
         count >= MAX_CONSECUTIVE_PROVIDER_FAILURES &&
@@ -675,6 +689,7 @@ export async function recordProviderFailure(
         ? now + failureCooldown
         : 0,
     )
+    const until = Math.max(existing, own)
     const cooldownUntil = until > now ? new Date(until) : null
     await tx
       .update(providerRequestState)
@@ -699,8 +714,19 @@ export async function recordProviderFailure(
         updatedAt: new Date(),
       })
       .where(eq(providerRequestState.provider, provider))
-    return cooldownUntil?.getTime() ?? null
+    return {
+      cooldownUntil: cooldownUntil?.getTime() ?? null,
+      ownCooldownUntil: own > existing && own > now ? own : null,
+    }
   })
+}
+
+/** The cooldown a failure's recording sets itself; a failed recording sets none. */
+function ownCooldown(recording: ReturnType<typeof recordFailure>) {
+  return recording.then(
+    (recorded) => recorded?.ownCooldownUntil ?? null,
+    () => null,
+  )
 }
 
 export async function recordProviderSuccess(provider: string) {
@@ -1077,6 +1103,11 @@ export function createProviderRequest(
      * caller in a browser request sets it; jobs wait for as long as it takes.
      */
     maxSlotWaitMs?: number
+    /**
+     * Receives, as soon as each final failure's recording starts, the cooldown
+     * that failure itself sets (null for none).
+     */
+    onFinalFailure?: (ownCooldownUntil: Promise<number | null>) => void
   } = {},
 ): MediaPluginTestContext['request'] {
   const dispatchFetch = configuration.dispatchFetch ?? fetchProvider
@@ -1096,7 +1127,9 @@ export function createProviderRequest(
       true,
       { cause: pending.error, diagnostics: pending.error.diagnostics },
     )
-    await recordProviderFailure(plugin, error, 'backoff')
+    const recording = recordFailure(plugin, error, 'backoff')
+    configuration.onFinalFailure?.(ownCooldown(recording))
+    await recording
     throw error
   }
   const expireRetry = (pending: PendingProviderRetry) =>
@@ -1644,7 +1677,10 @@ export function createProviderRequest(
               false,
               { cause: error },
             )
-      await recordProviderFailure(plugin, safe, transient?.disposition)
+      const recording = recordFailure(plugin, safe, transient?.disposition)
+      if (transient?.disposition !== 'retry')
+        configuration.onFinalFailure?.(ownCooldown(recording))
+      await recording
       await retainResponseEvidence?.()
       await capture(
         { state: 'unavailable', reason: 'transport-error' },

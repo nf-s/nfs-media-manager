@@ -6,6 +6,14 @@ This describes the Node server. Do not start a second dispatcher against the sam
 dispatcher remains in `services/jobs.ts`; its `shouldDispatch` predicate stops
 new claims while already-started work drains.
 
+Within one local drain (`processQueuedJobs`), when a job's request has a final
+failure and that failure itself sets the provider cooldown, other jobs of that
+drain that this cooldown then refuses before they send anything end as cancelled
+with "Stopped to protect provider limits. No retry scheduled." and are not
+counted as new provider failures. The failing job itself, a job refused by a
+cooldown from any other source, and a job in the hosted runtime (which runs each
+job separately) end as failed.
+
 ## Ownership
 
 `await startJobWorker({ onFatal, pollIntervalMs? })` returns a worker with an

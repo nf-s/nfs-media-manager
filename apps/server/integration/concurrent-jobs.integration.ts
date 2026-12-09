@@ -93,6 +93,21 @@ vi.mock('@/services/spotify-playlists', async (loadOriginal) => ({
   ...(await loadOriginal<typeof import('@/services/spotify-playlists')>()),
   runSpotifyPlaylistImport: runPlaylist,
 }))
+let holdResponseEvidence: ((status: number | null) => Promise<void>) | null =
+  null
+vi.mock('@/services/provider-response-history', async (loadOriginal) => {
+  const original =
+    await loadOriginal<typeof import('@/services/provider-response-history')>()
+  return {
+    ...original,
+    saveProviderResponseCapture: async (
+      ...args: Parameters<typeof original.saveProviderResponseCapture>
+    ) => {
+      await holdResponseEvidence?.(args[0].capture.response.status)
+      return original.saveProviderResponseCapture(...args)
+    },
+  }
+})
 
 function holdRequests() {
   const pending: Array<{
@@ -1055,6 +1070,370 @@ describe('bounded concurrent one-item jobs', () => {
       )
     } finally {
       requests.releaseAll()
+      await worker
+    }
+  })
+
+  it('cancels spacing waiters that wake after the cooldown is stored and before the failure is handled', async () => {
+    plugin.manifest.rateLimit.minTimeMs = 10000
+    const jobs = await import('@/services/jobs')
+    const requests = holdRequests()
+    let releaseEvidence = () => {}
+    const evidence = new Promise<void>((resolve) => {
+      releaseEvidence = resolve
+    })
+    let evidenceHeld = false
+    holdResponseEvidence = async (status) => {
+      if (status !== 429) return
+      evidenceHeld = true
+      await evidence
+    }
+    const queued = await createFixtureJobs()
+    const worker = jobs.processQueuedJobs()
+    try {
+      await vi.waitFor(() => {
+        expect(requests.pending).toHaveLength(1)
+        expect(execute).toHaveBeenCalledTimes(3)
+      })
+      requests.pending[0]?.release(new Response('Limited', { status: 429 }))
+      // The 429's cooldown is stored before its evidence is written, so both
+      // waiting siblings meet that cooldown while the evidence write is held.
+      await vi.waitFor(
+        async () => {
+          expect(evidenceHeld).toBe(true)
+          const ended = await Promise.all(
+            queued.map((job) => jobs.getJob(job.id)),
+          )
+          expect(
+            ended.filter(
+              (job) => job?.status === 'cancelled' || job?.status === 'failed',
+            ),
+          ).toHaveLength(2)
+        },
+        { timeout: 5000 },
+      )
+      releaseEvidence()
+      await worker
+      const stopped = await Promise.all(
+        queued.map((job) => jobs.getJob(job.id)),
+      )
+      expect(stopped.map((job) => job?.status).sort()).toEqual([
+        'cancelled',
+        'cancelled',
+        'failed',
+        'queued',
+        'queued',
+        'queued',
+      ])
+      const messages = (
+        await databaseClient
+          .select()
+          .from(schema.scrapeJobItem)
+          .where(
+            inArray(
+              schema.scrapeJobItem.jobId,
+              queued.map((job) => job.id),
+            ),
+          )
+      ).map((item) => item.message ?? '')
+      expect(
+        messages.filter((message) =>
+          message.includes('Stopped to protect provider limits'),
+        ),
+      ).toHaveLength(2)
+      expect(
+        messages.some((message) =>
+          message.includes('Provider cooldown is active'),
+        ),
+      ).toBe(false)
+      expect(network).toHaveBeenCalledTimes(1)
+      const { getProviderSafety } = await import('@/services/provider-requests')
+      expect(
+        (await getProviderSafety(plugin.manifest.id)).consecutiveFailures,
+      ).toBe(1)
+    } finally {
+      holdResponseEvidence = null
+      releaseEvidence()
+      requests.releaseAll()
+      await worker
+    }
+  })
+
+  it('fails a later job refused by a cooldown after an earlier failure that stored none', async () => {
+    plugin.manifest.rateLimit.maxConcurrent = 1
+    const jobs = await import('@/services/jobs')
+    execute.mockImplementation(async ({ request, mediaItemId }) => {
+      // Another caller stores a cooldown after the first job has ended.
+      if (mediaItemId === 'film-1')
+        await databaseClient
+          .update(schema.providerRequestState)
+          .set({ cooldownUntil: new Date(Date.now() + 60000) })
+          .where(eq(schema.providerRequestState.provider, plugin.manifest.id))
+      await request(`https://fixture.invalid/${mediaItemId}`)
+      return PluginResultSchema.parse({
+        payload: { mediaItemId },
+        normalized: {},
+      })
+    })
+    const queued = await createFixtureJobs(2)
+    await jobs.processQueuedJobs()
+    expect(network).toHaveBeenCalledTimes(1)
+    const ended = await Promise.all(queued.map((job) => jobs.getJob(job.id)))
+    expect(ended.map((job) => job?.status)).toEqual(['failed', 'failed'])
+    const items = await databaseClient
+      .select()
+      .from(schema.scrapeJobItem)
+      .where(
+        inArray(
+          schema.scrapeJobItem.jobId,
+          queued.map((job) => job.id),
+        ),
+      )
+    const later = items.find((item) => item.mediaItemId === 'film-1')
+    expect(later?.status).toBe('failed')
+    expect(later?.message).toContain('Provider cooldown is active')
+  })
+
+  it('fails a job refused by the cooldown its own rate-limited request stored', async () => {
+    const jobs = await import('@/services/jobs')
+    network.mockResolvedValue(new Response('Limited', { status: 429 }))
+    execute.mockImplementation(async ({ request, mediaItemId }) => {
+      const url = `https://fixture.invalid/${mediaItemId}`
+      try {
+        await request(url)
+      } catch {
+        await request(url)
+      }
+      return PluginResultSchema.parse({
+        payload: { mediaItemId },
+        normalized: {},
+      })
+    })
+    const job = await createFixtureJob()
+    await jobs.processQueuedJobs()
+    expect(network).toHaveBeenCalledTimes(1)
+    expect((await jobs.getJob(job.id))?.status).toBe('failed')
+    const [item] = await databaseClient
+      .select()
+      .from(schema.scrapeJobItem)
+      .where(eq(schema.scrapeJobItem.jobId, job.id))
+    expect(item?.status).toBe('failed')
+    expect(item?.message).toContain('Provider cooldown is active')
+  })
+
+  it('fails a spacing waiter refused by another cooldown while a failure that stored none is handled', async () => {
+    plugin.manifest.rateLimit.minTimeMs = 10000
+    plugin.manifest.rateLimit.maxConcurrent = 2
+    const jobs = await import('@/services/jobs')
+    const requests = holdRequests()
+    let releaseEvidence = () => {}
+    const evidence = new Promise<void>((resolve) => {
+      releaseEvidence = resolve
+    })
+    let evidenceHeld = false
+    holdResponseEvidence = async (status) => {
+      if (status !== 500) return
+      evidenceHeld = true
+      await evidence
+    }
+    const queued = await createFixtureJobs(2)
+    const worker = jobs.processQueuedJobs()
+    try {
+      await vi.waitFor(() => {
+        expect(requests.pending).toHaveLength(1)
+        expect(execute).toHaveBeenCalledTimes(2)
+      })
+      requests.pending[0]?.release(new Response('Failed', { status: 500 }))
+      await vi.waitFor(() => expect(evidenceHeld).toBe(true))
+      // Another caller stores a cooldown while the 500 is still being handled.
+      await databaseClient
+        .update(schema.providerRequestState)
+        .set({ cooldownUntil: new Date(Date.now() + 60000) })
+        .where(eq(schema.providerRequestState.provider, plugin.manifest.id))
+      await vi.waitFor(
+        async () => {
+          const ended = await Promise.all(
+            queued.map((job) => jobs.getJob(job.id)),
+          )
+          expect(ended.filter((job) => job?.status === 'failed')).toHaveLength(
+            1,
+          )
+        },
+        { timeout: 5000 },
+      )
+      releaseEvidence()
+      await worker
+      const items = await databaseClient
+        .select()
+        .from(schema.scrapeJobItem)
+        .where(
+          inArray(
+            schema.scrapeJobItem.jobId,
+            queued.map((job) => job.id),
+          ),
+        )
+      expect(items.map((item) => item.status).sort()).toEqual([
+        'failed',
+        'failed',
+      ])
+      expect(
+        items.filter((item) =>
+          item.message?.includes('Provider cooldown is active'),
+        ),
+      ).toHaveLength(1)
+      expect(network).toHaveBeenCalledTimes(1)
+    } finally {
+      holdResponseEvidence = null
+      releaseEvidence()
+      requests.releaseAll()
+      await worker
+    }
+  })
+
+  it('fails a job refused by a cooldown stored by another party while a failing request was in flight', async () => {
+    plugin.manifest.rateLimit.maxConcurrent = 2
+    const jobs = await import('@/services/jobs')
+    const requests = holdRequests()
+    let releaseEvidence = () => {}
+    const evidence = new Promise<void>((resolve) => {
+      releaseEvidence = resolve
+    })
+    let evidenceHeld = false
+    holdResponseEvidence = async (status) => {
+      if (status !== 500) return
+      evidenceHeld = true
+      await evidence
+    }
+    let releaseSibling = () => {}
+    const siblingHeld = new Promise<void>((resolve) => {
+      releaseSibling = resolve
+    })
+    let calls = 0
+    execute.mockImplementation(async ({ request, mediaItemId }) => {
+      calls += 1
+      // The second job requests only after the first job's failure is recorded.
+      if (calls === 2) await siblingHeld
+      await request(`https://fixture.invalid/${mediaItemId}`)
+      return PluginResultSchema.parse({
+        payload: { mediaItemId },
+        normalized: {},
+      })
+    })
+    const queued = await createFixtureJobs(2)
+    const worker = jobs.processQueuedJobs()
+    try {
+      await vi.waitFor(() => {
+        expect(requests.pending).toHaveLength(1)
+        expect(execute).toHaveBeenCalledTimes(2)
+      })
+      // Another party stores a cooldown while the first request is in flight.
+      await databaseClient
+        .update(schema.providerRequestState)
+        .set({ cooldownUntil: new Date(Date.now() + 60000) })
+        .where(eq(schema.providerRequestState.provider, plugin.manifest.id))
+      requests.pending[0]?.release(new Response('Failed', { status: 500 }))
+      await vi.waitFor(() => expect(evidenceHeld).toBe(true))
+      releaseSibling()
+      await vi.waitFor(async () => {
+        const ended = await Promise.all(
+          queued.map((job) => jobs.getJob(job.id)),
+        )
+        expect(
+          ended.filter(
+            (job) => job?.status === 'failed' || job?.status === 'cancelled',
+          ),
+        ).toHaveLength(1)
+      })
+      releaseEvidence()
+      await worker
+      const items = await databaseClient
+        .select()
+        .from(schema.scrapeJobItem)
+        .where(
+          inArray(
+            schema.scrapeJobItem.jobId,
+            queued.map((job) => job.id),
+          ),
+        )
+      expect(items.map((item) => item.status)).toEqual(['failed', 'failed'])
+      expect(
+        items.filter((item) =>
+          item.message?.includes('Provider cooldown is active'),
+        ),
+      ).toHaveLength(1)
+      expect(network).toHaveBeenCalledTimes(1)
+    } finally {
+      holdResponseEvidence = null
+      releaseEvidence()
+      releaseSibling()
+      requests.releaseAll()
+      await worker
+    }
+  })
+
+  it('fails every job refused by a cooldown that no job of the drain stored', async () => {
+    const jobs = await import('@/services/jobs')
+    let releaseRequests = () => {}
+    const requestsReleased = new Promise<void>((resolve) => {
+      releaseRequests = resolve
+    })
+    let releaseRefusals = () => {}
+    const refusalsHeld = new Promise<void>((resolve) => {
+      releaseRefusals = resolve
+    })
+    let refusals = 0
+    execute.mockImplementation(async ({ request, mediaItemId }) => {
+      await requestsReleased
+      const refusal = await request(
+        `https://fixture.invalid/${mediaItemId}`,
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      )
+      // Both jobs are refused before either one handles its refusal.
+      refusals += 1
+      if (refusals === 2) releaseRefusals()
+      await refusalsHeld
+      if (refusal instanceof Error) throw refusal
+      return PluginResultSchema.parse({
+        payload: { mediaItemId },
+        normalized: {},
+      })
+    })
+    const queued = await createFixtureJobs(2)
+    const worker = jobs.processQueuedJobs()
+    try {
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2))
+      const cooldownUntil = new Date(Date.now() + 60000)
+      await databaseClient
+        .insert(schema.providerRequestState)
+        .values({ provider: plugin.manifest.id, cooldownUntil })
+        .onConflictDoUpdate({
+          target: schema.providerRequestState.provider,
+          set: { cooldownUntil },
+        })
+      releaseRequests()
+      await worker
+      const ended = await Promise.all(queued.map((job) => jobs.getJob(job.id)))
+      expect(ended.map((job) => job?.status)).toEqual(['failed', 'failed'])
+      const items = await databaseClient
+        .select()
+        .from(schema.scrapeJobItem)
+        .where(
+          inArray(
+            schema.scrapeJobItem.jobId,
+            queued.map((job) => job.id),
+          ),
+        )
+      expect(
+        items.filter((item) =>
+          item.message?.includes('Provider cooldown is active'),
+        ),
+      ).toHaveLength(2)
+      expect(network).not.toHaveBeenCalled()
+    } finally {
+      releaseRequests()
+      releaseRefusals()
       await worker
     }
   })

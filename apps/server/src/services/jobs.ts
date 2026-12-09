@@ -683,22 +683,41 @@ type ProviderExecution = {
   maxSlotWaitMs?: number
   /** When a job run in the request stopped at a cooldown or a busy slot. */
   rateLimitedUntil?: number
+  /** For each final request failure, the cooldown that failure itself set. */
+  failureCooldowns?: Promise<number | null>[]
+}
+
+/** Whether a final failure in this execution itself set this cooldown. */
+async function setByExecution(
+  execution: ProviderExecution,
+  cooldownUntil: number,
+) {
+  const cooldowns = await Promise.all(execution.failureCooldowns ?? [])
+  return cooldowns.includes(cooldownUntil)
+}
+
+/** The first matching provider request error within four causes of an error. */
+function providerRequestErrorCause(
+  error: unknown,
+  matches: (error: ProviderRequestError) => boolean,
+) {
+  let current: unknown = error
+  for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
+    if (current instanceof ProviderRequestError && matches(current))
+      return current
+    current = current.cause
+  }
+  return null
 }
 
 /** Notes a cooldown or busy slot that stopped a job run in the request. */
 function noteRateLimit(execution: ProviderExecution, error: unknown) {
   if (execution.maxSlotWaitMs === undefined) return
-  let current: unknown = error
-  for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
-    if (
-      current instanceof ProviderRequestError &&
-      (current.code === 'cooldown' || current.code === 'rate-limit')
-    ) {
-      execution.rateLimitedUntil = current.retryAt ?? Date.now()
-      return
-    }
-    current = current.cause
-  }
+  const limit = providerRequestErrorCause(
+    error,
+    (cause) => cause.code === 'cooldown' || cause.code === 'rate-limit',
+  )
+  if (limit) execution.rateLimitedUntil = limit.retryAt ?? Date.now()
 }
 
 function rateLimitedInRequest(displayName: string, until: number) {
@@ -1038,6 +1057,8 @@ async function runClaimedJob(
   )
   const { activity, activeStage } = jobActivityWriter(nextJob.id)
   let stopped = false
+  // Set once a request this job sent has a final failure; never reset.
+  let requestFailed = false
   const stoppedError = new Error(
     'Stopped to protect provider limits. No retry scheduled.',
   )
@@ -1339,6 +1360,13 @@ async function runClaimedJob(
           ...(execution.maxSlotWaitMs === undefined
             ? {}
             : { maxSlotWaitMs: execution.maxSlotWaitMs }),
+          onFinalFailure: (ownCooldownUntil) => {
+            requestFailed = true
+            execution.failureCooldowns = [
+              ...(execution.failureCooldowns ?? []),
+              ownCooldownUntil,
+            ]
+          },
           beginResponseCapture: capture(
             artistId ? 'artist' : 'media',
             artistId,
@@ -1661,7 +1689,21 @@ async function runClaimedJob(
       succeeded = true
     } catch (caught) {
       if (caught instanceof JobExecutionControlError) throw caught
-      const error = storageError?.() ?? caught
+      const failure = storageError?.() ?? caught
+      // A job that sent nothing and was refused by the very cooldown a sibling's
+      // failure itself set stops as if the latch had been set first.
+      const refusal = requestFailed
+        ? null
+        : providerRequestErrorCause(
+            failure,
+            (cause) => cause.code === 'cooldown' && cause.retryAt !== null,
+          )
+      const blockedBySiblingFailure =
+        refusal !== null &&
+        refusal.retryAt !== null &&
+        (await setByExecution(execution, refusal.retryAt))
+      if (blockedBySiblingFailure) stopped = execution.stopped = true
+      const error = blockedBySiblingFailure ? stoppedError : failure
       const evidenceStorageFailed =
         error instanceof ProviderResponseStorageError
       const replayOnly = usedOnlySavedResponses(plugin.manifest.id)
@@ -1671,7 +1713,7 @@ async function runClaimedJob(
           ? 'ambiguous'
           : null
       const stoppedBeforeRequest = error === stoppedError
-      noteRateLimit(execution, error)
+      noteRateLimit(execution, failure)
       const handled = await withRunningJob(nextJob.id, async (tx, job) => {
         if (
           !classification &&
