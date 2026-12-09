@@ -2983,8 +2983,14 @@ async function main() {
   }
 
   const soundchartsSeed = standalone[2]
-  if (soundchartsSeed)
-    await seedSoundcharts(soundchartsSeed, USER_ID, at(MINUTE))
+  const soundchartsTitled = standalone[3]
+  if (soundchartsSeed && soundchartsTitled)
+    await seedSoundcharts(
+      soundchartsSeed,
+      soundchartsTitled,
+      USER_ID,
+      at(MINUTE),
+    )
 
   // -------------------------------------------------- MusicBrainz series
   const series = [

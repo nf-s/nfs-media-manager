@@ -765,12 +765,15 @@ export function SimilarTrack({
       />
     ))
   const menuItems: DetailMenuItem[] = []
-  if (item.library && item.libraryMatch) {
+  // A playlist entry names its library track in `track`.
+  const libraryMatchId =
+    item.library?.id ?? (item.track?.inLibrary ? item.track.id : undefined)
+  if (libraryMatchId && item.libraryMatch) {
     menuItems.push({
       label: 'Library match',
       detail: {
         kind: 'track',
-        id: item.library.id,
+        id: libraryMatchId,
         tab: 'sources',
         view: track.detailView,
       },

@@ -92,7 +92,7 @@ function browseItem(
         ? 'spotify'
         : 'unsearched',
     library: null,
-    libraryMatch: null,
+    libraryMatch: entry.libraryMatch ?? null,
     spotify: null,
     genres: [],
     genreArtist: null,

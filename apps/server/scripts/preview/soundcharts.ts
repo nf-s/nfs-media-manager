@@ -22,6 +22,7 @@ type PreviewTrack = {
 
 export async function seedSoundcharts(
   track: PreviewTrack,
+  titled: PreviewTrack,
   userId: string,
   observedAt: Date,
 ) {
@@ -36,7 +37,7 @@ export async function seedSoundcharts(
     platform: 'spotify',
     identifier: 'pvPublicNightTransit01',
     curatorName: 'Harbour Sessions',
-    latestTrackCount: 4,
+    latestTrackCount: 5,
   }
   const seed = {
     uuid: recordingId,
@@ -50,6 +51,13 @@ export async function seedSoundcharts(
     creditName: 'Quiet Atlas',
     duration: 221,
     platformTrackId: 'pvHarbourSignalEntry01',
+  }
+  // Named by title and artist only: links to the one library track with both.
+  const byTitle = {
+    uuid: 'cccc0000-0000-4000-8000-000000000004',
+    name: titled.title,
+    creditName: titled.artist,
+    duration: titled.durationSec,
   }
   const unresolved = {
     uuid: null,
@@ -154,10 +162,12 @@ export async function seedSoundcharts(
   const playlistId = publicPlaylist.playlistId
   const snapshotJobId = 'pv-soundcharts-snapshot'
   await addJob(snapshotJobId, { task: SOUNDCHARTS_SNAPSHOT_TASK, playlistId })
-  const items = [seed, unresolved, seed, outside].map((song, index) => ({
-    position: index + 1,
-    song,
-  }))
+  const items = [seed, unresolved, seed, outside, byTitle].map(
+    (song, index) => ({
+      position: index + 1,
+      song,
+    }),
+  )
   const responseId = await retain(snapshotJobId, 1, {
     related: {
       playlist: holder,

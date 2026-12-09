@@ -22,9 +22,11 @@ import {
   shadowTrackPlaybackMatches,
   storedSpotifyCodeMatch,
 } from './similar-playback-match'
+import { soundchartsProvider } from './soundcharts-playlists'
 import {
   corroboratesSoundchartsIsrc,
   loadSoundchartsIsrcMatches,
+  soundchartsTitleArtistMatch,
   type SoundchartsEntry,
 } from './soundcharts-recordings'
 
@@ -42,6 +44,7 @@ const EvidenceRowSchema = z.object({
   excluded: z.array(z.string()),
   versionGroup: z.string().nullable(),
   versions: z.array(z.string()),
+  titleRecordings: z.array(z.string()),
 })
 
 /** Read only references that belong to the stored recording and its explicit group. */
@@ -52,10 +55,12 @@ async function trackEvidence(database: Reader, ids: string[]) {
   const { rows } = await database.execute(sql`
     with refs as materialized (
       select r.media_item_id, r.provider, r.external_id, r.reference_type = 'isrc' as isrc,
-        (${acceptedSoundchartsPlaylistReference}) is not true as excluded
+        (${acceptedSoundchartsPlaylistReference}) is not true as excluded,
+        r.provider = ${soundchartsProvider} and r.metadata->>'matchedBy' = ${soundchartsTitleArtistMatch} as by_title
       from provider_reference r
       where r.media_item_id = any(${sql.param(ids)}::text[])
         and (r.reference_type = 'isrc'
+          or (r.provider = ${soundchartsProvider} and r.reference_type = 'track')
           or (r.provider = 'spotify' and r.reference_type = any(${sql.param(spotifyTrackReferenceTypes)}::text[]))
           or (r.provider = 'sonovault' and r.reference_type = 'spotify-track'))
     )
@@ -63,10 +68,13 @@ async function trackEvidence(database: Reader, ids: string[]) {
       array(select distinct r.external_id from refs r
         where r.media_item_id = lt.media_item_id and r.isrc and not ${excluded}) as isrcs,
       array(select distinct r.external_id from refs r
-        where r.media_item_id = lt.media_item_id and not r.isrc and not ${excluded}) as choices,
+        where r.media_item_id = lt.media_item_id and not r.isrc and not r.by_title
+          and r.provider <> ${soundchartsProvider} and not ${excluded}) as choices,
       array(select distinct r.external_id from refs r
         where r.media_item_id = lt.media_item_id and not r.isrc and r.excluded
           and r.provider = 'spotify') as excluded,
+      array(select distinct r.external_id from refs r
+        where r.media_item_id = lt.media_item_id and r.by_title and not r.excluded) as "titleRecordings",
       array(select sibling.media_item_id from library_track sibling
         join media_item m on m.id = sibling.media_item_id and m.media_type = 'track'
         where sibling.version_group_id = lt.version_group_id and m.in_library
@@ -244,6 +252,13 @@ export async function hydrateSoundchartsPlaylistTracks(
     const playbackSpotifyTrackId = spotifyTrackId
       ? undefined
       : (fallbackId ?? (choices.length ? undefined : cachedId))
+    // The link this entry's recording got from its title and artist alone.
+    const byTitle = Boolean(
+      id === occurrence.id &&
+      track?.inLibrary &&
+      entry.recordingId &&
+      evidence?.titleRecordings.includes(entry.recordingId),
+    )
     return {
       key,
       position: entry.position,
@@ -253,6 +268,12 @@ export async function hydrateSoundchartsPlaylistTracks(
       artworkUrl: entry.artworkUrl,
       durationSec: entry.durationSec,
       ...(review && { matchReview: review }),
+      ...(byTitle && {
+        libraryMatch: {
+          basis: 'track-name' as const,
+          value: `${entry.artist ?? ''} – ${entry.title ?? ''}`,
+        },
+      }),
       track: track
         ? {
             ...track,

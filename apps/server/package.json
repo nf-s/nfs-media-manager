@@ -48,6 +48,7 @@
     "repair:catalog-artists": "tsx scripts/repair-catalog-artists.ts",
     "repair:similar-references": "tsx scripts/repair-similar-references.ts",
     "repair:public-listing-artists": "tsx scripts/repair-public-listing-artists.ts",
+    "repair:soundcharts-title-matches": "tsx scripts/repair-soundcharts-title-matches.ts",
     "recover:track-isrcs": "tsx scripts/recover-track-isrcs.ts",
     "apply:lastfm-track-facts": "tsx scripts/apply-lastfm-track-facts.ts",
     "apply:sonovault-track-facts": "tsx scripts/apply-sonovault-track-facts.ts",

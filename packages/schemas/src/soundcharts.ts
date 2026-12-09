@@ -150,6 +150,10 @@ export const SoundchartsPlaylistEntrySchema = z.object({
   durationSec: z.number().int().nonnegative().nullable(),
   track: linkedTrack.nullable(),
   matchReview: SimilarMatchReviewSchema.optional(),
+  /** Present when the entry reached its library track by title and artist alone. */
+  libraryMatch: z
+    .object({ basis: z.literal('track-name'), value: z.string().min(1) })
+    .optional(),
 })
 export type SoundchartsPlaylistEntry = z.infer<
   typeof SoundchartsPlaylistEntrySchema
