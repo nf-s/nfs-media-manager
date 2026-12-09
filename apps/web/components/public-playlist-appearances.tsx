@@ -114,7 +114,8 @@ function PlacementLookup({ trackId }: { trackId: string }) {
   const pages = [spotify, appleMusic]
   // The table already shows what was stored before Look up: read it again
   // only when a refresh changes when the placements were checked.
-  const observed = pages.every(({ read }) => read.query.isSuccess)
+  // A platform whose read failed counts as empty, as before Look up.
+  const observed = pages.every(({ read }) => !read.query.isPending)
     ? pages.map(({ read }) => read.query.data?.observedAt ?? '').join()
     : null
   const firstObserved = useRef<string | null>(null)
