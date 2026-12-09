@@ -318,10 +318,19 @@ it('credits a name on a later album to the artist the owner merged it into', asy
       libraryChangeId: firstMerge.id,
       details: expect.arrayContaining([
         { label: 'listedName', value: name },
-        { label: 'mergedArtistId', value: placeholder(albumA) },
+        { label: 'Merged artist', value: name },
       ]),
     }),
   ])
+  // The merged artist is shown by name, never by its ID.
+  expect(
+    (await evidence(placeholder(albumB), third)).flatMap(({ details }) =>
+      details.filter(
+        ({ label, value }) =>
+          label === 'mergedArtistId' || value === placeholder(albumA),
+      ),
+    ),
+  ).toEqual([])
 
   // Merged on into a library artist of another spelling, the name follows.
   const libraryId = await libraryArtist(unique('Library Spelling'))
@@ -404,11 +413,10 @@ it('keeps a credit on the artist and renews its evidence when one of two merges 
     (
       await listCatalogObservations(target, { page: 1, size: 50 }, 'artist')
     ).items.filter(({ subjectId }) => subjectId === third)
-  const [cited] = (await evidence()).flatMap(({ details }) =>
-    details.flatMap(({ label, value }) =>
-      label === 'mergedArtistId' ? [value] : [],
-    ),
+  const [citedChange] = (await evidence()).map(
+    ({ libraryChangeId }) => libraryChangeId,
   )
+  const cited = [...merges].find(([, id]) => id === citedChange)?.[0]
   const other = [placeholder(albumA), placeholder(albumB)].find(
     (id) => id !== cited,
   )
@@ -421,7 +429,7 @@ it('keeps a credit on the artist and renews its evidence when one of two merges 
     expect.objectContaining({
       libraryChangeId: merges.get(other),
       details: expect.arrayContaining([
-        { label: 'mergedArtistId', value: other },
+        { label: 'Merged artist', value: name },
       ]),
     }),
   ])
@@ -2573,7 +2581,7 @@ it('moves stored listing credits of a merged name to the merged artist, with evi
       details: expect.arrayContaining([
         { label: 'source', value: 'artist-merge' },
         { label: 'listedName', value: name },
-        { label: 'mergedArtistId', value: merged.artists[0] },
+        { label: 'Merged artist', value: name },
       ]),
     }),
   ])

@@ -1289,6 +1289,27 @@ export async function listCatalogObservations(
       .offset((page - 1) * size),
     db.$count(catalogObservation, where),
   ])
+  // Merge evidence names the merged artist; the page shows its name.
+  const mergedIds = [
+    ...new Set(
+      items.flatMap(({ observation: { details } }) =>
+        details?.source === 'artist-merge' &&
+        typeof details.mergedArtistId === 'string'
+          ? [details.mergedArtistId]
+          : [],
+      ),
+    ),
+  ]
+  const mergedNames = new Map(
+    mergedIds.length
+      ? (
+          await db
+            .select({ id: artist.id, name: artist.name })
+            .from(artist)
+            .where(inArray(artist.id, mergedIds))
+        ).map(({ id, name }) => [id, name])
+      : [],
+  )
   return {
     items: items.map(
       ({
@@ -1317,11 +1338,20 @@ export async function listCatalogObservations(
         details: Object.entries(details ?? {}).flatMap(([label, value]) =>
           label === 'libraryChangeId'
             ? []
-            : typeof value === 'string' ||
-                typeof value === 'number' ||
-                typeof value === 'boolean'
-              ? [{ label, value: String(value) }]
-              : [],
+            : label === 'mergedArtistId' && details?.source === 'artist-merge'
+              ? typeof value === 'string' && mergedNames.has(value)
+                ? [
+                    {
+                      label: 'Merged artist',
+                      value: mergedNames.get(value) ?? '',
+                    },
+                  ]
+                : []
+              : typeof value === 'string' ||
+                  typeof value === 'number' ||
+                  typeof value === 'boolean'
+                ? [{ label, value: String(value) }]
+                : [],
         ),
       }),
     ),

@@ -126,6 +126,7 @@ test('a credit that follows a merged name opens its merge in History', () => {
           details: [
             { label: 'source', value: 'artist-merge' },
             { label: 'listedName', value: 'Synthetic Name' },
+            { label: 'Merged artist', value: 'Synthetic Merged Artist' },
           ],
           snapshotId: null,
           importId: null,
@@ -152,6 +153,10 @@ test('a credit that follows a merged name opens its merge in History', () => {
       /href="\/artists\/changes\?changeId=fixture-change">Open merge<\/a>/,
     )
     assert.match(html, /Synthetic Name/)
+    assert.match(
+      html,
+      /<dt>Merged artist<\/dt><dd>Synthetic Merged Artist<\/dd>/,
+    )
     // The listing's own response stays the evidence.
     assert.match(html, />Open response<\//)
   } finally {
