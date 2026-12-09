@@ -624,6 +624,7 @@ test('an artist shows Coverage in its own tab, not in Overview', async () => {
     'Overview',
     'Albums',
     'Tracks',
+    'Appears in',
     'Listening',
     'Coverage',
     'Sources',

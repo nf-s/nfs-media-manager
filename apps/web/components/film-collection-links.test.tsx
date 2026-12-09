@@ -8,6 +8,7 @@ import {
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime'
+import { ItemAppearancePageSchema } from '@repo/schemas/appearances'
 import { filmBrowseFields } from '@repo/schemas/browse'
 import { AlbumDetailSchema, FilmDetailSchema } from '@repo/schemas/media'
 import { detailEntries, type DetailEntry } from '@/utils/detail-inspector'
@@ -28,6 +29,56 @@ const collection = {
   position: 4,
 }
 const legacy = { name: 'Name-only collection', kind: 'collection', position: 7 }
+
+/** The film's first Appears in page, as the library scope reads it. */
+function filmAppearances(
+  rows: {
+    entity: 'collection' | 'library-playlist'
+    id: string
+    name: string
+    count: number
+  }[],
+): [unknown[], unknown] {
+  return [
+    [
+      'item-appearances',
+      'film',
+      'film-fixture',
+      { libraryScope: 'library', q: '', sortBy: 'name', direction: 'asc' },
+      1,
+    ],
+    ItemAppearancePageSchema.parse({
+      page: 1,
+      size: 50,
+      totalCount: rows.length,
+      pageCount: 1,
+      scopeCounts: { library: rows.length, outside: 0 },
+      items: rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        createdAt: '2026-11-20T00:00:00.000Z',
+        artworkUrl: null,
+        itemCount: row.count,
+        source: null,
+        ownerName: null,
+        description: null,
+        spotifyUrl: null,
+        importedAt: null,
+        trackCount: 0,
+        linkedTrackCount: 0,
+        albumCount: 0,
+        durationSec: 0,
+        library: 'films',
+        inLibrary: true,
+        entity: row.entity,
+        appearanceType: row.entity === 'collection' ? 'collection' : 'playlist',
+        seriesId: null,
+        itemTrackCount: null,
+        itemAlbumCount: null,
+      })),
+    }),
+  ]
+}
 const sourceUrl = 'https://example.test/collections/upstream-3'
 const timestamp = '2026-01-01T00:00:00.000Z'
 const film = FilmDetailSchema.parse({
@@ -136,20 +187,30 @@ function collectionDestination(html: string) {
   return new URL(href.replaceAll('&amp;', '&'), 'http://localhost')
 }
 
-test('film details open the stored collection on top of the current inspector entry', async () => {
+test('film Appears in opens the stored collection on top of the current inspector entry', async () => {
   const { default: MediaDetail } = await import('./media-detail')
   const entry: DetailEntry = { kind: 'film', id: film.id }
   const html = render({
     search: new URLSearchParams({
       q: 'synthetic',
+      tab: 'appearances',
       inspect: JSON.stringify([entry]),
     }),
     cache: [
       [['film', film.id], film],
       [['films', 'fields'], filmBrowseFields],
+      filmAppearances([
+        {
+          entity: 'collection',
+          id: collection.id,
+          name: collection.name,
+          count: 3,
+        },
+      ]),
     ],
     children: <MediaDetail mediaType="film" id={film.id} />,
   })
+  assert.match(html, /aria-label="Appears in"/)
   const target = collectionDestination(html)
   assert.equal(target.pathname, '/films')
   assert.equal(target.searchParams.get('q'), 'synthetic')
@@ -158,27 +219,8 @@ test('film details open the stored collection on top of the current inspector en
     entry,
     { kind: 'collection', id: collection.id },
   ])
-  assert.match(
-    html,
-    /<a[^>]* data-workspace-href="\/collections\/stored-collection-17"[^>]*><span class="ds-pill-label">Synthetic collection/,
-  )
   assert.match(html, /aria-label="Sources for Synthetic collection"/)
-  assert.ok(!html.includes(`href="${sourceUrl}"`))
-  const fallback =
-    /<a[^>]* data-workspace-href="([^"]+)"[^>]*><span class="ds-pill-label">Name-only collection<\/span><\/a>/.exec(
-      html,
-    )?.[1]
-  assert.ok(fallback)
-  const fallbackUrl = new URL(
-    fallback.replaceAll('&amp;', '&'),
-    'http://localhost',
-  )
-  assert.equal(fallbackUrl.pathname, '/films')
-  assert.deepEqual(
-    JSON.parse(fallbackUrl.searchParams.get('filters') ?? '[]'),
-    [{ field: 'collection', value: legacy.name }],
-  )
-  assert.match(html, /<h3>Collections<\/h3>/)
+  assert.doesNotMatch(html, /<h3>Collections<\/h3>/)
 })
 
 for (const item of [film, album]) {
@@ -226,24 +268,23 @@ for (const item of [film, album]) {
   }
 }
 
-test('film details offer Add to playlist and list the playlists that hold the film', async () => {
+test('film details offer Add to playlist and Appears in lists the playlists that hold the film', async () => {
   const { default: MediaDetail } = await import('./media-detail')
-  const shortlist = {
-    id: 'pl-films',
-    library: 'films',
-    type: 'playlist',
-    name: 'Weekend shortlist',
-    entryCount: 6,
-    view: null,
-    updatedAt: '2026-11-22T00:00:00.000Z',
-  }
+  const cache: [unknown[], unknown][] = [
+    [['film', film.id], film],
+    [['films', 'fields'], filmBrowseFields],
+    filmAppearances([
+      {
+        entity: 'library-playlist',
+        id: 'pl-films',
+        name: 'Weekend shortlist',
+        count: 6,
+      },
+    ]),
+  ]
   const html = render({
     search: new URLSearchParams(),
-    cache: [
-      [['film', film.id], film],
-      [['films', 'fields'], filmBrowseFields],
-      [['library-playlists', 'memberships', 'films', film.id], [shortlist]],
-    ],
+    cache,
     children: <MediaDetail mediaType="film" id={film.id} />,
   })
   assert.match(
@@ -251,10 +292,15 @@ test('film details offer Add to playlist and list the playlists that hold the fi
     /<button[^>]*aria-haspopup="dialog"[^>]*><svg[^>]*lucide-list-music[\s\S]*?<\/svg>Add to playlist<svg/,
   )
   assert.match(html, />Add to playlist…</)
-  assert.match(html, /<h3>Playlists<\/h3>/)
+  assert.doesNotMatch(html, /<h3>Playlists<\/h3>/)
+  const appearances = render({
+    search: new URLSearchParams({ tab: 'appearances' }),
+    cache,
+    children: <MediaDetail mediaType="film" id={film.id} />,
+  })
   assert.match(
-    html,
-    /href="[^"]*">Weekend shortlist<\/a><span class="ds-row-by">Library · 6 films<\/span>/,
+    appearances,
+    /aria-label="Appears in"[\s\S]*>Weekend shortlist<\/a>/,
   )
   const outside = render({
     search: new URLSearchParams(),

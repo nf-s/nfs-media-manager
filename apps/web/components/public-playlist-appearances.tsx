@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQueries, useQueryClient } from '@tanstack/react-query'
 import {
   defaultSoundchartsPlacementSort,
@@ -14,7 +14,7 @@ import { Skeleton } from '@repo/ui/components/ds/feedback'
 import { Toolbar } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatDate } from '@repo/ui/lib/format'
-import { itemAppearancesKey } from './item-appearances'
+import { itemAppearancesKey } from '@/utils/item-appearances'
 import { useConfig } from './providers'
 import {
   SoundchartsFetchStatus,
@@ -112,11 +112,19 @@ function PlacementLookup({ trackId }: { trackId: string }) {
     offsets['apple-music'],
   )
   const pages = [spotify, appleMusic]
-  const observed = pages
-    .map(({ read }) => read.query.data?.observedAt ?? '')
-    .join()
+  // The table already shows what was stored before Look up: read it again
+  // only when a refresh changes when the placements were checked.
+  const observed = pages.every(({ read }) => read.query.isSuccess)
+    ? pages.map(({ read }) => read.query.data?.observedAt ?? '').join()
+    : null
+  const firstObserved = useRef<string | null>(null)
   useEffect(() => {
-    if (observed)
+    if (observed === null) return
+    if (firstObserved.current === null) {
+      firstObserved.current = observed
+      return
+    }
+    if (observed !== firstObserved.current)
       void client.invalidateQueries({
         queryKey: itemAppearancesKey('track', trackId),
       })

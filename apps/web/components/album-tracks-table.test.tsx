@@ -179,6 +179,7 @@ test('an old Tracks link opens the album Overview with its saved table order', a
   )
   assert.deepEqual(tabs, [
     'Overview',
+    'Appears in',
     'Similar',
     'Listening',
     'Sources',
@@ -188,7 +189,7 @@ test('an old Tracks link opens the album Overview with its saved table order', a
   assert.match(html, /<h3>Tracks<\/h3>/)
   assert.match(html, /aria-label="Album tracks"/)
   assert.ok(html.indexOf('Play Song Z') < html.indexOf('Play Song A'))
-  assert.match(html, /<h3>Playlists<\/h3>/)
+  assert.doesNotMatch(html, /<h3>Playlists<\/h3>/)
   assert.match(html, /aria-expanded="false"[^>]*>All fields</)
 })
 

@@ -307,6 +307,7 @@ test('artist overview displays profile evidence and independent music filters wi
     'Overview',
     'Albums',
     'Tracks',
+    'Appears in',
     'Listening',
     'Coverage',
     'Sources',
@@ -487,15 +488,15 @@ test('artist albums start in Grid and tracks in Table, each held to the artist',
   }
 })
 
-test('an old artist Playlists link opens the Overview with the playlists', () => {
+test('an old artist Playlists link opens Appears in', () => {
   const html = render({
     pathname: `/artists/${artist.id}`,
     search: 'tab=playlists',
     children: <ArtistDetail id={artist.id} />,
     cache: [[['artist', artist.id], artist]],
   })
-  assert.match(html, /role="tab" aria-selected="true"[^>]*>Overview/)
-  assert.match(html, /<h3>Playlists<\/h3>/)
+  assert.match(html, /role="tab" aria-selected="true"[^>]*>Appears in/)
+  assert.doesNotMatch(html, /<h3>Playlists<\/h3>/)
 })
 
 test('legacy artist History links reopen the provider in Sources and list summary records', () => {
@@ -1119,6 +1120,7 @@ test('an artist with mixes has a Mixes tab and a latest mixes list that open mix
     'Albums',
     'Tracks',
     'Mixes',
+    'Appears in',
     'Listening',
     'Coverage',
     'Sources',
@@ -1182,7 +1184,7 @@ test('the Artist Overview only enables queries for sections it displays', (t) =>
   })
   for (const { fixture, visibleQueries } of [
     { fixture: sparseArtist, visibleQueries: ['mixes'] },
-    { fixture: artist, visibleQueries: ['albums', 'tracks', 'playlists'] },
+    { fixture: artist, visibleQueries: ['albums', 'tracks'] },
   ]) {
     const cache: RenderOptions['cache'] = [[['artist', artist.id], fixture]]
     const client = seededClient(cache)

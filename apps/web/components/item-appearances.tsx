@@ -24,6 +24,7 @@ import {
 import { formatCount, formatItemCount } from '@repo/ui/lib/format'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
 import { fetchApiData } from '@/utils/api'
+import { itemAppearancesKey } from '@/utils/item-appearances'
 import type { LibraryScopeState } from '@/utils/library-scope'
 import {
   MembershipEvidence,
@@ -219,10 +220,6 @@ function MembershipSources({
   )
 }
 
-export function itemAppearancesKey(subject: AppearanceSubject, id: string) {
-  return ['item-appearances', subject, id]
-}
-
 /**
  * DETAIL-14: the Appears in tab. Every playlist and collection that holds
  * the item, in the Playlists table, from stored data only.
@@ -291,7 +288,9 @@ export function ItemAppearances({
     }
   }
   const sorting = { sortBy, direction, onSort: sort }
-  if (counts && counts.library + counts.outside === 0)
+  // The counts follow the search, so only an unsearched list says the item
+  // is in nothing.
+  if (!q && counts && counts.library + counts.outside === 0)
     return (
       <>
         <State title="In no playlist or collection" />

@@ -19,6 +19,7 @@ import {
   ProviderSummarySchema,
   type ProviderLocalWorkerStatus,
 } from '@repo/schemas/provider'
+import { ItemAppearancePageSchema } from '@repo/schemas/appearances'
 import { AlbumListeningSchema } from '@repo/schemas/lastfm'
 import { MediaProvenanceSchema } from '@repo/schemas/provenance'
 import { InspectorEntryContext } from './detail-inspector-context'
@@ -297,9 +298,50 @@ test('Cloudflare mode uses server credentials even when a local worker is suppor
   )
 })
 
-test('album Overview links collection memberships to album collection details', () => {
+test('album Appears in links collection memberships to album collection details', () => {
   const client = new QueryClient()
   client.setQueryData(['album', albumWithCollections.id], albumWithCollections)
+  client.setQueryData(
+    [
+      'item-appearances',
+      'album',
+      albumWithCollections.id,
+      { libraryScope: 'library', q: '', sortBy: 'name', direction: 'asc' },
+      1,
+    ],
+    ItemAppearancePageSchema.parse({
+      page: 1,
+      size: 50,
+      totalCount: 1,
+      pageCount: 1,
+      scopeCounts: { library: 1, outside: 0 },
+      items: [
+        {
+          id: 'fixture-collection',
+          name: 'Fixture collection',
+          createdAt: null,
+          artworkUrl: null,
+          itemCount: 2,
+          source: null,
+          ownerName: null,
+          description: null,
+          spotifyUrl: null,
+          importedAt: null,
+          trackCount: 0,
+          linkedTrackCount: 0,
+          albumCount: 0,
+          durationSec: 0,
+          library: 'albums',
+          inLibrary: true,
+          entity: 'collection',
+          appearanceType: 'collection',
+          seriesId: null,
+          itemTrackCount: 1,
+          itemAlbumCount: 1,
+        },
+      ],
+    }),
+  )
   try {
     const html = renderToStaticMarkup(
       <QueryClientProvider client={client}>
@@ -309,7 +351,9 @@ test('album Overview links collection memberships to album collection details', 
             apiBaseUrl: 'https://api.example.test',
           }}
         >
-          <SearchParamsContext.Provider value={new URLSearchParams()}>
+          <SearchParamsContext.Provider
+            value={new URLSearchParams({ tab: 'appearances' })}
+          >
             <AppRouterContext.Provider value={router}>
               <MediaDetail mediaType="album" id={albumWithCollections.id} />
             </AppRouterContext.Provider>
@@ -317,12 +361,12 @@ test('album Overview links collection memberships to album collection details', 
         </ConfigContext.Provider>
       </QueryClientProvider>,
     )
-    assert.match(html, />Collections<\/h3>/)
+    assert.match(html, /aria-label="Appears in"/)
     assert.match(
       html,
       /href="\/collections\/fixture-collection\?mediaType=album"/,
     )
-    assert.match(html, />Collection without a link<\/span>/)
+    assert.doesNotMatch(html, />Collections<\/h3>/)
     assert.doesNotMatch(
       html,
       /Fixture playlist|https:\/\/example\.test\/collections\/fixture/,

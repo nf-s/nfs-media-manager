@@ -433,7 +433,7 @@ test('refresh posts only the stored relink action and invalidates affected libra
     ['track', 'track-1'],
     ['playlists'],
     ['playlist', 'playlist-1'],
-    ['album-playlists', 'album-1'],
+    ['item-appearances', 'album', 'album-1'],
     ['albums'],
     ['album', 'album-1'],
     ['album-listening', 'album-1'],
