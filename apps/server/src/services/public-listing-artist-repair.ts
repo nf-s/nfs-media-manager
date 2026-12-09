@@ -6,7 +6,7 @@ import {
 } from '@repo/schemas/musicbrainz-local'
 import { db } from '@/lib/db'
 import type { SpotifyListingEntry } from '@/plugins/builtin/public-spotify'
-import { writeArtistCredits } from './artist-names'
+import { writeArtistCredits, type ResolvedArtist } from './artist-names'
 import {
   observeCatalogOccurrences,
   provisionalCatalogArtistId,
@@ -23,6 +23,7 @@ import {
   chooseMusicBrainzArtists,
   listingArtistCredits,
   listingArtistId,
+  mergedNameCreditOccurrences,
   musicBrainzCreditOccurrence,
   resolveListingArtists,
   spotifyAlbumClaims,
@@ -306,8 +307,10 @@ async function repairPage(
   const { library, provisional } = await resolveListingArtists(tx, credits)
   const moves = rows.flatMap((row, index) => {
     const credit = credits[index]
-    if (!credit) return []
     const resolved = library.get(row.name)
+    // A name that follows a catalog merge moves in the merged-name pass,
+    // which records its evidence.
+    if (!credit || resolved?.followsCatalogMerge) return []
     const target = resolved?.artistId ?? listingArtistId(credit)
     return target === row.artist_id
       ? []
@@ -514,7 +517,9 @@ async function deleteEmptiedArtists(
 /**
  * Join the per-recording artists that public Spotify listings made to the
  * library artist of the same exact name, else to one provisional artist per
- * Spotify album and name, and remove the emptied rows. Each page of tracks
+ * Spotify album and name, and remove the emptied rows. A name with no library
+ * artist that the owner merged into an artist is left to
+ * `followPublicListingMergedNames`. Each page of tracks
  * commits on its own under the shared track-write lock. Without `apply` it
  * only counts.
  */
@@ -645,8 +650,9 @@ type UpgradeRow = z.infer<typeof UpgradeRowsSchema>[number]
 /**
  * Every artist credit of the listing tracks that still credit a provisional
  * listing artist and name their Spotify track and album, from `after` or of
- * `ids`. A track whose listing entries name no job is left out, since its
- * evidence would have no origin to cite.
+ * `ids`; with `mergedNames`, only tracks whose provisional artist has the
+ * exact name of an artist the owner merged. A track whose listing entries
+ * name no job is left out, since its evidence would have no origin to cite.
  */
 async function readUpgradeCandidates(
   tx: Transaction,
@@ -654,7 +660,13 @@ async function readUpgradeCandidates(
     after = null,
     ids,
     tracks,
-  }: { after?: string | null; ids?: readonly string[]; tracks: number },
+    mergedNames = false,
+  }: {
+    after?: string | null
+    ids?: readonly string[]
+    tracks: number
+    mergedNames?: boolean
+  },
 ) {
   const { rows } = await tx.execute(sql`
     with page as (
@@ -667,7 +679,13 @@ async function readUpgradeCandidates(
           where ${listingEntryObservation} and o.job_id is not null)
         and exists (select from media_credit c join artist a on a.id = c.artist_id
           where c.media_item_id = m.id and c.role = 'artist' and c.credited_as is null
-            and ${provisionalArtistColumns})
+            and ${provisionalArtistColumns}
+            ${
+              mergedNames
+                ? sql`and exists (select from artist k
+                    where k.merged_into_id is not null and k.name = a.name)`
+                : sql``
+            })
       order by m.id limit ${tracks}
     )
     select ${artistColumns}, a.id as artist_id, m.id as track_id, m.title,
@@ -847,6 +865,26 @@ async function artistsCreatedHere(tx: Transaction, ids: readonly string[]) {
   return created
 }
 
+/** The artist credit evidence this transaction wrote for `trackIds`, by track and position. */
+async function creditEvidenceWrittenHere(
+  tx: Transaction,
+  trackIds: readonly string[],
+) {
+  return new Map(
+    EvidenceRowsSchema.parse(
+      (
+        await tx.execute(sql`
+          select id, subject_id, position from catalog_observation
+          where target_kind = 'artist' and subject_kind = 'track' and relationship_role = 'artist'
+            and subject_id = any(${sql.param([...new Set(trackIds)])}::text[]) and ${insertedHere}`)
+      ).rows,
+    ).map(({ id, subject_id, position }) => [
+      creditKey(subject_id, String(position)),
+      id,
+    ]),
+  )
+}
+
 type UpgradeMove = {
   row: UpgradeRow
   credit: ListingArtistCredit
@@ -861,9 +899,9 @@ type UpgradeMove = {
  * dropped until none does: a provisional credit never moves onto an artist
  * its track already credits or another credit moves to.
  */
-function unsharedMoves(
+function unsharedMoves<Move extends { row: UpgradeRow; artistId: string }>(
   rows: readonly UpgradeRow[],
-  moves: readonly UpgradeMove[],
+  moves: readonly Move[],
 ) {
   let kept = moves
   for (;;) {
@@ -1033,19 +1071,9 @@ async function upgradePage(
         : [],
     ),
   )
-  const trackIds = [...new Set(moves.map(({ row }) => row.track_id))]
-  const evidence = new Map(
-    EvidenceRowsSchema.parse(
-      (
-        await tx.execute(sql`
-          select id, subject_id, position from catalog_observation
-          where target_kind = 'artist' and subject_kind = 'track' and relationship_role = 'artist'
-            and subject_id = any(${sql.param(trackIds)}::text[]) and ${insertedHere}`)
-      ).rows,
-    ).map(({ id, subject_id, position }) => [
-      creditKey(subject_id, String(position)),
-      id,
-    ]),
+  const evidence = await creditEvidenceWrittenHere(
+    tx,
+    moves.map(({ row }) => row.track_id),
   )
   const deleted = await deleteEmptiedArtists(
     tx,
@@ -1194,6 +1222,203 @@ export async function upgradePublicListingArtists(
     if (totals.next === null) break
   }
   totals.newArtistsCreated = run.created.size
+  return totals
+}
+
+export type PublicListingMergedNameRepair = {
+  apply: boolean
+  tracks: number
+  /** Credits still on the provisional artist a listing made for them. */
+  candidates: number
+  /** Their name follows artists of that name the owner merged into one artist. */
+  toMergedArtist: number
+  /** The name follows no merge, or the move would credit an artist twice. */
+  leftProvisional: number
+  creditsMoved: number
+  artistsDeleted: number
+  next: string | null
+}
+
+type MergedNameCounts = Omit<
+  PublicListingMergedNameRepair,
+  'apply' | 'tracks' | 'next'
+>
+const mergedNameCountKeys: (keyof MergedNameCounts)[] = [
+  'candidates',
+  'toMergedArtist',
+  'leftProvisional',
+  'creditsMoved',
+  'artistsDeleted',
+]
+
+async function mergedNamePage(
+  tx: Transaction,
+  apply: boolean,
+  rows: readonly UpgradeRow[],
+  leaving: Set<string>,
+  onApplied?: (entries: PublicListingArtistUndo[]) => Promise<void>,
+): Promise<MergedNameCounts> {
+  const considered = rows.flatMap((row) =>
+    onListingArtist(row)
+      ? [
+          {
+            row,
+            credit: {
+              recordingId: row.track_id,
+              name: row.name,
+              position: row.billing_order,
+              spotifyAlbumId: row.spotify_album_id,
+            },
+          },
+        ]
+      : [],
+  )
+  const counts: MergedNameCounts = {
+    candidates: considered.length,
+    toMergedArtist: 0,
+    leftProvisional: considered.length,
+    creditsMoved: 0,
+    artistsDeleted: 0,
+  }
+  if (!considered.length) return counts
+  const { library } = await resolveListingArtists(
+    tx,
+    considered.map(({ credit }) => credit),
+  )
+  const moves = unsharedMoves(
+    rows,
+    considered.flatMap(({ row, credit }) => {
+      const resolved: ResolvedArtist | undefined = library.get(credit.name)
+      return resolved?.mergedArtistId && resolved.artistId !== row.artist_id
+        ? [{ row, credit, resolved, artistId: resolved.artistId }]
+        : []
+    }),
+  )
+  counts.toMergedArtist = moves.length
+  counts.leftProvisional = considered.length - moves.length
+  if (!moves.length) return counts
+  const { credited, written, moved } = await moveListingCredits(
+    tx,
+    moves.map(({ row, credit, resolved }) => ({
+      row,
+      name: credit.name,
+      artistId: resolved.artistId,
+      creditedAs: resolved.creditedAs,
+    })),
+  )
+  await observeCatalogOccurrences(
+    tx,
+    await mergedNameCreditOccurrences(
+      tx,
+      moves.map(({ row, credit, resolved }) => ({
+        credit,
+        resolved,
+        origin: listingOrigin(row.origin),
+      })),
+    ),
+  )
+  const evidence = await creditEvidenceWrittenHere(
+    tx,
+    moves.map(({ row }) => row.track_id),
+  )
+  const deleted = await deleteEmptiedArtists(
+    tx,
+    moves.map(({ row }) => row.artist_id),
+    leaving,
+  )
+  if (!apply)
+    for (const { row } of moves)
+      leaving.add(creditKey(row.track_id, row.artist_id))
+  const entries = moves.map(({ row, artistId }): PublicListingArtistUndo => {
+    const key = creditKey(row.track_id, artistId)
+    const credit = written.get(key)
+    if (!credit) throw new Error('A moved listing credit was not written.')
+    // Credit evidence is numbered from 1.
+    const evidenceId = evidence.get(
+      creditKey(row.track_id, String(row.billing_order + 1)),
+    )
+    return {
+      oldArtist: oldArtistRow(row),
+      trackId: row.track_id,
+      role: 'artist',
+      position: row.billing_order,
+      oldCreditedAs: row.credited_as,
+      newArtistId: artistId,
+      newPosition: credit.billing_order,
+      newCreditedAs: credit.credited_as,
+      createdArtist: null,
+      alreadyCredited: credited.has(key),
+      oldArtistDeleted: deleted.has(row.artist_id),
+      ...(evidenceId ? { evidenceId } : {}),
+    }
+  })
+  if (apply) await onApplied?.(entries)
+  return { ...counts, creditsMoved: moved, artistsDeleted: deleted.size }
+}
+
+/**
+ * Move the credits of public listing tracks that are still on a provisional
+ * listing artist, album-keyed or per-recording, whose exact name the owner
+ * merged into one artist, to that artist, with evidence naming the merge, and
+ * remove the emptied provisional artists. A name merged into different
+ * artists stays. Covers tracks with a Spotify track and album ID whose
+ * listing entry names its job, which the evidence cites. Each page commits on
+ * its own under the shared track-write lock; without `apply` each page is
+ * written and rolled back, so the counts are what applying would do.
+ */
+export async function followPublicListingMergedNames(
+  database: Database = db,
+  {
+    apply = false,
+    limit = 500,
+    pageSize = 100,
+    after = null,
+    onApplied,
+  }: {
+    apply?: boolean
+    limit?: number
+    pageSize?: number
+    after?: string | null
+    onApplied?: (entries: PublicListingArtistUndo[]) => Promise<void>
+  } = {},
+): Promise<PublicListingMergedNameRepair> {
+  const totals: PublicListingMergedNameRepair = {
+    apply,
+    tracks: 0,
+    candidates: 0,
+    toMergedArtist: 0,
+    leftProvisional: 0,
+    creditsMoved: 0,
+    artistsDeleted: 0,
+    next: after,
+  }
+  const leaving = new Set<string>()
+  while (totals.tracks < limit) {
+    const size = Math.min(pageSize, limit - totals.tracks)
+    const cursor = totals.next
+    const read = await database.transaction(async (tx) => {
+      await tx.execute(sql`set transaction read only`)
+      return readUpgradeCandidates(tx, {
+        after: cursor,
+        tracks: size,
+        mergedNames: true,
+      })
+    })
+    if (read.tracks) {
+      const counts = await writeOrPreview(database, apply, async (tx) => {
+        const { rows } = await readUpgradeCandidates(tx, {
+          ids: read.trackIds,
+          tracks: size,
+          mergedNames: true,
+        })
+        return mergedNamePage(tx, apply, rows, leaving, onApplied)
+      })
+      for (const key of mergedNameCountKeys) totals[key] += counts[key]
+    }
+    totals.tracks += read.tracks
+    totals.next = read.tracks < size ? null : read.last
+    if (totals.next === null) break
+  }
   return totals
 }
 

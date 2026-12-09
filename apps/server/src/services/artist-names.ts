@@ -26,6 +26,8 @@ const ResolvedRowsSchema = z.array(
     name: z.string(),
     id: z.string(),
     credited_as: z.string().nullable(),
+    merged_id: z.string().nullable(),
+    follows_catalog_merge: z.boolean(),
   }),
 )
 const CurrentRowsSchema = z.array(z.object({ id: z.string() }))
@@ -38,19 +40,29 @@ export type ResolvedArtist = {
   artistId: string
   /** The name, when it is a name merged into the artist; otherwise null. */
   creditedAs: string | null
+  /** The merged artist row whose name this is; otherwise null. */
+  mergedArtistId: string | null
+  /** No library artist has the name; merged catalog artists of it gave the artist. */
+  followsCatalogMerge: boolean
 }
 
 /**
  * The artist to credit for each name, creating an artist for a new name. A
  * name merged into another artist resolves to that artist. An existing
  * artist of the same name is used even when its ID was made differently.
- * With `create: false` nothing is written and a name without an artist is
- * left out of the result.
+ * With `followCatalogMerges`, a name with no library artist follows the
+ * catalog artists of that exact name the owner merged, when they were all
+ * merged into one artist; merged into different artists, the name stays
+ * unresolved. With `create: false` nothing is written and a name without an
+ * artist is left out of the result.
  */
 export async function resolveArtistIds(
   tx: Transaction,
   names: string[],
-  { create = true }: { create?: boolean } = {},
+  {
+    create = true,
+    followCatalogMerges = false,
+  }: { create?: boolean; followCatalogMerges?: boolean } = {},
 ): Promise<Map<string, ResolvedArtist>> {
   const input = [...new Set(names)].map((name) => ({
     name,
@@ -70,20 +82,40 @@ export async function resolveArtistIds(
   const rows = ResolvedRowsSchema.parse(
     (
       await tx.execute(sql`
-        select r.name, coalesce(a.merged_into_id, a.id) as id,
-          case when a.merged_into_id is null then null else r.name end
-            as credited_as
-        from jsonb_to_recordset(${JSON.stringify(input)}::jsonb)
-          as r(name text, id text)
-        join lateral (select id, merged_into_id from artist
+        with r as (
+          select * from jsonb_to_recordset(${JSON.stringify(input)}::jsonb)
+            as r(name text, id text)
+        ), merged as (
+          select a.name, min(a.merged_into_id) as target, min(a.id) as id
+          from artist a join r on r.name = a.name
+          where ${followCatalogMerges} and a.merged_into_id is not null
+            and a.catalog_provider is not null
+          group by a.name having count(distinct a.merged_into_id) = 1
+        )
+        select r.name, coalesce(a.merged_into_id, a.id, m.target) as id,
+          case when coalesce(a.merged_into_id, m.target) is not null
+            and t.name is distinct from r.name then r.name end as credited_as,
+          case when a.id is null then m.id
+            when a.merged_into_id is not null then a.id end as merged_id,
+          a.id is null as follows_catalog_merge
+        from r
+        left join lateral (select id, merged_into_id from artist
           where catalog_provider is null and (id = r.id or name = r.name)
-          order by case when name = r.name then 0 else 1 end limit 1) a on true`)
+          order by case when name = r.name then 0 else 1 end limit 1) a on true
+        left join merged m on a.id is null and m.name = r.name
+        left join artist t on t.id = coalesce(a.merged_into_id, m.target)
+        where a.id is not null or m.id is not null`)
     ).rows,
   )
   return new Map(
     rows.map((row) => [
       row.name,
-      { artistId: row.id, creditedAs: row.credited_as },
+      {
+        artistId: row.id,
+        creditedAs: row.credited_as,
+        mergedArtistId: row.merged_id,
+        followsCatalogMerge: row.follows_catalog_merge,
+      },
     ]),
   )
 }
@@ -168,6 +200,35 @@ export async function currentArtistId(reader: Reader, id: string) {
     ).rows,
   )
   return row?.id ?? id
+}
+
+const MergeChangeRowsSchema = z.array(
+  z.object({ artist_id: z.string(), change_id: z.string() }),
+)
+
+/**
+ * The artist merge, not undone, that last moved each merged artist row: the
+ * History entry a credit that follows the row's name points to.
+ */
+export async function artistMergeChanges(
+  reader: Reader,
+  artistIds: readonly string[],
+) {
+  const ids = [...new Set(artistIds)]
+  if (!ids.length) return new Map<string, string>()
+  return new Map(
+    MergeChangeRowsSchema.parse(
+      (
+        await reader.execute(sql`
+          select distinct on (a.id) a.id as artist_id, c.id as change_id
+          from unnest(${sql.param(ids)}::text[]) as a(id)
+          join library_change_effect e on e.record_ids && array[a.id]
+          join library_change c on c.id = e.change_id
+          where c.kind = 'artist' and c.action = 'merge' and c.undone_at is null
+          order by a.id, c.created_at desc, c.id desc`)
+      ).rows,
+    ).map((row) => [row.artist_id, row.change_id]),
+  )
 }
 
 /**

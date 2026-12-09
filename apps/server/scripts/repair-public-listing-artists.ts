@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util'
 import { findWorkspaceRootPath } from '@/lib/load-workspace-env'
 
 const usage =
-  'Usage: repair:public-listing-artists [--musicbrainz | --album-links] [--dry-run | --apply --record FILE] [--limit 1..5000] [--after CURSOR]\n' +
+  'Usage: repair:public-listing-artists [--musicbrainz | --album-links | --merged-names] [--dry-run | --apply --record FILE] [--limit 1..5000] [--after CURSOR]\n' +
   '       repair:public-listing-artists --undo FILE [--dry-run | --apply]\n'
 
 function inside(parent: string, path: string) {
@@ -49,8 +49,9 @@ async function undo(path: string, apply: boolean) {
 /**
  * Joins the per-recording artists of public Spotify listings; with
  * `--musicbrainz` moves listing credits to the artists the local MusicBrainz
- * copy names, and with `--album-links` links listing tracks to stored albums.
- * Prints counts only.
+ * copy names, with `--album-links` links listing tracks to stored albums, and
+ * with `--merged-names` moves listing credits to the artist the owner merged
+ * their exact name into. Prints counts only.
  */
 async function main(args: string[]) {
   let values
@@ -66,6 +67,7 @@ async function main(args: string[]) {
         after: { type: 'string' },
         musicbrainz: { type: 'boolean' },
         'album-links': { type: 'boolean' },
+        'merged-names': { type: 'boolean' },
       },
     }).values
   } catch {
@@ -81,7 +83,8 @@ async function main(args: string[]) {
     values.limit === undefined &&
     values.after === undefined &&
     values.musicbrainz === undefined &&
-    values['album-links'] === undefined
+    values['album-links'] === undefined &&
+    values['merged-names'] === undefined
   ) {
     await undo(values.undo, values.apply === true)
     return
@@ -90,7 +93,9 @@ async function main(args: string[]) {
     !values ||
     values.undo !== undefined ||
     (values.apply && values['dry-run']) ||
-    (values.musicbrainz && values['album-links']) ||
+    [values.musicbrainz, values['album-links'], values['merged-names']].filter(
+      Boolean,
+    ).length > 1 ||
     !Number.isInteger(limit) ||
     limit < 1 ||
     limit > 5000 ||
@@ -107,6 +112,7 @@ async function main(args: string[]) {
   }
   const { db } = await import('@/lib/db')
   const {
+    followPublicListingMergedNames,
     linkPublicListingAlbums,
     repairPublicListingArtists,
     upgradePublicListingArtists,
@@ -155,6 +161,17 @@ async function main(args: string[]) {
         )
         process.exitCode = 1
       }
+    } else if (values['merged-names']) {
+      const result = await followPublicListingMergedNames(db, {
+        ...options,
+        onApplied: save
+          ? async (page) => {
+              entries.push(...page)
+              await save()
+            }
+          : undefined,
+      })
+      process.stdout.write(JSON.stringify(result, null, 2) + '\n')
     } else if (linking) {
       const result = await linkPublicListingAlbums(db, {
         ...options,

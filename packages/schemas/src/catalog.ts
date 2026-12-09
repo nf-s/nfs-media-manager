@@ -87,6 +87,8 @@ export const CatalogObservationSchema = z.object({
     })
     .optional(),
   importId: z.string().nullable(),
+  /** The artist merge in History a credit followed, for its evidence link. */
+  libraryChangeId: z.string().nullable(),
   observedAt: z.string(),
 })
 

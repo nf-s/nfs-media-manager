@@ -1309,12 +1309,19 @@ export async function listCatalogObservations(
             }
           : {}),
         observedAt: observedAt.toISOString(),
+        // A credit that follows a merged name links to that merge in History.
+        libraryChangeId:
+          typeof details?.libraryChangeId === 'string'
+            ? details.libraryChangeId
+            : null,
         details: Object.entries(details ?? {}).flatMap(([label, value]) =>
-          typeof value === 'string' ||
-          typeof value === 'number' ||
-          typeof value === 'boolean'
-            ? [{ label, value: String(value) }]
-            : [],
+          label === 'libraryChangeId'
+            ? []
+            : typeof value === 'string' ||
+                typeof value === 'number' ||
+                typeof value === 'boolean'
+              ? [{ label, value: String(value) }]
+              : [],
         ),
       }),
     ),

@@ -71,6 +71,7 @@ test('album collection discoveries describe the scan and relationships in plain 
         details: [],
         snapshotId: null,
         importId: null,
+        libraryChangeId: null,
         observedAt: '2026-01-01T00:00:00Z',
       })),
       page: 1,
@@ -101,6 +102,58 @@ test('album collection discoveries describe the scan and relationships in plain 
       assert.match(html, new RegExp(label))
       assert.doesNotMatch(html, new RegExp(role))
     }
+  } finally {
+    client.clear()
+  }
+})
+
+test('a credit that follows a merged name opens its merge in History', () => {
+  const client = new QueryClient()
+  try {
+    const page = CatalogObservationPageSchema.parse({
+      items: [
+        {
+          id: 'fixture-merge',
+          provider: 'social-fetch',
+          operation: 'playlist-contents',
+          subjectKind: 'track',
+          subjectId: 'fixture-track',
+          relationshipRole: 'artist',
+          page: null,
+          position: 1,
+          jobId: 'fixture-job',
+          responseId: 'fixture-response',
+          details: [
+            { label: 'source', value: 'artist-merge' },
+            { label: 'listedName', value: 'Synthetic Name' },
+          ],
+          snapshotId: null,
+          importId: null,
+          libraryChangeId: 'fixture-change',
+          observedAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+      page: 1,
+      size: 10,
+      totalCount: 1,
+      pageCount: 1,
+    })
+    client.setQueryData(['catalog-discoveries', 'artist', 'fixture'], {
+      pages: [page],
+      pageParams: [1],
+    })
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <CatalogDiscoveries id="fixture" kind="artist" />
+      </QueryClientProvider>,
+    )
+    assert.match(
+      html,
+      /href="\/artists\/changes\?changeId=fixture-change">Open merge<\/a>/,
+    )
+    assert.match(html, /Synthetic Name/)
+    // The listing's own response stays the evidence.
+    assert.match(html, />Open response<\//)
   } finally {
     client.clear()
   }

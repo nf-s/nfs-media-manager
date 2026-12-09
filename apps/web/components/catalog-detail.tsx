@@ -2,6 +2,7 @@
 
 import { invalidatePublicPlaylistRows } from '@/utils/library-playlists'
 import type { ComponentProps, ReactNode } from 'react'
+import Link from 'next/link'
 import { ReadButton } from '@/components/read-button'
 import {
   useInfiniteQuery,
@@ -29,6 +30,7 @@ import { discoverySourceLabels } from '@/utils/library-scope'
 import { providerLabel } from '@/utils/field-provenance'
 import { useAnnounceLibraryAddition, useConfig } from './providers'
 import { DetailLink } from './detail-link'
+import { libraryChangesPaths } from './library-changes'
 import { ItemMore } from './item-more'
 import { errorMessage } from './lastfm-sync'
 
@@ -277,6 +279,20 @@ export function CatalogDiscoveries({
                     : null,
                 },
                 ...item.details,
+                ...(item.libraryChangeId
+                  ? [
+                      {
+                        label: 'Merge',
+                        value: (
+                          <Link
+                            href={`${libraryChangesPaths.artist}?${new URLSearchParams({ changeId: item.libraryChangeId })}`}
+                          >
+                            Open merge
+                          </Link>
+                        ),
+                      },
+                    ]
+                  : []),
                 { label: 'Page', value: item.page },
                 { label: 'Position', value: item.position },
                 {

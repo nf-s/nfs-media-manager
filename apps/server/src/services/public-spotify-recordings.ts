@@ -6,7 +6,12 @@ import { SpotifyIdSchema } from '@/lib/spotify-api'
 import type { SpotifyListingEntry } from '@/plugins/builtin/public-spotify'
 import { artist, providerReference } from '@/schemas/db'
 import { spotifyAlbumReleaseIds } from './album-library-tracks'
-import { resolveArtistIds, writeArtistCredits } from './artist-names'
+import {
+  artistMergeChanges,
+  resolveArtistIds,
+  writeArtistCredits,
+  type ResolvedArtist,
+} from './artist-names'
 import {
   findNamedArtistIdentities,
   observeNamedArtistIdentitiesWithoutMerging,
@@ -299,7 +304,11 @@ export type ListingCredit = {
   spotifyAlbumId: string | null
 }
 
-/** Credit the library artist of each exact name, else the listing's provisional artist. */
+/**
+ * Credit the library artist of each exact name, or the artist the owner
+ * merged catalog artists of that name into, else the listing's provisional
+ * artist.
+ */
 export async function resolveListingArtists(
   tx: Transaction,
   credits: readonly ListingCredit[],
@@ -307,7 +316,7 @@ export async function resolveListingArtists(
   const library = await resolveArtistIds(
     tx,
     credits.map(({ name }) => name),
-    { create: false },
+    { create: false, followCatalogMerges: true },
   )
   const provisional = new Map<string, string>()
   for (const credit of credits)
@@ -598,6 +607,49 @@ export function musicBrainzCreditOccurrence(
   ]
 }
 
+/**
+ * The evidence of credits that follow a name the owner merged into their
+ * artist: the listed name, the merged artist row and its merge in History.
+ */
+export async function mergedNameCreditOccurrences(
+  tx: Transaction,
+  credits: readonly {
+    credit: ListingCredit
+    resolved: ResolvedArtist
+    origin: CatalogOrigin
+  }[],
+) {
+  const following = credits.flatMap(({ credit, resolved, origin }) =>
+    resolved.mergedArtistId
+      ? [{ credit, resolved, origin, mergedArtistId: resolved.mergedArtistId }]
+      : [],
+  )
+  if (!following.length) return []
+  const changes = await artistMergeChanges(
+    tx,
+    following.map(({ mergedArtistId }) => mergedArtistId),
+  )
+  return following.map(({ credit, resolved, origin, mergedArtistId }) =>
+    catalogCreditOccurrence(
+      { kind: 'artist', id: resolved.artistId },
+      {
+        ...origin,
+        details: {
+          source: 'artist-merge',
+          listedName: credit.name,
+          spotifyAlbumId: credit.spotifyAlbumId,
+          mergedArtistId,
+          libraryChangeId: changes.get(mergedArtistId) ?? null,
+        },
+      },
+      'track',
+      credit.recordingId,
+      'artist',
+      credit.position,
+    ),
+  )
+}
+
 async function creditListingArtists(
   tx: Transaction,
   credits: readonly ListingArtistCredit[],
@@ -638,13 +690,21 @@ async function creditListingArtists(
       }
     }),
   )
-  await observeCatalogOccurrences(
-    tx,
-    credits.flatMap((credit) => {
+  await observeCatalogOccurrences(tx, [
+    ...credits.flatMap((credit) => {
       const choice = chosen.get(credit)
       return choice ? musicBrainzCreditOccurrence(credit, choice, origin) : []
     }),
-  )
+    ...(await mergedNameCreditOccurrences(
+      tx,
+      credits.flatMap((credit) => {
+        const resolved = chosen.has(credit)
+          ? undefined
+          : library.get(credit.name)
+        return resolved ? [{ credit, resolved, origin }] : []
+      }),
+    )),
+  ])
 }
 
 /** Resolve a validated page of occurrences without changing library membership or local metadata. */

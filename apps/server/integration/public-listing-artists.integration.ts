@@ -17,12 +17,15 @@ import * as schema from '@/schemas/db'
 // Load the Soundcharts services in the order the app loads them.
 import '@/services/soundcharts-catalogue'
 import * as catalogue from '@/services/album-catalogue'
+import { mergeArtists } from '@/services/artist-merges'
 import { listKeptArtistNames } from '@/services/artist-names'
 import {
+  listCatalogObservations,
   provisionalCatalogArtistId,
   type CatalogOrigin,
 } from '@/services/catalog-discoveries'
 import {
+  followPublicListingMergedNames,
   linkPublicListingAlbums,
   PublicListingArtistRecordSchema,
   repairPublicListingArtists,
@@ -252,6 +255,129 @@ it('credits library artists by exact name and shares one provisional artist per 
   expect(added).toHaveLength(3)
   expect(added.every(({ provider }) => provider === 'spotify')).toBe(true)
   expect((await artistRow(knownId))?.addedToLibrary).toBe(false)
+})
+
+it('credits a name on a later album to the artist the owner merged it into', async () => {
+  const name = unique('Merged Name')
+  const [albumA, albumB, albumC, albumD] = [
+    nativeId(),
+    nativeId(),
+    nativeId(),
+    nativeId(),
+  ]
+  const placeholder = (album: string) =>
+    listingArtistId({
+      recordingId: '',
+      name,
+      position: 0,
+      spotifyAlbumId: album,
+    })
+  const [first, second] = await observe([
+    entry(1, { artists: [name], spotifyAlbumId: albumA }),
+    entry(2, { artists: [name], spotifyAlbumId: albumB }),
+  ])
+  if (!first || !second) throw new Error('Missing listing shadow')
+  // One name on two albums: two placeholder artists, never joined by name.
+  expect(await credits(first)).toEqual([
+    { artistId: placeholder(albumA), position: 0, creditedAs: null },
+  ])
+  expect(await credits(second)).toEqual([
+    { artistId: placeholder(albumB), position: 0, creditedAs: null },
+  ])
+
+  // The owner merges album A's placeholder into album B's.
+  const firstMerge = await mergeArtists({
+    artistIds: [placeholder(albumA), placeholder(albumB)],
+    targetId: placeholder(albumB),
+    follow: false,
+    reviewed: true,
+  })
+  const [third] = await observe([
+    entry(3, { artists: [name], spotifyAlbumId: albumC }),
+  ])
+  if (!third) throw new Error('Missing listing shadow')
+  expect(await credits(third)).toEqual([
+    { artistId: placeholder(albumB), position: 0, creditedAs: null },
+  ])
+  expect(await artistRow(placeholder(albumC))).toBeUndefined()
+  // The credit's evidence names the listed name and opens the merge.
+  const evidence = async (artistId: string, trackId: string) =>
+    (
+      await listCatalogObservations(artistId, { page: 1, size: 50 }, 'artist')
+    ).items.filter(
+      (item) =>
+        item.subjectId === trackId &&
+        item.details.some(
+          ({ label, value }) => label === 'source' && value === 'artist-merge',
+        ),
+    )
+  expect(await evidence(placeholder(albumB), third)).toEqual([
+    expect.objectContaining({
+      relationshipRole: 'artist',
+      libraryChangeId: firstMerge.id,
+      details: expect.arrayContaining([
+        { label: 'listedName', value: name },
+        { label: 'mergedArtistId', value: placeholder(albumA) },
+      ]),
+    }),
+  ])
+
+  // Merged on into a library artist of another spelling, the name follows.
+  const libraryId = await libraryArtist(unique('Library Spelling'))
+  const secondMerge = await mergeArtists({
+    artistIds: [placeholder(albumB), libraryId],
+    targetId: libraryId,
+    follow: false,
+    reviewed: true,
+  })
+  const [fourth] = await observe([
+    entry(4, { artists: [name], spotifyAlbumId: albumD }),
+  ])
+  if (!fourth) throw new Error('Missing listing shadow')
+  expect(await credits(fourth)).toEqual([
+    { artistId: libraryId, position: 0, creditedAs: name },
+  ])
+  expect(await artistRow(placeholder(albumD))).toBeUndefined()
+  expect(await evidence(libraryId, fourth)).toEqual([
+    expect.objectContaining({ libraryChangeId: secondMerge.id }),
+  ])
+})
+
+it('keeps a name the owner merged into two different artists on its album placeholder', async () => {
+  const name = unique('Split Name')
+  const [albumA, albumB, albumC] = [nativeId(), nativeId(), nativeId()]
+  const placeholder = (album: string) =>
+    listingArtistId({
+      recordingId: '',
+      name,
+      position: 0,
+      spotifyAlbumId: album,
+    })
+  await observe([
+    entry(1, { artists: [name], spotifyAlbumId: albumA }),
+    entry(2, { artists: [name], spotifyAlbumId: albumB }),
+  ])
+  const one = await libraryArtist(unique('First Artist'))
+  const two = await libraryArtist(unique('Second Artist'))
+  await mergeArtists({
+    artistIds: [placeholder(albumA), one],
+    targetId: one,
+    follow: false,
+    reviewed: true,
+  })
+  await mergeArtists({
+    artistIds: [placeholder(albumB), two],
+    targetId: two,
+    follow: false,
+    reviewed: true,
+  })
+  const [third] = await observe([
+    entry(3, { artists: [name], spotifyAlbumId: albumC }),
+  ])
+  if (!third) throw new Error('Missing listing shadow')
+  expect(await credits(third)).toEqual([
+    { artistId: placeholder(albumC), position: 0, creditedAs: null },
+  ])
 })
 
 it('credits a new Soundcharts shadow only when its whole artist text names a library artist', async () => {
@@ -2270,6 +2396,131 @@ it('previews exactly what it applies, pages through each track once and undoes e
       apply: true,
     }),
   ).toMatchObject({ restored: 0, alreadyUndone: 5, evidenceRemoved: 0 })
+  expect(await allRows()).toEqual(before)
+})
+
+it('moves stored listing credits of a merged name to the merged artist, with evidence, and undoes exactly', async () => {
+  const scope = trackScope()
+  const job = await listingJob()
+  const name = unique('Stored Merged')
+  const split = unique('Stored Split')
+  const merged = await listedShadow(scope, job, [name], { album: nativeId() })
+  const earlier = await listedShadow(scope, job, [name], { album: nativeId() })
+  const later = await listedShadow(scope, job, [name], { album: nativeId() })
+  const perRecording = await listedShadow(scope, job, [name], {
+    album: nativeId(),
+    perRecording: true,
+  })
+  const splitOne = await listedShadow(scope, job, [split], {
+    album: nativeId(),
+  })
+  const splitTwo = await listedShadow(scope, job, [split], {
+    album: nativeId(),
+  })
+  const splitLeft = await listedShadow(scope, job, [split], {
+    album: nativeId(),
+  })
+  const target = await libraryArtist(unique('Stored Target'))
+  const merge = await mergeArtists({
+    artistIds: [merged.artists[0] ?? '', target],
+    targetId: target,
+    follow: false,
+    reviewed: true,
+  })
+  for (const [shadow, artistName] of [
+    [splitOne, 'Stored Split One'],
+    [splitTwo, 'Stored Split Two'],
+  ] as const) {
+    const kept = await libraryArtist(unique(artistName))
+    await mergeArtists({
+      artistIds: [shadow.artists[0] ?? '', kept],
+      targetId: kept,
+      follow: false,
+      reviewed: true,
+    })
+  }
+  const before = await allRows()
+
+  // The name pass leaves a merged name to this pass.
+  expect(
+    await repairPublicListingArtists(fixture, { after: scope }),
+  ).toMatchObject({ candidates: 1, unchanged: 1, creditsMoved: 0 })
+  const preview = await followPublicListingMergedNames(fixture, {
+    pageSize: 2,
+    after: scope,
+  })
+  expect(await allRows()).toEqual(before)
+  expect(preview).toEqual({
+    apply: false,
+    tracks: 4,
+    candidates: 4,
+    toMergedArtist: 3,
+    leftProvisional: 1,
+    creditsMoved: 3,
+    artistsDeleted: 3,
+    next: null,
+  })
+  const recorded: PublicListingArtistUndo[] = []
+  const applied = await followPublicListingMergedNames(fixture, {
+    apply: true,
+    pageSize: 2,
+    after: scope,
+    onApplied: async (entries) => {
+      recorded.push(...entries)
+    },
+  })
+  expect(applied).toEqual({ ...preview, apply: true })
+  for (const track of [earlier, later, perRecording]) {
+    expect(await credits(track.id)).toEqual([
+      { artistId: target, position: 0, creditedAs: name },
+    ])
+    expect(await artistRow(track.artists[0] ?? '')).toBeUndefined()
+  }
+  expect(await credits(splitLeft.id)).toEqual([
+    { artistId: splitLeft.artists[0], position: 0, creditedAs: null },
+  ])
+  const evidence = (
+    await listCatalogObservations(target, { page: 1, size: 50 }, 'artist')
+  ).items.filter(({ subjectId }) => subjectId === later.id)
+  expect(evidence).toEqual([
+    expect.objectContaining({
+      jobId: job.jobId,
+      libraryChangeId: merge.id,
+      details: expect.arrayContaining([
+        { label: 'source', value: 'artist-merge' },
+        { label: 'listedName', value: name },
+        { label: 'mergedArtistId', value: merged.artists[0] },
+      ]),
+    }),
+  ])
+  expect(recorded).toHaveLength(3)
+  expect(recorded.every(({ evidenceId }) => evidenceId)).toBe(true)
+
+  const repaired = await allRows()
+  const record = PublicListingArtistRecordSchema.parse(
+    JSON.parse(
+      JSON.stringify({ version: 1, startedAt: 'invented', entries: recorded }),
+    ),
+  )
+  const undone = {
+    entries: 3,
+    restored: 3,
+    alreadyUndone: 0,
+    changed: 0,
+    artistsRemoved: 0,
+    artistsKept: 0,
+    evidenceRemoved: 3,
+  }
+  expect(await undoPublicListingArtistRepair(fixture, record.entries)).toEqual({
+    apply: false,
+    ...undone,
+  })
+  expect(await allRows()).toEqual(repaired)
+  expect(
+    await undoPublicListingArtistRepair(fixture, record.entries, {
+      apply: true,
+    }),
+  ).toEqual({ apply: true, ...undone })
   expect(await allRows()).toEqual(before)
 })
 
