@@ -67,7 +67,6 @@ export function DestinationDialog({
   selection,
   library,
   onClose,
-  outsideAction,
 }: {
   library: LibraryPlaylistLibrary
   selection: Pick<
@@ -75,7 +74,6 @@ export function DestinationDialog({
     'identity' | 'resolve' | 'count' | 'complete'
   >
   onClose: () => void
-  outsideAction?: React.ReactNode
 }) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
@@ -243,7 +241,6 @@ export function DestinationDialog({
           added.
         </p>
       )}
-      {eligible?.length === 0 && outsideAction}
       {eligible && eligible.length > 0 && (newPlaylist || check.data) && (
         <p className="ds-muted">
           {present && !newPlaylist

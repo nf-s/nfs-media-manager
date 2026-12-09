@@ -2,35 +2,44 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderToStaticMarkup } from 'react-dom/server'
-import {
-  CatalogNativeKindSchema,
-  CatalogObservationPageSchema,
-} from '@repo/schemas/catalog'
+import { CatalogObservationPageSchema } from '@repo/schemas/catalog'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
-import { CatalogDiscoveries, CatalogLibraryAction } from './catalog-detail'
+import { CatalogDiscoveries, CatalogItemMore } from './catalog-detail'
 
-test('catalog detail actions appear only for items outside the library', () => {
+test('a catalog row offers Add to Library and Add to playlist in More only outside the library', () => {
   const client = new QueryClient()
   try {
-    for (const kind of CatalogNativeKindSchema.options) {
+    const kinds = [
+      ['album', 'albums'],
+      ['track', 'tracks'],
+      ['film', 'films'],
+      ['subscription-item', 'subscriptions'],
+    ] as const
+    for (const [kind, library] of kinds) {
       function render(inLibrary: boolean) {
         return renderToStaticMarkup(
           <QueryClientProvider client={client}>
-            <CatalogLibraryAction
-              id="fixture"
+            <CatalogItemMore
+              library={library}
               kind={kind}
-              title="Example"
-              inLibrary={inLibrary}
+              item={{ id: `${kind}-fixture`, title: 'Example', inLibrary }}
             />
           </QueryClientProvider>,
         )
       }
-      assert.equal(render(true), '', kind)
-      assert.match(
-        render(false),
-        /aria-label="Add [^"]+ to library · Example"/,
+      const outside = render(false)
+      assert.match(outside, /aria-label="More actions for Example"/, kind)
+      assert.match(outside, /role="menuitem"[^>]*>.*Add to Library</, kind)
+      assert.match(outside, /Add to playlist…/, kind)
+      assert.doesNotMatch(outside, /Open details/, kind)
+      assert.ok(
+        outside.indexOf('Add to Library') < outside.indexOf('Add to playlist…'),
         kind,
       )
+      const saved = render(true)
+      assert.doesNotMatch(saved, /Add to Library/, kind)
+      assert.match(saved, /Add to playlist…/, kind)
+      assert.match(saved, /Open details/, kind)
     }
   } finally {
     client.clear()

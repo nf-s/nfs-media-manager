@@ -1,13 +1,19 @@
 'use client'
 
 import { useRef, useState } from 'react'
-import { ListMusic, Maximize2, X } from 'lucide-react'
+import { BookPlus, ListMusic, Maximize2, X } from 'lucide-react'
 import type { LibraryPlaylistLibrary } from '@repo/schemas/library-playlists'
 import { RowMoreMenu, type DetailMenuItem } from './action-menu'
 import { useDetailInspector } from './detail-inspector-context'
 import { LibraryPlaylistPicker } from './library-playlist-picker'
+import type { LibraryAddition } from '@/hooks/use-library-addition'
 import { detailPageHref } from '@/utils/detail-inspector'
-import { itemSubject, libraryDetailKinds } from '@/utils/library-playlists'
+import {
+  itemSubject,
+  libraryDetailKinds,
+  outsideItemSubject,
+  type PlaylistSubject,
+} from '@/utils/library-playlists'
 
 /**
  * The playlist a row is listed in. A library playlist's entry can be removed
@@ -19,6 +25,7 @@ export type ItemMorePlaylist =
   | { kind: 'library'; id: string; onRemove: () => void }
 
 const icon = {
+  library: <BookPlus className="ds-i" data-size="sm" aria-hidden />,
   add: <ListMusic className="ds-i" data-size="sm" aria-hidden />,
   remove: <X className="ds-i" data-size="sm" aria-hidden />,
   open: <Maximize2 className="ds-i" data-size="sm" aria-hidden />,
@@ -61,10 +68,59 @@ export function itemMoreMenuItems({
 }
 
 /**
- * More actions for one library item, after Play and Add to queue (or alone
- * with `place`, for an item that cannot be played). Add to playlist…
- * replaces the menu with the picker, opened from the same button, and the
- * group stays shown while it is open.
+ * Add to Library in an item's More menu. It is disabled while the addition
+ * runs; the menu's button shows how it is going.
+ */
+export function libraryAddMenuItem(addition: LibraryAddition): DetailMenuItem {
+  return {
+    label: 'Add to Library',
+    icon: icon.library,
+    disabled: addition.disabled || addition.feedback?.phase === 'pending',
+    onSelect: () => {
+      if (addition.choose) addition.choose()
+      // The menu's button and the item's own error report the failure.
+      else addition.add().catch(() => undefined)
+    },
+  }
+}
+
+/**
+ * The More menu of an item outside the library: Add to Library, then Add to
+ * playlist…, which adds the item to the library before adding it to the
+ * chosen playlist.
+ */
+export function outsideItemMenuItems({
+  addition,
+  onAdd,
+}: {
+  addition: LibraryAddition
+  onAdd: (anchor: HTMLElement) => void
+}): DetailMenuItem[] {
+  return [
+    libraryAddMenuItem(addition),
+    {
+      label: 'Add to playlist…',
+      icon: icon.add,
+      disabled: addition.disabled,
+      onSelect: onAdd,
+    },
+  ]
+}
+
+/** What the picker adds, chosen when it opens. */
+type Picking = {
+  subject: PlaylistSubject
+  prepare?: () => Promise<PlaylistSubject>
+  playlistEntryKey?: string
+}
+
+/**
+ * More actions for one item, after Play and Add to queue (or alone with
+ * `place`, for an item that cannot be played). A library item's menu is
+ * `itemMoreMenuItems`; with `addition`, the item is outside the library and
+ * its menu is `outsideItemMenuItems`. Once added, the same button holds the
+ * library item's menu. Add to playlist… replaces the menu with the picker,
+ * opened from the same button, and the group stays shown while it is open.
  */
 export function ItemMore({
   library,
@@ -73,14 +129,18 @@ export function ItemMore({
   playlist,
   place,
   variant,
+  addition,
   extraItems = [],
   chooseLibraryPlaylist,
   playlistEntryKey,
 }: {
   library: LibraryPlaylistLibrary
+  /** The item's library ID; an item outside the library may have none. */
   item: { id?: string; title: string }
   detailView?: Record<string, string>
   playlist?: ItemMorePlaylist
+  /** Adds an item outside the library; leave it out for a library item. */
+  addition?: LibraryAddition
   extraItems?: readonly DetailMenuItem[]
   chooseLibraryPlaylist?: () => void
   playlistEntryKey?: string
@@ -89,56 +149,82 @@ export function ItemMore({
 }) {
   const inspector = useDetailInspector()
   const anchor = useRef<HTMLElement | null>(null)
-  const [picking, setPicking] = useState(false)
+  const [picking, setPicking] = useState<Picking | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const view = detailView && new URLSearchParams(detailView)
-  const target = item.id && {
+  const { id, title } = item
+  /** Add to playlist…; an item outside the library is added to it first. */
+  function pick(button: HTMLElement) {
+    anchor.current = button
+    if (addition) {
+      const add = addition.add
+      setPicking({
+        subject: outsideItemSubject(library, title),
+        prepare: async () => itemSubject(library, { id: await add(), title }),
+      })
+    } else if (id)
+      setPicking({
+        subject: itemSubject(library, { id, title }),
+        playlistEntryKey,
+      })
+  }
+  /**
+   * Add to Spotify playlist…, which leaves the library as it is. For an item
+   * outside the library it offers the entry's Spotify playlists only.
+   */
+  function pickSpotify(button: HTMLElement) {
+    anchor.current = button
+    setPicking({
+      subject:
+        id && !addition
+          ? itemSubject(library, { id, title })
+          : outsideItemSubject(library, title),
+      playlistEntryKey,
+    })
+  }
+  const target = id && {
     kind: libraryDetailKinds[library],
-    id: item.id,
+    id,
     view: view?.toString(),
   }
-  function openPicker(button: HTMLElement) {
-    anchor.current = button
-    setPicking(true)
-  }
-  const items = target
-    ? itemMoreMenuItems({
-        playlist,
-        onAdd: chooseLibraryPlaylist ?? openPicker,
-        open: inspector
-          ? (button) => inspector.open(target, button)
-          : detailPageHref(target, view),
-      })
-    : []
+  const items = addition
+    ? outsideItemMenuItems({ addition, onAdd: pick })
+    : target
+      ? itemMoreMenuItems({
+          playlist,
+          onAdd: chooseLibraryPlaylist ?? pick,
+          open: inspector
+            ? (button) => inspector.open(target, button)
+            : detailPageHref(target, view),
+        })
+      : []
   if (chooseLibraryPlaylist || playlistEntryKey)
-    items.splice(1, 0, {
+    items.splice(addition ? 2 : 1, 0, {
       label: 'Add to Spotify playlist…',
-      onSelect: openPicker,
+      onSelect: pickSpotify,
     })
   return (
     <>
       <RowMoreMenu
-        title={item.title}
+        title={title}
         items={[...items, ...extraItems]}
         place={place}
         expanded={pickerOpen}
         variant={variant}
+        feedback={addition?.feedback}
       />
       {picking && (
         <LibraryPlaylistPicker
-          subject={
-            item.id
-              ? itemSubject(library, { id: item.id, title: item.title })
-              : { library, selection: { ids: [] }, count: 1, title: item.title }
-          }
-          playlistEntryKey={playlistEntryKey}
+          subject={picking.subject}
+          prepare={picking.prepare}
+          playlistEntryKey={picking.playlistEntryKey}
           anchor={anchor}
           sheet
           showOnMount
           excludePlaylistId={playlist?.id}
           onOpenChange={(open) => {
             setPickerOpen(open)
-            if (!open) setPicking(false)
+            if (!open) setPicking(null)
           }}
         />
       )}

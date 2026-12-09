@@ -14,41 +14,67 @@ import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
 import { Button } from '@repo/ui/components/ui/button'
 import type { DetailMenuItem } from './action-menu'
 import { DetailLink } from './detail-link'
+import { outsideItemMenuItems } from './item-more'
 import { LibraryPlaylistPicker } from './library-playlist-picker'
 import { useConfig } from './providers'
 import { ReadButton } from './read-button'
+import type { LibraryAddition } from '@/hooks/use-library-addition'
 import {
   fetchLibraryPlaylistMemberships,
   itemSubject,
   libraryItemCount,
   libraryPlaylistMembershipsKey,
+  outsideItemSubject,
+  type PlaylistSubject,
 } from '@/utils/library-playlists'
 
 type Item = { id: string; title: string }
 
+/** What the menu's picker adds, chosen when it opens. */
+type MenuPicking = {
+  subject: PlaylistSubject
+  prepare?: () => Promise<PlaylistSubject>
+}
+
 /**
  * PL-25: Add to playlist for one item's details: the header button (the
  * playlist icon, then a chevron) and **Add to playlist…** for its More menu,
- * each opening the picker on the button that chose it.
+ * each opening the picker on the button that chose it. For an item outside
+ * the library pass its `addition`: `menuItems` are then Add to Library and
+ * Add to playlist…, which adds the item to the library first. The header
+ * button (`action`) is for library items only; render `menuPicker` beside
+ * the More menu whenever `menuItems` are offered.
  */
 export function useItemAddToPlaylist(
   library: LibraryPlaylistLibrary,
   item: Item,
+  addition?: LibraryAddition,
 ) {
   const id = useId()
   const button = useRef<HTMLButtonElement>(null)
   const menuAnchor = useRef<HTMLElement | null>(null)
   const [open, setOpen] = useState(false)
-  const [fromMenu, setFromMenu] = useState(false)
+  const [fromMenu, setFromMenu] = useState<MenuPicking | null>(null)
   const subject = itemSubject(library, item)
+  const pick = (anchor: HTMLElement) => {
+    menuAnchor.current = anchor
+    if (addition) {
+      const { add } = addition
+      const { title } = item
+      setFromMenu({
+        subject: outsideItemSubject(library, title),
+        prepare: async () => itemSubject(library, { id: await add(), title }),
+      })
+    } else setFromMenu({ subject })
+  }
   const menuItem: DetailMenuItem = {
     label: 'Add to playlist…',
     icon: <ListMusic className="ds-i" data-size="sm" aria-hidden />,
-    onSelect: (anchor) => {
-      menuAnchor.current = anchor
-      setFromMenu(true)
-    },
+    onSelect: pick,
   }
+  const menuItems = addition
+    ? outsideItemMenuItems({ addition, onAdd: pick })
+    : [menuItem]
   const action = (
     <>
       <Button
@@ -69,20 +95,27 @@ export function useItemAddToPlaylist(
         anchor={button}
         onOpenChange={setOpen}
       />
+    </>
+  )
+  // Rendered by the header whatever it shows, so the menu's picker opens for
+  // an item outside the library too.
+  const menuPicker = (
+    <>
       {fromMenu && (
         <LibraryPlaylistPicker
-          subject={subject}
+          subject={fromMenu.subject}
+          prepare={fromMenu.prepare}
           anchor={menuAnchor}
           sheet
           showOnMount
           onOpenChange={(next) => {
-            if (!next) setFromMenu(false)
+            if (!next) setFromMenu(null)
           }}
         />
       )}
     </>
   )
-  return { action, menuItem }
+  return { action, menuItems, menuPicker }
 }
 
 /** PL-16: the library playlists that hold an item. */

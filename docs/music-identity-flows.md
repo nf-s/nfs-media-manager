@@ -160,7 +160,7 @@ flowchart TD
     I -->|Yes| H
     I -->|No| J["Keep the suggestion and its source-scoped occurrence"]
     J --> K["Eligible missing codes can enter the separate lookup flow"]
-    J --> L{"User selects Add to Library?"}
+    J --> L{"User selects Add to Library or Add to playlist…?"}
     L -->|Yes| N["Recheck saved suggestion and admit or create the member"]
     L -->|No| O["Keep outside the library"]
 ```

@@ -178,36 +178,24 @@
     )}>${inner}</button>`
   }
 
-  function libraryAction(kind, name, o = {}) {
-    if (o.saved && !o.added) return ''
-    if (o.pending || o.added)
-      return btn(o.pending ? 'Adding…' : 'Added', {
-        icon: o.pending ? 'clock' : 'check',
-        aria: `${o.pending ? 'Adding' : 'Added'} ${kind} · ${name}`,
-        size: 'xs',
-        variant: 'ghost',
-        feedback: o.pending ? 'pending' : 'done',
-        disabled: true,
-      })
-    const label =
-      o.action === 'find'
-        ? `Find ${kind} in library · ${name}`
-        : `Add ${kind} to library · ${name}`
-    return `<button type="button" class="ds-btn ds-library-action" data-variant="ghost" data-size="xs"${attrs(
-      {
-        'data-touch': o.touch,
-        'aria-label': label,
-        'aria-disabled': o.pending || o.disabled ? 'true' : undefined,
-        'aria-busy': o.pending ? 'true' : undefined,
-        title: label,
-      },
-    )}>${icon(o.action === 'find' ? 'search' : 'bookPlus')}<span>${o.action === 'find' ? (o.short ? 'Find' : 'Find in library') : o.short ? 'Add' : 'Add to Library'}</span></button>`
+  /* More, the three-dot button. o.feedback ({ phase, label }) paints the
+     phase over the dots in the same box, as Button feedback does; the full
+     phase is in the accessible name and tooltip. */
+  const FEEDBACK_ICON = { pending: 'clock', done: 'check', failed: 'alert' }
+  function moreButton(o = {}) {
+    const dots = icon('more', { size: 'sm' })
+    if (!o.feedback)
+      return `<button type="button" aria-haspopup="menu" aria-expanded="${Boolean(o.open)}" aria-label="More actions" title="More actions">${dots}</button>`
+    const label = `${o.feedback.label} · More actions`
+    return `<button type="button" class="ds-btn" data-size="xs" data-icon data-feedback="${esc(o.feedback.phase)}" aria-haspopup="menu" aria-expanded="${Boolean(o.open)}" aria-label="${esc(label)}" title="${esc(label)}"${attrs({ 'aria-busy': o.feedback.phase === 'pending' ? 'true' : undefined })}><span class="ds-feedback-footprint" aria-hidden="true">${dots}</span><span class="ds-feedback-content">${icon(FEEDBACK_ICON[o.feedback.phase] || 'clock', { size: 'sm' })}<span>${esc(o.feedback.label)}</span></span></button>`
   }
 
   /* The play group: Play, Add to queue, More, then a provider link
      (o.provider). o.more: false leaves More out where the app has no menu;
      o.playable: false keeps More alone, for an item that cannot be played;
-     o.open draws More with its menu open. The header pair goes under the
+     o.open draws More with its menu open. o.feedback ({ phase, label })
+     draws More showing the phase of an action chosen from its menu, such
+     as Adding… for Add to Library. The header pair goes under the
      artwork (detailHead's o.play): a labelled Play that takes the artwork's
      width and a square Queue button; More stays in the header's actions. */
   function play(place = 'row', o = {}) {
@@ -220,9 +208,7 @@
         ? ''
         : `<button type="button" aria-label="${o.playing ? 'Pause' : 'Play'}"${controls}>${icon(o.playing ? 'pause' : 'play', { size: 'sm' })}</button><button type="button" aria-label="Add to queue"${controls}>${icon('queue', { size: 'sm' })}</button>`
     const more =
-      o.more === false
-        ? ''
-        : `<button type="button" aria-haspopup="menu" aria-expanded="${Boolean(o.open)}" aria-label="More actions" title="More actions">${icon('more', { size: 'sm' })}</button>`
+      o.more === false ? '' : moreButton({ open: o.open, feedback: o.feedback })
     const link = o.provider
       ? `<a href="#" aria-label="Open on ${esc(PROVIDERS[o.provider].name)} (opens in a new tab)" target="_blank" rel="noopener noreferrer">${mark(o.provider, { size: 'sm', hidden: true })}</a>`
       : ''
@@ -232,14 +218,21 @@
   /* An item's group in a row or on its artwork. Albums and tracks have Play,
      Add to queue and More; films and subscription items, which cannot be
      played, have More alone; other kinds keep the pair. o.play: false draws
-     no group, o.more: false leaves More out. Empty when there is nothing. */
+     no group, o.more: false leaves More out, o.feedback shows the phase of
+     Add to Library on More. Empty when there is nothing. */
   const MORE_KINDS = new Set(['album', 'track', 'film', 'video'])
   function itemPlay(item, place, o = {}) {
     if (o.play === false) return ''
     const playable = item.kind !== 'film' && item.kind !== 'video'
     const more = o.more !== false && MORE_KINDS.has(item.kind)
     if (!playable && !more) return ''
-    return play(place, { playable, more, playing: o.playing, open: o.open })
+    return play(place, {
+      playable,
+      more,
+      playing: o.playing,
+      open: o.open,
+      feedback: o.feedback,
+    })
   }
 
   function pill(label, o = {}) {
@@ -819,10 +812,11 @@
 
   /* A result on the Search page: artwork, title, one line (o.line), then
      the kind's own controls (o.play: false for none, o.more: false for no
-     More) and, outside the library (o.outside), Add. o.selected highlights
+     More). Outside the library (o.outside) More holds Add to Library; a kind
+     whose group has no More gets More alone after it. o.selected highlights
      the row the arrow keys are on. o.provider ('spotify') draws a row of a
-     provider's section: albums and tracks get Play, Add to queue, the
-     provider link and Add; other kinds the link alone; none has More. */
+     provider's section: albums and tracks get Play, Add to queue, More (Add
+     to Library) and the provider link; other kinds the link alone. */
   function searchRow(item, o = {}) {
     const providerPlayable =
       Boolean(o.provider) && (item.kind === 'album' || item.kind === 'track')
@@ -830,15 +824,14 @@
     if (o.provider)
       controls = play('row', {
         playable: providerPlayable,
-        more: false,
+        more: providerPlayable,
         provider: o.provider,
       })
-    else if (o.outside)
-      controls = itemPlay(item, 'row', { play: o.play, more: false })
-    else controls = itemPlay(item, 'row', { play: o.play, more: o.more })
-    const add = (o.provider ? providerPlayable : o.outside)
-      ? libraryAction(item.kind, item.title, { short: true })
-      : ''
+    else if (o.outside) {
+      controls = itemPlay(item, 'row', { play: o.play })
+      if (!MORE_KINDS.has(item.kind))
+        controls += play('row', { playable: false })
+    } else controls = itemPlay(item, 'row', { play: o.play, more: o.more })
     const by = Array.isArray(o.line)
       ? o.line
           .map((part) =>
@@ -846,7 +839,7 @@
           )
           .join(' · ')
       : esc(o.line || '')
-    return `<div class="ds-row"${attrs({ 'aria-selected': o.selected ? 'true' : undefined })}>${thumb(item)}<div class="ds-row-main"><a class="ds-row-title" href="#">${esc(item.title)}</a><span class="ds-row-by">${by}</span></div><span class="ds-actions">${controls}${add}</span><div class="ds-row-tags"></div><div class="ds-row-meta"></div></div>`
+    return `<div class="ds-row"${attrs({ 'aria-selected': o.selected ? 'true' : undefined })}>${thumb(item)}<div class="ds-row-main"><a class="ds-row-title" href="#">${esc(item.title)}</a><span class="ds-row-by">${by}</span></div><span class="ds-actions">${controls}</span><div class="ds-row-tags"></div><div class="ds-row-meta"></div></div>`
   }
 
   /* The Search page's column: the field, Include outside library and the
@@ -882,11 +875,11 @@
     const badges = s.genres?.length
       ? `<span class="ds-pills" data-wrap role="group" aria-label="Genres">${s.genres.map((genre) => pill(genre, { static: true })).join('')}</span>`
       : ''
-    const add = libraryAction(s.kind, s.title, { saved: linked })
     const by = esc([s.by, s.meta, SUGGESTION[s.state]].join(' · '))
-    // Only a library item has More: nothing else can join a playlist.
-    const controls = playable ? play('row', { more: linked }) : '<span></span>'
-    return `<div class="ds-row ds-suggestion" data-action${attrs({ 'data-state': o.state })}>${thumb(s)}<div class="ds-row-main">${title}<span class="ds-row-by">${by}</span>${badges}</div>${controls}<div class="ds-row-tags"></div><div class="ds-row-meta"></div><span class="ds-actions">${open}${add}</span></div>`
+    // Outside the library More holds Add to Library and Add to playlist…;
+    // it stays alone where the album cannot be played.
+    const controls = play('row', { playable, feedback: o.feedback })
+    return `<div class="ds-row ds-suggestion" data-action${attrs({ 'data-state': o.state })}>${thumb(s)}<div class="ds-row-main">${title}<span class="ds-row-by">${by}</span>${badges}</div>${controls}<div class="ds-row-tags"></div><div class="ds-row-meta"></div><span class="ds-actions">${open}</span></div>`
   }
   /* A list row still loading, in a compact list with a trailing action */
   const skelRow = () =>
@@ -2145,7 +2138,6 @@
     btn,
     play,
     itemPlay,
-    libraryAction,
     pill,
     pills,
     count,

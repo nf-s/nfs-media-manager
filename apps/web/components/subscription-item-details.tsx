@@ -43,7 +43,7 @@ import {
   useDetailTab,
 } from './detail-frame'
 import { ProviderSources } from './provider-sources'
-import { CatalogDiscoveries, CatalogLibraryAction } from './catalog-detail'
+import { CatalogDiscoveries, useCatalogLibraryAddition } from './catalog-detail'
 import { formatCount as formatYoutubeCount } from '@/utils/youtube'
 import {
   formatSubscriptionDuration,
@@ -71,6 +71,7 @@ import { ItemPlaylistsSection, useItemAddToPlaylist } from './item-playlists'
 import { errorMessage } from './lastfm-sync'
 
 type AddToPlaylist = ReturnType<typeof useItemAddToPlaylist>
+type LibraryAdditionState = ReturnType<typeof useCatalogLibraryAddition>
 
 type ItemTab = 'overview' | 'sources'
 const itemTabs: readonly [ItemTab, ...ItemTab[]] = ['overview', 'sources']
@@ -399,7 +400,17 @@ function ItemDetails({
 }) {
   const { tab, setTab } = useDetailTab(itemTabs)
   const library = subscriptionLibraryOf(item.type)
-  const addToPlaylist = useItemAddToPlaylist(library, item)
+  const libraryAddition = useCatalogLibraryAddition({
+    id: item.id,
+    kind: 'subscription-item',
+    title: item.title,
+    inLibrary: item.inLibrary !== false,
+  })
+  const addToPlaylist = useItemAddToPlaylist(
+    library,
+    item,
+    libraryAddition.addition,
+  )
   // PL-02: only an item in the library can be in a playlist.
   const playlists = item.inLibrary !== false
   if (item.type !== 'youtube' && item.type !== 'spotify')
@@ -411,7 +422,9 @@ function ItemDetails({
         filterHref={filterHref}
         tab={tab}
         setTab={setTab}
-        addToPlaylist={playlists ? addToPlaylist : null}
+        playlists={playlists}
+        addToPlaylist={addToPlaylist}
+        libraryAddition={libraryAddition}
       />
     )
   const provider = item.type === 'youtube' ? 'YouTube' : 'Spotify'
@@ -423,17 +436,18 @@ function ItemDetails({
         actions={
           <>
             {item.inLibrary !== false && <WatchedButton item={item} />}
-            <CatalogLibraryAction
-              kind="subscription-item"
-              id={item.id}
-              title={item.title}
-              inLibrary={item.inLibrary !== false}
-            />
+            {libraryAddition.error}
             {playlists && addToPlaylist.action}
+            {addToPlaylist.menuPicker}
             <DetailActionsSpacer />
             <DetailMore
               crumb={{ title: item.title }}
-              items={playlists ? [addToPlaylist.menuItem] : []}
+              feedback={libraryAddition.addition?.feedback}
+              items={
+                playlists || libraryAddition.addition
+                  ? addToPlaylist.menuItems
+                  : []
+              }
             />
           </>
         }
@@ -604,15 +618,19 @@ function MixDetails({
   filterHref,
   tab,
   setTab,
+  playlists,
   addToPlaylist,
+  libraryAddition,
 }: {
   item: MixItem
   onFilter: (filter: BrowseFilter) => void
   filterHref: BrowseFilterHref
   tab: ItemTab
   setTab: (tab: string) => void
-  /** Add to playlist, for a mix in the library. */
-  addToPlaylist: AddToPlaylist | null
+  /** Whether the mix is in the library, so it can be in a playlist. */
+  playlists: boolean
+  addToPlaylist: AddToPlaylist
+  libraryAddition: LibraryAdditionState
 }) {
   const station = subscriptionTypeLabels[item.type]
   const playback = useMixPlayControls(item)
@@ -648,13 +666,9 @@ function MixDetails({
         actions={
           <>
             {item.inLibrary !== false && <WatchedButton item={item} />}
-            <CatalogLibraryAction
-              kind="subscription-item"
-              id={item.id}
-              title={item.title}
-              inLibrary={item.inLibrary !== false}
-            />
-            {addToPlaylist?.action}
+            {libraryAddition.error}
+            {playlists && addToPlaylist.action}
+            {addToPlaylist.menuPicker}
             <DetailActionsSpacer />
             {item.audioUrl && (
               <OpenAtProvider
@@ -666,7 +680,9 @@ function MixDetails({
             <DetailMore
               crumb={{ title: item.title }}
               items={[
-                ...(addToPlaylist ? [addToPlaylist.menuItem] : []),
+                ...(playlists || libraryAddition.addition
+                  ? addToPlaylist.menuItems
+                  : []),
                 ...(canRefresh
                   ? [
                       {
@@ -677,13 +693,16 @@ function MixDetails({
                     ]
                   : []),
               ]}
-              feedback={mutationFeedback(refresh, {
-                pending: `Refreshing from ${station}…`,
-                success: refresh.data?.updated
-                  ? 'Station metadata updated'
-                  : 'Station metadata up to date',
-                error: 'Station metadata refresh failed',
-              })}
+              feedback={
+                libraryAddition.addition?.feedback ??
+                mutationFeedback(refresh, {
+                  pending: `Refreshing from ${station}…`,
+                  success: refresh.data?.updated
+                    ? 'Station metadata updated'
+                    : 'Station metadata up to date',
+                  error: 'Station metadata refresh failed',
+                })
+              }
             />
           </>
         }
@@ -745,7 +764,7 @@ function MixDetails({
               <TrackSelectionBar selection={tracks.selection} />
             </Section>
           ) : null}
-          {addToPlaylist && (
+          {playlists && (
             <ItemPlaylistsSection
               key={item.id}
               library="mixes"

@@ -86,3 +86,22 @@ test('an item outside the library has no More', () => {
   )
   assert.ok(libraryItemMore('albums', { id: 'album-1', title: 'Paper Moons' }))
 })
+
+test('a public playlist entry outside the library adds to Spotify after Add to playlist…', () => {
+  const html = renderToStaticMarkup(
+    <ItemMore
+      library="tracks"
+      item={{ id: 'catalog-track-1', title: 'Harbour Lights' }}
+      playlistEntryKey="entry-1"
+      addition={{ add: async () => 'track-1' }}
+    />,
+  )
+  const menu = html.match(/role="menu"[^>]*>(.*?)<\/div>/)?.[1] ?? ''
+  assert.deepEqual(
+    [...menu.matchAll(/<\/svg>([^<]+)<\/button>|>([^<>]+)<\/button>/g)].map(
+      (match) => match[1] ?? match[2],
+    ),
+    ['Add to Library', 'Add to playlist…', 'Add to Spotify playlist…'],
+  )
+  assert.doesNotMatch(menu, /Open details/)
+})

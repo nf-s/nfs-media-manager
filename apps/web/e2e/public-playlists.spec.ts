@@ -570,17 +570,20 @@ test('opens the exact public snapshot and retains the track through inspector an
     .getByRole('button', { name: 'Play Fixture Discovered Track', exact: true })
     .click()
   await expect.poll(() => played).toEqual([uri])
-  await shadow
-    .getByRole('button', {
-      name: 'Add track to library · Fixture Discovered Track',
-    })
-    .click()
+  const shadowMore = shadow.getByRole('button', {
+    name: 'More actions for Fixture Discovered Track',
+  })
+  const shadowMenu = page.getByRole('menu', {
+    name: 'More actions for Fixture Discovered Track',
+  })
+  await shadowMore.click()
+  await shadowMenu.getByRole('menuitem', { name: 'Add to Library' }).click()
+  await expect.poll(() => promotions).toBe(1)
   await expect(
-    shadow.getByRole('button', {
-      name: 'Added track to library · Fixture Discovered Track',
+    page.getByText('Added track to library · Fixture Discovered Track', {
+      exact: true,
     }),
   ).toBeVisible()
-  expect(promotions).toBe(1)
 
   const openPage = inspector.locator('a.dtl-bar-open')
   await expect(openPage).toHaveAttribute(

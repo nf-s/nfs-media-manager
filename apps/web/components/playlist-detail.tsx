@@ -113,6 +113,7 @@ import { DetailLink } from './detail-link'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailArt, DetailTabs } from './detail-frame'
 import { DetailMore, type DetailMenuItem } from './detail-more'
+import { libraryAddMenuItem } from './item-more'
 import ServiceIconLinks from './service-icon-links'
 import { ScrobbleStats } from './listening-stats'
 import { ListeningTrend } from './listening-trend'
@@ -135,7 +136,7 @@ import {
 import type { SoundchartsPlaylist } from '@repo/schemas/soundcharts'
 import { soundchartsPlatformLabels } from '@repo/schemas/soundcharts'
 import { Pill, Pills } from '@repo/ui/components/ds/pill'
-import { CatalogDiscoveries, CatalogLibraryAction } from './catalog-detail'
+import { CatalogDiscoveries, useCatalogLibraryAddition } from './catalog-detail'
 import { jobButtonFeedback, useJobBatchFeedback } from './job-button-feedback'
 import { useNestedMediaView } from './nested-media-view'
 
@@ -1210,6 +1211,12 @@ function PlaylistHeader({
   filterTracks?: (playlist: PlaylistSummary) => void
 }) {
   const type = usePlaylistType(playlist)
+  const library = useCatalogLibraryAddition({
+    id: playlist.id,
+    kind: 'playlist',
+    title: playlist.name,
+    inLibrary: playlist.inLibrary ?? true,
+  })
   return (
     <>
       <PlaylistDetailHeader
@@ -1237,18 +1244,14 @@ function PlaylistHeader({
         actions={
           <>
             <DetailActionsSpacer />
-            {playlist.inLibrary !== undefined && (
-              <CatalogLibraryAction
-                kind="playlist"
-                id={playlist.id}
-                title={playlist.name}
-                inLibrary={playlist.inLibrary}
-              />
-            )}
+            {library.error}
             <DetailMore
               crumb={{ title: playlist.name }}
-              feedback={type.feedback}
+              feedback={library.addition?.feedback ?? type.feedback}
               items={[
+                ...(library.addition
+                  ? [libraryAddMenuItem(library.addition)]
+                  : []),
                 filterTracks
                   ? {
                       label: 'Filter tracks',

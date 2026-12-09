@@ -49,6 +49,33 @@ function actionPosition(action: Locator) {
   })
 }
 
+const escapeRegExp = (text: string) =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** An item's More button; feedback it shows comes first in its name. */
+function moreButton(scope: Locator, title: string) {
+  return scope.getByRole('button', {
+    name: new RegExp(`More actions for ${escapeRegExp(title)}$`),
+  })
+}
+
+/** The actions of the More menus in `scope`, open or closed. */
+function moreActions(scope: Locator, title?: string) {
+  const menus = title
+    ? scope.getByRole('menu', {
+        name: `More actions for ${title}`,
+        exact: true,
+        includeHidden: true,
+      })
+    : scope
+  return menus.getByRole('menuitem', { includeHidden: true })
+}
+
+/** Add to Library in the More menus in `scope`, open or closed. */
+function libraryAdds(scope: Locator, title?: string) {
+  return moreActions(scope, title).filter({ hasText: /^Add to Library$/ })
+}
+
 async function mockPlayback(
   page: Page,
   state: SavedPlayback | null,
@@ -57,11 +84,14 @@ async function mockPlayback(
     promoting,
     shadowed,
     membershipReady,
+    promotionReady,
     useCatalogServer = false,
   }: {
     promoting?: PlayableItem
     shadowed?: readonly PlayableItem[]
     membershipReady?: Promise<void>
+    /** Holds the promotion's response until it resolves. */
+    promotionReady?: Promise<void>
     useCatalogServer?: boolean
   } = {},
 ) {
@@ -144,6 +174,7 @@ async function mockPlayback(
       expect(path).toBe(`/api/v1/catalog/media/catalog-${id}/add`)
       expect(request.method()).toBe('POST')
       promotions.push(id)
+      await promotionReady
       saved.add(id)
       data = { created: true, mediaItemId: `catalog-${id}` }
     } else if (path.endsWith('/manual-add/add')) {
@@ -877,9 +908,7 @@ for (const from of ['Tracks Browse', 'album tracks']) {
       'data-workspace-href',
       `/tracks/${track.id}`,
     )
-    await expect(
-      now.getByRole('button', { name: /^Add track to library/ }),
-    ).toHaveCount(0)
+    await expect(libraryAdds(now, track.title)).toHaveCount(0)
     // The Next development badge can sit directly over the bottom-left dock link.
     const badge = page.getByRole('button', { name: 'Collapse issues badge' })
     if (await badge.isVisible()) await badge.click()
@@ -1217,8 +1246,7 @@ for (const fixture of playerParentTracks) {
     )
     const label = initialParent?.title ?? fixture.albumName
     const link = now.getByRole('link', { name: label, exact: true })
-    const addName = `Add album to library · ${label}`
-    const add = now.getByRole('button', { name: addName })
+    const add = libraryAdds(now, label)
     await expect(link).toBeVisible()
     await expect(link).toHaveAttribute(
       'data-workspace-href',
@@ -1226,8 +1254,10 @@ for (const fixture of playerParentTracks) {
         ? `/albums/${initialParent.id}`
         : `/albums/from-track?trackId=${fixture.id}`,
     )
-    if (initialParent?.inLibrary === false) await expect(add).toBeEnabled()
-    else await expect(add).toHaveCount(0)
+    if (initialParent?.inLibrary === false) {
+      await expect(moreButton(now, label)).toBeEnabled()
+      await expect(add).toBeEnabled()
+    } else await expect(add).toHaveCount(0)
     expect(spotifyCatalogReads).toEqual([])
     expect(albumOpens).toEqual([])
 
@@ -1246,12 +1276,12 @@ for (const fixture of playerParentTracks) {
           exact: true,
         }),
       ).toBeVisible()
-      const detailAdd = details.getByRole('button', {
-        name: `Add album to library · ${fixture.expected.title}`,
-      })
+      const detailAdd = libraryAdds(
+        details.locator('.dtl-detail > header').last(),
+      )
       if (fixture.expected.inLibrary) await expect(detailAdd).toHaveCount(0)
       else {
-        await expect(detailAdd).toBeVisible()
+        await expect(detailAdd).toBeEnabled()
         expect(albumOpens).toHaveLength(1)
       }
       if (fixture.learnOnOpen) {
@@ -1343,12 +1373,17 @@ test('queue titles leave room for controls and saving clears the library action'
   const membershipReady = new Promise<void>((resolve) => {
     resolveMembership = resolve
   })
+  let resolvePromotion = () => {}
+  const promotionReady = new Promise<void>((resolve) => {
+    resolvePromotion = resolve
+  })
   const { writes, promotions, observed } = await mockPlayback(
     page,
     state,
     saved,
     {
       membershipReady,
+      promotionReady,
       promoting: queued,
       shadowed: [playing, relinked],
     },
@@ -1363,8 +1398,8 @@ test('queue titles leave room for controls and saving clears the library action'
     nowPlaying.getByText(playing.title, { exact: true }),
   ).toBeVisible()
   const dockNowPlaying = dock.locator('.player-now')
-  await expect(dockNowPlaying.locator('.ds-library-action')).toHaveCount(0)
-  await expect(nowPlaying.locator('.ds-library-action')).toHaveCount(0)
+  await expect(libraryAdds(dockNowPlaying)).toHaveCount(0)
+  await expect(libraryAdds(nowPlaying)).toHaveCount(0)
   resolveMembership()
   const panel = page.locator('.queue-contents:visible')
   await expect(
@@ -1442,79 +1477,92 @@ test('queue titles leave room for controls and saving clears the library action'
     0,
   )
   await expect(
-    nowPlaying
-      .locator('.player-identity-line')
-      .first()
-      .locator('.ds-library-action'),
+    libraryAdds(nowPlaying.locator('.player-identity-line').first()),
   ).toHaveCount(0)
-  if (isMobile)
-    await expect(dockNowPlaying.locator('.ds-library-action')).toHaveCount(0)
-  await expect(
-    nowPlaying.getByRole('button', {
-      name: `Add album to library · ${release.title}`,
-    }),
-  ).toBeEnabled()
+  if (isMobile) await expect(libraryAdds(dockNowPlaying)).toHaveCount(0)
+  await expect(moreButton(nowPlaying, release.title)).toBeEnabled()
+  await expect(libraryAdds(nowPlaying, release.title)).toBeEnabled()
   expect(
     [...observed].some((id) =>
       [playing, relinked].map(externalId).includes(id),
     ),
   ).toBe(true)
-  await expect(
-    playingRow.getByRole('button', { name: /^Add album to library/ }),
-  ).toBeEnabled()
-  await expect(
-    upcomingRow.getByRole('button', { name: /^Add track to library/ }),
-  ).toBeEnabled()
+  await expect(libraryAdds(playingRow, release.title)).toBeEnabled()
+  await expect(libraryAdds(upcomingRow, upcoming.title)).toBeEnabled()
   expect(observed.has(externalId(savedAlbum))).toBe(false)
   expect(observed.has(externalId(savedTrack))).toBe(false)
   await expect(
     panel.getByRole('button', { name: savedActionName }),
   ).toHaveCount(0)
-  const add = queuedRow.getByRole('button', { name: /^Add album to library/ })
-  await expect(add).toBeEnabled()
+  // A queued album's Add to Library is in its row's More, with Expand to tracks.
+  const more = moreButton(queuedRow, queued.title)
+  await expect(libraryAdds(queuedRow, queued.title)).toBeEnabled()
+  await expect(moreActions(queuedRow, queued.title)).toHaveText([
+    'Add to Library',
+    'Add to playlist…',
+    'Expand to tracks',
+  ])
   const play = queuedRow.getByRole('button', {
     name: `Play ${queued.title} now`,
   })
   await queuedRow.scrollIntoViewIfNeeded()
   const before = await actionPosition(play)
+  const moreBefore = await actionPosition(more)
   const title = queuedRow.locator('.queue-item strong')
   const titleBefore = await actionPosition(title)
   if (!isMobile) {
-    const idleColor = await add.evaluate(
-      (button) => getComputedStyle(button).color,
-    )
     await expect(queuedRow.locator('.queue-actions')).toHaveCSS('opacity', '0')
-    await add.hover()
+    await queuedRow.hover()
     await expect(queuedRow.locator('.queue-actions')).toHaveCSS('opacity', '1')
-    await expect(add).not.toHaveCSS('color', idleColor)
     expect(await actionPosition(play)).toEqual(before)
     await page.mouse.move(0, 0)
     await queuedRow.getByRole('link', { name: queued.title }).focus()
     await page.keyboard.press('Tab')
     await expect(queuedArtist).toBeFocused()
     await page.keyboard.press('Tab')
-    await expect(add).toBeFocused()
+    await expect(play).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(more).toBeFocused()
     await expect(queuedRow.locator('.queue-actions')).toHaveCSS('opacity', '1')
-    await expect(add).not.toHaveCSS('color', idleColor)
-    await add.press('Enter')
+    // The menu opens on its first action, Add to Library.
+    await more.press('Enter')
+    await expect(
+      page.getByRole('menuitem', { name: 'Add to Library', exact: true }),
+    ).toBeFocused()
+    await page.keyboard.press('Enter')
   } else {
     await expect(queuedRow.locator('.queue-actions')).toHaveCSS('opacity', '1')
-    await add.tap()
+    await more.tap()
+    await page
+      .getByRole('menuitem', { name: 'Add to Library', exact: true })
+      .tap()
   }
-  await expect(queuedRow.locator('.ds-library-action')).toHaveText('Added', {
-    useInnerText: true,
-  })
+  // The More shows the addition while it runs, in place.
+  await expect(more).toHaveAttribute('data-feedback', 'pending')
+  await expect(more).toHaveAccessibleName(
+    `Adding… · More actions for ${queued.title}`,
+  )
+  expect(await actionPosition(more)).toEqual(moreBefore)
+  expect(await actionPosition(play)).toEqual(before)
   expect(await actionPosition(title)).toEqual(titleBefore)
+  resolvePromotion()
+  await expect(libraryAdds(queuedRow)).toHaveCount(0)
   await expect(
     page.getByText(`Added album to library · ${queued.title}`, { exact: true }),
-  ).toHaveCount(0)
-  await expect(queuedRow.locator('.ds-library-action')).toHaveCount(0)
+  ).toBeVisible()
+  // Once saved, the same More holds the library album's menu.
+  await expect(moreActions(queuedRow, queued.title)).toHaveText([
+    'Add to playlist…',
+    'Open details',
+    'Expand to tracks',
+  ])
   const savedLink = queuedRow.getByRole('link', { name: queued.title })
   await expect(savedLink).toHaveAttribute(
     'data-workspace-href',
     `/albums/catalog-${externalId(queued)}`,
   )
-  if (!isMobile) await expect(savedLink).toBeFocused()
+  if (!isMobile) await expect(more).toBeFocused()
+  expect(await actionPosition(more)).toEqual(moreBefore)
   expect(await actionPosition(play)).toEqual(before)
   expect(await actionPosition(title)).toEqual(titleBefore)
   await expect(rows).toHaveCount(5)
@@ -1525,14 +1573,14 @@ test('queue titles leave room for controls and saving clears the library action'
   }
   await openQueue(page, isMobile, playing)
   await expect(savedLink).toBeVisible()
-  await expect(queuedRow.locator('.ds-library-action')).toHaveCount(0)
+  await expect(libraryAdds(queuedRow)).toHaveCount(0)
   await page.reload()
   await openQueue(page, isMobile, playing)
   await expect(savedLink).toHaveAttribute(
     'data-workspace-href',
     `/albums/catalog-${externalId(queued)}`,
   )
-  await expect(queuedRow.locator('.ds-library-action')).toHaveCount(0)
+  await expect(libraryAdds(queuedRow)).toHaveCount(0)
   await expect(rows).toHaveCount(5)
   await playingRow
     .getByRole('link', { name: release.title, exact: true })
@@ -1975,8 +2023,13 @@ test('saving the playing recording preserves independent album navigation', asyn
     snapshot: snapshot(playing, release),
   }
   const saved = new Set([externalId(release)])
+  let resolvePromotion = () => {}
+  const promotionReady = new Promise<void>((resolve) => {
+    resolvePromotion = resolve
+  })
   const { writes, promotions } = await mockPlayback(page, state, saved, {
     promoting: playing,
+    promotionReady,
   })
   await page.goto('/tracks')
   const dock = page.locator('.player-dock')
@@ -1985,14 +2038,15 @@ test('saving the playing recording preserves independent album navigation', asyn
   const miniPlayer = dock.getByRole('button', {
     name: `Open player: ${playing.title}`,
   })
-  const addName = `Add track to library · ${playing.title}`
-  const add = dockNowPlaying.getByRole('button', { name: addName })
-  await expect(add).toBeEnabled()
+  const more = moreButton(dockNowPlaying, playing.title)
+  await expect(more).toBeEnabled()
+  await expect(moreActions(dockNowPlaying, playing.title)).toHaveText([
+    'Add to Library',
+    'Add to playlist…',
+  ])
   if (isMobile) {
     await miniPlayer.click()
-    await expect(
-      sheet.getByRole('button', { name: addName }).first(),
-    ).toBeEnabled()
+    await expect(libraryAdds(sheet, playing.title).first()).toBeEnabled()
     await expect(
       sheet.locator('.player-text').first().getByRole('link', {
         name: release.title,
@@ -2013,28 +2067,33 @@ test('saving the playing recording preserves independent album navigation', asyn
       `/albums/catalog-${externalId(release)}`,
     )
   }
-  await expect(dockNowPlaying.locator('.ds-library-action')).toHaveCount(1)
-  await add.press('Enter')
-  await expect(dockNowPlaying.locator('.ds-library-action')).toHaveText(
-    'Added',
-    {
-      useInnerText: true,
-    },
+  await expect(more).toHaveCount(1)
+  // The menu opens on its first action, Add to Library.
+  await more.press('Enter')
+  await expect(
+    page.getByRole('menuitem', { name: 'Add to Library', exact: true }),
+  ).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(more).toHaveAttribute('data-feedback', 'pending')
+  await expect(more).toHaveAccessibleName(
+    `Adding… · More actions for ${playing.title}`,
   )
+  resolvePromotion()
+  await expect(libraryAdds(dockNowPlaying)).toHaveCount(0)
   await expect(
     page.getByText(`Added track to library · ${playing.title}`, {
       exact: true,
     }),
-  ).toHaveCount(0)
-  await expect(dockNowPlaying.locator('.ds-library-action')).toHaveCount(0)
+  ).toBeVisible()
+  // The same More stays, now holding the library track's menu.
+  await expect(more).toBeFocused()
+  await expect(moreActions(dockNowPlaying, playing.title)).toHaveText([
+    'Add to playlist…',
+    'Open details',
+  ])
   if (isMobile) {
-    await expect(miniPlayer).toBeFocused()
     await miniPlayer.click()
-    await expect(sheet.locator('.ds-library-action')).toHaveCount(0)
-  } else {
-    await expect(
-      dockNowPlaying.getByRole('link', { name: playing.title }),
-    ).toBeFocused()
+    await expect(libraryAdds(sheet)).toHaveCount(0)
   }
   const surface = isMobile
     ? sheet.locator('.player-text').first()
@@ -2096,6 +2155,6 @@ test('a local recording does not offer a catalog add', async ({
     'data-workspace-href',
     `/albums/catalog-${externalId(release)}`,
   )
-  await expect(nowPlaying.locator('.ds-library-action')).toHaveCount(0)
-  await expect(dock.locator('.player-now .ds-library-action')).toHaveCount(0)
+  await expect(libraryAdds(nowPlaying)).toHaveCount(0)
+  await expect(libraryAdds(dock.locator('.player-now'))).toHaveCount(0)
 })

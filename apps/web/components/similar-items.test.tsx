@@ -372,14 +372,14 @@ test('each suggestion says where it plays and links where it opens', () => {
   assert.doesNotMatch(html, /aria-label="Play Missing album/)
   assert.doesNotMatch(html, /aria-label="Play Unsearched album/)
   assert.match(html, /Read again from TIDAL · updated 2026-01-01/)
-  // A suggestion that cannot be played keeps the play slot empty.
+  // A suggestion that cannot be played holds More alone in the play slot.
   assert.match(
     html,
-    /Example artist · 2023 · Not on Spotify<\/span><\/div><span><\/span>/,
+    /Example artist · 2023 · Not on Spotify<\/span><\/div><span class="ds-play" data-place="row"><button [^>]*aria-label="More actions for Missing album"/,
   )
 })
 
-test('external albums offer Add to Library beside their service link', () => {
+test('external albums offer Add to Library and Add to playlist in More', () => {
   const html = render(
     items.map((item) => (
       <React.Fragment key={item.tidalId}>
@@ -387,23 +387,23 @@ test('external albums offer Add to Library beside their service link', () => {
       </React.Fragment>
     )),
   )
-  assert.equal(html.match(/lucide-book-plus/g)?.length, 3)
-  assert.doesNotMatch(html, /lucide-book-check/)
+  const outside = items.filter((item) => !item.library)
+  assert.equal(html.match(/lucide-book-plus/g)?.length, outside.length)
+  assert.equal(
+    html.match(/role="menuitem"[^>]*>(?:(?!<\/button>).)*Add to Library</g)
+      ?.length,
+    outside.length,
+  )
+  assert.doesNotMatch(html, /lucide-book-check|ds-library-action/)
   for (const item of items) {
-    const action = `aria-label="Add album to library · ${item.title}"`
-    if (item.library) {
-      assert.ok(!html.includes(action))
-      assert.ok(
-        !html.includes(`aria-label="${item.title} is in your library (album)"`),
-      )
-    } else {
-      const url = item.spotify?.url ?? item.url
-      const link = html.indexOf(`href="${url}"`)
-      assert.ok(link >= 0)
-      assert.match(
-        html.slice(link, html.indexOf('</button>', link)),
-        new RegExp(action),
-      )
+    const more = html.indexOf(`aria-label="More actions for ${item.title}"`)
+    assert.ok(more >= 0, item.title)
+    const menu = html.slice(more, html.indexOf('</div>', more))
+    if (item.library) assert.doesNotMatch(menu, /Add to Library/)
+    else {
+      assert.match(menu, /Add to Library/)
+      assert.match(menu, /Add to playlist…/)
+      assert.ok(html.includes(`href="${item.spotify?.url ?? item.url}"`))
     }
   }
 })
@@ -466,7 +466,7 @@ test('a saved track offers its match evidence in More without Add to Library', (
     html,
     /<a (?=[^>]*role="menuitem")(?=[^>]*title="Matched by ISRC QZFX22800001")(?=[^>]*href="[^"]*library-100006[^"]*tab=sources")[^>]*>Library match<\/a>/,
   )
-  assert.doesNotMatch(html, /aria-label="Add track to library · Library track"/)
+  assert.doesNotMatch(html, /Add to Library/)
 })
 
 test('a Core-matched Similar album opens the library album’s Sources', () => {
@@ -800,10 +800,10 @@ test('a discovered track uses the Browse list row with linked credits, album and
   assert.match(html, /href="[^"]*second-artist"[^>]*>Fixture Orchestra</)
   assert.match(html, /href="[^"]*discovered-album"[^>]*>Recorded album</)
   assert.match(html, /href="[^"]*discovered-track"[^>]*>Discovered track</)
-  assert.match(html, /aria-label="Add track to library · Discovered track"/)
   assert.match(html, /aria-label="Play Discovered track: [^"]+"/)
   assert.match(html, /aria-label="Add Discovered track to queue: [^"]+"/)
   assert.match(html, /aria-label="More actions for Discovered track"/)
+  assert.match(html, /role="menuitem"[^>]*>.*Add to Library</)
   assert.doesNotMatch(html, /old-track-id|ds-detail-title/)
 })
 
@@ -995,7 +995,7 @@ test('a track with no TIDAL match lists its Last.fm suggestions with Match and t
   // An unmapped one is text, cannot play and offers no Add.
   assert.doesNotMatch(html, /<a [^>]*>Other song<\/a>/)
   assert.match(html, /Unavailable/)
-  assert.doesNotMatch(html, /Add track to library/)
+  assert.doesNotMatch(html, /Add to Library/)
   assert.doesNotMatch(html, /TIDAL has no|Not matched on TIDAL|No ISRC/)
 })
 
@@ -1367,7 +1367,7 @@ test('a Lists row counts its shared lists and opens their evidence', () => {
   assert.match(row, /aria-label="Sources for Owned album"/)
   assert.match(row, /href="[^"]*example-owned[^"]*"[^>]*>Owned album</)
   assert.match(row, /aria-label="Play Owned album/)
-  assert.doesNotMatch(row, /Outside library|Add album to library/)
+  assert.doesNotMatch(row, /Outside library|Add to Library/)
 
   const evidence = render(<components.SharedListsEvidence item={item} />)
   assert.match(evidence, /2\.31 ÷ √5\.62 = 0\.97/)
@@ -1440,13 +1440,15 @@ test('an unranked album shows the ranking, and a failed one offers Rank again', 
   assert.doesNotMatch(failed, /ds-skel/)
 })
 
-test('an album outside the library says so and offers Add to Library', () => {
+test('an album outside the library says so and offers Add to Library in More', () => {
   const [, shadow, unplayable] = listSimilar().items
   assert.ok(shadow && unplayable)
   const html = render(<components.ListSimilarRow item={shadow} />)
   assert.match(html, /Example artist · 2021 · Outside library · On Spotify</)
   assert.match(html, /href="[^"]*example-shadow[^"]*"[^>]*>Shadow album</)
-  assert.match(html, /aria-label="Add album to library · Shadow album"/)
+  assert.match(html, /aria-label="More actions for Shadow album"/)
+  assert.match(html, /role="menuitem"[^>]*>.*Add to Library</)
+  assert.match(html, /Add to playlist…/)
   assert.match(
     html,
     /href="https:\/\/open.spotify.com\/album\/0000000000000000000021"/,
@@ -1454,7 +1456,8 @@ test('an album outside the library says so and offers Add to Library', () => {
   assert.match(html, /aria-label="Play Shadow album/)
   const none = render(<components.ListSimilarRow item={unplayable} />)
   assert.match(none, /Outside library · Not on Spotify</)
-  assert.match(none, /aria-label="Add album to library · Unplayable album"/)
+  assert.match(none, /aria-label="More actions for Unplayable album"/)
+  assert.match(none, /role="menuitem"[^>]*>.*Add to Library</)
   assert.doesNotMatch(none, /aria-label="Play Unplayable album/)
   const table = render(
     <table>

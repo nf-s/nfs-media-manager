@@ -10,7 +10,6 @@ import {
 } from '@tanstack/react-query'
 import { usePathname } from 'next/navigation'
 import { createContext, useContext, useLayoutEffect } from 'react'
-import type { LibraryActionKind } from '@repo/ui/components/ds/library-action'
 import { observeDocumentBrowsePath } from '@/hooks/useBrowsePerformance'
 import { clientQueryDefaults } from '@/utils/query-cache'
 import {
@@ -20,6 +19,7 @@ import {
 import { initializeKeyNotation } from '@/utils/key-notation'
 import { startDeviceStore } from '@/utils/device-store/bootstrap'
 import { trackListFetches } from '@/utils/library-writes'
+import type { LibraryActionKind } from '@/hooks/use-library-addition'
 
 initializeKeyNotation()
 
@@ -191,11 +191,7 @@ interface Props {
   apiBaseUrl: string
 }
 
-type AnnounceLibraryAddition = (
-  kind: LibraryActionKind,
-  title: string,
-  receiptId?: string,
-) => void
+type AnnounceLibraryAddition = (kind: LibraryActionKind, title: string) => void
 const LibraryAnnouncementContext = createContext<AnnounceLibraryAddition>(
   () => {},
 )
@@ -225,29 +221,9 @@ const Providers: React.FC<Props> = ({ children, appUrl, apiBaseUrl }) => {
       <QueryClientProvider client={queryClient}>
         <BrowseDocumentTiming />
         <LibraryAnnouncementContext.Provider
-          value={(kind, title, receiptId) => {
+          value={(kind, title) => {
             const message = `Added ${kind} to library · ${title}`
-            const announce = () => toast.success(message, { id: message })
-            if (!receiptId) {
-              announce()
-              return
-            }
-            // The mutation cache and its Add buttons render before deciding whether a toast is needed.
-            requestAnimationFrame(() => {
-              requestAnimationFrame(() => {
-                const visibleReceipt = [
-                  ...document.querySelectorAll<HTMLButtonElement>(
-                    '[data-library-receipt]',
-                  ),
-                ].some(
-                  (button) =>
-                    button.dataset.libraryReceipt === receiptId &&
-                    button.getClientRects().length > 0 &&
-                    getComputedStyle(button).visibility === 'visible',
-                )
-                if (!visibleReceipt) announce()
-              })
-            })
+            toast.success(message, { id: message })
           }}
         >
           {children}

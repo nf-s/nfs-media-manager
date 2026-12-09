@@ -103,12 +103,18 @@ export function LibraryPlaylistPicker({
   showOnMount = false,
   suggestedName = '',
   excludePlaylistId,
+  prepare,
   onOpenChange,
   onAdded,
   playlistEntryKey,
 }: {
   id?: string
   subject: PlaylistSubject
+  /**
+   * Runs before the items are added and gives the subject to add, as when an
+   * item outside the library is added to the library first.
+   */
+  prepare?: () => Promise<PlaylistSubject>
   anchor: RefObject<HTMLElement | null>
   sheet?: boolean
   showOnMount?: boolean
@@ -155,6 +161,7 @@ export function LibraryPlaylistPicker({
     touch: sheet,
     suggestedName,
     excludePlaylistId,
+    prepare,
     close,
     onAdded,
   }
@@ -253,6 +260,7 @@ type PickerContentProps = {
   touch: boolean
   suggestedName: string
   excludePlaylistId?: string
+  prepare?: () => Promise<PlaylistSubject>
   close: () => void
   onAdded?: () => void
 }
@@ -314,6 +322,7 @@ function PickerContent({
   touch,
   suggestedName,
   excludePlaylistId,
+  prepare,
   close,
   onAdded,
   spotify,
@@ -385,11 +394,11 @@ function PickerContent({
   }
 
   const add = useMutation({
-    mutationFn: ({ playlist, duplicates }: Addition) =>
+    mutationFn: async ({ playlist, duplicates }: Addition) =>
       addLibraryPlaylistEntries(
         apiBaseUrl,
         playlist.id,
-        subject.selection,
+        (prepare ? await prepare() : subject).selection,
         duplicates,
       ),
     onSuccess: (addition, { playlist }) => {
@@ -418,12 +427,12 @@ function PickerContent({
     },
   })
   const create = useMutation({
-    mutationFn: (playlistName: string) =>
+    mutationFn: async (playlistName: string) =>
       createLibraryPlaylist(apiBaseUrl, {
         type: 'playlist',
         library: subject.library,
         name: playlistName,
-        selection: subject.selection,
+        selection: (prepare ? await prepare() : subject).selection,
       }),
     onSuccess: ({ playlist, addition }) => {
       void invalidateLibraryPlaylists(client, playlist.id)

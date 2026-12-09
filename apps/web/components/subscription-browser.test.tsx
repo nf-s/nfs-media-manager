@@ -1309,6 +1309,12 @@ test('item and mix details offer Add to playlist and list the playlists that hol
       '',
       `${path}/${item.id}`,
     )
-    assert.doesNotMatch(outside, /Add to playlist|<h3>Playlists<\/h3>/)
+    // Outside the library: no header button or Playlists section; More offers
+    // Add to Library, then Add to playlist…, which adds the item first.
+    assert.doesNotMatch(outside, /Add to playlist<svg|<h3>Playlists<\/h3>/)
+    assert.match(
+      outside,
+      /role="menuitem"[^>]*>(?:(?!<\/button>).)*Add to Library<\/button><button[^>]*role="menuitem"[^>]*>(?:(?!<\/button>).)*Add to playlist…</,
+    )
   }
 })

@@ -7,10 +7,9 @@ import type { TrackDetail } from '@repo/schemas/tracks'
 import { SpotifyAlbumReferenceResultSchema } from '@repo/schemas/spotify-album-reference'
 import { Section } from '@repo/ui/components/ds/facts'
 import { Notice } from '@repo/ui/components/ds/feedback'
-import { LibraryAction } from '@repo/ui/components/ds/library-action'
 import { useCatalogMembership } from '@/hooks/use-catalog-membership'
 import {
-  libraryAdditionUnavailable,
+  existingLibraryAddition,
   saveLibraryAddition,
   useLibraryAddition,
 } from '@/hooks/use-library-addition'
@@ -26,6 +25,7 @@ import {
   trackAlbumReference,
 } from '@/utils/track-album-notices'
 import { DetailLink } from './detail-link'
+import { ItemMore } from './item-more'
 import { errorMessage } from './lastfm-sync'
 import { useAnnounceLibraryAddition, useConfig } from './providers'
 import ServiceIconLinks from './service-icon-links'
@@ -74,7 +74,7 @@ export function useTrackAlbumAddition(item: TrackDetail) {
       ),
     onSuccess: (id, externalId) => {
       rememberManualMediaAddition(client, 'album', externalId, id)
-      if (name) announceAddition('album', name, id)
+      if (name) announceAddition('album', name)
       void invalidateManualMediaAddition(client, 'album')
     },
   })
@@ -98,18 +98,24 @@ export function useTrackAlbumAddition(item: TrackDetail) {
     !saved &&
     exact?.mediaItemId === null &&
     !exact.ambiguous
+  // Once added here, the album keeps its More menu, now the library album's.
   const libraryAction =
-    name && (saved || canAdd || add.isPending) ? (
-      <LibraryAction
-        name={name}
-        kind="album"
-        saved={saved}
-        feedback={feedback}
-        receiptId={receipt?.committedId}
-        onAdd={() => {
-          if (canAdd && exactId && !libraryAdditionUnavailable(client, target))
-            add.mutate(exactId)
-        }}
+    name && (canAdd || add.isPending || addedId || receipt?.committedId) ? (
+      <ItemMore
+        library="albums"
+        item={{ id: savedId ?? undefined, title: name }}
+        variant="ghost"
+        addition={
+          saved || !exactId
+            ? undefined
+            : {
+                add: () =>
+                  existingLibraryAddition(client, target) ??
+                  add.mutateAsync(exactId),
+                feedback,
+                disabled: !canAdd,
+              }
+        }
       />
     ) : undefined
   const action =

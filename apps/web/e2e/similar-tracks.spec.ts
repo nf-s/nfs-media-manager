@@ -1060,17 +1060,28 @@ test('a first read shows recommendations while the catalog save is pending', asy
     await expect(
       page.getByText('Received from TIDAL · updating library matches'),
     ).toBeVisible()
+    const suggestion = page.getByRole('row', { name: /Tidal Basin Edit/ })
+    await expect(suggestion).toBeVisible()
+    await suggestion.hover()
+    const more = suggestion.getByRole('button', {
+      name: 'More actions for Tidal Basin Edit',
+    })
+    await more.click()
     await expect(
-      page.getByRole('row', { name: /Tidal Basin Edit/ }),
-    ).toBeVisible()
-    await expect(
-      page.getByLabel('Add track to library · Tidal Basin Edit'),
+      page.getByRole('menuitem', { name: 'Add to Library' }),
     ).toBeDisabled()
+    // Escape would also close the details, so More closes its menu.
+    await more.click()
   } finally {
     release()
   }
+  const suggestion = page.getByRole('row', { name: /Tidal Basin Edit/ })
+  await suggestion.hover()
+  await suggestion
+    .getByRole('button', { name: 'More actions for Tidal Basin Edit' })
+    .click()
   await expect(
-    page.getByLabel('Add track to library · Tidal Basin Edit'),
+    page.getByRole('menuitem', { name: 'Add to Library' }),
   ).toBeEnabled()
 })
 
@@ -1171,7 +1182,7 @@ test('Similar tracks use the same Grid, List and Table as Tracks Browse', async 
     tableRow.getByRole('button', { name: /^Add Tidal Basin Edit to queue/ }),
   ).toBeDisabled()
   await expect(
-    tableRow.getByLabel('Add track to library · Tidal Basin Edit'),
+    tableRow.getByRole('button', { name: 'More actions for Tidal Basin Edit' }),
   ).toBeVisible()
   await expect(tableRow.getByText('Unavailable', { exact: true })).toBeVisible()
   await expect(
@@ -1214,7 +1225,7 @@ test('Similar tracks use the same Grid, List and Table as Tracks Browse', async 
     gridCard.getByRole('button', { name: /^Play Tidal Basin Edit/ }),
   ).toBeVisible()
   await expect(
-    gridCard.getByLabel('Add track to library · Tidal Basin Edit'),
+    gridCard.getByRole('button', { name: 'More actions for Tidal Basin Edit' }),
   ).toBeVisible()
   await expect(gridCard.getByText('Unavailable', { exact: true })).toBeVisible()
   await gridTitle.click()
@@ -1246,14 +1257,17 @@ test('Similar tracks use the same Grid, List and Table as Tracks Browse', async 
   await expect(
     row.getByRole('button', { name: /Add Tidal Basin Edit to queue/ }),
   ).toBeDisabled()
-  await expect(
-    row.getByLabel('Add track to library · Tidal Basin Edit'),
-  ).toBeVisible()
   await expect(row.getByText('Unavailable', { exact: true })).toBeVisible()
   const more = row.getByRole('button', {
     name: 'More actions for Tidal Basin Edit',
   })
   await more.click()
+  await expect(
+    page.getByRole('menuitem', { name: 'Add to Library' }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('menuitem', { name: 'Add to playlist…' }),
+  ).toBeVisible()
   await expect(
     page.getByRole('menuitem', { name: 'Open on Last.fm' }),
   ).toBeVisible()

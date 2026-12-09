@@ -41,6 +41,8 @@ type MoreButtonProps = Omit<
   expanded?: boolean
   /** `ghost` outside a play group, as after the player's title. */
   variant?: 'ghost'
+  /** The phase of an action chosen from its menu, such as Add to Library. */
+  feedback?: ButtonFeedback
 }
 
 /**

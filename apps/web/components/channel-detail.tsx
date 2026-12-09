@@ -15,6 +15,7 @@ import { Section } from '@repo/ui/components/ds/facts'
 import { Button } from '@repo/ui/components/ui/button'
 import { TabsContent } from '@repo/ui/components/ui/tabs'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
+import type { LibraryAddition } from '@/hooks/use-library-addition'
 import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { useSubscriptionSource } from '@/hooks/useSubscriptionSource'
 import {
@@ -30,9 +31,10 @@ import {
 } from '@/utils/subscriptions'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailMore } from './detail-more'
+import { libraryAddMenuItem } from './item-more'
 import { DetailArt, DetailTabs, useDetailTab } from './detail-frame'
 import { ProviderSources } from './provider-sources'
-import { CatalogDiscoveries, CatalogLibraryAction } from './catalog-detail'
+import { CatalogDiscoveries, useCatalogLibraryAddition } from './catalog-detail'
 import { EmbeddedSubscriptionBrowser } from './subscription-browser'
 import ServiceIconLinks from './service-icon-links'
 
@@ -181,6 +183,12 @@ export function ChannelDetail({
     id,
     query.data === undefined,
   )
+  const libraryAddition = useCatalogLibraryAddition({
+    id: query.data?.source.id ?? id,
+    kind: 'subscription-source',
+    title: query.data?.source.title ?? '',
+    inLibrary: query.data?.source.inLibrary !== false,
+  })
   if (!query.data)
     return placeholder ? (
       <SourcePlaceholderView
@@ -204,6 +212,7 @@ export function ChannelDetail({
         source={source}
         tab={tab}
         setTab={setTab}
+        libraryAddition={libraryAddition}
         stale={query.isRefetchError}
         retry={query.refetch}
       />
@@ -243,16 +252,15 @@ export function ChannelDetail({
                 </span>
               </>
             )}
-            <CatalogLibraryAction
-              kind="subscription-source"
-              id={source.id}
-              title={source.title}
-              inLibrary={source.inLibrary !== false}
-            />
+            {libraryAddition.error}
             <DetailActionsSpacer />
             <DetailMore
               crumb={{ title: source.title }}
+              feedback={libraryAddition.addition?.feedback}
               items={[
+                ...(libraryAddition.addition
+                  ? [libraryAddMenuItem(libraryAddition.addition)]
+                  : []),
                 {
                   label: 'Filter subscriptions',
                   href: subscriptionSourceHref(source.id),
@@ -311,6 +319,7 @@ function ShowDetail({
   source,
   tab,
   setTab,
+  libraryAddition,
   stale,
   retry,
 }: {
@@ -318,6 +327,7 @@ function ShowDetail({
   source: SubscriptionSourceDetail['source']
   tab: ChannelTab
   setTab: (tab: string) => void
+  libraryAddition: { addition?: LibraryAddition; error: ReactNode }
   stale: boolean
   retry: () => Promise<unknown>
 }) {
@@ -329,16 +339,15 @@ function ShowDetail({
         source={source}
         actions={
           <>
-            <CatalogLibraryAction
-              kind="subscription-source"
-              id={source.id}
-              title={source.title}
-              inLibrary={source.inLibrary !== false}
-            />
+            {libraryAddition.error}
             <DetailActionsSpacer />
             <DetailMore
               crumb={{ title: source.title }}
+              feedback={libraryAddition.addition?.feedback}
               items={[
+                ...(libraryAddition.addition
+                  ? [libraryAddMenuItem(libraryAddition.addition)]
+                  : []),
                 {
                   label: 'Filter mixes',
                   href: subscriptionSourceHref(source.id, 'mixes'),

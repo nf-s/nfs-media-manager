@@ -13,6 +13,7 @@ import {
 } from 'react'
 import { Check } from 'lucide-react'
 import { BrowseActions, MoreButton } from '@repo/ui/components/ds/play'
+import type { ButtonFeedback } from '@repo/ui/components/ui/button'
 import { cn } from '@repo/ui/lib/utils'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { DetailLink } from './detail-link'
@@ -350,6 +351,7 @@ export function RowMoreMenu({
   place,
   expanded = false,
   variant,
+  feedback,
 }: {
   /** The item's name, used in the button's and the menu's accessible names. */
   title: string
@@ -363,6 +365,8 @@ export function RowMoreMenu({
   expanded?: boolean
   /** `ghost` for a button outside a play group, as in the player. */
   variant?: 'ghost'
+  /** The phase of an action chosen from the menu, shown on its button. */
+  feedback?: ButtonFeedback
 }) {
   const menu = (
     <ActionMenu
@@ -375,6 +379,7 @@ export function RowMoreMenu({
           title={title}
           expanded={open || expanded}
           variant={variant}
+          feedback={feedback}
         />
       )}
     />

@@ -73,7 +73,11 @@ import {
 import { ArtistAlbums } from './artist-albums'
 import { ArtistMergePicker } from './artist-merge-picker'
 import { artistMergeAdapter } from './artist-merge-review'
-import { CatalogDiscoveries, CatalogLibraryAction } from './catalog-detail'
+import {
+  CatalogDiscoveries,
+  CatalogItemMore,
+  useCatalogLibraryAddition,
+} from './catalog-detail'
 import { CreatorDetailState } from './creator-detail-state'
 import {
   InspectorEntryContext,
@@ -95,7 +99,7 @@ import {
   type DetailTabItem,
 } from './detail-frame'
 import { AlbumPlay, TrackRowPlay } from './detail-play'
-import { libraryItemMore } from './item-more'
+import { libraryAddMenuItem, libraryItemMore } from './item-more'
 import { ScrobbleStats } from './listening-stats'
 import { EmbeddedTrackBrowser } from './track-browser'
 import { ListeningTrend } from './listening-trend'
@@ -320,19 +324,19 @@ function ArtistOutsideTracks({
                       id={track.id}
                       title={track.title}
                       play={
-                        <>
-                          <CatalogLibraryAction
-                            id={track.id}
-                            kind="track"
-                            title={track.title}
-                            inLibrary={track.inLibrary ?? false}
-                            inline
-                          />
-                          <TrackRowPlay
-                            track={track}
-                            more={libraryItemMore('tracks', track)}
-                          />
-                        </>
+                        <TrackRowPlay
+                          track={track}
+                          more={
+                            <CatalogItemMore
+                              library="tracks"
+                              kind="track"
+                              item={{
+                                ...track,
+                                inLibrary: track.inLibrary ?? false,
+                              }}
+                            />
+                          }
+                        />
                       }
                     />
                   </TableCell>
@@ -904,6 +908,12 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
     },
   })
   const loaded = query.data
+  const library = useCatalogLibraryAddition({
+    id: loaded?.id ?? id,
+    kind: 'artist',
+    title: loaded?.name ?? '',
+    inLibrary: loaded?.inLibrary ?? true,
+  })
   useEffect(() => {
     if (!loaded || loaded.id === id) return
     client.setQueryData(['artist', loaded.id], loaded)
@@ -956,18 +966,15 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
         }
         actions={
           <>
-            <CatalogLibraryAction
-              key={artist.id}
-              id={artist.id}
-              kind="artist"
-              title={artist.name}
-              inLibrary={artist.inLibrary ?? true}
-            />
+            {library.error}
             <DetailActionsSpacer />
             <DetailMore
               crumb={{ title: artist.name }}
-              feedback={merge.feedback}
+              feedback={library.addition?.feedback ?? merge.feedback}
               items={[
+                ...(library.addition
+                  ? [libraryAddMenuItem(library.addition)]
+                  : []),
                 {
                   label: 'Merge with…',
                   disabled: merge.pending,

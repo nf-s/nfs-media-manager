@@ -62,7 +62,7 @@ import {
   TrackListRow,
   TrackTableTitle,
 } from './track-browse-views'
-import { CatalogLibraryAction } from './catalog-detail'
+import { CatalogItemMore } from './catalog-detail'
 import { ProviderMark } from '@repo/ui/components/ds/pill'
 import { List, ListRow } from '@repo/ui/components/ds/list-row'
 import { Skeleton } from '@repo/ui/components/ds/feedback'
@@ -178,7 +178,6 @@ import { BrowseTagsResults } from './browse-tags-panel'
 import { useBrowseTagPanel } from '@/hooks/useBrowseTagPanel'
 import { browseRequestSignal } from '@/utils/virtual-browse'
 import { TrackTagCountItemsSchema } from '@repo/schemas/tag-counts'
-import { libraryItemMore } from './item-more'
 import { ResultLineSlot } from './result-line'
 import {
   SmartPlaylistActions,
@@ -263,17 +262,9 @@ function versionMark(item: TrackListItem) {
   )
 }
 
-function TrackBrowseLibraryAction({ track }: { track: TrackListItem }) {
-  if (track.inLibrary === undefined) return null
-  return (
-    <CatalogLibraryAction
-      id={track.id}
-      kind="track"
-      title={track.title}
-      inLibrary={track.inLibrary}
-      inline
-    />
-  )
+/** More for a track row; outside the library it offers Add to Library. */
+function trackBrowseMore(track: TrackListItem) {
+  return <CatalogItemMore library="tracks" kind="track" item={track} />
 }
 
 function trackBrowseProviderLinks(
@@ -320,10 +311,9 @@ export function TrackVersionTitle({
           </>
         )}
       </TablePartTitle>
-      <TrackBrowseLibraryAction track={track} />
       <LibraryTrackPlayButton
         track={track}
-        more={libraryItemMore('tracks', track)}
+        more={trackBrowseMore(track)}
         afterQueue={trackBrowseProviderLinks(track, providers)}
       />
     </span>
@@ -1138,7 +1128,7 @@ function TrackBrowse({
       <LibraryTrackPlayButton
         track={item}
         place={place}
-        more={libraryItemMore('tracks', item)}
+        more={trackBrowseMore(item)}
         afterQueue={trackBrowseProviderLinks(item, providers)}
         source={() =>
           query.hasTotal && query.conflictingPage === undefined
@@ -1169,7 +1159,6 @@ function TrackBrowse({
     return (
       <>
         <TrackSpotifyMatchAction track={item} />
-        <TrackBrowseLibraryAction track={item} />
         {item.recordingGroup && index !== undefined && (
           <RecordingVersionsToggle
             track={item}
@@ -1219,12 +1208,7 @@ function TrackBrowse({
         <TrackTableTitle
           track={item}
           disclosure={groupRecordings && versionsPartToggle(item, index)}
-          titleActions={
-            <>
-              <TrackBrowseLibraryAction track={item} />
-              <TrackSpotifyMatchAction track={item} />
-            </>
-          }
+          titleActions={<TrackSpotifyMatchAction track={item} />}
           play={playPair(item, index)}
         />
       )
@@ -1333,7 +1317,7 @@ function TrackBrowse({
           child ? (
             <LibraryTrackPlayButton
               track={item}
-              more={libraryItemMore('tracks', item)}
+              more={trackBrowseMore(item)}
               afterQueue={trackBrowseProviderLinks(item, providers)}
             />
           ) : (

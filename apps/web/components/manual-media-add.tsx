@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { useVirtualRows, useVirtualTable } from '@/hooks/useVirtualTable'
 import {
+  existingLibraryAddition,
   libraryAdditionUnavailable,
   saveLibraryAddition,
   useLibraryAddition,
@@ -36,7 +37,7 @@ import { Button, mutationFeedback } from '@repo/ui/components/ui/button'
 import { Input } from '@repo/ui/components/ui/input'
 import { Label } from '@repo/ui/components/ui/label'
 import { Notice, Skeleton, State } from '@repo/ui/components/ds/feedback'
-import { LibraryAction } from '@repo/ui/components/ds/library-action'
+import type { LibraryPlaylistLibrary } from '@repo/schemas/library-playlists'
 import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
 import { fetchApiData } from '@/utils/api'
 import {
@@ -54,6 +55,7 @@ import { errorMessage } from './lastfm-sync'
 import { MediaThumb } from './media-artwork'
 import ServiceIconLinks from './service-icon-links'
 import { DetailLink } from './detail-link'
+import { ItemMore } from './item-more'
 
 /** One result row: the 48px list row with its bottom border. */
 const RESULT_ROW_HEIGHT = 49
@@ -79,37 +81,59 @@ function manualAdditionTarget(
   }
 }
 
-function ManualResultAdd({
+/**
+ * More for a search result outside the library: Add to Library and Add to
+ * playlist…, which adds it to the library first. Once saved, the library
+ * item's menu.
+ */
+function ManualResultMore({
   kind,
   item,
   saved,
   disabled,
-  onAdd,
+  add,
+  choose,
 }: {
   kind: ManualMediaSearchInput['mediaType']
   item: ManualMediaSearchItem
   saved: boolean
   disabled: boolean
-  onAdd: () => void
+  /** Adds the result and resolves with its library ID. */
+  add: () => Promise<string>
+  /** Add to Library: adds the result and opens it. */
+  choose: () => void
 }) {
   const client = useQueryClient()
   const target = manualAdditionTarget(kind, item)
   const receipt = useLibraryAddition(target, Boolean(item.mediaItemId))
+  const savedId = receipt?.committedId ?? item.mediaItemId ?? undefined
   return (
-    <LibraryAction
-      kind={kind}
-      name={item.title}
-      short
-      saved={saved || Boolean(receipt?.committedId)}
-      disabled={disabled}
-      feedback={receipt?.feedback}
-      receiptId={receipt?.committedId}
-      onAdd={() => {
-        if (!libraryAdditionUnavailable(client, target)) onAdd()
-      }}
+    <ItemMore
+      library={manualMediaLibraries[kind]}
+      item={{ id: savedId, title: item.title }}
+      addition={
+        saved || receipt?.committedId
+          ? undefined
+          : {
+              add: () => existingLibraryAddition(client, target) ?? add(),
+              choose,
+              feedback: receipt?.feedback,
+              disabled,
+            }
+      }
     />
   )
 }
+
+/** The library playlists of each kind the search adds. */
+const manualMediaLibraries = {
+  album: 'albums',
+  film: 'films',
+  track: 'tracks',
+} as const satisfies Record<
+  ManualMediaSearchInput['mediaType'],
+  LibraryPlaylistLibrary
+>
 
 export function ManualMediaSearch({
   mediaType,
@@ -206,17 +230,12 @@ export function ManualMediaSearch({
           () => addManualMediaItem(apiBaseUrl, mediaType, item),
         )
         rememberManualMediaAddition(client, mediaType, item.externalId, id)
-        announceAddition(
-          mediaType,
-          item.title,
-          isLinking || openAddedFor.current === item.externalId
-            ? undefined
-            : id,
-        )
+        announceAddition(mediaType, item.title)
         void invalidateManualMediaAddition(client, mediaType)
       }
       if (isLinking || openAddedFor.current === item.externalId)
         await onAdded(id)
+      return id
     },
   })
   const adding = useIsMutating({ mutationKey: additionKey, exact: true }) > 0
@@ -449,12 +468,26 @@ export function ManualMediaSearch({
                               : 'Add'}
                         </Button>
                       ) : !item.membershipAmbiguous ? (
-                        <ManualResultAdd
+                        <ManualResultMore
                           kind={mediaType}
                           item={item}
                           saved={inLibrary}
                           disabled={busy}
-                          onAdd={() => choose(item)}
+                          add={() => {
+                            // Add to playlist… adds without opening the item.
+                            if (openAddedFor.current === item.externalId)
+                              openAddedFor.current = null
+                            return add.mutateAsync(item)
+                          }}
+                          choose={() => {
+                            if (
+                              !libraryAdditionUnavailable(
+                                client,
+                                manualAdditionTarget(mediaType, item),
+                              )
+                            )
+                              choose(item)
+                          }}
                         />
                       ) : null}
                     </span>

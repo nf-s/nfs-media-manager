@@ -1,13 +1,13 @@
 'use client'
 
 import { invalidatePublicPlaylistRows } from '@/utils/library-playlists'
+import type { ComponentProps, ReactNode } from 'react'
 import { ReadButton } from '@/components/read-button'
 import {
   useInfiniteQuery,
   useMutation,
   useQueryClient,
 } from '@tanstack/react-query'
-import { LibraryAction } from '@repo/ui/components/ds/library-action'
 import type { CatalogNativeKind } from '@repo/schemas/catalog'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
 import { MixIdSchema, MixShowIdSchema } from '@repo/schemas/subscriptions'
@@ -17,9 +17,10 @@ import { ProviderMark } from '@repo/ui/components/ds/pill'
 import { SourceRow } from '@repo/ui/components/ds/source'
 import { formatDateTime } from '@repo/ui/lib/format'
 import {
-  libraryAdditionUnavailable,
+  existingLibraryAddition,
   saveLibraryAddition,
   useLibraryAddition,
+  type LibraryAddition,
 } from '@/hooks/use-library-addition'
 import { addCatalogMedia, catalogDiscoveries } from '@/utils/catalog-api'
 import { invalidateManualMediaAddition } from '@/utils/manual-media-add'
@@ -28,6 +29,7 @@ import { discoverySourceLabels } from '@/utils/library-scope'
 import { providerLabel } from '@/utils/field-provenance'
 import { useAnnounceLibraryAddition, useConfig } from './providers'
 import { DetailLink } from './detail-link'
+import { ItemMore } from './item-more'
 import { errorMessage } from './lastfm-sync'
 
 function nativeQueryKeys(kind: CatalogNativeKind, id: string) {
@@ -51,20 +53,22 @@ function nativeQueryKeys(kind: CatalogNativeKind, id: string) {
   }
 }
 
-export function CatalogLibraryAction({
+/**
+ * Add to Library for a catalog item, offered in its More menu while it is
+ * outside the library: `addition` is undefined once it is saved. `error` is
+ * the failed addition's message, for the detail header to show.
+ */
+export function useCatalogLibraryAddition({
   id,
   kind,
   title,
   inLibrary,
-  inline = false,
 }: {
   id: string
   kind: 'album' | 'track' | 'film' | CatalogNativeKind
   title: string
   inLibrary: boolean
-  /** Inline actions report errors through the shared mutation toast. */
-  inline?: boolean
-}) {
+}): { addition?: LibraryAddition; error: ReactNode; savedId: string } {
   const { apiBaseUrl } = useConfig()
   const announce = useAnnounceLibraryAddition()
   const labelKind =
@@ -77,7 +81,8 @@ export function CatalogLibraryAction({
   const target = { kind, catalogId: id }
   const receipt = useLibraryAddition(target, inLibrary)
   const action = useMutation({
-    mutationFn: () =>
+    // The catalog ID, so a failure is shown only on the item it belongs to.
+    mutationFn: (catalogId: string) =>
       saveLibraryAddition(
         client,
         target,
@@ -85,15 +90,15 @@ export function CatalogLibraryAction({
           (
             await addCatalogMedia(
               apiBaseUrl,
-              id,
+              catalogId,
               kind === 'album' || kind === 'film' || kind === 'track'
                 ? 'media'
                 : kind,
             )
           ).mediaItemId,
       ),
-    onSuccess: (committedId) => {
-      announce(labelKind, title, committedId)
+    onSuccess: () => {
+      announce(labelKind, title)
       if (kind === 'album' || kind === 'film' || kind === 'track') {
         void Promise.all([
           invalidateManualMediaAddition(client, kind),
@@ -117,25 +122,51 @@ export function CatalogLibraryAction({
       }
     },
   })
+  const saved = inLibrary || Boolean(receipt?.committedId)
+  const error = action.isError && action.variables === id && (
+    <Notice tone="danger">
+      {errorMessage(action.error, 'Could not add to library.')}
+    </Notice>
+  )
+  const savedId = receipt?.committedId ?? id
+  if (saved) return { error, savedId }
+  return {
+    savedId,
+    addition: {
+      add: () =>
+        existingLibraryAddition(client, target) ?? action.mutateAsync(id),
+      feedback: receipt?.feedback,
+    },
+    error,
+  }
+}
+
+/**
+ * More for a catalog item in a row or card: the library item's menu, or
+ * while it is outside the library Add to Library and Add to playlist…
+ * (SEARCH-22). It stays the same button when the addition saves it.
+ */
+export function CatalogItemMore({
+  kind,
+  item,
+  ...more
+}: {
+  kind: 'album' | 'track' | 'film' | 'subscription-item'
+  /** `inLibrary` left out counts as in the library. */
+  item: { id: string; title: string; inLibrary?: boolean }
+} & Omit<ComponentProps<typeof ItemMore>, 'item' | 'addition'>) {
+  const { addition, savedId } = useCatalogLibraryAddition({
+    id: item.id,
+    kind,
+    title: item.title,
+    inLibrary: item.inLibrary ?? true,
+  })
   return (
-    <>
-      <LibraryAction
-        kind={labelKind}
-        name={title}
-        short={inline}
-        saved={inLibrary || Boolean(receipt?.committedId)}
-        feedback={receipt?.feedback}
-        receiptId={receipt?.committedId}
-        onAdd={() => {
-          if (!libraryAdditionUnavailable(client, target)) action.mutate()
-        }}
-      />
-      {!inline && action.isError && (
-        <Notice tone="danger">
-          {errorMessage(action.error, 'Could not add to library.')}
-        </Notice>
-      )}
-    </>
+    <ItemMore
+      {...more}
+      item={{ id: savedId, title: item.title }}
+      addition={addition}
+    />
   )
 }
 

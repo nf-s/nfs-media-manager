@@ -8,10 +8,11 @@ import type {
   PlaybackCatalogItem,
   PlaybackCatalogResult,
 } from '@repo/schemas/playback'
-import { LibraryAction } from '@repo/ui/components/ds/library-action'
+import type { DetailMenuItem } from './action-menu'
+import { ItemMore } from './item-more'
 import { useCatalogMembership } from '@/hooks/use-catalog-membership'
 import {
-  libraryAdditionUnavailable,
+  existingLibraryAddition,
   saveLibraryAddition,
   useLibraryAddition,
 } from '@/hooks/use-library-addition'
@@ -40,9 +41,10 @@ type PlayerAddition = {
   title: string
 }
 
-const PlayerLibraryContext = createContext<(item: PlayerAddition) => void>(
-  () => undefined,
-)
+/** Adds a player item to the library and resolves with its library ID. */
+const PlayerLibraryContext = createContext<
+  (item: PlayerAddition) => Promise<string>
+>(() => Promise.reject(new Error('The player cannot add to the library.')))
 
 export function PlayerLibraryActions({ children }: { children: ReactNode }) {
   const { apiBaseUrl } = useConfig()
@@ -100,12 +102,12 @@ export function PlayerLibraryActions({ children }: { children: ReactNode }) {
             },
         )
       }
-      announce(mediaType, title, mediaItemId)
+      announce(mediaType, title)
       void invalidateManualMediaAddition(client, mediaType)
     },
   })
   return (
-    <PlayerLibraryContext.Provider value={save.mutate}>
+    <PlayerLibraryContext.Provider value={save.mutateAsync}>
       {children}
     </PlayerLibraryContext.Provider>
   )
@@ -274,24 +276,35 @@ export function playerItemIdentity(
   return { mediaItemId, add }
 }
 
-export function PlayerLibraryAction({
+const playlistLibraries = { track: 'tracks', album: 'albums' } as const
+
+/**
+ * The More menu of a player item. For an item the player can add, it holds Add
+ * to Library and Add to playlist…, and the button shows the addition's phase.
+ * Once added it keeps the library item's menu. A saved item has a More only
+ * with `showSaved` or `extraItems`.
+ */
+export function PlayerItemMore({
   item,
   membership,
-  touch,
+  showSaved = false,
   showFeedback = true,
+  extraItems = [],
 }: {
   item: PlaybackLibraryItem
   membership: PlayerLibraryMembership
-  touch?: boolean
+  showSaved?: boolean
+  /** False for a second copy of a More shown elsewhere with the feedback. */
   showFeedback?: boolean
+  extraItems?: readonly DetailMenuItem[]
 }) {
   const save = useContext(PlayerLibraryContext)
   const client = useQueryClient()
-  const { add, mediaItemId } = playerItemIdentity(item, membership)
+  const { add: missing, mediaItemId } = playerItemIdentity(item, membership)
   const target = {
     kind: item.kind,
-    catalogId: add?.catalogId ?? mediaItemId,
-    externalId: add?.externalId ?? item.catalog[0]?.externalId,
+    catalogId: missing?.catalogId ?? mediaItemId,
+    externalId: missing?.externalId ?? item.catalog[0]?.externalId,
   }
   const match = playbackItemMembership(item, membership.data)
   const confirmed =
@@ -303,19 +316,33 @@ export function PlayerLibraryAction({
     target,
     item.parent?.inLibrary ?? confirmed,
   )
+  const committedId = receipt?.committedId
+  // A stored parent outside the library is not a library item.
+  const libraryId =
+    committedId ??
+    (missing || item.parent?.inLibrary === false ? undefined : mediaItemId)
+  if (
+    !missing &&
+    !committedId &&
+    !extraItems.length &&
+    !(showSaved && libraryId)
+  )
+    return null
+  const addition =
+    missing && !committedId
+      ? {
+          add: () => existingLibraryAddition(client, target) ?? save(missing),
+          feedback: showFeedback ? receipt?.feedback : undefined,
+          disabled: !showFeedback && receipt?.feedback?.phase === 'pending',
+        }
+      : undefined
   return (
-    <LibraryAction
-      kind={item.kind}
-      name={item.title}
-      short
-      touch={touch}
-      saved={!add || Boolean(receipt?.committedId)}
-      feedback={showFeedback ? receipt?.feedback : undefined}
-      disabled={!showFeedback && receipt?.feedback?.phase === 'pending'}
-      receiptId={receipt?.committedId}
-      onAdd={() => {
-        if (add && !libraryAdditionUnavailable(client, target)) save(add)
-      }}
+    <ItemMore
+      library={playlistLibraries[item.kind]}
+      item={{ id: libraryId ?? undefined, title: item.title }}
+      addition={addition}
+      extraItems={extraItems}
+      variant="ghost"
     />
   )
 }

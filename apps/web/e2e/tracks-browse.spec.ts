@@ -319,8 +319,9 @@ test('Tracks Browse ignores listen and playback discovery filters in saved links
   }
 })
 
-test('Tracks Browse adds an outside track from its title cell', async ({
+test('Tracks Browse adds an outside track from its More menu', async ({
   page,
+  isMobile,
 }) => {
   const spotifyId = `zz${randomBytes(10).toString('hex')}`
   const title = `Browse outside ${spotifyId.slice(-6)}`
@@ -350,23 +351,37 @@ test('Tracks Browse adds an outside track from its title cell', async ({
   const id = track.item.id
   const addUrl = `${webOrigin}/api/v1/catalog/media/${encodeURIComponent(id)}/add`
   const titleLink = page.getByRole('link', { name: title, exact: true })
-  const add = page.getByRole('button', {
-    name: `Add track to library · ${title}`,
+  const more = page.getByRole('button', {
+    name: `More actions for ${title}`,
+    exact: true,
   })
+  const menu = page.getByRole('menu', { name: `More actions for ${title}` })
+  const add = menu.getByRole('menuitem', { name: 'Add to Library' })
+  // A row shows its actions on hover at desktop width.
+  const reveal = async () => {
+    if (!isMobile) await titleLink.hover()
+  }
   const outsidePath = (view: string) =>
     `/tracks?${new URLSearchParams({ view, libraryScope: 'all', q: title })}`
 
   for (const view of ['grid', 'list']) {
     await page.goto(outsidePath(view))
     await expect(titleLink).toBeVisible()
+    await reveal()
+    await more.click()
     await expect(add).toBeEnabled()
+    await expect(
+      menu.getByRole('menuitem', { name: 'Add to playlist…' }),
+    ).toBeEnabled()
+    await page.keyboard.press('Escape')
   }
 
   await page.goto(outsidePath('table'))
   const titleCell = page.getByRole('cell').filter({ has: titleLink })
+  await reveal()
   await expect(
-    titleCell.getByRole('button', { name: `Add track to library · ${title}` }),
-  ).toBeEnabled()
+    titleCell.getByRole('button', { name: `More actions for ${title}` }),
+  ).toBeVisible()
   await expect(titleLink).toHaveAttribute(
     'data-workspace-href',
     `/tracks/${id}`,
@@ -376,6 +391,8 @@ test('Tracks Browse adds an outside track from its title cell', async ({
     if (request.url() === addUrl && request.method() === 'POST') adds += 1
   })
   const response = page.waitForResponse(addUrl)
+  await reveal()
+  await more.click()
   await add.click()
   const saved = await response
   expect(saved.ok()).toBe(true)
@@ -383,23 +400,39 @@ test('Tracks Browse adds an outside track from its title cell', async ({
     created: true,
     mediaItemId: id,
   })
-  await expect(titleCell.locator('.ds-library-action')).toHaveText('Added', {
-    useInnerText: true,
-  })
-  await expect(add).toHaveCount(0)
   await expect(
     page.getByText(`Added track to library · ${title}`, { exact: true }),
-  ).toHaveCount(0)
+  ).toBeVisible()
+  // The same More now holds the library track's menu.
+  await reveal()
+  await more.click()
+  await expect(add).toHaveCount(0)
+  await expect(
+    menu.getByRole('menuitem', { name: 'Open details' }),
+  ).toBeVisible()
+  await page.keyboard.press('Escape')
   expect(new URL(page.url()).searchParams.get('inspect')).toBeNull()
   expect(adds).toBe(1)
 
   await page.reload()
   await expect(titleLink).toBeVisible()
+  await reveal()
+  await more.click()
+  await expect(
+    menu.getByRole('menuitem', { name: 'Open details' }),
+  ).toBeVisible()
   await expect(add).toHaveCount(0)
+  await page.keyboard.press('Escape')
 
   await page.goto(`/tracks?${new URLSearchParams({ view: 'table', q: title })}`)
   await expect(titleLink).toBeVisible()
+  await reveal()
+  await more.click()
+  await expect(
+    menu.getByRole('menuitem', { name: 'Open details' }),
+  ).toBeVisible()
   await expect(add).toHaveCount(0)
+  await page.keyboard.press('Escape')
   await titleLink.click()
   await expect(page).toHaveURL(
     (url) => url.searchParams.get('inspect')?.includes(id) === true,

@@ -91,7 +91,7 @@ import {
 import { albumReferenceLinks } from '@/utils/media-browse-links'
 import { albumSpotifyDestination } from '@/utils/album-links'
 import MediaSources, { MediaEditHistory } from './media-sources'
-import { CatalogDiscoveries, CatalogLibraryAction } from './catalog-detail'
+import { CatalogDiscoveries, useCatalogLibraryAddition } from './catalog-detail'
 import { AlbumSonovaultSource } from './sonovault-album-lookup'
 import MetadataSourceControl from './metadata-source-control'
 import { BrowseFilterChips } from './browse-controls'
@@ -693,10 +693,17 @@ export default function MediaDetail({
     detail,
     albumDetailTiming(detail.data),
   )
-  const addToPlaylist = useItemAddToPlaylist(collection, {
+  const library = useCatalogLibraryAddition({
     id,
+    kind: mediaType,
     title: detail.data?.title ?? '',
+    inLibrary: detail.data?.inLibrary ?? true,
   })
+  const addToPlaylist = useItemAddToPlaylist(
+    collection,
+    { id, title: detail.data?.title ?? '' },
+    library.addition,
+  )
   const subject = mediaType === 'album' ? 'album' : 'film'
   const record = detail.data
   usePlaceholderCrumb({ title: record ? '' : (placeholder?.title ?? '') })
@@ -899,13 +906,7 @@ export default function MediaDetail({
       actions={
         record && (
           <>
-            <CatalogLibraryAction
-              key={record.id}
-              id={record.id}
-              kind={record.mediaType}
-              title={record.title}
-              inLibrary={record.inLibrary ?? true}
-            />
+            {library.error}
             {record.mediaType === 'film' && <WatchedButton item={record} />}
             {needsId && (
               <Button
@@ -917,11 +918,15 @@ export default function MediaDetail({
               </Button>
             )}
             {playlistActions && addToPlaylist.action}
+            {addToPlaylist.menuPicker}
             <DetailActionsSpacer />
             <DetailMore
               crumb={{ title: record.title }}
+              feedback={library.addition?.feedback}
               items={[
-                ...(playlistActions ? [addToPlaylist.menuItem] : []),
+                ...(playlistActions || library.addition
+                  ? addToPlaylist.menuItems
+                  : []),
                 {
                   label: 'Edit',
                   workspaceHref: tabHref('edit'),

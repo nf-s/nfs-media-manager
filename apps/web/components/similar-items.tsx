@@ -49,15 +49,15 @@ import {
 import { Card, CardGrid, CardTitle } from '@repo/ui/components/ds/card'
 import { KeyValues } from '@repo/ui/components/ds/facts'
 import { Notice, State } from '@repo/ui/components/ds/feedback'
-import { LibraryAction } from '@repo/ui/components/ds/library-action'
 import {
-  libraryAdditionUnavailable,
+  existingLibraryAddition,
   saveLibraryAddition,
   useLibraryAddition,
+  type LibraryAddition,
 } from '@/hooks/use-library-addition'
 import { List, RowTitle } from '@repo/ui/components/ds/list-row'
 import { EmptyValue, Pill, PillLabel, Pills } from '@repo/ui/components/ds/pill'
-import { PlayPair } from '@repo/ui/components/ds/play'
+import { BrowseActions, PlayPair } from '@repo/ui/components/ds/play'
 import { Segmented } from '@repo/ui/components/ds/segmented'
 import {
   playbackItemFeedbackKey,
@@ -109,7 +109,7 @@ import { TrackArtistLinks } from './creator-links'
 import { serviceLinks } from './service-icon-links'
 import { RowMoreMenu, type DetailMenuItem } from './action-menu'
 import { SpotifyAlbumReferenceLink } from './spotify-album-reference-link'
-import { CatalogLibraryAction } from './catalog-detail'
+import { CatalogItemMore } from './catalog-detail'
 import { SourcePopover } from './metadata-source-control'
 import { DetailLink } from './detail-link'
 import { errorMessage } from './lastfm-sync'
@@ -460,7 +460,7 @@ function suggestedAlbumPlay(
         more={more}
       />
     )
-  return undefined
+  return more ? <BrowseActions place={place}>{more}</BrowseActions> : undefined
 }
 
 function similarGenreLink(
@@ -665,7 +665,8 @@ export function SimilarTrack({
   filterHref,
   createPlaybackSource,
   detailId,
-  libraryAction,
+  addition,
+  libraryError,
   inLibrary,
   evidence = [],
   spotifySearch,
@@ -673,7 +674,10 @@ export function SimilarTrack({
 }: SimilarTrackRowOptions & {
   seedId: string
   detailId: string | undefined
-  libraryAction: ReactNode
+  /** Add to Library while the suggestion is outside the library. */
+  addition?: LibraryAddition
+  /** Why the last Add to Library failed. */
+  libraryError?: ReactNode
   inLibrary: boolean
   /** The stored provider response the list came from, and how it plays. */
   evidence?: readonly DetailMenuItem[]
@@ -803,15 +807,18 @@ export function SimilarTrack({
     })
   }
   const more =
-    ((inLibrary || playlistEntry) && detailId) || nativeEntryKey ? (
+    addition || ((inLibrary || playlistEntry) && detailId) || nativeEntryKey ? (
       <ItemMore
         library="tracks"
         chooseLibraryPlaylist={
-          playlistEntry && detailId ? () => setChoosing(true) : undefined
+          playlistEntry && detailId && !addition
+            ? () => setChoosing(true)
+            : undefined
         }
         item={{ id: detailId, title }}
         playlistEntryKey={nativeEntryKey}
         detailView={track.detailView}
+        addition={addition}
         extraItems={menuItems}
       />
     ) : (
@@ -827,7 +834,7 @@ export function SimilarTrack({
         />
       )}
       {matchAction}
-      {libraryAction}
+      {libraryError}
       {choosing && detailId && (
         <DestinationDialog
           selection={{
@@ -838,7 +845,6 @@ export function SimilarTrack({
           }}
           library="tracks"
           onClose={() => setChoosing(false)}
-          outsideAction={libraryAction}
         />
       )}
       {(view === 'list' ||
@@ -1008,8 +1014,8 @@ export function SimilarRow(
             )
           ).id,
       ),
-    onSuccess: (id) => {
-      announceAddition(kind, title, id)
+    onSuccess: () => {
+      announceAddition(kind, title)
       return invalidateManualMediaAddition(client, kind)
     },
   })
@@ -1017,29 +1023,19 @@ export function SimilarRow(
   const inLibrary = Boolean(
     receipt?.committedId || item.track?.inLibrary || item.library,
   )
-  const libraryAction = (
-    <>
-      <LibraryAction
-        kind={kind}
-        name={title}
-        short
-        saved={inLibrary || item.hiddenLibraryMatch}
-        feedback={receipt?.feedback}
-        receiptId={receipt?.committedId}
-        disabled={awaitingSave}
-        onAdd={() => {
-          if (!libraryAdditionUnavailable(client, target)) add.mutate()
-        }}
-      />
-      {latestAdd?.status === 'error' && (
-        <Notice tone="danger">
-          {errorMessage(
-            latestAdd.error,
-            `Could not add ${title} to the library.`,
-          )}
-        </Notice>
-      )}
-    </>
+  const addition: LibraryAddition | undefined =
+    inLibrary || item.hiddenLibraryMatch
+      ? undefined
+      : {
+          add: () =>
+            existingLibraryAddition(client, target) ?? add.mutateAsync(),
+          feedback: receipt?.feedback,
+          disabled: awaitingSave,
+        }
+  const libraryError = latestAdd?.status === 'error' && (
+    <Notice tone="danger">
+      {errorMessage(latestAdd.error, `Could not add ${title} to the library.`)}
+    </Notice>
   )
   if (props.kind === 'track')
     return (
@@ -1047,7 +1043,8 @@ export function SimilarRow(
         {...props.options}
         seedId={itemId}
         detailId={detailId}
-        libraryAction={libraryAction}
+        addition={addition}
+        libraryError={libraryError}
         inLibrary={inLibrary}
       />
     )
@@ -1072,8 +1069,12 @@ export function SimilarRow(
       </DetailLink>
     ) : null
   const more =
-    inLibrary && detailId ? (
-      <ItemMore library="albums" item={{ id: detailId, title }} />
+    addition || (inLibrary && detailId) ? (
+      <ItemMore
+        library="albums"
+        item={{ id: detailId, title }}
+        addition={addition}
+      />
     ) : undefined
   const artworkUrl =
     item.library?.artworkUrl ?? item.spotify?.artworkUrl ?? null
@@ -1096,7 +1097,7 @@ export function SimilarRow(
         ) : (
           <SuggestionLink href={item.url} service="TIDAL" itemTitle={title} />
         ))}
-      {libraryAction}
+      {libraryError}
     </span>
   )
   if (view === 'table' || view === 'grid')
@@ -1805,7 +1806,6 @@ export function LastfmSimilarBody({
               seedId={similar.itemId}
               detailId={options.row.detailId}
               // Last.fm suggestions offer no Add to Library (SIMILAR-08).
-              libraryAction={null}
               inLibrary={Boolean(options.row.track.inLibrary)}
               evidence={
                 lastfm
@@ -1947,9 +1947,13 @@ export function ListSimilarRow({
   const { id, title, inLibrary, spotifyId } = item
   const place = inLibrary ? 'library' : spotifyId ? 'spotify' : 'none'
   const playPlace = view === 'grid' ? 'tile' : 'row'
-  const more = inLibrary ? (
-    <ItemMore library="albums" item={{ id, title }} />
-  ) : undefined
+  const more = (
+    <CatalogItemMore
+      library="albums"
+      kind="album"
+      item={{ id, title, inLibrary }}
+    />
+  )
   const play = inLibrary ? (
     <AlbumReferencePlayButton
       id={id}
@@ -1961,23 +1965,17 @@ export function ListSimilarRow({
     <SpotifyPlayButton
       item={collectionAlbumPlayable(item, spotifyId)}
       place={playPlace}
+      more={more}
     />
-  ) : undefined
-  const actions = (
+  ) : (
+    <BrowseActions place={playPlace}>{more}</BrowseActions>
+  )
+  const actions = !inLibrary && spotifyId && (
     <span className="ds-actions">
-      {!inLibrary && spotifyId && (
-        <SuggestionLink
-          href={`https://open.spotify.com/album/${spotifyId}`}
-          service="Spotify"
-          itemTitle={title}
-        />
-      )}
-      <CatalogLibraryAction
-        id={id}
-        kind="album"
-        title={title}
-        inLibrary={inLibrary}
-        inline
+      <SuggestionLink
+        href={`https://open.spotify.com/album/${spotifyId}`}
+        service="Spotify"
+        itemTitle={title}
       />
     </span>
   )

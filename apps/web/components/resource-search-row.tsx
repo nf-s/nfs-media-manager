@@ -8,8 +8,7 @@ import type {
   LibraryTrackSource,
 } from '@repo/schemas/playback-items'
 import { ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
-import { BrowseActions } from '@repo/ui/components/ds/play'
-import { useLibraryAddition } from '@/hooks/use-library-addition'
+import type { LibraryAddition } from '@/hooks/use-library-addition'
 import { playableLibrary } from '@/utils/library-playlists'
 import {
   searchResultArtwork,
@@ -19,9 +18,10 @@ import {
   searchResultLine,
 } from '@/utils/resource-search'
 import { ItemThumb } from './browse-items'
-import { CatalogLibraryAction } from './catalog-detail'
+import { RowMoreMenu } from './action-menu'
+import { useCatalogLibraryAddition } from './catalog-detail'
 import { DetailLink } from './detail-link'
-import { libraryItemMore } from './item-more'
+import { ItemMore, libraryAddMenuItem } from './item-more'
 import { LibraryPlaylistPlayButton } from './library-playlist-detail'
 import { MediaThumb } from './media-artwork'
 import { AlbumInlinePlayButton, LibraryTrackPlayButton } from './play-controls'
@@ -74,25 +74,29 @@ export function searchTrackSource(track: Result<'track'>): LibraryTrackSource {
  */
 function ResultControls({
   result,
-  inLibrary,
+  addition,
+  savedId,
 }: {
   result: ResourceSearchResult
-  inLibrary: boolean
+  /** Add to Library while the result is outside the library. */
+  addition?: LibraryAddition
+  /** The library ID, once saved. */
+  savedId: string
 }) {
-  const item = { id: result.id, title: result.title, inLibrary }
+  const item = { id: savedId, title: result.title }
   switch (result.kind) {
     case 'album':
       return (
         <AlbumInlinePlayButton
           album={searchAlbumSource(result)}
-          more={libraryItemMore('albums', item)}
+          more={<ItemMore library="albums" item={item} addition={addition} />}
         />
       )
     case 'track':
       return (
         <LibraryTrackPlayButton
           track={searchTrackSource(result)}
-          more={libraryItemMore('tracks', item)}
+          more={<ItemMore library="tracks" item={item} addition={addition} />}
         />
       )
     case 'playlist': {
@@ -131,21 +135,34 @@ function ResultControls({
     }
     case 'film':
     case 'subscription':
-    case 'mix': {
-      const more = libraryItemMore(
-        result.kind === 'film'
-          ? 'films'
-          : result.kind === 'mix'
-            ? 'mixes'
-            : 'subscriptions',
-        item,
+    case 'mix':
+      return (
+        <ItemMore
+          library={
+            result.kind === 'film'
+              ? 'films'
+              : result.kind === 'mix'
+                ? 'mixes'
+                : 'subscriptions'
+          }
+          item={item}
+          addition={addition}
+          place="row"
+        />
       )
-      return more ? <BrowseActions place="row">{more}</BrowseActions> : null
-    }
     default:
       return null
   }
 }
+
+/** Kinds whose controls hold their own More menu. */
+const ownMoreKinds = new Set<ResourceSearchResult['kind']>([
+  'album',
+  'track',
+  'film',
+  'subscription',
+  'mix',
+])
 
 /** The result's artwork, opening it as its title does. */
 function ResultThumb({ result }: { result: ResourceSearchResult }) {
@@ -197,8 +214,9 @@ function ResultTitle({ result }: { result: ResourceSearchResult }) {
 
 /**
  * One result: artwork and title open it, the second line says what it is,
- * then its controls and, outside the library, Add to Library. Once added,
- * the row is a library row.
+ * then its controls. Outside the library its More menu offers Add to Library
+ * (and Add to playlist… for kinds with library playlists). Once added, the
+ * row is a library row.
  */
 export function SearchResultRow({
   result,
@@ -214,12 +232,13 @@ export function SearchResultRow({
   selected?: boolean
   tracks?: LocalTracks
 }) {
-  const catalogKind = searchResultCatalogKind(result)
-  const receipt = useLibraryAddition(
-    { kind: catalogKind, catalogId: result.id },
-    result.inLibrary,
-  )
-  const inLibrary = result.inLibrary || Boolean(receipt?.committedId)
+  const { addition, savedId } = useCatalogLibraryAddition({
+    id: result.id,
+    kind: searchResultCatalogKind(result),
+    title: result.title,
+    inLibrary: result.inLibrary,
+  })
+  const inLibrary = !addition
   return (
     <ListRow
       id={id}
@@ -232,14 +251,19 @@ export function SearchResultRow({
       by={searchResultLine(result, { kind, inLibrary })}
       play={
         <span className="ds-actions">
-          <ResultControls result={result} inLibrary={inLibrary} />
-          <CatalogLibraryAction
-            id={result.id}
-            kind={catalogKind}
-            title={result.title}
-            inLibrary={result.inLibrary}
-            inline
+          <ResultControls
+            result={result}
+            addition={addition}
+            savedId={savedId}
           />
+          {addition && !ownMoreKinds.has(result.kind) && (
+            <RowMoreMenu
+              title={result.title}
+              items={[libraryAddMenuItem(addition)]}
+              place="row"
+              feedback={addition.feedback}
+            />
+          )}
         </span>
       }
     />

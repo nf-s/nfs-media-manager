@@ -72,7 +72,7 @@ import {
   useTrackAlbumAddition,
 } from './track-album-notices'
 import { TrackLastfmSources } from './track-lastfm-sources'
-import { CatalogLibraryAction } from './catalog-detail'
+import { useCatalogLibraryAddition } from './catalog-detail'
 import { TrackRecordParts } from './track-record-parts'
 import MetadataSourceControl from './metadata-source-control'
 import { BrowseFilterPill } from './browse-controls'
@@ -870,7 +870,13 @@ function TrackDetailContent({
   })
   const [merging, setMerging] = useState(false)
   const albumAddition = useTrackAlbumAddition(item)
-  const addToPlaylist = useItemAddToPlaylist('tracks', item)
+  const library = useCatalogLibraryAddition({
+    id: item.id,
+    kind: 'track',
+    title: item.title,
+    inLibrary: item.inLibrary ?? true,
+  })
+  const addToPlaylist = useItemAddToPlaylist('tracks', item, library.addition)
   function openResolvedTrack(targetId: string, tab?: 'sources') {
     if (onMerged) onMerged(targetId, tab)
     else
@@ -909,19 +915,17 @@ function TrackDetailContent({
         links={trackServiceLinks(item)}
         actions={
           <>
-            <CatalogLibraryAction
-              key={item.id}
-              id={item.id}
-              kind="track"
-              title={item.title}
-              inLibrary={item.inLibrary ?? true}
-            />
+            {library.error}
             {item.listedInLibrary && addToPlaylist.action}
+            {addToPlaylist.menuPicker}
             <DetailActionsSpacer />
             <DetailMore
               crumb={{ title: item.title }}
+              feedback={library.addition?.feedback}
               items={[
-                ...(item.listedInLibrary ? [addToPlaylist.menuItem] : []),
+                ...(item.listedInLibrary || library.addition
+                  ? addToPlaylist.menuItems
+                  : []),
                 ...(canMergeLastfmTrack(item)
                   ? [
                       {

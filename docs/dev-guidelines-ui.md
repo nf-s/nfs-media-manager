@@ -54,7 +54,7 @@
 
 ## Library scope and membership
 
-Use `LibraryScopeToggle` in the Browse toolbar and `LibraryScopeSections` in its Filters drawer. The toggle includes outside items in the current result. The drawer also supports an outside-only view and origin filters. Use `LibraryAction` for a known item's membership, including its saved and pending states. In detail Sources, use `CatalogDiscoveries` to link an occurrence to its subject and retained job data.
+Use `LibraryScopeToggle` in the Browse toolbar and `LibraryScopeSections` in its Filters drawer. The toggle includes outside items in the current result. The drawer also supports an outside-only view and origin filters. Add an item outside the library from its More menu: `ItemMore` with an `addition` lists Add to Library, then Add to playlist… for kinds with library playlists, and its button shows the addition's phase. Add to playlist… adds the item to the library first. Once saved, the same button holds the library item's menu. In detail Sources, use `CatalogDiscoveries` to link an occurrence to its subject and retained job data.
 
 ## Secondary tables
 

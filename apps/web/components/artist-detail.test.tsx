@@ -208,7 +208,12 @@ test('an outside-library artist counts its outside-library tracks and lists them
     html,
     /title="Open Coastal Mix" class="ds-pill" href="\/playlists\/playlist-coast"/,
   )
-  assert.match(html, /aria-label="Add track to library · Tide Song"/)
+  // Add to Library and Add to playlist… are in the row's More menu.
+  assert.match(
+    html,
+    /aria-label="More actions for Tide Song"[\s\S]*?>Add to Library<\/button>[\s\S]*?>Add to playlist…<\/button>/,
+  )
+  assert.doesNotMatch(html, /Add track to library/)
   assert.match(
     html,
     /href="\/tracks\?creatorId=artist-harbour&amp;libraryScope=outside"/,

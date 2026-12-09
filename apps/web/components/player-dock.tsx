@@ -44,15 +44,14 @@ import {
   type ButtonFeedback,
 } from '@repo/ui/components/ui/button'
 import { DetailLink } from './detail-link'
-import { RowMoreMenu } from './action-menu'
+import type { DetailMenuItem } from './action-menu'
 import { SpotifyAlbumReferenceLink } from './spotify-album-reference-link'
 import { MediaInspector } from './media-inspector'
-import { ItemMore } from './item-more'
 import { ResultLineSlot } from './result-line'
 import ServiceIconLinks from './service-icon-links'
 import MediaArtwork from './media-artwork'
 import {
-  PlayerLibraryAction,
+  PlayerItemMore,
   PlayerLibraryActions,
   observedPlaybackItem,
   playerItemIdentity,
@@ -370,7 +369,6 @@ function NowPlaying({
   playing,
   membership,
   onNavigate,
-  touch,
   inQueue = false,
   groupedAlbum,
 }: {
@@ -378,8 +376,8 @@ function NowPlaying({
   playing: ReturnType<typeof playingLibraryItems>
   membership: PlayerLibraryMembership
   onNavigate?: () => void
-  touch?: boolean
   inQueue?: boolean
+  /** An album grouped in the queue, whose More sits at the end of its row. */
   groupedAlbum?: PlayableItem
 }) {
   const { track, artists, album, artistLabel } = shown
@@ -396,15 +394,14 @@ function NowPlaying({
       ? playing.album
       : null
   const hasArtists = artists.length > 0 || Boolean(artistLabel)
-  const LibraryControl = inQueue ? QueueLibrarySlot : PlayerLibraryAction
-  // More is for a library track: one the player finds saved in the library.
-  const libraryTrackId =
-    !inQueue &&
-    playing.track &&
-    track.detail?.kind === 'track' &&
-    !playerItemIdentity(playing.track, membership).add
-      ? track.detail.id
-      : null
+  // Outside the queue the title's More also serves a library track.
+  const titleMore = titleItem && !primaryAlbum && (
+    <PlayerItemMore
+      item={titleItem}
+      membership={membership}
+      showSaved={!inQueue && titleItem === playing.track}
+    />
+  )
   return (
     <span className="player-text">
       <span className="player-identity-line">
@@ -414,20 +411,7 @@ function NowPlaying({
             onNavigate={onNavigate}
           />
         </strong>
-        {titleItem && (
-          <LibraryControl
-            item={titleItem}
-            membership={membership}
-            touch={touch}
-          />
-        )}
-        {libraryTrackId && (
-          <ItemMore
-            library="tracks"
-            item={{ id: libraryTrackId, title: track.label }}
-            variant="ghost"
-          />
-        )}
+        {inQueue ? <QueueLibrarySlot>{titleMore}</QueueLibrarySlot> : titleMore}
       </span>
       {(hasArtists || secondary) && (
         <span className="player-identity-line">
@@ -445,13 +429,14 @@ function NowPlaying({
               />
             )}
           </span>
-          {secondary && (
-            <LibraryControl
-              item={secondary}
-              membership={membership}
-              touch={touch}
-            />
-          )}
+          {secondary &&
+            (inQueue ? (
+              <QueueLibrarySlot>
+                <PlayerItemMore item={secondary} membership={membership} />
+              </QueueLibrarySlot>
+            ) : (
+              <PlayerItemMore item={secondary} membership={membership} />
+            ))}
         </span>
       )}
     </span>
@@ -906,24 +891,17 @@ function focusQueueTitleOnRemoval(action: HTMLSpanElement | null) {
   }
 }
 
+/** The fixed place of a queue row's More beside its title. */
 function QueueLibrarySlot({
-  item,
-  membership,
   touch,
+  children,
 }: {
-  item: PlaybackLibraryItem
-  membership: PlayerLibraryMembership
   touch?: boolean
+  children?: ReactNode
 }) {
   return (
     <span className="queue-library-slot" data-touch={touch ? '' : undefined}>
-      <span ref={focusQueueTitleOnRemoval}>
-        <PlayerLibraryAction
-          item={item}
-          membership={membership}
-          touch={touch}
-        />
-      </span>
+      <span ref={focusQueueTitleOnRemoval}>{children}</span>
     </span>
   )
 }
@@ -1145,17 +1123,18 @@ function QueueRows({
                 onNavigate={onNavigate}
               />
             </span>
-            <QueueLibrarySlot
-              item={entry.identity}
-              membership={membership}
-              touch
-            />
+            <QueueLibrarySlot touch>
+              {!(queued && entry.item.kind === 'album') && (
+                <PlayerItemMore item={entry.identity} membership={membership} />
+              )}
+            </QueueLibrarySlot>
             <QueueRowActions
               section={section}
               entry={entry}
               index={index}
               count={entries.length}
               actions={actions}
+              membership={membership}
             />
           </li>
         )
@@ -1164,29 +1143,17 @@ function QueueRows({
   )
 }
 
-function ExpandAlbumMenu({
-  title,
-  disabled,
-  expand,
-}: {
-  title: string
-  disabled: boolean
-  expand: () => void
-}) {
-  return (
-    <RowMoreMenu
-      title={title}
-      variant="ghost"
-      items={[
-        {
-          label: 'Expand to tracks',
-          icon: <ListMusic size={14} aria-hidden="true" />,
-          disabled,
-          onSelect: expand,
-        },
-      ]}
-    />
-  )
+/** Expand to tracks, in the More menu of an album in the queue. */
+function expandAlbumItem(
+  disabled: boolean,
+  expand: () => void,
+): DetailMenuItem {
+  return {
+    label: 'Expand to tracks',
+    icon: <ListMusic size={14} aria-hidden="true" />,
+    disabled,
+    onSelect: expand,
+  }
 }
 
 function QueueRowActions({
@@ -1195,12 +1162,14 @@ function QueueRowActions({
   index,
   count,
   actions,
+  membership,
 }: {
   section: QueueSection
-  entry: QueueEntry
+  entry: QueueEntry & { identity: PlaybackLibraryItem }
   index: number
   count: number
   actions: QueueActions
+  membership: PlayerLibraryMembership
 }) {
   const controls = usePlaybackControls()
   const { play, edit } = actions
@@ -1268,29 +1237,33 @@ function QueueRowActions({
         </Button>
       )}
       {queued && entry.item.kind === 'album' && (
-        <ExpandAlbumMenu
-          title={title}
-          disabled={edit.pending}
-          expand={() =>
-            edit.run(
-              undefined,
-              queueButtonRequest(
-                (next, previous) => {
-                  const existing = new Set(previous.queue.map((row) => row.key))
-                  return (
-                    removed(next) &&
-                    next.queue.some(
-                      (row) =>
-                        row.item.kind === 'track' && !existing.has(row.key),
+        <PlayerItemMore
+          item={entry.identity}
+          membership={membership}
+          extraItems={[
+            expandAlbumItem(edit.pending, () =>
+              edit.run(
+                undefined,
+                queueButtonRequest(
+                  (next, previous) => {
+                    const existing = new Set(
+                      previous.queue.map((row) => row.key),
                     )
-                  )
-                },
-                'Album expanded',
-                'Loading Spotify tracks…',
+                    return (
+                      removed(next) &&
+                      next.queue.some(
+                        (row) =>
+                          row.item.kind === 'track' && !existing.has(row.key),
+                      )
+                    )
+                  },
+                  'Album expanded',
+                  'Loading Spotify tracks…',
+                ),
+                () => controls.explodeAlbum(key),
               ),
-              () => controls.explodeAlbum(key),
-            )
-          }
+            ),
+          ]}
         />
       )}
       <Button
@@ -1451,22 +1424,24 @@ function QueueContents({
               />
             </span>
             {playingAlbum && (
-              <ExpandAlbumMenu
-                title={playingAlbum.title}
-                disabled={
-                  edit.pending || view.starting || !view.snapshot?.trackUri
-                }
-                expand={() =>
-                  edit.run(
-                    undefined,
-                    queueButtonRequest(
-                      (next) => !next.playingAlbum,
-                      'Album expanded',
-                      'Loading album tracks…',
-                    ),
-                    () => controls.expandPlayingAlbum(playingAlbum.uri),
-                  )
-                }
+              <PlayerItemMore
+                item={queuedLibraryItem(playingAlbum)}
+                membership={playing.membership}
+                extraItems={[
+                  expandAlbumItem(
+                    edit.pending || view.starting || !view.snapshot?.trackUri,
+                    () =>
+                      edit.run(
+                        undefined,
+                        queueButtonRequest(
+                          (next) => !next.playingAlbum,
+                          'Album expanded',
+                          'Loading album tracks…',
+                        ),
+                        () => controls.expandPlayingAlbum(playingAlbum.uri),
+                      ),
+                  ),
+                ]}
               />
             )}
           </div>
@@ -1876,7 +1851,6 @@ function NowPlayingSheet({
               playing={playing.items}
               membership={playing.membership}
               onNavigate={onClose}
-              touch
             />
             <Scrubber
               snapshot={view.snapshot}
@@ -2093,11 +2067,10 @@ function Dock({ view }: { view: PlaybackView }) {
                 </span>
               </button>
               {miniTitle && (
-                <PlayerLibraryAction
+                <PlayerItemMore
                   item={miniTitle}
                   membership={membership}
                   showFeedback={!sheet}
-                  touch
                 />
               )}
             </>

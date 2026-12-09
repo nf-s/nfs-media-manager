@@ -22,6 +22,14 @@ const result = ManualMediaSearchResultSchema.parse({
   })),
 })
 
+/** Whether the result's More menu offers Add to Library (and Add to playlist…). */
+function offersAdd(html: string, title: string) {
+  const more = html.indexOf(`aria-label="More actions for ${title}"`)
+  if (more < 0) return false
+  const menu = html.slice(more, html.indexOf('</div>', more))
+  return menu.includes('Add to Library') && menu.includes('Add to playlist…')
+}
+
 test('stored provider results remain bounded even when their snapshot includes a total', () => {
   const network = mock.method(globalThis, 'fetch', async () => {
     throw new Error('Network forbidden')
@@ -49,11 +57,9 @@ test('stored provider results remain bounded even when their snapshot includes a
     assert.doesNotMatch(html, /height:24010px/)
     assert.equal((html.match(/class="sec-result-slot"/g) ?? []).length, 10)
     assert.match(html, /class="ds-list" data-compact=""/)
-    assert.match(html, /aria-label="Add album to library · Synthetic result 0"/)
-    assert.doesNotMatch(
-      html,
-      /lucide-book-check|aria-label="(?:Add album to library · Synthetic result 1|Synthetic result 1 is in your library)/,
-    )
+    assert.ok(offersAdd(html, 'Synthetic result 0'))
+    assert.ok(!offersAdd(html, 'Synthetic result 1'))
+    assert.doesNotMatch(html, /lucide-book-check/)
     assert.match(html, /href="[^"]*library-example"[^>]*>Synthetic result 1</)
     assert.match(html, />Next</)
     assert.equal(network.mock.callCount(), 0)
@@ -111,25 +117,13 @@ test('catalog results for each media kind keep title links and reserve Add for m
         )
         assert.doesNotMatch(html, /href="https:\/\/open\.spotify\.com\/track\//)
       }
-      assert.ok(
-        html.includes(
-          `aria-label="Add ${mediaType} to library · Synthetic result 0"`,
-        ),
-      )
-      assert.ok(
-        !html.includes(
-          `aria-label="Add ${mediaType} to library · Synthetic result 2"`,
-        ),
-      )
+      assert.ok(offersAdd(html, 'Synthetic result 0'), mediaType)
+      assert.ok(!offersAdd(html, 'Synthetic result 2'), mediaType)
       assert.match(
         html,
         /href="[^"]*library-added-elsewhere"[^>]*>Synthetic result 3</,
       )
-      assert.ok(
-        !html.includes(
-          `aria-label="Add ${mediaType} to library · Synthetic result 3"`,
-        ),
-      )
+      assert.ok(!offersAdd(html, 'Synthetic result 3'), mediaType)
       assert.doesNotMatch(html, /lucide-book-check/)
     } finally {
       client.clear()

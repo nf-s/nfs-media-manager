@@ -702,7 +702,7 @@ test('in grouped Tracks a row with no versions keeps the chevron space so titles
   )
 })
 
-test('Tracks rows, list rows and cards end the play group with More; a track outside the library has none', async () => {
+test('Tracks rows, list rows and cards end the play group with More; outside the library it offers Add to Library', async () => {
   const outside = TrackListItemSchema.parse({
     ...track,
     id: 'track-outside',
@@ -722,6 +722,10 @@ test('Tracks rows, list rows and cards end the play group with More; a track out
       /<div [^>]*role="menu" aria-label="More actions for Example Song"[^>]*data-sheet=""[^>]*><button type="button" role="menuitem" class="ds-menu-item"><svg[^>]*lucide-list-music[^>]*>.*?<\/svg>Add to playlist…<\/button>.*?Open details</,
     )
     assert.match(html, /Add Paper Moons to queue/)
-    assert.doesNotMatch(html, /More actions for Paper Moons/)
+    assert.match(
+      html,
+      /<div [^>]*role="menu" aria-label="More actions for Paper Moons"[^>]*><button type="button" role="menuitem" class="ds-menu-item"><svg[^>]*lucide-book-plus[^>]*>.*?<\/svg>Add to Library<\/button><button type="button" role="menuitem" class="ds-menu-item"><svg[^>]*lucide-list-music[^>]*>.*?<\/svg>Add to playlist…<\/button><\/div>/,
+    )
+    assert.doesNotMatch(html, /ds-library-action|Add track to library/)
   }
 })

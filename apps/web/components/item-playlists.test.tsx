@@ -59,7 +59,11 @@ function Header() {
   return (
     <>
       {add.action}
-      <output>{add.menuItem.label}</output>
+      <output>
+        {add.menuItems
+          .map((item) => ('label' in item ? item.label : item.group))
+          .join(', ')}
+      </output>
     </>
   )
 }

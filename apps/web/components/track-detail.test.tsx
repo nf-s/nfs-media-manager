@@ -318,7 +318,7 @@ test('tracks with a Spotify match keep album metadata, playback and every source
   })
   const html = render(matched)
   assert.match(html, /href="\/albums\/album-1">Library album<\/a>/)
-  assert.doesNotMatch(html, /aria-label="Add album to library/)
+  assert.doesNotMatch(html, />Add to Library</)
   assert.deepEqual(pillHref(html, 'Electronic'), [
     { field: 'albumTag', value: 'Electronic' },
   ])
@@ -717,7 +717,7 @@ test('Sources offers to add a missing Spotify album and warns about albums that 
   assert.equal(html.match(/<h3>Album<\/h3>/g)?.length, 1)
   assert.match(
     html,
-    />Harbour Lights<\/a><\/span><span class="ds-actions">.*?href="https:\/\/open\.spotify\.com\/album\/1234567890ABCDEFGHIJKL".*?<button[^>]*aria-label="Add album to library · Harbour Lights"/,
+    />Harbour Lights<\/a><\/span><span class="ds-actions">.*?href="https:\/\/open\.spotify\.com\/album\/1234567890ABCDEFGHIJKL".*?<button[^>]*aria-label="More actions for Harbour Lights"[^>]*>.*?<div [^>]*role="menu"[^>]*><button type="button" role="menuitem" class="ds-menu-item"><svg[^>]*lucide-book-plus[^>]*>.*?<\/svg>Add to Library<\/button>/,
   )
   assert.match(
     html,
@@ -747,7 +747,7 @@ test('offers an exact Spotify album add on Overview even without an album name',
   )
   assert.match(
     html,
-    />Album<\/a><span class="ds-row-by">Recorded album<\/span>.*aria-label="Add album to library · Album"/,
+    />Album<\/a><span class="ds-row-by">Recorded album<\/span>.*<button[^>]*aria-label="More actions for Album"[^>]*>.*?<div [^>]*role="menu"[^>]*><button type="button" role="menuitem" class="ds-menu-item"><svg[^>]*lucide-book-plus[^>]*>.*?<\/svg>Add to Library<\/button>/,
   )
 })
 
@@ -761,7 +761,7 @@ test('Sources keeps the Spotify link and withholds add while release membership 
   assert.ok(
     html.includes(`href="https://open.spotify.com/album/${externalId}"`),
   )
-  assert.doesNotMatch(html, /aria-label="Add album to library|lucide-book-plus/)
+  assert.doesNotMatch(html, />Add to Library<|lucide-book-plus/)
 })
 
 test('shows the recorded name in Sources without offering an album search', () => {
@@ -817,10 +817,7 @@ test('Sources marks an exact Spotify release saved even when the track is absent
     html,
     /href="\/albums\/saved-release"[^>]*>Recorded album<\/a>” is in the library but does not list this track\./,
   )
-  assert.doesNotMatch(
-    html,
-    /aria-label="Add album to library|lucide-book-check/,
-  )
+  assert.doesNotMatch(html, />Add to Library<|lucide-book-check/)
 })
 
 test('Sources shows no album notices for a track on its library album', () => {
@@ -836,7 +833,7 @@ test('Sources shows no album notices for a track on its library album', () => {
   )
   assert.doesNotMatch(
     html,
-    /<h3>Album<\/h3>|has no linked library album|aria-label="Add album to library|does not list it/,
+    /<h3>Album<\/h3>|has no linked library album|>Add to Library<|does not list it/,
   )
 })
 
@@ -862,7 +859,10 @@ test('a cached album outside the library opens by release ID and can be added', 
       html,
       /href="\/albums\/from-track\?trackId=lastfm-track&amp;spotifyAlbumId=1234567890ABCDEFGHIJKL"[^>]*>Cached release<\/a>/,
     )
-    assert.match(html, /aria-label="Add album to library · Cached release"/)
+    assert.match(
+      html,
+      /<button[^>]*aria-label="More actions for Cached release"[^>]*>.*?<div [^>]*role="menu"[^>]*><button type="button" role="menuitem" class="ds-menu-item"><svg[^>]*lucide-book-plus[^>]*>.*?<\/svg>Add to Library<\/button>/,
+    )
     assert.doesNotMatch(
       html,
       /is in the library|Find album in library|href="\/albums\/cached-release"/,

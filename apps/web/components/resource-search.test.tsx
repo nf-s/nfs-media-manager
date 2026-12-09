@@ -234,7 +234,7 @@ test('Show all lists every loaded page of its group, then placeholders for the n
   assert.equal(html.match(/data-placeholder=""/g)?.length, 4)
 })
 
-test('an outside row is labelled, offers Add to Library and no More until added', () => {
+test('an outside row is labelled and its More offers Add to Library and Add to playlist', () => {
   const html = results()
   const outside =
     /data-search-result="album:album-3"[\s\S]*?(?=data-search-result=|$)/.exec(
@@ -245,8 +245,10 @@ test('an outside row is labelled, offers Add to Library and no More until added'
     outside,
     /class="ds-row-by">Outside library · Matched “Papierhafen” · Odile Varga · 2016</,
   )
-  assert.match(outside, /aria-label="Add album to library · Paper Harbour"/)
-  assert.doesNotMatch(outside, /More actions/)
+  assert.match(outside, /aria-label="More actions for Paper Harbour"/)
+  assert.match(outside, /role="menuitem"[^>]*>.*Add to Library</)
+  assert.match(outside, /Add to playlist…/)
+  assert.doesNotMatch(outside, />Open details</)
   const inside =
     /data-search-result="album:album-1"[\s\S]*?(?=data-search-result=)/.exec(
       html,
@@ -255,7 +257,7 @@ test('an outside row is labelled, offers Add to Library and no More until added'
   assert.match(inside, /aria-label="More actions for Paper Moons"/)
   assert.match(inside, /aria-label="Play Paper Moons[^"]*"/)
   assert.match(inside, /aria-label="Add Paper Moons to queue[^"]*"/)
-  assert.doesNotMatch(inside, /Add album to library/)
+  assert.doesNotMatch(inside, /Add to Library/)
 })
 
 test('once added, an outside row loses Outside library and Add, and gains More', () => {
@@ -304,7 +306,7 @@ test('once added, an outside row loses Outside library and Add, and gains More',
     html,
     /class="ds-row-by">Matched “Papierhafen” · Odile Varga · 2016</,
   )
-  assert.doesNotMatch(html, /Add album to library/)
+  assert.doesNotMatch(html, /Add to Library/)
   assert.match(html, /More actions for Paper Harbour/)
 })
 
@@ -633,13 +635,10 @@ test('an earlier answer stays on screen, busy, while the next one loads', () => 
   assert.doesNotMatch(section, /data-placeholder/)
 })
 
-test('each Spotify kind has the controls the app has for it, and no More', () => {
+test('each Spotify kind has the controls the app has for it', () => {
   const html = results({ providers: [spotifyView()] })
   const section = spotifySection(html)
-  assert.doesNotMatch(
-    section,
-    /data-search-result|More actions|Outside library/,
-  )
+  assert.doesNotMatch(section, /data-search-result|Outside library/)
   for (const { title, kind } of [
     { title: 'Paper Satellites', kind: 'album' },
     { title: 'Paperweight Summer', kind: 'track' },
@@ -648,8 +647,8 @@ test('each Spotify kind has the controls the app has for it, and no More', () =>
     const order = [
       `aria-label="Play ${title}`,
       `aria-label="Add ${title} to queue`,
+      `aria-label="More actions for ${title}"`,
       `aria-label="Open on Spotify: ${title} (opens in a new tab)"`,
-      `aria-label="Add ${kind} to library · ${title}"`,
     ].map((label) => row.indexOf(label))
     assert.ok(
       order.every((at) => at > 0),
@@ -660,6 +659,8 @@ test('each Spotify kind has the controls the app has for it, and no More', () =>
       [...order].sort((a, b) => a - b),
       title,
     )
+    assert.match(row, /role="menuitem"[^>]*>.*Add to Library</, kind)
+    assert.match(row, /Add to playlist…/, kind)
   }
   for (const title of ['Paper Orchard', 'Paper Trail Sundays']) {
     const row = spotifyRow(section, title)
@@ -669,7 +670,7 @@ test('each Spotify kind has the controls the app has for it, and no More', () =>
         `aria-label="Open on Spotify: ${title} \\(opens in a new tab\\)"`,
       ),
     )
-    assert.doesNotMatch(row, /aria-label="(Play|Add )/)
+    assert.doesNotMatch(row, /aria-label="(Play|Add |More actions)/)
   }
   // Artwork and title point into the app; the service icon still opens Spotify.
   const album = spotifyRow(section, 'Paper Satellites')

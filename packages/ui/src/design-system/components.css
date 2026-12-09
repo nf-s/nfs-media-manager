@@ -178,9 +178,6 @@
   cursor: not-allowed;
 }
 
-.ds-library-action {
-  flex: none;
-}
 :where(button, a, span, summary):where(:has(> .ds-feedback-content)) {
   position: relative;
 }
@@ -232,23 +229,6 @@
   color: var(--ds-danger);
   background: var(--ds-danger-bg);
   border-color: var(--ds-line);
-}
-.ds-library-action:where(:not(:hover, :focus-visible))[data-variant='ghost'] {
-  color: var(--ds-ink-3);
-}
-.ds-btn.ds-library-action[aria-disabled='true'] {
-  border-color: transparent;
-  background: transparent;
-  color: var(--ds-ink-3);
-  cursor: default;
-}
-@media (max-width: 700px) {
-  .ds-btn.ds-library-action[data-touch] {
-    height: var(--ds-h-touch);
-  }
-  .ds-btn.ds-library-action[data-touch] {
-    min-width: var(--ds-h-touch);
-  }
 }
 
 /* 3 Play control ---------------------------------------------------------

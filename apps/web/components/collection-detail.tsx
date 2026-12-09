@@ -81,6 +81,7 @@ import {
 import { useConfig } from './providers'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailMore } from './detail-more'
+import { libraryAddMenuItem } from './item-more'
 import { DetailArt, DetailTabs, useDetailTab } from './detail-frame'
 import { ProviderSources } from './provider-sources'
 import BrowseToolbar, {
@@ -88,7 +89,7 @@ import BrowseToolbar, {
   BrowseColumnsSection,
 } from './browse-toolbar'
 import { useDetailView } from './detail-inspector-context'
-import { CatalogLibraryAction, CatalogDiscoveries } from './catalog-detail'
+import { useCatalogLibraryAddition, CatalogDiscoveries } from './catalog-detail'
 import { LibraryScopePills } from './library-scope-controls'
 import { MediaThumb } from './media-artwork'
 import { CollectionSeriesMatch } from './collection-series-match'
@@ -586,6 +587,12 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
   })
   const providers = scanProviders.data?.providers ?? []
   usePlaceholderCrumb({ title: summary ? '' : (placeholder?.name ?? '') })
+  const library = useCatalogLibraryAddition({
+    id: summary?.id ?? id,
+    kind: 'collection',
+    title: summary?.name ?? '',
+    inLibrary: summary?.inLibrary ?? true,
+  })
   const sourceLinks = sources.data?.sourceLinks ?? []
   const sourceLabels = new Map<string, number>()
   for (const { providerLabel } of sourceLinks)
@@ -1097,17 +1104,15 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
         actions={
           summary && (
             <>
-              <CatalogLibraryAction
-                key={summary.id}
-                id={summary.id}
-                title={summary.name}
-                kind="collection"
-                inLibrary={summary.inLibrary ?? true}
-              />
+              {library.error}
               <DetailActionsSpacer />
               <DetailMore
                 crumb={{ title: summary.name }}
+                feedback={library.addition?.feedback}
                 items={[
+                  ...(library.addition
+                    ? [libraryAddMenuItem(library.addition)]
+                    : []),
                   {
                     label: `Filter ${members}`,
                     href: collectionItemsHref(mediaType, summary.name),

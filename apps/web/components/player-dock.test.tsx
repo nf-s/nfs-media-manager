@@ -119,6 +119,35 @@ function render(
   )
 }
 
+/** The actions of each More menu named for `title`. */
+function moreMenus(html: string, title: string) {
+  return Array.from(
+    html.matchAll(
+      new RegExp(
+        `role="menu" aria-label="More actions for ${title}"[^>]*>(.*?)</div>`,
+        'g',
+      ),
+    ),
+    ([, menu = '']) =>
+      Array.from(
+        menu.matchAll(
+          /<(?:button|a)([^>]*)>(?:<svg.*?<\/svg>)?([^<]*)<\/(?:button|a)>/g,
+        ),
+        ([, attributes = '', label = '']) => ({
+          label,
+          disabled: attributes.includes('disabled'),
+        }),
+      ),
+  )
+}
+
+/** Whether a More menu for `title` offers Add to Library. */
+function offersAdd(html: string, title: string) {
+  return moreMenus(html, title).some((menu) =>
+    menu.some(({ label }) => label === 'Add to Library'),
+  )
+}
+
 test('the bar asks to connect Spotify until playback is connected, then always shows the player', () => {
   assert.equal(render(), '')
   const off: PlaybackView = {
@@ -168,7 +197,7 @@ test('the dock shows the track, transport, queue count, device and Spotify link'
   )
   assert.match(html, /<strong><a [^>]*>Second track<\/a><\/strong>/)
   assert.match(html, /Example artist<\/a> · <a [^>]*>Fixture album<\/a>/)
-  assert.doesNotMatch(html, /ds-library-action/)
+  assert.doesNotMatch(html, /Add to Library</)
   assert.match(html, /aria-label="Play"/)
   assert.match(html, /1:05/)
   assert.match(html, /3:20/)
@@ -247,7 +276,12 @@ test('the queue links to the saved source and places ten upcoming tracks after q
   // A queued entry can be played now, moved and removed.
   assert.match(html, /aria-label="Play Queued album now"/)
   assert.match(html, /aria-label="More actions for Queued album"/)
-  assert.match(html, /Expand to tracks<\/button>/)
+  assert.deepEqual(
+    moreMenus(html, 'Queued album').map((menu) =>
+      menu.map(({ label }) => label),
+    ),
+    [['Add to playlist…', 'Open details', 'Expand to tracks']],
+  )
   assert.doesNotMatch(html, /aria-label="More actions for Source track/)
   assert.match(html, /aria-label="Move Queued album up"[^>]* disabled=""/)
   assert.match(html, /aria-label="Remove Queued album from queue"/)
@@ -350,7 +384,7 @@ test('playback started elsewhere is shown without a library album', () => {
   assert.match(html, /aria-label="Play on: Fixture speaker"/)
   assert.match(html, /Press Next to start the queue\./)
   assert.match(html, /<h3>Playing<\/h3>/)
-  assert.doesNotMatch(html, /ds-library-action/)
+  assert.doesNotMatch(html, /Add to Library</)
 })
 
 test('the now-playing album resolves by the current track when its release ID is missing', () => {
@@ -409,7 +443,14 @@ test('an observed outside album uses the exact resolver from the player', () => 
     html,
     /href="\/albums\/from-track\?trackId=outside-track&amp;spotifyAlbumId=BBBBBBBBBBBBBBBBBBBBBB"[^>]*>Fixture album<\/a>/,
   )
-  assert.match(html, /aria-label="Add album to library · Fixture album"/)
+  // An outside item's More offers Add to Library, then Add to playlist….
+  const menus = moreMenus(html, 'Fixture album')
+  assert.ok(menus.length > 0)
+  for (const menu of menus)
+    assert.deepEqual(
+      menu.map(({ label }) => label),
+      ['Add to Library', 'Add to playlist…'],
+    )
 })
 
 test('the player uses the stored parent for its label, destination and membership', () => {
@@ -453,10 +494,7 @@ test('the player uses the stored parent for its label, destination and membershi
         html,
         /href="\/albums\/verified-release"[^>]*>Verified edition<\/a>/,
       )
-      assert.equal(
-        html.includes('Add album to library · Verified edition'),
-        !inLibrary,
-      )
+      assert.equal(offersAdd(html, 'Verified edition'), !inLibrary)
       assert.doesNotMatch(html, /Fixture album|name-match|from-track/)
     }
   }
@@ -484,10 +522,7 @@ test('a different Spotify edition cannot open an album through the local track',
     ],
   })
   assert.match(html, /Fixture album/)
-  assert.doesNotMatch(
-    html,
-    /from-track|unverified-release|Add album to library/,
-  )
+  assert.doesNotMatch(html, /from-track|unverified-release|Add to Library</)
 })
 
 test('the device relink finds the saved track independently of its actual release and a stale queue reference', () => {
@@ -548,16 +583,15 @@ test('the device relink finds the saved track independently of its actual releas
     html,
     /<strong><a [^>]*href="\/tracks[^\"]*matching-track[^\"]*"[^>]*>Second track<\/a><\/strong>/,
   )
-  assert.doesNotMatch(
-    html,
-    /stale-track|library-album|(?:Add|Find) track to library|is in your library/,
-  )
-  assert.match(html, /aria-label="Add album to library · Fixture album"/)
+  assert.doesNotMatch(html, /stale-track|library-album/)
+  assert.equal(offersAdd(html, 'Second track'), false)
+  assert.ok(offersAdd(html, 'Fixture album'))
   assert.match(html, /href="\/albums[^\"]*outside-release[^\"]*"/)
-  assert.doesNotMatch(
-    html,
-    /aria-label="Add album to library · Fixture album"[^>]*aria-disabled/,
-  )
+  for (const menu of moreMenus(html, 'Fixture album'))
+    assert.equal(
+      menu.find(({ label }) => label === 'Add to Library')?.disabled,
+      false,
+    )
 })
 
 test('a verified substitution keeps the track that was played from the library', () => {
@@ -605,7 +639,15 @@ test('a verified substitution keeps the track that was played from the library',
     },
   )
   assert.match(html, /href="\/tracks[^\"]*originating-track[^\"]*"/)
-  assert.doesNotMatch(html, /other-saved-version|Add track to library/)
+  assert.doesNotMatch(html, /other-saved-version|Add to Library</)
+  // A library track keeps its library menu.
+  const menus = moreMenus(html, 'Second track')
+  assert.ok(menus.length > 0)
+  for (const menu of menus)
+    assert.deepEqual(
+      menu.map(({ label }) => label),
+      ['Add to playlist…', 'Open details'],
+    )
 })
 
 test('a catalog observation with a verified library recording opens the saved recording', () => {
@@ -636,10 +678,7 @@ test('a catalog observation with a verified library recording opens the saved re
     },
   )
   assert.match(html, /href="\/tracks\/matching-library-recording"/)
-  assert.doesNotMatch(
-    html,
-    /href="\/tracks\/outside-track"|Add track to library/,
-  )
+  assert.doesNotMatch(html, /href="\/tracks\/outside-track"|Add to Library</)
 })
 
 test('an outside observation that conflicts with the current track reference cannot be promoted', () => {
@@ -679,7 +718,7 @@ test('an outside observation that conflicts with the current track reference can
     },
   )
   assert.match(html, /href="\/tracks[^\"]*saved-from-discovery[^\"]*"/)
-  assert.doesNotMatch(html, /ds-library-action/)
+  assert.doesNotMatch(html, /Add to Library</)
 })
 
 test('a local playback item has no add action even if Spotify reports a catalog-like URI', () => {
@@ -698,7 +737,7 @@ test('a local playback item has no add action even if Spotify reports a catalog-
     },
   )
   assert.match(html, /<strong>Second track<\/strong>/)
-  assert.doesNotMatch(html, /ds-library-action/)
+  assert.doesNotMatch(html, /Add to Library</)
 })
 
 test('a missing result for the playing track cannot expose Add while its relink is unresolved', () => {
@@ -723,7 +762,7 @@ test('a missing result for the playing track cannot expose Add while its relink 
     },
   )
   assert.match(html, /<strong><a [^>]*>Second track<\/a><\/strong>/)
-  assert.doesNotMatch(html, /ds-library-action/)
+  assert.doesNotMatch(html, /Add to Library</)
 })
 
 test('a device apps cannot control is shown with its transport disabled', () => {

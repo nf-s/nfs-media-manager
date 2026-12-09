@@ -21,11 +21,12 @@ import {
 } from '@/utils/detail-placeholders/person'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailMore } from './detail-more'
+import { libraryAddMenuItem } from './item-more'
 import { DetailArt, DetailTabs, useDetailTab } from './detail-frame'
 import { EmbeddedMediaBrowser } from './media-browser'
 import { usePersonRoleFilter } from './person-role-filter'
 import { ProviderSources } from './provider-sources'
-import { CatalogDiscoveries, CatalogLibraryAction } from './catalog-detail'
+import { CatalogDiscoveries, useCatalogLibraryAddition } from './catalog-detail'
 import { useConfig } from './providers'
 
 type PersonTab = 'overview' | 'sources'
@@ -42,6 +43,12 @@ export function PersonDetail({ id }: { id: string }) {
     id,
     query.data === undefined,
   )
+  const library = useCatalogLibraryAddition({
+    id,
+    kind: 'person',
+    title: query.data?.name ?? '',
+    inLibrary: query.data?.inLibrary !== false,
+  })
   if (!query.data)
     return placeholder ? (
       <PersonPlaceholderView
@@ -67,19 +74,20 @@ export function PersonDetail({ id }: { id: string }) {
         counts={person}
         actions={
           <>
-            <CatalogLibraryAction
-              kind="person"
-              id={person.id}
-              title={person.name}
-              inLibrary={person.inLibrary !== false}
-            />
+            {library.error}
             <DetailActionsSpacer />
             <DetailMore
               crumb={{ title: person.name }}
-              items={person.roles.map((role) => ({
-                label: `Filter films as ${personRoleLabels[role].toLowerCase()}`,
-                href: personFilmsHref(person.id, role),
-              }))}
+              feedback={library.addition?.feedback}
+              items={[
+                ...(library.addition
+                  ? [libraryAddMenuItem(library.addition)]
+                  : []),
+                ...person.roles.map((role) => ({
+                  label: `Filter films as ${personRoleLabels[role].toLowerCase()}`,
+                  href: personFilmsHref(person.id, role),
+                })),
+              ]}
             />
           </>
         }

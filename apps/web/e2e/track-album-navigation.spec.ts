@@ -440,11 +440,17 @@ test('a saved track offers manual Spotify matching in its title and opens the ex
   const albumLink = page.getByRole('link', { name: albumTitle, exact: true })
   await albumLink.click()
   await expectAlbumOpen(page, outsideAlbumId, albumTitle)
+  const albumMore = albumDetails(page).getByRole('button', {
+    name: /^(?:.+ · )?More actions$/,
+  })
+  await albumMore.click()
   await expect(
-    albumDetails(page).getByRole('button', {
-      name: `Add album to library · ${albumTitle}`,
-    }),
+    page
+      .getByRole('menu', { name: 'More actions', exact: true })
+      .getByRole('menuitem', { name: 'Add to Library' }),
   ).toBeVisible()
+  // Escape would also close the details, so More closes its menu.
+  await albumMore.click()
   await page.getByRole('button', { name: 'Close details' }).click()
   await albumLink.click()
   await expectAlbumOpen(page, outsideAlbumId, albumTitle)

@@ -1,6 +1,14 @@
 'use client'
 
-import { lazy, Suspense, useEffect, useId, useMemo, useRef } from 'react'
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  type ComponentProps,
+} from 'react'
 import {
   useInfiniteQuery,
   useMutation,
@@ -33,7 +41,7 @@ import {
   type PublicPlaylistBrowseItem,
 } from '@/utils/similar-track-browse'
 import type { DetailMenuItem } from './action-menu'
-import { CatalogLibraryAction } from './catalog-detail'
+import { useCatalogLibraryAddition } from './catalog-detail'
 import { useDetailView } from './detail-inspector-context'
 import { DetailLink } from './detail-link'
 import { errorMessage } from './lastfm-sync'
@@ -529,6 +537,31 @@ export function PublicPlaylistSourceSelect({
   )
 }
 
+/**
+ * A snapshot track with a catalog ID: while it is outside the library its
+ * More menu offers Add to Library and Add to playlist….
+ */
+function CatalogSnapshotTrack({
+  title,
+  ...row
+}: ComponentProps<typeof SimilarTrack> & { detailId: string; title: string }) {
+  const library = useCatalogLibraryAddition({
+    id: row.detailId,
+    kind: 'track',
+    title,
+    inLibrary: row.inLibrary,
+  })
+  return (
+    <SimilarTrack
+      {...row}
+      detailId={library.savedId}
+      inLibrary={!library.addition}
+      addition={library.addition}
+      libraryError={library.error}
+    />
+  )
+}
+
 export function PublicPlaylistTracks({
   playlist,
   name,
@@ -595,26 +628,21 @@ export function PublicPlaylistTracks({
                 },
               },
             })
-            return (
-              <SimilarTrack
-                {...options}
-                seedId={id}
+            const row = {
+              ...options,
+              seedId: id,
+              inLibrary: !!track.inLibrary,
+              showArtistWithTitle: Boolean(mobile && data.providers?.length),
+              evidence,
+            }
+            return detailId ? (
+              <CatalogSnapshotTrack
+                {...row}
                 detailId={detailId}
-                inLibrary={!!track.inLibrary}
-                showArtistWithTitle={Boolean(mobile && data.providers?.length)}
-                libraryAction={
-                  detailId && (
-                    <CatalogLibraryAction
-                      kind="track"
-                      id={detailId}
-                      title={track.title}
-                      inLibrary={!!track.inLibrary}
-                      inline
-                    />
-                  )
-                }
-                evidence={evidence}
+                title={track.title}
               />
+            ) : (
+              <SimilarTrack {...row} detailId={undefined} />
             )
           }}
         </SimilarTrackBrowser>

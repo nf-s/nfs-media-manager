@@ -1,5 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+import { z } from 'zod'
+import {
+  LibraryPlaylistCreatedSchema,
+  LibraryPlaylistEntriesPageSchema,
+  LibraryPlaylistEntryAdditionSchema,
+} from '@repo/schemas/library-playlists'
 import {
   ManualMediaAddInputSchema,
   ManualMediaSearchInputSchema,
@@ -11,6 +17,48 @@ import {
 } from '@repo/schemas/playback'
 import { TidalSimilarSchema } from '@repo/schemas/tidal'
 import { webOrigin } from './preview'
+
+/** A detail header's More, whose name gains the addition's phase. */
+const detailMoreName = /^(?:.+ · )?More actions$/
+
+/** Records a track outside the library, as playback of a catalog track does. */
+async function recordOutsideTrack(page: Page, title: string) {
+  const observation = await page.request.post(
+    `${webOrigin}/api/v1/playback/catalog`,
+    {
+      headers: { origin: webOrigin },
+      data: PlaybackCatalogInputSchema.parse({
+        operation: 'playback',
+        items: [
+          {
+            kind: 'track',
+            spotifyId: `zz${randomBytes(10).toString('hex')}`,
+            title,
+            artists: [{ name: 'Synthetic catalog artist' }],
+          },
+        ],
+      }),
+    },
+  )
+  expect(observation.ok()).toBe(true)
+  const { data } = await observation.json()
+  const [track] = PlaybackCatalogResultSchema.parse(data).items
+  if (!track) throw new Error('The preview did not record the synthetic track')
+  expect(track.item.inLibrary).toBe(false)
+  return track.item.id
+}
+
+/** The library item IDs a playlist holds, read through the API. */
+async function playlistItemIds(page: Page, playlistId: string) {
+  const response = await page.request.get(
+    `${webOrigin}/api/v1/library-playlists/${encodeURIComponent(playlistId)}/entries?page=1&size=100`,
+  )
+  expect(response.ok()).toBe(true)
+  const { data } = z
+    .object({ data: LibraryPlaylistEntriesPageSchema })
+    .parse(await response.json())
+  return data.items.map((entry) => entry.item.id)
+}
 
 const catalogs = [
   {
@@ -96,15 +144,37 @@ for (const { kind, path, provider, savedId, missingId } of catalogs) {
     ).toHaveAttribute('data-workspace-href', `${path}/catalog-${missingId}`)
     await expect(
       dialog.getByRole('button', {
-        name: `Add ${kind} to library · ${missingName}`,
-      }),
-    ).toBeEnabled()
-    await expect(
-      dialog.getByRole('button', {
         name: /is in your library/,
       }),
     ).toHaveCount(0)
-    await expect(dialog.locator('.ds-library-action')).toHaveCount(1)
+    const missingMenu = page.getByRole('menu', {
+      name: `More actions for ${missingName}`,
+    })
+    await dialog
+      .getByRole('button', { name: `More actions for ${missingName}` })
+      .click()
+    await expect(
+      missingMenu.getByRole('menuitem', { name: 'Add to Library' }),
+    ).toBeEnabled()
+    await expect(
+      missingMenu.getByRole('menuitem', { name: 'Add to playlist…' }),
+    ).toBeEnabled()
+    await page.keyboard.press('Escape')
+    await expect(missingMenu).toBeHidden()
+    const existingMenu = page.getByRole('menu', {
+      name: `More actions for ${existingName}`,
+    })
+    await dialog
+      .getByRole('button', { name: `More actions for ${existingName}` })
+      .click()
+    await expect(
+      existingMenu.getByRole('menuitem', { name: 'Add to playlist…' }),
+    ).toBeVisible()
+    await expect(
+      existingMenu.getByRole('menuitem', { name: 'Add to Library' }),
+    ).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(existingMenu).toBeHidden()
     if (kind === 'album') {
       await dialog.getByRole('link', { name: missingName, exact: true }).click()
       await expect(dialog).not.toBeVisible()
@@ -158,9 +228,9 @@ test('an outside track can be added from its detail page and stays saved on relo
   )
   await page.goto(detailPath)
   const heading = page.getByRole('heading', { name: title, exact: true })
-  const add = page.getByRole('button', {
-    name: `Add track to library · ${title}`,
-  })
+  const more = page.getByRole('button', { name: detailMoreName })
+  const menu = page.getByRole('menu', { name: 'More actions', exact: true })
+  const add = menu.getByRole('menuitem', { name: 'Add to Library' })
   let release = () => {}
   const held = new Promise<void>((resolve) => {
     release = resolve
@@ -175,30 +245,43 @@ test('an outside track can be added from its detail page and stays saved on relo
     },
   )
   await expect(heading).toBeVisible()
-  await expect(add).toBeEnabled()
   await page.evaluate(async () => {
     await document.fonts.ready
   })
-  const idle = await add.boundingBox()
+  const idle = await more.boundingBox()
   expect(idle).not.toBeNull()
+  await more.click()
+  await expect(add).toBeEnabled()
+  await expect(
+    menu.getByRole('menuitem', { name: 'Add to playlist…' }),
+  ).toBeEnabled()
   await add.press('Enter')
-  const receipt = page.locator('.ds-library-action')
+  await expect(menu).toBeHidden()
   try {
-    await expect(receipt).toHaveText('Adding…', { useInnerText: true })
-    expect(await receipt.boundingBox()).toEqual(idle)
-    await expect(receipt).toHaveAttribute('aria-busy', 'true')
-    await receipt.dispatchEvent('click')
+    await expect(more).toHaveAttribute('data-feedback', 'pending')
+    await expect(more).toHaveText('Adding…', { useInnerText: true })
+    expect(await more.boundingBox()).toEqual(idle)
+    await expect(more).toHaveAttribute('aria-busy', 'true')
+    // Chosen again while the first addition runs, it sends nothing.
+    await more.click()
+    await expect(add).toBeDisabled()
+    await add.dispatchEvent('click')
     expect(writes).toBe(1)
+    await page.keyboard.press('Escape')
+    await expect(menu).toBeHidden()
   } finally {
     release()
   }
-  await expect(receipt).toHaveText('Added', { useInnerText: true })
-  expect(await receipt.boundingBox()).toEqual(idle)
-  await expect(receipt).toHaveAttribute('data-feedback', 'done')
   await expect(
     page.getByText(`Added track to library · ${title}`, { exact: true }),
-  ).toHaveCount(0)
-  await expect(receipt).toHaveCount(0)
+  ).toBeVisible()
+  await expect(more).not.toHaveAttribute('data-feedback')
+  expect(await more.boundingBox()).toEqual(idle)
+  // The detail read is still stale, so the saved addition alone removes it.
+  await more.click()
+  await expect(menu.getByRole('menuitem', { name: 'Copy link' })).toBeVisible()
+  await expect(add).toHaveCount(0)
+  await page.keyboard.press('Escape')
   expect(writes).toBe(1)
   staleDetail = false
   await page.reload()
@@ -207,7 +290,11 @@ test('an outside track can be added from its detail page and stays saved on relo
   await expect(
     page.getByRole('button', { name: /is in your library/ }),
   ).toHaveCount(0)
-  await expect(page.locator('.ds-library-action')).toHaveCount(0)
+  await more.click()
+  await expect(
+    menu.getByRole('menuitem', { name: 'Add to playlist…' }),
+  ).toBeVisible()
+  await expect(add).toHaveCount(0)
 })
 
 test('independent manual rows send and receive their own addition receipts', async ({
@@ -278,25 +365,35 @@ test('independent manual rows send and receive their own addition receipts', asy
   await dialog.getByRole('button', { name: 'Search', exact: true }).click()
   const [first, second] = choices
   if (!first || !second) throw new Error('Both fixture choices are required')
-  const action = (title: string) =>
-    dialog
-      .locator('.ds-library-action')
-      .and(dialog.getByRole('button', { name: new RegExp(title) }))
+  const more = (title: string) =>
+    dialog.getByRole('button', { name: `More actions for ${title}` })
+  const add = (title: string) =>
+    page
+      .getByRole('menu', { name: `More actions for ${title}` })
+      .getByRole('menuitem', { name: 'Add to Library' })
   try {
-    await action(first.title).click()
-    await expect(action(first.title)).toHaveText('Adding…', {
+    await more(first.title).click()
+    await add(first.title).click()
+    await expect(more(first.title)).toHaveAttribute('data-feedback', 'pending')
+    await expect(more(first.title)).toHaveText('Adding…', {
       useInnerText: true,
     })
-    await expect(action(second.title)).toBeEnabled()
-    await action(second.title).click()
-    await expect(action(second.title)).toHaveText('Adding…', {
+    await more(second.title).click()
+    await expect(add(second.title)).toBeEnabled()
+    await add(second.title).click()
+    await expect(more(second.title)).toHaveAttribute('data-feedback', 'pending')
+    await expect(more(second.title)).toHaveText('Adding…', {
       useInnerText: true,
     })
     releases.get(first.externalId)?.()
-    await expect(action(first.title)).toHaveText('Added', {
-      useInnerText: true,
-    })
-    await expect(action(second.title)).toHaveText('Adding…', {
+    await expect(
+      page.getByText(`Added track to library · ${first.title}`, {
+        exact: true,
+      }),
+    ).toBeVisible()
+    await expect(more(first.title)).not.toHaveAttribute('data-feedback')
+    await expect(more(second.title)).toHaveAttribute('data-feedback', 'pending')
+    await expect(more(second.title)).toHaveText('Adding…', {
       useInnerText: true,
     })
     releases.get(second.externalId)?.()
@@ -306,11 +403,6 @@ test('independent manual rows send and receive their own addition receipts', asy
         exact: true,
       }),
     ).toBeVisible()
-    await expect(
-      page.getByText(`Added track to library · ${first.title}`, {
-        exact: true,
-      }),
-    ).toHaveCount(0)
     await expect(page).toHaveURL(
       (url) =>
         url.searchParams.get('inspect')?.includes(second.externalId) === true,
@@ -364,13 +456,28 @@ test('a rejected library addition leaves the same control available for retry', 
     },
   )
   await page.goto(`/tracks/${track.item.id}`)
-  const receipt = page.locator('.ds-library-action')
-  await receipt.click()
-  await expect(receipt).toHaveText('Add failed · retry', { useInnerText: true })
-  await expect(receipt).toBeEnabled()
-  await receipt.click()
-  await expect(receipt).toHaveText('Added', { useInnerText: true })
+  await expect(page.getByRole('heading', { name: title })).toBeVisible()
+  const more = page.getByRole('button', { name: detailMoreName })
+  const menu = page.getByRole('menu', { name: 'More actions', exact: true })
+  const add = menu.getByRole('menuitem', { name: 'Add to Library' })
+  await more.click()
+  await add.click()
+  await expect(more).toHaveAttribute('data-feedback', 'failed')
+  await expect(more).toHaveText('Add failed · retry', { useInnerText: true })
+  await expect(more).toBeEnabled()
+  await more.click()
+  await expect(add).toBeEnabled()
+  await add.click()
+  await expect(
+    page.getByText(`Added track to library · ${title}`, { exact: true }),
+  ).toBeVisible()
+  await expect(more).not.toHaveAttribute('data-feedback')
   expect(writes).toBe(2)
+  await more.click()
+  await expect(
+    menu.getByRole('menuitem', { name: 'Add to playlist…' }),
+  ).toBeVisible()
+  await expect(add).toHaveCount(0)
 })
 
 test('an interrupted library response stays unconfirmed until an idempotent retry', async ({
@@ -411,22 +518,36 @@ test('an interrupted library response stays unconfirmed until an idempotent retr
     },
   )
   await page.goto(`/tracks/${track.item.id}`)
-  const receipt = page.locator('.ds-library-action')
-  await receipt.click()
-  await expect(receipt).toHaveAttribute('data-feedback', 'unconfirmed')
-  await expect(receipt).toHaveText('Add unconfirmed · retry', {
+  await expect(page.getByRole('heading', { name: title })).toBeVisible()
+  const more = page.getByRole('button', { name: detailMoreName })
+  const menu = page.getByRole('menu', { name: 'More actions', exact: true })
+  const add = menu.getByRole('menuitem', { name: 'Add to Library' })
+  await more.click()
+  await add.click()
+  await expect(more).toHaveAttribute('data-feedback', 'unconfirmed')
+  await expect(more).toHaveText('Add unconfirmed · retry', {
     useInnerText: true,
   })
-  await receipt.click()
-  await expect(receipt).toHaveText('Added', { useInnerText: true })
+  await more.click()
+  await expect(add).toBeEnabled()
+  await add.click()
+  await expect(
+    page.getByText(`Added track to library · ${title}`, { exact: true }),
+  ).toBeVisible()
+  await expect(more).not.toHaveAttribute('data-feedback')
   expect(writes).toBe(2)
   await page.reload()
   await expect(page.getByRole('heading', { name: title })).toBeVisible()
-  await expect(receipt).toHaveCount(0)
+  await more.click()
+  await expect(
+    menu.getByRole('menuitem', { name: 'Add to playlist…' }),
+  ).toBeVisible()
+  await expect(add).toHaveCount(0)
 })
 
 test('Similar keeps a saved album title and its match evidence without an Add control', async ({
   page,
+  isMobile,
 }) => {
   const parentId = 'pv-album-01'
   const savedId = 'pv-album-02'
@@ -485,18 +606,33 @@ test('Similar keeps a saved album title and its match evidence without an Add co
   const similar = page.getByRole('tab', { name: 'Similar' })
   await similar.click()
   const list = page.locator('[aria-label="Similar albums"]')
-  await list
-    .getByRole('button', { name: `Add album to library · ${title}` })
-    .click()
+  const more = list.getByRole('button', { name: `More actions for ${title}` })
+  const menu = page.getByRole('menu', { name: `More actions for ${title}` })
+  const add = menu.getByRole('menuitem', { name: 'Add to Library' })
+  // A row shows its actions on hover at desktop width.
+  const reveal = async () => {
+    if (!isMobile) await list.getByText(title, { exact: true }).first().hover()
+  }
+  await reveal()
+  await more.click()
+  await expect(
+    menu.getByRole('menuitem', { name: 'Add to playlist…' }),
+  ).toBeEnabled()
+  await add.click()
   await expect(
     list.getByRole('link', { name: title, exact: true }),
   ).toHaveAttribute('data-workspace-href', `/albums/${savedId}`)
   await expect(
-    list.getByRole('button', { name: new RegExp(`Added.*${title}`) }),
-  ).toHaveText('Added', { useInnerText: true })
-  await expect(
     page.getByText(`Added album to library · ${title}`, { exact: true }),
-  ).toHaveCount(0)
+  ).toBeVisible()
+  await reveal()
+  await expect(more).not.toHaveAttribute('data-feedback')
+  await more.click()
+  await expect(
+    menu.getByRole('menuitem', { name: 'Open details' }),
+  ).toBeVisible()
+  await expect(add).toHaveCount(0)
+  await page.keyboard.press('Escape')
   await page.reload()
   await similar.click()
   await expect(list.getByRole('link', { name: 'In library' })).toHaveAttribute(
@@ -506,7 +642,13 @@ test('Similar keeps a saved album title and its match evidence without an Add co
   await expect(
     list.getByRole('button', { name: /is in your library/ }),
   ).toHaveCount(0)
-  await expect(list.locator('.ds-library-action')).toHaveCount(0)
+  await reveal()
+  await more.click()
+  await expect(
+    menu.getByRole('menuitem', { name: 'Open details' }),
+  ).toBeVisible()
+  await expect(add).toHaveCount(0)
+  await page.keyboard.press('Escape')
   await list.getByRole('link', { name: 'In library' }).click()
   await expect(page).toHaveURL((url) =>
     Boolean(url.searchParams.get('inspect')?.includes(savedId)),
@@ -514,4 +656,155 @@ test('Similar keeps a saved album title and its match evidence without an Add co
   await expect(
     page.getByRole('tab', { name: 'Sources', selected: true }),
   ).toBeVisible()
+})
+
+test('Add to playlist… adds an outside track to the library and to a new playlist', async ({
+  page,
+}) => {
+  const suffix = randomBytes(4).toString('hex')
+  const title = `Synthetic playlist track ${suffix}`
+  const name = `Synthetic new playlist ${suffix}`
+  const id = await recordOutsideTrack(page, title)
+  const addUrl = `${webOrigin}/api/v1/catalog/media/${encodeURIComponent(id)}/add`
+  const createUrl = `${webOrigin}/api/v1/library-playlists`
+  let adds = 0
+  let creations = 0
+  page.on('request', (request) => {
+    if (request.method() !== 'POST') return
+    if (request.url() === addUrl) adds += 1
+    if (request.url() === createUrl) creations += 1
+  })
+  await page.goto(`/tracks/${id}`)
+  await expect(page.getByRole('heading', { name: title })).toBeVisible()
+  const more = page.getByRole('button', { name: detailMoreName })
+  const menu = page.getByRole('menu', { name: 'More actions', exact: true })
+  await more.click()
+  await menu.getByRole('menuitem', { name: 'Add to playlist…' }).click()
+  const picker = page.getByRole('dialog', {
+    name: new RegExp(`${title}.* to a playlist$`),
+  })
+  await picker.getByRole('button', { name: 'New playlist…' }).click()
+  const step = page.getByRole('dialog', { name: 'New playlist', exact: true })
+  await step.getByRole('textbox', { name: 'Name' }).fill(name)
+  const added = page.waitForResponse(
+    (response) =>
+      response.url() === addUrl && response.request().method() === 'POST',
+  )
+  const created = page.waitForResponse(
+    (response) =>
+      response.url() === createUrl && response.request().method() === 'POST',
+  )
+  await step.getByRole('button', { name: 'Create and add' }).click()
+  const addResponse = await added
+  expect(addResponse.ok()).toBe(true)
+  const { data: saved } = z
+    .object({ data: z.object({ mediaItemId: z.string() }) })
+    .parse(await addResponse.json())
+  const createResponse = await created
+  expect(createResponse.ok()).toBe(true)
+  const {
+    data: { playlist },
+  } = z
+    .object({ data: LibraryPlaylistCreatedSchema })
+    .parse(await createResponse.json())
+  expect(playlist.name).toBe(name)
+  await expect(step).toBeHidden()
+  await expect(
+    page.getByText(`Added track to library · ${title}`, { exact: true }),
+  ).toBeVisible()
+  expect(adds).toBe(1)
+  expect(creations).toBe(1)
+  expect(await playlistItemIds(page, playlist.id)).toEqual([saved.mediaItemId])
+
+  await page.reload()
+  await expect(page.getByRole('heading', { name: title })).toBeVisible()
+  await more.click()
+  await expect(
+    menu.getByRole('menuitem', { name: 'Add to playlist…' }),
+  ).toBeVisible()
+  await expect(
+    menu.getByRole('menuitem', { name: 'Add to Library' }),
+  ).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  expect(adds).toBe(1)
+  expect(creations).toBe(1)
+})
+
+test('Add to playlist… from a Tracks Browse row adds an outside track to an existing playlist', async ({
+  page,
+  isMobile,
+}) => {
+  const suffix = randomBytes(4).toString('hex')
+  const title = `Synthetic listed track ${suffix}`
+  const name = `Synthetic existing playlist ${suffix}`
+  const id = await recordOutsideTrack(page, title)
+  const created = await page.request.post(
+    `${webOrigin}/api/v1/library-playlists`,
+    {
+      headers: { origin: webOrigin },
+      data: { type: 'playlist', library: 'tracks', name },
+    },
+  )
+  expect(created.ok()).toBe(true)
+  const {
+    data: { playlist },
+  } = z
+    .object({ data: LibraryPlaylistCreatedSchema })
+    .parse(await created.json())
+  const addUrl = `${webOrigin}/api/v1/catalog/media/${encodeURIComponent(id)}/add`
+  const entriesUrl = `${webOrigin}/api/v1/library-playlists/${encodeURIComponent(playlist.id)}/entries`
+  let adds = 0
+  let appends = 0
+  page.on('request', (request) => {
+    if (request.method() !== 'POST') return
+    if (request.url() === addUrl) adds += 1
+    if (request.url() === entriesUrl) appends += 1
+  })
+  await page.goto(
+    `/tracks?${new URLSearchParams({ view: 'list', libraryScope: 'all', q: title })}`,
+  )
+  const titleLink = page.getByRole('link', { name: title, exact: true })
+  await expect(titleLink).toBeVisible()
+  const more = page.getByRole('button', { name: `More actions for ${title}` })
+  const menu = page.getByRole('menu', { name: `More actions for ${title}` })
+  // A row shows its actions on hover at desktop width.
+  if (!isMobile) await titleLink.hover()
+  await more.click()
+  await menu.getByRole('menuitem', { name: 'Add to playlist…' }).click()
+  const picker = page.getByRole('dialog', {
+    name: new RegExp(`${title}.* to a playlist$`),
+  })
+  await picker.getByRole('searchbox', { name: 'Find a playlist' }).fill(name)
+  const appended = page.waitForResponse(
+    (response) =>
+      response.url() === entriesUrl && response.request().method() === 'POST',
+  )
+  await picker.getByRole('button', { name: new RegExp(`^${name}`) }).click()
+  const appendResponse = await appended
+  expect(appendResponse.ok()).toBe(true)
+  const { data: addition } = z
+    .object({ data: LibraryPlaylistEntryAdditionSchema })
+    .parse(await appendResponse.json())
+  expect(addition.added).toBe(1)
+  await expect(picker).toBeHidden()
+  await expect(
+    page.getByText(`Added track to library · ${title}`, { exact: true }),
+  ).toBeVisible()
+  expect(adds).toBe(1)
+  expect(appends).toBe(1)
+  expect(await playlistItemIds(page, playlist.id)).toEqual([id])
+
+  await page.reload()
+  await expect(titleLink).toBeVisible()
+  if (!isMobile) await titleLink.hover()
+  await more.click()
+  await expect(
+    menu.getByRole('menuitem', { name: 'Open details' }),
+  ).toBeVisible()
+  await expect(
+    menu.getByRole('menuitem', { name: 'Add to Library' }),
+  ).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  expect(adds).toBe(1)
+  expect(appends).toBe(1)
 })

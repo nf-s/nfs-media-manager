@@ -1421,9 +1421,6 @@ button.player-track:hover strong,
 .queue-library-slot > span {
   display: contents;
 }
-.queue-library-slot .ds-library-action {
-  width: 100%;
-}
 .player-text .queue-library-slot {
   overflow: visible;
 }

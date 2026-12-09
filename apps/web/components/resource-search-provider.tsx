@@ -9,7 +9,6 @@ import type {
 } from '@repo/schemas/provider-search'
 import { Section } from '@repo/ui/components/ds/facts'
 import { Notice, State } from '@repo/ui/components/ds/feedback'
-import { LibraryAction } from '@repo/ui/components/ds/library-action'
 import { List, ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
 import { ProviderMark } from '@repo/ui/components/ds/pill'
 import { BrowseActions } from '@repo/ui/components/ds/play'
@@ -19,7 +18,7 @@ import { formatCount, formatUntil } from '@repo/ui/lib/format'
 import { allArtistsNamedHref, browseSearchHref } from '@/utils/browse-items'
 import { spotifyTrackSearchUrl } from '@/utils/track-links'
 import {
-  libraryAdditionUnavailable,
+  existingLibraryAddition,
   saveLibraryAddition,
   useLibraryAddition,
 } from '@/hooks/use-library-addition'
@@ -40,6 +39,7 @@ import {
 } from '@/utils/resource-search'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { RetryButton, RowSkeleton } from './browse-items'
+import { ItemMore } from './item-more'
 import { MediaThumb } from './media-artwork'
 import { LibraryTrackPlayButton } from './play-controls'
 import { useAnnounceLibraryAddition, useConfig } from './providers'
@@ -110,11 +110,12 @@ function spotifyAlbumItem(album: Result<'album'>): PlayableItem {
 }
 
 /**
- * Add for an album or track by its Spotify ID. Once added, the item is a
+ * More for an album or track by its Spotify ID: Add to Library and Add to
+ * playlist…, which adds it to the library first. Once added, the item is a
  * library item: it leaves the provider's section and joins the library
  * groups.
  */
-function ProviderResultAdd({
+function ProviderResultMore({
   kind,
   id,
   title,
@@ -138,27 +139,30 @@ function ProviderResultAdd({
           mediaItemId: null,
         }),
       ),
-    onSuccess: (mediaItemId) => {
+    onSuccess: async (mediaItemId) => {
       rememberManualMediaAddition(client, kind, id, mediaItemId)
-      announce(kind, title, mediaItemId)
-      return Promise.all([
+      announce(kind, title)
+      await Promise.all([
         invalidateManualMediaAddition(client, kind),
         client.invalidateQueries({ queryKey: ['resource-search'] }),
         client.invalidateQueries({ queryKey: ['provider-search'] }),
       ])
     },
   })
+  const savedId = receipt?.committedId
   return (
-    <LibraryAction
-      kind={kind}
-      name={title}
-      short
-      saved={Boolean(receipt?.committedId)}
-      feedback={receipt?.feedback}
-      receiptId={receipt?.committedId}
-      onAdd={() => {
-        if (!libraryAdditionUnavailable(client, target)) add.mutate()
-      }}
+    <ItemMore
+      library={kind === 'album' ? 'albums' : 'tracks'}
+      item={{ id: savedId, title }}
+      addition={
+        savedId
+          ? undefined
+          : {
+              add: () =>
+                existingLibraryAddition(client, target) ?? add.mutateAsync(),
+              feedback: receipt?.feedback,
+            }
+      }
     />
   )
 }
@@ -185,32 +189,40 @@ function ProviderResultControls({
   switch (result.kind) {
     case 'album':
       return (
-        <>
-          <SpotifyPlayButton
-            item={spotifyAlbumItem(result)}
-            place="row"
-            afterQueue={link}
-          />
-          <ProviderResultAdd kind="album" id={result.id} title={result.title} />
-        </>
+        <SpotifyPlayButton
+          item={spotifyAlbumItem(result)}
+          place="row"
+          more={
+            <ProviderResultMore
+              kind="album"
+              id={result.id}
+              title={result.title}
+            />
+          }
+          afterQueue={link}
+        />
       )
     case 'track':
       return (
-        <>
-          <LibraryTrackPlayButton
-            track={{
-              title: result.title,
-              artists: result.artists,
-              album: null,
-              albumName: result.albumName,
-              artworkUrl: result.artworkUrl,
-              spotifyTrackId: result.id,
-              spotifyAlbumId: result.albumId,
-            }}
-            afterQueue={link}
-          />
-          <ProviderResultAdd kind="track" id={result.id} title={result.title} />
-        </>
+        <LibraryTrackPlayButton
+          track={{
+            title: result.title,
+            artists: result.artists,
+            album: null,
+            albumName: result.albumName,
+            artworkUrl: result.artworkUrl,
+            spotifyTrackId: result.id,
+            spotifyAlbumId: result.albumId,
+          }}
+          more={
+            <ProviderResultMore
+              kind="track"
+              id={result.id}
+              title={result.title}
+            />
+          }
+          afterQueue={link}
+        />
       )
     default:
       return <BrowseActions place="row">{link}</BrowseActions>

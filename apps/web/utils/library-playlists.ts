@@ -95,6 +95,18 @@ export function itemSubject(
   return { library, selection: { ids: [item.id] }, count: 1, title: item.title }
 }
 
+/**
+ * The subject for one item outside the library, before it is added: it names
+ * the item and holds no library ID, so no playlist is shown as holding it.
+ * The picker's `prepare` adds the item and gives its `itemSubject`.
+ */
+export function outsideItemSubject(
+  library: LibraryPlaylistLibrary,
+  title: string,
+): PlaylistSubject {
+  return { library, selection: { ids: [] }, count: 1, title }
+}
+
 type SelectionRow = { id: string; title: string; inLibrary?: boolean }
 
 /**

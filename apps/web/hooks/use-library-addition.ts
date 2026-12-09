@@ -10,6 +10,33 @@ import {
 import { useEffect, useRef } from 'react'
 import type { ButtonFeedback } from '@repo/ui/components/ui/button'
 
+/** The noun an Add to Library action names its item by. */
+export type LibraryActionKind =
+  | 'track'
+  | 'album'
+  | 'film'
+  | 'artist'
+  | 'person'
+  | 'playlist'
+  | 'collection'
+  | 'show'
+  | 'item'
+
+/** Add to Library for an item outside the library, offered in its More menu. */
+export type LibraryAddition = {
+  /** Adds the item and resolves with its library ID. */
+  add: () => Promise<string>
+  /**
+   * What choosing Add to Library does when it is more than `add`, as in the
+   * manual add dialog, which then opens the added item. Add to playlist…
+   * always uses `add`.
+   */
+  choose?: () => void
+  /** How the addition is going, shown on the menu's button. */
+  feedback?: ButtonFeedback
+  disabled?: boolean
+}
+
 type LibraryTarget = {
   kind: string
   catalogId?: string | null
@@ -77,6 +104,22 @@ export function libraryAdditionUnavailable(
   })
 }
 
+/**
+ * The addition already running or saved for the target, so a second Add, or
+ * Add to playlist after Add to Library, reuses it instead of writing again.
+ */
+export function existingLibraryAddition(
+  client: QueryClient,
+  target: LibraryTarget,
+): Promise<string> | undefined {
+  for (const key of receiptKeys(target)) {
+    const receipt = client.getQueryData<LibraryReceipt>(key)
+    if (receipt?.request) return receipt.request
+    if (receipt?.committedId) return Promise.resolve(receipt.committedId)
+  }
+  return undefined
+}
+
 /** A confirmed removal invalidates both the catalog ID and any saved aliases. */
 export function forgetLibraryAddition(
   client: QueryClient,
@@ -104,11 +147,8 @@ export function saveLibraryAddition(
   write: () => Promise<string>,
 ) {
   const keys = receiptKeys(target)
-  for (const key of keys) {
-    const receipt = client.getQueryData<LibraryReceipt>(key)
-    if (receipt?.request) return receipt.request
-    if (receipt?.committedId) return Promise.resolve(receipt.committedId)
-  }
+  const existing = existingLibraryAddition(client, target)
+  if (existing) return existing
   function publish(
     feedback: ButtonFeedback,
     catalogId?: string,
