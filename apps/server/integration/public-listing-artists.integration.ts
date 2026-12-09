@@ -19,6 +19,7 @@ import '@/services/soundcharts-catalogue'
 import * as catalogue from '@/services/album-catalogue'
 import { mergeArtists } from '@/services/artist-merges'
 import { listKeptArtistNames } from '@/services/artist-names'
+import { undoLibraryChange } from '@/services/library-changes'
 import {
   listCatalogObservations,
   provisionalCatalogArtistId,
@@ -341,6 +342,33 @@ it('credits a name on a later album to the artist the owner merged it into', asy
   expect(await evidence(libraryId, fourth)).toEqual([
     expect.objectContaining({ libraryChangeId: secondMerge.id }),
   ])
+
+  // Undoing the second merge leaves album A's placeholder merged into album
+  // B's, so the later track follows that merge again.
+  await undoLibraryChange(secondMerge.id)
+  expect(await credits(fourth)).toEqual([
+    { artistId: placeholder(albumB), position: 0, creditedAs: null },
+  ])
+  expect(await credits(third)).toEqual([
+    { artistId: placeholder(albumB), position: 0, creditedAs: null },
+  ])
+  expect(await evidence(libraryId, fourth)).toEqual([])
+  expect(await evidence(placeholder(albumB), fourth)).toEqual([
+    expect.objectContaining({ libraryChangeId: firstMerge.id }),
+  ])
+  // Undoing the first, each later track returns to its own album's
+  // placeholder, never another album's, and its evidence goes.
+  await undoLibraryChange(firstMerge.id)
+  for (const [track, album] of [
+    [first, albumA],
+    [third, albumC],
+    [fourth, albumD],
+  ] as const)
+    expect(await credits(track)).toEqual([
+      { artistId: placeholder(album), position: 0, creditedAs: null },
+    ])
+  expect(await evidence(placeholder(albumB), third)).toEqual([])
+  expect(await evidence(placeholder(albumB), fourth)).toEqual([])
 })
 
 it('keeps a name the owner merged into two different artists on its album placeholder', async () => {

@@ -650,6 +650,125 @@ export async function mergedNameCreditOccurrences(
   )
 }
 
+const FollowedCreditRowsSchema = z.array(
+  z.object({
+    observation_id: z.string(),
+    track_id: z.string(),
+    billing_order: z.number().int(),
+    listed_name: z.string(),
+    spotify_album_id: z.string().nullable(),
+  }),
+)
+
+/**
+ * When a merge of `sourceId` into `targetId` is undone, the listing credits
+ * that came to the target by following a merged name, with evidence naming
+ * the source or a name it kept, are credited again as a new listing page
+ * would credit them: the artist the name still resolves to, else the
+ * listing's own album artist. Their evidence goes. Runs after the merged
+ * rows are restored and before credits given under the source's names
+ * return to it, so these never return to another album's artist.
+ */
+export async function returnMergeFollowedListingCredits(
+  tx: Transaction,
+  {
+    sourceId,
+    targetId,
+    names,
+  }: { sourceId: string; targetId: string; names: readonly string[] },
+) {
+  const rows = FollowedCreditRowsSchema.parse(
+    (
+      await tx.execute(sql`
+        select distinct on (c.media_item_id) o.id as observation_id,
+          c.media_item_id as track_id, c.billing_order,
+          o.details->>'listedName' as listed_name, lt.spotify_album_id
+        from catalog_observation o
+        join media_credit c on c.media_item_id = o.subject_id
+          and c.artist_id = ${targetId} and c.role = 'artist'
+        left join library_track lt on lt.media_item_id = c.media_item_id
+        where o.target_kind = 'artist' and o.target_id = ${targetId}
+          and o.subject_kind = 'track' and o.relationship_role = 'artist'
+          and o.details->>'source' = 'artist-merge'
+          and o.details->>'listedName' is not null
+          and o.details->>'mergedArtistId' = any(${sql.param([sourceId, ...names])}::text[])
+        order by c.media_item_id, o.observed_at desc, o.id`)
+    ).rows,
+  )
+  if (!rows.length) return
+  const credits = rows.map((row) => ({
+    row,
+    credit: {
+      recordingId: row.track_id,
+      name: row.listed_name,
+      position: row.billing_order,
+      spotifyAlbumId: row.spotify_album_id,
+    },
+  }))
+  const { library, provisional } = await resolveListingArtists(
+    tx,
+    credits.map(({ credit }) => credit),
+  )
+  const moving = credits.filter(
+    ({ credit }) => library.get(credit.name)?.artistId !== targetId,
+  )
+  if (!moving.length) return
+  const { current } = await writeListingArtists(
+    tx,
+    new Map(
+      [...provisional].filter(([id]) =>
+        moving.some(({ credit }) => listingArtistId(credit) === id),
+      ),
+    ),
+  )
+  const changes = await artistMergeChanges(
+    tx,
+    moving.flatMap(
+      ({ credit }) => library.get(credit.name)?.mergedArtistId ?? [],
+    ),
+  )
+  const moves = moving.map(({ row, credit }) => {
+    const resolved = library.get(credit.name)
+    const id = listingArtistId(credit)
+    const merged = resolved?.mergedArtistId ?? null
+    return {
+      observation_id: row.observation_id,
+      track_id: row.track_id,
+      artist_id: resolved?.artistId ?? current.get(id) ?? id,
+      credited_as: resolved?.creditedAs ?? null,
+      listed_name: credit.name,
+      merged_artist_id: merged,
+      library_change_id: merged ? (changes.get(merged) ?? null) : null,
+    }
+  })
+  await tx.execute(sql`
+    update media_credit c set artist_id = r.artist_id,
+      credited_as = coalesce(r.credited_as, nullif(r.listed_name, a.name))
+    from jsonb_to_recordset(${JSON.stringify(moves)}::jsonb)
+      as r(track_id text, artist_id text, credited_as text, listed_name text),
+      artist a
+    where a.id = r.artist_id and c.media_item_id = r.track_id
+      and c.artist_id = ${targetId} and c.role = 'artist'
+      and not exists (select from media_credit o
+        where o.media_item_id = c.media_item_id and o.role = 'artist'
+          and o.artist_id = r.artist_id)`)
+  // A credit that still follows a merge keeps its evidence, naming that merge.
+  await tx.execute(sql`
+    update catalog_observation o set target_id = r.artist_id,
+      details = o.details || jsonb_build_object('mergedArtistId', r.merged_artist_id,
+        'libraryChangeId', r.library_change_id)
+    from jsonb_to_recordset(${JSON.stringify(moves)}::jsonb)
+      as r(observation_id text, artist_id text, merged_artist_id text, library_change_id text)
+    where o.id = r.observation_id and r.merged_artist_id is not null`)
+  await tx.execute(sql`
+    delete from catalog_observation
+    where id = any(${sql.param(
+      moves.flatMap(({ observation_id, merged_artist_id }) =>
+        merged_artist_id ? [] : [observation_id],
+      ),
+    )}::text[])`)
+}
+
 async function creditListingArtists(
   tx: Transaction,
   credits: readonly ListingArtistCredit[],

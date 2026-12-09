@@ -8,6 +8,7 @@ import {
   type ChangeReader,
   type ChangeTransaction,
 } from './library-change-effect'
+import { returnMergeFollowedListingCredits } from './public-spotify-recordings'
 import { refreshTrackDuplicates } from './track-duplicate-refresh'
 
 const CreditKeySchema = z.object({
@@ -181,6 +182,7 @@ async function undoMerge(tx: ChangeTransaction, payload: MergePayload) {
       and not exists (select 1 from media_credit o
         where o.media_item_id = c.media_item_id and o.role = c.role
           and o.artist_id = ${sourceId})`)
+  await returnMergeFollowedListingCredits(tx, { sourceId, targetId, names })
   // A credit an import gave under one of the source's names since returns
   // too; the source's own name is shown without a credited name.
   await tx.execute(sql`

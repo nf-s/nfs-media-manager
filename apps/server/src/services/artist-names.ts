@@ -207,8 +207,9 @@ const MergeChangeRowsSchema = z.array(
 )
 
 /**
- * The artist merge, not undone, that last moved each merged artist row: the
- * History entry a credit that follows the row's name points to.
+ * The artist merge, not undone, that last moved each merged artist row to
+ * the artist it is merged into now: the History entry a credit that follows
+ * the row's name points to.
  */
 export async function artistMergeChanges(
   reader: Reader,
@@ -222,7 +223,10 @@ export async function artistMergeChanges(
         await reader.execute(sql`
           select distinct on (a.id) a.id as artist_id, c.id as change_id
           from unnest(${sql.param(ids)}::text[]) as a(id)
-          join library_change_effect e on e.record_ids && array[a.id]
+          join artist m on m.id = a.id
+          join library_change_effect e on e.type = 'artist-merge'
+            and e.record_ids && array[a.id]
+            and e.payload->>'targetId' = m.merged_into_id
           join library_change c on c.id = e.change_id
           where c.kind = 'artist' and c.action = 'merge' and c.undone_at is null
           order by a.id, c.created_at desc, c.id desc`)
