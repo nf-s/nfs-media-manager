@@ -1,0 +1,637 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Concept: Jobs page layout · Media Manager design library</title>
+    <link rel="icon" href="data:," />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/tokens.css"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/components.css"
+    />
+    <link rel="stylesheet" href="assets/gallery.css" />
+    <!--
+      Styles for the concepts go here while they are concepts. Use only the
+      tokens. The accepted concept's styles move to components.css.
+    -->
+    <style>
+      .c-frame {
+        position: relative;
+        width: var(--c-w);
+        height: var(--c-h);
+        overflow: hidden;
+        border-radius: var(--ds-r-lg);
+        box-shadow: 0 0 0 1px var(--ds-line);
+        background: var(--ds-page);
+      }
+      .c-frame > .ds-main {
+        height: 100%;
+      }
+      /* Drawn at desktop width whatever the reader's screen */
+      .c-frame .ds-sidepane {
+        display: flex;
+      }
+      .g-phone.c-phone {
+        position: relative;
+        width: 375px;
+        height: 812px;
+        border: 0;
+        border-radius: var(--ds-r-lg);
+        box-shadow: 0 0 0 1px var(--ds-line);
+      }
+      .c-phone > .c-phone-page {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        min-height: 0;
+      }
+      @media (max-width: 420px) {
+        .c-phone {
+          zoom: 0.9;
+        }
+      }
+      .c-shots {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        gap: var(--ds-8);
+      }
+      .c-shot {
+        flex: none;
+        max-width: 100%;
+        margin: 0;
+      }
+      .c-shot > figcaption {
+        max-width: 375px;
+        margin-top: var(--ds-3);
+        color: var(--ds-ink-2);
+        font-size: var(--ds-text-sm);
+      }
+      .c-shot[data-wide] > figcaption {
+        max-width: none;
+      }
+      .c-fold {
+        color: var(--ds-ink-3);
+      }
+      /* The phone strip and chip rows stay on one line and scroll sideways */
+      .c-oneline {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+      }
+      .c-oneline > * {
+        flex: none;
+      }
+      /* A popover drawn open under its button */
+      .c-anchor {
+        position: absolute;
+        z-index: 6;
+        width: calc(var(--ds-rail) * 1.6);
+      }
+      .c-pop-list {
+        display: grid;
+        gap: var(--ds-3);
+        padding: var(--ds-2) var(--ds-3) var(--ds-3);
+      }
+      .c-pop-list > .ds-health {
+        justify-content: flex-start;
+      }
+      .c-pop-list > .ds-health > .ds-status {
+        margin-left: auto;
+      }
+      /* B: a status chip with its count, pressed when it filters the table */
+      .c-chips {
+        display: flex;
+        align-items: center;
+        gap: var(--ds-3);
+        padding: var(--ds-4) var(--ds-gutter) 0;
+      }
+      .c-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--ds-3);
+        height: var(--ds-h-sm);
+        padding: 0 var(--ds-3) 0 var(--ds-4);
+        border: 1px solid var(--ds-line);
+        border-radius: var(--ds-r-pill);
+        background: var(--ds-surface);
+        color: var(--ds-ink);
+        font-size: var(--ds-text-sm);
+        cursor: pointer;
+      }
+      .c-chip:hover {
+        background: var(--ds-hover);
+      }
+      .c-chip[aria-pressed='true'] {
+        border-color: var(--ds-accent);
+        background: var(--ds-selected);
+      }
+      .c-chip > .ds-status {
+        font-weight: 500;
+      }
+      .c-chip-sep {
+        width: 1px;
+        height: var(--ds-h-xs);
+        background: var(--ds-line);
+      }
+      /* C: the summary pane */
+      .c-pane {
+        padding: var(--ds-5) var(--ds-gutter);
+      }
+      .c-pane .ds-menu-item > .ds-count {
+        margin-left: auto;
+      }
+      .c-pane .ds-menu-item[aria-pressed='true'] {
+        background: var(--ds-selected);
+      }
+      .c-pane h3 {
+        margin: var(--ds-5) 0 var(--ds-3);
+        color: var(--ds-ink-3);
+        font-size: var(--ds-text-xs);
+        font-weight: 500;
+      }
+      .c-pane h3:first-child {
+        margin-top: 0;
+      }
+    </style>
+  </head>
+  <body class="ds g" data-page="concept-jobs-page.html">
+    <script src="assets/ds.js"></script>
+    <script>
+      const D = DS
+      const { g, btn, table, stats, icon, status, esc } = D
+
+      /* Invented jobs */
+      const base = [
+        {
+          st: ['waiting', 'Until 14:20'],
+          job: 'Refresh ratings',
+          target: '240 albums',
+          p: 'rym',
+          progress: [96, 240],
+          started: '13:02',
+          dur: '1h 12m',
+          result: 'Resumes 14:20 · 2 failed',
+          act: 'Cancel',
+        },
+        {
+          st: ['running'],
+          job: 'Sync scrobbles',
+          target: 'Library',
+          p: 'lastfm',
+          activity: 'Saving scrobbles · 1,180 of 2,400',
+          started: '14:10',
+          dur: '4m 12s',
+          act: 'Cancel',
+        },
+        {
+          st: ['done'],
+          job: 'Import playlist',
+          target: 'Late shift',
+          p: 'spotify',
+          started: '13:58',
+          dur: '12s',
+          result: '42 tracks · 3 new',
+        },
+        {
+          st: ['done'],
+          job: 'Fetch film',
+          target: 'Glass Orchard',
+          p: 'tmdb',
+          started: '13:40',
+          dur: '1s',
+          result: '12 fields updated',
+        },
+        {
+          st: ['queued'],
+          job: 'Fetch release',
+          target: 'Understory',
+          p: 'discogs',
+        },
+        {
+          st: ['failed'],
+          job: 'Fetch artist',
+          target: 'Hollow Coast',
+          p: 'musicbrainz',
+          started: '12:51',
+          dur: '3s',
+          result: 'Needs ID',
+          act: 'Find match',
+        },
+        {
+          st: ['running'],
+          job: 'Read similar',
+          target: 'Sodium Glow',
+          p: 'tidal',
+          activity: 'Reading page 2',
+          started: '14:12',
+          dur: '8s',
+          act: 'Cancel',
+        },
+        {
+          st: ['queued'],
+          job: 'Fetch release',
+          target: 'Salt Maps',
+          p: 'discogs',
+        },
+        {
+          st: ['done'],
+          job: 'Fetch rating',
+          target: 'Harbour Lights',
+          p: 'rym',
+          started: '13:04',
+          dur: '2s',
+          result: 'Rating 3.69 → 3.71',
+        },
+        {
+          st: ['failed'],
+          job: 'Fetch rating',
+          target: 'Static Bloom',
+          p: 'rym',
+          started: '13:05',
+          dur: '4s',
+          result: 'No search result',
+          act: 'Retry',
+        },
+        {
+          st: ['cancelled'],
+          job: 'Fetch release',
+          target: 'Open Signal',
+          p: 'discogs',
+          started: '15 Nov 2026',
+          result: 'Cancelled by you',
+        },
+        {
+          st: ['done'],
+          job: 'Search track',
+          target: 'Paper Moons',
+          p: 'spotify',
+          started: '12:40',
+          dur: '1s',
+          result: 'Matched',
+        },
+      ]
+      const jobs = Array.from({ length: 36 }, (_, i) => base[i % base.length])
+      const jobCols = [
+        D.checkCol(() => false),
+        { h: 'Status', w: 112, c: (r) => status(r.st[0], r.st[1]) },
+        {
+          h: 'Job and target',
+          w: 260,
+          c: (r) =>
+            `<span class="ds-cell-id"><a class="ds-cell-title" style="flex:none" href="#">${r.job}</a><a class="ds-cell-sub" href="#">${r.target}</a></span>`,
+        },
+        { h: 'Provider', w: 140, c: (r) => D.provider(r.p, { short: true }) },
+        {
+          h: 'Progress',
+          w: 200,
+          c: (r) =>
+            r.activity
+              ? `<a class="ds-muted" href="#" title="${r.activity}">${r.activity}</a>`
+              : r.progress
+                ? D.progress(r.progress[0], r.progress[1], { compact: true })
+                : '',
+        },
+        {
+          h: 'Started',
+          w: 104,
+          sort: 'descending',
+          c: (r) => r.started || D.EMPTY,
+        },
+        { h: 'Duration', w: 80, end: true, c: (r) => r.dur || D.EMPTY },
+        {
+          h: 'Result',
+          w: 180,
+          c: (r) =>
+            r.result
+              ? r.st[0] === 'failed'
+                ? `<span style="color:var(--ds-danger)">${r.result}</span>`
+                : r.result
+              : '',
+        },
+        {
+          h: '',
+          w: 96,
+          end: true,
+          c: (r) => (r.act ? btn(r.act, { size: 'xs' }) : ''),
+        },
+      ]
+      const jobsTable = () =>
+        `<div class="ds-main-scroll"><div class="ds-table-wrap">${table(jobCols, jobs, { layout: 'fixed' })}</div></div>`
+
+      /* Provider queues: every provider that is not idle */
+      const queues = [
+        ['lastfm', ['running']],
+        ['tidal', ['running']],
+        ['discogs', ['queued', '86 queued']],
+        ['rym', ['waiting', 'Until 14:20']],
+        ['musicbrainz', ['attention', '1 needs ID']],
+        ['spotify', ['queued', '12 queued']],
+        ['tmdb', ['queued', '4 queued']],
+        ['youtube', ['paused', 'Sign in']],
+      ]
+      const health = ([p, st]) =>
+        `<span class="ds-health">${D.mark(p, { hidden: true })}${D.PROVIDERS[p].short || D.PROVIDERS[p].name}${status(st[0], st[1])}</span>`
+
+      const pageHead = (extra = '') =>
+        `<div class="ds-pagehead"><h1>Jobs</h1>${extra}</div>`
+      const pageTabs = D.tabs(['Activity', 'Metadata'], 0).replace(
+        'class="ds-tabs"',
+        'class="ds-tabs" style="margin:var(--ds-3) var(--ds-gutter) 0"',
+      )
+      const summaryToday = `<div class="ds-toolbar">${stats([
+        ['128', 'queued', { href: '#' }],
+        ['3', 'running', { href: '#', tone: 'attention' }],
+        ['1', 'waiting', { href: '#' }],
+        ['4', 'need attention', { href: '#', tone: 'danger' }],
+      ])}</div>`
+      const strip = (oneLine) =>
+        `<div class="ds-strip${oneLine ? ' c-oneline' : ''}">${queues.map(health).join('')}</div>`
+      const COLUMNS = btn('Columns', { icon: 'columns' })
+      const LIBRARY = D.select(['All libraries'], { label: 'Library' })
+
+      /* A: status toggles and a Providers button in the one toolbar */
+      const toggles = () =>
+        `${D.toolbarToggle('Running', { count: 3 })}${D.toolbarToggle('Waiting', { count: 1 })}${D.toolbarToggle('Needs attention', { count: 4 })}`
+      const providersBtn = (open) =>
+        `<button type="button" class="ds-btn" aria-haspopup="dialog" aria-expanded="${Boolean(open)}">${icon('layers', { size: 'sm' })}Providers${D.count('2', 'attention')}</button>`
+      const providersPop = (style) =>
+        `<div class="ds-pop c-anchor" role="dialog" aria-label="Provider queues" style="${style}"><div class="ds-pop-head">Provider queues</div><div class="c-pop-list">${queues.map(health).join('')}</div></div>`
+      const toolbarA = (o = {}) =>
+        `<div class="ds-toolbar">${D.search('Search jobs and targets')}${toggles()}${providersBtn(o.open)}${LIBRARY}<span class="ds-toolbar-count">1,024 jobs · 128 queued</span>${COLUMNS}</div>`
+
+      /* B: one line of status chips with counts, then the toolbar */
+      const chip = (state, label, n, pressed) =>
+        `<button type="button" class="c-chip" aria-pressed="${Boolean(pressed)}">${state ? status(state, label) : `<b>${label}</b>`}${D.count(n, state === 'failed' ? 'danger' : state === 'running' || state === 'waiting' ? 'attention' : undefined)}</button>`
+      const chipsB = (oneLine) =>
+        `<div class="c-chips${oneLine ? ' c-oneline' : ''}" role="group" aria-label="Status">${chip(null, 'All', '1,060', true)}${chip('running', 'Running', '3')}${chip('queued', 'Queued', '128')}${chip('waiting', 'Waiting', '1')}${chip('failed', 'Failed', '4')}${chip('paused', 'Paused', '0')}${chip('done', 'Done', '912')}${chip('cancelled', 'Cancelled', '12')}</div>`
+      const toolbarB = `<div class="ds-toolbar">${D.search('Search jobs and targets')}${providersBtn(false)}${LIBRARY}<span class="ds-toolbar-count">1,060 jobs</span>${COLUMNS}</div>`
+
+      /* C: a summary pane beside the table */
+      const paneItem = (state, label, n, pressed) =>
+        `<button type="button" class="ds-menu-item" aria-pressed="${Boolean(pressed)}">${state ? status(state, label) : label}${D.count(n)}</button>`
+      const paneC = `<div class="c-pane"><h3>Status</h3>${paneItem(null, 'All jobs', '1,060', true)}${paneItem('running', 'Running', '3')}${paneItem('queued', 'Queued', '128')}${paneItem('waiting', 'Waiting', '1')}${paneItem('failed', 'Failed', '4')}${paneItem('paused', 'Paused', '0')}${paneItem('done', 'Done', '912')}${paneItem('cancelled', 'Cancelled', '12')}<h3>Provider queues</h3><div class="c-pop-list" style="padding:0">${queues.map(health).join('')}</div></div>`
+      const toolbarC = (phone) =>
+        `<div class="ds-toolbar">${phone ? btn('Summary', { icon: 'activity' }) : D.toolbarToggle('Summary', { icon: 'activity', pressed: true })}${D.search('Search jobs and targets')}${LIBRARY}<span class="ds-toolbar-count">1,060 jobs</span>${COLUMNS}</div>`
+
+      const phoneNow = `<div class="g-phone-now">${D.artBox(D.data.ALBUMS[3])}<div class="ds-row-main"><span class="ds-row-title">Paper Moons</span><span class="ds-row-by">Odile Varga · Kitchen</span></div><span class="ds-actions ds-toolbar-end">${btn('', { icon: 'pause', variant: 'ghost', aria: 'Pause' })}${btn('', { icon: 'next', variant: 'ghost', aria: 'Next' })}</span></div>`
+      const phoneTabs = `<div class="g-phone-tabs">${[
+        ['disc', 'Albums'],
+        ['music', 'Tracks'],
+        ['user', 'Artists'],
+        ['film', 'Films'],
+        ['more', 'More', true],
+      ]
+        .map(
+          ([ic, label, on]) =>
+            `<span${on ? ' aria-current="page"' : ''}>${icon(ic)}${label}</span>`,
+        )
+        .join('')}</div>`
+
+      /* The page's blocks for each drawing */
+      function blocks(v, place) {
+        const phone = place === 'phone'
+        if (v === 'before')
+          return `${pageHead()}${pageTabs}${summaryToday}${strip(false)}<div class="ds-toolbar">${D.search('Search jobs and targets')}${LIBRARY}<span class="ds-toolbar-count">1,060 jobs</span>${COLUMNS}</div>${jobsTable()}`
+        if (v === 'a') {
+          const head = pageHead(
+            D.seg(['Activity', 'Metadata'], 0, { label: 'Section' }).replace(
+              'class="ds-seg"',
+              'class="ds-seg" style="margin-left:auto"',
+            ),
+          )
+          return `${phone ? head : pageHead()}${toolbarA({ open: !phone })}${jobsTable()}`
+        }
+        if (v === 'b') {
+          const head = pageHead(
+            D.seg(['Activity', 'Metadata'], 0, { label: 'Section' }).replace(
+              'class="ds-seg"',
+              'class="ds-seg" style="margin-left:auto"',
+            ),
+          )
+          return `${phone ? head : pageHead()}${chipsB(true)}${toolbarB}${jobsTable()}`
+        }
+        const head = pageHead(
+          D.seg(['Activity', 'Metadata'], 0, { label: 'Section' }).replace(
+            'class="ds-seg"',
+            'class="ds-seg" style="margin-left:auto"',
+          ),
+        )
+        return phone
+          ? `${head}${toolbarC(true)}${jobsTable()}`
+          : `${pageHead()}${toolbarC(false)}${D.workArea(D.sidePane(paneC, { label: 'Summary' }), jobsTable())}`
+      }
+
+      function deskFrame(v, extra = '') {
+        return `<div class="c-frame" data-fold data-h="812" style="--c-w:1244px;--c-h:812px"><section class="ds-main">${blocks(v, 'desk')}</section>${extra}</div>`
+      }
+      function phoneFrame(v, extra = '') {
+        return `<div class="g-phone c-phone" data-fold data-h="812"><div class="c-phone-page" data-touch>${blocks(v, 'phone')}</div>${phoneNow}${phoneTabs}${extra}</div>`
+      }
+      const shot = (html, caption, wide) =>
+        `<figure class="c-shot"${wide ? ' data-wide' : ''}>${wide ? `<div class="g-scroll">${html}</div>` : html}<figcaption>${caption}${html.includes('g-phone-scrim') ? '' : ' · <span class="c-fold"></span>'}</figcaption></figure>`
+
+      function drawings(v, captions, extras = {}) {
+        return (
+          g.sub(
+            'Desktop at 1440 × 900: the main area, 1244 × 812 beside the rail and above the player',
+          ) +
+          shot(
+            deskFrame(v, extras.desk),
+            `<b>Jobs.</b> ${captions.desk}`,
+            true,
+          ) +
+          g.sub('Phone at 375 × 812, with the mini player and the tab bar') +
+          `<div class="c-shots">${shot(phoneFrame(v), `<b>Jobs.</b> ${captions.phone}`)}${extras.phone ? shot(phoneFrame(v, extras.phone), `<b>${extras.phoneLabel}</b>`) : ''}</div>`
+        )
+      }
+
+      const reach = (list) => g.doc(['What', 'Where it is'], list)
+
+      /* The phone sheet for A's Providers and C's Summary */
+      const sheet = (title, body) =>
+        `<div class="g-phone-scrim"></div><aside class="ds-inspector" style="position:absolute;inset:var(--ds-8) 0 0;width:auto;border-radius:var(--ds-r-lg) var(--ds-r-lg) 0 0" aria-label="${title}"><div class="ds-inspector-bar"><div class="ds-crumbs"><b>${title}</b></div>${btn('', { icon: 'x', variant: 'ghost', aria: 'Close' })}</div><div class="ds-inspector-body" style="padding:0">${body}</div></aside>`
+
+      D.page({
+        title: 'Concept: Jobs page layout',
+        lede: 'The blocks above the jobs table take about 250 to 365px on a desktop and 350 to 480px on a phone, so the table gets what is left. Each concept below keeps every status and every provider queue one click away and gives the table most of the height. The caption under each drawing is measured in your browser: where the first job row starts and how many rows show. Desktop drawings scroll sideways on a phone and take its narrower toolbar, so read their captions on a desktop.',
+        sections: [
+          {
+            id: 'before',
+            title: 'Before',
+            body:
+              `<p>${g.label('Before')} Today: page head, the Activity and Metadata tabs, four figures that link to filtered lists, one box per busy provider (it wraps), the table toolbar, then the table. A batch toolbar or a retry notice can add 44 to 160px more; it is not drawn.</p>` +
+              drawings('before', {
+                desk: 'Eight busy providers wrap to a second line on narrower windows.',
+                phone: 'The figures and provider boxes wrap to several lines.',
+              }),
+          },
+          {
+            id: 'option-a',
+            title: 'Option A: one toolbar, existing components only',
+            body:
+              `<p>The page head keeps the title; Activity and Metadata move to the rail’s section list on a desktop and to a segmented control in the head on a phone. Running, Waiting and Needs attention become toolbar toggles with their counts. Queued joins the count. Provider queues open from one Providers button, whose count says how many need a look. The Status column filter still offers all eight states.</p>` +
+              drawings(
+                'a',
+                {
+                  desk: 'Page head, one toolbar, the table.',
+                  phone:
+                    'The toolbar wraps to three lines: search, the toggles, then Providers, library and Columns.',
+                },
+                {
+                  desk: providersPop(''),
+                  phone: sheet(
+                    'Provider queues',
+                    `<div class="c-pop-list" style="padding:var(--ds-5)">${queues.map(health).join('')}</div>`,
+                  ),
+                  phoneLabel: 'Providers, open as a sheet.',
+                },
+              ) +
+              reach([
+                [
+                  'Running, Waiting, Needs attention',
+                  'Toolbar toggles with counts',
+                ],
+                ['Queued', 'The count, and the Status column filter'],
+                [
+                  'Done, Failed, Cancelled, Paused, Never',
+                  'The Status column filter',
+                ],
+                [
+                  'Provider queues',
+                  'Providers button: a popover on a desktop, a sheet on a phone; each box opens the provider',
+                ],
+                [
+                  'Activity and Metadata',
+                  'The rail’s section list; a segmented control on a phone',
+                ],
+              ]) +
+              g.rules([
+                '<b>For:</b> no new component, and the table starts about 116px from the top on a desktop.',
+                '<b>Against:</b> provider queues are one click away instead of always in sight, and on a phone the toolbar still wraps to three lines.',
+              ]),
+          },
+          {
+            id: 'option-b',
+            title: 'Option B: status chips with counts',
+            body:
+              `<p>A new element: one line of status chips, each with its count, that filter the table. All is pressed by default; one chip at a time. The line scrolls sideways on a phone. Provider queues open from the Providers button as in A.</p>` +
+              drawings('b', {
+                desk: 'Page head, the chip line, the toolbar, the table.',
+                phone:
+                  'The chips stay on one line and scroll sideways; the toolbar wraps to two lines.',
+              }) +
+              reach([
+                ['Every status, with its count', 'The chip line'],
+                [
+                  'Provider queues',
+                  'Providers button: a popover on a desktop, a sheet on a phone',
+                ],
+                [
+                  'Activity and Metadata',
+                  'The rail’s section list; a segmented control on a phone',
+                ],
+              ]) +
+              g.rules([
+                '<b>For:</b> every count is in sight at once and filters with one click, without a menu.',
+                '<b>Against:</b> it is a new component with its own look, and on a phone some chips sit off screen until the line is scrolled.',
+              ]),
+          },
+          {
+            id: 'option-c',
+            title: 'Option C: summary pane beside the table',
+            body:
+              `<p>On a desktop the statuses with their counts and the provider queues sit in a side pane left of the table, the work-area pane the Tags panel already uses. The Summary toggle hides it. On a phone Summary opens the same content as a sheet. Status rows use the existing menu item and status components.</p>` +
+              drawings(
+                'c',
+                {
+                  desk: 'Page head, one toolbar, then the pane and the table side by side.',
+                  phone:
+                    'Summary opens the sheet; the toolbar wraps to two lines.',
+                },
+                {
+                  phone: sheet('Summary', paneC),
+                  phoneLabel: 'Summary, open as a sheet.',
+                },
+              ) +
+              reach([
+                [
+                  'Every status, with its count',
+                  'The pane on a desktop; the Summary sheet on a phone',
+                ],
+                [
+                  'Provider queues',
+                  'The same pane or sheet, under the statuses',
+                ],
+                [
+                  'Activity and Metadata',
+                  'The rail’s section list; a segmented control on a phone',
+                ],
+              ]) +
+              g.rules([
+                '<b>For:</b> statuses and provider queues stay in sight on a desktop and the table keeps the full height.',
+                '<b>Against:</b> the pane takes about 370px of width from the table on a desktop, and a phone needs a tap to see anything but the table.',
+              ]),
+          },
+          {
+            id: 'recommendation',
+            title: 'Recommendation',
+            body: g.note(
+              'Recommended: Option A.',
+              'It gives the table almost all the height on both screens with no new component, and the three states that need action stay one click away. The owner decides.',
+            ),
+          },
+        ],
+      })
+
+      /* Open popovers sit under the button that opened them */
+      document.querySelectorAll('.c-anchor').forEach((pop) => {
+        const frame = pop.closest('[data-fold]')
+        const opener = frame.querySelector(
+          '[aria-haspopup="dialog"][aria-expanded="true"]',
+        )
+        if (!opener) return
+        pop.style.top = `${opener.offsetTop + opener.offsetHeight + 4}px`
+        pop.style.left = `${opener.offsetLeft}px`
+      })
+
+      function measure() {
+        document.querySelectorAll('.c-shot').forEach((shotEl) => {
+          const frame = shotEl.querySelector('[data-fold]')
+          const out = shotEl.querySelector('.c-fold')
+          if (!frame || !out) return
+          if (frame.querySelector('.g-phone-scrim')) {
+            out.remove()
+            return
+          }
+          const f = frame.getBoundingClientRect()
+          const scale = f.height / Number(frame.dataset.h)
+          const scroller = frame.querySelector('.ds-main-scroll')
+          const s = scroller.getBoundingClientRect()
+          const rows = [...scroller.querySelectorAll('tbody tr')].filter(
+            (r) => {
+              const b = r.getBoundingClientRect()
+              return b.top >= s.top - 1 && b.bottom <= s.bottom + 1
+            },
+          )
+          const head = scroller.querySelector('thead').getBoundingClientRect()
+          const above = Math.round((head.top - f.top) / scale)
+          out.textContent = rows.length
+            ? `${above}px above the table header · ${rows.length} job ${rows.length === 1 ? 'row shows' : 'rows show'}`
+            : `${above}px above the table header · no job row shows`
+        })
+      }
+      document.fonts.ready.then(measure)
+    </script>
+  </body>
+</html>

@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Concept: row actions on phones · Media Manager design library</title>
+    <link rel="icon" href="data:," />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/tokens.css"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/components.css"
+    />
+    <link rel="stylesheet" href="assets/gallery.css" />
+    <!--
+      Styles for the concepts go here while they are concepts. Use only the
+      tokens. The accepted concept's styles move to components.css.
+    -->
+    <style>
+      .g-phone.c-phone {
+        width: 375px;
+        height: 460px;
+        border: 0;
+        border-radius: var(--ds-r-lg);
+        box-shadow: 0 0 0 1px var(--ds-line);
+      }
+      @media (max-width: 420px) {
+        .c-phone {
+          zoom: 0.9;
+        }
+      }
+      .c-shots {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        gap: var(--ds-8);
+      }
+      .c-shot {
+        flex: none;
+        max-width: 100%;
+        margin: 0;
+      }
+      .c-shot > figcaption {
+        max-width: 375px;
+        margin-top: var(--ds-3);
+        color: var(--ds-ink-2);
+        font-size: var(--ds-text-sm);
+      }
+      .c-room {
+        color: var(--ds-ink-3);
+      }
+      .c-desk {
+        width: 640px;
+        overflow: hidden;
+        border-radius: var(--ds-r-lg);
+        box-shadow: 0 0 0 1px var(--ds-line);
+        background: var(--ds-surface);
+      }
+      /* The Spotify match search beside an unmatched title, as today */
+      .c-find {
+        flex: none;
+      }
+      /* B on a pointer: the group covers the end of the title on hover
+         instead of keeping its space at rest */
+      .c-overlay .ds-cell-id {
+        position: relative;
+      }
+      .c-overlay .ds-play[data-place='row'] {
+        position: absolute;
+        top: 50%;
+        right: 0;
+        padding-left: var(--ds-4);
+        transform: translateY(-50%);
+        background: inherit;
+      }
+      .c-overlay tr:hover .ds-cell-id,
+      .c-overlay tr[data-state='hover'] .ds-cell-id {
+        background: var(--ds-hover);
+      }
+      .c-overlay .ds-cell-id {
+        background: var(--ds-surface);
+      }
+      /* C: Play on the artwork. The thumbnail keeps its size; on touch the
+         play mark always shows, on a pointer on hover and focus. */
+      .c-thumbplay {
+        position: relative;
+        display: grid;
+        flex: none;
+        place-items: center;
+        width: var(--ds-thumb, var(--ds-h-xs));
+        height: var(--ds-thumb, var(--ds-h-xs));
+        padding: 0;
+        border: 0;
+        border-radius: var(--ds-r-xs);
+        overflow: hidden;
+        background: none;
+        cursor: pointer;
+      }
+      .c-thumbplay > .ds-thumb {
+        position: absolute;
+        inset: 0;
+      }
+      .c-thumbplay > .ds-i {
+        position: relative;
+        z-index: 1;
+        color: var(--ds-on-inverse);
+        opacity: 0;
+      }
+      .c-thumbplay::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background: var(--ds-scrim);
+        opacity: 0;
+      }
+      tr:hover .c-thumbplay > .ds-i,
+      tr:hover .c-thumbplay::after,
+      .ds-row:hover .c-thumbplay > .ds-i,
+      .ds-row:hover .c-thumbplay::after,
+      [data-state='hover'] .c-thumbplay > .ds-i,
+      [data-state='hover'] .c-thumbplay::after,
+      .c-thumbplay:focus-visible > .ds-i,
+      .c-thumbplay:focus-visible::after,
+      [data-touch] .c-thumbplay > .ds-i,
+      [data-touch] .c-thumbplay::after {
+        opacity: 1;
+      }
+      [data-touch] .c-thumbplay::after {
+        background: var(--ds-scrim);
+      }
+      .ds-row > .c-thumbplay {
+        --ds-thumb: var(--ds-9);
+      }
+    </style>
+  </head>
+  <body class="ds g" data-page="concept-row-actions.html">
+    <script src="assets/ds.js"></script>
+    <script>
+      const D = DS
+      const { g, btn, table, icon, esc } = D
+      const { TRACKS: T } = D.data
+
+      /* Invented rows: a Spotify filter is on, so each row carries the
+         Spotify link; rows 3 and 6 are not matched and carry Find on
+         Spotify. */
+      const rows = T.slice(0, 9).map((t, i) => ({
+        ...t,
+        unmatched: i === 2 || i === 5,
+      }))
+
+      const b = (ic, label, o = {}) =>
+        `<button type="button" aria-label="${label}"${o.more ? ' aria-haspopup="menu" aria-expanded="false"' : ''} title="${label}">${icon(ic, { size: 'sm' })}</button>`
+      const PLAY = b('play', 'Play')
+      const QUEUE = b('queue', 'Add to queue')
+      const MOREB = b('more', 'More actions', { more: true })
+      const SPOTIFY = `<a href="#" aria-label="Open on Spotify (opens in a new tab)" title="Open on Spotify (new tab)" target="_blank" rel="noopener noreferrer">${D.mark('spotify', { size: 'sm', hidden: true })}</a>`
+      const FIND = btn('', {
+        icon: 'search',
+        size: 'xs',
+        variant: 'ghost',
+        aria: 'Find on Spotify',
+        title: 'Find on Spotify',
+        cls: 'c-find',
+      })
+      const group = (inner) =>
+        `<span class="ds-play" data-place="row">${inner}</span>`
+      const thumbPlay = (r) =>
+        `<button type="button" class="c-thumbplay" aria-label="Play ${esc(r.title)}">${D.thumb(r)}${icon('play', { size: 'sm' })}</button>`
+
+      /* The title cell for each drawing */
+      const CELL = {
+        before: (r) =>
+          `${D.thumb(r)}<a class="ds-cell-title" href="#">${esc(r.title)}</a>${r.unmatched ? FIND : ''}${group(PLAY + QUEUE + MOREB + SPOTIFY)}`,
+        a: (r) =>
+          `${D.thumb(r)}<a class="ds-cell-title" href="#">${esc(r.title)}</a>${group(PLAY + MOREB)}`,
+        aDesk: (r) =>
+          `${D.thumb(r)}<a class="ds-cell-title" href="#">${esc(r.title)}</a>${group(PLAY + QUEUE + MOREB)}`,
+        b: (r) =>
+          `${D.thumb(r)}<a class="ds-cell-title" href="#">${esc(r.title)}</a>${group(MOREB)}`,
+        bDesk: (r) =>
+          `${D.thumb(r)}<a class="ds-cell-title" href="#">${esc(r.title)}</a>${group(PLAY + QUEUE + MOREB)}`,
+        c: (r) =>
+          `${thumbPlay(r)}<a class="ds-cell-title" href="#">${esc(r.title)}</a>${group(MOREB)}`,
+      }
+      /* The list row's group for each drawing */
+      const LIST = {
+        before: (r) => group(PLAY + QUEUE + MOREB + SPOTIFY),
+        a: () => group(PLAY + MOREB),
+        b: () => group(PLAY + QUEUE + MOREB),
+        c: () => group(MOREB),
+      }
+      /* What More holds on a phone, in order */
+      const SHEET = {
+        before: [
+          ['plus', 'Add to playlist…'],
+          ['detail', 'Open details'],
+        ],
+        a: [
+          ['queue', 'Add to queue'],
+          ['plus', 'Add to playlist…'],
+          ['external', 'Open on Spotify'],
+          ['detail', 'Open details'],
+        ],
+        b: [
+          ['play', 'Play'],
+          ['queue', 'Add to queue'],
+          ['plus', 'Add to playlist…'],
+          ['external', 'Open on Spotify'],
+          ['detail', 'Open details'],
+        ],
+        c: [
+          ['queue', 'Add to queue'],
+          ['plus', 'Add to playlist…'],
+          ['external', 'Open on Spotify'],
+          ['detail', 'Open details'],
+        ],
+      }
+      const SHEET_UNMATCHED = {
+        before: [],
+        a: [['search', 'Find on Spotify']],
+        b: [['search', 'Find on Spotify']],
+        c: [['search', 'Find on Spotify']],
+      }
+
+      /* Phone table: the title column is two thirds of 375px, the others
+         follow and the whole table scrolls sideways */
+      const phoneCols = (cell) => [
+        {
+          h: 'Title',
+          w: 247,
+          c: (r) => `<span class="ds-cell-id">${cell(r)}</span>`,
+        },
+        { h: 'Artists', w: 140, c: (r) => D.link(r.by) },
+        { h: 'Album', w: 150, c: (r) => D.link(r.album) },
+        { h: 'Duration', w: 80, end: true, c: (r) => r.duration },
+      ]
+      const deskCols = (cell) => [
+        {
+          h: 'Title',
+          w: 280,
+          c: (r) => `<span class="ds-cell-id">${cell(r)}</span>`,
+        },
+        { h: 'Artists', w: 150, c: (r) => D.link(r.by) },
+        { h: 'Album', w: 130, c: (r) => D.link(r.album) },
+        { h: 'Duration', w: 80, end: true, c: (r) => r.duration },
+      ]
+
+      const phone = (body, extra = '') =>
+        `<div class="g-phone c-phone">${body}${extra}</div>`
+      const phoneBar = D.toolbar({
+        placeholder: 'Search tracks',
+        sort: ['Added'],
+        view: 2,
+        short: true,
+        filterCount: 1,
+        count: '1,204 tracks',
+      })
+
+      function phoneTable(v) {
+        return phone(
+          `<div class="g-phone-scroll" data-touch>${phoneBar}<div class="ds-table-wrap">${table(phoneCols(CELL[v]), rows, { layout: 'fixed' })}</div></div>`,
+        )
+      }
+      function phoneList(v) {
+        const list = rows
+          .map(
+            (r) =>
+              `<div class="ds-row">${v === 'c' ? thumbPlay(r) : D.thumb(r)}<div class="ds-row-main"><a class="ds-row-title" href="#">${esc(r.title)}</a><span class="ds-row-by">${esc(r.by)}</span></div>${LIST[v](r)}<div class="ds-row-tags"></div><div class="ds-row-meta"></div></div>`,
+          )
+          .join('')
+        return phone(
+          `<div class="g-phone-scroll" data-touch>${phoneBar.replace('aria-pressed="true" data-icon aria-label="Table"', 'aria-pressed="false" data-icon aria-label="Table"')}<div class="ds-list" data-compact>${list}</div></div>`,
+        )
+      }
+      function phoneSheet(v) {
+        const items = [...SHEET[v], ...SHEET_UNMATCHED[v]]
+        return phone(
+          `<div class="g-phone-scroll" data-touch><div class="ds-table-wrap">${table(phoneCols(CELL[v]), rows, { layout: 'fixed', row: (r, i) => (i === 2 ? { 'data-state': 'hover' } : {}) })}</div></div><div class="g-phone-scrim"></div>`,
+          D.menu(items, rows[2].title, { label: 'More actions', sheet: true }),
+        )
+      }
+      function desk(v) {
+        const cell =
+          v === 'a'
+            ? CELL.aDesk
+            : v === 'b'
+              ? CELL.bDesk
+              : v === 'c'
+                ? CELL.c
+                : CELL.before
+        return `<div class="c-desk${v === 'b' ? ' c-overlay' : ''}"><div class="ds-table-wrap">${table(deskCols(cell), rows.slice(0, 5), { layout: 'fixed', row: (r, i) => (i === 1 ? { 'data-state': 'hover' } : {}) })}</div></div>`
+      }
+
+      const shot = (html, caption, measure) =>
+        `<figure class="c-shot"${measure ? ' data-measure' : ''}>${html}<figcaption>${caption}${measure ? ' · <span class="c-room"></span>' : ''}</figcaption></figure>`
+
+      function drawings(v, captions) {
+        return (
+          g.sub('Phone, 375px') +
+          `<div class="c-shots">${shot(phoneTable(v), `<b>Table.</b> ${captions.table}`, true)}${shot(phoneList(v), `<b>List.</b> ${captions.list}`)}${shot(phoneSheet(v), `<b>More, open on row 3.</b> ${captions.sheet}`)}</div>` +
+          g.sub('Pointer, 640px table, row 2 hovered') +
+          `<div class="g-scroll">${shot(desk(v), `<b>Table.</b> ${captions.desk}`)}</div>`
+        )
+      }
+
+      const visible = (list) =>
+        g.doc(
+          ['Where', 'Shown in the row', 'In More'],
+          list.map(([where, shown, more]) => [where, shown, more]),
+        )
+
+      D.page({
+        title: 'Concept: row actions on phones',
+        lede: 'On a phone the title cell of a table row holds the artwork, the title, Play, Add to queue and More, plus one button for each provider link or match search. At 375px that leaves about 110px for the title, less with each extra icon. On a pointer the group is hidden at rest but keeps its space. The concepts below keep Play immediately followed by Add to queue wherever both are shown, keep every action reachable by touch and keyboard, and keep table columns scrolling with the table on phones. The caption under each phone table is measured in your browser: the room left for the title in row 1. Desktop drawings scroll sideways on a phone and take its narrower toolbar, so read their captions on a desktop.',
+        sections: [
+          {
+            id: 'before',
+            title: 'Before',
+            body:
+              `<p>${g.label('Before')} Today, with a Spotify filter on (so each row carries the Spotify link) and two unmatched rows (Find on Spotify).</p>` +
+              drawings('before', {
+                table:
+                  'Play, Add to queue, More and the Spotify link in every row; Find on Spotify on rows 3 and 6.',
+                list: 'The same group; the list row is not capped, so the title has more room.',
+                sheet: 'More holds Add to playlist… and Open details.',
+                desk: 'Row 1 at rest keeps the space of its hidden group; row 2 shows it on hover.',
+              }),
+          },
+          {
+            id: 'option-a',
+            title: 'Option A: Play and More on phones',
+            body:
+              `<p>On touch screens a row shows Play and More. Add to queue is the first item in More, then the provider links and match searches that used to be icons. On a pointer the row keeps Play, Add to queue and More, and the provider links and match searches move into More there too.</p>` +
+              drawings('a', {
+                table: 'Play and More.',
+                list: 'Play and More, as in the table.',
+                sheet:
+                  'Add to queue first, then Add to playlist…, Open on Spotify, Find on Spotify and Open details.',
+                desk: 'Play, Add to queue and More; their space is kept at rest, as today.',
+              }) +
+              visible([
+                [
+                  'Phone table and list',
+                  'Play, More',
+                  'Add to queue, Add to playlist…, provider links, match searches, Open details',
+                ],
+                [
+                  'Pointer table and list',
+                  'Play, Add to queue, More (on hover and focus)',
+                  'Add to playlist…, provider links, match searches, Open details',
+                ],
+              ]) +
+              g.rules([
+                '<b>For:</b> one tap still plays, and the title gains about 26px plus 24px for each icon that moved into More.',
+                '<b>Against:</b> adding to the queue takes two taps on a phone, and the phone row differs from the pointer row.',
+              ]),
+          },
+          {
+            id: 'option-b',
+            title: 'Option B: More alone in phone tables',
+            body:
+              `<p>In a phone table the title cell ends with More alone, and Play and Add to queue are the first two items of its sheet. The List view, where the title has the whole width, keeps Play, Add to queue and More. On a pointer the group no longer keeps its space at rest: it covers the end of the title on hover and focus.</p>` +
+              drawings('b', {
+                table: 'More alone.',
+                list: 'Play, Add to queue and More.',
+                sheet:
+                  'Play, Add to queue, then Add to playlist…, Open on Spotify, Find on Spotify and Open details.',
+                desk: 'Row 1 at rest uses the full width for its title; row 2 shows the group over the end of the title.',
+              }) +
+              visible([
+                [
+                  'Phone table',
+                  'More',
+                  'Play, Add to queue, Add to playlist…, provider links, match searches, Open details',
+                ],
+                [
+                  'Phone list',
+                  'Play, Add to queue, More',
+                  'Add to playlist…, provider links, match searches, Open details',
+                ],
+                [
+                  'Pointer table and list',
+                  'Play, Add to queue, More (over the title, on hover and focus)',
+                  'Add to playlist…, provider links, match searches, Open details',
+                ],
+              ]) +
+              g.rules([
+                '<b>For:</b> the most room for titles in tables on every width, and the List view stays the one-tap way to play on a phone.',
+                '<b>Against:</b> playing from a phone table takes two taps, and on a pointer the group hides the end of a long title while it shows.',
+              ]),
+          },
+          {
+            id: 'option-c',
+            title: 'Option C: Play on the artwork',
+            body:
+              `<p>The thumbnail becomes the Play button: on touch screens it always shows the play mark, on a pointer on hover and focus. The title cell ends with More, which holds Add to queue, the provider links and match searches. Artwork no longer opens the item; the title still does. This is a new look for the thumbnail and changes the rule that only the pair plays.</p>` +
+              drawings('c', {
+                table: 'Play on the artwork, More at the end.',
+                list: 'The same: Play on the artwork, More at the end.',
+                sheet:
+                  'Add to queue first, then Add to playlist…, Open on Spotify, Find on Spotify and Open details.',
+                desk: 'The artwork shows the play mark on hover; More keeps its space at rest.',
+              }) +
+              visible([
+                [
+                  'Phone and pointer, table and list',
+                  'Play (the artwork), More',
+                  'Add to queue, Add to playlist…, provider links, match searches, Open details',
+                ],
+              ]) +
+              g.rules([
+                '<b>For:</b> one tap plays and the title gets as much room as in B, the same on every width and view.',
+                '<b>Against:</b> the dark mark covers the small artwork on touch screens, the artwork no longer opens the item, and adding to the queue takes two taps.',
+              ]),
+          },
+          {
+            id: 'keyboard',
+            title: 'Touch and keyboard, every option',
+            body: g.rules([
+              '<b>More</b> is a 24px button in the row, a sheet with 40px items on a phone and a menu on a pointer; arrow keys move through its items and Escape closes it.',
+              '<b>Every action in a sheet</b> keeps the name it had as an icon: Play, Add to queue, Open on Spotify (new tab), Find on Spotify.',
+              '<b>Tab order</b> in a row: the title, then the visible buttons in their order. A row group shown on hover is also shown on focus, so keyboard users reach it.',
+            ]),
+          },
+          {
+            id: 'recommendation',
+            title: 'Recommendation',
+            body: g.note(
+              'Recommended: Option A.',
+              'It keeps one-tap play everywhere and the same group in tables and lists, and it gets most of the room back by moving the provider icons into More, which is what grows the cluster. The owner decides.',
+            ),
+          },
+        ],
+      })
+
+      /* Room for the title in row 1 of each measured phone table */
+      function measure() {
+        document.querySelectorAll('[data-measure]').forEach((shotEl) => {
+          const cell = shotEl.querySelector('tbody tr .ds-cell-id')
+          const out = shotEl.querySelector('.c-room')
+          if (!cell || !out) return
+          const gap = parseFloat(getComputedStyle(cell).columnGap) || 0
+          const parts = [...cell.children]
+          const others = parts
+            .filter((el) => !el.classList.contains('ds-cell-title'))
+            .reduce((sum, el) => sum + el.offsetWidth, 0)
+          const room = cell.clientWidth - others - gap * (parts.length - 1)
+          out.textContent = `room for the title in row 1: ${Math.round(room)}px`
+        })
+      }
+      document.fonts.ready.then(measure)
+    </script>
+  </body>
+</html>
