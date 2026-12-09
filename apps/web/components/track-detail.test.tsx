@@ -275,7 +275,7 @@ test('unmatched Last.fm tracks show recorded metadata, listening and an actionab
     /<h2 class="ds-detail-title">Synthetic track <button[^>]*aria-label="Match Synthetic track to Spotify"/,
   )
   assert.doesNotMatch(html, /aria-label="Find album in library/)
-  assert.match(html, /Match this track to Spotify to add it to a playlist/)
+  assert.match(html, /Match this track to Spotify to add it to a Spotify playlist/)
   assert.match(
     html,
     /data-workspace-label="Match to Spotify"[^>]*>Match to Spotify<\/button>/,

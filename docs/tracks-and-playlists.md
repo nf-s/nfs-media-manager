@@ -88,7 +88,7 @@ Existing installations must apply the database migration that allows `library_tr
 
 ## Track details
 
-Track details use **Overview**, **Similar** and **Sources** tabs; Similar lists TIDAL's similar tracks with how each plays through Spotify ([similar items](album-providers.md#tidal)), or Last.fm's, mapped to tracks in the app by name and to Spotify through MusicBrainz, Sonovault and Spotify ([Last.fm similar tracks](requirements/isrc-and-tidal.md#similar-tracks-from-lastfm), [how they play](lastfm-scrobbles.md)); a suggestion that cannot play offers the same manual Spotify search as an unmatched library track; the switch above the list chooses the source, and a source not yet read is read with **Read from TIDAL** or **Read from Last.fm**. Older `listening` and `playlists` tab links open Overview. Overview contains counts, the **Listening** chart, playlist memberships with **Add to Spotify playlist**, and the album's tags. Sources explains the Spotify identity and retains the original Last.fm names, recorded albums and manual choices. The Spotify and Last.fm links sit at the end of the detail header; track rows and cards carry no provider icons. Last.fm links use recorded names where available, including after a merge.
+Track details use **Overview**, **Similar** and **Sources** tabs; Similar lists TIDAL's similar tracks with how each plays through Spotify ([similar items](album-providers.md#tidal)), or Last.fm's, mapped to tracks in the app by name and to Spotify through MusicBrainz, Sonovault and Spotify ([Last.fm similar tracks](requirements/isrc-and-tidal.md#similar-tracks-from-lastfm), [how they play](lastfm-scrobbles.md)); a suggestion that cannot play offers the same manual Spotify search as an unmatched library track; the switch above the list chooses the source, and a source not yet read is read with **Read from TIDAL** or **Read from Last.fm**. Older `listening` and `playlists` tab links open Overview. Overview contains counts, the **Listening** chart, playlist memberships with the track's additions to Spotify playlists, and the album's tags. Sources explains the Spotify identity and retains the original Last.fm names, recorded albums and manual choices. The Spotify and Last.fm links sit at the end of the detail header; track rows and cards carry no provider icons. Last.fm links use recorded names where available, including after a merge.
 
 When several library entries fit a recommendation, **Play** starts the preferred playable edition. The layers icon and number beside the title open the matching entries. Compare their releases and listening history, or play an edition to identify it. Select one and choose **Match this entry** to remember it for that recommendation. To combine editions, select the ones that belong together, choose **Review merge**, choose which entry to keep and confirm. The review counts each listening event once. Reopen the verified match to see the decision or undo it.
 
@@ -131,7 +131,7 @@ Spotify tracks with the same release ID can establish a group even when they wer
 
 ## Adding an album to a playlist
 
-**Add to Spotify playlist** in an album's details adds the album to an imported Spotify playlist that the account owns or collaborates on. Liked Songs, legacy playlists and playlists owned by someone else are not offered. An album needs a Spotify album URL or Spotify album reference.
+**Add to playlist** in an album's details lists the library's playlists and, under **Spotify playlists** in the same list, the imported Spotify playlists that the account owns or collaborates on. Choosing a Spotify playlist adds the album to it; there is no separate Spotify action. Liked Songs, legacy playlists and playlists owned by someone else are not offered. An album needs a Spotify album URL or Spotify album reference.
 
 The account must allow playlist changes. An account connected without them keeps importing and listing; connecting again with playlist changes requested adds them and keeps the access already granted.
 
@@ -150,7 +150,7 @@ No addition reads the playlist from Spotify, retries included. Each attempt reco
 
 ## Adding a track to a playlist
 
-**Add to Spotify playlist** in a track's details adds that recording to an imported Spotify playlist the account owns or collaborates on. It uses the same playlist-change permission, request limits and job controls as album additions. Liked Songs and legacy playlists are not targets.
+**Add to playlist** for a track (in its details, its More menu, or a playlist entry's More menu) lists Spotify playlists beside the library's, and choosing one adds that recording to an imported Spotify playlist the account owns or collaborates on. It uses the same playlist-change permission, request limits and job controls as album additions. Liked Songs and legacy playlists are not targets.
 
 The track needs the same Spotify identity used for playback, supplied by an imported playlist, Liked Songs or a stored album track list. Unmatched tracks cannot be added. This action does not search Spotify. The job checks that the selected recording's identity has not changed before sending it.
 

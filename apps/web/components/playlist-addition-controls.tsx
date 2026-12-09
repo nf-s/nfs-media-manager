@@ -1,16 +1,9 @@
 'use client'
 
-import { openReadFeedback, ReadButton } from '@/components/read-button'
+import { ReadButton } from '@/components/read-button'
 import { DetailLink } from './detail-link'
 import Link from 'next/link'
-import {
-  useDeferredValue,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   useMutation,
   useMutationState,
@@ -36,7 +29,6 @@ import {
   mutationFeedback,
   type ButtonFeedback,
 } from '@repo/ui/components/ui/button'
-import { Input } from '@repo/ui/components/ui/input'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { Status, type StatusState } from '@repo/ui/components/ds/status'
 import { formatCount, formatDateTime } from '@repo/ui/lib/format'
@@ -45,7 +37,6 @@ import { errorMessage, invalidateScrobbleLinks } from './lastfm-sync'
 import AllowPlaylistChanges from './spotify-playlist-changes'
 import { fetchApiData } from '@/utils/api'
 import { useVirtualTable } from '@/hooks/useVirtualTable'
-import { useRecentPlaylists } from '@/hooks/useRecentPlaylists'
 import { scopedHref } from '@/utils/media-scope'
 import type { PlaylistSubject } from '@/utils/library-playlists'
 import { PickerDuplicatesStep } from './playlist-duplicates-step'
@@ -84,9 +75,7 @@ type DuplicatesReview = {
 }
 
 type SpotifyPlaylistControl = {
-  action: ReactNode
   notice: ReactNode
-  receipt?: AdditionReceipt
   destinations?: SpotifyPlaylistActions
   pendingDestination?: string
   /** What the pending destination's row says while its request runs. */
@@ -94,8 +83,6 @@ type SpotifyPlaylistControl = {
   review?: DuplicatesReview
 }
 
-/** Playlists with more entries than this get a filter in the picker. */
-const FILTER_THRESHOLD = 8
 const PICKER_PAGE_SIZE = 25
 const RELATED_PLAYLIST_BATCH_SIZE = 100
 
@@ -348,15 +335,15 @@ export function AdditionList({ children }: { children: ReactNode }) {
 }
 
 /**
- * Adding an album or track to a playlist, in two parts: the action for the
- * section head, present when the Spotify connection allows the change, and
- * the notice for the section when it does not or when an addition fails.
+ * Adding an album or track to a Spotify playlist from the Add to playlist
+ * picker: the destinations, present when the Spotify connection allows the
+ * change, and the notice for the picker when it does not or when an addition
+ * fails.
  */
 export function useAddToPlaylist(
   mediaType: PlaylistMediaType,
   id: string,
   additions: Addition[],
-  playlists: PlaylistSummary[] | undefined,
   playlistEntryKey?: string,
 ): SpotifyPlaylistControl {
   const { apiBaseUrl } = useConfig()
@@ -464,7 +451,6 @@ export function useAddToPlaylist(
   const status = account.data
   if (account.isError)
     return {
-      action: null,
       notice: (
         <Notice
           tone="danger"
@@ -478,10 +464,9 @@ export function useAddToPlaylist(
         </Notice>
       ),
     }
-  if (!status) return { action: null, notice: null }
+  if (!status) return { notice: null }
   if (!status.connected || !status.playlists)
     return {
-      action: null,
       notice: (
         <Notice
           action={
@@ -496,7 +481,6 @@ export function useAddToPlaylist(
     }
   if (!status.playlistChanges)
     return {
-      action: null,
       notice: (
         <Notice action={<AllowPlaylistChanges playlistLibrary={mediaType} />}>
           The Spotify connection does not allow playlist changes.
@@ -510,60 +494,6 @@ export function useAddToPlaylist(
       .filter((addition) => playlistJobActive(addition.job))
       .map((addition) => addition.playlistId),
   ])
-  const addition =
-    additions.find((entry) => entry.job.jobId === add.data?.job.jobId) ??
-    add.data
-  const imported = playlists?.find(({ id }) => id === addition?.playlistId)
-    ?.sync.job
-  const followOn =
-    imported &&
-    addition?.job.finishedAt &&
-    (playlistJobActive(imported) ||
-      Boolean(
-        imported.finishedAt && imported.finishedAt >= addition.job.finishedAt,
-      ))
-      ? imported
-      : null
-  const feedback: ButtonFeedback | undefined = add.isPending
-    ? { phase: 'pending', label: 'Requesting addition…' }
-    : check.isPending
-      ? { phase: 'pending', label: 'Checking playlist…' }
-      : add.isError
-        ? { phase: 'failed', label: 'Could not add · retry' }
-        : check.isError
-          ? { phase: 'failed', label: 'Could not check · retry' }
-          : addition?.job.status === 'queued'
-            ? { phase: 'queued', label: 'Addition queued' }
-            : addition?.job.status === 'running'
-              ? {
-                  phase: 'running',
-                  label:
-                    playlistJobActivityLabel(addition.job) ??
-                    'Adding on Spotify…',
-                }
-              : addition?.job.status === 'cancelled'
-                ? { phase: 'cancelled', label: 'Addition cancelled' }
-                : addition?.job.status === 'failed'
-                  ? { phase: 'failed', label: 'Addition failed · retry' }
-                  : addition?.job.status === 'succeeded' &&
-                      playlistJobActive(followOn)
-                    ? {
-                        phase: 'running',
-                        label: 'Added on Spotify · syncing copy',
-                      }
-                    : addition?.job.status === 'succeeded' &&
-                        followOn?.status === 'succeeded'
-                      ? { phase: 'done', label: 'Added · playlist updated' }
-                      : addition?.job.status === 'succeeded' &&
-                          (followOn?.status === 'failed' ||
-                            followOn?.status === 'cancelled')
-                        ? {
-                            phase: 'partial',
-                            label: 'Added on Spotify · sync stopped',
-                          }
-                        : addition?.job.status === 'succeeded'
-                          ? { phase: 'done', label: 'Added on Spotify' }
-                          : undefined
   const destinations: SpotifyPlaylistActions = {
     busy: (playlistId) => active.has(playlistId),
     onChoose: (playlist, onQueued) => {
@@ -614,19 +544,6 @@ export function useAddToPlaylist(
         : undefined,
     pendingLabel: check.isPending ? 'Checking…' : 'Requesting addition…',
     review: reviewing ?? undefined,
-    receipt:
-      addition && feedback && !add.isPending && !add.isError
-        ? { jobId: addition.job.jobId, label: feedback.label }
-        : undefined,
-    action: (
-      <PlaylistPicker
-        mediaType={mediaType}
-        {...destinations}
-        feedback={feedback}
-        destination={add.variables?.name ?? check.variables?.name}
-        review={reviewing ?? undefined}
-      />
-    ),
     notice: add.isError ? (
       <Notice tone="danger">
         {errorMessage(
@@ -640,181 +557,6 @@ export function useAddToPlaylist(
       </Notice>
     ) : null,
   }
-}
-
-function PlaylistPicker({
-  mediaType,
-  busy,
-  onChoose,
-  feedback,
-  destination,
-  review,
-}: {
-  mediaType: PlaylistMediaType
-  busy: (playlistId: string) => boolean
-  onChoose: (playlist: SpotifyDestination) => void
-  feedback?: ButtonFeedback
-  destination?: string
-  review?: DuplicatesReview
-}) {
-  const id = useId()
-  const titleId = useId()
-  const trigger = useRef<HTMLButtonElement>(null)
-  const panel = useRef<HTMLDivElement>(null)
-  const [open, setOpen] = useState(false)
-  const [search, setSearch] = useState('')
-  const name = useDeferredValue(search.trim())
-  const matches = useSpotifyPlaylistMatches(open, name)
-  const recent = useRecentPlaylists({
-    library: mediaType === 'album' ? 'albums' : 'tracks',
-    scope: 'spotify',
-    enabled: open,
-  })
-  const shortcuts = name ? [] : recent
-  const { choices, failed } = matches
-  const reviewing = Boolean(review)
-  const wasReviewing = useRef(false)
-  // The picker closes when a playlist is chosen; it opens again on the
-  // duplicates step, and closes once that step is answered.
-  useEffect(() => {
-    const node = panel.current
-    if (!node) return
-    const shown = node.matches(':popover-open')
-    if (reviewing && !shown) node.showPopover()
-    if (!reviewing && shown && wasReviewing.current) node.hidePopover()
-    wasReviewing.current = reviewing
-  }, [reviewing])
-  useEffect(() => {
-    if (!open) return
-    panel.current?.focus({ preventScroll: true })
-    function position() {
-      if (!trigger.current || !panel.current) return
-      const rect = trigger.current.getBoundingClientRect()
-      const box = panel.current.getBoundingClientRect()
-      panel.current.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - box.width - 8))}px`
-      panel.current.style.top = `${Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - box.height - 8))}px`
-    }
-    position()
-    const observer = new ResizeObserver(position)
-    if (panel.current) observer.observe(panel.current)
-    window.addEventListener('resize', position)
-    window.addEventListener('scroll', position, true)
-    return () => {
-      observer.disconnect()
-      window.removeEventListener('resize', position)
-      window.removeEventListener('scroll', position, true)
-    }
-  }, [open])
-  function close() {
-    panel.current?.hidePopover()
-    trigger.current?.focus()
-  }
-  function choose(playlist: SpotifyDestination) {
-    close()
-    onChoose(playlist)
-  }
-  return (
-    <>
-      <Button
-        ref={trigger}
-        type="button"
-        variant="link"
-        size="xs"
-        popoverTarget={id}
-        aria-expanded={open}
-        aria-controls={id}
-        aria-label={
-          destination ? `Add to Spotify playlist · ${destination}` : undefined
-        }
-        title={destination}
-        feedback={
-          feedback ??
-          openReadFeedback(
-            open,
-            !failed && !choices.hasTotal,
-            failed,
-            'Playlists loaded',
-          )
-        }
-      >
-        Add to Spotify playlist
-      </Button>
-      <div
-        id={id}
-        ref={panel}
-        popover="auto"
-        role="region"
-        tabIndex={-1}
-        aria-labelledby={titleId}
-        className="ds-pop dtl-pop"
-        onToggle={(event) => {
-          setOpen(event.newState === 'open')
-          if (event.newState === 'closed') review?.onCancel()
-        }}
-        onKeyDown={(event) => {
-          if (event.key !== 'Escape') return
-          event.preventDefault()
-          event.stopPropagation()
-          close()
-        }}
-      >
-        {review ? (
-          <SpotifyDuplicatesStep
-            headingId={titleId}
-            review={review}
-            onCancel={review.onCancel}
-          />
-        ) : (
-          <>
-            <div className="dtl-pop-head">
-              <h2 className="ds-pop-head" id={titleId}>
-                Add to Spotify playlist
-              </h2>
-              <Button variant="ghost" size="xs" onClick={close}>
-                Close
-              </Button>
-            </div>
-            {(search ||
-              choices.total > FILTER_THRESHOLD ||
-              !choices.hasTotal) && (
-              <Input
-                aria-label="Filter playlists"
-                placeholder="Filter playlists..."
-                value={search}
-                maxLength={200}
-                onChange={(event) => setSearch(event.target.value)}
-              />
-            )}
-            {shortcuts.length > 0 && (
-              <div
-                role="group"
-                aria-label="Recently added to"
-                className="ds-pop-list"
-              >
-                <div className="ds-pop-head">Recently added to</div>
-                {shortcuts.map(({ playlist }) => (
-                  <RecentSpotifyPlaylistRow
-                    key={playlist.id}
-                    playlist={playlist}
-                    disabled={busy(playlist.id)}
-                    onChoose={choose}
-                  />
-                ))}
-              </div>
-            )}
-            <SpotifyPlaylistResults
-              matches={matches}
-              recentIds={shortcuts.map(({ playlist }) => playlist.id)}
-              mediaType={mediaType}
-              name={name}
-              busy={busy}
-              onChoose={choose}
-            />
-          </>
-        )}
-      </div>
-    </>
-  )
 }
 
 /** The track, or the album's tracks, as the duplicates step names them. */
@@ -851,16 +593,11 @@ export function SpotifyDuplicatesStep({
   )
 }
 
-function useSpotifyPlaylistMatches(
-  open: boolean,
-  name: string,
-  rowHeight = 32,
-) {
+function useSpotifyPlaylistMatches(name: string, rowHeight: number) {
   const { apiBaseUrl } = useConfig()
   const scope = { acceptsAdditions: 'true', ...(name ? { name } : {}) }
   const count = useQuery({
     queryKey: ['playlists', 'picker-count', name],
-    enabled: open,
     retry: false,
     queryFn: ({ signal }) =>
       fetchApiData(
@@ -872,7 +609,6 @@ function useSpotifyPlaylistMatches(
   })
   const choices = useVirtualTable({
     queryKey: ['playlists', 'picker', name],
-    enabled: open,
     pageSize: PICKER_PAGE_SIZE,
     rowHeight,
     headerHeight: 0,
@@ -899,9 +635,8 @@ function useSpotifyPlaylistMatches(
   const conflict = choices.conflictingPage
   const refetchCount = count.refetch
   useEffect(() => {
-    if (open && conflict !== undefined)
-      void refetchCount({ cancelRefetch: false })
-  }, [open, conflict, refetchCount])
+    if (conflict !== undefined) void refetchCount({ cancelRefetch: false })
+  }, [conflict, refetchCount])
   const countError =
     count.isError && (!choices.hasTotal || conflict !== undefined)
   const failed = choices.isError || countError
@@ -945,7 +680,7 @@ export function ImportedPlaylistResults({
   name,
   rowHeight,
   pendingDestination,
-  pendingLabel,
+  pendingLabel = 'Requesting addition…',
   busy,
   onChoose,
 }: SpotifyPlaylistActions & {
@@ -957,44 +692,7 @@ export function ImportedPlaylistResults({
   pendingDestination?: string
   pendingLabel?: string
 }) {
-  const matches = useSpotifyPlaylistMatches(true, name, rowHeight)
-  return (
-    <SpotifyPlaylistResults
-      matches={matches}
-      mediaType={mediaType}
-      name={name}
-      busy={busy}
-      onChoose={onChoose}
-      inLibraryPicker
-      excludePlaylistId={excludePlaylistId}
-      recentIds={recentIds}
-      pendingDestination={pendingDestination}
-      pendingLabel={pendingLabel}
-    />
-  )
-}
-
-function SpotifyPlaylistResults({
-  matches: { choices, failed, retry },
-  mediaType,
-  name,
-  busy,
-  onChoose,
-  inLibraryPicker = false,
-  excludePlaylistId,
-  recentIds,
-  pendingDestination,
-  pendingLabel = 'Requesting addition…',
-}: SpotifyPlaylistActions & {
-  matches: ReturnType<typeof useSpotifyPlaylistMatches>
-  mediaType: PlaylistMediaType
-  name: string
-  inLibraryPicker?: boolean
-  excludePlaylistId?: string
-  recentIds: string[]
-  pendingDestination?: string
-  pendingLabel?: string
-}) {
+  const { choices, failed, retry } = useSpotifyPlaylistMatches(name, rowHeight)
   const importHref = scopedHref('/imports/spotify-playlists', mediaType)
   const rows = choices.slots.filter(
     ({ item }) =>
@@ -1007,7 +705,7 @@ function SpotifyPlaylistResults({
   if (allExcluded && recentIds.length && !failed) return null
   return (
     <>
-      {inLibraryPicker && <div className="ds-pop-head">Spotify playlists</div>}
+      <div className="ds-pop-head">Spotify playlists</div>
       {failed && (
         <Notice
           tone="danger"
@@ -1022,11 +720,7 @@ function SpotifyPlaylistResults({
       )}
       {choices.hasTotal && (choices.total === 0 || allExcluded) && !failed ? (
         name || allExcluded ? (
-          <p className="ds-help">
-            {inLibraryPicker
-              ? 'No matching Spotify playlists.'
-              : 'No playlists match this filter.'}
-          </p>
+          <p className="ds-help">No matching Spotify playlists.</p>
         ) : (
           <p className="ds-help">
             No imported playlist accepts{' '}
@@ -1042,9 +736,7 @@ function SpotifyPlaylistResults({
           ref={choices.scroller}
           onScroll={choices.onScroll}
           role="region"
-          aria-label={
-            inLibraryPicker ? 'Spotify playlists' : 'Available playlists'
-          }
+          aria-label="Spotify playlists"
           aria-busy={!choices.hasTotal || choices.isFetching}
           tabIndex={0}
           data-inspector-scroll=""
@@ -1074,8 +766,7 @@ function SpotifyPlaylistResults({
                         pendingLabel
                       ) : (
                         <>
-                          {inLibraryPicker && 'Spotify · '}
-                          {formatCount(playlist.trackCount)}{' '}
+                          Spotify · {formatCount(playlist.trackCount)}{' '}
                           {playlist.trackCount === 1 ? 'track' : 'tracks'}
                         </>
                       )}

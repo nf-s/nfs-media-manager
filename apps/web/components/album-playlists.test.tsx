@@ -194,7 +194,7 @@ test('library playlists join the album’s playlists with their counts', () => {
   assert.doesNotMatch(html, /In no playlist/)
 })
 
-test('Add to Spotify playlist offers only playlists that accept albums, even with no memberships', () => {
+test('the Playlists section has no Spotify control of its own', () => {
   const html = render([
     [['spotify-account'], account],
     [pickerKey, pickerPage()],
@@ -207,91 +207,10 @@ test('Add to Spotify playlist offers only playlists that accept albums, even wit
     /<div class="ds-state" data-size="sm" role="status"><strong>In no playlist<\/strong><\/div>/,
   )
   assert.doesNotMatch(html, /No playlist memberships/)
-  assert.match(
+  assert.doesNotMatch(
     html,
-    /popoverTarget="[^"]+" aria-expanded="false" aria-controls="[^"]+">Add to Spotify playlist</,
+    /Add to Spotify playlist|popoverTarget|Synthetic mix|Connect Spotify/,
   )
-  assert.match(
-    html,
-    /<h2 class="ds-pop-head" id="[^"]+">Add to Spotify playlist</,
-  )
-  assert.match(html, /popover="auto" role="region"[^>]*class="ds-pop dtl-pop"/)
-  assert.match(
-    html,
-    /class="ds-menu-item"[^>]*><span class="ds-truncate">Synthetic mix<\/span><span class="ds-muted">12 tracks/,
-  )
-  assert.match(html, />Second mix</)
-  assert.doesNotMatch(html, /Followed list/)
-  assert.doesNotMatch(html, /Filter playlists/)
-})
-
-test('a long picker keeps server-backed scroll space and an empty picker explains eligibility', () => {
-  const firstPage = Array.from({ length: 25 }, (_, index) =>
-    PlaylistSummarySchema.parse({
-      ...summary,
-      id: `mix-${index}`,
-      name: `Mix ${index}`,
-      acceptsAdditions: true,
-    }),
-  )
-  const long = render([
-    [['spotify-account'], account],
-    [
-      pickerKey,
-      { ...pickerPage(firstPage), hasMore: true, totalCount: undefined },
-    ],
-    [['playlists', 'picker-count', ''], { totalCount: 800 }],
-    [['playlist-additions', 'album-1'], noAdditions],
-    [['album-playlists', 'album-1'], empty],
-  ])
-  assert.match(long, /aria-label="Filter playlists"/)
-  assert.match(long, /aria-setsize="800"/)
-  const reservedHeight = /<li aria-hidden="true" style="height:(\d+)px"/.exec(
-    long,
-  )?.[1]
-  assert.ok(Number(reservedHeight) > 24000)
-  assert.match(
-    render([
-      [['spotify-account'], account],
-      [['playlists', 'picker-count', ''], { totalCount: 800 }],
-      [['playlist-additions', 'album-1'], noAdditions],
-      [['album-playlists', 'album-1'], empty],
-    ]),
-    /class="dtl-pop-placeholder"[^>]*><div class="ds-skel"/,
-  )
-  assert.match(
-    render([
-      [['spotify-account'], account],
-      [pickerKey, pickerPage([])],
-      [['playlist-additions', 'album-1'], noAdditions],
-      [['album-playlists', 'album-1'], empty],
-    ]),
-    /No imported playlist accepts albums\./,
-  )
-})
-
-test('a connection without playlist changes offers to allow them instead', () => {
-  const html = render([
-    [['spotify-account'], { ...account, playlistChanges: false }],
-    [['playlist-additions', 'album-1'], noAdditions],
-    [['album-playlists', 'album-1'], empty],
-  ])
-  assert.match(html, /The Spotify connection does not allow playlist changes\./)
-  assert.match(html, />Allow playlist changes</)
-  assert.doesNotMatch(html, /Add to Spotify playlist/)
-})
-
-test('without a Spotify connection the control links to the playlist import page', () => {
-  const html = render([
-    [['spotify-account'], { ...account, connected: false, playlists: false }],
-    [['playlist-additions', 'album-1'], noAdditions],
-    [['album-playlists', 'album-1'], empty],
-  ])
-  assert.match(
-    html,
-    /href="\/imports\/spotify-playlists\?mediaType=album">Connect Spotify/,
-  )
-  assert.doesNotMatch(html, /Add to Spotify playlist|Allow playlist changes/)
 })
 
 test('additions show queued, adding with progress, added and failed states', () => {
@@ -363,8 +282,4 @@ test('additions show queued, adding with progress, added and failed states', () 
   assert.match(html, status('Playlist', 'failed', 'Failed'))
   assert.match(html, /role="alert">The album has no Spotify album reference\./)
   assert.match(html, /href="\/jobs\/a2"/)
-  assert.match(
-    html,
-    /disabled=""[^>]*><span class="ds-truncate">Synthetic mix</,
-  )
 })

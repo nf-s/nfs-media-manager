@@ -131,7 +131,6 @@ export function ItemMore({
   variant,
   addition,
   extraItems = [],
-  chooseLibraryPlaylist,
   playlistEntryKey,
 }: {
   library: LibraryPlaylistLibrary
@@ -142,7 +141,12 @@ export function ItemMore({
   /** Adds an item outside the library; leave it out for a library item. */
   addition?: LibraryAddition
   extraItems?: readonly DetailMenuItem[]
+  /**
+   * @deprecated Add to playlist… opens the shared picker, which lists library
+   * and Spotify playlists; this is not called.
+   */
   chooseLibraryPlaylist?: () => void
+  /** A playlist entry's key, through which its Spotify track is added. */
   playlistEntryKey?: string
   place?: 'tile' | 'row'
   variant?: 'ghost'
@@ -153,7 +157,13 @@ export function ItemMore({
   const [pickerOpen, setPickerOpen] = useState(false)
   const view = detailView && new URLSearchParams(detailView)
   const { id, title } = item
-  /** Add to playlist…; an item outside the library is added to it first. */
+  /**
+   * Add to playlist…: library playlists, to which an item outside the library
+   * is added first, and for a library track or album or a playlist entry the
+   * Spotify playlists that accept it, which leave the library as it is. An
+   * entry that cannot be added to the library is offered Spotify playlists
+   * only.
+   */
   function pick(button: HTMLElement) {
     anchor.current = button
     if (addition) {
@@ -161,26 +171,18 @@ export function ItemMore({
       setPicking({
         subject: outsideItemSubject(library, title),
         prepare: async () => itemSubject(library, { id: await add(), title }),
+        playlistEntryKey,
       })
     } else if (id)
       setPicking({
         subject: itemSubject(library, { id, title }),
         playlistEntryKey,
       })
-  }
-  /**
-   * Add to Spotify playlist…, which leaves the library as it is. For an item
-   * outside the library it offers the entry's Spotify playlists only.
-   */
-  function pickSpotify(button: HTMLElement) {
-    anchor.current = button
-    setPicking({
-      subject:
-        id && !addition
-          ? itemSubject(library, { id, title })
-          : outsideItemSubject(library, title),
-      playlistEntryKey,
-    })
+    else if (playlistEntryKey)
+      setPicking({
+        subject: outsideItemSubject(library, title),
+        playlistEntryKey,
+      })
   }
   const target = id && {
     kind: libraryDetailKinds[library],
@@ -192,17 +194,14 @@ export function ItemMore({
     : target
       ? itemMoreMenuItems({
           playlist,
-          onAdd: chooseLibraryPlaylist ?? pick,
+          onAdd: pick,
           open: inspector
             ? (button) => inspector.open(target, button)
             : detailPageHref(target, view),
         })
-      : []
-  if (chooseLibraryPlaylist || playlistEntryKey)
-    items.splice(addition ? 2 : 1, 0, {
-      label: 'Add to Spotify playlist…',
-      onSelect: pickSpotify,
-    })
+      : playlistEntryKey
+        ? [{ label: 'Add to playlist…', icon: icon.add, onSelect: pick }]
+        : []
   return (
     <>
       <RowMoreMenu

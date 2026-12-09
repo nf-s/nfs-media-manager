@@ -13,7 +13,6 @@ import { PlaylistPills } from './detail-frame'
 import {
   AdditionList,
   AdditionState,
-  useAddToPlaylist,
   usePlaylistAdditions,
 } from './playlist-addition-controls'
 import {
@@ -24,7 +23,8 @@ import {
 
 /**
  * The album's playlists: imported playlists, then the library playlists that
- * hold it, with the control that adds it to a Spotify playlist.
+ * hold it, then its additions to Spotify playlists. Add to playlist in the
+ * header adds it to either kind.
  */
 export default function AlbumPlaylists({ albumId }: { albumId: string }) {
   const { apiBaseUrl } = useConfig()
@@ -51,18 +51,8 @@ export default function AlbumPlaylists({ albumId }: { albumId: string }) {
   const library = useLibraryPlaylistMemberships('albums', albumId)
   const libraryPlaylists = library.data ?? []
   const count = memberships.length + libraryPlaylists.length
-  const adding = useAddToPlaylist(
-    'album',
-    albumId,
-    additionList,
-    playlists.data,
-  )
   return (
-    <Section
-      title="Playlists"
-      note={count ? formatCount(count) : undefined}
-      aside={adding.action}
-    >
+    <Section title="Playlists" note={count ? formatCount(count) : undefined}>
       {query.isError && (
         <Notice
           tone="danger"
@@ -95,7 +85,6 @@ export default function AlbumPlaylists({ albumId }: { albumId: string }) {
       {query.isSuccess && library.isSuccess && count === 0 && (
         <State size="sm" title="In no playlist" />
       )}
-      {adding.notice}
       {additionList.length > 0 && (
         <AdditionList>
           {additionList.map((addition) => (
@@ -103,7 +92,6 @@ export default function AlbumPlaylists({ albumId }: { albumId: string }) {
               key={addition.job.jobId}
               addition={addition}
               name={names.get(addition.playlistId) ?? 'Playlist'}
-              receipt={adding.receipt}
             />
           ))}
         </AdditionList>

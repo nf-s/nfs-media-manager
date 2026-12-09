@@ -52,6 +52,7 @@ import {
   deleteLibraryPlaylist,
   fetchLibraryPlaylistPage,
   invalidateLibraryPlaylists,
+  invalidatePublicPlaylistRows,
   libraryDetailKinds,
   libraryItemCount,
   libraryPlaylistPickerKey,
@@ -89,11 +90,13 @@ type Addition = {
 
 /**
  * Add to playlist: the list of a library's playlists with New playlist…
- * first, the name of a new one, or what to do with items already there. It is
- * a popover on the button that opened it: the selection bar's button, or the
- * More button of the row whose menu chose Add to playlist… (`sheet`, a sheet
- * at the bottom of a phone screen). With `id` the button opens it as its
- * `popoverTarget`; `showOnMount` opens it at once, as after a menu.
+ * first, the name of a new one, or what to do with items already there. For
+ * one track or album it also lists the Spotify playlists that accept it, so
+ * both kinds of destination are chosen in the same list. It is a popover on
+ * the button that opened it: the selection bar's button, or the More button
+ * of the row whose menu chose Add to playlist… (`sheet`, a sheet at the bottom
+ * of a phone screen). With `id` the button opens it as its `popoverTarget`;
+ * `showOnMount` opens it at once, as after a menu.
  */
 export function LibraryPlaylistPicker({
   id,
@@ -107,6 +110,7 @@ export function LibraryPlaylistPicker({
   onOpenChange,
   onAdded,
   playlistEntryKey,
+  spotifyItemId,
 }: {
   id?: string
   subject: PlaylistSubject
@@ -126,6 +130,12 @@ export function LibraryPlaylistPicker({
   /** After the items were added, as when a selection is cleared. */
   onAdded?: () => void
   playlistEntryKey?: string
+  /**
+   * The stored track or album a Spotify playlist receives when the subject has
+   * no library ID, as for an item outside the library. Adding it to a Spotify
+   * playlist leaves it outside the library.
+   */
+  spotifyItemId?: string
 }) {
   const ownId = useId()
   const panelId = id ?? ownId
@@ -152,7 +162,8 @@ export function LibraryPlaylistPicker({
   }
   if (!host) return null
   const itemId = singleItemId(subject)
-  const appendSubject = itemId ?? playlistEntryKey
+  const spotifyItem = itemId ?? spotifyItemId
+  const appendSubject = spotifyItem ?? playlistEntryKey
   const mediaType = libraryDetailKinds[subject.library]
   const content = {
     subject,
@@ -190,7 +201,8 @@ export function LibraryPlaylistPicker({
             mediaType={mediaType}
             itemId={appendSubject}
             playlistEntryKey={playlistEntryKey}
-            spotifyOnly={!itemId}
+            stored={Boolean(spotifyItem)}
+            spotifyOnly={!itemId && !prepare}
           />
         ) : (
           <PickerContent {...content} />
@@ -265,30 +277,37 @@ type PickerContentProps = {
   onAdded?: () => void
 }
 
+/**
+ * The picker for one track or album: library playlists, unless
+ * `spotifyOnly`, and the Spotify playlists that accept it. `stored` when
+ * `itemId` is a stored item, whose earlier Spotify additions are read; else it
+ * is a playlist entry's key.
+ */
 function MusicPickerContent({
   itemId,
   mediaType,
   playlistEntryKey,
+  stored,
   spotifyOnly,
   ...content
 }: PickerContentProps & {
   mediaType: 'album' | 'track'
   itemId: string
   playlistEntryKey?: string
+  stored: boolean
   spotifyOnly: boolean
 }) {
   const report = useReportResult()
-  const { additionList, playlists } = usePlaylistAdditions(
+  const { additionList } = usePlaylistAdditions(
     mediaType,
     itemId,
     undefined,
-    !spotifyOnly,
+    stored,
   )
   const spotify = useAddToPlaylist(
     mediaType,
     itemId,
     additionList,
-    playlists.data,
     playlistEntryKey,
   )
   return (
@@ -403,6 +422,8 @@ function PickerContent({
       ),
     onSuccess: (addition, { playlist }) => {
       void invalidateLibraryPlaylists(client, playlist.id)
+      if (subject.library === 'tracks')
+        void invalidatePublicPlaylistRows(client)
       report({
         text: additionResultText(subject, playlist.name, addition),
         playlist: { id: playlist.id, library: subject.library },
@@ -436,6 +457,8 @@ function PickerContent({
       }),
     onSuccess: ({ playlist, addition }) => {
       void invalidateLibraryPlaylists(client, playlist.id)
+      if (subject.library === 'tracks')
+        void invalidatePublicPlaylistRows(client)
       report({
         text: createdResultText(
           subject,

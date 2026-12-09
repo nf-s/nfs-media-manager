@@ -87,7 +87,7 @@ test('an item outside the library has no More', () => {
   assert.ok(libraryItemMore('albums', { id: 'album-1', title: 'Paper Moons' }))
 })
 
-test('a public playlist entry outside the library adds to Spotify after Add to playlist…', () => {
+test('a public playlist entry outside the library has one Add to playlist…', () => {
   const html = renderToStaticMarkup(
     <ItemMore
       library="tracks"
@@ -101,7 +101,7 @@ test('a public playlist entry outside the library adds to Spotify after Add to p
     [...menu.matchAll(/<\/svg>([^<]+)<\/button>|>([^<>]+)<\/button>/g)].map(
       (match) => match[1] ?? match[2],
     ),
-    ['Add to Library', 'Add to playlist…', 'Add to Spotify playlist…'],
+    ['Add to Library', 'Add to playlist…'],
   )
   assert.doesNotMatch(menu, /Open details/)
 })

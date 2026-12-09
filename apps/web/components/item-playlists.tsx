@@ -34,16 +34,19 @@ type Item = { id: string; title: string }
 type MenuPicking = {
   subject: PlaylistSubject
   prepare?: () => Promise<PlaylistSubject>
+  spotifyItemId?: string
 }
 
 /**
  * PL-25: Add to playlist for one item's details: the header button (the
  * playlist icon, then a chevron) and **Add to playlist…** for its More menu,
- * each opening the picker on the button that chose it. For an item outside
- * the library pass its `addition`: `menuItems` are then Add to Library and
- * Add to playlist…, which adds the item to the library first. The header
- * button (`action`) is for library items only; render `menuPicker` beside
- * the More menu whenever `menuItems` are offered.
+ * each opening the picker on the button that chose it. The picker lists
+ * library playlists and, for a track or album, the Spotify playlists that
+ * accept it. For an item outside the library pass its `addition`:
+ * `menuItems` are then Add to Library and Add to playlist…, whose library
+ * playlists add the item to the library first and whose Spotify playlists
+ * leave it outside. The header button (`action`) is for library items only;
+ * render `menuPicker` beside the More menu whenever `menuItems` are offered.
  */
 export function useItemAddToPlaylist(
   library: LibraryPlaylistLibrary,
@@ -64,6 +67,7 @@ export function useItemAddToPlaylist(
       setFromMenu({
         subject: outsideItemSubject(library, title),
         prepare: async () => itemSubject(library, { id: await add(), title }),
+        spotifyItemId: item.id,
       })
     } else setFromMenu({ subject })
   }
@@ -105,6 +109,7 @@ export function useItemAddToPlaylist(
         <LibraryPlaylistPicker
           subject={fromMenu.subject}
           prepare={fromMenu.prepare}
+          spotifyItemId={fromMenu.spotifyItemId}
           anchor={menuAnchor}
           sheet
           showOnMount

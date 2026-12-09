@@ -191,9 +191,7 @@
           flush: true,
         }) +
         albumTags +
-        section('Playlists', pills(['Late shift', 'Kitchen'], md), {
-          aside: linkBtn('Add to Spotify playlist'),
-        }) +
+        section('Playlists', pills(['Late shift', 'Kitchen'], md)) +
         section('Details', facts(albumDetails), {
           aside: linkBtn('All fields'),
         })
@@ -355,7 +353,7 @@
           ['4.4', 'Discogs'],
         ]),
         { flush: true },
-      )}${albumTags}${section('Playlists', pills(['Late shift', 'Kitchen'], md), { aside: linkBtn('Add to Spotify playlist') })}${section('Details', kv(albumDetails))}${section('Sources', sourceSummary, { aside: linkBtn('Manage') })}</div></div></div>`
+      )}${albumTags}${section('Playlists', pills(['Late shift', 'Kitchen'], md))}${section('Details', kv(albumDetails))}${section('Sources', sourceSummary, { aside: linkBtn('Manage') })}</div></div></div>`
 
       /* Track, artist, film */
       const trackOverview =

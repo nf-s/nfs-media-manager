@@ -103,33 +103,26 @@ function render(
   }
 }
 
-test('a matched track offers only writable imported playlists', () => {
+test('a matched track lists its additions without a playlist control of its own', () => {
   const html = render()
-  assert.match(html, />Add to Spotify playlist</)
-  assert.doesNotMatch(html, />Add to playlist</)
-  assert.match(html, /Synthetic mix/)
-  assert.doesNotMatch(html, /Followed list/)
+  assert.match(html, /Fixture album/)
+  assert.doesNotMatch(
+    html,
+    /Add to Spotify playlist|Add to playlist|popoverTarget|Synthetic mix/,
+  )
+  assert.doesNotMatch(
+    render({ ...account, connected: false }),
+    /Connect Spotify|Allow playlist changes/,
+  )
 })
 
 test('unmatched tracks explain the prerequisite without offering a Spotify write', () => {
   const html = render(account, null)
-  assert.match(html, /Match this track to Spotify/)
+  assert.match(
+    html,
+    /Match this track to Spotify to add it to a Spotify playlist/,
+  )
   assert.doesNotMatch(html, /popoverTarget|Allow playlist changes/)
-})
-
-test('track permission and connection controls retain Tracks context', () => {
-  assert.match(
-    render({ ...account, playlistChanges: false }),
-    /Allow playlist changes/,
-  )
-  assert.doesNotMatch(
-    render({ ...account, playlistChanges: false }),
-    /Add to Spotify playlist/,
-  )
-  assert.match(
-    render({ ...account, connected: false }),
-    /href="\/imports\/spotify-playlists\?mediaType=track">Connect Spotify/,
-  )
 })
 
 test('identity replacement requires a completed addition and a different resolved track', () => {

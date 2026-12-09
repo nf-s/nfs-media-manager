@@ -1099,9 +1099,7 @@ test('uses an exact public occurrence while its source loads, and ignores late p
       await alternate.hover()
       await alternateMore.click()
     }
-    await page
-      .getByRole('menuitem', { name: 'Add to Spotify playlist…' })
-      .click()
+    await page.getByRole('menuitem', { name: 'Add to playlist…' }).click()
     const picker = page.getByRole('dialog', { name: /Add .* to a playlist/ })
     await picker
       .getByRole('button', { name: new RegExp(destination.name) })
