@@ -371,6 +371,62 @@ it('credits a name on a later album to the artist the owner merged it into', asy
   expect(await evidence(placeholder(albumB), fourth)).toEqual([])
 })
 
+it('keeps a credit on the artist and renews its evidence when one of two merges of its name is undone', async () => {
+  const name = unique('Twice Merged')
+  const [albumA, albumB, albumC] = [nativeId(), nativeId(), nativeId()]
+  const placeholder = (album: string) =>
+    listingArtistId({
+      recordingId: '',
+      name,
+      position: 0,
+      spotifyAlbumId: album,
+    })
+  await observe([
+    entry(1, { artists: [name], spotifyAlbumId: albumA }),
+    entry(2, { artists: [name], spotifyAlbumId: albumB }),
+  ])
+  const target = await libraryArtist(unique('Twice Target'))
+  const merges = new Map<string, string>()
+  for (const album of [albumA, albumB]) {
+    const change = await mergeArtists({
+      artistIds: [placeholder(album), target],
+      targetId: target,
+      follow: false,
+      reviewed: true,
+    })
+    merges.set(placeholder(album), change.id)
+  }
+  const [third] = await observe([
+    entry(3, { artists: [name], spotifyAlbumId: albumC }),
+  ])
+  if (!third) throw new Error('Missing listing shadow')
+  const evidence = async () =>
+    (
+      await listCatalogObservations(target, { page: 1, size: 50 }, 'artist')
+    ).items.filter(({ subjectId }) => subjectId === third)
+  const [cited] = (await evidence()).flatMap(({ details }) =>
+    details.flatMap(({ label, value }) =>
+      label === 'mergedArtistId' ? [value] : [],
+    ),
+  )
+  const other = [placeholder(albumA), placeholder(albumB)].find(
+    (id) => id !== cited,
+  )
+  if (!cited || !other) throw new Error('Missing merge evidence')
+  await undoLibraryChange(merges.get(cited) ?? '')
+  expect(await credits(third)).toEqual([
+    { artistId: target, position: 0, creditedAs: name },
+  ])
+  expect(await evidence()).toEqual([
+    expect.objectContaining({
+      libraryChangeId: merges.get(other),
+      details: expect.arrayContaining([
+        { label: 'mergedArtistId', value: other },
+      ]),
+    }),
+  ])
+})
+
 it('keeps a name the owner merged into two different artists on its album placeholder', async () => {
   const name = unique('Split Name')
   const [albumA, albumB, albumC] = [nativeId(), nativeId(), nativeId()]

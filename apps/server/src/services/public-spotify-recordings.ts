@@ -712,7 +712,6 @@ export async function returnMergeFollowedListingCredits(
   const moving = credits.filter(
     ({ credit }) => library.get(credit.name)?.artistId !== targetId,
   )
-  if (!moving.length) return
   const { current } = await writeListingArtists(
     tx,
     new Map(
@@ -723,11 +722,12 @@ export async function returnMergeFollowedListingCredits(
   )
   const changes = await artistMergeChanges(
     tx,
-    moving.flatMap(
+    credits.flatMap(
       ({ credit }) => library.get(credit.name)?.mergedArtistId ?? [],
     ),
   )
-  const moves = moving.map(({ row, credit }) => {
+  // A credit that still resolves to the target stays, its evidence renewed.
+  const moves = credits.map(({ row, credit }) => {
     const resolved = library.get(credit.name)
     const id = listingArtistId(credit)
     const merged = resolved?.mergedArtistId ?? null
@@ -747,7 +747,8 @@ export async function returnMergeFollowedListingCredits(
     from jsonb_to_recordset(${JSON.stringify(moves)}::jsonb)
       as r(track_id text, artist_id text, credited_as text, listed_name text),
       artist a
-    where a.id = r.artist_id and c.media_item_id = r.track_id
+    where a.id = r.artist_id and r.artist_id <> ${targetId}
+      and c.media_item_id = r.track_id
       and c.artist_id = ${targetId} and c.role = 'artist'
       and not exists (select from media_credit o
         where o.media_item_id = c.media_item_id and o.role = 'artist'
