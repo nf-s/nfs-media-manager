@@ -40,20 +40,30 @@ describe('find match schemas', () => {
       artworkUrl: null,
       url: 'https://provider.example.test/artist/id-1',
       current: false,
+      type: null,
+      reason: 'several-matches',
+      plausible: true,
     }
-    expect(
-      UnresolvedMatchListSchema.safeParse({
-        query: 'Example Artist',
-        items: [
-          {
-            provider: 'musicbrainz',
-            jobId: 'job-1',
-            outcome: 'ambiguous',
-            candidates: [candidate],
-          },
-        ],
-      }).success,
-    ).toBe(true)
+    for (const outcome of [
+      'not-found',
+      'ambiguous',
+      'needs-review',
+      'no-identifier',
+    ])
+      expect(
+        UnresolvedMatchListSchema.safeParse({
+          query: 'Example Artist',
+          items: [
+            {
+              provider: 'musicbrainz',
+              jobId: 'job-1',
+              outcome,
+              reason: 'several-matches',
+              candidates: [candidate],
+            },
+          ],
+        }).success,
+      ).toBe(true)
     expect(
       UnresolvedMatchListSchema.safeParse({
         query: null,
@@ -62,6 +72,7 @@ describe('find match schemas', () => {
             provider: 'musicbrainz',
             jobId: 'job-1',
             outcome: 'ambiguous',
+            reason: null,
             candidates: Array.from({ length: 21 }, () => candidate),
           },
         ],

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { MatchClassificationSchema } from './match-decisions'
 import { ProviderSiteUrlSchema } from './provider'
 import { LastFmUrlSchema } from './provider-identification'
 
@@ -60,17 +61,34 @@ export const UnresolvedMatchQuerySchema = z.object({
 export type UnresolvedMatchQuery = z.infer<typeof UnresolvedMatchQuerySchema>
 
 /**
- * A provider whose latest lookup for the item failed to match: it found
- * nothing, or found several records. `candidates` holds the records an
- * ambiguous lookup kept, listed without a new request. `suggested` is a
- * provider whose match another provider's confirmed record lacks or
- * contradicts (SONO-22); `jobId` is then that record's job.
+ * A candidate a failed lookup kept, read from the job's stored diagnostics.
+ * `type` is the provider's kind of record, `reason` the matcher's code for
+ * not accepting it and `plausible` whether it counted as a possible match;
+ * each is null where the lookup did not record it.
+ */
+export const StoredMatchCandidateSchema = MatchCandidateSchema.extend({
+  type: z.string().nullable(),
+  reason: z.string().nullable(),
+  plausible: z.boolean().nullable(),
+})
+export type StoredMatchCandidate = z.infer<typeof StoredMatchCandidateSchema>
+
+/**
+ * A provider whose latest lookup for the item failed to match. `outcome` is
+ * how it ended: it found nothing (`not-found`), found several records
+ * (`ambiguous`), declined a likely record (`needs-review`) or had no
+ * identifier to look up (`no-identifier`). `reason` is the lookup's own
+ * reason code, when it recorded one. `candidates` holds the records the
+ * lookup kept, listed without a new request. `suggested` is a provider whose
+ * match another provider's confirmed record lacks or contradicts (SONO-22);
+ * `jobId` is then that record's job.
  */
 export const UnresolvedMatchSchema = z.object({
   provider: z.string(),
   jobId: z.string(),
-  outcome: z.enum(['not-found', 'ambiguous', 'suggested']),
-  candidates: z.array(MatchCandidateSchema).max(20),
+  outcome: z.enum([...MatchClassificationSchema.options, 'suggested']),
+  reason: z.string().nullable(),
+  candidates: z.array(StoredMatchCandidateSchema).max(20),
 })
 export type UnresolvedMatch = z.infer<typeof UnresolvedMatchSchema>
 

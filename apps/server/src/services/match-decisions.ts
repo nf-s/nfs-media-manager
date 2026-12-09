@@ -15,7 +15,7 @@ import { z } from 'zod'
 import {
   MATCH_DECISION_CANDIDATE_LIMIT,
   MatchDecisionCandidatesSchema,
-  MatchDecisionClassificationSchema,
+  MatchClassificationSchema,
   MatchDecisionDetailsSchema,
   MatchDecisionIdentitySchema,
   MatchDecisionListQuerySchema,
@@ -409,7 +409,7 @@ export function candidatesFromDiagnostics(diagnostics: readonly unknown[]): {
 }
 
 const FailureLogSchema = z.object({
-  classification: MatchDecisionClassificationSchema.optional().catch(undefined),
+  classification: MatchClassificationSchema.optional().catch(undefined),
   diagnostics: z.array(z.unknown()).optional().catch(undefined),
 })
 

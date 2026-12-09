@@ -1,5 +1,7 @@
 import {
   JsonValueSchema,
+  ProviderItemNoIdentifierError,
+  ProviderItemNotFoundError,
   type MediaProviderPlugin,
   type PluginReference,
   type MediaPluginTestContext,
@@ -44,6 +46,14 @@ async function fetchOmdbPayload(
   const apiResponse = readJsonString(parsedPayload, 'Response')
 
   if (apiResponse === 'False') {
+    // Only OMDb's answers for a film it does not have are not-found; other
+    // errors (request limits, outages) stay provider faults.
+    const apiError = readJsonString(parsedPayload, 'Error')?.toLowerCase() ?? ''
+    if (
+      apiError.includes('not found') ||
+      apiError.includes('incorrect imdb id')
+    )
+      throw new ProviderItemNotFoundError('OMDb returned no result.')
     throw new Error('OMDb returned no result.')
   }
 
@@ -100,7 +110,9 @@ export const omdbPlugin: MediaProviderPlugin = {
     const imdbId = getImdbReference(context.existingReferences)
 
     if (!imdbId) {
-      throw new Error('OMDb scraping requires an IMDb reference.')
+      throw new ProviderItemNoIdentifierError(
+        'OMDb scraping requires an IMDb reference.',
+      )
     }
 
     await context.log('info', `Fetching OMDb payload for ${imdbId}`)

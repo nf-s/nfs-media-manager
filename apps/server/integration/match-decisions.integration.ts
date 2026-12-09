@@ -12,7 +12,9 @@ import {
   it,
   vi,
 } from 'vitest'
+import { matchCandidatesDiagnostic } from '@repo/media-plugin-sdk'
 import { env } from '@/env'
+import { createJobDiagnostics } from '@/lib/job-diagnostics'
 import * as schema from '@/schemas/db'
 
 const database = `match_decisions_${randomUUID().replaceAll('-', '')}`
@@ -397,6 +399,129 @@ describe('decision service', () => {
       origin: 'identifier',
       matcher: null,
       identity: null,
+    })
+  })
+
+  it('stores the shared candidate list of a job that declined a likely match with the choice', async () => {
+    const diagnostics = createJobDiagnostics([])
+    diagnostics.recordDiagnostic({
+      stage: 'lookup.search',
+      evidence: { query: 'Fixture Album' },
+    })
+    diagnostics.recordDiagnostic(
+      matchCandidatesDiagnostic({
+        reason: 'detail-mismatch',
+        total: 3,
+        candidates: [
+          {
+            referenceType: 'master',
+            externalId: 2002,
+            title: 'Fixture Album (Live)',
+            credits: ['Fixture Artist'],
+            year: '2015',
+            type: 'Album',
+            url: 'https://provider.example/master/2002',
+            reason: 'title-mismatch',
+            plausible: false,
+          },
+          {
+            referenceType: 'master',
+            externalId: 1001,
+            title: 'Fixture Album',
+            credits: ['Fixture Artist', 'Second Artist'],
+            year: 2014,
+            type: 'Album',
+            url: 'https://provider.example/master/1001',
+            reason: 'detail-mismatch',
+            plausible: true,
+          },
+        ],
+      }),
+    )
+    await fixture.insert(schema.scrapeJob).values({
+      id: 'job-review',
+      provider: 'discogs',
+      status: 'failed',
+      scope: {},
+      options: {},
+    })
+    await fixture.insert(schema.scrapeJobItem).values({
+      id: 'item-review',
+      jobId: 'job-review',
+      mediaItemId: 'album-one',
+      provider: 'discogs',
+      status: 'failed',
+    })
+    await fixture.insert(schema.scrapeJobLog).values({
+      id: 'log-review',
+      jobId: 'job-review',
+      level: 'error',
+      message: 'Release details do not match',
+      metadata: {
+        classification: 'needs-review',
+        diagnostics: diagnostics.snapshot(),
+      },
+    })
+    const subject = await mediaItemSubject(fixture, 'album-one')
+    if (!subject) throw new Error('fixture album missing')
+    const choice = await matchChoiceDecision(
+      fixture,
+      { origin: 'job-candidates', jobId: 'job-review' },
+      subject,
+    )
+    const id = await recordMatchDecision(fixture, {
+      subject,
+      provider: 'discogs',
+      step: 'album-lookup',
+      userId: 'owner',
+      action: choice.action,
+      origin: choice.origin,
+      matcher: choice.matcher,
+      chosen: { referenceType: 'master', externalId: '1001' },
+    })
+
+    const stored = (
+      await listMatchDecisions({
+        page: 1,
+        size: 10,
+        reason: 'detail-mismatch',
+      })
+    ).items.find((decision) => decision.id === id)
+    expect(stored).toMatchObject({
+      action: 'choose-candidate',
+      origin: 'job-candidates',
+      matcher: {
+        jobId: 'job-review',
+        jobItemId: 'item-review',
+        classification: 'needs-review',
+        reasonCode: 'detail-mismatch',
+        candidates: [
+          {
+            rank: 1,
+            referenceType: 'master',
+            externalId: '1001',
+            title: 'Fixture Album',
+            credits: ['Fixture Artist', 'Second Artist'],
+            year: 2014,
+            type: 'Album',
+            url: 'https://provider.example/master/1001',
+            reason: 'detail-mismatch',
+            plausible: true,
+          },
+          {
+            rank: 2,
+            referenceType: 'master',
+            externalId: '2002',
+            title: 'Fixture Album (Live)',
+            credits: ['Fixture Artist'],
+            year: 2015,
+            type: 'Album',
+            url: 'https://provider.example/master/2002',
+            reason: 'title-mismatch',
+            plausible: false,
+          },
+        ],
+      },
     })
   })
 

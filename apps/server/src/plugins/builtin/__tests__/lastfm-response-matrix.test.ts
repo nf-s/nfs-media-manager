@@ -584,6 +584,7 @@ describe('Last.fm offline response matrix', () => {
     await expect(scrape(input)).rejects.toBeInstanceOf(
       ProviderItemNotFoundError,
     )
-    expect(input.request).toHaveBeenCalledTimes(1)
+    // The miss sends one album search for candidates; its error is ignored.
+    expect(input.request).toHaveBeenCalledTimes(2)
   })
 })

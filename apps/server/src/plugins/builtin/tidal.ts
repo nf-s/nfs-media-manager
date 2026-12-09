@@ -1,10 +1,14 @@
 import {
   ProviderItemAmbiguousError,
+  ProviderItemNoIdentifierError,
   ProviderItemNotFoundError,
+  recordMatchCandidates,
+  type MatchCandidateInput,
   type MediaPluginScrapeContext,
   type MediaProviderPlugin,
   type PluginTrack,
 } from '@repo/media-plugin-sdk'
+import type { z } from 'zod'
 import { JsonValueSchema } from '@repo/schemas/common'
 import { TidalIdSchema } from '@repo/schemas/tidal'
 import { UpcSchema } from '@/lib/spotify-api'
@@ -12,8 +16,10 @@ import {
   TIDAL_ALBUM_TRACK_LIMIT,
   TidalAlbumItemsDocumentSchema,
   TidalAlbumsDocumentSchema,
+  includedArtists,
   includedTracks,
   nextPageCursor,
+  tidalCatalogCredits,
   tidalCountry,
   tidalDurationSec,
   tidalJson,
@@ -50,6 +56,47 @@ function albumLookup(
   }
   const upc = albumBarcode(context, 'spotify', true)
   if (upc) return { kind: 'upc', value: upc }
+}
+
+type AlbumRead = {
+  kind: AlbumLookup['kind']
+  document: z.infer<typeof TidalAlbumsDocumentSchema>
+  found: TidalAlbumResource[]
+}
+
+/**
+ * The albums a lookup read, as match candidates: an album the filter did not
+ * match, a rejected one, or one of several that matched.
+ */
+function albumCandidates(
+  context: MediaPluginScrapeContext,
+  { kind, document, found }: AlbumRead,
+  mismatch: (album: TidalAlbumResource) => string | null = () => null,
+): MatchCandidateInput[] {
+  const artists = includedArtists(document.included)
+  return document.data.map((album) => {
+    const reason = !found.includes(album)
+      ? kind === 'id'
+        ? 'id-mismatch'
+        : 'barcode-mismatch'
+      : context.isRejectedMatch?.({
+            referenceType: 'album',
+            externalId: album.id,
+          })
+        ? 'rejected-identity'
+        : (mismatch(album) ?? 'several-matches')
+    return {
+      referenceType: 'album',
+      externalId: album.id,
+      title: album.attributes.title,
+      credits: tidalCatalogCredits(album, artists).map(({ name }) => name),
+      year: album.attributes.releaseDate ?? null,
+      type: album.attributes.albumType ?? null,
+      url: tidalUrl('album', album),
+      reason,
+      plausible: reason === 'several-matches',
+    }
+  })
 }
 
 type AlbumItem = { id: string; volumeNumber: number; trackNumber: number }
@@ -207,11 +254,16 @@ export const tidalPlugin: MediaProviderPlugin = {
         ? null
         : await musicBrainzStreamingHint(context, 'tidal')
     if (!lookup && !hint)
-      throw new Error('TIDAL needs the album UPC from Spotify')
+      throw new ProviderItemNoIdentifierError(
+        'TIDAL needs the album UPC from Spotify',
+      )
     const countryCode = tidalCountry(context.secrets)
     if (hint) context.recordCatalogueEvidence?.(hint.evidence)
     const token = await tidalToken(context.secrets, context.request)
-    const read = async ({ kind, value }: AlbumLookup) => {
+    const read = async ({
+      kind,
+      value,
+    }: AlbumLookup): Promise<AlbumRead & { raw: unknown }> => {
       const raw = await tidalJson(context.request, token, '/albums', [
         ['countryCode', countryCode],
         [kind === 'id' ? 'filter[id]' : 'filter[barcodeId]', value],
@@ -224,37 +276,61 @@ export const tidalPlugin: MediaProviderPlugin = {
           : album.attributes.barcodeId &&
             sameBarcode(album.attributes.barcodeId, value),
       )
-      return { raw, document, found }
+      return { kind, raw, document, found }
     }
     const hinted = hint ? await read({ kind: 'id', value: hint.id }) : null
     const expectedBarcode =
       musicBrainzBarcode(lookup?.kind === 'upc' ? lookup.value : undefined) ??
       hint?.barcode
+    /** Why the album read by the MusicBrainz hint is not that release. */
+    const hintMismatch = ({ attributes }: TidalAlbumResource) =>
+      !hint
+        ? null
+        : !albumNameMatches(attributes.title, hint.title)
+          ? 'title-mismatch'
+          : expectedBarcode &&
+              musicBrainzBarcode(attributes.barcodeId) !== expectedBarcode
+            ? 'barcode-mismatch'
+            : hint.trackCount &&
+                attributes.numberOfItems &&
+                hint.trackCount !== attributes.numberOfItems
+              ? 'track-count-mismatch'
+              : null
     const useHint =
       hint &&
       hinted?.found.length === 1 &&
-      hinted.found.some(
-        ({ attributes }) =>
-          albumNameMatches(attributes.title, hint.title) &&
-          (!expectedBarcode ||
-            musicBrainzBarcode(attributes.barcodeId) === expectedBarcode) &&
-          (!hint.trackCount ||
-            !attributes.numberOfItems ||
-            hint.trackCount === attributes.numberOfItems),
-      )
+      hinted.found.some((album) => !hintMismatch(album))
     const result = useHint ? hinted : lookup && (await read(lookup))
     const matchedBy = useHint ? 'musicbrainz' : lookup?.kind
-    if (!result || !matchedBy)
+    if (!result || !matchedBy) {
+      if (hinted?.document.data.length) {
+        const [only, ...others] = hinted.found
+        recordMatchCandidates(context, {
+          reason: !only
+            ? 'id-mismatch'
+            : others.length
+              ? 'several-matches'
+              : (hintMismatch(only) ?? 'not-exact'),
+          candidates: albumCandidates(context, hinted, hintMismatch),
+        })
+      }
       throw new ProviderItemNotFoundError(
         'TIDAL has no matching album for the MusicBrainz release',
       )
+    }
     const { raw, document, found } = result
-    if (!found.length)
+    if (!found.length) {
+      if (document.data.length)
+        recordMatchCandidates(context, {
+          reason: result.kind === 'id' ? 'id-mismatch' : 'barcode-mismatch',
+          candidates: albumCandidates(context, result),
+        })
       throw new ProviderItemNotFoundError(
         lookup?.kind === 'id'
           ? 'TIDAL has no album with this ID'
           : 'TIDAL has no album with this UPC',
       )
+    }
     const candidates = found.filter(
       (album) =>
         !context.isRejectedMatch?.({
@@ -262,14 +338,24 @@ export const tidalPlugin: MediaProviderPlugin = {
           externalId: album.id,
         }),
     )
-    if (!candidates.length)
+    if (!candidates.length) {
+      recordMatchCandidates(context, {
+        reason: 'rejected-identity',
+        candidates: albumCandidates(context, result),
+      })
       throw new ProviderItemNotFoundError(
         'The TIDAL album for this UPC was rejected',
       )
-    if (candidates.length > 1)
+    }
+    if (candidates.length > 1) {
+      recordMatchCandidates(context, {
+        reason: 'several-matches',
+        candidates: albumCandidates(context, result),
+      })
       throw new ProviderItemAmbiguousError(
         'Several TIDAL albums have this UPC; set the TIDAL album ID',
       )
+    }
     const [album] = candidates
     if (!album) throw new ProviderItemNotFoundError('No TIDAL album match')
     const pages: unknown[] = []

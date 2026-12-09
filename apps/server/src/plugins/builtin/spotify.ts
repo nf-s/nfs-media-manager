@@ -1,8 +1,12 @@
 import { z } from 'zod'
 import {
   ProviderItemAmbiguousError,
+  ProviderItemNeedsReviewError,
+  ProviderItemNoIdentifierError,
   ProviderItemNotFoundError,
   isProviderItemNotFoundError,
+  recordMatchCandidates,
+  type MatchCandidateInput,
   type MediaPluginScrapeContext,
   type MediaProviderPlugin,
 } from '@repo/media-plugin-sdk'
@@ -33,6 +37,30 @@ const nameKey = (value: string) =>
 const artistKey = (names: string[]) =>
   JSON.stringify([...new Set(names.map(nameKey))].sort())
 const quoteSearchValue = (value: string) => `"${value.replace(/["\\]/g, ' ')}"`
+
+type SpotifyAlbum = z.infer<typeof SpotifyAlbumSchema>
+
+/**
+ * A Spotify album as a `match.candidates` record, with the identifier pair
+ * Find match stores for it.
+ */
+function spotifyCandidate(
+  album: SpotifyAlbum,
+  reason: string,
+  plausible: boolean,
+): MatchCandidateInput {
+  return {
+    referenceType: 'album',
+    externalId: album.id,
+    title: album.name,
+    credits: album.artists.map((artist) => artist.name),
+    year: album.release_date ?? null,
+    type: album.album_type ?? null,
+    url: `https://open.spotify.com/album/${album.id}`,
+    reason,
+    plausible,
+  }
+}
 
 export function spotifyMarket(
   secrets: Record<string, string>,
@@ -236,7 +264,9 @@ export const spotifyPlugin: MediaProviderPlugin = {
     const media = context.media
     const hint = id ? null : await musicBrainzStreamingHint(context, 'spotify')
     if (!id && !hint && !upc && (!media?.title || !media.artists.length))
-      throw new Error('Spotify requires an album ID, UPC, or title and artist')
+      throw new ProviderItemNoIdentifierError(
+        'Spotify requires an album ID, UPC, or title and artist',
+      )
     const params: Record<string, string> = spotifyMarket(context.secrets)
     if (hint) context.recordCatalogueEvidence?.(hint.evidence)
     const token = await spotifyClientToken(context.secrets, context.request)
@@ -253,32 +283,51 @@ export const spotifyPlugin: MediaProviderPlugin = {
         ? `upc:${upc}`
         : `album:${quoteSearchValue(media?.title ?? '')} artist:${quoteSearchValue(media?.artists[0] ?? '')}`
       const found = await searchSpotifyAlbums(context.request, token, params, q)
-      if (found.total > found.items.length)
-        throw new Error(
-          'Spotify lookup is ambiguous; set an album ID explicitly',
-        )
-      const identityMatches = upc
-        ? found.items
-        : found.items.filter(
-            (item) =>
-              nameKey(item.name) === nameKey(media?.title ?? '') &&
-              artistKey(item.artists.map((artist) => artist.name)) ===
-                artistKey(media?.artists ?? []),
-          )
-      const matches = identityMatches.filter(
-        (item) =>
-          !context.isRejectedMatch?.({
-            referenceType: 'album',
-            externalId: item.id,
-          }),
+      const truncated = found.total > found.items.length
+      const identityMismatch = (item: SpotifyAlbum) =>
+        upc
+          ? null
+          : nameKey(item.name) !== nameKey(media?.title ?? '')
+            ? 'title-mismatch'
+            : artistKey(item.artists.map((artist) => artist.name)) !==
+                artistKey(media?.artists ?? [])
+              ? 'artist-mismatch'
+              : null
+      const isRejected = (item: SpotifyAlbum) =>
+        context.isRejectedMatch?.({
+          referenceType: 'album',
+          externalId: item.id,
+        }) === true
+      const identityMatches = found.items.filter(
+        (item) => identityMismatch(item) === null,
       )
-      if (!matches.length)
+      const matches = identityMatches.filter((item) => !isRejected(item))
+      if (!truncated && matches.length === 1 && matches[0]) id = matches[0].id
+      else {
+        const eligibleReason = truncated ? 'window-exceeded' : 'several-matches'
+        const ambiguous = truncated || matches.length > 1
+        recordMatchCandidates(context, {
+          reason: ambiguous
+            ? eligibleReason
+            : !found.items.length
+              ? 'no-results'
+              : identityMatches.length
+                ? 'rejected-identity'
+                : 'not-exact',
+          total: found.total,
+          candidates: found.items.map((item) => {
+            const reason = isRejected(item)
+              ? 'rejected-identity'
+              : (identityMismatch(item) ?? eligibleReason)
+            return spotifyCandidate(item, reason, reason === eligibleReason)
+          }),
+        })
+        if (ambiguous)
+          throw new ProviderItemAmbiguousError(
+            'Spotify lookup is ambiguous; set an album ID explicitly',
+          )
         throw new ProviderItemNotFoundError('No exact Spotify album match')
-      if (matches.length !== 1)
-        throw new Error(
-          'Spotify lookup is ambiguous; set an album ID explicitly',
-        )
-      id = matches[0]?.id ?? null
+      }
     }
     if (!id) throw new ProviderItemNotFoundError('No exact Spotify album match')
     const data =
@@ -288,16 +337,24 @@ export const spotifyPlugin: MediaProviderPlugin = {
           notFoundOn404: true,
         }),
       )
-    if (
-      data.id !== id ||
-      (!storedId &&
-        upc &&
-        spotifyAlbumBarcode(data.external_ids)?.padStart(14, '0') !==
-          upc.padStart(14, '0'))
-    )
+    if (data.id !== id)
       throw new Error(
         'Spotify album identity does not match the requested identifier',
       )
+    if (
+      !storedId &&
+      upc &&
+      spotifyAlbumBarcode(data.external_ids)?.padStart(14, '0') !==
+        upc.padStart(14, '0')
+    ) {
+      recordMatchCandidates(context, {
+        reason: 'barcode-mismatch',
+        candidates: [spotifyCandidate(data, 'barcode-mismatch', false)],
+      })
+      throw new ProviderItemNeedsReviewError(
+        'Spotify album identity does not match the requested identifier',
+      )
+    }
     if (
       !storedId &&
       !hinted &&
@@ -305,10 +362,15 @@ export const spotifyPlugin: MediaProviderPlugin = {
       (nameKey(data.name) !== nameKey(media?.title ?? '') ||
         artistKey(data.artists.map((artist) => artist.name)) !==
           artistKey(media?.artists ?? []))
-    )
-      throw new Error(
+    ) {
+      recordMatchCandidates(context, {
+        reason: 'detail-mismatch',
+        candidates: [spotifyCandidate(data, 'detail-mismatch', false)],
+      })
+      throw new ProviderItemNeedsReviewError(
         'Spotify album identity changed after search; set its ID explicitly',
       )
+    }
     const complete = await completeSpotifyAlbumTracks(data, (offset) =>
       spotifyJson(context.request, token, `albums/${id}/tracks`, {
         ...params,

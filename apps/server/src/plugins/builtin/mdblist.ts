@@ -1,5 +1,6 @@
 import {
   isProviderItemNotFoundError,
+  ProviderItemNoIdentifierError,
   type MediaProviderPlugin,
   type MediaPluginScrapeContext,
   type MediaPluginTestContext,
@@ -26,7 +27,9 @@ function getMovieReferences(references: PluginReference[]) {
   const reference = imdb ?? tmdb
 
   if (!reference) {
-    throw new Error('MDBList scraping requires an IMDb or TMDb reference.')
+    throw new ProviderItemNoIdentifierError(
+      'MDBList scraping requires an IMDb or TMDb reference.',
+    )
   }
 
   for (const item of [imdb, tmdb]) {

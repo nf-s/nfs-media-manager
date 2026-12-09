@@ -279,6 +279,11 @@ collection is at most 384 KiB and 14 entries, allowing up to six search response
 with candidate summaries and a final decision within those bounds. Serply normally
 caps searches at five; six is allowed only when OST/DJ Mix role simplification
 adds a distinct natural-language fallback. These are ceilings, not required calls.
+A lookup's candidate list (`match.candidates`, see
+[match diagnostics](match-diagnostics.md#candidates)) is recorded last, so the
+latest one has its own place beside those 14 entries: at most 40 KiB, with up to
+20 candidates and identifiers of up to 2,048 bytes. A job therefore keeps at
+most 15 entries and 424 KiB.
 Truncation and unavailable bodies are explicitly
 marked. If the provider returns an HTTP error, the gateway retains the available
 response evidence in the same job data view. A transport failure without an HTTP
