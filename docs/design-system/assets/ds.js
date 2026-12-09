@@ -195,9 +195,9 @@
      o.playable: false keeps More alone, for an item that cannot be played;
      o.open draws More with its menu open. o.feedback ({ phase, label })
      draws More showing the phase of an action chosen from its menu, such
-     as Adding… for Add to Library. The header pair goes under the
-     artwork (detailHead's o.play): a labelled Play that takes the artwork's
-     width and a square Queue button; More stays in the header's actions. */
+     as Adding… for Add to Library. The header pair starts the header's
+     action row (detailHead's o.play): a labelled Play and a square Queue
+     button; More stays at the end of the row. */
   function play(place = 'row', o = {}) {
     if (place === 'header') {
       return `${btn('Play', { icon: 'play', variant: 'primary', size: 'md' })}${btn('', { icon: 'queue', size: 'md', aria: 'Add to queue', title: 'Add to queue' })}`
@@ -1004,11 +1004,13 @@
 
   /* Detail header and inspector */
 
-  /* o.play is the play pair: under the artwork and as wide as it, or first
-     in the action row when o.art is false. o.links is the line of service
-     logos under the facts (logoLinks). o.actions is the action row (see
-     headActions); without it, and without a pair to put there, the row is
-     not drawn. */
+  /* Artwork on the left beside the text (kind, title, by-line, facts,
+     service logos), then one action row spanning the header under both.
+     o.play is the play pair and starts the action row; o.actions follow it
+     (see headActions). Without either the row is not drawn. o.figures are
+     the headline figures, after the facts on the same line: a string, or
+     { text, link: true } for a figure that opens a tab such as Listening.
+     o.links is the line of service logos under the facts (logoLinks). */
   function detailHead(o) {
     const cover =
       o.art === false ? '' : artBox(o.item, { ratio: o.ratio, size: o.size })
@@ -1019,16 +1021,22 @@
     const title =
       (o.linked ? `<a href="#">${name}</a>` : name) +
       (o.titleAction ? ` ${o.titleAction}` : '')
-    const lead =
-      art && o.play
-        ? `<div class="ds-detail-side">${art}<div class="ds-detail-play">${o.play}</div></div>`
-        : art
-    const row = `${art ? '' : o.play || ''}${o.actions || ''}`
-    return `<header class="ds-detail-head"${attrs({ 'data-art': art ? undefined : 'none' })}>${lead}<div><div class="ds-kicker">${esc(o.kind)}</div><h2 class="ds-detail-title">${title}</h2>${o.by ? `<div class="ds-detail-by">${o.by}</div>` : ''}<div class="ds-detail-facts">${o.facts.map((f) => `<span>${f}</span>`).join('')}</div>${o.links ? `<div class="ds-detail-links">${o.links}</div>` : ''}${row ? `<div class="ds-detail-actions">${row}</div>` : ''}</div></header>`
+    const facts = [
+      ...o.facts.map((f) => `<span>${f}</span>`),
+      ...(o.figures || []).map((f) =>
+        typeof f === 'string'
+          ? `<span class="ds-fact-figure">${f}</span>`
+          : f.link
+            ? `<a class="ds-fact-figure" href="#">${f.text}</a>`
+            : `<span class="ds-fact-figure">${f.text}</span>`,
+      ),
+    ].join('')
+    const row = `${o.play || ''}${o.actions || ''}`
+    return `<header class="ds-detail-head"${attrs({ 'data-art': art ? undefined : 'none' })}>${art ? `<div class="ds-detail-art">${art}</div>` : ''}<div class="ds-detail-text"><div class="ds-kicker">${esc(o.kind)}</div><h2 class="ds-detail-title">${title}</h2>${o.by ? `<div class="ds-detail-by">${o.by}</div>` : ''}${facts ? `<div class="ds-detail-facts">${facts}</div>` : ''}${o.links ? `<div class="ds-detail-links">${o.links}</div>` : ''}</div>${row ? `<div class="ds-detail-actions">${row}</div>` : ''}</header>`
   }
 
-  /* The action row: the item's own actions (o.lead), then More at the far
-     end. On a phone More is in the drawer bar, so leave the row out of a
+  /* The action row after the play pair: the item's own actions (o.lead),
+     then More at the far end. On a phone More is in the drawer bar, so leave the row out of a
      phone header with nothing else. */
   const headActions = (o = {}) =>
     `${o.lead || ''}<span class="ds-spacer"></span>${btn('', { icon: 'more', variant: 'ghost', size: 'md', aria: 'More actions', title: 'More actions' })}`

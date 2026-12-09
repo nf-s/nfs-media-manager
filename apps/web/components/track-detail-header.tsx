@@ -5,6 +5,7 @@ import { AudioLines } from 'lucide-react'
 import type { AlbumListItem } from '@repo/schemas/media'
 import type { TrackListItem } from '@repo/schemas/tracks'
 import { DetailHeader } from '@repo/ui/components/ds/detail-header'
+import type { StatItem } from '@repo/ui/components/ds/facts'
 import { formatTrackLength } from '@repo/ui/lib/format'
 import type { LibraryTrackSource, PlaybackSource } from '@/utils/playback'
 import { TrackArtistLinks } from './creator-links'
@@ -21,6 +22,7 @@ export function TrackDetailHeader({
   album,
   artistHref,
   links,
+  figures,
   actions,
   playbackSource,
   withPlay = true,
@@ -32,6 +34,8 @@ export function TrackDetailHeader({
   album?: ReactNode
   artistHref?: (name: string) => string
   links: AlbumListItem['links']
+  /** Headline figures after the facts: scrobbles, last played, added. */
+  figures?: readonly StatItem[]
   actions: ReactNode
   playbackSource?: PlaybackSource
   /** False before the API's record arrives: a placeholder header has no play pair. */
@@ -93,6 +97,7 @@ export function TrackDetailHeader({
           : formatTrackLength(track.durationSec * 1000),
         track.releaseDate?.slice(0, 4),
       ]}
+      figures={figures}
       play={
         withPlay && <TrackHeaderPlay track={track} source={playbackSource} />
       }

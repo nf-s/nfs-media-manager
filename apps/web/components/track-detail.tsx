@@ -24,7 +24,7 @@ import {
 import { formatMusicalKey, type KeyNotation } from '@repo/schemas/musical-keys'
 import { formatTagName } from '@repo/schemas/tags'
 import { DetailActionsSpacer } from '@repo/ui/components/ds/detail-header'
-import { Facts, Section } from '@repo/ui/components/ds/facts'
+import { Facts, Section, type StatItem } from '@repo/ui/components/ds/facts'
 import { Pill, PillLabel } from '@repo/ui/components/ds/pill'
 import { Button } from '@repo/ui/components/ui/button'
 import { TabsContent } from '@repo/ui/components/ui/tabs'
@@ -59,7 +59,6 @@ import { DetailLink } from './detail-link'
 
 import { DetailTabs, FilterPill, useDetailTab } from './detail-frame'
 import { TrackDetailHeader } from './track-detail-header'
-import { ListeningStats } from './listening-stats'
 import { ListeningTrend } from './listening-trend'
 import { canMergeLastfmTrack, TrackMergePanel } from './track-merge'
 import { TrackDuplicateNotice } from './track-duplicate-group'
@@ -423,14 +422,18 @@ function TrackTags({
   )
 }
 
-/** The Overview's figures; a list row holds them all. */
+/** The header's figures; a list row holds them all. */
 function trackStats(
   item: Pick<TrackListItem, 'scrobbles' | 'lastListenedAt' | 'dateAdded'>,
-) {
+): StatItem[] {
   return [
     { label: 'scrobbles', value: formatCount(item.scrobbles) },
-    { label: 'last played', value: formatDate(item.lastListenedAt) },
-    { label: 'added', value: formatDate(item.dateAdded) },
+    {
+      label: 'last played',
+      value: formatDate(item.lastListenedAt),
+      labelFirst: true,
+    },
+    { label: 'added', value: formatDate(item.dateAdded), labelFirst: true },
   ]
 }
 
@@ -596,6 +599,7 @@ function TrackDetailFacts({
 
 function TrackOverview({
   item,
+  match,
   albumAddition,
   onFilter,
   filterHref,
@@ -606,6 +610,7 @@ function TrackOverview({
   appearancesHref,
 }: {
   item: TrackDetail
+  match: ReturnType<typeof useSimilarTrackOverviewMatch>
   albumAddition: ReturnType<typeof useTrackAlbumAddition>
   onFilter?: OnFilter
   filterHref: BrowseFilterHref
@@ -620,22 +625,10 @@ function TrackOverview({
       ? 'Match to Spotify'
       : 'View source details'
   const tags = trackTagGroups(item)
-  const match = useSimilarTrackOverviewMatch(item.id)
   const playlistPreview = usePublicPlaylistPreview(item.id)
   return (
     <div className="dtl-overview">
       <div className="dtl-main">
-        <Section flush>
-          <ListeningStats
-            kind="track"
-            id={item.id}
-            trendOn="scrobbles"
-            items={trackStats({
-              ...item,
-              scrobbles: match?.scrobbles ?? item.scrobbles,
-            })}
-          />
-        </Section>
         <ListeningTrend kind="track" id={item.id} />
         <TrackAppearances
           item={item}
@@ -798,18 +791,11 @@ function TrackPlaceholderView({
         artistHref={(value) => filterHref({ field: 'artist', value })}
         album={album}
         links={trackServiceLinks(track)}
+        figures={trackStats(track)}
         actions={null}
       />
       <div className="dtl-overview">
         <div className="dtl-main">
-          <Section flush>
-            <ListeningStats
-              kind="track"
-              id={track.id}
-              trendOn="scrobbles"
-              items={trackStats(track)}
-            />
-          </Section>
           {!failed && (
             <CreatorDetailState partial pending retry={retry} subject="track" />
           )}
@@ -878,6 +864,7 @@ function TrackDetailContent({
     inLibrary: item.inLibrary ?? true,
   })
   const addToPlaylist = useItemAddToPlaylist('tracks', item, library.addition)
+  const match = useSimilarTrackOverviewMatch(item.id)
   function openResolvedTrack(targetId: string, tab?: 'sources') {
     if (onMerged) onMerged(targetId, tab)
     else
@@ -914,11 +901,15 @@ function TrackDetailContent({
           ) : null)
         }
         links={trackServiceLinks(item)}
+        figures={trackStats({
+          ...item,
+          scrobbles: match?.scrobbles ?? item.scrobbles,
+        })}
         actions={
           <>
-            {library.error}
             {item.listedInLibrary && addToPlaylist.action}
             {addToPlaylist.menuPicker}
+            {library.error}
             <DetailActionsSpacer />
             <DetailMore
               crumb={{ title: item.title }}
@@ -967,6 +958,7 @@ function TrackDetailContent({
         <TabsContent value="overview">
           <TrackOverview
             item={item}
+            match={match}
             albumAddition={albumAddition}
             onFilter={onFilter}
             filterHref={filterHref}

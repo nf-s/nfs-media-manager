@@ -223,7 +223,7 @@
       })
 
       const jobHead = (title, st, facts, actions) =>
-        `<header class="ds-detail-head" style="grid-template-columns:minmax(0,1fr)"><div><div class="ds-kicker">Job</div><h2 class="ds-detail-title">${title}</h2><div class="ds-detail-facts">${[status(st[0], st[1]), ...facts].map((f) => `<span>${f}</span>`).join('')}</div><div class="ds-detail-actions">${actions}</div></div></header>`
+        `<header class="ds-detail-head" data-art="none"><div class="ds-detail-text"><div class="ds-kicker">Job</div><h2 class="ds-detail-title">${title}</h2><div class="ds-detail-facts">${[status(st[0], st[1]), ...facts].map((f) => `<span>${f}</span>`).join('')}</div></div><div class="ds-detail-actions">${actions}</div></header>`
       const jobFailed = D.inspector({
         crumbs: ['Jobs', 'Refresh ratings', 'Fetch rating'],
         head: jobHead(
@@ -561,7 +561,7 @@
         main: providersMain,
       })
 
-      const providerPage = `<div class="ds-page"><div class="ds-crumbs" style="margin-bottom:12px"><a href="#">Providers</a>${icon('chevR', { size: 'sm' })}<b>Rate Your Music</b></div><header class="ds-detail-head" style="grid-template-columns:minmax(0,1fr)"><div><div class="ds-kicker">Provider</div><h2 class="ds-detail-title">Rate Your Music</h2><div class="ds-detail-facts"><span>${status('waiting', 'Waiting until 14:20')}</span><span>Ratings and genres for albums and artists</span><span>Key set</span></div><div class="ds-detail-actions">${btn('Pause queue', { size: 'md' })}${btn('Resume now', { size: 'md' })}<span class="ds-spacer"></span>${btn('Open site', { end: 'external', variant: 'ghost', size: 'md' })}</div></div></header>${D.tabs(['Overview', ['Jobs', 38], 'Settings'], 0).replace('class="ds-tabs"', 'class="ds-tabs" style="margin-top:16px"')}<div style="margin-top:12px">${D.notice('Rate limited at 13:20. The queue resumes at 14:20; 38 jobs are waiting.', { tone: 'attention', action: btn('Resume now', { size: 'xs' }) })}</div><div class="ds-page-cols"><div>${section(
+      const providerPage = `<div class="ds-page"><div class="ds-crumbs" style="margin-bottom:12px"><a href="#">Providers</a>${icon('chevR', { size: 'sm' })}<b>Rate Your Music</b></div><header class="ds-detail-head" data-art="none"><div class="ds-detail-text"><div class="ds-kicker">Provider</div><h2 class="ds-detail-title">Rate Your Music</h2><div class="ds-detail-facts"><span>${status('waiting', 'Waiting until 14:20')}</span><span>Ratings and genres for albums and artists</span><span>Key set</span></div></div><div class="ds-detail-actions">${btn('Pause queue', { size: 'md' })}${btn('Resume now', { size: 'md' })}<span class="ds-spacer"></span>${btn('Open site', { end: 'external', variant: 'ghost', size: 'md' })}</div></header>${D.tabs(['Overview', ['Jobs', 38], 'Settings'], 0).replace('class="ds-tabs"', 'class="ds-tabs" style="margin-top:16px"')}<div style="margin-top:12px">${D.notice('Rate limited at 13:20. The queue resumes at 14:20; 38 jobs are waiting.', { tone: 'attention', action: btn('Resume now', { size: 'xs' }) })}</div><div class="ds-page-cols"><div>${section(
         '',
         stats([
           ['38', 'queued'],

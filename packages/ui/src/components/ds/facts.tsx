@@ -1,6 +1,5 @@
 import type { MouseEvent, ReactNode } from 'react'
 import { cn } from '../../lib/utils'
-import { Sparkline } from './trend-chart'
 
 type Item = { label: string; value: ReactNode }
 
@@ -32,15 +31,10 @@ export function KeyValues({ items }: { items: readonly Item[] }) {
   )
 }
 
-/** Counts per period, oldest first, and what they show in words. */
-export type StatTrend = { values: readonly number[]; label: string }
-
 export type StatItem = {
   label: string
   value: ReactNode
   tone?: 'attention' | 'danger'
-  /** A sparkline beside the value. */
-  trend?: StatTrend
   /** The figure in full, shown on hover. */
   title?: string
   /** The page the figure comes from. The whole stat opens it in a new tab. */
@@ -53,6 +47,11 @@ export type StatItem = {
    * `href`. `label` names the destination.
    */
   open?: { href: string; label: string; onOpen: () => void }
+  /**
+   * In a detail header's facts line the label leads, as in "Last played
+   * 2 Dec 2026"; otherwise the value does, as in "412 scrobbles".
+   */
+  labelFirst?: boolean
 }
 
 /** A click that the browser should handle: a new tab, window or download. */
@@ -68,81 +67,128 @@ function modifiedClick(event: MouseEvent<HTMLAnchorElement>) {
 }
 
 /**
- * Headline figures. Four at most; one may carry a sparkline. A figure taken
- * from another site may link to its page there, and a figure may open the
- * place in the app that explains it; both look like the others.
+ * One figure as a link to the place in the app that explains it, a link to
+ * the site it comes from, or plain text when it has neither. `name` is read
+ * out before "Opens in a new tab." when the figure has no title.
+ */
+function Figure({
+  item,
+  className,
+  plain: Plain,
+  name,
+  children,
+}: {
+  item: StatItem
+  className: string
+  plain: 'div' | 'span'
+  name: string
+  children: ReactNode
+}) {
+  const { open } = item
+  if (open)
+    return (
+      <a
+        className={className}
+        data-workspace-href={open.href}
+        data-workspace-label={open.label}
+        aria-keyshortcuts="Alt+Enter"
+        data-tone={item.tone}
+        href={open.href}
+        title={item.title ? `${item.title} ${open.label}` : open.label}
+        onClick={(event) => {
+          if (modifiedClick(event)) return
+          event.preventDefault()
+          open.onOpen()
+        }}
+      >
+        {children}
+      </a>
+    )
+  const workspace = item.workspaceHref
+    ? {
+        'data-workspace-href': item.workspaceHref,
+        'data-workspace-label': item.label,
+        'aria-keyshortcuts': 'Alt+Enter',
+      }
+    : {}
+  return item.href ? (
+    <a
+      className={className}
+      {...workspace}
+      data-tone={item.tone}
+      href={item.href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={item.title}
+      aria-label={`${item.title ?? name} Opens in a new tab.`}
+    >
+      {children}
+    </a>
+  ) : (
+    <Plain
+      className={className}
+      {...workspace}
+      tabIndex={item.workspaceHref ? 0 : undefined}
+      data-tone={item.tone}
+      title={item.title}
+    >
+      {children}
+    </Plain>
+  )
+}
+
+/**
+ * Headline figures. Four at most. A figure taken from another site may link
+ * to its page there, and a figure may open the place in the app that
+ * explains it; both look like the others.
  */
 export function Stats({ items }: { items: readonly StatItem[] }) {
   return (
     <div className="ds-stats">
-      {items.map((item) => {
-        const content = (
-          <>
-            <span className="ds-stat-value">
-              {item.value}
-              {item.trend && (
-                <Sparkline
-                  values={item.trend.values}
-                  label={item.trend.label}
-                />
-              )}
-            </span>
-            <span className="ds-stat-label">{item.label}</span>
-          </>
-        )
-        const { open } = item
-        if (open)
-          return (
-            <a
-              key={item.label}
-              data-workspace-href={open.href}
-              data-workspace-label={open.label}
-              aria-keyshortcuts="Alt+Enter"
-              className="ds-stat"
-              data-tone={item.tone}
-              href={open.href}
-              title={item.title ? `${item.title} ${open.label}` : open.label}
-              onClick={(event) => {
-                if (modifiedClick(event)) return
-                event.preventDefault()
-                open.onOpen()
-              }}
-            >
-              {content}
-            </a>
-          )
-        return item.href ? (
-          <a
-            key={item.label}
-            data-workspace-href={item.workspaceHref}
-            data-workspace-label={item.workspaceHref ? item.label : undefined}
-            aria-keyshortcuts={item.workspaceHref ? 'Alt+Enter' : undefined}
-            className="ds-stat"
-            data-tone={item.tone}
-            href={item.href}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={item.title}
-            aria-label={`${item.title ?? `${item.label}.`} Opens in a new tab.`}
-          >
-            {content}
-          </a>
-        ) : (
-          <div
-            key={item.label}
-            data-workspace-href={item.workspaceHref}
-            data-workspace-label={item.workspaceHref ? item.label : undefined}
-            aria-keyshortcuts={item.workspaceHref ? 'Alt+Enter' : undefined}
-            tabIndex={item.workspaceHref ? 0 : undefined}
-            className="ds-stat"
-            data-tone={item.tone}
-            title={item.title}
-          >
-            {content}
-          </div>
-        )
-      })}
+      {items.map((item) => (
+        <Figure
+          key={item.label}
+          item={item}
+          className="ds-stat"
+          plain="div"
+          name={`${item.label}.`}
+        >
+          <span className="ds-stat-value">{item.value}</span>
+          <span className="ds-stat-label">{item.label}</span>
+        </Figure>
+      ))}
     </div>
+  )
+}
+
+/** A label at the start of a phrase: its first letter in capitals. */
+function leading(label: string) {
+  return label.charAt(0).toUpperCase() + label.slice(1)
+}
+
+/**
+ * One headline figure as a phrase in a detail header's facts line, such as
+ * "412 scrobbles" or "Last played 2 Dec 2026", with the same links as a
+ * `Stats` figure. The trend is on the Listening tab.
+ */
+export function FactFigure({ item }: { item: StatItem }) {
+  return (
+    <Figure
+      item={item}
+      className="ds-fact-figure"
+      plain="span"
+      name={`${leading(item.label)}.`}
+    >
+      {item.labelFirst ? (
+        <>
+          {leading(item.label)} {item.value}
+        </>
+      ) : (
+        <>
+          {item.value} {item.label}
+        </>
+      )}
+    </Figure>
   )
 }
 

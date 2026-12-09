@@ -60,11 +60,18 @@
       const linkBtn = (label) => btn(label, { variant: 'link' })
 
       /* Headers */
+      const addToPlaylist = btn('Add to playlist', { icon: 'plus', size: 'md' })
       const albumHead = D.detailHead({
         item: A[0],
         kind: 'Album',
         by: 'by <a href="#">Mira Kestrel</a>',
         facts: ['2019-03-08', '11 tracks', '42:18', 'Tidewater'],
+        figures: [
+          { text: '412 scrobbles', link: true },
+          { text: 'Rate Your Music 3.71', link: true },
+          { text: 'Discogs 4.4', link: true },
+          'Last played 9 Nov 2026',
+        ],
         play: D.play('header'),
         links: D.logoLinks([
           'spotify',
@@ -73,7 +80,7 @@
           'discogs',
           'rym',
         ]),
-        actions: D.headActions(),
+        actions: D.headActions({ lead: addToPlaylist }),
       })
       const trackHead = D.detailHead({
         item: A[0],
@@ -81,14 +88,25 @@
         title: 'Harbour Lights',
         by: 'by <a href="#">Mira Kestrel</a> · on <a href="#">Harbour Lights</a>',
         facts: ['3:48', 'Track 3 of 11', '2019'],
+        figures: [
+          { text: '74 scrobbles', link: true },
+          'Last played 9 Nov 2026',
+          '1st of 11 on this album',
+        ],
         play: D.play('header'),
         links: D.logoLinks(['spotify', 'lastfm']),
-        actions: D.headActions(),
+        actions: D.headActions({ lead: addToPlaylist }),
       })
       const artistHead = D.detailHead({
         item: AR[0],
         kind: 'Artist',
         facts: ['New Zealand', '3 albums', '31 tracks'],
+        figures: [
+          { text: '902 scrobbles', link: true },
+          'Last played 12 Nov 2026',
+          '4 playlists',
+          'Added 2 Oct 2026',
+        ],
         links: D.logoLinks(['spotify', 'lastfm', 'musicbrainz', 'discogs']),
         actions: D.headActions(),
       })
@@ -99,14 +117,19 @@
         facts: ['2021', '1h 52m', 'Norway', 'Watched 2026-09-21'],
         links: D.logoLinks(['tmdb', 'imdb', 'letterboxd', 'youtube']),
         actions: D.headActions({
-          lead: btn('Watched', { icon: 'check', size: 'md', pressed: true }),
+          lead: `${addToPlaylist}${btn('Watched', { icon: 'check', size: 'md', pressed: true })}`,
         }),
       })
       const playlistHead = D.detailHead({
         item: PL[0],
         kind: 'Track playlist',
         by: 'from <a href="#">Spotify</a>',
-        facts: ['42 tracks', '2h 51m', 'Updated 2026-11-09'],
+        facts: ['42 tracks', '2h 51m'],
+        figures: [
+          { text: '1,284 scrobbles', link: true },
+          'Last played 2 Dec 2026',
+          '12,480 subscribers',
+        ],
         play: D.play('header'),
         links: D.logoLinks(['spotify']),
         actions: D.headActions(),
@@ -149,20 +172,6 @@
       /* Album */
       const trackTable = (cols, rows) =>
         `<div class="ds-table-wrap">${table(cols, rows, { row: (r) => ({ 'data-state': r.n === 2 ? 'playing' : r.n === 5 ? 'hover' : undefined }) })}</div>`
-      const albumSummary = stats([
-        ['412', 'scrobbles', { extra: D.sparkOf('album') }],
-        [
-          '3.71',
-          'Rate Your Music',
-          { href: '#', title: 'RYM rating: 3.71 out of 5. 4,218 votes.' },
-        ],
-        [
-          '4.4',
-          'Discogs',
-          { href: '#', title: 'Discogs rating: 4.4 out of 5. 312 votes.' },
-        ],
-        ['2026-11-09', 'last played'],
-      ])
       const albumTags =
         section('Album tags', pills(['Dream Pop'], sourced), {
           aside: linkBtn('Manage tags'),
@@ -177,9 +186,9 @@
         ['Catalogue no.', 'TDW-041'],
       ]
       const albumOverview =
-        section('', albumSummary, { flush: true }) +
         section('Tracks', trackTable(D.COLS.albumTracks, AT), {
           note: '11 · 42:18',
+          flush: true,
         }) +
         albumTags +
         section('Playlists', pills(['Late shift', 'Kitchen'], md), {
@@ -351,17 +360,9 @@
       /* Track, artist, film */
       const trackOverview =
         section(
-          '',
-          stats([
-            ['74', 'scrobbles'],
-            ['2026-11-09', 'last played'],
-            ['1st of 11', 'on this album'],
-          ]),
-          { flush: true },
-        ) +
-        section(
           'Listening',
           D.chartBox('track', { range: 'All', height: 132 }),
+          { flush: true },
         ) +
         section(
           'Appears in',
@@ -395,18 +396,9 @@
 
       const artistOverview =
         section(
-          '',
-          stats([
-            ['902', 'scrobbles', { extra: D.sparkOf('artist') }],
-            ['2026-11-12', 'last played'],
-            ['4', 'playlists'],
-            ['2026-10-02', 'added'],
-          ]),
-          { flush: true },
-        ) +
-        section(
           'About',
           '<p style="margin:0;color:var(--ds-ink-2)">Songwriter and producer from Dunedin. Three albums of layered guitars and tape-saturated vocals, recorded largely at home between 2016 and 2023.</p>',
+          { flush: true },
         ) +
         section(
           'Albums',
@@ -879,12 +871,13 @@
             id: 'headers',
             title: 'One header for every resource',
             body:
-              `<p>Artwork, kind, title, creator, one line of facts, service logos, actions. Only the artwork shape, the facts, the logos and the item's own actions change.</p>` +
+              `<p>Artwork beside kind, title, creator, one line of facts and figures, and service logos; one action row under both. Only the artwork shape, the facts, the figures, the logos and the item's own actions change.</p>` +
               `<div class="g-cols" style="grid-template-columns:repeat(auto-fit,minmax(440px,1fr))">${[albumHead, trackHead, artistHead, filmHead, playlistHead, channelHead, personHead].map((h) => g.spec(h)).join('')}<div>${g.label('Playlist · More, open')}${g.spec(`<div style="width:240px">${playlistMore}</div>`)}</div></div>` +
               g.rules([
                 '<b>Title 18px</b> everywhere in the drawer. Today the same slot is 18, 20, 22 or 28px depending on the resource.',
                 '<b>Creators and parents are links</b> in the byline: artist, album, director, provider.',
-                '<b>The play pair</b> sits under the artwork of anything playable, exactly as wide as the artwork. A film or channel has no pair; its own state, Watched or Subscribed, comes first in the action row. More stays at the end of the action row.',
+                '<b>One action row</b> under the artwork and text: Play and Add to queue on anything playable, then Add to playlist on a library album, track or film, then the item’s own actions, then More. A film or channel has no pair; its own state, Watched or Subscribed, follows Add to playlist. More stays at the end of the action row.',
+                '<b>Headline figures</b> follow the facts on the same line: scrobbles, ratings, last played and, for a public playlist, subscribers. The scrobbles figure opens the Listening tab; a rating opens its site. A playlist’s update date is in Sources, not the facts.',
                 '<b>Service logos</b> are on a line of their own under the facts, one link per service, and wrap when the header is narrow. The YouTube trailer link of a film comes last. <b>More</b> is always last in the action row, at the right; on a phone it is in the drawer bar.',
                 '<b>Settings are in More,</b> such as a playlist’s type: Automatic, Album playlist or Track playlist, the chosen one ticked. No setting is a control in the header.',
               ]),
@@ -964,7 +957,7 @@
             id: 'album',
             title: 'Album · Overview',
             body:
-              `<p>The overview used to be a grid of fifteen figures followed by a section for each provider's tag facet, with a source icon after every tag, and the tracks were on another tab. It now leads with four figures, then the tracks.</p>` +
+              `<p>The overview used to be a grid of fifteen figures followed by a section for each provider's tag facet, with a source icon after every tag, and the tracks were on another tab. It now leads with the tracks; its headline figures are in the header’s facts line.</p>` +
               `<div class="g-pair" data-split="narrow"><div>${g.label('Before')}${g.spec(oldOverview)}${g.rules(
                 [
                   'Every numeric field is shown, including provider statistics nobody reads here',
@@ -974,7 +967,7 @@
                 ],
               )}</div><div>${g.label('Now', 'new')}${inspectorFrame(albumInspector(0, albumOverview), 900)}</div></div>` +
               g.rules([
-                '<b>Summary:</b> scrobbles with an all-time sparkline, the headline ratings and last played. Each rating opens the page that supplied its score, in a new tab; a provider with no rating shown keeps its icon in the header. Provider statistics (votes, have, want, listeners) move to each source.',
+                '<b>Figures in the header:</b> scrobbles, the headline ratings and last played follow the facts in the header’s facts line, with no sparkline; the scrobble trend is on the Listening tab. Scrobbles opens Listening in place. Each rating opens the page that supplied its score, in a new tab; a provider with no rating shown keeps its icon in the header. Provider statistics (votes, have, want, listeners) move to each source.',
                 '<b>Tracks are a compact table</b> in the overview: number, title, duration, scrobbles. No toolbar, no Artist or Album column. An Artist column appears only on a compilation. Long albums preview at least 20 tracks, showing extra rows when the panel has room. Show all opens the remaining tracks.',
                 '<b>Each tag group is its own section</b> (Album tags, Artist tags, or Genres and Keywords on a film), set flush left like Playlists and Details. The sources icon inside each tag pill opens the stored evidence for the open item. Inherited tags identify their contributing album or artists. The tag label still filters the library.',
                 '<b>A track’s own tags come first</b> as Track tags: Sonovault’s verified genres and subgenres and the ones you added, each filtering Tracks by Track tags. Sonovault tags from a record that may be another version, and tags you removed (with Restore), are listed under the pills. Edit tags adds a tag with the tag picker, which can create one, removes one with the pill’s remove control, and offers Reset to Sonovault once you have changed something.',
@@ -1050,7 +1043,7 @@
                 820,
               )}</div>` +
               g.rules([
-                '<b>Track.</b> The overview today is five loose values. It now carries the listening chart, where the track appears, tags and four facts.',
+                '<b>Track.</b> The overview today is five loose values. Its figures are now in the header; the overview carries the listening chart, where the track appears, tags and four facts.',
                 '<b>Artist.</b> Filter albums and Filter tracks become Show in Albums and Show in Tracks on the sections they belong to, and on the filter line of the Albums and Tracks tabs.',
                 '<b>Film.</b> Ratings lead. Twenty-eight tags, each with a source button beside it, become genres plus the first six keywords and a count; the source is now an icon inside the pill. Vote counts move to the rating tooltip and to Sources. Identifying a film happens in Sources, beside the identifiers.',
               ]),
@@ -1064,7 +1057,7 @@
               g.rules([
                 '<b>Series</b> lists the type, entity type, ordering, aliases, disambiguation, snapshot date and the MusicBrainz page as key values.',
                 '<b>Related series</b> are list rows: parent series first, then child series, then other relationships with their MusicBrainz phrase. Each opens that series in the same detail.',
-                '<b>Members</b> is a secondary table of every member in series order: search over title and artist, sort by position, title or artist, and virtual paging. Position, Title, Artist and Library show by default so the table fits the drawer; Number and Type are optional through Columns, and the Type column filter takes several values. An ended relationship reads Ended in the Type column and in the title's cell details. Library links an album, track or artist to its own detail, with the link evidence in the cell details. A linked album member has Undo match.',
+                '<b>Members</b> is a secondary table of every member in series order: search over title and artist, sort by position, title or artist, and virtual paging. Position, Title, Artist and Library show by default so the table fits the drawer; Number and Type are optional through Columns, and the Type column filter takes several values. An ended relationship reads Ended in the Type column and in the title’s cell details. Library links an album, track or artist to its own detail, with the link evidence in the cell details. A linked album member has Undo match.',
                 '<b>A series without a collection</b> is addressed as <code>musicbrainz-series:&lt;MBID&gt;</code>. Opening it reads the series; nothing is saved.',
               ]),
           },

@@ -54,7 +54,7 @@ export function CreatorDetailState({
         role="status"
         aria-label={`Loading ${subject}`}
       >
-        <Skeleton width={112} height={112} />
+        <Skeleton className="dtl-loading-art" />
         <div className="dtl-loading-lines">
           {pendingLabel ? (
             <Status state="running">{pendingLabel}</Status>

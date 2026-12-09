@@ -175,9 +175,8 @@ export function PlayPair({
 }
 
 /**
- * The same pair for a detail header, under the artwork: a labelled Play that
- * takes the artwork's width and a square Queue button. More stays in the
- * header's actions.
+ * The same pair for a detail header's action row: a labelled Play and a
+ * square Queue button, followed in the row by Add to playlist and More.
  */
 export function PlayHeaderButtons({
   title,

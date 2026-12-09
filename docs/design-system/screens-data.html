@@ -32,7 +32,6 @@
         pills,
         table,
         section,
-        stats,
         icon,
         status,
         mark,
@@ -316,51 +315,40 @@
           D.coverage('Discogs', 9, 23, { tone: 'attention' }),
         { note: '23 artists · stale after 180 days', aside: coverageOf(1) },
       )
-      const playlistBody =
-        section(
-          '',
-          stats([
-            ['1,284', 'scrobbles', { extra: D.sparkOf('playlist') }],
-            ['2026-11-12', 'last played'],
-            ['31', 'library albums'],
-            ['40', 'linked tracks'],
-          ]),
-          { flush: true },
-        ) +
-        section(
-          'Contents',
-          `<div class="ds-table-wrap">${table(
-            [
-              D.checkCol((r, i) => missing[i].includes('Rate Your Music')),
-              { h: 'Title', c: (r) => D.idCell(r) },
-              { h: 'Artists', c: (r) => D.link(r.by) },
-              {
-                h: 'Missing metadata',
-                c: (r, i) =>
-                  missing[i].length
-                    ? pills(missing[i], {
-                        pill: { tone: 'attention', static: true },
-                        max: 2,
-                      })
-                    : D.EMPTY,
-              },
-            ],
-            T.slice(0, 8),
+      const playlistBody = section(
+        'Contents',
+        `<div class="ds-table-wrap">${table(
+          [
+            D.checkCol((r, i) => missing[i].includes('Rate Your Music')),
+            { h: 'Title', c: (r) => D.idCell(r) },
+            { h: 'Artists', c: (r) => D.link(r.by) },
             {
-              row: (r, i) => ({
-                'aria-selected': missing[i].includes('Rate Your Music')
-                  ? 'true'
-                  : undefined,
-              }),
+              h: 'Missing metadata',
+              c: (r, i) =>
+                missing[i].length
+                  ? pills(missing[i], {
+                      pill: { tone: 'attention', static: true },
+                      max: 2,
+                    })
+                  : D.EMPTY,
             },
-          )}</div><div class="ds-selectbar"><span><b>3 selected</b> <span class="ds-muted">Missing Rate Your Music metadata</span></span><span class="ds-actions ds-toolbar-end">${btn('Fetch from Rate Your Music', { variant: 'primary' })}${btn('', { icon: 'x', aria: 'Clear selection' })}</span></div>`,
+          ],
+          T.slice(0, 8),
           {
-            note: '42',
-            aside:
-              D.seg(['Albums', 'Tracks'], 1, { label: 'Playlist contents' }) +
-              D.seg(['All', 'Metadata gaps'], 1, { label: 'Show' }),
+            row: (r, i) => ({
+              'aria-selected': missing[i].includes('Rate Your Music')
+                ? 'true'
+                : undefined,
+            }),
           },
-        )
+        )}</div><div class="ds-selectbar"><span><b>3 selected</b> <span class="ds-muted">Missing Rate Your Music metadata</span></span><span class="ds-actions ds-toolbar-end">${btn('Fetch from Rate Your Music', { variant: 'primary' })}${btn('', { icon: 'x', aria: 'Clear selection' })}</span></div>`,
+        {
+          note: '42',
+          aside:
+            D.seg(['Albums', 'Tracks'], 1, { label: 'Playlist contents' }) +
+            D.seg(['All', 'Metadata gaps'], 1, { label: 'Show' }),
+        },
+      )
 
       const chartSpec = (set, where, o) =>
         g.spec(`${D.chartBox(set, o)}<div class="g-cap">${where}</div>`)

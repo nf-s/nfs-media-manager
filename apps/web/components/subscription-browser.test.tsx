@@ -818,7 +818,7 @@ test('mix details lead with Listened and link to library artists, the show, the 
   )
   assert.match(
     html,
-    /class="ds-detail-play"><button[^>]*aria-label="Play Example Breakfast with Guest Selector".*?aria-label="Add Example Breakfast with Guest Selector to queue"/,
+    /class="ds-detail-actions"><button[^>]*aria-label="Play Example Breakfast with Guest Selector".*?aria-label="Add Example Breakfast with Guest Selector to queue"/,
   )
   const youtubeRecording = render(
     <AppRouterContext.Provider value={router}>
@@ -832,7 +832,7 @@ test('mix details lead with Listened and link to library artists, the show, the 
   )
   assert.match(
     youtubeRecording,
-    /class="ds-detail-play"><button[^>]*aria-label="Play YouTube recording".*?aria-label="Add YouTube recording to queue"/,
+    /class="ds-detail-actions"><button[^>]*aria-label="Play YouTube recording".*?aria-label="Add YouTube recording to queue"/,
   )
   assert.match(
     youtubeRecording,
@@ -852,10 +852,7 @@ test('mix details lead with Listened and link to library artists, the show, the 
     externalRecording,
     /aria-label="Open recording \(opens in a new tab\)"/,
   )
-  assert.doesNotMatch(
-    externalRecording,
-    /ds-detail-play|aria-label="Play External recording"/,
-  )
+  assert.doesNotMatch(externalRecording, /aria-label="Play External recording"/)
   const withoutRecording = render(
     <AppRouterContext.Provider value={router}>
       <MixPlaybackProvider owner="test">
@@ -867,7 +864,7 @@ test('mix details lead with Listened and link to library artists, the show, the 
     `/mixes/${mix.id}`,
   )
   assert.doesNotMatch(withoutRecording, /Open recording/)
-  assert.doesNotMatch(withoutRecording, /ds-detail-play/)
+  assert.doesNotMatch(withoutRecording, /aria-label="Play /)
   assert.doesNotMatch(withoutRecording, /<h3>About<\/h3>/)
   assert.match(withoutRecording, /<h3>Tags<\/h3>/)
   assert.match(withoutRecording, /aria-pressed="false"[^>]*>Listened</)

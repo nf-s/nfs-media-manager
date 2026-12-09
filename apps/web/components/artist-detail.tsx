@@ -91,7 +91,7 @@ import {
 } from './detail-frame'
 import { AlbumPlay, TrackRowPlay } from './detail-play'
 import { libraryAddMenuItem, libraryItemMore } from './item-more'
-import { ScrobbleStats } from './listening-stats'
+import { type ListeningTabLink, useScrobbleFigures } from './listening-stats'
 import { EmbeddedTrackBrowser } from './track-browser'
 import { ListeningTrend } from './listening-trend'
 import { LibraryRecordChanges } from './library-changes'
@@ -243,13 +243,16 @@ function ListState({
   )
 }
 
-/** The Overview's figures; a list row holds them all. */
+/** The header's own figures; a list row holds them all. */
 function artistStats(
   artist: Pick<ArtistPlaceholder, 'playlistCount' | 'createdAt'>,
 ) {
   return [
-    { label: 'added', value: formatDate(artist.createdAt) },
-    { label: 'playlists', value: formatCount(artist.playlistCount) },
+    { label: 'added', value: formatDate(artist.createdAt), labelFirst: true },
+    {
+      label: artist.playlistCount === 1 ? 'playlist' : 'playlists',
+      value: formatCount(artist.playlistCount),
+    },
   ]
 }
 
@@ -309,17 +312,6 @@ function ArtistOverview({
   const library = hasAlbums ? 'albums' : 'tracks'
   return (
     <>
-      <Section flush>
-        <ScrobbleStats
-          kind="artist"
-          id={artist.id}
-          items={artistStats(artist)}
-          listening={{
-            href: tabHref('listening'),
-            onOpen: () => showTab('listening'),
-          }}
-        />
-      </Section>
       {profile.summary && (
         <Section title="About">
           <p className="dtl-text">{profile.summary}</p>
@@ -606,27 +598,43 @@ function tracksFact(count: number) {
 
 /**
  * The artist's header. A list row has no profile, kept names, provider
- * links or actions; those come with the API's record.
+ * links or actions; those come with the API's record, and so does the
+ * scrobbles figure's link to the Listening tab.
  */
 function ArtistDetailHeader({
   artist,
   profile,
   keptNames = [],
   outsideTrackCount = 0,
+  listening,
   links,
   actions,
 }: {
   artist: Pick<
     ArtistPlaceholder,
-    'name' | 'artworkUrl' | 'inLibrary' | 'albumCount' | 'trackCount'
+    | 'id'
+    | 'name'
+    | 'artworkUrl'
+    | 'inLibrary'
+    | 'albumCount'
+    | 'trackCount'
+    | 'playlistCount'
+    | 'createdAt'
   >
   profile?: Pick<Artist['profile'], 'artworkUrl' | 'name' | 'country' | 'type'>
   keptNames?: Artist['keptNames']
   /** Tracks credited to the artist outside the library; with the API's record. */
   outsideTrackCount?: number
+  listening?: ListeningTabLink
   links?: ReactNode
   actions?: ReactNode
 }) {
+  const figures = useScrobbleFigures(
+    'artist',
+    artist.id,
+    artistStats(artist),
+    listening,
+  )
   const artwork = safeRatingHref(
     profile?.artworkUrl ?? artist.artworkUrl ?? undefined,
   )
@@ -666,6 +674,7 @@ function ArtistDetailHeader({
           ? `Also known as ${keptNames.map(({ name }) => `“${name}”`).join(', ')}`
           : undefined,
       ]}
+      figures={figures}
       links={links}
       actions={actions}
     />
@@ -673,8 +682,8 @@ function ArtistDetailHeader({
 }
 
 /**
- * The detail before the API's record arrives: the header and the Overview
- * figures of the artist's list row, with the rest loading or failed. Nothing
+ * The detail before the API's record arrives: the header and figures of the
+ * artist's list row, with the rest loading or failed. Nothing
  * here writes: the library action, More, the tabs and the Mixes count come
  * with the record.
  */
@@ -692,13 +701,6 @@ function ArtistPlaceholderView({
     <article className="dtl-detail">
       {failed && <CreatorDetailState partial retry={retry} subject="artist" />}
       <ArtistDetailHeader artist={artist} />
-      <Section flush>
-        <ScrobbleStats
-          kind="artist"
-          id={artist.id}
-          items={artistStats(artist)}
-        />
-      </Section>
       {!failed && (
         <CreatorDetailState partial pending retry={retry} subject="artist" />
       )}
@@ -822,6 +824,10 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
         profile={artist.profile}
         keptNames={artist.keptNames}
         outsideTrackCount={artist.outsideTrackCount}
+        listening={{
+          href: tabHref('listening'),
+          onOpen: () => setTab('listening'),
+        }}
         links={
           <ArtistProfileLinks
             snapshots={artist.providers}

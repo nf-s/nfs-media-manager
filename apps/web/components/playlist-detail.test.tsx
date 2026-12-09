@@ -21,6 +21,7 @@ import { idlePlaybackState } from '@/utils/playback-engine'
 import {
   playlistEntryView,
   playlistEntryViewParam,
+  type PlaylistTab,
 } from '@/utils/playlist-links'
 import PlaylistDetailView, { playlistWindowSlots } from './playlist-detail'
 import { playlistSyncRequest } from '@/utils/playlist-sync'
@@ -690,7 +691,7 @@ test('the scrobbles figure opens the Listening tab', async () => {
   const html = drawerOf(await render('playlist=playlist-1'))
   assert.match(
     html,
-    /<a data-workspace-href="\/playlists\/playlist-1\?tab=listening" data-workspace-label="Open Listening"[^>]*href="\/playlists\/playlist-1\?tab=listening"[^>]*>[\s\S]*?class="ds-stat-label">scrobbles</,
+    /<div class="ds-detail-facts">[^]*?<a class="ds-fact-figure" data-workspace-href="\/playlists\/playlist-1\?tab=listening" data-workspace-label="Open Listening"[^>]*href="\/playlists\/playlist-1\?tab=listening"[^>]*>[^<]*<span class="ds-empty-value">–<\/span> scrobbles<\/a>/,
   )
 })
 
@@ -925,7 +926,11 @@ test('overlapping playlist pages reserve duplicate row space and keep playback o
   assert.equal(rows[3]?.item?.entry, third)
 })
 
-function renderView(client: QueryClient, id: string) {
+function renderView(
+  client: QueryClient,
+  id: string,
+  tab: PlaylistTab = 'overview',
+) {
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <ConfigContext.Provider
@@ -938,7 +943,7 @@ function renderView(client: QueryClient, id: string) {
           <SearchParamsContext.Provider value={new URLSearchParams()}>
             <PlaylistDetailView
               id={id}
-              tab="overview"
+              tab={tab}
               onTabChange={() => undefined}
             />
           </SearchParamsContext.Provider>
@@ -989,10 +994,12 @@ test('a cached list row shows at once while the playlist loads, without controls
     html,
     /href="https:\/\/open\.spotify\.com\/playlist\/1234567890ABCDEFGHIJKL"/,
   )
+  // Scrobbles does not open Listening until the tabs come with the record.
   assert.match(
     html,
-    /ds-stat-value">6<\/span><span class="ds-stat-label">linked tracks/,
+    /<div class="ds-detail-facts"><span>7 tracks<\/span><span>7 min<\/span><span class="ds-fact-figure"><span class="ds-empty-value">–<\/span> scrobbles<\/span><span class="ds-fact-figure">Last played <span class="ds-empty-value">–<\/span><\/span><\/div>/,
   )
+  assert.doesNotMatch(html, /ds-stats|linked tracks/)
   assert.match(
     html,
     /<h3>About<\/h3>[\s\S]*<p class="dtl-text">Listed description<\/p>/,
@@ -1017,11 +1024,22 @@ test("the API's record replaces the placeholder and brings the controls", () => 
   assert.doesNotMatch(html, /Listed mix|Listed description|Loading the rest/)
   assert.match(
     html,
-    /ds-stat-value">1<\/span><span class="ds-stat-label">linked tracks/,
+    /<div class="ds-detail-facts"><span>2 tracks<\/span><span>7 min<\/span><a class="ds-fact-figure"[^>]*>[^<]*<span class="ds-empty-value">–<\/span> scrobbles<\/a><span class="ds-fact-figure">Last played <span class="ds-empty-value">–<\/span><\/span><\/div>/,
   )
+  assert.doesNotMatch(html, /ds-stats|Updated 2/)
   assert.match(html, /role="tab"/)
   assert.match(html, /aria-label="More actions"/)
   assert.match(html, /aria-label="Play Synthetic mix/)
+})
+
+test('the Coverage tab starts with the library albums and linked tracks', () => {
+  const client = new QueryClient()
+  client.setQueryData(['playlist', summary.id], detail())
+  const html = renderView(client, summary.id, 'coverage')
+  assert.match(
+    html,
+    /role="tabpanel"[^>]*><section class="ds-section" data-flush=""><div class="ds-stats"><div class="ds-stat"><span class="ds-stat-value">\d+<\/span><span class="ds-stat-label">library albums<\/span><\/div><div class="ds-stat"><span class="ds-stat-value">1<\/span><span class="ds-stat-label">linked tracks<\/span><\/div><\/div><\/section>/,
+  )
 })
 
 test('a failed request keeps the row with a notice and Retry, and Retry shows the record', async (t) => {

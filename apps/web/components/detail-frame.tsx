@@ -281,6 +281,7 @@ export function ratingStat(
     title: ratingDescription(rating),
     href: rating.homepageLink ? undefined : safeRatingHref(rating.href),
     workspaceHref,
+    labelFirst: true,
   }
 }
 

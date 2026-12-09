@@ -294,16 +294,11 @@ test('artist overview displays profile evidence and independent music filters wi
     cache: [[['artist', artist.id], artist]],
   })
   assert.match(html, /Synthetic biography\./)
-  assert.deepEqual(
-    [...html.matchAll(/<span class="ds-stat-label">([^<]+)</g)].map(
-      (match) => match[1],
-    ),
-    ['scrobbles', 'last played', 'added', 'playlists'],
-  )
   assert.match(
     html,
-    /<span class="ds-stat-value">1<\/span><span class="ds-stat-label">playlists</,
+    /<div class="ds-detail-facts">[^]*?<a class="ds-fact-figure"[^>]*data-workspace-label="Open Listening"[^>]*>[^]*? scrobbles<\/a><span class="ds-fact-figure">Last played [^]*?<\/span><\/span><span class="ds-fact-figure">Added [^<]+<\/span><span class="ds-fact-figure">1 playlist<\/span><\/div>/,
   )
+  assert.doesNotMatch(html, /ds-stats/)
   assert.match(html, /1 album<\/span>.*2 tracks<\/span>/)
   const tabs = [...html.matchAll(/role="tab"[^>]*>([^<]+)</g)].map(
     (match) => match[1],

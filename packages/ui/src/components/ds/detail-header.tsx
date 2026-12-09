@@ -1,12 +1,15 @@
 import type { ReactNode } from 'react'
 import { cn } from '../../lib/utils'
+import { FactFigure, type StatItem } from './facts'
 
 /**
- * The one header for every item: artwork, kind, title, creator, one line of
- * facts, the item's service logos on a line of their own, then actions. The
- * title is 18px in the drawer and 22px on a standalone page (inside
- * `.ds-page`). `play` is the play pair, under the artwork and as wide as it;
- * an item without artwork starts its actions with it.
+ * The one header for every item: small artwork beside the kind, title,
+ * creator, one line of facts and headline figures, and the item's service
+ * logos on a line of their own; then one action row across the whole header.
+ * The row starts with the play pair (`play`), then the item's own actions
+ * (`actions`), such as Add to playlist or Watched, with More last. The
+ * artwork is 72px in the drawer, 96px on a standalone page (inside
+ * `.ds-page`) and 56px on a phone; the title is 18px, or 22px on the page.
  */
 export function DetailHeader({
   art,
@@ -14,6 +17,7 @@ export function DetailHeader({
   title,
   by,
   facts = [],
+  figures = [],
   play,
   links,
   actions,
@@ -25,6 +29,8 @@ export function DetailHeader({
   title: ReactNode
   by?: ReactNode
   facts?: readonly ReactNode[]
+  /** Headline figures, after the facts on the same line. */
+  figures?: readonly StatItem[]
   play?: ReactNode
   links?: ReactNode
   actions?: ReactNode
@@ -35,43 +41,39 @@ export function DetailHeader({
   const shown = facts.filter(
     (fact) => fact != null && fact !== false && fact !== '',
   )
+  const hasArt = art != null && art !== false
   const hasPlay = play != null && play !== false
-  const playInRow = hasPlay && !art
   const hasActions = actions != null && actions !== false
   return (
     <header
       className={cn('ds-detail-head', className)}
-      data-art={art ? undefined : 'none'}
+      data-art={hasArt ? undefined : 'none'}
     >
-      {art && hasPlay ? (
-        <div className="ds-detail-side">
-          {art}
-          <div className="ds-detail-play">{play}</div>
-        </div>
-      ) : (
-        art
-      )}
-      <div>
+      {hasArt && <div className="ds-detail-art">{art}</div>}
+      <div className="ds-detail-text">
         <div className="ds-kicker">{kind}</div>
         <Heading className="ds-detail-title">{title}</Heading>
         {by != null && by !== false && <div className="ds-detail-by">{by}</div>}
-        {shown.length > 0 && (
+        {shown.length + figures.length > 0 && (
           <div className="ds-detail-facts">
             {shown.map((fact, index) => (
               <span key={index}>{fact}</span>
+            ))}
+            {figures.map((figure) => (
+              <FactFigure key={figure.label} item={figure} />
             ))}
           </div>
         )}
         {links != null && links !== false && (
           <div className="ds-detail-links">{links}</div>
         )}
-        {(playInRow || hasActions) && (
-          <div className="ds-detail-actions">
-            {playInRow && play}
-            {actions}
-          </div>
-        )}
       </div>
+      {(hasPlay || hasActions) && (
+        <div className="ds-detail-actions">
+          {play}
+          {actions}
+        </div>
+      )}
     </header>
   )
 }

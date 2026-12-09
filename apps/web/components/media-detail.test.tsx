@@ -239,14 +239,12 @@ test('a cached album row shows at once while the album loads, without controls t
   assert.match(html, />2024-03-01</)
   assert.match(html, />9 tracks</)
   assert.match(html, />40:00</)
+  // Headline figures follow the facts in the header; the Overview has no Stats.
   assert.match(
     html,
-    /ds-stat-value">3<\/span><span class="ds-stat-label">Period scrobbles/,
+    /<div class="ds-detail-facts">.*<span class="ds-fact-figure">3 Period scrobbles<\/span><span class="ds-fact-figure">42 scrobbles<\/span><span class="ds-fact-figure">Last played [^<]+<\/span><\/div>/,
   )
-  assert.match(
-    html,
-    /ds-stat-value">42<\/span><span class="ds-stat-label">scrobbles/,
-  )
+  assert.doesNotMatch(html, /ds-stats|ds-stat-value/)
   assert.match(html, /<h3>About<\/h3>.*Listed summary\./)
   assert.match(html, /<h3>Album tags<\/h3>.*>Listed Mood</)
   assert.match(html, /<h3>Artist tags<\/h3>.*>Artist Mood</)
@@ -311,11 +309,21 @@ for (const mediaType of mediaTypes) {
     assert.match(html, /Sources for /)
     if (mediaType === 'album') {
       assert.match(html, /aria-label="Play Loaded album"/)
+      // Play, Add to queue, Add to playlist, then More last.
+      assert.match(
+        html,
+        /<div class="ds-detail-actions">.*aria-label="Play Loaded album".*aria-label="Add Loaded album to queue".*>Add to playlist<.*<span class="ds-spacer"><\/span><button[^>]*aria-label="More actions"/,
+      )
       assert.match(html, /<h3>Tracks<\/h3>/)
-      assert.match(html, /ds-stat-value">50<\/span>/)
+      assert.match(html, /class="ds-fact-figure"[^>]*>50 scrobbles<\/a>/)
+      assert.doesNotMatch(html, /ds-stats|ds-stat-value/)
     } else {
       assert.match(html, /aria-pressed="false">Watched/)
       assert.match(html, />Identify film</)
+      assert.match(
+        html,
+        /<div class="ds-detail-actions">.*>Add to playlist<.*aria-pressed="false">Watched.*>Identify film<.*<span class="ds-spacer"><\/span><button[^>]*aria-label="More actions"/,
+      )
     }
   })
 
@@ -532,7 +540,7 @@ test("an album's scrobbles figure opens its Listening tab", () => {
   client.setQueryData(['album', albumRow.id], albumRecord)
   assert.match(
     renderView(client, 'album'),
-    /<a data-workspace-href="[^"]*tab=listening[^"]*" data-workspace-label="Open Listening"[^>]*class="ds-stat"[^>]*href="[^"]*tab=listening[^"]*"[^>]*><span class="ds-stat-value">50<\/span><span class="ds-stat-label">scrobbles/,
+    /<div class="ds-detail-facts">.*<a class="ds-fact-figure" data-workspace-href="[^"]*tab=listening[^"]*" data-workspace-label="Open Listening"[^>]*href="[^"]*tab=listening[^"]*"[^>]*>50 scrobbles<\/a>/,
   )
 })
 

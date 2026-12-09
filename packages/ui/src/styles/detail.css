@@ -100,11 +100,20 @@
   flex-wrap: wrap;
 }
 
-/* Loading: a skeleton the size of the header */
+/* Loading: a skeleton the size of the header, its artwork as wide as the
+   header's (72px, 56px on a phone) */
 .dtl-loading {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: var(--ds-6);
+  gap: var(--ds-5);
+}
+/* The detail header's artwork sizes: drawer, page, phone */
+.dtl-loading-art {
+  width: calc(var(--ds-9) * 2 + var(--ds-4));
+  aspect-ratio: 1;
+}
+.ds-page .dtl-loading-art {
+  width: calc(var(--ds-9) * 3);
 }
 .dtl-loading-lines {
   display: grid;
@@ -382,8 +391,9 @@
   .dtl-page {
     padding: var(--ds-5) var(--ds-6) var(--ds-8);
   }
-  .dtl-loading {
-    grid-template-columns: minmax(0, 1fr);
+  .dtl-loading-art,
+  .ds-page .dtl-loading-art {
+    width: calc(var(--ds-9) + var(--ds-8));
   }
 }
 

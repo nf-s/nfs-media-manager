@@ -291,8 +291,9 @@ test('unmatched Last.fm tracks show recorded metadata, listening and an actionab
   )
   assert.match(
     html,
-    /<span class="ds-stat-value">3<\/span><span class="ds-stat-label">scrobbles</,
+    /<div class="ds-detail-facts">.*<span class="ds-fact-figure">3 scrobbles<\/span><span class="ds-fact-figure">Last played [^<]+<\/span><span class="ds-fact-figure">Added [^<]+<\/span><\/div>/,
   )
+  assert.doesNotMatch(html, /ds-stats|ds-stat-value/)
   assert.deepEqual(pillHref(html, 'Last.fm'), [
     { field: 'source', value: 'Last.fm' },
   ])
@@ -940,8 +941,9 @@ test('a cached list row shows at once while the track loads, without controls th
   assert.match(html, /<span>4:05<\/span><span>2024<\/span>/)
   assert.match(
     html,
-    /ds-stat-value">5<\/span><span class="ds-stat-label">scrobbles/,
+    /<div class="ds-detail-facts">.*<span class="ds-fact-figure">5 scrobbles<\/span><span class="ds-fact-figure">Last played [^<]+<\/span><span class="ds-fact-figure">Added [^<]+<\/span><\/div>/,
   )
+  assert.doesNotMatch(html, /ds-stats|ds-stat-value/)
   assert.match(html, /<h3>Track tags<\/h3>.*>Listed Tag</)
   assert.match(html, /<h3>Album tags<\/h3>.*>Album Mood</)
   assert.match(html, /<h3>Details<\/h3>.*XX0000000001/)
@@ -964,12 +966,16 @@ test("the API's record replaces the placeholder and brings the controls", () => 
   assert.doesNotMatch(html, /Listed title|Listed Tag|Loading the rest/)
   assert.match(
     html,
-    /ds-stat-value">3<\/span><span class="ds-stat-label">scrobbles/,
+    /<div class="ds-detail-facts">.*<span class="ds-fact-figure">3 scrobbles<\/span>/,
   )
+  assert.doesNotMatch(html, /ds-stats|ds-stat-value/)
   assert.match(html, /role="tab"/)
   assert.match(html, />Edit tags</)
   assert.match(html, /aria-label="Play Synthetic track"/)
-  assert.match(html, /Add to playlist/)
+  assert.match(
+    html,
+    /<div class="ds-detail-actions">.*aria-label="Play Synthetic track".*aria-label="Add Synthetic track to queue".*>Add to playlist<.*<span class="ds-spacer"><\/span><button[^>]*aria-label="More actions"/,
+  )
 })
 
 test('a failed request keeps the row with a notice and Retry, and Retry shows the record', async (t) => {

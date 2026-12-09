@@ -32,7 +32,12 @@ import {
   DetailActionsSpacer,
   DetailHeader,
 } from '@repo/ui/components/ds/detail-header'
-import { Facts, Section } from '@repo/ui/components/ds/facts'
+import {
+  Facts,
+  Section,
+  Stats,
+  type StatItem,
+} from '@repo/ui/components/ds/facts'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { Progress } from '@repo/ui/components/ds/meter'
 import { PlayHeaderButtons, PlayPair } from '@repo/ui/components/ds/play'
@@ -46,7 +51,6 @@ import {
 import { TabsContent } from '@repo/ui/components/ui/tabs'
 import {
   formatCount,
-  formatDate,
   formatDateTime,
   formatItemCount,
 } from '@repo/ui/lib/format'
@@ -114,7 +118,7 @@ import { DetailArt, DetailTabs } from './detail-frame'
 import { DetailMore, type DetailMenuItem } from './detail-more'
 import { libraryAddMenuItem } from './item-more'
 import ServiceIconLinks from './service-icon-links'
-import { ScrobbleStats } from './listening-stats'
+import { type ListeningTabLink, useScrobbleFigures } from './listening-stats'
 import { BrowseFilterMenu } from './browse-filter-menu'
 import { ListeningTrend } from './listening-trend'
 import { PlaylistCoverage } from './metadata-coverage'
@@ -1094,12 +1098,15 @@ function PlaylistSyncPanel({
 }
 
 /**
- * The playlist's art, kind, name, facts and Spotify logo. A list row holds
- * them all; the play pair and actions come with the API's record.
+ * The playlist's art, kind, name, facts, figures and Spotify logo. A list
+ * row holds them all; the play pair, actions, the public snapshot's figures
+ * and the scrobbles figure's link to Listening come with the API's record.
  */
 function PlaylistDetailHeader({
   publicSource,
   playlist,
+  figures = [],
+  listening,
   play,
   actions,
   loadedTrackCount,
@@ -1107,6 +1114,7 @@ function PlaylistDetailHeader({
   publicSource?: SoundchartsPlaylist['source']
   playlist: Pick<
     PlaylistPlaceholder,
+    | 'id'
     | 'artworkUrl'
     | 'presentation'
     | 'name'
@@ -1116,13 +1124,21 @@ function PlaylistDetailHeader({
     | 'albumCount'
     | 'trackCount'
     | 'durationSec'
-    | 'importedAt'
     | 'spotifyUrl'
   >
+  /** Figures after scrobbles and last played. */
+  figures?: readonly StatItem[]
+  listening?: ListeningTabLink
   play?: ReactNode
   actions?: ReactNode
   loadedTrackCount?: number
 }) {
+  const headerFigures = useScrobbleFigures(
+    'playlist',
+    playlist.id,
+    figures,
+    listening,
+  )
   const sourceLabel = publicSource
     ? soundchartsPlatformLabels[publicSource.platform]
     : playlistSourceLabel(playlist.source)
@@ -1168,10 +1184,8 @@ function PlaylistDetailHeader({
         playlist.durationSec > 0
           ? formatPlaylistDuration(playlist.durationSec)
           : null,
-        playlist.importedAt
-          ? `Updated ${formatDate(playlist.importedAt)}`
-          : null,
       ]}
+      figures={headerFigures}
       play={play}
       links={
         url && (
@@ -1194,7 +1208,7 @@ function PlaylistDetailHeader({
   )
 }
 
-/** The Overview's figures; a list row holds them all. */
+/** The Coverage tab's figures; a list row holds them all. */
 function playlistStats(
   playlist: Pick<PlaylistPlaceholder, 'albumCount' | 'linkedTrackCount'>,
 ) {
@@ -1213,11 +1227,13 @@ function PlaylistHeader({
   snapshot,
   playlist,
   presentation,
+  listening,
   searchTracks,
 }: {
   snapshot?: ReturnType<typeof usePublicPlaylist>
   playlist: PlaylistDetail
   presentation: BrowseView
+  listening: ListeningTabLink
   searchTracks?: () => void
 }) {
   const type = usePlaylistType(playlist)
@@ -1232,6 +1248,8 @@ function PlaylistHeader({
       <PlaylistDetailHeader
         playlist={playlist}
         publicSource={snapshot?.data?.source}
+        figures={snapshot?.figures}
+        listening={listening}
         loadedTrackCount={
           snapshot?.data?.snapshot && !snapshot.complete
             ? snapshot.items.length
@@ -1253,8 +1271,8 @@ function PlaylistHeader({
         }
         actions={
           <>
-            <DetailActionsSpacer />
             {library.error}
+            <DetailActionsSpacer />
             <DetailMore
               crumb={{ title: playlist.name }}
               feedback={library.addition?.feedback ?? type.feedback}
@@ -1276,8 +1294,8 @@ function PlaylistHeader({
 }
 
 /**
- * The detail before the API's record arrives: the header and the Overview
- * figures and description of the playlist's list row, with the entries
+ * The detail before the API's record arrives: the header, figures and
+ * description of the playlist's list row, with the entries
  * loading or failed. Nothing here writes or plays: the play pair, the
  * library action, More, the tabs and the sync state come with the record.
  */
@@ -1297,13 +1315,6 @@ function PlaylistPlaceholderView({
         <CreatorDetailState partial retry={retry} subject="playlist" />
       )}
       <PlaylistDetailHeader playlist={playlist} />
-      <Section flush>
-        <ScrobbleStats
-          kind="playlist"
-          id={playlist.id}
-          items={playlistStats(playlist)}
-        />
-      </Section>
       {playlist.description && (
         <Section title="About">
           <p className="dtl-text">{playlist.description}</p>
@@ -1436,6 +1447,10 @@ export default function PlaylistDetailView({
         key={playlist.id}
         playlist={playlist}
         presentation={presentation}
+        listening={{
+          href: detail.workspaceHref(listeningParams),
+          onOpen: () => onTabChange('listening'),
+        }}
         searchTracks={
           showSnapshot && contents === 'tracks' && !filtered
             ? () => {
@@ -1461,20 +1476,6 @@ export default function PlaylistDetailView({
       >
         <TabsContent value="overview">
           {showSnapshot && snapshot.status}
-          <Section flush>
-            <ScrobbleStats
-              kind="playlist"
-              id={playlist.id}
-              items={[
-                ...playlistStats(playlist),
-                ...(showSnapshot ? snapshot.stats : []),
-              ]}
-              listening={{
-                href: detail.workspaceHref(listeningParams),
-                onOpen: () => onTabChange('listening'),
-              }}
-            />
-          </Section>
           {(playlist.description || genres.length > 0) && (
             <Section title="About">
               {playlist.description && (
@@ -1508,6 +1509,14 @@ export default function PlaylistDetailView({
         </TabsContent>
         <TabsContent value="coverage">
           {showSnapshot && snapshot.status}
+          <Section flush>
+            <Stats
+              items={[
+                ...playlistStats(playlist),
+                ...(showSnapshot ? snapshot.coverageStats : []),
+              ]}
+            />
+          </Section>
           {showSnapshot &&
           (current?.complete === false || (!current && snapshot.loading)) ? (
             <Notice>Coverage is available after all tracks load.</Notice>

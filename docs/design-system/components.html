@@ -579,8 +579,8 @@
                       'row · filtered by Discogs',
                     ),
                     g.item(
-                      `<div class="ds-detail-head"><div class="ds-detail-side">${D.artBox(A[3])}<div class="ds-detail-play">${play('header')}</div></div></div>`,
-                      'header · under the artwork',
+                      `<div class="ds-detail-actions">${play('header')}</div>`,
+                      'header · first in the action row',
                     ),
                   ],
                   { top: true },
@@ -1886,7 +1886,7 @@
               g.spec(
                 g.flow([
                   g.item(D.sparkOf('album'), 'sparkline · all time'),
-                  g.item(D.sparkOf('artist'), 'in table cells and stat tiles'),
+                  g.item(D.sparkOf('artist'), 'in table cells'),
                   g.item(D.sparkOf('requests', '30d'), '30 days'),
                 ]),
               ) +
@@ -2027,16 +2027,7 @@
                   section(
                     'Listening',
                     D.stats([
-                      [
-                        '412',
-                        'scrobbles',
-                        {
-                          extra: D.sparkOf('album').replace(
-                            'aria-hidden="true"',
-                            'role="img" aria-label="Scrobbles since 2014-03-10"',
-                          ),
-                        },
-                      ],
+                      ['412', 'scrobbles'],
                       ['2019-04-02', 'first played'],
                       ['2026-11-09', 'last played'],
                       [
@@ -2053,9 +2044,8 @@
               g.rules([
                 '<b>Section.</b> A 12px semibold title, an optional count or note, and one action on the right, always a link button (All fields, Add to playlist, Manage tags). Sections are separated by a hairline, not boxes. On a phone the controls wrap under the title instead of widening the page. A section of one provider’s results carries that provider’s mark before the title.',
                 '<b>Facts.</b> Label above value, in a grid. Only fields a person reads; provider statistics live in Sources.',
-                '<b>Stat.</b> A large figure with its label beneath.',
-                "<b>Stat with a link.</b> A figure taken from another site, such as a rating, is one link over the figure and its label. It opens that site's page for the item in a new tab, and its hover text gives the scale and the vote count. It looks like the other stats and underlines on hover. A figure with no stored page is plain text. A figure that a tab of the same detail explains, such as Scrobbles opening Listening on an album, artist or playlist Overview, is one link over the figure and its label to that tab: a plain click switches tabs in place, and it looks like the other stats.",
-                '<b>Stat with a trend.</b> One stat in a row may carry a sparkline beside its figure: the 72 × 20px Sparkline of every UTC calendar month since the earliest scrobble of the whole library, oldest first, ending with the current month, as in the Artists list. Use it on the Scrobbles stat of an album, track, artist or playlist Overview. Its text alternative states where it starts, for example <i>Scrobbles since 2014-03-10</i>. While the series loads, if it fails, or when nothing is scrobbled, the stat shows without it. Rows without a trend look as before; on a phone, stats wrap whole and the sparkline stays beside its figure.',
+                '<b>Stat.</b> A large figure with its label beneath. Stats are for tabs such as Listening and Coverage. An Overview’s headline figures are in the detail header’s facts line, not in stats.',
+                "<b>Stat with a link.</b> A figure taken from another site, such as a rating, is one link over the figure and its label. It opens that site's page for the item in a new tab, and its hover text gives the scale and the vote count. It looks like the other stats and underlines on hover. A figure with no stored page is plain text. A figure that a tab of the same detail explains, such as the scrobbles figure in a detail header opening Listening, is one link over the figure and its label to that tab: a plain click switches tabs in place, and it looks like the other figures.",
               ]) +
               g.note(
                 'Replaces',
@@ -2304,7 +2294,12 @@
                     item: A[0],
                     kind: 'Album',
                     by: 'by <a href="#">Mira Kestrel</a>',
-                    facts: ['2019-03-08', '11 tracks', '42:18', 'Tidewater'],
+                    facts: ['8 Mar 2019', '11 tracks', '42:18', 'Tidewater'],
+                    figures: [
+                      { text: '412 scrobbles', link: true },
+                      { text: 'Rate Your Music 3.71', link: true },
+                      'Last played 2 Dec 2026',
+                    ],
                     play: play('header'),
                     links: D.logoLinks([
                       'spotify',
@@ -2313,7 +2308,12 @@
                       'discogs',
                       'rym',
                     ]),
-                    actions: D.headActions(),
+                    actions: D.headActions({
+                      lead: btn('Add to playlist', {
+                        icon: 'plus',
+                        size: 'md',
+                      }),
+                    }),
                   }),
                 ],
                 [
@@ -2322,14 +2322,18 @@
                     item: F[0],
                     kind: 'Film',
                     by: 'directed by <a href="#">Anneke Solberg</a>',
-                    facts: ['2021', '1h 52m', 'Watched 2026-09-21'],
+                    facts: ['2021', '1h 52m', 'Watched 21 Sep 2026'],
+                    figures: ['IMDb 7.4'],
                     links: D.logoLinks(['tmdb', 'imdb', 'letterboxd']),
                     actions: D.headActions({
-                      lead: btn('Watched', {
-                        icon: 'check',
-                        size: 'md',
-                        pressed: true,
-                      }),
+                      lead: `${btn('Add to playlist', { icon: 'plus', size: 'md' })}${btn(
+                        'Watched',
+                        {
+                          icon: 'check',
+                          size: 'md',
+                          pressed: true,
+                        },
+                      )}`,
                     }),
                   }),
                 ],
@@ -2345,19 +2349,28 @@
                     item: A[0],
                     kind: 'Album',
                     by: 'by <a href="#">Mira Kestrel</a>',
-                    facts: ['2019', '11 tracks', '42:18'],
+                    facts: ['8 Mar 2019', '11 tracks', '42:18'],
+                    figures: [
+                      { text: '412 scrobbles', link: true },
+                      'Last played 2 Dec 2026',
+                    ],
                     play: play('header'),
                     links: D.logoLinks(['spotify', 'lastfm', 'discogs']),
+                    actions: btn('Add to playlist', {
+                      icon: 'plus',
+                      size: 'md',
+                    }),
                   }),
                   335,
                 ),
               )}</div>` +
               g.rules([
-                '<b>Same order for every resource:</b> artwork, kind, title, creator, one line of facts, service logos, actions.',
+                '<b>One header for every kind,</b> in the library or outside it: artwork on the left, then kind, title, creator, one line of facts and figures, and the service logos beside it; one action row under both, across the whole header.',
+                '<b>Artwork</b> is 72px wide in the drawer, 96px on the standalone page and 56px on a phone. A poster is 0.82 of that width and a round image 0.79.',
                 '<b>Title is 18px</b> in the drawer and 22px on the standalone page.',
-                '<b>Play pair under the artwork,</b> exactly as wide as it, where the item can be played. Play is the labelled primary button and takes the room that Queue, a square icon button, leaves. An item without artwork starts its action row with the pair.',
+                '<b>Headline figures</b> follow the facts on the same line (<code>ds-fact-figure</code>): counts value first (“412 scrobbles”), dates and ratings label first (“Last played 2 Dec 2026”, “Rate Your Music 3.71”). A rating links to its site. The scrobbles figure is a link that opens the Listening tab in place. The header has no sparkline: the trend is on the Listening tab.',
                 '<b>Service logos</b> sit on a line of their own under the facts: one link per service, each opening the item there in a new tab.',
-                '<b>Action row:</b> the item’s own actions, such as Watched, Subscribed or Identify film, then More at the far end. A header with nothing else has just More.',
+                '<b>One action row:</b> Play (labelled, primary), Add to queue (square icon button), Add to playlist, then the item’s own actions, such as Watched, Subscribed or Identify film, then More at the far end. A kind that cannot be played keeps the row without Play and Add to queue. A header with nothing else has just More.',
                 '<b>On a phone</b> More is in the drawer bar, so a header with no other action has no action row.',
                 '<b>Settings live in More</b> as a ticked group, such as a playlist’s type, never as a control in the header.',
                 '<b>Side panels.</b> Filters and view, Add and Scrobble link use the same modal side panel as details: a panel on the right, or a sheet from the top edge on a phone, closed by its Close button, Escape or the backdrop.',

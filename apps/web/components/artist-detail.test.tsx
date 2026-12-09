@@ -140,7 +140,7 @@ test('an artist page lists the names merged into the artist among its facts', ()
   const html = render(kept.id, '', [[['artist', kept.id], kept]])
   assert.match(
     html,
-    /<div class="ds-detail-facts"><span>2 albums<\/span><span>9 tracks<\/span><span>Also known as “Lowlands”, “The Low Lands”<\/span><\/div>/,
+    /<div class="ds-detail-facts"><span>2 albums<\/span><span>9 tracks<\/span><span>Also known as “Lowlands”, “The Low Lands”<\/span><a class="ds-fact-figure"/,
   )
   const plain = render(kept.id, '', [
     [['artist', kept.id], ArtistDetailSchema.parse({ ...kept, keptNames: [] })],
@@ -165,7 +165,7 @@ test('an artist known only from outside the library counts those tracks in its h
   ])
   assert.match(
     html,
-    /<div class="ds-detail-facts"><span>Outside library<\/span><span>3 tracks<\/span><\/div>/,
+    /<div class="ds-detail-facts"><span>Outside library<\/span><span>3 tracks<\/span><a class="ds-fact-figure"/,
   )
   assert.doesNotMatch(html, /<h3[^>]*>Outside library<\/h3>/)
   assert.doesNotMatch(html, /tracks outside library|libraryScope=outside/i)
@@ -181,16 +181,24 @@ test('a library artist with outside-library tracks shows only its library counts
   assert.doesNotMatch(html, /outside library|Outside library/)
 })
 
-test('the Overview figures read scrobbles, last played, added and playlists, and scrobbles opens Listening', () => {
+test('the header figures read scrobbles, last played, added and playlists, and scrobbles opens Listening', () => {
   const html = render(kept.id, '', [[['artist', kept.id], kept]])
-  const labels = [...html.matchAll(/class="ds-stat-label">([^<]+)</g)].map(
-    ([, label]) => label,
-  )
-  assert.deepEqual(labels, ['scrobbles', 'last played', 'added', 'playlists'])
+  const facts = html.match(/<div class="ds-detail-facts">(.*?)<\/div>/)?.[1]
+  const figures = (facts ?? '')
+    .split(/(?=<(?:a|span) class="ds-fact-figure")/)
+    .slice(1)
+    .map((figure) => figure.replace(/<[^>]+>/g, ''))
+  assert.deepEqual(figures, [
+    '– scrobbles',
+    'Last played –',
+    'Added 2026-01-01',
+    '0 playlists',
+  ])
   assert.match(
     html,
-    /<a data-workspace-href="\/artists\/artist-lowlands\?tab=listening" data-workspace-label="Open Listening"[^>]*href="\/artists\/artist-lowlands\?tab=listening"[^>]*>[\s\S]*?class="ds-stat-label">scrobbles</,
+    /<div class="ds-detail-facts">[^]*?<a class="ds-fact-figure" data-workspace-href="\/artists\/artist-lowlands\?tab=listening" data-workspace-label="Open Listening"[^>]*href="\/artists\/artist-lowlands\?tab=listening"[^>]*>[^<]*<span class="ds-empty-value">–<\/span> scrobbles<\/a>/,
   )
+  assert.doesNotMatch(html, /ds-stats/)
 })
 
 test('a merged name’s page shows the artist it was merged into', () => {
@@ -309,12 +317,9 @@ test('a cached list row shows at once while the artist loads, without controls t
   assert.match(html, /<h2 class="ds-detail-title">Listed name<\/h2>/)
   assert.match(
     html,
-    /<div class="ds-detail-facts"><span>Outside library<\/span><span>4 albums<\/span><span>12 tracks<\/span><\/div>/,
+    /<div class="ds-detail-facts"><span>Outside library<\/span><span>4 albums<\/span><span>12 tracks<\/span><span class="ds-fact-figure">/,
   )
-  assert.match(
-    html,
-    /ds-stat-value">5<\/span><span class="ds-stat-label">playlists/,
-  )
+  assert.match(html, /<span class="ds-fact-figure">5 playlists<\/span><\/div>/)
   assert.match(
     html,
     /role="status" aria-label="Loading the rest of this artist"/,
@@ -335,10 +340,7 @@ test("the API's record replaces the placeholder and brings the controls", () => 
   assert.match(html, /<h2 class="ds-detail-title">The Lowlands<\/h2>/)
   assert.match(html, /<span>2 albums<\/span><span>9 tracks<\/span>/)
   assert.doesNotMatch(html, /Listed name|Outside library|Loading the rest/)
-  assert.match(
-    html,
-    /ds-stat-value">0<\/span><span class="ds-stat-label">playlists/,
-  )
+  assert.match(html, /<span class="ds-fact-figure">0 playlists<\/span><\/div>/)
   assert.match(html, /role="tab"/)
   assert.match(html, /aria-label="More actions"/)
   assert.match(html, /Merge with…/)

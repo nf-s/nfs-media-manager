@@ -421,25 +421,26 @@ export function usePublicPlaylist(id: string, enabled: boolean) {
             },
           }
         : null,
-    stats: [
-      ...(subscribers != null
+    /** Figures for the header. */
+    figures:
+      subscribers != null
         ? [{ label: 'subscribers', value: formatCount(subscribers) }]
-        : []),
-      ...(complete
-        ? [
-            {
-              label: 'in library',
-              value: formatCount(
-                items.filter((item) => item.track?.inLibrary).length,
-              ),
-            },
-            {
-              label: 'playable',
-              value: formatCount(playable.filter(Boolean).length),
-            },
-          ]
-        : []),
-    ],
+        : [],
+    /** Figures for the top of Coverage, once every track has loaded. */
+    coverageStats: complete
+      ? [
+          {
+            label: 'in library',
+            value: formatCount(
+              items.filter((item) => item.track?.inLibrary).length,
+            ),
+          },
+          {
+            label: 'playable',
+            value: formatCount(playable.filter(Boolean).length),
+          },
+        ]
+      : [],
     status:
       !enabled || failure ? null : reading ? (
         <Notice

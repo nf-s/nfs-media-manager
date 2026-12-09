@@ -99,7 +99,6 @@ import { CreatorDetailState } from './creator-detail-state'
 import { MediaCollectionMemberships } from './media-collection-memberships'
 import { CollectionLinks } from './collection-links'
 import AlbumListening from './album-listening'
-import { ListeningStats } from './listening-stats'
 import AlbumPlaylists from './album-playlists'
 import AlbumTracksTable from './album-tracks-table'
 import AlbumEditions from './album-editions'
@@ -789,6 +788,45 @@ export default function MediaDetail({
       )) ||
     releaseDay(item.releaseDate)
 
+  // An album's headline figures follow its facts in the header; a film has none.
+  const ratings =
+    item.mediaType === 'album' ? albumHeadlineRatings(providers.ratings) : []
+  const scrobbles = values.scrobbles
+  const lastListened = values.lastListenedAt
+  const figures: StatItem[] =
+    item.mediaType === 'album'
+      ? [
+          ...(browseMetric && browseMetric.field.key !== 'scrobbles'
+            ? [
+                {
+                  label: browseMetric.field.label,
+                  value: fieldValue(browseMetric.field, browseMetric.value),
+                },
+              ]
+            : []),
+          {
+            label: 'scrobbles',
+            value: typeof scrobbles === 'number' ? formatCount(scrobbles) : '0',
+            ...(record && {
+              open: {
+                href: albumTab.tabHref('listening'),
+                label: 'Open Listening',
+                onOpen: () => albumTab.setTab('listening'),
+              },
+            }),
+          },
+          ...ratings.map((rating) => ratingStat(rating, ratingHref(rating))),
+          {
+            label: 'last played',
+            value:
+              typeof lastListened === 'number'
+                ? formatDate(lastListened)
+                : EMPTY_VALUE,
+            labelFirst: true,
+          },
+        ].slice(0, 4)
+      : []
+
   const header = (
     <DetailHeader
       art={
@@ -866,6 +904,7 @@ export default function MediaDetail({
           </span>
         ) : null,
       ]}
+      figures={figures}
       play={
         album && (
           <AlbumHeaderPlay
@@ -891,7 +930,7 @@ export default function MediaDetail({
       actions={
         record && (
           <>
-            {library.error}
+            {playlistActions && addToPlaylist.action}
             {record.mediaType === 'film' && <WatchedButton item={record} />}
             {needsId && (
               <Button
@@ -902,7 +941,7 @@ export default function MediaDetail({
                 Identify film
               </Button>
             )}
-            {playlistActions && addToPlaylist.action}
+            {library.error}
             {addToPlaylist.menuPicker}
             <DetailActionsSpacer />
             <DetailMore
@@ -963,31 +1002,6 @@ export default function MediaDetail({
 
   let overview: ReactNode
   if (item.mediaType === 'album') {
-    const ratings = albumHeadlineRatings(providers.ratings)
-    const scrobbles = values.scrobbles
-    const lastListened = values.lastListenedAt
-    const stats: StatItem[] = [
-      ...(browseMetric && browseMetric.field.key !== 'scrobbles'
-        ? [
-            {
-              label: browseMetric.field.label,
-              value: fieldValue(browseMetric.field, browseMetric.value),
-            },
-          ]
-        : []),
-      {
-        label: 'scrobbles',
-        value: typeof scrobbles === 'number' ? formatCount(scrobbles) : '0',
-      },
-      ...ratings.map((rating) => ratingStat(rating, ratingHref(rating))),
-      {
-        label: 'last played',
-        value:
-          typeof lastListened === 'number'
-            ? formatDate(lastListened)
-            : EMPTY_VALUE,
-      },
-    ]
     const artistTags = musicDisplayTags(
       item.tags.map((tag) => tag.name),
       item.artistTags,
@@ -1055,20 +1069,6 @@ export default function MediaDetail({
     overview = (
       <div className="dtl-overview">
         <div className="dtl-main">
-          <Section flush>
-            <ListeningStats
-              kind="album"
-              id={item.id}
-              trendOn="scrobbles"
-              items={stats.slice(0, 4)}
-              listening={
-                record && {
-                  href: albumTab.tabHref('listening'),
-                  onOpen: () => albumTab.setTab('listening'),
-                }
-              }
-            />
-          </Section>
           {item.summary && (
             <Section title="About">
               <p className="dtl-text">{item.summary}</p>

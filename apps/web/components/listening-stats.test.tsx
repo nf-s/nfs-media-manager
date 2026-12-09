@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
+import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ListeningSeriesSchema } from '@repo/schemas/lastfm'
-import { Stats } from '@repo/ui/components/ds/facts'
-import { ListeningStats, ScrobbleStats } from './listening-stats'
+import { formatDate } from '@repo/ui/lib/format'
+import { FactFigure, Stats, type StatItem } from '@repo/ui/components/ds/facts'
+import { type ListeningTabLink, useScrobbleFigures } from './listening-stats'
 import { ConfigContext } from './providers'
 
 const network = mock.method(globalThis, 'fetch', async () => {
@@ -38,11 +40,7 @@ const items = [
   { label: 'last played', value: '2026-11-12' },
 ]
 
-const albumStats = (
-  <ListeningStats kind="album" id="album-1" trendOn="scrobbles" items={items} />
-)
-
-function render(data?: unknown, failed = false, stats = albumStats) {
+function render(data: unknown, failed: boolean, stats: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, retryOnMount: false } },
   })
@@ -86,73 +84,60 @@ test('a stats row without a trend is unchanged', () => {
   )
 })
 
-test('a stat with a trend draws a labelled sparkline beside its value', () => {
-  const html = renderToStaticMarkup(
-    <Stats
-      items={[
-        {
-          label: 'scrobbles',
-          value: '96',
-          trend: {
-            values: [0, 2, 5, 1, 0, 0, 3, 8, 4, 2, 6, 9],
-            label: 'Scrobbles since 2014-03-10',
-          },
-        },
-        { label: 'last played', value: '2026-11-12' },
-      ]}
+function Figures({
+  items,
+  listening,
+}: {
+  items: readonly StatItem[]
+  listening?: ListeningTabLink
+}) {
+  const figures = useScrobbleFigures('album', 'album-1', items, listening)
+  return (
+    <div className="ds-detail-facts">
+      {figures.map((figure) => (
+        <FactFigure key={figure.label} item={figure} />
+      ))}
+    </div>
+  )
+}
+
+test('header figures lead with the series total and last date, without a trend, and are empty before it loads', () => {
+  const figures = <Figures items={[{ label: 'playlists', value: '3' }]} />
+  assert.equal(
+    render(series, false, figures),
+    '<div class="ds-detail-facts">' +
+      '<span class="ds-fact-figure">21 scrobbles</span>' +
+      `<span class="ds-fact-figure">Last played ${formatDate('2026-11-12', 'UTC')}</span>` +
+      '<span class="ds-fact-figure">3 playlists</span>' +
+      '</div>',
+  )
+  const empty =
+    '<span class="ds-fact-figure"><span class="ds-empty-value">–</span> scrobbles</span>' +
+    '<span class="ds-fact-figure">Last played <span class="ds-empty-value">–</span></span>'
+  assert.ok(render(undefined, false, figures).includes(empty))
+  assert.ok(render(undefined, true, figures).includes(empty))
+  assert.match(
+    render({ ...series, total: 0, lastDate: null, months: [] }, false, figures),
+    /<span class="ds-fact-figure">0 scrobbles<\/span>/,
+  )
+})
+
+test('the scrobbles figure opens Listening when given', () => {
+  const opened: string[] = []
+  const html = render(
+    series,
+    false,
+    <Figures
+      items={[]}
+      listening={{
+        href: '/albums/album-1?tab=listening',
+        onOpen: () => opened.push('listening'),
+      }}
     />,
   )
   assert.match(
     html,
-    /<span class="ds-stat-value">96<svg class="ds-spark" viewBox="0 0 72 20"[^>]*role="img" aria-label="Scrobbles since 2014-03-10">/,
+    /<a class="ds-fact-figure" data-workspace-href="\/albums\/album-1\?tab=listening" data-workspace-label="Open Listening"[^>]*href="\/albums\/album-1\?tab=listening"[^>]*>21 scrobbles<\/a>/,
   )
-  assert.equal(html.match(/<svg/g)?.length, 1)
-})
-
-test('the scrobbles stat carries every month since the history began', () => {
-  const html = render(series)
-  assert.match(
-    html,
-    /<span class="ds-stat-value">21<svg class="ds-spark"[^>]*aria-label="Scrobbles since 2018-06-20">/,
-  )
-  assert.match(
-    html,
-    /<span class="ds-stat-value">2026-11-12<\/span><span class="ds-stat-label">last played/,
-  )
-})
-
-test('no chart while loading, after a failure, or with no scrobbles', () => {
-  const plain = renderToStaticMarkup(<Stats items={items} />)
-  assert.equal(render(), plain)
-  assert.equal(render(undefined, true), plain)
-  assert.equal(render({ ...series, total: 0, months: [] }), plain)
-  assert.equal(render({ ...series, historyFrom: null }), plain)
-})
-
-test('stats led by the series show its total, trend and last date, and are empty before it loads', () => {
-  const stats = (
-    <ScrobbleStats
-      kind="album"
-      id="album-1"
-      items={[{ label: 'playlists', value: '3' }]}
-    />
-  )
-  const loaded = render(series, false, stats)
-  assert.match(
-    loaded,
-    /<span class="ds-stat-value">21<svg class="ds-spark"[^>]*aria-label="Scrobbles since 2018-06-20">/,
-  )
-  assert.match(
-    loaded,
-    /<span class="ds-stat-value">2026-11-12<\/span><span class="ds-stat-label">last played<\/span><\/div><div class="ds-stat"><span class="ds-stat-value">3<\/span><span class="ds-stat-label">playlists</,
-  )
-  const empty =
-    '<div class="ds-stat"><span class="ds-stat-value"><span class="ds-empty-value">–</span></span><span class="ds-stat-label">scrobbles</span></div>' +
-    '<div class="ds-stat"><span class="ds-stat-value"><span class="ds-empty-value">–</span></span><span class="ds-stat-label">last played</span></div>'
-  assert.ok(render(undefined, false, stats).includes(empty))
-  assert.ok(render(undefined, true, stats).includes(empty))
-  assert.match(
-    render({ ...series, total: 0, lastDate: null, months: [] }, false, stats),
-    /<span class="ds-stat-value">0<\/span><span class="ds-stat-label">scrobbles/,
-  )
+  assert.doesNotMatch(html, /<svg/)
 })
