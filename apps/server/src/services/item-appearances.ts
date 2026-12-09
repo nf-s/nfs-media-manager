@@ -23,6 +23,7 @@ import {
   DirectoryRowsSchema,
   isoTimestamp,
   librarySummary,
+  loadPlaylistSummaries,
   loadPlaylistSummariesWithSnapshots,
   playlistMember,
   visiblePlaylists,
@@ -236,7 +237,8 @@ const outsideRelations = sql`
     join catalog_observation entry on entry.target_kind = 'playlist-entry'
       and entry.target_id = accepted.suggestion_key and entry.operation = 'playlist-contents'
     where entry.provider in ${publicProviders} and entry.subject_id = accepted.seed_track_id
-  ), public_entries as (
+  ), public_entries as materialized (
+    -- Resolve each entry once, then join the item's tracks by hash.
     select candidate.playlist_id,
       ${soundchartsPlaylistTrackId(sql`coalesce(accepted.target_id, entry.details->>'trackId')`)} as track_address
     from entry_candidates candidate
@@ -441,6 +443,19 @@ const notFound = {
   album: 'Album not found',
   film: 'Film not found',
 }
+/** Only an outside-library playlist is counted from its public snapshot. */
+async function loadPlaylists(rows: z.infer<typeof AppearanceRowsSchema>) {
+  const ids = (inLibrary: boolean) =>
+    rows.flatMap((row) =>
+      row.entity === 'playlist' && row.in_library === inLibrary ? [row.id] : [],
+    )
+  const [library, outside] = await Promise.all([
+    loadPlaylistSummaries(ids(true)),
+    loadPlaylistSummariesWithSnapshots(ids(false)),
+  ])
+  return [...library, ...outside]
+}
+
 const SubjectRowsSchema = z.array(z.object({ id: z.string() }))
 
 /** The item's current ID, or 404 when it is not an item of that kind. */
@@ -476,7 +491,7 @@ export async function listItemAppearances(
   const idsOf = (entity: ItemAppearance['entity']) =>
     rows.flatMap((row) => (row.entity === entity ? [row.id] : []))
   const [playlists, libraryPlaylists, collections, series] = await Promise.all([
-    loadPlaylistSummariesWithSnapshots(idsOf('playlist')),
+    loadPlaylists(rows),
     librarySummaries(idsOf('library-playlist')),
     collectionSummaries(idsOf('collection')),
     seriesSummaries(idsOf('musicbrainz-series')),
