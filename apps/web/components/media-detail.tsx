@@ -94,8 +94,6 @@ import MediaSources, { MediaEditHistory } from './media-sources'
 import { CatalogDiscoveries, useCatalogLibraryAddition } from './catalog-detail'
 import { AlbumSonovaultSource } from './sonovault-album-lookup'
 import MetadataSourceControl from './metadata-source-control'
-import { BrowseFilterChips } from './browse-controls'
-import { FilterIndicator } from './filter-affordance'
 import { CreatorLinks } from './creator-links'
 import { CreatorDetailState } from './creator-detail-state'
 import { MediaCollectionMemberships } from './media-collection-memberships'
@@ -549,7 +547,6 @@ export default function MediaDetail({
   id,
   onFilter,
   filterHref: workspaceFilterHref,
-  onFiltersChange,
   highlightField,
   browseMetric,
 }: {
@@ -557,7 +554,6 @@ export default function MediaDetail({
   id: string
   onFilter?: OnFilter
   filterHref?: BrowseFilterHref
-  onFiltersChange?: (filters: BrowseFilter[]) => void
   /** Browse sort field, pinned first among the details. */
   highlightField?: string
   /** Query-specific metric supplied by the browse result, including real zero. */
@@ -641,21 +637,6 @@ export default function MediaDetail({
       null,
       '',
       `${window.location.pathname}?${params}`,
-    )
-  }
-  function changeFilters(next: BrowseFilter[]) {
-    if (onFiltersChange) {
-      onFiltersChange(next)
-      return
-    }
-    const params = new URLSearchParams(window.location.search)
-    // An explicit empty selection prevents browse preferences restoring removed filters.
-    params.set('filters', JSON.stringify(next))
-    params.delete('page')
-    window.history.replaceState(
-      null,
-      '',
-      `${window.location.pathname}${params.size ? `?${params}` : ''}`,
     )
   }
   function ratingHref(rating: ProviderRating) {
@@ -898,8 +879,12 @@ export default function MediaDetail({
         )
       }
       links={
-        links.length > 0 && (
-          <ServiceIconLinks links={links} itemTitle={item.title} />
+        (links.length > 0 || providers.trailerUrl) && (
+          <ServiceIconLinks
+            links={links}
+            itemTitle={item.title}
+            trailerUrl={providers.trailerUrl}
+          />
         )
       }
       actions={
@@ -1075,6 +1060,12 @@ export default function MediaDetail({
               id={item.id}
               trendOn="scrobbles"
               items={stats.slice(0, 4)}
+              listening={
+                record && {
+                  href: albumTab.tabHref('listening'),
+                  onOpen: () => albumTab.setTab('listening'),
+                }
+              }
             />
           </Section>
           {item.summary && (
@@ -1259,27 +1250,6 @@ export default function MediaDetail({
     )
   }
 
-  const filterBar = selectedFilters.length > 0 && (
-    <div className="dtl-filters">
-      <Button asChild size="xs">
-        <Link href={browseDestination(selectedFilters)}>
-          <FilterIndicator />
-          Browse with{' '}
-          {formatItemCount(selectedFilters.length, {
-            one: 'filter',
-            other: 'filters',
-          })}
-        </Link>
-      </Button>
-      <BrowseFilterChips
-        filters={selectedFilters}
-        fields={fields.data ?? []}
-        filterHref={(filter) => browseDestination([filter])}
-        onChange={changeFilters}
-      />
-    </div>
-  )
-
   if (!record)
     return (
       <article className="dtl-detail">
@@ -1291,7 +1261,6 @@ export default function MediaDetail({
           />
         )}
         {header}
-        {filterBar}
         {overview}
       </article>
     )
@@ -1306,7 +1275,6 @@ export default function MediaDetail({
         />
       )}
       {header}
-      {filterBar}
       <DetailTabs
         label={record.mediaType === 'album' ? 'Album details' : 'Film details'}
         value={tab}

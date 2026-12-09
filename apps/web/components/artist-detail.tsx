@@ -11,17 +11,12 @@ import { useContext, useEffect, useState, type ReactNode } from 'react'
 import { useDetailPerformance } from '@/hooks/useDetailPerformance'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
-import {
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { z } from 'zod'
 import { Disc3, UserRound } from 'lucide-react'
 import {
   ArtistAlbumPageSchema,
   ArtistDetailSchema,
-  ArtistOutsideTrackPageSchema,
   ArtistPlaylistPageSchema,
   ArtistTrackPageSchema,
   type ArtistDetail as Artist,
@@ -73,11 +68,7 @@ import {
 import { ArtistAlbums } from './artist-albums'
 import { ArtistMergePicker } from './artist-merge-picker'
 import { artistMergeAdapter } from './artist-merge-review'
-import {
-  CatalogDiscoveries,
-  CatalogItemMore,
-  useCatalogLibraryAddition,
-} from './catalog-detail'
+import { CatalogDiscoveries, useCatalogLibraryAddition } from './catalog-detail'
 import { CreatorDetailState } from './creator-detail-state'
 import {
   InspectorEntryContext,
@@ -109,10 +100,7 @@ import MetadataSourceControl from './metadata-source-control'
 import { useMerge } from './merge-bar'
 import { useConfig } from './providers'
 import { useTableWidths } from './secondary-table'
-import {
-  TrackAlbumTableValue,
-  TrackBrowsePlaylists,
-} from './track-browse-cells'
+import { TrackAlbumTableValue } from './track-browse-cells'
 import { TrackSpotifyMatchAction } from './track-spotify-match-action'
 
 type ArtistTab =
@@ -255,131 +243,13 @@ function ListState({
   )
 }
 
-const outsideTrackColumns = [
-  { key: 'title', label: 'Title', width: 260, fill: true },
-  { key: 'album', label: 'Album', width: 200 },
-  { key: 'foundIn', label: 'Found in', width: 200 },
-]
-const outsideTrackPageSize = 10
-
-/**
- * Tracks credited to the artist that are not in the library, by title, each
- * with the playlists that listed it and Add to Library.
- */
-function ArtistOutsideTracks({
-  artistId,
-  path,
-  count,
-}: {
-  artistId: string
-  path: string
-  count: number
-}) {
-  const { apiBaseUrl } = useConfig()
-  const tracks = useInfiniteQuery({
-    queryKey: ['artist-overview', path, 'outside-tracks'],
-    initialPageParam: 1,
-    queryFn: ({ pageParam, signal }) =>
-      fetchApiData(
-        apiBaseUrl,
-        `${path}/outside-tracks?${new URLSearchParams({ page: String(pageParam), size: String(outsideTrackPageSize) })}`,
-        ArtistOutsideTrackPageSchema,
-        { signal },
-      ),
-    getNextPageParam: (last) =>
-      last.page < last.pageCount ? last.page + 1 : undefined,
-  })
-  const widths = useTableWidths('artist-outside-tracks', outsideTrackColumns)
-  const layout = widths.layout(outsideTrackColumns.map((column) => column.key))
-  const rows = tracks.data?.pages.flatMap((page) => page.items) ?? []
-  return (
-    <Section
-      title="Outside library"
-      note={formatCount(count)}
-      aside={
-        <Link href={artistBrowseHref('tracks', artistId, 'outside')}>
-          Show in Tracks
-        </Link>
-      }
-    >
-      {tracks.data ? (
-        <>
-          <Table aria-label="Tracks outside library" {...layout.table}>
-            {layout.colgroup}
-            <TableHeader>
-              <TableRow>
-                <TableHead resizer={widths.resizer('title')}>Title</TableHead>
-                <TableHead resizer={widths.resizer('album')}>Album</TableHead>
-                <TableHead resizer={widths.resizer('foundIn')}>
-                  Found in
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((track) => (
-                <TableRow key={track.id}>
-                  <TableCell>
-                    <TitleCell
-                      kind="track"
-                      id={track.id}
-                      title={track.title}
-                      play={
-                        <TrackRowPlay
-                          track={track}
-                          more={
-                            <CatalogItemMore
-                              library="tracks"
-                              kind="track"
-                              item={{
-                                ...track,
-                                inLibrary: track.inLibrary ?? false,
-                              }}
-                            />
-                          }
-                        />
-                      }
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <TrackAlbumTableValue track={track} />
-                  </TableCell>
-                  <TableCell>
-                    <TrackBrowsePlaylists playlists={track.foundIn} />
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-          {tracks.hasNextPage && (
-            <ReadButton
-              variant="link"
-              disabled={tracks.isFetchingNextPage}
-              loadingLabel="Loading more…"
-              loadedLabel="Loaded more"
-              read={() => tracks.fetchNextPage()}
-            >
-              Show more
-            </ReadButton>
-          )}
-        </>
-      ) : (
-        <ListState
-          pending={tracks.isPending}
-          label="tracks outside library"
-          retry={() => tracks.refetch()}
-        />
-      )}
-    </Section>
-  )
-}
-
 /** The Overview's figures; a list row holds them all. */
 function artistStats(
   artist: Pick<ArtistPlaceholder, 'playlistCount' | 'createdAt'>,
 ) {
   return [
-    { label: 'playlists', value: formatCount(artist.playlistCount) },
     { label: 'added', value: formatDate(artist.createdAt) },
+    { label: 'playlists', value: formatCount(artist.playlistCount) },
   ]
 }
 
@@ -444,6 +314,10 @@ function ArtistOverview({
           kind="artist"
           id={artist.id}
           items={artistStats(artist)}
+          listening={{
+            href: tabHref('listening'),
+            onOpen: () => showTab('listening'),
+          }}
         />
       </Section>
       {profile.summary && (
@@ -625,13 +499,6 @@ function ArtistOverview({
           )}
         </Section>
       )}
-      {artist.outsideTrackCount > 0 && (
-        <ArtistOutsideTracks
-          artistId={artist.id}
-          path={path}
-          count={artist.outsideTrackCount}
-        />
-      )}
       {hasMixes && (
         <Section
           title="Latest mixes"
@@ -733,14 +600,14 @@ function ArtistOverview({
   )
 }
 
-/**
- * The artist's header. A list row has no profile, kept names, provider
- * links or actions; those come with the API's record.
- */
 function tracksFact(count: number) {
   return `${formatCount(count)} ${count === 1 ? 'track' : 'tracks'}`
 }
 
+/**
+ * The artist's header. A list row has no profile, kept names, provider
+ * links or actions; those come with the API's record.
+ */
 function ArtistDetailHeader({
   artist,
   profile,
@@ -794,9 +661,6 @@ function ArtistDetailHeader({
           : [
               `${formatCount(artist.albumCount)} ${artist.albumCount === 1 ? 'album' : 'albums'}`,
               tracksFact(artist.trackCount),
-              outsideTrackCount > 0
-                ? `${tracksFact(outsideTrackCount)} outside library`
-                : undefined,
             ]),
         keptNames.length
           ? `Also known as ${keptNames.map(({ name }) => `“${name}”`).join(', ')}`

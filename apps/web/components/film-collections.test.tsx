@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
-import React from 'react'
+import React, { type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
@@ -110,6 +110,7 @@ async function render(
     totalCount?: number
   } = {},
   members?: FilmCollectionDetail | AlbumCollectionDetail,
+  workspace?: ReactNode,
 ) {
   require.extensions['.css'] = (module) => {
     module.exports = {}
@@ -174,11 +175,12 @@ async function render(
             <SearchParamsContext.Provider value={params}>
               <DetailInspectorProvider>
                 <AppNavigation />
-                {path === `/collections/${fixture.id}` ? (
-                  <CollectionPageClient collectionId={fixture.id} />
-                ) : (
-                  <CollectionsWorkspace />
-                )}
+                {workspace ??
+                  (path === `/collections/${fixture.id}` ? (
+                    <CollectionPageClient collectionId={fixture.id} />
+                  ) : (
+                    <CollectionsWorkspace />
+                  ))}
                 <AppDetailInspector />
               </DetailInspectorProvider>
             </SearchParamsContext.Provider>
@@ -490,5 +492,53 @@ test('standalone collections expose the saved destination and the scoped return 
     )
     assert.ok(html.includes(`href="/collections?mediaType=${mediaType}"`))
     assert.ok(sources.every(({ url }) => html.includes(`href="${url}"`)))
+  }
+})
+
+test("a collection over its own library's Browse offers Add as filter", async () => {
+  const { default: MediaBrowser } = await import('./media-browser')
+  const cases: {
+    browse: 'album' | 'film'
+    collection: 'album' | 'film'
+    offered: boolean
+  }[] = [
+    { browse: 'film', collection: 'film', offered: true },
+    { browse: 'album', collection: 'album', offered: true },
+    { browse: 'album', collection: 'film', offered: false },
+  ]
+  for (const { browse, collection: kind, offered } of cases) {
+    const album = kind === 'album'
+    const search = new URLSearchParams({
+      ...(album ? { mediaType: 'album' } : {}),
+      inspect: JSON.stringify([
+        {
+          kind: 'collection',
+          id: collection.id,
+          ...(album ? { mediaType: 'album' } : {}),
+        },
+      ]),
+    })
+    const html = await render(
+      search.toString(),
+      `/${browse}s`,
+      {},
+      undefined,
+      <MediaBrowser mediaType={browse} />,
+    )
+    const drawer = html.slice(
+      html.indexOf(
+        `aria-label="${album ? 'Album' : 'Film'} collection details"`,
+      ),
+    )
+    assert.match(drawer, /aria-label="Filter options"/)
+    assert.match(
+      drawer,
+      new RegExp(
+        `role="menuitem"[^>]*href="/${kind}s\\?filters=[^"]*">Show in ${album ? 'Albums' : 'Films'}</a>`,
+      ),
+    )
+    if (offered)
+      assert.match(drawer, /role="menuitem"[^>]*>Add as filter<\/button>/)
+    else assert.doesNotMatch(drawer, /Add as filter/)
   }
 })

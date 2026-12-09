@@ -23,6 +23,7 @@ import {
 } from '@/utils/playlist-links'
 import PlaylistDetailView, { playlistWindowSlots } from './playlist-detail'
 import { playlistSyncRequest } from '@/utils/playlist-sync'
+import { GAP_FILTER_PARAM, gapFilterParam } from '@/utils/coverage-entries'
 import { DETAIL_REQUEST_TIMEOUT_MS } from '@/utils/detail-request'
 import { libraryWriteState } from '@/utils/library-writes'
 import { TrackEntriesTable, trackEntryKey } from './track-entries-table'
@@ -293,8 +294,14 @@ test('the drawer lists entries in playlist order in the shared table', async () 
   )
   assert.match(
     html,
-    /href="\/tracks\?filters=[^"]*Synthetic\+mix[^"]*"[^>]*>Filter tracks</,
+    /<button[^>]*aria-label="Filter options" title="Filter options"[^>]*>/,
   )
+  assert.match(
+    html,
+    /role="menuitem"[^>]*href="\/tracks\?filters=[^"]*Synthetic\+mix[^"]*">Show in Tracks</,
+  )
+  // Outside a Browse page there is nothing behind the drawer to filter.
+  assert.doesNotMatch(html, /Add as filter|Filter tracks|Filter albums/)
   const table = html.match(
     /<table class="ds-table" aria-label="Playlist tracks" aria-rowcount="4" data-layout="fixed"[^>]*>[\s\S]*?<\/table>/,
   )?.[0]
@@ -622,12 +629,63 @@ test('the Tracks browser opens the same drawer and filters itself by the playlis
     html,
     /href="\/playlists\/playlist-1"><svg[\s\S]*?<\/svg>Open page/,
   )
-  assert.match(html, /<button[^>]*>Filter tracks<\/button>/)
+  assert.match(html, /<button[^>]*role="menuitem"[^>]*>Add as filter<\/button>/)
+  assert.match(html, /role="menuitem"[^>]*>Show in Tracks<\/a>/)
+  assert.doesNotMatch(html, /Filter tracks|Filter albums/)
   assert.deepEqual(linkTargets(html, 'Opening track').at(-1), {
     kind: 'track',
     id: 'track-1',
   })
   assert.doesNotMatch(html, /aria-label="Track details"/)
+})
+
+test('Albums Browse offers Add as filter for a playlist; Films Browse does not', async () => {
+  const { default: MediaBrowser } = await import('./media-browser')
+  const albums = drawerOf(
+    await render(
+      detailEntryParams('/albums', new URLSearchParams(), [
+        { kind: 'playlist', id: 'playlist-1' },
+      ]).toString(),
+      detail(),
+      undefined,
+      <MediaBrowser mediaType="album" />,
+      '/albums',
+    ),
+  )
+  assert.match(albums, /role="menuitem"[^>]*>Add as filter<\/button>/)
+  const films = drawerOf(
+    await render(
+      detailEntryParams('/films', new URLSearchParams(), [
+        { kind: 'playlist', id: 'playlist-1' },
+      ]).toString(),
+      detail(),
+      undefined,
+      <MediaBrowser mediaType="film" />,
+      '/films',
+    ),
+  )
+  assert.match(films, /role="menuitem"[^>]*>Show in Tracks<\/a>/)
+  assert.doesNotMatch(films, /Add as filter/)
+})
+
+test('the scrobbles figure opens the Listening tab', async () => {
+  const html = drawerOf(await render('playlist=playlist-1'))
+  assert.match(
+    html,
+    /<a data-workspace-href="\/playlists\/playlist-1\?tab=listening" data-workspace-label="Open Listening"[^>]*href="\/playlists\/playlist-1\?tab=listening"[^>]*>[\s\S]*?class="ds-stat-label">scrobbles</,
+  )
+})
+
+test('the filter menu leaves out Show in Tracks while Metadata gaps is on', async () => {
+  const html = drawerOf(
+    await render(
+      new URLSearchParams({
+        playlist: 'playlist-1',
+        [GAP_FILTER_PARAM]: gapFilterParam('playlist-1', { gap: 'missing' }),
+      }).toString(),
+    ),
+  )
+  assert.doesNotMatch(html, /Show in Tracks|aria-label="Filter options"/)
 })
 
 test('playlist data columns share sortable headers and column controls', async () => {

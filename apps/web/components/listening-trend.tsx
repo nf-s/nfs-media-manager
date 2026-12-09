@@ -7,7 +7,7 @@ import { Section, Stats } from '@repo/ui/components/ds/facts'
 import { Skeleton, State } from '@repo/ui/components/ds/feedback'
 import { EmptyValue } from '@repo/ui/components/ds/pill'
 import { TrendChart } from '@repo/ui/components/ds/trend-chart'
-import { formatCount } from '@repo/ui/lib/format'
+import { formatCount, formatDate } from '@repo/ui/lib/format'
 import { fetchApiData } from '@/utils/api'
 import {
   listeningSeriesKey,
@@ -38,9 +38,9 @@ export function useListeningSeries(
   })
 }
 
-/** A stored UTC date, shown as stored. */
+/** A stored UTC date, in the app's date format. */
 export function ListeningDate({ value }: { value: string | null }) {
-  return value ? <>{value}</> : <EmptyValue />
+  return value ? <>{formatDate(value, 'UTC')}</> : <EmptyValue />
 }
 
 /** The skeleton of a stats row and a chart. */

@@ -86,13 +86,6 @@
   overflow-wrap: anywhere;
   white-space: pre-line;
 }
-.dtl-filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ds-3) var(--ds-4);
-  font-size: var(--ds-text-sm);
-}
 .dtl-pillrow {
   display: inline-flex;
   flex-wrap: wrap;

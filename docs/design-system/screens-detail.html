@@ -97,7 +97,7 @@
         kind: 'Film',
         by: 'directed by <a href="#">Anneke Solberg</a>',
         facts: ['2021', '1h 52m', 'Norway', 'Watched 2026-09-21'],
-        links: D.logoLinks(['tmdb', 'imdb', 'letterboxd']),
+        links: D.logoLinks(['tmdb', 'imdb', 'letterboxd', 'youtube']),
         actions: D.headActions({
           lead: btn('Watched', { icon: 'check', size: 'md', pressed: true }),
         }),
@@ -115,8 +115,6 @@
          group here and not a control in the header */
       const playlistMore = D.menu(
         [
-          [null, 'Filter tracks'],
-          [null, 'Filter albums'],
           {
             group: 'Playlist type',
             choices: [
@@ -616,33 +614,55 @@
             )}</div>`,
         ),
       })
+      /* The filter button beside a playlist's or collection's list, and its
+         menu over a Browse page that can take the filter */
+      const filterOptions = btn('', {
+        icon: 'filter',
+        variant: 'ghost',
+        size: 'xs',
+        aria: 'Filter options',
+        title: 'Filter options',
+        menu: true,
+      })
+      const filterOptionsMenu = D.menu(
+        [
+          [null, 'Show in Tracks'],
+          [null, 'Add as filter'],
+        ],
+        '',
+        { label: 'Filter options' },
+      )
       const playlistTracks = D.inspector({
         crumbs: ['Playlists', PL[0].title],
         head: playlistHead,
         tabs: ['Overview', 'Listening', 'Coverage', 'Sources'],
-        body: embedded(
-          D.toolbar({
-            placeholder: 'Search tracks',
-            sort: ['Position'],
-            dir: 'up',
-            view: 2,
-            short: true,
-            count: '42 tracks',
-          }) +
-            `<div class="ds-table-wrap">${table(
-              [
-                {
-                  h: '#',
-                  w: 40,
-                  end: true,
-                  c: (r, i) => `<span class="ds-muted">${i + 1}</span>`,
-                },
-                { h: 'Title', c: (r) => D.idCell(r) },
-                { h: 'Artists', c: (r) => D.link(r.by) },
-                { h: 'Duration', end: true, w: 80, c: (r) => r.duration },
-              ],
-              D.data.TRACKS.slice(0, 8),
-            )}</div>`,
+        body: section(
+          'Tracks',
+          embedded(
+            D.toolbar({
+              placeholder: 'Search tracks',
+              sort: ['Position'],
+              dir: 'up',
+              view: 2,
+              short: true,
+              count: '42 tracks',
+            }) +
+              `<div class="ds-table-wrap">${table(
+                [
+                  {
+                    h: '#',
+                    w: 40,
+                    end: true,
+                    c: (r, i) => `<span class="ds-muted">${i + 1}</span>`,
+                  },
+                  { h: 'Title', c: (r) => D.idCell(r) },
+                  { h: 'Artists', c: (r) => D.link(r.by) },
+                  { h: 'Duration', end: true, w: 80, c: (r) => r.duration },
+                ],
+                D.data.TRACKS.slice(0, 8),
+              )}</div>`,
+          ),
+          { flush: true, aside: filterOptions },
         ),
       })
 
@@ -865,7 +885,7 @@
                 '<b>Title 18px</b> everywhere in the drawer. Today the same slot is 18, 20, 22 or 28px depending on the resource.',
                 '<b>Creators and parents are links</b> in the byline: artist, album, director, provider.',
                 '<b>The play pair</b> sits under the artwork of anything playable, exactly as wide as the artwork. A film or channel has no pair; its own state, Watched or Subscribed, comes first in the action row. More stays at the end of the action row.',
-                '<b>Service logos</b> are on a line of their own under the facts, one link per service. <b>More</b> is always last in the action row, at the right; on a phone it is in the drawer bar.',
+                '<b>Service logos</b> are on a line of their own under the facts, one link per service, and wrap when the header is narrow. The YouTube trailer link of a film comes last. <b>More</b> is always last in the action row, at the right; on a phone it is in the drawer bar.',
                 '<b>Settings are in More,</b> such as a playlist’s type: Automatic, Album playlist or Track playlist, the chosen one ticked. No setting is a control in the header.',
               ]),
           },
@@ -1054,10 +1074,12 @@
             body:
               `<p>An artist's Albums and Tracks tabs, a person's Films and a channel's or show's items are the Browse list for that item, with the Browse toolbar and the filter line under it. A playlist's tracks have the same toolbar with the count at its end.</p>` +
               `<div class="g-inspectors">${inspectorFrame(artistAlbums, 640)}${inspectorFrame(artistTracks, 640)}${inspectorFrame(playlistTracks, 640)}${inspectorFrame(libraryPlaylist, 640)}</div>` +
+              `<div>${g.label('Playlist · Filter options, open')}${g.spec(`<div style="width:200px">${filterOptionsMenu}</div>`)}</div>` +
               g.rules([
                 '<b>The same toolbar as Browse:</b> search, sort picker, direction, view switch and the Filters button, in that order. The Filters button is short: the icon and the number of filters that are on.',
                 '<b>The filter line</b> holds the active filters and Clear all, then the count and Show in Albums, Show in Tracks or the like, which opens the same result on the Browse page. The count and the link are on this line, not in the toolbar, and the line is there with no filter on.',
                 '<b>Lists with only a count,</b> such as a playlist’s tracks, keep the count at the end of the toolbar and have no filter line.',
+                '<b>A playlist’s or collection’s list</b> has the filter button beside its heading. Its menu has Show in Tracks (Albums, Films), which opens Browse with the same filter, search, order and view, and Add as filter, which adds the playlist or collection to the filters of the Browse page behind the drawer and leaves the drawer open. Add as filter is there only over a Browse page that can filter by it.',
                 '<b>A playlist made in the app</b> lists its entries in position order in one table: position, the title with Play, Add to queue and More, the creator and Added to playlist. Show in Tracks beside the entries heading opens Browse with the playlist filter. Filter tracks is in the header, Rename and Delete playlist under More, and a notice offers Remove repeats when an item is in it more than once.',
                 '<b>Grid size and columns</b> are in the Filters drawer, as on Browse pages.',
               ]),

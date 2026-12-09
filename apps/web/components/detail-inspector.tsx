@@ -94,7 +94,8 @@ const labels = {
 type InspectorOptions = {
   media?: Omit<ComponentProps<typeof MediaDetail>, 'id' | 'mediaType'>
   track?: Pick<ComponentProps<typeof TrackDetail>, 'onFilter' | 'filterHref'>
-  playlist?: Pick<ComponentProps<typeof PlaylistDetail>, 'filterTracks'>
+  playlist?: Pick<ComponentProps<typeof PlaylistDetail>, 'addFilter'>
+  collection?: Pick<ComponentProps<typeof CollectionEntries>, 'addFilter'>
   subscription?: Omit<
     ComponentProps<typeof SubscriptionItemDetails>,
     'id' | 'library'
@@ -386,6 +387,7 @@ function InspectorContent({
         <CollectionEntries
           id={target.id}
           mediaType={target.mediaType ?? 'film'}
+          {...options.collection}
         />
       ) : target.kind === 'musicbrainz-series-album' ? (
         seriesAlbum && <MusicBrainzSeriesAlbumDetail reference={seriesAlbum} />
@@ -449,7 +451,7 @@ function SpotifySearchReferenceDetail({ target }: { target: DetailEntry }) {
 export function PlaylistInspectorContent({
   publicSource,
   id,
-  filterTracks,
+  addFilter,
 }: { id: string; publicSource?: boolean } & InspectorOptions['playlist']) {
   const detail = useDetailView()
   function onTabChange(tab: PlaylistTab) {
@@ -464,7 +466,7 @@ export function PlaylistInspectorContent({
       id={id}
       tab={parsePlaylistTab(detail.params.get('tab'))}
       onTabChange={onTabChange}
-      filterTracks={filterTracks}
+      addFilter={addFilter}
     />
   )
 }

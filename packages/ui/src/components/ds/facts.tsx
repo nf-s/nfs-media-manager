@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { MouseEvent, ReactNode } from 'react'
 import { cn } from '../../lib/utils'
 import { Sparkline } from './trend-chart'
 
@@ -47,11 +47,30 @@ export type StatItem = {
   href?: string
   /** Internal destination for the workspace-tab gesture. */
   workspaceHref?: string
+  /**
+   * A place in the app the figure explains, such as the Listening tab of the
+   * same detail. A plain click calls `onOpen`; a modified click follows
+   * `href`. `label` names the destination.
+   */
+  open?: { href: string; label: string; onOpen: () => void }
+}
+
+/** A click that the browser should handle: a new tab, window or download. */
+function modifiedClick(event: MouseEvent<HTMLAnchorElement>) {
+  return (
+    event.defaultPrevented ||
+    event.button !== 0 ||
+    event.metaKey ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.shiftKey
+  )
 }
 
 /**
  * Headline figures. Four at most; one may carry a sparkline. A figure taken
- * from another site may link to its page there and looks like the others.
+ * from another site may link to its page there, and a figure may open the
+ * place in the app that explains it; both look like the others.
  */
 export function Stats({ items }: { items: readonly StatItem[] }) {
   return (
@@ -71,6 +90,27 @@ export function Stats({ items }: { items: readonly StatItem[] }) {
             <span className="ds-stat-label">{item.label}</span>
           </>
         )
+        const { open } = item
+        if (open)
+          return (
+            <a
+              key={item.label}
+              data-workspace-href={open.href}
+              data-workspace-label={open.label}
+              aria-keyshortcuts="Alt+Enter"
+              className="ds-stat"
+              data-tone={item.tone}
+              href={open.href}
+              title={item.title ? `${item.title} ${open.label}` : open.label}
+              onClick={(event) => {
+                if (modifiedClick(event)) return
+                event.preventDefault()
+                open.onOpen()
+              }}
+            >
+              {content}
+            </a>
+          )
         return item.href ? (
           <a
             key={item.label}

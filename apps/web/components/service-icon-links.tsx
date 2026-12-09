@@ -15,16 +15,19 @@ export function ServiceAnchor({
   compact = false,
   itemTitle,
   iconUrl,
+  name,
 }: {
   link: AlbumListItem['links'][number]
   compact?: boolean
   itemTitle?: string
   iconUrl?: string
+  /** What the link does, in place of opening the item on the service. */
+  name?: string
 }) {
   const logoUrl = useProviderLogoUrl()
-  const label = itemTitle
-    ? `Open on ${link.label}: ${itemTitle}`
-    : `Open ${link.label}`
+  const label =
+    name ??
+    (itemTitle ? `Open on ${link.label}: ${itemTitle}` : `Open ${link.label}`)
   return (
     <a
       href={link.url}
@@ -197,11 +200,14 @@ export default function ServiceIconLinks({
   item,
   hideSpotify = false,
   itemTitle,
+  trailerUrl,
 }: {
   links?: AlbumListItem['links']
   item?: AlbumListItem | FilmListItem
   hideSpotify?: boolean
   itemTitle?: string
+  /** A YouTube trailer, shown after the service logos. */
+  trailerUrl?: string
 }) {
   const spotify =
     item?.mediaType === 'album' ? albumSpotifyDestination(item) : undefined
@@ -214,12 +220,23 @@ export default function ServiceIconLinks({
     ],
     { hideSpotify },
   )
-  if (!unique.length) return null
+  const trailer = safeRatingHref(trailerUrl)
+  if (!unique.length && !trailer) return null
   return (
     <span className="service-links" role="group" aria-label="Service links">
       {unique.map((link) => (
         <ServiceAnchor key={link.url} link={link} itemTitle={itemTitle} />
       ))}
+      {trailer && (
+        <ServiceAnchor
+          link={{ provider: 'youtube', label: 'YouTube', url: trailer }}
+          name={
+            itemTitle
+              ? `Watch trailer on YouTube: ${itemTitle}`
+              : 'Watch trailer on YouTube'
+          }
+        />
+      )}
     </span>
   )
 }

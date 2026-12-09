@@ -6,10 +6,7 @@ import {
   PathnameContext,
   SearchParamsContext,
 } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
-import {
-  ArtistDetailSchema,
-  ArtistOutsideTrackPageSchema,
-} from '@repo/schemas/creators'
+import { ArtistDetailSchema } from '@repo/schemas/creators'
 import { SpotifyArtistAlbumListingSchema } from '@repo/schemas/spotify-artist-albums'
 import { LibraryChangeSchema } from '@repo/schemas/library-changes'
 import { libraryChangesKey } from '@/utils/library-changes'
@@ -146,99 +143,38 @@ const outsideArtist = ArtistDetailSchema.parse({
   keptNames: [],
 })
 
-/** One page of outside-library tracks, cached as the Overview reads it. */
-function outsidePage(artistId: string, totalCount: number) {
-  return [
-    ['artist-overview', `/api/v1/artists/${artistId}`, 'outside-tracks'],
-    {
-      pageParams: [1],
-      pages: [
-        ArtistOutsideTrackPageSchema.parse({
-          page: 1,
-          size: 10,
-          totalCount,
-          pageCount: Math.ceil(totalCount / 10),
-          items: [
-            {
-              inLibrary: false,
-              id: 'track-tide',
-              mediaType: 'track',
-              title: 'Tide Song',
-              artworkUrl: null,
-              releaseDate: null,
-              artists: ['Harbour Lights'],
-              albumName: 'Invented Shore',
-              album: null,
-              albumLinkStrategy: null,
-              albumTags: [],
-              playlists: [],
-              durationSec: 200,
-              dateAdded: null,
-              spotifyTrackId: null,
-              spotifyMatch: 'unmatched',
-              spotifyUrl: null,
-              isrc: null,
-              scrobbles: 0,
-              lastListenedAt: null,
-              foundIn: [{ id: 'playlist-coast', name: 'Coastal Mix' }],
-            },
-          ],
-        }),
-      ],
-    },
-  ] as const
-}
-
-test('an outside-library artist counts its outside-library tracks and lists them on the Overview', () => {
-  const [key, data] = outsidePage(outsideArtist.id, 12)
+test('an artist known only from outside the library counts those tracks in its header and lists none', () => {
   const html = render(outsideArtist.id, '', [
     [['artist', outsideArtist.id], outsideArtist],
-    [key, data],
   ])
   assert.match(
     html,
     /<div class="ds-detail-facts"><span>Outside library<\/span><span>3 tracks<\/span><\/div>/,
   )
-  assert.match(html, /<h3[^>]*>Outside library<\/h3>/)
-  assert.match(html, /aria-label="Tracks outside library"/)
-  assert.match(html, />Tide Song</)
-  assert.match(html, /Invented Shore/)
-  // The playlist that listed the track opens from its row.
-  assert.match(
-    html,
-    /title="Open Coastal Mix" class="ds-pill" href="\/playlists\/playlist-coast"/,
-  )
-  // Add to Library and Add to playlist… are in the row's More menu.
-  assert.match(
-    html,
-    /aria-label="More actions for Tide Song"[\s\S]*?>Add to Library<\/button>[\s\S]*?>Add to playlist…<\/button>/,
-  )
-  assert.doesNotMatch(html, /Add track to library/)
-  assert.match(
-    html,
-    /href="\/tracks\?creatorId=artist-harbour&amp;libraryScope=outside"/,
-  )
-  assert.match(html, /Show more/)
+  assert.doesNotMatch(html, /<h3[^>]*>Outside library<\/h3>/)
+  assert.doesNotMatch(html, /tracks outside library|libraryScope=outside/i)
 })
 
-test('a library artist keeps its library counts and adds its outside-library tracks apart', () => {
+test('a library artist with outside-library tracks shows only its library counts', () => {
   const artist = ArtistDetailSchema.parse({ ...kept, outsideTrackCount: 1 })
-  const [key, data] = outsidePage(artist.id, 1)
-  const html = render(artist.id, '', [
-    [['artist', artist.id], artist],
-    [key, data],
-  ])
+  const html = render(artist.id, '', [[['artist', artist.id], artist]])
   assert.match(
     html,
-    /<span>2 albums<\/span><span>9 tracks<\/span><span>1 track outside library<\/span>/,
+    /<div class="ds-detail-facts"><span>2 albums<\/span><span>9 tracks<\/span><span>Also known as/,
   )
-  assert.match(html, /aria-label="Tracks outside library"/)
-  assert.doesNotMatch(html, /Show more/)
+  assert.doesNotMatch(html, /outside library|Outside library/)
 })
 
-test('an artist without outside-library tracks has no such section or fact', () => {
+test('the Overview figures read scrobbles, last played, added and playlists, and scrobbles opens Listening', () => {
   const html = render(kept.id, '', [[['artist', kept.id], kept]])
-  assert.doesNotMatch(html, /outside library|Outside library/)
+  const labels = [...html.matchAll(/class="ds-stat-label">([^<]+)</g)].map(
+    ([, label]) => label,
+  )
+  assert.deepEqual(labels, ['scrobbles', 'last played', 'added', 'playlists'])
+  assert.match(
+    html,
+    /<a data-workspace-href="\/artists\/artist-lowlands\?tab=listening" data-workspace-label="Open Listening"[^>]*href="\/artists\/artist-lowlands\?tab=listening"[^>]*>[\s\S]*?class="ds-stat-label">scrobbles</,
+  )
 })
 
 test('a merged name’s page shows the artist it was merged into', () => {
@@ -367,6 +303,8 @@ test('a cached list row shows at once while the artist loads, without controls t
     html,
     /role="status" aria-label="Loading the rest of this artist"/,
   )
+  // The tabs come with the record, so scrobbles does not open Listening yet.
+  assert.doesNotMatch(html, /Open Listening/)
   assert.doesNotMatch(html, writeControls)
   assert.doesNotMatch(html, /aria-label="Loading artist"/)
   assert.equal(client.getQueryData(['artist', kept.id]), undefined)

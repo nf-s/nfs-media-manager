@@ -118,15 +118,12 @@ function failedListing(job: SoundchartsPlaylist['job']) {
 }
 
 /**
- * Only the first read can refresh a snapshot. Subsequent reads stay on its
- * saved version. Without `autoRead`, a stale snapshot is read again only on
- * request.
+ * The stored copy of a public playlist. Opening it never reads the playlist
+ * from its source: a playlist with no stored copy waits for `load`, and a
+ * stale one for `refresh`, since either can queue a long, paid read. It only
+ * follows a read that is already running.
  */
-export function usePublicPlaylist(
-  id: string,
-  enabled: boolean,
-  autoRead = true,
-) {
+export function usePublicPlaylist(id: string, enabled: boolean) {
   const detail = useDetailView()
   const client = useQueryClient()
   const { apiBaseUrl } = useConfig()
@@ -206,23 +203,19 @@ export function usePublicPlaylist(
   )?.unavailableReason
   const attempted = useRef(new Set<string>())
   const attemptKey = JSON.stringify([path, data?.selectedProvider])
+  // Joining a read already running queues nothing.
   useEffect(() => {
     if (
-      !autoRead ||
       !data?.configured ||
-      (!data.stale && !data.joinRequired) ||
+      !data.joinRequired ||
       !query.isSuccess ||
       writing ||
-      attempted.current.has(attemptKey) ||
-      failedListing(job) ||
-      (!data.joinRequired &&
-        loadingListing(job) &&
-        (data.selectedProvider || job?.status === 'running'))
+      attempted.current.has(attemptKey)
     )
       return
     attempted.current.add(attemptKey)
     mutate({ path })
-  }, [autoRead, data, query.isSuccess, writing, attemptKey, job, mutate, path])
+  }, [data, query.isSuccess, writing, attemptKey, mutate, path])
 
   const first = data?.snapshot
   const version = first?.jobId
@@ -332,6 +325,11 @@ export function usePublicPlaylist(
     attempted.current.add(attemptKey)
     mutate({ path, refresh: true })
   }
+  /** The first read of a playlist with no stored copy. */
+  const load = () => {
+    attempted.current.add(attemptKey)
+    mutate({ path })
+  }
   const canRetry = failedSwitch
     ? data?.providers?.some(
         ({ provider, unavailableReason }) =>
@@ -394,6 +392,10 @@ export function usePublicPlaylist(
     items,
     playable,
     complete,
+    load:
+      data?.configured && !chosenReason && !progress && !writing
+        ? load
+        : undefined,
     sourceControl:
       data?.providers?.length && chosen
         ? {
@@ -562,6 +564,19 @@ function CatalogSnapshotTrack({
   )
 }
 
+/**
+ * What a first read of the playlist would load and through which service,
+ * so its size and cost show before it is started.
+ */
+function notLoaded(data: SoundchartsPlaylist) {
+  const count = data.source.trackCount ?? data.placement?.reportedCount
+  const tracks =
+    count == null
+      ? ''
+      : `${formatItemCount(count, { one: 'track', other: 'tracks' })}. `
+  return `${tracks}Load tracks reads the playlist through ${providerLabel(data.selectedProvider ?? 'soundcharts')}, which can use its credits.`
+}
+
 export function PublicPlaylistTracks({
   playlist,
   name,
@@ -578,8 +593,17 @@ export function PublicPlaylistTracks({
     return playlist.loading ? (
       <Skeleton />
     ) : (
-      <State title="No stored snapshot">
-        {!data.configured && !data.providers && 'Soundcharts is unavailable.'}
+      <State
+        title="Tracks not loaded"
+        action={
+          playlist.load && <Button onClick={playlist.load}>Load tracks</Button>
+        }
+      >
+        {playlist.load
+          ? notLoaded(data)
+          : !data.configured &&
+            !data.providers &&
+            'Soundcharts is unavailable.'}
       </State>
     )
   const id = data.source.playlistId

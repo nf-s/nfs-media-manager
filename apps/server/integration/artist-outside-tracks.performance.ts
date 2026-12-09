@@ -1,5 +1,4 @@
 import { beforeAll, expect, it, vi } from 'vitest'
-import { ArtistOutsideTrackQuerySchema } from '@repo/schemas/creators'
 import { createTrackPerformanceFixture } from './fixtures/track-performance'
 
 const { pool, database, checkBudget } = createTrackPerformanceFixture()
@@ -67,34 +66,4 @@ it('reads the artist detail of a populous artist with its outside-library count'
     getArtist('artist-populous', { includeHistory: 'false' }),
   )
   expect(artist).toMatchObject({ trackCount: 3000, outsideTrackCount: 2000 })
-})
-
-it('pages the outside-library tracks of a populous artist with the playlists that listed them', async () => {
-  const { listArtistOutsideTracks } = await import('@/services/creators')
-  const query = ArtistOutsideTrackQuerySchema.parse({ size: '10' })
-  const first = await checkBudget(
-    'populous artist outside-library tracks, first page',
-    // About 7,300 blocks here.
-    9_000,
-    4,
-    () => listArtistOutsideTracks('artist-populous', query),
-  )
-  expect(first).toMatchObject({ totalCount: 2000, pageCount: 200 })
-  expect(first.items.map((track) => track.title)[0]).toBe(
-    'Populous outside 00001',
-  )
-  expect(first.items.every((track) => track.foundIn.length > 0)).toBe(true)
-  const last = await checkBudget(
-    'populous artist outside-library tracks, last page',
-    9_000,
-    4,
-    () =>
-      listArtistOutsideTracks(
-        'artist-populous',
-        ArtistOutsideTrackQuerySchema.parse({ size: '10', page: '200' }),
-      ),
-  )
-  expect(last.items.map((track) => track.title).at(-1)).toBe(
-    'Populous outside 02000',
-  )
 })

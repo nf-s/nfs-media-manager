@@ -7,7 +7,7 @@ const spotifyPlaylistId = 'A'.repeat(22)
 const playlistId = 'fixture-public-playlist'
 const playlistName = 'Fixture Electronic Playlist'
 const playlistUrl = `https://open.spotify.com/playlist/${spotifyPlaylistId}`
-const openedPlaylistUrl = `${webOrigin}/playlists/public/${playlistId}?load=manual&mediaType=track`
+const openedPlaylistUrl = `${webOrigin}/playlists/public/${playlistId}?mediaType=track`
 const searchField = 'Playlist name or Spotify URL'
 
 function ok(route: Route, data: unknown) {

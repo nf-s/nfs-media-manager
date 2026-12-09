@@ -2700,6 +2700,10 @@ a:focus-visible > .ds-logo[data-none] {
   gap: var(--ds-4);
   margin-top: var(--ds-4);
 }
+/* A narrow header wraps the logos instead of clipping them */
+.ds-detail-links .service-links {
+  flex-wrap: wrap;
+}
 
 /* 18 Shell, rail and player dock ------------------------------------------------ */
 

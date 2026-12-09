@@ -35,28 +35,42 @@ export function useScrobbleTrend(
   return useMemo(() => scrobbleTrend(data), [data])
 }
 
-/** Stats with the scrobble trend beside the stat labelled `trendOn`. */
+/** The detail's Listening tab, opened by clicking the scrobbles figure. */
+export type ListeningTabLink = { href: string; onOpen: () => void }
+
+function listeningOpen(listening: ListeningTabLink) {
+  return { ...listening, label: 'Open Listening' }
+}
+
+/**
+ * Stats with the scrobble trend beside the stat labelled `trendOn`, which
+ * opens `listening` when given.
+ */
 export function ListeningStats({
   kind,
   id,
   trendOn,
   items,
+  listening,
 }: {
   kind: ListeningSeriesKind
   id: string
   trendOn: string
   items: readonly StatItem[]
+  listening?: ListeningTabLink
 }) {
   const trend = useScrobbleTrend(kind, id)
   return (
     <Stats
-      items={
-        trend
-          ? items.map((item) =>
-              item.label === trendOn ? { ...item, trend } : item,
-            )
-          : items
-      }
+      items={items.map((item) =>
+        item.label === trendOn
+          ? {
+              ...item,
+              ...(trend && { trend }),
+              ...(listening && { open: listeningOpen(listening) }),
+            }
+          : item,
+      )}
     />
   )
 }
@@ -64,16 +78,19 @@ export function ListeningStats({
 /**
  * Stats led by scrobbles, with their trend, and last played, both read from
  * the listening series: for an artist or playlist, whose detail does not
- * carry them. The two are empty until the series has loaded.
+ * carry them. The two are empty until the series has loaded. Scrobbles opens
+ * `listening` when given.
  */
 export function ScrobbleStats({
   kind,
   id,
   items,
+  listening,
 }: {
   kind: ListeningSeriesKind
   id: string
   items: readonly StatItem[]
+  listening?: ListeningTabLink
 }) {
   const { data } = useListeningSeries(kind, id)
   const trend = useMemo(() => scrobbleTrend(data), [data])
@@ -84,6 +101,7 @@ export function ScrobbleStats({
           label: 'scrobbles',
           value: data ? formatCount(data.total) : <EmptyValue />,
           trend,
+          ...(listening && { open: listeningOpen(listening) }),
         },
         {
           label: 'last played',

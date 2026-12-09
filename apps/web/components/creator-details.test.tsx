@@ -282,7 +282,7 @@ test('artist overview displays profile evidence and independent music filters wi
     [...html.matchAll(/<span class="ds-stat-label">([^<]+)</g)].map(
       (match) => match[1],
     ),
-    ['scrobbles', 'last played', 'playlists', 'added'],
+    ['scrobbles', 'last played', 'added', 'playlists'],
   )
   assert.match(
     html,

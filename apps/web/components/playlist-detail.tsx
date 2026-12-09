@@ -3,7 +3,6 @@
 import { ResultFeedbackScope, ResultSegmented } from './result-feedback'
 
 import { ReadButton } from '@/components/read-button'
-import Link from 'next/link'
 import {
   useDeferredValue,
   useEffect,
@@ -13,6 +12,7 @@ import {
 } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListMusic } from 'lucide-react'
+import type { BrowseFilter } from '@repo/schemas/browse'
 import { CoverageEntriesSchema } from '@repo/schemas/coverage'
 import { EnrichmentResultSchema } from '@repo/schemas/job'
 import {
@@ -78,9 +78,8 @@ import { parseBrowseView, type BrowseView } from '@/utils/media-grid'
 import { providerLabel } from '@/utils/field-provenance'
 import {
   PlaylistTabSchema,
-  playlistTracksHref,
-  playlistAlbumsHref,
   playlistBrowseHref,
+  playlistFilter,
   playlistAlbumSorts,
   playlistPresentationLabels,
   playlistHref,
@@ -116,6 +115,7 @@ import { DetailMore, type DetailMenuItem } from './detail-more'
 import { libraryAddMenuItem } from './item-more'
 import ServiceIconLinks from './service-icon-links'
 import { ScrobbleStats } from './listening-stats'
+import { BrowseFilterMenu } from './browse-filter-menu'
 import { ListeningTrend } from './listening-trend'
 import { PlaylistCoverage } from './metadata-coverage'
 import { GapFilterControls, GapSelection } from './playlist-gaps'
@@ -369,6 +369,7 @@ function PlaylistEntries({
   canSwitch,
   presentation,
   onPresentationChange,
+  addFilter,
 }: {
   publicSource: boolean
   playlist: PlaylistSummary
@@ -376,6 +377,8 @@ function PlaylistEntries({
   canSwitch: boolean
   presentation: BrowseView
   onPresentationChange: (view: BrowseView) => void
+  /** Adds a filter to the Browse page behind the inspector. */
+  addFilter?: (filter: BrowseFilter) => void
 }) {
   const { apiBaseUrl } = useConfig()
   const detail = useDetailView()
@@ -574,21 +577,24 @@ function PlaylistEntries({
               filter={filter}
               onChange={setFilter}
             />
-            {/* Browse has no Metadata gaps filter, so it could not show the same rows. */}
-            {!filter && (
-              <Button variant="link" size="xs" asChild>
-                <Link
-                  href={playlistBrowseHref(contents, playlist.name, {
-                    q,
-                    sortBy,
-                    direction,
-                    view: shownView,
-                  })}
-                >
-                  {albums ? 'Show in Albums' : 'Show in Tracks'}
-                </Link>
-              </Button>
-            )}
+            <BrowseFilterMenu
+              // Browse has no Metadata gaps filter, so it could not show the same rows.
+              show={
+                filter
+                  ? undefined
+                  : {
+                      label: albums ? 'Show in Albums' : 'Show in Tracks',
+                      href: playlistBrowseHref(contents, playlist.name, {
+                        q,
+                        sortBy,
+                        direction,
+                        view: shownView,
+                      }),
+                    }
+              }
+              filter={playlistFilter(playlist.name)}
+              addFilter={addFilter}
+            />
           </>
         }
       >
@@ -1198,17 +1204,21 @@ function playlistStats(
   ]
 }
 
-/** A playlist's header: play pair, Spotify logo and More, with Playlist type in More. */
+/**
+ * A playlist's header: play pair, Spotify logo and More, with Playlist type
+ * in More. `searchTracks` adds Filter tracks, which focuses the search of a
+ * public snapshot's own track list.
+ */
 function PlaylistHeader({
   snapshot,
   playlist,
   presentation,
-  filterTracks,
+  searchTracks,
 }: {
   snapshot?: ReturnType<typeof usePublicPlaylist>
   playlist: PlaylistDetail
   presentation: BrowseView
-  filterTracks?: (playlist: PlaylistSummary) => void
+  searchTracks?: () => void
 }) {
   const type = usePlaylistType(playlist)
   const library = useCatalogLibraryAddition({
@@ -1252,23 +1262,8 @@ function PlaylistHeader({
                 ...(library.addition
                   ? [libraryAddMenuItem(library.addition)]
                   : []),
-                filterTracks
-                  ? {
-                      label: 'Filter tracks',
-                      workspaceHref: playlistTracksHref(playlist.name),
-                      onSelect: () => filterTracks(playlist),
-                    }
-                  : {
-                      label: 'Filter tracks',
-                      href: playlistTracksHref(playlist.name),
-                    },
-                ...(playlist.albumCount > 0
-                  ? [
-                      {
-                        label: 'Filter albums',
-                        href: playlistAlbumsHref(playlist.name),
-                      },
-                    ]
+                ...(searchTracks
+                  ? [{ label: 'Filter tracks', onSelect: searchTracks }]
                   : []),
                 type.menu,
               ]}
@@ -1326,14 +1321,17 @@ export default function PlaylistDetailView({
   id,
   tab,
   onTabChange,
-  filterTracks,
+  addFilter,
 }: {
   publicSource?: boolean
   id: string
   tab: PlaylistTab
   onTabChange: (tab: PlaylistTab) => void
-  /** Filters the surrounding Tracks browser; without it the button links to Tracks. */
-  filterTracks?: (playlist: PlaylistSummary) => void
+  /**
+   * Adds a filter to the Browse page behind the inspector, keeping it open;
+   * without it the filter menu offers only Show in Tracks or Albums.
+   */
+  addFilter?: (filter: BrowseFilter) => void
 }) {
   const client = useQueryClient()
   const detail = useDetailView()
@@ -1351,14 +1349,10 @@ export default function PlaylistDetailView({
   }, [focusSearch, tab])
   const summary = usePlaylistSummary(id)
   const showSnapshot = publicSource || !!summary.data?.publicSnapshot
-  // An imported public playlist keeps its source in Sources; only a playlist
-  // shown from its snapshot reads a stale one again by itself.
+  // An imported public playlist keeps its source in Sources. Neither kind
+  // reads the playlist by itself: Load tracks and Refresh do.
   const publicSync = showSnapshot || !!summary.data?.sync.publicImport
-  const snapshot = usePublicPlaylist(
-    summary.data?.id ?? id,
-    publicSync,
-    showSnapshot && detail.params.get('load') !== 'manual',
-  )
+  const snapshot = usePublicPlaylist(summary.data?.id ?? id, publicSync)
   const placeholder = useDetailPlaceholder(
     playlistPlaceholder,
     id,
@@ -1426,6 +1420,8 @@ export default function PlaylistDetailView({
     ? publicPlaylistSourceBlocks(snapshot.data)
     : undefined
   const filtered = gapFilter(detail.params.get(GAP_FILTER_PARAM), id)
+  const listeningParams = new URLSearchParams(detail.params)
+  listeningParams.set('tab', 'listening')
   return (
     <article ref={article} className="dtl-detail">
       {summary.isRefetchError && (
@@ -1440,13 +1436,13 @@ export default function PlaylistDetailView({
         key={playlist.id}
         playlist={playlist}
         presentation={presentation}
-        filterTracks={
+        searchTracks={
           showSnapshot && contents === 'tracks' && !filtered
             ? () => {
                 setFocusSearch(true)
                 onTabChange('overview')
               }
-            : filterTracks
+            : undefined
         }
       />
       <DetailTabs
@@ -1473,6 +1469,10 @@ export default function PlaylistDetailView({
                 ...playlistStats(playlist),
                 ...(showSnapshot ? snapshot.stats : []),
               ]}
+              listening={{
+                href: detail.workspaceHref(listeningParams),
+                onOpen: () => onTabChange('listening'),
+              }}
             />
           </Section>
           {(playlist.description || genres.length > 0) && (
@@ -1499,6 +1499,7 @@ export default function PlaylistDetailView({
               canSwitch={canSwitch}
               presentation={presentation}
               onPresentationChange={setPresentation}
+              addFilter={addFilter}
             />
           )}
         </TabsContent>

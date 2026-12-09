@@ -125,7 +125,7 @@ Configure Soundcharts in Providers for **Appears in**. To load a public Spotify 
 
 **Source** defaults to Groundsocial. Earlier saved sources stay in use. Choose a different service in the playlist's **Sources** tab to save that choice for this playlist. Only the selected service receives listing requests. A saved Soundcharts listing may have fewer playable tracks because playback depends on existing matches. Refresh requests another listing and may use additional credits.
 
-Use **Playlists → Find public playlists** to search by name with Groundsocial, Social Fetch or Soundcharts. Groundsocial is selected when you open the form. Each successful search page uses one credit from the selected service. You can also paste a Spotify playlist URL into the same field. After opening a result or a link, use **Sources** to refresh the tracks or import them into the library.
+Use **Playlists → Find public playlists** to search by name with Groundsocial, Social Fetch or Soundcharts. Groundsocial is selected when you open the form. Each successful search page uses one credit from the selected service. You can also paste a Spotify playlist URL into the same field. Opening a result or a link reads nothing: choose **Load tracks** to read a playlist that has no stored tracks, or use **Sources** to refresh the tracks or import them into the library.
 
 To import a public playlist you follow, open **Imports → Spotify playlists**, connect Spotify and list your playlists. Select the public playlists you want and import them. The app uses the saved Groundsocial or Social Fetch source for each public playlist, with Groundsocial as the default. Playlists you own or can edit use the existing Spotify import.
 

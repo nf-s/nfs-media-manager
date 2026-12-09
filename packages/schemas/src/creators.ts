@@ -20,7 +20,7 @@ import {
   PersonRoleSchema,
 } from './common'
 import { AlbumListItemSchema, FilmListItemSchema } from './media'
-import { TrackListItemSchema, TrackPlaylistSchema } from './tracks'
+import { TrackListItemSchema } from './tracks'
 import { BrowseValuesSchema } from './browse'
 import { MixSortSchema, SubscriptionItemPageSchema } from './subscriptions'
 import {
@@ -217,23 +217,6 @@ export const ArtistTrackQuerySchema = CreatorQuerySchema.extend({
 export type ArtistTrackQuery = z.infer<typeof ArtistTrackQuerySchema>
 export const ArtistTrackPageSchema = PaginatedDataSchema(TrackListItemSchema)
 export type ArtistTrackPage = z.infer<typeof ArtistTrackPageSchema>
-
-/** Outside-library tracks credited to an artist, by title. */
-export const ArtistOutsideTrackQuerySchema = PaginationQuerySchema
-export type ArtistOutsideTrackQuery = z.infer<
-  typeof ArtistOutsideTrackQuerySchema
->
-export const ArtistOutsideTrackSchema = TrackListItemSchema.extend({
-  /** The playlists whose stored contents listed the track, by name. */
-  foundIn: z.array(TrackPlaylistSchema),
-})
-export type ArtistOutsideTrack = z.infer<typeof ArtistOutsideTrackSchema>
-export const ArtistOutsideTrackPageSchema = PaginatedDataSchema(
-  ArtistOutsideTrackSchema,
-)
-export type ArtistOutsideTrackPage = z.infer<
-  typeof ArtistOutsideTrackPageSchema
->
 
 /** Newest first by default; `q` uses the Mixes search syntax. */
 export const ArtistMixQuerySchema = CreatorQuerySchema.extend({

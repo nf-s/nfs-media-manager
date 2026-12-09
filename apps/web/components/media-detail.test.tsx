@@ -164,6 +164,7 @@ function renderView(
   client: QueryClient,
   mediaType: MediaType,
   browseMetric?: { field: BrowseField; value: number },
+  searchParams = new URLSearchParams(),
 ) {
   const { row, collection } = fixtures[mediaType]
   return renderToStaticMarkup(
@@ -175,7 +176,7 @@ function renderView(
         }}
       >
         <PathnameContext.Provider value={`/${collection}`}>
-          <SearchParamsContext.Provider value={new URLSearchParams()}>
+          <SearchParamsContext.Provider value={searchParams}>
             <MediaDetail
               mediaType={mediaType}
               id={row.id}
@@ -439,3 +440,86 @@ for (const mediaType of mediaTypes) {
     assert.equal(network.mock.callCount(), 0)
   })
 }
+
+test('a film header shows its trailer as the last service logo', () => {
+  const client = new QueryClient()
+  seedRow(client, 'film')
+  client.setQueryData(
+    ['film', filmRow.id],
+    FilmDetailSchema.parse({
+      ...filmRow,
+      title: 'Loaded film',
+      links: [
+        {
+          provider: 'imdb',
+          label: 'IMDb',
+          url: 'https://www.imdb.com/title/tt0000001/',
+        },
+        {
+          provider: 'youtube-trailer',
+          label: 'Trailer',
+          url: 'https://www.youtube.com/watch?v=Abc_123-xyz',
+        },
+      ],
+    }),
+  )
+  const html = renderView(client, 'film')
+  const links = html.slice(html.indexOf('class="ds-detail-links"'))
+  assert.match(
+    links,
+    /^class="ds-detail-links"><span class="service-links"[^>]*><a href="https:\/\/www.imdb.com[^>]*><span[^>]*><\/span><\/a><a href="https:\/\/www.youtube.com\/watch\?v=Abc_123-xyz"[^>]*aria-label="Watch trailer on YouTube: Loaded film \(opens in a new tab\)"/,
+  )
+})
+
+test('a film with only a trailer still shows the logo row', () => {
+  const client = new QueryClient()
+  seedRow(client, 'film')
+  client.setQueryData(
+    ['film', filmRow.id],
+    FilmDetailSchema.parse({
+      ...filmRow,
+      title: 'Loaded film',
+      links: [
+        {
+          provider: 'youtube-trailer',
+          label: 'Trailer',
+          url: 'https://youtu.be/Abc_123-xyz',
+        },
+      ],
+    }),
+  )
+  assert.match(
+    renderView(client, 'film'),
+    /class="ds-detail-links">.*aria-label="Watch trailer on YouTube: Loaded film/,
+  )
+})
+
+for (const mediaType of ['album', 'film'] as const) {
+  test(`a ${mediaType} opened from filtered Browse has no summary of the filters`, () => {
+    const client = new QueryClient()
+    seedRow(client, mediaType)
+    client.setQueryData(
+      [mediaType, fixtures[mediaType].row.id],
+      fixtures[mediaType].record,
+    )
+    const html = renderView(
+      client,
+      mediaType,
+      undefined,
+      new URLSearchParams({
+        filters: JSON.stringify([{ field: 'genre', value: 'Loaded mood' }]),
+      }),
+    )
+    assert.doesNotMatch(html, /Browse with|dtl-filters/)
+  })
+}
+
+test("an album's scrobbles figure opens its Listening tab", () => {
+  const client = new QueryClient()
+  seedRow(client, 'album')
+  client.setQueryData(['album', albumRow.id], albumRecord)
+  assert.match(
+    renderView(client, 'album'),
+    /<a data-workspace-href="[^"]*tab=listening[^"]*" data-workspace-label="Open Listening"[^>]*class="ds-stat"[^>]*href="[^"]*tab=listening[^"]*"[^>]*><span class="ds-stat-value">50<\/span><span class="ds-stat-label">scrobbles/,
+  )
+})

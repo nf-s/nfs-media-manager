@@ -147,10 +147,7 @@ export default function PublicSpotifyPlaylistSearch() {
       ),
     onSuccess: ({ playlistId }) => {
       router.push(
-        scopedHref(
-          `/playlists/public/${encodeURIComponent(playlistId)}?load=manual`,
-          view,
-        ),
+        scopedHref(`/playlists/public/${encodeURIComponent(playlistId)}`, view),
       )
     },
   })

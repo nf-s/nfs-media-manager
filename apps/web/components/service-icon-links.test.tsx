@@ -287,3 +287,36 @@ test('a TIDAL link is named TIDAL and drawn with the TIDAL mark', () => {
   assert.match(html, /aria-label="Open TIDAL \(opens in a new tab\)"/)
   assert.match(html, /--ds-logo:url\(&quot;\/icons\/logos\/tidal\.svg&quot;\)/)
 })
+
+test('a trailer is its own YouTube logo after the service logos', () => {
+  const html = renderToStaticMarkup(
+    <ServiceIconLinks
+      links={[
+        {
+          provider: 'youtube',
+          label: 'YouTube',
+          url: 'https://www.youtube.com/channel/UCfixture',
+        },
+      ]}
+      itemTitle="Fixture film"
+      trailerUrl="https://www.youtube.com/watch?v=Abc_123-xyz"
+    />,
+  )
+  assert.match(
+    html,
+    /aria-label="Open on YouTube: Fixture film \(opens in a new tab\)".*href="https:\/\/www.youtube.com\/watch\?v=Abc_123-xyz"[^>]*aria-label="Watch trailer on YouTube: Fixture film \(opens in a new tab\)"/,
+  )
+  const logo = providerLogoUrl('youtube')
+  assert.ok(logo)
+  assert.equal(html.split(logo).length - 1, 2)
+  assert.equal(
+    renderToStaticMarkup(
+      <ServiceIconLinks trailerUrl="https://youtu.be/Abc_123-xyz" />,
+    ).match(/<a /g)?.length,
+    1,
+  )
+  assert.equal(
+    renderToStaticMarkup(<ServiceIconLinks trailerUrl="javascript:alert(1)" />),
+    '',
+  )
+})

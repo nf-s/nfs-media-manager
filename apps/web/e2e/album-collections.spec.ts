@@ -456,16 +456,16 @@ test('opening a saved series from the directory does not wait for its record or 
       exact: true,
     })
     await expect(first).toBeVisible()
-    await expect(
-      page.getByRole('link', { name: 'Show in Albums' }),
-    ).toHaveCount(0)
+    const filterOptions = page.getByRole('button', { name: 'Filter options' })
+    await expect(filterOptions).toHaveCount(0)
     await expect(
       page.getByText('Could not load collection sources.'),
     ).toBeVisible()
     await expect(first).toBeVisible()
     releaseRecord()
+    await filterOptions.click()
     await expect(
-      page.getByRole('link', { name: 'Show in Albums' }),
+      page.getByRole('menuitem', { name: 'Show in Albums' }),
     ).toBeVisible()
   } finally {
     releaseRecord()

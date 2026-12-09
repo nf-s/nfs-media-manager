@@ -130,7 +130,6 @@ import {
   sortedValueLabel,
   type BrowseFilterHref,
 } from '@/utils/browse-items'
-import { playlistFilter } from '@/utils/playlist-links'
 import {
   defaultListeningPeriod,
   type ListeningFilter,
@@ -805,9 +804,6 @@ function TrackBrowse({
   }
   function openDetail(id: string, trigger?: HTMLElement) {
     inspector?.open({ kind: 'track', id }, trigger)
-  }
-  function filterByPlaylist(name: string) {
-    addFilter(playlistFilter(name))
   }
   function sort(key: string) {
     setParams({
@@ -1968,9 +1964,7 @@ function TrackBrowse({
       {!embedded && (
         <DetailInspector
           track={{ onFilter: addFilter, filterHref }}
-          playlist={{
-            filterTracks: (playlist) => filterByPlaylist(playlist.name),
-          }}
+          playlist={{ addFilter: (filter) => addFilter(filter, true) }}
         />
       )}
     </ResultSection>

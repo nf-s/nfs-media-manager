@@ -2581,8 +2581,6 @@ function MediaBrowse({
               inspector?.active?.kind === mediaType ? addFilter : undefined,
             filterHref:
               inspector?.active?.kind === mediaType ? filterHref : undefined,
-            onFiltersChange:
-              inspector?.active?.kind === mediaType ? changeFilters : undefined,
             highlightField:
               inspector?.active?.kind === mediaType ? sortBy : undefined,
             browseMetric:
@@ -2592,6 +2590,18 @@ function MediaBrowse({
                 ? { field: sortField, value: selectedListeningCount }
                 : undefined,
           }}
+          // Albums Browse filters by playlist; a collection, its own library.
+          playlist={
+            mediaType === 'album'
+              ? { addFilter: (filter) => addFilter(filter, true) }
+              : undefined
+          }
+          collection={
+            inspector?.active?.kind === 'collection' &&
+            (inspector.active.mediaType ?? 'film') === mediaType
+              ? { addFilter: (filter) => addFilter(filter, true) }
+              : undefined
+          }
         />
       )}
     </ResultSection>

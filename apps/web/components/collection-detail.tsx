@@ -2,11 +2,11 @@
 
 import { ResultFeedbackScope } from './result-feedback'
 import { ReadButton } from '@/components/read-button'
-import Link from 'next/link'
 import { DetailLink } from './detail-link'
 import { useDeferredValue, useLayoutEffect, useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Library } from 'lucide-react'
+import type { BrowseFilter } from '@repo/schemas/browse'
 import {
   AlbumCollectionDetailSchema,
   AlbumCollectionQuerySchema,
@@ -81,6 +81,7 @@ import {
 import { useConfig } from './providers'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailMore } from './detail-more'
+import { BrowseFilterMenu } from './browse-filter-menu'
 import { libraryAddMenuItem } from './item-more'
 import { DetailArt, DetailTabs, useDetailTab } from './detail-frame'
 import { ProviderSources } from './provider-sources'
@@ -231,13 +232,22 @@ function memberDestination(
     : { kind, id: row.id, detailView: undefined }
 }
 
-type CollectionEntriesProps = { id: string; mediaType: MediaScope }
+type CollectionEntriesProps = {
+  id: string
+  mediaType: MediaScope
+  /** Adds a filter to the Browse page behind the inspector, keeping it open. */
+  addFilter?: (filter: BrowseFilter) => void
+}
 
 export function CollectionEntries(props: CollectionEntriesProps) {
   const seriesId =
     props.mediaType === 'album' ? parseSeriesCollectionId(props.id) : null
   return seriesId ? (
-    <SeriesEntries id={props.id} seriesId={seriesId} />
+    <SeriesEntries
+      id={props.id}
+      seriesId={seriesId}
+      addFilter={props.addFilter}
+    />
   ) : (
     <CollectionContent key={`${props.mediaType}:${props.id}`} {...props} />
   )
@@ -247,20 +257,33 @@ export function CollectionEntries(props: CollectionEntriesProps) {
  * A series addressed by its MBID opens its collection when it has one, as
  * the API resolves such an ID, and otherwise the series alone.
  */
-function SeriesEntries({ id, seriesId }: { id: string; seriesId: string }) {
+function SeriesEntries({
+  id,
+  seriesId,
+  addFilter,
+}: {
+  id: string
+  seriesId: string
+  addFilter?: (filter: BrowseFilter) => void
+}) {
   const collectionId = useSeries(seriesId).data?.collectionId
   return collectionId ? (
     <CollectionContent
       key={`album:${collectionId}`}
       id={collectionId}
       mediaType="album"
+      addFilter={addFilter}
     />
   ) : (
     <SeriesCollectionDetail key={id} id={id} seriesId={seriesId} />
   )
 }
 
-function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
+function CollectionContent({
+  id,
+  mediaType,
+  addFilter,
+}: CollectionEntriesProps) {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
   const detail = useDetailView()
@@ -747,24 +770,29 @@ function CollectionContent({ id, mediaType }: CollectionEntriesProps) {
         }
         end={
           summary && (
-            <Button variant="link" asChild>
-              <Link
-                href={collectionBrowseHref(mediaType, summary.name, {
+            <BrowseFilterMenu
+              show={{
+                label: missingSpotify
+                  ? 'Show collection in Albums'
+                  : album
+                    ? 'Show in Albums'
+                    : 'Show in Films',
+                href: collectionBrowseHref(mediaType, summary.name, {
                   ...catalogParams,
                   q,
                   watchedStates,
                   sortBy,
                   direction,
                   view: presentation,
-                })}
-              >
-                {missingSpotify
-                  ? 'Show collection in Albums'
-                  : album
-                    ? 'Show in Albums'
-                    : 'Show in Films'}
-              </Link>
-            </Button>
+                }),
+              }}
+              filter={{
+                field: 'collection',
+                value: summary.name,
+                mode: 'required',
+              }}
+              addFilter={addFilter}
+            />
           )
         }
         compact

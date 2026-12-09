@@ -622,7 +622,7 @@ test('keeps the last complete snapshot visible across a failed refresh and retri
       const { searchParams } = new URL(route.request().url())
       expect(searchParams.get('seedTrackId')).toBe(seedId)
       if (route.request().method() === 'POST') {
-        updates.push(searchParams.get('refresh') ?? 'automatic')
+        updates.push(searchParams.get('refresh') ?? 'open')
         if (status === 'stale') {
           await heldFailure
           status = 'failed'
@@ -634,6 +634,8 @@ test('keeps the last complete snapshot visible across a failed refresh and retri
       const result = SoundchartsPlaylistSchema.parse({
         configured: true,
         stale: status !== 'succeeded',
+        selectedProvider: 'soundcharts',
+        providers: [{ provider: 'soundcharts', unavailableReason: null }],
         job:
           status === 'stale'
             ? null
@@ -658,35 +660,42 @@ test('keeps the last complete snapshot visible across a failed refresh and retri
   await page.goto(`/playlists/public/${playlistId}?seedTrackId=${seedId}`)
   const table = page.getByRole('table', { name: 'Tracks', exact: true })
   const sources = page.getByRole('tab', { name: 'Sources' })
-  const failure = page.getByText('Could not refresh playlist snapshot.', {
+  const failure = page.getByText('Could not load tracks from Soundcharts.', {
     exact: false,
   })
-  try {
-    await expect(table).toBeVisible()
-    await expect(
-      page.getByText('Checking Soundcharts for playlist snapshot…'),
-    ).toBeVisible()
-  } finally {
-    releaseFailure()
-  }
+  // Opening a playlist with a stale stored copy reads nothing.
+  await expect(table).toBeVisible()
+  await expect(table.getByText('Fixture Unresolved Recording')).toBeVisible()
   await expect(
     page.getByText('Checking Soundcharts for playlist snapshot…'),
   ).toHaveCount(0)
+  expect(updates).toEqual([])
+  expect(reads).toBe(1)
+  try {
+    await sources.click()
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+    await expect.poll(() => updates).toEqual(['true'])
+    // The last complete snapshot stays visible while the refresh runs.
+    await page.getByRole('tab', { name: 'Overview' }).click()
+    await expect(table.getByText('Fixture Unresolved Recording')).toBeVisible()
+  } finally {
+    releaseFailure()
+  }
   // The failure and its Retry are with the source, under Sources.
   await expect(failure).toHaveCount(0)
   await expect(table.getByText('Fixture Unresolved Recording')).toBeVisible()
   await sources.click()
   await expect(failure).toBeVisible()
-  expect(updates).toEqual(['automatic'])
+  expect(updates).toEqual(['true'])
   expect(reads).toBe(1)
 
   await page.reload()
   await sources.click()
   await expect(failure).toBeVisible()
-  expect(updates).toEqual(['automatic'])
+  expect(updates).toEqual(['true'])
   await page.getByRole('button', { name: 'Retry', exact: true }).click()
   await expect(page.getByText(/Updated 2026-11-29/)).toBeVisible()
-  expect(updates).toEqual(['automatic', 'true'])
+  expect(updates).toEqual(['true', 'true'])
   expect(reads).toBe(2)
 })
 

@@ -5,10 +5,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
-import {
-  ArtistOutsideTrackQuerySchema,
-  ArtistTrackQuerySchema,
-} from '@repo/schemas/creators'
+import { ArtistTrackQuerySchema } from '@repo/schemas/creators'
 import { TrackQuerySchema } from '@repo/schemas/tracks'
 import { env } from '@/env'
 import type { SpotifyListingEntry } from '@/plugins/builtin/public-spotify'
@@ -24,11 +21,7 @@ import { observeSoundchartsPlaylists } from '@/services/soundcharts-playlists'
 import { mergeArtists } from '@/services/artist-merges'
 import { queryBrowseIds } from '@/services/browse'
 import { promoteCatalogMedia } from '@/services/catalog-discoveries'
-import {
-  getArtist,
-  listArtistOutsideTracks,
-  listArtistTracks,
-} from '@/services/creators'
+import { getArtist, listArtistTracks } from '@/services/creators'
 
 const database = `artist_outside_${randomUUID().replaceAll('-', '')}`
 const connection = {
@@ -186,6 +179,16 @@ function entry(
   }
 }
 
+/** The listing track titled `title`. */
+async function listedTrack(title: string) {
+  const [row] = await fixture
+    .select({ id: schema.mediaItem.id })
+    .from(schema.mediaItem)
+    .where(eq(schema.mediaItem.title, title))
+  if (!row) throw new Error(`No track ${title}`)
+  return row.id
+}
+
 /** The artist credited on the listing track titled `title`. */
 async function creditedArtist(title: string) {
   const [row] = await fixture
@@ -217,12 +220,6 @@ it('reproduces: an outside-library artist from a public playlist reads as empty'
   expect(tracks.totalCount).toBe(0)
 })
 
-const firstPage = ArtistOutsideTrackQuerySchema.parse({})
-
-async function outside(artistId: string, query = firstPage) {
-  return listArtistOutsideTracks(artistId, query)
-}
-
 /** A library artist with one library track of its own. */
 async function libraryArtist(name: string) {
   const artistId = `artist_${randomUUID()}`
@@ -252,11 +249,10 @@ async function owner() {
   return id
 }
 
-it('lists the tracks of an outside-library artist on one album with the playlist that listed them', async () => {
+it('counts the tracks of an outside-library artist on one album', async () => {
   const name = unique('Album Band')
   const albumId = nativeId()
-  const playlistName = unique('Listed playlist')
-  const playlistId = await listPublicPlaylist(playlistName, [
+  await listPublicPlaylist(unique('Listed playlist'), [
     entry('Song B', [name], 'Shared album', albumId),
     entry('Song A', [name], 'Shared album', albumId),
     entry('Song C', [name], 'Shared album', albumId),
@@ -268,24 +264,6 @@ it('lists the tracks of an outside-library artist on one album with the playlist
     trackCount: 0,
     outsideTrackCount: 3,
   })
-  const listed = await outside(artistId)
-  expect(listed).toMatchObject({ totalCount: 3, pageCount: 1 })
-  expect(listed.items.map((track) => track.title)).toEqual([
-    'Song A',
-    'Song B',
-    'Song C',
-  ])
-  for (const track of listed.items) {
-    expect(track.inLibrary).toBe(false)
-    expect(track.albumName).toBe('Shared album')
-    expect(track.foundIn).toEqual([{ id: playlistId, name: playlistName }])
-  }
-  const paged = await outside(
-    artistId,
-    ArtistOutsideTrackQuerySchema.parse({ page: '2', size: '2' }),
-  )
-  expect(paged).toMatchObject({ totalCount: 3, pageCount: 2, page: 2 })
-  expect(paged.items.map((track) => track.title)).toEqual(['Song C'])
   // Tracks Browse lists the same tracks at the Outside library scope.
   const browse = await queryBrowseIds(
     'track',
@@ -294,10 +272,10 @@ it('lists the tracks of an outside-library artist on one album with the playlist
   expect(browse.totalCount).toBe(3)
 })
 
-it("keeps a library artist's outside-library tracks apart, and moves one when it is added", async () => {
+it("counts a library artist's outside-library tracks apart, and moves one when it is added", async () => {
   const name = unique('Library Band')
   const { artistId, trackId } = await libraryArtist(name)
-  const playlistId = await listPublicPlaylist(unique('Mixed playlist'), [
+  await listPublicPlaylist(unique('Mixed playlist'), [
     entry('Outside song 1', [name], 'Elsewhere', nativeId()),
     entry('Outside song 2', [name], 'Elsewhere', nativeId()),
   ])
@@ -307,37 +285,28 @@ it("keeps a library artist's outside-library tracks apart, and moves one when it
     trackCount: 1,
     outsideTrackCount: 2,
   })
-  const listed = await outside(artistId)
-  expect(listed.totalCount).toBe(2)
-  expect(listed.items.map((track) => track.id)).not.toContain(trackId)
   const library = await listArtistTracks(
     artistId,
     ArtistTrackQuerySchema.parse({}),
   )
   expect(library.items.map((track) => track.id)).toEqual([trackId])
 
-  const added = listed.items.find((track) => track.title === 'Outside song 1')
-  if (!added) throw new Error('Missing outside track')
-  await promoteCatalogMedia(added.id, await owner())
+  const added = await listedTrack('Outside song 1')
+  await promoteCatalogMedia(added, await owner())
   expect(await getArtist(artistId)).toMatchObject({
     trackCount: 2,
     outsideTrackCount: 1,
   })
-  const after = await outside(artistId)
-  expect(after.items.map((track) => track.title)).toEqual(['Outside song 2'])
-  expect(after.items[0]?.foundIn.map((playlist) => playlist.id)).toEqual([
-    playlistId,
-  ])
   const libraryAfter = await listArtistTracks(
     artistId,
     ArtistTrackQuerySchema.parse({}),
   )
   expect(libraryAfter.items.map((track) => track.id).sort()).toEqual(
-    [trackId, added.id].sort(),
+    [trackId, added].sort(),
   )
 })
 
-it("lists a kept name's outside-library tracks under the artist it was merged into", async () => {
+it("counts a kept name's outside-library tracks under the artist it was merged into", async () => {
   const kept = await libraryArtist(unique('Kept Band'))
   const formerName = unique('Former Spelling')
   await listPublicPlaylist(unique('Former playlist'), [
@@ -355,20 +324,14 @@ it("lists a kept name's outside-library tracks under the artist it was merged in
     trackCount: 1,
     outsideTrackCount: 1,
   })
-  const listed = await outside(kept.artistId)
-  expect(listed.items.map((track) => track.title)).toEqual(['Former song'])
   // The merged name's address reads as the kept artist.
-  expect((await outside(formerId)).items.map((track) => track.id)).toEqual(
-    listed.items.map((track) => track.id),
-  )
+  expect(await getArtist(formerId)).toMatchObject({
+    id: kept.artistId,
+    outsideTrackCount: 1,
+  })
 })
 
-it('counts and lists nothing for an artist without outside-library tracks', async () => {
+it('counts nothing for an artist without outside-library tracks', async () => {
   const { artistId } = await libraryArtist(unique('Only Library Band'))
   expect(await getArtist(artistId)).toMatchObject({ outsideTrackCount: 0 })
-  expect(await outside(artistId)).toMatchObject({
-    totalCount: 0,
-    pageCount: 0,
-    items: [],
-  })
 })
