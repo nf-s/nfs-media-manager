@@ -380,6 +380,7 @@ test('a track result is the Tracks Browse list row', () => {
     ItemMore,
     searchTrackSource,
   } = views
+  if (track.kind !== 'track') throw new Error('Expected a track result')
   const rowProps = { id: 'row-0', 'data-search-result': 'track:track-1' }
   const browse = wrap(
     <TrackListRow
