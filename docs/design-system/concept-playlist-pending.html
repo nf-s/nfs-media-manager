@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>
+      Concept: pending playlist entries · Media Manager design library
+    </title>
+    <link rel="icon" href="data:," />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/tokens.css"
+    />
+    <link
+      rel="stylesheet"
+      href="../../packages/ui/src/design-system/components.css"
+    />
+    <link rel="stylesheet" href="assets/gallery.css" />
+    <!--
+      Styles for the concepts go here while they are concepts. Use only the
+      tokens. The accepted concept's styles move to components.css.
+    -->
+    <style>
+      .g-phone.c-phone {
+        width: 375px;
+        height: 460px;
+        border: 0;
+        border-radius: var(--ds-r-lg);
+        box-shadow: 0 0 0 1px var(--ds-line);
+      }
+      @media (max-width: 420px) {
+        .c-phone {
+          zoom: 0.9;
+        }
+      }
+      .c-shots {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        gap: var(--ds-8);
+      }
+      .c-shot {
+        flex: none;
+        max-width: 100%;
+        margin: 0;
+      }
+      .c-shot > figcaption {
+        max-width: 375px;
+        margin-top: var(--ds-3);
+        color: var(--ds-ink-2);
+        font-size: var(--ds-text-sm);
+      }
+      .c-measure {
+        color: var(--ds-ink-3);
+      }
+      .c-desk {
+        width: 640px;
+        overflow: hidden;
+        border-radius: var(--ds-r-lg);
+        box-shadow: 0 0 0 1px var(--ds-line);
+        background: var(--ds-surface);
+      }
+      .c-desk > .ds-section,
+      .c-phone .ds-section.c-sync {
+        padding-inline: var(--ds-gutter);
+      }
+      /* A Status inside a row's or card's second line keeps the line's size */
+      .ds-row-by > .ds-status,
+      .ds-card-by > .ds-status {
+        vertical-align: top;
+        font-size: inherit;
+      }
+      /* C: the group's heading in a List or Grid is a Section heading,
+         aligned with the rows' gutter (layout only) */
+      .c-group {
+        padding: var(--ds-6) var(--ds-gutter) var(--ds-3);
+        border-top: 1px solid var(--ds-line);
+      }
+      .c-group + .ds-grid {
+        padding-top: var(--ds-3);
+      }
+      /* B: the artwork badge in the danger tone, for Not sent (new) */
+      .ds-art-badge[data-tone='danger'] {
+        color: var(--ds-danger);
+        font-weight: 600;
+      }
+      /* The job indicator accepted as option B on concept-job-indicator.html
+         (uifix.16 adds it to components.css); copied here for reference */
+      .c-job {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--ds-2);
+        height: var(--ds-h-xs);
+        padding: 0 var(--ds-2) 0 var(--ds-4);
+        border: 1px solid var(--ds-line);
+        border-radius: var(--ds-r-sm);
+        background: var(--ds-surface);
+        color: var(--ds-ink-3);
+        text-decoration: none;
+        white-space: nowrap;
+      }
+      .c-job > .ds-status {
+        font-size: var(--ds-text-xs);
+      }
+      /* A section's controls wrap under its title on a phone: the rule of the
+         700px media query in components.css, scoped to the frame */
+      .c-phone .ds-section-head,
+      .c-phone .ds-section-aside {
+        flex-wrap: wrap;
+      }
+      .c-menus {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        gap: var(--ds-8);
+      }
+    </style>
+  </head>
+  <body class="ds g" data-page="concept-playlist-pending.html">
+    <script src="assets/ds.js"></script>
+    <script>
+      const D = DS
+      const { g, btn, table, icon, esc, status, section, select } = D
+      const T = D.data.TRACKS
+
+      /* Invented data. The end of a Spotify playlist with 42 tracks.
+         State 1: three tracks added here, waiting for the next sync.
+         State 2: after a sync sent one track (now 43), one track could not
+         be sent, and two more were added since. */
+      const EXTRA = [
+        ['Tidewater', 1, '4:02'],
+        ['Low Orbit', 2, '3:36'],
+        ['Night Ferry', 3, '5:48'],
+        ['Glasshouse', 4, '3:19'],
+        ['Signal Box', 9, '4:27'],
+        ['Copper Rain', 10, '3:58'],
+        ['Last Tram', 11, '6:05'],
+        ['Fieldnotes', 0, '2:54'],
+      ].map(([title, a, duration]) => ({
+        kind: 'track',
+        seed: a,
+        title,
+        by: D.data.ALBUMS[a].by,
+        duration,
+      }))
+      const tail = [...EXTRA, ...T.slice(0, 5)].map((t, i) => ({
+        ...t,
+        pos: 30 + i,
+        added: `${[2, 3, 5, 6, 9, 11, 12, 14, 16, 19, 21, 24, 27][i]} Nov 2026`,
+      }))
+      const STATE1 = [
+        ...tail,
+        ...T.slice(5, 8).map((t, i) => ({
+          ...t,
+          pos: 43 + i,
+          state: 'pending',
+          added: `9 Dec 2026 ${['14:02', '14:05', '14:11'][i]}`,
+        })),
+      ]
+      const REASON = 'No longer on Spotify'
+      const STATE2 = [
+        ...tail.slice(1).map((t) => ({ ...t, pos: t.pos })),
+        { ...T[8], pos: 43, added: '8 Dec 2026' },
+        {
+          ...T[5],
+          pos: null,
+          state: 'notsent',
+          added: '8 Dec 2026 21:40',
+        },
+        ...T.slice(6, 8).map((t, i) => ({
+          ...t,
+          pos: 44 + i,
+          state: 'pending',
+          added: `9 Dec 2026 ${['14:05', '14:11'][i]}`,
+        })),
+      ]
+
+      const PENDING = status('waiting', 'Pending')
+      const NOTSENT = status('failed', 'Not sent')
+      const mark = (r) =>
+        r.state === 'pending' ? PENDING : r.state === 'notsent' ? NOTSENT : ''
+      const tip = (r) =>
+        r.state === 'pending'
+          ? `Added ${r.added} · sent with the next sync`
+          : r.state === 'notsent'
+            ? `Not sent: ${REASON}`
+            : ''
+
+      /* Row actions as accepted in uifix (row actions A): Play and More on
+         a phone, Play, Add to queue and More on a pointer */
+      const b = (ic, label, o = {}) =>
+        `<button type="button" aria-label="${label}"${o.more ? ' aria-haspopup="menu" aria-expanded="false"' : ''} title="${label}">${icon(ic, { size: 'sm' })}</button>`
+      const group = (phone) =>
+        `<span class="ds-play" data-place="row">${b('play', 'Play')}${phone ? '' : b('queue', 'Add to queue')}${b('more', 'More actions', { more: true })}</span>`
+
+      /* ---- Table ---- */
+      const titleCell = (r, phone) =>
+        `<span class="ds-cell-id"${r.state ? ` title="${esc(tip(r))}"` : ''}>${D.thumb(r)}<a class="ds-cell-title" href="#">${esc(r.title)}</a>${group(phone)}</span>`
+      const pos = (r) =>
+        r.pos ? `<span class="ds-muted">${r.pos}</span>` : D.EMPTY
+      /* The Added to playlist cell in each concept */
+      const ADDED = {
+        a: (r) => (r.state ? mark(r) : r.added),
+        b: (r) => (r.state ? mark(r) : r.added),
+        c: (r) =>
+          r.state === 'notsent'
+            ? `<span class="ds-muted">${REASON}</span>`
+            : r.state === 'pending'
+              ? r.added.replace(' 2026', '')
+              : r.added,
+      }
+      const cols = (v, phone) => [
+        { h: '#', w: 40, end: true, c: pos },
+        { h: 'Title', w: phone ? 230 : 250, c: (r) => titleCell(r, phone) },
+        { h: 'Artists', w: phone ? 140 : 130, c: (r) => D.link(r.by) },
+        { h: 'Added to playlist', w: 140, c: ADDED[v] },
+        { h: 'Duration', w: 80, end: true, c: (r) => r.duration },
+      ]
+      /* C: group rows before the first Not sent and the first Pending row */
+      const groupRow = (label, n, note, action) => ({
+        _groupHtml: `<span class="ds-group-actions">${action ? btn(action, { size: 'xs' }) : ''}<span class="ds-group-evidence">${esc(`${label} · ${n}${note ? ` · ${note}` : ''}`)}</span></span>`,
+      })
+      const PENDING_NOTE =
+        'sent with the next sync, 5–10 min after the last addition'
+      const NOTSENT_NOTE = 'open More to remove'
+      function grouped(rows, tableRows) {
+        const pend = rows.filter((r) => r.state === 'pending')
+        const fail = rows.filter((r) => r.state === 'notsent')
+        const out = []
+        rows.forEach((r) => {
+          if (r === fail[0])
+            out.push(
+              tableRows
+                ? groupRow('Not sent', fail.length, NOTSENT_NOTE)
+                : { head: ['Not sent', fail.length, NOTSENT_NOTE] },
+            )
+          if (r === pend[0])
+            out.push(
+              tableRows
+                ? groupRow('Pending', pend.length, PENDING_NOTE, 'Sync now')
+                : { head: ['Pending', pend.length, PENDING_NOTE, 'Sync now'] },
+            )
+          out.push(r)
+        })
+        return out
+      }
+      const tableOf = (v, rows, phone) =>
+        `<div class="ds-table-wrap">${table(cols(v, phone), v === 'c' ? grouped(rows, true) : rows, { layout: 'fixed', row: (r) => (r.state ? { 'data-entry': r.state } : {}) })}</div>`
+
+      /* ---- List ---- */
+      const BY = {
+        a: (r) =>
+          r.state === 'pending'
+            ? `${PENDING} · ${esc(r.by)}`
+            : r.state === 'notsent'
+              ? `${NOTSENT} · ${REASON}`
+              : esc(r.by),
+        b: (r) => BY.a(r),
+        c: (r) => (r.state === 'notsent' ? REASON : esc(r.by)),
+      }
+      const listRow = (v, r, phone) =>
+        `<div class="ds-row"${r.state ? ` data-entry="${r.state}"` : ''}>${D.thumb(r)}<div class="ds-row-main"><a class="ds-row-title" href="#">${esc(r.title)}</a><span class="ds-row-by">${BY[v](r)}</span></div>${group(phone)}<div class="ds-row-tags"></div><div class="ds-row-meta"><span class="ds-w-date">${r.state === 'notsent' ? D.EMPTY : esc(r.added.replace(/ 2026.*/, ''))}</span><span class="ds-w-num">${r.duration}</span></div></div>`
+      const head = ([label, n, note, action]) =>
+        `<div class="c-group">${section(label, '', { note: `${n} · ${note}`, aside: action ? btn(action, { variant: 'link', size: 'xs' }) : '', flush: true }).replace('class="ds-section"', 'class="ds-section" style="padding:0"')}</div>`
+      function listOf(v, rows, phone) {
+        const attrs = phone ? ' data-compact' : ''
+        if (v !== 'c')
+          return `<div class="ds-list"${attrs}>${rows.map((r) => listRow(v, r, phone)).join('')}</div>`
+        /* C: the list ends, then each group's heading and its rows */
+        let html = ''
+        let open = false
+        grouped(rows, false).forEach((r) => {
+          if (r.head) {
+            if (open) html += '</div>'
+            html += head(r.head) + `<div class="ds-list"${attrs}>`
+            open = true
+            return
+          }
+          if (!open) {
+            html += `<div class="ds-list"${attrs}>`
+            open = true
+          }
+          html += listRow(v, r, phone)
+        })
+        return html + '</div>'
+      }
+
+      /* ---- Grid ---- */
+      const cardOf = (v, r) => {
+        const badge =
+          v === 'b' && r.state
+            ? r.state === 'pending'
+              ? 'Pending'
+              : 'Not sent'
+            : undefined
+        let art = D.artBox(r, {
+          badge,
+          controls: D.itemPlay(r, 'tile'),
+        })
+        if (badge === 'Not sent')
+          art = art.replace(
+            'class="ds-art-badge"',
+            'class="ds-art-badge" data-tone="danger"',
+          )
+        const by =
+          v === 'a' && r.state
+            ? BY.a(r)
+            : r.state === 'notsent'
+              ? REASON
+              : esc(r.by)
+        const left = r.pos ? `#${r.pos}` : D.EMPTY
+        return `<article class="ds-card"${r.state ? ` data-entry="${r.state}" title="${esc(tip(r))}"` : ''}>${art}<a class="ds-card-title" href="#">${esc(r.title)}</a><span class="ds-card-by">${by}</span><span class="ds-card-meta"><span>${left}</span><span>${r.duration}</span></span></article>`
+      }
+      function gridOf(v, rows) {
+        if (v !== 'c')
+          return `<div class="ds-grid">${rows.map((r) => cardOf(v, r)).join('')}</div>`
+        let html = '<div class="ds-grid">'
+        grouped(rows, false).forEach((r) => {
+          if (r.head) {
+            html += '</div>' + head(r.head) + '<div class="ds-grid">'
+            return
+          }
+          html += cardOf(v, r)
+        })
+        return html + '</div>'
+      }
+
+      /* ---- Frames ---- */
+      const phone = (body, o = {}) =>
+        `<div class="g-phone c-phone"${o.measure ? ` data-measure="${o.measure}"` : ''}><div class="g-phone-scroll" data-touch data-end>${body}</div>${o.extra || ''}</div>`
+      const desk = (body, o = {}) =>
+        `<div class="c-desk"${o.measure ? ` data-measure="${o.measure}"` : ''}>${body}</div>`
+      const shot = (html, caption) =>
+        `<figure class="c-shot">${html}<figcaption>${caption} <span class="c-measure"></span></figcaption></figure>`
+
+      function drawings(v, captions) {
+        const set = (rows, label) =>
+          `<div class="c-shots">${shot(phone(tableOf(v, rows, true), { measure: 'table' }), `<b>Table.</b> ${captions.table}`)}${shot(phone(listOf(v, rows, true), { measure: 'list' }), `<b>List.</b> ${captions.list}`)}${shot(phone(gridOf(v, rows), { measure: 'grid' }), `<b>Grid.</b> ${captions.grid}`)}</div>`
+        return (
+          g.sub('Phone, 375px, scrolled to the end · three pending') +
+          set(STATE1) +
+          g.sub(
+            'Phone, 375px, scrolled to the end · one not sent, two pending',
+          ) +
+          set(STATE2) +
+          g.sub('Pointer, 640px pane · one not sent, two pending') +
+          `<div class="g-scroll"><div class="c-shots">${shot(desk(tableOf(v, STATE2.slice(-7), false)), '<b>Table.</b>')}${shot(desk(listOf(v, STATE2.slice(-7), false)), '<b>List.</b>')}${shot(desk(gridOf(v, STATE2.slice(-7))), '<b>Grid.</b>')}</div></div>`
+        )
+      }
+
+      /* ---- Shared by every concept ---- */
+      const moreItems = [
+        ['queue', 'Add to queue'],
+        ['listMusic', 'Add to another playlist…'],
+        ['x', 'Remove from this playlist'],
+        ['external', 'Open on Spotify'],
+        ['expand', 'Open details'],
+      ]
+      const sheet = (rows, idx, headText) => {
+        const body = `<div class="g-phone-scroll" data-touch><div class="ds-table-wrap">${table(cols('a', true), rows, { layout: 'fixed', row: (r, i) => (i === idx ? { 'data-state': 'hover' } : {}) })}</div></div><div class="g-phone-scrim"></div>`
+        return `<div class="g-phone c-phone">${body}${D.menu(moreItems, headText, { label: 'More actions', sheet: true })}</div>`
+      }
+
+      const jobB = (st, label, job) =>
+        `<a class="c-job" href="#" title="Open job: ${esc(job)}" aria-label="${esc(label)}. Open job: ${esc(job)}">${status(st, label)}${icon('chevR', { size: 'sm' })}</a>`
+      const syncSection = (o) =>
+        section(
+          'Sync',
+          `<p class="ds-help">Sync reads the playlist from Spotify, adds its tracks to your library and sends the tracks added here.</p>` +
+            D.facts([
+              ['Last checked', '9 Dec 2026 06:00'],
+              ['Contents stored', '9 Dec 2026 06:00'],
+              ['Pending additions', o.pending],
+              ['Next sync', o.next],
+              ['Latest sync', jobB(o.job[0], o.job[1], 'Sync: Late shift')],
+              ['Finished', o.finished],
+            ]),
+          {
+            flush: true,
+            aside: `<span class="ds-actions">${select(['Daily', 'Off', 'Every hour', 'Every 3 hours', 'Every 6 hours', 'Weekly'], { label: 'Schedule' })}${select(['Skip duplicates', 'Add again', 'Ask each time'], { label: 'Duplicates' })}${btn('Sync now')}</span>`,
+          },
+        ).replace('class="ds-section"', 'class="ds-section c-sync"')
+      const SYNC1 = {
+        pending: '3',
+        next: '9 Dec 2026 14:20',
+        job: ['done', 'Done'],
+        finished: '9 Dec 2026 06:01',
+      }
+      const SYNC2 = {
+        pending: '2 · 1 not sent',
+        next: '9 Dec 2026 14:20',
+        job: ['done', 'Done'],
+        finished: '8 Dec 2026 21:52',
+      }
+
+      const parts = (list) =>
+        g.doc(
+          ['Layout', 'Uses', 'New'],
+          list.map(([where, uses, isNew]) => [where, uses, isNew]),
+        )
+
+      D.page({
+        title: 'Concept: pending playlist entries',
+        lede: 'A track added to a Spotify playlist in the app shows at once at the end of the stored playlist, in the order added, and waits there until the playlist’s sync sends it. An entry the sync could not send stays with its reason until it is removed. Table can carry the existing Status in a cell; a List row or a Grid card has no agreed place for it. Each concept below is drawn in all three layouts with invented data, on a phone scrolled to the end of the entries and in a 640px pane. Captions under the phone drawings are measured in your browser. The Sync section and the row’s More menu are the same in every concept and are drawn at the end for reference.',
+        sections: [
+          {
+            id: 'option-a',
+            title: 'Option A: Status in each row',
+            body:
+              `<p>Every pending entry carries the existing <code>Status</code>: in Table it takes the place of the date in Added to playlist; in List it starts the line under the title; in Grid it starts the card’s line under the title. Not sent uses the failed tone and the reason replaces the artist in List and Grid. In Table the reason is the row’s tooltip and the head of its More menu.</p>` +
+              drawings('a', {
+                table: 'Pending in Added to playlist.',
+                list: 'Pending before the artist.',
+                grid: 'Pending before the artist.',
+              }) +
+              parts([
+                ['Table', '<code>Status</code> in a cell', 'Nothing'],
+                [
+                  'List',
+                  '<code>Status</code> inside <code>RowTitle</code>’s second line',
+                  'A rule: a Status may lead a row’s or card’s second line',
+                ],
+                [
+                  'Grid',
+                  '<code>Status</code> inside the card’s line under the title',
+                  'The same rule',
+                ],
+              ]) +
+              g.rules([
+                '<b>For:</b> each entry says its own state, so the mark survives any sort, search or filter, and it is the same word in every layout.',
+                '<b>Against:</b> on a phone the Table mark is in the fourth column, off screen until the table is scrolled sideways (measured below); three or more marks repeat the same word, and nothing in the list says when they will be sent.',
+              ]),
+          },
+          {
+            id: 'option-b',
+            title: 'Option B: Badge on the artwork in Grid',
+            body:
+              `<p>Grid uses the badge cards already carry for a video’s duration or a film’s Needs ID: “Pending” or “Not sent” in the artwork’s corner, with the play group above it as for any badge. Table and List are as in Option A, because a 24px or 40px thumbnail has no room for a badge.</p>` +
+              drawings('b', {
+                table: 'As in Option A.',
+                list: 'As in Option A.',
+                grid: 'Pending on the artwork.',
+              }) +
+              parts([
+                ['Table', '<code>Status</code> in a cell', 'Nothing'],
+                [
+                  'List',
+                  '<code>Status</code> inside the row’s second line',
+                  'As Option A',
+                ],
+                [
+                  'Grid',
+                  '<code>Art</code> with its badge',
+                  'A danger tone for the badge, so Not sent stands apart from Pending',
+                ],
+              ]) +
+              g.rules([
+                '<b>For:</b> the card keeps its artist line, and the badge reads at a glance on large artwork.',
+                '<b>Against:</b> two kinds of mark for one state (a badge in Grid, a Status elsewhere); the badge sits under the play group on touch screens, and has the same Table and phone faults as Option A.',
+              ]),
+          },
+          {
+            id: 'option-c',
+            title: 'Option C: A labelled group at the end',
+            body:
+              `<p>The pending entries are a group after Spotify’s entries, under one heading with their count, when they are sent and Sync now. The rows and cards beneath are ordinary: no per-row mark. Entries that could not be sent are a group of their own above them, each showing its reason where the artist or date would be. In Table the heading is the existing group row; in List and Grid it is a <code>Section</code> heading between the results. The groups stay at the end under any sort or search, their entries sorted the same way within them.</p>` +
+              drawings('c', {
+                table: 'A group row with Sync now.',
+                list: 'A Section heading with Sync now.',
+                grid: 'The same heading between the cards.',
+              }) +
+              parts([
+                [
+                  'Table',
+                  'Group row with actions (<code>TableGroupActions</code>)',
+                  'Nothing',
+                ],
+                [
+                  'List',
+                  '<code>Section</code> heading between two <code>List</code>s',
+                  'A rule: a Section heading may split a Browse list into groups, aligned to the rows’ gutter',
+                ],
+                [
+                  'Grid',
+                  '<code>Section</code> heading between two <code>CardGrid</code>s',
+                  'The same rule',
+                ],
+              ]) +
+              g.rules([
+                '<b>For:</b> one mark for the whole set, visible on a phone in every layout, with no room taken from titles; it says when they will be sent and offers Sync now where the entries are.',
+                '<b>Against:</b> the groups must stay at the end whatever the sort, which differs from the rest of the list; in a phone Grid, where two cards fill the screen, the heading has scrolled away by the last cards (measured below), so those cards show no mark until scrolled back.',
+              ]),
+          },
+          {
+            id: 'more',
+            title: 'More on a pending entry, every option',
+            body:
+              `<p>A pending or not sent entry’s More menu gains <b>Remove from this playlist</b>, the item library playlists already have. It cancels that addition; nothing is sent to Spotify. Entries Spotify already holds do not get it: removing from Spotify stays out of scope.</p>` +
+              `<div class="c-menus">${shot(sheet(STATE1.slice(-8), 6, 'Longwave'), '<b>Pending entry.</b> Row 7 open.')}${shot(sheet(STATE2.slice(-8), 5, `Isobar · Not sent: ${REASON}`), '<b>Not sent entry.</b> The reason heads the menu.')}</div>`,
+          },
+          {
+            id: 'sync',
+            title: 'The Sync section, every option',
+            body:
+              `<p>For reference, not a choice. Sources tab, built from the components <code>PlaylistSyncPanel</code> uses: Duplicates after Schedule, a Pending additions fact, and the latest sync as the job indicator accepted in uifix (option B).</p>` +
+              `<div class="g-scroll"><div class="c-shots">${shot(desk(syncSection(SYNC1)), '<b>640px pane.</b> Three pending.')}${shot(`<div class="g-phone c-phone" style="height:auto"><div class="g-phone-scroll">${syncSection(SYNC2)}</div></div>`, '<b>Phone.</b> One not sent, two pending; the controls wrap under the title.')}</div></div>` +
+              g.rules([
+                '<b>Duplicates:</b> Skip duplicates (default), Add again, Ask each time.',
+                '<b>Next sync</b> is about 5–10 minutes after the last addition while entries are pending, otherwise the schedule’s time.',
+              ]),
+          },
+          {
+            id: 'measures',
+            title: 'Measured',
+            body: `<div id="c-measures"></div>`,
+          },
+          {
+            id: 'recommendation',
+            title: 'Recommendation',
+            body: g.note(
+              'Recommended: Option C.',
+              'The heading is on screen with the pending entries in Table and List on a phone, where Option A’s Table mark is off to the side; it takes no room from titles; and it answers the question a per-row mark leaves open: when they will be sent, with Sync now beside it. It adds no component, only the rule that a Section heading may split a Browse list. Its weak spot is the phone Grid, where the heading scrolls away above the last cards. In every option an entry seen outside the playlist (Browse, Appears in) carries no mark. The owner decides.',
+            ),
+          },
+        ],
+      })
+
+      /* Scroll each phone to the end of its entries, then measure */
+      document.querySelectorAll('[data-end]').forEach((el) => {
+        el.scrollTop = el.scrollHeight
+      })
+      function measure() {
+        const rowsOut = []
+        document.querySelectorAll('[data-measure]').forEach((frame) => {
+          const kind = frame.dataset.measure
+          const out = frame.closest('figure').querySelector('.c-measure')
+          const box = frame.getBoundingClientRect()
+          /* In view: inside the frame's height; on screen: its start is
+             within the frame's width too */
+          const inside = (el) => {
+            const r = el.getBoundingClientRect()
+            return r.top >= box.top - 1 && r.bottom <= box.bottom + 1
+          }
+          const onScreen = (el) =>
+            inside(el) && el.getBoundingClientRect().left < box.right - 8
+          const items = [
+            ...frame.querySelectorAll(
+              kind === 'table'
+                ? 'tbody tr:not([data-group])'
+                : kind === 'list'
+                  ? '.ds-row'
+                  : '.ds-card',
+            ),
+          ]
+          const visible = items.filter(inside).length
+          const first = frame.querySelector('[data-entry]')
+          let room = ''
+          if (first && kind === 'table') {
+            const cell = first.querySelector('.ds-cell-id')
+            const gap = parseFloat(getComputedStyle(cell).columnGap) || 0
+            const parts = [...cell.children]
+            const others = parts
+              .filter((el) => !el.classList.contains('ds-cell-title'))
+              .reduce((s, el) => s + el.offsetWidth, 0)
+            room = Math.round(
+              cell.clientWidth - others - gap * (parts.length - 1),
+            )
+          } else if (first && kind === 'list') {
+            room = Math.round(first.querySelector('.ds-row-main').clientWidth)
+          } else if (first) {
+            room = Math.round(first.querySelector('.ds-card-title').clientWidth)
+          }
+          /* Is the mark for that entry on screen without scrolling sideways? */
+          const markEl =
+            frame.querySelector('[data-group] .ds-group-evidence') ||
+            frame.querySelector('.c-group h3') ||
+            (first &&
+              (first.querySelector('.ds-status') ||
+                first.querySelector('.ds-art-badge')))
+          const shown = markEl ? onScreen(markEl) : false
+          const text = `${visible} entries in view · title ${room}px · mark on screen: ${shown ? 'yes' : 'no'}`
+          out.textContent = `· ${text}`
+          const section = frame.closest('.g-sec')
+          rowsOut.push([
+            section.querySelector('h2').textContent.replace(/:.*/, ''),
+            frame
+              .closest('.c-shots')
+              .previousElementSibling.textContent.replace(/.*· /, ''),
+            kind,
+            visible,
+            room,
+            shown ? 'yes' : 'no',
+          ])
+        })
+        document.getElementById('c-measures').innerHTML =
+          `<p>Phone drawings, 375px by 460px, scrolled to the end. “Title” is the width left for the title of the first pending or not sent entry; “Mark on screen” is whether its mark is visible without scrolling sideways.</p>` +
+          `<div class="g-scroll">${g.doc(
+            [
+              'Option',
+              'State',
+              'Layout',
+              'Entries in view',
+              'Title',
+              'Mark on screen',
+            ],
+            rowsOut.map((r) => [r[0], r[1], r[2], r[3], `${r[4]}px`, r[5]]),
+          )}</div>`
+      }
+      document.fonts.ready.then(measure)
+    </script>
+  </body>
+</html>
