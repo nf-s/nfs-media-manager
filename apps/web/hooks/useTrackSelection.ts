@@ -82,5 +82,6 @@ export function usePlaylistTrackSelection<T>(
     visible: first && last ? [first.index, last.index] : null,
     total: window.hasTotal ? window.total : undefined,
     readPositions: (ranges) => readTrackPositions(window, getId, ranges),
+    offerMatching: false,
   })
 }

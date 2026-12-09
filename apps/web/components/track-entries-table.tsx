@@ -5,7 +5,6 @@ import type { BrowseSelection } from '@/hooks/useBrowseSelection'
 import {
   BrowseSelectRow,
   BrowseSelectVisible,
-  BrowseSelectAllMatching,
   browseSelectableRow,
 } from './browse-selection'
 import { rowSelectionWidth } from './merge-bar'
@@ -511,9 +510,6 @@ export function TrackEntriesTable({
   return (
     <>
       <BrowseToolbar
-        countAction={
-          selection && <BrowseSelectAllMatching selection={selection} />
-        }
         search={
           <Input
             type="search"

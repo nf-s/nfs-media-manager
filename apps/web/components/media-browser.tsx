@@ -57,7 +57,6 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { createPortal } from 'react-dom'
 import { useQuery } from '@tanstack/react-query'
 import { z } from 'zod'
 import { normalizeTagName } from '@repo/schemas/tags'
@@ -219,7 +218,7 @@ import {
   parseColumnOrder,
   parseTagLevelsParam,
 } from '@/utils/browse-items'
-import { ColumnChoices } from './browse-items'
+import { ClearableFilters, ColumnChoices, PlacedFilters } from './browse-items'
 import {
   MergeBar,
   RowSelectAll,
@@ -1647,7 +1646,7 @@ function MediaBrowse({
     Number(Boolean(limitResults))
   const scopeFilterCount = libraryScopeFilterCount(libraryScope)
   const hasActiveFilters = activeFilterCount + scopeFilterCount > 0
-  const activeFilters: ReactNode = hasActiveFilters ? (
+  const filterPills: ReactNode = hasActiveFilters ? (
     <>
       {eligibleOnly && (
         <BrowseSourceFilterPill
@@ -1709,11 +1708,11 @@ function MediaBrowse({
         filter={listening}
         onChange={changeListening}
       />
-      <Button type="button" variant="link" size="xs" onClick={clearFilters}>
-        Clear all
-      </Button>
     </>
   ) : null
+  const activeFilters: ReactNode = filterPills && (
+    <ClearableFilters onClear={clearFilters}>{filterPills}</ClearableFilters>
+  )
 
   const emptyState =
     query.hasTotal && !query.isError && total === 0 ? (
@@ -2039,32 +2038,26 @@ function MediaBrowse({
           libraryTotal: query.unfilteredTotal,
           unscored: query.unscored,
         })}
-        {railSlot && (activeFilters || smart?.open)
-          ? createPortal(
-              <>
-                {smart && <SmartPlaylistName smart={smart} place="rail" />}
-                {activeFilters && (
-                  <>
-                    <h2 className="ds-rail-label">Filters</h2>
-                    <div className="ds-rail-chips">{activeFilters}</div>
-                  </>
-                )}
-                {smart && <SmartPlaylistActions smart={smart} place="rail" />}
-              </>,
-              railSlot,
-            )
-          : (activeFilters || smart?.open) &&
-            !embedded && (
-              <div
-                className="ds-strip"
-                role="group"
-                aria-label="Active filters"
-              >
-                {smart && <SmartPlaylistName smart={smart} place="row" />}
-                {activeFilters}
-                {smart && <SmartPlaylistActions smart={smart} place="row" />}
-              </div>
-            )}
+        {(filterPills || smart?.open) && !embedded && (
+          <PlacedFilters
+            railSlot={railSlot}
+            onClear={clearFilters}
+            view={
+              smart
+                ? (place) => <SmartPlaylistName smart={smart} place={place} />
+                : undefined
+            }
+            actions={
+              smart
+                ? (place) => (
+                    <SmartPlaylistActions smart={smart} place={place} />
+                  )
+                : undefined
+            }
+          >
+            {filterPills}
+          </PlacedFilters>
+        )}
         {beforeResults}
         <DetailListFrame framed={embedded} frame={frame}>
           <BrowseTagsResults

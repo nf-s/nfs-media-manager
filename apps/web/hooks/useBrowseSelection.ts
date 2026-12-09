@@ -73,6 +73,7 @@ export function useBrowseSelection({
   request,
   rows = [],
   readPositions,
+  offerMatching = true,
 }: {
   identity: string
   /** The first and last visible data positions, omitting overscan. */
@@ -84,6 +85,8 @@ export function useBrowseSelection({
   readPositions?: (
     ranges: readonly BrowseInterval[],
   ) => Promise<readonly (string | null)[]>
+  /** Playlist details do not offer Select all matching in their bar. */
+  offerMatching?: boolean
 }) {
   const { apiBaseUrl } = useConfig()
   const [stored, setStored] = useState<StoredSelection>(() => ({
@@ -355,7 +358,11 @@ export function useBrowseSelection({
     canSelectMatching: total !== undefined && total > 0 && !whole,
     canRange: state.ranges.length > 0,
     offerMatching:
-      total !== undefined && count > 0 && count < total && !state.matching,
+      offerMatching &&
+      total !== undefined &&
+      count > 0 &&
+      count < total &&
+      !state.matching,
     rangeMode: state.rangeMode,
     receipt: stored.receipt,
     has(index: number, id?: string) {

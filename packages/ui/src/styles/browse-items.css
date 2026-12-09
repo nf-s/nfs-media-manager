@@ -64,6 +64,20 @@
 .bi-filter-row > * {
   flex-shrink: 0;
 }
+/* With an open view's name and actions, those stay put beside the line. The
+   line drops below them only when they leave it too little room. */
+.bi-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ds-3);
+  padding: var(--ds-3) var(--ds-gutter);
+}
+.bi-filter-bar > .bi-filter-row {
+  flex: 1 1 40%;
+  min-width: 0;
+  padding: 0;
+}
 
 /* Channel and person tables fill the workspace below the page head */
 .bi-workspace {

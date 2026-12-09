@@ -190,11 +190,14 @@ export function PlacedFilters({
 }) {
   if (!railSlot)
     return view || actions ? (
-      // With actions on the view the row wraps, so they stay in reach.
-      <div className="ds-strip" role="group" aria-label="Active filters">
+      // The filters keep to one sideways-scrolling line between the view's
+      // name and its actions, which stay in reach.
+      <div className="bi-filter-bar" role="group" aria-label="Active filters">
         {view?.('row')}
         {children && (
-          <ClearableFilters onClear={onClear}>{children}</ClearableFilters>
+          <ActiveFilters className="bi-filter-row" onClear={onClear}>
+            {children}
+          </ActiveFilters>
         )}
         {actions?.('row')}
       </div>

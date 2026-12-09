@@ -553,7 +553,8 @@ function TrackBrowse({
 }) {
   const { apiBaseUrl } = useConfig()
   const { embedded } = host
-  const fitResults = embedded && !recommendations
+  // Similar and playlist tracks share the bounded frame of other detail lists.
+  const fitResults = embedded
   const searchParams = host.params
   const libraryScope = readLibraryScope(
     recommendations
@@ -1716,11 +1717,7 @@ function TrackBrowse({
             )}
           >
             <TableScroll
-              className={
-                recommendations
-                  ? 'bi-scroll'
-                  : `browse-scroll bi-scroll${fitResults ? ` ${embeddedScrollClass}` : ''}`
-              }
+              className={`${recommendations ? '' : 'browse-scroll '}bi-scroll${fitResults ? ` ${embeddedScrollClass}` : ''}`}
               data-view={view}
               data-inspector-scroll={
                 fitResults || (recommendations && view === 'table')

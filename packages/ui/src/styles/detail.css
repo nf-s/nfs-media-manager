@@ -185,6 +185,26 @@
   flex: 0 1 auto;
   min-height: 0;
 }
+/* One scroll (fitDetailList): the drawer or page scrolls until the list
+   reaches the top; the list then scrolls and hands back at either end. */
+.dtl-browse-entries,
+.dtl-entries {
+  overscroll-behavior-y: auto;
+}
+.dtl-browse-entries[data-panel-scroll],
+.dtl-entries[data-panel-scroll],
+.dtl-browse-frame[data-panel-scroll] .dtl-browse-entries {
+  overflow-y: hidden;
+}
+/* The selection bar stays at the foot of the view while its list runs below. */
+.dtl-browse-frame > :is(.ds-selection-footer, .ds-selectbar),
+.dtl-browse-frame > [aria-busy] > .ds-selection-footer,
+:is(.dtl-browse-entries, .dtl-entries)
+  ~ :is(.ds-selection-footer, .ds-selectbar) {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+}
 
 /* Smaller scroll areas inside detail sections */
 .dtl-bounded {

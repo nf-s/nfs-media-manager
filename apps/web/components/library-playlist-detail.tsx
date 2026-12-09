@@ -1,7 +1,6 @@
 'use client'
 
 import {
-  BrowseSelectAllMatching,
   BrowseSelectRow,
   BrowseSelectVisible,
   browseSelectableRow,
@@ -470,7 +469,6 @@ function LibraryPlaylistEntries({ playlist }: { playlist: Playlist }) {
       aside={
         playlist.entryCount ? (
           <>
-            {tracks && <BrowseSelectAllMatching selection={selection} />}
             <Button asChild size="xs" variant="link">
               <Link
                 href={libraryPlaylistFilterHref(playlist.library, playlist.id)}

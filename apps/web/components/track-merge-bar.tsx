@@ -169,13 +169,9 @@ export function PlaylistTrackFrame({
 }) {
   const frame = useRef<HTMLDivElement>(null)
   const framed = Boolean(selection)
-  const selecting = Boolean(selection?.count)
   useLayoutEffect(() => {
     if (framed && frame.current) return fitDetailList(frame.current)
   }, [framed])
-  useLayoutEffect(() => {
-    if (selecting) frame.current?.scrollIntoView({ block: 'nearest' })
-  }, [selecting])
   return (
     <DetailListFrame framed={framed} frame={frame}>
       {children}

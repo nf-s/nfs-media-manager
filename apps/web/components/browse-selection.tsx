@@ -279,7 +279,7 @@ function SelectionFooter({
           {selection.offerMatching && total !== undefined && (
             <Button
               type="button"
-              className="ds-selection-offer"
+              className="ds-selectbar-offer"
               onClick={selection.selectMatching}
             >
               Select all {formatCount(total)} matching
