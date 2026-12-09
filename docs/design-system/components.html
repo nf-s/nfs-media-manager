@@ -1475,6 +1475,7 @@
                 '<b>Measurements.</b> Header 28px with 11px labels, rows 32px, cell padding 10px, and the panel gutter (12px) at both edges.',
                 '<b>Column order</b> is the same for every resource: identity, creator, parent, properties, dates, counts, ratings, then pill columns. See Browse screens for each resource.',
                 '<b>One table per kind.</b> Tracks, albums, films, artists, subscriptions and mixes use their Browse table wherever they are listed: Browse, a detail’s lists, Appears in, Similar and Search, with the same columns, widths, density, artwork, badges and play group. A list adds the columns its items have and Browse does not, such as playlist position, date added, similarity, shared lists or subscribers, to that table and keeps its own order; it never draws its own cells. Tracks: <code>TrackTableTitle</code> and <code>TrackBrowseValue</code>. Albums and films: <code>MediaTableTitle</code>. Playlists, collections, people and channels use their directory’s identity cell.',
+                '<b>Still to convert:</b> library playlist entries, imported playlist entries (<code>track-entries-table</code>), nested media cards (collections, artist mixes, creators), an artist’s Overview albums, top tracks and latest mixes, the album and mix tracklists, and Search results for directory-only kinds (playlists, collections, people, channels, shows, providers).',
                 '<b>Identity cell.</b> Thumbnail, title, and the play pair at its end. The thumbnail is 24px; posters keep their shape. A label beside the title (<code>ds-cell-sub</code>) gives way first when the cell is narrow: the title stays whole until the label is gone.',
                 '<b>Numbers align right</b> in tabular figures. Dates are ISO (<code>2026-10-02</code>) so they sort and align as text.',
                 "<b>Column widths are set, not measured.</b> Every column has a default width, so rows that are still loading never move the columns. A handle on the right edge of each data column's header changes its width (<code>TableHead resizer</code>): drag it, or focus it and use the Left and Right keys; double-click returns the default. It shows only on hover and focus. Widths are saved per table. Selection and small action columns keep a fixed width. One column takes the room that is left: the identity column where the last column is a number, a date or a status, otherwise the last data column.",
@@ -1648,7 +1649,7 @@
                 '<b>Text under the artwork:</b> title, creator, then one meta line with the year on the left and one value on the right. That value is the headline rating by default, or whatever the grid is sorted by.',
                 '<b>Tags take one more line,</b> on by default: the pills that fit and a count of the rest. Filters → View → On cards can turn the line off. An item without tags has no empty line.',
                 '<b>Same anatomy for every resource.</b> Only the artwork shape changes: square, poster, round, 16:9.',
-                '<b>One card per kind,</b> wherever the items are listed: Browse, a detail’s lists, Appears in, Similar and Search. Tracks use <code>TrackCard</code>; albums and films use <code>MediaCard</code>. No list draws a card of its own.',
+                '<b>One card per kind,</b> wherever the items are listed: Browse, a detail’s lists, Appears in, Similar and Search. Tracks use <code>TrackCard</code>; albums and films use <code>MediaCard</code>. No list draws a card of its own; the lists still to convert are named under Table.',
               ]),
           },
           {
@@ -1676,7 +1677,7 @@
                 '<b>Trailing values sit in fixed tracks,</b> so ratings, counts and dates line up down the list and can carry one small header.',
                 '<b>A trailing action goes after the values</b> and remains visible in a compact list. Reserve its space on rows without an action to keep the values aligned.',
                 '<b>List is for scanning with artwork;</b> Table is for comparing many fields. Both use the same play position and the same selection style.',
-                '<b>One list row per kind,</b> wherever the items are listed: Browse, a detail’s lists, Appears in, Similar and Search. Tracks use <code>TrackListRow</code>; albums and films use <code>MediaListRow</code>. No list draws a row of its own.',
+                '<b>One list row per kind,</b> wherever the items are listed: Browse, a detail’s lists, Appears in, Similar and Search. Tracks use <code>TrackListRow</code>; albums and films use <code>MediaListRow</code>. No list draws a row of its own; the lists still to convert are named under Table.',
               ]) +
               g.note(
                 'Replaces',

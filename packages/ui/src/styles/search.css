@@ -52,13 +52,33 @@
 .search-results .ds-section-head {
   padding: 0 var(--ds-gutter);
 }
-/* A poster is narrower than a cover: keep the titles of a mixed list in line */
+/* A poster is narrower than a cover: the artwork track is at least a cover
+   wide, with the poster centred in it, so the titles of a mixed list line up.
+   The other tracks are the list row's own, with and without a trailing
+   action and in the compact list. */
+.search-results .ds-row {
+  grid-template-columns:
+    minmax(var(--ds-h-touch), auto) minmax(0, 1.2fr) auto minmax(0, 1fr)
+    auto;
+}
+.search-results .ds-row[data-action] {
+  grid-template-columns:
+    minmax(var(--ds-h-touch), auto) minmax(0, 1.2fr) auto minmax(0, 1fr)
+    auto var(--ds-h-xs);
+}
 .search-results .ds-list[data-compact] .ds-row {
   grid-template-columns: minmax(var(--ds-h-touch), auto) minmax(0, 1fr) auto;
 }
-.search-results .ds-row > .bi-thumb-link {
+.search-results .ds-list[data-compact] .ds-row[data-action] {
+  grid-template-columns:
+    minmax(var(--ds-h-touch), auto) minmax(0, 1fr) auto
+    minmax(var(--ds-h-xs), max-content);
+}
+.search-results .ds-row > :is(.bi-thumb-link, .browse-thumb-link) {
   justify-self: center;
 }
+/* Kinds without a Browse list row keep their controls in one line; the
+   others hold theirs in the play group, which does not wrap */
 .search-results .ds-row > .ds-actions {
   flex-wrap: nowrap;
   justify-content: flex-end;

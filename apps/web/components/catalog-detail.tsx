@@ -7,6 +7,7 @@ import { ReadButton } from '@/components/read-button'
 import {
   useInfiniteQuery,
   useMutation,
+  useMutationState,
   useQueryClient,
 } from '@tanstack/react-query'
 import type { CatalogNativeKind } from '@repo/schemas/catalog'
@@ -56,20 +57,60 @@ function nativeQueryKeys(kind: CatalogNativeKind, id: string) {
 }
 
 /**
+ * Why the latest Add to Library of each item under `mutationKey` failed, for
+ * a list to show above its rows; rows show the failure on their More button
+ * only.
+ */
+export function LibraryAdditionFailures({
+  mutationKey,
+}: {
+  mutationKey: readonly unknown[]
+}) {
+  const additions = useMutationState({
+    filters: { mutationKey },
+    select: (mutation) => ({
+      key: JSON.stringify(mutation.options.mutationKey),
+      title: mutation.options.meta?.title,
+      status: mutation.state.status,
+      error: mutation.state.error,
+    }),
+  })
+  // A retry is a new mutation: only each item's latest one counts.
+  const latest = new Map(additions.map((addition) => [addition.key, addition]))
+  const failed = [...latest.values()].filter(
+    (addition) => addition.status === 'error',
+  )
+  return failed.map(({ key, title, error }) => (
+    <Notice key={key} tone="danger">
+      {errorMessage(
+        error,
+        typeof title === 'string'
+          ? `Could not add ${title} to the library.`
+          : 'Could not add to the library.',
+      )}
+    </Notice>
+  ))
+}
+
+/**
  * Add to Library for a catalog item, offered in its More menu while it is
  * outside the library: `addition` is undefined once it is saved. `error` is
- * the failed addition's message, for the detail header to show.
+ * the failed addition's message, for the detail header to show. A list
+ * passes `listKey` so `LibraryAdditionFailures` can show its rows' failures
+ * above it.
  */
 export function useCatalogLibraryAddition({
   id,
   kind,
   title,
   inLibrary,
+  listKey,
 }: {
   id: string
   kind: 'album' | 'track' | 'film' | CatalogNativeKind
   title: string
   inLibrary: boolean
+  listKey?: readonly unknown[]
 }): { addition?: LibraryAddition; error: ReactNode; savedId: string } {
   const { apiBaseUrl } = useConfig()
   const announce = useAnnounceLibraryAddition()
@@ -83,6 +124,8 @@ export function useCatalogLibraryAddition({
   const target = { kind, catalogId: id }
   const receipt = useLibraryAddition(target, inLibrary)
   const action = useMutation({
+    mutationKey: listKey && [...listKey, id],
+    meta: { title },
     // The catalog ID, so a failure is shown only on the item it belongs to.
     mutationFn: (catalogId: string) =>
       saveLibraryAddition(

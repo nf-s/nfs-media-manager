@@ -438,7 +438,6 @@ test('an album result is the Albums Browse list row', () => {
   const result = albums[0] ?? film
   if (result.kind !== 'album') throw new Error('An album fixture is needed')
   const rowProps = { id: 'row-0', 'data-search-result': 'album:album-1' }
-  const empty = <span className="ds-empty-value">{EMPTY_VALUE}</span>
   const browse = wrap(
     <MediaListRow
       rowProps={rowProps}
@@ -466,16 +465,12 @@ test('an album result is the Albums Browse list row', () => {
           }
         />
       }
-      meta={
-        <>
-          <span className="ds-w-rating">{empty}</span>
-          <span className="ds-w-num">{empty}</span>
-          <span className="ds-w-date">{empty}</span>
-        </>
-      }
     />,
   )
   assert.equal(wrap(<SearchResultRow result={result} id="row-0" />), browse)
+  // The search carries none of the rating, number and date Albums Browse
+  // lists, so the row leaves those columns out rather than filling them.
+  assert.ok(browse.includes('<div class="ds-row-meta"></div>'))
 })
 
 test('an artist result is the Artists Browse list row', () => {

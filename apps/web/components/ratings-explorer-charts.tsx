@@ -74,6 +74,7 @@ function heading(library: RatingsSourcesRequest['library']) {
 }
 
 function EvidenceTable({
+  widthKey,
   title,
   note,
   aside,
@@ -82,6 +83,8 @@ function EvidenceTable({
   rows,
   onOpen,
 }: {
+  /** Each table keeps its own column widths, as their columns differ. */
+  widthKey: string
   title: string
   note?: string
   aside?: ReactNode
@@ -100,7 +103,7 @@ function EvidenceTable({
     ...columns.map((label, i) => ({ key: `value-${i}`, label, width: 100 })),
     { key: 'score', label: 'Score', width: 80 },
   ]
-  const widths = useTableWidths('ratings-evidence', tableColumns)
+  const widths = useTableWidths(`ratings-evidence-${widthKey}`, tableColumns)
   const layout = widths.layout(tableColumns.map((column) => column.key))
   return (
     <Section title={title} aside={aside}>
@@ -332,6 +335,7 @@ function Agreement({
           .map((list) => (
             <EvidenceTable
               key={list.key}
+              widthKey={list.key}
               title={list.title}
               note={list.note}
               library={library}
@@ -472,9 +476,14 @@ function Compare({
     setPointOffset(0)
     setSelected(id)
   }
-  const evidenceTable = (title: string, points: RatingsComparePoint[]) => (
+  const evidenceTable = (
+    widthKey: string,
+    title: string,
+    points: RatingsComparePoint[],
+  ) => (
     <EvidenceTable
       key={title}
+      widthKey={widthKey}
       title={title}
       library={request.library}
       columns={[acrossName, upName, ...(bothRated ? ['Gap'] : [])]}
@@ -613,6 +622,7 @@ function Compare({
               {picked && overlapCount > 1 && (
                 <>
                   {evidenceTable(
+                    'point',
                     formatCount(overlapCount) + ' items at this point',
                     overlapping,
                   )}
@@ -666,12 +676,14 @@ function Compare({
               {bothRated ? (
                 <>
                   {evidenceTable(
+                    'y-higher',
                     y.label + ' higher',
                     page.yHigher
                       .filter((point) => point.y > point.x)
                       .slice(0, 5),
                   )}
                   {evidenceTable(
+                    'x-higher',
                     x.label + ' higher',
                     page.xHigher
                       .filter((point) => point.x > point.y)
@@ -679,7 +691,11 @@ function Compare({
                   )}
                 </>
               ) : (
-                evidenceTable('Matching items', page.points.slice(0, 10))
+                evidenceTable(
+                  'matching',
+                  'Matching items',
+                  page.points.slice(0, 10),
+                )
               )}
             </div>
           </div>

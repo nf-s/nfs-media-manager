@@ -54,7 +54,7 @@
     display: none;
   }
 }
-/* More actions menu, placed beside its button */
+/* A detail's menus (More actions, filter options), placed beside their buttons */
 .dtl-more-pop {
   position: fixed;
   inset: auto;

@@ -13,7 +13,6 @@ import {
 } from 'react'
 import {
   useMutation,
-  useMutationState,
   useQuery,
   useQueryClient,
   type QueryClient,
@@ -52,6 +51,7 @@ import {
   existingLibraryAddition,
   saveLibraryAddition,
   useLibraryAddition,
+  useLibraryAdditionsSaved,
   type LibraryAddition,
 } from '@/hooks/use-library-addition'
 import { List } from '@repo/ui/components/ds/list-row'
@@ -96,7 +96,7 @@ import { TrackArtistLinks } from './creator-links'
 import { serviceLinks } from './service-icon-links'
 import { RowMoreMenu, type DetailMenuItem } from './action-menu'
 import { SpotifyAlbumReferenceLink } from './spotify-album-reference-link'
-import { CatalogItemMore } from './catalog-detail'
+import { CatalogItemMore, LibraryAdditionFailures } from './catalog-detail'
 import {
   SimilarAlbumBrowser,
   type SimilarAlbumEntry,
@@ -885,10 +885,23 @@ export function SimilarTrack({
   )
 }
 
+/** What an Add to Library of a TIDAL suggestion saves, and its receipts. */
+function similarAdditionTarget(
+  kind: TidalSimilarKind,
+  item: TidalSimilarItem,
+  catalogId: string | undefined,
+) {
+  return {
+    kind,
+    catalogId,
+    externalId: item.spotify?.spotifyId ?? `tidal:${item.tidalId}`,
+  }
+}
+
 /**
  * Add to Library for a TIDAL suggestion outside the library. The mutation is
  * keyed by the list and the suggestion, so its failure shows above the list
- * (`SimilarAdditionFailures`) whichever layout is open.
+ * (`LibraryAdditionFailures`) whichever layout is open.
  */
 function useSimilarAddition({
   kind,
@@ -907,11 +920,7 @@ function useSimilarAddition({
   const { apiBaseUrl } = useConfig()
   const announceAddition = useAnnounceLibraryAddition()
   const title = similarItemTitle(item)
-  const target = {
-    kind,
-    catalogId,
-    externalId: item.spotify?.spotifyId ?? `tidal:${item.tidalId}`,
-  }
+  const target = similarAdditionTarget(kind, item, catalogId)
   const receipt = useLibraryAddition(
     target,
     awaitingSave ? undefined : Boolean(item.track?.inLibrary || item.library),
@@ -953,43 +962,6 @@ function useSimilarAddition({
           disabled: awaitingSave,
         }
   return { addition, detailId, inLibrary }
-}
-
-/**
- * Why the latest Add to Library of each suggestion in the list failed, above
- * the list; rows show the failure on their More button only.
- */
-function SimilarAdditionFailures({
-  kind,
-  itemId,
-}: {
-  kind: TidalSimilarKind
-  itemId: string
-}) {
-  const additions = useMutationState({
-    filters: { mutationKey: ['add-similar', kind, itemId] },
-    select: (mutation) => ({
-      key: JSON.stringify(mutation.options.mutationKey),
-      title: mutation.options.meta?.title,
-      status: mutation.state.status,
-      error: mutation.state.error,
-    }),
-  })
-  // A retry is a new mutation: only each suggestion's latest one counts.
-  const latest = new Map(additions.map((addition) => [addition.key, addition]))
-  const failed = [...latest.values()].filter(
-    (addition) => addition.status === 'error',
-  )
-  return failed.map(({ key, title, error }) => (
-    <Notice key={key} tone="danger">
-      {errorMessage(
-        error,
-        typeof title === 'string'
-          ? `Could not add ${title} to the library.`
-          : 'Could not add to the library.',
-      )}
-    </Notice>
-  ))
 }
 
 /** A TIDAL track suggestion in the Tracks Browse views. */
@@ -1105,11 +1077,16 @@ function SimilarAlbumPlay({
   return suggestedAlbumPlay(item, title, place, more)
 }
 
-/** A TIDAL album suggestion as the Albums Browse views show it. */
+/**
+ * A TIDAL album suggestion as the Albums Browse views show it. `saved` is an
+ * Add to Library that saved it since the list was read, so the Library sort
+ * reads the status its row shows.
+ */
 export function tidalAlbumEntry(
   itemId: string,
   item: TidalSimilarItem,
   awaitingSave: boolean,
+  saved = false,
 ): SimilarAlbumEntry {
   const title = similarItemTitle(item)
   return {
@@ -1119,7 +1096,13 @@ export function tidalAlbumEntry(
     artworkUrl: item.library?.artworkUrl ?? item.spotify?.artworkUrl ?? null,
     artists: item.artists,
     releaseDate: item.releaseDate,
-    status: suggestionPlaceLabels[albumPlace(item, Boolean(item.library))],
+    status:
+      suggestionPlaceLabels[
+        albumPlace(
+          item,
+          Boolean(saved || item.track?.inLibrary || item.library),
+        )
+      ],
     statusNode: (
       <SimilarAlbumStatus
         itemId={itemId}
@@ -1353,6 +1336,13 @@ export function SimilarBody({
 }) {
   const { kind, matched, matchJob, job, lookupJob, readAt, source, items } =
     similar
+  const albumsSaved = useLibraryAdditionsSaved(
+    kind === 'album'
+      ? items.map((item) =>
+          similarAdditionTarget(kind, item, similarItemId(item)),
+        )
+      : [],
+  )
   const noun = plural[kind]
   // A track's read also maps its similar tracks through Sonovault.
   const reading =
@@ -1536,7 +1526,9 @@ export function SimilarBody({
             : 'TIDAL returned these tracks, but the library update failed. Read again to retry.'}
         </Notice>
       )}
-      <SimilarAdditionFailures kind={kind} itemId={similar.itemId} />
+      <LibraryAdditionFailures
+        mutationKey={['add-similar', kind, similar.itemId]}
+      />
       {kind === 'track' ? (
         <SimilarTrackBrowser
           items={items}
@@ -1562,8 +1554,13 @@ export function SimilarBody({
         <SimilarAlbumBrowser
           storage="similar-album"
           label="Similar albums"
-          entries={items.map((item) =>
-            tidalAlbumEntry(similar.itemId, item, !readAt),
+          entries={items.map((item, index) =>
+            tidalAlbumEntry(
+              similar.itemId,
+              item,
+              !readAt,
+              albumsSaved[index] ?? false,
+            ),
           )}
           count={count}
           end={end}

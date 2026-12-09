@@ -41,7 +41,10 @@ import {
   type PublicPlaylistBrowseItem,
 } from '@/utils/similar-track-browse'
 import type { DetailMenuItem } from './action-menu'
-import { useCatalogLibraryAddition } from './catalog-detail'
+import {
+  LibraryAdditionFailures,
+  useCatalogLibraryAddition,
+} from './catalog-detail'
 import { useDetailView } from './detail-inspector-context'
 import { DetailLink } from './detail-link'
 import { errorMessage } from './lastfm-sync'
@@ -541,6 +544,14 @@ export function PublicPlaylistSourceSelect({
 }
 
 /**
+ * Add to Library of the playlist's tracks, keyed by the playlist so their
+ * failures show above its list.
+ */
+export function publicPlaylistAdditionKey(playlistId: string) {
+  return ['add-public-playlist-track', playlistId]
+}
+
+/**
  * A snapshot track with a catalog ID: while it is outside the library its
  * More menu offers Add to Library and Add to playlist….
  */
@@ -553,6 +564,7 @@ function CatalogSnapshotTrack({
     kind: 'track',
     title,
     inLibrary: row.inLibrary,
+    listKey: publicPlaylistAdditionKey(row.seedId),
   })
   return (
     <SimilarTrack
@@ -609,6 +621,7 @@ export function PublicPlaylistTracks({
   const id = data.source.playlistId
   return (
     <Section title="Tracks" flush>
+      <LibraryAdditionFailures mutationKey={publicPlaylistAdditionKey(id)} />
       <Suspense fallback={<Skeleton />}>
         <SimilarTrackBrowser
           playlist={{

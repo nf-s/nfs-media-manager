@@ -1726,3 +1726,44 @@ test('the track Grid uses the Browse virtual grid', () => {
   assert.match(html, /class="ds-grid bi-window"/)
   assert.equal(html.match(/class="ds-card"/g)?.length, items.length)
 })
+
+test('an album saved by Add to Library sorts by the status its row shows', () => {
+  const spotifyAlbum = items[1]
+  assert.ok(spotifyAlbum)
+  const read = components.tidalAlbumEntry('example-item', spotifyAlbum, false)
+  const saved = components.tidalAlbumEntry(
+    'example-item',
+    spotifyAlbum,
+    false,
+    true,
+  )
+  assert.equal(read.status, 'On Spotify')
+  assert.equal(saved.status, 'In library')
+})
+
+test('each Similar album source keeps its column choice and order in browser storage', async () => {
+  const { readStoredKeys, writeStoredKeys } = await import('./secondary-table')
+  const values = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => void values.set(key, value),
+    removeItem: (key: string) => void values.delete(key),
+  }
+  const tidal = albumBrowser.similarAlbumColumnKeys('similar-album')
+  const lists = albumBrowser.similarAlbumColumnKeys('similar-album-lists')
+  assert.notEqual(tidal.columns, lists.columns)
+  assert.notEqual(tidal.order, tidal.columns)
+  writeStoredKeys(storage, tidal.columns, ['title', 'status'])
+  writeStoredKeys(storage, tidal.order, ['title', 'status', 'artist'])
+  assert.deepEqual(readStoredKeys(storage, tidal.columns), ['title', 'status'])
+  assert.deepEqual(readStoredKeys(storage, tidal.order), [
+    'title',
+    'status',
+    'artist',
+  ])
+  assert.equal(readStoredKeys(storage, lists.columns), null)
+  writeStoredKeys(storage, tidal.order, null)
+  assert.equal(readStoredKeys(storage, tidal.order), null)
+  values.set(lists.columns, '{"not":"keys"}')
+  assert.equal(readStoredKeys(storage, lists.columns), null)
+})

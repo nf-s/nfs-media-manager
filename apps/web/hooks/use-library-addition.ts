@@ -94,6 +94,32 @@ export function useLibraryAddition(
   })
 }
 
+/**
+ * Whether each target has a saved addition, for a list that sorts by library
+ * membership while each row reads its own with `useLibraryAddition`.
+ */
+export function useLibraryAdditionsSaved(targets: readonly LibraryTarget[]) {
+  const groups = targets.map(receiptKeys)
+  return useQueries({
+    queries: groups
+      .flat()
+      .map((queryKey) =>
+        queryOptions<LibraryReceipt | null>({ queryKey, queryFn: skipToken }),
+      ),
+    combine: (results) => {
+      let start = 0
+      return groups.map((group) => {
+        const receipts = results
+          .slice(start, start + group.length)
+          .flatMap(({ data }) => (data ? [data] : []))
+        start += group.length
+        const latest = receipts.sort((a, b) => b.revision - a.revision)[0]
+        return Boolean(latest?.committedId)
+      })
+    },
+  })
+}
+
 export function libraryAdditionUnavailable(
   client: QueryClient,
   target: LibraryTarget,

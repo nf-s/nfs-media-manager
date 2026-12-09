@@ -29,6 +29,12 @@ test('the filter button opens Show in Tracks and Add as filter', () => {
     /<button type="button" role="menuitem" class="ds-menu-item">Add as filter<\/button>/,
   )
   assert.ok(html.indexOf('Show in Tracks') < html.indexOf('Add as filter'))
+  // Placed beside its button as the header's More menu is, not where the
+  // browser's own popover margins would centre it.
+  assert.match(
+    html,
+    /<div id="[^"]+" popover="auto" role="menu" aria-label="Filter options" class="ds-pop dtl-more-pop">/,
+  )
 })
 
 test('Add as filter adds the given filter and is offered only with a Browse behind', () => {

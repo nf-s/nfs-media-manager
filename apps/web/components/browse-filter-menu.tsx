@@ -44,6 +44,7 @@ export function BrowseFilterMenu(props: BrowseFilterMenuProps) {
     <ActionMenu
       items={items}
       label="Filter options"
+      className="dtl-more-pop"
       trigger={(trigger) => (
         <Button
           type="button"

@@ -985,16 +985,58 @@ export function useTableWidths(
   return { layout, resizer, widthFor, reset: widths.reset }
 }
 
-const HiddenColumnsSchema = z.array(z.string())
+const StoredKeysSchema = z.array(z.string())
 
-function readSavedKeys(key: string) {
+/** A list of keys saved under `key`, or null without a valid one. */
+export function readStoredKeys(storage: Pick<Storage, 'getItem'>, key: string) {
   try {
-    const raw = window.localStorage.getItem(key)
-    const parsed = HiddenColumnsSchema.safeParse(raw ? JSON.parse(raw) : null)
-    return parsed.success ? { key, keys: parsed.data } : null
+    const raw = storage.getItem(key)
+    const parsed = StoredKeysSchema.safeParse(raw ? JSON.parse(raw) : null)
+    return parsed.success ? parsed.data : null
   } catch {
     return null
   }
+}
+
+/** Saves a list of keys under `key`; null removes it. */
+export function writeStoredKeys(
+  storage: Pick<Storage, 'setItem' | 'removeItem'>,
+  key: string,
+  keys: readonly string[] | null,
+) {
+  try {
+    if (keys) storage.setItem(key, JSON.stringify(keys))
+    else storage.removeItem(key)
+  } catch {
+    // The choice remains usable for this mount when storage is unavailable.
+  }
+}
+
+/**
+ * A list of keys kept in browser storage, such as a table's column choice or
+ * order: `keys` is null until one is saved, and `save(null)` forgets it.
+ */
+export function useStoredKeys(key: string) {
+  const [saved, setSaved] = useState<{ key: string; keys: string[] } | null>(
+    null,
+  )
+  useEffect(() => {
+    try {
+      const keys = readStoredKeys(window.localStorage, key)
+      setSaved(keys ? { key, keys } : null)
+    } catch {
+      setSaved(null)
+    }
+  }, [key])
+  function save(next: string[] | null) {
+    setSaved(next ? { key, keys: next } : null)
+    try {
+      writeStoredKeys(window.localStorage, key, next)
+    } catch {
+      // The choice remains usable for this mount when storage is unavailable.
+    }
+  }
+  return { keys: saved?.key === key ? saved.keys : null, save }
 }
 
 /**
@@ -1013,44 +1055,21 @@ export function useTableColumns(
   const configurable = columns.length > 3
   const key = `secondary-table:${storageKey}:hidden`
   const orderKey = `secondary-table:${storageKey}:order`
-  const [saved, setSaved] = useState<{ key: string; hidden: string[] } | null>(
-    null,
-  )
-  const [savedOrder, setSavedOrder] = useState<{
-    key: string
-    keys: string[]
-  } | null>(null)
-  useEffect(() => {
-    const read = readSavedKeys(key)
-    setSaved(read ? { key, hidden: read.keys } : null)
-  }, [key])
-  useEffect(() => {
-    setSavedOrder(readSavedKeys(orderKey))
-  }, [orderKey])
+  const savedHidden = useStoredKeys(key)
+  const savedOrder = useStoredKeys(orderKey)
   const widths = useTableWidths(storageKey, columns)
   const pinned = columns[0]?.key
-  const customOrder =
-    configurable && reorder && savedOrder?.key === orderKey
-      ? savedOrder.keys
-      : null
+  const customOrder = configurable && reorder ? savedOrder.keys : null
   function order<Column extends { key: string }>(
     items: readonly Column[],
   ): Column[] {
     return orderColumns(items, customOrder, pinned)
   }
-  function saveOrder(next: string[] | null) {
-    setSavedOrder(next ? { key: orderKey, keys: next } : null)
-    try {
-      if (next) window.localStorage.setItem(orderKey, JSON.stringify(next))
-      else window.localStorage.removeItem(orderKey)
-    } catch {
-      // Column order remains usable when browser storage is unavailable.
-    }
-  }
+  const saveOrder = savedOrder.save
   const defaults = columns
     .filter((column) => column.defaultVisible === false && !column.required)
     .map((column) => column.key)
-  const candidate = saved?.key === key ? saved.hidden : defaults
+  const candidate = savedHidden.keys ?? defaults
   const hidden = columns.every(
     (column) => !column.required && candidate.includes(column.key),
   )
@@ -1063,14 +1082,7 @@ export function useTableColumns(
         (!configurable || column.required || !hidden.includes(columnKey)),
     )
   const count = columns.filter((column) => visible(column.key)).length
-  function save(next: string[]) {
-    setSaved({ key, hidden: next })
-    try {
-      window.localStorage.setItem(key, JSON.stringify(next))
-    } catch {
-      // Column controls remain usable when browser storage is unavailable.
-    }
-  }
+  const save = savedHidden.save
   const choice = (column: TableColumn) => (
     <label key={column.key}>
       <input

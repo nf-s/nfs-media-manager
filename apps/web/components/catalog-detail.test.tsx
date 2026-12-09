@@ -4,7 +4,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { CatalogObservationPageSchema } from '@repo/schemas/catalog'
 import { ALBUM_COLLECTION_SCAN_TASK } from '@repo/schemas/album-collections'
-import { CatalogDiscoveries, CatalogItemMore } from './catalog-detail'
+import {
+  CatalogDiscoveries,
+  CatalogItemMore,
+  LibraryAdditionFailures,
+} from './catalog-detail'
+import { publicPlaylistAdditionKey } from './public-playlist-detail'
 
 test('a catalog row offers Add to Library and Add to playlist in More only outside the library', () => {
   const client = new QueryClient()
@@ -159,6 +164,36 @@ test('a credit that follows a merged name opens its merge in History', () => {
     )
     // The listing's own response stays the evidence.
     assert.match(html, />Open response<\//)
+  } finally {
+    client.clear()
+  }
+})
+
+test("a public playlist shows why a track's Add to Library failed above its list", async () => {
+  const client = new QueryClient()
+  try {
+    const failed = client.getMutationCache().build(client, {
+      mutationKey: [...publicPlaylistAdditionKey('playlist-a'), 'track-1'],
+      meta: { title: 'Example Track' },
+      retry: false,
+      mutationFn: async () => {
+        throw new Error('The catalog track has no provider match.')
+      },
+    })
+    await failed.execute(undefined).catch(() => undefined)
+    const render = (playlistId: string) =>
+      renderToStaticMarkup(
+        <QueryClientProvider client={client}>
+          <LibraryAdditionFailures
+            mutationKey={publicPlaylistAdditionKey(playlistId)}
+          />
+        </QueryClientProvider>,
+      )
+    assert.match(
+      render('playlist-a'),
+      /role="alert"[^>]*>.*The catalog track has no provider match\./s,
+    )
+    assert.doesNotMatch(render('playlist-b'), /no provider match/)
   } finally {
     client.clear()
   }

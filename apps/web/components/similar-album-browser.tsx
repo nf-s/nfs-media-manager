@@ -17,6 +17,11 @@ import { EMPTY_VALUE, formatCount } from '@repo/ui/lib/format'
 import { useBrowseViewport } from '@/hooks/useBrowseViewport'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { useNestedGridDensity } from '@/hooks/useGridDensity'
+import {
+  columnOrderParam,
+  hasCustomColumnOrder,
+  orderColumns,
+} from '@/utils/browse-items'
 import { fitDetailList } from '@/utils/detail-list-space'
 import { embeddedScrollClass } from '@/utils/embedded-browse'
 import { mediaGridGeometry, type BrowseView } from '@/utils/media-grid'
@@ -25,7 +30,7 @@ import BrowseToolbar, { BrowseColumnsSection } from './browse-toolbar'
 import { DetailListFrame } from './detail-list-frame'
 import { MediaCard, MediaListRow, MediaTableTitle } from './media-browse-views'
 import { useNestedMediaView } from './nested-media-view'
-import { SecondaryTableSearch } from './secondary-table'
+import { SecondaryTableSearch, useStoredKeys } from './secondary-table'
 
 /** One album a Similar source suggests, as the Albums Browse views show it. */
 export type SimilarAlbumEntry = {
@@ -103,6 +108,13 @@ function year(entry: SimilarAlbumEntry) {
   return entry.releaseDate?.slice(0, 4)
 }
 
+/** Where each source keeps its table's column choice and order. */
+export function similarAlbumColumnKeys(
+  storage: 'similar-album' | 'similar-album-lists',
+) {
+  return { columns: `${storage}:columns`, order: `${storage}:column-order` }
+}
+
 /**
  * A Similar list of albums: the Albums Browse toolbar, grid, list and table
  * over the bounded set a source returned (SIMILAR-03). Search, sort, view,
@@ -116,7 +128,7 @@ export function SimilarAlbumBrowser({
   end,
   defaultView = 'grid',
 }: {
-  /** Each source remembers its own column widths. */
+  /** Each source remembers its own column choice, order and widths. */
   storage: 'similar-album' | 'similar-album-lists'
   label: string
   entries: readonly SimilarAlbumEntry[]
@@ -136,11 +148,10 @@ export function SimilarAlbumBrowser({
     [lists],
   )
   const options = lists ? [...sortOptions, sharedListsSort] : sortOptions
-  const [columnKeys, setColumnKeys] = useState<string[] | null>(null)
-  const [order, setOrder] = useState<string[] | null>(null)
-  const orderedFields = order
-    ? [...fields].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key))
-    : fields
+  const saved = similarAlbumColumnKeys(storage)
+  const { keys: columnKeys, save: setColumnKeys } = useStoredKeys(saved.columns)
+  const { keys: order, save: setOrder } = useStoredKeys(saved.order)
+  const orderedFields = orderColumns(fields, order, 'title')
   const shownKeys = columnKeys ?? fields.map((column) => column.key)
   const columns = orderedFields.filter((column) =>
     shownKeys.includes(column.key),
@@ -279,8 +290,16 @@ export function SimilarAlbumBrowser({
                 selected={shownKeys}
                 required="title"
                 onChange={setColumnKeys}
-                onOrderChange={setOrder}
-                onResetOrder={order ? () => setOrder(null) : undefined}
+                onOrderChange={(keys) =>
+                  setOrder(
+                    columnOrderParam(keys, fields) === null ? null : keys,
+                  )
+                }
+                onResetOrder={
+                  hasCustomColumnOrder(orderedFields, fields, 'title')
+                    ? () => setOrder(null)
+                    : undefined
+                }
               />
             </BrowseColumnsSection>
           )

@@ -8,8 +8,7 @@ import type {
   AlbumSource,
   LibraryTrackSource,
 } from '@repo/schemas/playback-items'
-import { ListRow, RowTitle, RowValue } from '@repo/ui/components/ds/list-row'
-import { EmptyValue } from '@repo/ui/components/ds/pill'
+import { ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
 import { EMPTY_VALUE, formatDate } from '@repo/ui/lib/format'
 import type { LibraryAddition } from '@/hooks/use-library-addition'
 import { playableLibrary } from '@/utils/library-playlists'
@@ -292,21 +291,6 @@ function sourceLine(result: Result<'subscription'> | Result<'mix'>) {
   ))
 }
 
-/** The values Albums and Films Browse list: a rating, a number, a date. */
-const emptyMediaMeta = (
-  <>
-    <RowValue kind="rating">
-      <EmptyValue />
-    </RowValue>
-    <RowValue kind="num">
-      <EmptyValue />
-    </RowValue>
-    <RowValue kind="date">
-      <EmptyValue />
-    </RowValue>
-  </>
-)
-
 /**
  * One result, drawn with the list row of its kind's Browse page: Tracks,
  * Albums, Films, Artists, Subscriptions and Mixes. Kinds whose directories
@@ -379,7 +363,6 @@ export function SearchResultRow({
           }}
           by={withNotes(notes, mediaLine(result))}
           play={controls}
-          meta={emptyMediaMeta}
         />
       )
     case 'artist':
