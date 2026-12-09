@@ -18,9 +18,16 @@ import {
   type MatchCandidate,
   type MatchSearchInput,
   type MatchSearchResult,
+  type StoredMatchCandidate,
   type UnresolvedMatchList,
   type UnresolvedMatchQuery,
 } from '@repo/schemas/find-match'
+import {
+  MATCH_CANDIDATES_LIMIT,
+  MatchClassificationSchema,
+  type MatchDecisionCandidate,
+} from '@repo/schemas/match-decisions'
+import { ProviderSiteUrlSchema } from '@repo/schemas/provider'
 import { db } from '@/lib/db'
 import {
   confirmedSpotifyAlbumId,
@@ -41,6 +48,7 @@ import { scrapeJob, scrapeJobItem, scrapeJobLog } from '@/schemas/db'
 import { getAlbumReleaseHints } from './album-release-hints'
 import { readAlbumMatchRejections } from './album-match-rejections'
 import { identifierUrl } from './artist-provider-evidence'
+import { candidatesFromDiagnostics } from './match-decisions'
 import {
   effectiveCoreAlbumAddress,
   readCoreAlbumAddresses,
@@ -486,43 +494,149 @@ export async function searchMatchCandidates(
 }
 
 const FailureLogSchema = z.object({
-  classification: z.enum(['not-found', 'ambiguous']),
+  classification: MatchClassificationSchema,
   diagnostics: z.array(z.unknown()).optional(),
 })
 
-const CandidateDiagnosticSchema = z.object({
+const ArtistDetailsDiagnosticSchema = z.object({
   stage: z.enum(['artist.candidates', 'artist.stored-candidates']),
   evidence: z.object({ candidates: z.array(z.unknown()) }),
 })
 
-const StoredArtistCandidateSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().trim().min(1),
-  details: z.string().trim().min(1).optional(),
+const ArtistDetailsSchema = z.object({
+  id: z.union([z.string().min(1), z.number()]),
+  details: z.string().trim().min(1),
 })
 
-/** The artists an ambiguous lookup recorded before it stopped. */
-function storedArtistCandidates(
-  provider: ArtistProfileProvider,
-  diagnostics: unknown[],
-) {
+/** The line each artist candidate was listed with, by provider artist ID. */
+function storedArtistDetails(diagnostics: unknown[]) {
   const recorded = diagnostics
-    .map((entry) => CandidateDiagnosticSchema.safeParse(entry))
+    .map((entry) => ArtistDetailsDiagnosticSchema.safeParse(entry))
     .flatMap((entry) => (entry.success ? [entry.data] : []))
     .at(-1)
-  const candidates = new Map<
-    string,
-    z.infer<typeof StoredArtistCandidateSchema>
-  >()
+  const details = new Map<string, string>()
   for (const value of recorded?.evidence.candidates ?? []) {
-    const candidate = StoredArtistCandidateSchema.safeParse(value)
-    const id = candidate.success
-      ? normalizeArtistProviderId(provider, candidate.data.id)
-      : null
-    if (candidate.success && id && !candidates.has(id))
-      candidates.set(id, { ...candidate.data, id })
+    const candidate = ArtistDetailsSchema.safeParse(value)
+    if (candidate.success)
+      details.set(String(candidate.data.id), candidate.data.details)
   }
-  return [...candidates.values()].slice(0, 20)
+  return details
+}
+
+/** A candidate a lookup kept, as Find match lists it. */
+function storedCandidate(
+  candidate: MatchDecisionCandidate & {
+    referenceType: string
+    externalId: string
+  },
+  shown: { subtitle: string | null; url: string | null; current: boolean },
+): StoredMatchCandidate {
+  const url = ProviderSiteUrlSchema.safeParse(shown.url)
+  return {
+    referenceType: candidate.referenceType,
+    externalId: candidate.externalId,
+    title: candidate.title ?? candidate.externalId,
+    subtitle: shown.subtitle,
+    releaseDate: candidate.year === null ? null : String(candidate.year),
+    artworkUrl: null,
+    url: url.success ? url.data : null,
+    current: shown.current,
+    type: candidate.type,
+    reason: candidate.reason,
+    plausible: candidate.plausible,
+  }
+}
+
+/**
+ * The candidates a failed lookup kept for an item, in the matcher's order
+ * and without a provider request. A candidate with no identifier cannot be
+ * chosen and is left out, as is an album identity marked incorrect.
+ */
+async function storedJobCandidates(
+  kind: UnresolvedMatchQuery['kind'],
+  id: string,
+  providerId: string,
+  candidates: readonly MatchDecisionCandidate[],
+  diagnostics: unknown[],
+): Promise<StoredMatchCandidate[]> {
+  const identified = candidates.flatMap((candidate) =>
+    candidate.referenceType && candidate.externalId
+      ? [
+          {
+            ...candidate,
+            referenceType: candidate.referenceType,
+            externalId: candidate.externalId,
+          },
+        ]
+      : [],
+  )
+  if (!identified.length) return []
+  if (kind === 'artist') {
+    const provider = ArtistProfileProviderSchema.safeParse(providerId)
+    const details = storedArtistDetails(diagnostics)
+    const target = provider.success
+      ? await loadArtistProviderTarget(id, provider.data)
+      : null
+    const current =
+      target?.providerArtistId && provider.success
+        ? normalizeArtistProviderId(provider.data, target.providerArtistId)
+        : null
+    const listed = new Map<string, StoredMatchCandidate>()
+    for (const candidate of identified) {
+      // A built-in artist provider stores its own form of the identifier.
+      const externalId = provider.success
+        ? normalizeArtistProviderId(provider.data, candidate.externalId)
+        : candidate.externalId
+      if (!externalId || listed.has(externalId)) continue
+      listed.set(
+        externalId,
+        storedCandidate(
+          { ...candidate, externalId },
+          {
+            subtitle:
+              details.get(candidate.externalId) ??
+              (candidate.credits.join(', ') || null),
+            url:
+              (provider.success
+                ? identifierUrl(provider.data, externalId)
+                : null) ?? candidate.url,
+            current: externalId === current,
+          },
+        ),
+      )
+    }
+    return [...listed.values()].slice(0, MATCH_CANDIDATES_LIMIT)
+  }
+  if (kind === 'track') return []
+  const rejections =
+    kind === 'album' ? await readAlbumMatchRejections(db, id) : []
+  const isRejectedMatch = createAlbumMatchRejectionPredicate(
+    providerId,
+    rejections,
+  )
+  const current = await currentMediaIdentifiers(
+    kind,
+    id,
+    providerId,
+    rejections,
+  )
+  return identified
+    .filter(
+      (candidate) =>
+        !isRejectedMatch(candidate) &&
+        !(
+          candidate.url &&
+          isRejectedMatch({ referenceType: 'url', externalId: candidate.url })
+        ),
+    )
+    .slice(0, MATCH_CANDIDATES_LIMIT)
+    .map((candidate) =>
+      storedCandidate(candidate, {
+        subtitle: candidate.credits.join(', ') || null,
+        url: candidate.url,
+        current: current.get(candidate.referenceType) === candidate.externalId,
+      }),
+    )
 }
 
 /**
@@ -547,7 +661,7 @@ async function addSonovaultSuggestions(
       )({ referenceType: entry.referenceType, externalId: entry.sonovault })
     )
       continue
-    const candidate: MatchCandidate = {
+    const candidate: StoredMatchCandidate = {
       referenceType: entry.referenceType,
       externalId: entry.sonovault,
       title: entry.title,
@@ -556,6 +670,9 @@ async function addSonovaultSuggestions(
       artworkUrl: null,
       url: entry.url,
       current: false,
+      type: null,
+      reason: null,
+      plausible: null,
     }
     const existing = items.find((item) => item.provider === entry.provider)
     if (!existing)
@@ -563,6 +680,7 @@ async function addSonovaultSuggestions(
         provider: entry.provider,
         jobId: entry.jobId,
         outcome: 'suggested',
+        reason: null,
         candidates: [candidate],
       })
     else if (
@@ -663,30 +781,20 @@ export async function listUnresolvedMatches(
       .map((log) => FailureLogSchema.safeParse(log.metadata))
       .find((log) => log.success)
     if (!failure?.success) continue
-    const provider = ArtistProfileProviderSchema.safeParse(job.provider)
-    const stored =
-      kind === 'artist' &&
-      provider.success &&
-      failure.data.classification === 'ambiguous'
-        ? storedArtistCandidates(provider.data, failure.data.diagnostics ?? [])
-        : []
-    const target =
-      stored.length && provider.success
-        ? await loadArtistProviderTarget(id, provider.data)
-        : null
-    const current =
-      target?.providerArtistId && provider.success
-        ? normalizeArtistProviderId(provider.data, target.providerArtistId)
-        : null
+    const diagnostics = failure.data.diagnostics ?? []
+    const evidence = candidatesFromDiagnostics(diagnostics)
     items.push({
       provider: job.provider,
       jobId: job.id,
       outcome: failure.data.classification,
-      candidates: provider.success
-        ? stored.map((candidate) =>
-            artistCandidate(provider.data, candidate, current),
-          )
-        : [],
+      reason: evidence.reasonCode,
+      candidates: await storedJobCandidates(
+        kind,
+        id,
+        job.provider,
+        evidence.candidates ?? [],
+        diagnostics,
+      ),
     })
   }
   if (kind === 'album') await addSonovaultSuggestions(items, id)

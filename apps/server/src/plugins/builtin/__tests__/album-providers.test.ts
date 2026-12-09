@@ -1,16 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  MATCH_CANDIDATES_STAGE,
+  MatchCandidatesEvidenceSchema,
   MediaPluginManifestSchema,
   ProviderItemAmbiguousError,
   ProviderItemNotFoundError,
   ProviderRequestError,
+  providerItemClassification,
   type MediaPluginScrapeContext,
   type MediaProviderPlugin,
+  type PluginDiagnostic,
   type PluginReference,
 } from '@repo/media-plugin-sdk'
 import { musicbrainzPlugin } from '../musicbrainz'
 import { lastfmPlugin } from '../lastfm'
 import { discogsPlugin } from '../discogs'
+import { spotifyPlugin } from '../spotify'
+import {
+  spotifyAlbumFixture,
+  spotifyAlbumId,
+  spotifyTokenFixture,
+} from './fixtures/spotify'
 import { getBuiltinScrapePlugin } from '../index'
 import { getBuiltinProviderCatalog } from '@/lib/provider-catalog'
 import { readAlbumProviderDetails } from '@/lib/album-provider-details'
@@ -1493,3 +1503,647 @@ it.each([
     expect(request).not.toHaveBeenCalled()
   },
 )
+
+describe('match candidates of unmatched album lookups', () => {
+  const thirdMbid = '44444444-4444-4444-8444-444444444444'
+
+  function recorder() {
+    return vi.fn<(diagnostic: PluginDiagnostic) => void>()
+  }
+
+  function candidatesOf(recordDiagnostic: ReturnType<typeof recorder>) {
+    const recorded = recordDiagnostic.mock.calls
+      .map(([diagnostic]) => diagnostic)
+      .filter(({ stage }) => stage === MATCH_CANDIDATES_STAGE)
+    expect(recorded).toHaveLength(1)
+    return MatchCandidatesEvidenceSchema.parse(recorded[0]?.evidence)
+  }
+
+  async function failure(promise: Promise<unknown>) {
+    try {
+      await promise
+    } catch (error) {
+      return error
+    }
+    throw new Error('The lookup was expected to fail.')
+  }
+
+  describe('MusicBrainz', () => {
+    it('classifies several exact release groups as ambiguous and records them first', async () => {
+      const recordDiagnostic = recorder()
+      const request = replies({
+        count: 3,
+        'release-groups': [
+          { ...group, title: 'Example Album Live', id: thirdMbid },
+          { ...group, 'primary-type': 'Album' },
+          { ...group, id: otherMbid, 'first-release-date': '2003-04-05' },
+        ],
+      })
+      const error = await failure(
+        scrape(musicbrainzPlugin, context({ request, recordDiagnostic })),
+      )
+      expect(error).toBeInstanceOf(Error)
+      expect(String(error)).toContain('MusicBrainz search is ambiguous')
+      expect(providerItemClassification(error)).toBe('ambiguous')
+      expect(request).toHaveBeenCalledTimes(1)
+      expect(candidatesOf(recordDiagnostic)).toEqual({
+        reason: 'several-matches',
+        total: 3,
+        candidates: [
+          {
+            referenceType: 'release-group',
+            externalId: mbid,
+            title: 'Example Album',
+            credits: ['Example Artist'],
+            year: 2001,
+            type: 'Album',
+            url: `https://musicbrainz.org/release-group/${mbid}`,
+            reason: 'several-matches',
+            plausible: true,
+          },
+          expect.objectContaining({
+            externalId: otherMbid,
+            year: 2003,
+            type: null,
+            reason: 'several-matches',
+            plausible: true,
+          }),
+          expect.objectContaining({
+            externalId: thirdMbid,
+            reason: 'title-mismatch',
+            plausible: false,
+          }),
+        ],
+      })
+    })
+
+    it('classifies a search beyond the bounded window as ambiguous', async () => {
+      const recordDiagnostic = recorder()
+      const error = await failure(
+        scrape(
+          musicbrainzPlugin,
+          context({
+            request: replies({ count: 6, 'release-groups': [group] }),
+            recordDiagnostic,
+          }),
+        ),
+      )
+      expect(String(error)).toContain('bounded matching window')
+      expect(providerItemClassification(error)).toBe('ambiguous')
+      expect(candidatesOf(recordDiagnostic)).toMatchObject({
+        reason: 'window-exceeded',
+        total: 6,
+        candidates: [
+          { externalId: mbid, reason: 'window-exceeded', plausible: true },
+        ],
+      })
+    })
+
+    it('classifies a barcode shared by several release groups as ambiguous', async () => {
+      const recordDiagnostic = recorder()
+      const release = (id: string, groupId: string, date: string) => ({
+        ...group,
+        id,
+        date,
+        'release-group': { id: groupId, 'primary-type': 'EP' },
+      })
+      const error = await failure(
+        scrape(
+          musicbrainzPlugin,
+          context({
+            existingReferences: [ref('spotify', 'upc', '123456789012')],
+            request: replies({
+              releases: [
+                release(thirdMbid, mbid, '2001-02-03'),
+                release(artistMbid, otherMbid, '2002'),
+              ],
+            }),
+            recordDiagnostic,
+          }),
+        ),
+      )
+      expect(String(error)).toContain('barcode match is ambiguous')
+      expect(providerItemClassification(error)).toBe('ambiguous')
+      expect(candidatesOf(recordDiagnostic)).toMatchObject({
+        reason: 'several-matches',
+        candidates: [
+          {
+            referenceType: 'release-group',
+            externalId: mbid,
+            year: 2001,
+            type: 'EP',
+            reason: 'several-matches',
+            plausible: true,
+          },
+          { externalId: otherMbid, year: 2002, plausible: true },
+        ],
+      })
+    })
+
+    it('records rejected and mismatched release groups on a not-found', async () => {
+      const recordDiagnostic = recorder()
+      const error = await failure(
+        scrape(
+          musicbrainzPlugin,
+          context({
+            request: replies({
+              'release-groups': [
+                group,
+                {
+                  ...group,
+                  id: otherMbid,
+                  'artist-credit': [
+                    {
+                      name: 'Other Artist',
+                      artist: { id: artistMbid, name: 'Other Artist' },
+                    },
+                  ],
+                },
+              ],
+            }),
+            isRejectedMatch: ({ externalId }) => externalId === mbid,
+            recordDiagnostic,
+          }),
+        ),
+      )
+      expect(error).toBeInstanceOf(ProviderItemNotFoundError)
+      expect(providerItemClassification(error)).toBe('not-found')
+      expect(candidatesOf(recordDiagnostic)).toMatchObject({
+        reason: 'rejected-identity',
+        candidates: [
+          { externalId: mbid, reason: 'rejected-identity', plausible: false },
+          {
+            externalId: otherMbid,
+            credits: ['Other Artist'],
+            reason: 'artist-mismatch',
+            plausible: false,
+          },
+        ],
+      })
+    })
+
+    it('classifies a missing title or artist as no identifier', async () => {
+      const request = replies()
+      const error = await failure(
+        scrape(musicbrainzPlugin, context({ media: undefined, request })),
+      )
+      expect(providerItemClassification(error)).toBe('no-identifier')
+      expect(request).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('Discogs', () => {
+    it('records the master and release search results on a not-found', async () => {
+      const recordDiagnostic = recorder()
+      const request = replies(
+        {
+          results: [
+            {
+              id: 11,
+              type: 'master',
+              title: 'Example Artist - Other Album',
+              year: '2001',
+              format: ['Vinyl', 'LP', 'Album'],
+            },
+          ],
+        },
+        {
+          results: [
+            {
+              id: 22,
+              type: 'release',
+              title: 'Other Artist - Example Album',
+              year: 2002,
+            },
+          ],
+        },
+      )
+      const error = await failure(
+        scrape(discogsPlugin, context({ request, recordDiagnostic })),
+      )
+      expect(error).toBeInstanceOf(ProviderItemNotFoundError)
+      expect(providerItemClassification(error)).toBe('not-found')
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(candidatesOf(recordDiagnostic)).toEqual({
+        reason: 'not-exact',
+        total: null,
+        candidates: [
+          {
+            referenceType: 'master',
+            externalId: '11',
+            title: 'Other Album',
+            credits: ['Example Artist'],
+            year: 2001,
+            type: 'Album',
+            url: 'https://www.discogs.com/master/11',
+            reason: 'title-mismatch',
+            plausible: false,
+          },
+          {
+            referenceType: 'release',
+            externalId: '22',
+            title: 'Example Album',
+            credits: ['Other Artist'],
+            year: 2002,
+            type: null,
+            url: 'https://www.discogs.com/release/22',
+            reason: 'artist-mismatch',
+            plausible: false,
+          },
+        ],
+      })
+    })
+
+    it('records tied masters on an ambiguous search', async () => {
+      const recordDiagnostic = recorder()
+      const error = await failure(
+        scrape(
+          discogsPlugin,
+          context({
+            request: replies({
+              results: [
+                {
+                  id: 11,
+                  type: 'master',
+                  title: 'Example Artist - Example Album',
+                },
+                {
+                  id: 12,
+                  type: 'master',
+                  title: 'Example Artist - Example Album',
+                },
+              ],
+            }),
+            recordDiagnostic,
+          }),
+        ),
+      )
+      expect(providerItemClassification(error)).toBe('ambiguous')
+      expect(candidatesOf(recordDiagnostic)).toMatchObject({
+        reason: 'several-matches',
+        candidates: [
+          { referenceType: 'master', externalId: '11', plausible: true },
+          { referenceType: 'master', externalId: '12', plausible: true },
+        ],
+      })
+    })
+
+    it('records the fetched master whose main release was rejected', async () => {
+      const recordDiagnostic = recorder()
+      const request = replies(
+        {
+          results: [
+            { id: 11, type: 'master', title: 'Example Artist - Example Album' },
+          ],
+        },
+        master,
+      )
+      const error = await failure(
+        scrape(
+          discogsPlugin,
+          context({
+            request,
+            recordDiagnostic,
+            isRejectedMatch: ({ referenceType, externalId }) =>
+              referenceType === 'release' && externalId === '22',
+          }),
+        ),
+      )
+      expect(String(error)).toContain('main release already rejected')
+      expect(providerItemClassification(error)).toBe('ambiguous')
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(candidatesOf(recordDiagnostic)).toEqual({
+        reason: 'rejected-main-release',
+        total: null,
+        candidates: [
+          {
+            referenceType: 'master',
+            externalId: '11',
+            title: 'Example Album',
+            credits: ['Example Artist'],
+            year: null,
+            type: null,
+            url: 'https://www.discogs.com/master/11',
+            reason: 'rejected-main-release',
+            plausible: false,
+          },
+        ],
+      })
+    })
+
+    it('records barcode results set aside by a rejected master', async () => {
+      const recordDiagnostic = recorder()
+      const error = await failure(
+        scrape(
+          discogsPlugin,
+          context({
+            existingReferences: [ref('spotify', 'upc', '123456789012')],
+            request: replies({
+              results: [
+                {
+                  id: 22,
+                  type: 'release',
+                  title: 'Example Artist - Example Album',
+                  master_id: 11,
+                },
+              ],
+            }),
+            isRejectedMatch: ({ referenceType, externalId }) =>
+              referenceType === 'master' && externalId === '11',
+            recordDiagnostic,
+          }),
+        ),
+      )
+      expect(providerItemClassification(error)).toBe('not-found')
+      expect(candidatesOf(recordDiagnostic)).toMatchObject({
+        reason: 'rejected-identity',
+        candidates: [
+          { externalId: '22', reason: 'rejected-master', plausible: false },
+        ],
+      })
+    })
+  })
+
+  describe('Spotify', () => {
+    function spotifyContext(
+      request: MediaPluginScrapeContext['request'],
+      recordDiagnostic: ReturnType<typeof recorder>,
+    ): MediaPluginScrapeContext {
+      return {
+        mediaItemId: 'offline-album',
+        mediaType: 'album',
+        media: { title: 'Example Album', artists: ['Example Artist'] },
+        existingReferences: [],
+        secrets: { clientId: 'client', clientSecret: 'secret' },
+        request,
+        recordDiagnostic,
+        log: vi.fn(async () => undefined),
+      }
+    }
+    const otherAlbumId = 'abcdefghijklmnopqrstuv'
+
+    it('classifies two exact albums as ambiguous and records them', async () => {
+      const recordDiagnostic = recorder()
+      const request = replies(spotifyTokenFixture, {
+        albums: {
+          items: [
+            { ...spotifyAlbumFixture(), album_type: 'album' },
+            { ...spotifyAlbumFixture(), id: otherAlbumId },
+            {
+              ...spotifyAlbumFixture(),
+              id: 'zyxwvutsrqponmlkjihgfe',
+              name: 'Example Album (Live)',
+            },
+          ],
+          total: 3,
+        },
+      })
+      const error = await failure(
+        scrape(spotifyPlugin, spotifyContext(request, recordDiagnostic)),
+      )
+      expect(String(error)).toContain('Spotify lookup is ambiguous')
+      expect(providerItemClassification(error)).toBe('ambiguous')
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(candidatesOf(recordDiagnostic)).toEqual({
+        reason: 'several-matches',
+        total: 3,
+        candidates: [
+          {
+            referenceType: 'album',
+            externalId: spotifyAlbumId,
+            title: 'Example Album',
+            credits: ['Example Artist'],
+            year: 2020,
+            type: 'album',
+            url: `https://open.spotify.com/album/${spotifyAlbumId}`,
+            reason: 'several-matches',
+            plausible: true,
+          },
+          expect.objectContaining({
+            externalId: otherAlbumId,
+            reason: 'several-matches',
+            plausible: true,
+          }),
+          expect.objectContaining({
+            externalId: 'zyxwvutsrqponmlkjihgfe',
+            reason: 'title-mismatch',
+            plausible: false,
+          }),
+        ],
+      })
+    })
+
+    it('classifies a search beyond the first page as ambiguous', async () => {
+      const recordDiagnostic = recorder()
+      const error = await failure(
+        scrape(
+          spotifyPlugin,
+          spotifyContext(
+            replies(spotifyTokenFixture, {
+              albums: { items: [spotifyAlbumFixture()], total: 11 },
+            }),
+            recordDiagnostic,
+          ),
+        ),
+      )
+      expect(providerItemClassification(error)).toBe('ambiguous')
+      expect(candidatesOf(recordDiagnostic)).toMatchObject({
+        reason: 'window-exceeded',
+        total: 11,
+        candidates: [{ reason: 'window-exceeded', plausible: true }],
+      })
+    })
+
+    it('records the search results of a not-found', async () => {
+      const recordDiagnostic = recorder()
+      const error = await failure(
+        scrape(
+          spotifyPlugin,
+          spotifyContext(
+            replies(spotifyTokenFixture, {
+              albums: {
+                items: [
+                  {
+                    ...spotifyAlbumFixture(),
+                    artists: [{ id: 'artist-other', name: 'Other Artist' }],
+                  },
+                ],
+                total: 1,
+              },
+            }),
+            recordDiagnostic,
+          ),
+        ),
+      )
+      expect(error).toBeInstanceOf(ProviderItemNotFoundError)
+      expect(providerItemClassification(error)).toBe('not-found')
+      expect(candidatesOf(recordDiagnostic)).toMatchObject({
+        reason: 'not-exact',
+        candidates: [
+          {
+            externalId: spotifyAlbumId,
+            credits: ['Other Artist'],
+            reason: 'artist-mismatch',
+            plausible: false,
+          },
+        ],
+      })
+    })
+
+    it('sends an album whose fetched names differ from its search row to review', async () => {
+      const recordDiagnostic = recorder()
+      const error = await failure(
+        scrape(
+          spotifyPlugin,
+          spotifyContext(
+            replies(
+              spotifyTokenFixture,
+              { albums: { items: [spotifyAlbumFixture()], total: 1 } },
+              { ...spotifyAlbumFixture(), name: 'Example Album (Remastered)' },
+            ),
+            recordDiagnostic,
+          ),
+        ),
+      )
+      expect(String(error)).toContain('identity changed after search')
+      expect(providerItemClassification(error)).toBe('needs-review')
+      expect(candidatesOf(recordDiagnostic)).toMatchObject({
+        reason: 'detail-mismatch',
+        candidates: [
+          {
+            externalId: spotifyAlbumId,
+            title: 'Example Album (Remastered)',
+            reason: 'detail-mismatch',
+            plausible: false,
+          },
+        ],
+      })
+    })
+
+    it('classifies an album with no ID, barcode or names as no identifier', async () => {
+      const request = replies()
+      const error = await failure(
+        scrape(spotifyPlugin, {
+          ...spotifyContext(request, recorder()),
+          media: undefined,
+        }),
+      )
+      expect(providerItemClassification(error)).toBe('no-identifier')
+      expect(request).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('Last.fm', () => {
+    const notFound = { error: 6, message: 'Album not found' }
+    const search = {
+      results: {
+        albummatches: {
+          album: [
+            {
+              name: 'Other Album',
+              artist: 'Example Artist',
+              url: 'https://www.last.fm/music/Example+Artist/Other+Album',
+              mbid: '',
+            },
+            {
+              name: 'Example Album',
+              artist: 'Example Artist',
+              url: lastFmAlbum.url,
+              mbid,
+            },
+          ],
+        },
+      },
+    }
+
+    it('sends one album search after a miss and records its results', async () => {
+      const recordDiagnostic = recorder()
+      const request = replies(notFound, search)
+      const error = await failure(
+        scrape(lastfmPlugin, context({ request, recordDiagnostic })),
+      )
+      expect(error).toBeInstanceOf(ProviderItemNotFoundError)
+      expect(String(error)).toContain('Last.fm album not found.')
+      expect(providerItemClassification(error)).toBe('not-found')
+      expect(request).toHaveBeenCalledTimes(2)
+      const searchUrl = new URL(String(request.mock.calls[1]?.[0]))
+      expect(searchUrl.searchParams.get('method')).toBe('album.search')
+      expect(searchUrl.searchParams.get('album')).toBe('Example Album')
+      expect(candidatesOf(recordDiagnostic)).toEqual({
+        reason: 'lookup-miss',
+        total: null,
+        candidates: [
+          {
+            referenceType: 'mbid',
+            externalId: mbid,
+            title: 'Example Album',
+            credits: ['Example Artist'],
+            year: null,
+            type: null,
+            url: lastFmAlbum.url,
+            reason: 'lookup-miss',
+            plausible: true,
+          },
+          {
+            referenceType: 'url',
+            externalId: 'https://www.last.fm/music/Example+Artist/Other+Album',
+            title: 'Other Album',
+            credits: ['Example Artist'],
+            year: null,
+            type: null,
+            url: 'https://www.last.fm/music/Example+Artist/Other+Album',
+            reason: 'title-mismatch',
+            plausible: false,
+          },
+        ],
+      })
+    })
+
+    it('keeps the not-found ending when the extra search fails', async () => {
+      const recordDiagnostic = recorder()
+      const request = vi
+        .fn<MediaPluginScrapeContext['request']>()
+        .mockResolvedValueOnce(Response.json(notFound))
+        .mockResolvedValueOnce(new Response(null, { status: 500 }))
+      const error = await failure(
+        scrape(lastfmPlugin, context({ request, recordDiagnostic })),
+      )
+      expect(error).toBeInstanceOf(ProviderItemNotFoundError)
+      expect(String(error)).toContain('Last.fm album not found.')
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(
+        recordDiagnostic.mock.calls.some(
+          ([diagnostic]) => diagnostic.stage === MATCH_CANDIDATES_STAGE,
+        ),
+      ).toBe(false)
+    })
+
+    it('records a rejected album it fetched', async () => {
+      const recordDiagnostic = recorder()
+      const request = replies({ album: lastFmAlbum })
+      const error = await failure(
+        scrape(
+          lastfmPlugin,
+          context({
+            request,
+            recordDiagnostic,
+            isRejectedMatch: ({ externalId }) => externalId === mbid,
+          }),
+        ),
+      )
+      expect(providerItemClassification(error)).toBe('not-found')
+      expect(request).toHaveBeenCalledTimes(1)
+      expect(candidatesOf(recordDiagnostic)).toMatchObject({
+        reason: 'rejected-identity',
+        candidates: [
+          {
+            referenceType: 'mbid',
+            externalId: mbid,
+            reason: 'rejected-identity',
+            plausible: false,
+          },
+        ],
+      })
+    })
+  })
+})

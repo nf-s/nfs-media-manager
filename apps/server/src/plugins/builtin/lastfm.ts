@@ -3,9 +3,14 @@ import {
   ProviderItemAmbiguousError,
   ProviderItemNotFoundError,
   ProviderRequestError,
+  isProviderItemNotFoundError,
+  matchCandidateInput,
+  recordMatchCandidates,
+  type MatchCandidateInput,
   type MediaProviderPlugin,
   type MediaPluginScrapeContext,
   type MediaPluginTestContext,
+  type PluginMatchCandidate,
   type PluginReference,
 } from '@repo/media-plugin-sdk'
 import { z } from 'zod'
@@ -20,6 +25,7 @@ import {
 import { albumTrackTitleKey } from '@/lib/lastfm-album-matching'
 import {
   AlbumMbidSchema,
+  albumNameMatches,
   albumNames,
   albumReference,
   albumSecret,
@@ -167,6 +173,70 @@ export async function requestLastFm(
   return payload
 }
 
+/** Last.fm's album search by name: the request Find match sends. */
+async function searchLastFmAlbums(
+  context: MediaPluginTestContext &
+    Pick<MediaPluginScrapeContext, 'recordDiagnostic'>,
+  album: string,
+): Promise<PluginMatchCandidate[]> {
+  const response = await requestLastFm(context, 'album.search', {
+    album,
+    limit: '10',
+  })
+  const result = z.object({
+    name: z.string().min(1),
+    artist: z.string().min(1),
+    url: LastFmUrlSchema,
+    mbid: z.union([AlbumMbidSchema, z.literal('')]).optional(),
+  })
+  const { results } = z
+    .object({
+      results: z.object({
+        albummatches: z.object({ album: z.array(result).max(10) }),
+      }),
+    })
+    .parse(response)
+  return results.albummatches.album.map(({ name, artist, url, mbid }) => ({
+    referenceType: mbid ? 'mbid' : 'url',
+    externalId: mbid || url,
+    title: name,
+    subtitle: artist,
+    url,
+  }))
+}
+
+/**
+ * After `album.getInfo` found no album, records what Last.fm's album search
+ * lists for the album's title. One request, best-effort: a failed search
+ * records nothing and leaves the lookup's not-found ending unchanged.
+ */
+async function recordLastFmMissCandidates(context: MediaPluginScrapeContext) {
+  const title = context.media?.title.trim()
+  if (!title) return
+  const artist = context.media?.artists.find((name) => name.trim())?.trim()
+  try {
+    const candidates = await searchLastFmAlbums(context, title)
+    recordMatchCandidates(context, {
+      reason: candidates.length ? 'lookup-miss' : 'no-results',
+      candidates: candidates.map((candidate) => {
+        const reason = !albumNameMatches(candidate.title, title)
+          ? 'title-mismatch'
+          : !artist ||
+              !candidate.subtitle ||
+              !albumNameMatches(candidate.subtitle, artist)
+            ? 'artist-mismatch'
+            : 'lookup-miss'
+        return matchCandidateInput(candidate, {
+          reason,
+          plausible: reason === 'lookup-miss',
+        })
+      }),
+    })
+  } catch {
+    // The search only adds evidence; the lookup still ends not found.
+  }
+}
+
 export const lastfmPlugin: MediaProviderPlugin = {
   manifest: {
     id: 'lastfm',
@@ -229,30 +299,7 @@ export const lastfmPlugin: MediaProviderPlugin = {
   async searchMatchCandidates(context) {
     if (context.mediaType !== 'album')
       throw new Error('Last.fm searches only support albums.')
-    const response = await requestLastFm(context, 'album.search', {
-      album: context.query ?? context.media.title,
-      limit: '10',
-    })
-    const album = z.object({
-      name: z.string().min(1),
-      artist: z.string().min(1),
-      url: LastFmUrlSchema,
-      mbid: z.union([AlbumMbidSchema, z.literal('')]).optional(),
-    })
-    const { results } = z
-      .object({
-        results: z.object({
-          albummatches: z.object({ album: z.array(album).max(10) }),
-        }),
-      })
-      .parse(response)
-    return results.albummatches.album.map(({ name, artist, url, mbid }) => ({
-      referenceType: mbid ? 'mbid' : 'url',
-      externalId: mbid || url,
-      title: name,
-      subtitle: artist,
-      url,
-    }))
+    return searchLastFmAlbums(context, context.query ?? context.media.title)
   },
   async scrapeMediaItem(context) {
     requireAlbum(context, 'Last.fm')
@@ -262,9 +309,24 @@ export const lastfmPlugin: MediaProviderPlugin = {
     const info = await requestLastFm(context, 'album.getInfo', {
       ...lookup,
       ...(username ? { username } : {}),
+    }).catch(async (error: unknown) => {
+      if (isProviderItemNotFoundError(error))
+        await recordLastFmMissCandidates(context)
+      throw error
     })
     const { album } = z.object({ album: LastFmAlbumSchema }).parse(info)
     const mbid = album.mbid || lookup['mbid']
+    const albumCandidate = (reason: string): MatchCandidateInput => ({
+      referenceType: album.mbid ? 'mbid' : 'url',
+      externalId: album.mbid || album.url,
+      title: album.name,
+      credits: [
+        typeof album.artist === 'string' ? album.artist : album.artist.name,
+      ],
+      url: album.url,
+      reason,
+      plausible: false,
+    })
     if (
       (mbid &&
         context.isRejectedMatch?.({
@@ -272,10 +334,15 @@ export const lastfmPlugin: MediaProviderPlugin = {
           externalId: mbid,
         })) ||
       context.isRejectedMatch?.({ referenceType: 'url', externalId: album.url })
-    )
+    ) {
+      recordMatchCandidates(context, {
+        reason: 'rejected-identity',
+        candidates: [albumCandidate('rejected-identity')],
+      })
       throw new ProviderItemNotFoundError(
         'The album match was previously rejected.',
       )
+    }
     if (
       lookup['mbid'] &&
       album.mbid &&
@@ -283,10 +350,15 @@ export const lastfmPlugin: MediaProviderPlugin = {
     )
       throw new Error('Last.fm returned a different MBID.')
     const albumTracks = album.tracks?.track ?? []
-    if (!reference && conflictsWithFullAlbum(context, albumTracks))
+    if (!reference && conflictsWithFullAlbum(context, albumTracks)) {
+      recordMatchCandidates(context, {
+        reason: 'track-list-conflict',
+        candidates: [albumCandidate('track-list-conflict')],
+      })
       throw new ProviderItemAmbiguousError(
         'The short Last.fm track list conflicts with the verified library album.',
       )
+    }
     const includeTopTags = context.options?.['includeTopTags'] === true
     const payload = includeTopTags
       ? {

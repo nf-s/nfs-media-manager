@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { JsonValueSchema } from '@repo/media-plugin-sdk'
+import {
+  JsonValueSchema,
+  MatchCandidatesEvidenceSchema,
+  matchCandidatesDiagnostic,
+} from '@repo/media-plugin-sdk'
 import { createJobDiagnostics, sanitizeJobDiagnostic } from './job-diagnostics'
 
 describe('bounded job diagnostics', () => {
@@ -317,6 +321,175 @@ describe('bounded job diagnostics', () => {
     expect(
       Buffer.byteLength(JSON.stringify(collector.snapshot())),
     ).toBeLessThanOrEqual(384 * 1024)
+  })
+
+  it('keeps a full candidate list whole, with long identifiers and ordinary query parameters', () => {
+    const link = (index: number) =>
+      `https://provider.example/release/album/example-artist/${index}-${'a'.repeat(300)}/`
+    const diagnostic = matchCandidatesDiagnostic({
+      reason: 'title-mismatch',
+      total: 143,
+      candidates: Array.from({ length: 20 }, (_, index) => ({
+        referenceType: 'url',
+        externalId: link(index),
+        title: `Example Album ${index}`,
+        credits: ['Example Artist', 'Second Artist', 'Third Artist'],
+        year: 2000 + index,
+        type: 'Album',
+        url: `${link(index)}?utm_source=fixture`,
+        reason: 'title-mismatch',
+        plausible: index < 2,
+      })),
+    })
+    const safe = sanitizeJobDiagnostic(diagnostic, [])
+
+    expect(JSON.stringify(safe)).not.toContain('[truncated]')
+    const evidence = MatchCandidatesEvidenceSchema.parse(safe?.evidence)
+    expect(evidence.candidates).toHaveLength(20)
+    expect(evidence.candidates[19]).toEqual({
+      referenceType: 'url',
+      externalId: link(19),
+      title: 'Example Album 19',
+      credits: ['Example Artist', 'Second Artist', 'Third Artist'],
+      year: 2019,
+      type: 'Album',
+      url: `${link(19)}?utm_source=fixture`,
+      reason: 'title-mismatch',
+      plausible: false,
+    })
+    expect(evidence).toMatchObject({ reason: 'title-mismatch', total: 143 })
+  })
+
+  it('keeps ordinary query parameters only in candidate URLs', () => {
+    const address =
+      'https://user:pass@provider.example/records.php?id=13&passkey=abc123&token=def456&page=2#top'
+    const safe = sanitizeJobDiagnostic(
+      matchCandidatesDiagnostic({
+        reason: 'title-mismatch',
+        candidates: [
+          { referenceType: 'url', externalId: address, url: address },
+          {
+            referenceType: 'url',
+            externalId: 'second',
+            url: 'https://provider.example/records.php?id=14&code=secret-value',
+          },
+        ],
+      }),
+      ['secret-value'],
+    )
+    const evidence = MatchCandidatesEvidenceSchema.parse(safe?.evidence)
+    expect(evidence.candidates[0]).toMatchObject({
+      externalId: 'https://provider.example/records.php?id=13&page=2',
+      url: 'https://provider.example/records.php?id=13&page=2',
+    })
+    expect(evidence.candidates[1]?.url).toContain('id=14&code=')
+    expect(JSON.stringify(safe)).not.toContain('secret-value')
+
+    const download =
+      'https://provider.example/records.php?action=download&id=1&authkey=AAAA&session_pass=BBBB&page=2'
+    const downloadEvidence = MatchCandidatesEvidenceSchema.parse(
+      sanitizeJobDiagnostic(
+        matchCandidatesDiagnostic({
+          reason: 'title-mismatch',
+          candidates: [
+            { referenceType: 'url', externalId: download, url: download },
+          ],
+        }),
+        [],
+      )?.evidence,
+    )
+    const kept =
+      'https://provider.example/records.php?action=download&id=1&page=2'
+    expect(downloadEvidence.candidates[0]).toMatchObject({
+      externalId: kept,
+      url: kept,
+    })
+
+    expect(
+      sanitizeJobDiagnostic(
+        { stage: 'lookup', evidence: { url: address } },
+        [],
+      ),
+    ).toEqual({
+      stage: 'lookup',
+      evidence: { url: 'https://provider.example/records.php' },
+    })
+  })
+
+  it('redacts credentials in a candidate list like any other diagnostic', () => {
+    const safe = sanitizeJobDiagnostic(
+      matchCandidatesDiagnostic({
+        candidates: [
+          {
+            referenceType: 'group',
+            externalId: 'example-id',
+            title: 'Example Album fixture-secret',
+            url: 'https://user:pass@provider.example/group/example-id',
+          },
+        ],
+      }),
+      ['fixture-secret'],
+    )
+
+    expect(JSON.stringify(safe)).not.toContain('fixture-secret')
+    expect(JSON.stringify(safe)).not.toContain('user:pass')
+  })
+
+  it('keeps the latest candidate list when the log is already full', () => {
+    const collector = createJobDiagnostics([])
+    const candidates = (reason: string) =>
+      matchCandidatesDiagnostic({
+        reason,
+        candidates: [
+          { referenceType: 'master', externalId: '1001', title: 'Example' },
+        ],
+      })
+    collector.recordDiagnostic(candidates('first-query'))
+    for (let index = 0; index < 100; index++)
+      collector.recordDiagnostic({ stage: 'lookup', evidence: index })
+    collector.recordDiagnostic(candidates('final'))
+
+    const snapshot = collector.snapshot()
+    expect(snapshot).toHaveLength(15)
+    expect(snapshot[13]).toEqual({
+      stage: 'diagnostics.truncated',
+      evidence: true,
+    })
+    expect(snapshot[14]).toMatchObject({
+      stage: 'match.candidates',
+      evidence: { reason: 'final' },
+    })
+    expect(
+      snapshot.filter((entry) =>
+        JSON.stringify(entry).includes('"match.candidates"'),
+      ),
+    ).toHaveLength(1)
+  })
+
+  it('bounds a candidate list on top of a full log of responses', () => {
+    const collector = createJobDiagnostics([])
+    for (let attempt = 0; attempt < 14; attempt++)
+      collector.recordDiagnostic({
+        stage: 'serply.response',
+        evidence: Array(100).fill('x'.repeat(4096)),
+      })
+    collector.recordDiagnostic({
+      stage: 'match.candidates',
+      evidence: {
+        reason: 'oversized',
+        candidates: Array(20).fill({
+          externalId: 'x'.repeat(2000),
+          title: 'x'.repeat(2000),
+          url: `https://provider.example/${'x'.repeat(2000)}`,
+        }),
+      },
+    })
+
+    const snapshot = collector.snapshot()
+    expect(snapshot.at(-1)).toMatchObject({ stage: 'match.candidates' })
+    expect(Buffer.byteLength(JSON.stringify(snapshot))).toBeLessThanOrEqual(
+      (384 + 40) * 1024,
+    )
   })
 
   it('bounds response depth, breadth, UTF-8 strings and numeric data explicitly', () => {

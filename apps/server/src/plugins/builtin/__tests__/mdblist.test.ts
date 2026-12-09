@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   PluginResultSchema,
   ProviderItemNotFoundError,
+  providerItemClassification,
   ProviderRequestError,
   type MediaPluginScrapeContext,
 } from '@repo/media-plugin-sdk'
@@ -384,14 +385,20 @@ describe('MDBList keyword provider', () => {
   )
 
   it('reports missing exact IDs explicitly without a title search', async () => {
+    const recordDiagnostic = vi.fn()
     const context = createContext({
       existingReferences: [],
-      media: { title: 'The Matrix', artists: [] },
+      media: { title: 'Example Film', artists: [] },
+      recordDiagnostic,
     })
-    await expect(scrape(context)).rejects.toThrow(
+    const error = await scrape(context).catch((caught: unknown) => caught)
+    expect(error).toHaveProperty(
+      'message',
       'MDBList scraping requires an IMDb or TMDb reference.',
     )
+    expect(providerItemClassification(error)).toBe('no-identifier')
     expect(context.request).not.toHaveBeenCalled()
+    expect(recordDiagnostic).not.toHaveBeenCalled()
   })
 
   it.each([400, 401, 403, 404, 429, 500, 503])(

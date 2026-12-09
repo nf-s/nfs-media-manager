@@ -13,10 +13,27 @@ import {
   type ProviderRequestDiagnostics,
 } from '@repo/schemas/provider'
 import {
+  MATCH_CANDIDATES_LIMIT,
+  MATCH_CANDIDATES_STAGE,
+  type MatchCandidateRecord,
+  type MatchCandidatesEvidence,
+  type MatchClassification,
+} from '@repo/schemas/match-decisions'
+import {
   LocalWorkerPolicySchema,
   type LocalWorkerPolicy,
 } from './local-worker.js'
 
+export {
+  MATCH_CANDIDATES_LIMIT,
+  MATCH_CANDIDATES_STAGE,
+  MatchCandidateRecordSchema,
+  MatchCandidatesEvidenceSchema,
+  MatchClassificationSchema,
+  type MatchCandidateRecord,
+  type MatchCandidatesEvidence,
+  type MatchClassification,
+} from '@repo/schemas/match-decisions'
 export {
   ProviderRequestDiagnosticsSchema,
   type ProviderRequestDiagnostics,
@@ -456,6 +473,197 @@ export function recordPluginDiagnostic(
   }
 }
 
+/**
+ * One provider record as a lookup hands it to `matchCandidatesDiagnostic`.
+ * Every field is optional; text is trimmed and cut to the stored limits, a
+ * `year` may be a number or text that starts with four digits, and a `url`
+ * that is not http or https is dropped.
+ */
+export interface MatchCandidateInput {
+  /** The reference type stored when the owner chooses this candidate. */
+  referenceType?: string | null
+  externalId?: string | number | null
+  title?: string | null
+  /** The artists, directors or other creators, in the provider's order. */
+  credits?: readonly (string | null | undefined)[] | null
+  year?: number | string | null
+  /** The provider's kind of record, such as Album or EP. */
+  type?: string | null
+  /** The candidate on the provider's own site. */
+  url?: string | null
+  /** A short code for why the matcher did not accept this record. */
+  reason?: string | null
+  /** Whether the matcher counted the record as a possible match. */
+  plausible?: boolean | null
+}
+
+export interface MatchCandidatesInput {
+  /** A short code for why the lookup as a whole ended without a match. */
+  reason?: string | null
+  /**
+   * How many records the provider reported for the search, when it says; it
+   * can be more than the list holds.
+   */
+  total?: number | null
+  candidates: readonly MatchCandidateInput[]
+}
+
+/** The serialised size a `match.candidates` diagnostic stays under. */
+export const MATCH_CANDIDATES_BYTES = 24 * 1024
+
+const candidateTextLimits = {
+  referenceType: 100,
+  externalId: 2048,
+  title: 300,
+  credit: 200,
+  type: 100,
+  reason: 200,
+} as const
+const candidateCreditLimit = 10
+
+function candidateText(value: unknown, limit: number): string | null {
+  const text =
+    typeof value === 'number' && Number.isFinite(value)
+      ? String(value)
+      : typeof value === 'string'
+        ? value.trim()
+        : ''
+  if (!text) return null
+  return Array.from(text).slice(0, limit).join('').trim() || null
+}
+
+function candidateYear(value: unknown): number | null {
+  const year =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^\d{4}(?!\d)/.test(value.trim())
+        ? Number(value.trim().slice(0, 4))
+        : null
+  return year !== null && Number.isInteger(year) && year >= 0 && year <= 9999
+    ? year
+    : null
+}
+
+function candidateUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 2048) return null
+  try {
+    const url = new URL(value.trim())
+    return url.protocol === 'http:' || url.protocol === 'https:'
+      ? url.href
+      : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The `match.candidates` diagnostic for a lookup that ended without a match:
+ * the records it had to choose from, in the shape a match decision stores.
+ * Records the matcher counted as plausible come first and the rest keep the
+ * order given; a record listed twice under one identifier is kept once. The
+ * list holds at most `MATCH_CANDIDATES_LIMIT` records and is shortened from
+ * the end to stay under `MATCH_CANDIDATES_BYTES`. Pass catalogue fields only:
+ * no account, file or credential fields.
+ */
+export function matchCandidatesDiagnostic(
+  input: MatchCandidatesInput,
+): PluginDiagnostic & { evidence: MatchCandidatesEvidence } {
+  const seen = new Set<string>()
+  const candidates: MatchCandidateRecord[] = []
+  for (const value of input.candidates) {
+    const candidate: MatchCandidateRecord = {
+      referenceType: candidateText(
+        value.referenceType,
+        candidateTextLimits.referenceType,
+      ),
+      externalId: candidateText(
+        value.externalId,
+        candidateTextLimits.externalId,
+      ),
+      title: candidateText(value.title, candidateTextLimits.title),
+      credits: (value.credits ?? [])
+        .flatMap((credit) => {
+          const text = candidateText(credit, candidateTextLimits.credit)
+          return text ? [text] : []
+        })
+        .slice(0, candidateCreditLimit),
+      year: candidateYear(value.year),
+      type: candidateText(value.type, candidateTextLimits.type),
+      url: candidateUrl(value.url),
+      reason: candidateText(value.reason, candidateTextLimits.reason),
+      plausible: typeof value.plausible === 'boolean' ? value.plausible : null,
+    }
+    if (!candidate.externalId && !candidate.title) continue
+    if (candidate.externalId) {
+      const key = JSON.stringify([
+        candidate.referenceType,
+        candidate.externalId,
+      ])
+      if (seen.has(key)) continue
+      seen.add(key)
+    }
+    candidates.push(candidate)
+  }
+  const listed = [
+    ...candidates.filter((candidate) => candidate.plausible === true),
+    ...candidates.filter((candidate) => candidate.plausible !== true),
+  ].slice(0, MATCH_CANDIDATES_LIMIT)
+  const total =
+    typeof input.total === 'number' &&
+    Number.isSafeInteger(input.total) &&
+    input.total >= 0
+      ? input.total
+      : null
+  const diagnostic = () => ({
+    stage: MATCH_CANDIDATES_STAGE,
+    evidence: {
+      reason: candidateText(input.reason, candidateTextLimits.reason),
+      total,
+      candidates: listed,
+    },
+  })
+  const encoder = new TextEncoder()
+  while (
+    listed.length &&
+    encoder.encode(JSON.stringify(diagnostic())).byteLength >
+      MATCH_CANDIDATES_BYTES
+  )
+    listed.pop()
+  return diagnostic()
+}
+
+/**
+ * Records the candidates of a lookup that is about to end without a match.
+ * Call it before throwing the typed error. Like every diagnostic it is
+ * best-effort and never changes the lookup's outcome.
+ */
+export function recordMatchCandidates(
+  context: { recordDiagnostic?: (diagnostic: PluginDiagnostic) => void },
+  input: MatchCandidatesInput,
+): void {
+  try {
+    context.recordDiagnostic?.(matchCandidatesDiagnostic(input))
+  } catch {
+    // Diagnostics must not change success, failure classification or retries.
+  }
+}
+
+/** A search candidate as `matchCandidatesDiagnostic` takes it. */
+export function matchCandidateInput(
+  candidate: PluginMatchCandidate,
+  matcher: Pick<MatchCandidateInput, 'reason' | 'plausible' | 'type'> = {},
+): MatchCandidateInput {
+  return {
+    referenceType: candidate.referenceType,
+    externalId: candidate.externalId,
+    title: candidate.title,
+    credits: candidate.subtitle ? [candidate.subtitle] : [],
+    year: candidate.releaseDate ?? null,
+    url: candidate.url ?? null,
+    ...matcher,
+  }
+}
+
 export interface MediaPluginMatchSearchContext extends MediaPluginTestContext {
   mediaType: PluginMediaType
   media: MediaPluginMediaIdentity
@@ -641,6 +849,84 @@ export function isProviderItemAmbiguousError(
     !('cause' in error) &&
     !('errors' in error)
   )
+}
+
+const providerItemNeedsReviewBrand = Symbol.for(
+  '@repo/media-plugin-sdk/ProviderItemNeedsReviewError',
+)
+
+/**
+ * The lookup found a likely record and declined it: its details did not
+ * agree with the item, or the matcher's rules send it to a person. The job
+ * is classified `needs-review`.
+ */
+export class ProviderItemNeedsReviewError extends Error {
+  readonly [providerItemNeedsReviewBrand] = true
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'ProviderItemNeedsReviewError'
+  }
+}
+
+export function isProviderItemNeedsReviewError(
+  error: unknown,
+): error is ProviderItemNeedsReviewError {
+  return (
+    error instanceof Error &&
+    error.name === 'ProviderItemNeedsReviewError' &&
+    providerItemNeedsReviewBrand in error &&
+    error[providerItemNeedsReviewBrand] === true &&
+    !('cause' in error) &&
+    !('errors' in error)
+  )
+}
+
+const providerItemNoIdentifierBrand = Symbol.for(
+  '@repo/media-plugin-sdk/ProviderItemNoIdentifierError',
+)
+
+/**
+ * The provider looks records up by an identifier and the item has none it
+ * can use, so the lookup itself could not run (a provider may still search by
+ * title to record candidates). The job is classified `no-identifier`.
+ */
+export class ProviderItemNoIdentifierError extends Error {
+  readonly [providerItemNoIdentifierBrand] = true
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'ProviderItemNoIdentifierError'
+  }
+}
+
+export function isProviderItemNoIdentifierError(
+  error: unknown,
+): error is ProviderItemNoIdentifierError {
+  return (
+    error instanceof Error &&
+    error.name === 'ProviderItemNoIdentifierError' &&
+    providerItemNoIdentifierBrand in error &&
+    error[providerItemNoIdentifierBrand] === true &&
+    !('cause' in error) &&
+    !('errors' in error)
+  )
+}
+
+/**
+ * How a lookup that threw one of the typed item errors ended, or null for
+ * any other error. A classified ending is the matcher's answer about one
+ * item: it is not a provider fault and does not count toward the provider's
+ * safety stop.
+ */
+export function providerItemClassification(
+  error: unknown,
+): MatchClassification | null {
+  if (isProviderItemNotFoundError(error)) return 'not-found'
+  if (isProviderItemAmbiguousError(error)) return 'ambiguous'
+  if (isProviderItemNeedsReviewError(error)) return 'needs-review'
+  if (isProviderItemNoIdentifierError(error)) return 'no-identifier'
+  return null
 }
 
 const providerArtistSearchAmbiguousBrand = Symbol.for(

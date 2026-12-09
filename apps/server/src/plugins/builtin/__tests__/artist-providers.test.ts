@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  MATCH_CANDIDATES_STAGE,
+  MatchCandidatesEvidenceSchema,
+  PluginDiagnosticSchema,
   ProviderItemNotFoundError,
+  providerItemClassification,
   ProviderRequestError,
   type MediaPluginTestContext,
 } from '@repo/media-plugin-sdk'
@@ -43,6 +47,40 @@ function responses(...payloads: unknown[]) {
     },
     recordDiagnostic: vi.fn(),
     searched: vi.fn(async () => undefined),
+  }
+}
+
+/** The one `match.candidates` diagnostic a lookup recorded. */
+function recordedMatchCandidates(context: ReturnType<typeof responses>) {
+  const entries = context.recordDiagnostic.mock.calls.flatMap(
+    ([diagnostic]: unknown[]) => {
+      const parsed = PluginDiagnosticSchema.safeParse(diagnostic)
+      return parsed.success && parsed.data.stage === MATCH_CANDIDATES_STAGE
+        ? [parsed.data]
+        : []
+    },
+  )
+  expect(entries).toHaveLength(1)
+  return MatchCandidatesEvidenceSchema.parse(entries[0]?.evidence)
+}
+
+function artistCandidate(
+  externalId: string,
+  title: string,
+  url: string,
+  reason: string,
+  plausible: boolean,
+) {
+  return {
+    referenceType: 'artist',
+    externalId,
+    title,
+    credits: [],
+    year: null,
+    type: null,
+    url,
+    reason,
+    plausible,
   }
 }
 
@@ -141,6 +179,19 @@ describe('artist provider lookups', () => {
       expect(context.recordDiagnostic).toHaveBeenCalledWith(
         expect.objectContaining({ stage: 'artist.recording-conflict' }),
       )
+      expect(recordedMatchCandidates(context)).toEqual({
+        reason: 'recording-conflict',
+        total: null,
+        candidates: [spotifyId, competingSpotifyId].map((id) =>
+          artistCandidate(
+            id,
+            artistName,
+            'https://open.spotify.com/artist/' + id,
+            'recording-conflict',
+            true,
+          ),
+        ),
+      })
     },
   )
 
@@ -293,7 +344,7 @@ describe('artist provider lookups', () => {
     const search = new URL(String(context.request.mock.calls[0]?.[0]))
     const detail = new URL(String(context.request.mock.calls[1]?.[0]))
     expect(search.searchParams.get('method')).toBe('artist.search')
-    expect(search.searchParams.get('limit')).toBe('5')
+    expect(search.searchParams.get('limit')).toBe('20')
     expect(detail.searchParams.get('method')).toBe('artist.getInfo')
     expect(detail.searchParams.get('artist')).toBe(artistName)
     expect(detail.searchParams.get('autocorrect')).toBe('0')
@@ -567,5 +618,193 @@ describe('artist provider lookups', () => {
     'https://www.last.fm:443/music/+noredirect/Artist+Fixture',
   ])('rejects a URL outside the native Last.fm artist routes %#', (url) => {
     expect(normalizeArtistProviderId('lastfm', url)).toBeNull()
+  })
+  describe('lookups that end without a match record their candidates', () => {
+    const others = Array.from({ length: 6 }, (_, index) => ({
+      name: `Example Artist Other ${index + 1}`,
+      index,
+    }))
+
+    it('Spotify: tied names end ambiguous with every listed artist', async () => {
+      const ids = Array.from(
+        { length: 8 },
+        (_, index) => 'exampleSpotifyArtist0' + index,
+      )
+      const items = ids.map((id, index) => ({
+        id,
+        name: index < 2 ? artistName : `Example Artist Other ${index}`,
+        type: 'artist',
+      }))
+      const context = responses(spotifyToken, {
+        artists: { total: items.length, items },
+      })
+      const error = await lookupArtistProvider(
+        'spotify',
+        artistName,
+        null,
+        context,
+      ).catch((caught: unknown) => caught)
+      expect(error).toBeInstanceOf(ArtistSearchAmbiguousError)
+      expect(context.request).toHaveBeenCalledTimes(2)
+      expect(
+        new URL(String(context.request.mock.calls[1]?.[0])).searchParams.get(
+          'limit',
+        ),
+      ).toBe('10')
+      expect(context.recordDiagnostic).toHaveBeenCalledWith({
+        stage: 'artist.candidates',
+        evidence: {
+          total: 8,
+          candidates: items.map(({ id, name }) => ({ id, name })),
+        },
+      })
+      expect(recordedMatchCandidates(context)).toEqual({
+        reason: 'several-matches',
+        total: null,
+        candidates: items.map(({ id, name }, index) =>
+          artistCandidate(
+            id,
+            name,
+            'https://open.spotify.com/artist/' + id,
+            index < 2 ? 'several-matches' : 'not-exact',
+            index < 2,
+          ),
+        ),
+      })
+    })
+
+    it('Last.fm: a search with more results than listed ends ambiguous', async () => {
+      const artists = [
+        { name: artistName, mbid: '', url: lastFmUrl },
+        ...others.map(({ name }) => ({
+          name,
+          mbid: '',
+          url: 'https://www.last.fm/music/' + name.replaceAll(' ', '+'),
+        })),
+      ]
+      const context = responses({
+        results: {
+          'opensearch:totalResults': '40',
+          artistmatches: { artist: artists },
+        },
+      })
+      const error = await lookupArtistProvider(
+        'lastfm',
+        artistName,
+        null,
+        context,
+      ).catch((caught: unknown) => caught)
+      expect(error).toBeInstanceOf(ArtistSearchAmbiguousError)
+      expect(context.request).toHaveBeenCalledOnce()
+      expect(recordedMatchCandidates(context)).toEqual({
+        reason: 'more-results-than-listed',
+        total: 40,
+        candidates: artists.map(({ name, url }, index) =>
+          artistCandidate(
+            url,
+            name,
+            url,
+            index === 0 ? 'more-results-than-listed' : 'not-exact',
+            index === 0,
+          ),
+        ),
+      })
+    })
+
+    it('Discogs: no exact name ends not found with the listed artists', async () => {
+      const results = others.map(({ name }, index) => ({
+        id: 20 + index,
+        title: name,
+        type: 'artist',
+      }))
+      const context = responses({ pagination: { items: 6 }, results })
+      const error = await lookupArtistProvider(
+        'discogs',
+        artistName,
+        null,
+        context,
+      ).catch((caught: unknown) => caught)
+      expect(providerItemClassification(error)).toBe('not-found')
+      expect(error).toHaveProperty('message', 'No exact artist match.')
+      expect(
+        new URL(String(context.request.mock.calls[0]?.[0])).searchParams.get(
+          'per_page',
+        ),
+      ).toBe('20')
+      expect(recordedMatchCandidates(context)).toEqual({
+        reason: 'not-exact',
+        total: null,
+        candidates: results.map(({ id, title }) =>
+          artistCandidate(
+            String(id),
+            title,
+            'https://www.discogs.com/artist/' + id,
+            'not-exact',
+            false,
+          ),
+        ),
+      })
+    })
+
+    it('MusicBrainz: an empty search ends not found with no candidates', async () => {
+      const context = responses({ count: 0, artists: [] })
+      const error = await lookupArtistProvider(
+        'musicbrainz',
+        artistName,
+        null,
+        context,
+      ).catch((caught: unknown) => caught)
+      expect(providerItemClassification(error)).toBe('not-found')
+      expect(recordedMatchCandidates(context)).toEqual({
+        reason: 'no-results',
+        total: null,
+        candidates: [],
+      })
+    })
+
+    it('MusicBrainz: tied names end ambiguous, keeping disambiguation in artist.candidates', async () => {
+      const artists = Array.from({ length: 7 }, (_, index) => ({
+        id: `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
+        name: index < 3 ? artistName : `Example Artist Other ${index}`,
+        ...(index === 0 ? { disambiguation: 'Example band' } : {}),
+      }))
+      const context = responses({ count: 7, artists })
+      const error = await lookupArtistProvider(
+        'musicbrainz',
+        artistName,
+        null,
+        context,
+      ).catch((caught: unknown) => caught)
+      expect(error).toBeInstanceOf(ArtistSearchAmbiguousError)
+      expect(
+        new URL(String(context.request.mock.calls[0]?.[0])).searchParams.get(
+          'limit',
+        ),
+      ).toBe('20')
+      expect(context.recordDiagnostic).toHaveBeenCalledWith({
+        stage: 'artist.candidates',
+        evidence: {
+          total: 7,
+          candidates: artists.map(({ id, name, disambiguation }) => ({
+            id,
+            name,
+            ...(disambiguation ? { details: disambiguation } : {}),
+          })),
+        },
+      })
+      expect(recordedMatchCandidates(context)).toEqual({
+        reason: 'several-matches',
+        total: null,
+        candidates: artists.map(({ id, name }, index) =>
+          artistCandidate(
+            id,
+            name,
+            'https://musicbrainz.org/artist/' + id,
+            index < 3 ? 'several-matches' : 'not-exact',
+            index < 3,
+          ),
+        ),
+      })
+    })
   })
 })

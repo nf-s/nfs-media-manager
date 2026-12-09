@@ -1,9 +1,12 @@
 import {
   isProviderItemNotFoundError,
   JsonValueSchema,
+  MATCH_CANDIDATES_LIMIT,
   ProviderItemNotFoundError,
+  recordMatchCandidates,
   type JsonValue,
   type MediaPluginTestContext,
+  type PluginDiagnostic,
 } from '@repo/media-plugin-sdk'
 import {
   ArtistProfileSchema,
@@ -34,7 +37,16 @@ import {
   type SpotifyArtistCatalogRecording,
 } from './spotify-artist-catalog'
 
-const searchLimit = 5
+/**
+ * Results one artist search page asks for: the shared candidate limit, or
+ * Spotify's search maximum of ten for development-mode apps.
+ */
+const searchLimits: Record<ArtistProfileProvider, number> = {
+  spotify: 10,
+  lastfm: MATCH_CANDIDATES_LIMIT,
+  discogs: MATCH_CANDIDATES_LIMIT,
+  musicbrainz: MATCH_CANDIDATES_LIMIT,
+}
 export const spotifyArtistRecordingLimit = 2
 const ArtistNameSchema = z.string().trim().min(1)
 const ArtistMbidSchema = AlbumMbidSchema.transform((value) =>
@@ -173,7 +185,7 @@ function selectArtist(
   provider: ArtistProfileProvider,
   name: string,
   total: number,
-  candidates: ArtistCandidate[],
+  candidates: ArtistSearchCandidate[],
   recordDiagnostic: (diagnostic: unknown) => void,
 ) {
   if (total < candidates.length)
@@ -183,14 +195,97 @@ function selectArtist(
   )
   recordDiagnostic({
     stage: 'artist.candidates',
-    evidence: { total, candidates },
+    evidence: {
+      total,
+      candidates: candidates.map(({ id, name, details }) => ({
+        id,
+        name,
+        ...(details ? { details } : {}),
+      })),
+    },
   })
   if (total > candidates.length || matches.length > 1)
     throw new ArtistSearchAmbiguousError()
   const [match] = matches
-  if (!match || artistNameKey(match.name) !== artistNameKey(name))
+  if (!match || artistNameKey(match.name) !== artistNameKey(name)) {
+    recordArtistSearchCandidates(
+      { recordDiagnostic },
+      provider,
+      name,
+      total,
+      candidates,
+    )
     throw new ProviderItemNotFoundError('No exact artist match.')
+  }
   return match
+}
+
+/** The artist's page on the provider, where its identifier gives one. */
+export function artistProviderUrl(
+  provider: ArtistProfileProvider,
+  id: string,
+): string | null {
+  switch (provider) {
+    case 'spotify':
+      return 'https://open.spotify.com/artist/' + id
+    case 'discogs':
+      return 'https://www.discogs.com/artist/' + id
+    case 'musicbrainz':
+      return 'https://musicbrainz.org/artist/' + id
+    case 'lastfm':
+      return lastFmArtistUrl(id)?.url ?? null
+  }
+}
+
+type MatchCandidatesContext = {
+  recordDiagnostic?: (diagnostic: PluginDiagnostic) => void
+}
+
+/**
+ * Records the artists a name search listed when it ended without a match.
+ * Names that match are plausible: `several-matches` when they tie,
+ * `more-results-than-listed` when the search had more than it listed, and
+ * `not-exact` for a single near match; other names are `not-exact`.
+ * `recordingConflict` marks a lookup whose saved recordings disagreed.
+ */
+export function recordArtistSearchCandidates(
+  context: MatchCandidatesContext,
+  provider: ArtistProfileProvider,
+  name: string,
+  total: number,
+  candidates: readonly ArtistSearchCandidate[],
+  { recordingConflict = false } = {},
+) {
+  const matches = candidates.filter((candidate) =>
+    artistSearchNameMatches(provider, candidate.name, name),
+  )
+  const matchReason =
+    matches.length > 1
+      ? 'several-matches'
+      : total > candidates.length
+        ? 'more-results-than-listed'
+        : 'not-exact'
+  recordMatchCandidates(context, {
+    reason: recordingConflict
+      ? 'recording-conflict'
+      : matches.length > 1 || total > candidates.length
+        ? matchReason
+        : candidates.length
+          ? 'not-exact'
+          : 'no-results',
+    total: total > candidates.length ? total : null,
+    candidates: candidates.map((candidate) => {
+      const plausible = matches.includes(candidate)
+      return {
+        referenceType: 'artist',
+        externalId: candidate.id,
+        title: candidate.name,
+        url: candidate.url ?? artistProviderUrl(provider, candidate.id),
+        reason: plausible ? matchReason : 'not-exact',
+        plausible,
+      }
+    }),
+  })
 }
 
 function artworkUrl(value: string | undefined) {
@@ -257,14 +352,14 @@ async function searchArtistProvider(
         await spotifyJson(context.request, await spotifyToken(), 'search', {
           q: query,
           type: 'artist',
-          limit: String(searchLimit),
+          limit: String(searchLimits.spotify),
         }),
       )
       const { artists } = z
         .object({
           artists: z.object({
             total: AlbumCountSchema,
-            items: z.array(SpotifyArtistSchema).max(searchLimit),
+            items: z.array(SpotifyArtistSchema).max(searchLimits.spotify),
           }),
         })
         .parse(response)
@@ -283,14 +378,14 @@ async function searchArtistProvider(
     case 'lastfm': {
       const response = await requestLastFm(context, 'artist.search', {
         artist: query,
-        limit: String(searchLimit),
+        limit: String(searchLimits.lastfm),
       })
       const { results } = z
         .object({
           results: z.object({
             'opensearch:totalResults': AlbumCountSchema,
             artistmatches: z.object({
-              artist: z.array(LastFmArtistSchema).max(searchLimit),
+              artist: z.array(LastFmArtistSchema).max(searchLimits.lastfm),
             }),
           }),
         })
@@ -309,13 +404,15 @@ async function searchArtistProvider(
       const response = await discogsRequest(context, 'database/search', {
         q: query,
         type: 'artist',
-        per_page: String(searchLimit),
+        per_page: String(searchLimits.discogs),
         page: '1',
       })
       const results = z
         .object({
           pagination: z.object({ items: AlbumCountSchema }),
-          results: z.array(DiscogsArtistSearchItemSchema).max(searchLimit),
+          results: z
+            .array(DiscogsArtistSearchItemSchema)
+            .max(searchLimits.discogs),
         })
         .parse(response)
       return {
@@ -330,12 +427,14 @@ async function searchArtistProvider(
     case 'musicbrainz': {
       const response = await musicBrainzRequest(context, 'artist/', {
         query,
-        limit: String(searchLimit),
+        limit: String(searchLimits.musicbrainz),
       })
       const results = z
         .object({
           count: AlbumCountSchema,
-          artists: z.array(MusicBrainzArtistSchema).max(searchLimit),
+          artists: z
+            .array(MusicBrainzArtistSchema)
+            .max(searchLimits.musicbrainz),
         })
         .parse(response)
       return {
@@ -430,7 +529,7 @@ async function readSpotifyArtistRecordings(
         conflict: {
           spotifyTrackId,
           title,
-          artistIds: artistIds.slice(0, searchLimit),
+          artistIds: artistIds.slice(0, MATCH_CANDIDATES_LIMIT),
         },
       }
     }
@@ -456,6 +555,20 @@ async function verifySpotifyArtistRecordings(
     context.recordDiagnostic({
       stage: 'artist.recording-conflict',
       evidence: { verified, ...conflict },
+    })
+    recordMatchCandidates(context, {
+      reason: 'recording-conflict',
+      candidates: [
+        ...verified.map(({ artistId }) => artistId),
+        ...conflict.artistIds,
+      ].map((artistId) => ({
+        referenceType: 'artist',
+        externalId: artistId,
+        title: name,
+        url: artistProviderUrl('spotify', artistId),
+        reason: 'recording-conflict',
+        plausible: true,
+      })),
     })
     throw new ArtistSearchAmbiguousError()
   }
@@ -644,17 +757,17 @@ export async function lookupArtistProvider(
         provider,
         name,
         total,
-        candidates.map(({ id, name, details }) => ({
-          id,
-          name,
-          ...(details ? { details } : {}),
-        })),
+        candidates,
         context.recordDiagnostic,
       )
       lookup.match = selected
       return selected.id
     } catch (error) {
       if (!(error instanceof ArtistSearchAmbiguousError)) throw error
+    }
+    let recordingConflict = false
+    const conflicted = () => {
+      recordingConflict = true
     }
 
     if (provider === 'spotify' && context.loadSpotifyCatalogRecordings) {
@@ -663,6 +776,7 @@ export async function lookupArtistProvider(
         name,
         spotifyToken,
         await context.loadSpotifyCatalogRecordings(),
+        conflicted,
       )
       if (verified) {
         lookup.match = { id: verified.artistId, name: verified.artistName }
@@ -676,6 +790,7 @@ export async function lookupArtistProvider(
         candidates,
         context.loadLastfmRecordings,
         providerContext,
+        conflicted,
       )
       if (verified) {
         lookup.match = verified.candidate
@@ -694,6 +809,14 @@ export async function lookupArtistProvider(
         return verified.candidate.id
       }
     }
+    recordArtistSearchCandidates(
+      providerContext,
+      provider,
+      name,
+      total,
+      candidates,
+      { recordingConflict },
+    )
     throw new ArtistSearchAmbiguousError()
   }
   let id = providerArtistId

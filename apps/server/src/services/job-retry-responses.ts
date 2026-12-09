@@ -130,7 +130,7 @@ async function loadReceipts(job: Job): Promise<Receipts> {
     ), attempts as (
       select l.*, case when exists (
         select 1 from scrape_job_log log where log.job_id = l.id and log.level = 'error'
-          and log.metadata->>'classification' in ('not-found', 'ambiguous')
+          and log.metadata->>'classification' in ('not-found', 'ambiguous', 'needs-review')
       ) then (
         select last.id from provider_response last where last.job_id = l.id
         order by last.attempt desc, last.ordinal desc, last.id desc limit 1

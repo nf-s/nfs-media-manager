@@ -11,13 +11,16 @@ import {
   it,
   vi,
 } from 'vitest'
+import { matchCandidatesDiagnostic } from '@repo/media-plugin-sdk'
 import { CreateJobSchema } from '@repo/schemas/job'
 import { eq, sql } from 'drizzle-orm'
 import { env } from '@/env'
 import { ServerError } from '@/lib/error'
+import { createJobDiagnostics } from '@/lib/job-diagnostics'
 import { discogsPlugin } from '@/plugins/builtin/discogs'
 import { lastfmPlugin } from '@/plugins/builtin/lastfm'
 import { musicbrainzPlugin } from '@/plugins/builtin/musicbrainz'
+import { spotifyPlugin } from '@/plugins/builtin/spotify'
 import * as schema from '@/schemas/db'
 import type { CoreMatch } from '@/services/musicbrainz-core-match'
 import type { MusicBrainzCoreScope } from '@repo/schemas/musicbrainz-core'
@@ -52,6 +55,13 @@ const discogsFixturePlugin = {
     rateLimit: { ...discogsPlugin.manifest.rateLimit, minTimeMs: 0 },
   },
 }
+const spotifyFixturePlugin = {
+  ...spotifyPlugin,
+  manifest: {
+    ...spotifyPlugin.manifest,
+    rateLimit: { ...spotifyPlugin.manifest.rateLimit, minTimeMs: 0 },
+  },
+}
 vi.mock('@/lib/db', () => ({
   get db() {
     return databaseClient
@@ -63,6 +73,7 @@ vi.mock('@/plugins/registry', async (importOriginal) => ({
     if (id === 'musicbrainz') return fixturePlugin
     if (id === 'discogs') return discogsFixturePlugin
     if (id === 'lastfm') return lastfmPlugin
+    if (id === 'spotify') return spotifyFixturePlugin
     return null
   },
 }))
@@ -74,6 +85,8 @@ vi.mock('@/lib/provider-secrets', () => ({
     appName: 'OfflineFixture',
     appVersion: '2.0',
     contact: 'offline@example.test',
+    clientId: 'fixture-spotify-client',
+    clientSecret: 'fixture-spotify-secret',
   }),
 }))
 
@@ -728,6 +741,155 @@ async function runJob(id: string) {
   await processQueuedJobById(id, 'musicbrainz', {
     canContinue: async () => true,
     recordOutcome: async () => {},
+  })
+}
+
+const otherGroupMbid = '44444444-4444-4444-8444-444444444444'
+
+/** A release-group search with two equal matches and one other title. */
+function tiedReleaseGroups() {
+  const credit = [{ artist: { id: firstMbid, name: artistName } }]
+  return Response.json({
+    count: 3,
+    'release-groups': [
+      {
+        id: otherGroupMbid,
+        title: 'Other Album',
+        'artist-credit': credit,
+        'first-release-date': '1999',
+        'primary-type': 'Album',
+      },
+      {
+        id: groupMbid,
+        title: 'Album Fixture',
+        'artist-credit': credit,
+        'first-release-date': '2001-05-01',
+        'primary-type': 'Album',
+      },
+      {
+        id: secondMbid,
+        title: 'Album Fixture',
+        'artist-credit': credit,
+        'first-release-date': '2003-02',
+        'primary-type': 'EP',
+      },
+    ],
+  })
+}
+
+async function runAlbumJob(
+  provider: 'musicbrainz' | 'spotify',
+  recordOutcome: () => Promise<void> = async () => {},
+) {
+  const { createJob, getJob, processQueuedJobById } =
+    await import('@/services/jobs')
+  const job = await createJob(
+    CreateJobSchema.parse({ provider, scope: { mediaItemIds: [albumId] } }),
+    null,
+  )
+  await processQueuedJobById(job.id, provider, {
+    canContinue: async () => true,
+    recordOutcome,
+  })
+  return getJob(job.id)
+}
+
+/**
+ * Runs five album jobs that end with one classified failure and checks that
+ * none of them counts toward the provider's safety stop.
+ */
+async function expectClassifiedWithoutProviderStop(input: {
+  provider: 'musicbrainz' | 'spotify'
+  classification: 'ambiguous' | 'needs-review'
+  reason: string
+  message: string
+  prepare: () => void
+}) {
+  const { getProviderSafety } = await import('@/services/provider-requests')
+  const { listUnresolvedMatches } = await import('@/services/find-match')
+  const recordOutcome = vi.fn(async () => {})
+  for (let index = 0; index < 5; index += 1) {
+    input.prepare()
+    const failed = await runAlbumJob(input.provider, recordOutcome)
+    expect(failed).toMatchObject({
+      status: 'failed',
+      summary: { actions: expect.arrayContaining(['find-match']) },
+    })
+    expect(failed?.logs).toContainEqual(
+      expect.objectContaining({
+        level: 'error',
+        message: expect.stringContaining(input.message),
+        metadata: expect.objectContaining({
+          classification: input.classification,
+        }),
+      }),
+    )
+  }
+  expect(recordOutcome).not.toHaveBeenCalled()
+  expect(await getProviderSafety(input.provider)).toMatchObject({
+    consecutiveFailures: 0,
+    cooldownUntil: null,
+    halted: false,
+  })
+  expect(
+    await listUnresolvedMatches({ kind: 'album', id: albumId }),
+  ).toMatchObject({
+    items: [
+      {
+        provider: input.provider,
+        outcome: input.classification,
+        reason: input.reason,
+      },
+    ],
+  })
+}
+
+const releaseGroupCandidate = (
+  id: string,
+  title: string,
+  releaseDate: string,
+  type: string,
+  reason: string,
+  plausible: boolean,
+) => ({
+  referenceType: 'release-group',
+  externalId: id,
+  title,
+  subtitle: artistName,
+  releaseDate,
+  artworkUrl: null,
+  url: `https://musicbrainz.org/release-group/${id}`,
+  current: false,
+  type,
+  reason,
+  plausible,
+})
+
+const spotifyAlbumId = 'FixtureSpotifyAlbum000'
+
+/** A Spotify title search with one exact match whose details then differ. */
+function mockSpotifyChangedAlbum() {
+  const album = {
+    id: spotifyAlbumId,
+    artists: [{ id: 'FixtureSpotifyArtist00', name: artistName }],
+    album_type: 'album',
+    release_date: '2001-05-01',
+  }
+  request.mockImplementation(async (url) => {
+    const address = new URL(String(url))
+    if (address.href === 'https://accounts.spotify.com/api/token')
+      return Response.json({
+        access_token: 'fixture-spotify-token',
+        token_type: 'Bearer',
+        expires_in: 3600,
+      })
+    if (address.pathname === '/v1/search')
+      return Response.json({
+        albums: { items: [{ ...album, name: 'Album Fixture' }], total: 1 },
+      })
+    if (address.pathname === `/v1/albums/${spotifyAlbumId}`)
+      return Response.json({ ...album, name: 'Album Fixture (Live)' })
+    throw new Error('Unexpected Spotify fixture request.')
   })
 }
 
@@ -1404,12 +1566,16 @@ describe('find match', () => {
               artworkUrl: null,
               url: `https://musicbrainz.org/artist/${firstMbid}`,
               current: false,
+              type: null,
+              reason: 'several-matches',
+              plausible: true,
             },
             expect.objectContaining({
               externalId: secondMbid,
               subtitle: null,
             }),
           ],
+          reason: 'several-matches',
         },
       ],
     })
@@ -1441,6 +1607,7 @@ describe('find match', () => {
             provider: 'musicbrainz',
             jobId: job.id,
             outcome: 'not-found',
+            reason: 'no-results',
             candidates: [],
           },
         ],
@@ -1468,6 +1635,231 @@ describe('find match', () => {
     await expect(
       listUnresolvedMatches({ kind: 'artist', id: 'missing-artist' }),
     ).rejects.toMatchObject(missing)
+  })
+
+  it('lists the release groups an ambiguous album lookup kept without a new request', async () => {
+    const { listUnresolvedMatches } = await import('@/services/find-match')
+    request.mockResolvedValueOnce(tiedReleaseGroups())
+    const job = await runAlbumJob('musicbrainz')
+    expect(job).toMatchObject({
+      status: 'failed',
+      summary: { actions: expect.arrayContaining(['find-match']) },
+    })
+    expect(job?.logs).toContainEqual(
+      expect.objectContaining({
+        level: 'error',
+        message: expect.stringContaining(
+          'MusicBrainz search is ambiguous. Set a release-group ID.',
+        ),
+        metadata: expect.objectContaining({ classification: 'ambiguous' }),
+      }),
+    )
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(await listUnresolvedMatches({ kind: 'album', id: albumId })).toEqual(
+      {
+        query: `${artistName} Album Fixture`,
+        items: [
+          {
+            provider: 'musicbrainz',
+            jobId: job?.id,
+            outcome: 'ambiguous',
+            reason: 'several-matches',
+            candidates: [
+              releaseGroupCandidate(
+                groupMbid,
+                'Album Fixture',
+                '2001',
+                'Album',
+                'several-matches',
+                true,
+              ),
+              releaseGroupCandidate(
+                secondMbid,
+                'Album Fixture',
+                '2003',
+                'EP',
+                'several-matches',
+                true,
+              ),
+              releaseGroupCandidate(
+                otherGroupMbid,
+                'Other Album',
+                '1999',
+                'Album',
+                'title-mismatch',
+                false,
+              ),
+            ],
+          },
+        ],
+      },
+    )
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a stored album candidate marked incorrect out of the list', async () => {
+    const { listUnresolvedMatches } = await import('@/services/find-match')
+    request.mockResolvedValueOnce(tiedReleaseGroups())
+    await runAlbumJob('musicbrainz')
+    await databaseClient.insert(schema.mediaOverride).values({
+      id: 'fixture-release-group-rejection',
+      mediaItemId: albumId,
+      field: 'albumMatchRejection',
+      value: {
+        provider: 'musicbrainz',
+        sourceProvider: 'musicbrainz',
+        snapshotId: 'archive',
+        referenceType: 'release-group',
+        identifier: secondMbid,
+      },
+    })
+    const listed = await listUnresolvedMatches({ kind: 'album', id: albumId })
+    expect(
+      listed.items.flatMap(({ candidates }) =>
+        candidates.map(({ externalId }) => externalId),
+      ),
+    ).toEqual([groupMbid, otherGroupMbid])
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('lists the films a declined lookup kept and marks the stored identifier', async () => {
+    const { listUnresolvedMatches } = await import('@/services/find-match')
+    const filmId = 'film-fixture'
+    await databaseClient.insert(schema.mediaItem).values({
+      id: filmId,
+      slug: filmId,
+      title: 'Film Fixture',
+      mediaType: 'film',
+    })
+    await databaseClient.insert(schema.providerReference).values({
+      id: 'film-fixture-tmdb',
+      mediaItemId: filmId,
+      provider: 'tmdb',
+      referenceType: 'tmdb',
+      externalId: '202',
+      isPrimary: true,
+    })
+    const diagnostics = createJobDiagnostics([])
+    diagnostics.recordDiagnostic({
+      stage: 'lookup.search',
+      evidence: { query: 'Film Fixture' },
+    })
+    diagnostics.recordDiagnostic(
+      matchCandidatesDiagnostic({
+        reason: 'detail-mismatch',
+        candidates: [
+          {
+            referenceType: 'tmdb',
+            externalId: 101,
+            title: 'Film Fixture',
+            credits: ['Fixture Director'],
+            year: '2010-04-01',
+            type: 'movie',
+            url: 'https://www.themoviedb.org/movie/101',
+            reason: 'detail-mismatch',
+            plausible: true,
+          },
+          {
+            referenceType: 'tmdb',
+            externalId: 202,
+            title: 'Film Fixture Returns',
+            credits: [],
+            year: 2014,
+            type: 'movie',
+            url: 'https://www.themoviedb.org/movie/202',
+            reason: 'title-mismatch',
+            plausible: false,
+          },
+        ],
+      }),
+    )
+    await databaseClient.insert(schema.scrapeJob).values({
+      id: 'film-review-job',
+      provider: 'tmdb',
+      status: 'failed',
+      scope: {},
+      options: {},
+    })
+    await databaseClient.insert(schema.scrapeJobItem).values({
+      id: 'film-review-item',
+      jobId: 'film-review-job',
+      mediaItemId: filmId,
+      provider: 'tmdb',
+      status: 'failed',
+    })
+    await databaseClient.insert(schema.scrapeJobLog).values({
+      id: 'film-review-log',
+      jobId: 'film-review-job',
+      level: 'error',
+      message: 'Film details do not match',
+      metadata: {
+        classification: 'needs-review',
+        diagnostics: diagnostics.snapshot(),
+      },
+    })
+    expect(await listUnresolvedMatches({ kind: 'film', id: filmId })).toEqual({
+      query: 'Film Fixture',
+      items: [
+        {
+          provider: 'tmdb',
+          jobId: 'film-review-job',
+          outcome: 'needs-review',
+          reason: 'detail-mismatch',
+          candidates: [
+            {
+              referenceType: 'tmdb',
+              externalId: '101',
+              title: 'Film Fixture',
+              subtitle: 'Fixture Director',
+              releaseDate: '2010',
+              artworkUrl: null,
+              url: 'https://www.themoviedb.org/movie/101',
+              current: false,
+              type: 'movie',
+              reason: 'detail-mismatch',
+              plausible: true,
+            },
+            {
+              referenceType: 'tmdb',
+              externalId: '202',
+              title: 'Film Fixture Returns',
+              subtitle: null,
+              releaseDate: '2014',
+              artworkUrl: null,
+              url: 'https://www.themoviedb.org/movie/202',
+              current: true,
+              type: 'movie',
+              reason: 'title-mismatch',
+              plausible: false,
+            },
+          ],
+        },
+      ],
+    })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('keeps ambiguous MusicBrainz album lookups out of the provider stop', async () => {
+    await expectClassifiedWithoutProviderStop({
+      provider: 'musicbrainz',
+      classification: 'ambiguous',
+      reason: 'several-matches',
+      message: 'MusicBrainz search is ambiguous. Set a release-group ID.',
+      prepare: () => request.mockResolvedValueOnce(tiedReleaseGroups()),
+    })
+    expect(request).toHaveBeenCalledTimes(5)
+  })
+
+  it('keeps Spotify album lookups declined for review out of the provider stop', async () => {
+    mockSpotifyChangedAlbum()
+    await expectClassifiedWithoutProviderStop({
+      provider: 'spotify',
+      classification: 'needs-review',
+      reason: 'detail-mismatch',
+      message:
+        'Spotify album identity changed after search; set its ID explicitly',
+      prepare: () => {},
+    })
   })
 
   it('searches through the request policy and records the request', async () => {
