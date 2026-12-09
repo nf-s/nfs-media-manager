@@ -860,7 +860,11 @@ function TrackDetailContent({
     title: item.title,
     inLibrary: item.inLibrary ?? true,
   })
-  const addToPlaylist = useItemAddToPlaylist('tracks', item, library.addition)
+  const addToPlaylist = useItemAddToPlaylist(
+    'tracks',
+    { id: library.savedId, title: item.title },
+    library.addition,
+  )
   const match = useSimilarTrackOverviewMatch(item.id)
   function openResolvedTrack(targetId: string, tab?: 'sources') {
     if (onMerged) onMerged(targetId, tab)
@@ -904,7 +908,8 @@ function TrackDetailContent({
         })}
         actions={
           <>
-            {(item.listedInLibrary || library.addition) && addToPlaylist.action}
+            {(item.listedInLibrary || library.addition || addToPlaylist.open) &&
+              addToPlaylist.action}
             {addToPlaylist.menuPicker}
             {library.error}
             <DetailActionsSpacer />

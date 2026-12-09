@@ -46,8 +46,10 @@ type MenuPicking = {
  * `menuItems` are then Add to Library and Add to playlist…, whose library
  * playlists add the item to the library first and whose Spotify playlists
  * leave it outside. The header button (`action`) opens the same picker, so
- * show it for a library item or one with an `addition`; render `menuPicker`
- * beside the More menu whenever `menuItems` are offered.
+ * show it for a library item, one with an `addition`, or while it is `open`,
+ * since an addition ends before the details read the item as listed. Pass
+ * the addition's saved ID as `item.id`. Render `menuPicker` beside the More
+ * menu whenever `menuItems` are offered.
  */
 export function useItemAddToPlaylist(
   library: LibraryPlaylistLibrary,
@@ -57,7 +59,9 @@ export function useItemAddToPlaylist(
   const id = useId()
   const button = useRef<HTMLButtonElement>(null)
   const menuAnchor = useRef<HTMLElement | null>(null)
-  const [open, setOpen] = useState(false)
+  // What the header's picker adds, kept from when it opened, so an item
+  // saved to the library meanwhile keeps the choice it was made for.
+  const [opened, setOpened] = useState<MenuPicking | null>(null)
   const [fromMenu, setFromMenu] = useState<MenuPicking | null>(null)
   const picking: MenuPicking = addition
     ? {
@@ -86,7 +90,7 @@ export function useItemAddToPlaylist(
         size="md"
         popoverTarget={id}
         aria-haspopup="dialog"
-        aria-expanded={open}
+        aria-expanded={Boolean(opened)}
         aria-controls={id}
       >
         <ListMusic className="ds-i" data-size="sm" aria-hidden />
@@ -95,11 +99,11 @@ export function useItemAddToPlaylist(
       </Button>
       <LibraryPlaylistPicker
         id={id}
-        subject={picking.subject}
-        prepare={picking.prepare}
-        spotifyItemId={picking.spotifyItemId}
+        subject={(opened ?? picking).subject}
+        prepare={(opened ?? picking).prepare}
+        spotifyItemId={(opened ?? picking).spotifyItemId}
         anchor={button}
-        onOpenChange={setOpen}
+        onOpenChange={(next) => setOpened(next ? picking : null)}
       />
     </>
   )
@@ -122,7 +126,7 @@ export function useItemAddToPlaylist(
       )}
     </>
   )
-  return { action, menuItems, menuPicker }
+  return { action, open: Boolean(opened), menuItems, menuPicker }
 }
 
 /** PL-16: the library playlists that hold an item. */

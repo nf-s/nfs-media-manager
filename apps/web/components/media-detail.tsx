@@ -688,7 +688,7 @@ export default function MediaDetail({
   })
   const addToPlaylist = useItemAddToPlaylist(
     collection,
-    { id, title: detail.data?.title ?? '' },
+    { id: library.savedId, title: detail.data?.title ?? '' },
     library.addition,
   )
   const subject = mediaType === 'album' ? 'album' : 'film'
@@ -919,7 +919,8 @@ export default function MediaDetail({
       actions={
         record && (
           <>
-            {(playlistActions || library.addition) && addToPlaylist.action}
+            {(playlistActions || library.addition || addToPlaylist.open) &&
+              addToPlaylist.action}
             {record.mediaType === 'film' && <WatchedButton item={record} />}
             {needsId && (
               <Button
