@@ -12,6 +12,12 @@ import {
   type MusicBrainzLocalRecordingLookupInput,
   type MusicBrainzLocalRecordingLookupResult,
 } from '@repo/schemas/musicbrainz-local'
+import type { MusicBrainzIdPassItem } from '@repo/schemas/musicbrainz-id-pass'
+import {
+  MusicBrainzLocalIdPassLookupRequestSchema,
+  MusicBrainzLocalIdPassServiceAnswerSchema,
+  type MusicBrainzLocalIdPassLookupResult,
+} from '@repo/schemas/musicbrainz-local-id-pass'
 import { env } from '@/env'
 import {
   createMusicBrainzLocalFixture,
@@ -44,13 +50,17 @@ vi.mock('@/env', async (importOriginal) => {
   }
 })
 
+import { resolveMusicBrainzIdPass } from '@/services/musicbrainz-id-pass/resolve'
 import { musicBrainzLocalLookupPool } from '@/services/musicbrainz-local/database'
 import { answerMusicBrainzLocalAlbumCreditLookup } from '@/services/musicbrainz-local/album-credits'
+import { answerMusicBrainzLocalIdPassLookup } from '@/services/musicbrainz-local/id-pass'
 import {
   answerMusicBrainzLocalRecordingLookup,
   lookupMusicBrainzLocalAlbumCredits,
+  lookupMusicBrainzLocalIdPass,
   lookupMusicBrainzLocalRecordings,
   readMusicBrainzLocalLookupStatus,
+  type MusicBrainzLocalLookupSessions,
 } from '@/services/musicbrainz-local/lookup'
 import {
   musicBrainzLookupServiceHost,
@@ -117,19 +127,115 @@ const albums: MusicBrainzLocalAlbumCreditAlbum[] = [
   },
 ]
 
+/** Two invented recordings that share an ISRC, so a track holding it reaches both. */
+const twinRecordings = {
+  plain: '00000000-0000-4000-8000-7a0000000001',
+  live: '00000000-0000-4000-8000-7a0000000002',
+}
+const twinIsrc = 'XXTWN2600001'
+const extraSql = `
+  insert into musicbrainz.recording (id, gid, name, artist_credit, length, comment) values
+    (600, '${twinRecordings.plain}', 'Twin Signal', 1, 180000, ''),
+    (601, '${twinRecordings.live}', 'Twin Signal', 1, 181000, 'live');
+  insert into musicbrainz.isrc (id, recording, isrc) values
+    (600, 600, '${twinIsrc}'), (601, 601, '${twinIsrc}');
+`
+
+const passItem = (
+  item: Pick<MusicBrainzIdPassItem, 'kind' | 'id' | 'title' | 'artist'> &
+    Partial<MusicBrainzIdPassItem>,
+): MusicBrainzIdPassItem => ({
+  inLibrary: true,
+  identities: [],
+  trackCount: null,
+  trackIdentities: [],
+  ...item,
+})
+const library = (service: string, kind: string, value: string) => ({
+  service,
+  kind,
+  value,
+  origin: 'library' as const,
+})
+const passItems = {
+  album: [
+    passItem({
+      kind: 'album',
+      id: 'album-by-id',
+      title: 'Glass Harbour',
+      artist: 'Fjørd Æsthetik',
+      identities: [library('spotify', 'album', ids.spotifyCdAlbum)],
+      trackCount: 2,
+      trackIdentities: [{ service: 'isrc', kind: 'isrc', value: ids.isrc }],
+    }),
+    passItem({
+      kind: 'album',
+      id: 'album-by-name',
+      title: 'Paper Lanterns',
+      artist: 'Straßenłicht',
+    }),
+  ],
+  track: [
+    passItem({
+      kind: 'track',
+      id: 'track-by-isrc',
+      title: 'Harbour Lights',
+      artist: 'Fjørd Æsthetik',
+      identities: [library('isrc', 'isrc', ids.isrc)],
+    }),
+    passItem({
+      kind: 'track',
+      id: 'track-twin',
+      title: 'Twin Signal',
+      artist: 'Fjørd Æsthetik',
+      identities: [library('isrc', 'isrc', twinIsrc)],
+    }),
+    passItem({
+      kind: 'track',
+      id: 'track-unknown',
+      title: 'Not There',
+      artist: 'Nobody Known',
+    }),
+  ],
+  artist: [
+    passItem({
+      kind: 'artist',
+      id: 'artist-by-spotify',
+      title: null,
+      artist: 'Fjørd Æsthetik',
+      identities: [library('spotify', 'artist', ids.spotifyArtist)],
+    }),
+  ],
+} satisfies Record<MusicBrainzIdPassItem['kind'], MusicBrainzIdPassItem[]>
+
+/** What the pass's resolver answers in-process for the same items. */
+async function resolvedInProcess(items: readonly MusicBrainzIdPassItem[]) {
+  const session = await started().pool.connect()
+  try {
+    return await resolveMusicBrainzIdPass(session, items)
+  } finally {
+    session.release()
+  }
+}
+
 const withoutTime = (result: MusicBrainzLocalRecordingLookupResult) =>
   result.status === 'ok' ? { ...result, elapsedMs: 0 } : result
 const albumsWithoutTime = (result: MusicBrainzLocalAlbumCreditLookupResult) =>
   result.status === 'ok' ? { ...result, elapsedMs: 0 } : result
+const passWithoutTime = (result: MusicBrainzLocalIdPassLookupResult) =>
+  result.status === 'ok' ? { ...result, elapsedMs: 0 } : result
 
 beforeAll(async () => {
-  fixture = await createMusicBrainzLocalFixture({
-    host: env.DATABASE_HOST,
-    port: env.DATABASE_PORT,
-    user: env.DATABASE_USER,
-    password: env.DATABASE_PASSWORD,
-    database: env.DATABASE_NAME,
-  })
+  fixture = await createMusicBrainzLocalFixture(
+    {
+      host: env.DATABASE_HOST,
+      port: env.DATABASE_PORT,
+      user: env.DATABASE_USER,
+      password: env.DATABASE_PASSWORD,
+      database: env.DATABASE_NAME,
+    },
+    { extraSql },
+  )
   pool = musicBrainzLocalLookupPool(fixture.connectionString, 2)
   service = await startMusicBrainzLookupService({
     host: '127.0.0.1',
@@ -254,6 +360,157 @@ describe('the MusicBrainz lookup service over HTTP', () => {
       'not json',
     ]) {
       const response = await send('/v1/album-credits', { method: 'POST', body })
+      expect(response.status).toBe(422)
+      expect(await response.json()).toEqual({ message: 'Invalid lookup' })
+    }
+    expect(summaries.length).toBe(before)
+  })
+
+  it.each(['album', 'track', 'artist'] as const)(
+    'answers an ID pass lookup of %s items as the pass resolves them in-process, with counts only in its log',
+    async (kind) => {
+      const items = passItems[kind]
+      const response = await send('/v1/id-pass', {
+        method: 'POST',
+        body: JSON.stringify({ kind, items }),
+      })
+      expect(response.status).toBe(200)
+      const body = MusicBrainzLocalIdPassServiceAnswerSchema.parse(
+        await response.json(),
+      )
+      expect(body.result).toMatchObject({
+        status: 'ok',
+        exportName: fixtureExport.exportName,
+      })
+      if (body.result.status !== 'ok') throw new Error('Not answered')
+      expect(body.result.resolutions).toEqual(await resolvedInProcess(items))
+      expect(body.result.resolutions[0]?.matches.length).toBeGreaterThan(0)
+      expect(summaries.at(-1)).toEqual({
+        lookup: 'id-pass',
+        inputs: items.length,
+        status: 'ok',
+        reason: null,
+        elapsedMs: expect.any(Number),
+      })
+    },
+  )
+
+  it('answers the facts of every recording a track whose IDs reach several recordings reaches', async () => {
+    const answer = await answerMusicBrainzLocalIdPassLookup(
+      started().pool,
+      MusicBrainzLocalIdPassLookupRequestSchema.parse({
+        kind: 'track',
+        items: passItems.track,
+      }),
+    )
+    if (answer.status !== 'ok') throw new Error('Not answered')
+    expect(
+      [...answer.recordings].sort((a, b) => a.mbid.localeCompare(b.mbid)),
+    ).toEqual([
+      {
+        mbid: twinRecordings.plain,
+        name: 'Twin Signal',
+        comment: '',
+        length: 180000,
+      },
+      {
+        mbid: twinRecordings.live,
+        name: 'Twin Signal',
+        comment: 'live',
+        length: 181000,
+      },
+    ])
+  })
+
+  it('answers timeout, without logging an error, when a statement of an ID pass lookup is cancelled, and its session stays usable', async () => {
+    const errors = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined)
+    // The resolver's second step runs past a short statement timeout of its
+    // own, well inside the lookup's deadline.
+    const slow: MusicBrainzLocalLookupSessions = {
+      connect: async () => {
+        const session = await started().pool.connect()
+        return {
+          query: async (text, values) => {
+            if (
+              text.startsWith(
+                'create temporary table musicbrainz_id_pass_target',
+              )
+            ) {
+              await session.query(
+                `select set_config('statement_timeout', '50ms', true)`,
+              )
+              await session.query('select pg_sleep(1)')
+            }
+            return session.query(text, values)
+          },
+          release: (destroy) => {
+            session.release(destroy)
+          },
+        }
+      },
+    }
+    const request = MusicBrainzLocalIdPassLookupRequestSchema.parse({
+      kind: 'track',
+      items: passItems.track,
+      timeoutMs: 5_000,
+    })
+    try {
+      expect(await answerMusicBrainzLocalIdPassLookup(slow, request)).toEqual({
+        status: 'unavailable',
+        reason: 'timeout',
+        retryAfterMs: 0,
+      })
+      expect(errors).not.toHaveBeenCalled()
+    } finally {
+      errors.mockRestore()
+    }
+    // The rollback dropped the temporary tables of every session.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      expect(
+        await answerMusicBrainzLocalIdPassLookup(started().pool, request),
+      ).toMatchObject({ status: 'ok' })
+    }
+  })
+
+  it('refuses an ID pass lookup without the token or with an invalid body', async () => {
+    const before = summaries.length
+    const valid = JSON.stringify({ kind: 'track', items: passItems.track })
+    for (const bearer of [null, `${token}x`]) {
+      const response = await send(
+        '/v1/id-pass',
+        { method: 'POST', body: valid },
+        bearer,
+      )
+      expect(response.status).toBe(401)
+      expect(await response.json()).toEqual({ message: 'Unauthorized' })
+    }
+    const [track] = passItems.track
+    if (!track) throw new Error('No track item')
+    for (const body of [
+      JSON.stringify({ kind: 'track', items: [] }),
+      JSON.stringify({ kind: 'track', items: [track, track] }),
+      JSON.stringify({ kind: 'album', items: passItems.track }),
+      JSON.stringify({
+        kind: 'track',
+        items: Array.from(
+          { length: MUSICBRAINZ_LOCAL_LOOKUP_BATCH_LIMIT + 1 },
+          (_, index) => ({
+            ...track,
+            id: `track-${String(index)}`,
+          }),
+        ),
+      }),
+      JSON.stringify({
+        kind: 'track',
+        items: [{ ...track, identities: null }],
+      }),
+      JSON.stringify({ kind: 'track', items: passItems.track, timeoutMs: 100 }),
+      JSON.stringify({ albums }),
+      'not json',
+    ]) {
+      const response = await send('/v1/id-pass', { method: 'POST', body })
       expect(response.status).toBe(422)
       expect(await response.json()).toEqual({ message: 'Invalid lookup' })
     }
@@ -402,6 +659,125 @@ describe('the hosted client against the service', () => {
     } finally {
       runtime.kind = 'node'
       runtime.url = undefined
+    }
+  })
+
+  it('answers ID pass items as the service answers them, through the hosted client and runtime', async () => {
+    const request = MusicBrainzLocalIdPassLookupRequestSchema.parse({
+      kind: 'track',
+      items: passItems.track,
+      timeoutMs: 10_000,
+    })
+    const local = passWithoutTime(
+      await answerMusicBrainzLocalIdPassLookup(started().pool, request),
+    )
+    expect(local).toMatchObject({ status: 'ok' })
+    const remote = createMusicBrainzLocalRemoteLookup()
+    expect(
+      passWithoutTime(await remote.idPass(carrierTo(origin), request)),
+    ).toEqual(local)
+    runtime.kind = 'cloudflare'
+    runtime.url = started().fixture.connectionString
+    try {
+      const answer = await withMusicBrainzLocalLookupCarrier(
+        carrierTo(origin),
+        () =>
+          lookupMusicBrainzLocalIdPass('track', passItems.track, {
+            timeoutMs: 10_000,
+          }),
+      )
+      expect(passWithoutTime(answer)).toEqual(local)
+    } finally {
+      runtime.kind = 'node'
+      runtime.url = undefined
+    }
+  })
+
+  it('answers out-of-date for the ID pass lookup alone from a service without its route', async () => {
+    const remote = createMusicBrainzLocalRemoteLookup()
+    // The real service, asked on a path it has no route for.
+    const older: MusicBrainzLocalLookupCarrier = (path, init) =>
+      fetch(
+        `${origin()}${path === '/v1/id-pass' ? '/v1/id-pass-missing' : path}`,
+        { ...init, headers: { authorization: `Bearer ${token}` } },
+      )
+    const request = MusicBrainzLocalIdPassLookupRequestSchema.parse({
+      kind: 'artist',
+      items: passItems.artist,
+    })
+    expect(await remote.idPass(older, request)).toEqual({
+      status: 'unavailable',
+      reason: 'out-of-date',
+      retryAfterMs: null,
+    })
+    expect(
+      await remote.lookup(
+        older,
+        MusicBrainzLocalRecordingLookupRequestSchema.parse({ inputs }),
+      ),
+    ).toMatchObject({ status: 'ok' })
+    expect(
+      await remote.albumCredits(
+        older,
+        MusicBrainzLocalAlbumCreditLookupRequestSchema.parse({ albums }),
+      ),
+    ).toMatchObject({ status: 'ok' })
+  })
+
+  it("answers error for an ID pass answer whose items are not the request's, in order", async () => {
+    const errors = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined)
+    const request = MusicBrainzLocalIdPassLookupRequestSchema.parse({
+      kind: 'track',
+      items: passItems.track,
+    })
+    type Resolutions = Extract<
+      MusicBrainzLocalIdPassLookupResult,
+      { status: 'ok' }
+    >['resolutions']
+    const altered =
+      (
+        change: (resolutions: Resolutions) => unknown[],
+      ): MusicBrainzLocalLookupCarrier =>
+      async (path, init) => {
+        const response = await carrierTo(origin)(path, init)
+        if (path !== '/v1/id-pass') return response
+        const answer = MusicBrainzLocalIdPassServiceAnswerSchema.parse(
+          await response.json(),
+        )
+        if (answer.result.status !== 'ok') throw new Error('Not answered')
+        return Response.json({
+          ...answer,
+          result: {
+            ...answer.result,
+            resolutions: change(answer.result.resolutions),
+          },
+        })
+      }
+    try {
+      const changes: ((resolutions: Resolutions) => unknown[])[] = [
+        (resolutions) => [...resolutions].reverse(),
+        (resolutions) => resolutions.slice(1),
+        (resolutions) =>
+          resolutions.map((resolution) => ({ ...resolution, kind: 'artist' })),
+      ]
+      for (const change of changes) {
+        const remote = createMusicBrainzLocalRemoteLookup()
+        expect(await remote.idPass(altered(change), request)).toEqual({
+          status: 'unavailable',
+          reason: 'error',
+          retryAfterMs: 30_000,
+        })
+        expect(
+          await remote.lookup(
+            carrierTo(origin),
+            MusicBrainzLocalRecordingLookupRequestSchema.parse({ inputs }),
+          ),
+        ).toMatchObject({ status: 'ok' })
+      }
+    } finally {
+      errors.mockRestore()
     }
   })
 

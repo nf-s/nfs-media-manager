@@ -4,7 +4,7 @@ The ID pass sends every album (owned and shadow), artist and track in the librar
 
 The pass matches only through the local resolver (`musicBrainzLocalMatchSql`). It sends no provider request, uses the app's own name keys through `musicBrainzLocalInputRow`, accepts only exact matches and never asks for trigram candidates. The local database holds each external ID with the release group, release, recording or artist that carries it and the MusicBrainz relationship type, so every written ID can be traced to its source.
 
-Code: `apps/server/src/services/musicbrainz-id-pass/`, contract `packages/schemas/src/musicbrainz-id-pass.ts`, command `apps/server/scripts/musicbrainz-local/id-pass.ts`.
+Code: `apps/server/src/services/musicbrainz-id-pass/`, contract `packages/schemas/src/musicbrainz-id-pass.ts`, command `apps/server/scripts/musicbrainz-local/id-pass.ts`. Items added or given an identifier later are passed over by the hosted app within minutes ([new and changed items](#new-and-changed-items)).
 
 ## Flow
 
@@ -287,7 +287,7 @@ corepack pnpm --filter @repo/server musicbrainz-local:id-pass revert --run held-
 
 The revert removes the run's evidence and working IDs as for any run.
 
-`apply` runs on the machine that has the local database. Each window is a real task job (`musicbrainz-local-id-pass`, provider `musicbrainz`) that runs in-process in the command, as a [job run in the request](job-worker.md#jobs-run-in-the-request): it is inserted running, planned and written before the next window starts, and its row is the window's record. The job is refused when `MUSICBRAINZ_LOCAL_DATABASE_URL` is unset, the runtime is not Node, or MusicBrainz is halted or cooling down. The paired local worker is an HTTP proxy without database access, so it cannot carry the pass, and the hosted runtime has no local database.
+`apply` runs on the machine that has the local database. Each window is a real task job (`musicbrainz-local-id-pass`, provider `musicbrainz`) that runs in-process in the command, as a [job run in the request](job-worker.md#jobs-run-in-the-request): it is inserted running, planned and written before the next window starts, and its row is the window's record. The job is refused when `MUSICBRAINZ_LOCAL_DATABASE_URL` is unset, the runtime is not Node, or MusicBrainz is halted or cooling down. The paired local worker is an HTTP proxy without database access, so it cannot carry the pass, and the hosted runtime has no local database: it reaches the local database only for [new and changed items](#new-and-changed-items), through the lookup service.
 
 Jobs list a window as "MusicBrainz ID pass · albums" (or artists, tracks), counted as windows. Artist windows appear with the artist jobs. Each job stores its counts, the next cursor, the export name and `written`: `evidence`, `references`, `columns`, `superseded`, `clearedColumns`, `referencesKeptAsLibrary`, `stale` and `blocked`.
 
@@ -315,6 +315,65 @@ Before it deletes or replaces one of its own rows, the pass looks for any of the
 #### What a revert cannot see
 
 Most app writers insert references with `on conflict do nothing`. When the app records an ID the pass already wrote, under the same provider and type, its insert changes nothing and leaves no trace on the row. If the app left none of the traces above either, the revert removes the ID. The app records it again the next time it reads that source; until then the item lacks that ID. A revert therefore guarantees to remove only rows that still carry the pass's marker, not that every removed ID was the pass's alone.
+
+## New and changed items
+
+When an album, track or artist is added, or gains an identifier the pass reads, a trigger marks it, and the hosted app's five-minute maintenance run looks it up on the local database through the [lookup service](musicbrainz-local-database.md) and writes what the pass decides. Rules and storage are the pass's own: the same task, decisions, writes, `status` and `revert`.
+
+### Marks
+
+`musicbrainz_id_pass_dirty` holds one row per mark: a `key` in mark order, the item `kind` (`album`, `track` or `artist`) and the item ID (a media item or an artist). Marks are not unique, so writers never wait on each other. Migration `apps/server/drizzle/0114_musicbrainz_id_pass_dirty.sql` adds the table and the triggers and changes no existing row.
+
+One function, `mark_musicbrainz_id_pass_dirty()`, serves every trigger. Inserts, and deletes from an album's track list, are statement-level triggers that read the transition table, as the [device feed](handoff.md#device-feed)'s do. PostgreSQL allows no transition table on a trigger with a column list, so updates are row-level triggers on the columns the pass reads, with a `WHEN` condition that compares old and new values without calling the function: an update that changes no identifier costs nothing.
+
+| Source the pass reads (`library.ts`)                         | Trigger                                                                                                                        | Marks                                                             |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| Albums (`album`), `album.spotify_url`                        | Insert; update of `spotify_url` to a new value                                                                                 | The album                                                         |
+| Tracks (`library_track`), `spotify_track_id`, `isrc`         | Insert; update of `spotify_track_id` or `isrc` to a new value                                                                  | The track; on update also each album listing it                   |
+| An album's track count and its tracks' identifiers (`track`) | Insert, delete; update of the album or the track                                                                               | The album                                                         |
+| References (`provider_reference`)                            | Insert; update of the item, provider, type or ID, or of `verified`, `rejected`, `superseded` or `matchedEdition` in `metadata` | The album or track; for an ISRC also each album listing the track |
+| Manual reference choices (`provider_reference_override`)     | Insert; update of the item, provider, type or ID                                                                               | The album or track                                                |
+| Artists, catalog identities and merges (`artist`)            | Insert; update of `catalog_provider`, `catalog_external_id` or `merged_into_id`                                                | The artist, or the artist it is merged into                       |
+| Current profiles (`artist_provider_current_state`)           | Insert, and update of `latest_snapshot_id`, when the profile's external ID is new                                              | The artist, or the artist it is merged into                       |
+| Core matches (`musicbrainz_core_match`)                      | Insert; update of `status`, the evidence's identities or the target, while the status is `automatic` or `manual`               | The artist, or the track                                          |
+
+The pass's own writes mark nothing: a reference row carrying its marker, and a native Spotify column set to the value of such a row. A `revert` deletes rows and clears columns, which mark nothing, so reverted items stay as they are until something marks them again or the next bulk pass. A scrape that saves an item's references again marks it; the pass then writes nothing new for it.
+
+No trigger covers these sources; the next bulk pass catches changes to them:
+
+- deletes, other than tracks leaving an album, and `TRUNCATE`;
+- titles and artist credits (`media_item`, `media_credit`, artist names), which name matches read;
+- a track's length (`library_track.duration_sec`), the Last.fm scrobbles and track sources that supply scrobble MBIDs, and Sonovault lookups (`sonovault_track_lookup`), which the held-MBID rule reads;
+- provider snapshots and catalog observations, which decide only whether a value is the pass's or the library's;
+- hidden legacy albums and library membership.
+
+### The maintenance step
+
+`refreshMusicBrainzIdPassForMaintenance` (`apps/server/src/services/musicbrainz-id-pass/pending.ts`) runs in each maintenance run as `database.musicbrainz-id-pass-maintenance`, before the device feed; the Node job worker runs it with its other maintenance steps. Each run:
+
+1. Returns at once when nothing is marked.
+2. Returns, leaving the marks, when the lookup is not configured or not reachable (`readMusicBrainzLocalLookupStatus`), or when MusicBrainz is halted or cooling down.
+3. Reads a page: the kind of the oldest mark and up to 200 items of that kind in the order of their first mark, from at most 1,000 marks. It creates one ID pass task job for the page, which runs to its end in the same invocation, as `apply` runs a window.
+4. Repeats until nothing is marked, 10 pages were created or 60 seconds have passed, and stops at the first page that does not succeed.
+
+A page job (`runMusicBrainzIdPass` with the page's options: `runId`, `kind`, `ids`, `nameFallback: false`, `heldMbid: true` and the keys of the marks it read) reads its items by ID (`readMusicBrainzIdPassItemsById`, the window reader's statement with an ID list) and, for tracks and artists, their held MBIDs. It asks the lookup (`lookupMusicBrainzLocalIdPass`, up to 20 seconds), decides with `decideMusicBrainzIdPassResolved` and, in its finishing transaction, writes with `persistMusicBrainzIdPassDecisions` and deletes the marks it read. A mark made while the job ran has a later key and stays for the next page. An item that no longer exists, a hidden legacy album or a merged artist is not looked up; its marks go with the page.
+
+The held-MBID rule is on and name fallback is off. A page writes every decision: the rule only identifies items left `ambiguous-id` or `ids-disagree`, which a run without the rule leaves unresolved and writes nothing for, and every other item is decided as without the rule. A page therefore writes what a normal run followed by a `--held-mbid` run writes for the same items.
+
+### When the lookup is away
+
+- Not configured or not reachable before a page: no job is created, nothing is written and the marks stay for the next run.
+- The lookup times out or answers with an error during a page: the job fails with the reason (for example `The MusicBrainz lookup did not answer (timeout). The items stay marked.`), writes nothing and leaves the marks. The run stops there, and the next run starts again from the oldest marks, so a page that keeps failing fails one job per run and the items marked after it wait behind it.
+- An invocation ends before its page job finishes: the job stays `running`. A later run that reads the same first mark gets that job back, as any task run in the request does, and stops, so those marks wait until the next UTC day gives pages a new run ID.
+
+### Runs and revert
+
+Pages of one UTC day share the run ID `hosted-<date>`, for example `hosted-2026-12-10`, which is also their jobs' batch. Jobs list them as "MusicBrainz ID pass · albums" (or artists, tracks), as windows. To see or undo a day's writes:
+
+```sh
+corepack pnpm --filter @repo/server musicbrainz-local:id-pass status --run hosted-2026-12-10
+corepack pnpm --filter @repo/server musicbrainz-local:id-pass revert --run hosted-2026-12-10 --confirm
+```
 
 ## Report
 
@@ -344,3 +403,4 @@ Counts are complete; each example list keeps at most 20 items. Unless stated, co
 - `apps/server/src/services/musicbrainz-id-pass/held-mbid.test.ts`: the held-MBID rule for each source and refusal, and decisions without the flag.
 - `apps/server/integration/musicbrainz-id-pass-held-mbid.integration.ts`: the rule on synthetic library rows (a Sonovault reference keyed by Spotify ID and one keyed by ISRC, scrobbles among duplicates, a marked version and a contradicted MBID, a Last.fm artist profile), the dry run with and without the flag, and an apply through jobs that its revert undoes exactly.
 - `apps/server/integration/musicbrainz-id-pass.integration.ts`: dry run, writes, lookups reading written IDs, a second run, revert, the task job, replacement, reverting a replacing run and the run it replaced, and IDs kept because the library also holds them.
+- `apps/server/integration/musicbrainz-id-pass-pending.integration.ts`: [new and changed items](#new-and-changed-items): each covered write marks and unrelated updates and the pass's own writes do not; the reader by ID against the window reader; the maintenance step writes what a normal and a held-MBID bulk run write for the same items, removes the marks it read and keeps one made meanwhile; no job while the lookup is not configured or unreachable; a failed page that writes nothing and is asked again on the next run; a second pass that writes nothing; a revert of a hosted day that marks nothing.

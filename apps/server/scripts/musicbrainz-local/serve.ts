@@ -9,7 +9,7 @@ import {
 } from '@/services/musicbrainz-local/lookup-service'
 
 const usage = `Usage: pnpm --filter @repo/server musicbrainz-local:serve [--port 4100] [--sessions 4]
-  Answers recording lookups for the hosted app on ${MUSICBRAINZ_LOOKUP_SERVICE_HOST} only.
+  Answers recording, album credit and ID pass lookups for the hosted app on ${MUSICBRAINZ_LOOKUP_SERVICE_HOST} only.
   Needs MUSICBRAINZ_LOCAL_DATABASE_URL and MUSICBRAINZ_LOOKUP_TOKEN.
   --sessions   database sessions it may hold, 1 to 8; the rest of the
                server's connections stay free for the Mac-run passes`

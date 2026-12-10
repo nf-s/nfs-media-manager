@@ -103,6 +103,7 @@ export function createTrackPerformanceFixture(
       'resource_search',
       'browse_search_dirty',
       'browse_search_value',
+      'musicbrainz_id_pass_dirty',
     ])
       await pool.query(`alter table ${table} set (autovacuum_enabled = false)`)
     // One thousand recordings have a second release. Ten selective titles are

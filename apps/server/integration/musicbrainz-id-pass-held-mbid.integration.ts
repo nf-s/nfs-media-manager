@@ -9,6 +9,7 @@ import {
   MUSICBRAINZ_ID_PASS_TASK,
   type MusicBrainzIdPassItemKind,
 } from '@repo/schemas/musicbrainz-id-pass'
+import { MusicBrainzLocalIdPassLookupResultSchema } from '@repo/schemas/musicbrainz-local-id-pass'
 import { env } from '@/env'
 import { musicbrainzPlugin } from '@/plugins/builtin/musicbrainz'
 import * as schema from '@/schemas/db'
@@ -55,9 +56,14 @@ vi.mock('@/plugins/registry', () => ({
 import { createTaskJob } from '@/services/jobs'
 import { revertMusicBrainzIdPassRun } from '@/services/musicbrainz-id-pass/persist'
 import {
+  decideMusicBrainzIdPassResolved,
+  decideMusicBrainzIdPassWindow,
   planMusicBrainzIdPassDryRun,
   planMusicBrainzIdPassWindow,
+  readMusicBrainzIdPassWindowLibrary,
+  resolveMusicBrainzIdPassItems,
   type MusicBrainzIdPassPlan,
+  type MusicBrainzIdPassPlanWindow,
 } from '@/services/musicbrainz-id-pass/plan'
 import { createMusicBrainzIdPassReport } from '@/services/musicbrainz-id-pass/report'
 import { openMusicBrainzIdPassSession } from '@/services/musicbrainz-id-pass/task'
@@ -551,6 +557,62 @@ describe('MusicBrainz ID pass held-MBID rule', () => {
       revertMusicBrainzIdPassRun(tx, 'held-1'),
     )
     expect(await dump()).toEqual(before)
+  })
+
+  it('decides the same from resolutions sent as JSON as the pass decides in-process', async () => {
+    const session = await openMusicBrainzIdPassSession(local.url)
+    try {
+      for (const kind of ['track', 'artist'] as const) {
+        const window: MusicBrainzIdPassPlanWindow = {
+          runId: 'plan',
+          kind,
+          after: null,
+          limit: 100,
+          nameFallback: false,
+          heldMbid: true,
+        }
+        const read = await readMusicBrainzIdPassWindowLibrary(
+          databaseClient,
+          window,
+        )
+        const planned = await decideMusicBrainzIdPassWindow(
+          session,
+          window,
+          read,
+        )
+        // As the lookup service answers: facts for every track whose IDs
+        // reach several recordings, held MBID or not, read back from JSON.
+        const resolved = await resolveMusicBrainzIdPassItems(
+          session,
+          read.library.items,
+          { recordingFacts: () => true },
+        )
+        const sent = MusicBrainzLocalIdPassLookupResultSchema.parse(
+          JSON.parse(
+            JSON.stringify({ status: 'ok', elapsedMs: 0, ...resolved }),
+          ),
+        )
+        if (sent.status !== 'ok') throw new Error('Not answered')
+        expect(sent.resolutions).toEqual(planned.resolutions)
+        expect(sent.exportName).toBe(planned.exportName)
+        const decisions = decideMusicBrainzIdPassResolved(window, read, sent)
+        expect(decisions).toEqual(planned.decisions)
+        if (kind === 'track') {
+          // The rule refuses this track only with the other recording's facts.
+          expect(sent.recordings).toContainEqual({
+            mbid: recordings.coatExplicit,
+            name: 'Glass Coat',
+            comment: 'explicit',
+            length: 190000,
+          })
+          expect(
+            decisions.find((decision) => decision.id === tracks.version),
+          ).toMatchObject({ heldMbid: { reason: 'held-mbid-version-unclear' } })
+        }
+      }
+    } finally {
+      await session.end()
+    }
   })
 
   it('never leaves an app transaction idle while the local database resolves a window', async () => {

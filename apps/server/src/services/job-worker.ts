@@ -9,6 +9,7 @@ import { processQueuedJobs } from '@/services/jobs'
 import { refreshDeviceFeedForMaintenance } from '@/services/device-feed'
 import { refreshBrowseSearchForMaintenance } from '@/services/browse-search-index'
 import { refreshResourceSearchForMaintenance } from '@/services/resource-search-index'
+import { refreshMusicBrainzIdPassForMaintenance } from '@/services/musicbrainz-id-pass/pending'
 import {
   refreshAlbumFacetVocabularyForMaintenance,
   refreshFilmFacetVocabularyForMaintenance,
@@ -250,6 +251,10 @@ export async function startJobWorker({
           }),
           refreshResourceSearchForMaintenance().catch(() => {
             console.error('Resource search maintenance failed.')
+            return false
+          }),
+          refreshMusicBrainzIdPassForMaintenance().catch(() => {
+            console.error('MusicBrainz ID pass maintenance failed.')
             return false
           }),
           refreshDeviceFeedForMaintenance()

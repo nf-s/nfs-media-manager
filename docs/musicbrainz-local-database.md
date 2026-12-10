@@ -8,7 +8,7 @@ The copy is built from two archives of the [MusicBrainz full export](https://dat
 
 The resolver module reads only this database. It does not connect to the app database and makes no network requests.
 
-The [MusicBrainz ID pass](musicbrainz-id-pass.md) runs on the machine that holds this database. The [MusicBrainz series pass](musicbrainz-series-pass.md) runs there too and reads the series tables and `series_member` to copy series and their members into the app database. Hosted requests and queued Spotify searches can use the private [recording lookup service](#hosted-lookups). The [packed catalogue](album-catalogues.md) remains available to the Spotify planner.
+The [MusicBrainz ID pass](musicbrainz-id-pass.md) runs on the machine that holds this database. The [MusicBrainz series pass](musicbrainz-series-pass.md) runs there too and reads the series tables and `series_member` to copy series and their members into the app database. Hosted requests and queued Spotify searches can use the private [lookup service](#hosted-lookups), which answers recording, album credit and ID pass lookups. The [packed catalogue](album-catalogues.md) remains available to the Spotify planner.
 
 ## Requirements and setup
 
@@ -584,9 +584,32 @@ Only a `paired` entry of a `matched` album is used, and only for a track the pag
 
 On one track, a name whose MusicBrainz artist is also another listed name's artist, by MusicBrainz or by name, is credited by name instead, so two names MusicBrainz would put on one artist are both credited by name; this is decided before any artist is created. A name MusicBrainz does not settle is credited by name: the library artist with that name, else the one artist the owner merged artists of that exact name into, else one artist per Spotify album and name. Nothing on this path merges artists, adds one to the library or changes an existing artist. Each credit MusicBrainz chose is recorded as a credit discovery of the artist on the track, with the page's job and response, and details naming the source `musicbrainz-local`, the export, the Spotify album, the release and release track MBIDs, how the entry was paired, the artist MBID, the Spotify artist ID used and whether the artist existed (`existing-artist-identity`) or was created (`new-artist-identity`). It is listed under the artist's **Discoveries** as a Playlist contents row, with **Open track** and the response that listed the track.
 
+## ID pass lookup
+
+`lookupMusicBrainzLocalIdPass(kind, items, { timeoutMs })` in `apps/server/src/services/musicbrainz-local/lookup.ts` answers what the local copy knows of [ID pass](musicbrainz-id-pass.md) items: the pass's resolution of each, not a decision. It lets the hosted app run the pass's rules on items it reads from its own database. Its service side is in `id-pass.ts`, its types and limits in `packages/schemas/src/musicbrainz-local-id-pass.ts`. It chooses its transport, keeps its deadline and answers `unavailable` as the [recording lookup](#recording-lookup) does, and throws only for invalid input.
+
+### ID pass inputs
+
+`kind` is `album`, `track` or `artist`. `items` are 1 to `MUSICBRAINZ_LOCAL_ID_PASS_ITEM_LIMIT` (200) ID pass items of that kind, each `id` once, in the shape the pass reads them from the library (`MusicBrainzIdPassItemSchema`: title, artist, identities and, for albums, track count and track identities). `timeoutMs` is the deadline of the whole call, with the recording lookup's default (4,000) and range. A caller that can wait, such as a background sweep, may give up to 20,000.
+
+### ID pass results
+
+An answered lookup has `status: 'ok'`, `exportName`, `elapsedMs` and:
+
+| Field         | Meaning                                                                                                                                                                                                         |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `resolutions` | One per item, in item order, with the item's `kind` and `id`: its matches and the candidate IDs of every entity they reach, exactly as `resolveMusicBrainzIdPass` answers in-process.                           |
+| `recordings`  | `mbid`, `name`, `comment` (the disambiguation) and `length` (ms, or null) of every recording reached by a track whose IDs reach several recordings. The [held-MBID rule](musicbrainz-id-pass.md) compares them. |
+
+The service does not know which tracks hold a rule-source MBID, so it answers the facts for every such track; the pass on the Mac reads them only for the tracks it holds one for. Extra facts change no decision.
+
+The caller decides with `decideMusicBrainzIdPassResolved` in `apps/server/src/services/musicbrainz-id-pass/plan.ts`, given the window's options, the items with their Core Spotify album rows and held MBIDs, and the answer. That is the function the pass on the Mac uses after `resolveMusicBrainzIdPassItems`, so the same items get the same decisions either way, after the answer's trip through JSON.
+
+The resolver runs in one transaction on one session. It drops its temporary tables before it answers; after a failure, the transaction's rollback drops them. Each statement gets what is left of the deadline when it starts. A lookup answers every item or none: on a failure, or when the deadline comes first, the result is `unavailable`.
+
 ## Hosted lookups
 
-The hosted app has no local database. It reaches the copy on the Mac through the **MusicBrainz lookup service**: a small HTTP service in `apps/server/src/services/musicbrainz-local/lookup-service.ts` that answers recording lookups and album credit lookups and nothing else. It is a different program from the [local worker](job-worker.md#hosted-local-worker-delivery). Callers do not change: `lookupMusicBrainzLocalRecordings` and `lookupMusicBrainzLocalAlbumCredits` choose the service on the hosted runtime and answer exactly as they do in-process.
+The hosted app has no local database. It reaches the copy on the Mac through the **MusicBrainz lookup service**: a small HTTP service in `apps/server/src/services/musicbrainz-local/lookup-service.ts` that answers recording lookups, album credit lookups and ID pass lookups and nothing else. It is a different program from the [local worker](job-worker.md#hosted-local-worker-delivery). Callers do not change: `lookupMusicBrainzLocalRecordings`, `lookupMusicBrainzLocalAlbumCredits` and `lookupMusicBrainzLocalIdPass` choose the service on the hosted runtime and answer exactly as they do in-process.
 
 ```text
 hosted Worker ──(service binding or Access-protected address)──▶ tunnel ──▶ 127.0.0.1:<port> lookup service ──▶ local database
@@ -602,7 +625,7 @@ corepack pnpm --filter @repo/server musicbrainz-local:serve --port 4100 --sessio
 - It listens on `127.0.0.1` only and refuses any other address. The tunnel's connector, on the same machine, is the only thing that reaches it.
 - `--sessions` (1 to 8, default 4) caps the database sessions it holds, so the rest of the server's connections stay free for the build, the ID pass and the series pass. Lookups beyond the cap wait for a session within their own deadline.
 - Its sessions must be able to create temporary tables, so `default_transaction_read_only` must be off for its role. Each lookup sets its own `statement_timeout` from its deadline.
-- It logs one line per lookup: which lookup, the number of inputs (entries, for album credits), the outcome and the time taken. Never names, IDs or the token.
+- It logs one line per lookup: which lookup, the number of inputs (entries, for album credits; items, for the ID pass), the outcome and the time taken. Never names, IDs or the token.
 - `SIGINT` or `SIGTERM` stops it: it stops accepting requests, then closes its sessions.
 
 ### Wire format
@@ -613,11 +636,12 @@ Every request carries `Authorization: Bearer <MUSICBRAINZ_LOOKUP_TOKEN>`; the se
 | ------------------------ | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | `POST /v1/lookup`        | `{ inputs, timeoutMs }`, the [lookup request](#lookup-inputs)             | `{ contractVersion, result }`, the [lookup result](#lookup-results)             |
 | `POST /v1/album-credits` | `{ albums, timeoutMs }`, the [album credit request](#album-credit-inputs) | `{ contractVersion, result }`, the [album credit result](#album-credit-results) |
+| `POST /v1/id-pass`       | `{ kind, items, timeoutMs }`, the [ID pass request](#id-pass-inputs)      | `{ contractVersion, result }`, the [ID pass result](#id-pass-results)           |
 | `GET /v1/status`         | none                                                                      | `{ contractVersion, exportName, buildCommit }`                                  |
 
-A request body over `MUSICBRAINZ_LOCAL_LOOKUP_BODY_LIMIT_BYTES` (8 MiB, the largest valid request) is refused with 413; an invalid lookup, including more than 200 inputs or entries, with 422. Any other path or method is 404. `exportName` is null when the service cannot read its database; `buildCommit` is the checkout's commit when it started.
+A request body over `MUSICBRAINZ_LOCAL_LOOKUP_BODY_LIMIT_BYTES` (8 MiB, the largest valid request) is refused with 413; an invalid lookup, including more than 200 inputs, entries or items, with 422. Any other path or method is 404. `exportName` is null when the service cannot read its database; `buildCommit` is the checkout's commit when it started.
 
-`POST /v1/album-credits` was added without a new contract version, so a service started before it existed still answers recording lookups. It answers 404 for album credits until it is restarted from a checkout that has the route.
+`POST /v1/album-credits` and `POST /v1/id-pass` were added without a new contract version, so a service started before them still answers recording lookups. It answers 404 for each until it is restarted from a checkout that has the route.
 
 ### Hosted client
 
@@ -627,8 +651,8 @@ A request body over `MUSICBRAINZ_LOCAL_LOOKUP_BODY_LIMIT_BYTES` (8 MiB, the larg
 - **Probe.** When the service has not answered in the last minute, a `GET /v1/status` with an 800 ms deadline goes first, so a service that is away is answered `unreachable` in under a second. Lookups that start together share one probe.
 - **Back-off.** After a failure (no answer, a proxy's 502, 503, 504 or 530, an answer that does not fit the contract, another contract version, or the service reporting its database `unreachable` or `error`) lookups answer `unavailable` with the same reason for 30 seconds without asking, with `retryAfterMs` counting down. The service reporting `timeout` is not a failure.
 - **Versions.** An answer with another `contractVersion`, older or newer, is `out-of-date`; nothing else in it is read.
-- **A service without album credits.** A 404 for `POST /v1/album-credits` means the service is older than that lookup. The album credit lookup answers `out-of-date` with `retryAfterMs` null, without a back-off: recording lookups go on reaching the service. Album credit lookups then answer `out-of-date` without asking for five minutes (`MUSICBRAINZ_LOOKUP_MISSING_RECHECK_MS`) and ask again after that.
-- **Album credit failures.** The two lookups share the probe and the back-off for a service that is away (`unreachable`) or speaks another version. A deadline an album credit lookup misses, an answer to one that does not fit, or the service reporting its database `error` for one, holds off album credit lookups alone for 30 seconds: recording lookups go on as if it had not been asked.
+- **A service without album credits or the ID pass.** A 404 for `POST /v1/album-credits` or `POST /v1/id-pass` means the service is older than that lookup. That lookup answers `out-of-date` with `retryAfterMs` null, without a back-off: the other lookups go on reaching the service. It then answers `out-of-date` without asking for five minutes (`MUSICBRAINZ_LOOKUP_MISSING_RECHECK_MS`) and asks again after that.
+- **Album credit and ID pass failures.** All lookups share the probe and the back-off for a service that is away (`unreachable`) or speaks another version. A deadline an album credit or ID pass lookup misses, an answer to one that does not fit, or the service reporting its database `error` for one, holds off that lookup alone for 30 seconds: the other lookups go on as if it had not been asked. An ID pass answer fits only with one resolution per item, of the requested kind, with the items' IDs in their order.
 - **Per isolate.** On Workers the last answer and the back-off are kept in memory by each isolate, not shared. Each isolate probes once when it starts or has been idle for a minute, and each backs off on its own, so after the Mac returns some requests may still answer `unavailable` for up to 30 seconds, and a busy period can send a few more probes than one.
 
 | Reason        | From the service                                                                                                           | `retryAfterMs` |

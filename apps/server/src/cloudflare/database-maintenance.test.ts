@@ -15,6 +15,7 @@ const {
   refreshOrder,
   refreshBrowseSearch,
   refreshResourceSearch,
+  refreshIdPass,
 } = vi.hoisted(() => ({
   execute: vi.fn(),
   log: vi.fn(),
@@ -26,6 +27,7 @@ const {
   refreshOrder: vi.fn(),
   refreshBrowseSearch: vi.fn(),
   refreshResourceSearch: vi.fn(),
+  refreshIdPass: vi.fn(),
 }))
 vi.mock('@/lib/db', () => ({ db: { execute } }))
 vi.mock('@/lib/request-log', () => ({ writeRequestLog: log }))
@@ -43,6 +45,9 @@ vi.mock('@/services/browse-search-index', () => ({
 }))
 vi.mock('@/services/resource-search-index', () => ({
   refreshResourceSearchForMaintenance: refreshResourceSearch,
+}))
+vi.mock('@/services/musicbrainz-id-pass/pending', () => ({
+  refreshMusicBrainzIdPassForMaintenance: refreshIdPass,
 }))
 vi.mock('@/services/device-feed', () => ({
   runDeviceFeedMaintenance: refreshDeviceFeed,
@@ -65,6 +70,7 @@ describe('scheduled database monitoring', () => {
       refreshDuplicates.mockResolvedValue(published)
       refreshBrowseSearch.mockResolvedValue(published)
       refreshResourceSearch.mockResolvedValue(published)
+      refreshIdPass.mockResolvedValue(published)
       refreshDeviceFeed.mockResolvedValue({ published, renderFailures: {} })
       await runDatabaseMaintenance(dailyTick)
       expect(execute).toHaveBeenCalledOnce()
@@ -111,6 +117,11 @@ describe('scheduled database monitoring', () => {
           durationMs: expect.any(Number),
         },
         {
+          event: 'database.musicbrainz-id-pass-maintenance',
+          outcome,
+          durationMs: expect.any(Number),
+        },
+        {
           event: 'database.device-feed-maintenance',
           outcome,
           durationMs: expect.any(Number),
@@ -133,6 +144,7 @@ describe('scheduled database monitoring', () => {
     expect(refreshDuplicates).toHaveBeenCalledOnce()
     expect(refreshBrowseSearch).toHaveBeenCalledOnce()
     expect(refreshResourceSearch).toHaveBeenCalledOnce()
+    expect(refreshIdPass).toHaveBeenCalledOnce()
     expect(refreshDeviceFeed).toHaveBeenCalledOnce()
     expect(log.mock.calls.map(([event]) => event)).toEqual([
       {
@@ -172,6 +184,11 @@ describe('scheduled database monitoring', () => {
         durationMs: expect.any(Number),
       },
       {
+        event: 'database.musicbrainz-id-pass-maintenance',
+        outcome: 'skipped',
+        durationMs: expect.any(Number),
+      },
+      {
         event: 'database.device-feed-maintenance',
         outcome: 'skipped',
         durationMs: expect.any(Number),
@@ -190,6 +207,7 @@ describe('scheduled database monitoring', () => {
     expect(refreshDuplicates).not.toHaveBeenCalled()
     expect(refreshBrowseSearch).not.toHaveBeenCalled()
     expect(refreshResourceSearch).not.toHaveBeenCalled()
+    expect(refreshIdPass).not.toHaveBeenCalled()
     expect(refreshDeviceFeed).not.toHaveBeenCalled()
     expect(log).toHaveBeenCalledExactlyOnceWith({
       event: 'database.probe',
@@ -207,6 +225,7 @@ describe('scheduled database monitoring', () => {
       { name: 'duplicates', refresh: refreshDuplicates },
       { name: 'browse search', refresh: refreshBrowseSearch },
       { name: 'resource search', refresh: refreshResourceSearch },
+      { name: 'ID pass', refresh: refreshIdPass },
       { name: 'device feed', refresh: refreshDeviceFeed },
     ]) {
       refresh.mockImplementation(async () => {
@@ -232,6 +251,8 @@ describe('scheduled database monitoring', () => {
       'finish browse search',
       'start resource search',
       'finish resource search',
+      'start ID pass',
+      'finish ID pass',
       'start device feed',
       'finish device feed',
     ])

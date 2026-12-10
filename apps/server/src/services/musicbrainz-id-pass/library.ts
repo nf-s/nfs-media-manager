@@ -10,6 +10,7 @@ import {
   musicBrainzIdPattern,
 } from '@repo/schemas/musicbrainz-core'
 import {
+  MUSICBRAINZ_ID_PASS_PAGE_LIMIT,
   MusicBrainzIdPassItemSchema,
   type MusicBrainzIdPassIdentity,
   type MusicBrainzIdPassItem,
@@ -517,29 +518,36 @@ const credits = sql`(select jsonb_agg(jsonb_build_object('id', a.id, 'name', a.n
   from media_credit c join artist a on a.id = c.artist_id
   where c.media_item_id = m.id and c.role = 'artist')`
 
-function windowRows(
-  kind: MusicBrainzIdPassItemKind,
-  after: string | null,
-  limit: number,
-) {
-  const from = after === null ? sql`` : sql`and m.id > ${after}`
+/** The items one read covers: a window after a cursor, or a list of item IDs. */
+type ItemScope =
+  | { after: string | null; limit: number }
+  | { ids: readonly string[] }
+
+function windowRows(kind: MusicBrainzIdPassItemKind, scope: ItemScope) {
+  const from =
+    'ids' in scope
+      ? sql`and m.id = any(${sql.param([...scope.ids])}::text[])`
+      : scope.after === null
+        ? sql``
+        : sql`and m.id > ${scope.after}`
+  const limit = 'ids' in scope ? sql`` : sql`limit ${scope.limit}`
   if (kind === 'artist')
     return sql`select m.id, true as "inLibrary", null as title, m.name, null as credits,
         null as "seriesCredits", null as "trackCount"
       from artist m where m.merged_into_id is null ${from}
-      order by m.id limit ${limit}`
+      order by m.id ${limit}`
   if (kind === 'album')
     return sql`select m.id, m.in_library as "inLibrary", m.title, null as name, ${credits} as credits,
         m.metadata->${coreSeriesCreditsMetadataKey} as "seriesCredits",
         (select count(*) from track t where t.album_media_item_id = m.id) as "trackCount"
       from media_item m join album on album.media_item_id = m.id
       where m.media_type = 'album' and m.metadata->>'legacyHidden' is distinct from 'true' ${from}
-      order by m.id limit ${limit}`
+      order by m.id ${limit}`
   return sql`select m.id, m.in_library as "inLibrary", m.title, null as name, ${credits} as credits,
       null as "seriesCredits", null as "trackCount"
     from media_item m join library_track t on t.media_item_id = m.id
     where m.media_type = 'track' ${from}
-    order by m.id limit ${limit}`
+    order by m.id ${limit}`
 }
 
 const TrackIdentityRowsSchema = z.array(
@@ -604,6 +612,59 @@ export type MusicBrainzIdPassLibraryWindow = {
   coreSpotifyAlbums: Map<string, string[]>
 }
 
+/** Library items of one kind in item ID order, and the number of rows read. */
+async function readItems(
+  database: Reader,
+  kind: MusicBrainzIdPassItemKind,
+  scope: ItemScope,
+) {
+  const rows = ItemRowsSchema.parse(
+    (await database.execute(windowRows(kind, scope))).rows,
+  )
+  const ids = rows.map((row) => row.id)
+  const [held, tracks] = await Promise.all([
+    kind === 'artist'
+      ? readArtistIdentities(database, ids)
+      : readHeldIdentities(database, kind, ids),
+    kind === 'album'
+      ? readTrackIdentities(database, ids)
+      : Promise.resolve(
+          new Map<string, Map<string, MusicBrainzIdPassIdentity>>(),
+        ),
+  ])
+  const coreSpotifyAlbums = new Map<string, string[]>()
+  const items = rows.map((row) => {
+    const own = held.get(row.id) ?? emptyHeld()
+    if (own.coreSpotifyAlbums.size)
+      coreSpotifyAlbums.set(row.id, [...own.coreSpotifyAlbums].sort())
+    const artists =
+      kind === 'artist'
+        ? row.name
+        : albumDisplayArtists({
+            credits: row.credits ?? [],
+            sourceArtistCredits:
+              kind === 'album'
+                ? readCoreSeriesArtistCredits(row.seriesCredits)
+                : undefined,
+          })
+            .map((credit) => credit.name)
+            .join(', ') || null
+    return MusicBrainzIdPassItemSchema.parse({
+      kind,
+      id: row.id,
+      inLibrary: row.inLibrary,
+      title: row.title,
+      artist: artists,
+      identities: [...own.identities.values()].sort(byIdentity),
+      trackCount: row.trackCount ? row.trackCount : null,
+      trackIdentities: [...(tracks.get(row.id)?.values() ?? [])].sort(
+        byIdentity,
+      ),
+    })
+  })
+  return { items, coreSpotifyAlbums }
+}
+
 /**
  * One window of library items of one kind, in item ID order, with every
  * identity the library holds in the resolver's vocabulary. Reads only; never
@@ -617,58 +678,36 @@ export async function readMusicBrainzIdPassItems(
     limit: number
   },
 ): Promise<MusicBrainzIdPassLibraryWindow> {
-  const rows = ItemRowsSchema.parse(
-    (
-      await database.execute(
-        windowRows(window.kind, window.after, window.limit),
-      )
-    ).rows,
+  const { items, coreSpotifyAlbums } = await readItems(
+    database,
+    window.kind,
+    window,
   )
-  const ids = rows.map((row) => row.id)
-  const [held, tracks] = await Promise.all([
-    window.kind === 'artist'
-      ? readArtistIdentities(database, ids)
-      : readHeldIdentities(database, window.kind, ids),
-    window.kind === 'album'
-      ? readTrackIdentities(database, ids)
-      : Promise.resolve(
-          new Map<string, Map<string, MusicBrainzIdPassIdentity>>(),
-        ),
-  ])
-  const coreSpotifyAlbums = new Map<string, string[]>()
-  const items = rows.map((row) => {
-    const own = held.get(row.id) ?? emptyHeld()
-    if (own.coreSpotifyAlbums.size)
-      coreSpotifyAlbums.set(row.id, [...own.coreSpotifyAlbums].sort())
-    const artists =
-      window.kind === 'artist'
-        ? row.name
-        : albumDisplayArtists({
-            credits: row.credits ?? [],
-            sourceArtistCredits:
-              window.kind === 'album'
-                ? readCoreSeriesArtistCredits(row.seriesCredits)
-                : undefined,
-          })
-            .map((credit) => credit.name)
-            .join(', ') || null
-    return MusicBrainzIdPassItemSchema.parse({
-      kind: window.kind,
-      id: row.id,
-      inLibrary: row.inLibrary,
-      title: row.title,
-      artist: artists,
-      identities: [...own.identities.values()].sort(byIdentity),
-      trackCount: row.trackCount ? row.trackCount : null,
-      trackIdentities: [...(tracks.get(row.id)?.values() ?? [])].sort(
-        byIdentity,
-      ),
-    })
-  })
-  const last = rows.at(-1)
+  const last = items.at(-1)
   return {
     items,
-    next: last && rows.length === window.limit ? last.id : null,
+    next: last && items.length === window.limit ? last.id : null,
     coreSpotifyAlbums,
   }
+}
+
+/**
+ * The items of one kind with the given IDs, read as `readMusicBrainzIdPassItems`
+ * reads a window, in item ID order. An item that no longer exists, or that a
+ * window would leave out (a hidden legacy album, a merged artist), is absent.
+ */
+export async function readMusicBrainzIdPassItemsById(
+  database: Reader,
+  page: { kind: MusicBrainzIdPassItemKind; ids: readonly string[] },
+): Promise<MusicBrainzIdPassLibraryWindow> {
+  if (page.ids.length > MUSICBRAINZ_ID_PASS_PAGE_LIMIT)
+    throw new Error(
+      `At most ${MUSICBRAINZ_ID_PASS_PAGE_LIMIT} items are read by ID at once.`,
+    )
+  if (!page.ids.length)
+    return { items: [], next: null, coreSpotifyAlbums: new Map() }
+  const { items, coreSpotifyAlbums } = await readItems(database, page.kind, {
+    ids: page.ids,
+  })
+  return { items, next: null, coreSpotifyAlbums }
 }

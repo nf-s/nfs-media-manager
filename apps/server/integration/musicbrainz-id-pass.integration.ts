@@ -9,6 +9,7 @@ import {
   MUSICBRAINZ_ID_PASS_TASK,
   type MusicBrainzIdPassItemKind,
 } from '@repo/schemas/musicbrainz-id-pass'
+import { MusicBrainzLocalIdPassLookupResultSchema } from '@repo/schemas/musicbrainz-local-id-pass'
 import { env } from '@/env'
 import { musicbrainzPlugin } from '@/plugins/builtin/musicbrainz'
 import * as schema from '@/schemas/db'
@@ -65,7 +66,10 @@ import {
 } from '@/services/musicbrainz-id-pass/persist'
 import {
   coreSpotifyAlbumLinkType,
+  decideMusicBrainzIdPassResolved,
   planMusicBrainzIdPassWindow,
+  readMusicBrainzIdPassWindowLibrary,
+  resolveMusicBrainzIdPassItems,
   type MusicBrainzIdPassPlan,
 } from '@/services/musicbrainz-id-pass/plan'
 import { createMusicBrainzIdPassReport } from '@/services/musicbrainz-id-pass/report'
@@ -602,6 +606,50 @@ describe('MusicBrainz ID pass', () => {
     ).rejects.toBe(rollback)
     expect(await libraryCounts()).toEqual(before)
     expect(await evidenceCount()).toBe(evidenceBefore)
+  })
+
+  it('decides the same from resolutions sent as JSON as the pass decides in-process', async () => {
+    const session = await openMusicBrainzIdPassSession(local.url)
+    try {
+      for (const kind of kinds) {
+        const window = {
+          runId: 'plan',
+          kind,
+          after: null,
+          limit: 100,
+          nameFallback: false,
+        }
+        const read = await readMusicBrainzIdPassWindowLibrary(
+          databaseClient,
+          window,
+        )
+        const planned = await planMusicBrainzIdPassWindow(
+          databaseClient,
+          session,
+          window,
+        )
+        const sent = MusicBrainzLocalIdPassLookupResultSchema.parse(
+          JSON.parse(
+            JSON.stringify({
+              status: 'ok',
+              elapsedMs: 0,
+              ...(await resolveMusicBrainzIdPassItems(
+                session,
+                read.library.items,
+                { recordingFacts: () => true },
+              )),
+            }),
+          ),
+        )
+        if (sent.status !== 'ok') throw new Error('Not answered')
+        expect(planned.decisions.length).toBeGreaterThan(0)
+        expect(decideMusicBrainzIdPassResolved(window, read, sent)).toEqual(
+          planned.decisions,
+        )
+      }
+    } finally {
+      await session.end()
+    }
   })
 
   it('writes working IDs from the release that holds them, in the selection order', async () => {

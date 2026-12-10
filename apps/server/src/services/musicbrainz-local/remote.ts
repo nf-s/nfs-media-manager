@@ -14,6 +14,11 @@ import {
   type MusicBrainzLocalRecordingLookupRequest,
   type MusicBrainzLocalRecordingLookupResult,
 } from '@repo/schemas/musicbrainz-local'
+import {
+  MusicBrainzLocalIdPassServiceAnswerSchema,
+  type MusicBrainzLocalIdPassLookupRequest,
+  type MusicBrainzLocalIdPassLookupResult,
+} from '@repo/schemas/musicbrainz-local-id-pass'
 import type { z } from 'zod'
 
 /**
@@ -21,7 +26,7 @@ import type { z } from 'zod'
  * supplies one per request, through its service binding or an address; it
  * adds the service's bearer token.
  */
-type LookupPath = '/v1/lookup' | '/v1/album-credits'
+type LookupPath = '/v1/lookup' | '/v1/album-credits' | '/v1/id-pass'
 export type MusicBrainzLocalLookupCarrier = (
   path: LookupPath | '/v1/status',
   init: { method: 'GET' | 'POST'; body?: string; signal: AbortSignal },
@@ -34,8 +39,8 @@ export const MUSICBRAINZ_LOOKUP_PROBE_AFTER_MS = 60_000
 /** After a failure, lookups answer `unavailable` without trying for this long. */
 export const MUSICBRAINZ_LOOKUP_BACKOFF_MS = 30_000
 /**
- * After a service answers that it has no album credit lookup, album credit
- * lookups answer `out-of-date` without asking for this long.
+ * After a service answers that it has no album credit or ID pass lookup, that
+ * lookup answers `out-of-date` without asking for this long.
  */
 export const MUSICBRAINZ_LOOKUP_MISSING_RECHECK_MS = 5 * 60_000
 /** Time kept back from the service's deadline for the round trip. */
@@ -173,6 +178,18 @@ const answersAlbums = (
         )
       )
     }))
+
+const answersItems = (
+  result: MusicBrainzLocalIdPassLookupResult,
+  request: MusicBrainzLocalIdPassLookupRequest,
+) =>
+  result.status === 'unavailable' ||
+  (result.resolutions.length === request.items.length &&
+    result.resolutions.every(
+      (resolution, index) =>
+        resolution.kind === request.kind &&
+        resolution.id === request.items[index]?.id,
+    ))
 
 /** One lookup as the client sends it, whatever it looks up. */
 type Asked<Result> = {
@@ -405,6 +422,25 @@ export function createMusicBrainzLocalRemoteLookup() {
     })
   }
 
+  /**
+   * As `albumCredits`, for what the local database knows of ID pass items:
+   * one resolution per item, in item order, or `error`.
+   */
+  function idPass(
+    carrier: MusicBrainzLocalLookupCarrier,
+    request: MusicBrainzLocalIdPassLookupRequest,
+  ): Promise<MusicBrainzLocalIdPassLookupResult> {
+    return ask(carrier, {
+      path: '/v1/id-pass',
+      timeoutMs: request.timeoutMs,
+      body: (timeoutMs) =>
+        JSON.stringify({ kind: request.kind, items: request.items, timeoutMs }),
+      schema: MusicBrainzLocalIdPassServiceAnswerSchema,
+      answers: (result) => answersItems(result, request),
+      mayBeMissing: true,
+    })
+  }
+
   /** Probes the service now, whatever it answered last. */
   async function status(
     carrier: MusicBrainzLocalLookupCarrier,
@@ -417,5 +453,5 @@ export function createMusicBrainzLocalRemoteLookup() {
     return { ok: false, elapsedMs, reason: read.reason }
   }
 
-  return { lookup, albumCredits, status }
+  return { lookup, albumCredits, idPass, status }
 }

@@ -155,6 +155,7 @@ type RequestEvent =
         | 'database.device-feed-on-demand'
         | 'database.browse-search-maintenance'
         | 'database.resource-search-maintenance'
+        | 'database.musicbrainz-id-pass-maintenance'
       source?: 'scheduled' | 'browse'
       outcome: 'published' | 'skipped' | 'deferred' | 'failed'
       durationMs: number

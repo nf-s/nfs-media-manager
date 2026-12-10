@@ -13,7 +13,12 @@ import {
   type MusicBrainzLocalLookupServiceStatus,
   type MusicBrainzLocalRecordingLookupResult,
 } from '@repo/schemas/musicbrainz-local'
+import {
+  MusicBrainzLocalIdPassLookupRequestSchema,
+  type MusicBrainzLocalIdPassServiceAnswer,
+} from '@repo/schemas/musicbrainz-local-id-pass'
 import { answerMusicBrainzLocalAlbumCreditLookup } from './album-credits'
+import { answerMusicBrainzLocalIdPassLookup } from './id-pass'
 import {
   answerMusicBrainzLocalRecordingLookup,
   type MusicBrainzLocalLookupSessions,
@@ -38,8 +43,11 @@ export type MusicBrainzLookupServiceOptions = {
   buildCommit: string | null
   /** Called once per lookup with counts and durations only. */
   onLookup?: (summary: {
-    lookup: 'recordings' | 'album-credits'
-    /** Recording inputs, or the entries of an album credit lookup. */
+    lookup: 'recordings' | 'album-credits' | 'id-pass'
+    /**
+     * Recording inputs, the entries of an album credit lookup or the items
+     * of an ID pass lookup.
+     */
     inputs: number
     status: MusicBrainzLocalRecordingLookupResult['status']
     reason: string | null
@@ -48,8 +56,8 @@ export type MusicBrainzLookupServiceOptions = {
 }
 
 /**
- * The MusicBrainz lookup service: answers recording and album credit lookups
- * from the local database for the hosted app. It accepts the lookup contract
+ * The MusicBrainz lookup service: answers recording, album credit and ID pass
+ * lookups from the local database for the hosted app. It accepts the lookup contract
  * and nothing else, and only with the bearer token.
  */
 export function createMusicBrainzLookupService(
@@ -140,6 +148,36 @@ export function createMusicBrainzLookupService(
         contractVersion: MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION,
         result,
       } satisfies MusicBrainzLocalAlbumCreditServiceAnswer)
+    },
+  )
+
+  app.post(
+    '/v1/id-pass',
+    bodyLimit({
+      maxSize: MUSICBRAINZ_LOCAL_LOOKUP_BODY_LIMIT_BYTES,
+      onError: (c) => c.json({ message: 'Lookup exceeds the size limit' }, 413),
+    }),
+    async (c) => {
+      const request = MusicBrainzLocalIdPassLookupRequestSchema.safeParse(
+        await c.req.json().catch(() => null),
+      )
+      if (!request.success) return c.json({ message: 'Invalid lookup' }, 422)
+      const started = performance.now()
+      const result = await answerMusicBrainzLocalIdPassLookup(
+        options.sessions,
+        request.data,
+      )
+      options.onLookup?.({
+        lookup: 'id-pass',
+        inputs: request.data.items.length,
+        status: result.status,
+        reason: result.status === 'unavailable' ? result.reason : null,
+        elapsedMs: Math.round(performance.now() - started),
+      })
+      return c.json({
+        contractVersion: MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION,
+        result,
+      } satisfies MusicBrainzLocalIdPassServiceAnswer)
     },
   )
 

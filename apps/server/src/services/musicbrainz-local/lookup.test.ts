@@ -26,7 +26,8 @@ vi.mock('@/env', () => ({
     },
   },
 }))
-vi.mock('./database', () => ({
+vi.mock('./database', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./database')>()),
   musicBrainzLocalLookupPool: (url: string) => {
     runtime.pools.push(url)
     return { connect: () => runtime.connect() }

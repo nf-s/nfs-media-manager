@@ -32,6 +32,7 @@ const pool = new pg.Pool({ ...connection, database })
 const databaseClient = drizzle(pool, { schema })
 const dispatch = vi.fn<(shouldDispatch?: () => boolean) => Promise<void>>()
 const flushDueLastfmPlays = vi.fn<() => Promise<void>>()
+const refreshMusicBrainzIdPass = vi.fn<() => Promise<boolean>>()
 const fatal = vi.fn<(error: unknown) => void>()
 const network = vi.fn<typeof fetch>()
 const workers: JobWorker[] = []
@@ -47,6 +48,10 @@ vi.mock('@/services/jobs', () => ({
 }))
 vi.mock('@/services/lastfm-scrobbling', () => ({
   flushDueLastfmPlays: () => flushDueLastfmPlays(),
+}))
+// The step creates jobs through `@/services/jobs`, which this file replaces.
+vi.mock('@/services/musicbrainz-id-pass/pending', () => ({
+  refreshMusicBrainzIdPassForMaintenance: () => refreshMusicBrainzIdPass(),
 }))
 
 function signal() {
@@ -75,6 +80,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   dispatch.mockReset().mockResolvedValue(undefined)
   flushDueLastfmPlays.mockReset().mockResolvedValue(undefined)
+  refreshMusicBrainzIdPass.mockReset().mockResolvedValue(false)
   fatal.mockReset()
   network.mockReset().mockRejectedValue(new Error('Outbound network forbidden'))
   await databaseClient.delete(schema.providerCurrentState)
@@ -374,6 +380,7 @@ describe('exclusive worker lifecycle', () => {
           select id from recording_browse_order where descending_rank = 1`)
         expect(order.rows).toEqual([{ id: 'scheduled-track' }])
       })
+      expect(refreshMusicBrainzIdPass).toHaveBeenCalled()
       expect(fatal).not.toHaveBeenCalled()
     } finally {
       await worker.stop()

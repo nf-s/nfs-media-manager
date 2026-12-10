@@ -12,6 +12,7 @@ import {
   type DeviceFeedRunCounts,
 } from '@/services/device-feed'
 import { refreshBrowseSearchForMaintenance } from '@/services/browse-search-index'
+import { refreshMusicBrainzIdPassForMaintenance } from '@/services/musicbrainz-id-pass/pending'
 import type { RecordingOrderMaintenanceSource } from '@/services/recording-groups'
 import { refreshResourceSearchForMaintenance } from '@/services/resource-search-index'
 import { refreshTrackDuplicatesForMaintenance } from '@/services/track-duplicates'
@@ -41,6 +42,7 @@ async function refreshCache(
     | { event: 'database.device-feed-maintenance' }
     | { event: 'database.browse-search-maintenance' }
     | { event: 'database.resource-search-maintenance' }
+    | { event: 'database.musicbrainz-id-pass-maintenance' }
     | {
         event: 'database.recording-order-maintenance'
         source: RecordingOrderMaintenanceSource
@@ -125,6 +127,12 @@ export async function runDatabaseMaintenance(scheduledTime: number) {
     () =>
       refreshCache({ event: 'database.resource-search-maintenance' }, () =>
         refreshResourceSearchForMaintenance(),
+      ),
+    // Looks marked items up on the local MusicBrainz database, within a
+    // minute, before the device feed.
+    () =>
+      refreshCache({ event: 'database.musicbrainz-id-pass-maintenance' }, () =>
+        refreshMusicBrainzIdPassForMaintenance(),
       ),
     () =>
       refreshCache({ event: 'database.device-feed-maintenance' }, () =>

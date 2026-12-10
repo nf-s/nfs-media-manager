@@ -236,3 +236,30 @@ export const MusicBrainzIdPassWindowSchema = z.object({
 export type MusicBrainzIdPassWindow = z.infer<
   typeof MusicBrainzIdPassWindowSchema
 >
+
+/** Most items one page of marked items holds, as many as one lookup accepts. */
+export const MUSICBRAINZ_ID_PASS_PAGE_LIMIT = 200
+
+/** Most marks one page reads, so its job's options stay small. */
+export const MUSICBRAINZ_ID_PASS_PAGE_MARK_LIMIT = 1000
+
+/**
+ * One page of items of one kind marked since they were added or gained an
+ * identifier, looked up through the MusicBrainz lookup service. The held-MBID
+ * rule is on and name fallback off; unlike a window with `heldMbid`, a page
+ * writes every decision, which is what a normal run and a held-MBID run write
+ * together. `marks` are the keys of the marks the page read, removed when it
+ * is written.
+ */
+export const MusicBrainzIdPassPageSchema = z.object({
+  runId: MusicBrainzIdPassWindowSchema.shape.runId,
+  kind: MusicBrainzIdPassItemKindSchema,
+  ids: z.array(z.string().min(1)).min(1).max(MUSICBRAINZ_ID_PASS_PAGE_LIMIT),
+  nameFallback: z.literal(false),
+  heldMbid: z.literal(true),
+  marks: z
+    .array(z.number().int().positive())
+    .min(1)
+    .max(MUSICBRAINZ_ID_PASS_PAGE_MARK_LIMIT),
+})
+export type MusicBrainzIdPassPage = z.infer<typeof MusicBrainzIdPassPageSchema>

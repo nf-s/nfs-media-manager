@@ -2586,6 +2586,19 @@ export const musicBrainzLocalIdentity = pgTable(
   ],
 )
 
+/**
+ * Items the ID pass should look at again: added, or given an identifier. As
+ * `device_dirty`, triggers append marks without a uniqueness check, and the
+ * job that looks the items up removes the marks it read.
+ */
+export const musicBrainzIdPassDirty = pgTable('musicbrainz_id_pass_dirty', {
+  key: bigserial('key', { mode: 'number' }).primaryKey(),
+  // `album`, `track` or `artist`.
+  kind: text('kind').notNull(),
+  // A media item ID for albums and tracks, an artist ID for artists.
+  id: text('id').notNull(),
+})
+
 export const providerSecret = pgTable(
   'provider_secret',
   {

@@ -11,8 +11,17 @@ import {
   type MusicBrainzLocalRecordingLookupRequest,
   type MusicBrainzLocalRecordingLookupResult,
 } from '@repo/schemas/musicbrainz-local'
+import type {
+  MusicBrainzIdPassItem,
+  MusicBrainzIdPassItemKind,
+} from '@repo/schemas/musicbrainz-id-pass'
+import {
+  MusicBrainzLocalIdPassLookupRequestSchema,
+  type MusicBrainzLocalIdPassLookupResult,
+} from '@repo/schemas/musicbrainz-local-id-pass'
 import { env } from '@/env'
 import { answerMusicBrainzLocalAlbumCreditLookup } from './album-credits'
+import { answerMusicBrainzLocalIdPassLookup } from './id-pass'
 import {
   musicBrainzLocalLookupPool,
   type MusicBrainzLocalDatabase,
@@ -36,6 +45,7 @@ import {
 } from './resolver'
 
 export type { MusicBrainzLocalLookupSessions } from './lookup-session'
+export type { MusicBrainzLocalIdPassLookupResult } from '@repo/schemas/musicbrainz-local-id-pass'
 
 /**
  * Answers one validated lookup without throwing. Each runtime has one:
@@ -328,5 +338,31 @@ export async function lookupMusicBrainzLocalAlbumCredits(
     return answerMusicBrainzLocalAlbumCreditLookup(sessions, request)
   const carrier = musicBrainzLocalLookupCarrier()
   if (carrier) return remote.albumCredits(carrier, request)
+  return musicBrainzLocalLookupUnavailable('not-configured')
+}
+
+/**
+ * Asks the local MusicBrainz database what it knows of ID pass items of one
+ * kind: the pass's resolution of each, in item order, and the facts of every
+ * recording a track whose IDs reach several recordings reaches. The caller
+ * decides with `decideMusicBrainzIdPassResolved`, as the pass does. It answers
+ * within `timeoutMs` and throws only for invalid input: a runtime without the
+ * database, one that cannot reach it, or a lookup service older than this
+ * lookup, gets `unavailable`.
+ */
+export async function lookupMusicBrainzLocalIdPass(
+  kind: MusicBrainzIdPassItemKind,
+  items: readonly MusicBrainzIdPassItem[],
+  options: { timeoutMs?: number } = {},
+): Promise<MusicBrainzLocalIdPassLookupResult> {
+  const request = MusicBrainzLocalIdPassLookupRequestSchema.parse({
+    kind,
+    items,
+    timeoutMs: options.timeoutMs,
+  })
+  const sessions = localDatabase()
+  if (sessions) return answerMusicBrainzLocalIdPassLookup(sessions, request)
+  const carrier = musicBrainzLocalLookupCarrier()
+  if (carrier) return remote.idPass(carrier, request)
   return musicBrainzLocalLookupUnavailable('not-configured')
 }

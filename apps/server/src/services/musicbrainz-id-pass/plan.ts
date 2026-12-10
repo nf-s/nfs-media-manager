@@ -5,6 +5,7 @@ import type {
   MusicBrainzIdPassResolution,
   MusicBrainzIdPassWindow,
 } from '@repo/schemas/musicbrainz-id-pass'
+import type { MusicBrainzLocalIdPassRecording } from '@repo/schemas/musicbrainz-local-id-pass'
 import type { db } from '@/lib/db'
 import { readMusicBrainzLocalExport } from '@/services/musicbrainz-local/resolver'
 import type { MusicBrainzIdPassRecordingFacts } from './held-mbid'
@@ -91,15 +92,14 @@ export type MusicBrainzIdPassPlanWindow = MusicBrainzIdPassWindow & {
 }
 
 /**
- * The facts of every recording that a track whose rule may run reaches: a
- * track the library holds a rule-source MBID for, whose IDs reach several
- * recordings.
+ * The facts of every recording that a track whose IDs reach several
+ * recordings reaches, for the tracks `wanted` accepts by item ID.
  */
 async function readRecordingFacts(
   localSession: LocalSession,
   resolutions: readonly MusicBrainzIdPassResolution[],
-  held: MusicBrainzIdPassHeldMbids,
-) {
+  wanted: (itemId: string) => boolean,
+): Promise<MusicBrainzLocalIdPassRecording[]> {
   const mbids = resolutions.flatMap((resolution) => {
     const targets = new Set(
       resolution.matches
@@ -108,11 +108,93 @@ async function readRecordingFacts(
     )
     return resolution.kind === 'track' &&
       targets.size > 1 &&
-      (held.get(resolution.id)?.held.size ?? 0) > 0
+      wanted(resolution.id)
       ? [...targets]
       : []
   })
-  return readMusicBrainzIdPassRecordingFacts(localSession, mbids)
+  const facts = await readMusicBrainzIdPassRecordingFacts(localSession, mbids)
+  return [...facts].map(([mbid, recording]) => ({ mbid, ...recording }))
+}
+
+/**
+ * What the local database knows of one window's items: its export, the
+ * resolution of each item in item order and the facts of the recordings the
+ * held-MBID rule may compare. Plain JSON, so the lookup service can send it
+ * and the hosted app decide from it as the pass does.
+ */
+export type MusicBrainzIdPassResolved = {
+  exportName: string
+  resolutions: MusicBrainzIdPassResolution[]
+  recordings: MusicBrainzLocalIdPassRecording[]
+}
+
+/**
+ * Reads the export and resolves `items` on the local MusicBrainz database.
+ * `recordingFacts` says, by item ID, which tracks whose IDs reach several
+ * recordings get the facts of those recordings: the pass asks for the tracks
+ * it holds a rule-source MBID for, the lookup service, which does not know
+ * them, for every such track. Touches only the local database.
+ */
+export async function resolveMusicBrainzIdPassItems(
+  localSession: LocalSession,
+  items: readonly MusicBrainzIdPassItem[],
+  options: { recordingFacts: (itemId: string) => boolean },
+): Promise<MusicBrainzIdPassResolved> {
+  const exported = await readMusicBrainzLocalExport(localSession)
+  if (!exported)
+    throw new Error('The local MusicBrainz database has no export record.')
+  const resolutions = await resolveMusicBrainzIdPass(localSession, items)
+  if (resolutions.length !== items.length)
+    throw new Error('The resolver returned a different number of items.')
+  if (
+    resolutions.some((resolution, index) => resolution.id !== items[index]?.id)
+  )
+    throw new Error('The resolver returned items out of order.')
+  return {
+    exportName: exported.exportName,
+    resolutions,
+    recordings: await readRecordingFacts(
+      localSession,
+      resolutions,
+      options.recordingFacts,
+    ),
+  }
+}
+
+/**
+ * Decides each item of a window from what the local database knows of it, as
+ * `resolveMusicBrainzIdPassItems` read it here or the lookup service sent it.
+ * No I/O.
+ */
+export function decideMusicBrainzIdPassResolved(
+  window: Pick<MusicBrainzIdPassPlanWindow, 'nameFallback'>,
+  {
+    library,
+    held,
+  }: {
+    library: Pick<MusicBrainzIdPassLibraryWindow, 'items' | 'coreSpotifyAlbums'>
+    held: MusicBrainzIdPassHeldMbids
+  },
+  resolved: MusicBrainzIdPassResolved,
+): MusicBrainzIdPassDecided[] {
+  const options = { nameFallback: window.nameFallback }
+  if (resolved.resolutions.length !== library.items.length)
+    throw new Error('The resolver returned a different number of items.')
+  const recordings = new Map<string, MusicBrainzIdPassRecordingFacts>(
+    resolved.recordings.map(({ mbid, ...facts }) => [mbid, facts]),
+  )
+  return library.items.map((item, index) => {
+    const resolution = resolved.resolutions[index]
+    if (!resolution || resolution.id !== item.id)
+      throw new Error('The resolver returned items out of order.')
+    const core = library.coreSpotifyAlbums.get(item.id)
+    const context = held.get(item.id)
+    return decideMusicBrainzIdPass(
+      item,
+      core ? withCoreSpotifyCandidates(resolution, core) : resolution,
+      context ? { ...options, heldMbid: { ...context, recordings } } : options,
+    )
+  })
 }
 
 /** What one window reads from the app database, and how long that took. */
@@ -154,46 +236,33 @@ export async function decideMusicBrainzIdPassWindow(
   window: MusicBrainzIdPassPlanWindow,
   { library, held, readMs }: MusicBrainzIdPassWindowLibrary,
 ): Promise<MusicBrainzIdPassPlan> {
-  const exported = await readMusicBrainzLocalExport(localSession)
-  if (!exported)
-    throw new Error('The local MusicBrainz database has no export record.')
   const started = performance.now()
-  const options = { nameFallback: window.nameFallback }
-  const resolutions = await resolveMusicBrainzIdPass(
+  const resolved = await resolveMusicBrainzIdPassItems(
     localSession,
     library.items,
+    {
+      // Only a track the library holds a rule-source MBID for can need them.
+      recordingFacts: (itemId) => (held.get(itemId)?.held.size ?? 0) > 0,
+    },
   )
-  if (resolutions.length !== library.items.length)
-    throw new Error('The resolver returned a different number of items.')
-  const recordings: Map<string, MusicBrainzIdPassRecordingFacts> =
-    window.kind === 'track' && held.size
-      ? await readRecordingFacts(localSession, resolutions, held)
-      : new Map()
-  const resolved = performance.now()
-  const decisions = library.items.map((item, index) => {
-    const resolution = resolutions[index]
-    if (!resolution || resolution.id !== item.id)
-      throw new Error('The resolver returned items out of order.')
-    const core = library.coreSpotifyAlbums.get(item.id)
-    const context = held.get(item.id)
-    return decideMusicBrainzIdPass(
-      item,
-      core ? withCoreSpotifyCandidates(resolution, core) : resolution,
-      context ? { ...options, heldMbid: { ...context, recordings } } : options,
-    )
-  })
+  const resolvedAt = performance.now()
+  const decisions = decideMusicBrainzIdPassResolved(
+    window,
+    { library, held },
+    resolved,
+  )
   const decided = performance.now()
   return {
     items: library.items,
-    resolutions,
+    resolutions: resolved.resolutions,
     decisions,
     next: library.next,
-    exportName: exported.exportName,
+    exportName: resolved.exportName,
     coreSpotifyAlbums: library.coreSpotifyAlbums,
     timings: {
       readMs,
-      resolveMs: resolved - started,
-      decideMs: decided - resolved,
+      resolveMs: resolvedAt - started,
+      decideMs: decided - resolvedAt,
     },
   }
 }

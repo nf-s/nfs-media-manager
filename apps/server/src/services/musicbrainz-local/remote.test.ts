@@ -7,6 +7,10 @@ import {
   type MusicBrainzLocalRecordingLookupResult,
 } from '@repo/schemas/musicbrainz-local'
 import {
+  MusicBrainzLocalIdPassLookupRequestSchema,
+  type MusicBrainzLocalIdPassLookupResult,
+} from '@repo/schemas/musicbrainz-local-id-pass'
+import {
   createMusicBrainzLocalRemoteLookup,
   MUSICBRAINZ_LOOKUP_BACKOFF_MS,
   MUSICBRAINZ_LOOKUP_MISSING_RECHECK_MS,
@@ -55,6 +59,30 @@ const albumAnswered: MusicBrainzLocalAlbumCreditLookupResult = {
     },
   ],
 }
+const passItem = (id: string) => ({
+  kind: 'artist' as const,
+  id,
+  inLibrary: true,
+  title: null,
+  artist: 'Example Artist',
+  identities: [],
+  trackCount: null,
+  trackIdentities: [],
+})
+const passRequest = MusicBrainzLocalIdPassLookupRequestSchema.parse({
+  kind: 'artist',
+  items: [passItem('artist-1'), passItem('artist-2')],
+})
+const passAnswered: MusicBrainzLocalIdPassLookupResult = {
+  status: 'ok',
+  exportName: 'fixture-export',
+  elapsedMs: 7,
+  resolutions: [
+    { kind: 'artist', id: 'artist-1', matches: [], candidates: [] },
+    { kind: 'artist', id: 'artist-2', matches: [], candidates: [] },
+  ],
+  recordings: [],
+}
 const status = {
   contractVersion: MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION,
   exportName: 'fixture-export',
@@ -74,7 +102,7 @@ const never = (_path: string, init: { signal: AbortSignal }) =>
 function service(
   overrides: Partial<
     Record<
-      '/v1/lookup' | '/v1/album-credits' | '/v1/status',
+      '/v1/lookup' | '/v1/album-credits' | '/v1/id-pass' | '/v1/status',
       MusicBrainzLocalLookupCarrier
     >
   > = {},
@@ -87,7 +115,12 @@ function service(
     if (path === '/v1/status') return json(status)
     return json({
       contractVersion: MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION,
-      result: path === '/v1/lookup' ? answered : albumAnswered,
+      result:
+        path === '/v1/lookup'
+          ? answered
+          : path === '/v1/id-pass'
+            ? passAnswered
+            : albumAnswered,
     })
   }
   return { calls, carrier }
@@ -474,5 +507,77 @@ describe('the album credit lookup client', () => {
     })
     expect(await remote.lookup(carrier, request)).toEqual(answered)
     expect(calls).toEqual(['/v1/status', '/v1/album-credits', '/v1/lookup'])
+  })
+})
+
+describe('the ID pass lookup client', () => {
+  const passAnswer = (result: unknown) => () =>
+    json({ contractVersion: MUSICBRAINZ_LOCAL_LOOKUP_CONTRACT_VERSION, result })
+
+  it('sends the kind and items with the deadline less the margin and answers what the service answers', async () => {
+    const remote = createMusicBrainzLocalRemoteLookup()
+    const bodies: unknown[] = []
+    const { calls, carrier } = service({
+      '/v1/id-pass': (_path, init) => {
+        bodies.push(JSON.parse(init.body ?? 'null'))
+        return passAnswer(passAnswered)()
+      },
+    })
+    expect(await remote.idPass(carrier, passRequest)).toEqual(passAnswered)
+    expect(calls).toEqual(['/v1/status', '/v1/id-pass'])
+    expect(bodies).toEqual([
+      { kind: 'artist', items: passRequest.items, timeoutMs: 3_700 },
+    ])
+  })
+
+  it('answers error for an answer for other items, another order or another kind, and holds off ID pass lookups alone', async () => {
+    if (passAnswered.status !== 'ok') throw new Error('Not answered')
+    const [one, two] = passAnswered.resolutions
+    if (!one || !two) throw new Error('The answer has no resolutions')
+    for (const resolutions of [
+      [two, one],
+      [one],
+      [one, { ...two, id: 'artist-3' }],
+      [one, { ...two, kind: 'track' }],
+      [],
+    ]) {
+      const remote = createMusicBrainzLocalRemoteLookup()
+      const { calls, carrier } = service({
+        '/v1/id-pass': passAnswer({ ...passAnswered, resolutions }),
+      })
+      const failed = {
+        status: 'unavailable',
+        reason: 'error',
+        retryAfterMs: MUSICBRAINZ_LOOKUP_BACKOFF_MS,
+      }
+      expect(await remote.idPass(carrier, passRequest)).toEqual(failed)
+      expect(await remote.idPass(carrier, passRequest)).toEqual(failed)
+      expect(await remote.lookup(carrier, request)).toEqual(answered)
+      expect(calls).toEqual(['/v1/status', '/v1/id-pass', '/v1/lookup'])
+    }
+  })
+
+  it('answers out-of-date for a service without the lookup, without holding off the other lookups', async () => {
+    const remote = createMusicBrainzLocalRemoteLookup()
+    const { calls, carrier } = service({
+      '/v1/id-pass': () => json({ message: 'Not found' }, { status: 404 }),
+    })
+    const outOfDate = {
+      status: 'unavailable',
+      reason: 'out-of-date',
+      retryAfterMs: null,
+    }
+    expect(await remote.idPass(carrier, passRequest)).toEqual(outOfDate)
+    expect(await remote.idPass(carrier, passRequest)).toEqual(outOfDate)
+    expect(await remote.lookup(carrier, request)).toEqual(answered)
+    expect(await remote.albumCredits(carrier, albumRequest)).toEqual(
+      albumAnswered,
+    )
+    expect(calls).toEqual([
+      '/v1/status',
+      '/v1/id-pass',
+      '/v1/lookup',
+      '/v1/album-credits',
+    ])
   })
 })
