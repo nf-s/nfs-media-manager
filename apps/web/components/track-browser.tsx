@@ -183,6 +183,7 @@ import {
 import { LibraryTrackPlayButton } from './play-controls'
 import { FilteredProviderLinks } from './service-icon-links'
 import { spotifyTrackSearchUrl } from '@/utils/track-links'
+import { playedSpotifyTrackId } from '@/utils/playback-catalog'
 import { rowSelectionWidth } from './merge-bar'
 import { TrackSelectionBar } from './track-merge-bar'
 import { BrowseTagsResults } from './browse-tags-panel'
@@ -276,9 +277,19 @@ function versionMark(item: TrackListItem) {
   )
 }
 
-/** More for a track row; outside the library it offers Add to Library. */
+/**
+ * More for a track row; outside the library it offers Add to Library. Spotify
+ * playlists receive the recording the row's Play uses.
+ */
 function trackBrowseMore(track: TrackListItem) {
-  return <CatalogItemMore library="tracks" kind="track" item={track} />
+  return (
+    <CatalogItemMore
+      library="tracks"
+      kind="track"
+      item={track}
+      spotifyTrackId={playedSpotifyTrackId(track)}
+    />
+  )
 }
 
 function trackBrowseProviderLinks(

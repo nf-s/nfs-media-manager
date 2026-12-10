@@ -5,7 +5,12 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { libraryTrackPlayable } from '@repo/schemas/playback-items'
+import {
+  CreateLibraryPlaylistSchema,
+  LibraryPlaylistSelectionSchema,
+} from '@repo/schemas/library-playlists'
 import type { SpotifyCodeMatch, TidalSuggestion } from '@repo/schemas/tidal'
+import type { TrackPlaybackSimilar } from '@repo/schemas/track-playlist-additions'
 import { env } from '@/env'
 import * as schema from '@/schemas/db'
 
@@ -38,6 +43,13 @@ import { getTidalSimilar } from '@/services/tidal-similar'
 import { addTidalSimilarToLibrary } from '@/services/tidal-similar-library'
 import { getTidalTrackMatch } from '@/services/tidal-track-match'
 import { getTrackDetail, loadTracks } from '@/services/tracks'
+import { checkSpotifyTrackPlaylistAddition } from '@/services/spotify-track-playlist-additions'
+import { observePlaybackCatalog } from '@/services/playback-catalog'
+import { addCatalogItem } from '@/services/spotify-album-reference'
+import {
+  addLibraryPlaylistEntries,
+  createLibraryPlaylist,
+} from '@/services/library-playlists'
 
 type AddInput = Parameters<typeof addTidalSimilarToLibrary>[0]
 
@@ -455,7 +467,7 @@ it('keeps a Sonovault Spotify claim separate from the library identity', async (
   expect(request).not.toHaveBeenCalled()
 })
 
-it('plays a shadow recommendation from Browse and its detail using the same cached recording as Similar', async () => {
+it('plays a shadow recommendation from Browse and its detail using the same cached recording as Similar, and offers that recording to a Spotify playlist', async () => {
   const code = 'QZFX22800015'
   const suggestion = trackSuggestion('205', code)
   const olderSeed = 'fixture-earlier-recommendation-list'
@@ -535,6 +547,23 @@ it('plays a shadow recommendation from Browse and its detail using the same cach
       `spotify:track:${match.spotifyId}`,
     )
   }
+  // Add to playlist uses the recording the player plays, checked against the
+  // stored copy of the Spotify playlist only.
+  const spotifyPlaylist = 'fixture-spotify-destination'
+  await db.insert(schema.playlist).values({
+    id: spotifyPlaylist,
+    name: 'Fixture Spotify destination',
+    kind: 'playlist',
+    source: 'spotify',
+    spotifyId: '0000000000000000PLAYLS',
+  })
+  request.mockClear()
+  expect(
+    await checkSpotifyTrackPlaylistAddition(id, {
+      playlistId: spotifyPlaylist,
+    }),
+  ).toEqual({ total: 1, present: 0, sample: [] })
+  expect(request).not.toHaveBeenCalled()
   const alternateId = 'fixture-other-tidal-edition'
   await db.insert(schema.providerReference).values({
     id: alternateId,
@@ -562,6 +591,393 @@ it('plays a shadow recommendation from Browse and its detail using the same cach
     .delete(schema.spotifyCodeLookup)
     .where(eq(schema.spotifyCodeLookup.code, code))
   expect(await browsePlayable()).toBeNull()
+  await expect(
+    checkSpotifyTrackPlaylistAddition(id, { playlistId: spotifyPlaylist }),
+  ).rejects.toMatchObject({
+    message:
+      'This track has no Spotify recording to add. Match it to Spotify first.',
+  })
+})
+
+it('adds a shadow recommendation that plays through a stored recording to a library playlist and a Spotify playlist', async () => {
+  const code = 'QZFX22800017'
+  const suggestion = trackSuggestion('207', code)
+  const id = await db.transaction((tx) =>
+    observeTidalSuggestion(tx, 'track', suggestion, {
+      operation: 'similar',
+      key: trackId,
+      subjectKind: 'track',
+      subjectId: trackId,
+      position: 6,
+    }),
+  )
+  const source = await db.query.tidalSimilar.findFirst({
+    where: eq(schema.tidalSimilar.mediaItemId, trackId),
+  })
+  await db
+    .update(schema.tidalSimilar)
+    .set({
+      items: [
+        ...(source?.items ?? []),
+        { ...suggestion, catalogMediaItemId: id },
+      ],
+    })
+    .where(eq(schema.tidalSimilar.mediaItemId, trackId))
+  const recording = '0000000000000000000207'
+  await db.insert(schema.spotifyCodeLookup).values({
+    codeType: 'isrc',
+    code,
+    source: 'sonovault',
+    spotifyId: recording,
+    result: {
+      ...spotifyMatch('track'),
+      spotifyId: recording,
+      url: `https://open.spotify.com/track/${recording}`,
+    },
+    searchedAt: addedBefore,
+  })
+  const owner = 'fixture-playlist-owner'
+  await db
+    .insert(schema.user)
+    .values({ id: owner, name: 'Fixture Owner', email: 'owner@example.test' })
+  const spotifyPlaylist = 'fixture-spotify-shadow-destination'
+  await db.insert(schema.playlist).values({
+    id: spotifyPlaylist,
+    name: 'Fixture shadow destination',
+    kind: 'playlist',
+    source: 'spotify',
+    spotifyId: '000000000000SHADOWPLAY',
+  })
+  async function playing() {
+    const [item] = await loadTracks([id])
+    return item && libraryTrackPlayable(item)?.uri
+  }
+  expect(await playing()).toBe(`spotify:track:${recording}`)
+  request.mockClear()
+  // A Spotify playlist is offered the recording the player plays, checked
+  // against the stored copy only.
+  expect(
+    await checkSpotifyTrackPlaylistAddition(id, {
+      playlistId: spotifyPlaylist,
+    }),
+  ).toEqual({ total: 1, present: 0, sample: [] })
+
+  // A library playlist adds the track to the library first (PL-28).
+  await addCatalogItem(id, owner)
+  const { playlist } = await createLibraryPlaylist(
+    CreateLibraryPlaylistSchema.parse({
+      type: 'playlist',
+      library: 'tracks',
+      name: 'Shadow additions',
+    }),
+    owner,
+  )
+  await addLibraryPlaylistEntries(
+    playlist.id,
+    LibraryPlaylistSelectionSchema.parse({ ids: [id] }),
+    'skip',
+  )
+  const entries = await db
+    .select({ mediaItemId: schema.libraryPlaylistEntry.mediaItemId })
+    .from(schema.libraryPlaylistEntry)
+    .where(eq(schema.libraryPlaylistEntry.playlistId, playlist.id))
+  expect(entries).toEqual([{ mediaItemId: id }])
+  // Once in the library it still plays the same recording, and a Spotify
+  // playlist is still offered it.
+  expect(await playing()).toBe(`spotify:track:${recording}`)
+  expect(
+    await checkSpotifyTrackPlaylistAddition(id, {
+      playlistId: spotifyPlaylist,
+    }),
+  ).toEqual({ total: 1, present: 0, sample: [] })
+  expect(
+    await checkSpotifyTrackPlaylistAddition(id, {
+      playlistId: spotifyPlaylist,
+      spotifyTrackId: recording,
+    }),
+  ).toEqual({ total: 1, present: 0, sample: [] })
+  expect(request).not.toHaveBeenCalled()
+})
+
+async function spotifyDestination(id: string, spotifyId: string) {
+  await db.insert(schema.playlist).values({
+    id,
+    name: id,
+    kind: 'playlist',
+    source: 'spotify',
+    spotifyId,
+  })
+  return id
+}
+
+it('A: a library track with no Spotify ID of its own that plays from Similar can be added to a Spotify playlist', async () => {
+  const input = {
+    kind: 'tracks',
+    id: trackId,
+    tidalId: '203',
+  } satisfies AddInput
+  const { id } = await addTidalSimilarToLibrary(input)
+  const row = (await getTidalSimilar(input)).items.find(
+    (item) => item.tidalId === input.tidalId,
+  )
+  // The row opens the library track and plays the Sonovault recording.
+  expect(row).toMatchObject({
+    library: { id, spotifyId: null },
+    spotify: { spotifyId: sonovaultSpotifyId },
+  })
+  const playlistId = await spotifyDestination(
+    'fixture-spotify-similar-destination',
+    '00000000000000SIMILAR1',
+  )
+  request.mockClear()
+  const empty = { total: 1, present: 0, sample: [] }
+  expect(
+    await checkSpotifyTrackPlaylistAddition(id, {
+      playlistId,
+      spotifyTrackId: sonovaultSpotifyId,
+      similar: { source: 'tidal', seedId: trackId, key: input.tidalId },
+    }),
+  ).toEqual(empty)
+  // The stored ISRC lookup links the same recording without the row.
+  expect(
+    await checkSpotifyTrackPlaylistAddition(id, {
+      playlistId,
+      spotifyTrackId: sonovaultSpotifyId,
+    }),
+  ).toEqual(empty)
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('rejects a recording that is not linked to the track', async () => {
+  const input = {
+    kind: 'tracks',
+    id: trackId,
+    tidalId: '203',
+  } satisfies AddInput
+  const { id } = await addTidalSimilarToLibrary(input)
+  const playlistId = await spotifyDestination(
+    'fixture-spotify-unlinked-destination',
+    '00000000000000UNLINKED',
+  )
+  const similar = {
+    source: 'tidal',
+    seedId: trackId,
+    key: input.tidalId,
+  } satisfies TrackPlaybackSimilar
+  const notLinked = {
+    message:
+      'The recording playing is not linked to this track. Open the track again before adding it.',
+  }
+  request.mockClear()
+  // Neither the row nor stored evidence links an unrelated recording, and a
+  // row that maps to another track links nothing.
+  for (const evidence of [
+    { similar },
+    {},
+    { similar: { ...similar, key: '201' } },
+  ])
+    await expect(
+      checkSpotifyTrackPlaylistAddition(id, {
+        playlistId,
+        spotifyTrackId: '0000000000000UNRELATED',
+        ...evidence,
+      }),
+    ).rejects.toMatchObject(notLinked)
+  // A recording the owner rejected for the track is refused, row or not.
+  const rejection = 'fixture-rejected-recording'
+  await db.insert(schema.providerReference).values({
+    id: rejection,
+    mediaItemId: id,
+    provider: 'spotify',
+    referenceType: 'track',
+    externalId: sonovaultSpotifyId,
+    metadata: { rejected: true },
+  })
+  for (const evidence of [{ similar }, {}])
+    await expect(
+      checkSpotifyTrackPlaylistAddition(id, {
+        playlistId,
+        spotifyTrackId: sonovaultSpotifyId,
+        ...evidence,
+      }),
+    ).rejects.toMatchObject(notLinked)
+  await db
+    .delete(schema.providerReference)
+    .where(eq(schema.providerReference.id, rejection))
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('C: a track two Similar lists give different recordings is added with the recording the row plays', async () => {
+  const olderCode = 'QZFX22800019'
+  const newerCode = 'QZFX22800018'
+  const suggestion = trackSuggestion('208', newerCode)
+  const olderSeed = 'fixture-older-list-c'
+  await db.insert(schema.mediaItem).values({
+    id: olderSeed,
+    mediaType: 'track',
+    slug: olderSeed,
+    title: 'Older seed',
+  })
+  await db.insert(schema.libraryTrack).values({ mediaItemId: olderSeed })
+  const original = { ...suggestion, code: olderCode }
+  const id = await db.transaction((tx) =>
+    observeTidalSuggestion(tx, 'track', original, {
+      operation: 'similar',
+      key: olderSeed,
+      subjectKind: 'track',
+      subjectId: olderSeed,
+      position: 1,
+    }),
+  )
+  await db.insert(schema.tidalSimilar).values({
+    mediaItemId: olderSeed,
+    kind: 'track',
+    readAt: new Date(addedBefore.getTime() - 1000),
+    items: [{ ...original, catalogMediaItemId: id }],
+  })
+  expect(
+    await db.transaction((tx) =>
+      observeTidalSuggestion(tx, 'track', suggestion, {
+        operation: 'similar',
+        key: trackId,
+        subjectKind: 'track',
+        subjectId: trackId,
+        position: 7,
+      }),
+    ),
+  ).toBe(id)
+  const source = await db.query.tidalSimilar.findFirst({
+    where: eq(schema.tidalSimilar.mediaItemId, trackId),
+  })
+  await db
+    .update(schema.tidalSimilar)
+    .set({
+      items: [
+        ...(source?.items ?? []),
+        { ...suggestion, catalogMediaItemId: id },
+      ],
+    })
+    .where(eq(schema.tidalSimilar.mediaItemId, trackId))
+  const older = '0000000000000000000219'
+  const newer = '0000000000000000000208'
+  for (const { code, spotifyId } of [
+    { code: olderCode, spotifyId: older },
+    { code: newerCode, spotifyId: newer },
+  ])
+    await db.insert(schema.spotifyCodeLookup).values({
+      codeType: 'isrc',
+      code,
+      source: 'sonovault',
+      spotifyId,
+      result: {
+        ...spotifyMatch('track'),
+        spotifyId,
+        url: `https://open.spotify.com/track/${spotifyId}`,
+      },
+      searchedAt: addedBefore,
+    })
+  const row = async (seedId: string) =>
+    (await getTidalSimilar({ kind: 'tracks', id: seedId })).items.find(
+      (item) => item.tidalId === suggestion.tidalId,
+    )
+  expect(await row(olderSeed)).toMatchObject({
+    track: { id },
+    spotify: { spotifyId: older },
+  })
+  expect(await row(trackId)).toMatchObject({
+    track: { id },
+    spotify: { spotifyId: newer },
+  })
+  const playlistId = await spotifyDestination(
+    'fixture-spotify-two-lists',
+    '0000000000000TWOLISTS1',
+  )
+  const owner = 'fixture-two-lists-owner'
+  await db
+    .insert(schema.user)
+    .values({ id: owner, name: 'Fixture Owner', email: 'lists@example.test' })
+  request.mockClear()
+  const empty = { total: 1, present: 0, sample: [] }
+  const olderRow = {
+    source: 'tidal',
+    seedId: olderSeed,
+    key: suggestion.tidalId,
+  } satisfies TrackPlaybackSimilar
+  for (const stage of ['outside', 'library']) {
+    if (stage === 'library') await addCatalogItem(id, owner)
+    // Without a recording from the player, the track's own playback is used.
+    expect(await checkSpotifyTrackPlaylistAddition(id, { playlistId })).toEqual(
+      empty,
+    )
+    for (const evidence of [{ similar: olderRow }, {}])
+      expect(
+        await checkSpotifyTrackPlaylistAddition(id, {
+          playlistId,
+          spotifyTrackId: older,
+          ...evidence,
+        }),
+      ).toEqual(empty)
+  }
+  // A playlist that already holds the older recording says so.
+  const holder = 'fixture-older-recording-holder'
+  await db.insert(schema.mediaItem).values({
+    id: holder,
+    mediaType: 'track',
+    slug: holder,
+    title: 'Older recording',
+  })
+  await db
+    .insert(schema.libraryTrack)
+    .values({ mediaItemId: holder, spotifyTrackId: older })
+  await db
+    .insert(schema.playlistItem)
+    .values({ playlistId, mediaItemId: holder, position: 1 })
+  for (const evidence of [{ similar: olderRow }, {}])
+    expect(
+      await checkSpotifyTrackPlaylistAddition(id, {
+        playlistId,
+        spotifyTrackId: older,
+        ...evidence,
+      }),
+    ).toMatchObject({ total: 1, present: 1 })
+  expect(
+    await checkSpotifyTrackPlaylistAddition(id, {
+      playlistId,
+      spotifyTrackId: newer,
+    }),
+  ).toEqual(empty)
+  expect(request).not.toHaveBeenCalled()
+})
+
+it("D: Now Playing's recorded recording track is accepted", async () => {
+  const recording = '00000000000000NOWPLAY1'
+  const {
+    items: [observed],
+  } = await observePlaybackCatalog({
+    operation: 'playback-queue',
+    items: [
+      {
+        kind: 'track',
+        spotifyId: recording,
+        title: 'Now Playing',
+        album: { title: 'Fixture Album', spotifyId: '00000000000000NOWALBUM' },
+        artists: [{ name: 'Fixture Ensemble' }],
+      },
+    ],
+  })
+  if (!observed) throw new Error('Missing playback observation')
+  const playlistId = await spotifyDestination(
+    'fixture-spotify-now-playing',
+    '0000000000000NOWPLAYPL',
+  )
+  request.mockClear()
+  expect(
+    await checkSpotifyTrackPlaylistAddition(observed.item.id, {
+      playlistId,
+      spotifyTrackId: recording,
+    }),
+  ).toEqual({ total: 1, present: 0, sample: [] })
+  expect(request).not.toHaveBeenCalled()
 })
 
 it('leaves a hidden suggestion hidden', async () => {

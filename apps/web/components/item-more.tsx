@@ -7,6 +7,7 @@ import { RowMoreMenu, type DetailMenuItem } from './action-menu'
 import { CatalogItemMore } from './catalog-detail'
 import { useDetailInspector } from './detail-inspector-context'
 import { LibraryPlaylistPicker } from './library-playlist-picker'
+import type { TrackPlayback } from './playlist-addition-controls'
 import type { LibraryAddition } from '@/hooks/use-library-addition'
 import { detailPageHref } from '@/utils/detail-inspector'
 import {
@@ -109,10 +110,11 @@ export function outsideItemMenuItems({
 }
 
 /** What the picker adds, chosen when it opens. */
-type Picking = {
+type Picking = TrackPlayback & {
   subject: PlaylistSubject
   prepare?: () => Promise<PlaylistSubject>
   playlistEntryKey?: string
+  spotifyItemId?: string
 }
 
 /**
@@ -133,7 +135,10 @@ export function ItemMore({
   addition,
   extraItems = [],
   playlistEntryKey,
-}: {
+  spotifyItemId,
+  spotifyTrackId,
+  similar,
+}: TrackPlayback & {
   library: LibraryPlaylistLibrary
   /** The item's library ID; an item outside the library may have none. */
   item: { id?: string; title: string }
@@ -149,6 +154,12 @@ export function ItemMore({
   chooseLibraryPlaylist?: () => void
   /** A playlist entry's key, through which its Spotify track is added. */
   playlistEntryKey?: string
+  /**
+   * The stored track a Spotify playlist receives in place of the item's
+   * library ID, as the track playback stored the playing recording as.
+   * Adding it there leaves it outside the library.
+   */
+  spotifyItemId?: string
   place?: 'tile' | 'row'
   variant?: 'ghost'
 }) {
@@ -167,23 +178,23 @@ export function ItemMore({
    */
   function pick(button: HTMLElement) {
     anchor.current = button
+    const spotify = {
+      playlistEntryKey,
+      spotifyItemId,
+      spotifyTrackId,
+      similar,
+    }
     if (addition) {
       const add = addition.add
       setPicking({
         subject: outsideItemSubject(library, title),
         prepare: async () => itemSubject(library, { id: await add(), title }),
-        playlistEntryKey,
+        ...spotify,
       })
     } else if (id)
-      setPicking({
-        subject: itemSubject(library, { id, title }),
-        playlistEntryKey,
-      })
+      setPicking({ subject: itemSubject(library, { id, title }), ...spotify })
     else if (playlistEntryKey)
-      setPicking({
-        subject: outsideItemSubject(library, title),
-        playlistEntryKey,
-      })
+      setPicking({ subject: outsideItemSubject(library, title), ...spotify })
   }
   const target = id && {
     kind: libraryDetailKinds[library],
@@ -218,6 +229,9 @@ export function ItemMore({
           subject={picking.subject}
           prepare={picking.prepare}
           playlistEntryKey={picking.playlistEntryKey}
+          spotifyItemId={picking.spotifyItemId}
+          spotifyTrackId={picking.spotifyTrackId}
+          similar={picking.similar}
           anchor={anchor}
           sheet
           showOnMount

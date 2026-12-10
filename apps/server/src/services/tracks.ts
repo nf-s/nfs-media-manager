@@ -286,11 +286,7 @@ async function loadTrackItems(
   )
   const shadowPlayback = await shadowTrackPlaybackMatches(
     rows.flatMap((row) =>
-      !row.in_library &&
-      !row.spotify_track_id &&
-      row.providers.includes('tidal')
-        ? [row.id]
-        : [],
+      !row.spotify_track_id && row.providers.includes('tidal') ? [row.id] : [],
     ),
     reader,
   )

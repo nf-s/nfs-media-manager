@@ -22,6 +22,7 @@ import {
   similarMatchOriginView,
   similarPlaybackTrack,
   similarBrowseRow,
+  similarTrackPlayback,
   type PublicPlaylistBrowseItem,
 } from './similar-track-browse'
 import { exploreEvidenceByKey, exploreSimilarEntries } from './similar-explore'
@@ -696,4 +697,90 @@ test('Explore rows filter by the sources that name them and sort by Evidence and
 test('Evidence pills start-align while other number columns end-align', () => {
   assert.equal(browseColumnAlign(similarEvidenceField), undefined)
   assert.equal(browseColumnAlign(similarLinksField), 'end')
+})
+
+test('Add to playlist on a Similar row sends the recording its Play uses and the row it came from', () => {
+  const lookupId = '0000000000000000000101'
+  const lookup = {
+    spotifyId: lookupId,
+    url: `https://open.spotify.com/track/${lookupId}`,
+    title: 'Dawn',
+    artists: ['Synthetic duo'],
+    albumName: 'Horizon',
+    spotifyAlbumId: '0000000000000000000102',
+    artworkUrl: null,
+    durationSec: 241,
+    trackCount: null,
+  }
+  // The library track has no Spotify ID and plays the list's lookup.
+  const tidal = similarBrowseRow(
+    TidalSimilarItemSchema.parse({ ...catalog, spotify: lookup }),
+  )
+  assert.equal(tidal.track.spotifyTrackId, lookupId)
+  assert.equal(
+    libraryTrackPlayable(similarPlaybackTrack(tidal))?.uri,
+    `spotify:track:${lookupId}`,
+  )
+  assert.deepEqual(similarTrackPlayback('seed-track', tidal), {
+    spotifyTrackId: lookupId,
+    similar: { source: 'tidal', seedId: 'seed-track', key: '189' },
+  })
+
+  const mapped = similarBrowseRow(
+    lastfm('synthetic duo/high', 'High', 0.9, 'library-high'),
+  )
+  assert.deepEqual(similarTrackPlayback('seed-track', mapped), {
+    spotifyTrackId: '0000000000000000000042',
+    similar: {
+      source: 'lastfm',
+      seedId: 'seed-track',
+      key: 'synthetic duo/high',
+    },
+  })
+
+  // A manual choice plays the chosen recording, not the catalog track's own.
+  const chosenId = '0000000000000000000103'
+  const manual = similarBrowseRow(
+    LastfmSimilarItemSchema.parse({
+      ...lastfm('synthetic duo/chosen', 'Chosen', 0.7),
+      state: 'spotify',
+      track: {
+        id: 'catalog-chosen',
+        inLibrary: false,
+        title: 'Chosen',
+        artistCredits: [{ id: 'artist-1', name: 'Synthetic duo' }],
+        album: null,
+        albumName: 'Chosen (Other Version)',
+        artworkUrl: null,
+        spotifyTrackId: '0000000000000000000104',
+        spotifyAlbumId: null,
+      },
+      spotify: { ...lookup, spotifyId: chosenId, title: 'Chosen' },
+      spotifySource: 'manual',
+    }),
+  )
+  assert.equal(manual.detailId, 'catalog-chosen')
+  assert.deepEqual(similarTrackPlayback('seed-track', manual), {
+    spotifyTrackId: chosenId,
+    similar: {
+      source: 'lastfm',
+      seedId: 'seed-track',
+      key: 'synthetic duo/chosen',
+    },
+  })
+
+  // A suggestion with no Spotify recording still names its row.
+  assert.deepEqual(
+    similarTrackPlayback(
+      'seed-track',
+      similarBrowseRow(lastfm('synthetic duo/missing', 'Missing', 0.4)),
+    ),
+    {
+      similar: {
+        source: 'lastfm',
+        seedId: 'seed-track',
+        key: 'synthetic duo/missing',
+      },
+    },
+  )
 })

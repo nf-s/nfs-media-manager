@@ -49,6 +49,7 @@ import {
   TrackPlaylistAdditionInputSchema,
   TrackPlaylistAdditionSchema,
   TrackPlaylistAdditionsSchema,
+  type TrackPlaybackSimilar,
 } from '@repo/schemas/track-playlist-additions'
 
 type Addition = { playlistId: string; job: SpotifyPlaylistJob }
@@ -340,11 +341,77 @@ export function AdditionList({ children }: { children: ReactNode }) {
  * change, and the notice for the picker when it does not or when an addition
  * fails.
  */
+/**
+ * The Spotify recording the player plays for a track, and the Similar row it
+ * played from, sent with its Spotify playlist addition. The server adds the
+ * recording only when stored evidence links it to the track.
+ */
+export type TrackPlayback = {
+  spotifyTrackId?: string
+  similar?: TrackPlaybackSimilar
+}
+
+type TrackAdditionOptions = TrackPlayback & { playlistEntryKey?: string }
+
+/**
+ * Whether the stored copy of a Spotify playlist holds the track already. A
+ * query string is flat, so the Similar row goes as three fields.
+ */
+export function checkTrackPlaylistAddition(
+  apiBaseUrl: string,
+  id: string,
+  playlistId: string,
+  { playlistEntryKey, spotifyTrackId, similar }: TrackAdditionOptions,
+) {
+  return fetchApiData(
+    apiBaseUrl,
+    `/api/v1/tracks/${encodeURIComponent(id)}/playlist-additions/check?${new URLSearchParams(
+      {
+        playlistId,
+        ...(playlistEntryKey && { playlistEntryKey }),
+        ...(spotifyTrackId && { spotifyTrackId }),
+        ...(similar && {
+          similarSource: similar.source,
+          similarSeedId: similar.seedId,
+          similarKey: similar.key,
+        }),
+      },
+    )}`,
+    PlaylistEntryCheckSchema,
+  )
+}
+
+/** Queues the job adding one track to a Spotify playlist. */
+export function requestTrackPlaylistAddition(
+  apiBaseUrl: string,
+  id: string,
+  playlistId: string,
+  { playlistEntryKey, spotifyTrackId, similar }: TrackAdditionOptions,
+) {
+  return fetchApiData(
+    apiBaseUrl,
+    `/api/v1/tracks/${encodeURIComponent(id)}/playlist-additions`,
+    TrackPlaylistAdditionSchema,
+    {
+      method: 'POST',
+      body: JSON.stringify(
+        TrackPlaylistAdditionInputSchema.parse({
+          playlistId,
+          playlistEntryKey,
+          spotifyTrackId,
+          similar,
+        }),
+      ),
+    },
+  )
+}
+
 export function useAddToPlaylist(
   mediaType: PlaylistMediaType,
   id: string,
   additions: Addition[],
   playlistEntryKey?: string,
+  { spotifyTrackId, similar }: TrackPlayback = {},
 ): SpotifyPlaylistControl {
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
@@ -363,6 +430,10 @@ export function useAddToPlaylist(
     mediaType,
     id,
     playlistEntryKey,
+    spotifyTrackId,
+    similar?.source,
+    similar?.seedId,
+    similar?.key,
   ]
   const pendingDestinations = useMutationState({
     filters: { mutationKey, exact: true, status: 'pending' },
@@ -383,16 +454,11 @@ export function useAddToPlaylist(
   const check = useMutation({
     mutationFn: ({ id: playlistId }: SpotifyDestination) =>
       mediaType === 'track'
-        ? fetchApiData(
-            apiBaseUrl,
-            `/api/v1/tracks/${encodeURIComponent(id)}/playlist-additions/check?${new URLSearchParams(
-              {
-                playlistId,
-                ...(playlistEntryKey && { playlistEntryKey }),
-              },
-            )}`,
-            PlaylistEntryCheckSchema,
-          )
+        ? checkTrackPlaylistAddition(apiBaseUrl, id, playlistId, {
+            playlistEntryKey,
+            spotifyTrackId,
+            similar,
+          })
         : fetchApiData(
             apiBaseUrl,
             `/api/v1/playlists/${encodeURIComponent(playlistId)}/additions/check?${new URLSearchParams({ albumId: id })}`,
@@ -406,20 +472,11 @@ export function useAddToPlaylist(
       duplicates,
     }: SpotifyDestination & { duplicates?: PlaylistDuplicates }) => {
       if (mediaType === 'track')
-        return fetchApiData(
-          apiBaseUrl,
-          `/api/v1/tracks/${encodeURIComponent(id)}/playlist-additions`,
-          TrackPlaylistAdditionSchema,
-          {
-            method: 'POST',
-            body: JSON.stringify(
-              TrackPlaylistAdditionInputSchema.parse({
-                playlistId,
-                playlistEntryKey,
-              }),
-            ),
-          },
-        )
+        return requestTrackPlaylistAddition(apiBaseUrl, id, playlistId, {
+          playlistEntryKey,
+          spotifyTrackId,
+          similar,
+        })
       return fetchApiData(
         apiBaseUrl,
         `/api/v1/playlists/${encodeURIComponent(playlistId)}/additions`,

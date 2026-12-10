@@ -72,12 +72,14 @@ export default function TrackAppearanceSection({
   children,
   more,
 }: {
-  track: Pick<TrackListItem, 'id' | 'spotifyTrackId'>
+  track: Pick<TrackListItem, 'id' | 'spotifyTrackId' | 'playbackSpotifyTrackId'>
   onResolved: (id: string) => void
   children: ReactNode
   more?: ReactNode
 }) {
-  if (!track.spotifyTrackId)
+  // A track plays, and is added to Spotify playlists, as its own recording or
+  // the stored recording outside the library tracks play through.
+  if (!track.spotifyTrackId && !track.playbackSpotifyTrackId)
     return (
       <Section title={TITLE} aside={more}>
         {children}

@@ -63,6 +63,7 @@ const noAdditions = TrackPlaylistAdditionsSchema.parse({ additions: [] })
 function render(
   connected = account,
   spotifyTrackId: string | null = '1234567890ABCDEFGHIJKL',
+  playbackSpotifyTrackId?: string,
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -87,7 +88,7 @@ function render(
           }}
         >
           <TrackAppearsOn
-            track={{ id: 'track-1', spotifyTrackId }}
+            track={{ id: 'track-1', spotifyTrackId, playbackSpotifyTrackId }}
             onResolved={() => {
               throw new Error('No navigation on render')
             }}
@@ -123,6 +124,12 @@ test('unmatched tracks explain the prerequisite without offering a Spotify write
     /Match this track to Spotify to add it to a Spotify playlist/,
   )
   assert.doesNotMatch(html, /popoverTarget|Allow playlist changes/)
+})
+
+test('a track outside the library that plays through a stored recording has no Match to Spotify note', () => {
+  const html = render(account, null, '1234567890ABCDEFGHIJKL')
+  assert.match(html, /Fixture album/)
+  assert.doesNotMatch(html, /Match this track to Spotify/)
 })
 
 test('identity replacement requires a completed addition and a different resolved track', () => {

@@ -207,9 +207,7 @@ export async function hydrateSoundchartsPlaylistTracks(
   ])
   const shadowPlayback = await shadowTrackPlaybackMatches(
     [...tracks.values()].flatMap((track) =>
-      !track.inLibrary &&
-      !track.spotifyTrackId &&
-      track.providers?.includes('tidal')
+      !track.spotifyTrackId && track.providers?.includes('tidal')
         ? [track.id]
         : [],
     ),

@@ -23,6 +23,7 @@ import {
   type LibraryTrackSource,
 } from '@repo/schemas/playback-items'
 import { normalizeTagName } from '@repo/schemas/tags'
+import type { TrackPlaybackSimilar } from '@repo/schemas/track-playlist-additions'
 import type {
   PlaylistProvider,
   SoundchartsPlaylistEntry,
@@ -43,6 +44,7 @@ import {
 } from '@repo/schemas/tracks'
 import { z } from 'zod'
 import { initialSortDirection, textValues } from './browse-items'
+import { playedSpotifyTrackId } from './playback-catalog'
 import type { FilterSuggestion } from './browse-suggestions'
 import { readLibraryScope } from './library-scope'
 import { sortTableRows } from './secondary-table'
@@ -186,6 +188,30 @@ export function similarPlaybackTrack({
     }
   }
   return { ...track, id: detailId }
+}
+
+/**
+ * What a Similar row's Add to playlist sends with its Spotify playlist
+ * addition: the Spotify recording its Play uses and, for a TIDAL or Last.fm
+ * suggestion, the list row it came from, so the server can confirm the
+ * recording from that stored list. Pass the row with the detail ID it acts on.
+ */
+export function similarTrackPlayback(
+  seedId: string,
+  row: SimilarBrowseRow,
+): { spotifyTrackId?: string; similar?: TrackPlaybackSimilar } {
+  const { item } = row
+  const spotifyTrackId = playedSpotifyTrackId(similarPlaybackTrack(row))
+  const similar: TrackPlaybackSimilar | undefined =
+    'playlistEntryKey' in item
+      ? undefined
+      : isLastfmSimilarItem(item)
+        ? { source: 'lastfm', seedId, key: item.lastfmPath }
+        : { source: 'tidal', seedId, key: item.tidalId }
+  return {
+    ...(spotifyTrackId && { spotifyTrackId }),
+    ...(similar && { similar }),
+  }
 }
 
 /** Last.fm's similarity score of a Last.fm suggestion (SIMILAR-09). */

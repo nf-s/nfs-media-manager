@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   matchScrobble: vi.fn(),
   addTrack: vi.fn(),
   additions: vi.fn(),
+  checkTrack: vi.fn(),
   browsePage: vi.fn(),
   browseCount: vi.fn(),
   histogram: vi.fn(),
@@ -63,6 +64,7 @@ vi.mock(
     ...(await importOriginal()),
     queueSpotifyTrackPlaylistAddition: mocks.addTrack,
     listSpotifyTrackPlaylistAdditions: mocks.additions,
+    checkSpotifyTrackPlaylistAddition: mocks.checkTrack,
   }),
 )
 import { ServerError } from '@/lib/error'
@@ -557,5 +559,37 @@ describe('tracks API', () => {
       data: { additions: [addition] },
     })
     expect(mocks.additions).toHaveBeenCalledExactlyOnceWith('source')
+  })
+
+  it('checks a track with the recording playing and the Similar row it played from', async () => {
+    const recording = '0000000000000000000RCD'
+    const check = { total: 1, present: 0, sample: [] }
+    mocks.checkTrack.mockResolvedValue(check)
+    const path = (query: Record<string, string>) =>
+      `http://localhost:4001/source/playlist-additions/check?${new URLSearchParams(query)}`
+    const checked = await app.request(
+      path({
+        playlistId: 'p',
+        spotifyTrackId: recording,
+        similarSource: 'tidal',
+        similarSeedId: 'seed',
+        similarKey: '205',
+      }),
+    )
+    expect(checked.status).toBe(200)
+    expect(await checked.json()).toMatchObject({ data: check })
+    expect(mocks.checkTrack).toHaveBeenCalledExactlyOnceWith('source', {
+      playlistId: 'p',
+      spotifyTrackId: recording,
+      similar: { source: 'tidal', seedId: 'seed', key: '205' },
+    })
+    // The row's fields arrive together or not at all.
+    const invalid: Record<string, string>[] = [
+      { playlistId: 'p', similarSource: 'tidal', similarSeedId: 'seed' },
+      { playlistId: 'p', spotifyTrackId: 'not-a-spotify-id' },
+    ]
+    for (const query of invalid)
+      expect((await app.request(path(query))).status).toBe(422)
+    expect(mocks.checkTrack).toHaveBeenCalledOnce()
   })
 })

@@ -14,6 +14,7 @@ import {
 } from 'vitest'
 import type { MusicBrainzLocalRecordingLookupInput } from '@repo/schemas/musicbrainz-local'
 import { SPOTIFY_SIMILAR_LOOKUP_TASK } from '@repo/schemas/tidal'
+import type { TrackPlaybackSimilar } from '@repo/schemas/track-playlist-additions'
 import { env } from '@/env'
 import { slugifyParts } from '@/lib/media-utils'
 import { lastfmPlugin } from '@/plugins/builtin/lastfm'
@@ -102,6 +103,7 @@ import {
 import { removeSonovaultData } from '@/services/sonovault-track-lookup'
 import { storeSpotifyCodeLookup } from '@/services/spotify-similar-lookup'
 import { listSpotifyTrackSearchStatuses } from '@/services/spotify-track-search'
+import { checkSpotifyTrackPlaylistAddition } from '@/services/spotify-track-playlist-additions'
 
 const userId = 'fixture-owner'
 const otherUserId = 'fixture-other'
@@ -548,6 +550,61 @@ describe('SIMILAR-18: manual Spotify search for a Last.fm suggestion', () => {
       'catalog-paper-plane',
       'library-glow',
     ])
+  }, 30000)
+
+  it('A: a library track with no Spotify ID of its own that plays from Similar can be added to a Spotify playlist', async () => {
+    await libraryTrack('library-paper-plane', 'Paper Plane', 'Kite Club')
+    const search = await searchLastfmSimilarSpotify(
+      { id: seed, lastfmPath: paperPlane, query: 'Paper Plane acoustic' },
+      userId,
+    )
+    const list = await matchLastfmSimilarSpotify(
+      {
+        id: seed,
+        lastfmPath: paperPlane,
+        searchId: search.searchId,
+        spotifyTrackId: spotifyId(3),
+      },
+      userId,
+    )
+    // The row opens the library track and plays the owner's choice.
+    expect(list.items[0]).toMatchObject({
+      track: { id: 'library-paper-plane', spotifyTrackId: null },
+      spotifySource: 'manual',
+      spotify: { spotifyId: spotifyId(3) },
+    })
+    const playlistId = 'fixture-lastfm-destination'
+    await fixture.insert(schema.playlist).values({
+      id: playlistId,
+      name: 'Fixture destination',
+      kind: 'playlist',
+      source: 'spotify',
+      spotifyId: '00000000000000LASTFMPL',
+    })
+    request.mockClear()
+    expect(
+      await checkSpotifyTrackPlaylistAddition('library-paper-plane', {
+        playlistId,
+        spotifyTrackId: spotifyId(3),
+        similar: { source: 'lastfm', seedId: seed, key: paperPlane },
+      }),
+    ).toEqual({ total: 1, present: 0, sample: [] })
+    // The choice links the recording only through the row it was made on.
+    for (const evidence of [
+      {},
+      { similar: { source: 'lastfm', seedId: seed, key: glow } },
+    ] satisfies { similar?: TrackPlaybackSimilar }[])
+      await expect(
+        checkSpotifyTrackPlaylistAddition('library-paper-plane', {
+          playlistId,
+          spotifyTrackId: spotifyId(3),
+          ...evidence,
+        }),
+      ).rejects.toMatchObject({
+        message:
+          'The recording playing is not linked to this track. Open the track again before adding it.',
+      })
+    expect(request).not.toHaveBeenCalled()
   }, 30000)
 
   it('replaces an earlier choice, and no Spotify job, lookup, Read or maintenance replaces it', async () => {

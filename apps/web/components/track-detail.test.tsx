@@ -908,6 +908,33 @@ test('details offer Add to playlist for a track Tracks Browse lists or one outsi
   )
 })
 
+test('the track detail sends the recording its Play uses to Add to playlist', async () => {
+  const { trackPlaylistPlayback } = await import('./track-detail')
+  const recording = '0000000000000000000401'
+  // Outside the library, with no Spotify ID of its own, it plays through the
+  // stored recording.
+  const stored = {
+    ...scrobbled,
+    inLibrary: false,
+    listedInLibrary: false,
+    playbackSpotifyTrackId: recording,
+  }
+  const unplayable =
+    /<button[^>]*disabled=""[^>]*aria-label="Play Synthetic track"/
+  const html = render(stored)
+  assert.match(html, /aria-label="Play Synthetic track"/)
+  assert.doesNotMatch(html, unplayable)
+  assert.deepEqual(trackPlaylistPlayback(stored), { spotifyTrackId: recording })
+  // Its own recording comes first, as for Play.
+  const own = '0000000000000000000402'
+  assert.deepEqual(trackPlaylistPlayback({ ...stored, spotifyTrackId: own }), {
+    spotifyTrackId: own,
+  })
+  // A track that cannot play sends no recording.
+  assert.match(render(scrobbled), unplayable)
+  assert.deepEqual(trackPlaylistPlayback(scrobbled), {})
+})
+
 /** The track's Tracks Browse row, with values that differ from its record. */
 const listRow = {
   id: scrobbled.id,

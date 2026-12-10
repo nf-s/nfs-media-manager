@@ -3460,6 +3460,88 @@ describe('Spotify playlist imports', () => {
     expect(copies()).toBe(before + 2)
   })
 
+  it('queues and appends the recording a track without its own Spotify ID plays', async () => {
+    await importAll({
+      playlists: [chosen(OWNED, 'Morning')],
+      likedSongs: false,
+    })
+    const morning = await playlistId('Morning')
+    await addScrobbles('Unknown Artist', 'Unmatched Recording')
+    await relinkLastfmScrobbles()
+    const item = (await listTracks(trackQuery())).items.find(
+      (item) => item.title === 'Unmatched Recording',
+    )
+    if (!item) throw new Error('Expected fixture track')
+    // A stored ISRC lookup links the recording the player plays to the track.
+    const code = 'QZFX22800031'
+    const playing = spotifyId('playing')
+    albumTrack(playing, 'Unmatched Recording', 1)
+    await databaseClient.insert(schema.providerReference).values({
+      id: randomUUID(),
+      mediaItemId: item.id,
+      provider: 'tidal',
+      referenceType: 'isrc',
+      externalId: code,
+    })
+    await databaseClient.insert(schema.spotifyCodeLookup).values({
+      codeType: 'isrc',
+      code,
+      source: 'sonovault',
+      spotifyId: playing,
+      result: {
+        spotifyId: playing,
+        url: `https://open.spotify.com/track/${playing}`,
+        title: 'Unmatched Recording',
+        artists: ['Unknown Artist'],
+        albumName: 'Added Album',
+        spotifyAlbumId: ADDED_ALBUM,
+        artworkUrl: null,
+        durationSec: null,
+        trackCount: null,
+      },
+      searchedAt: new Date(),
+    })
+    request.mockClear()
+    await expect(
+      queueSpotifyTrackPlaylistAddition(
+        item.id,
+        { playlistId: morning, spotifyTrackId: spotifyId('unlinked') },
+        USER_ID,
+      ),
+    ).rejects.toMatchObject({
+      message:
+        'The recording playing is not linked to this track. Open the track again before adding it.',
+    })
+    const queued = await queueSpotifyTrackPlaylistAddition(
+      item.id,
+      { playlistId: morning, spotifyTrackId: playing },
+      USER_ID,
+    )
+    expect(
+      (
+        await queueSpotifyTrackPlaylistAddition(
+          item.id,
+          { playlistId: morning, spotifyTrackId: playing },
+          USER_ID,
+        )
+      ).job.jobId,
+    ).toBe(queued.job.jobId)
+    expect(request).not.toHaveBeenCalled()
+    await processQueuedJobs()
+    expect(addedUris()).toEqual([[`spotify:track:${playing}`]])
+    expect(await getJob(queued.job.jobId)).toMatchObject({
+      status: 'succeeded',
+      options: {
+        added: 1,
+        playingSpotifyTrackId: playing,
+        spotifyTrackId: playing,
+      },
+    })
+    expect(await listSpotifyTrackPlaylistAdditions(item.id)).toMatchObject({
+      additions: [{ playlistId: morning, job: { status: 'succeeded' } }],
+    })
+  })
+
   it('adds an album-derived Last.fm Spotify identity without searching Spotify', async () => {
     await importAll({
       playlists: [chosen(OWNED, 'Morning')],

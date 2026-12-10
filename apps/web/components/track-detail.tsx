@@ -36,6 +36,7 @@ import {
 } from '@repo/ui/lib/format'
 import { useConfig } from './providers'
 import { trackDetailOptions } from '@/utils/detail-queries'
+import { playedSpotifyTrackId } from '@/utils/playback-catalog'
 import {
   trackPlaceholder,
   type TrackPlaceholder,
@@ -64,6 +65,7 @@ import { canMergeLastfmTrack, TrackMergePanel } from './track-merge'
 import { TrackDuplicateNotice } from './track-duplicate-group'
 import { DetailMore } from './detail-more'
 import { useItemAddToPlaylist } from './item-playlists'
+import type { TrackPlayback } from './playlist-addition-controls'
 import { LibraryRecordChanges } from './library-changes'
 import {
   TrackAlbumNotices,
@@ -832,6 +834,15 @@ function TrackPlaceholderView({
   )
 }
 
+/**
+ * What the track's Add to playlist sends with a Spotify playlist addition:
+ * the recording its Play uses, its own or the stored one it plays through.
+ */
+export function trackPlaylistPlayback(item: TrackDetail): TrackPlayback {
+  const spotifyTrackId = playedSpotifyTrackId(item)
+  return spotifyTrackId ? { spotifyTrackId } : {}
+}
+
 function TrackDetailContent({
   item,
   onFilter,
@@ -863,6 +874,7 @@ function TrackDetailContent({
     'tracks',
     { id: library.savedId, title: item.title },
     library.addition,
+    trackPlaylistPlayback(item),
   )
   const match = useSimilarTrackOverviewMatch(item.id)
   function openResolvedTrack(targetId: string, tab?: 'sources') {

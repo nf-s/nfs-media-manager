@@ -1,7 +1,12 @@
 'use client'
 
 import { createContext, useContext, type ReactNode } from 'react'
-import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query'
+import {
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import type { CatalogMembershipResult } from '@repo/schemas/manual-add'
 import type {
   PlaybackCatalogInput,
@@ -17,6 +22,7 @@ import {
   useLibraryAddition,
 } from '@/hooks/use-library-addition'
 import { addCatalogMedia } from '@/utils/catalog-api'
+import { trackDetailOptions } from '@/utils/detail-queries'
 import {
   isPlaybackCatalogBusy,
   recordPlaybackCatalog,
@@ -205,13 +211,46 @@ export function observedPlaybackItem(
   )
 }
 
+/**
+ * The queued track to read when playback stored the playing recording as
+ * another track: whether the queued track is in the library decides what Add
+ * to Library and Add to playlist… add.
+ */
+export function playerQueuedTrackToRead(
+  item: PlaybackLibraryItem,
+  membership: PlayerLibraryMembership,
+) {
+  const queuedId = item.kind === 'track' ? item.mediaItemId : null
+  if (!queuedId || item.parent !== undefined) return undefined
+  const observed = observedPlaybackItem(item, membership.references)
+  if (
+    !observed ||
+    observed.item.id === queuedId ||
+    observed.libraryTrackId === queuedId
+  )
+    return undefined
+  const match = playbackItemMembership(item, membership.data)
+  return match.status === 'saved' && match.mediaItemId === queuedId
+    ? undefined
+    : queuedId
+}
+
+/**
+ * The library identity of a player item, the addition that saves it, and for
+ * a track the stored track playback recorded its recording as, which Spotify
+ * playlists receive with that recording. `queued` is the queued track
+ * `playerQueuedTrackToRead` names, once read: outside the library it is the
+ * track Add to Library adds, though playback stored the recording as another.
+ */
 export function playerItemIdentity(
   item: PlaybackLibraryItem,
   membership: PlayerLibraryMembership,
+  queued?: { id: string; inLibrary: boolean },
 ) {
   if (item.parent !== undefined) {
     const parent = item.parent
     return {
+      spotify: undefined,
       mediaItemId: parent?.id ?? null,
       add:
         parent && !parent.inLibrary && parent.spotifyAlbumId
@@ -259,6 +298,33 @@ export function playerItemIdentity(
       : (originatingTrackId ?? catalogId))
   const awaitingObservation = (observation || albumTrack) && !stored
   const consistent = !item.mediaItemId || item.mediaItemId === stored?.id
+  const spotify =
+    item.kind === 'track' && exact && observedItem
+      ? {
+          spotifyItemId: observedItem.item.id,
+          spotifyTrackId: exact.externalId,
+        }
+      : undefined
+  const queuedTrack =
+    queued &&
+    queued.id === originatingTrackId &&
+    observedItem &&
+    observedItem.item.id !== queued.id
+      ? queued
+      : undefined
+  if (exact && queuedTrack)
+    return {
+      spotify,
+      mediaItemId: queuedTrack.id,
+      add: queuedTrack.inLibrary
+        ? null
+        : {
+            mediaType: item.kind,
+            externalId: exact.externalId,
+            catalogId: queuedTrack.id,
+            title: item.title,
+          },
+    }
   const add: PlayerAddition | null =
     match.status === 'missing' &&
     !membership.unresolved &&
@@ -273,7 +339,7 @@ export function playerItemIdentity(
           title: item.title,
         }
       : null
-  return { mediaItemId, add }
+  return { spotify, mediaItemId, add }
 }
 
 const playlistLibraries = { track: 'tracks', album: 'albums' } as const
@@ -300,7 +366,21 @@ export function PlayerItemMore({
 }) {
   const save = useContext(PlayerLibraryContext)
   const client = useQueryClient()
-  const { add: missing, mediaItemId } = playerItemIdentity(item, membership)
+  const { apiBaseUrl } = useConfig()
+  const queuedId = playerQueuedTrackToRead(item, membership)
+  const queuedDetail = useQuery({
+    ...trackDetailOptions(apiBaseUrl, queuedId ?? ''),
+    enabled: queuedId !== undefined,
+  })
+  const queued =
+    queuedId && queuedDetail.data
+      ? { id: queuedId, inLibrary: queuedDetail.data.inLibrary ?? true }
+      : undefined
+  const {
+    add: missing,
+    mediaItemId,
+    spotify,
+  } = playerItemIdentity(item, membership, queued)
   const target = {
     kind: item.kind,
     catalogId: missing?.catalogId ?? mediaItemId,
@@ -314,7 +394,7 @@ export function PlayerItemMore({
       : match.status === 'saved'
   const receipt = useLibraryAddition(
     target,
-    item.parent?.inLibrary ?? confirmed,
+    item.parent?.inLibrary ?? queued?.inLibrary ?? confirmed,
   )
   const committedId = receipt?.committedId
   // A stored parent outside the library is not a library item.
@@ -341,6 +421,8 @@ export function PlayerItemMore({
       library={playlistLibraries[item.kind]}
       item={{ id: libraryId ?? undefined, title: item.title }}
       addition={addition}
+      spotifyItemId={spotify?.spotifyItemId}
+      spotifyTrackId={spotify?.spotifyTrackId}
       extraItems={extraItems}
       variant="ghost"
     />

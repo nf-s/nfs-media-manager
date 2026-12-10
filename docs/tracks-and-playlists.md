@@ -219,7 +219,7 @@ A track's detail shows its sources, playlists (each opens the playlist drawer), 
 
 **Spotify match** is available as a table column and an include/exclude filter. **Spotify playlist / Liked Songs** means a playlist or Liked Songs import supplied the ID. **Spotify track search** means a catalog search supplied the ID through Add track or an automatic or confirmed match. **Album track list** means the stored album track list supplied it. **Unmatched** means no stored Spotify ID is available. Counts and filters use the stored ID. The drawer explains the method and shows the original artist, track and album names recorded by Last.fm, independently of the broader listening matches below them. Spotify playback uses stored metadata.
 
-For tracks outside the library, Play and Add to queue in Browse and track details can also use the Spotify recording found in Similar Tracks. Open **Sources → Spotify → Playback evidence** to see the recording code (ISRC), the service that matched it and the exact Spotify recording. The edition keeps its own Spotify match status.
+For tracks without a Spotify ID of their own, Play and Add to queue in Browse and track details can also use the Spotify recording found in Similar Tracks, before and after the track joins the library. Open **Sources → Spotify → Playback evidence** to see the recording code (ISRC), the service that matched it and the exact Spotify recording. The edition keeps its own Spotify match status.
 
 ### Provider
 

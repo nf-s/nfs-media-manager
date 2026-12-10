@@ -16,6 +16,7 @@ import type { DetailMenuItem } from './action-menu'
 import { DetailLink } from './detail-link'
 import { outsideItemMenuItems } from './item-more'
 import { LibraryPlaylistPicker } from './library-playlist-picker'
+import type { TrackPlayback } from './playlist-addition-controls'
 import { useConfig } from './providers'
 import { ReadButton } from './read-button'
 import type { LibraryAddition } from '@/hooks/use-library-addition'
@@ -31,7 +32,7 @@ import {
 type Item = { id: string; title: string }
 
 /** What the menu's picker adds, chosen when it opens. */
-type MenuPicking = {
+type MenuPicking = TrackPlayback & {
   subject: PlaylistSubject
   prepare?: () => Promise<PlaylistSubject>
   spotifyItemId?: string
@@ -49,12 +50,14 @@ type MenuPicking = {
  * show it for a library item, one with an `addition`, or while it is `open`,
  * since an addition ends before the details read the item as listed. Pass
  * the addition's saved ID as `item.id`. Render `menuPicker` beside the More
- * menu whenever `menuItems` are offered.
+ * menu whenever `menuItems` are offered. For a track, `playback` is the
+ * recording its Play uses, which its Spotify playlist additions send.
  */
 export function useItemAddToPlaylist(
   library: LibraryPlaylistLibrary,
   item: Item,
   addition?: LibraryAddition,
+  playback: TrackPlayback = {},
 ) {
   const id = useId()
   const button = useRef<HTMLButtonElement>(null)
@@ -69,8 +72,9 @@ export function useItemAddToPlaylist(
         prepare: async () =>
           itemSubject(library, { id: await addition.add(), title: item.title }),
         spotifyItemId: item.id,
+        ...playback,
       }
-    : { subject: itemSubject(library, item) }
+    : { subject: itemSubject(library, item), ...playback }
   const pick = (anchor: HTMLElement) => {
     menuAnchor.current = anchor
     setFromMenu(picking)
@@ -102,6 +106,8 @@ export function useItemAddToPlaylist(
         subject={(opened ?? picking).subject}
         prepare={(opened ?? picking).prepare}
         spotifyItemId={(opened ?? picking).spotifyItemId}
+        spotifyTrackId={(opened ?? picking).spotifyTrackId}
+        similar={(opened ?? picking).similar}
         anchor={button}
         onOpenChange={(next) => setOpened(next ? picking : null)}
       />
@@ -116,6 +122,8 @@ export function useItemAddToPlaylist(
           subject={fromMenu.subject}
           prepare={fromMenu.prepare}
           spotifyItemId={fromMenu.spotifyItemId}
+          spotifyTrackId={fromMenu.spotifyTrackId}
+          similar={fromMenu.similar}
           anchor={menuAnchor}
           sheet
           showOnMount

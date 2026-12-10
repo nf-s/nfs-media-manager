@@ -37,6 +37,7 @@ import {
   RecentSpotifyPlaylistRow,
   SpotifyDuplicatesStep,
   type SpotifyDestination,
+  type TrackPlayback,
   useAddToPlaylist,
   usePlaylistAdditions,
 } from './playlist-addition-controls'
@@ -111,7 +112,9 @@ export function LibraryPlaylistPicker({
   onAdded,
   playlistEntryKey,
   spotifyItemId,
-}: {
+  spotifyTrackId,
+  similar,
+}: TrackPlayback & {
   id?: string
   subject: PlaylistSubject
   /**
@@ -131,9 +134,10 @@ export function LibraryPlaylistPicker({
   onAdded?: () => void
   playlistEntryKey?: string
   /**
-   * The stored track or album a Spotify playlist receives when the subject has
-   * no library ID, as for an item outside the library. Adding it to a Spotify
-   * playlist leaves it outside the library.
+   * The stored track or album a Spotify playlist receives in place of the
+   * subject's library ID, as for an item outside the library or the track
+   * playback stored the playing recording as. Adding it to a Spotify playlist
+   * leaves it outside the library.
    */
   spotifyItemId?: string
 }) {
@@ -162,7 +166,7 @@ export function LibraryPlaylistPicker({
   }
   if (!host) return null
   const itemId = singleItemId(subject)
-  const spotifyItem = itemId ?? spotifyItemId
+  const spotifyItem = spotifyItemId ?? itemId
   const appendSubject = spotifyItem ?? playlistEntryKey
   const mediaType = libraryDetailKinds[subject.library]
   const content = {
@@ -201,6 +205,8 @@ export function LibraryPlaylistPicker({
             mediaType={mediaType}
             itemId={appendSubject}
             playlistEntryKey={playlistEntryKey}
+            spotifyTrackId={spotifyTrackId}
+            similar={similar}
             stored={Boolean(spotifyItem)}
             spotifyOnly={!itemId && !prepare}
           />
@@ -287,16 +293,19 @@ function MusicPickerContent({
   itemId,
   mediaType,
   playlistEntryKey,
+  spotifyTrackId,
+  similar,
   stored,
   spotifyOnly,
   ...content
-}: PickerContentProps & {
-  mediaType: 'album' | 'track'
-  itemId: string
-  playlistEntryKey?: string
-  stored: boolean
-  spotifyOnly: boolean
-}) {
+}: PickerContentProps &
+  TrackPlayback & {
+    mediaType: 'album' | 'track'
+    itemId: string
+    playlistEntryKey?: string
+    stored: boolean
+    spotifyOnly: boolean
+  }) {
   const report = useReportResult()
   const { additionList } = usePlaylistAdditions(
     mediaType,
@@ -309,6 +318,7 @@ function MusicPickerContent({
     itemId,
     additionList,
     playlistEntryKey,
+    { spotifyTrackId, similar },
   )
   return (
     <PickerContent

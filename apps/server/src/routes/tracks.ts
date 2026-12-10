@@ -47,6 +47,7 @@ import {
   PlaylistEntryCheckSchema,
 } from '@repo/schemas/tracks'
 import {
+  TrackPlaybackSimilarSchema,
   TrackPlaylistAdditionInputSchema,
   TrackPlaylistAdditionSchema,
   TrackPlaylistAdditionsSchema,
@@ -124,6 +125,35 @@ import {
 import { listItemAppearances } from '@/services/item-appearances'
 
 const app: OpenAPIHono<AppEnv> = createOpenAPIApp()
+
+// A query string is flat, so the Similar row the track played from arrives as
+// three fields and is checked as one.
+const TrackPlaylistAdditionCheckQuerySchema =
+  TrackPlaylistAdditionInputSchema.omit({ similar: true }).extend({
+    similarSource: z.enum(['tidal', 'lastfm']).optional(),
+    similarSeedId: z.string().min(1).max(200).optional(),
+    similarKey: z.string().min(1).max(1000).optional(),
+  })
+
+function playlistAdditionCheckInput({
+  similarSource,
+  similarSeedId,
+  similarKey,
+  ...input
+}: z.infer<typeof TrackPlaylistAdditionCheckQuerySchema>) {
+  if (!similarSource && !similarSeedId && !similarKey) return input
+  const similar = TrackPlaybackSimilarSchema.safeParse({
+    source: similarSource,
+    seedId: similarSeedId,
+    key: similarKey,
+  })
+  if (!similar.success)
+    throw new ServerError({
+      statusCode: 422,
+      message: 'Send the Similar source, seed and key together.',
+    })
+  return { ...input, similar: similar.data }
+}
 
 const similarMatchParams = z.object({ id: TrackMatchIdSchema })
 const similarMatchRequest = {
@@ -698,7 +728,7 @@ app
       middleware: [authMiddleware()],
       request: {
         params: z.object({ id: z.string().min(1).max(200) }),
-        query: TrackPlaylistAdditionInputSchema,
+        query: TrackPlaylistAdditionCheckQuerySchema,
       },
       responses: {
         200: {
@@ -721,7 +751,7 @@ app
         c,
         await checkSpotifyTrackPlaylistAddition(
           c.req.valid('param').id,
-          c.req.valid('query'),
+          playlistAdditionCheckInput(c.req.valid('query')),
         ),
         200,
       ),

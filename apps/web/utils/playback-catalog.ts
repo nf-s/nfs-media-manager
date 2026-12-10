@@ -8,6 +8,10 @@ import {
   type PlaybackCatalogInput,
   type PlaybackCatalogItem,
 } from '@repo/schemas/playback'
+import {
+  libraryTrackPlayable,
+  type LibraryTrackSource,
+} from '@repo/schemas/playback-items'
 import { toast } from '@repo/ui/components/ui/sonner'
 import { fetchApiData } from './api'
 import {
@@ -24,6 +28,14 @@ export function playbackSpotifyId(
   if (!uri?.startsWith(prefix)) return undefined
   const id = uri.slice(prefix.length)
   return spotifyIdPattern.test(id) ? id : undefined
+}
+
+/**
+ * The Spotify recording a track's Play uses: its own, or the stored recording
+ * a track without one plays through.
+ */
+export function playedSpotifyTrackId(track: LibraryTrackSource) {
+  return playbackSpotifyId('track', libraryTrackPlayable(track)?.uri)
 }
 
 export function playbackCatalogArtwork(url: string | null | undefined) {

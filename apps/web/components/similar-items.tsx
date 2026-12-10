@@ -152,6 +152,7 @@ import {
   similarMatchField,
   similarMatchOriginView,
   similarPlaybackTrack,
+  similarTrackPlayback,
 } from '@/utils/similar-track-browse'
 import {
   EXPLORE_DEPTHS,
@@ -776,6 +777,7 @@ export function SimilarTrack({
         }
         item={{ id: detailId, title }}
         playlistEntryKey={nativeEntryKey}
+        {...similarTrackPlayback(seedId, { ...row, detailId })}
         detailView={track.detailView}
         addition={addition}
         extraItems={menuItems}
