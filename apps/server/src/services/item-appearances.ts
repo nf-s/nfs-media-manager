@@ -279,6 +279,47 @@ const sortColumns = {
   positionAt: sql`position_at`,
 }
 
+const savedText = sql`(r.body->>'text')`
+const savedEntryDate = sql`(saved.item->>'entryDate')`
+const savedSubscribers = sql`(saved.item->'playlist'->>'latestSubscriberCount')`
+const olderPlacement = sql`not (o.details ? 'subscriberCount' and o.details ? 'enteredAt')`
+const placementResponse = sql`coalesce(o.response_id, o.details->>'responseId')`
+/**
+ * The saved Soundcharts pages of the item's placements stored before their
+ * subscribers and entry date were copied into them, each read once: a page
+ * holds every placement one lookup found.
+ */
+const savedPages = sql`saved_pages as materialized (
+  select r.id, case when pg_input_is_valid(${savedText}, 'jsonb')
+    then (${savedText}::jsonb)->'items' end as items
+  from provider_response r
+  where r.provider = 'soundcharts' and r.body_state = 'captured' and r.id in (
+    select ${placementResponse} from catalog_observation o
+    where o.subject_kind = 'track' and o.subject_id in (select address from item_tracks)
+      and o.provider = 'soundcharts' and o.operation = 'soundcharts-placement'
+      and o.relationship_role = 'playlist_placement' and ${olderPlacement}
+  )
+)`
+/**
+ * An older placement `o`'s item in its saved page, as `placementResult`
+ * reads it for the placement list: the placement's `row` is its item there.
+ */
+const savedPlacement = sql`left join lateral (
+  -- As the placement list parses them: a count that is not a whole number
+  -- of zero or more, or a date without its offset, is unknown.
+  select case when pg_input_is_valid(${savedSubscribers}, 'bigint')
+      then nullif(greatest(${savedSubscribers}::bigint, -1), -1) end as subscriber_count,
+    case when ${savedEntryDate} !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T.*(Z|[+-][0-9]{2}:?[0-9]{2})$' then null
+      when pg_input_is_valid(${savedEntryDate}, 'timestamptz')
+      then ${savedEntryDate}::timestamptz end as entered_at
+  from (
+    select page.items->((o.details->>'row')::int) as item from saved_pages page
+    where ${olderPlacement} and page.id = ${placementResponse}
+  ) saved
+  where saved.item->'playlist'->>'uuid' = o.details->>'providerPlaylistId'
+    and saved.item->'playlist'->>'platform' = o.details->>'platform'
+) saved on true`
+
 /**
  * A row's stored figures, the values its columns show and sort by: the
  * playlist's tracks (an imported playlist's library tracks, a playlist made
@@ -286,8 +327,9 @@ const sortColumns = {
  * complete public snapshot, else the total its Soundcharts source or the
  * placement last reported), its subscribers (the snapshot's playlist
  * metadata or its Soundcharts source, whichever is newer, else the
- * placement), and for a track the position, entry date and position date of
- * its latest stored placement.
+ * placement or its saved page), and for a track the position, entry date
+ * and position date of its latest stored placement, the entry date also from
+ * its saved page.
  * Collections hold albums, so they have no track figure. A library row's
  * tracks are counted here only to sort by them; otherwise its page row
  * reads them from its summary. Nothing here asks a provider.
@@ -295,6 +337,7 @@ const sortColumns = {
 function measuredRelation(kind: AppearanceSubject, sortsByTracks: boolean) {
   const placements = kind !== 'film'
   return sql`
+    ${placements ? sql`${savedPages},` : sql``}
     measured as (
       select d.*,
         -- The newer of the snapshot's metadata and the source, as the playlist page reads it.
@@ -353,18 +396,23 @@ function measuredRelation(kind: AppearanceSubject, sortsByTracks: boolean) {
       ${
         placements
           ? sql`left join lateral (
-        select o.position, (o.details->>'enteredAt')::timestamptz as entered_at,
+        select o.position,
+          coalesce((o.details->>'enteredAt')::timestamptz, saved.entered_at) as entered_at,
           (o.details->>'sourceObservedAt')::timestamptz as position_at,
-          (o.details->>'subscriberCount')::bigint as subscriber_count,
+          coalesce((o.details->>'subscriberCount')::bigint, saved.subscriber_count)
+            as subscriber_count,
           (o.details->>'reportedCount')::int as reported_count
-        from catalog_observation o
-        where d.entity = 'playlist' ${kind === 'track' ? sql`` : sql`and not d.in_library`}
-          and o.target_kind = 'playlist' and o.target_id = d.id
-          and o.provider = 'soundcharts' and o.operation = 'soundcharts-placement'
-          and o.relationship_role = 'playlist_placement' and o.subject_kind = 'track'
-          and o.subject_id in (select address from item_tracks)
-        order by o.observed_at desc, o.id desc
-        limit 1
+        from (
+          select o.* from catalog_observation o
+          where d.entity = 'playlist' ${kind === 'track' ? sql`` : sql`and not d.in_library`}
+            and o.target_kind = 'playlist' and o.target_id = d.id
+            and o.provider = 'soundcharts' and o.operation = 'soundcharts-placement'
+            and o.relationship_role = 'playlist_placement' and o.subject_kind = 'track'
+            and o.subject_id in (select address from item_tracks)
+          order by o.observed_at desc, o.id desc
+          limit 1
+        ) o
+        ${savedPlacement}
       ) placement on true`
           : sql``
       }

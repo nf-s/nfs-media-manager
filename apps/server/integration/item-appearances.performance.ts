@@ -24,7 +24,8 @@ const runs = 15
 // albums, beside 20 other tracks each; 2,000 other imported playlists hold 20
 // other tracks each. 25 playlists made in the app (and 200 others), 5
 // collections (and 50 others), 5,000 outside-library tracks, 200 public
-// playlists with complete snapshots of 5 entries and 300 stored placements.
+// playlists with complete snapshots of 5 entries and 300 stored placements,
+// whose subscribers are only in their saved responses.
 beforeAll(async () => {
   await pool.query(`
     insert into artist (id, name) values ('${artistId}', 'Target artist');
@@ -145,13 +146,35 @@ beforeAll(async () => {
       'soundcharts', 'playlist-contents', 'playlist', 'public-' || n, 'playlist_entry', slot,
       jsonb_build_object('version', 'v-' || n, 'trackId', track_id)
     from public_entry;
+    -- Placements as stored before about 6 December 2026: subscribers and entry
+    -- date only in the saved Soundcharts page of 100 placements, about 12 KB.
+    insert into scrape_job (id, provider, status, scope, options)
+    values ('placement-job', 'soundcharts', 'succeeded', '{}', '{}');
+    insert into provider_response (id, job_id, provider, attempt, ordinal, phase, method,
+      status, body_state, retained_bytes, body)
+    select 'placement-response-' || page, 'placement-job', 'soundcharts', 1, page + 1, 'task',
+      'GET', 200, 'captured', length(reply.text), jsonb_build_object('state', 'captured', 'text', reply.text)
+    from generate_series(0, 2) page
+    cross join lateral (
+      select jsonb_build_object('items', jsonb_agg(jsonb_build_object(
+        'playlist', jsonb_build_object('uuid', 'uuid-' || p, 'platform', 'spotify',
+          'name', 'Public playlist ' || p, 'identifier', 'native-' || p, 'type', 'editorial',
+          'countryCode', 'AU', 'imageUrl', 'https://images.invalid/' || p,
+          'latestCrawlDate', '2026-12-01T00:00:00+00:00',
+          'latestSubscriberCount', p * 37, 'latestTrackCount', 50),
+        'position', 1 + p % 50, 'entryDate', '2026-11-01T00:00:00+00:00')
+        order by p))::text as text
+      from generate_series(page * 100 + 1, page * 100 + 100) p
+    ) reply;
     insert into catalog_observation (id, target_kind, target_id, provider, operation,
-      subject_kind, subject_id, relationship_role)
+      subject_kind, subject_id, relationship_role, response_id, details)
     select 'placement-' || g.p, 'playlist', 'public-' || (1 + g.p % 200), 'soundcharts',
       'soundcharts-placement', 'track',
       case when g.p <= 30 then (select id from target_tracks where target_tracks.n = g.p * 11 % 400)
         else 'outside-' || g.p end,
-      'playlist_placement'
+      'playlist_placement', 'placement-response-' || (g.p - 1) / 100,
+      jsonb_build_object('row', (g.p - 1) % 100, 'providerPlaylistId', 'uuid-' || g.p,
+        'platform', 'spotify', 'reportedCount', 50)
     from generate_series(1, 300) g(p);
   `)
   for (const table of [
@@ -166,6 +189,7 @@ beforeAll(async () => {
     'library_playlist',
     'library_playlist_entry',
     'catalog_observation',
+    'provider_response',
   ])
     await pool.query(`vacuum analyze ${table}`)
 })
@@ -269,6 +293,20 @@ it('compares the artist playlist membership query with the artist Appears in que
   const newRows = pick(newStatements, 'new appearance rows', (text) =>
     text.includes('item_tracks as materialized'),
   )
+  // The order the tab opens with once outside rows show.
+  const bySubscribers = ItemAppearanceQuerySchema.parse({
+    size: 100,
+    libraryScope: 'all',
+    sortBy: 'subscribers',
+    direction: 'desc',
+  })
+  const subscriberCall = () =>
+    listItemAppearances('artist', artistId, bySubscribers)
+  const subscriberRows = pick(
+    await capture(subscriberCall),
+    'new appearance rows by subscribers',
+    (text) => text.includes('item_tracks as materialized'),
+  )
 
   const timings = {
     oldCountStatement: await medianMs(() =>
@@ -286,6 +324,9 @@ it('compares the artist playlist membership query with the artist Appears in que
     newRowsStatement: await medianMs(() =>
       pool.query(newRows.text, newRows.params),
     ),
+    newRowsBySubscribersStatement: await medianMs(() =>
+      pool.query(subscriberRows.text, subscriberRows.params),
+    ),
     oldFullCall: await medianMs(oldCall),
     newFullCall: await medianMs(newCall),
   }
@@ -294,6 +335,7 @@ it('compares the artist playlist membership query with the artist Appears in que
     await explain(oldCount),
     await explain(oldPage),
     await explain(newRows),
+    await explain(subscriberRows),
   ]
 
   // Every page of both, for the imported playlists each lists.
@@ -349,6 +391,10 @@ it('compares the artist playlist membership query with the artist Appears in que
     ].join('\n'),
   )
 
+  // The placements' subscribers come from their saved responses.
+  const [busiest] = (await subscriberCall()).items
+  expect(busiest?.inLibrary).toBe(false)
+  expect(busiest?.subscriberCount).toBeGreaterThan(0)
   expect(oldRows.length).toBeGreaterThan(0)
   expect([...newRowsRead].sort(byId)).toEqual([...oldRows].sort(byId))
 }, 600_000)

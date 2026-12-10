@@ -1807,6 +1807,33 @@ test('opens sorted by most subscribers once outside rows show, and keeps a sort 
   assert.equal(sorts().at(-1), 'library:playlistTracks:desc')
 })
 
+test('opens sorted by most subscribers when the reader turns on Include outside library', async (t) => {
+  const library = appearance({ id: 'library-list', name: 'Library list' })
+  const page = await mountAppearances(t, (url) => {
+    if (url.pathname.endsWith(`/tracks/${scrobbled.id}/appearances`))
+      return appearancesPage([library], 0)
+    return undefined
+  })
+  const sorts = () =>
+    page.requests
+      .filter((url) => url.pathname.endsWith('/appearances'))
+      .map(
+        (url) =>
+          `${url.searchParams.get('libraryScope')}:${url.searchParams.get('sortBy')}:${url.searchParams.get('direction')}`,
+      )
+  await page.until(() => sorts().length > 0)
+  assert.deepEqual(new Set(sorts()), new Set(['library:name:asc']))
+
+  const toggle = page.find(
+    'BUTTON',
+    (node) => node.getAttribute('aria-label') === 'Include outside library',
+  )
+  assert.ok(toggle)
+  await page.click(toggle)
+  await page.until(() => sorts().at(-1) === 'all:subscribers:desc')
+  assert.equal(sorts().at(-1), 'all:subscribers:desc')
+})
+
 test("shows an outside playlist's curator in the Owner column by default", async (t) => {
   const curated = appearance({
     id: 'curated-list',

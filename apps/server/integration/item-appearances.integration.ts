@@ -1,6 +1,6 @@
 import '@hono/zod-openapi'
 import { randomUUID } from 'node:crypto'
-import { ne } from 'drizzle-orm'
+import { ne, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import pg from 'pg'
@@ -220,7 +220,10 @@ async function addLibraryPlaylist(
 }
 
 /** A finished Soundcharts job and its retained reply, as provider writes need. */
-async function evidence(observedAt = later) {
+async function evidence(
+  observedAt = later,
+  text = '{"marker":"invented reply"}',
+) {
   const jobId = randomUUID()
   const responseId = randomUUID()
   await fixture.insert(schema.scrapeJob).values({
@@ -230,7 +233,6 @@ async function evidence(observedAt = later) {
     scope: {},
     options: {},
   })
-  const text = '{"marker":"invented reply"}'
   await fixture.insert(schema.providerResponse).values({
     id: responseId,
     jobId,
@@ -891,6 +893,148 @@ it('fills an outside playlist’s curator and position date from stored placemen
     direction: 'asc',
   })
   expect(figures(ascending)).toEqual([older, newer, unknown])
+})
+
+it('reads an older placement’s subscribers and entry date from its saved response, on a track, its album and its artist', async () => {
+  const artistId = `artist_${randomUUID()}`
+  await fixture
+    .insert(schema.artist)
+    .values({ id: artistId, name: unique('Invented band') })
+  const albumId = await addAlbum()
+  const track = await addTrack({ albumId })
+  await fixture
+    .insert(schema.mediaCredit)
+    .values({ mediaItemId: track.id, artistId, role: 'artist' })
+  const placement = (
+    title: string,
+    subscriberCount: number | null,
+    enteredAt: string | undefined,
+  ) => ({
+    providerPlaylistId: randomUUID(),
+    platformPlaylistId: nativeId(),
+    title: unique(title),
+    territory: null,
+    curator: null,
+    artworkUrl: null,
+    sourceUrl: null,
+    reportedPosition: 2,
+    reportedTrackCount: 40,
+    subscriberCount,
+    enteredAt,
+    sourceObservedAt: earlier,
+  })
+  const saved = placement('Saved figures', null, undefined)
+  const stored = placement('Stored figures', 900, '2026-03-01T00:00:00.000Z')
+  const unmatched = placement('Unmatched reply', null, undefined)
+  const unreadable = placement('Unreadable figures', null, undefined)
+  // The saved page as Soundcharts returned it: the figures sit on each item,
+  // and the third item names another playlist than the placement in that row.
+  const reply = {
+    items: [
+      {
+        playlist: saved,
+        latestSubscriberCount: 64000,
+        entryDate: '2025-02-01T00:00:00+00:00',
+      },
+      {
+        playlist: stored,
+        latestSubscriberCount: 900,
+        entryDate: '2026-03-01T00:00:00+00:00',
+      },
+      {
+        playlist: { ...unmatched, providerPlaylistId: randomUUID() },
+        latestSubscriberCount: 5,
+        entryDate: '2024-01-01T00:00:00+00:00',
+      },
+      // A count and a date the placement list would not accept.
+      {
+        playlist: unreadable,
+        latestSubscriberCount: -5,
+        entryDate: '2025-02-01',
+      },
+    ].map(({ playlist, latestSubscriberCount, entryDate }) => ({
+      playlist: {
+        uuid: playlist.providerPlaylistId,
+        platform: 'spotify',
+        name: playlist.title,
+        latestSubscriberCount,
+        latestTrackCount: 40,
+      },
+      entryDate,
+    })),
+  }
+  await publishSoundchartsPlacements({
+    ...(await evidence(later, JSON.stringify(reply))),
+    itemId: track.id,
+    recordingId: null,
+    platform: 'spotify',
+    offset: 0,
+    total: 4,
+    nextOffset: null,
+    placements: [saved, stored, unmatched, unreadable],
+  })
+  // Placements stored before about 6 December 2026 kept none of these keys.
+  await fixture.execute(sql`
+    update catalog_observation
+    set details = details - 'subscriberCount' - 'trackCount' - 'enteredAt'
+      - 'exitedAt' - 'peakPosition' - 'peakPositionAt'
+    where provider = 'soundcharts'
+      and operation in ('soundcharts-placement', 'soundcharts-playlist-source')
+      and details->>'providerPlaylistId' in (${saved.providerPlaylistId}, ${unmatched.providerPlaylistId}, ${unreadable.providerPlaylistId})`)
+
+  const figures = (page: ItemAppearancePage) =>
+    page.items.map(({ name, subscriberCount, enteredAt }) => ({
+      name,
+      subscriberCount,
+      enteredAt,
+    }))
+  const fromReply = { name: saved.title, subscriberCount: 64000 }
+  const fromPlacement = { name: stored.title, subscriberCount: 900 }
+  const unknown = { name: unmatched.title, subscriberCount: null }
+  // Unknown values sort last, by name: Unmatched before Unreadable.
+  const unread = { name: unreadable.title, subscriberCount: null }
+  const trackFigures = {
+    saved: { ...fromReply, enteredAt: '2025-02-01T00:00:00.000Z' },
+    stored: { ...fromPlacement, enteredAt: '2026-03-01T00:00:00.000Z' },
+    unknown: { ...unknown, enteredAt: null },
+    unread: { ...unread, enteredAt: null },
+  }
+  const bySubscribers = {
+    libraryScope: 'outside',
+    sortBy: 'subscribers',
+    direction: 'desc',
+  }
+
+  expect(figures(await appearances('track', track.id, bySubscribers))).toEqual([
+    trackFigures.saved,
+    trackFigures.stored,
+    trackFigures.unknown,
+    trackFigures.unread,
+  ])
+  expect(
+    figures(
+      await appearances('track', track.id, {
+        libraryScope: 'outside',
+        sortBy: 'enteredAt',
+        direction: 'desc',
+      }),
+    ),
+  ).toEqual([
+    trackFigures.stored,
+    trackFigures.saved,
+    trackFigures.unknown,
+    trackFigures.unread,
+  ])
+  for (const [kind, id] of [
+    ['album', albumId],
+    ['artist', artistId],
+  ] as const)
+    expect(figures(await appearances(kind, id, bySubscribers))).toEqual(
+      [fromReply, fromPlacement, unknown, unread].map((row) => ({
+        ...row,
+        enteredAt: null,
+      })),
+    )
 })
 
 it('queues no job', async () => {

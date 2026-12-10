@@ -2990,6 +2990,7 @@ async function main() {
       soundchartsTitled,
       USER_ID,
       at(MINUTE),
+      libraryTrackIds[0],
     )
 
   // -------------------------------------------------- MusicBrainz series

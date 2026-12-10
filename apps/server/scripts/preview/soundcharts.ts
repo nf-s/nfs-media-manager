@@ -2,6 +2,7 @@ import {
   SOUNDCHARTS_PLACEMENTS_TASK,
   SOUNDCHARTS_SNAPSHOT_TASK,
 } from '@repo/schemas/soundcharts'
+import { sql } from 'drizzle-orm'
 import { env } from '@/env'
 import { db } from '@/lib/db'
 import { providerResponse, scrapeJob } from '@/schemas/db'
@@ -25,6 +26,7 @@ export async function seedSoundcharts(
   titled: PreviewTrack,
   userId: string,
   observedAt: Date,
+  albumTrackId?: string,
 ) {
   assertPreviewDatabase(env)
 
@@ -135,15 +137,29 @@ export async function seedSoundcharts(
     curatorName: 'Commute Notes',
     latestSubscriberCount: 3_150,
   }
+  // Stored before placements kept their subscribers and entry date: those
+  // are only in the saved response.
+  const nightBus = {
+    uuid: 'cccc0000-0000-4000-8000-000000000007',
+    name: 'Night Bus Archive',
+    platform: 'spotify',
+    identifier: 'pvPublicNightBus00001',
+    latestTrackCount: 88,
+    latestSubscriberCount: 41_200,
+  }
   const enteredAt = new Date(observedAt.getTime() - 30 * 86_400_000)
+  const nightBusEnteredAt = new Date(observedAt.getTime() - 90 * 86_400_000)
   const placementResponseId = await retain(placementJobId, 2, {
     related: seed,
-    items: [holder, lateShift, commute].map((playlist, index) => ({
+    items: [holder, lateShift, commute, nightBus].map((playlist, index) => ({
       playlist,
-      position: [1, 14, 3][index],
+      position: [1, 14, 3, 22][index],
       positionDate: sourceObservedAt.toISOString(),
+      ...(playlist === nightBus && {
+        entryDate: nightBusEnteredAt.toISOString(),
+      }),
     })),
-    page: { offset: 0, limit: 20, next: null, total: 3 },
+    page: { offset: 0, limit: 20, next: null, total: 4 },
     errors: [],
   })
   await publishSoundchartsPlacements({
@@ -151,7 +167,7 @@ export async function seedSoundcharts(
     recordingId,
     platform: 'spotify',
     offset: 0,
-    total: 3,
+    total: 4,
     nextOffset: null,
     observedAt,
     jobId: placementJobId,
@@ -198,8 +214,76 @@ export async function seedSoundcharts(
         subscriberCount: commute.latestSubscriberCount,
         sourceObservedAt,
       },
+      {
+        providerPlaylistId: nightBus.uuid,
+        platformPlaylistId: nightBus.identifier,
+        title: nightBus.name,
+        curator: null,
+        artworkUrl: null,
+        sourceUrl: null,
+        territory: null,
+        reportedPosition: 22,
+        reportedTrackCount: nightBus.latestTrackCount,
+        sourceObservedAt,
+      },
     ],
   })
+  // The same older placement for a track on an album, so the album's
+  // Appears in lists it too.
+  if (albumTrackId) {
+    const albumJobId = 'pv-soundcharts-album-placements'
+    await addJob(albumJobId, {
+      task: SOUNDCHARTS_PLACEMENTS_TASK,
+      itemId: albumTrackId,
+      platform: 'spotify',
+      offset: 0,
+    })
+    await publishSoundchartsPlacements({
+      itemId: albumTrackId,
+      recordingId: null,
+      platform: 'spotify',
+      offset: 0,
+      total: 1,
+      nextOffset: null,
+      observedAt,
+      jobId: albumJobId,
+      responseId: await retain(albumJobId, 1, {
+        related: seed,
+        items: [
+          {
+            playlist: nightBus,
+            position: 9,
+            positionDate: sourceObservedAt.toISOString(),
+            entryDate: nightBusEnteredAt.toISOString(),
+          },
+        ],
+        page: { offset: 0, limit: 20, next: null, total: 1 },
+        errors: [],
+      }),
+      placements: [
+        {
+          providerPlaylistId: nightBus.uuid,
+          platformPlaylistId: nightBus.identifier,
+          title: nightBus.name,
+          curator: null,
+          artworkUrl: null,
+          sourceUrl: null,
+          territory: null,
+          reportedPosition: 9,
+          reportedTrackCount: nightBus.latestTrackCount,
+          sourceObservedAt,
+        },
+      ],
+    })
+  }
+  await db.execute(sql`
+    update catalog_observation
+    set details = details - 'subscriberCount' - 'trackCount' - 'enteredAt'
+      - 'exitedAt' - 'peakPosition' - 'peakPositionAt' - 'description' - 'genres'
+      - 'playlistType' - 'countryCode' - 'lastCrawledAt'
+    where provider = 'soundcharts'
+      and operation in ('soundcharts-placement', 'soundcharts-playlist-source')
+      and details->>'providerPlaylistId' = ${nightBus.uuid}`)
 
   const page = await getSoundchartsPlacements(track.id, 'spotify', 0)
   const publicPlaylist = page.items.find((item) => item.name === playlistName)
