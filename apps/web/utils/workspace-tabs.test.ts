@@ -170,7 +170,7 @@ test('workspace storage restores only the current owner and active address', (t)
   ]
   const open = { ...makeWorkspaceTab('one', href), scroll }
   const other = makeWorkspaceTab('two', '/films/fixture?tab=history')
-  const state = { activeId: open.id, tabs: [open, other] }
+  const state = { activeId: open.id, tabs: [open, other], entries: {} }
 
   assert.equal(locationHref(), href)
   assert.equal(readWorkspace(owner, href), null)
@@ -189,7 +189,7 @@ test('malformed workspace state is discarded before a tab can be restored', (t) 
   const storage = useSessionStorage(t, href)
   const owner = 'owner-fixture'
   const tab = makeWorkspaceTab('one', href)
-  saveWorkspace(owner, { activeId: tab.id, tabs: [tab] })
+  saveWorkspace(owner, { activeId: tab.id, tabs: [tab], entries: {} })
   const [key] = storage.keys()
   assert.ok(key)
 
@@ -197,12 +197,13 @@ test('malformed workspace state is discarded before a tab can be restored', (t) 
   assert.equal(readWorkspace(owner, href), null)
 
   const malformed: WorkspaceState[] = [
-    { activeId: tab.id, tabs: [] },
-    { activeId: 'missing', tabs: [tab] },
-    { activeId: tab.id, tabs: [tab, tab] },
+    { activeId: tab.id, tabs: [], entries: {} },
+    { activeId: 'missing', tabs: [tab], entries: {} },
+    { activeId: tab.id, tabs: [tab, tab], entries: {} },
     {
       activeId: tab.id,
       tabs: [tab, { ...tab, id: 'two', href: 'https://other.test/films' }],
+      entries: {},
     },
     {
       activeId: tab.id,
@@ -212,6 +213,7 @@ test('malformed workspace state is discarded before a tab can be restored', (t) 
           scroll: [{ area: 'browse', index: -1, top: 30, left: 0 }],
         },
       ],
+      entries: {},
     },
   ]
   for (const state of malformed) {
@@ -229,7 +231,7 @@ test('tab operations tolerate an unavailable session store', (t) => {
   const owner = 'owner-fixture'
   const tab = makeWorkspaceTab('one', '/tracks')
   assert.doesNotThrow(() =>
-    saveWorkspace(owner, { activeId: tab.id, tabs: [tab] }),
+    saveWorkspace(owner, { activeId: tab.id, tabs: [tab], entries: {} }),
   )
   assert.equal(readWorkspace(owner, tab.href), null)
   assert.doesNotThrow(() => forgetWorkspace())

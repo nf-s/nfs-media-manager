@@ -19,6 +19,16 @@ import {
 import { useWorkspaceTabGestures } from '@/hooks/useWorkspaceTabGestures'
 import { detailLocation } from '@/utils/detail-inspector'
 import { useSignedInSession } from '@/utils/device-store/signed-in'
+import {
+  currentHistoryEntry,
+  historyEntries,
+  historyEntryDecision,
+  onHistoryEntryChange,
+  recordHistoryEntry,
+  traverseHistory,
+  type HistoryEntry,
+  type HistoryEntryDecision,
+} from '@/utils/history-entries'
 import { isSystemPath, libraryViewForPath } from '@/utils/media-scope'
 import {
   captureScroll,
@@ -73,12 +83,15 @@ export function WorkspaceFrame({
   const [state, setState] = useState<WorkspaceState>(() => ({
     activeId: 'initial',
     tabs: [makeWorkspaceTab('initial', route)],
+    entries: {},
   }))
   const model = useRef(state)
   const booted = useRef(false)
   const switching = useRef<WorkspaceTab | null>(null)
   const restored = useRef<WorkspaceTab | null>(null)
   const [announcement, setAnnouncement] = useState('')
+  const [entryChanges, setEntryChanges] = useState(0)
+  const shownEntry = useRef<HistoryEntry | null>(null)
 
   const publish = useCallback(
     (next: WorkspaceState) => {
@@ -102,6 +115,10 @@ export function WorkspaceFrame({
           return
         const active = currentTab(model.current)
         if (!active || active.browse[collection] === query) return
+        // An entry another tab made is being left; it is not this tab's page.
+        const entry = currentHistoryEntry()
+        const owner = entry && model.current.entries[entry.key]
+        if (owner && owner !== active.id) return
         publish({
           ...model.current,
           tabs: model.current.tabs.map((tab) =>
@@ -138,12 +155,12 @@ export function WorkspaceFrame({
         undefined,
         readLastLibrary(),
       )
-      publish({ activeId: fresh.id, tabs: [fresh] })
+      publish({ activeId: fresh.id, tabs: [fresh], entries: {} })
     }
   }, [owner, publish])
 
   // Store committed Next navigations and native history changes (including
-  // inspector stacks, search and sort) on the currently displayed tab.
+  // inspector stacks, search and sort) on the tab that made the history entry.
   useLayoutEffect(() => {
     if (model.current.activeId !== state.activeId) return
     const href = locationHref()
@@ -156,28 +173,100 @@ export function WorkspaceFrame({
     if (pending) switching.current = null
     const active = currentTab(model.current)
     if (!active) return
-    if (href !== restored.current?.href) restored.current = null
-    const library = isSystemPath(pathname)
+    const entry = currentHistoryEntry()
+    const decision: HistoryEntryDecision = entry
+      ? historyEntryDecision({
+          current: entry,
+          previous: shownEntry.current,
+          owners: model.current.entries,
+          openTabIds: model.current.tabs.map((tab) => tab.id),
+          activeId: active.id,
+          entries: historyEntries(),
+        })
+      : { kind: 'own' }
+    if (decision.kind === 'skip') {
+      traverseHistory(decision.key)
+      return
+    }
+    const url = new URL(href, window.location.origin)
+    // Select the other tab only once Next shows the entry's own page, so the
+    // page being left cannot store its Browse query on the selected tab.
+    if (
+      decision.kind === 'select' &&
+      (url.pathname !== pathname ||
+        url.searchParams.toString() !== params.toString())
+    )
+      return
+    const library = isSystemPath(url.pathname)
       ? readLastLibrary()
-      : libraryViewForPath(pathname, params.get('mediaType'))
-    const samePage = active.href.split(/[?#]/, 1)[0] === pathname
-    const label = workspaceRoute(
-      href,
-      samePage ? active.label : undefined,
-    ).label
+      : libraryViewForPath(url.pathname, url.searchParams.get('mediaType'))
+    shownEntry.current = entry
+    // Back or Forward into an entry another open tab made selects that tab,
+    // as a tab switch does, instead of writing its page into this one.
+    const owner =
+      decision.kind === 'select'
+        ? model.current.tabs.find((tab) => tab.id === decision.tabId)
+        : undefined
+    const shown = owner ?? active
+    if (owner) {
+      rememberLibrary(library)
+    } else if (href !== restored.current?.href) restored.current = null
+    const samePage = shown.href.split(/[?#]/, 1)[0] === url.pathname
+    const label = workspaceRoute(href, samePage ? shown.label : undefined).label
+    const entries =
+      entry && model.current.entries[entry.key] !== shown.id
+        ? recordHistoryEntry(
+            model.current.entries,
+            entry.key,
+            shown.id,
+            historyEntries(),
+          )
+        : model.current.entries
+    if (owner) {
+      const tab = { ...owner, href, label, library, scroll: [] }
+      restored.current = tab
+      publish({
+        activeId: tab.id,
+        entries,
+        tabs: model.current.tabs.map((item) =>
+          item.id === tab.id ? tab : item,
+        ),
+      })
+      return
+    }
     if (
       active.href !== href ||
       active.label !== label ||
-      active.library !== library
+      active.library !== library ||
+      entries !== model.current.entries
     ) {
       publish({
         ...model.current,
+        entries,
         tabs: model.current.tabs.map((tab) =>
           tab.id === active.id ? { ...tab, href, label, library } : tab,
         ),
       })
     }
-  }, [route, navigating, state.activeId, pathname, params, publish])
+  }, [
+    route,
+    navigating,
+    state.activeId,
+    pathname,
+    params,
+    publish,
+    entryChanges,
+  ])
+
+  useEffect(
+    () =>
+      // Back or Forward to an entry with the same URL changes no route.
+      // Next writes history inside an insertion effect, so update afterwards.
+      onHistoryEntryChange(() =>
+        queueMicrotask(() => setEntryChanges((count) => count + 1)),
+      ),
+    [],
+  )
 
   useEffect(() => {
     // Get the real item title when a direct detail URL finishes loading.
@@ -259,7 +348,20 @@ export function WorkspaceFrame({
   }, [owner])
 
   function activate(tabs: WorkspaceTab[], tab: WorkspaceTab) {
-    const next = { tabs, activeId: tab.id }
+    // The switch replaces this entry, so it now belongs to the selected tab.
+    const entry = currentHistoryEntry()
+    const next = {
+      tabs,
+      activeId: tab.id,
+      entries: entry
+        ? recordHistoryEntry(
+            model.current.entries,
+            entry.key,
+            tab.id,
+            historyEntries(),
+          )
+        : model.current.entries,
+    }
     const inFlight = switching.current !== null
     switching.current = tab
     model.current = next

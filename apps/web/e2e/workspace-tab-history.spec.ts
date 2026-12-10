@@ -1,0 +1,187 @@
+import { expect, test, type Page } from '@playwright/test'
+
+// Back and Forward are shared by every workspace tab. Each history entry
+// belongs to the tab that made it, so Back never shows one tab's page under
+// another tab or writes that page's Browse query into it.
+
+type Stored = { href: string; browse: Record<string, string> }
+
+async function open(page: Page, href: string) {
+  await page.evaluate(`window.next.router.push(${JSON.stringify(href)})`)
+  await expect(page).toHaveURL(href)
+}
+
+async function start(page: Page, href: string) {
+  await page.goto(href)
+  await expect(page.getByRole('tab', { selected: true })).toBeVisible()
+  // A new document would drop this marker.
+  await page.evaluate('window.workspaceHistoryMarker = true')
+}
+
+async function stillSameDocument(page: Page) {
+  expect(await page.evaluate('window.workspaceHistoryMarker')).toBe(true)
+}
+
+/** The stored tabs, in order, and the index of the selected one. */
+async function tabs(page: Page): Promise<{ active: number; tabs: Stored[] }> {
+  return page.evaluate(() => {
+    const raw = sessionStorage.getItem('media-manager:workspace-tabs') ?? '{}'
+    const { state } = JSON.parse(raw)
+    return {
+      active: state.tabs.findIndex(
+        (tab: { id: string }) => tab.id === state.activeId,
+      ),
+      tabs: state.tabs.map((tab: Stored) => ({
+        href: tab.href,
+        browse: tab.browse,
+      })),
+    }
+  })
+}
+
+async function newTab(page: Page) {
+  await page.getByRole('button', { name: 'New tab' }).click()
+  await expect(page).toHaveURL(/\/search$/)
+}
+
+test('Back into an entry another open tab made selects that tab and leaves this tab alone', async ({
+  page,
+}) => {
+  await start(page, '/tracks')
+  await open(page, '/tracks?q=rain')
+  await open(page, '/albums?sort=title')
+  await newTab(page)
+  await open(page, '/albums?q=blue')
+  await page.goBack()
+  await expect(page).toHaveURL(/\/search$/)
+  await page.goBack()
+  await expect(page).toHaveURL(/\/tracks\?q=rain$/)
+  await expect(page.getByRole('tab', { selected: true })).toContainText('rain')
+  await expect
+    .poll(() => tabs(page))
+    .toEqual({
+      active: 0,
+      tabs: [
+        {
+          href: '/tracks?q=rain',
+          browse: { tracks: 'q=rain', albums: 'sort=title' },
+        },
+        { href: '/search', browse: { albums: 'q=blue' } },
+      ],
+    })
+  await page.goForward()
+  await expect(page).toHaveURL(/\/search$/)
+  await expect
+    .poll(() => tabs(page))
+    .toEqual({
+      active: 1,
+      tabs: [
+        {
+          href: '/tracks?q=rain',
+          browse: { tracks: 'q=rain', albums: 'sort=title' },
+        },
+        { href: '/search', browse: { albums: 'q=blue' } },
+      ],
+    })
+  await stillSameDocument(page)
+})
+
+test('Back after a reload keeps each entry with the tab that made it', async ({
+  page,
+}) => {
+  await start(page, '/tracks')
+  await open(page, '/tracks?q=rain')
+  await open(page, '/albums?q=blue')
+  await newTab(page)
+  await open(page, '/films')
+  await page.reload()
+  await expect(page.getByRole('tab', { selected: true })).toContainText('Films')
+  await page.evaluate('window.workspaceHistoryMarker = true')
+  await page.goBack()
+  await page.goBack()
+  await expect(page).toHaveURL(/\/tracks\?q=rain$/)
+  await expect
+    .poll(() => tabs(page))
+    .toMatchObject({
+      active: 0,
+      tabs: [{ href: '/tracks?q=rain' }, { href: '/search', browse: {} }],
+    })
+  await stillSameDocument(page)
+})
+
+test('an entry replaced with the same address stays with the tab that made it', async ({
+  page,
+}) => {
+  await start(page, '/tracks')
+  await open(page, '/albums?q=blue')
+  await page.evaluate("window.next.router.replace('/albums?q=blue')")
+  await page.evaluate("history.replaceState(null, '', '/albums?q=blue')")
+  await open(page, '/films')
+  await newTab(page)
+  await page.goBack()
+  await expect(page).toHaveURL(/\/albums\?q=blue$/)
+  await expect
+    .poll(() => tabs(page))
+    .toMatchObject({
+      active: 0,
+      tabs: [{ href: '/albums?q=blue' }, { href: '/search', browse: {} }],
+    })
+  await stillSameDocument(page)
+})
+
+test('Back passes over the entries of a closed tab', async ({ page }) => {
+  await start(page, '/tracks')
+  await open(page, '/tracks?q=rain')
+  await open(page, '/albums?q=blue')
+  await open(page, '/films')
+  await newTab(page)
+  await page.getByRole('button', { name: /^Close Films/ }).click()
+  await expect.poll(() => tabs(page)).toMatchObject({ tabs: [{}] })
+  await page.goBack()
+  // Every earlier entry was the closed tab's, so Back stays where it was.
+  await expect(page).toHaveURL(/\/search$/)
+  await expect
+    .poll(() => tabs(page))
+    .toEqual({
+      active: 0,
+      tabs: [{ href: '/search', browse: {} }],
+    })
+  await stillSameDocument(page)
+})
+
+test('Back between two tabs’ entries at the same address switches tabs', async ({
+  page,
+}) => {
+  await start(page, '/search')
+  await open(page, '/tracks?q=rain')
+  await newTab(page)
+  await expect(page.getByRole('tab', { selected: true })).toHaveText('Search')
+  await page.goBack()
+  await expect(page).toHaveURL(/\/search$/)
+  await expect
+    .poll(() => tabs(page))
+    .toMatchObject({
+      active: 0,
+      tabs: [{ href: '/search' }, { href: '/search' }],
+    })
+  await expect(page.getByRole('tab', { selected: true })).toHaveCount(1)
+  await stillSameDocument(page)
+})
+
+test('switching tabs keeps the app shell and loads no new document', async ({
+  page,
+}) => {
+  await start(page, '/tracks')
+  await page.evaluate(
+    "document.querySelector('.app-shell').dataset.workspaceHistory = 'kept'",
+  )
+  await newTab(page)
+  await page.getByRole('tab', { name: 'Tracks' }).click()
+  await expect(page).toHaveURL(/\/tracks$/)
+  expect(
+    await page.evaluate(
+      "document.querySelector('.app-shell')?.dataset.workspaceHistory",
+    ),
+  ).toBe('kept')
+  await stillSameDocument(page)
+})

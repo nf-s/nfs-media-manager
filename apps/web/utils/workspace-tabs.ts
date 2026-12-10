@@ -50,6 +50,8 @@ const WorkspaceStateSchema = z
   .object({
     activeId: z.string(),
     tabs: z.array(WorkspaceTabSchema).min(1),
+    /** The tab that made each browser history entry, by Navigation API key. */
+    entries: z.record(z.string(), z.string()).default({}),
   })
   .refine(
     ({ activeId, tabs }) =>
