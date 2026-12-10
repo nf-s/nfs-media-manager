@@ -9,6 +9,7 @@ import {
   CollectionQuerySchema,
   CollectionSummarySchema,
 } from './collections'
+import { AlbumListItemSchema } from './media'
 import {
   SeriesMemberMatchSchema,
   SeriesMemberRosterPageSchema,
@@ -136,6 +137,11 @@ export const AlbumCollectionItemSchema = CollectionItemSchema.extend({
   sourceArtistCredits: MusicBrainzCoreSeriesCreditsSchema.optional(),
   seriesMember: SeriesMemberMatchSchema.optional(),
   durationSec: z.number().int().nonnegative().nullable(),
+  /**
+   * The member as Albums Browse shows it; null for a member without a saved
+   * album, such as a series member that matches none.
+   */
+  browseItem: AlbumListItemSchema.nullable(),
 })
 export type AlbumCollectionItem = z.infer<typeof AlbumCollectionItemSchema>
 

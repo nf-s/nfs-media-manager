@@ -375,7 +375,7 @@ test('the stacked saved series shows the ranked roster and can undo an inferred 
   const table = page.getByRole('table', { name: 'Collection albums' })
   const row = table.getByRole('row').filter({ hasText: firstSeriesTitle })
   await expect(row.getByText('2a', { exact: true })).toBeVisible()
-  await expect(row.getByTitle(firstSeriesArtist, { exact: true })).toBeVisible()
+  await expect(row.getByText(firstSeriesArtist, { exact: true })).toBeVisible()
   const linkedAlbum = row.getByRole('link', { name: firstSeriesTitle })
   await expect(linkedAlbum).toHaveAttribute(
     'data-workspace-href',
@@ -486,9 +486,7 @@ test('the standalone saved series reaches the end and keeps search, sort and sco
   ).toBeVisible()
   const rank = 'No. 2a'
   async function expectRankVisible() {
-    const subtitle = members.getByText(
-      `${rank} · Series position 1 · ${firstSeriesArtist}`,
-    )
+    const subtitle = members.getByText(`${rank} · #1 · ${firstSeriesArtist}`)
     await expect(subtitle).toBeVisible()
     const fits = await subtitle.evaluate((element, rank) => {
       const text = element.firstChild
@@ -584,13 +582,6 @@ test('a deep source album opens inside the app with cover and pinned evidence in
     const album = members.getByRole('link', { name: lastSeriesTitle })
     await expect(album).toHaveAttribute('data-workspace-href', detailHref)
     if (view === 'Table') {
-      await page.getByRole('button', { name: /^Filters(?:,|$)/ }).click()
-      const filters = page.getByRole('dialog', { name: 'Filters and view' })
-      await filters.getByText('Columns', { exact: true }).click()
-      await filters
-        .getByRole('checkbox', { name: 'Artwork', exact: true })
-        .check()
-      await filters.getByRole('button', { name: 'Close filters' }).click()
       await expect(members.locator('time[datetime="1981-03"]')).toHaveText(
         '1981-03',
       )
@@ -655,6 +646,7 @@ const album = (index: number) => ({
   dateAdded: null,
   artists: ['Fixture Artist'],
   durationSec: null,
+  browseItem: null,
 })
 const film = (index: number) => ({
   ...album(index),
@@ -975,58 +967,62 @@ test('only the verified collection source can be scraped and a queue failure can
   expect(unexpectedProviderRequests).toEqual([])
 })
 
-test('the missing Spotify link filter permits a single album lookup and reports its batch', async ({
-  page,
-}) => {
-  const { submissions, lookups, unexpectedProviderRequests } =
-    await collectionFixture(page)
-  await page.goto(`/collections/${fixtureId}?mediaType=album&view=grid`)
-  const members = page.getByRole('region', {
-    name: 'Collection albums',
-    exact: true,
-  })
-  await expect(members.getByRole('link', { name: 'Album 001' })).toBeVisible()
-  await expect(
-    page.getByRole('button', { name: 'Select all matching' }),
-  ).toHaveCount(0)
-  await page.getByRole('button', { name: /^Filters(?:,|$)/ }).click()
-  const filters = page.getByRole('dialog', { name: 'Filters and view' })
-  await filters.getByText('Spotify link', { exact: true }).click()
-  await filters
-    .getByRole('checkbox', { name: 'No confirmed Spotify link' })
-    .check()
-  await filters.getByRole('button', { name: 'Close filters' }).click()
-  await expect(page).toHaveURL(/spotifyLink=missing/)
-  await expect(members.getByRole('link', { name: 'Album 001' })).toHaveCount(0)
-  const rejected = members.getByRole('checkbox', { name: 'Select Album 002' })
-  await rejected.check()
-  await expect(page.getByText(/^1 selected of 599\b/)).toBeVisible()
-  expect(submissions).toEqual([])
-  expect(lookups).toEqual([])
-  expect(unexpectedProviderRequests).toEqual([])
+// Grid keeps its title checkbox; List has its row action.
+for (const view of ['grid', 'list'])
+  test(`the missing Spotify link filter permits a single album lookup and reports its batch in ${view}`, async ({
+    page,
+  }) => {
+    const { submissions, lookups, unexpectedProviderRequests } =
+      await collectionFixture(page)
+    await page.goto(`/collections/${fixtureId}?mediaType=album&view=${view}`)
+    const members = page.getByRole('region', {
+      name: 'Collection albums',
+      exact: true,
+    })
+    await expect(members.getByRole('link', { name: 'Album 001' })).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: 'Select all matching' }),
+    ).toHaveCount(0)
+    await page.getByRole('button', { name: /^Filters(?:,|$)/ }).click()
+    const filters = page.getByRole('dialog', { name: 'Filters and view' })
+    await filters.getByText('Spotify link', { exact: true }).click()
+    await filters
+      .getByRole('checkbox', { name: 'No confirmed Spotify link' })
+      .check()
+    await filters.getByRole('button', { name: 'Close filters' }).click()
+    await expect(page).toHaveURL(/spotifyLink=missing/)
+    await expect(members.getByRole('link', { name: 'Album 001' })).toHaveCount(
+      0,
+    )
+    const rejected = members.getByRole('checkbox', { name: 'Select Album 002' })
+    await rejected.check()
+    await expect(page.getByText(/^1 selected of 599\b/)).toBeVisible()
+    expect(submissions).toEqual([])
+    expect(lookups).toEqual([])
+    expect(unexpectedProviderRequests).toEqual([])
 
-  await page.getByRole('button', { name: 'Look up on Spotify' }).click()
-  const receipt = page.getByRole('link', { name: 'View lookup jobs' })
-  await expect(receipt).toBeVisible()
-  await expect(
-    page.getByText('Spotify album lookups: 1 queued · 0 skipped.'),
-  ).toBeVisible()
-  expect(lookups).toEqual([
-    {
-      query: {},
-      selection: { kind: 'explicit', ids: [album(1).id] },
-      expectedCount: 1,
-      confirmBroadRun: false,
-      batchId: expect.any(String),
-    },
-  ])
-  await expect(receipt).toHaveAttribute(
-    'href',
-    new RegExp(`batchId=${lookups[0]?.batchId}`),
-  )
-  expect(submissions).toEqual([])
-  expect(unexpectedProviderRequests).toEqual([])
-})
+    await page.getByRole('button', { name: 'Look up on Spotify' }).click()
+    const receipt = page.getByRole('link', { name: 'View lookup jobs' })
+    await expect(receipt).toBeVisible()
+    await expect(
+      page.getByText('Spotify album lookups: 1 queued · 0 skipped.'),
+    ).toBeVisible()
+    expect(lookups).toEqual([
+      {
+        query: {},
+        selection: { kind: 'explicit', ids: [album(1).id] },
+        expectedCount: 1,
+        confirmBroadRun: false,
+        batchId: expect.any(String),
+      },
+    ])
+    await expect(receipt).toHaveAttribute(
+      'href',
+      new RegExp(`batchId=${lookups[0]?.batchId}`),
+    )
+    expect(submissions).toEqual([])
+    expect(unexpectedProviderRequests).toEqual([])
+  })
 
 test('scoped select-all keeps unloaded albums and exclusions and waits for confirmation', async ({
   page,

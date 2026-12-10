@@ -3,6 +3,7 @@
 import type { HTMLAttributes, ReactNode } from 'react'
 import { Card, CardTitle } from '@repo/ui/components/ds/card'
 import { ListRow, RowTitle } from '@repo/ui/components/ds/list-row'
+import type { DetailTarget } from '@/utils/detail-inspector'
 import { DetailLink } from './detail-link'
 import { MediaArt, MediaThumb } from './media-artwork'
 
@@ -17,6 +18,20 @@ type MediaIdentity = {
   id?: string
   title: string
   artworkUrl: string | null | undefined
+  /**
+   * The detail the title and artwork open in place of the item's own, such
+   * as a series member without a saved album.
+   */
+  detail?: {
+    kind: DetailTarget['kind']
+    id: string
+    view?: Record<string, string>
+  }
+}
+
+/** The detail an item's title and artwork open, if it has one. */
+function mediaDetail(item: MediaIdentity): MediaIdentity['detail'] {
+  return item.detail ?? (item.id ? { kind: item.kind, id: item.id } : undefined)
 }
 
 export function MediaTitleLink({
@@ -26,10 +41,12 @@ export function MediaTitleLink({
   item: MediaIdentity
   className?: string
 }) {
-  return item.id ? (
+  const detail = mediaDetail(item)
+  return detail ? (
     <DetailLink
-      kind={item.kind}
-      id={item.id}
+      kind={detail.kind}
+      id={detail.id}
+      view={detail.view}
       className={className}
       title={item.title}
     >
@@ -53,10 +70,12 @@ export function MediaThumbLink({
   const thumb = (
     <MediaThumb kind={item.kind} src={item.artworkUrl ?? null} size={size} />
   )
-  return item.id ? (
+  const detail = mediaDetail(item)
+  return detail ? (
     <DetailLink
-      kind={item.kind}
-      id={item.id}
+      kind={detail.kind}
+      id={detail.id}
+      view={detail.view}
       className="browse-thumb-link"
       workspaceLabel={item.title}
       tabIndex={-1}
@@ -92,7 +111,7 @@ export function MediaCard({
   playing?: boolean
   index?: number
 }) {
-  const { id } = item
+  const detail = mediaDetail(item)
   return (
     <Card
       data-item-index={index}
@@ -106,11 +125,12 @@ export function MediaCard({
           badge={badge}
           overlay={play}
         >
-          {id
+          {detail
             ? (image) => (
                 <DetailLink
-                  kind={item.kind}
-                  id={id}
+                  kind={detail.kind}
+                  id={detail.id}
+                  view={detail.view}
                   className="browse-art-link"
                   workspaceLabel={item.title}
                   tabIndex={-1}

@@ -15,6 +15,7 @@ import {
   readJsonQuery,
 } from './common'
 import { JobStatusSchema } from './job'
+import { TrackListItemSchema } from './tracks'
 import {
   BrowseEligibilityQuerySchema,
   CatalogScopeQuerySchema,
@@ -223,6 +224,11 @@ export const MixSubscriptionItemSchema = z.object({
         title: z.string(),
         artist: z.string().nullable(),
         position: z.number().int().positive(),
+        /**
+         * The track as Tracks Browse lists it, in the library or not; absent
+         * for a catalog track without the Browse record.
+         */
+        item: TrackListItemSchema.optional(),
       }),
     )
     .optional(),

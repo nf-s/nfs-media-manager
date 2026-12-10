@@ -28,6 +28,45 @@ import CollectionPageClient from './pages/collection-page-client'
 const network = mock.method(globalThis, 'fetch', async () => {
   throw new Error('Network forbidden in collection UI tests')
 })
+const timestamp = '2026-01-01T00:00:00.000Z'
+/** The fields an Albums or Films Browse item shares. */
+const media = {
+  originalTitle: null,
+  summary: null,
+  artworkUrl: null,
+  releaseDate: null,
+  sourceLabel: null,
+  metadata: null,
+  tags: [],
+  links: [],
+  providerReferences: [],
+  playlists: [],
+  createdAt: timestamp,
+  updatedAt: timestamp,
+}
+/** A member's Films Browse item. */
+function filmItem(
+  id: string,
+  title: string,
+  runtimeMinutes: number,
+  watched: boolean,
+) {
+  return {
+    ...media,
+    id,
+    mediaType: 'film',
+    slug: id,
+    title,
+    credits: [
+      { id: 'person-1', name: 'Ada Lune', role: 'director', billingOrder: 0 },
+    ],
+    runtimeMinutes,
+    watched,
+    sourceKind: null,
+    budget: null,
+    boxOffice: null,
+  }
+}
 const collection = FilmCollectionDetailSchema.parse({
   id: 'collection',
   name: 'Synthetic collection',
@@ -57,6 +96,7 @@ const collection = FilmCollectionDetailSchema.parse({
         watched: false,
         source: null,
         dateAdded: '2026-01-01T00:00:00.000Z',
+        browseItem: filmItem('later-title', 'Z first film', 90, false),
       },
       {
         id: 'earlier-title',
@@ -68,6 +108,7 @@ const collection = FilmCollectionDetailSchema.parse({
         watched: true,
         source: null,
         dateAdded: '2026-01-01T00:00:00.000Z',
+        browseItem: filmItem('earlier-title', 'A later film', 120, true),
       },
     ],
   },
@@ -99,6 +140,25 @@ const albumCollection = AlbumCollectionDetailSchema.parse({
       title: item.title.replace('film', 'album'),
       artists: ['Fixture artist'],
       durationSec: 1500,
+      browseItem: {
+        ...media,
+        id: `${item.id}-album`,
+        mediaType: 'album',
+        slug: `${item.id}-album`,
+        title: item.title.replace('film', 'album'),
+        credits: [
+          {
+            id: 'artist-1',
+            name: 'Fixture artist',
+            role: 'artist',
+            billingOrder: 0,
+          },
+        ],
+        dateAdded: null,
+        durationSec: 1500,
+        spotifyUrl: null,
+        trackCount: 9,
+      },
     })),
   },
 })
@@ -166,27 +226,29 @@ async function render(
   try {
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
-        <ConfigContext.Provider
-          value={{
-            appUrl: 'http://localhost:3001',
-            apiBaseUrl: 'http://localhost:4001',
-          }}
-        >
-          <PathnameContext.Provider value={path}>
-            <SearchParamsContext.Provider value={params}>
-              <DetailInspectorProvider>
-                <AppNavigation />
-                {workspace ??
-                  (path === `/collections/${fixture.id}` ? (
-                    <CollectionPageClient collectionId={fixture.id} />
-                  ) : (
-                    <CollectionsWorkspace />
-                  ))}
-                <AppDetailInspector />
-              </DetailInspectorProvider>
-            </SearchParamsContext.Provider>
-          </PathnameContext.Provider>
-        </ConfigContext.Provider>
+        <AppRouterContext.Provider value={router}>
+          <ConfigContext.Provider
+            value={{
+              appUrl: 'http://localhost:3001',
+              apiBaseUrl: 'http://localhost:4001',
+            }}
+          >
+            <PathnameContext.Provider value={path}>
+              <SearchParamsContext.Provider value={params}>
+                <DetailInspectorProvider>
+                  <AppNavigation />
+                  {workspace ??
+                    (path === `/collections/${fixture.id}` ? (
+                      <CollectionPageClient collectionId={fixture.id} />
+                    ) : (
+                      <CollectionsWorkspace />
+                    ))}
+                  <AppDetailInspector />
+                </DetailInspectorProvider>
+              </SearchParamsContext.Provider>
+            </PathnameContext.Provider>
+          </ConfigContext.Provider>
+        </AppRouterContext.Provider>
       </QueryClientProvider>,
     )
   } finally {
@@ -280,7 +342,7 @@ test('a collection deep link opens its films in the Grid view with grid size in 
   assert.doesNotMatch(drawer, /aria-label="Grid size"/)
   assert.match(
     drawer,
-    /<article class="ds-card"><span class="ds-art" data-ratio="poster">/,
+    /<article class="ds-card"[^>]*><span class="ds-art" data-ratio="poster"/,
   )
   assert.doesNotMatch(drawer, /<thead>/)
 })
@@ -334,7 +396,7 @@ test('collection deep links open members in source order without renumbering gap
       { kind: 'film', id: 'later-title' },
     ],
   )
-  for (const label of ['Film', 'Released', 'Runtime', 'Watched'])
+  for (const label of ['Title', 'Released', 'Runtime', 'Watched'])
     assert.ok(drawer.includes(`title="Sort by ${label}"`))
   assert.match(
     drawer,
@@ -382,8 +444,12 @@ test('collection card views retain filtering, nested links, and bounded renderin
     )
     assert.match(drawer, /aria-label="Sort by"/)
     assert.match(drawer, /<span>Filters(?: · \d+)?<\/span>/)
-    assert.match(drawer, /Position 2/)
-    assert.match(drawer, /1h 30m · Unwatched/)
+    // Browse's card and row: the stored position before the director.
+    assert.match(
+      drawer,
+      /#2(<!-- -->)? · (<!-- -->)?<span class="inline-values"><a[^>]*>Ada Lune<\/a>/,
+    )
+    assert.match(drawer, /1h 30m(<!-- -->)? · (<!-- -->)?Unwatched/)
     assert.doesNotMatch(drawer, /Fixture film 100|Visible columns/)
     const href = /<a[^>]* href="([^"]+)"[^>]*>Fixture film 1<\/a>/.exec(
       drawer,
@@ -471,7 +537,8 @@ test('album collection details open albums and expose each saved destination', a
   )
   assert.match(inspector, /aria-label="Search collection albums"/)
   assert.match(inspector, /title="Sort by Artists"/)
-  assert.match(inspector, /25:00/)
+  // Duration is the Albums Browse cell.
+  assert.match(inspector, /<td data-align="end">25m 0s<\/td>/)
   assert.match(inspector, /Fixture artist/)
   assert.doesNotMatch(inspector, /Filter Watched|Sort by Runtime/)
   assert.match(inspector, /href="\/albums\?filters=[^"]*">Filter albums/)

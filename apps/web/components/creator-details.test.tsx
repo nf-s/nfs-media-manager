@@ -11,10 +11,12 @@ import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared
 import { ArtistDetailSchema, PersonDetailSchema } from '@repo/schemas/creators'
 import { AlbumListItemSchema, FilmListItemSchema } from '@repo/schemas/media'
 import {
+  SubscriptionItemSchema,
   SubscriptionSourceDetailSchema,
   mixBrowseFields,
   subscriptionBrowseFields,
 } from '@repo/schemas/subscriptions'
+import { TrackListItemSchema } from '@repo/schemas/tracks'
 import { ProviderSummarySchema } from '@repo/schemas/provider'
 import {
   DetailInspectorProvider,
@@ -26,6 +28,12 @@ import type { PersonDetail as PersonDetailComponent } from './person-detail'
 import { ConfigContext } from './providers'
 import { detailEntries, type DetailEntry } from '@/utils/detail-inspector'
 import { embeddedScrollClass } from '@/utils/embedded-browse'
+import { mediaGridGeometry } from '@/utils/media-grid'
+import {
+  orderedTrackBrowseFields,
+  trackColumnWidth,
+} from '@/utils/track-browse'
+import { subscriptionColumnWidth } from './subscription-browse-views'
 
 // Node cannot load the Browse CSS modules. The rendered class names are not under test.
 require.extensions['.css'] = (module) => {
@@ -1012,7 +1020,7 @@ test('channel details show saved podcast episodes and scope Browse to the exact 
 })
 
 const showId = 'lotradio.example-morning-show'
-const mixItem = {
+const mixItem = SubscriptionItemSchema.parse({
   type: 'lotradio',
   id: 'lotradio.example-morning-show-2026-04-02',
   sourceId: showId,
@@ -1028,7 +1036,7 @@ const mixItem = {
   artworkUrl: null,
   artists: ['Synthetic artist'],
   audioUrl: null,
-}
+})
 
 test('show details list stored mixes square and filter Mixes by the exact show ID', async () => {
   const { ChannelDetail } = await import('./channel-detail')
@@ -1217,4 +1225,301 @@ test('the Artist Overview only enables queries for sections it displays', (t) =>
       client.clear()
     }
   }
+})
+
+const overviewPath = `/api/v1/artists/${artist.id}`
+function overviewKey(list: string, search: string) {
+  return ['artist-overview', overviewPath, list, `page=1&${search}`]
+}
+
+function topTrack(id: string, title: string, scrobbles: number) {
+  return TrackListItemSchema.parse({
+    id,
+    mediaType: 'track',
+    title,
+    artworkUrl: null,
+    releaseDate: '2019-04-02',
+    artists: [artist.name],
+    albumName: album.title,
+    album: { id: album.id, title: album.title },
+    albumLinkStrategy: null,
+    trackTags: [],
+    albumTags: [],
+    playlists: [],
+    durationSec: 225,
+    dateAdded: null,
+    spotifyTrackId: null,
+    spotifyMatch: 'unmatched',
+    spotifyUrl: null,
+    isrc: null,
+    scrobbles,
+    lastListenedAt: null,
+  })
+}
+
+function colWidth(px: number) {
+  return `<col style="width:min(${px}px, var(--ds-col-max, ${px}px))"/>`
+}
+
+function trackWidth(key: string) {
+  const field = orderedTrackBrowseFields.find((item) => item.key === key)
+  assert.ok(field)
+  return trackColumnWidth(field)
+}
+
+function mixWidth(key: string) {
+  const field = mixBrowseFields.find((item) => item.key === key)
+  assert.ok(field)
+  return subscriptionColumnWidth(field)
+}
+
+/** The markup between a section's heading and the next section. */
+function section(html: string, title: string) {
+  const start = html.indexOf(`<h3>${title}</h3>`)
+  assert.ok(start >= 0, `Expected section ${title}`)
+  const end = html.indexOf('<section', start)
+  return html.slice(start, end < 0 ? undefined : end)
+}
+
+test('the artist Overview draws albums, top tracks and latest mixes with the Browse card and table cells', () => {
+  const html = render({
+    pathname: `/artists/${artist.id}`,
+    children: <ArtistDetail id={artist.id} />,
+    cache: [
+      [
+        ['artist', artist.id],
+        ArtistDetailSchema.parse({ ...artist, mixCount: 1 }),
+      ],
+      [
+        overviewKey('albums', 'size=6&sortBy=releaseDate&direction=desc'),
+        page(
+          AlbumListItemSchema.parse({
+            ...album,
+            releaseDate: '2020-05-01',
+            listeningScrobbles: 12,
+            tags: [{ name: 'house', kind: 'genre' }],
+          }),
+        ),
+      ],
+      [
+        overviewKey('tracks', 'size=5&sortBy=scrobbles&direction=desc'),
+        page(
+          topTrack('track-top', 'Top song', 42),
+          topTrack('track-next', 'Next song', 7),
+        ),
+      ],
+      [
+        overviewKey('mixes', 'size=5&sortBy=publishedAt&direction=desc'),
+        page(mixItem),
+      ],
+    ],
+  })
+
+  // Albums: the Albums Browse card in Browse's grid columns, with its play
+  // group, artists, year with the album's scrobbles, rating and tags.
+  const albums = section(html, 'Albums')
+  const columns = mediaGridGeometry({
+    width: 1000,
+    mediaType: 'album',
+    density: 'standard',
+  }).columns
+  assert.match(
+    albums,
+    new RegExp(
+      `<div class="ds-grid"[^>]*style="[^"]*grid-template-columns:repeat\\(${columns}, minmax\\(0, 1fr\\)\\)[^"]*"[^>]*><article class="ds-card" data-item-index="0">`,
+    ),
+  )
+  assert.match(
+    albums,
+    /<span class="ds-play" data-place="tile"><button[^>]*aria-label="Play Synthetic album/,
+  )
+  assert.match(albums, /aria-label="Add Synthetic album to queue/)
+  assert.match(albums, /aria-label="More actions for Synthetic album"/)
+  assert.match(
+    albums,
+    /<span class="ds-card-by"><span class="inline-values"><a [^>]*href="\/artists\/artist-fixture">Synthetic artist<\/a>/,
+  )
+  assert.match(
+    albums,
+    /<span class="ds-card-meta"><span>2020 · 12 scrobbles<\/span><span class="ds-empty-value">/,
+  )
+  assert.match(
+    albums,
+    /data-workspace-href="\/albums\?filters=[^"]*house[^"]*"[^>]*title="Tag: House"/,
+  )
+  assert.ok(albums.includes('>All albums</button>'))
+  assert.equal(destination(albums, 'Show in Albums').pathname, '/albums')
+
+  // Top tracks: selection, then the Tracks Browse Title, Album and Scrobbles
+  // cells and widths, in the list's scrobbles order.
+  const tracks = section(html, 'Top tracks')
+  assert.ok(
+    tracks.includes(
+      `<colgroup>${colWidth(36)}<col/>${colWidth(trackWidth('album'))}${colWidth(trackWidth('scrobbles'))}</colgroup>`,
+    ),
+  )
+  assert.match(
+    tracks,
+    new RegExp(
+      `aria-label="Resize Title"[^>]*aria-valuenow="${trackWidth('title')}"`,
+    ),
+  )
+  assert.match(tracks, /aria-label="Select visible rows"/)
+  assert.match(
+    tracks,
+    /<th scope="col" data-sticky="edge" style="--ds-sticky-left:36px">Title<.*<th scope="col">Album<.*<th scope="col" data-align="end">Scrobbles</,
+  )
+  assert.match(
+    tracks,
+    /aria-label="Select row 1, Top song"\/><\/td><td data-sticky="edge" style="--ds-sticky-left:36px"><span class="ds-cell-id"><a [^>]*class="bi-thumb-link" aria-label="Open details for Top song"[^>]*>.*?<\/a><a class="ds-cell-title" title="Top song" href="\/tracks\/track-top">Top song<\/a><button[^>]*aria-label="Match Top song to Spotify"[^>]*>.*?<\/button><span class="ds-play" data-place="row"><button[^>]*aria-label="Play Top song/,
+  )
+  assert.match(tracks, /aria-label="More actions for Top song"/)
+  assert.match(
+    tracks,
+    /<td><a title="Open Synthetic album" href="\/albums\/album-fixture">Synthetic album<\/a><\/td><td data-align="end">42<\/td>/,
+  )
+  assert.ok(tracks.indexOf('Play Top song') < tracks.indexOf('Play Next song'))
+  assert.equal(destination(tracks, 'Show in Tracks').pathname, '/tracks')
+
+  // Latest mixes: the Mixes Browse Title, Show and Broadcast cells and
+  // widths, with the play group (More alone without a recording).
+  const mixes = section(html, 'Latest mixes')
+  assert.ok(
+    mixes.includes(
+      `<colgroup><col/>${colWidth(mixWidth('source'))}${colWidth(mixWidth('publishedAt'))}</colgroup>`,
+    ),
+  )
+  assert.match(
+    mixes,
+    new RegExp(
+      `aria-label="Resize Title"[^>]*aria-valuenow="${mixWidth('title')}"`,
+    ),
+  )
+  assert.match(mixes, />Title<.*>Show<.*>Broadcast</)
+  assert.match(
+    mixes,
+    /<span class="ds-cell-id"><a [^>]*class="bi-thumb-link" aria-label="Open details for Example Morning Show 2026-04-02"[^>]*href="\/mixes\/lotradio\.example-morning-show-2026-04-02">.*?<\/a><a class="ds-cell-title"[^>]*>Example Morning Show 2026-04-02<\/a><span class="ds-play" data-place="row"><button[^>]*aria-label="More actions for Example Morning Show 2026-04-02"/,
+  )
+  assert.match(
+    mixes,
+    /<td title="Example Morning Show"><a href="\/mixes\/shows\/lotradio\.example-morning-show">Example Morning Show<\/a><\/td><td title="2026-04-02">2026-04-02<\/td>/,
+  )
+  assert.ok(mixes.includes('>All mixes</button>'))
+})
+
+function mixesTab(view: string) {
+  return render({
+    pathname: `/artists/${artist.id}`,
+    search: `tab=mixes&view=${view}`,
+    children: <ArtistDetail id={artist.id} />,
+    cache: [
+      [
+        ['artist', artist.id],
+        ArtistDetailSchema.parse({ ...artist, mixCount: 1 }),
+      ],
+      [
+        [
+          'artist',
+          artist.id,
+          'mixes',
+          'size=50&sortBy=publishedAt&direction=desc',
+          1,
+        ],
+        page(mixItem),
+      ],
+    ],
+  })
+}
+
+test('the artist Mixes table has the Mixes Browse columns, widths and cells, sorted by the server', () => {
+  const html = mixesTab('table')
+  const table = html.slice(
+    html.indexOf('<table class="ds-table" aria-label="mixes"'),
+  )
+  const headings = [
+    ...table.matchAll(
+      /<th scope="col"[^>]*>(?:<div class="secondary-table-heading"><button[^>]*>)?([^<]+)/g,
+    ),
+  ].map((match) => match[1])
+  // Mixes Browse's default columns, Tags hidden; Mix is now Title.
+  assert.deepEqual(headings, [
+    'Title',
+    'Show',
+    'Station',
+    'Artist',
+    'Broadcast',
+    'Duration',
+    'Listened',
+  ])
+  assert.ok(
+    table.includes(
+      `<colgroup>${[
+        'title',
+        'source',
+        'type',
+        'artist',
+        'publishedAt',
+        'durationSec',
+      ]
+        .map((key) => colWidth(mixWidth(key)))
+        .join('')}<col/></colgroup>`,
+    ),
+  )
+  // The server's sorts keep their buttons; Station and Artist are headings.
+  const sorts = [...table.matchAll(/title="Sort by ([^"]+)"/g)].map(
+    (match) => match[1],
+  )
+  assert.deepEqual(sorts, [
+    'Title',
+    'Show',
+    'Broadcast',
+    'Duration',
+    'Listened',
+  ])
+  assert.match(
+    table,
+    /aria-sort="descending"><div class="secondary-table-heading"><button[^>]*>Broadcast/,
+  )
+  assert.match(
+    table,
+    /<td data-sticky="edge" style="--ds-sticky-left:0px" title="Example Morning Show 2026-04-02"><span class="ds-cell-id"><a [^>]*class="bi-thumb-link"[^>]*>.*?<\/a><a class="ds-cell-title"[^>]*href="\/mixes\/lotradio\.example-morning-show-2026-04-02">Example Morning Show 2026-04-02<\/a><span class="ds-play" data-place="row"><button[^>]*aria-label="More actions for Example Morning Show 2026-04-02"/,
+  )
+  assert.match(
+    table,
+    /<td title="Example Morning Show"><a href="\/mixes\/shows\/lotradio\.example-morning-show">Example Morning Show<\/a><\/td><td title="The Lot Radio"><span class="ds-pills" role="group" aria-label="Station"><button data-workspace-href="\/mixes\?filters=[^"]*"[^>]*title="Filter Station: The Lot Radio"/,
+  )
+  assert.match(
+    table,
+    /<td title="Synthetic artist"><span class="ds-pills" role="group" aria-label="Artist">/,
+  )
+  assert.match(
+    table,
+    /<td title="2026-04-02">2026-04-02<\/td><td data-align="end" title="1:00:00">1:00:00<\/td><td title="–">–<\/td><\/tr>/,
+  )
+  assert.match(
+    html,
+    /<span class="ds-toolbar-count" role="status">1 result<\/span>/,
+  )
+  assert.match(html, /aria-label="Search mixes"/)
+})
+
+test('the artist Mixes grid and list draw the Mixes Browse card and list row', () => {
+  const grid = mixesTab('grid')
+  assert.match(
+    grid,
+    /<article class="ds-card" data-item-index="0"><span class="ds-art"><a [^>]*class="bi-art-link" aria-label="Open details for Example Morning Show 2026-04-02"[^>]*>.*?<\/a><span class="ds-play" data-place="tile"><button[^>]*aria-label="More actions for Example Morning Show 2026-04-02"/,
+  )
+  assert.match(
+    grid,
+    /<span class="ds-card-by"><a href="\/mixes\/shows\/lotradio\.example-morning-show">Example Morning Show<\/a><\/span><span class="ds-card-meta"><span>2026-04-02<\/span><span>The Lot Radio<\/span><\/span><span class="ds-pills" role="group" aria-label="Tags"><button data-workspace-href="\/mixes\?filters=[^"]*house/,
+  )
+  const list = mixesTab('list')
+  assert.match(
+    list,
+    /<div class="ds-row" data-item-index="0"><a [^>]*class="bi-thumb-link"[^>]*>.*?<\/a><div class="ds-row-main"><a class="ds-row-title"[^>]*>Example Morning Show 2026-04-02<\/a><span class="ds-row-by"><a href="\/mixes\/shows\/lotradio\.example-morning-show">Example Morning Show<\/a><\/span><\/div><span><span class="ds-play" data-place="row"><button[^>]*aria-label="More actions for Example Morning Show 2026-04-02"/,
+  )
+  assert.match(
+    list,
+    /<div class="ds-row-meta"><span class="ds-w-date">2026-04-02<\/span><span class="ds-w-num">1:00:00<\/span><\/div>/,
+  )
 })

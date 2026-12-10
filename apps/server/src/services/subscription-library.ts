@@ -62,6 +62,7 @@ import { inheritedMixTags, mixPageMetadata } from './mix-library-metadata'
 import { storedMixEpisodeMetadata } from './stored-mix-episode-metadata'
 import { matchingTagNames } from './music-tags'
 import { normalizedTagSql, normalizeTagName } from './tag-state'
+import { loadTracks } from './tracks'
 
 // Every query reads stored rows only and makes no provider requests. In SQL,
 // `i` is a subscription_item and `s` its subscription_source. A row belongs
@@ -867,8 +868,12 @@ const MixTrackRowsSchema = z.array(
   }),
 )
 
+/**
+ * A mix's catalog tracks in position order, each with its Tracks Browse item
+ * (in the library or not) for the tracklist's Browse rows.
+ */
 async function mixTracklist(id: string) {
-  return MixTrackRowsSchema.parse(
+  const rows = MixTrackRowsSchema.parse(
     (
       await db.execute(sql`
     select distinct on (o.position) t.id, t.title,
@@ -883,6 +888,16 @@ async function mixTracklist(id: string) {
   `)
     ).rows,
   )
+  const items = new Map(
+    (await loadTracks([...new Set(rows.map((row) => row.id))])).map((item) => [
+      item.id,
+      item,
+    ]),
+  )
+  return rows.map((row) => {
+    const item = items.get(row.id)
+    return item ? { ...row, item } : row
+  })
 }
 
 /**

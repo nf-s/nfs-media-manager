@@ -7,6 +7,7 @@ import {
   CollectionQuerySchema,
   CollectionSummarySchema,
 } from './collections'
+import { FilmListItemSchema } from './media'
 
 export const FilmCollectionSummarySchema = CollectionSummarySchema.extend({
   filmCount: z.number().int().nonnegative(),
@@ -74,6 +75,8 @@ export type FilmCollectionQuery = z.infer<typeof FilmCollectionQuerySchema>
 export const FilmCollectionItemSchema = CollectionItemSchema.extend({
   runtimeMinutes: z.number().int().nonnegative().nullable(),
   watched: z.boolean(),
+  /** The member as Films Browse shows it; null when it cannot be read. */
+  browseItem: FilmListItemSchema.nullable(),
 })
 export type FilmCollectionItem = z.infer<typeof FilmCollectionItemSchema>
 

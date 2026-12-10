@@ -3,16 +3,30 @@
 import { ResultFeedbackScope } from './result-feedback'
 import { ReadButton } from '@/components/read-button'
 import { DetailLink } from './detail-link'
-import { useDeferredValue, useLayoutEffect, useRef } from 'react'
+import {
+  Fragment,
+  useDeferredValue,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+} from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Library } from 'lucide-react'
-import type { BrowseFilter } from '@repo/schemas/browse'
+import {
+  albumBrowseFields,
+  filmBrowseFields,
+  filmIdentificationStatus,
+  getBrowseValues,
+  type BrowseField,
+  type BrowseFilter,
+} from '@repo/schemas/browse'
 import {
   AlbumCollectionDetailSchema,
   AlbumCollectionQuerySchema,
   AlbumCollectionRosterPageSchema,
   AlbumCollectionScanJobSchema,
   AlbumCollectionScanProvidersSchema,
+  AlbumCollectionSortSchema,
   type AlbumCollectionDetail,
   type AlbumCollectionItem,
   type AlbumCollectionSort,
@@ -20,6 +34,7 @@ import {
 import {
   FilmCollectionDetailSchema,
   FilmCollectionQuerySchema,
+  FilmCollectionSortSchema,
   type FilmCollectionDetail,
   type FilmCollectionItem,
   type FilmCollectionSort,
@@ -31,11 +46,13 @@ import {
 } from '@repo/ui/components/ds/detail-header'
 import { Section } from '@repo/ui/components/ds/facts'
 import { Notice } from '@repo/ui/components/ds/feedback'
+import { RowValue } from '@repo/ui/components/ds/list-row'
+import { EmptyValue, Pill } from '@repo/ui/components/ds/pill'
+import { BrowseActions } from '@repo/ui/components/ds/play'
 import { Button } from '@repo/ui/components/ui/button'
 import { Input } from '@repo/ui/components/ui/input'
 import { TabsContent } from '@repo/ui/components/ui/tabs'
 import {
-  EMPTY_VALUE,
   formatCount,
   formatDate,
   formatItemCount,
@@ -82,7 +99,7 @@ import { useConfig } from './providers'
 import { CreatorDetailState } from './creator-detail-state'
 import { DetailMore } from './detail-more'
 import { BrowseFilterMenu } from './browse-filter-menu'
-import { libraryAddMenuItem } from './item-more'
+import { libraryAddMenuItem, libraryItemMore } from './item-more'
 import { DetailArt, DetailTabs, useDetailTab } from './detail-frame'
 import { ProviderSources } from './provider-sources'
 import BrowseToolbar, {
@@ -92,7 +109,6 @@ import BrowseToolbar, {
 import { useDetailView } from './detail-inspector-context'
 import { useCatalogLibraryAddition, CatalogDiscoveries } from './catalog-detail'
 import { LibraryScopePills } from './library-scope-controls'
-import { MediaThumb } from './media-artwork'
 import { CollectionSeriesMatch } from './collection-series-match'
 import {
   CollectionSeriesSections,
@@ -105,15 +121,31 @@ import {
   useNestedMediaView,
 } from './nested-media-view'
 import {
-  SecondaryCell,
   SecondaryColumnFilter,
   SecondaryTableHead,
   SecondaryTableScroll,
   SecondaryVirtualRows,
   useTableColumns,
+  type TableColumn,
 } from './secondary-table'
 import { ServiceAnchor } from './service-icon-links'
-import { BrowseFilterPill } from './browse-controls'
+import { BrowseFilterPill, BrowseTagBadges } from './browse-controls'
+import { MediaCard, MediaListRow, MediaTableTitle } from './media-browse-views'
+import { MediaListHead } from './library-playlist-detail'
+import {
+  MediaBrowseValue,
+  MediaCreatorLinks,
+  MediaHeadlineRating,
+  defaultAlbumColumns,
+  defaultFilmColumns,
+  isMissingBrowseValue,
+  mediaColumnLabel,
+  mediaColumnWidth,
+  mediaCreatorCredits,
+} from './media-browse-cells'
+import { AlbumInlinePlayButton, TilePlayControls } from './play-controls'
+import { usePlayback } from './playback-provider'
+import { useDetailListFiltering } from './track-browse-items'
 import {
   RowSelectAll,
   RowSelectRow,
@@ -136,39 +168,82 @@ type CollectionView = {
   spotifyLink?: 'missing'
 }
 
-type CollectionColumn = {
-  key: CollectionSort
-  label: string
-  width: number
-  defaultVisible?: boolean
-  required?: boolean
+/**
+ * A column of the members table: the collection's own value (position,
+ * source number), or the Albums or Films Browse field it shows. `sort` is
+ * the collection's sort for the column, when it has one.
+ */
+type CollectionColumn = TableColumn & {
+  field?: BrowseField
+  sort?: CollectionSort
   align?: 'end'
-  fill?: boolean
 }
 
-/** Room for the artwork thumbnail. */
-const ARTWORK_WIDTH = 48
+/**
+ * Albums and Films Browse's default columns (BROWSE-03d) after the stored or
+ * series position, with the collection's own Duration and Source before the
+ * trailing tags, which take the spare width.
+ */
+function collectionColumns(
+  mediaType: MediaScope,
+  roster: boolean,
+): CollectionColumn[] {
+  const album = mediaType === 'album'
+  const fields = album ? albumBrowseFields : filmBrowseFields
+  const sorts = album ? AlbumCollectionSortSchema : FilmCollectionSortSchema
+  const keys = (album ? defaultAlbumColumns : defaultFilmColumns).flatMap(
+    (key) =>
+      key === 'dateAdded' && album
+        ? [key, 'durationSec']
+        : key === 'genre'
+          ? ['source', key]
+          : [key],
+  )
+  const browse = keys.flatMap((key): CollectionColumn[] => {
+    const field = fields.find((item) => item.key === key)
+    if (!field) return []
+    const sort = sorts.safeParse(key === 'artist' ? 'artists' : key)
+    return [
+      {
+        key,
+        field,
+        label: mediaColumnLabel(field),
+        width: mediaColumnWidth(field),
+        required: key === 'title',
+        fill: key === 'genre',
+        defaultVisible: key !== 'source',
+        sort: sort.success ? sort.data : undefined,
+        align: field.type === 'text' ? undefined : 'end',
+      },
+    ]
+  })
+  return [
+    {
+      key: 'position',
+      label: roster ? 'Series position' : 'Stored position',
+      width: roster ? 80 : 60,
+      resizable: false,
+      sort: 'position',
+      align: 'end',
+    },
+    ...(roster
+      ? [
+          {
+            key: 'sourceNumber',
+            label: 'Source number',
+            width: 100,
+            resizable: false,
+            sort: 'sourceNumber',
+            align: 'end',
+          } satisfies CollectionColumn,
+        ]
+      : []),
+    ...browse,
+  ]
+}
 
-const sharedColumns: CollectionColumn[] = [
-  { key: 'source', label: 'Source', width: 140, defaultVisible: false },
-  { key: 'dateAdded', label: 'Added', width: 100, defaultVisible: false },
-]
-const filmColumns: CollectionColumn[] = [
-  { key: 'position', label: 'Stored position', width: 60, align: 'end' },
-  { key: 'title', label: 'Film', width: 210, required: true, fill: true },
-  { key: 'releaseDate', label: 'Released', width: 100 },
-  { key: 'runtimeMinutes', label: 'Runtime', width: 80, align: 'end' },
-  { key: 'watched', label: 'Watched', width: 100 },
-  ...sharedColumns,
-]
-const albumColumns: CollectionColumn[] = [
-  { key: 'position', label: 'Stored position', width: 60, align: 'end' },
-  { key: 'title', label: 'Album', width: 180, required: true, fill: true },
-  { key: 'artists', label: 'Artists', width: 140 },
-  { key: 'releaseDate', label: 'Released', width: 100 },
-  { key: 'durationSec', label: 'Duration', width: 80, align: 'end' },
-  ...sharedColumns,
-]
+/** The Album match column of a series roster: one row control. */
+const ALBUM_MATCH_WIDTH = 140
 
 type CollectionTab = 'overview' | 'series' | 'sources'
 const collectionTabs: readonly [CollectionTab, ...CollectionTab[]] = [
@@ -194,7 +269,73 @@ function DateValue({
   partial?: string
 }) {
   if (partial) return <time dateTime={partial}>{partial}</time>
-  return value ? <time dateTime={value}>{formatDate(value)}</time> : EMPTY_VALUE
+  return value ? (
+    <time dateTime={value}>{formatDate(value)}</time>
+  ) : (
+    <EmptyValue />
+  )
+}
+
+type CollectionRow = AlbumCollectionItem | FilmCollectionItem
+
+function seriesMemberOf(row: CollectionRow) {
+  return 'seriesMember' in row ? row.seriesMember : undefined
+}
+
+/**
+ * A member's own value for a column, for a member without a Browse item or
+ * a Browse value: a series member without a saved album, or a partial date.
+ */
+function ownValue(row: CollectionRow, key: string): ReactNode {
+  switch (key) {
+    case 'artist':
+      return 'artists' in row && row.artists.length ? (
+        row.artists.join(', ')
+      ) : (
+        <EmptyValue />
+      )
+    case 'releaseDate':
+      return (
+        <DateValue
+          value={row.releaseDate}
+          partial={
+            'partialReleaseDate' in row ? row.partialReleaseDate : undefined
+          }
+        />
+      )
+    case 'dateAdded':
+      return <DateValue value={row.dateAdded} />
+    case 'durationSec':
+      return 'durationSec' in row && row.durationSec !== null ? (
+        albumDuration(row.durationSec)
+      ) : (
+        <EmptyValue />
+      )
+    case 'runtimeMinutes':
+      return 'runtimeMinutes' in row && row.runtimeMinutes !== null ? (
+        formatRuntime(row.runtimeMinutes)
+      ) : (
+        <EmptyValue />
+      )
+    case 'watched':
+      return 'watched' in row ? row.watched ? 'Yes' : 'No' : <EmptyValue />
+    case 'source':
+      return row.source ?? <EmptyValue />
+    default:
+      return <EmptyValue />
+  }
+}
+
+/** Parts of a byline or meta value, between middle dots. */
+function dotted(parts: ReactNode[]) {
+  return parts
+    .filter((part) => part !== null && part !== undefined && part !== '')
+    .map((part, index) => (
+      <Fragment key={index}>
+        {index ? ' · ' : null}
+        {part}
+      </Fragment>
+    ))
 }
 
 function collectionCount(collection: CollectionDetail) {
@@ -217,19 +358,20 @@ function albumDuration(durationSec: number | null) {
   return formatTrackLength(durationSec === null ? null : durationSec * 1000)
 }
 
+/** The detail a member's title and artwork open. */
 function memberDestination(
-  row: AlbumCollectionItem | FilmCollectionItem,
+  row: CollectionRow,
   kind: MediaScope,
   seriesId?: string,
 ) {
-  const member = 'seriesMember' in row ? row.seriesMember : undefined
-  return member && seriesId
-    ? seriesAlbumMemberDestination(
-        seriesId,
-        member,
-        seriesRosterPage(row.position),
-      )
-    : { kind, id: row.id, detailView: undefined }
+  const member = seriesMemberOf(row)
+  if (!member || !seriesId) return { kind, id: row.id }
+  const { detailView, ...target } = seriesAlbumMemberDestination(
+    seriesId,
+    member,
+    seriesRosterPage(row.position),
+  )
+  return { ...target, view: detailView }
 }
 
 type CollectionEntriesProps = {
@@ -287,7 +429,12 @@ function CollectionContent({
   const { apiBaseUrl } = useConfig()
   const client = useQueryClient()
   const detail = useDetailView()
+  const playback = usePlayback()
   const album = mediaType === 'album'
+  const filtering = useDetailListFiltering(
+    album ? '/albums' : '/films',
+    addFilter,
+  )
   const requestedScope = readLibraryScope(detail.params)
   const path = `/api/v1/${album ? 'album-collections' : 'collections'}/${encodeURIComponent(id)}`
   const schema = album
@@ -443,20 +590,7 @@ function CollectionContent({
   const catalogParams = libraryScopeQuery(libraryScope)
   const filterParams = filtersFor(catalogParams)
   const roster = missingSpotify ? undefined : albumSeries
-  const dataColumns: CollectionColumn[] = roster
-    ? [
-        { key: 'position', label: 'Series position', width: 80, align: 'end' },
-        {
-          key: 'sourceNumber',
-          label: 'Source number',
-          width: 100,
-          align: 'end',
-        },
-        ...albumColumns.filter((c) => c.key !== 'position'),
-      ]
-    : album
-      ? albumColumns
-      : filmColumns
+  const columns = collectionColumns(mediaType, roster !== undefined)
   // The cold identity read may fill the local cache before it finishes identifying
   // the collection. Do not show that page until we know it is the right reader.
   const rowsReady = !album || roster !== undefined || record !== undefined
@@ -504,23 +638,39 @@ function CollectionContent({
     if (albumSeries) params.set('libraryScope', scope.scope)
     detail.replace(params)
   }
-  const columns = [
-    { key: 'artwork', label: 'Artwork', defaultVisible: Boolean(roster) },
-    ...dataColumns,
-  ]
   const table = useTableColumns(`${mediaType}-collection-items`, columns)
-  const shownColumns = dataColumns.filter((column) => table.visible(column.key))
+  const shownColumns = columns.filter((column) => table.visible(column.key))
   const layout = table.layout([
     ...(missingSpotify ? [rowSelectionWidth] : []),
-    ...(table.visible('artwork') ? [ARTWORK_WIDTH] : []),
     ...shownColumns.map((column) => column.key),
-    ...(roster ? [140] : []),
+    ...(roster ? [ALBUM_MATCH_WIDTH] : []),
   ])
+  // The selection, position and source number pin at the start and the
+  // title beside them, as Browse pins its selection and title.
+  const pinned = new Map<string, number>()
+  let pinnedWidth = missingSpotify ? rowSelectionWidth : 0
+  for (const column of shownColumns) {
+    if (!['position', 'sourceNumber', 'title'].includes(column.key)) break
+    pinned.set(column.key, pinnedWidth)
+    pinnedWidth += column.width ?? 0
+  }
+  const sortOptions = columns.flatMap(({ sort, label }) =>
+    sort ? [{ key: sort, label }] : [],
+  )
+  // The coordinating chat decided the Spotify lookup's Grid keeps its old
+  // nested cards with a title checkbox, because Browse cards have no
+  // selection control.
+  const selectionCards = missingSpotify && presentation === 'grid'
   const query = useVirtualTable({
     queryKey: memberPageKey(catalogParams, roster?.id),
-    rowHeight: 36,
     pageSize: roster ? 50 : undefined,
-    presentation: { view: presentation, mediaType, density },
+    presentation: {
+      view: presentation,
+      mediaType,
+      density,
+      tagsLine: selectionCards ? 'always' : 'above-compact',
+      listHead: true,
+    },
     fitDetail: !missingSpotify,
     enabled: !showSources && !showSeries && rowsReady,
     network: detailNetwork,
@@ -656,6 +806,289 @@ function CollectionContent({
         ? `No matching ${members}.`
         : `No ${members} in this collection.`
       : undefined
+  const grid = presentation === 'grid'
+  const compactCards = density === 'compact'
+
+  function memberIdentity(row: CollectionRow) {
+    return {
+      kind: mediaType,
+      title: row.title,
+      artworkUrl: row.artworkUrl,
+      detail: memberDestination(row, mediaType, roster?.id),
+    }
+  }
+
+  /** The Browse play group: Play, Add to queue and More for an album; More alone for a film. */
+  function playGroup(row: CollectionRow, place: 'tile' | 'row') {
+    const item = row.browseItem
+    if (!item) return null
+    if (item.mediaType === 'film') {
+      const more = libraryItemMore('films', item)
+      return more ? <BrowseActions place={place}>{more}</BrowseActions> : null
+    }
+    const Controls = place === 'tile' ? TilePlayControls : AlbumInlinePlayButton
+    return <Controls album={item} more={libraryItemMore('albums', item)} />
+  }
+
+  function playing({ browseItem: item }: CollectionRow) {
+    return (
+      item?.mediaType === 'album' &&
+      playback.current?.albumId === item.id &&
+      playback.snapshot !== null &&
+      !playback.snapshot.paused
+    )
+  }
+
+  function needsId({ browseItem: item }: CollectionRow) {
+    return (
+      item?.mediaType === 'film' &&
+      filmIdentificationStatus(item.providerReferences) === 'Needs ID'
+    )
+  }
+
+  function tags({ browseItem: item }: CollectionRow, max: number) {
+    return item ? (
+      <BrowseTagBadges
+        tags={item.tags.map((tag) => tag.name)}
+        artistTags={item.mediaType === 'album' ? item.artistTags : undefined}
+        onFilter={filtering.onFilter}
+        filterHref={filtering.filterHref}
+        max={max}
+      />
+    ) : undefined
+  }
+
+  /** The Browse creators, or the member's own artist without a Browse item. */
+  function creators(row: CollectionRow) {
+    const item = row.browseItem
+    if (item && mediaCreatorCredits(item).length)
+      return <MediaCreatorLinks item={item} filterHref={filtering.filterHref} />
+    return ('artists' in row && row.artists.join(', ')) || null
+  }
+
+  /** The series number and position before the creator, as `#n` in a playlist. */
+  function positionParts(row: CollectionRow) {
+    const member = seriesMemberOf(row)
+    return [
+      member?.number ? `No. ${member.number}` : null,
+      `#${formatCount(row.position)}`,
+    ]
+  }
+
+  function year(row: CollectionRow) {
+    return (
+      row.releaseDate?.slice(0, 4) ??
+      ('partialReleaseDate' in row
+        ? row.partialReleaseDate?.slice(0, 4)
+        : undefined)
+    )
+  }
+
+  /** The duration or runtime and watched state the collection list shows. */
+  function lengthParts(row: CollectionRow, runtime: boolean) {
+    if ('durationSec' in row)
+      return [row.durationSec === null ? null : albumDuration(row.durationSec)]
+    return [
+      runtime && row.runtimeMinutes !== null
+        ? formatRuntime(row.runtimeMinutes)
+        : null,
+      row.watched ? 'Watched' : 'Unwatched',
+    ]
+  }
+
+  function seriesMatch(row: CollectionRow) {
+    const member = seriesMemberOf(row)
+    return roster && member ? (
+      <CollectionSeriesMatch seriesId={roster.id} member={member} />
+    ) : null
+  }
+
+  /**
+   * A Browse value, or the member's own where Browse has none or the member
+   * is pinned to a partial release date.
+   */
+  function cellValue(row: CollectionRow, field: BrowseField) {
+    const item = row.browseItem
+    const partialDate =
+      field.key === 'releaseDate' &&
+      'partialReleaseDate' in row &&
+      Boolean(row.partialReleaseDate)
+    return item &&
+      !partialDate &&
+      !isMissingBrowseValue(getBrowseValues(item)[field.key]) ? (
+      <MediaBrowseValue
+        item={item}
+        field={field}
+        onFilter={filtering.onFilter}
+        filterHref={filtering.filterHref}
+      />
+    ) : (
+      ownValue(row, field.key)
+    )
+  }
+
+  /** The list's trailing values, as Albums and Films Browse lists show them. */
+  function listMeta(row: CollectionRow) {
+    const fields = album ? albumBrowseFields : filmBrowseFields
+    const number = fields.find(
+      (field) => field.key === (album ? 'scrobbles' : 'runtimeMinutes'),
+    )
+    const added = fields.find((field) => field.key === 'dateAdded')
+    const item = row.browseItem
+    return (
+      <>
+        <RowValue kind="rating">
+          {item && <MediaHeadlineRating item={item} />}
+        </RowValue>
+        <RowValue kind="num">{number && cellValue(row, number)}</RowValue>
+        <RowValue kind="date">
+          {added && (
+            <span title={item?.dateAddedSource ?? undefined}>
+              {cellValue(row, added)}
+            </span>
+          )}
+        </RowValue>
+      </>
+    )
+  }
+
+  /** The member as a nested card with a selection checkbox in its title. */
+  function selectionCard(row: CollectionRow) {
+    const member = seriesMemberOf(row)
+    const destination = memberDestination(row, mediaType, roster?.id)
+    return (
+      <NestedMediaCard
+        view="grid"
+        kind={destination.kind}
+        id={destination.id}
+        detailView={'view' in destination ? destination.view : undefined}
+        title={row.title}
+        artworkUrl={row.artworkUrl}
+        titleAction={
+          <RowSelectRow selection={selection} id={row.id} title={row.title} />
+        }
+        subtitle={(member
+          ? [
+              member.number && `No. ${member.number}`,
+              `Series position ${formatCount(row.position)}`,
+              member.artist,
+              row.releaseDate?.slice(0, 4),
+            ]
+          : [
+              'artists' in row ? row.artists.join(', ') : undefined,
+              `Position ${formatCount(row.position)}`,
+              row.releaseDate?.slice(0, 4),
+            ]
+        )
+          .filter(Boolean)
+          .join(' · ')}
+        metadata={
+          seriesMatch(row) ??
+          ('artists' in row
+            ? row.durationSec === null
+              ? undefined
+              : albumDuration(row.durationSec)
+            : [
+                row.runtimeMinutes === null
+                  ? undefined
+                  : formatRuntime(row.runtimeMinutes),
+                row.watched ? 'Watched' : 'Unwatched',
+              ]
+                .filter(Boolean)
+                .join(' · '))
+        }
+      />
+    )
+  }
+
+  /** The member as the Albums or Films Browse card or list row. */
+  function renderItem(row: CollectionRow, index: number) {
+    const item = row.browseItem
+    if (selectionCards) return selectionCard(row)
+    if (grid) {
+      const meta = dotted([
+        year(row),
+        ...(roster ? [] : lengthParts(row, true)),
+      ])
+      return (
+        <MediaCard
+          item={memberIdentity(row)}
+          index={index}
+          playing={playing(row)}
+          badge={needsId(row) ? 'Needs ID' : undefined}
+          play={playGroup(row, 'tile')}
+          by={dotted([...positionParts(row), creators(row) ?? <EmptyValue />])}
+          meta={
+            <>
+              <span>{meta.length ? meta : <EmptyValue />}</span>
+              {seriesMatch(row) ??
+                (!compactCards && item && <MediaHeadlineRating item={item} />)}
+            </>
+          }
+          tags={
+            compactCards
+              ? undefined
+              : tags(row, item?.mediaType === 'film' ? 1 : 2)
+          }
+        />
+      )
+    }
+    const compactRow = query.compactList === true
+    return (
+      <MediaListRow
+        item={memberIdentity(row)}
+        index={index}
+        playing={playing(row)}
+        by={
+          <>
+            {dotted([
+              ...positionParts(row),
+              creators(row),
+              year(row),
+              ...lengthParts(row, compactRow),
+            ])}
+            {needsId(row) && (
+              <>
+                {' '}
+                <Pill tone="attention">Needs ID</Pill>
+              </>
+            )}
+          </>
+        }
+        play={playGroup(row, 'row')}
+        // A roster's album match takes the tags column on wide rows; compact
+        // rows hide tags, so there it stays the trailing action.
+        tags={roster ? !compactRow && seriesMatch(row) : tags(row, 3)}
+        meta={listMeta(row)}
+        action={
+          missingSpotify ? (
+            <RowSelectRow selection={selection} id={row.id} title={row.title} />
+          ) : compactRow ? (
+            (seriesMatch(row) ?? undefined)
+          ) : undefined
+        }
+      />
+    )
+  }
+
+  /** One table cell: the member's position or number, or its Browse cell. */
+  function renderCell(row: CollectionRow, column: CollectionColumn) {
+    if (column.key === 'position') return formatCount(row.position)
+    if (column.key === 'sourceNumber')
+      return seriesMemberOf(row)?.number ?? <EmptyValue />
+    const { field } = column
+    if (!field) return <EmptyValue />
+    return field.key === 'title' ? (
+      <MediaTableTitle
+        item={memberIdentity(row)}
+        notes={needsId(row) && <Pill tone="attention">Needs ID</Pill>}
+        play={playGroup(row, 'row')}
+      />
+    ) : (
+      cellValue(row, field)
+    )
+  }
+
   const collectionItems = (
     <ResultFeedbackScope
       identity={JSON.stringify([
@@ -708,7 +1141,7 @@ function CollectionContent({
         sort={{
           key: sortBy,
           direction,
-          options: dataColumns,
+          options: sortOptions,
           onChange: (sortBy) => changeView({ sortBy, direction: 'asc' }),
           onDirectionChange: (direction) => changeView({ direction }),
         }}
@@ -830,39 +1263,44 @@ function CollectionContent({
               <TableHeader>
                 <TableRow>
                   {missingSpotify && (
-                    <TableHead>
+                    <TableHead sticky={0}>
                       <RowSelectAll
                         selection={selection}
                         label="Select loaded albums"
                       />
                     </TableHead>
                   )}
-                  {table.visible('artwork') && (
-                    <TableHead>
-                      <span className="sr-only">Artwork</span>
-                    </TableHead>
+                  {shownColumns.map((column) =>
+                    column.sort ? (
+                      <SecondaryTableHead
+                        key={column.key}
+                        sortKey={column.sort}
+                        label={column.label}
+                        sortBy={sortBy}
+                        direction={direction}
+                        onSort={onSort}
+                        filter={
+                          column.key === 'watched' ? (
+                            <SecondaryColumnFilter {...watchedFilter} />
+                          ) : undefined
+                        }
+                        align={column.align}
+                        sticky={pinned.get(column.key)}
+                        stickyEdge={column.key === 'title'}
+                        resizer={table.resizer(column.key)}
+                      />
+                    ) : (
+                      <TableHead
+                        key={column.key}
+                        align={column.align}
+                        sticky={pinned.get(column.key)}
+                        stickyEdge={column.key === 'title'}
+                        resizer={table.resizer(column.key)}
+                      >
+                        {column.label}
+                      </TableHead>
+                    ),
                   )}
-                  {shownColumns.map((column) => (
-                    <SecondaryTableHead
-                      key={column.key}
-                      sortKey={column.key}
-                      label={
-                        roster && column.key === 'position'
-                          ? 'Series position'
-                          : column.label
-                      }
-                      sortBy={sortBy}
-                      direction={direction}
-                      onSort={onSort}
-                      filter={
-                        column.key === 'watched' ? (
-                          <SecondaryColumnFilter {...watchedFilter} />
-                        ) : undefined
-                      }
-                      align={column.align}
-                      resizer={table.resizer(column.key)}
-                    />
-                  ))}
                   {roster && <TableHead>Album match</TableHead>}
                 </TableRow>
               </TableHeader>
@@ -881,116 +1319,42 @@ function CollectionContent({
                   colSpan={
                     table.count + Number(missingSpotify) + Number(!!roster)
                   }
-                  renderRow={(row, index) => {
-                    const destination = memberDestination(
-                      row,
-                      mediaType,
-                      roster?.id,
-                    )
-                    const member =
-                      'seriesMember' in row ? row.seriesMember : undefined
-                    return (
-                      <TableRow
-                        key={row.id}
-                        aria-rowindex={index + 2}
-                        style={{ height: query.rowHeight }}
-                      >
-                        {missingSpotify && (
-                          <TableCell>
-                            <RowSelectRow
-                              selection={selection}
-                              id={row.id}
-                              title={row.title}
-                            />
-                          </TableCell>
-                        )}
-                        {table.visible('artwork') && (
-                          <TableCell>
-                            <MediaThumb kind={mediaType} src={row.artworkUrl} />
-                          </TableCell>
-                        )}
-                        {table.visible('position') && (
-                          <TableCell align="end" className="ds-muted">
-                            {formatCount(row.position)}
-                          </TableCell>
-                        )}
-                        {roster && table.visible('sourceNumber') && (
-                          <TableCell align="end">
-                            {member?.number ?? EMPTY_VALUE}
-                          </TableCell>
-                        )}
-                        {table.visible('title') && (
-                          <TableCell>
-                            <SecondaryCell text={row.title}>
-                              <DetailLink
-                                className="ds-cell-title"
-                                kind={destination.kind}
-                                id={destination.id}
-                                view={destination.detailView}
-                                workspaceLabel={row.title}
-                              >
-                                {row.title}
-                              </DetailLink>
-                            </SecondaryCell>
-                          </TableCell>
-                        )}
-                        {'artists' in row && table.visible('artists') && (
-                          <TableCell>
-                            <SecondaryCell text={row.artists.join(', ')}>
-                              {row.artists.join(', ') || EMPTY_VALUE}
-                            </SecondaryCell>
-                          </TableCell>
-                        )}
-                        {table.visible('releaseDate') && (
-                          <TableCell className="whitespace-nowrap">
-                            <DateValue
-                              value={row.releaseDate}
-                              partial={
-                                'partialReleaseDate' in row
-                                  ? row.partialReleaseDate
-                                  : undefined
-                              }
-                            />
-                          </TableCell>
-                        )}
-                        {'durationSec' in row &&
-                          table.visible('durationSec') && (
-                            <TableCell align="end">
-                              {albumDuration(row.durationSec)}
-                            </TableCell>
-                          )}
-                        {'runtimeMinutes' in row &&
-                          table.visible('runtimeMinutes') && (
-                            <TableCell align="end">
-                              {formatRuntime(row.runtimeMinutes)}
-                            </TableCell>
-                          )}
-                        {'watched' in row && table.visible('watched') && (
-                          <TableCell>{row.watched ? 'Yes' : 'No'}</TableCell>
-                        )}
-                        {table.visible('source') && (
-                          <TableCell>
-                            <SecondaryCell text={row.source ?? undefined}>
-                              {row.source ?? EMPTY_VALUE}
-                            </SecondaryCell>
-                          </TableCell>
-                        )}
-                        {table.visible('dateAdded') && (
-                          <TableCell className="whitespace-nowrap">
-                            <DateValue value={row.dateAdded} />
-                          </TableCell>
-                        )}
-                        {roster && member && (
-                          <TableCell>
-                            <CollectionSeriesMatch
-                              seriesId={roster.id}
-                              member={member}
-                            />
-                          </TableCell>
-                        )}
-                      </TableRow>
-                    )
-                  }}
+                  renderRow={(row, index) => (
+                    <TableRow
+                      key={row.id}
+                      aria-rowindex={index + 2}
+                      data-state={playing(row) ? 'playing' : undefined}
+                    >
+                      {missingSpotify && (
+                        <TableCell sticky={0}>
+                          <RowSelectRow
+                            selection={selection}
+                            id={row.id}
+                            title={row.title}
+                          />
+                        </TableCell>
+                      )}
+                      {shownColumns.map((column) => (
+                        <TableCell
+                          key={column.key}
+                          align={column.align}
+                          sticky={pinned.get(column.key)}
+                          stickyEdge={column.key === 'title'}
+                          className={
+                            column.key === 'position' ? 'ds-muted' : undefined
+                          }
+                          title={
+                            column.key === 'dateAdded'
+                              ? (row.browseItem?.dateAddedSource ?? undefined)
+                              : undefined
+                          }
+                        >
+                          {renderCell(row, column)}
+                        </TableCell>
+                      ))}
+                      {roster && <TableCell>{seriesMatch(row)}</TableCell>}
+                    </TableRow>
+                  )}
                 />
               </TableBody>
             </table>
@@ -1004,63 +1368,15 @@ function CollectionContent({
             label={`Collection ${members}`}
             empty={empty}
             busy={query.isFetching}
-            renderItem={(row) => {
-              const member =
-                'seriesMember' in row ? row.seriesMember : undefined
-              return (
-                <NestedMediaCard
-                  view={presentation}
-                  {...memberDestination(row, mediaType, roster?.id)}
-                  title={row.title}
-                  artworkUrl={row.artworkUrl}
-                  titleAction={
-                    missingSpotify && (
-                      <RowSelectRow
-                        selection={selection}
-                        id={row.id}
-                        title={row.title}
-                      />
-                    )
-                  }
-                  subtitle={(member
-                    ? [
-                        member.number && `No. ${member.number}`,
-                        `Series position ${formatCount(row.position)}`,
-                        member.artist,
-                        row.releaseDate?.slice(0, 4),
-                      ]
-                    : [
-                        'artists' in row ? row.artists.join(', ') : undefined,
-                        `Position ${formatCount(row.position)}`,
-                        row.releaseDate?.slice(0, 4),
-                      ]
-                  )
-                    .filter(Boolean)
-                    .join(' · ')}
-                  metadata={
-                    roster && member ? (
-                      <CollectionSeriesMatch
-                        seriesId={roster.id}
-                        member={member}
-                      />
-                    ) : 'artists' in row ? (
-                      row.durationSec === null ? undefined : (
-                        albumDuration(row.durationSec)
-                      )
-                    ) : (
-                      [
-                        row.runtimeMinutes === null
-                          ? undefined
-                          : formatRuntime(row.runtimeMinutes),
-                        row.watched ? 'Watched' : 'Unwatched',
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')
-                    )
-                  }
-                />
-              )
-            }}
+            browseList
+            head={
+              <MediaListHead
+                library={album ? 'albums' : 'films'}
+                tags={roster ? 'Album match' : undefined}
+                action={missingSpotify}
+              />
+            }
+            renderItem={renderItem}
           />
         )}
         {missingSpotify && (

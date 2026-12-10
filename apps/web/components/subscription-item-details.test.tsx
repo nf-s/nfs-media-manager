@@ -12,6 +12,7 @@ import {
   type SubscriptionItem,
   type SubscriptionLibrary,
 } from '@repo/schemas/subscriptions'
+import { TrackListItemSchema } from '@repo/schemas/tracks'
 import { findCachedRow } from '@/utils/detail-placeholder'
 import {
   mixPlaceholder,
@@ -242,6 +243,83 @@ test('the tracklist selects catalog tracks while preserving the station order', 
   assert.match(html, /Select row 1, First/)
   assert.match(html, /Select row 2, Next/)
   assert.doesNotMatch(html, /ds-selection-footer/)
+})
+
+/** A tracklist track's Tracks Browse item, outside the library. */
+const tracklistItem = TrackListItemSchema.parse({
+  id: 'track-a',
+  inLibrary: false,
+  mediaType: 'track',
+  title: 'First',
+  artworkUrl: null,
+  releaseDate: '2019-04-02',
+  artists: ['Mira Kestrel'],
+  albumName: 'Paper Moons',
+  album: null,
+  albumLinkStrategy: null,
+  trackTags: ['Deep House'],
+  albumTags: [],
+  playlists: [],
+  durationSec: 225,
+  dateAdded: null,
+  spotifyTrackId: '1234567890ABCDEFGHIJK1',
+  spotifyMatch: 'spotify-import',
+  spotifyUrl: null,
+  isrc: null,
+  scrobbles: 4,
+  lastListenedAt: null,
+})
+
+test('the tracklist draws its tracks as Tracks Browse list rows in station order', () => {
+  const client = new QueryClient()
+  client.setQueryData(
+    ['mixes', 'item', mixId],
+    SubscriptionItemSchema.parse({
+      ...mixRow,
+      tracklist: [
+        {
+          id: 'track-a',
+          title: 'First',
+          artist: 'Mira Kestrel',
+          position: 1,
+          item: tracklistItem,
+        },
+        // A track without its Browse record keeps the plain row.
+        { id: 'track-b', title: 'Next', artist: 'Other Artist', position: 2 },
+      ],
+    }),
+  )
+  const html = renderView(client, mixId, 'mixes').replace(/<!-- -->/g, '')
+  const list = html.match(
+    /<div class="ds-list" aria-label="Tracklist">[\s\S]*$/,
+  )?.[0]
+  assert.ok(list)
+  // The Browse List head: Track, Tags and the values.
+  assert.match(
+    list,
+    /class="ds-listhead"[\s\S]*Track[\s\S]*Tags[\s\S]*Duration[\s\S]*Scrobbles[\s\S]*Added/,
+  )
+  const [, row, plain] = list.split('<div class="ds-row"')
+  assert.ok(row && plain, 'two rows')
+  assert.match(row, /^ data-action="" data-item-index="0">/)
+  // Browse thumb and title, both opening the track.
+  assert.match(row, /class="bi-thumb-link"[^>]*href="\/tracks\/track-a"/)
+  assert.match(row, /class="ds-row-title"[^>]*>First<\/a>/)
+  // The mix position before the artists, then the album and the year.
+  assert.match(row, /#1 · [\s\S]*Mira Kestrel[\s\S]*Paper Moons[\s\S]* · 2019/)
+  assert.match(row, /Outside library/)
+  assert.match(row, /Deep House/)
+  // The values: duration and scrobbles, as Browse rows show them.
+  assert.match(row, />3:45</)
+  assert.match(row, /data-place="row"/)
+  assert.match(row, /aria-label="Play First/)
+  assert.match(row, /aria-label="More actions for First"/)
+  // The selection is kept, in station order.
+  assert.match(row, /Select row 1, First/)
+  // The entry without a Browse record keeps its plain row, link and selection.
+  assert.match(plain, /Select row 2, Next/)
+  assert.match(plain, /href="\/tracks\/track-b"[^>]*>Next<\/a>/)
+  assert.match(plain, /Other Artist/)
 })
 
 test('a cached mix row leaves its artists and tracklist loading', () => {

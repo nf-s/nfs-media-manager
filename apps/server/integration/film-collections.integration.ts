@@ -360,6 +360,18 @@ describe('film collections', () => {
       position: 3,
       dateAdded: null,
     })
+    // Each member carries its Films Browse item for the shared card and cells.
+    expect(
+      combined.items.items.map(({ browseItem }) => [
+        browseItem?.id,
+        browseItem?.mediaType,
+      ]),
+    ).toEqual([
+      ['beta', 'film'],
+      ['outside-film', 'film'],
+      ['alpha', 'film'],
+      ['gamma', 'film'],
+    ])
 
     const outside = await getFilmCollection(
       'collection',
@@ -894,7 +906,12 @@ describe('album collection memberships', () => {
     const mixed = await getAlbumCollection('collection', query({}))
     expect(mixed).toMatchObject({
       albumCount: 1,
-      items: { totalCount: 1, items: [{ id: 'album' }] },
+      items: {
+        totalCount: 1,
+        items: [
+          { id: 'album', browseItem: { id: 'album', mediaType: 'album' } },
+        ],
+      },
     })
     expect(mixed.sourceLinks.map((link) => link.url)).toEqual([
       'https://example.test/albums/mixed',

@@ -13,26 +13,35 @@ import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
 import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { z } from 'zod'
-import { Disc3, UserRound } from 'lucide-react'
+import { UserRound } from 'lucide-react'
+import type { BrowseField } from '@repo/schemas/browse'
 import {
   ArtistAlbumPageSchema,
   ArtistDetailSchema,
   ArtistTrackPageSchema,
   type ArtistDetail as Artist,
 } from '@repo/schemas/creators'
+import type { AlbumListItem } from '@repo/schemas/media'
 import {
+  MixSortSchema,
   SubscriptionItemPageSchema,
+  getSubscriptionBrowseValues,
+  mixBrowseFields,
+  subscriptionLibraryLabels,
   type SubscriptionItem,
 } from '@repo/schemas/subscriptions'
 import { formatTagName } from '@repo/schemas/tags'
-import { Art, ArtFallback } from '@repo/ui/components/ds/artwork'
-import { Card, CardGrid, CardTitle } from '@repo/ui/components/ds/card'
+import type { TrackListItem } from '@repo/schemas/tracks'
+import { CardGrid } from '@repo/ui/components/ds/card'
 import {
   DetailActionsSpacer,
   DetailHeader,
 } from '@repo/ui/components/ds/detail-header'
 import { Section } from '@repo/ui/components/ds/facts'
 import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
+import { ListHead, RowValue } from '@repo/ui/components/ds/list-row'
+import { EmptyValue } from '@repo/ui/components/ds/pill'
+import { BrowseActions } from '@repo/ui/components/ds/play'
 import { Button } from '@repo/ui/components/ui/button'
 import {
   Table,
@@ -43,8 +52,10 @@ import {
   TableRow,
 } from '@repo/ui/components/ui/table'
 import { TabsContent } from '@repo/ui/components/ui/tabs'
-import { EMPTY_VALUE, formatCount, formatDate } from '@repo/ui/lib/format'
+import { formatCount, formatDate } from '@repo/ui/lib/format'
+import { useNestedGridDensity } from '@/hooks/useGridDensity'
 import { fetchApiData } from '@/utils/api'
+import { sortedValueLabel } from '@/utils/browse-items'
 import { detailQuery, detailRequestSignal } from '@/utils/detail-request'
 import {
   artistPlaceholder,
@@ -53,13 +64,22 @@ import {
 import { artistBrowseHref, artistTagBrowseHref } from '@/utils/creator-browse'
 import { detailPageHref } from '@/utils/detail-inspector'
 import { browseStateKeys } from '@/utils/embedded-browse'
+import { mediaGridGeometry } from '@/utils/media-grid'
+import { useBrowseViewport } from '@/hooks/useBrowseViewport'
 import { safeRatingHref } from '@/utils/provider-ratings'
-import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
+import { browseColumnAlign } from '@/utils/similar-track-browse'
 import {
+  defaultSubscriptionColumnsFor,
   formatSubscriptionDuration,
   formatSubscriptionPublished,
   subscriptionArtworkUrl,
+  subscriptionLibraryPages,
 } from '@/utils/subscriptions'
+import {
+  orderedTrackBrowseFields,
+  trackColumnWidth,
+} from '@/utils/track-browse'
+import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import {
   ArtistProfileLinks,
   ArtistProfileSources,
@@ -76,10 +96,9 @@ import {
 import { DetailMore } from './detail-more'
 import {
   CreatorLibraryTable,
-  CreatorLibraryTitle,
   type CreatorLibraryColumn,
+  type CreatorLibraryItemLayout,
 } from './creator-library-table'
-import { DetailLink } from './detail-link'
 import {
   DetailArt,
   DetailTabs,
@@ -88,7 +107,6 @@ import {
   type DetailTabItem,
 } from './detail-frame'
 import { ItemAppearances } from './item-appearances'
-import { AlbumPlay, TrackRowPlay } from './detail-play'
 import { libraryAddMenuItem, libraryItemMore } from './item-more'
 import { type ListeningTabLink, useScrobbleFigures } from './listening-stats'
 import { EmbeddedTrackBrowser } from './track-browser'
@@ -98,9 +116,35 @@ import { MetadataCoverage } from './metadata-coverage'
 import MetadataSourceControl from './metadata-source-control'
 import { useMerge } from './merge-bar'
 import { useConfig } from './providers'
-import { useTableWidths } from './secondary-table'
-import { TrackAlbumTableValue } from './track-browse-cells'
-import { TrackSpotifyMatchAction } from './track-spotify-match-action'
+import { useTableWidths, type TableColumn } from './secondary-table'
+import { BrowseTagBadges } from './browse-controls'
+import { MediaCard } from './media-browse-views'
+import {
+  MediaCreatorLinks,
+  MediaHeadlineRating,
+  mediaCreatorCredits,
+} from './media-browse-cells'
+import { MixBrowseActions } from './mix-play-controls'
+import { useMixPlayback } from './mix-playback-provider'
+import { LibraryTrackPlayButton, TilePlayControls } from './play-controls'
+import { usePlayback } from './playback-provider'
+import {
+  SubscriptionBrowseTags,
+  SubscriptionBrowseValue,
+  SubscriptionCard,
+  SubscriptionCardMeta,
+  SubscriptionListRow,
+  SubscriptionSourceLink,
+  SubscriptionTableTitle,
+  subscriptionCellText,
+  subscriptionColumnWidth,
+} from './subscription-browse-views'
+import { trackTitleActions } from './track-entries-table'
+import {
+  TrackBrowseCell,
+  useDetailListFiltering,
+  type TrackBrowseFiltering,
+} from './track-browse-items'
 
 type ArtistTab =
   | 'overview'
@@ -127,88 +171,113 @@ const artistTabAliases = {
   history: 'sources',
 } satisfies Record<string, ArtistTab>
 
-/** A title cell: the link, then the play pair at its end. */
-function TitleCell({
-  kind,
-  id,
-  title,
-  context,
-  play,
-}: {
-  kind: 'album' | 'track'
+/** The Mixes library's Browse page, where a mix's values filter. */
+const mixesPath = subscriptionLibraryPages.mixes.path
+
+/** The sorts an artist's mixes take, as the server reads them. */
+const artistMixSort = MixSortSchema.exclude(['relevance'])
+
+/** Mixes Browse shows the sorted value on a card for these sorts. */
+const mixCardSorts = new Set(['watchedAt', 'durationSec'])
+
+function mixIdentity(mix: SubscriptionItem): {
+  kind: 'mix'
   id: string
   title: string
-  context?: string
-  play: ReactNode
+  artworkUrl: string | null
+  contain: boolean
+} {
+  return {
+    kind: 'mix',
+    id: mix.id,
+    title: mix.title,
+    artworkUrl: subscriptionArtworkUrl(mix),
+    contain: mix.type === 'spotify',
+  }
+}
+
+/**
+ * The Mixes Browse play group: Play, Add to queue and More for a supported
+ * recording, More alone otherwise.
+ */
+function MixPlayGroup({
+  mix,
+  place,
+}: {
+  mix: SubscriptionItem
+  place: 'tile' | 'row'
 }) {
-  return (
-    <span
-      className="ds-cell-id"
-      title={context ? `${title} · ${context}` : title}
-    >
-      <DetailLink className="ds-cell-title" kind={kind} id={id}>
-        {title}
-      </DetailLink>
-      {context && <span className="ds-cell-sub ds-truncate">{context}</span>}
-      {play}
-    </span>
+  const more = libraryItemMore('mixes', mix)
+  if (mix.type !== 'youtube' && mix.type !== 'spotify')
+    return <MixBrowseActions item={mix} place={place} more={more} />
+  return more ? <BrowseActions place={place}>{more}</BrowseActions> : null
+}
+
+/** One Mixes Browse field's column, with its label and width (BROWSE-03d). */
+function mixField(key: string): BrowseField[] {
+  const field = mixBrowseFields.find((item) => item.key === key)
+  return field ? [field] : []
+}
+
+/**
+ * Mixes Browse's default columns and its hidden Tags, drawn with its cells.
+ * The sorts the server takes stay sortable; the others are plain headings.
+ */
+function mixColumns(
+  filtering: TrackBrowseFiltering,
+): CreatorLibraryColumn<SubscriptionItem>[] {
+  const shown = defaultSubscriptionColumnsFor.mixes
+  return [...shown, 'genre'].flatMap(mixField).map(
+    (field): CreatorLibraryColumn<SubscriptionItem> => ({
+      key: field.key,
+      label: field.label,
+      width: subscriptionColumnWidth(field),
+      required: field.key === 'title',
+      defaultVisible: shown.includes(field.key),
+      fill: field.key === 'genre',
+      align: browseColumnAlign(field),
+      sortable: artistMixSort.safeParse(field.key).success ? undefined : false,
+      title: (mix) => subscriptionCellText(mix, field),
+      render: (mix) =>
+        field.key === 'title' ? (
+          <SubscriptionTableTitle
+            item={mixIdentity(mix)}
+            play={<MixPlayGroup mix={mix} place="row" />}
+          />
+        ) : (
+          <SubscriptionBrowseValue item={mix} field={field} {...filtering} />
+        ),
+    }),
   )
 }
 
-function MixBroadcast({ mix }: { mix: SubscriptionItem }) {
-  return (
-    <time dateTime={mix.publishedAt}>
-      {formatSubscriptionPublished(mix.publishedAt, mix.publishedPrecision)}
-    </time>
+/** A Tracks Browse column of the Overview's top tracks. */
+type TopTrackColumn = TableColumn & { field: BrowseField }
+
+/**
+ * The Tracks Browse Title, Album and Scrobbles columns, with Browse labels
+ * and widths. Another column joins this list.
+ */
+const topTrackColumns: TopTrackColumn[] = ['title', 'album', 'scrobbles']
+  .flatMap((key) =>
+    orderedTrackBrowseFields.filter((field) => field.key === key),
   )
-}
+  .map((field) => ({
+    key: field.key,
+    label: field.label,
+    width: trackColumnWidth(field),
+    field,
+    fill: field.key === 'title',
+  }))
 
-/** Mixes billing the artist or named after it; the show opens its details. */
-const mixColumns: CreatorLibraryColumn<SubscriptionItem>[] = [
-  {
-    key: 'title',
-    label: 'Mix',
-    required: true,
-    render: (mix) => (
-      <CreatorLibraryTitle kind="mix" id={mix.id} title={mix.title} />
-    ),
-  },
-  {
-    key: 'source',
-    label: 'Show',
-    render: (mix) => (
-      <DetailLink kind="show" id={mix.sourceId}>
-        {mix.sourceTitle}
-      </DetailLink>
-    ),
-  },
-  {
-    key: 'publishedAt',
-    label: 'Broadcast',
-    className: 'whitespace-nowrap',
-    render: (mix) => <MixBroadcast mix={mix} />,
-  },
-  {
-    key: 'durationSec',
-    label: 'Duration',
-    align: 'end',
-    render: formatSubscriptionDuration,
-  },
-]
-
-/** A short list for the Overview, read from the same endpoint as its tab. */
-const topTrackColumns = [
-  { key: 'title', label: 'Title', width: 260, fill: true },
-  { key: 'album', label: 'Album', width: 200 },
-  { key: 'scrobbles', label: 'Scrobbles', width: 90 },
-]
-
-/** The Overview's latest mixes; the broadcast date takes no spare room. */
-const latestMixColumns = [
-  { key: 'title', label: 'Title', width: 260, fill: true },
-  { key: 'show', label: 'Show', width: 180 },
-  { key: 'broadcast', label: 'Broadcast', width: 120 },
-]
+/** The Overview's latest mixes: Mixes Browse's Title, Show and Broadcast. */
+const latestMixFields = ['title', 'source', 'publishedAt'].flatMap(mixField)
+const latestMixColumns: TableColumn[] = latestMixFields.map((field) => ({
+  key: field.key,
+  label: field.label,
+  width: subscriptionColumnWidth(field),
+  fill: field.key === 'title',
+}))
 
 function useOverviewList<Schema extends z.ZodTypeAny>(
   path: string,
@@ -251,6 +320,97 @@ function ListState({
   )
 }
 
+/**
+ * The artist's mixes in the Mixes Browse card, list row and table cells,
+ * newest first, with the play group for supported recordings (BROWSE-03d).
+ */
+function ArtistMixes({ id, path }: { id: string; path: string }) {
+  const filtering = useDetailListFiltering(mixesPath)
+  const mixPlayback = useMixPlayback()
+  const playingId = mixPlayback.playing ? mixPlayback.currentId : null
+
+  function renderMix(
+    mix: SubscriptionItem,
+    { view, index, compact, sortBy }: CreatorLibraryItemLayout,
+  ) {
+    const tags = <SubscriptionBrowseTags item={mix} {...filtering} />
+    if (view === 'grid') {
+      const sortField = mixCardSorts.has(sortBy)
+        ? mixBrowseFields.find((field) => field.key === sortBy)
+        : undefined
+      return (
+        <SubscriptionCard
+          item={mixIdentity(mix)}
+          index={index}
+          playing={mix.id === playingId}
+          play={<MixPlayGroup mix={mix} place="tile" />}
+          by={<SubscriptionSourceLink item={mix} />}
+          meta={
+            <SubscriptionCardMeta
+              item={mix}
+              sorted={
+                sortField &&
+                sortedValueLabel(
+                  sortField,
+                  getSubscriptionBrowseValues(mix)[sortField.key],
+                )
+              }
+              compact={compact}
+            />
+          }
+          tags={compact ? undefined : tags}
+        />
+      )
+    }
+    return (
+      <SubscriptionListRow
+        item={mixIdentity(mix)}
+        index={index}
+        playing={mix.id === playingId}
+        by={<SubscriptionSourceLink item={mix} />}
+        play={<MixPlayGroup mix={mix} place="row" />}
+        tags={tags}
+        published={formatSubscriptionPublished(
+          mix.publishedAt,
+          mix.publishedPrecision,
+        )}
+        duration={formatSubscriptionDuration(mix)}
+      />
+    )
+  }
+
+  return (
+    <CreatorLibraryTable
+      kind="mix"
+      queryKey={['artist', id, 'mixes']}
+      path={`${path}/mixes`}
+      schema={SubscriptionItemPageSchema}
+      columns={mixColumns(filtering)}
+      items={{
+        render: renderMix,
+        tagsLine: 'above-compact',
+        listHead: (
+          <ListHead
+            title="Title"
+            tags="Tags"
+            playWidth={mixPlayback.available ? 76 : 24}
+            meta={
+              <>
+                <RowValue kind="date">
+                  {subscriptionLibraryLabels.mixes.published}
+                </RowValue>
+                <RowValue kind="num">Duration</RowValue>
+              </>
+            }
+          />
+        ),
+      }}
+      label="mixes"
+      defaultSort={{ key: 'publishedAt', direction: 'desc' }}
+    />
+  )
+}
+
 /** The header's own figures; a list row holds them all. */
 function artistStats(
   artist: Pick<ArtistPlaceholder, 'playlistCount' | 'createdAt'>,
@@ -262,6 +422,234 @@ function artistStats(
       value: formatCount(artist.playlistCount),
     },
   ]
+}
+
+/**
+ * The newest albums as Albums Browse cards, at Browse's card size for the
+ * nested grid's density (BROWSE-10). The meta line adds the album's
+ * scrobbles to Browse's year.
+ */
+function OverviewAlbums({ albums }: { albums: AlbumListItem[] }) {
+  const playback = usePlayback()
+  const filtering = useDetailListFiltering('/albums')
+  const [density] = useNestedGridDensity('album')
+  const compact = density === 'compact'
+  // Columns as Browse grids count them: compact keeps three on a phone.
+  const { scroller, viewport } = useBrowseViewport()
+  const grid = mediaGridGeometry({
+    width: viewport.width,
+    mediaType: 'album',
+    density,
+  })
+  return (
+    <div ref={scroller}>
+      <CardGrid
+        data-density={density}
+        style={{
+          gridTemplateColumns: `repeat(${grid.columns}, minmax(0, 1fr))`,
+        }}
+      >
+        {albums.map((album, index) => {
+          const year = album.releaseDate?.slice(0, 4)
+          const scrobbles =
+            album.listeningScrobbles === undefined
+              ? undefined
+              : `${formatCount(album.listeningScrobbles)} scrobbles`
+          return (
+            <MediaCard
+              key={album.id}
+              index={index}
+              item={{
+                kind: 'album',
+                id: album.id,
+                title: album.title,
+                artworkUrl: album.artworkUrl,
+              }}
+              playing={
+                playback.current?.albumId === album.id &&
+                playback.snapshot !== null &&
+                !playback.snapshot.paused
+              }
+              play={
+                <TilePlayControls
+                  album={album}
+                  more={libraryItemMore('albums', album)}
+                />
+              }
+              by={
+                mediaCreatorCredits(album).length ? (
+                  <MediaCreatorLinks
+                    item={album}
+                    filterHref={filtering.filterHref}
+                  />
+                ) : (
+                  <EmptyValue />
+                )
+              }
+              meta={
+                <>
+                  <span>
+                    {year ?? <EmptyValue />}
+                    {scrobbles && ` · ${scrobbles}`}
+                  </span>
+                  {!compact && <MediaHeadlineRating item={album} />}
+                </>
+              }
+              tags={
+                compact ? undefined : (
+                  <BrowseTagBadges
+                    tags={album.tags.map((tag) => tag.name)}
+                    artistTags={album.artistTags}
+                    onFilter={filtering.onFilter}
+                    filterHref={filtering.filterHref}
+                    max={2}
+                  />
+                )
+              }
+            />
+          )
+        })}
+      </CardGrid>
+    </div>
+  )
+}
+
+/**
+ * The most played tracks in the Tracks Browse table cells, with its
+ * selection and selection bar, in scrobbles order.
+ */
+function TopTracks({
+  artistId,
+  tracks,
+}: {
+  artistId: string
+  tracks: TrackListItem[]
+}) {
+  const filtering = useDetailListFiltering('/tracks')
+  const widths = useTableWidths('artist-top-tracks', topTrackColumns)
+  const selected = useLocalTrackSelection(
+    artistId,
+    tracks.map((track) => track.id),
+  )
+  const layout = widths.layout([
+    rowSelectionWidth,
+    ...topTrackColumns.map((column) => column.key),
+  ])
+  return (
+    <>
+      <Table aria-label="Top tracks" {...layout.table}>
+        {layout.colgroup}
+        <TableHeader>
+          <TableRow>
+            <TableHead sticky={0}>
+              <BrowseSelectVisible selection={selected.selection} />
+            </TableHead>
+            {topTrackColumns.map((column) => (
+              <TableHead
+                key={column.key}
+                align={browseColumnAlign(column.field)}
+                sticky={column.key === 'title' ? rowSelectionWidth : undefined}
+                stickyEdge={column.key === 'title'}
+                resizer={widths.resizer(column.key)}
+              >
+                {column.label}
+              </TableHead>
+            ))}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {tracks.map((track) => (
+            <SelectableTrackRow
+              key={track.id}
+              tracks={selected}
+              id={track.id}
+              title={track.title}
+            >
+              {topTrackColumns.map((column) => (
+                <TableCell
+                  key={column.key}
+                  align={browseColumnAlign(column.field)}
+                  sticky={
+                    column.key === 'title' ? rowSelectionWidth : undefined
+                  }
+                  stickyEdge={column.key === 'title'}
+                >
+                  <TrackBrowseCell
+                    track={track}
+                    field={column.field}
+                    titleActions={trackTitleActions(track)}
+                    play={
+                      <LibraryTrackPlayButton
+                        track={track}
+                        more={libraryItemMore('tracks', track)}
+                      />
+                    }
+                    {...filtering}
+                  />
+                </TableCell>
+              ))}
+            </SelectableTrackRow>
+          ))}
+        </TableBody>
+      </Table>
+      <TrackSelectionBar selection={selected.selection} />
+    </>
+  )
+}
+
+/** The newest mixes in the Mixes Browse table cells, with its play group. */
+function LatestMixes({ mixes }: { mixes: SubscriptionItem[] }) {
+  const filtering = useDetailListFiltering(mixesPath)
+  const widths = useTableWidths('artist-latest-mixes', latestMixColumns)
+  const layout = widths.layout(latestMixColumns.map((column) => column.key))
+  return (
+    <Table aria-label="Latest mixes" {...layout.table}>
+      {layout.colgroup}
+      <TableHeader>
+        <TableRow>
+          {latestMixFields.map((field) => (
+            <TableHead
+              key={field.key}
+              align={browseColumnAlign(field)}
+              sticky={field.key === 'title' ? 0 : undefined}
+              stickyEdge={field.key === 'title'}
+              resizer={widths.resizer(field.key)}
+            >
+              {field.label}
+            </TableHead>
+          ))}
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {mixes.map((mix) => (
+          <TableRow key={mix.id}>
+            {latestMixFields.map((field) => (
+              <TableCell
+                key={field.key}
+                align={browseColumnAlign(field)}
+                sticky={field.key === 'title' ? 0 : undefined}
+                stickyEdge={field.key === 'title'}
+                title={subscriptionCellText(mix, field)}
+              >
+                {field.key === 'title' ? (
+                  <SubscriptionTableTitle
+                    item={mixIdentity(mix)}
+                    play={<MixPlayGroup mix={mix} place="row" />}
+                  />
+                ) : (
+                  <SubscriptionBrowseValue
+                    item={mix}
+                    field={field}
+                    {...filtering}
+                  />
+                )}
+              </TableCell>
+            ))}
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  )
 }
 
 function ArtistOverview({
@@ -293,25 +681,12 @@ function ArtistOverview({
     ArtistTrackPageSchema,
     hasTracks,
   )
-  const topTrackWidths = useTableWidths('artist-top-tracks', topTrackColumns)
-  const topTracks = useLocalTrackSelection(
-    artist.id,
-    tracks.data?.items.map((track) => track.id) ?? [],
-  )
-  const topTrackLayout = topTrackWidths.layout([
-    rowSelectionWidth,
-    ...topTrackColumns.map((column) => column.key),
-  ])
   const mixes = useOverviewList(
     path,
     'mixes',
     { size: '5', sortBy: 'publishedAt', direction: 'desc' },
     SubscriptionItemPageSchema,
     hasMixes,
-  )
-  const mixWidths = useTableWidths('artist-latest-mixes', latestMixColumns)
-  const mixLayout = mixWidths.layout(
-    latestMixColumns.map((column) => column.key),
   )
   const library = hasAlbums ? 'albums' : 'tracks'
   return (
@@ -342,62 +717,7 @@ function ArtistOverview({
           }
         >
           {albums.data ? (
-            <CardGrid min={112}>
-              {albums.data.items.map((album) => (
-                <Card
-                  key={album.id}
-                  art={
-                    <Art
-                      overlay={
-                        <AlbumPlay
-                          album={album}
-                          place="tile"
-                          more={libraryItemMore('albums', album)}
-                        />
-                      }
-                    >
-                      <DetailLink
-                        kind="album"
-                        id={album.id}
-                        tabIndex={-1}
-                        aria-hidden="true"
-                      >
-                        {album.artworkUrl ? (
-                          <img
-                            className="ds-artimg"
-                            src={album.artworkUrl}
-                            alt=""
-                          />
-                        ) : (
-                          <ArtFallback>
-                            <Disc3 className="ds-i" aria-hidden="true" />
-                          </ArtFallback>
-                        )}
-                      </DetailLink>
-                    </Art>
-                  }
-                  title={
-                    <CardTitle>
-                      <DetailLink kind="album" id={album.id}>
-                        {album.title}
-                      </DetailLink>
-                    </CardTitle>
-                  }
-                  meta={
-                    <>
-                      <span>
-                        {album.releaseDate?.slice(0, 4) ?? EMPTY_VALUE}
-                      </span>
-                      {album.listeningScrobbles !== undefined && (
-                        <span>
-                          {formatCount(album.listeningScrobbles)} scrobbles
-                        </span>
-                      )}
-                    </>
-                  }
-                />
-              ))}
-            </CardGrid>
+            <OverviewAlbums albums={albums.data.items} />
           ) : (
             <ListState
               pending={albums.isPending}
@@ -428,64 +748,7 @@ function ArtistOverview({
           }
         >
           {tracks.data ? (
-            <>
-              <Table aria-label="Top tracks" {...topTrackLayout.table}>
-                {topTrackLayout.colgroup}
-                <TableHeader>
-                  <TableRow>
-                    <TableHead sticky={0}>
-                      <BrowseSelectVisible selection={topTracks.selection} />
-                    </TableHead>
-                    <TableHead resizer={topTrackWidths.resizer('title')}>
-                      Title
-                    </TableHead>
-                    <TableHead resizer={topTrackWidths.resizer('album')}>
-                      Album
-                    </TableHead>
-                    <TableHead
-                      align="end"
-                      resizer={topTrackWidths.resizer('scrobbles')}
-                    >
-                      Scrobbles
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {tracks.data.items.map((track) => (
-                    <SelectableTrackRow
-                      key={track.id}
-                      tracks={topTracks}
-                      id={track.id}
-                      title={track.title}
-                    >
-                      <TableCell>
-                        <TitleCell
-                          kind="track"
-                          id={track.id}
-                          title={track.title}
-                          play={
-                            <>
-                              <TrackSpotifyMatchAction track={track} />
-                              <TrackRowPlay
-                                track={track}
-                                more={libraryItemMore('tracks', track)}
-                              />
-                            </>
-                          }
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <TrackAlbumTableValue track={track} />
-                      </TableCell>
-                      <TableCell align="end">
-                        {formatCount(track.scrobbles)}
-                      </TableCell>
-                    </SelectableTrackRow>
-                  ))}
-                </TableBody>
-              </Table>
-              <TrackSelectionBar selection={topTracks.selection} />
-            </>
+            <TopTracks artistId={artist.id} tracks={tracks.data.items} />
           ) : (
             <ListState
               pending={tracks.isPending}
@@ -511,45 +774,7 @@ function ArtistOverview({
           }
         >
           {mixes.data ? (
-            <Table aria-label="Latest mixes" {...mixLayout.table}>
-              {mixLayout.colgroup}
-              <TableHeader>
-                <TableRow>
-                  <TableHead resizer={mixWidths.resizer('title')}>
-                    Title
-                  </TableHead>
-                  <TableHead resizer={mixWidths.resizer('show')}>
-                    Show
-                  </TableHead>
-                  <TableHead resizer={mixWidths.resizer('broadcast')}>
-                    Broadcast
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {mixes.data.items.map((mix) => (
-                  <TableRow key={mix.id}>
-                    <TableCell>
-                      <DetailLink
-                        className="ds-cell-title"
-                        kind="mix"
-                        id={mix.id}
-                      >
-                        {mix.title}
-                      </DetailLink>
-                    </TableCell>
-                    <TableCell>
-                      <DetailLink kind="show" id={mix.sourceId}>
-                        {mix.sourceTitle}
-                      </DetailLink>
-                    </TableCell>
-                    <TableCell>
-                      <MixBroadcast mix={mix} />
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+            <LatestMixes mixes={mixes.data.items} />
           ) : (
             <ListState
               pending={mixes.isPending}
@@ -896,21 +1121,7 @@ export function ArtistDetail({ id: requestedId }: { id: string }) {
         </TabsContent>
         {artist.mixCount > 0 && (
           <TabsContent value="mixes">
-            <CreatorLibraryTable
-              kind="mix"
-              queryKey={['artist', id, 'mixes']}
-              path={`${path}/mixes`}
-              schema={SubscriptionItemPageSchema}
-              columns={mixColumns}
-              card={(mix) => ({
-                title: mix.title,
-                artworkUrl: subscriptionArtworkUrl(mix),
-                subtitle: mix.sourceTitle,
-                metadata: <MixBroadcast mix={mix} />,
-              })}
-              label="mixes"
-              defaultSort={{ key: 'publishedAt', direction: 'desc' }}
-            />
+            <ArtistMixes id={id} path={path} />
           </TabsContent>
         )}
         <TabsContent value="appearances">

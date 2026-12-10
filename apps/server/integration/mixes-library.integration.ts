@@ -670,6 +670,54 @@ describe('mix rows', () => {
         delete from tag where id='tag-foxtrot'`)
     }
   })
+
+  it('gives each tracklist entry its Tracks Browse item, outside the library too', async () => {
+    const id = 'lotradio.tracklist-items'
+    await pool.query(`
+      insert into subscription_item (id, source_id, type, title, published_at, artists, search)
+        values ('lotradio.tracklist-items','lotradio.dawn-chorus','lotradio','Fixture tracklist',now(),'[]',''::tsvector);
+      insert into media_item(id,slug,title,media_type,in_library) values
+        ('tracklist-outside','tracklist-outside','Outside fixture','track',false),
+        ('tracklist-bare','tracklist-bare','Bare fixture','track',true);
+      insert into library_track(media_item_id, duration_sec) values ('tracklist-outside', 245);
+      insert into catalog_observation(id,target_kind,target_id,media_item_id,provider,operation,relationship_role,
+        subject_kind,subject_id,position,details) values
+        ('tracklist-slot-2','track','tracklist-bare','tracklist-bare','lotradio','station-feed','mix-track',
+          'subscription-item','lotradio.tracklist-items',2,'{}'),
+        ('tracklist-slot-1','track','tracklist-outside','tracklist-outside','lotradio','station-feed','mix-track',
+          'subscription-item','lotradio.tracklist-items',1,'{"creditedArtist":"Fixture Artist"}')
+    `)
+    const { getSubscriptionItem } = await library()
+    try {
+      const item = await getSubscriptionItem(id)
+      expect(item).toMatchObject({
+        tracklist: [
+          {
+            id: 'tracklist-outside',
+            title: 'Outside fixture',
+            artist: 'Fixture Artist',
+            position: 1,
+            item: {
+              id: 'tracklist-outside',
+              title: 'Outside fixture',
+              inLibrary: false,
+              durationSec: 245,
+              dateAdded: null,
+            },
+          },
+          // A catalog track without the Browse record keeps its entry.
+          { id: 'tracklist-bare', title: 'Bare fixture', position: 2 },
+        ],
+      })
+      expect(
+        item?.type === 'lotradio' ? item.tracklist?.[1]?.item : 'not a mix',
+      ).toBeUndefined()
+    } finally {
+      await pool.query(`delete from subscription_item where id = 'lotradio.tracklist-items';
+        delete from catalog_observation where id in ('tracklist-slot-1','tracklist-slot-2');
+        delete from media_item where id in ('tracklist-outside','tracklist-bare')`)
+    }
+  })
   it('maps a mix with its stored addresses, artists and recording', async () => {
     const { items } = await list({ size: 2 })
     expect(items[0]).toEqual({

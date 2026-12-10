@@ -21,6 +21,7 @@ import { toIsoString } from '@/lib/media-utils'
 import { album, mediaItem } from '@/schemas/db'
 import { albumAddedDateExpression } from './album-added-dates'
 import { catalogScopeCondition } from './catalog-scope'
+import { loadAlbums } from './media'
 import {
   readCollectionRosterWindow,
   type RosterEntry,
@@ -113,9 +114,34 @@ async function resolveRosterRows(
               matchId: null,
               matchReason: undefined,
             },
+        // Read for the returned page alone (`withBrowseItems`).
+        browseItem: null,
       },
     ]
   })
+}
+
+/** Each saved member's Albums Browse item, read in one call for the page. */
+async function withBrowseItems(
+  page: AlbumCollectionRosterPage,
+): Promise<AlbumCollectionRosterPage> {
+  const ids = [
+    ...new Set(
+      page.items.flatMap((row) => row.seriesMember.savedAlbumId ?? []),
+    ),
+  ]
+  const items = new Map(
+    (await loadAlbums(ids, undefined)).map((item) => [item.id, item]),
+  )
+  return {
+    ...page,
+    items: page.items.map((row) => ({
+      ...row,
+      browseItem: row.seriesMember.savedAlbumId
+        ? (items.get(row.seriesMember.savedAlbumId) ?? null)
+        : null,
+    })),
+  }
 }
 
 export async function getAlbumCollectionRoster(
@@ -150,5 +176,5 @@ export async function getAlbumCollectionRoster(
     },
     resolveRows: (_page, entries) => resolveRosterRows(linked, scope, entries),
   })
-  return AlbumCollectionRosterPageSchema.parse(result)
+  return AlbumCollectionRosterPageSchema.parse(await withBrowseItems(result))
 }

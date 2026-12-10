@@ -1,7 +1,11 @@
 'use client'
 
 import { useLocalTrackSelection } from '@/hooks/useTrackSelection'
-import { TrackSelectionBar, trackListSelection } from './track-merge-bar'
+import {
+  TrackSelectionBar,
+  trackListSelection,
+  type LocalTracks,
+} from './track-merge-bar'
 
 import type { ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -17,6 +21,7 @@ import {
   type SubscriptionItem,
   type SubscriptionLibrary,
 } from '@repo/schemas/subscriptions'
+import type { TrackListItem } from '@repo/schemas/tracks'
 import { Radio, Tv } from 'lucide-react'
 import {
   DetailActionsSpacer,
@@ -62,13 +67,21 @@ import {
   subscriptionItemPlaceholder,
   type SubscriptionItemPlaceholder,
 } from '@/utils/detail-placeholders/subscription-item'
+import { useBrowseViewport } from '@/hooks/useBrowseViewport'
 import { useDetailPlaceholder } from '@/hooks/useDetailPlaceholder'
+import { usePhoneWidth } from '@/hooks/useGridDensity'
+import { compactListWidth } from '@/hooks/useVirtualTable'
 import { usePlaceholderCrumb } from '@/hooks/usePlaceholderCrumb'
 import { useConfig } from './providers'
 import ServiceIconLinks from './service-icon-links'
 import { MediaThumb } from './media-artwork'
 import { ItemPlaylistsSection, useItemAddToPlaylist } from './item-playlists'
 import { errorMessage } from './lastfm-sync'
+import { libraryItemMore } from './item-more'
+import { LibraryTrackPlayButton } from './play-controls'
+import { TrackBrowseRow, useDetailListFiltering } from './track-browse-items'
+import { TrackListHead } from './track-browse-views'
+import { trackTitleActions } from './track-entries-table'
 
 type AddToPlaylist = ReturnType<typeof useItemAddToPlaylist>
 type LibraryAdditionState = ReturnType<typeof useCatalogLibraryAddition>
@@ -611,6 +624,74 @@ function MixTagsAndDetails({
   )
 }
 
+type MixTrack = NonNullable<MixItem['tracklist']>[number]
+
+/** The play group of a tracklist row, as Tracks Browse rows draw it. */
+function mixTrackPlay(track: TrackListItem) {
+  return (
+    <LibraryTrackPlayButton
+      track={track}
+      place="row"
+      more={libraryItemMore('tracks', track)}
+    />
+  )
+}
+
+/**
+ * A mix's tracklist as the Tracks Browse List, in station order with each
+ * track's position before its artists. Rows are compact on phones and at
+ * 700px and below, as Browse lists are; then the duration follows in the
+ * byline. A track without its Browse record keeps a plain row.
+ */
+function MixTracklist({
+  tracklist,
+  tracks,
+}: {
+  tracklist: readonly MixTrack[]
+  tracks: LocalTracks
+}) {
+  const { scroller, viewport } = useBrowseViewport()
+  const phone = usePhoneWidth()
+  const compact = phone || viewport.width <= compactListWidth
+  const filtering = useDetailListFiltering('/tracks')
+  return (
+    <div ref={scroller}>
+      <List compact={compact} aria-label="Tracklist">
+        {!compact && <TrackListHead />}
+        {tracklist.map((entry, index) =>
+          entry.item ? (
+            <TrackBrowseRow
+              key={entry.position}
+              {...trackListSelection(tracks, entry)}
+              track={entry.item}
+              index={index}
+              titleActions={trackTitleActions(entry.item)}
+              play={mixTrackPlay(entry.item)}
+              position={entry.position}
+              durationInByline={compact}
+              {...filtering}
+            />
+          ) : (
+            <ListRow
+              key={entry.position}
+              {...trackListSelection(tracks, entry)}
+              thumb={<MediaThumb kind="track" src={null} />}
+              title={
+                <RowTitle>
+                  <DetailLink kind="track" id={entry.id}>
+                    {entry.title}
+                  </DetailLink>
+                </RowTitle>
+              }
+              by={entry.artist}
+            />
+          ),
+        )}
+      </List>
+    </div>
+  )
+}
+
 /** A station mix with its recording controls and station links. */
 function MixDetails({
   item,
@@ -744,23 +825,7 @@ function MixDetails({
           )}
           {item.tracklist?.length ? (
             <Section title="Tracklist">
-              <List compact aria-label="Tracklist">
-                {item.tracklist.map((track) => (
-                  <ListRow
-                    key={track.position}
-                    {...trackListSelection(tracks, track)}
-                    thumb={<MediaThumb kind="track" src={null} />}
-                    title={
-                      <RowTitle>
-                        <DetailLink kind="track" id={track.id}>
-                          {track.title}
-                        </DetailLink>
-                      </RowTitle>
-                    }
-                    by={track.artist}
-                  />
-                ))}
-              </List>
+              <MixTracklist tracklist={item.tracklist} tracks={tracks} />
               <TrackSelectionBar selection={tracks.selection} />
             </Section>
           ) : null}

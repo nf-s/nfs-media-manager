@@ -1348,7 +1348,17 @@ function columnSticky(column: ItemEntryColumn) {
 }
 
 /** Albums and Films Browse's list labels: rating, one number and the date added. */
-function MediaListHead({ library }: { library: MediaEntryRow['library'] }) {
+export function MediaListHead({
+  library,
+  tags = 'Tags',
+  action,
+}: {
+  library: MediaEntryRow['library']
+  /** The label over the rows' tags column. */
+  tags?: string
+  /** Reserve the trailing slot when rows carry an action. */
+  action?: boolean
+}) {
   const album = library === 'albums'
   const fields = album ? albumBrowseFields : filmBrowseFields
   const label = (key: string) =>
@@ -1359,8 +1369,9 @@ function MediaListHead({ library }: { library: MediaEntryRow['library'] }) {
   return (
     <ListHead
       title={album ? 'Album' : 'Film'}
-      tags="Tags"
+      tags={tags}
       playWidth={album ? 50 : 24}
+      action={action}
       meta={
         <>
           <RowValue kind="rating">

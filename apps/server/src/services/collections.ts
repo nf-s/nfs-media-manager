@@ -87,6 +87,7 @@ import {
 import { readAlbumMatchRejectionsForItems } from './album-match-rejections'
 import { requireEnrichmentConfirmation } from './film-enrichment'
 import { queueSpotifyAlbumLookupJobs } from './jobs'
+import { loadAlbums, loadFilms } from './media'
 
 type CollectionMediaType = 'album' | 'film'
 type CollectionDatabase =
@@ -1512,6 +1513,9 @@ export async function getFilmCollection(
     sortColumns[query.sortBy],
     filter,
   )
+  const browseItems = byId(
+    await loadFilms(collection.items.items.map((row) => row.id)),
+  )
   return FilmCollectionDetailSchema.parse({
     ...collection,
     filmCount: collection.memberCount,
@@ -1521,6 +1525,7 @@ export async function getFilmCollection(
         ...row,
         releaseDate: toIsoString(row.releaseDate),
         dateAdded: toIsoString(row.dateAdded),
+        browseItem: browseItems.get(row.id) ?? null,
       })),
     },
   })
@@ -1567,6 +1572,12 @@ export async function getAlbumCollection(
     sortColumns[query.sortBy],
     filter,
   )
+  const browseItems = byId(
+    await loadAlbums(
+      collection.items.items.map((row) => row.id),
+      undefined,
+    ),
+  )
   return AlbumCollectionDetailSchema.parse({
     ...collection,
     albumCount: collection.memberCount,
@@ -1577,9 +1588,15 @@ export async function getAlbumCollection(
         sourceArtistCredits: readCoreSeriesArtistCredits(row.coreCredits),
         releaseDate: toIsoString(row.releaseDate),
         dateAdded: toIsoString(row.dateAdded),
+        browseItem: browseItems.get(row.id) ?? null,
       })),
     },
   })
+}
+
+/** A page's Browse items by ID, read in one call for the page (BROWSE-03d). */
+function byId<T extends { id: string }>(items: T[]) {
+  return new Map(items.map((item) => [item.id, item]))
 }
 
 function albumCollectionSearch(query: AlbumCollectionSpotifyJobQuery) {

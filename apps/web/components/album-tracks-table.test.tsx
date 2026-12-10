@@ -13,6 +13,10 @@ import { PlaybackViewContext } from './playback-provider'
 import { idlePlaybackState } from '@/utils/playback-engine'
 import { albumTrackView } from '@/utils/playback-source'
 import { albumUnlistedNamesKey } from '@/utils/track-versions'
+import {
+  orderedTrackBrowseFields,
+  trackColumnWidth,
+} from '@/utils/track-browse'
 
 // Detail components import CSS modules; class names are not under test.
 require.extensions['.css'] = (module) => {
@@ -163,13 +167,96 @@ test('album track tables are compact and restore a playback source sort', async 
   )
   assert.match(
     html,
-    /<th scope="col" aria-sort="descending"><button type="button" class="ds-th-sort">Title/,
+    /<th scope="col" data-sticky="edge" style="--ds-sticky-left:92px" aria-sort="descending"><button type="button" class="ds-th-sort">Title/,
   )
   assert.ok(html.indexOf('Play Song Z') < html.indexOf('Play Song A'))
   assert.ok(html.indexOf('Play Song Z') < html.indexOf('Add Song Z to queue'))
   assert.match(html, /Instrumental/)
   assert.doesNotMatch(html, />Artists</)
   assert.match(html, /<td data-align="end">3:20<\/td>/)
+})
+
+function browseWidth(key: string) {
+  const field = orderedTrackBrowseFields.find((item) => item.key === key)
+  assert.ok(field)
+  return trackColumnWidth(field)
+}
+
+function colWidth(px: number) {
+  return `<col style="width:min(${px}px, var(--ds-col-max, ${px}px))"/>`
+}
+
+test('album track rows are drawn with the Tracks Browse cells and widths', async () => {
+  const html = await render(new URLSearchParams())
+  // Selection, then the track number, the Title that takes the spare width,
+  // and the Browse widths of Duration and Scrobbles.
+  assert.ok(
+    html.includes(
+      `<colgroup>${colWidth(36)}${colWidth(56)}<col/>${colWidth(
+        browseWidth('durationSec'),
+      )}${colWidth(browseWidth('scrobbles'))}</colgroup>`,
+    ),
+  )
+  assert.match(
+    html,
+    /<th scope="col" data-align="end" data-sticky="" style="--ds-sticky-left:36px" aria-sort="ascending"><button type="button" class="ds-th-sort" aria-label="Track number">#<svg/,
+  )
+  assert.match(html, /aria-valuenow="280"[^>]*><\/span><\/th>/)
+  // The Browse title cell: thumb, title, then the play group with More.
+  assert.match(
+    html,
+    /<td class="ds-muted" data-align="end" data-sticky="" style="--ds-sticky-left:36px">1<\/td><td data-sticky="edge" style="--ds-sticky-left:92px"><span class="ds-cell-id"><a [^>]*class="bi-thumb-link" aria-label="Open details for Song A"[^>]*><span class="ds-thumb">.*?<\/a><a class="ds-cell-title" title="Song A" href="\/tracks\/fixture-track-1">Song A<\/a><span class="ds-play" data-place="row"><button[^>]*aria-label="Play Song A"/,
+  )
+  assert.match(html, /aria-label="More actions for Song A"/)
+  // Duration and Scrobbles as Browse values.
+  assert.match(
+    html,
+    /<td data-align="end">3:00<\/td><td data-align="end">0<\/td>/,
+  )
+  // The default order is the track list's.
+  assert.ok(html.indexOf('Play Song A') < html.indexOf('Play Song Z'))
+  assert.ok(html.indexOf('Play Song Z') < html.indexOf('Play Instrumental'))
+})
+
+test('a compilation shows Artists as the Browse artist value', async () => {
+  const compilation = AlbumDetailSchema.parse({
+    ...album,
+    tracks: album.tracks.map((entry, index) =>
+      index === 1
+        ? { ...entry, track: { ...entry.track, artists: ['Guest artist'] } }
+        : index === 2
+          ? { ...entry, track: { ...entry.track, inLibrary: false } }
+          : entry,
+    ),
+  })
+  const client = new QueryClient()
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <SearchParamsContext.Provider value={new URLSearchParams()}>
+        <AppRouterContext.Provider value={router}>
+          <AlbumTracksTable album={compilation} />
+        </AppRouterContext.Provider>
+      </SearchParamsContext.Provider>
+    </QueryClientProvider>,
+  )
+  assert.ok(
+    html.includes(
+      `${colWidth(56)}<col/>${colWidth(browseWidth('artist'))}${colWidth(
+        browseWidth('durationSec'),
+      )}`,
+    ),
+  )
+  assert.match(html, /<button type="button" class="ds-th-sort">Artists</)
+  // The Outside library note follows the title, as in Tracks Browse.
+  assert.match(
+    html,
+    />Instrumental<\/a><span class="ds-cell-note">Outside library<\/span><span class="ds-play"/,
+  )
+  // Without a page of its own, the artist opens Tracks filtered to it.
+  assert.match(
+    html,
+    /<td><span class="inline-values"><span data-workspace-href="\/tracks\?filters=[^"]*Guest\+artist[^"]*"[^>]*>Guest artist<\/span><\/span><\/td>/,
+  )
 })
 
 test('an old Tracks link opens the album Overview with its saved table order', async () => {
@@ -218,7 +305,9 @@ test('long albums initially show twenty tracks and compilations add Artists', as
   const html = renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <SearchParamsContext.Provider value={new URLSearchParams()}>
-        <AlbumTracksTable album={long} />
+        <AppRouterContext.Provider value={router}>
+          <AlbumTracksTable album={long} />
+        </AppRouterContext.Provider>
       </SearchParamsContext.Provider>
     </QueryClientProvider>,
   )
@@ -250,7 +339,9 @@ function renderWithUnlisted(
           value={{ appUrl: 'http://localhost', apiBaseUrl: 'http://localhost' }}
         >
           <SearchParamsContext.Provider value={new URLSearchParams()}>
-            <AlbumTracksTable album={subject} />
+            <AppRouterContext.Provider value={router}>
+              <AlbumTracksTable album={subject} />
+            </AppRouterContext.Provider>
           </SearchParamsContext.Provider>
         </ConfigContext.Provider>
       </QueryClientProvider>,

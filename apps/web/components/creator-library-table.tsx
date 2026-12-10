@@ -12,13 +12,7 @@ import { rowSelectionWidth } from '@/components/merge-bar'
 
 import { ResultFeedbackScope } from './result-feedback'
 import { ReadButton } from '@/components/read-button'
-import {
-  useDeferredValue,
-  useEffect,
-  useState,
-  type ComponentProps,
-  type ReactNode,
-} from 'react'
+import { useDeferredValue, useEffect, useState, type ReactNode } from 'react'
 import type { z } from 'zod'
 import { Notice } from '@repo/ui/components/ds/feedback'
 import { EmptyValue } from '@repo/ui/components/ds/pill'
@@ -31,7 +25,7 @@ import {
   TableRow,
   TableState,
 } from '@repo/ui/components/ui/table'
-import { useVirtualTable } from '@/hooks/useVirtualTable'
+import { useVirtualTable, type CardTagsLine } from '@/hooks/useVirtualTable'
 import { useNestedGridDensity } from '@/hooks/useGridDensity'
 import { fetchApiData } from '@/utils/api'
 import type { DetailTarget } from '@/utils/detail-inspector'
@@ -50,11 +44,7 @@ import {
 import { useDetailInspector, useDetailView } from './detail-inspector-context'
 import { DetailLink } from './detail-link'
 import BrowseToolbar, { BrowseColumnsSection } from './browse-toolbar'
-import {
-  NestedMediaCard,
-  NestedMediaCards,
-  useNestedMediaView,
-} from './nested-media-view'
+import { NestedMediaCards, useNestedMediaView } from './nested-media-view'
 import { useConfig } from './providers'
 import {
   SecondaryCell,
@@ -71,6 +61,8 @@ import {
 export type CreatorLibraryColumn<Row> = TableColumn &
   Pick<ColumnLayout, 'align'> & {
     render: (row: Row) => ReactNode
+    /** The cell's tooltip, as the kind's Browse table gives it. */
+    title?: (row: Row) => string | undefined
     className?: string
     sortable?: false
     filter?: ReactNode
@@ -83,10 +75,27 @@ type CreatorLibraryPage<Row> = {
   pageCount: number
 }
 
-type CreatorLibraryCard = Pick<
-  ComponentProps<typeof NestedMediaCard>,
-  'title' | 'artworkUrl' | 'subtitle' | 'metadata' | 'actions'
->
+/** Where Grid or List draws an item. */
+export type CreatorLibraryItemLayout = {
+  view: 'grid' | 'list'
+  index: number
+  /** A compact grid card, which has no tags line or second value (BROWSE-10). */
+  compact: boolean
+  /** The active sort, whose value a Browse card can show. */
+  sortBy: string
+}
+
+/**
+ * Grid and List: each item drawn with its kind's Browse card and list row
+ * (BROWSE-03d), under the kind's Browse list labels.
+ */
+export type CreatorLibraryItems<Row> = {
+  render: (row: Row, layout: CreatorLibraryItemLayout) => ReactNode
+  /** The List's column labels, as the kind's Browse list shows them. */
+  listHead?: ReactNode
+  /** Which grid cards have a tags line, as in the kind's Browse grid. */
+  tagsLine?: CardTagsLine
+}
 
 export function CreatorLibraryTable<Row extends { id: string }>({
   kind,
@@ -100,7 +109,7 @@ export function CreatorLibraryTable<Row extends { id: string }>({
   selectionTitle,
   filters,
   filterPanel,
-  card,
+  items,
 }: {
   kind: DetailTarget['kind']
   queryKey: string[]
@@ -113,7 +122,8 @@ export function CreatorLibraryTable<Row extends { id: string }>({
   selectionTitle?: (row: Row) => string
   filters?: Record<string, string>
   filterPanel?: { controls: ReactNode; count: number }
-  card?: (row: Row) => CreatorLibraryCard
+  /** Grid and List; a list without them has only the table. */
+  items?: CreatorLibraryItems<Row>
 }) {
   const { apiBaseUrl } = useConfig()
   const view = useDetailView()
@@ -136,7 +146,7 @@ export function CreatorLibraryTable<Row extends { id: string }>({
   const scope = `creator-library-${kind}`
   const table = useTableColumns(scope, columns, { reorder: true })
   // Lists without cards have only the table.
-  const defaultPresentation = card ? defaultBrowseView(kind) : 'table'
+  const defaultPresentation = items ? defaultBrowseView(kind) : 'table'
   const [savedPresentation, setSavedPresentation] = useNestedMediaView(
     scope,
     defaultPresentation,
@@ -146,7 +156,7 @@ export function CreatorLibraryTable<Row extends { id: string }>({
   // Keep restored layouts in the copied detail URL as well as explicit changes.
   useEffect(() => {
     if (
-      !card ||
+      !items ||
       presentation === defaultPresentation ||
       urlPresentation === presentation
     )
@@ -154,7 +164,7 @@ export function CreatorLibraryTable<Row extends { id: string }>({
     const params = new URLSearchParams(view.params)
     params.set('view', presentation)
     view.replace(params)
-  }, [card, defaultPresentation, presentation, urlPresentation, view])
+  }, [items, defaultPresentation, presentation, urlPresentation, view])
   const mediaType = kind === 'film' || kind === 'subscription' ? kind : 'album'
   const [density, setSavedDensity] = useNestedGridDensity(
     mediaType,
@@ -184,7 +194,15 @@ export function CreatorLibraryTable<Row extends { id: string }>({
   const query = useVirtualTable({
     queryKey: [...queryKey, params.toString()],
     pageSize: 50,
-    presentation: card ? { view: presentation, mediaType, density } : undefined,
+    presentation: items
+      ? {
+          view: presentation,
+          mediaType,
+          density,
+          tagsLine: items.tagsLine,
+          listHead: Boolean(items.listHead),
+        }
+      : undefined,
     fitDetail: !workspace,
     loadPage: (index, _size, signal) => {
       const page = new URLSearchParams(params)
@@ -259,7 +277,7 @@ export function CreatorLibraryTable<Row extends { id: string }>({
 
   return (
     <ResultFeedbackScope identity={params.toString()} result={query}>
-      {card ? (
+      {items ? (
         <BrowseToolbar
           search={searchControl}
           sort={{
@@ -313,7 +331,7 @@ export function CreatorLibraryTable<Row extends { id: string }>({
           Could not load {label}.
         </Notice>
       )}
-      {card && presentation !== 'table' ? (
+      {items && presentation !== 'table' ? (
         <NestedMediaCards
           window={query}
           view={presentation}
@@ -322,15 +340,16 @@ export function CreatorLibraryTable<Row extends { id: string }>({
           className={workspace ? 'min-h-0 flex-1' : embeddedScrollClass}
           empty={empty}
           busy={query.isFetching}
-          renderItem={(row) => (
-            <NestedMediaCard
-              {...card(row)}
-              view={presentation}
-              kind={kind}
-              id={row.id}
-              mediaType={mediaType}
-            />
-          )}
+          browseList
+          head={items.listHead}
+          renderItem={(row, index) =>
+            items.render(row, {
+              view: presentation,
+              index,
+              compact: density === 'compact',
+              sortBy,
+            })
+          }
         />
       ) : (
         <SecondaryTableScroll
@@ -366,7 +385,7 @@ export function CreatorLibraryTable<Row extends { id: string }>({
                       stickyEdge={index === 0}
                       resizer={table.resizer(column.key)}
                     >
-                      <span className="sr-only">{column.label}</span>
+                      {column.label}
                     </TableHead>
                   ) : (
                     <SecondaryTableHead
@@ -438,6 +457,7 @@ export function CreatorLibraryTable<Row extends { id: string }>({
                         align={column.align}
                         sticky={columnIndex === 0 ? checkWidth : undefined}
                         stickyEdge={columnIndex === 0}
+                        title={column.title?.(row)}
                       >
                         {column.render(row)}
                       </TableCell>

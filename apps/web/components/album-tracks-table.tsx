@@ -2,6 +2,7 @@
 
 import { useCallback, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import type { BrowseField } from '@repo/schemas/browse'
 import type { AlbumDetail } from '@repo/schemas/media'
 import type { PlaylistEntry } from '@repo/schemas/tracks'
 import type { AlbumUnlistedName } from '@repo/schemas/track-versions'
@@ -17,10 +18,15 @@ import {
 } from '@repo/ui/components/ui/table'
 import { EmptyValue } from '@repo/ui/components/ds/pill'
 import { Button } from '@repo/ui/components/ui/button'
-import { formatCount, formatTrackLength } from '@repo/ui/lib/format'
+import { formatCount } from '@repo/ui/lib/format'
 import { tableHeaderHeight, tableRowHeight } from '@/hooks/useVirtualTable'
 import { observeDetailListSpace } from '@/utils/detail-list-space'
 import { sortTableRows } from '@/utils/secondary-table'
+import {
+  orderedTrackBrowseFields,
+  trackColumnWidth,
+} from '@/utils/track-browse'
+import { browseColumnAlign } from '@/utils/similar-track-browse'
 import {
   albumTrackView,
   createAlbumPlaybackSource,
@@ -31,27 +37,94 @@ import {
   loadAlbumUnlistedNames,
 } from '@/utils/track-versions'
 import { useDetailView } from './detail-inspector-context'
-import { useTableWidths } from './secondary-table'
+import { useTableWidths, type TableColumn } from './secondary-table'
 import { DetailLink } from './detail-link'
-import { TrackArtistLinks } from './creator-links'
-import { TrackRowPlay, useTrackPlayback } from './detail-play'
+import { useTrackPlayback } from './detail-play'
+import { LibraryTrackPlayButton } from './play-controls'
 import { libraryItemMore } from './item-more'
 import { BrowseSelectVisible } from './browse-selection'
 import { rowSelectionWidth } from './merge-bar'
 import { TrackSelectionBar, SelectableTrackRow } from './track-merge-bar'
 import { useLocalTrackSelection } from '@/hooks/useTrackSelection'
 import { useConfig } from './providers'
-import { trackEntryValue, type TrackEntryColumn } from './track-entries-table'
-import { TrackSpotifyMatchAction } from './track-spotify-match-action'
+import {
+  trackEntryValue,
+  trackTitleActions,
+  type TrackEntryColumn,
+} from './track-entries-table'
+import {
+  TrackBrowseCell,
+  useDetailListFiltering,
+  type TrackBrowseFiltering,
+} from './track-browse-items'
 import type { LocalTracks } from './track-merge-bar'
 
 type TrackEntry = Extract<PlaylistEntry, { kind: 'track' }>
-type Column = {
+
+/** A column: a Tracks Browse field's cell, or a fact of the album's list. */
+type Column = TableColumn & {
   key: TrackEntryColumn
-  label: string
-  width: number
-  end?: boolean
-  fill?: boolean
+  /** The Tracks Browse field whose cell the column shows. */
+  field?: BrowseField
+  /** The sort button's name, where the label alone does not say it. */
+  sortLabel?: string
+}
+
+/** A Tracks Browse column with its label and width (BROWSE-03d). */
+function browseColumn(
+  key: TrackEntryColumn,
+  fieldKey: string,
+  options: Partial<Column> = {},
+): Column[] {
+  const field = orderedTrackBrowseFields.find(({ key }) => key === fieldKey)
+  return field
+    ? [
+        {
+          key,
+          label: field.label,
+          width: trackColumnWidth(field),
+          field,
+          ...options,
+        },
+      ]
+    : []
+}
+
+/**
+ * The track number, then the Tracks Browse columns: Title, Artists on a
+ * compilation, Duration and Scrobbles. Another column joins this list.
+ */
+function albumTrackColumns(compilation: boolean): Column[] {
+  return [
+    {
+      key: 'position',
+      label: '#',
+      width: positionWidth,
+      resizable: false,
+      sortLabel: 'Track number',
+    },
+    ...browseColumn('title', 'title', { fill: true }),
+    ...(compilation ? browseColumn('artists', 'artist') : []),
+    ...browseColumn('duration', 'durationSec'),
+    ...browseColumn('scrobbles', 'scrobbles'),
+  ]
+}
+
+/** The track number keeps its width so that the title can pin beside it. */
+const positionWidth = 56
+
+/**
+ * The selection pins at the start, then the track number, then the title,
+ * as Tracks Browse pins its title.
+ */
+function columnSticky(column: Column) {
+  if (column.key === 'position') return rowSelectionWidth
+  return column.key === 'title' ? rowSelectionWidth + positionWidth : undefined
+}
+
+/** Numbers align as in Tracks Browse; the track number ends too. */
+function columnAlign(column: Column) {
+  return column.field ? browseColumnAlign(column.field) : 'end'
 }
 
 /** A long album shows at least this many tracks before Show all. */
@@ -89,11 +162,13 @@ function AlbumTrackRow({
   columns,
   source,
   tracks,
+  filtering,
 }: {
   entry: TrackEntry
   columns: readonly Column[]
   source: () => PlaybackSource
   tracks: LocalTracks
+  filtering: TrackBrowseFiltering
 }) {
   const { track } = entry
   const playback = useTrackPlayback(track)
@@ -107,34 +182,29 @@ function AlbumTrackRow({
       {columns.map((column) => (
         <TableCell
           key={column.key}
-          align={column.end ? 'end' : undefined}
+          align={columnAlign(column)}
+          sticky={columnSticky(column)}
+          stickyEdge={column.key === 'title'}
           className={column.key === 'position' ? 'ds-muted' : undefined}
         >
-          {column.key === 'position' ? (
+          {column.field ? (
+            <TrackBrowseCell
+              track={track}
+              field={column.field}
+              titleActions={trackTitleActions(track)}
+              play={
+                <LibraryTrackPlayButton
+                  track={track}
+                  source={source}
+                  more={libraryItemMore('tracks', track)}
+                />
+              }
+              {...filtering}
+            />
+          ) : column.key === 'position' ? (
             entry.position
-          ) : column.key === 'title' ? (
-            <span className="ds-cell-id">
-              <DetailLink className="ds-cell-title" kind="track" id={track.id}>
-                {track.title}
-              </DetailLink>
-              <TrackSpotifyMatchAction track={track} />
-              {track.inLibrary === false && (
-                <span className="ds-muted">Outside library</span>
-              )}
-              <TrackRowPlay
-                track={track}
-                source={source}
-                more={libraryItemMore('tracks', track)}
-              />
-            </span>
-          ) : column.key === 'artists' ? (
-            <TrackArtistLinks track={track} />
-          ) : column.key === 'duration' ? (
-            formatTrackLength(
-              track.durationSec === null ? null : track.durationSec * 1000,
-            )
           ) : (
-            formatCount(track.scrobbles)
+            <EmptyValue />
           )}
         </TableCell>
       ))}
@@ -159,7 +229,12 @@ function UnlistedNameRow({
   return (
     <SelectableTrackRow tracks={tracks} id={name.trackId} title={title}>
       {columns.map((column) => (
-        <TableCell key={column.key} align={column.end ? 'end' : undefined}>
+        <TableCell
+          key={column.key}
+          align={columnAlign(column)}
+          sticky={columnSticky(column)}
+          stickyEdge={column.key === 'title'}
+        >
           {column.key === 'title' ? (
             <span className="ds-cell-id">
               <DetailLink
@@ -185,25 +260,20 @@ function UnlistedNameRow({
 }
 
 /**
- * An album's tracks in its Overview: number, title with the play pair,
- * duration and scrobbles, plus Artists on a compilation. Sorting stays in the
- * detail URL so a playback source returns to the same order. Once the whole
- * list shows, the names scrobbled under the album that are not on its track
- * list follow under a group row. Rows act on their catalog tracks.
+ * An album's tracks in its Overview: the track number, then the Tracks Browse
+ * cells of the title with its play group, duration and scrobbles, plus
+ * Artists on a compilation. Sorting stays in the detail URL so a playback
+ * source returns to the same order. Once the whole list shows, the names
+ * scrobbled under the album that are not on its track list follow under a
+ * group row. Rows act on their catalog tracks.
  */
 export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
   const { apiBaseUrl } = useConfig()
   const detail = useDetailView()
   const [expanded, setExpanded] = useState(false)
   const view = albumTrackView(detail.params.get('albumTrackView'), album.id)
-  const artists: Column = { key: 'artists', label: 'Artists', width: 140 }
-  const columns: Column[] = [
-    { key: 'position', label: '#', width: 56, end: true },
-    { key: 'title', label: 'Title', width: 200, fill: true },
-    ...(albumIsCompilation(album) ? [artists] : []),
-    { key: 'duration', label: 'Duration', width: 90, end: true },
-    { key: 'scrobbles', label: 'Scrobbles', width: 90, end: true },
-  ]
+  const filtering = useDetailListFiltering('/tracks')
+  const columns = albumTrackColumns(albumIsCompilation(album))
   const widths = useTableWidths('album-overview-tracks', columns)
   const layout = widths.layout([
     rowSelectionWidth,
@@ -279,7 +349,9 @@ export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
               return (
                 <TableHead
                   key={column.key}
-                  align={column.end ? 'end' : undefined}
+                  align={columnAlign(column)}
+                  sticky={columnSticky(column)}
+                  stickyEdge={column.key === 'title'}
                   aria-sort={
                     active
                       ? view.direction === 'asc'
@@ -291,9 +363,7 @@ export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
                 >
                   <TableSortButton
                     direction={active ? view.direction : undefined}
-                    aria-label={
-                      column.key === 'position' ? 'Track number' : undefined
-                    }
+                    aria-label={column.sortLabel}
                     onClick={() => sort(column.key)}
                   >
                     {column.label}
@@ -313,6 +383,7 @@ export default function AlbumTracksTable({ album }: { album: AlbumDetail }) {
               entry={entry}
               columns={columns}
               tracks={tracks}
+              filtering={filtering}
               source={() =>
                 createAlbumPlaybackSource(
                   album,

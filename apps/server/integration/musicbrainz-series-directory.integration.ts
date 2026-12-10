@@ -300,19 +300,23 @@ describe('series pass rows', () => {
             title: 'First pass album',
             artists: ['Fixture Ensemble'],
             seriesMember: { relationId: 11, savedAlbumId: owned },
+            browseItem: { id: owned, mediaType: 'album' },
           },
           {
             position: 2,
             seriesMember: { relationId: 12, savedAlbumId: shadow },
+            browseItem: { id: shadow, mediaType: 'album' },
           },
           {
             position: 3,
             source: 'MusicBrainz',
             seriesMember: { relationId: 13, savedAlbumId: null },
+            browseItem: null,
           },
           {
             position: 4,
             seriesMember: { relationId: 14, savedAlbumId: owned },
+            browseItem: { id: owned, mediaType: 'album' },
           },
         ],
       },

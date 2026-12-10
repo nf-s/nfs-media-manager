@@ -325,7 +325,7 @@ function albumEntryPlay(
   )
 }
 
-function trackTitleActions(track: TrackListItem) {
+export function trackTitleActions(track: TrackListItem) {
   return (
     <>
       <TrackSpotifyMatchAction track={track} />

@@ -51,6 +51,7 @@ async function windowFor(options: Partial<AlbumCollectionRosterQuery>) {
           dateAdded: null,
           artworkUrl: null,
           releaseDate: null,
+          browseItem: null,
           seriesMember: { ...member, savedAlbumId: null, matchId: null },
         }))
     },
