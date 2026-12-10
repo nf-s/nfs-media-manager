@@ -9,6 +9,8 @@ type SidebarItem = {
   id: string
   label: string
   description?: string
+  /** A count after the label, such as `Count`. */
+  count?: ReactNode
 } & (
   | { href: string; onSelect?: never }
   | { href?: never; onSelect: () => void }
@@ -16,10 +18,13 @@ type SidebarItem = {
 
 export function SectionSidebar({
   label,
+  heading,
   items,
   activeId,
 }: {
   label: string
+  /** A heading over the items in the rail, for a section inside another. */
+  heading?: string
   items: SidebarItem[]
   activeId: string
 }) {
@@ -50,6 +55,7 @@ export function SectionSidebar({
             aria-current={item.id === activeId ? 'page' : undefined}
           >
             {content}
+            {item.count}
           </Link>
         ) : (
           <button
@@ -61,12 +67,24 @@ export function SectionSidebar({
             onClick={item.onSelect}
           >
             {content}
+            {item.count}
           </button>
         )
       })}
     </nav>
   )
-  return railSlot ? createPortal(navigation, railSlot) : navigation
+  if (!railSlot) return navigation
+  return createPortal(
+    heading ? (
+      <>
+        <div className="ds-rail-label">{heading}</div>
+        {navigation}
+      </>
+    ) : (
+      navigation
+    ),
+    railSlot,
+  )
 }
 
 export function SectionWorkspace({

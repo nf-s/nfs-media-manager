@@ -79,7 +79,7 @@ Why through a track: the service has no release lookup by UPC or album ID, and i
 ## Stage 4: Tracks with no identifier
 
 - SONO-23: Library tracks with no usable ordinary lookup ID or ISRC can be looked up by artist and title, in bulk. A result is a candidate subject to the acceptance rules below.
-- SONO-24: A candidate is accepted automatically only when the artist is equal, the title is equal including its version text, and the duration agrees within five seconds. A track with no stored duration is never accepted automatically. Every other candidate goes to Tracks → Matches beside the Spotify search candidates, showing its title, artists, release, duration and ISRC, with the same accept and reject controls.
+- SONO-24: A candidate is accepted automatically only when the artist is equal, the title is equal including its version text, and the duration agrees within five seconds. A track with no stored duration is never accepted automatically. Every other candidate goes to System → Matches (Tracks) beside the Spotify search candidates, showing its title, artists, release, duration and ISRC, with the same accept and reject controls.
 - SONO-25: An accepted candidate gives the track its references and ISRC. A Spotify track ID is taken from the candidate only on acceptance, and through the existing acceptance path, so that the uniqueness of Spotify IDs and the duplicate groups are handled as they are for a Spotify search match.
 
 ## Stage 5: Later uses

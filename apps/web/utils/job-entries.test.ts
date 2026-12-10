@@ -25,10 +25,10 @@ import {
 import {
   blockedQueuedJobs,
   isBlockingWait,
-  providerNeedsAttention,
   providerQueueStatus,
   waitingLabel,
 } from './provider-health'
+import { providerNeedsAttention } from './provider-overview'
 
 const now = new Date('2026-11-16T12:00:00')
 const batch: JobBatchEntry = {
@@ -173,7 +173,9 @@ test('provider health counts blocked queues and providers needing the owner', ()
     label: 'Idle',
     title: undefined,
   })
-  assert.equal(providerNeedsAttention(provider), false)
+  // A queue held back by a cooldown needs a look, as on the Providers page.
+  assert.equal(providerNeedsAttention(provider), true)
+  assert.equal(providerNeedsAttention(idle), false)
   assert.equal(
     providerNeedsAttention({
       ...idle,

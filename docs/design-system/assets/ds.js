@@ -68,6 +68,7 @@
     tv: '<rect x="3.5" y="5" width="17" height="11.5" rx="2"/><path d="M8.5 20h7"/>',
     listMusic:
       '<path d="M4 6h12M4 11h8M4 16h6M17 17V8l3-1"/><circle cx="15" cy="17" r="2"/>',
+    star: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z"/>',
     tag: '<path d="M4 4h7.5L20 12.5 12.5 20 4 11.5z"/><path d="M8 8h.01"/>',
     clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
     alert: '<path d="M12 4 21 19.5H3z"/><path d="M12 10v4.5M12 17h.01"/>',
@@ -1087,34 +1088,61 @@
     return `${name}${chips}${actions}`
   }
 
+  /* The System item, the same in every library, with the job activity
+     count. While a System page is open (current names its tab) it is marked
+     current and the System tabs follow it as second-level items; Providers
+     counts the providers that need a look. */
+  const systemTabs = [
+    'Jobs',
+    'Providers',
+    'Metadata',
+    'Matches',
+    'History',
+    'Tags',
+  ]
+  function systemNav(current) {
+    const tab = current === 'System' ? 'Jobs' : current
+    const open = systemTabs.includes(tab)
+    const item = navItem({
+      label: 'System',
+      icon: 'activity',
+      count: 3,
+      tone: 'attention',
+      current: open,
+    })
+    if (!open) return item
+    return (
+      item +
+      systemTabs
+        .map((label) =>
+          navItem({
+            label,
+            level: 2,
+            current: label === tab,
+            ...(label === 'Providers' ? { count: 3, tone: 'attention' } : {}),
+          }),
+        )
+        .join('')
+    )
+  }
+
+  /* o.current names a System tab while a System page is open (see
+     systemNav); library pages mark their item in o.nav. */
   function shell(o) {
     const libraries = ['Albums', 'Tracks', 'Artists', 'Films', 'Subscriptions']
     const ordered = [o.library, ...libraries.filter((l) => l !== o.library)]
-    const system = [
-      {
-        label: 'Jobs',
-        icon: 'activity',
-        count: 3,
-        tone: 'attention',
-        current: o.current === 'Jobs',
-      },
-      {
-        label: 'Providers',
-        icon: 'layers',
-        count: 1,
-        tone: 'danger',
-        current: o.current === 'Providers',
-      },
-    ]
     const chips = railView({ chips: o.chips, ...o.view })
-    return `<div class="ds-shell"><aside class="ds-rail">${select(ordered, { label: 'Library' }).replace('ds-select', 'ds-select ds-library')}${o.nav.map(navItem).join('')}<div class="ds-rail-label">System</div>${system.map(navItem).join('')}${chips}<div class="ds-rail-foot">${navItem({ label: 'Account', icon: 'user' })}</div></aside><section class="ds-main">${o.main}</section>${dock(o.dock)}</div>`
+    return `<div class="ds-shell"><aside class="ds-rail">${select(ordered, { label: 'Library' }).replace('ds-select', 'ds-select ds-library')}${o.nav.map(navItem).join('')}${systemNav(o.current)}${chips}<div class="ds-rail-foot">${navItem({ label: 'Account', icon: 'user' })}</div></aside><section class="ds-main">${o.main}</section>${dock(o.dock)}</div>`
   }
 
+  /* Albums: Browse, Ratings, Playlists, Collections, Imports. System
+     follows them in the rail (see shell). */
   const libraryNav = (current) =>
     [
       ['Browse', 'grid'],
+      ['Ratings', 'star'],
       ['Playlists', 'listMusic'],
-      ['Tags', 'tag'],
+      ['Collections', 'library'],
       ['Imports', 'download'],
     ].map(([label, ic]) => ({ label, icon: ic, current: label === current }))
 
@@ -2237,6 +2265,7 @@
     navItem,
     dock,
     shell,
+    systemNav,
     libraryNav,
     chartBox,
     hist,

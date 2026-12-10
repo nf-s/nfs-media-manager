@@ -50,6 +50,7 @@ import { scopedHref } from '@/utils/media-scope'
 import { clientQueryDefaults } from '@/utils/query-cache'
 import { invalidateTags } from '@/utils/tag-actions'
 import { flattenTagHierarchy, type TagTreeSortKey } from '@/utils/tag-hierarchy'
+import { SystemLibrarySelect } from '@/components/system-workspace'
 
 const TAGS = { one: 'tag', other: 'tags' }
 /** Rows rendered at once; a search narrows the rest. */
@@ -242,7 +243,10 @@ export default function TagHierarchyPageClient() {
   }
   return (
     <section className="sec-page">
-      <PageHead title="Tag hierarchy" />
+      <PageHead
+        title="Tag hierarchy"
+        actions={<SystemLibrarySelect tab="tags" />}
+      />
       <Toolbar>
         <Button
           aria-expanded={creating}

@@ -1,6 +1,6 @@
 # Match diagnostics
 
-Open **Matches** in Tracks, Albums, Artists, Films or Subscriptions. Each table compares the library entry with the names, credits and identifiers recorded by its providers. Search for a library name, recorded name or identifier. Sort by a provider column to bring its recorded names together. Open a cell to inspect additional identities or the source behind it.
+Open **System → Matches** and choose Tracks, Albums, Artists, Films or Subscriptions with its **Library** select. Each table compares the library entry with the names, credits and identifiers recorded by its providers. Search for a library name, recorded name or identifier. Sort by a provider column to bring its recorded names together. Open a cell to inspect additional identities or the source behind it.
 
 ## Tracks
 

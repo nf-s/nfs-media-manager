@@ -16,29 +16,28 @@ export default function TagsWorkspace({
     <SectionWorkspace
       key={mediaType}
       sidebar={
-        <div className="min-h-0 overflow-auto">
-          <SectionSidebar
-            label="Tags navigation"
-            activeId={path}
-            items={[
-              {
-                id: '/tags',
-                href: scopedHref('/tags', mediaType),
-                label: 'Hierarchy',
-              },
-              {
-                id: '/tags/all',
-                href: scopedHref('/tags/all', mediaType),
-                label: 'All',
-              },
-              {
-                id: '/tags/hidden',
-                href: scopedHref('/tags/hidden', mediaType),
-                label: 'Hidden',
-              },
-            ]}
-          />
-        </div>
+        <SectionSidebar
+          label="Tags navigation"
+          heading="Tags"
+          activeId={path}
+          items={[
+            {
+              id: '/tags',
+              href: scopedHref('/tags', mediaType),
+              label: 'Hierarchy',
+            },
+            {
+              id: '/tags/all',
+              href: scopedHref('/tags/all', mediaType),
+              label: 'All',
+            },
+            {
+              id: '/tags/hidden',
+              href: scopedHref('/tags/hidden', mediaType),
+              label: 'Hidden',
+            },
+          ]}
+        />
       }
     >
       {children}

@@ -18,6 +18,7 @@ import { EmptyValue } from '@repo/ui/components/ds/pill'
 import { Timeline } from '@repo/ui/components/ds/source'
 import { Status } from '@repo/ui/components/ds/status'
 import { PageHead } from '@repo/ui/components/ds/toolbar'
+import { SystemLibrarySelect } from './system-workspace'
 import { Button, ButtonFeedbackLabel } from '@repo/ui/components/ui/button'
 import {
   TableBody,
@@ -271,7 +272,7 @@ export default function LibraryChanges({ kind }: { kind: LibraryChangeKind }) {
       className="browse-workspace"
       aria-label={title}
     >
-      <PageHead title={title} />
+      <PageHead title={title} actions={<SystemLibrarySelect tab="history" />} />
       <SecondaryTableToolbar
         filters={
           <HistoryFilters

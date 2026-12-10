@@ -4,7 +4,7 @@ A tag can have parent tags. A filter on a tag also matches every visible tag ben
 
 ## Using it
 
-**Tags** opens on **Hierarchy** (`/tags`), with **All** at `/tags/all` and **Hidden** at `/tags/hidden`. The earlier `/tags/hierarchy` address redirects to `/tags`.
+**Tags** opens on **Hierarchy** (`/tags`), with **All** at `/tags/all` and **Hidden** at `/tags/hidden`. The earlier `/tags/hierarchy` address redirects to `/tags`. Tags is a System tab: its **Library** select in the page head chooses Albums or Films, and Hierarchy, All and Hidden sit under a **Tags** label in the rail, or in a second tab row on phones.
 
 Hierarchy lists the tags that have a parent or a subtag as a tree, including tags that no item carries yet. Each row shows the items carrying the tag itself, the items carrying it or any visible tag beneath it, and the number of direct subtags. Rows start collapsed. Search lists matching tags with the tags above them. A tag with several parents is listed under each. **New tag** creates a tag with no items, used to group other tags, optionally under a parent.
 

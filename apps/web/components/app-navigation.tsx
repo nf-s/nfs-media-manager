@@ -1,37 +1,26 @@
 'use client'
 import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
-import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
   Download,
-  History,
   LayoutGrid,
-  Layers,
   Library,
-  ListChecks,
   ListMusic,
   Star,
-  Tag,
   Users,
   type LucideIcon,
 } from 'lucide-react'
-import { Count } from '@repo/ui/components/ds/pill'
-import { formatCompactCount, formatCount } from '@repo/ui/lib/format'
 import {
   isStartPath,
   libraryImportsHome,
-  libraryMatchesHref,
   libraryRatingsHref,
   scopedHref,
+  systemTabForPath,
   type Library as LibraryName,
 } from '@/utils/media-scope'
-import {
-  providerNeedsAttention,
-  providerOverviewOptions,
-} from '@/utils/provider-health'
+import { systemHref } from '@/utils/system-section'
 import { useRailLibraryView } from './media-scope'
-import { useConfig } from './providers'
 import JobActivity from './job-activity'
 
 type NavItem = {
@@ -45,9 +34,11 @@ type NavItem = {
   exact?: boolean
 }
 
-/** Each library's own pages. Jobs and Providers sit once, under System. */
+/**
+ * Each library's own pages. Jobs, Providers, Metadata, Matches, History and
+ * Tags sit once, under System.
+ */
 export function libraryNavigation(view: LibraryName): NavItem[] {
-  // Mixes has no Matches page.
   if (view === 'mix')
     return [
       {
@@ -76,13 +67,6 @@ export function libraryNavigation(view: LibraryName): NavItem[] {
         section: '/imports',
       },
     ]
-  const matches = {
-    href: libraryMatchesHref(view),
-    label: 'Matches',
-    Icon: ListChecks,
-    section: libraryMatchesHref(view),
-    exact: true,
-  }
   if (view === 'track')
     return [
       {
@@ -90,13 +74,6 @@ export function libraryNavigation(view: LibraryName): NavItem[] {
         label: 'Browse',
         Icon: LayoutGrid,
         section: '/tracks',
-      },
-      matches,
-      {
-        href: '/tracks/changes',
-        label: 'History',
-        Icon: History,
-        section: '/tracks/changes',
       },
       {
         href: scopedHref('/playlists', 'track'),
@@ -119,13 +96,6 @@ export function libraryNavigation(view: LibraryName): NavItem[] {
         Icon: LayoutGrid,
         section: '/artists',
       },
-      matches,
-      {
-        href: '/artists/changes',
-        label: 'History',
-        Icon: History,
-        section: '/artists/changes',
-      },
     ]
   if (view === 'subscription')
     return [
@@ -136,7 +106,6 @@ export function libraryNavigation(view: LibraryName): NavItem[] {
         section: '/subscriptions',
         exact: true,
       },
-      matches,
       {
         href: '/subscriptions/channels',
         label: 'Channels',
@@ -171,17 +140,6 @@ export function libraryNavigation(view: LibraryName): NavItem[] {
       section: libraryRatingsHref(view),
       exact: true,
     },
-    matches,
-    ...(film
-      ? []
-      : [
-          {
-            href: '/albums/changes',
-            label: 'History',
-            Icon: History,
-            section: '/albums/changes',
-          },
-        ]),
     ...(film
       ? [
           {
@@ -203,12 +161,6 @@ export function libraryNavigation(view: LibraryName): NavItem[] {
       label: 'Collections',
       Icon: Library,
       section: '/collections',
-    },
-    {
-      href: scopedHref('/tags', view),
-      label: 'Tags',
-      Icon: Tag,
-      section: '/tags',
     },
     {
       href: scopedHref('/imports', view),
@@ -234,14 +186,13 @@ function NavLink({
   item,
   path,
   params,
-  children,
+  current = isCurrent(path, item),
 }: {
   item: NavItem
   path: string
   params: URLSearchParams
-  children?: React.ReactNode
+  current?: boolean
 }) {
-  const current = isCurrent(path, item)
   const destination = item.href.split('?')[0] ?? item.href
   // Choosing the open page again keeps its filters.
   const href =
@@ -254,24 +205,7 @@ function NavLink({
     >
       <item.Icon className="ds-i" aria-hidden="true" />
       <span>{item.label}</span>
-      {children}
     </Link>
-  )
-}
-
-function ProviderAttentionCount() {
-  const { apiBaseUrl } = useConfig()
-  const overview = useQuery(providerOverviewOptions(apiBaseUrl))
-  const count =
-    overview.data?.providers.filter(providerNeedsAttention).length ?? 0
-  if (!count) return null
-  return (
-    <Count
-      tone="danger"
-      label={`${formatCount(count)} ${count === 1 ? 'provider needs' : 'providers need'} attention`}
-    >
-      {formatCompactCount(count)}
-    </Count>
   )
 }
 
@@ -286,32 +220,20 @@ export default function AppNavigation() {
         : libraryNavigation(view).map((item) => (
             <NavLink key={item.href} item={item} path={path} params={params} />
           ))}
-      <div className="ds-rail-label shell-nav-label">System</div>
       <div className="shell-nav-row">
         <NavLink
           item={{
-            href: view === 'track' ? scopedHref('/jobs', 'track') : '/jobs',
-            label: 'Jobs',
+            href: systemHref(view),
+            label: 'System',
             Icon: Activity,
             section: '/jobs',
           }}
+          current={systemTabForPath(path) !== null}
           path={path}
           params={params}
         />
         <JobActivity />
       </div>
-      <NavLink
-        item={{
-          href: '/providers',
-          label: 'Providers',
-          Icon: Layers,
-          section: '/providers',
-        }}
-        path={path}
-        params={params}
-      >
-        <ProviderAttentionCount />
-      </NavLink>
     </nav>
   )
 }

@@ -16,27 +16,27 @@ Then open `http://127.0.0.1:8080/docs/design-system/index.html`.
 
 ## Where things are
 
-| Path                                           | Contents                                                                                    |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `packages/ui/src/design-system/tokens.css`     | The design tokens, as `--ds-*` custom properties: colour, type, space, size, radius, shadow |
-| `packages/ui/src/design-system/components.css` | Every component, as `ds-*` classes that read only the tokens                                |
-| `packages/ui/src/components/ds/`               | The React components that render those classes                                              |
-| `packages/ui/src/components/ui/`               | Button, Input, Label, Tabs and the one Table                                                |
-| `packages/ui/src/lib/format.ts`                | Dates, times, ages, counts and durations                                                    |
-| `packages/ui/src/lib/trend.ts`                 | Grain selection and smoothing for the trend chart                                           |
-| `packages/ui/src/styles/`                      | Page layout per area. No component visuals                                                  |
-| `index.html`                                   | Overview and the decisions behind the system                                                |
-| `foundations.html`                             | Principles, colour, type, space and size, layout and overflow, icons, formats, wording      |
-| `components.html`                              | Each component with its variants, rules and what it replaced                                |
-| `screens-browse.html`                          | Card, Grid, List and Table, default columns per resource, Search, phone                     |
-| `screens-detail.html`                          | Detail header, tab order, overviews, standalone page                                        |
-| `screens-data.html`                            | Sources, field provenance, the listening chart, coverage                                    |
-| `screens-ops.html`                             | Jobs, job details, activity, Metadata, providers overview, provider page                    |
-| [`audit.md`](audit.md)                         | The inventory of the earlier interface that the system answers                              |
-| [`user-stories.md`](user-stories.md)           | The tasks the system is designed around                                                     |
-| `assets/ds.js`                                 | Template functions that draw each component on these pages, with invented data              |
-| `assets/gallery.css`                           | Layout of these documentation pages only (`g-*` classes)                                    |
-| `concept-template.html`                        | The page to copy when proposing new interface. `concept-*.html` pages are pending decisions |
+| Path                                           | Contents                                                                                     |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `packages/ui/src/design-system/tokens.css`     | The design tokens, as `--ds-*` custom properties: colour, type, space, size, radius, shadow  |
+| `packages/ui/src/design-system/components.css` | Every component, as `ds-*` classes that read only the tokens                                 |
+| `packages/ui/src/components/ds/`               | The React components that render those classes                                               |
+| `packages/ui/src/components/ui/`               | Button, Input, Label, Tabs and the one Table                                                 |
+| `packages/ui/src/lib/format.ts`                | Dates, times, ages, counts and durations                                                     |
+| `packages/ui/src/lib/trend.ts`                 | Grain selection and smoothing for the trend chart                                            |
+| `packages/ui/src/styles/`                      | Page layout per area. No component visuals                                                   |
+| `index.html`                                   | Overview and the decisions behind the system                                                 |
+| `foundations.html`                             | Principles, colour, type, space and size, layout and overflow, icons, formats, wording       |
+| `components.html`                              | Each component with its variants, rules and what it replaced                                 |
+| `screens-browse.html`                          | Card, Grid, List and Table, default columns per resource, Search, phone                      |
+| `screens-detail.html`                          | Detail header, tab order, overviews, standalone page                                         |
+| `screens-data.html`                            | Sources, field provenance, the listening chart, coverage                                     |
+| `screens-ops.html`                             | The System section: Jobs, job details, activity, Metadata, providers overview, provider page |
+| [`audit.md`](audit.md)                         | The inventory of the earlier interface that the system answers                               |
+| [`user-stories.md`](user-stories.md)           | The tasks the system is designed around                                                      |
+| `assets/ds.js`                                 | Template functions that draw each component on these pages, with invented data               |
+| `assets/gallery.css`                           | Layout of these documentation pages only (`g-*` classes)                                     |
+| `concept-template.html`                        | The page to copy when proposing new interface. `concept-*.html` pages are pending decisions  |
 
 Mockups labelled **Before** show the interface the system replaced. They explain a decision and are never a reference. Everything else on these pages is the specification.
 

@@ -303,7 +303,7 @@ It runs the resolver in-process where the server runs on Node and `MUSICBRAINZ_L
 
 ### Spotify matches and Possible duplicates
 
-Default Spotify match searches and explicit comparisons in **Tracks → Matches → Possible duplicates** use a 1.5-second resolver deadline. The app checks effective recording IDs and accepted MusicBrainz release-track IDs, including redirects. Each supplied ID must resolve through the corresponding entity type to the same canonical recording. A track without a usable ID can contribute artist-and-title candidates. Name evidence, incomplete results and unavailable lookups cannot establish recording identity.
+Default Spotify match searches and explicit comparisons in **System → Matches (Tracks) → Possible duplicates** use a 1.5-second resolver deadline. The app checks effective recording IDs and accepted MusicBrainz release-track IDs, including redirects. Each supplied ID must resolve through the corresponding entity type to the same canonical recording. A track without a usable ID can contribute artist-and-title candidates. Name evidence, incomplete results and unavailable lookups cannot establish recording identity.
 
 Spotify keeps manual choices, rejections and existing version checks. An edited search uses the supplied text. In Possible duplicates, open the MusicBrainz comparison for a pair. For larger groups, select two tracks first. Comparing tracks saves evidence. Merge and Keep separate remain separate user actions.
 

@@ -49,6 +49,7 @@ import { detailPageHref, tagDetailId } from '@/utils/detail-inspector'
 import { browseFilterHref } from '@/utils/browse-items'
 import { workspaceTabLinkProps } from '@/utils/workspace-tab-destination'
 import { useMediaScope } from '@/components/media-scope'
+import { SystemLibrarySelect } from '@/components/system-workspace'
 import {
   SecondaryCell,
   SecondaryVirtualRows,
@@ -165,7 +166,10 @@ export default function TagsPageClient({
   useTagDetailParam(tagScope)
   return (
     <section className="sec-page">
-      <PageHead title={hidden ? 'Hidden tags' : 'Tags'} />
+      <PageHead
+        title={hidden ? 'Hidden tags' : 'Tags'}
+        actions={<SystemLibrarySelect tab="tags" />}
+      />
       <Toolbar>
         <ToolbarToggle
           pressed={withItems}

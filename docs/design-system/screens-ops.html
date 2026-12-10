@@ -46,11 +46,6 @@
         pills(list, { pill: { tone: 'outline', static: true } })
       const health = (p, st) =>
         `<span class="ds-health">${mark(p, { hidden: true })}${D.PROVIDERS[p].name}${status(st[0], st[1])}</span>`
-      const pageTabs = (items, selected) =>
-        D.tabs(items, selected).replace(
-          'class="ds-tabs"',
-          'class="ds-tabs" style="margin:8px 12px 0"',
-        )
 
       /* Jobs */
       const jobs = [
@@ -208,11 +203,9 @@
         ['rym', ['waiting', 'Until 14:20']],
         ['musicbrainz', ['attention', '1 needs attention']],
       ]
-      const providersButton = `<button type="button" class="ds-btn" aria-haspopup="dialog" aria-expanded="false">${icon('layers', { size: 'sm' })}Providers${D.count('2', 'attention')}</button>`
+      const providersButton = `<button type="button" class="ds-btn" aria-haspopup="dialog" aria-expanded="false">${icon('layers', { size: 'sm' })}Providers${D.count('3', 'attention')}</button>`
       const providersPop = `<div class="ds-pop" role="dialog" aria-label="Provider queues" style="width:280px"><div class="ds-pop-head">Provider queues</div><div style="display:grid;gap:var(--ds-3);padding:var(--ds-2) var(--ds-3) var(--ds-3)">${queues.map(([p, st]) => health(p, st)).join('')}</div></div>`
       const jobsMain =
-        `<div class="ds-pagehead"><h1>Jobs</h1></div>` +
-        pageTabs(['Activity', 'Metadata'], 0) +
         `<div class="ds-toolbar">${D.search('Search jobs and targets')}${D.toolbarToggle('Running', { count: 3 })}${D.toolbarToggle('Waiting', { count: 1 })}${D.toolbarToggle('Needs attention', { count: 4 })}${providersButton}${D.select(['All libraries'], { label: 'Library' })}<span class="ds-toolbar-count">1,024 jobs · 128 queued</span><span class="ds-toolbar-end ds-actions">${btn('Columns', { icon: 'columns' })}</span></div>` +
         `<div class="ds-main-scroll"><div class="ds-table-wrap">${table(jobCols, jobs, { layout: 'fixed' })}</div></div>`
       const jobsScreen = D.shell({
@@ -358,8 +351,6 @@
         c: (r, row) => age(...[].concat(freshness[row][i])),
       })
       const metadataPanel =
-        `<div class="ds-pagehead"><h1>Jobs</h1></div>` +
-        pageTabs(['Activity', 'Metadata'], 1) +
         D.toolbar({
           placeholder: 'Search albums',
           sort: ['Added'],
@@ -631,7 +622,7 @@
 
       D.page({
         title: 'Jobs and providers',
-        lede: 'The two operational areas, rebuilt on the shared table, status and chart components. The provider section changes most: from one provider at a time to an overview of all of them.',
+        lede: "The System section: one rail item after each library's pages, with the tabs Jobs, Providers, Metadata, Matches, History and Tags, opening on Jobs. Jobs and providers are rebuilt on the shared table, status and chart components. The provider section changes most: from one provider at a time to an overview of all of them.",
         sections: [
           {
             id: 'jobs',
@@ -641,14 +632,15 @@
               `<div class="g-scroll"><div class="g-screen" style="--g-h:760px">${jobsScreen}</div></div>` +
               g.spec(providersPop) +
               g.rules([
-                '<b>One toolbar above the table.</b> Running, Waiting and Needs attention are toolbar toggles with their counts; pressing one filters the table to that state and pressing it again shows every job. One is pressed at a time, and the filter is in the address, so a filtered view can be linked and survives a reload. Queued is in the count. The Status column filter offers every job status.',
-                '<b>Provider queues</b> open from the Providers button: a popover on a desktop, a sheet on a phone. Its count says how many providers are waiting, paused, stopped or need attention. Each box opens the provider.',
+                '<b>Jobs is the first System tab.</b> The page has no head and no tabs of its own; its toolbar is at the top of the panel, and the System tabs in the rail lead to Providers, Metadata, Matches, History and Tags.',
+                "<b>One toolbar above the table.</b> Running, Waiting and Needs attention are toolbar toggles with their counts; pressing one filters the table to that state and lists its jobs one per row instead of batches, so the table's count is in jobs like the toggle's. Pressing it again shows every job. One is pressed at a time, and the filter is in the address, so a filtered view can be linked and survives a reload. Queued is in the count. The Status column filter offers every job status.",
+                '<b>Provider queues</b> open from the Providers button: a popover on a desktop, a sheet on a phone. It lists each busy or blocked queue and each provider that needs sign-in or a key. Its count is the providers that need a look, by the rule the Providers page and the System Providers tab use: sign-in or a key needed, a paused, stopped or blocked queue, or jobs needing attention. Each box opens the provider.',
                 '<b>Status is the job indicator.</b> It opens the job in the inspector; a batch’s opens Jobs filtered to the batch.',
                 '<b>Columns:</b> Job and target · Status · Provider · Progress · Started · Duration · Result. Target and Provider are links. Result says what changed, why it failed, or when a waiting job resumes. Progress links to the log and shows the stage and any recorded counts on active or failed jobs. Batch progress is a percentage with counts in its tooltip.',
-                '<b>Batches are one row</b> with a progress bar and expand to their jobs. Today every job of a batch is its own row.',
+                '<b>Batches are one row</b> with a progress bar and expand to their jobs, unless a status toggle is pressed.',
                 '<b>Every row has a checkbox</b> and the action that fits its state: Cancel, Retry, Find match. The underlined View column goes; the job name opens the job.',
                 '<b>Times</b> are clock time today and a date before that, with the full timestamp on hover. Today they are <code>DD/MM/YYYY, HH:MM:SS</code>.',
-                '<b>Title is Jobs,</b> not Album jobs; the library is a filter.',
+                '<b>The library is a filter,</b> not part of a title.',
               ]),
           },
           {
@@ -669,11 +661,11 @@
             title: 'Activity popover and Metadata',
             body: `<div class="g-pair" data-split="narrow"><div>${g.spec(activity)}${g.rules(
               [
-                '<b>Activity</b> opens from the Jobs item in the rail. It shows running work with progress and says when a provider is the reason something is waiting.',
+                '<b>Activity</b> opens from the count on the System item in the rail. It shows running work with progress and says when a provider is the reason something is waiting.',
               ],
             )}</div><div>${`<div class="g-panel">${metadataPanel}</div>`}${g.rules(
               [
-                '<b>Metadata</b> keeps its approach: pick items, pick a provider, review, queue. It uses the same search and filters as Browse, for every library.',
+                '<b>Metadata</b> is a System tab with no page head; its toolbar is at the top of the panel. It keeps its approach: pick items, pick a provider, review, queue. It uses the same search and filters as Browse, for every library.',
                 '<b>Freshness cells</b> show age in words. Stale and missing values use the status colours, so the gaps stand out in a wall of dates.',
                 '<b>The selection bar</b> carries the provider, the only-missing rule and the number of jobs that would be created.',
               ],
@@ -690,6 +682,7 @@
                 '<b>Columns:</b> connection, queue state, queued and failed jobs, last success, requests over 24 hours, daily budget. What the provider is used for sits under its name.',
                 '<b>Problems rise to the top</b> as notices with the action that fixes them.',
                 '<b>Pause, Resume, Sign in and Add key</b> are available from the row.',
+                '<b>Providers is a System tab.</b> The tab counts the providers that need a look, the number in the page head and on the Jobs Providers button.',
                 '<b>Each provider appears once.</b> Sonos is listed under both Albums and Films today.',
               ]),
           },

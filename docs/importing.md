@@ -16,7 +16,7 @@ Provider search follows the [Spotify album search](https://developer.spotify.com
 
 Choose the matching IMDb ratings or watchlist format and drop the exported CSV. The preview shows new, changed and unchanged films, missing IDs and personal-state changes. Select the rows to import and any providers you want to enrich **new films**. The toolbar counts the preview ("128 items") and the selection bar reads "12 selected of 128".
 
-Existing films keep their canonical metadata, artwork, public scores and manual overrides. Personal ratings, watched/watchlist state, dates and missing identifiers can be updated. Existing films are not automatically scraped again; use **Jobs → Metadata** for that.
+Existing films keep their canonical metadata, artwork, public scores and manual overrides. Personal ratings, watched/watchlist state, dates and missing identifiers can be updated. Existing films are not automatically scraped again; use **System → Metadata** for that.
 
 Matching uses IMDb/TMDb identifiers and refuses ambiguous identities. A film with no external ID still appears in the library as **Needs ID**. Open its details and use **Find match** (TMDb) or **Add ID** in Sources to add or correct identifiers later.
 

@@ -71,15 +71,16 @@ function key(params: URLSearchParams, provider?: string) {
       ? [params.get('provider')]
       : []
   const batchId = provider ? '' : (params.get('batchId') ?? '')
+  const statuses = params.get('statuses') ?? '[]'
   return [
     'jobs',
-    batchId ? 'table' : 'entries',
+    batchId || statuses !== '[]' ? 'table' : 'entries',
     provider
       ? null
       : (['album', 'film', 'artist', 'subscription', 'mix'].find(
           (value) => value === params.get('mediaType'),
         ) ?? null),
-    '[]',
+    statuses,
     batchId,
     params.get('q') ?? '',
     JSON.stringify(providers),
@@ -105,7 +106,7 @@ function render(
       !provider ||
       (entry.kind === 'job' ? entry.job.provider : entry.provider) === provider,
   )
-  if (params.get('batchId') && !provider)
+  if ((params.get('batchId') || params.get('statuses')) && !provider)
     client.setQueryData(
       key(params),
       JobPageSchema.parse({
@@ -439,4 +440,17 @@ test('the Mixes filter lists the station providers and names each station sync',
   for (const name of ['Rinse FM', 'The Lot Radio'])
     assert.match(html, new RegExp(name))
   assert.doesNotMatch(html, /YouTube fixture/)
+})
+
+test('a status filter lists jobs one per row, so the table counts jobs as its toggle does', () => {
+  const html = render(
+    'mediaType=film&statuses=%5B%22attention%22%5D',
+    undefined,
+    [batch],
+  )
+  assert.match(html, /1 job</)
+  assert.doesNotMatch(html, /jobs and batches/)
+  assert.doesNotMatch(html, /aria-label="Select batch/)
+  const unfiltered = render('mediaType=film', undefined, [batch])
+  assert.match(unfiltered, /1 job or batch/)
 })

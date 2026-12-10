@@ -24,6 +24,7 @@ import { Notice, Skeleton } from '@repo/ui/components/ds/feedback'
 import { EmptyValue } from '@repo/ui/components/ds/pill'
 import { Status } from '@repo/ui/components/ds/status'
 import { PageHead } from '@repo/ui/components/ds/toolbar'
+import { SystemLibrarySelect } from './system-workspace'
 import {
   Button,
   mutationFeedback,
@@ -1080,7 +1081,10 @@ export default function MatchDiagnosticsWorkspace({
         className="browse-workspace"
         aria-label={title}
       >
-        <PageHead title={title} />
+        <PageHead
+          title={title}
+          actions={<SystemLibrarySelect tab="matches" />}
+        />
         {duplicateReviewSummary}
         <TrackDuplicateReview model={duplicateReview} />
       </ResultSection>
@@ -1099,7 +1103,7 @@ export default function MatchDiagnosticsWorkspace({
       className="browse-workspace"
       aria-label={title}
     >
-      <PageHead title={title} />
+      <PageHead title={title} actions={<SystemLibrarySelect tab="matches" />} />
       {duplicateReviewSummary}
       {tracks ? (
         <TrackMatchesToolbar

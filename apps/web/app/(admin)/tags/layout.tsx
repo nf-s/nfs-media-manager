@@ -1,3 +1,4 @@
+import SystemWorkspace from '@/components/system-workspace'
 import TagsWorkspace from '@/components/tags-workspace'
 
 export default function TagsLayout({
@@ -5,5 +6,9 @@ export default function TagsLayout({
 }: {
   children: React.ReactNode
 }) {
-  return <TagsWorkspace>{children}</TagsWorkspace>
+  return (
+    <SystemWorkspace>
+      <TagsWorkspace>{children}</TagsWorkspace>
+    </SystemWorkspace>
+  )
 }

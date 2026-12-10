@@ -6,7 +6,7 @@ The library is separate from Subscriptions, which holds what one account follows
 
 ## Navigation
 
-- **Mixes** is a choice in the library selector, with **Browse** (`/mixes`), **Shows** (`/mixes/shows`), **Playlists** (`/playlists?mediaType=mix`) and **Imports**. Tags and Matches are not shown. **Jobs** and **Providers** sit once under System and filter by library; `mediaType=mix` selects Mixes.
+- **Mixes** is a choice in the library selector, with **Browse** (`/mixes`), **Shows** (`/mixes/shows`), **Playlists** (`/playlists?mediaType=mix`) and **Imports**. **System** follows them. Jobs and Providers filter by library; `mediaType=mix` selects Mixes. Tags and Matches have no Mixes library.
 - **Imports** has one page per station: `/imports/rinse`, `/imports/nts` and `/imports/lotradio`. Each shows that station's sync and schedule. There is no import history.
 - **Jobs** filtered to Mixes (`/jobs?mediaType=mix`) lists the station sync jobs: **Rinse FM mix sync**, **NTS mix sync** and **The Lot Radio mix sync**. The activity popover lists them with every other library's work.
 - **Providers** filtered to Mixes lists the three stations. They are not listed for other libraries.

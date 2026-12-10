@@ -56,15 +56,6 @@ export function providerOverviewOptions(
   })
 }
 
-/** A provider the owner must act on: signed out, missing a key, or stopped. */
-export function providerNeedsAttention(provider: ProviderOverviewItem) {
-  return (
-    provider.connection.state === 'needs-sign-in' ||
-    provider.connection.state === 'needs-key' ||
-    provider.queue.state === 'stopped'
-  )
-}
-
 /** True when queued work cannot start until something changes. */
 export function isBlockingWait(reason: ProviderWaiting['reason'] | null) {
   return reason !== null && reason !== 'queued' && reason !== 'concurrency'

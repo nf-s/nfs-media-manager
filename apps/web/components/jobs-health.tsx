@@ -6,13 +6,14 @@ import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'next/navigation'
 import { Layers } from 'lucide-react'
+import type { ProviderOverviewItem } from '@repo/schemas/provider'
 import {
   JobActivitySchema,
   JobListQuerySchema,
   type JobStatusFilter,
 } from '@repo/schemas/job'
 import { Count, ProviderMark } from '@repo/ui/components/ds/pill'
-import { Status } from '@repo/ui/components/ds/status'
+import { Status, type StatusState } from '@repo/ui/components/ds/status'
 import { ToolbarToggle } from '@repo/ui/components/ds/toolbar'
 import { Button } from '@repo/ui/components/ui/button'
 import { formatCount } from '@repo/ui/lib/format'
@@ -25,6 +26,11 @@ import {
   providerOverviewOptions,
   providerQueueStatus,
 } from '@/utils/provider-health'
+import {
+  connectionNeedsAction,
+  connectionStatus,
+  providerNeedsAttention,
+} from '@/utils/provider-overview'
 import { useAnchoredPopover } from './action-menu'
 import { replaceWorkspaceUrl } from './detail-inspector-context'
 import { useConfig } from './providers'
@@ -63,6 +69,31 @@ export function toggledStatusHref(
   return `${location.pathname}${query ? `?${query}` : ''}${location.hash}`
 }
 
+type ProviderQueue = {
+  provider: ProviderOverviewItem
+  status: { state: StatusState; label: string; title?: string }
+  needsLook: boolean
+}
+
+/**
+ * The Providers button's list: each busy or blocked queue, and each idle one
+ * whose connection needs the owner. `needsLook` is the Providers page's rule,
+ * which the System section's Providers tab counts too.
+ */
+export function providerQueues(
+  providers: readonly ProviderOverviewItem[],
+  now: Date = new Date(),
+): ProviderQueue[] {
+  return providers.flatMap((provider): ProviderQueue[] => {
+    const queue = providerQueueStatus(provider, now)
+    const needsLook = providerNeedsAttention(provider)
+    if (queue.state !== 'done') return [{ provider, status: queue, needsLook }]
+    return needsLook && connectionNeedsAction(provider.connection)
+      ? [{ provider, status: connectionStatus(provider.connection), needsLook }]
+      : []
+  })
+}
+
 /**
  * What the Jobs toolbar counts: running, waiting behind a blocked provider,
  * needing attention and queued, and each busy or blocked provider's queue.
@@ -98,9 +129,7 @@ export function useJobsSummary() {
     running: counts?.running,
     waiting: library === 'track' && blocked ? counts?.queued : blocked,
     attention: counts?.failed,
-    queues: providers
-      .map((provider) => ({ provider, status: providerQueueStatus(provider) }))
-      .filter(({ status }) => status.state !== 'done'),
+    queues: providerQueues(providers),
   }
 }
 
@@ -146,9 +175,6 @@ export function JobsStatusControls({
   )
 }
 
-/** States of a provider queue that need a look rather than time. */
-const needsLook = new Set(['waiting', 'paused', 'failed', 'attention'])
-
 function ProviderQueues({
   queues,
 }: {
@@ -162,7 +188,8 @@ function ProviderQueues({
   const [open, setOpen] = useState(false)
   useEffect(() => setHost(document.body), [])
   useAnchoredPopover(anchor, panel, open, true)
-  const flagged = queues.filter(({ status }) => needsLook.has(status.state))
+  // The rule of the Providers page and the System section's Providers tab.
+  const flagged = queues.filter((queue) => queue.needsLook)
   return (
     <>
       <Button

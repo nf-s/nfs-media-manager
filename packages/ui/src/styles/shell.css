@@ -189,7 +189,7 @@
     background: var(--ds-chip);
     box-shadow: none;
   }
-  /* A count sits on the corner of its tab; the Jobs count opens Activity */
+  /* A count sits on the corner of its tab; the System count opens Activity */
   .shell-nav .ds-nav-item > .ds-count,
   .shell-activity {
     position: absolute;
@@ -198,17 +198,15 @@
     bottom: auto;
     margin: 0;
   }
-  .shell-activity-trigger {
-    align-items: start;
-    justify-content: end;
-    width: var(--ds-h-sm);
-    height: var(--ds-h-sm);
+  /* Only the count opens Activity, so the rest of System stays a tab */
+  .shell-nav .shell-activity .shell-activity-trigger {
+    min-width: 0;
+    height: auto;
     padding: 0;
   }
   .shell-activity-trigger:hover {
     background: none;
   }
-  .shell-nav-label,
   .shell-activity[data-idle] {
     display: none;
   }

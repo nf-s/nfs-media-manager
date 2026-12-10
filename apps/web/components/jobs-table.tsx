@@ -252,8 +252,11 @@ export function JobsTable({
   const statusesKey = JSON.stringify(statuses)
   const providersKey = JSON.stringify(selectedProviders)
   const batchId = provider ? '' : (param('batchId') ?? '')
-  /** Batches are one row that expands; a single batch lists its jobs. */
-  const grouped = !batchId
+  /**
+   * Batches are one row that expands. A single batch lists its jobs, and so
+   * does a status filter, so the table counts jobs as its toggle does.
+   */
+  const grouped = !batchId && statuses.length === 0
   const parsedSort = JobSortKeySchema.safeParse(param('sortBy'))
   const sortBy = parsedSort.success ? parsedSort.data : 'createdAt'
   const direction = param('direction') === 'asc' ? 'asc' : 'desc'

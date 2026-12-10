@@ -24,11 +24,29 @@ const trackImportPaths = [
   '/imports/lastfm',
 ]
 const trackUnsupportedPaths = ['/tags', '/providers']
-/**
- * Pages outside any library: Search covers every library, and Jobs and
- * Providers sit once under System and filter by library.
- */
-const systemPaths = ['/jobs', '/providers', '/search']
+/** The System section's tabs, in order. Jobs opens first. */
+export const systemTabs = [
+  'jobs',
+  'providers',
+  'metadata',
+  'matches',
+  'history',
+  'tags',
+] as const
+export type SystemTab = (typeof systemTabs)[number]
+const metadataPaths = ['/jobs/metadata', '/jobs/new', '/jobs/refresh']
+/** Libraries with a Matches page: every library except Mixes. */
+export const matchesLibraries: readonly LibraryView[] = [
+  'album',
+  'track',
+  'artist',
+  'film',
+  'subscription',
+]
+/** Libraries with a History page. */
+export const historyLibraries: readonly Library[] = ['album', 'track', 'artist']
+/** Libraries with tags. */
+export const tagLibraries: readonly MediaScope[] = ['album', 'film']
 const subscriptionPaths = [
   '/subscriptions',
   '/channels',
@@ -42,8 +60,46 @@ function isUnder(path: string, root: string) {
   return path === root || path.startsWith(`${root}/`)
 }
 
+/** The System tab a path opens, if it is a System page. */
+export function systemTabForPath(path: string): SystemTab | null {
+  if (metadataPaths.some((root) => isUnder(path, root))) return 'metadata'
+  if (isUnder(path, '/jobs')) return 'jobs'
+  if (isUnder(path, '/providers')) return 'providers'
+  if (isUnder(path, '/tags')) return 'tags'
+  if (matchesLibraries.some((view) => path === libraryMatchesHref(view)))
+    return 'matches'
+  if (historyLibraries.some((view) => path === libraryHistoryHref(view)))
+    return 'history'
+  return null
+}
+
+/**
+ * Pages outside any library: Search covers every library, and the System
+ * pages sit once under System and choose their library inside the page.
+ */
 export function isSystemPath(path: string) {
-  return systemPaths.some((root) => isUnder(path, root))
+  return systemTabForPath(path) !== null || isUnder(path, '/search')
+}
+
+/**
+ * The library a System page shows: its own for Matches and History, Tags'
+ * library, else its `mediaType` filter; null means every library.
+ */
+export function systemPageLibrary(
+  path: string,
+  value: string | null,
+): Library | null {
+  const tab = systemTabForPath(path)
+  if (tab === 'matches')
+    return (
+      matchesLibraries.find((view) => path === libraryMatchesHref(view)) ?? null
+    )
+  if (tab === 'history')
+    return (
+      historyLibraries.find((view) => path === libraryHistoryHref(view)) ?? null
+    )
+  if (tab === 'tags') return mediaScope(value)
+  return parseLibraryView(value)
 }
 
 /** The start page covers every library, so the rail names none of them there. */
@@ -180,6 +236,10 @@ export function libraryMatchesHref(view: LibraryView) {
   return `${libraryHome(view)}/matches`
 }
 
+export function libraryHistoryHref(view: Library) {
+  return `${libraryHome(view)}/changes`
+}
+
 export function libraryRatingsHref(view: MediaScope) {
   return `${libraryHome(view)}/ratings`
 }
@@ -258,9 +318,6 @@ export function switchLibraryHref(path: string, search: string, view: Library) {
     path === libraryRatingsHref(shown)
   )
     return libraryRatingsHref(view)
-  // Mixes has no Matches page.
-  if (shown !== 'mix' && view !== 'mix' && path === libraryMatchesHref(shown))
-    return libraryMatchesHref(view)
   if (view === 'artist') return switchMediaScopeHref(path, search, view)
   // Albums and Tracks keep the page; another library opens its Playlists.
   if (isUnder(path, '/playlists'))

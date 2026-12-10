@@ -2402,7 +2402,10 @@
             title: 'Rail and player dock',
             body:
               g.spec(
-                `<div style="width:196px;background:var(--ds-page);padding:8px;border-radius:8px;display:grid;gap:2px">${D.libraryNav('Browse').map(D.navItem).join('')}${D.navItem({ label: 'Jobs', icon: 'activity', count: 3, tone: 'attention' })}${D.navItem({ label: 'Providers', icon: 'layers', count: 1, tone: 'danger' })}</div>`,
+                `<div style="width:196px;background:var(--ds-page);padding:8px;border-radius:8px;display:grid;gap:2px">${D.libraryNav('Browse').map(D.navItem).join('')}${D.systemNav()}</div><div class="g-cap">A library page</div>`,
+              ) +
+              g.spec(
+                `<div style="width:196px;background:var(--ds-page);padding:8px;border-radius:8px;display:grid;gap:2px">${D.libraryNav('').map(D.navItem).join('')}${D.systemNav('Jobs')}</div><div class="g-cap">A System page: its tabs follow System</div>`,
               ) +
               g.sub('The view in the rail') +
               `<div class="g-cols">${[
@@ -2451,7 +2454,8 @@
                 { style: 'overflow-x:auto' },
               ) +
               g.rules([
-                '<b>Rail.</b> Jobs and Providers carry a count when something is running, waiting or failed, so their state is visible from every page. On a phone the count sits on the corner of the tab, and the Jobs count opens Activity above the tab bar.',
+                "<b>Rail.</b> Each library's items end with one <b>System</b> item, the same in every library. It carries the job activity count when something is running, waiting or failed, so that state is visible from every page. On a phone the count sits on the corner of the tab and opens Activity above the tab bar.",
+                '<b>Section navigation</b> (<code>SectionSidebar</code>) sits in the rail under the main navigation as second-level items, and above the page as tabs on a phone. On a System page the System tabs follow System: Jobs, Providers, Metadata, Matches, History, Tags. Providers counts the providers that need a look. A section inside another, such as Tags, puts its own items under a rail label with its name, and a second tab row on a phone.',
                 '<b>The view in the rail.</b> Browse puts its active filters under <b>Filters</b>, then the actions on the view (<code>RailActions</code>, <code>ds-rail-actions</code>, extra-small buttons): <b>Save as smart playlist</b> while the view has a search or a filter, range or listening condition.',
                 '<b>An open smart playlist</b> is headed <b>Smart playlist</b> with its name above the filters (<code>RailView</code> and <code>ViewName</code>: <code>ds-rail-view</code>, <code>ds-view-name</code>), cut with an ellipsis. While the view differs from the saved one the name is followed by “Changed” in the muted colour and the actions are <b>Update</b> (primary) and <b>Save as new</b>; <b>Close</b>, a ghost button, always ends them and clears the view.',
                 '<b>On a phone</b> the name, the filters and the same buttons share the filter row above the results. The filters keep to one line that scrolls sideways (<code>bi-filter-row</code> inside <code>bi-filter-bar</code>); the name and buttons stay outside it. Filters → Active filters lists them all.',

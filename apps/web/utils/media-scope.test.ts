@@ -59,31 +59,34 @@ test('creator and channel pages retain their own library context', () => {
   )
 })
 
-test('library switches keep the Matches destination and scope its query', () => {
-  assert.equal(
-    switchLibraryHref('/tracks/matches', 'q=fixture', 'track'),
-    '/tracks/matches?q=fixture',
-  )
+test('Matches, History and Tags are System pages: the rail library opens its home', () => {
+  for (const path of [
+    '/tracks/matches',
+    '/albums/matches',
+    '/artists/matches',
+    '/films/matches',
+    '/subscriptions/matches',
+    '/albums/changes',
+    '/tracks/changes',
+    '/artists/changes',
+    '/tags',
+    '/tags/all',
+    '/tags/hidden',
+  ])
+    assert.equal(isSystemPath(path), true, path)
+  for (const path of [
+    '/mixes/matches',
+    '/films/changes',
+    '/albums',
+    '/albums/ratings',
+  ])
+    assert.equal(isSystemPath(path), false, path)
   assert.equal(
     switchLibraryHref('/tracks/matches', 'q=fixture', 'album'),
-    '/albums/matches',
+    '/albums',
   )
-  assert.equal(
-    switchLibraryHref('/albums/matches', 'sortBy=spotify', 'artist'),
-    '/artists/matches',
-  )
-  assert.equal(
-    switchLibraryHref('/artists/matches', '', 'film'),
-    '/films/matches',
-  )
-  assert.equal(
-    switchLibraryHref('/films/matches', '', 'subscription'),
-    '/subscriptions/matches',
-  )
-  assert.equal(
-    switchLibraryHref('/subscriptions/matches', '', 'track'),
-    '/tracks/matches',
-  )
+  assert.equal(switchLibraryHref('/albums/changes', '', 'track'), '/tracks')
+  assert.equal(switchLibraryHref('/tags', 'mediaType=film', 'film'), '/films')
 })
 
 test('Artists has independent browse and metadata destinations across library switches', () => {

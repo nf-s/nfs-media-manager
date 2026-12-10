@@ -8,7 +8,7 @@ The library is separate from albums, films and tracks. It has no metadata scrape
 
 ## Navigation
 
-- **Subscriptions** is a choice in the library selector, with **Browse** (`/subscriptions`), **Channels** (`/subscriptions/channels`), **Playlists** (`/playlists?mediaType=subscription`) and **Imports**. Tags are not shown. **Jobs** and **Providers** sit once under System and filter by library; `mediaType=subscription` selects Subscriptions.
+- **Subscriptions** is a choice in the library selector, with **Browse** (`/subscriptions`), **Channels** (`/subscriptions/channels`), **Playlists** (`/playlists?mediaType=subscription`) and **Imports**. **System** follows them. Jobs and Providers filter by library; `mediaType=subscription` selects Subscriptions, as does the Library select on Matches. Tags has no Subscriptions library.
 - **Imports** has **YouTube** (`/imports/youtube`: account connection and sync) and **Spotify podcasts** (`/imports/spotify-podcasts`: Spotify account state and sync). There is no import history.
 - **Jobs** filtered to Subscriptions (`/jobs?mediaType=subscription`) lists the YouTube and podcast sync jobs; the Albums filter does not include them. The activity popover lists them with every other library's running and queued work.
 - **Providers** filtered to Subscriptions lists YouTube and Spotify; each opens its provider page with credentials and settings. YouTube is not listed under the album or film filters; Spotify is also listed for albums.

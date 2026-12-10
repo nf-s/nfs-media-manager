@@ -155,7 +155,7 @@ The optional Mixes library stores the archives of Rinse FM, NTS and The Lot Radi
 2. Drop your CSV, or preview new NFO films from the configured folder.
 3. Review the rows. For a local-only import, leave metadata providers unselected.
 4. Import the selected rows, then return to Browse.
-5. To enrich existing items, open **Jobs → Metadata**, select a few items and providers, review the total and confirm.
+5. To enrich existing items, open **System → Metadata**, select a few items and providers, review the total and confirm.
 
 Film CSVs accept IMDb ratings/watchlist exports. Album CSVs need `title,artist`; UPC CSVs additionally need `upc`. See [import formats](importing.md) for examples, identity matching and existing-library migration.
 
